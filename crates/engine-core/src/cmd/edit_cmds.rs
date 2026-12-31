@@ -1,6 +1,7 @@
 //! Everyday Photoshop commands: clipboard (Cut/Copy/Copy Merged/Paste/Paste in Place), Layer via
 //! Copy/Cut, Merge Visible, Auto Tone/Contrast/Color, Toggle Last State and Transform Again.
 
+use photocraft_algo::tone::auto_levels;
 use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::adjust::LevelsChannel;
 use photocraft_doc::{Adjustment, DocId, Document, Layer, LayerContent, LayerId};
@@ -1551,20 +1552,20 @@ fn several_bins(h: &[u64; 256]) -> bool {
     h.iter().filter(|count| **count > 0).take(2).count() == 2
 }
 
-/// Black and white points with `clip` (fraction) clipped at each end.
-pub(crate) fn clip_points(h: &[u64; 256], clip: f64) -> (f32, f32) {
+/// Black and white points with the shares `clip` (fractions of the samples, at the dark and at the light end) clipped.
+pub(crate) fn clip_points(h: &[u64; 256], clip: [f64; 2]) -> (f32, f32) {
     let total: u64 = h.iter().sum();
     if total == 0 {
         return (0.0, 1.0);
     }
-    let lim = (total as f64 * clip) as u64;
+    let [shadows, highlights] = clip.map(|share| photocraft_algo::tone::auto_levels::clip_count(total, share));
     let (mut acc, mut lo) = (0u64, 0usize);
-    while lo < 254 && acc + h[lo] <= lim {
+    while lo < 254 && acc + h[lo] <= shadows {
         acc += h[lo];
         lo += 1;
     }
     let (mut acc, mut hi) = (0u64, 255usize);
-    while hi > lo + 1 && acc + h[hi] <= lim {
+    while hi > lo + 1 && acc + h[hi] <= highlights {
         acc += h[hi];
         hi -= 1;
     }
@@ -1583,8 +1584,80 @@ fn median(h: &[u64; 256]) -> f32 {
     0.5
 }
 
-/// Fraction of the pixels the Auto items leave out at each end.
-const AUTO_CLIP: f64 = 0.001;
+/// Fraction of the pixels the Auto items leave out at each end (shadows, highlights) when the call names no clip.
+const AUTO_CLIP: [f64; 2] = [0.001; 2];
+
+/// The parameters of an Auto item's clip, in percent of the samples, and their range (#28045).
+const CLIP_KEYS: [&str; 2] = ["clipShadows", "clipHighlights"];
+const CLIP_MAX: f64 = 9.99;
+
+/// The shares an Auto item `id` leaves out at the dark and at the light end: `clipShadows` and `clipHighlights` of `p`
+/// in percent, rounded to two decimals, 0.10 % when absent. A value that is no number or is outside 0.00..=9.99 before
+/// rounding is refused, never clamped silently.
+fn auto_clip(id: &str, p: &Value) -> Result<[f64; 2]> {
+    let mut clip = AUTO_CLIP;
+    for (share, key) in clip.iter_mut().zip(CLIP_KEYS) {
+        let Some(value) = p.get(key).filter(|v| !v.is_null()) else { continue };
+        let percent = clip_percent(value)
+            .ok_or_else(|| EngineError::BadParams { cmd: id.into(), msg: format!("`{key}` is a percentage from 0.00 to {CLIP_MAX:.2}, got {value}") })?;
+        *share = percent / 100.0;
+    }
+    Ok(clip)
+}
+
+/// The target colour parameters of the Auto items (#28046): shadows, midtones, highlights.
+const TARGET_KEYS: [&str; 3] = ["targetShadows", "targetMidtones", "targetHighlights"];
+/// The midtone target's default, middle gray: the only value it takes until its effect is measured.
+const DEFAULT_MIDTONE: [u8; 3] = [128; 3];
+
+/// `value` as an RGB colour in levels: `[r, g, b]` with whole numbers 0..=255, or `"#rrggbb"`.
+pub(crate) fn target_color(value: &Value) -> Option<[u8; 3]> {
+    if let Some(hex) = value.as_str() {
+        let [r, g, b, _] = super::params::parse_hex(hex).filter(|_| hex.trim_start_matches('#').len() == 6)?;
+        return Some([r, g, b].map(|v| (v * 255.0).round() as u8));
+    }
+    let items = value.as_array().filter(|a| a.len() == 3)?;
+    let mut rgb = [0u8; 3];
+    for (slot, item) in rgb.iter_mut().zip(items) {
+        let v = item.as_f64().filter(|v| v.fract() == 0.0 && (0.0..=255.0).contains(v))?;
+        *slot = v as u8;
+    }
+    Some(rgb)
+}
+
+/// The shadow and highlight targets of each colour channel (0..=1) an Auto item `id` aims at (#28046):
+/// `targetShadows` and `targetHighlights` of `p`, black and white when absent. A malformed colour is refused. The
+/// targets are channel values of the document's own RGB space, as Levels' numbers are: they are not converted. They
+/// work on the composite or the colour channels of an RGB document: elsewhere (other modes, a mask or an alpha
+/// channel) any target but black and white is refused, as their effect there was not measured. `targetMidtones` has no
+/// effect yet: any value but middle gray (128,128,128) is refused rather than ignored.
+fn auto_targets(s: &Session, id: &str, p: &Value) -> Result<[[f32; 2]; 3]> {
+    let bad = |msg: String| EngineError::BadParams { cmd: id.into(), msg };
+    let mut colors = [[0u8; 3], DEFAULT_MIDTONE, [255u8; 3]];
+    for (color, key) in colors.iter_mut().zip(TARGET_KEYS) {
+        let Some(value) = p.get(key).filter(|v| !v.is_null()) else { continue };
+        *color = target_color(value).ok_or_else(|| bad(format!("`{key}` is a colour: [r, g, b] with whole numbers 0 to 255, or \"#rrggbb\"; got {value}")))?;
+    }
+    let [shadows, midtones, highlights] = colors;
+    if midtones != DEFAULT_MIDTONE {
+        return Err(bad("`targetMidtones` has no effect yet: only middle gray (128, 128, 128) is taken".into()));
+    }
+    let targets = [0, 1, 2].map(|c| [f32::from(shadows[c]) / 255.0, f32::from(highlights[c]) / 255.0]);
+    if targets.iter().all(|t| *t == auto_levels::NO_TARGETS) {
+        return Ok(targets);
+    }
+    let rgb = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb);
+    if !rgb || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Err(bad("target colours work on the composite or the colour channels of an RGB document".into()));
+    }
+    Ok(targets)
+}
+
+/// An Auto item's clip `value` in percent, rounded to two decimals as the command plays it; `None` for a value that is
+/// no number or is outside 0.00..=9.99 before rounding.
+pub(crate) fn clip_percent(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|v| (0.0..=CLIP_MAX).contains(v)).map(|v| (v * 100.0).round() / 100.0)
+}
 
 /// Image › Auto Color's id.
 const AUTO_COLOR: &str = "image.autoColor";
@@ -1616,6 +1689,20 @@ fn auto_color_enabled(s: &Session) -> std::result::Result<(), String> {
         return Err("Auto Color needs an RGB document".into());
     }
     auto_layer_enabled(s)
+}
+
+/// The parameters of Image › Auto Contrast and Auto Color (#28045).
+const AUTO_CLIP_PARAMS: &str = r##"{"clipShadows":0..9.99=0.1,"clipHighlights":0..9.99=0.1,"targetShadows":"#rrggbb"|[r,g,b]=[0,0,0],"targetMidtones":"#rrggbb"|[r,g,b]=[128,128,128],"targetHighlights":"#rrggbb"|[r,g,b]=[255,255,255]} (clipShadows and clipHighlights: the percent of the samples left out at the dark and at the light end, rounded to two decimals; a value outside 0 to 9.99 is refused. targetShadows and targetHighlights: the colours the dark and the light end found in each channel are taken to, in the document's RGB values 0 to 255 (whole numbers); they widen the input levels and the output levels stay 0 and 255. A highlight target not above the shadow target leaves that channel as it is; an input the line puts past 0 or 255 stops there. Other targets than black and white work only on the composite or colour channels of an RGB document. targetMidtones has no effect yet: any other value than 128,128,128 is refused)"##;
+
+/// Whether the Auto item `id` refuses `p` before it looks at the pixels: an algorithm Auto Tone doesn't know or the
+/// document's mode can't use ([`auto_tone_kind`]), or a clip outside its range ([`auto_clip`]). Run before a floating
+/// selection is dropped (`Session::admit`), so a refusal leaves the float in place.
+pub(crate) fn auto_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "image.autoTone" {
+        auto_tone_kind(s, p)?;
+    }
+    auto_clip(id, p)?;
+    auto_targets(s, id, p).map(|_| ())
 }
 
 /// Image › Auto Tone, Auto Contrast and Auto Color.
@@ -1670,16 +1757,27 @@ fn stretch((in_black, in_white): (f32, f32)) -> Adjustment {
 }
 
 /// Auto Tone and Auto Contrast on the mask or channel `p` targets: its own ends are stretched, and nothing else changes.
-fn auto_adjust_gray(s: &mut Session, label: &str, p: &Value) -> Result<Value> {
+fn auto_adjust_gray(s: &mut Session, label: &str, p: &Value, clip: [f64; 2]) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let surf = crate::channel_cmds::read_target_surface(&d.doc, d.active_layer, p)?;
     let [gray, ..] = histograms(surf, auto_area(&d.doc));
-    crate::cmd::destructive_adjust(s, label, stretch(clip_points(&gray, AUTO_CLIP)), p, Vec::new(), None)
+    // A spot channel stores density (1 = solid ink), so its shadows are its high values: the clips swap ends, as for
+    // the inks of a Multichannel document.
+    let clip = if crate::channel_cmds::is_spot_target(&d.doc, p) { [clip[1], clip[0]] } else { clip };
+    crate::cmd::destructive_adjust(s, label, stretch(clip_points(&gray, clip)), p, Vec::new(), None)
 }
 
 /// Auto Tone and Auto Contrast on some colour channels of layer `id`: Auto Tone stretches each of them to its own ends,
 /// Auto Contrast all of them to their common ends. The other channels neither count nor change.
-fn auto_adjust_colors(s: &mut Session, label: &str, kind: &str, id: LayerId, colors: crate::color_channels::ColorChannels) -> Result<Value> {
+fn auto_adjust_colors(
+    s: &mut Session,
+    label: &str,
+    kind: &str,
+    id: LayerId,
+    colors: crate::color_channels::ColorChannels,
+    clip: [f64; 2],
+    targets: [[f32; 2]; 3],
+) -> Result<Value> {
     s.edit(label, |doc, _| {
         let (bounds, area, sel) = (doc.bounds(), auto_area(doc), doc.selection.clone());
         let icc = crate::adjust_cmds::tone_profile(doc).cloned();
@@ -1693,7 +1791,9 @@ fn auto_adjust_colors(s: &mut Session, label: &str, kind: &str, id: LayerId, col
         }
         let extent = bounds.union(&surf.content_bounds());
         for (k, own) in &planes {
-            let ends = clip_points(if kind == "contrast" { &all } else { own }, AUTO_CLIP);
+            let found = clip_points(if kind == "contrast" { &all } else { own }, clip);
+            // Targets are refused outside RGB documents (`auto_targets`), so `k` is red, green or blue.
+            let ends = auto_levels::aim_ends(found, targets.get(*k).copied().unwrap_or(auto_levels::NO_TARGETS));
             let one = crate::color_channels::ColorChannels::from_indices([*k], k + 1)?;
             crate::color_channels::adjust(surf, one, &stretch(ends), sel.as_ref(), extent, icc.as_ref())?;
         }
@@ -1741,8 +1841,8 @@ fn ink_statistics(surface: &Surface, area: Rect) -> Result<([u64; 256], [Span; 2
 /// histogram's black point to its white point, at the ink's own depth, since a bin's position can't stand for a deeper
 /// sample. Where those bins hold one value only, it goes to the end its bin is at and the other point stays where the
 /// histogram put it, apart from what was clipped.
-fn ink_ends(histogram: &[u64; 256], spans: &[Span; 256]) -> Span {
-    let (black, white) = clip_points(histogram, AUTO_CLIP);
+fn ink_ends(histogram: &[u64; 256], spans: &[Span; 256], clip: [f64; 2]) -> Span {
+    let (black, white) = clip_points(histogram, clip);
     let bin = |point: f32| (point * 255.0).round() as usize;
     let kept = spans.get(bin(black)..=bin(white)).unwrap_or_default();
     let (low, high) = covering(kept);
@@ -1771,13 +1871,16 @@ fn has_auto_pixels(s: &Session) -> std::result::Result<(), String> {
     has_pixels(s)
 }
 
-/// Image › Auto Tone / Auto Contrast / Auto Color (0.1% clipping, Photoshop's defaults), on the target of `p`.
+/// Image › Auto Tone / Auto Contrast / Auto Color, on the target of `p`, with the clip of [`auto_clip`] (0.1 % at each
+/// end unless `p` names another).
 fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
-    let label = match kind {
-        "contrast" => "Auto Contrast",
-        "color" => "Auto Color",
-        _ => "Auto Tone",
+    let (label, command) = match kind {
+        "contrast" => ("Auto Contrast", "image.autoContrast"),
+        "color" => ("Auto Color", AUTO_COLOR),
+        _ => ("Auto Tone", "image.autoTone"),
     };
+    let clip = auto_clip(command, p)?;
+    let targets = auto_targets(s, command, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     if kind != "color" && d.doc.is_multichannel_inks_only() {
         use crate::channel_cmds::Target;
@@ -1820,7 +1923,8 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
             if !stretches {
                 continue;
             }
-            let (low, high) = ink_ends(histogram, spans);
+            // An ink stores density (1 = solid), so its shadows are its high values: the clips swap ends.
+            let (low, high) = ink_ends(histogram, spans, [clip[1], clip[0]]);
             if (low, high) == (0.0, 1.0) {
                 continue;
             }
@@ -1852,17 +1956,16 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         }
     }
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
-        return auto_adjust_gray(s, label, p);
+        return auto_adjust_gray(s, label, p, clip);
     }
     let id = active_id(s)?;
     if let Some(colors) = auto_colors(s, p)? {
-        return auto_adjust_colors(s, label, kind, id, colors);
+        return auto_adjust_colors(s, label, kind, id, colors, clip, targets);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
     // Find Dark & Light Colors counts its own (#28043).
     let h = if kind == "darkLight" { [[0u64; 256]; 3] } else { histograms(surf, auto_area(&d.doc)) };
-    let clip = AUTO_CLIP;
     let mut per = [LevelsChannel::default(), LevelsChannel::default(), LevelsChannel::default()];
     match kind {
         "contrast" => {
@@ -1873,16 +1976,18 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
                     *a += v;
                 }
             }
-            let (lo, hi) = clip_points(&all, clip);
-            for p in &mut per {
-                (p.in_black, p.in_white) = (lo, hi);
+            let found = clip_points(&all, clip);
+            for (p, targets) in per.iter_mut().zip(targets) {
+                (p.in_black, p.in_white) = auto_levels::aim_ends(found, targets);
             }
         }
         "darkLight" => {
-            use photocraft_algo::tone::auto_levels::{Kind, analyze};
-            let rows = analyze(surf, auto_area(&d.doc), Kind::DarkLight, &photocraft_raster::Interrupt::NONE).map_err(|e| EngineError::Other(e.to_string()))?;
-            for (p, [black, white, gamma]) in per.iter_mut().zip(rows) {
-                (p.in_black, p.in_white, p.gamma) = (black, white, gamma);
+            use photocraft_algo::tone::auto_levels::{Kind, analyze_clipped};
+            let rows = analyze_clipped(surf, auto_area(&d.doc), Kind::DarkLight, clip, &photocraft_raster::Interrupt::NONE)
+                .map_err(|e| EngineError::Other(e.to_string()))?;
+            for ((p, [black, white, gamma]), targets) in per.iter_mut().zip(rows).zip(targets) {
+                (p.in_black, p.in_white) = auto_levels::aim_ends((black, white), targets);
+                p.gamma = gamma;
             }
         }
         _ => {
@@ -1899,6 +2004,17 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
                     // out = t^(1/g) = want  →  g = ln t / ln want
                     p.gamma = (t.ln() / want.ln()).clamp(0.1, 9.99);
                 }
+            }
+            // The targets (#28046) after Auto Color's gamma, so the found ends still land on them: the line aims at the
+            // input share the gamma curve takes to each target ([`gamma_share`]). Black and white stay black and white.
+            // A highlight target not above the shadow target leaves the channel as it is, its gamma included.
+            let float = surf.format().sample == photocraft_color::SampleType::F32;
+            for (p, [shadow, highlight]) in per.iter_mut().zip(targets) {
+                if [shadow, highlight] != auto_levels::NO_TARGETS && highlight <= shadow {
+                    p.gamma = 1.0;
+                }
+                let aimed = [shadow, highlight].map(|target| gamma_share(target, p.gamma, float));
+                (p.in_black, p.in_white) = auto_levels::aim_ends((p.in_black, p.in_white), aimed);
             }
         }
     }
@@ -1918,6 +2034,27 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// The input share (0..=1) that Levels' midtone `gamma` takes to `out`: the inverse of the curve the renderer plays at
+/// the document's depth. A 32-bit document (`float`) plays the plain power `u^(1/gamma)`; 8 and 16 bit start above
+/// gamma 1 with a shadow toe ([`photocraft_compose::adjust::levels_gamma`]), inverted here by bisection on that
+/// monotone curve. Black and white stay black and white.
+fn gamma_share(out: f32, gamma: f32, float: bool) -> f32 {
+    let out = if out.is_finite() { out.clamp(0.0, 1.0) } else { 0.0 };
+    if float || gamma <= 1.0 || out <= 0.0 || out >= 1.0 {
+        return out.powf(gamma);
+    }
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..40 {
+        let mid = (lo + hi) / 2.0;
+        if photocraft_compose::adjust::levels_gamma(mid, gamma) < out {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo + hi) / 2.0
 }
 
 /// The [`auto_adjust`] kind of the algorithm `p` names for Image › Auto Tone: `perChannel`, its own, or `darkLight`,
@@ -2510,12 +2647,14 @@ pub fn specs() -> Vec<CommandSpec> {
             "Auto Tone",
             &["Image"],
             Some("Cmd+Shift+L"),
-            r##"{"algorithm":"perChannel|darkLight"="perChannel"} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral: only on the composite, not in CMYK or in a Multichannel document made only of inks)"##,
+            r##"{"algorithm":"perChannel|darkLight"="perChannel","clipShadows":0..9.99=0.1,"clipHighlights":0..9.99=0.1,"targetShadows":"#rrggbb"|[r,g,b]=[0,0,0],"targetMidtones":"#rrggbb"|[r,g,b]=[128,128,128],"targetHighlights":"#rrggbb"|[r,g,b]=[255,255,255]} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral: only on the composite, not in CMYK or in a Multichannel document made only of inks. clipShadows and clipHighlights are the percent of the samples left out at the dark and at the light end, rounded to two decimals; a value outside 0 to 9.99 is refused. targetShadows and targetHighlights: the colours the dark and the light end found in each channel are taken to, as for image.autoContrast; targetMidtones has no effect yet and takes only 128,128,128)"##,
             auto_layer_enabled,
             auto_tone
         ),
-        spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", auto_layer_enabled, |s, p| auto_adjust(s, "contrast", p)),
-        spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", auto_color_enabled, |s, p| auto_adjust(s, "color", p)),
+        spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), AUTO_CLIP_PARAMS, auto_layer_enabled, |s, p| auto_adjust(
+            s, "contrast", p
+        )),
+        spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), AUTO_CLIP_PARAMS, auto_color_enabled, |s, p| auto_adjust(s, "color", p)),
         spec!("edit.toggleLastState", "Toggle Last State", &["Edit"], Some("Cmd+Alt+Z"), "{}", can_toggle_last_state, |s, _| toggle_last_state(s)),
         spec!("edit.transform.again", "Again", &["Edit", "Transform"], Some("Cmd+Shift+T"), "{}", can_transform_again, |s, _| transform_again(s)),
         spec!(
@@ -2685,3 +2824,11 @@ mod layer_via_appearance_tests;
 #[cfg(test)]
 #[path = "layer_via_cut_multi_tests.rs"]
 mod layer_via_cut_multi_tests;
+
+#[cfg(test)]
+#[path = "auto_clip_percent_tests.rs"]
+mod auto_clip_percent_tests;
+
+#[cfg(test)]
+#[path = "auto_target_colors_tests.rs"]
+mod auto_target_colors_tests;

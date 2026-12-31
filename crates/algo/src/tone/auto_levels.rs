@@ -92,12 +92,21 @@ fn clip_bins(histogram: &[u64; 256]) -> Option<(usize, usize)> {
 
 /// The histogram endpoints as bins with the shares `clip` (0..=1 of the samples, at the dark and at the light end)
 /// left out; `None` for an empty or flat range.
+/// How many of `total` samples the share `share` (0..=1) leaves out, rounded down. A product within a few units of
+/// floating-point precision of a whole count is that count: 1.13 % of 10,000 samples is 113, though 10,000 x 0.0113 is
+/// 112.99... (#28045). A real fraction, however close, still rounds down.
+pub fn clip_count(total: u64, share: f64) -> u64 {
+    let exact = total as f64 * share.clamp(0., 1.);
+    let nearest = exact.round();
+    if (exact - nearest).abs() <= nearest * 8. * f64::EPSILON { nearest as u64 } else { exact as u64 }
+}
+
 fn clip_bins_at(histogram: &[u64; 256], clip: [f64; 2]) -> Option<(usize, usize)> {
     let total: u64 = histogram.iter().sum();
     if total == 0 {
         return None;
     }
-    let limit = clip.map(|share| (total as f64 * share.clamp(0., 1.)) as u64);
+    let limit = clip.map(|share| clip_count(total, share));
     let (mut accumulated, mut low) = (0u64, 0usize);
     while low < 255 && accumulated + histogram.get(low).copied().unwrap_or(0) <= limit[0] {
         accumulated += histogram.get(low).copied().unwrap_or(0);
@@ -127,9 +136,10 @@ pub fn contrast_ends(histograms: &[[u32; 256]], clip: [f64; 2]) -> Option<(f32, 
     let (black, white) = at_least_two_levels((low as f32 / 255., high as f32 / 255.));
     Some(((black * 255.).round(), (white * 255.).round()))
 }
-/// Find the native 0.1-percent histogram endpoints; empty or flat ranges use identity.
-fn clip_points(histogram: &[u64; 256]) -> (f32, f32) {
-    clip_bins(histogram).map_or((0., 1.), |(low, high)| (low as f32 / 255., high as f32 / 255.))
+/// The histogram endpoints with the shares `clip` (at the dark and at the light end) left out; empty or flat ranges use
+/// identity.
+fn clip_points(histogram: &[u64; 256], clip: [f64; 2]) -> (f32, f32) {
+    clip_bins_at(histogram, clip).map_or((0., 1.), |(low, high)| (low as f32 / 255., high as f32 / 255.))
 }
 
 /// The composite Levels row of [`brightness_contrast`], in levels 0..=255.
@@ -219,7 +229,7 @@ fn median(histogram: &[u64; 256]) -> f32 {
 /// channels hardly stretched.
 ///
 /// Derived from the one document measured in the reference application, within 2 levels there.
-fn dark_light(surface: &Surface, area: Rect, histograms: &[[u64; 256]; 3], ctl: &Interrupt<'_>) -> Result<[(f32, f32); 3], Error> {
+fn dark_light(surface: &Surface, area: Rect, histograms: &[[u64; 256]; 3], clip: [f64; 2], ctl: &Interrupt<'_>) -> Result<[(f32, f32); 3], Error> {
     // Per luma level: how many samples it has, and the sum of their colours.
     let mut lumas = [(0u64, [0u64; 3]); 256];
     each_sample(surface, area, ctl, |pixel| {
@@ -232,21 +242,21 @@ fn dark_light(surface: &Surface, area: Rect, histograms: &[[u64; 256]; 3], ctl: 
             }
         }
     })?;
-    let own = histograms.map(|channel| clip_points(&channel));
+    let own = histograms.map(|channel| clip_points(&channel, clip));
     // The mean colour of the samples at a luma level, in levels.
     let colour = |luma: usize| {
         let (count, sums) = lumas.get(luma).copied().unwrap_or_default();
         (count > 0).then(|| sums.map(|sum| sum as f32 / count as f32))
     };
     // Colours of one brightness, or none: nothing to stretch, or only what the channels show by themselves.
-    let ends = clip_bins(&lumas.map(|(count, _)| count)).and_then(|(low, high)| Some((colour(low)?, colour(high)?)));
+    let ends = clip_bins_at(&lumas.map(|(count, _)| count), clip).and_then(|(low, high)| Some((colour(low)?, colour(high)?)));
     let Some((dark, light)) = ends else { return Ok(own.map(at_least_two_levels)) };
     // Whether a channel follows the line: neither factor that fits its range is above `MAX_FACTOR`.
     const MAX_FACTOR: f32 = 4.;
     let mut follows = [false; 3];
     let (mut below, mut above) = (1f32, 1f32);
     for (((follows, channel), dark), light) in follows.iter_mut().zip(histograms).zip(dark).zip(light) {
-        let Some((black, white)) = clip_bins(channel).map(|(low, high)| (low as f32, high as f32)) else { continue };
+        let Some((black, white)) = clip_bins_at(channel, clip).map(|(low, high)| (low as f32, high as f32)) else { continue };
         let gap = light - dark;
         if gap <= 0. {
             continue;
@@ -268,6 +278,44 @@ fn dark_light(surface: &Surface, area: Rect, histograms: &[[u64; 256]; 3], ctl: 
     Ok(ends.map(at_least_two_levels))
 }
 
+/// The target colours' default ends, black and white (0..=1): with them [`aim_ends`] changes nothing.
+pub const NO_TARGETS: [f32; 2] = [0., 1.];
+
+/// The input black and white (0..=1) that take the ends an Auto algorithm found in one channel, `black` and `white`,
+/// to the channel's `targets` instead of to black and white (#28046): the shadow target and the highlight target,
+/// 0..=1. The output levels stay 0 and 1, so the targets widen the input levels: the result is the straight line
+/// through "black becomes the shadow target" and "white becomes the highlight target", extended to the output ends.
+/// The inputs are rounded to whole levels, as Levels shows them.
+///
+/// Measured in the reference application on one RGB document with Enhance Per Channel Contrast. Not measured, and
+/// chosen here:
+/// - Where the line leaves 0..=255, the input stops at 0 or 255: the found end comes out darker than a light shadow
+///   target, or lighter than a dark highlight target.
+/// - A highlight target that is not above the shadow target asks for a flat or reversed line, which input levels
+///   can't give. Those are the limit of a line that flattens: 0 and 1, the channel stays as it is.
+/// - Ends that are not a range (`white` not above `black`) are kept as given.
+///
+/// The white stays two levels above the black, as Levels needs. [`NO_TARGETS`] gives back `black` and `white`
+/// unchanged, so a call without target colours keeps today's results.
+pub fn aim_ends((black, white): (f32, f32), targets: [f32; 2]) -> (f32, f32) {
+    if targets == NO_TARGETS {
+        return (black, white);
+    }
+    let [shadow, highlight] = targets.map(|t| if t.is_finite() { t.clamp(0., 1.) } else { 0. });
+    let span = white - black;
+    if !span.is_finite() || span <= 0. {
+        return (black, white);
+    }
+    let gap = highlight - shadow;
+    if gap <= 0. {
+        return (0., 1.);
+    }
+    // Input levels per output level along the line.
+    let run = span / gap;
+    let level = |v: f32| (v * 255.).round().clamp(0., 255.) / 255.;
+    at_least_two_levels((level(black - shadow * run), level(white + (1. - highlight) * run)))
+}
+
 /// Levels keeps the input white two levels above the input black; a narrower range is widened, inside 0..=1.
 fn at_least_two_levels((black, white): (f32, f32)) -> (f32, f32) {
     let white = white.max(black + 2. / 255.).min(1.);
@@ -278,6 +326,12 @@ fn at_least_two_levels((black, white): (f32, f32)) -> (f32, f32) {
 /// Uses the existing 256 display bins, ordinary alpha exclusion, sampled-grid
 /// policy, 0.1% end clipping, and Auto Color median neutralization unchanged.
 pub fn analyze(surface: &Surface, area: Rect, kind: Kind, ctl: &Interrupt<'_>) -> Result<[[f32; 3]; 3], Error> {
+    analyze_clipped(surface, area, kind, [0.001; 2], ctl)
+}
+
+/// [`analyze`] with the shares `clip` (0..=1 of the samples, at the dark and at the light end) left out in place of
+/// 0.1 % at each end (#28045).
+pub fn analyze_clipped(surface: &Surface, area: Rect, kind: Kind, clip: [f64; 2], ctl: &Interrupt<'_>) -> Result<[[f32; 3]; 3], Error> {
     let histogram = histograms(surface, area, ctl)?;
     let mut rows = [[0., 1., 1.]; 3];
     if kind == Kind::Contrast {
@@ -287,13 +341,13 @@ pub fn analyze(surface: &Surface, area: Rect, kind: Kind, ctl: &Interrupt<'_>) -
                 *sum += value;
             }
         }
-        let (black, white) = clip_points(&combined);
+        let (black, white) = clip_points(&combined, clip);
         rows.fill([black, white, 1.]);
     } else if kind == Kind::DarkLight {
-        rows = dark_light(surface, area, &histogram, ctl)?.map(|(black, white)| [black, white, 1.]);
+        rows = dark_light(surface, area, &histogram, clip, ctl)?.map(|(black, white)| [black, white, 1.]);
     } else {
         for (row, channel) in rows.iter_mut().zip(&histogram) {
-            let (black, white) = clip_points(channel);
+            let (black, white) = clip_points(channel, clip);
             *row = [black, white, 1.];
         }
         if kind == Kind::Color {
@@ -372,5 +426,13 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "auto_clip_percent_tests.rs"]
+mod auto_clip_percent_tests;
+
+#[cfg(test)]
 #[path = "auto_dark_light_tests.rs"]
 mod auto_dark_light_tests;
+
+#[cfg(test)]
+#[path = "auto_target_colors_tests.rs"]
+mod auto_target_colors_tests;
