@@ -144,6 +144,24 @@ fn the_alert_names_the_filter_and_the_limits_of_the_field() {
 }
 
 #[test]
+fn median_radius_alert_uses_plain_limits_even_when_rounding_keeps_the_current_value() {
+    let median = "filter.noise.median";
+    for (command, smart) in [(median, false), (median, true), ("layer.newFilterLayer.noise.median", false)] {
+        for (typed, kept) in [("0", 1.0), ("9999", 500.0), ("2.7", 3.0)] {
+            let (mut h, id) = open(command, smart);
+            if typed == "2.7" {
+                set(&mut h, id, "radius", 3);
+            }
+            let radius = h.get_by_role_and_label(Role::SpinButton, "Radius");
+            assert!(radius.accesskit_node().value().unwrap_or_default().contains("px"));
+            type_into(&mut h, "Radius", typed);
+            assert_eq!(alerts(&h), [("Median".to_string(), sentence("An integer", [1, 500]))], "{command} {typed} smart={smart}");
+            assert_eq!(value(&h, id, "radius"), Some(kept));
+        }
+    }
+}
+
+#[test]
 fn reduce_noise_reports_the_edited_range_even_with_several_fields_at_their_limit() {
     for (caption, key, high) in [
         ("Strength", "strength", 10),
