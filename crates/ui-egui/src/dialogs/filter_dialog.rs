@@ -940,6 +940,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 // A typed value rounds to them. Snapped to the step instead, 2.55 went down to 2.5 (#30276).
                 p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS).typed_decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS as usize);
             }
+            if command == "filter.noise.addNoise" && p.key == "amount" {
+                p = p.decimals(2).typed_decimals(2);
+            }
             p = feather_radius_row(command, p);
             if command == "image.rotation.arbitrary" && p.key == "angle" {
                 p = p.decimals(ARBITRARY_ANGLE_DECIMALS);
