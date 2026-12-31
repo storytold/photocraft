@@ -87,6 +87,12 @@ fn conv_row<const N: usize>(src: &[f32], dst: &mut [f32], kernel: &[f32]) {
 }
 
 pub(crate) fn unsharp(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, threshold: f32) -> Vec<f32> {
+    let kernel = crate::blur::measured_kernel(radius);
+    let blurred = conv_sep(src, out, &kernel, &kernel, ctx.alpha);
+    unsharp_from_blur(src, out, ctx, amount, threshold, &blurred)
+}
+
+pub(crate) fn unsharp_gaussian(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, threshold: f32) -> Vec<f32> {
     let kernel = gaussian_kernel(radius);
     let blurred = conv_sep(src, out, &kernel, &kernel, ctx.alpha);
     unsharp_from_blur(src, out, ctx, amount, threshold, &blurred)

@@ -43,6 +43,10 @@ pub(crate) fn unsharp(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f3
     exact::run(src, out, ctx, amount, radius, threshold, &Interrupt::NONE).unwrap_or_default()
 }
 
+pub(crate) fn unsharp_gaussian(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, threshold: f32) -> Vec<f32> {
+    exact::run_gaussian(src, out, ctx, (amount, radius, threshold), &Interrupt::NONE).unwrap_or_default()
+}
+
 pub(crate) fn smart(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32) -> Vec<f32> {
     smart_with(src, out, ctx, amount, radius, reduce_noise, &Interrupt::NONE).unwrap_or_default()
 }
