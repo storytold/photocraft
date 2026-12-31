@@ -4,14 +4,26 @@ use photocraft_doc::Document;
 use photocraft_geom::{Rect, TILE_SIZE};
 
 pub(super) fn area(doc: &Document, radius: f32) -> Rect {
-    window(doc, radius, false)
+    window(doc, radius, Edge::Canvas)
 }
 
 pub(super) fn feather_area(doc: &Document, reach: usize) -> Rect {
-    window(doc, reach as f32, true)
+    window(doc, reach as f32, Edge::Feather)
 }
 
-fn window(doc: &Document, radius: f32, keep_falloff: bool) -> Rect {
+/// Contract with Apply effect at canvas bounds follows an outline crossing the canvas
+/// instead of treating the crossing itself as an edge (#26970).
+pub(super) fn contract_area(doc: &Document, radius: f32) -> Rect {
+    window(doc, radius, Edge::Contract)
+}
+
+enum Edge {
+    Canvas,
+    Feather,
+    Contract,
+}
+
+fn window(doc: &Document, radius: f32, edge: Edge) -> Rect {
     let canvas = doc.bounds();
     let Some(selection) = doc.selection.as_ref() else { return Rect::EMPTY };
     // content_bounds describes differences from the default. A nonzero default means
@@ -34,7 +46,11 @@ fn window(doc: &Document, radius: f32, keep_falloff: bool) -> Rect {
     let halo = (radius.ceil() as i32).saturating_add(1);
     // An edge that crosses the canvas must blur from the real selection boundary.
     // Keep a zero rim so the kernel sees the same padding on every side.
-    if keep_falloff { bounds.inflate(halo) } else { visible.inflate(halo).intersect(&canvas) }
+    if matches!(edge, Edge::Feather) || (matches!(edge, Edge::Contract) && bounds != visible) {
+        bounds.inflate(halo)
+    } else {
+        visible.inflate(halo).intersect(&canvas)
+    }
 }
 
 /// An interior selection used to blur without padding. When the canvas is shorter
