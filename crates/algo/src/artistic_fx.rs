@@ -809,7 +809,7 @@ pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) 
 
 /// Whether one gallery filter needs the whole image at once (Cutout traces it; Ink Outlines
 /// takes its black and white points from the whole layer's tone shares).
-fn is_global_filter(filter: F) -> bool {
+pub(crate) fn is_global_filter(filter: F) -> bool {
     matches!(filter, F::Cutout | F::InkOutlines)
 }
 
@@ -1310,8 +1310,11 @@ fn apply_ink_tone_stretch(pixels: &mut [Px], black: f32, white: f32) {
         } else {
             1.0
         };
-        let scale = new_v / v;
-        *p = [clamp01(p[0] * scale), clamp01(p[1] * scale), clamp01(p[2] * scale)];
+        if new_v <= 0.0 {
+            *p = [0.0, 0.0, 0.0];
+            continue;
+        }
+        *p = [clamp01((p[0] / v) * new_v), clamp01((p[1] / v) * new_v), clamp01((p[2] / v) * new_v)];
     }
 }
 

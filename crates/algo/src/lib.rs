@@ -1448,7 +1448,7 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
     let base = area.size().area().saturating_mul(floats).min(RESULT_BUDGET as u64).saturating_mul(3);
     let windows = match params.halo_for(bounds) {
         Halo::Bounds => {
-            base.saturating_add(global_source_bytes(params, area, bounds, channels)).saturating_add(gallery_cutout_bytes(params, area, bounds, tile, threads))
+            base.saturating_add(global_source_bytes(params, area, bounds, channels)).saturating_add(gallery_global_bytes(params, area, bounds, tile, threads))
         }
         Halo::Radius(r) => {
             // Field Blur runs in row bands of one window each (gallery::Bands).
@@ -1511,16 +1511,19 @@ fn gallery_glass_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u6
     }
 }
 
-/// What a Filter Gallery stack with a Cutout works in beside its whole-image source (see
-/// [`artistic_fx::Prepared`]): first the effects up to the last Cutout run over that whole image,
-/// then each worker runs the effects after it over its own window. The two never overlap, so the
-/// larger one counts. A phase with no effects to run charges nothing.
-fn gallery_cutout_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u64, threads: u64) -> u64 {
+/// What a Filter Gallery stack with a global filter (Cutout or Ink Outlines) works in beside its
+/// whole-image source (see [`artistic_fx::Prepared`]): first the effects up to the last global
+/// filter run over that whole image, then each worker runs the effects after it over its own
+/// window. The two never overlap, so the larger one counts. A phase with no effects to run charges
+/// nothing (a leading Cutout only traces its source, whereas Ink Outlines runs on the whole image
+/// even at index zero).
+fn gallery_global_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u64, threads: u64) -> u64 {
     let FilterParams::FilterGallery { effects } = params else { return 0 };
-    let Some(last) = effects.iter().rposition(|e| e.filter == GalleryFilter::Cutout) else { return 0 };
+    let Some(last) = effects.iter().rposition(|e| artistic_fx::is_global_filter(e.filter)) else { return 0 };
     let per_pixel = (gallery_working_samples(params) as u64).saturating_mul(4);
     let image = bounds.union(&area).size().area();
-    let before = if last == 0 { 0 } else { image.saturating_mul(per_pixel) };
+    let is_cutout = effects.get(last).is_some_and(|e| e.filter == GalleryFilter::Cutout);
+    let before = if last == 0 && is_cutout { 0 } else { image.saturating_mul(per_pixel) };
     let rest = effects.get(last.saturating_add(1)..).unwrap_or_default();
     let after = if rest.is_empty() {
         0

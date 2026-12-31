@@ -4,7 +4,7 @@ use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
-use crate::{FilterParams, GalleryEffect, GalleryFilter, apply_tiled};
+use crate::{FilterParams, GalleryEffect, GalleryFilter, apply_tiled, working_bytes};
 
 /// The 256×256 RGB 8-bit reference test image from #28554:
 /// - rows 0..64: gray ramp (column x has value x)
@@ -300,4 +300,48 @@ fn alpha_unchanged_and_grayscale_supported() {
     for (i, (g_in, g_out)) in gray_data.as_chunks::<2>().0.iter().zip(gray_out_all.as_chunks::<2>().0).enumerate() {
         assert!((g_in[1] - g_out[1]).abs() < 1e-6, "Grayscale alpha changed at pixel {i}: {} -> {}", g_in[1], g_out[1]);
     }
+}
+
+#[test]
+fn tiny_finite_f32_single_tone_preserves_proportions_without_nan() {
+    let b = Rect::new(0, 0, 32, 32);
+    for tone in [[1e-40_f32, 5e-41_f32, 0.0], [1e-30_f32, 5e-31_f32, 0.0]] {
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+        s.fill_rect(b, &[tone[0], tone[1], tone[2], 1.0]);
+        let out = run_ink(&s, b, b, GalleryEffect::new(GalleryFilter::InkOutlines), 32);
+        let px = out.read_region(b);
+        assert!(px.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)), "tiny single-tone {tone:?} produced invalid sample");
+        let got = mean_rgb(&out, b);
+        assert!(patch_diff(got, [1.0, 0.5, 0.0]) < 1e-3, "tiny single-tone {tone:?} expected [1.0, 0.5, 0.0], got {got:?}");
+    }
+}
+
+#[test]
+fn working_bytes_charges_ink_outlines_preparation_and_trailing_tiles() {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().expect("thread pool");
+    let canvas = Rect::new(0, 0, 4096, 4096);
+    let area = canvas.size().area();
+    let ink = GalleryEffect::new(GalleryFilter::InkOutlines);
+    let glow = GalleryEffect::new(GalleryFilter::DiffuseGlow);
+    let cutout = GalleryEffect::new(GalleryFilter::Cutout);
+    let stack = |effects: &[&GalleryEffect]| FilterParams::FilterGallery { effects: effects.iter().map(|e| (*e).clone()).collect() };
+    let bytes = |p: &FilterParams| pool.install(|| working_bytes(p, canvas, canvas, 4));
+
+    let lone_cutout = bytes(&stack(&[&cutout]));
+    let lone_ink = bytes(&stack(&[&ink]));
+    let glow_then_ink = bytes(&stack(&[&glow, &ink]));
+    let retained_px = area * 3 * 4;
+    let whole_working = area * 12 * 4;
+
+    // Ink Outlines retains its prepared RGB pixels (3 f32/px) AND runs whole-image working
+    // memory (12 f32/px) even at index 0, unlike a leading Cutout.
+    assert_eq!(lone_ink, lone_cutout + retained_px + whole_working);
+    assert_eq!(glow_then_ink, lone_ink);
+
+    // When trailing tile workers exceed the whole-image preparation phase (512x512 splits into
+    // four 256x256 tiles, each inflated by Diffuse Glow's reach), `after` dominates `before`.
+    let tiled = Rect::new(0, 0, 512, 512);
+    let tiled_ink = pool.install(|| working_bytes(&stack(&[&ink]), tiled, tiled, 4));
+    let tiled_ink_glow = pool.install(|| working_bytes(&stack(&[&ink, &glow]), tiled, tiled, 4));
+    assert!(tiled_ink_glow > tiled_ink, "trailing Diffuse Glow tile workers should increase admission over lone Ink Outlines: {tiled_ink_glow} vs {tiled_ink}");
 }
