@@ -325,6 +325,8 @@ use prefs::pressure_curve_ui;
 pub use services::AgentAutomationFn;
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::AgentToolsService;
+#[cfg(not(target_arch = "wasm32"))]
+pub use services::CONTROL_SERVER_FAILED;
 pub(crate) use services::SAVE_OPTIONS_OPEN;
 #[cfg(test)]
 pub(crate) use services::saved_revision_after_write;
@@ -2048,6 +2050,8 @@ mod red_eye_cursor_tests;
 mod red_eye_options_bar_tests;
 #[cfg(test)]
 mod reduce_noise_tooltips_tests;
+#[cfg(test)]
+mod reduce_noise_whole_numbers_tests;
 
 #[cfg(test)]
 mod clone_stamp_indexed_bar_tests;

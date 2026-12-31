@@ -265,6 +265,9 @@ fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet, ctx: &crate
                 }
             }
             (VarKind::TextReplacement, VarValue::Text(text)) => {
+                if text.is_empty() {
+                    continue; // Keep the current layer. Whitespace alone still replaces its text.
+                }
                 let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
                 if let Some(l) = doc.layer_mut(def.layer)
                     && let LayerContent::Text(t) = &mut l.content
@@ -1321,6 +1324,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod edit_history_tests;
+#[cfg(test)]
+mod empty_text_value_tests;
 #[cfg(test)]
 mod export_file_name_chars_tests;
 #[cfg(test)]
