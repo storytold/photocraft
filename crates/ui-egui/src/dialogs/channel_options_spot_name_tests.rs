@@ -139,3 +139,21 @@ fn a_typed_name_equal_to_the_offered_one_is_kept() {
     choose(&mut h, "Masked Areas");
     assert_eq!(name_shown(&h), "Spot Color 1");
 }
+
+/// The offered spot name, edited and then typed back exactly, is the user's name: switching back keeps it.
+#[test]
+fn the_offered_name_edited_and_typed_back_is_kept() {
+    let mut h = opened_on(0);
+    choose(&mut h, "Spot Color");
+    assert_eq!(name_shown(&h), "Spot Color 1");
+    h.query_all_by_role(Role::TextInput).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Name"))).unwrap().click();
+    h.run_steps(1);
+    for text in ["Spot Color 9", "Spot Color 1"] {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(3);
+        assert_eq!(name_shown(&h), text);
+    }
+    choose(&mut h, "Masked Areas");
+    assert_eq!(name_shown(&h), "Spot Color 1", "the typed name stays");
+}

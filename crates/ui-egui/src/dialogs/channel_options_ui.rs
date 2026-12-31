@@ -180,9 +180,16 @@ fn build(key: &'static str, channel: Value, swap: NameSwap) -> impl for<'b> Fn(&
     // Whether the Name field shows the spot name the swap put there: only that one goes back, not a typed name that
     // happens to be the same.
     let offered_shown = std::cell::Cell::new(false);
+    // The Name field as the previous frame left it: any edit after the offer makes the name the user's, even one that
+    // ends on the offered text again.
+    let last_name = std::cell::RefCell::new(None::<String>);
     move |f: &mut DialogFields| {
         let kind = kind_of(key, &channel);
         let spot = f.text("indicates") == Some("spot");
+        let name = f.text("name").map(str::to_owned);
+        if *last_name.borrow() != name {
+            offered_shown.set(false);
+        }
         if was_spot.replace(spot) != spot
             && let Some((own, offered)) = &swap
         {
@@ -197,6 +204,7 @@ fn build(key: &'static str, channel: Value, swap: NameSwap) -> impl for<'b> Fn(&
                 f.set("name", FieldValue::Text(own.clone()));
             }
         }
+        last_name.replace(f.text("name").map(str::to_owned));
         // Bound to the opening values: on its own the form draws the rows' defaults, and OK sends those (#27469).
         ParamDialog::new(key, title(kind), rows(kind, spot)).values(Bind::bound(f))
     }
