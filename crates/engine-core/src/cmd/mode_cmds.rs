@@ -1280,46 +1280,11 @@ pub fn duotone_display_layer(d: &Duotone) -> Layer {
     Layer::new("Duotone", LayerContent::Adjustment(d.display_adjustment()))
 }
 
-/// Whether any visible layer in `layers` (or inside a group) composites differently in RGB mode
-/// than in a gray/Duotone mode (`Transfer::for_document`, Blend If, excluded channels, patterns).
-fn has_gray_mode_layers(layers: &[Layer]) -> bool {
-    let is_pattern = |fill: &photocraft_doc::Fill| matches!(fill, photocraft_doc::Fill::Pattern { .. });
-    layers.iter().any(|l| {
-        if !l.visible {
-            return false;
-        }
-        let pattern_content = match &l.content {
-            LayerContent::Fill(fill) => is_pattern(fill),
-            LayerContent::Shape(s) => s.fill.as_ref().is_some_and(is_pattern) || s.stroke.as_ref().is_some_and(|st| is_pattern(&st.paint)),
-            _ => false,
-        };
-        matches!(l.content, LayerContent::Adjustment(_))
-            || pattern_content
-            || l.excluded_channels != 0
-            || !l.blend_if.is_default()
-            || (l.effects.enabled && l.effects.items.iter().any(|e| matches!(e, photocraft_doc::Effect::PatternOverlay { .. })))
-            || l.children().is_some_and(has_gray_mode_layers)
-    })
-}
-
 /// A copy of `doc` that displays like the printed result (Duotone inks), or None when the
 /// document displays as stored.
-///
-/// The ink colours are sRGB, so the copy is tagged as sRGB rather than left in Duotone mode
-/// (whose gray composite profile would desaturate non-sRGB monitor transforms) or untagged RGB
-/// (which would be read in Color Settings' RGB working space) (#29004). Any adjustment or other
-/// gray-mode-sensitive layers under the inks are flattened in Duotone mode first so they keep
-/// calculating with the gray transfer.
 pub fn display_document(doc: &Document) -> Option<Document> {
     let d = doc.duotone.as_ref().filter(|_| doc.mode == ColorMode::Duotone)?;
     let mut out = doc.clone();
-    if has_gray_mode_layers(&doc.layers) {
-        let flat = photocraft_compose::flatten_to_surface(doc, PixelFormat::new(ColorMode::Grayscale, SampleType::F32, true), None);
-        out.layers.clear();
-        out.layers.push(Layer::new("Duotone", LayerContent::Raster(flat)));
-    }
-    out.mode = ColorMode::Rgb;
-    out.icc_profile = Some(craft_cms::Builtin::Srgb.profile().to_bytes());
     out.layers.push(duotone_display_layer(d));
     Some(out)
 }
