@@ -8,7 +8,7 @@ use photocraft_raster::Surface;
 
 use crate::image::Image;
 use crate::stylize2::wind;
-use crate::{Ctx, FilterParams, WindMethod, apply, apply_tiled};
+use crate::{Ctx, FilterParams, WindMethod, apply_in, apply_tiled};
 
 fn wind_surface(w: u32, h: u32, x_bright: i32, bright_width: i32, fg: f32, bg: f32) -> Surface {
     let r = Rect::new(0, 0, w as i32, h as i32);
@@ -22,7 +22,7 @@ fn row_streak_lengths(s: &Surface, start_x: i32, bg: f32) -> Vec<usize> {
     let r = s.content_bounds();
     let w = r.width() as usize;
     let h = r.height() as usize;
-    let out = apply(s, &FilterParams::Wind { method: WindMethod::Wind, from_right: false, seed: 7 }, r, r, None);
+    let out = apply_in(s, &FilterParams::Wind { method: WindMethod::Wind, from_right: false, seed: 7 }, r, r, None, r);
     let px = out.read_region(r);
     let mut lengths = Vec::with_capacity(h);
     for y in 0..h {
@@ -84,7 +84,7 @@ fn wind_streaks_do_not_depend_on_image_width_or_tile_splits() {
     let s = wind_surface(96, 32, 20, 5, 1.0, 0.0);
     let area = s.content_bounds();
     let params = FilterParams::Wind { method: WindMethod::Wind, from_right: false, seed: 7 };
-    let expected: Vec<u32> = apply(&s, &params, area, area, None).read_region(area).into_iter().map(f32::to_bits).collect();
+    let expected: Vec<u32> = apply_in(&s, &params, area, area, None, area).read_region(area).into_iter().map(f32::to_bits).collect();
     for tile in [7, 17, 64] {
         let got: Vec<u32> = apply_tiled(&s, &params, area, area, None, tile, Some(area)).read_region(area).into_iter().map(f32::to_bits).collect();
         assert_eq!(got, expected, "tile {tile} changed pixels");
