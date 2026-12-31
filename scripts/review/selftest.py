@@ -335,6 +335,9 @@ check("repeated lookups do not take the room of a finding's search when it is se
 check("nor of a search only the first closing call asked for", len(got) == 3 and answered(got[2], BROAD) and not answered(got[2], OLD))
 got = crowded(OLD, {"from": [], "need": [BROAD]}, {})
 check("nor, in the first closing call, of a search the settling call asked for", answered(got[1], BROAD) and not answered(got[1], OLD))
+got = crowded(OLD, {"verdict": "refuted", "need": [OLD]}, {"paths": [BROAD]})
+check("the appeal receives the code of the dismissed finding even when settling left out a lookup",
+      len(got) > 1 and got[1].startswith(rp.APPEAL) and answered(got[1], OLD) and not answered(got[1], BROAD))
 
 report_out = os.path.join(d, "o10")
 report_file = os.path.join(report_out, "result.md")

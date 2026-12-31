@@ -17,7 +17,7 @@ fields they write, the craft-libs diff when the pin moves, past findings on thes
 (AGENTS.md, as `main` has it). That pack is the cached first part of each question; the system prompt holds only our own words, so text
 of the change never stands there. Calls without tools review the pack, with `Altered` for the guarantees the change takes away
 and `Joins` for what it plugs into. `More` and `Joined` judge the code fetched for them. Settling, `Appeal` and the closing calls
-can read that code again, in what their lookup budgets leave after the findings' requests not answered before.
+can read that code again, in what their lookup budgets leave after the findings' own requests, whether answered before or not.
 
 Reads the repo and GitHub; writes into <out>, and into .git what review.py says. Sends the changed code, the PR text and its issues to the
 model behind the `claude` command, on your account.
@@ -1652,11 +1652,11 @@ def decide(ch, out, effort, model, found, cost, settle=True, lookups=None):
         return [q for name in dict.fromkeys(f["pass"] for f in source) for q in lookups.get(name, ())]
 
     def gather(needs, rows, cap, had):
-        """The code for one call, and the requests it answers. What is not in `had`, the requests answered before, comes first: the
-        findings' `needs`, then the lookups behind `rows`. Repeated code, in the same order, gets the room that is left."""
+        """The code for one call, and the requests it answers, in this order: the findings' `needs` not in `had` (the requests answered
+        before), their repeated `needs`, the lookups behind `rows` not in `had`, then the repeated lookups. Each later group gets the room that is left."""
         needs, more = ([q.strip().strip("`") for q in qs] for qs in (needs, earlier(rows)))
         got = set()
-        text = fetch(ch, [q for q in needs if q not in had], cap, got, ([q for q in more if q not in had], needs, more))
+        text = fetch(ch, [q for q in needs if q not in had], cap, got, (needs, [q for q in more if q not in had], more))
         return text, got
 
     had = set()  # the requests answered so far; before the second closing call, only those the first one answered
