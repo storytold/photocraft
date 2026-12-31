@@ -222,6 +222,11 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         // A recorded step opens on its own values, so Reset gives them back, and the Shape menu offers
         // the step's library shape (#31907, #31918). The menu item passes no values and opens the ordinary dialog.
         crate::filter_dialog::open_smart_edit(app, command, recorded, Value::Null)
+    } else if command == crate::filter_dialog::TREE_FILTER
+        && let Some(recorded) = values.as_object().filter(|recorded| !recorded.is_empty())
+    {
+        // A recorded Tree step opens on its own values so an omitted `leavesType` stays omitted until chosen (#32279).
+        crate::filter_dialog::open_recorded_tree(app, recorded)
     } else if crate::filter_dialog::has_dialog(command) || crate::adjust_dialog::has_dialog(command) {
         crate::dialogs::open_command_dialog(app, command, &label_of(command))
     } else if command == "layer.frame.convert" {
@@ -261,6 +266,15 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         && let Some(object) = values.as_object_mut().filter(|object| crate::filter_dialog::rows::holds_library_shape(object))
     {
         object.remove("shape");
+    }
+    // The Leaves Type choice takes option ids ("3"), while the command also accepts whole numbers (3, 3.0).
+    if id == crate::filter_dialog::TREE_FILTER
+        && let Some(object) = values.as_object_mut()
+        && let Some(n) = object.get("leavesType").and_then(|value| {
+            value.as_i64().or_else(|| value.as_f64().filter(|n| n.fract() == 0.0 && (i64::MIN as f64..i64::MAX as f64).contains(n)).map(|n| n as i64))
+        })
+    {
+        object.insert("leavesType".into(), Value::String(n.to_string()));
     }
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;

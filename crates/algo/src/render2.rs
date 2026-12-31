@@ -1232,7 +1232,9 @@ impl TreeCtx<'_> {
         let ang = dir + r.sym() * 1.2;
         let k = self.light_at(p);
         let col = self.leaf;
+        // Palms, needles and blossoms are not measured for custom leaf shapes and keep today's renderers (#32279).
         if !self.spec.default_leaves
+            && !matches!(self.kind.leaf, Leaf::Needle | Leaf::Blossom | Leaf::Frond)
             && let Some(leaves_type) = self.spec.leaves_type
         {
             let order = k + self.rng.f() * 0.05;

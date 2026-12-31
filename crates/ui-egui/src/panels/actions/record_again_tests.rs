@@ -440,3 +440,54 @@ fn record_again_pattern_fill_replaces_the_step_and_keeps_its_layer_properties() 
     );
     assert_eq!(step.params["opacity"].as_f64(), Some(0.5));
 }
+
+#[test]
+fn record_again_tree_preserves_omitted_and_numeric_leaves_type() {
+    // 1. An existing Tree step that omits `leavesType` keeps it omitted when confirmed unchanged
+    //    (even after another Tree dialog remembered a different choice) or when editing another field.
+    let mut h = harness(crate::filter_dialog::TREE_FILTER, json!({"baseTreeType": 2, "defaultLeaves": false, "leavesColor": "#cc4411"}));
+    let fresh = crate::filter_dialog::open(h.state_mut(), crate::filter_dialog::TREE_FILTER).unwrap();
+    h.run_steps(3);
+    assert_eq!(set_field(&mut h, fresh, "defaultLeaves", json!(false))["ok"], true);
+    assert_eq!(set_field(&mut h, fresh, "leavesType", json!("7"))["ok"], true);
+    confirm(&mut h, fresh).unwrap();
+
+    let id = open(&mut h);
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert!(step.params.get("leavesType").is_none(), "confirming unchanged must preserve omitted leavesType: {}", step.params);
+    assert_eq!(step.params["defaultLeaves"], json!(false));
+
+    let id = open(&mut h);
+    assert_eq!(set_field(&mut h, id, "lightDirection", json!(4))["ok"], true);
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert!(step.params.get("leavesType").is_none(), "editing an unrelated field must preserve omitted leavesType: {}", step.params);
+    assert_eq!(step.params["lightDirection"].as_f64(), Some(4.0));
+
+    // Explicitly selecting a leaf shape (including shape "1") records it on confirmation.
+    let id = open(&mut h);
+    assert_eq!(set_field(&mut h, id, "leavesType", json!("1"))["ok"], true);
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert_eq!(step.params["leavesType"], json!("1"));
+
+    // 2. Recorded integer (3) and whole-number float (3.0) values both reopen and confirm as "3".
+    for recorded in [json!(3), json!(3.0)] {
+        let mut h = harness(crate::filter_dialog::TREE_FILTER, json!({"baseTreeType": 1, "defaultLeaves": false, "leavesType": recorded}));
+        let id = open(&mut h);
+        let shown =
+            h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id).and_then(|d| d.fields).and_then(|f| f.get("leavesType").cloned());
+        assert_eq!(shown, Some(json!("3")), "recorded {recorded} should reopen as \"3\"");
+        confirm(&mut h, id).unwrap();
+        let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+        assert_eq!(step.params["leavesType"], json!("3"), "recorded {recorded} should confirm as \"3\"");
+    }
+
+    // 3. A non-whole float is not coerced into a shape id.
+    let mut h = harness(crate::filter_dialog::TREE_FILTER, json!({"baseTreeType": 1, "defaultLeaves": false, "leavesType": 3.5}));
+    let id = open(&mut h);
+    let shown = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id).and_then(|d| d.fields).and_then(|f| f.get("leavesType").cloned());
+    assert_eq!(shown, Some(json!("1")), "non-whole float leavesType must not be coerced to \"3\"");
+    cancel(&mut h, id);
+}

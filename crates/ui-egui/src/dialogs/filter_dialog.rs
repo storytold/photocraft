@@ -53,6 +53,7 @@ const MOTION_BLUR: &str = "filter.blur.motionBlur";
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
 pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
 const COLOR_HALFTONE_CHANNELS: [&str; 4] = ["channel1", "channel2", "channel3", "channel4"];
+pub(crate) const TREE_FILTER: &str = "filter.render.tree";
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -770,7 +771,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     }
 
     fn tree_leaves_type_row(command: &str, p: Param) -> Param {
-        if command == "filter.render.tree" && p.key == "leavesType" {
+        if command == TREE_FILTER && p.key == "leavesType" {
             p.enabled_when("defaultLeaves", false).lists_every_option().option_pictures(craft::ui::list::ThumbAspect::SQUARE, paint_tree_leaf_option)
         } else {
             p
@@ -1270,7 +1271,7 @@ pub(crate) fn field_for(param: &Param, value: &Value) -> Option<FieldValue> {
         ParamKind::Int { .. } => FieldValue::Int(value.as_i64()?),
         ParamKind::Range { .. } | ParamKind::Number { .. } | ParamKind::Angle { .. } | ParamKind::OptionalNumber { .. } => FieldValue::Number(value.as_f64()?),
         ParamKind::Choice { .. } | ParamKind::Radio { .. } | ParamKind::Text { .. } | ParamKind::Pattern { .. } => {
-            FieldValue::Text(value.as_str().map(str::to_owned).or_else(|| value.as_i64().map(|i| i.to_string()))?)
+            FieldValue::Text(value.as_str().map(str::to_owned).or_else(|| grid_cell(value).map(|i| i.to_string()))?)
         }
         ParamKind::Grid { .. } => FieldValue::Grid(value.as_array()?.iter().map(grid_cell).collect::<Option<Vec<_>>>()?),
         ParamKind::Point { .. } => {
@@ -2071,6 +2072,16 @@ pub(crate) fn open_recorded_warp_text(app: &mut PhotocraftApp, params: &Value) -
     open_as(app, "type.warpText", previews("type.warpText"), None, Some(params))
 }
 
+/// Opens Tree for a recorded step, keeping the locked-layer alert and leaving an omitted `leavesType`
+/// unset so preview and confirmation preserve the tree's own leaf shape until a shape is chosen (#32279).
+pub(crate) fn open_recorded_tree(app: &mut PhotocraftApp, recorded: &Map<String, Value>) -> Result<DialogId, String> {
+    if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, TREE_FILTER) {
+        crate::dialogs::alerts::alert(app, message);
+        return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
+    }
+    open_smart_edit(app, TREE_FILTER, recorded, Value::Null)
+}
+
 /// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
 /// `%` of that layer, which the step converts, rather than of the active one (#20578).
 pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
@@ -2446,6 +2457,9 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     }
     if library_shape {
         opening.set("shape", rows::LIBRARY_SHAPE);
+    }
+    if filter_of(command) == TREE_FILTER && recorded.get("leavesType").is_none_or(Value::is_null) {
+        opening.set_mixed("leavesType");
     }
     crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), true);

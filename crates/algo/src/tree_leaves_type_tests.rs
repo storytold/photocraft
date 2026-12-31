@@ -96,3 +96,21 @@ fn bare_trees_stay_bare_and_out_of_range_values_clamp() {
     assert_eq!(zero, first);
     assert_eq!(over, last);
 }
+
+#[test]
+fn needle_blossom_and_palm_trees_keep_existing_renderers_and_custom_color() {
+    let area = Rect::new(0, 0, 160, 160);
+    // Pine (#3, needles), Palm (#4, fronds) and Cherry Blossom (#7, blossoms) are unmeasured (#32279)
+    // and must keep their existing renderers and custom leaves_color when default_leaves is off.
+    for tree_type in [3, 4, 7] {
+        let custom_color = [0.85, 0.2, 0.15, 1.0];
+        let without_type = TreeSpec { base_tree_type: tree_type, default_leaves: false, leaves_color: custom_color, leaves_type: None, ..Default::default() };
+        let baseline = tree(&without_type, area);
+        let default_on = TreeSpec { default_leaves: true, ..without_type.clone() };
+        assert_ne!(baseline, tree(&default_on, area), "tree {tree_type} still applies custom leaves_color when default_leaves is false");
+        for leaves_type in [1, 5, LEAF_TYPES] {
+            let with_type = TreeSpec { leaves_type: Some(leaves_type), ..without_type.clone() };
+            assert_eq!(tree(&with_type, area), baseline, "tree {tree_type} must keep its existing renderer with leaves_type={leaves_type}");
+        }
+    }
+}
