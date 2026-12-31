@@ -894,7 +894,8 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::Fragment => r(4.0),
         FilterParams::Mezzotint { .. } | FilterParams::HsbHsl { .. } | FilterParams::ColorToAlpha { .. } | FilterParams::NtscColors => Halo::Radius(0),
         FilterParams::Diffuse { .. } => r(1.0),
-        FilterParams::Extrude { size, depth, .. } => r(stylize2::extrude_reach(*depth) + size.clamp(2.0, 255.0) * 3.0 + 1.0),
+        FilterParams::Extrude { kind: ExtrudeType::Blocks, .. } => Halo::Bounds,
+        FilterParams::Extrude { size, .. } => r(size.clamp(2.0, 255.0) * 3.0 + 1.0),
         FilterParams::OilPaint { stylization, cleanliness, .. } => r(oil::reach(*stylization, *cleanliness)),
         FilterParams::Tiles { .. } => Halo::Bounds,
         FilterParams::TraceContour { .. } => r(1.0),
@@ -2253,6 +2254,8 @@ mod dust_and_scratches_whole_pixel_tests;
 mod extrude_grid_tests;
 #[cfg(test)]
 mod extrude_level_height_tests;
+#[cfg(test)]
+mod extrude_projection_tests;
 #[cfg(test)]
 mod extrude_pyramid_tests;
 #[cfg(test)]

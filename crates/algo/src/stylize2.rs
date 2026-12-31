@@ -172,9 +172,20 @@ fn pyramid_face_factor(r: Rect, (tx, ty): (f32, f32), (fx, fy): (f32, f32), heig
     best.1
 }
 
-/// Max on-screen displacement of an extruded block's front face, px.
+/// Max shift of an extruded block's front face per pixel from the image centre (`depth / 160`).
 pub(crate) fn extrude_reach(depth: f32) -> f32 {
-    depth.clamp(0.0, 255.0) * 0.25
+    if depth.is_finite() { depth.clamp(0.0, 255.0) / 160.0 } else { 0.0 }
+}
+
+/// Inclusive range of grid cell indices along one axis that can sweep over any pixel centre in
+/// `[p0, p1]`, given the bounds `centre`, grid `origin`, cell size `cs`, and max scale `reach`.
+pub(super) fn extrude_cell_span(p0: f32, p1: f32, centre: f32, origin: i32, cs: i32, reach: f32) -> (i32, i32) {
+    let (p0, p1, c, o, cs_f, inv) = (f64::from(p0), f64::from(p1), f64::from(centre), f64::from(origin), f64::from(cs), 1.0 / (1.0 + f64::from(reach)));
+    let rx_lo = (p0 - cs_f).min(c + (p0 - c - cs_f) * inv);
+    let rx_hi = p1.max(c + (p1 - c) * inv);
+    let lo = (((rx_lo - o) / cs_f).floor() as i32).saturating_sub(1);
+    let hi = (((rx_hi - o) / cs_f).ceil() as i32).saturating_add(1);
+    (lo, hi)
 }
 
 /// How high a cell with this average colour rises with Level-based heights, 0 to 1: in RGB the plain
@@ -211,7 +222,6 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
     let cs = spec.size.clamp(2.0, 255.0).round() as i32;
     let b = ctx.bounds;
     let (bcx, bcy) = ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
-    let half_diag = ((b.width() as f32).hypot(b.height() as f32) / 2.0).max(1.0);
     let reach = extrude_reach(spec.depth);
     let mut res = src.crop(out);
     let (x0, y0) = extrude_grid_origin(b, cs);
@@ -299,12 +309,16 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                 shade(px, &col, factor);
             }
             ExtrudeType::Blocks => {
-                // Candidate blocks: own cell and the neighbours whose front faces can reach here.
-                let k = (reach / cs as f32).ceil() as i32 + 1;
+                // Candidate blocks: cells whose swept faces can reach this pixel.
+                let max_cx = ((i64::from(b.x1) - 1 - i64::from(x0)).div_euclid(i64::from(cs))) as i32;
+                let max_cy = ((i64::from(b.y1) - 1 - i64::from(y0)).div_euclid(i64::from(cs))) as i32;
+                let (cx0, cx1) = extrude_cell_span(fx, fx, bcx, x0, cs, reach);
+                let (cy0, cy1) = extrude_cell_span(fy, fy, bcy, y0, cs, reach);
+                let (cx0, cx1) = (cx0.max(0), cx1.min(max_cx));
+                let (cy0, cy1) = (cy0.max(0), cy1.min(max_cy));
                 let mut best: Option<(f32, i32, i32, u8)> = None; // (height, gx, gy, face: 0 front, 1..4 sides)
-                for dy in -k..=k {
-                    for dx in -k..=k {
-                        let (cx, cy) = (gx + dx, gy + dy);
+                for cy in cy0..=cy1 {
+                    for cx in cx0..=cx1 {
                         let r = cell_rect(cx, cy);
                         if r.x1 <= b.x0 || r.y1 <= b.y0 || r.x0 >= b.x1 || r.y0 >= b.y1 {
                             continue;
@@ -316,11 +330,11 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                         if best.is_some_and(|bb| bb.0 >= h) {
                             continue;
                         }
-                        // Front face offset grows with height and distance from the centre.
-                        let (mx, my) = (r.x0 as f32 + cs as f32 / 2.0, r.y0 as f32 + cs as f32 / 2.0);
-                        let off = reach * h / half_diag;
-                        let (ox, oy) = ((mx - bcx) * off, (my - bcy) * off);
+                        // Front face offset grows with height and distance of the cell's top-left corner from the centre.
                         let half = cs as f32 / 2.0;
+                        let (mx, my) = (r.x0 as f32 + half, r.y0 as f32 + half);
+                        let off = reach * h;
+                        let (ox, oy) = ((r.x0 as f32 - bcx) * off, (r.y0 as f32 - bcy) * off);
                         // Sweep t ∈ [0, 1] from base to front: inside if some t puts the pixel in the square.
                         let interval = |p: f32, m: f32, o: f32| -> Option<(f32, f32)> {
                             // |p − (m + o t)| ≤ half
@@ -351,15 +365,15 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                 }
                 let Some((h, cx, cy, face)) = best else { continue };
                 let r = cell_rect(cx, cy);
-                let (mx, my) = (r.x0 as f32 + cs as f32 / 2.0, r.y0 as f32 + cs as f32 / 2.0);
-                let off = reach * h / half_diag;
+                let off = reach * h;
+                let (ox, oy) = ((r.x0 as f32 - bcx) * off, (r.y0 as f32 - bcy) * off);
                 let col = info(cx, cy).0;
                 if face == 0 {
                     if spec.solid_front {
                         shade(px, &col, 1.0);
                     } else {
                         // Image texture shifted with the face.
-                        let (sx, sy) = ((fx - (mx - bcx) * off).floor() as i32, (fy - (my - bcy) * off).floor() as i32);
+                        let (sx, sy) = ((fx - ox).floor() as i32, (fy - oy).floor() as i32);
                         let (sx, sy) = (sx.clamp(r.x0, r.x1 - 1), sy.clamp(r.y0, r.y1 - 1));
                         for (c, v) in px.iter_mut().enumerate() {
                             *v = src.get(sx, sy, c);
