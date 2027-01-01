@@ -1,6 +1,6 @@
 //! Filter › Other: Custom (5×5 convolution) and HSB/HSL, and the fixed kernel of Filter › Blur › Blur.
 
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_geom::Rect;
 
 use crate::fxutil::{ncol, rgba, set_rgba, xy};
@@ -8,7 +8,8 @@ use crate::image::Image;
 use crate::{Ctx, HsbModel};
 
 /// Custom: `Σ kernel·pixel / scale + offset/255` per colour channel (alpha
-/// kept). Kernels shorter than 25 entries are zero-padded. CMYK samples are
+/// kept). Kernels shorter than 25 entries are zero-padded. A fully transparent
+/// neighbour has no colour, so the centre pixel's colour stands in for it. CMYK samples are
 /// ink, so there it runs on `1 - ink` and a positive offset brightens.
 pub(crate) fn custom(src: &Image, out: Rect, ctx: &Ctx, kernel: &[f32], scale: f32, offset: f32) -> Vec<f32> {
     let n = src.ch;
@@ -24,7 +25,15 @@ pub(crate) fn custom(src: &Image, out: Rect, ctx: &Ctx, kernel: &[f32], scale: f
         for (c, v) in px.iter_mut().enumerate().take(cc) {
             // CMYK: convolve brightness (1 - ink), then back to ink.
             let lum = |v: f32| if sub { 1.0 - v } else { v };
-            let sum: f32 = k.iter().map(|&(dx, dy, w)| lum(src.get(x + dx, y + dy, c)) * w).sum();
+            let sum: f32 = k
+                .iter()
+                .map(|&(dx, dy, w)| {
+                    let (nx, ny) = (x + dx, y + dy);
+                    let empty = ctx.alpha && src.get(nx, ny, cc) <= 0.0;
+                    let (sx, sy) = if empty { (x, y) } else { (nx, ny) };
+                    lum(src.get(sx, sy, c)) * w
+                })
+                .sum();
             *v = lum(sum / s + off);
         }
     }
@@ -163,7 +172,11 @@ fn custom_rgb8(src: &Image, out: Rect, ctx: &Ctx, kernel: &[f32], scale: f32, of
     for (i, px) in res.chunks_exact_mut(src.ch).enumerate() {
         let (x, y) = xy(out, i);
         for (c, v) in px.iter_mut().enumerate().take(ncol(ctx, src.ch)) {
-            let level = |dx: i32, dy: i32| (src.get(x + dx, y + dy, c) * 255.0).round() as i64;
+            let level = |dx: i32, dy: i32| {
+                let empty = ctx.alpha && src.get(x + dx, y + dy, src.ch - 1) <= 0.0;
+                let (sx, sy) = if empty { (x, y) } else { (x + dx, y + dy) };
+                (src.get(sx, sy, c) * 255.0).round() as i64
+            };
             let sum: i64 = cells.iter().map(|&(dx, dy, weight)| weight * level(dx, dy)).sum();
             let divided = ((sum + scale / 2) * factor) >> bits;
             *v = (divided + offset).clamp(0, 255) as f32 / 255.0;
@@ -230,13 +243,14 @@ pub(crate) fn hsl_to_rgb(c: [f32; 3]) -> [f32; 3] {
 
 /// HSB/HSL: reinterprets the three colour channels — encodes RGB as
 /// H, S, B/L in the R, G, B channels, or decodes such channels back to RGB.
-pub(crate) fn hsb_hsl(src: &Image, out: Rect, ctx: &Ctx, input: HsbModel, output: HsbModel) -> Vec<f32> {
+pub(crate) fn hsb_hsl(src: &Image, out: Rect, ctx: &Ctx, input: HsbModel, output: HsbModel, sample: SampleType) -> Vec<f32> {
     let n = src.ch;
     let mut res = src.crop(out);
     if input == output {
         return res;
     }
     let native = ctx.mode == ColorMode::Rgb;
+    let byte_hue = native && input == HsbModel::Rgb && sample == SampleType::U8;
     for px in res.chunks_exact_mut(n) {
         let c4 = if native { [px[0], px[1], px[2], 1.0] } else { rgba(ctx, px) };
         let c = [c4[0].clamp(0.0, 1.0), c4[1].clamp(0.0, 1.0), c4[2].clamp(0.0, 1.0)];
@@ -245,11 +259,15 @@ pub(crate) fn hsb_hsl(src: &Image, out: Rect, ctx: &Ctx, input: HsbModel, output
             HsbModel::Hsb => hsb_to_rgb(c),
             HsbModel::Hsl => hsl_to_rgb(c),
         };
-        let o = match output {
+        let mut o = match output {
             HsbModel::Rgb => rgb,
             HsbModel::Hsb => rgb_to_hsb(rgb),
             HsbModel::Hsl => rgb_to_hsl(rgb),
         };
+        if byte_hue {
+            // Hue is cyclic: a full turn is 256 steps and wraps to red (#30236).
+            o[0] = (o[0] * 256.0).round().rem_euclid(256.0) / 255.0;
+        }
         if native {
             px[..3].copy_from_slice(&o);
         } else {

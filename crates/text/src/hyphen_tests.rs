@@ -8,7 +8,7 @@ use crate::{TextEngine, TextLayout};
 
 /// The hyphenation data is embedded from craft-i18n (`CRAFT_I18N_DIR`), as CI and releases build;
 /// without it there are no hyphenation points to test.
-fn has_hyphenation_data() -> bool {
+pub(crate) fn has_hyphenation_data() -> bool {
     let found = !craft::proof::hyphen::hyphen_points_in("hyphenation", &Default::default(), craft::proof::ProofLang::En).is_empty();
     if !found {
         eprintln!("skipped: built without craft-i18n's hyphenation data (set CRAFT_I18N_DIR)");
@@ -21,7 +21,11 @@ fn layer(text: &str, language: Option<&str>, shape: TextShape, hyphenate: bool) 
     TextLayer {
         text: text.into(),
         runs: vec![TextRun { len: text.len(), style }],
-        paragraphs: vec![ParagraphRun { len: text.len(), style: ParagraphStyle { hyphenate, ..Default::default() } }],
+        // Limits that let short words and small gaps hyphenate: these tests are about the hyphens.
+        paragraphs: vec![ParagraphRun {
+            len: text.len(),
+            style: ParagraphStyle { hyphenate, hyphenate_word_size: 4, hyphenation_zone: 0.0, ..Default::default() },
+        }],
         shape,
         ..Default::default()
     }
@@ -431,7 +435,7 @@ fn a_stretched_line_end_hyphen_stays_with_its_letter() {
 
 /// A font that joins the letters `a` and `b` into one glyph, as Inter would with an "ff" ligature
 /// of its own: Inter with its substitutions replaced by one `liga` lookup.
-fn ligature_font(a: char, b: char) -> Vec<u8> {
+pub(crate) fn ligature_font(a: char, b: char) -> Vec<u8> {
     use skrifa::MetadataProvider;
     let mut bytes = crate::fonts::INTER_REGULAR.to_vec();
     // The joined glyph is the one of "m": wider than either letter.

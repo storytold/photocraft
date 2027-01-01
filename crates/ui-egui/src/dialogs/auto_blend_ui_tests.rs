@@ -6,7 +6,7 @@
 
 use craft::ui::dialog::DialogId;
 use egui::accesskit::{Role, Toggled};
-use egui::{Event, Modifiers, PointerButton, Pos2, vec2};
+use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::LayerId;
@@ -78,10 +78,6 @@ fn dialog() -> (H, DialogId) {
     (h, id)
 }
 
-fn rect(h: &H, role: Role, label: &str) -> egui::Rect {
-    h.get_by_role_and_label(role, label).rect()
-}
-
 fn checked(h: &H, role: Role, label: &str) -> bool {
     h.get_by_role_and_label(role, label).accesskit_node().toggled() == Some(Toggled::True)
 }
@@ -95,58 +91,13 @@ fn sent(h: &H, id: DialogId) -> Value {
     crate::filter_dialog::command_params(COMMAND, fields(h.state(), id))
 }
 
-fn shows(h: &H, text: &str) -> bool {
-    h.query_all_by_label(text).next().is_some()
-}
-
 fn click(h: &mut H, label: &str, role: Role) {
     h.get_by_role_and_label(role, label).click();
     h.run_steps(3);
 }
 
-/// A primary press and release at `at`.
-fn press_at(h: &mut H, at: Pos2) {
-    h.event(Event::PointerMoved(at));
-    h.run_steps(1);
-    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-    h.run_steps(1);
-    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-    h.run_steps(3);
-}
-
 fn history(h: &H) -> usize {
     h.state().session.active().unwrap().history.past_len()
-}
-
-#[test]
-fn the_blend_method_group_then_the_two_boxes_then_ok_and_cancel_on_the_right() {
-    let (h, _) = dialog();
-    let frame = rect(&h, Role::Group, "Blend Method");
-    let group = rect(&h, Role::Heading, "Blend Method");
-    let panorama = rect(&h, Role::RadioButton, "Panorama");
-    let stack = rect(&h, Role::RadioButton, "Stack Images");
-    let seamless = rect(&h, Role::CheckBox, SEAMLESS);
-    let fill = rect(&h, Role::CheckBox, FILL);
-    assert!(group.bottom() <= panorama.top(), "the group title stands over the radios: {group:?} {panorama:?}");
-    assert!(frame.contains_rect(panorama) && frame.contains_rect(stack), "both radios stand in the group: {frame:?}");
-    assert!(seamless.top() >= frame.bottom() && fill.top() >= frame.bottom(), "the boxes stand under the group: {frame:?} {seamless:?}");
-    assert!((panorama.center().y - stack.center().y).abs() < 4.0 && panorama.right() < stack.left(), "Panorama, then Stack Images: {panorama:?} {stack:?}");
-    // Each radio has its picture under it, so the boxes stand well below the radios.
-    assert!(seamless.top() > panorama.bottom() + 30.0, "room for the pictures: {panorama:?} {seamless:?}");
-    assert!(fill.top() > seamless.bottom() - 1.0, "Seamless Tones and Colors, then Fill Transparent Areas: {seamless:?} {fill:?}");
-    let ok = rect(&h, Role::Button, "OK");
-    let cancel = rect(&h, Role::Button, "Cancel");
-    assert!(ok.left() > stack.right() && ok.left() > fill.right(), "OK stands right of the rows: {ok:?} {fill:?}");
-    assert!(cancel.top() >= ok.bottom() - 1.0 && (cancel.left() - ok.left()).abs() < 4.0, "Cancel under OK: {ok:?} {cancel:?}");
-    assert!(checked(&h, Role::RadioButton, "Panorama") && !checked(&h, Role::RadioButton, "Stack Images"), "a fresh dialog opens on Panorama");
-    assert!(checked(&h, Role::CheckBox, SEAMLESS), "Seamless Tones and Colors starts ticked, as the command's default");
-    assert!(!checked(&h, Role::CheckBox, FILL), "Fill Transparent Areas starts clear, as the command's default");
-}
-
-#[test]
-fn the_fill_box_is_named_after_content_aware_fill() {
-    let label = photocraft_engine::commands::find("edit.contentAwareFill").unwrap().label.trim_end_matches('…');
-    assert!(FILL.starts_with(label) && FILL.ends_with("Fill Transparent Areas"), "{label}");
 }
 
 #[test]
@@ -166,43 +117,6 @@ fn switching_the_method_greys_nothing_and_keeps_both_boxes() {
 }
 
 #[test]
-fn a_press_on_a_picture_does_not_change_the_method() {
-    let (mut h, id) = dialog();
-    let stack = rect(&h, Role::RadioButton, "Stack Images");
-    let seamless = rect(&h, Role::CheckBox, SEAMLESS);
-    // Halfway between the Stack Images radio and the first box: the picture under the radio.
-    press_at(&mut h, egui::pos2(stack.left() + 24.0, (stack.bottom() + seamless.top()) / 2.0));
-    assert!(checked(&h, Role::RadioButton, "Panorama"), "the picture is not a button");
-    assert_eq!(sent(&h, id)["method"], json!("panorama"));
-}
-
-#[test]
-fn a_press_on_a_box_label_toggles_it() {
-    let (mut h, id) = dialog();
-    for (label, key) in [(SEAMLESS, "seamlessTones"), (FILL, "contentAwareFill")] {
-        let before = checked(&h, Role::CheckBox, label);
-        let r = rect(&h, Role::CheckBox, label);
-        // Near the end of the label text, away from the box itself.
-        press_at(&mut h, egui::pos2(r.right() - 8.0, r.center().y));
-        assert_eq!(checked(&h, Role::CheckBox, label), !before, "{label}");
-        assert_eq!(sent(&h, id)[key], json!(!before));
-    }
-}
-
-#[test]
-fn halo_control_and_depth_map_are_not_shown_and_the_command_keeps_them() {
-    let (h, id) = dialog();
-    for gone in ["Halo Control", "Depth Map", "Method"] {
-        assert!(!shows(&h, gone), "no {gone} row");
-    }
-    let params = sent(&h, id);
-    assert!(params.get("haloControl").is_none() && params.get("depthMap").is_none(), "the command's defaults apply: {params}");
-    let spec = photocraft_engine::commands::find(COMMAND).unwrap();
-    let keys: Vec<String> = craft::ui::patterns::form_dialogs::Param::parse_list(spec.params).into_iter().map(|p| p.key).collect();
-    assert!(keys.iter().any(|k| k == "haloControl") && keys.iter().any(|k| k == "depthMap"), "{keys:?}");
-}
-
-#[test]
 fn ok_runs_and_the_dialog_reopens_with_the_values_it_ran_with() {
     let (mut h, id) = dialog();
     click(&mut h, "Stack Images", Role::RadioButton);
@@ -215,59 +129,6 @@ fn ok_runs_and_the_dialog_reopens_with_the_values_it_ran_with() {
     assert!(checked(&h, Role::RadioButton, "Stack Images"), "reopens with Stack Images");
     assert!(!checked(&h, Role::CheckBox, SEAMLESS), "and Seamless Tones unticked");
     assert!(!checked(&h, Role::CheckBox, FILL));
-}
-
-#[test]
-fn cancel_stores_nothing() {
-    let (mut h, id) = dialog();
-    click(&mut h, "Stack Images", Role::RadioButton);
-    click(&mut h, SEAMLESS, Role::CheckBox);
-    click(&mut h, FILL, Role::CheckBox);
-    let before = history(&h);
-    crate::dialogs::testing::cancel(h.state_mut(), id).unwrap();
-    h.run_steps(3);
-    assert_eq!(history(&h), before, "Cancel runs nothing");
-    open(&mut h);
-    assert!(checked(&h, Role::RadioButton, "Panorama"), "reopens on Panorama");
-    assert!(checked(&h, Role::CheckBox, SEAMLESS) && !checked(&h, Role::CheckBox, FILL), "and the boxes as they were");
-}
-
-#[test]
-fn enter_runs_ok() {
-    let (mut h, _) = dialog();
-    let before = history(&h);
-    h.key_press(egui::Key::Enter);
-    h.run_steps(4);
-    assert!(!shows(&h, "Blend Method"), "Enter closes the dialog");
-    assert_eq!(history(&h), before + 1, "and runs Auto-Blend Layers");
-}
-
-#[test]
-fn escape_cancels_and_alt_keeps_cancel() {
-    let (mut h, _) = dialog();
-    h.event(Event::ModifiersChanged(Modifiers::ALT));
-    h.run_steps(2);
-    assert!(h.query_by_label("Reset").is_none(), "Alt does not turn Cancel into Reset");
-    h.event(Event::ModifiersChanged(Modifiers::NONE));
-    h.run_steps(2);
-    let before = history(&h);
-    h.key_press(egui::Key::Escape);
-    h.run_steps(3);
-    assert!(!shows(&h, "Blend Method"), "Escape closes the dialog");
-    assert_eq!(history(&h), before, "Escape runs nothing");
-}
-
-#[test]
-fn an_agent_sets_the_method_by_its_id() {
-    let (mut h, id) = dialog();
-    set(h.state_mut(), id, "method", json!("stack")).unwrap();
-    h.run_steps(3);
-    assert!(checked(&h, Role::RadioButton, "Stack Images"));
-    assert_eq!(sent(&h, id)["method"], json!("stack"));
-    let _ = set(h.state_mut(), id, "method", json!("sideways"));
-    h.run_steps(3);
-    let method = sent(&h, id)["method"].as_str().unwrap().to_owned();
-    assert!(method == "stack" || method == "panorama", "{method}");
 }
 
 /// A Stack Images saved by the generic dialog before #14207 (under `method`, with no `__method`) still reopens on

@@ -4,6 +4,7 @@ mod actions_duplicate;
 mod actions_panel_menu;
 mod actions_record_again;
 mod actions_single_history;
+mod adjustment_and_merge_jobs;
 mod affinity;
 mod align_edges;
 mod apply_image_scale_rounding;
@@ -36,6 +37,7 @@ mod atn_stroke_width;
 mod atn_type_path;
 mod atn_v12;
 mod atn_video_frames;
+mod atn_video_layers;
 mod auto_blend_fill_transparent;
 mod auto_blend_layer_kinds;
 mod average_smart;
@@ -54,6 +56,8 @@ mod camera_raw_baseline_pin;
 mod camera_raw_exposure_clamp;
 mod camera_raw_noise_clamp;
 mod canvas_artboard_crop;
+#[path = "../../src/channels_delete_last_channel_tests.rs"]
+mod channels_delete_last_channel_tests;
 #[path = "../../src/channels_multichannel_slot_keys_tests.rs"]
 mod channels_multichannel_slot_keys_tests;
 #[path = "../../src/channels_only_channel_eye_tests.rs"]
@@ -123,6 +127,7 @@ mod jpeg_exif_resolution;
 mod keyboard_shortcut_bulk;
 mod kra;
 mod kys_import;
+mod layer_bounds_clear_pixels;
 mod layer_delete_last;
 mod layer_duplicate_off_canvas;
 mod layer_mask_depth;
@@ -227,6 +232,8 @@ mod pencil_grayscale_foreground;
 mod pencil_indexed_opacity_threshold;
 #[path = "../../src/photo_filter_layer_enabled_modes_tests.rs"]
 mod photo_filter_layer_enabled_modes_tests;
+#[path = "../../src/photo_filter_refusals_tests.rs"]
+mod photo_filter_refusals_tests;
 mod photoshop_oracles;
 mod pixel_lock_edits;
 mod place_steps_measure;

@@ -462,6 +462,12 @@ fn every_displayed_shortcut_runs_its_menu_item() {
     assert!(failures.is_empty(), "{} shortcut failures:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// Whether the menu row of `id` is live now.
+fn menu_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    let rows = crate::menus::menu_rows(app);
+    rows.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(app, id), |i| i.enabled)
+}
+
 /// Press one displayed shortcut of each (route, kind of key, modifiers) from a usual focus position: each
 /// dispatches its command, or the menu shows it disabled and the press reports why; a focused field keeps its typing
 /// keys and a focused component the keys it holds. The other shortcuts of a group take the same path to a different
@@ -474,11 +480,12 @@ fn assert_shortcut_dispatch_at_focus(place: Place) {
     set_dry_run(&h.ctx, true);
     put_focus(&mut h, place);
     let typing = WindowHost::of(&h.ctx).typing();
-    let items = crate::menus::menu_rows(h.state());
     for (id, sc, chord) in representatives(h.state()) {
         // A press the focused component holds (the Layers rows' stacking and visibility keys)
         // is the component's and reaches no app command.
         let held = focus_holds(&h.ctx, chord);
+        // Read before each press: an earlier one may have hidden the layer, which greys its edits.
+        let enabled = menu_enabled(h.state(), &id);
         press(&mut h, &sc);
         let log = take_log(&h.ctx);
         if typing && !chord.has_command() && !chord.is_function_key() {
@@ -488,7 +495,6 @@ fn assert_shortcut_dispatch_at_focus(place: Place) {
             }
             continue;
         }
-        let enabled = items.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(h.state(), &id), |i| i.enabled);
         match log.as_slice() {
             [] if held || typing => {}
             [(bound, Outcome::Ran)] if same(&id, bound) && enabled => {}
@@ -525,13 +531,13 @@ fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(place: Pl
         if !live {
             continue;
         }
-        // Read again for each press: an earlier one may have changed an entry's state, as Hide Layers does for Merge
-        // Down (#27146).
-        let items = crate::menus::menu_rows(h.state());
         let chord = Chord::parse(&sc).unwrap_or_else(|_| panic!("{id}: unparsable {sc}"));
         // A press the focused component holds (the Layers rows' stacking and visibility keys)
         // is the component's and reaches no app command.
         let held = focus_holds(&h.ctx, chord);
+        // Read again for each press: an earlier one may have changed an entry's state, as Hide Layers does for Merge
+        // Down (#27146), and hiding the layer greys its edits.
+        let enabled = menu_enabled(h.state(), &id);
         press(&mut h, &sc);
         let log = take_log(&h.ctx);
         if typing && !chord.has_command() && !chord.is_function_key() {
@@ -541,7 +547,6 @@ fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(place: Pl
             }
             continue;
         }
-        let enabled = items.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(h.state(), &id), |i| i.enabled);
         match log.as_slice() {
             [] if held || typing => {}
             [(bound, Outcome::Ran)] if same(&id, bound) && enabled => {}
@@ -783,7 +788,10 @@ fn content_aware_scale_keeps_locked_background_reason() {
         assert!(st.doc.is_background(st.active_layer.unwrap()));
         assert_eq!(st.revision, revision, "the shortcut must not change the locked document");
 
-        app.session.execute("layer.lockLayers", json!({"pixels": false, "all": false})).unwrap();
+        app.session.execute("layer.setProps", json!({"locks": {"pixels": false, "all": false}})).unwrap();
+        let st = app.session.active().unwrap();
+        let locks = st.doc.layer(st.active_layer.unwrap()).unwrap().locks;
+        assert!(!locks.pixels && !locks.all, "the locks are off");
         super::dispatch(&mut app, &ctx, id);
         assert!(app.ui.status.contains("Layer from Background"), "{}", app.ui.status);
     }
@@ -1005,6 +1013,38 @@ fn delete_key_targets() {
         assert!(h.state().session.active().unwrap().doc.layer(layer).is_some(), "{key}: the layer stays");
         assert_eq!(layer_pixels(&h), before, "{key}: the layer's pixels are untouched");
     }
+}
+
+/// #30489: a layer with Lock All stays, without a history state or a message, also when it is one of several.
+#[test]
+fn delete_key_is_quiet_on_a_lock_all_layer() {
+    let mut h = harness();
+    put_focus(&mut h, Place::Canvas);
+    let s = &mut h.state_mut().session;
+    s.execute("select.deselect", json!({})).unwrap();
+    let paint = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setProps", json!({"locked": true})).unwrap();
+    let background = s.active().unwrap().doc.layers[0].id;
+    for several in [false, true] {
+        if several {
+            h.state_mut().session.execute("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
+        }
+        h.run_steps(2);
+        take_log(&h.ctx);
+        let state = |h: &Harness<'_, Box<PhotocraftApp>>| (names(h), h.state().session.active().unwrap().history.past_len(), h.state().ui.status.clone());
+        let before = state(&h);
+        for key in ["Delete", "Backspace"] {
+            press(&mut h, key);
+            assert_eq!(state(&h), before, "{key}, several {several}");
+            assert!(logged(&h).is_empty() && !h.state().ui.status_error, "{key}, several {several}");
+        }
+    }
+    let s = &mut h.state_mut().session;
+    s.execute("layer.select", json!({"layer": paint.0})).unwrap();
+    s.execute("layer.setProps", json!({"locked": false})).unwrap();
+    h.run_steps(2);
+    press(&mut h, "Delete");
+    assert!(h.state().session.active().unwrap().doc.layer(paint).is_none(), "unlocked, the key deletes it");
 }
 
 /// With a smart object's filter mask targeted, Delete fills it from a selection; with no selection the layer goes.
@@ -1460,6 +1500,10 @@ fn legacy_channel_keys_follow_cmyk_lab_and_grayscale() {
         let pressed: Vec<&str> = keys.iter().map(|(key, _)| *key).collect();
         let fired = legacy_channel_fired(true, mode, json!({}), &pressed);
         for ((key, want), log) in keys.iter().zip(&fired) {
+            // A Mac keeps ⌘` for itself (`legacy_channel_keys_mac_tests`).
+            if cfg!(target_os = "macos") && *key == "Cmd+`" {
+                continue;
+            }
             assert_eq!(log, &[want.to_string()], "{mode} {key} with the box on");
         }
     }
@@ -1525,6 +1569,14 @@ fn legacy_channel_keys_do_not_restore_a_shortcut_the_user_removed() {
     assert_eq!(fired[1], ["channel.target.slot4"], "the other legacy keys still apply");
 }
 
+/// #32326: a key saved for the removed Language Options composer row holds no chord, so the legacy table takes it.
+#[test]
+fn legacy_channel_keys_take_a_key_saved_for_a_removed_command() {
+    let set = json!({"type.languageOptions.middleEasternAndSouthAsianComposer": "Cmd+1"});
+    let fired = legacy_channel_fired(true, "rgb", set, &["Cmd+1"]);
+    assert_eq!(fired[0], ["channel.target.slot3"]);
+}
+
 /// #27554: the default ⌥⌘3…⌥⌘9 keys of the channel load commands give way to a chord the user assigned to another
 /// command (kept as a clash by `removeConflicts: false`, or saved before the defaults existed); the load commands keep
 /// their other digits, and a key the user gave a load command is its own.
@@ -1540,6 +1592,83 @@ fn the_channel_load_keys_give_way_to_a_chord_the_user_assigned_elsewhere() {
     // Hide Sampling Area is a key of its workspace only.
     let fired = legacy_channel_fired(false, "rgb", json!({"fill.hide_tint": "Cmd+Alt+3"}), &["Cmd+Alt+3"]);
     assert_eq!(fired[0], ["channel.load.slot3"], "a workspace's key takes nothing away");
+}
+
+/// #31075: File New's further key, ⌥⌘N, gives way to a chord the user saved for File Open, as a main or a further key,
+/// although New comes first in the catalog. New keeps ⌘N, and a list the user saved for New is its own.
+#[test]
+fn the_file_new_alternate_gives_way_to_a_chord_the_user_assigned_to_file_open() {
+    let fired = |main: &[(&str, &str)], further: &[(&str, &str)], keys: &[&str]| {
+        let mut session = photocraft_engine::Session::new();
+        session.prefs.edit(|prefs| {
+            for (id, key) in main {
+                prefs.shortcuts.insert((*id).into(), (*key).into());
+            }
+            for (id, key) in further {
+                prefs.alternate_shortcuts.insert((*id).into(), vec![(*key).into()]);
+            }
+        });
+        let mut h = app_harness(PhotocraftApp::new(session, services()));
+        put_focus(&mut h, Place::Canvas);
+        set_dry_run(&h.ctx, true);
+        keys.iter()
+            .map(|key| {
+                press(&mut h, key);
+                logged(&h)
+            })
+            .collect::<Vec<_>>()
+    };
+    let main = fired(&[("file.open", "Cmd+Alt+N")], &[], &["Cmd+Alt+N", "Cmd+N"]);
+    assert_eq!(main[0], ["file.open"], "the user's main key runs File Open");
+    assert_eq!(main[1], ["file.new"], "New keeps its own key");
+    let further = fired(&[], &[("file.open", "Cmd+Alt+N")], &["Cmd+Alt+N"]);
+    assert_eq!(further[0], ["file.open"], "the user's further key runs File Open");
+    let own = fired(&[("file.open", "Cmd+Alt+N")], &[("file.new", "Cmd+Alt+N")], &["Cmd+Alt+N"]);
+    assert_eq!(own[0], ["file.new"], "a list the user saved for New is kept");
+    let default = fired(&[], &[], &["Cmd+Alt+N"]);
+    assert_eq!(default[0], ["file.new"], "with nothing assigned the alternate stays");
+    let own_main = fired(&[("file.new", "Alt+Cmd+N"), ("file.open", "Cmd+Alt+N")], &[], &["Cmd+Alt+N"]);
+    assert_eq!(own_main[0], ["file.new"], "New keeps a saved main key with a different spelling");
+    let cleared_main = fired(&[("file.new", ""), ("file.open", "Cmd+Alt+N")], &[], &["Cmd+Alt+N", "Cmd+N"]);
+    assert_eq!(cleared_main[0], ["file.open"], "the remaining default alternate gives way");
+    assert!(cleared_main[1].is_empty(), "the cleared primary key stays cleared");
+    // A spaced spelling binds nothing to File Open, so New has nothing to give way to.
+    let unbound_main = fired(&[("file.open", "Ctrl + Alt + N")], &[], &["Cmd+Alt+N"]);
+    assert_eq!(unbound_main[0], ["file.new"], "an unbound main key takes nothing from New");
+    let unbound_further = fired(&[], &[("file.open", "Cmd + Alt + N")], &["Cmd+Alt+N"]);
+    assert_eq!(unbound_further[0], ["file.new"], "an unbound further key takes nothing from New");
+    // The runtime's own commands get their main key as saved, so the same spelling binds there.
+    let mut session = realistic();
+    session.prefs.edit(|prefs| {
+        prefs.shortcuts.insert("view.zoomIn".into(), "Cmd + Alt + N".into());
+    });
+    let mut h = app_harness(PhotocraftApp::new(session, services()));
+    put_focus(&mut h, Place::Canvas);
+    set_dry_run(&h.ctx, true);
+    press(&mut h, "Cmd+Alt+N");
+    assert_eq!(logged(&h), ["view.zoomIn"], "a runtime command's key is bound as saved");
+}
+
+#[test]
+fn file_new_uses_the_runtime_platform_to_compare_its_alternate_with_saved_keys() {
+    use craft::keymap::Platform;
+
+    let mut session = photocraft_engine::Session::new();
+    session.prefs.edit(|prefs| {
+        prefs.shortcuts.insert("file.open".into(), "Ctrl+Alt+N".into());
+    });
+    let mut h = app_harness(PhotocraftApp::new(session, services()));
+    set_dry_run(&h.ctx, true);
+
+    let alternate = Chord::parse("Cmd+Alt+N").unwrap();
+    // Use the same window so each platform change must invalidate its overrides.
+    for (platform, expected) in [(Platform::Linux, "file.open"), (Platform::Mac, "file.new"), (Platform::Windows, "file.open")] {
+        craft::ui::testing::windows::set_os(&h.ctx, platform);
+        put_focus(&mut h, Place::Canvas);
+        h.key_press_modifiers(alternate.mods.to_egui(platform), Key::N);
+        h.run_steps(3);
+        assert_eq!(logged(&h), [expected], "{platform:?}");
+    }
 }
 
 /// #27554: a command with parameters is saved under its whole key. Its chord is the user's as well.
@@ -1629,4 +1758,36 @@ fn a_greyed_shortcut_says_why_it_did_nothing() {
     assert!(app.ui.status_error);
     assert_eq!(app.session.active().unwrap().revision, revision);
     assert!(matches!(take_log(app.ctx()).as_slice(), [(id, Outcome::Disabled(_))] if id == "layer.new.layer"));
+}
+
+/// #32777: picking a tool in Edit › Search or a menu (FireSource::Palette / Menu) selects exactly
+/// that tool, whichever tool of its group was used last. A shared letter key still picks within
+/// its group as before.
+#[test]
+fn a_search_or_menu_pick_selects_exactly_the_named_tool() {
+    use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let pick = |h: &mut Harness<'_, Box<PhotocraftApp>>, id: &str, source: FireSource| {
+        super::run_fired(h.state_mut(), &ctx, &[Fired::new(CommandRef::new(id), source, FirePhase::Press, 0.0)]);
+        h.state().ui.tool
+    };
+    // Start from the Move tool, with the Crop group's last-used tool set to Crop.
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().ui.group_tools.retain(|t| *t != Tool::PerspectiveCrop && *t != Tool::Crop);
+    h.state_mut().ui.group_tools.insert(0, Tool::Crop);
+    for source in [FireSource::Palette, FireSource::Menu] {
+        assert_eq!(pick(&mut h, &crate::tool_shortcuts::id(Tool::PerspectiveCrop), source), Tool::PerspectiveCrop, "{source:?}");
+        h.state_mut().ui.tool = Tool::Move;
+        assert_eq!(pick(&mut h, &crate::tool_shortcuts::id(Tool::EllipseMarquee), source), Tool::EllipseMarquee, "{source:?}");
+        h.state_mut().ui.tool = Tool::Move;
+        assert_eq!(pick(&mut h, &crate::tool_shortcuts::id(Tool::PolygonLasso), source), Tool::PolygonLasso, "{source:?}");
+        h.state_mut().ui.tool = Tool::Move;
+    }
+    // A shared letter key still picks within its group: C goes to the group's last-used tool.
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().ui.group_tools.retain(|t| *t != Tool::Crop && *t != Tool::PerspectiveCrop);
+    h.state_mut().ui.group_tools.insert(0, Tool::PerspectiveCrop);
+    let picked = pick(&mut h, &crate::tool_shortcuts::id(Tool::Crop), FireSource::Key);
+    assert!(matches!(picked, Tool::Crop | Tool::PerspectiveCrop), "a key picks in the Crop group: {picked:?}");
 }
