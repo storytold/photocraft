@@ -212,6 +212,13 @@ pub(crate) fn fibers(src: &Image, out: Rect, ctx: &Ctx, variance: f32, strength:
     let fx = fx_low + (fx_high - fx_low) * ((st.sqrt() - 1.0) / 7.0);
     let fy = 0.077 * scale * (st / 4.0).powf(-0.04) / (1.0 + 0.002 * (st - 4.0));
     let center = 0.5 + 0.15 * (1.0 - v).max(0.0);
+    // Where an octave steps a whole number of lattice cells per pixel (for
+    // instance Variance 16, Strength 44), samples at the bounds' edge would
+    // sit on lattice points, where smoothstep gives them no blend and they
+    // are as rough as white noise. A quarter-cell phase blends them about
+    // 0.84 / 0.16, close to the average over all phases, so those Strengths
+    // match their neighbours.
+    const PHASE: f32 = 0.25;
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         // Anchored at the bounds' corner, so the fibres move with a smart object.
@@ -222,7 +229,7 @@ pub(crate) fn fibers(src: &Image, out: Rect, ctx: &Ctx, variance: f32, strength:
         let mut norm = 0.0;
         let (mut ax, mut ay) = (fx, fy);
         for o in 0..4u32 {
-            sum += value_noise(xf * ax, yf * ay, seed.wrapping_add(o * 977)) * amp;
+            sum += value_noise(xf * ax + PHASE, yf * ay + PHASE, seed.wrapping_add(o * 977)) * amp;
             norm += amp;
             amp *= 0.55;
             ax *= 2.0;
