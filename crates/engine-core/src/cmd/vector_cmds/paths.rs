@@ -140,9 +140,10 @@ const TOOL_HISTORY_NAMES: [&str; 7] =
 
 /// The names the Pen's per-click path edits record themselves under (#12890): the Work Path is written anchor by
 /// anchor, and each click is the step the reference application names. They belong to the Pen's drawing, like the
-/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. The last three (a handle
-/// dragged alone, an anchor removed, one inserted) were not measured in the reference.
-pub const PEN_STEP_NAMES: [&str; 9] = [
+/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. For the Pen the three after
+/// "Drag Anchor Point" (a handle dragged alone, an anchor removed, one inserted) were not measured in the reference;
+/// "Toggle Corner Point" is the Curvature Pen's (#12752). `shape.edit` takes them as its `stepName`.
+pub const PEN_STEP_NAMES: [&str; 10] = [
     "New Work Path",
     "New Anchor Point",
     "Close Path",
@@ -152,6 +153,7 @@ pub const PEN_STEP_NAMES: [&str; 9] = [
     "Drag Direction Point",
     "Delete Anchor Point",
     "Add Anchor Point",
+    "Toggle Corner Point",
 ];
 
 /// The step Path Selection's drag of a whole saved path or shape layer records (#13290), as the
@@ -171,7 +173,7 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
                 cmd,
                 "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\", \"Make Shape from Path\" or a Pen step name: \
                      \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\", \
-                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\"",
+                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\", \"Toggle Corner Point\"",
             )
         }),
     }
@@ -1368,8 +1370,11 @@ struct CoverageBlend {
 /// Composites `src` × coverage onto a surface over `area` (any pixel format). With `bitmap` (a Bitmap document) Dissolve
 /// is resolved per pixel, as Edit > Fill does: the pixel is painted whole or left, with `src` alpha × coverage × opacity
 /// as the odds. Every pixel that is painted is then snapped to black or white; the others are left as they are.
+/// With locked transparency, Normal mode mixes colour by the source strength and keeps the old alpha
+/// (`composite_atop`, as Edit › Fill does, #29237). Other modes restore the old alpha after compositing.
 fn paint_coverage(surf: &mut photocraft_raster::Surface, area: Rect, cov: &[f32], src: [f32; 4], blend: CoverageBlend) {
     let CoverageBlend { opacity, mode, lock_alpha, bitmap } = blend;
+    let use_atop = lock_alpha && mode == BlendMode::Normal;
     let fmt = surf.format();
     let ch = fmt.channels();
     let width = area.width().max(1) as usize;
@@ -1390,10 +1395,16 @@ fn paint_coverage(surf: &mut photocraft_raster::Surface, area: Rect, cov: &[f32]
             continue;
         }
         let dst = photocraft_raster::to_rgba(&fmt, px);
-        let mut out = photocraft_compose::psblend::composite(mode, dst, [src[0], src[1], src[2], alpha], opacity);
-        if lock_alpha {
-            out[3] = dst[3];
-        }
+        let source = [src[0], src[1], src[2], alpha];
+        let out = if use_atop {
+            photocraft_color::blend::composite_atop(mode, dst, source, opacity)
+        } else {
+            let mut out = photocraft_compose::psblend::composite(mode, dst, source, opacity);
+            if lock_alpha {
+                out[3] = dst[3];
+            }
+            out
+        };
         photocraft_raster::from_rgba_into(&fmt, out, px);
         if bitmap {
             px[0] = if px[0] >= 0.5 { 1.0 } else { 0.0 };
