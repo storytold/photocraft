@@ -883,7 +883,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let state_name = if id == "filter.blurGallery.fieldBlur"
         && colors.is_none()
         && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-        && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
+        && s.active().zip(layer).and_then(|(d, id)| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
     {
         "Blur Gallery"
     } else {
