@@ -765,7 +765,10 @@ impl FilterParams {
     /// Whether the filter moves pixels around the reference bounds (its
     /// output area is the bounds, not the layer's content grown by the halo).
     pub fn is_global(&self) -> bool {
-        self.halo() == Halo::Bounds
+        match self {
+            FilterParams::FilterGallery { effects } => artistic_fx::uses_bounds_output(effects),
+            _ => self.halo() == Halo::Bounds,
+        }
     }
 
     /// Whether the filter renders new pixels without reading the layer's own (Fibers): it fills
@@ -1229,16 +1232,28 @@ pub const TILE: i32 = 256;
 /// bounds; others the content grown by the halo (blurs spread into transparent areas).
 /// Clipped to the selection's bounds when there is one.
 pub fn output_area(params: &FilterParams, content: Rect, bounds: Rect, selection_bounds: Option<Rect>) -> Rect {
-    let mut area = match params.halo_for(bounds) {
-        Halo::Bounds => bounds,
-        Halo::Radius(_) if params.renders_from_nothing() => bounds,
-        Halo::Radius(r) => {
+    let mut area = match params {
+        // Ink Outlines prepares the whole layer for its tone points, but without a Cutout it
+        // keeps the content-grown output area so off-canvas pixels stay included and empty
+        // layers stay untouched.
+        FilterParams::FilterGallery { effects } if !artistic_fx::uses_bounds_output(effects) => {
             if content.is_empty() {
                 Rect::EMPTY
             } else {
-                content.inflate(r)
+                content.inflate(artistic_fx::reach(effects))
             }
         }
+        _ => match params.halo_for(bounds) {
+            Halo::Bounds => bounds,
+            Halo::Radius(_) if params.renders_from_nothing() => bounds,
+            Halo::Radius(r) => {
+                if content.is_empty() {
+                    Rect::EMPTY
+                } else {
+                    content.inflate(r)
+                }
+            }
+        },
     };
     if let Some(sb) = selection_bounds {
         area = area.intersect(&sb);
@@ -1409,6 +1424,10 @@ fn auto_tile(params: &FilterParams, bounds: Rect) -> i32 {
 /// `extent` before tiling, so admission counts only the tiles (and workers) the run really
 /// processes, not the halo-inflated [`output_area`] around the canvas (#11493).
 pub fn working_bytes_in(params: &FilterParams, area: Rect, bounds: Rect, channels: usize, extent: Rect) -> u64 {
+    let bounds = match params {
+        FilterParams::FilterGallery { effects } if artistic_fx::is_global(effects) && !artistic_fx::uses_bounds_output(effects) => bounds.union(&extent),
+        _ => bounds,
+    };
     working_bytes(params, area.intersect(&extent), bounds, channels)
 }
 
@@ -1505,25 +1524,27 @@ fn gallery_glass_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u6
     match params.halo_for(bounds) {
         Halo::Radius(r) => artistic_fx::glass_bytes(effects, None, tile.saturating_add((r.max(0) as u64).saturating_mul(2)), threads),
         Halo::Bounds => {
-            let whole = bounds.union(&area);
-            artistic_fx::glass_bytes(effects, Some((u64::from(whole.width()), u64::from(whole.height()))), tile, threads)
+            let padded = bounds.union(&area).inflate(artistic_fx::prepared_halo(effects));
+            artistic_fx::glass_bytes(effects, Some((u64::from(padded.width()), u64::from(padded.height()))), tile, threads)
         }
     }
 }
 
 /// What a Filter Gallery stack with a global filter (Cutout or Ink Outlines) works in beside its
 /// whole-image source (see [`artistic_fx::Prepared`]): first the effects up to the last global
-/// filter run over that whole image, then each worker runs the effects after it over its own
-/// window. The two never overlap, so the larger one counts. A phase with no effects to run charges
-/// nothing (a leading Cutout only traces its source, whereas Ink Outlines runs on the whole image
-/// even at index zero).
+/// filter run over that whole image (padded by [`artistic_fx::prepared_halo`] for Ink Outlines),
+/// then each worker runs the effects after it over its own window. The two never overlap, so the
+/// larger one counts. A phase with no effects to run charges nothing (a leading Cutout only traces
+/// its source, whereas Ink Outlines runs on the whole image even at index zero).
 fn gallery_global_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u64, threads: u64) -> u64 {
     let FilterParams::FilterGallery { effects } = params else { return 0 };
     let Some(last) = effects.iter().rposition(|e| artistic_fx::is_global_filter(e.filter)) else { return 0 };
     let per_pixel = (gallery_working_samples(params) as u64).saturating_mul(4);
-    let image = bounds.union(&area).size().area();
+    let whole = bounds.union(&area);
+    let padded = whole.inflate(artistic_fx::prepared_halo(effects));
+    let image = whole.size().area();
     let is_cutout = effects.get(last).is_some_and(|e| e.filter == GalleryFilter::Cutout);
-    let before = if last == 0 && is_cutout { 0 } else { image.saturating_mul(per_pixel) };
+    let before = if last == 0 && is_cutout { 0 } else { padded.size().area().saturating_mul(per_pixel) };
     let rest = effects.get(last.saturating_add(1)..).unwrap_or_default();
     let after = if rest.is_empty() {
         0
@@ -1564,20 +1585,65 @@ fn global_source_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels
     let source = bounds.union(&area);
     match params {
         FilterParams::Displace { horizontal, vertical, .. } => distort2::displace_source_bytes(area, (*horizontal, *vertical), channels),
-        FilterParams::FilterGallery { effects } => source
-            .size()
-            .area()
-            .saturating_mul((channels as u64).saturating_mul(4))
-            .saturating_add(artistic_fx::preparation_bytes(effects, u64::from(source.width()), u64::from(source.height()))),
+        FilterParams::FilterGallery { effects } => {
+            let padded = source.inflate(artistic_fx::prepared_halo(effects));
+            padded.size().area().saturating_mul((channels as u64).saturating_mul(4)).saturating_add(artistic_fx::preparation_bytes(
+                effects,
+                u64::from(padded.width()),
+                u64::from(padded.height()),
+                u64::from(source.width()),
+                u64::from(source.height()),
+            ))
+        }
         _ => source.size().area().saturating_mul((channels as u64).saturating_mul(4)),
     }
 }
 
+/// Whole-layer domain a global Filter Gallery stack prepares over. Without a selection or Cutout,
+/// Ink Outlines includes the full layer `extent` so partial previews measure the same off-canvas
+/// tone distribution as a full render.
+fn gallery_global_domain(effects: &[GalleryEffect], area: Rect, bounds: Rect, extent: Option<Rect>, has_selection: bool) -> Rect {
+    let base = bounds.union(&area);
+    if !has_selection && !artistic_fx::uses_bounds_output(effects) { extent.map_or(base, |e| base.union(&e)) } else { base }
+}
+
+/// Rejects hostile or overflowing padded global source windows for Filter Gallery stacks before
+/// `global_source` allocates them.
+fn gallery_global_source_fits(params: &FilterParams, area: Rect, bounds: Rect, extent: Option<Rect>, has_selection: bool, channels: usize) -> bool {
+    let FilterParams::FilterGallery { effects } = params else { return true };
+    let pad = artistic_fx::prepared_halo(effects);
+    if pad <= 0 {
+        return true;
+    }
+    let domain = gallery_global_domain(effects, area, bounds, extent, has_selection);
+    let Some(pad) = usize::try_from(pad).ok() else { return false };
+    let Some(per_pixel) = channels.checked_add(gallery_working_samples(params)) else { return false };
+    let Some(pad2) = pad.checked_mul(2) else { return false };
+    let Some(w) = (domain.width() as usize).checked_add(pad2) else { return false };
+    let Some(h) = (domain.height() as usize).checked_add(pad2) else { return false };
+    let Some(read_samples) = w.checked_mul(h).and_then(|px| px.checked_mul(per_pixel)) else { return false };
+    let Some(bytes) = read_samples.checked_mul(std::mem::size_of::<f32>()) else { return false };
+    read_samples <= 512 * 1024 * 1024 && bytes <= isize::MAX as usize
+}
+
 /// The pixels a global filter reads for `area`: the bounds and the area, or for Displace the
-/// pixels its map can reach.
-pub(crate) fn global_source(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect) -> Image {
+/// pixels its map can reach, or for Ink Outlines the whole-layer domain padded with extent clamping.
+pub(crate) fn global_source(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect, extent: Option<Rect>, has_selection: bool) -> Image {
     match *params {
         FilterParams::Displace { horizontal, vertical, undefined, .. } => distort2::displace_source(surface, area, bounds, (horizontal, vertical), undefined),
+        FilterParams::FilterGallery { ref effects } => {
+            let whole = gallery_global_domain(effects, area, bounds, extent, has_selection);
+            let pad = artistic_fx::prepared_halo(effects);
+            if pad > 0 {
+                let padded = whole.inflate(pad);
+                match extent {
+                    Some(e) => Image::read_clamped(surface, padded, e),
+                    None => Image::read(surface, padded),
+                }
+            } else {
+                Image::read(surface, whole)
+            }
+        }
         _ => Image::read(surface, bounds.union(&area)),
     }
 }
@@ -1742,10 +1808,17 @@ fn apply_tiled_with_impl(
             return None;
         }
     }
-    let shared = (halo == Halo::Bounds).then(|| global_source(surface, params, area, bounds));
-    // A Filter Gallery stack with a Cutout traces the whole image once; tiles only fill it in.
+    if halo == Halo::Bounds && !gallery_global_source_fits(params, area, bounds, extent, selection.is_some(), fmt.channels()) {
+        return None;
+    }
+    let shared = (halo == Halo::Bounds).then(|| global_source(surface, params, area, bounds, extent, selection.is_some()));
+    // A Filter Gallery stack with Cutout or Ink Outlines prepares the whole image once; tiles only fill it in.
     let gallery = match (params, &shared) {
-        (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx),
+        (FilterParams::FilterGallery { effects }, Some(src)) => {
+            let domain = gallery_global_domain(effects, area, bounds, extent, selection.is_some());
+            let measure_rect = extent.map_or(domain, |e| domain.intersect(&e));
+            artistic_fx::Prepared::new(effects, src, domain, measure_rect, &ctx)
+        }
         _ => None,
     };
     if ctl.cancelled() {
@@ -1843,12 +1916,14 @@ fn apply_tiled_with_impl(
             }
             // `shared` is always read for global filters; read the same image if it weren't.
             (None, Halo::Bounds) => {
-                owned = global_source(surface, params, area, bounds);
+                owned = global_source(surface, params, area, bounds, extent, selection.is_some());
                 &owned
             }
         };
+        let orig_tile = (gallery.is_some() && extent.is_some_and(|e| !e.contains_rect(t))).then(|| Image::read(surface, *t));
+        let orig = orig_tile.as_ref().unwrap_or(src);
         let Some(mut data) = (match (&shape, &radial) {
-            _ if gallery.is_some() => gallery.as_ref().map(|g| g.run(src, *t, &ctx)),
+            _ if gallery.is_some() => gallery.as_ref().map(|g| g.run(src, orig, *t, &ctx)),
             (Some(shape), _) => shape.checked_run(src, *t, &ctx, ctl),
             (None, Some(plan)) => match plan.filter(src, *t, &ctx, ctl) {
                 Some(data) => Some(data),
@@ -1895,7 +1970,7 @@ fn apply_tiled_with_impl(
                 if matches!(params, FilterParams::ReduceNoise { .. }) {
                     denoise::fade_colour_change(&mut data, *t, sel, src, &ctx);
                 }
-                mix_selection(&mut data, *t, sel, src, fmt.alpha);
+                mix_selection(&mut data, *t, sel, orig, fmt.alpha);
             }
         }
         tick();

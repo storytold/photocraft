@@ -4,7 +4,7 @@ use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
-use crate::{FilterParams, GalleryEffect, GalleryFilter, apply_tiled, working_bytes};
+use crate::{FilterParams, GalleryEffect, GalleryFilter, apply_in, apply_tiled, artistic_fx, output_area, working_bytes};
 
 /// The 256×256 RGB 8-bit reference test image from #28554:
 /// - rows 0..64: gray ramp (column x has value x)
@@ -330,8 +330,115 @@ fn tiny_finite_f32_single_tone_preserves_proportions_without_nan() {
         let px = out.read_region(b);
         assert!(px.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)), "tiny single-tone {tone:?} produced invalid sample");
         let got = mean_rgb(&out, b);
-        assert!(patch_diff(got, tone) < 1e-3, "tiny single-tone {tone:?} should stay unchanged, got {got:?}");
+        for c in 0..3 {
+            if tone[c] == 0.0 {
+                assert_eq!(got[c], 0.0, "tiny single-tone {tone:?} zero channel {c} should stay 0, got {}", got[c]);
+            } else {
+                let rel = (f64::from(got[c]) - f64::from(tone[c])).abs() / f64::from(tone[c]).abs();
+                assert!(rel < 1e-4, "tiny single-tone {tone:?} channel {c} relative error {rel} too large (got {})", got[c]);
+            }
+        }
     }
+}
+
+#[test]
+fn transparent_pixels_excluded_from_tone_points() {
+    // A small visible subject (24x24 = 576 px, ~14% of 64x64) on a mostly transparent black layer.
+    // If transparent pixels were counted, they would fill >85% of the histogram at bin 0 and
+    // collapse both black and white points to 0 (skipping the stretch).
+    let b = Rect::new(0, 0, 64, 64);
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    s.fill_rect(b, &[0.0, 0.0, 0.0, 0.0]);
+    // Visible subject: top 8 rows dark (0.2), middle 8 rows mid-gray (0.5), bottom 8 rows light (0.8).
+    s.fill_rect(Rect::new(20, 20, 44, 28), &[0.2, 0.2, 0.2, 1.0]);
+    s.fill_rect(Rect::new(20, 28, 44, 36), &[0.5, 0.5, 0.5, 1.0]);
+    s.fill_rect(Rect::new(20, 36, 44, 44), &[0.8, 0.8, 0.8, 1.0]);
+
+    let out = run_ink(&s, b, b, ink_outlines(4.0, 20.0, 10.0), 32);
+    let dark_inner = mean_rgb(&out, Rect::new(24, 22, 40, 26));
+    let light_inner = mean_rgb(&out, Rect::new(24, 38, 40, 42));
+    assert!(dark_inner[0] < 0.05, "visible dark strip should stretch near black, got {dark_inner:?}");
+    assert!(light_inner[0] > 0.95, "visible light strip should stretch near white, got {light_inner:?}");
+
+    // Fully transparent layer produces finite pixels without panicking.
+    let mut clear = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    clear.fill_rect(b, &[0.0, 0.0, 0.0, 0.0]);
+    let clear_out = run_ink(&clear, b, b, ink_outlines(4.0, 20.0, 10.0), 32);
+    assert!(clear_out.read_region(b).iter().all(|v| v.is_finite() && *v == 0.0));
+}
+
+#[test]
+fn off_canvas_layer_preserves_output_area_and_filters_whole_layer() {
+    let canvas = Rect::new(0, 0, 64, 64);
+    let content = Rect::new(-32, 0, 96, 64);
+    let extent = canvas.union(&content);
+    let ink = ink_outlines(4.0, 20.0, 10.0);
+    let fp = FilterParams::FilterGallery { effects: vec![ink.clone()] };
+
+    // Ink Outlines without Cutout preserves content-grown output_area (not clipped to canvas)
+    // and leaves empty layers untouched.
+    assert!(!fp.is_global(), "Ink Outlines alone should not classify output area as bounds-only");
+    assert_eq!(output_area(&fp, content, canvas, None), content.inflate(artistic_fx::effect_reach(&ink)));
+    assert!(output_area(&fp, Rect::EMPTY, canvas, None).is_empty());
+
+    let with_cutout = FilterParams::FilterGallery { effects: vec![GalleryEffect::new(GalleryFilter::Cutout), ink] };
+    assert!(with_cutout.is_global(), "Cutout + Ink Outlines keeps bounds output area");
+    assert_eq!(output_area(&with_cutout, content, canvas, None), canvas);
+
+    // Layer has dark (0.2) off-canvas left, mid-gray (0.5) on-canvas, and light (0.8) off-canvas right.
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    s.fill_rect(Rect::new(-32, 0, 0, 64), &[0.2, 0.2, 0.2, 1.0]);
+    s.fill_rect(canvas, &[0.5, 0.5, 0.5, 1.0]);
+    s.fill_rect(Rect::new(64, 0, 96, 64), &[0.8, 0.8, 0.8, 1.0]);
+
+    let area = output_area(&fp, content, canvas, None);
+    let out = apply_in(&s, &fp, area, canvas, None, extent);
+
+    // Both off-canvas regions are filtered and stretched toward black / white.
+    let left_off = mean_rgb(&out, Rect::new(-24, 16, -8, 48));
+    let right_off = mean_rgb(&out, Rect::new(72, 16, 88, 48));
+    assert!(left_off[0] < 0.05, "left off-canvas region should be filtered and darkened, got {left_off:?}");
+    assert!(right_off[0] > 0.95, "right off-canvas region should be filtered and brightened, got {right_off:?}");
+
+    // A partial preview restricted to the canvas measures the same whole-layer extent and matches
+    // the full render on the canvas interior.
+    let preview = apply_in(&s, &fp, canvas, canvas, None, extent);
+    let preview_diff = max_diff(&out.read_region(canvas), &preview.read_region(canvas));
+    assert!(preview_diff < 1e-5, "off-canvas partial preview should match full render, diff {preview_diff}");
+}
+
+#[test]
+fn padded_stroke_blur_preserves_extent_clamped_boundary() {
+    // 8x8 vertical gradient y / 7 with strokeLength=4 (radius 2) and zero tone intensities.
+    // With extent-clamped padding, diagonal line_blur3 at (0, 3) averages (1+2+3+4+5)/(5*7) = 3/7,
+    // whereas an unpadded window would return 18/35 (~0.51428574).
+    let b = Rect::new(0, 0, 8, 8);
+    let mut data = vec![0.0f32; 8 * 8 * 4];
+    for y in 0..8usize {
+        let v = y as f32 / 7.0;
+        for x in 0..8usize {
+            let o = (y * 8 + x) * 4;
+            data[o] = v;
+            data[o + 1] = v;
+            data[o + 2] = v;
+            data[o + 3] = 1.0;
+        }
+    }
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    s.write_region(b, &data);
+
+    let fp = FilterParams::FilterGallery { effects: vec![ink_outlines(4.0, 0.0, 0.0)] };
+    let out = apply_in(&s, &fp, b, b, None, b);
+    let px = out.read_region(Rect::new(0, 3, 1, 4));
+    let expected = 3.0 / 7.0;
+    assert!((px[0] - expected).abs() < 1e-5, "border pixel (0, 3) should match extent-clamped padded line_blur ({expected}), got {}", px[0]);
+
+    // Direct apply_tiled with unclipped output_area extending past `extent` keeps original alpha (0)
+    // outside `extent` instead of copying clamped opaque alpha.
+    let unclipped = output_area(&fp, b, b, None);
+    let out_unclipped = apply_tiled(&s, &fp, unclipped, b, None, 32, Some(b));
+    let outside = out_unclipped.read_region(Rect::new(-1, 3, 0, 4));
+    assert_eq!(outside[3], 0.0, "pixel outside extent must remain transparent, got alpha {}", outside[3]);
 }
 
 #[test]
@@ -348,13 +455,18 @@ fn working_bytes_charges_ink_outlines_preparation_and_trailing_tiles() {
     let lone_cutout = bytes(&stack(&[&cutout]));
     let lone_ink = bytes(&stack(&[&ink]));
     let glow_then_ink = bytes(&stack(&[&glow, &ink]));
+    let ink_pad = artistic_fx::prepared_halo(std::slice::from_ref(&ink));
+    let ink_padded = canvas.inflate(ink_pad).size().area();
+    let glow_ink_pad = artistic_fx::prepared_halo(&[glow.clone(), ink.clone()]);
+    let glow_ink_padded = canvas.inflate(glow_ink_pad).size().area();
     let retained_px = area * 3 * 4;
-    let whole_working = area * 12 * 4;
+    let source_delta = (ink_padded - area) * 4 * 4;
+    let padded_working = ink_padded * 12 * 4;
 
-    // Ink Outlines retains its prepared RGB pixels (3 f32/px) AND runs whole-image working
-    // memory (12 f32/px) even at index 0, unlike a leading Cutout.
-    assert_eq!(lone_ink, lone_cutout + retained_px + whole_working);
-    assert_eq!(glow_then_ink, lone_ink);
+    // Ink Outlines retains its prepared RGB pixels (3 f32/px over the unpadded domain) AND runs
+    // whole-image working memory (12 f32/px) + float source (4 f32/px) over its padded window.
+    assert_eq!(lone_ink, lone_cutout + source_delta + retained_px + padded_working);
+    assert_eq!(glow_then_ink, lone_ink + (glow_ink_padded - ink_padded) * (4 + 12) * 4);
 
     // When trailing tile workers exceed the whole-image preparation phase (512x512 splits into
     // four 256x256 tiles, each inflated by Diffuse Glow's reach), `after` dominates `before`.

@@ -671,19 +671,23 @@ fn patch_size(e: &GalleryEffect) -> f32 {
     e.get("squareSize").round() + 5.0
 }
 /// What preparing a stack with a global filter holds beyond the source read: the table of square
-/// averages of its largest Patchwork before the last global effect, plus the prepared pixels when
-/// the last global effect keeps a working buffer (Ink Outlines) instead of traced shapes (Cutout).
-pub(crate) fn preparation_bytes(effects: &[GalleryEffect], w: u64, h: u64) -> u64 {
+/// averages of its largest Patchwork before the last global effect (over the padded window), plus
+/// the prepared pixels when the last global effect keeps a working buffer (Ink Outlines, cropped
+/// to the whole-layer domain) instead of traced shapes (Cutout).
+pub(crate) fn preparation_bytes(effects: &[GalleryEffect], padded_w: u64, padded_h: u64, domain_w: u64, domain_h: u64) -> u64 {
     let Some(last) = effects.iter().rposition(|e| is_global_filter(e.filter)) else { return 0 };
     let before = effects.get(..last).unwrap_or_default();
     // A window starts and ends inside a square, so it touches up to two more squares than it spans.
     let table = |e: &GalleryEffect| {
         let size = patch_size(&e.clamped()) as u64;
-        (w / size + 2).saturating_mul(h / size + 2).saturating_mul(std::mem::size_of::<Px>() as u64)
+        (padded_w / size + 2).saturating_mul(padded_h / size + 2).saturating_mul(std::mem::size_of::<Px>() as u64)
     };
     let patchwork = before.iter().filter(|e| e.filter == F::Patchwork).map(table).max().unwrap_or(0);
-    let retained =
-        if effects.get(last).is_some_and(|e| e.filter == F::Cutout) { 0 } else { w.saturating_mul(h).saturating_mul(std::mem::size_of::<Px>() as u64) };
+    let retained = if effects.get(last).is_some_and(|e| e.filter == F::Cutout) {
+        0
+    } else {
+        domain_w.saturating_mul(domain_h).saturating_mul(std::mem::size_of::<Px>() as u64)
+    };
     patchwork.saturating_add(retained)
 }
 /// The average colour of each Patchwork square that touches the window, row by row, with the
@@ -802,7 +806,7 @@ pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) 
     // The reach that sized `src` comes from the clamped values, so the pixels must use them too.
     let cover = glow_cover(effects, src, r, ctx);
     for e in effects.iter().map(GalleryEffect::clamped) {
-        apply(&e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+        apply(&e, &mut win, &hidden, r, ctx, alpha, cover.as_deref());
     }
     finish(&win, src, out, ctx)
 }
@@ -818,6 +822,21 @@ pub(crate) fn is_global(effects: &[GalleryEffect]) -> bool {
     effects.iter().any(|e| is_global_filter(e.filter))
 }
 
+/// Whether a gallery stack writes the reference bounds instead of the layer's content grown by
+/// reach (Cutout traces the bounds; Ink Outlines alone keeps the content-based output area).
+pub(crate) fn uses_bounds_output(effects: &[GalleryEffect]) -> bool {
+    effects.iter().any(|e| e.filter == F::Cutout)
+}
+
+/// Halo added around the whole-layer domain when preparing a global gallery stack.
+/// Ink Outlines keeps its padded boundary window (matching the radius path); any stack whose
+/// prepared prefix includes Cutout stays unpadded so Cutout traces the exact reference bounds.
+pub(crate) fn prepared_halo(effects: &[GalleryEffect]) -> i32 {
+    let Some(last) = effects.iter().rposition(|e| is_global_filter(e.filter)) else { return 0 };
+    let prefix = effects.get(..=last).unwrap_or_default();
+    if prefix.iter().any(|e| e.filter == F::Cutout) { 0 } else { reach(prefix) }
+}
+
 /// Output of the whole-image prefix of a [`Prepared`] stack.
 enum PreparedBase {
     Traced(cutout::Traced),
@@ -829,18 +848,19 @@ enum PreparedBase {
 /// result and runs the effects after it.
 pub(crate) struct Prepared {
     base: PreparedBase,
+    domain: Rect,
     rest: Vec<GalleryEffect>,
 }
 
 impl Prepared {
     /// `None` for a stack that has no global filter (it runs tile by tile as usual).
-    pub(crate) fn new(effects: &[GalleryEffect], src: &Image, ctx: &Ctx) -> Option<Prepared> {
+    pub(crate) fn new(effects: &[GalleryEffect], src: &Image, domain: Rect, measure_rect: Rect, ctx: &Ctx) -> Option<Prepared> {
         // Held to the declared ranges once here (see `run`), so the prepared result and the tiles agree.
         let effects = &effects.iter().map(GalleryEffect::clamped).collect::<Vec<_>>();
         let last = effects.iter().rposition(|e| is_global_filter(e.filter))?;
         let r = src.rect;
         let (w, h) = (r.width() as usize, r.height() as usize);
-        if w == 0 || h == 0 {
+        if w == 0 || h == 0 || domain.is_empty() {
             return None;
         }
         let mut win = Win { r, w, h, c: src.data.chunks_exact(src.ch).map(|px| rgb(rgba(ctx, px))).collect() };
@@ -850,37 +870,38 @@ impl Prepared {
         let hidden = hidden_mask(src, r, ctx);
         let cover = glow_cover(before, src, r, ctx);
         for e in before {
-            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+            apply(e, &mut win, &hidden, measure_rect, ctx, alpha, cover.as_deref());
         }
         let last_effect = effects.get(last)?;
         let base = if last_effect.filter == F::Cutout {
             PreparedBase::Traced(cutout::trace(&win.c, cutout_rect(r), &cutout_settings(last_effect)))
         } else {
-            apply(last_effect, &mut win, &hidden, ctx, alpha, cover.as_deref());
-            PreparedBase::Pixels(win)
+            apply(last_effect, &mut win, &hidden, measure_rect, ctx, alpha, cover.as_deref());
+            PreparedBase::Pixels(if win.r == domain { win } else { win.crop(domain) })
         };
-        Some(Prepared { base, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
+        Some(Prepared { base, domain, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
     }
 
-    /// The stack's result over `out` (`src` is the image it was prepared from).
-    pub(crate) fn run(&self, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
-        let r = out.inflate(reach(&self.rest)).intersect(&src.rect);
+    /// The stack's result over `out` (`src` is the image it was prepared from, and `orig` holds
+    /// the unclamped original samples covering `out` for preserving output alpha).
+    pub(crate) fn run(&self, src: &Image, orig: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+        let r = out.inflate(reach(&self.rest)).intersect(&self.domain);
         let (w, h) = (r.width() as usize, r.height() as usize);
         if w == 0 || h == 0 {
-            return src.crop(out);
+            return orig.crop(out);
         }
         let mut win = match &self.base {
             PreparedBase::Traced(traced) => Win { r, w, h, c: traced.render(cutout_rect(r)) },
-            PreparedBase::Pixels(prepared) if self.rest.is_empty() => return finish(prepared, src, out, ctx),
+            PreparedBase::Pixels(prepared) if self.rest.is_empty() => return finish(prepared, orig, out, ctx),
             PreparedBase::Pixels(prepared) => prepared.crop(r),
         };
         let alpha = ctx.alpha.then_some(src);
         let hidden = hidden_mask(src, r, ctx);
         let cover = glow_cover(&self.rest, src, r, ctx);
         for e in &self.rest {
-            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+            apply(e, &mut win, &hidden, r, ctx, alpha, cover.as_deref());
         }
-        finish(&win, src, out, ctx)
+        finish(&win, orig, out, ctx)
     }
 }
 
@@ -915,9 +936,9 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
 
 /// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
 /// handles its own filters and reports whether the effect was one of them.
-fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
+fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], measure_rect: Rect, ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
     let handled = apply_artistic(e, win)
-        || apply_brush_strokes(e, win)
+        || apply_brush_strokes(e, win, hidden, measure_rect)
         || apply_distort(e, win, cover)
         || apply_sketch(e, win, ctx)
         || apply_stylize_texture(e, win, hidden, ctx, alpha);
@@ -1110,7 +1131,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
 }
 
 /// Brush Strokes filters.
-fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
+fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win, hidden: &[bool], measure_rect: Rect) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     match e.filter {
@@ -1184,8 +1205,9 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
                 let ink = clamp01(edge[i] * 5.0) * di * 1.5;
                 win.c[i] = map(win.c[i], |v| v * (1.0 - clamp01(ink)));
             }
-            // The points are counted on the drawn outlines, the picture that is then stretched.
-            let (black, white) = ink_tone_points(&win.c, g("darkIntensity"), g("lightIntensity"));
+            // The points are counted on the drawn outlines inside the unpadded layer domain,
+            // excluding fully transparent pixels, then applied to the whole working window.
+            let (black, white) = ink_tone_points(win, hidden, measure_rect, g("darkIntensity"), g("lightIntensity"));
             apply_ink_tone_stretch(&mut win.c, black, white);
         }
         F::Spatter => {
@@ -1240,11 +1262,12 @@ fn max_channel(p: &Px) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
 
-/// Whole-image black and white percentile points on each pixel's largest channel:
-/// `dark_pct` from the dark end sets the black point and `light_pct` from the light end sets
-/// the white point.
-fn ink_tone_points(pixels: &[Px], dark_pct: f32, light_pct: f32) -> (f32, f32) {
-    if pixels.is_empty() {
+/// Whole-image black and white percentile points on each visible pixel's largest channel inside
+/// `measure_rect` (excluding halo padding and fully transparent pixels): `dark_pct` from the dark
+/// end sets the black point and `light_pct` from the light end sets the white point.
+fn ink_tone_points(win: &Win, hidden: &[bool], measure_rect: Rect, dark_pct: f32, light_pct: f32) -> (f32, f32) {
+    let sample_rect = win.r.intersect(&measure_rect);
+    if sample_rect.is_empty() || win.c.is_empty() {
         return (0.0, 1.0);
     }
     let dark_pct = if dark_pct.is_finite() { f64::from(dark_pct.clamp(0.0, 100.0)) } else { 0.0 };
@@ -1253,11 +1276,29 @@ fn ink_tone_points(pixels: &[Px], dark_pct: f32, light_pct: f32) -> (f32, f32) {
         return (0.0, 1.0);
     }
     let mut hist = [0usize; 256];
-    for p in pixels {
-        let bin = (clamp01(max_channel(p)) * 255.0).round() as usize;
-        hist[bin.min(255)] += 1;
+    let mut count_total = 0usize;
+    let x_start = (sample_rect.x0 - win.r.x0) as usize;
+    let x_end = (sample_rect.x1 - win.r.x0) as usize;
+    let y_start = (sample_rect.y0 - win.r.y0) as usize;
+    let y_end = (sample_rect.y1 - win.r.y0) as usize;
+    for y in y_start..y_end {
+        let row = y * win.w;
+        for x in x_start..x_end {
+            let idx = row + x;
+            if hidden.get(idx).copied().unwrap_or(false) {
+                continue;
+            }
+            if let Some(p) = win.c.get(idx) {
+                let bin = (clamp01(max_channel(p)) * 255.0).round() as usize;
+                hist[bin.min(255)] += 1;
+                count_total += 1;
+            }
+        }
     }
-    let total = pixels.len() as f64;
+    if count_total == 0 {
+        return (0.0, 1.0);
+    }
+    let total = count_total as f64;
     let black = if dark_pct <= 0.0 {
         0.0
     } else {
