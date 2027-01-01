@@ -1063,6 +1063,7 @@ pub(crate) fn vibrance_enabled(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// Judge the addressed pixels, including an explicit layer. Channels keep their usual checks (#26732, #26733).
+/// A `"layer"` the document does not have passes, so the run reports the missing layer.
 pub(crate) fn vibrance_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
     use crate::channel_cmds::Target;
     use photocraft_color::{ColorMode, SampleType};
@@ -1074,11 +1075,19 @@ pub(crate) fn vibrance_enabled_with(s: &Session, p: &Value) -> Option<std::resul
         Target::Mask => return Some(Err(UNAVAILABLE.into())),
         Target::Pixels => {}
     }
-    let layer = crate::commands::layer_param(s, p).ok();
     if st.doc.depth == SampleType::F32
         || matches!(st.doc.mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed | ColorMode::Multichannel | ColorMode::Bitmap)
-        || layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)))
     {
+        return Some(Err(UNAVAILABLE.into()));
+    }
+    // A `"layer"` the document does not have is not judged on the active layer: the run
+    // reports the missing layer, as Selective Color does.
+    let layer = match crate::commands::explicit_layer(s, p) {
+        Ok(Some(id)) if st.doc.layer(id).is_some() => Some(id),
+        Ok(Some(_)) | Err(_) => return Some(Ok(())),
+        Ok(None) => st.active_layer,
+    };
+    if layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_))) {
         return Some(Err(UNAVAILABLE.into()));
     }
     Some(adjustable_layer_ok(s, layer))

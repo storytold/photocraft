@@ -88,3 +88,15 @@ fn transparency_lock_allows_selected_pixels_in_both_rgb_depths() {
         assert_eq!(pixel(&s, 12), before);
     }
 }
+
+#[test]
+fn a_layer_the_document_lacks_is_reported_missing_not_as_no_active_layer() {
+    let mut s = painted(8);
+    let params = json!({"layer": 999_999, "vibrance": 40});
+    assert!(s.is_enabled_with(VIBRANCE, &params), "the menu check leaves a missing layer to the run");
+    let (doc, steps) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+    let error = s.execute(VIBRANCE, params).unwrap_err().to_string();
+    assert!(!error.contains("not available") && !error.contains("no active layer"), "{error}");
+    let st = s.active().unwrap();
+    assert_eq!((*st.doc == *doc, st.history.past_len()), (true, steps));
+}
