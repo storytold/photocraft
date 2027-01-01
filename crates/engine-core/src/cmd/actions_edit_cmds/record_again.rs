@@ -58,6 +58,10 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(COMMAND, "the action changed during execution; its step was not overwritten"));
     }
     crate::mode_cmds::forget_bitmap_dialog_seed(&selected.command, &mut params);
+    // Keep the creation key of an unnamed artboard so later `_createdArtboard` selections still resolve (#36117).
+    if let Some(key) = crate::actions_cmds::artboard_key(&selected.command, &original.params) {
+        params[crate::actions_cmds::ARTBOARD_KEY] = json!(key);
+    }
     s.actions_mut().list.replace_step(selected.action, selected.step, ActionStep::new(selected.command.clone(), params)).map_err(|e| list_error(COMMAND, e))?;
     let name = s.actions().list.actions()[selected.action].name.clone();
     Ok(json!({"action": name, "step": selected.step, "id": selected.command, "result": result}))

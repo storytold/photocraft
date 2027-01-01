@@ -272,7 +272,7 @@ pub fn artboard_key(id: &str, params: &Value) -> Option<u64> {
 }
 
 /// Computes the next unused `_artboardKey` for appending new recordings to `action`.
-fn next_artboard_key(action: &Action) -> u64 {
+pub(crate) fn next_artboard_key(action: &Action) -> u64 {
     action
         .steps
         .iter()
@@ -1117,9 +1117,6 @@ fn begin_playback_frame(s: &mut Session, frame: crate::actions_record::PlaybackF
         s.recording.script_steps = s.recording.script_steps.saturating_add(skipped);
     }
     let recording = s.recording.target.take();
-    if s.recording.playing == 0 {
-        s.recording.played_unnamed_artboards.clear();
-    }
     s.recording.playing = s.recording.playing.saturating_add(1);
     s.recording.playback_stack.push(frame);
     Ok(recording)
@@ -1130,7 +1127,6 @@ pub fn finish_playback(s: &mut Session, recording: Option<(usize, usize)>, actio
     s.recording.playback_stack.pop();
     s.recording.playing = s.recording.playing.saturating_sub(1);
     if s.recording.playing == 0 {
-        s.recording.played_unnamed_artboards.clear();
         crate::action_history::finish_playback(s);
     }
     if let Some((_, idx)) = recording {

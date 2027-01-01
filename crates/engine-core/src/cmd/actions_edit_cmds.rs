@@ -149,6 +149,14 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
             flush_recording(s)?;
         }
         s.actions_mut().list.duplicate_step(idx, step).map_err(|e| list_error(cmd, e))?;
+        if let Some(copied) = s.actions().list.action(idx).and_then(|a| a.steps.get(step + 1)).cloned()
+            && crate::actions_cmds::artboard_key(&copied.command, &copied.params).is_some()
+        {
+            let next_key = s.actions().list.action(idx).map_or(0, crate::actions_cmds::next_artboard_key);
+            let mut params = copied.params;
+            params[crate::actions_cmds::ARTBOARD_KEY] = json!(next_key);
+            s.actions_mut().list.replace_step(idx, step + 1, ActionStep::new(copied.command, params)).map_err(|e| list_error(cmd, e))?;
+        }
         note_automation_edit(s, idx);
         let mut result = step_result(s, idx, step + 1);
         result["index"] = json!(idx);
