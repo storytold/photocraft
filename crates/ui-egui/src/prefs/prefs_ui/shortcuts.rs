@@ -214,6 +214,10 @@ pub(crate) struct MenusDraft {
     /// Scan errors by set name, including the discovered path. Save cannot safely infer the
     /// contents of these files from a preferences copy.
     unreadable: BTreeMap<String, String>,
+    /// Unreadable sets deleted in this session whose corrupt file has not yet been trashed at OK.
+    /// While still absent from `sets`, each reserves a slot against `menu_sets::MAX_SETS` so a
+    /// failed trash at OK can still restore its saved preferences copy without exceeding the cap.
+    unreadable_deletes: BTreeSet<String>,
     /// The set the row names as the one in use; "" is the built-in set.
     pub(crate) set: String,
     /// Set by Save on the built-in set and by New: the pass asks the file service for a name once.
@@ -245,12 +249,11 @@ pub(crate) struct MenusDraft {
     /// `Darkroom.MNU` `menu_sets::path_of` would name (#14450).
     pub(crate) file_paths: BTreeMap<String, PathBuf>,
     /// Set by Yes of the Delete question: OK takes that set's `.mnu` file away too, so the folder does
-    /// not offer the set back on the next open (#14450). The value is the set's file as the draft knew
-    /// it at that moment - the one its Save dialog had chosen, or the one the folder scan found it in,
-    /// or `None` for the menu-sets folder's own name for the set - taken there so the delete answers
-    /// for that path: a later Save of the same name to a different file cannot spare the file the
-    /// Delete was made for, and the folder would read the deleted set back from it.
-    pub(crate) file_delete: BTreeMap<String, Option<PathBuf>>,
+    /// not offer the set back on the next open (#14450). Each entry holds every file target confirmed
+    /// for that name — the one its Save dialog had chosen, or the one the folder scan found it in,
+    /// or `None` for the menu-sets folder's own name for the set — so deleting, recreating elsewhere,
+    /// and deleting again before OK still trashes the earlier file too.
+    pub(crate) file_delete: BTreeMap<String, Vec<Option<PathBuf>>>,
 }
 
 impl MenusDraft {
@@ -296,13 +299,20 @@ impl MenusDraft {
         self.modified() && (self.set.is_empty() || set_name(&self.set).is_ok())
     }
 
+    /// Whether `sets` (plus slots reserved for pending unreadable-set deletions that may need to
+    /// roll back at OK) is already at the engine's cap (`menu_sets::MAX_SETS`).
+    fn at_set_cap(&self) -> bool {
+        let reserved = self.unreadable_deletes.iter().filter(|name| !self.sets.contains_key(name.as_str())).count();
+        self.sets.len() + reserved >= menu_sets::MAX_SETS
+    }
+
     /// Ask the Save dialog for a new set's name, unless `sets` already holds as many sets as the
     /// engine stores (`menu_sets::MAX_SETS`): a 65th name could only produce sets the engine
     /// refuses to write, so the pass shows the engine's cap line and the dialog stays open.
     fn ask_new_name(&mut self) {
         // A Save or New click is its own ask: it never carries a switch the row did not finish.
         self.switch_target = None;
-        if self.sets.len() >= menu_sets::MAX_SETS {
+        if self.at_set_cap() {
             self.cap_refused = true;
         } else {
             self.ask_name = true;
@@ -358,7 +368,7 @@ impl MenusDraft {
             // is queued to the menu-sets folder, so a re-save cannot send one elsewhere back.
             self.file_write.entry(name).or_insert(None);
             self.choose(target);
-        } else if self.sets.len() >= menu_sets::MAX_SETS {
+        } else if self.at_set_cap() {
             // The save could only name a set the engine refuses to store: the cap line the row's
             // own New shows, and the row does not move.
             self.cap_refused = true;
@@ -386,8 +396,14 @@ impl MenusDraft {
         if self.set == name {
             self.original_sets.entry(name.to_owned()).or_insert_with(|| self.sets.get(name).cloned());
             self.delete();
-            self.file_delete.insert(name.to_owned(), self.set_file_of(name));
-            self.unreadable.remove(name);
+            let target = self.set_file_of(name);
+            let targets = self.file_delete.entry(name.to_owned()).or_default();
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
+            if self.unreadable.remove(name).is_some() {
+                self.unreadable_deletes.insert(name.to_owned());
+            }
         }
     }
 }
@@ -1266,30 +1282,37 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &mut MenusDraft) -> String {
     // preferences with no file anywhere, and the user would have lost it. A Save that landed
     // ELSEWHERE spares nothing, and the old file goes with the set that moved: a file left standing in
     // the folder would offer the deleted set back at the next open (#14450).
-    for (name, target) in &menus.file_delete {
+    for (name, targets) in &menus.file_delete {
         if failed.contains(name.as_str()) {
             // The set's replacement never reached the disk: the file this delete was made for is the
             // only copy of it the folder holds, and it stays for the next open to read. Said by the
             // refused-save line above, so this delete adds no line of its own.
             continue;
         }
-        let path = match target {
-            Some(path) => path.clone(),
-            None => match menu_sets::path_of(&dir, name) {
-                Ok(path) => path,
-                Err(e) => {
-                    failed.insert(name.as_str());
-                    refused_delete.push(e);
-                    continue;
-                }
-            },
-        };
-        if saved_at.get(name.as_str()).is_some_and(|written| *written == path) {
-            continue;
-        }
-        if let Err(e) = take_set_file(app, &path) {
-            failed.insert(name.as_str());
-            refused_delete.push(e);
+        let mut seen: Vec<PathBuf> = Vec::new();
+        for target in targets {
+            let path = match target {
+                Some(path) => path.clone(),
+                None => match menu_sets::path_of(&dir, name) {
+                    Ok(path) => path,
+                    Err(e) => {
+                        failed.insert(name.as_str());
+                        refused_delete.push(e);
+                        continue;
+                    }
+                },
+            };
+            if seen.iter().any(|prior| same_file(prior, &path)) {
+                continue;
+            }
+            seen.push(path.clone());
+            if saved_at.get(name.as_str()).is_some_and(|written| *written == path) {
+                continue;
+            }
+            if let Err(e) = take_set_file(app, &path) {
+                failed.insert(name.as_str());
+                refused_delete.push(e);
+            }
         }
     }
     for name in failed {
