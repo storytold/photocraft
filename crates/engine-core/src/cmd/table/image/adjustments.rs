@@ -398,6 +398,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         q.remove("eyedropper");
                         q.remove("smooth");
                         q.remove("pencil");
+                        q.remove(crate::adjust_params::CURVES_GRAY_PICK_MIDPOINTS);
                         q.extend(resolved);
                     }
                     q
@@ -425,6 +426,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         let mut q = p.clone();
                         if let (Value::Object(q), Value::Object(read)) = (&mut q, crate::adjust_params::to_params(&adj)) {
                             q.remove("smooth");
+                            q.remove(crate::adjust_params::CURVES_GRAY_PICK_MIDPOINTS);
                             q.extend(read);
                         }
                         q

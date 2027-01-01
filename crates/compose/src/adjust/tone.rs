@@ -52,7 +52,7 @@ fn tone_luts_qc(adj: &Adjustment, quantum: Option<f32>, curve_levels: bool) -> [
             let row = |c: &LevelsChannel| (0..LUT_SIZE).map(|k| levels_q(m, levels_q(c, x(k), quantum), quantum)).collect();
             [row(&per_channel[0]), row(&per_channel[1]), row(&per_channel[2]), row(if *space == ToneSpace::Cmyk { black } else { &ident })]
         }
-        Adjustment::Curves { master, per_channel, space, black, pencil } => {
+        Adjustment::Curves { master, per_channel, space, black, pencil, .. } => {
             let m = if *space == ToneSpace::Lab { curve_lut(&[]) } else { curve_lut_mode(master, *pencil) };
             // In an 8-bit document the channel curve's output sits on a whole level before the
             // composite curve is applied to it, as every Levels step is above (#14446, measured:

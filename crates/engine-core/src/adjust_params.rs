@@ -277,7 +277,10 @@ pub fn gray_tone_params(p: &Value) -> Value {
         Value::Object(m) => {
             let mut o = Map::new();
             for (k, v) in m {
-                if !matches!(k.as_str(), "red" | "green" | "blue" | "cyan" | "magenta" | "yellow" | "black" | "lightness" | "a" | "b") {
+                if !matches!(
+                    k.as_str(),
+                    "red" | "green" | "blue" | "cyan" | "magenta" | "yellow" | "black" | "lightness" | "a" | "b" | CURVES_GRAY_PICK_MIDPOINTS
+                ) {
                     o.insert(k.clone(), v.clone());
                 }
             }
@@ -292,6 +295,9 @@ pub fn gray_tone_params(p: &Value) -> Value {
 /// at hundredths of a level), with the points the editor adds held to 16 already, so
 /// [`from_command_params`] reads them by the serialized rules instead of refusing or truncating them.
 pub const SERIALIZED_CURVES: &str = "__serialized";
+
+/// The private Curves parameter carrying the inputs of midpoints placed by a gray pick.
+pub const CURVES_GRAY_PICK_MIDPOINTS: &str = "__grayPickMidpoints";
 
 /// [`from_params`] for the params a command was given (a script, an action step or an MCP call): a
 /// Curves point array is first read by the reference's rules ([`CurveSource::Params`]: 2 to 16
@@ -557,7 +563,7 @@ pub(crate) fn levels_record(c: &LevelsChannel, level: &impl Fn(f32) -> Value) ->
 pub fn to_dialog_params(adj: &Adjustment) -> Value {
     match adj {
         Adjustment::Levels { master, per_channel, space, black } => levels_records(master, per_channel, *space, black, |v| json!(v * 255.0)),
-        Adjustment::Curves { master, per_channel, space, black, pencil: false } => {
+        Adjustment::Curves { master, per_channel, space, black, pencil: false, gray_pick_midpoints } => {
             let record = |c: &[CurvePoint]| json!(c.iter().map(|p| [p.input * 255.0, p.output * 255.0]).collect::<Vec<_>>());
             let mut params = json!({"points":record(if *space == ToneSpace::Lab { &per_channel[0] } else { master })});
             let identity = identity_curve();
@@ -565,6 +571,7 @@ pub fn to_dialog_params(adj: &Adjustment) -> Value {
             for (key, channel) in channel_keys(*space).iter().zip(per_channel.iter().chain(std::iter::once(ink))) {
                 params[*key] = record(channel);
             }
+            write_gray_pick_midpoints(&mut params, *space, *gray_pick_midpoints);
             params
         }
         _ => to_params(adj),
@@ -610,7 +617,7 @@ pub fn to_params(adj: &Adjustment) -> Value {
             }
             v
         }
-        Adjustment::Curves { master, per_channel, space, black, pencil } => {
+        Adjustment::Curves { master, per_channel, space, black, pencil, gray_pick_midpoints } => {
             let arr = |c: &[CurvePoint]| if *pencil { map_arr(c) } else { curve_arr(c) };
             let mut v = json!({"points": arr(master)});
             let ink = if black.len() >= 2 { black.clone() } else { identity_curve() };
@@ -623,6 +630,8 @@ pub fn to_params(adj: &Adjustment) -> Value {
             }
             if *pencil {
                 v["pencil"] = json!(true);
+            } else {
+                write_gray_pick_midpoints(&mut v, *space, *gray_pick_midpoints);
             }
             v
         }
@@ -1119,18 +1128,19 @@ fn identity_curve() -> Vec<CurvePoint> {
 const CURVE_COORDINATE_PRECISION: f32 = 100.0;
 const CURVE_POINT_DUPLICATE_DISTANCE: f32 = 0.5 / 255.0;
 
+fn serialized_curve_level(value: f32) -> f32 {
+    (value * 255.0 * CURVE_COORDINATE_PRECISION).round() / CURVE_COORDINATE_PRECISION
+}
+
 fn curve_arr(c: &[CurvePoint]) -> Value {
     let c = if c.len() >= 2 { c.to_vec() } else { identity_curve() };
-    json!(
-        c.iter()
-            .map(|p| {
-                [
-                    (p.input * 255.0 * CURVE_COORDINATE_PRECISION).round() / CURVE_COORDINATE_PRECISION,
-                    (p.output * 255.0 * CURVE_COORDINATE_PRECISION).round() / CURVE_COORDINATE_PRECISION,
-                ]
-            })
-            .collect::<Vec<_>>()
-    )
+    json!(c.iter().map(|p| [serialized_curve_level(p.input), serialized_curve_level(p.output)]).collect::<Vec<_>>())
+}
+
+fn write_gray_pick_midpoints(params: &mut Value, space: ToneSpace, midpoints: Option<[Option<f32>; 3]>) {
+    if let Some(midpoints) = midpoints.filter(|_| space == ToneSpace::Rgb) {
+        params[CURVES_GRAY_PICK_MIDPOINTS] = json!(midpoints.map(|input| input.map(serialized_curve_level)));
+    }
 }
 
 /// Most points a curve read from a file or edited by the engine may have (the PSD record holds 19;
@@ -1230,7 +1240,7 @@ fn curve_round_trip_keeps_anchor(points: &[CurvePoint], input: f32, output: f32)
     if parsed.len() != points.len() {
         return false;
     }
-    let serialized = |value: f32| ((value * 255.0 * CURVE_COORDINATE_PRECISION).round() / CURVE_COORDINATE_PRECISION) / 255.0;
+    let serialized = |value: f32| serialized_curve_level(value) / 255.0;
     let (input, output) = (serialized(input), serialized(output));
     parsed.iter().any(|point| (point.input - input).abs() < 1e-6 && (point.output - output).abs() < 1e-6)
 }
@@ -1282,61 +1292,29 @@ fn solve_gray_midpoint(b: f32, w: f32, x: f32, target: f32, lo: f32, hi: f32) ->
 
 /// Insert a gray-pick midpoint strictly between a two-point channel's end points without
 /// overwriting either end point or flattening the channel when the end points are too close.
-fn try_insert_gray_midpoint(curve: &mut Vec<CurvePoint>, input: f32) {
-    let [first, last] = curve.as_slice() else { return };
+fn try_insert_gray_midpoint(curve: &mut Vec<CurvePoint>, input: f32) -> Option<f32> {
+    let [first, last] = curve.as_slice() else { return None };
     let input = input.clamp(0.0, 1.0);
     if !(first.input < input && input < last.input) {
-        return;
+        return None;
     }
     let candidate = vec![first.clone(), CurvePoint { input, output: CURVES_GRAY_MID_OUTPUT }, last.clone()];
     if curve_round_trip_keeps_anchor(&candidate, input, CURVES_GRAY_MID_OUTPUT) {
         *curve = candidate;
+        return Some(input);
     }
+    None
 }
 
-/// Whether the RGB channel curves match the shape created by a gray pick after a moved end point:
-/// identity master curve, at least one moved end point, every channel either holding a single
-/// midpoint at `CURVES_GRAY_MID_OUTPUT` between 0/1 end points or left at two narrow-span 0/1
-/// end points, and the midpoints bracketing each channel's linear midpoint (which holds for every
-/// gray pick, rejecting uniform/same-direction user-placed output-127 points on moved end points).
-fn has_gray_pick_midpoints(master: &[CurvePoint], per_channel: &[Vec<CurvePoint>; 3]) -> bool {
-    if !photocraft_doc::adjust::is_identity_curve(master) {
-        return false;
-    }
-    let mut any_moved = false;
-    let mut any_mid = false;
-    let mut has_le_linear = false;
-    let mut has_ge_linear = false;
-    // Allow for `curve_arr` hundredth-of-a-level rounding on neutral midpoints.
-    let bracket_tol = 0.02 / 255.0;
-    for curve in per_channel {
-        match curve.as_slice() {
-            [first, mid, last] if first.output.abs() < 1e-6 && (mid.output - CURVES_GRAY_MID_OUTPUT).abs() < 1e-4 && (last.output - 1.0).abs() < 1e-6 => {
-                any_mid = true;
-                if first.input > 1e-6 || last.input < 1.0 - 1e-6 {
-                    any_moved = true;
-                }
-                let linear_mid = first.input + (last.input - first.input) * CURVES_GRAY_MID_OUTPUT;
-                if mid.input <= linear_mid + bracket_tol {
-                    has_le_linear = true;
-                }
-                if mid.input >= linear_mid - bracket_tol {
-                    has_ge_linear = true;
-                }
-            }
-            [first, last]
-                if first.output.abs() < 1e-6 && (last.output - 1.0).abs() < 1e-6 && last.input - first.input <= 2.0 * CURVE_POINT_DUPLICATE_DISTANCE + 1e-4 =>
-            {
-                if first.input > 1e-6 || last.input < 1.0 - 1e-6 {
-                    any_moved = true;
-                }
-                has_le_linear = true;
-                has_ge_linear = true;
-            }
-            _ => return false,
-        }
-    }
-    any_moved && any_mid && has_le_linear && has_ge_linear
+/// Match a recorded gray-pick input against the current channel before it can be replaced.
+fn gray_pick_midpoint(curve: &[CurvePoint], input: Option<f32>) -> Option<f32> {
+    let [first, mid, last] = curve else { return None };
+    let input = input?;
+    (serialized_curve_level(input) == serialized_curve_level(mid.input)
+        && first.output.abs() < 1e-6
+        && (mid.output - CURVES_GRAY_MID_OUTPUT).abs() < 1e-6
+        && (last.output - 1.0).abs() < 1e-6)
+        .then_some(mid.input)
 }
 
 fn move_curve_endpoint(points: &mut Vec<CurvePoint>, sample: f32, black: bool, keep_other_end: bool, replace_gray_mid: bool) {
@@ -1344,12 +1322,7 @@ fn move_curve_endpoint(points: &mut Vec<CurvePoint>, sample: f32, black: bool, k
     let target = if black { 0.0 } else { 1.0 };
     // After a gray pick placed a single midpoint at output 127 between moved RGB end points, a
     // white (or black) pick replaces that midpoint and keeps the other end point (#25619).
-    if replace_gray_mid
-        && let [first, mid, last_pt] = points.as_slice()
-        && first.output.abs() < 1e-6
-        && (mid.output - CURVES_GRAY_MID_OUTPUT).abs() < 1e-4
-        && (last_pt.output - 1.0).abs() < 1e-6
-    {
+    if replace_gray_mid && let [first, _, last_pt] = points.as_slice() {
         let (lo, hi) = if black { (sample, last_pt.input) } else { (first.input, sample) };
         let candidate = if black {
             vec![CurvePoint { input: sample, output: 0.0 }, last_pt.clone()]
@@ -1678,15 +1651,17 @@ pub fn adjustment_eyedropper(kind: &str, base: &Value, picker: CurvesEyedropper,
     }
 }
 
-/// Resolve a merged-composite colour sample into the black, luma-preserving neutral-gray or white target.
-/// RGB uses the three channel curves. Grayscale uses the composite curve and has no gray picker.
+/// Resolve a merged-composite colour sample into the black, neutral-gray or white target.
+/// The gray pick preserves luma where the channel end points permit it. RGB uses the three channel
+/// curves. Grayscale uses the composite curve and has no gray picker.
 /// Other colour models stay unsupported until their native channel semantics can be sampled.
 pub fn curves_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
     curves_end_point_eyedropper(base, picker, sample, mode, true)
 }
 
-/// [`curves_eyedropper`]. `keep_other_end` false keeps the old scaling of the other end point:
-/// the Properties panel pickers (#14377 did not measure them, so they keep today's behaviour).
+/// [`curves_eyedropper`]. A black or white pick that replaces a gray-pick midpoint keeps the
+/// other end point on both paths (#25619). Otherwise, `keep_other_end` false uses the original
+/// scaling for the Properties panel pickers (#14377).
 fn curves_end_point_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode, keep_other_end: bool) -> Result<Adjustment> {
     check_eyedropper("curves eyedropper", picker, sample, mode, false)?;
     // The pickers place points: a pencil-drawn curve is first fitted with points, as when
@@ -1699,7 +1674,7 @@ fn curves_end_point_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [
         }
     }
     let mut adjustment = from_params("curves", &base, None, mode)?;
-    let Adjustment::Curves { master, per_channel, .. } = &mut adjustment else {
+    let Adjustment::Curves { master, per_channel, gray_pick_midpoints, .. } = &mut adjustment else {
         return Err(bad("curves eyedropper", "expected a Curves adjustment"));
     };
     let sample = sample.map(|v| v.clamp(0.0, 1.0));
@@ -1711,33 +1686,38 @@ fn curves_end_point_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [
     match picker {
         CurvesEyedropper::Black | CurvesEyedropper::White => {
             let black = picker == CurvesEyedropper::Black;
-            let replace_gray_mid = has_gray_pick_midpoints(master, per_channel);
-            for (curve, value) in per_channel.iter_mut().zip(sample) {
-                move_curve_endpoint(curve, value, black, keep_other_end, replace_gray_mid);
+            let mut midpoints = gray_pick_midpoints.take().unwrap_or_default();
+            for ((curve, value), midpoint) in per_channel.iter_mut().zip(sample).zip(&mut midpoints) {
+                move_curve_endpoint(curve, value, black, keep_other_end, midpoint.is_some());
+                // A failed replacement can use the regular scaling and leave the gray point in place.
+                *midpoint = midpoint.and_then(|_| curve.get(1)).and_then(|point| gray_pick_midpoint(curve, Some(point.input)));
             }
+            *gray_pick_midpoints = midpoints.iter().any(Option::is_some).then_some(midpoints);
             if let Some(endpoint) = if black { master.first_mut() } else { master.last_mut() } {
                 endpoint.output = if black { 0.0 } else { 1.0 };
             }
         }
         CurvesEyedropper::NeutralGray => {
             // After a black or white pick moved an end point on a straight channel curve with an
-            // unedited composite curve, place the gray midpoint at output 127 between the channel's
-            // end points (#25619). Curves with inner points, an edited composite curve, or unmoved
-            // default end points keep the luma-preserving anchor behaviour.
+            // unedited composite curve, place the gray midpoint at output 127 when it fits
+            // between the channel's end points (#25619). Curves with inner points, an edited
+            // composite curve, or unmoved default end points keep the luma-preserving anchor behaviour.
             let moved_straight = photocraft_doc::adjust::is_identity_curve(master)
                 && per_channel.iter().all(|curve| matches!(curve.as_slice(), [first, last] if first.output.abs() < 1e-6 && (last.output - 1.0).abs() < 1e-6))
                 && per_channel.iter().any(|curve| matches!(curve.as_slice(), [first, last] if first.input > 1e-6 || last.input < 1.0 - 1e-6));
             if moved_straight {
+                let mut midpoints = [None; 3];
                 let margin = 1.0 / 255.0;
-                // When every channel's sample lies strictly between its moved end points (with room
-                // for an interior point), solve each channel's midpoint so all three channels evaluate
-                // to the same neutral output (preserving post-curve luma) even when black/white end
-                // points differ per channel.
+                // Solve for a common post-curve output. A neutral sample can be clipped in one
+                // channel or fall in a channel too narrow for a midpoint. That channel's output is
+                // fixed, so include it in the target range for the other channels. For a chromatic
+                // sample outside the end points, use the measured sequence's placement below.
+                let neutral_sample = sample[0] == sample[1] && sample[1] == sample[2];
                 let bounds: Option<[(f32, f32); 3]> = (|| {
                     let mut out = [(0.0f32, 0.0f32); 3];
                     for (slot, (curve, value)) in out.iter_mut().zip(per_channel.iter().zip(sample)) {
                         let [first, last] = curve.as_slice() else { return None };
-                        if !(value > first.input + 1e-6 && value < last.input - 1e-6 && last.input - first.input >= 2.0 * margin) {
+                        if !neutral_sample && !(value > first.input + 1e-6 && value < last.input - 1e-6 && first.input + margin <= last.input - margin) {
                             return None;
                         }
                         *slot = (first.input, last.input);
@@ -1745,28 +1725,41 @@ fn curves_end_point_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [
                     Some(out)
                 })();
                 if let Some(bounds) = bounds {
-                    let post = [
-                        ((sample[0] - bounds[0].0) / (bounds[0].1 - bounds[0].0)).clamp(0.0, 1.0),
-                        ((sample[1] - bounds[1].0) / (bounds[1].1 - bounds[1].0)).clamp(0.0, 1.0),
-                        ((sample[2] - bounds[2].0) / (bounds[2].1 - bounds[2].0)).clamp(0.0, 1.0),
-                    ];
+                    let post = std::array::from_fn(|i| {
+                        let (black, white) = bounds[i];
+                        ((sample[i] - black) / (white - black)).clamp(0.0, 1.0)
+                    });
                     let mut common_lo = 0.0f32;
                     let mut common_hi = 1.0f32;
                     for (i, &(b, w)) in bounds.iter().enumerate() {
-                        let max_out = eval_three_point_spline(b, b + margin, w, CURVES_GRAY_MID_OUTPUT, sample[i]);
-                        let min_out = eval_three_point_spline(b, w - margin, w, CURVES_GRAY_MID_OUTPUT, sample[i]);
+                        let (lo, hi) = (b + margin, w - margin);
+                        let (min_out, max_out) = if lo <= hi {
+                            (
+                                eval_three_point_spline(b, hi, w, CURVES_GRAY_MID_OUTPUT, sample[i]),
+                                eval_three_point_spline(b, lo, w, CURVES_GRAY_MID_OUTPUT, sample[i]),
+                            )
+                        } else {
+                            (post[i], post[i])
+                        };
                         common_lo = common_lo.max(min_out);
                         common_hi = common_hi.min(max_out);
                     }
                     let target = if common_lo <= common_hi { rgb_luma(post).clamp(common_lo, common_hi) } else { (common_lo + common_hi) * 0.5 };
                     for (i, (curve, &(b, w))) in per_channel.iter_mut().zip(bounds.iter()).enumerate() {
-                        let input = solve_gray_midpoint(b, w, sample[i], target, b + margin, w - margin);
-                        try_insert_gray_midpoint(curve, input);
+                        let (lo, hi) = (b + margin, w - margin);
+                        if lo <= hi {
+                            let input = if sample[i] <= b || sample[i] >= w {
+                                (b + (w - b) * CURVES_GRAY_MID_OUTPUT).clamp(lo, hi)
+                            } else {
+                                solve_gray_midpoint(b, w, sample[i], target, lo, hi)
+                            };
+                            midpoints[i] = try_insert_gray_midpoint(curve, input);
+                        }
                     }
                 } else {
                     let luma_24 = (sample[0].powf(2.4) * 0.2126 + sample[1].powf(2.4) * 0.7152 + sample[2].powf(2.4) * 0.0722).powf(1.0 / 2.4);
                     let power = if luma_24 > 1e-6 && luma_24 < 1.0 - 1e-6 { Some((1.0 - CURVES_GRAY_MID_OUTPUT).ln() / (1.0 - luma_24).ln()) } else { None };
-                    for (curve, value) in per_channel.iter_mut().zip(sample) {
+                    for (i, (curve, value)) in per_channel.iter_mut().zip(sample).enumerate() {
                         if let [first, last] = curve.as_slice() {
                             let t = match power {
                                 Some(p) => (1.0 - (1.0 - value).powf(p)).clamp(0.0, 1.0),
@@ -1776,18 +1769,22 @@ fn curves_end_point_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [
                             let lo = first.input + margin;
                             let hi = last.input - margin;
                             let input = if lo <= hi { raw_input.clamp(lo, hi) } else { (first.input + last.input) * 0.5 };
-                            try_insert_gray_midpoint(curve, input);
+                            midpoints[i] = try_insert_gray_midpoint(curve, input);
                         }
                     }
                 }
+                *gray_pick_midpoints = midpoints.iter().any(Option::is_some).then_some(midpoints);
             } else {
                 // Use sampled luma instead of a fixed mid-gray so removing a cast keeps the sample's
                 // brightness. The per-channel curves precede the composite curve, so invert the
                 // existing master curve while preserving it.
                 let target = inverse_master_target(master, rgb_luma(sample));
-                for (curve, value) in per_channel.iter_mut().zip(sample) {
+                let mut midpoints = gray_pick_midpoints.take().unwrap_or_default();
+                for ((curve, value), midpoint) in per_channel.iter_mut().zip(sample).zip(&mut midpoints) {
                     anchor_curve(curve, value, target);
+                    *midpoint = gray_pick_midpoint(curve, *midpoint);
                 }
+                *gray_pick_midpoints = midpoints.iter().any(Option::is_some).then_some(midpoints);
             }
         }
     }
@@ -1935,8 +1932,9 @@ pub fn destructive_eyedropper(s: &crate::Session, kind: &str, p: &Value) -> Resu
 /// the Properties panel's Set Black/Neutral Gray/White Point pickers. `at` samples the image the
 /// layer adjusts (the composite with the layer hidden, like its Properties histogram), so clicking
 /// the same pixel again maps it the same way. The picker edits the layer's adjustment with the
-/// other keys of `p` merged over it. Curves picks here keep the old scaling of the other end point
-/// (#14377 did not measure the Properties panel). `None` without the key.
+/// other keys of `p` merged over it. A black or white Curves pick that replaces a gray-pick
+/// midpoint keeps the other end point (#25619). Other Curves end point picks use the original
+/// scaling (#14377). `None` without the key.
 pub fn layer_eyedropper(s: &crate::Session, layer: photocraft_doc::LayerId, p: &Value) -> Result<Option<Adjustment>> {
     let Some(e) = p.get("eyedropper") else { return Ok(None) };
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -2263,11 +2261,15 @@ fn parse_curve_in(cmd: &str, key: &str, v: &Value, pencil: bool) -> Result<Vec<C
 }
 
 fn curves(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<Adjustment> {
-    let (mut master, mut chans, base_space, base_pencil) = match base {
-        Some(Adjustment::Curves { master, per_channel, space, black, pencil }) => {
-            (master.clone(), [per_channel[0].clone(), per_channel[1].clone(), per_channel[2].clone(), black.clone()], Some(*space), *pencil)
-        }
-        _ => (identity_curve(), std::array::from_fn(|_| identity_curve()), None, false),
+    let (mut master, mut chans, base_space, base_pencil, base_midpoints) = match base {
+        Some(Adjustment::Curves { master, per_channel, space, black, pencil, gray_pick_midpoints }) => (
+            master.clone(),
+            [per_channel[0].clone(), per_channel[1].clone(), per_channel[2].clone(), black.clone()],
+            Some(*space),
+            *pencil,
+            gray_pick_midpoints.unwrap_or_default(),
+        ),
+        _ => (identity_curve(), std::array::from_fn(|_| identity_curve()), None, false, [None; 3]),
     };
     let space = space_of(r, base_space, mode);
     if base_space.is_some_and(|b| b != space) {
@@ -2313,10 +2315,27 @@ fn curves(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<
             *c = curve_map(&outs.into_iter().map(level).collect::<Vec<_>>());
         }
     }
+    let gray_pick_midpoints = if !pencil && mode == ColorMode::Rgb && space == ToneSpace::Rgb && photocraft_doc::adjust::is_identity_curve(&master) {
+        let recorded = r.p.get(CURVES_GRAY_PICK_MIDPOINTS);
+        let levels = recorded.and_then(Value::as_array).filter(|points| points.len() == 3);
+        let midpoints = std::array::from_fn(|i| {
+            let input = if let Some(levels) = levels {
+                levels[i].as_f64().filter(|x| (0.0..=255.0).contains(x)).map(|level| level as f32 / 255.0)
+            } else if recorded.is_none() && r.get(channel_keys(space)[i]).is_none() {
+                base_midpoints[i]
+            } else {
+                None
+            };
+            gray_pick_midpoint(&chans[i], input)
+        });
+        midpoints.iter().any(Option::is_some).then_some(midpoints)
+    } else {
+        None
+    };
     let [c0, c1, c2, black] = chans;
     let identity = if pencil { is_identity_map(&black) } else { photocraft_doc::adjust::is_identity_curve(&black) };
     let black = if space == ToneSpace::Cmyk && !identity { black } else { Vec::new() };
-    Ok(Adjustment::Curves { master, per_channel: [c0, c1, c2], space, black, pencil })
+    Ok(Adjustment::Curves { master, per_channel: [c0, c1, c2], space, black, pencil, gray_pick_midpoints })
 }
 
 fn levels_obj(c: &LevelsChannel) -> Value {

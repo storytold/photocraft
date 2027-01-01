@@ -331,3 +331,56 @@ fn white_or_black_pick_preserves_user_placed_127_midpoint_and_grayscale_master()
         assert_point_near(&curve[1], 208.0, 255.0, 1e-2, "white end");
     }
 }
+
+#[test]
+fn endpoint_picks_keep_manual_points_with_the_same_coordinates_as_gray_picks() {
+    let points = json!({
+        "red": [[48, 0], [106, 127], [255, 255]],
+        "green": [[48, 0], [153, 127], [255, 255]],
+        "blue": [[48, 0], [189, 127], [255, 255]]
+    });
+    for (picker, point) in [(CurvesEyedropper::Black, "black"), (CurvesEyedropper::White, "white")] {
+        let mut s = test_session();
+        s.execute("layer.newAdjustmentLayer.curves", points.clone()).unwrap();
+        s.execute("layer.setAdjustment", json!({"eyedropper": {"point": point, "at": [170, 30]}})).unwrap();
+        let d = s.active().unwrap();
+        let LayerContent::Adjustment(layer) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content else { panic!("expected adjustment layer") };
+        let destructive = curves_eyedropper(&points, picker, [128.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+        for adjustment in [layer, &destructive] {
+            for curve in curve_channels(adjustment) {
+                assert_eq!(curve.len(), 3, "{point} pick kept the manual midpoint: {curve:?}");
+                assert_point_near(&curve[1], curve[1].input * 255.0, 127.0, 0.01, "manual midpoint output");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_manual_edit_clears_the_gray_pick_midpoint_for_its_channel() {
+    let mut s = test_session();
+    s.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap();
+    s.execute("layer.setAdjustment", json!({"eyedropper": {"point": "black", "at": [70, 30]}})).unwrap();
+    s.execute("layer.setAdjustment", json!({"eyedropper": {"point": "gray", "at": [90, 90]}})).unwrap();
+    s.execute("layer.setAdjustment", json!({"red": [[48, 0], [106, 127], [255, 255]]})).unwrap();
+    s.execute("layer.setAdjustment", json!({"eyedropper": {"point": "white", "at": [170, 30]}})).unwrap();
+    let d = s.active().unwrap();
+    let LayerContent::Adjustment(layer) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content else { panic!("expected adjustment layer") };
+    let [red, green, blue] = curve_channels(layer);
+    assert_eq!(red.len(), 3, "red was edited by hand: {red:?}");
+    assert_point_near(&red[1], 106.0 * 128.0 / 255.0, 127.0, 0.05, "scaled manual midpoint");
+    for curve in [green, blue] {
+        assert_eq!(curve.len(), 2, "white pick replaced the gray midpoint: {curve:?}");
+        assert_point_near(&curve[0], 48.0, 0.0, 0.01, "kept black end");
+    }
+}
+
+#[test]
+fn gray_pick_can_neutralize_a_sample_clipped_at_one_channel_endpoint() {
+    let black = curves_eyedropper(&json!({}), CurvesEyedropper::Black, [16.0 / 255.0, 48.0 / 255.0, 128.0 / 255.0], ColorMode::Rgb).unwrap();
+    let gray = curves_eyedropper(&to_params(&black), CurvesEyedropper::NeutralGray, [128.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    for (curve, black_level) in curve_channels(&gray).iter().zip([16.0, 48.0, 128.0]) {
+        assert_point_near(&curve[0], black_level, 0.0, 0.01, "kept black end");
+        assert_point_near(&curve[2], 255.0, 255.0, 0.01, "kept white end");
+        assert!(eval_curve_at(curve, 128) <= 1.0, "gray sample should match the clipped channel: {curve:?}");
+    }
+}
