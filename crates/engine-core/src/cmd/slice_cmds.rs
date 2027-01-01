@@ -67,17 +67,79 @@ pub fn layer_bounds(l: &Layer) -> Rect {
 }
 
 fn layer_bounds_with_light(l: &Layer, light: &photocraft_doc::GlobalLight) -> Rect {
-    slice_bounds(l, light, false)
+    slice_bounds(l, light, Reach::Standalone)
 }
 
-fn slice_bounds(l: &Layer, light: &photocraft_doc::GlobalLight, for_parent_effect: bool) -> Rect {
+/// How the bounds of a layer are used.
+#[derive(Clone, Copy, PartialEq)]
+enum Reach {
+    /// The slice of this layer itself.
+    Standalone,
+    /// A descendant of a styled layer whose ordinary shadow only follows the descendants' painted
+    /// pixels: a descendant with such a shadow keeps its fitted bounds.
+    Fitted,
+    /// A descendant of a styled layer that samples the compositor's conservative source window.
+    Conservative,
+}
+
+/// The only effect of a layer whose slice follows its shadow: a single zero-spread Drop Shadow on
+/// a layer whose shape is its content, with an offset and a contour that paints nothing at zero coverage.
+fn fitted_shadow<'a>(l: &'a Layer, light: &photocraft_doc::GlobalLight) -> Option<(&'a photocraft_doc::Shadow, photocraft_compose::effects::DropShadowOffset)> {
+    let mut enabled = l.effects.items.iter().filter(|e| e.enabled());
+    let (Some(photocraft_doc::Effect::DropShadow(shadow)), None) = (enabled.next(), enabled.next()) else { return None };
+    (shadow.spread == 0.0
+        // The frame stroke and shapeless effects can extend beyond the content.
+        && l.frame.is_none()
+        && photocraft_compose::shape_split::frame_shape(l).is_none()
+        && !photocraft_compose::advanced::shapeless(l)
+        && shadow.distance.abs() < i32::MAX as f32
+        // If zero coverage itself paints, the whole compositor window can be visible.
+        && photocraft_compose::effects::ranged_lut(&shadow.contour, 1.0).is_none_or(|lut| lut.first() == Some(&0.0)))
+    .then_some(())?;
+    Some((shadow, photocraft_compose::effects::DropShadowOffset::new(shadow, light)?))
+}
+
+/// `source` (the shape the shadow is built from) plus its translated shadow, without the
+/// compositor's safety padding.
+fn fitted_bounds(l: &Layer, shadow: &photocraft_doc::Shadow, offset: photocraft_compose::effects::DropShadowOffset, source: Rect) -> Rect {
+    use photocraft_compose::effects::{aa_shift, bounded_distant_shadow, spread_split};
+    let s = bounded_distant_shadow(shadow);
+    let radius = s.size.ceil() as i32;
+    let mut bounds = source.inflate(radius);
+    if aa_shift(s.anti_alias, &s.contour, s.size, s.spread) < 0.0 {
+        // The shifted source reaches one more sample to the top and left.
+        // Two box passes double the end tap index (see effects::blur::box_weights).
+        // Compute just the reach since slices refresh after every command.
+        let (_, width) = spread_split(s.size, s.spread);
+        let reach = 2 * (width * 0.5 - 0.5).ceil() as i32 + 1;
+        if reach > radius {
+            bounds.x0 = source.x0.saturating_sub(reach);
+            bounds.y0 = source.y0.saturating_sub(reach);
+        }
+    }
+    let mut fitted = offset.destination(bounds);
+    if !photocraft_compose::effects::distant_drop_shadow(shadow) {
+        fitted = fitted.intersect(&source.inflate(photocraft_compose::effects::local_margin(l)));
+    }
+    source.union(&fitted)
+}
+
+fn slice_bounds(l: &Layer, light: &photocraft_doc::GlobalLight, reach: Reach) -> Rect {
     let styled = photocraft_compose::effects::has_effects(l);
-    // Group effects sample the conservative output of every descendant. A contour
-    // that paints even at zero coverage can reveal that entire source window.
-    let mut own = match &l.content {
+    let fitted = if styled { fitted_shadow(l, light) } else { None };
+    // Group effects sample the conservative output of every descendant, unless the group's own
+    // ordinary shadow only follows their painted pixels. A contour that paints even at zero
+    // coverage can reveal that entire source window.
+    let child_reach = match reach {
+        Reach::Conservative => Reach::Conservative,
+        _ if !styled => reach,
+        _ if fitted.is_some() => Reach::Fitted,
+        _ => Reach::Conservative,
+    };
+    let own = match &l.content {
         LayerContent::Group(g) => match &g.artboard {
             Some(a) => a.rect,
-            None => g.children.iter().filter(|c| c.visible).map(|c| slice_bounds(c, light, for_parent_effect || styled)).fold(Rect::EMPTY, |a, b| {
+            None => g.children.iter().filter(|c| c.visible).map(|c| slice_bounds(c, light, child_reach)).fold(Rect::EMPTY, |a, b| {
                 if a.is_empty() {
                     b
                 } else if b.is_empty() {
@@ -89,55 +151,33 @@ fn slice_bounds(l: &Layer, light: &photocraft_doc::GlobalLight, for_parent_effec
         },
         _ => photocraft_doc::comps::position_bounds(l),
     };
-    // Unlike the effect layout frame, coverage includes partially filled edge pixels.
-    if styled && let Some((x0, y0, x1, y1)) = photocraft_compose::effect_outline(l).and_then(|p| p.control_bounds()) {
-        let outline = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32);
-        if !outline.is_empty() {
-            own = if own.is_empty() { outline } else { own.union(&outline) };
-        }
-    }
-    if for_parent_effect {
-        return photocraft_compose::effects::output_bounds(l, own);
-    }
-    if own.is_empty() || !styled {
-        return own;
-    }
-    // A slice includes the translated shadow, without the compositor's safety
-    // padding. Keep the previous bounds for other effects and combinations.
-    let mut enabled = l.effects.items.iter().filter(|e| e.enabled());
-    if let (Some(photocraft_doc::Effect::DropShadow(shadow)), None) = (enabled.next(), enabled.next())
-        && shadow.spread == 0.0
-        // The frame stroke and shapeless effects can extend beyond the content.
-        && l.frame.is_none()
-        && photocraft_compose::shape_split::frame_shape(l).is_none()
-        && !photocraft_compose::advanced::shapeless(l)
-        && shadow.distance.abs() < i32::MAX as f32
-        // If zero coverage itself paints, the whole compositor window can be visible.
-        && photocraft_compose::effects::ranged_lut(&shadow.contour, 1.0).is_none_or(|lut| lut.first()==Some(&0.0))
-        && let Some(offset) = photocraft_compose::effects::DropShadowOffset::new(shadow, light)
-    {
-        use photocraft_compose::effects::{aa_shift, bounded_distant_shadow, spread_split};
-        let s = bounded_distant_shadow(shadow);
-        let radius = s.size.ceil() as i32;
-        let mut bounds = own.inflate(radius);
-        if aa_shift(s.anti_alias, &s.contour, s.size, s.spread) < 0.0 {
-            // The shifted source reaches one more sample to the top and left.
-            // Two box passes double the end tap index (see effects::blur::box_weights).
-            // Compute just the reach since slices refresh after every command.
-            let (_, width) = spread_split(s.size, s.spread);
-            let reach = 2 * (width * 0.5 - 0.5).ceil() as i32 + 1;
-            if reach > radius {
-                bounds.x0 = own.x0.saturating_sub(reach);
-                bounds.y0 = own.y0.saturating_sub(reach);
+    // Where the effects take their shape from: unlike the effect layout frame, the outline's
+    // coverage includes partially filled edge pixels. Other effect stacks and the standalone
+    // fallback keep the pixel bounds.
+    let source = match styled.then(|| photocraft_compose::effect_outline(l).and_then(|p| p.control_bounds())).flatten() {
+        Some((x0, y0, x1, y1)) if reach != Reach::Standalone || fitted.is_some() => {
+            let outline = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32);
+            match (own.is_empty(), outline.is_empty()) {
+                (_, true) => own,
+                (true, false) if reach == Reach::Standalone && fitted.is_none() => own,
+                (true, false) => outline,
+                (false, false) => own.union(&outline),
             }
         }
-        let mut fitted = offset.destination(bounds);
-        if !photocraft_compose::effects::distant_drop_shadow(shadow) {
-            fitted = fitted.intersect(&own.inflate(photocraft_compose::effects::local_margin(l)));
-        }
-        return own.union(&fitted);
+        _ => own,
+    };
+    if source.is_empty() || !styled {
+        return own;
     }
-    own.inflate(photocraft_compose::effects::margin(l))
+    match (reach, fitted) {
+        (Reach::Standalone, Some((shadow, offset))) => {
+            let fitted = fitted_bounds(l, shadow, offset, source);
+            if own.is_empty() { fitted } else { own.union(&fitted) }
+        }
+        (Reach::Standalone, None) => own.inflate(photocraft_compose::effects::margin(l)),
+        (Reach::Fitted, Some((shadow, offset))) => fitted_bounds(l, shadow, offset, source),
+        _ => photocraft_compose::effects::output_bounds(l, source),
+    }
 }
 
 fn layer_slice_rect(doc: &Document, s: &Slice) -> Option<Rect> {

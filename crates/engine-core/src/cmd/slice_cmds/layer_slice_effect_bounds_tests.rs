@@ -153,3 +153,37 @@ fn a_slice_follows_the_shadow_without_growing_on_the_opposite_side() {
         assert_eq!(s.active().unwrap().history.past_len(), history);
     }
 }
+
+#[test]
+fn a_group_with_an_ordinary_shadow_keeps_its_fitted_child_edges() {
+    let (child, pixels) = shadow_layer(10.0, 5.0);
+    let fitted_child = layer_bounds(&child);
+    let mut parent = Layer::group("Group", vec![child.clone()]);
+    parent.effects = child.effects.clone();
+    let bounds = layer_bounds(&parent);
+    // Both shadows fall downward: nothing is painted above the pixels.
+    assert_eq!(bounds.y0, pixels.y0);
+    assert!(bounds.contains_rect(&fitted_child));
+    assert!(bounds.y1 > fitted_child.y1);
+}
+
+#[test]
+fn a_curve_handle_outside_the_pixels_does_not_grow_a_nonzero_spread_slice() {
+    use photocraft_doc::vector::{Knot, Path, Subpath};
+    use photocraft_doc::{Color, Fill, ShapeLayer};
+    let (raster, pixels) = shadow_layer(10.0, 5.0);
+    let mut layer = raster.clone();
+    let knots = vec![
+        Knot::smooth(photocraft_geom::Point::new(450.0, 40.0), photocraft_geom::Point::new(450.0, 40.0), photocraft_geom::Point::new(900.0, -300.0)),
+        Knot::corner(530.0, 40.0),
+        Knot::corner(530.0, 120.0),
+        Knot::corner(450.0, 120.0),
+    ];
+    let path = Path::new(vec![Subpath { closed: true, knots, op: Default::default() }]);
+    layer.content =
+        LayerContent::Shape(ShapeLayer { path, fill: Some(Fill::Solid(Color::rgb(1.0, 0.0, 0.0))), cache: raster.surface().cloned(), ..Default::default() });
+    if let Effect::DropShadow(s) = &mut layer.effects.items[0] {
+        s.spread = 0.5;
+    }
+    assert_eq!(layer_bounds(&layer), pixels.inflate(photocraft_compose::effects::margin(&layer)));
+}
