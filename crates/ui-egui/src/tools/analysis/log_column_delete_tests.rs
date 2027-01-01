@@ -26,6 +26,8 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 160, "height": 120})).unwrap();
+    // The panel in front, as the menu's commands need it to be showing.
+    crate::panel_docking::show_panel(&mut app, "measurementLog", Some(true)).unwrap();
     app.run("image.analysis.selectDataPoints", json!({"selection": ["label", "area", "perimeter", "circularity", "height"]})).unwrap();
     record(&mut app);
     record(&mut app);
@@ -148,10 +150,19 @@ fn delete_and_the_trash_button_ask_before_removing_the_selected_columns() {
     assert_eq!(prompt.shown_paragraphs(host), ["This cannot be undone."]);
     let buttons: Vec<String> = prompt.shown_buttons(host).into_iter().map(|(_, label)| label).collect();
     assert_eq!(buttons, ["Yes", "No"]);
-    h.key_press(egui::Key::Escape);
+    h.get_by_role_and_label(Role::Button, "No").click();
     h.run_steps(4);
     assert!(question(&h).is_none());
     assert!(headers(&h).contains(&"Area".to_string()), "No keeps the column");
+    // Escape answers it the same way.
+    open_header_menu(&mut h, "Area");
+    h.get_by_role_and_label(Role::MenuItem, "Delete…").click();
+    h.run_steps(6);
+    assert!(question(&h).is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(question(&h).is_none());
+    assert!(headers(&h).contains(&"Area".to_string()), "Escape keeps the column");
     // The trash button with a column selected: enabled though no row is selected, and Yes deletes the column.
     click_header(&mut h, "Perimeter");
     assert!(h.state().ui.analysis.log_selected.items.is_empty());
@@ -237,7 +248,7 @@ fn dont_show_again_skips_the_question_next_time() {
     assert_eq!(headers(&h), ["Label", "Perimeter", "Circularity", "Length", "Angle"]);
 }
 
-/// Rule 9: the column commands refuse bad params and change nothing.
+/// The column commands refuse bad params and change nothing.
 #[test]
 fn remove_and_restore_columns_refuse_bad_params() {
     let mut app = app();
@@ -302,4 +313,36 @@ fn resizing_a_column_selects_no_column() {
     assert!(header(&h, "Area").width() > edge.width() + 40.0, "the drag resized the column");
     assert!(selected_columns(&h).is_empty());
     assert_eq!(h.state().ui.analysis.log_selected.items, rows);
+}
+
+/// The list leaves a deleted column's values out of the rows, and an export with every column deleted is refused
+/// instead of reporting rows written.
+#[test]
+fn the_list_leaves_out_deleted_values_and_an_export_with_no_column_is_refused() {
+    let mut app = app();
+    app.run("measurementLog.removeColumns", json!({"columns": ["area"]})).unwrap();
+    let list = app.run("measurementLog.list", json!({})).unwrap();
+    assert!(list["rows"].as_array().unwrap().iter().all(|row| row["values"].get("area").is_none()), "{list}");
+    assert!(list["rows"].as_array().unwrap().iter().all(|row| row["values"].get("label").is_some()), "the other values stay");
+    let shown: Vec<String> = list["columns"].as_array().unwrap().iter().filter_map(|c| c.as_str().map(str::to_owned)).collect();
+    app.run("measurementLog.removeColumns", json!({"columns": shown})).unwrap();
+    let refused = app.run("measurementLog.export", json!({}));
+    assert!(refused.is_err_and(|e| e.contains("every column")), "an export with nothing to write says so");
+}
+
+/// The trash button keeps the keyboard focus when its name changes with what is selected.
+#[test]
+fn the_trash_button_keeps_focus_when_its_name_changes() {
+    let mut h = panel(app());
+    let ids: Vec<u64> = h.state().session.analysis.log.iter().map(|r| r.id).collect();
+    h.state_mut().ui.analysis.log_selected = craft::behavior::Selection::new(ids.clone(), ids.last().copied(), ids.first().copied());
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Delete selected measurements").focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Delete selected measurements").accesskit_node().is_focused(), "focus is on the button");
+    // A column selected in place of the rows renames the button.
+    h.state_mut().ui.analysis.log_selected = craft::behavior::Selection::default();
+    super::log_panel::select_columns_for_test(&h.ctx, &["area"]);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::Button, TRASH).accesskit_node().is_focused(), "the renamed button still has the focus");
 }

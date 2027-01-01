@@ -1695,8 +1695,22 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn log_list(s: &mut Session, _p: &Value) -> Result<Value> {
-    let columns = shown_log_columns(&s.analysis.log, &s.analysis.data_points, &removed_columns(s.prefs()));
-    Ok(json!({"rows": s.analysis.log, "columns": columns}))
+    let removed = removed_columns(s.prefs());
+    let columns = shown_log_columns(&s.analysis.log, &s.analysis.data_points, &removed);
+    // A deleted column's values are left out of the rows too, as they are from the panel and the export.
+    let rows: Vec<Value> = s
+        .analysis
+        .log
+        .iter()
+        .map(|r| {
+            let mut row = json!(r);
+            if let Some(values) = row.get_mut("values").and_then(Value::as_object_mut) {
+                values.retain(|key, _| !removed.iter().any(|k| k == key));
+            }
+            row
+        })
+        .collect();
+    Ok(json!({"rows": rows, "columns": columns}))
 }
 
 /// The log's columns in Photoshop's order: one per data point enabled in Select Data Points, so a log with one
@@ -1854,6 +1868,10 @@ fn log_export(s: &mut Session, p: &Value) -> Result<Value> {
         None => s.analysis.log.clone(),
     };
     let columns = shown_log_columns(&rows, &s.analysis.data_points, &removed_columns(s.prefs()));
+    // A file of empty lines is no export: say so instead of reporting rows written.
+    if columns.is_empty() && !rows.is_empty() {
+        return Err(bad("measurementLog.export", "every column of the log is deleted: restore one with measurementLog.restoreColumns first"));
+    }
     let csv = log_csv_columns(&rows, &columns);
     match p.get("path").and_then(Value::as_str) {
         Some(path) => {
@@ -2136,7 +2154,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "measurementLog.removeColumns",
             "Delete Measurement Log Columns",
             [],
-            r##"{"columns":[keys]} (COLUMNS keys; hidden in the log and its export until restored, kept in the preferences) → {removed}"##,
+            r##"{"columns":[keys]} (COLUMNS keys; hidden in the log, measurementLog.list and the export until restored, kept in the preferences where the session has a settings store, for the session otherwise) → {removed}"##,
             always,
             log_remove_columns,
             true
@@ -2154,7 +2172,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "measurementLog.export",
             "Export Measurements…",
             [],
-            r##"{"path":str? (CSV file; omitted → returns the CSV text),"rows":[ids]?}"##,
+            r##"{"path":str? (CSV file; omitted → returns the CSV text),"rows":[ids]? (exported in the order given, so an agent that sorts passes its order; unknown or repeated ids are skipped; omitted → every row in record order)} (deleted columns are left out; refused while every column is deleted)"##,
             always,
             log_export,
             true

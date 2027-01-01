@@ -122,7 +122,7 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
             vec![analysis(DEFAULT_SCALE, 0, Some(4)), analysis(SET_SCALE, 1, Some(5)), analysis(SELECT_DATA_POINTS, 2, Some(6)), analysis(RECORD, 3, None)];
         // They act on a selection that outlives a hidden panel, so they wait for the panel to show.
         states.extend(OWN.map(|id| (CommandRef::new(id), CommandState::new().enabled(bit(7) && bit(11)))));
-        let header = |id: &str, title: &str, at: u32| (CommandRef::new(id), CommandState::new().enabled(bit(at)).title(title));
+        let header = |id: &str, title: &str, at: u32| (CommandRef::new(id), CommandState::new().enabled(bit(at) && bit(11)).title(title));
         states.extend([
             header(SORT_ASCENDING, tl!("Sort Ascending"), 8),
             header(SORT_DESCENDING, tl!("Sort Descending"), 8),
@@ -158,7 +158,7 @@ fn actionable_rows(app: &PhotocraftApp) -> Vec<u64> {
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     let id = command.id.as_str();
     let result = match id {
-        SELECT_ALL | DESELECT_ALL if !panel_showing(app) => Ok(()),
+        SELECT_ALL | DESELECT_ALL | SORT_ASCENDING | SORT_DESCENDING | DELETE_COLUMNS | RESTORE_COLUMNS if !panel_showing(app) => Ok(()),
         SELECT_ALL => {
             let ids = shown_order(app);
             app.ui.analysis.log_selected = Selection::new(ids.clone(), ids.last().copied(), ids.first().copied());
@@ -244,15 +244,25 @@ pub(super) fn selected_columns(ctx: &egui::Context) -> Vec<&'static str> {
     view(ctx).columns
 }
 
+/// Selects the columns `keys` as a header click would.
+#[cfg(test)]
+pub(super) fn select_columns_for_test(ctx: &egui::Context, keys: &[&'static str]) {
+    edit_view(ctx, |view| {
+        view.columns = keys.to_vec();
+        view.anchor = keys.first().copied();
+    });
+}
+
 /// The static key of `key`, a column of the log.
 fn static_key(key: &ColumnKey) -> Option<&'static str> {
     let name = key.as_str()?;
     analysis_cmds::COLUMNS.iter().map(|c| c.0).find(|k| *k == name)
 }
 
-/// The column the header menu's Sort entries sort by: the one right-clicked, else the last selected one.
+/// The column the header menu's Sort entries sort by: the one right-clicked, else the one clicked last while it is
+/// still selected, else the last selected one.
 fn sort_target(view: &LogView) -> Option<&'static str> {
-    view.menu_column.or_else(|| view.columns.last().copied())
+    view.menu_column.or_else(|| view.anchor.filter(|key| view.columns.contains(key))).or_else(|| view.columns.last().copied())
 }
 
 /// The columns Delete… and the trash button delete: the selected ones, else the one right-clicked.
@@ -337,18 +347,36 @@ fn delete_columns_skipped(app: &PhotocraftApp) -> bool {
     app.session.prefs().dialogs.get(DELETE_COLUMNS_PREF).and_then(|v| v.get("skip")).and_then(Value::as_bool) == Some(true)
 }
 
-/// Deletes `columns` from the log, keeps that in the preferences and leaves no column selected.
-fn delete_columns(app: &mut PhotocraftApp, columns: &[&'static str]) -> Result<(), String> {
+/// Deletes `columns` from the log, keeps that in the preferences and leaves no column selected, nor a sort by one of
+/// them. `Err` when the columns were not deleted; `Ok(Some(message))` when they were and the preference could not be
+/// saved.
+fn delete_columns(app: &mut PhotocraftApp, columns: &[&'static str]) -> Result<Option<String>, String> {
     app.run("measurementLog.removeColumns", json!({"columns": columns}))?;
     let ctx = app.ctx().clone();
     edit_view(&ctx, |view| {
         view.columns.clear();
         view.anchor = None;
         view.menu_column = None;
+        if view.sort.as_ref().and_then(|sort| sort.key.as_str()).is_some_and(|key| columns.contains(&key)) {
+            view.sort = None;
+        }
     });
     // The columns are gone from the log now; a failed write is its own message.
-    crate::prefs_ui::save_preferences(app)
-        .map_err(|error| crate::i18n::fmt(tl!("Columns deleted, but the preference could not be saved: {error}"), &[("error", &error)]))
+    Ok(crate::prefs_ui::save_preferences(app)
+        .err()
+        .map(|error| crate::i18n::fmt(tl!("Columns deleted, but the preference could not be saved: {error}"), &[("error", &error)])))
+}
+
+/// Says the outcome of [`delete_columns`] in the status line; whether the columns were deleted.
+fn report_delete(app: &mut PhotocraftApp, result: Result<Option<String>, String>) -> bool {
+    let (message, deleted) = match result {
+        Ok(None) => return true,
+        Ok(Some(message)) => (message, true),
+        Err(message) => (message, false),
+    };
+    app.ui.status = message;
+    app.ui.status_error = true;
+    deleted
 }
 
 /// Delete… in the header menu and the trash button with columns selected: asks first, as the reference does, since the
@@ -359,10 +387,8 @@ fn ask_delete_columns(app: &mut PhotocraftApp, columns: Vec<&'static str>) {
         return;
     }
     if delete_columns_skipped(app) {
-        if let Err(e) = delete_columns(app, &columns) {
-            app.ui.status = e;
-            app.ui.status_error = true;
-        }
+        let result = delete_columns(app, &columns);
+        report_delete(app, result);
         return;
     }
     let prompt = StandardPrompt::custom(tl!("Delete the selected columns?"))
@@ -374,7 +400,9 @@ fn ask_delete_columns(app: &mut PhotocraftApp, columns: Vec<&'static str>) {
         .escape(PromptChoice::Cancel)
         .dont_show_again()
         .tag(DeleteColumns(columns));
-    let _ = crate::dialogs::alerts::open_prompt(app, prompt);
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then delete again."));
+    }
 }
 
 /// The `PROMPTS` entry of that question: Yes deletes the columns it named and keeps "Don't show again".
@@ -383,13 +411,11 @@ pub(crate) fn delete_columns_answer(app: &mut PhotocraftApp, _ctx: &egui::Contex
     if answer.choice != PromptChoice::Proceed {
         return true;
     }
-    let deleted = delete_columns(app, &columns);
-    if let Err(e) = &deleted {
-        app.ui.status = e.clone();
-        app.ui.status_error = true;
-    }
-    // "Don't show again" is kept once the columns are gone, so a delete that failed asks again.
-    if answer.skip && deleted.is_ok() {
+    let result = delete_columns(app, &columns);
+    let deleted = report_delete(app, result);
+    // "Don't show again" is kept once the columns are gone (even when the preference of the deleted columns could not be
+    // saved), so a delete that failed asks again.
+    if answer.skip && deleted {
         app.session.edit_prefs(|prefs| {
             prefs.dialogs.insert(DELETE_COLUMNS_PREF.into(), json!({"skip": true}));
         });
@@ -549,6 +575,9 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     number.tabular = true;
     let specs: Vec<ColumnSpec> = std::iter::once(number).chain(data_points.map(ColumnSpec::sortable)).collect();
     // PLAN: assumed `AnalysisUi::log_selected` is a `Selection<u64>`.
+    // Where the tint of the selected columns goes: in the painter's list before the table's own shapes, so the text stays
+    // on top of it.
+    let tint_slot = ui.painter().add(egui::Shape::Noop);
     let out = Table::<u64>::new("Measurement Log", specs)
         .striped(true)
         .selection(Bind::bound(&mut app.ui.analysis.log_selected))
@@ -571,7 +600,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         });
     row_menu(app, ui, &out);
     let keys: Vec<&'static str> = columns.iter().map(|(key, _)| *key).collect();
-    header(app, ui, &out, &keys);
+    header(app, ui, &out, &keys, tint_slot);
 }
 
 /// The header strip of the table this pass: from the table's top to the first row in view. `None` without rows.
@@ -587,10 +616,14 @@ fn column_spans<E>(out: &CollectionResponse<u64, E>) -> Vec<(&'static str, egui:
     row.cells.iter().filter_map(|(key, rect)| static_key(key).map(|key| (key, rect.x_range()))).collect()
 }
 
-/// The column at `x`; past either end, the column at that end.
-fn column_at(spans: &[(&'static str, egui::Rangef)], x: f32) -> Option<&'static str> {
+/// The column at `x`; with `clamp`, past either end the column at that end (a drag that leaves the headers), else none
+/// (a press or right-click on the row number header or the empty strip beside the last column).
+fn column_at(spans: &[(&'static str, egui::Rangef)], x: f32, clamp: bool) -> Option<&'static str> {
     if let Some((key, _)) = spans.iter().find(|(_, span)| span.contains(x)) {
         return Some(key);
+    }
+    if !clamp {
+        return None;
     }
     let first = spans.iter().min_by(|a, b| a.1.min.total_cmp(&b.1.min))?;
     let last = spans.iter().max_by(|a, b| a.1.max.total_cmp(&b.1.max))?;
@@ -613,13 +646,14 @@ fn column_range(order: &[&'static str], from: &str, to: &str) -> Vec<&'static st
 /// removes the one column), a drag across the headers selects the columns it passes, and a right-click on a header
 /// that is not selected selects it alone. Each clears the row selection; a row selection clears the columns. The
 /// selected columns' header and cells are tinted, as the table has no selected-column look of its own.
-fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u64, E>, keys: &[&'static str]) {
+fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u64, E>, keys: &[&'static str], tint_slot: egui::layers::ShapeIdx) {
     let ctx = ui.ctx().clone();
     let mut view = view(&ctx);
     let spans = column_spans(out);
     let order: Vec<&'static str> = if spans.is_empty() { keys.to_vec() } else { spans.iter().map(|(key, _)| *key).collect() };
     view.columns.retain(|key| keys.contains(key));
     view.menu_column = view.menu_column.filter(|key| keys.contains(key));
+    view.anchor = view.anchor.filter(|key| keys.contains(key));
     view.columns.sort_by_key(|key| order.iter().position(|k| k == key));
     let strip = header_strip(out);
     let (pointer, modifiers) = ui.input(|i| (i.pointer.clone(), i.modifiers));
@@ -646,6 +680,8 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
                 view.columns = vec![key];
                 view.anchor = Some(key);
             }
+            // The selection moved on: the header menu acts on it, not on a column right-clicked earlier.
+            view.menu_column = None;
             picked = true;
         }
     }
@@ -653,7 +689,7 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
         // A press on a column's resize grip (the table shows the resize cursor there) resizes, it selects nothing.
         let on_grip = ctx.output(|o| o.cursor_icon) == egui::CursorIcon::ResizeHorizontal;
         let press = on_header(pointer.press_origin()).filter(|_| !on_grip);
-        view.drag_from = press.and_then(|at| column_at(&spans, at.x));
+        view.drag_from = press.and_then(|at| column_at(&spans, at.x, false));
         view.before_drag = view.drag_from.map(|_| (view.columns.clone(), view.anchor, app.ui.analysis.log_selected.clone()));
         if pointer.press_origin().is_some_and(|at| out.response.rect.contains(at) && ctx.layer_id_at(at) == Some(ui.layer_id())) {
             view.menu_column = None;
@@ -662,7 +698,7 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
     if let Some(from) = view.drag_from
         && pointer.primary_down()
         && pointer.is_decidedly_dragging()
-        && let Some(to) = pointer.hover_pos().and_then(|at| column_at(&spans, at.x))
+        && let Some(to) = pointer.hover_pos().and_then(|at| column_at(&spans, at.x, true))
     {
         view.columns = column_range(&order, from, to);
         view.anchor = Some(from);
@@ -682,7 +718,7 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
         picked = false;
     }
     if pointer.secondary_pressed()
-        && let Some(key) = on_header(pointer.interact_pos()).and_then(|at| column_at(&spans, at.x))
+        && let Some(key) = on_header(pointer.interact_pos()).and_then(|at| column_at(&spans, at.x, false))
     {
         view.menu_column = Some(key);
         if !view.columns.contains(&key) {
@@ -695,16 +731,19 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
         app.ui.analysis.log_selected = Selection::default();
     } else if !app.ui.analysis.log_selected.items.is_empty() {
         view.columns.clear();
+        view.menu_column = None;
     }
     if let Some(strip) = strip {
         let tint = crate::theme::Tokens::get(&ctx).accent.gamma_multiply(0.25);
         let painter = ui.painter().with_clip_rect(out.response.rect);
+        let mut shapes = Vec::new();
         for (_, span) in spans.iter().filter(|(key, _)| view.columns.contains(key)) {
-            painter.rect_filled(egui::Rect::from_x_y_ranges(*span, strip.y_range()), 0.0, tint);
+            shapes.push(egui::Shape::rect_filled(egui::Rect::from_x_y_ranges(*span, strip.y_range()), 0.0, tint));
             for row in &out.shown {
-                painter.rect_filled(egui::Rect::from_x_y_ranges(*span, row.visible_rect.y_range()), 0.0, tint);
+                shapes.push(egui::Shape::rect_filled(egui::Rect::from_x_y_ranges(*span, row.visible_rect.y_range()), 0.0, tint));
             }
         }
+        painter.set(tint_slot, egui::Shape::Vec(shapes));
     }
     ctx.data_mut(|d| d.insert_temp(view_id(), view));
 }

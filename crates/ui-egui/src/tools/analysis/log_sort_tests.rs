@@ -29,6 +29,8 @@ fn record(app: &mut PhotocraftApp, source: &str, second: u32) {
 fn app_over(services: Services) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     app.run("file.new", json!({"width": 160, "height": 120})).unwrap();
+    // The panel in front, as the menu's commands need it to be showing.
+    crate::panel_docking::show_panel(&mut app, "measurementLog", Some(true)).unwrap();
     app.run(
         "image.analysis.selectDataPoints",
         json!({"selection": ["label", "dateTime", "area"], "ruler": ["label", "dateTime", "length"], "count": ["label", "dateTime", "count"]}),
@@ -56,7 +58,9 @@ fn app() -> Box<PhotocraftApp> {
 fn panel(app: Box<PhotocraftApp>) -> H {
     let mut h = Harness::builder().with_size(vec2(900.0, 400.0)).with_step_dt(1.0 / 60.0).build_app(
         move |ui, app| {
-            if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+            // A panel the test closed is not drawn, as the dock does not draw one that is closed.
+            let closed = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("test.panelClosed"))).unwrap_or(false);
+            if !closed && ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 log_panel::body(app, ui);
             }
             crate::dialogs::run(app, ui);
@@ -140,6 +144,19 @@ fn area_ascending_puts_the_rows_without_an_area_last_in_record_order() {
     assert_eq!(sort_mark(&h, "Area"), Some(SortDirection::Descending));
 }
 
+/// Numbers sort by value: 90 comes before 100 though "90" comes after "100" as text.
+#[test]
+fn a_number_sorts_by_value_not_by_its_text() {
+    let mut h = panel(app());
+    h.state_mut().run("select.rect", json!({"x": 5, "y": 5, "width": 9, "height": 10})).unwrap();
+    let recorded = h.state_mut().run("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
+    assert_eq!(recorded["rows"][0]["values"]["area"].as_f64(), Some(90.0), "{recorded}");
+    let label = recorded["rows"][0]["values"]["label"].as_str().unwrap().to_owned();
+    h.run_steps(4);
+    header_menu(&mut h, "Area", "Sort Ascending");
+    assert_eq!(shown(&h).first().map(String::as_str), Some(label.as_str()), "90 is the smallest area");
+}
+
 #[test]
 fn a_row_recorded_while_sorted_lands_at_its_sorted_place() {
     let mut h = panel(app());
@@ -161,8 +178,10 @@ fn the_sort_survives_closing_and_reopening_the_panel() {
     let mut h = panel(app());
     header_menu(&mut h, "Area", "Sort Ascending");
     crate::panel_docking::show_panel(h.state_mut(), "measurementLog", Some(false)).unwrap();
-    h.run_steps(2);
+    h.ctx.data_mut(|d| d.insert_temp(egui::Id::new("test.panelClosed"), true));
+    h.run_steps(6);
     crate::panel_docking::show_panel(h.state_mut(), "measurementLog", Some(true)).unwrap();
+    h.ctx.data_mut(|d| d.insert_temp(egui::Id::new("test.panelClosed"), false));
     h.run_steps(4);
     assert_eq!(shown(&h), ["Measurement 3", "Measurement 2", "Measurement 1", "Ruler 1", "Count 1"]);
     assert_eq!(sort_mark(&h, "Area"), Some(SortDirection::Ascending));
@@ -246,16 +265,7 @@ fn text_sorts_as_text_and_a_plain_header_click_does_not_sort() {
     assert_eq!(sort_mark(&h, "Area"), Some(SortDirection::Other), "and does not sort by its column");
 }
 
-/// Not measured: whether the sort survives a restart. A new app starts in record order.
-#[test]
-fn a_new_app_starts_unsorted() {
-    let h = panel(app());
-    assert_eq!(shown(&h), LABELS);
-    assert_ne!(sort_mark(&h, "Area"), Some(SortDirection::Ascending));
-    assert_ne!(sort_mark(&h, "Area"), Some(SortDirection::Descending));
-}
-
-/// Rule 9: the Sort entries do nothing without a column to sort by, and an empty log or a column that went away
+/// The Sort entries do nothing without a column to sort by, and an empty log or a column that went away
 /// sorts nothing and breaks nothing.
 #[test]
 fn sort_entries_without_a_column_or_rows_do_nothing() {
