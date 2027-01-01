@@ -688,6 +688,9 @@ mod pointillize_last_size_tests;
 mod vector_mask_load_empty_tests;
 
 #[cfg(test)]
+mod average_transparent_pixels_tests;
+
+#[cfg(test)]
 mod median_lock_transparency_tests;
 
 #[cfg(test)]

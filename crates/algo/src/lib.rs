@@ -1375,6 +1375,23 @@ pub fn try_apply_native_in_with(
     average::apply_native_preserving_alpha_with(surface, area.intersect(&extent), extent, selection, ctl).map_err(ApplyError::Native)
 }
 
+/// Average on a whole layer with transparency (#30041): the mean of a CMYK or Lab layer's own channels, as in
+/// [`try_apply_native_in_with`], with every empty pixel of `outer` (the canvas or the selection's rectangle) counted as white
+/// and left empty. `area` is the part of `outer` that holds the layer's content; only it is read and written.
+pub fn try_apply_layer_average_in_with(
+    surface: &Surface,
+    area: Rect,
+    outer: Rect,
+    selection: Option<&Surface>,
+    extent: Rect,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<Surface, ApplyError> {
+    if ctl.cancelled() {
+        return Err(ApplyError::Cancelled);
+    }
+    average::apply_layer_preserving_alpha_with(surface, area.intersect(&extent), outer, extent, selection, ctl).map_err(ApplyError::Native)
+}
+
 /// A temporary interactive frame, at full output resolution. Filters without a
 /// low-frequency approximation use the same kernel as Apply.
 pub fn try_apply_preview_in_with(
