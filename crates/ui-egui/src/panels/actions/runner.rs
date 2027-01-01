@@ -262,6 +262,8 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     {
         object.remove("shape");
     }
+    // Flame's dialog has an Arrangement row, not a Seed one: a recorded seed opens as the arrangement that draws it.
+    crate::filter_dialog::open_flame_seed_as_arrangement(id, &mut values);
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;
     if let Some(seeded) = seeded {

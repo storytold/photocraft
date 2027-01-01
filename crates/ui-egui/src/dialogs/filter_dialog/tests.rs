@@ -2923,3 +2923,33 @@ fn ok_on_an_empty_layer_shows_the_translated_deinterlace_refusal() {
     assert!(app.ui.status_error);
     assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step");
 }
+
+/// The answer a recorded Flame step's editor gives when confirmed untouched, with the recorded values it hides added back.
+fn confirmed_flame_step(app: &mut PhotocraftApp, recorded: &Value, edit: Option<u32>) -> Value {
+    let dialog = crate::panels::actions::open_recorded_editor(app, "filter.render.flame", recorded).unwrap();
+    if let Some(arrangement) = edit {
+        set(app, dialog, "arrangement", json!(arrangement));
+    }
+    let mut answer = command_params("filter.render.flame", &fields_of(app, dialog));
+    add_hidden_values(&mut answer, &hidden_values("filter.render.flame", recorded));
+    cancel(app, dialog);
+    answer
+}
+
+/// Confirming an old Flame step unchanged draws the picture it recorded: its seed shows as the arrangement that maps to it.
+#[test]
+fn recorded_flame_seed_opens_as_the_arrangement_that_draws_it() {
+    let mut app = new_app();
+    // The seed the command runs the answer on: a named seed, else the one its arrangement maps to.
+    let mut seed_of = |recorded: Value, edit| {
+        let answer = confirmed_flame_step(&mut app, &recorded, edit);
+        answer.get("seed").cloned().unwrap_or_else(|| json!(answer["arrangement"].as_f64().unwrap() as u32 - 1))
+    };
+    assert_eq!(seed_of(json!({"seed": 5}), None), json!(5));
+    assert_eq!(seed_of(json!({"seed": 5.0}), None), json!(5));
+    assert_eq!(seed_of(json!({}), None), json!(0));
+    // An edited Arrangement applies over the recorded seed.
+    assert_eq!(seed_of(json!({"seed": 5}), Some(20)), json!(19));
+    // A seed the row can't show stays with the step.
+    assert_eq!(seed_of(json!({"seed": 250}), None), json!(250));
+}

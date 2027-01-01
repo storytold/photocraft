@@ -597,7 +597,9 @@ const PATTERN_LAYER_PROPERTIES: [&str; 5] = ["name", "labelColor", "mode", "opac
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
 /// background still makes that artboard. A Convert to Frame step can name the layer it converts. Equalize's editor asks
 /// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381). An imported Flame
-/// step hides the recorded descriptor it is saved back from. A Pattern Fill step keeps the layer properties it recorded.
+/// step hides the recorded descriptor it is saved back from, and a seed the Arrangement row can't show (see
+/// [`flame_seed_as_arrangement`]); a seed that row shows is not kept, so an edited Arrangement applies. A Pattern Fill
+/// step keeps the layer properties it recorded.
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
     if command == crate::equalize_ui::COMMAND {
         return ["layer", "target"]
@@ -612,7 +614,45 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
         PATTERN_FILL_CREATE => &PATTERN_LAYER_PROPERTIES,
         _ => &[],
     };
-    hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
+    let mut kept: Map<String, Value> = hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect();
+    if command == FLAME
+        && let Some(seed) = recorded.get("seed").filter(|seed| !seed.is_null())
+        && flame_recorded_arrangement(recorded).is_none()
+    {
+        // The command runs a step that names a seed on that seed, so it is kept only when the row can't stand for it.
+        kept.insert("seed".into(), seed.clone());
+    }
+    kept
+}
+
+const FLAME: &str = "filter.render.flame";
+
+/// The Arrangement row's value for a recorded Flame step's `seed`: the seed plus one, for a whole seed from 0 to 99.
+/// `None` for any other seed, which the row can't show.
+fn flame_seed_as_arrangement(seed: &Value) -> Option<u32> {
+    let n = seed.as_f64().filter(|n| n.fract() == 0.0 && (0.0..100.0).contains(n))?;
+    Some(n as u32 + 1)
+}
+
+/// The Arrangement a recorded Flame step opens with in place of its seed: `None` when the step names an arrangement
+/// itself, has no seed, or has one the row can't show.
+pub(crate) fn flame_recorded_arrangement(recorded: &Value) -> Option<u32> {
+    let object = recorded.as_object().filter(|object| !object.contains_key("arrangement"))?;
+    flame_seed_as_arrangement(object.get("seed")?)
+}
+
+/// Turn a recorded Flame step's seed into the Arrangement the dialog shows, so opening the step and confirming it
+/// unchanged keeps the picture it drew (#30279).
+pub(crate) fn open_flame_seed_as_arrangement(command: &str, values: &mut Value) {
+    if command != FLAME {
+        return;
+    }
+    if let Some(arrangement) = flame_recorded_arrangement(values)
+        && let Some(object) = values.as_object_mut()
+    {
+        object.remove("seed");
+        object.insert("arrangement".into(), json!(arrangement));
+    }
 }
 
 /// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
