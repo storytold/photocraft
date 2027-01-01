@@ -6,7 +6,7 @@
 //! arrangement serves every theme.
 
 use craft::behavior::Axis;
-use craft::behavior::dock::{Action, Column, DockEdge, DockPlacement, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
+use craft::behavior::dock::{Action, Column, DockEdge, DockPlacement, Floating, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
 use craft::color_ui::ui::{ColorPanelCommand, ColorPanelLayout, ColorPanelMenu, ColorPanelShown};
 use craft::ui::contract::{Scroll, ShowContainer as _};
 use craft::ui::docking::DockHeights;
@@ -306,6 +306,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     // Window › Agent docks at the foot of the expanded column (`full_layout`); it lays out and scrolls its own
     // conversation.
     panel(crate::agent_panel::PANEL, || tl!("Agent").to_string(), "robot", 160.0, crate::agent_panel::body),
+    // The default workspace docks it below the canvas ([`BELOW_CANVAS`]); the size is the one it floats at.
     floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body),
 ];
 
@@ -495,14 +496,19 @@ fn workspace_group(key: &str) -> Group<String> {
 /// saved before, so they are not among those.
 pub(crate) const STYLE_GROUP: [&str; 2] = ["paragraphStyles", "characterStyles"];
 
+/// The panels below the canvas in the default workspace, one group: the Measurement Log is the tab after the Timeline
+/// (#30814). In the other built-in workspaces it floats at first.
+const BELOW_CANVAS: [&str; 2] = ["timeline", "measurementLog"];
+
 /// The size Glyphs opens at beside the column of icons, tab strip included, until the user resizes it (#30298).
 const GLYPHS_FLYOUT: [f32; 2] = [305.0, 245.0];
 
 /// Every panel laid out: the toolbar's column in a dock at the start edge, the canvas with the Timeline below it, an
 /// end dock of two columns (from the window edge inward: the expanded groups, then the column of icons Photoshop keeps
 /// beside the canvas), and each floating panel in its own window. The built-in workspaces close what they do not show,
-/// so every closed panel keeps the place it comes back to. Glyphs is the last icon with `glyphs_icon`, else it floats.
-fn full_layout(glyphs_icon: bool) -> Layout<String> {
+/// so every closed panel keeps the place it comes back to. In the `default` workspace Glyphs is
+/// the last icon and the Measurement Log joins the Timeline's group, else they float.
+fn full_layout(default: bool) -> Layout<String> {
     let toolbar = Column::new(vec![Group::new(vec![TOOLBAR.to_owned()], 0)]).with_steps(1);
     // Window › Agent's place, at the foot of the expanded column; no built-in workspace shows it.
     let agent = Group::new(vec![crate::agent_panel::PANEL.to_owned()], 0);
@@ -511,9 +517,9 @@ fn full_layout(glyphs_icon: bool) -> Layout<String> {
     let icon_groups = LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(workspace_group);
     let mut glyphs = Group::new(vec!["glyphs".to_owned()], 0);
     [glyphs.flyout_width, glyphs.flyout_height] = GLYPHS_FLYOUT.map(Some);
-    let icons = Column::new(icon_groups.chain(std::iter::once(styles)).chain(glyphs_icon.then_some(glyphs)).collect()).with_iconic(true);
-    let canvas =
-        Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(vec!["timeline".to_owned()], 0));
+    let icons = Column::new(icon_groups.chain(std::iter::once(styles)).chain(default.then_some(glyphs)).collect()).with_iconic(true);
+    let below = if default { BELOW_CANVAS.map(str::to_owned).to_vec() } else { vec!["timeline".to_owned()] };
+    let canvas = Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(below, 0));
     let beside = Node::split(Axis::X, SplitSize::Ratio(0.8), canvas, Node::dock(DockEdge::End, vec![expanded, icons]));
     let root = Node::split(Axis::X, SplitSize::FixedFirst(TOOLBAR_DOCK_WIDTH), Node::dock(DockEdge::Start, vec![toolbar]), beside);
     // Ids from the table order, so the built-in layout's windows are the same on every build of it.
@@ -521,7 +527,7 @@ fn full_layout(glyphs_icon: bool) -> Layout<String> {
         .iter()
         .filter_map(|panel| panel.float_size.map(|size| (panel.id, size)))
         .zip(1_u64..)
-        .filter(|((id, _), _)| !STYLE_GROUP.contains(id) && !(glyphs_icon && *id == "glyphs"))
+        .filter(|((id, _), _)| !STYLE_GROUP.contains(id) && !(default && (*id == "glyphs" || BELOW_CANVAS.contains(id))))
         .map(|((id, size), window)| Floating::single(window, vec![id.to_owned()], 0, float_rect(id, size)))
         .collect();
     Layout::new(Some(root), floating)
@@ -569,19 +575,21 @@ const DEFAULT_PRESET: &str = "Essentials";
 
 fn build_preset(name: &str) -> Workspace<String> {
     let shown = preset_panels(name);
-    // Glyphs joins the column of icons in the default workspace; in the others it floats at first (#30298).
-    let glyphs_icon = name == DEFAULT_PRESET;
-    let closes = PANELS.iter().map(|panel| panel.id).filter(|id| !STARTS_CLOSED.contains(id) && !shown.contains(id)).map(|id| Action::close(id.to_owned()));
-    let mut workspace = Workspace::new(full_layout(glyphs_icon));
-    // Close Plugins and Notes separately so restoring a preset's History group leaves them closed until requested.
-    let separate =
-        STARTS_CLOSED.iter().try_for_each(|id| workspace.apply(Action::close((*id).to_owned()), false, |panel: &String| permissions(panel)).map(drop));
+    // Glyphs and the Measurement Log are docked in the default workspace; in the others they float at first (#30298,
+    // #30814).
+    let default = name == DEFAULT_PRESET;
+    // Panels of one group that close together come back together. Plugins and Notes close on their own, so that restoring a
+    // preset's History group leaves them closed until requested, and so does the Measurement Log beside the Timeline.
+    let apart: Vec<&str> = STARTS_CLOSED.into_iter().chain(default.then_some("measurementLog")).collect();
+    let closes = PANELS.iter().map(|panel| panel.id).filter(|id| !apart.contains(id) && !shown.contains(id)).map(|id| Action::close(id.to_owned()));
+    let mut workspace = Workspace::new(full_layout(default));
+    let separate = apart.iter().try_for_each(|id| workspace.apply(Action::close((*id).to_owned()), false, |panel: &String| permissions(panel)).map(drop));
     // The built-in layout holds every registered panel once and each of them may close, so a refusal does not arise; the
     // full layout with every panel shown is the fallback.
     if separate.and_then(|_| workspace.apply_all(closes, false, |panel: &String| permissions(panel))).is_err() {
-        workspace = Workspace::new(full_layout(glyphs_icon));
+        workspace = Workspace::new(full_layout(default));
     }
-    keep_glyphs_apart(&Workspace::new(full_layout(glyphs_icon)), &[], &mut workspace);
+    keep_glyphs_apart(&Workspace::new(full_layout(default)), &[], &mut workspace);
     workspace
 }
 
@@ -657,6 +665,82 @@ pub(crate) fn keep_glyphs_apart(before: &Workspace<String>, actions: &[Action<St
     }
 }
 
+/// The panels of the group holding `panel`, in order; just `panel` when it sits in no tab group, none when it is not in
+/// `layout`.
+fn group_of(layout: &Layout<String>, panel: &String) -> Vec<String> {
+    let Some(place) = layout.place(panel) else { return Vec::new() };
+    if let Some(group) = layout.group(&place) {
+        return group.panels.clone();
+    }
+    match layout.node_of(&place) {
+        Some(Node::Tabs { panels, .. }) => panels.clone(),
+        _ => vec![panel.clone()],
+    }
+}
+
+/// Keeps the place the Timeline returns to below the canvas when the Measurement Log moves away (#30814). With the
+/// Timeline closed, opening the log restores it at the Timeline's place, and the dock then records the Timeline as a tab
+/// before the log, so that opening it joins the log. Hidden records are not updated when the log moves, so a log that
+/// was floated, or dragged into another group, would take the Timeline along. When `actions` made `after` of `before`
+/// and moved the log out of its group while the Timeline is closed and recorded against it, the Timeline takes the place
+/// the log left: the log's location before the actions, unless that was beside a panel the actions moved with the log, when it
+/// is the Timeline's own place below the canvas. A Timeline that closed in a window keeps that window's rectangle and
+/// loses only its tie to the log.
+pub(crate) fn keep_timeline_below_canvas(before: &Workspace<String>, actions: &[Action<String>], after: &mut Workspace<String>) {
+    let (log, timeline) = ("measurementLog".to_owned(), "timeline".to_owned());
+    let (from, to) = (before.layout(), after.layout());
+    let Some(at) = after.hidden().iter().position(|(panel, location)| *panel == timeline && location.anchor.as_ref() == Some(&log)) else { return };
+    if !from.contains(&log) || !to.contains(&log) || from.contains(&timeline) || to.contains(&timeline) {
+        return;
+    }
+    // Only a move of the log itself, alone or with its group, column or window; another panel that joins it is no move.
+    // `carried` holds the panels these moves took along with it.
+    let place = from.place(&log);
+    let column = || place.as_ref().and_then(|place| from.column(place)).map(|column| column.panels().cloned().collect::<Vec<_>>());
+    let mut carried: Vec<String> = Vec::new();
+    let mut moved = false;
+    for action in actions {
+        let unit = match action {
+            Action::Move { panel, .. } | Action::MovePanel { panel, .. } | Action::Float { panel, .. } if *panel == log => vec![log.clone()],
+            Action::MoveGroup { panel, .. } => Some(group_of(from, panel)).filter(|group| group.contains(&log)).unwrap_or_default(),
+            Action::MoveColumn { panel, .. } | Action::MoveWindow { panel, .. } => column().filter(|members| members.contains(panel)).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        moved |= !unit.is_empty();
+        carried.extend(unit);
+    }
+    let floats = |layout: &Layout<String>| matches!(layout.place(&log), Some(PanelPlace::Floating { .. }));
+    let mates = |layout: &Layout<String>| group_of(layout, &log).into_iter().filter(|member| *member != log).collect::<Vec<_>>();
+    let left = moved && (mates(from) != mates(to) || floats(from) != floats(to) || place != to.place(&log));
+    if !left {
+        return;
+    }
+    let mut hidden = after.hidden().to_vec();
+    let record = &mut hidden[at].1;
+    if record.floating.is_some() {
+        // A Timeline that closed in a window comes back at that window's rectangle: only its tie to the log goes, so that
+        // it follows the log into no other window or group.
+        (record.anchor, record.placement, record.size, record.sibling) = (None, DockPlacement::tab(None), None, Vec::new());
+    } else {
+        // Where the log stood; when what it stood beside moved with it, the Timeline's own place in the layout of one panel
+        // below the canvas.
+        let standing = from
+            .location(&log)
+            .ok()
+            .filter(|location| location.floating.is_none() && location.anchor.as_ref().is_some_and(|anchor| to.contains(anchor) && !carried.contains(anchor)));
+        let Some(standing) = standing
+            .or_else(|| full_layout(false).location(&timeline).ok())
+            .filter(|location| location.anchor.as_ref().is_some_and(|anchor| to.contains(anchor)))
+        else {
+            return;
+        };
+        // Its own group, height and the rest stay.
+        (record.anchor, record.placement, record.size, record.sibling) = (standing.anchor, standing.placement, standing.size, standing.sibling);
+    }
+    // Not `replace`, which would give every floating window a new id and so a new OS window.
+    *after = Workspace::from_parts(after.layout().clone(), hidden, after.floated().to_vec());
+}
+
 /// The workspace a first launch and Reset show: Essentials.
 pub(crate) fn default_workspace() -> Workspace<String> {
     preset(DEFAULT_PRESET)
@@ -665,3 +749,7 @@ pub(crate) fn default_workspace() -> Workspace<String> {
 #[cfg(test)]
 #[path = "brush_settings_tab_order_tests.rs"]
 mod brush_settings_tab_order_tests;
+
+#[cfg(test)]
+#[path = "measurement_log_dock_tests.rs"]
+mod measurement_log_dock_tests;

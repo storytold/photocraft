@@ -344,6 +344,7 @@ fn planned(app: &PhotocraftApp, actions: &[Action<String>], locked: bool) -> Res
     let mut next = Workspace::clone(&app.ui.docking);
     let closed = next.apply_all(actions.iter().cloned(), locked, |panel: &String| permissions(panel)).map_err(|error| error.to_string())?;
     registry::keep_glyphs_apart(&app.ui.docking, actions, &mut next);
+    registry::keep_timeline_below_canvas(&app.ui.docking, actions, &mut next);
     // The model leaves the panel registry to the application: an action may not bring in an unknown panel.
     if let Some(unknown) = next.layout().panels().into_iter().find(|panel| !registry::registered(panel)) {
         return Err(format!("`{unknown}` is not a registered panel"));
