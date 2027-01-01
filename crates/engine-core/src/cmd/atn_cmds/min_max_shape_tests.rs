@@ -145,6 +145,8 @@ fn imported_minimum_preserve_shape_controls_round_vs_square_playback() {
     assert!(absent_corner < 0.01, "absent preserveShape defaults to squareness and fills corner (2,2) black: {absent_corner}");
 }
 
+/// An unknown or malformed `preserveShape` is ignored: the step imports as a plain radius-only
+/// Minimum / Maximum (it plays as Squareness), not as a kept `actions.photoshopStep`.
 #[test]
 fn unknown_or_malformed_preserve_shape_stays_a_kept_photoshop_step() {
     for (code, label) in [(*b"Mnm ", "Minimum"), (*b"Mxm ", "Maximum")] {
@@ -152,8 +154,12 @@ fn unknown_or_malformed_preserve_shape_stays_a_kept_photoshop_step() {
             let d = Descriptor::new("null").with("Rds ", px(3.0)).with("preserveShape", bad_value.clone());
             let item = AtnItem { event: AtnEvent::Code(code), dictionary: label.as_bytes().to_vec(), descriptor: Some(d), ..Default::default() };
             let imported = import_one(item);
-            assert_eq!(imported.unsupported.len(), 1, "{label} {bad_value:?}");
-            assert_eq!(imported.actions[0].steps[0].command, PHOTOSHOP_STEP, "{label} {bad_value:?}");
+            assert!(imported.unsupported.is_empty(), "{label} {bad_value:?}: {:?}", imported.unsupported);
+            let step = &imported.actions[0].steps[0];
+            let id = if label == "Minimum" { "filter.other.minimum" } else { "filter.other.maximum" };
+            assert_eq!(step.command, id, "{label} {bad_value:?}");
+            assert_eq!(step.params.as_object().map(|m| m.len()), Some(1), "{label} {bad_value:?}: {:?}", step.params);
+            assert_eq!(step.params.get("radius").and_then(Value::as_f64), Some(3.0), "{label} {bad_value:?}");
         }
     }
 }

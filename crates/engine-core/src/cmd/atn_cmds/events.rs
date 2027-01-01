@@ -84,23 +84,23 @@ fn preserves_roundness(p: &Value) -> bool {
 }
 
 /// Minimum / Maximum (`Mnm ` / `Mxm `): radius in pixels plus optional `preserveShape`
-/// (`squareness` or `roundness`). An unknown or malformed `preserveShape` keeps the step verbatim.
+/// (`squareness` or `roundness`). An unknown or malformed `preserveShape` is ignored, as it was
+/// before the field was read: the step imports with the radius only and plays as Squareness.
 fn min_max_from(id: &str, d: &Descriptor) -> Mapped {
     let Some(mut m) = fields_from(d, MIN_MAX_FIELDS) else {
         return Mapped::Unsupported { harmless: false };
     };
-    if let Some(shape) = d.get("preserveShape") {
-        match shape {
-            D::Enumerated { type_id, value } if type_id.is("preserveShape") => match trimmed(value).as_str() {
-                "squareness" => {
-                    m.insert("preserve".into(), json!("squareness"));
-                }
-                "roundness" => {
-                    m.insert("preserve".into(), json!("roundness"));
-                }
-                _ => return Mapped::Unsupported { harmless: false },
-            },
-            _ => return Mapped::Unsupported { harmless: false },
+    if let Some(D::Enumerated { type_id, value }) = d.get("preserveShape")
+        && type_id.is("preserveShape")
+    {
+        match trimmed(value).as_str() {
+            "squareness" => {
+                m.insert("preserve".into(), json!("squareness"));
+            }
+            "roundness" => {
+                m.insert("preserve".into(), json!("roundness"));
+            }
+            _ => {}
         }
     }
     step(id, Value::Object(m))
