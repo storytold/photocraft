@@ -2670,14 +2670,21 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// [`ColorState::proof`] for a command. Automation can't read a working space stored as a profile file (as in
-/// [`proof_setup`]): a document without a setup of its own is then proofed with the built-in profile, which the View
-/// commands name in their result.
+/// [`proof_setup`]): a document without a setup of its own is then proofed with the setup new documents start with, its
+/// profile the built-in one, which the View commands name in their result.
 pub(crate) fn session_proof(s: &Session, id: DocId) -> ProofView {
     let file = s.authorize.is_some()
         && s.color().proof_ref(id).is_none()
         && s.color().default_proof_follows_working_cmyk()
         && s.color().working_reads_file(None, ColorMode::Cmyk);
-    if file { ProofView { gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() } } else { s.color().proof(id) }
+    if !file {
+        return s.color().proof(id);
+    }
+    // The chosen new-document setup keeps its kind, intent, BPC and paper options; only the profile it names, which
+    // would be read from the file, is the built-in one.
+    let mut setup = s.color().proofs.default.clone().unwrap_or_default();
+    setup.profile = ProofSetup::default().profile;
+    ProofView { setup, gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() }
 }
 
 /// Gives the document the proofing state a command starts from ([`session_proof`]), when it has none.

@@ -77,3 +77,32 @@ fn plate_proofs_never_read_a_working_cmyk_profile_file_under_automation() {
         }
     }
 }
+
+#[test]
+fn a_new_document_keeps_the_chosen_proof_kind_while_the_working_cmyk_is_a_profile_file() {
+    let outside = tempfile::Builder::new().prefix("photocraft-proof-kind-").tempdir().unwrap();
+    let path = outside.path().join("cmyk.icc");
+    std::fs::write(&path, craft_cms::Builtin::CoatedFogra39.profile().to_bytes().as_slice()).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    let builtin = craft_cms::Builtin::CoatedCmyk.profile().description.clone();
+
+    for gate in [authorize_engine_step, authorize_desktop_engine_step] {
+        for (cmd, kind) in [
+            ("view.proofSetup.workingCyanPlate", photocraft_engine::proof_sim::ProofKind::Plate(0)),
+            ("view.proofSetup.colorBlindnessProtanopia", photocraft_engine::proof_sim::ProofKind::Protanopia),
+            ("view.proofSetup.legacyMacintoshRgb", photocraft_engine::proof_sim::ProofKind::LegacyMacintoshRgb),
+        ] {
+            let mut session = photocraft_engine::Session::new();
+            session.authorize = Some(gate);
+            session.color_mut().settings.working_cmyk = path.clone();
+            session.execute(cmd, serde_json::json!({})).unwrap();
+            session.execute("file.new", serde_json::json!({"width": 16, "height": 16, "profile": "srgb"})).unwrap();
+            let id = session.active().unwrap().doc.id;
+            session.execute("view.proofColors", serde_json::json!({"on": true})).unwrap();
+            let proof = session.color().proof(id);
+            assert!(proof.enabled, "{cmd}");
+            assert_eq!(proof.setup.kind, kind, "{cmd}");
+            assert_eq!(proof.setup.profile.description, builtin, "{cmd}: the file is not read");
+        }
+    }
+}
