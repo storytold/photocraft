@@ -2413,6 +2413,81 @@ fn routine_redevelop_note_keeps_the_neutral_opened_status() {
     assert!(app.ui.status.contains("IMG_0800.cr2"), "{}", app.ui.status);
 }
 
+/// When a no-dialog RAW open queues a background `filter.cameraRaw` step (non-sensor adjustment)
+/// and has an older-version sidecar alongside an independent import warning, landing the filter
+/// step restores the import-warning status and warning tone and appends the older-version note;
+/// without an actionable import warning, it lands on the neutral older-version "Opened" status.
+#[test]
+fn background_filter_step_preserves_import_warning_status_for_older_version() {
+    let contrast_old_xmp = concat!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#,
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"<rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" "#,
+        r#"crs:ProcessVersion="6.7" crs:Contrast2012="+25"/>"#,
+        r#"</rdf:RDF></x:xmpmeta>"#,
+    );
+
+    // Case 1: actionable import warning + older-version sidecar + background filter step.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, dng) = raw_app();
+        app.session.prefs.edit(|p| p.raw_defaults.open_in_camera_raw = false);
+        let raw_path = dir.path().join("IMG_0810.dng").to_string_lossy().into_owned();
+        std::fs::write(&raw_path, &dng).unwrap();
+        app.open_file(&raw_path, &dng).unwrap();
+        let index = app.session.active_index().unwrap();
+        std::fs::write(sidecar_path(&raw_path), contrast_old_xmp).unwrap();
+        app.background_jobs = true;
+        let warnings =
+            vec![format!("DNG {} (ahd demosaic) into 16-bit ProPhoto RGB", photocraft_io::raw::DEVELOPED_NOTE), "DNG XMP metadata is not UTF-8".into()];
+        crate::notices::io_warnings(&mut app, "Opened IMG_0810.dng", &warnings);
+        opened_without_dialog(&mut app, index, "IMG_0810.dng", Some(&raw_path), None, &warnings);
+
+        let mut saw_filter_step = app.raw_redevelop.iter().any(|r| r.filter_step);
+        let ctx = app.ctx().clone();
+        for _ in 0..3000 {
+            crate::jobs_ui::tick(&mut app, &ctx);
+            saw_filter_step |= app.raw_redevelop.iter().any(|r| r.filter_step);
+            if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(saw_filter_step, "expected a pending background filter step");
+        assert!(app.raw_redevelop.is_empty(), "background filter step did not finish");
+        assert!(app.ui.status_error, "warning tone must be preserved after filter step: {}", app.ui.status);
+        assert!(app.ui.status.contains("with 2 warnings"), "import-warning status must be preserved after filter step: {}", app.ui.status);
+        assert!(app.ui.status.contains("6.7"), "older-version note must be appended after filter step: {}", app.ui.status);
+    }
+
+    // Case 2: routine develop note only + older-version sidecar + background filter step keeps neutral status.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, dng) = raw_app();
+        app.session.prefs.edit(|p| p.raw_defaults.open_in_camera_raw = false);
+        app.background_jobs = true;
+        let raw_path = dir.path().join("IMG_0811.dng").to_string_lossy().into_owned();
+        std::fs::write(&raw_path, &dng).unwrap();
+        std::fs::write(sidecar_path(&raw_path), contrast_old_xmp).unwrap();
+        app.open_file(&raw_path, &dng).unwrap();
+
+        let mut saw_filter_step = false;
+        let ctx = app.ctx().clone();
+        for _ in 0..3000 {
+            crate::jobs_ui::tick(&mut app, &ctx);
+            saw_filter_step |= app.raw_redevelop.iter().any(|r| r.filter_step);
+            if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(saw_filter_step, "expected a pending background filter step");
+        assert!(app.raw_redevelop.is_empty(), "background filter step did not finish");
+        assert!(!app.ui.status_error, "routine-only filter step must keep neutral status: {}", app.ui.status);
+        assert!(app.ui.status.contains("Opened IMG_0811.dng") && app.ui.status.contains("6.7"), "{}", app.ui.status);
+    }
+}
+
 #[path = "sidecar_choice_tests.rs"]
 mod sidecar_choice_tests;
 

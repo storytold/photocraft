@@ -119,12 +119,24 @@ fn has_actionable_import_warnings(warnings: &[String]) -> bool {
 /// Updates the status bar after an immediate or redeveloped RAW open finishes, preserving any
 /// error reported during `finish_open_raw` / `commit_open_raw` and appending the older-version
 /// note to the import warnings' status (keeping its warning tone) when `has_import_warnings`.
-fn apply_opened_older_version_status(app: &mut PhotocraftApp, raw: &RawOpen, has_import_warnings: bool, notices_before: usize) {
+/// When a background filter step cleared `app.ui.status`, `saved_warning_status` restores the
+/// import-warning text and warning tone before appending the note.
+fn apply_opened_older_version_status(
+    app: &mut PhotocraftApp,
+    raw: &RawOpen,
+    has_import_warnings: bool,
+    saved_warning_status: Option<&str>,
+    notices_before: usize,
+) {
     let reported_error = app.ui.notices.get(notices_before..).is_some_and(|slice| slice.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad));
     if reported_error {
         return;
     }
     if has_import_warnings {
+        if let Some(status) = saved_warning_status.filter(|s| !s.is_empty()) {
+            app.ui.status = status.to_string();
+            app.ui.status_error = true;
+        }
         if let Some((_, version)) = &raw.older_process_version {
             let note = super::sidecar::older_process_version_note(version);
             if app.ui.status.is_empty() {
@@ -329,7 +341,7 @@ pub struct Redevelop {
     raw: RawOpen,
     /// The job is the final Camera Raw step (`filter.cameraRaw`), not the re-develop: when it
     /// lands the Camera Raw Defaults' conversions follow and the document is marked unmodified.
-    filter_step: bool,
+    pub(super) filter_step: bool,
     /// The Camera Raw Defaults the open started with, for the conversions after the filter step.
     defaults: photocraft_engine::prefs::RawDefaults,
     /// The dialog's Open started this, from these settings: if the re-develop fails, the raw goes
@@ -343,6 +355,9 @@ pub struct Redevelop {
     /// For the filter step: the open's import reported a warning beyond the routine notes, so the
     /// older-version status keeps its warning tone when the step lands, as it does without a step.
     has_import_warnings: bool,
+    /// For the filter step: the import-warning status bar text captured before starting the
+    /// background filter job clears `app.ui.status`, restored when the step lands.
+    import_warning_status: Option<String>,
 }
 
 /// The sliders a raw open applies while developing, before the tone curve (as Camera Raw does).
@@ -436,6 +451,7 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
                 remember: false,
                 notify_open: false,
                 has_import_warnings: false,
+                import_warning_status: None,
             });
             app.ui.status = label;
             app.ui.status_error = false;
@@ -520,6 +536,8 @@ pub(super) fn finish_redevelop(
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
     crate::notices::io_warnings(app, &format!("Opened {}", raw.name), &without_develop_note(&warnings));
+    let has_import_warnings = has_actionable_import_warnings(&warnings);
+    let import_warning_status = has_import_warnings.then(|| app.ui.status.clone()).filter(|s| !s.is_empty());
     let mut rest = params.clone();
     rest.exposure = 0.0;
     rest.shadows = 0.0;
@@ -533,12 +551,15 @@ pub(super) fn finish_redevelop(
     }
     let mut developed = raw.clone();
     developed.document = replacement;
-    finish_open_raw(app, index, rest, Some(true), &developed, defaults)
+    let res = finish_open_raw(app, index, rest, Some(true), &developed, defaults)?;
+    note_filter_step_import_warnings(app, &res, has_import_warnings, import_warning_status);
+    Ok(res)
 }
 
 /// Records on the pending filter step in `result` (a [`finish_open_raw`] reply) that the open's
-/// import had warnings, for the status when the step lands. Nothing happens without a pending step.
-fn note_filter_step_import_warnings(app: &mut PhotocraftApp, result: &Value, has_import_warnings: bool) {
+/// import had warnings (and its warning status bar text before starting the background filter job
+/// cleared it), for the status when the step lands. Nothing happens without a pending step.
+fn note_filter_step_import_warnings(app: &mut PhotocraftApp, result: &Value, has_import_warnings: bool, import_warning_status: Option<String>) {
     let filter = result.get("filter");
     if filter.and_then(|f| f.get("pending")).and_then(Value::as_bool) != Some(true) {
         return;
@@ -546,6 +567,7 @@ fn note_filter_step_import_warnings(app: &mut PhotocraftApp, result: &Value, has
     let Some(job) = filter.and_then(|f| f.get("job")).and_then(Value::as_u64) else { return };
     if let Some(step) = app.raw_redevelop.iter_mut().find(|r| r.filter_step && r.job.0 == job) {
         step.has_import_warnings = has_import_warnings;
+        step.import_warning_status = import_warning_status;
     }
 }
 
@@ -591,6 +613,7 @@ fn finish_open_raw(
                 remember: false,
                 notify_open: false,
                 has_import_warnings: false,
+                import_warning_status: None,
             });
             result["filter"] = r;
             mark_unmodified(app, index);
@@ -661,6 +684,7 @@ pub fn opened_without_dialog(
         photocraft_algo::camera_raw::auto_tone(&px, &mut params);
     }
     let has_import_warnings = has_actionable_import_warnings(warnings);
+    let import_warning_status = has_import_warnings.then(|| app.ui.status.clone()).filter(|s| !s.is_empty());
     let notices_before = app.ui.notices.len();
     let r = if params.is_identity() && raw.crop.is_none() {
         let defaults = app.session.prefs().raw_defaults.clone();
@@ -670,11 +694,11 @@ pub fn opened_without_dialog(
     };
     match r {
         Ok(ref v) => {
-            note_filter_step_import_warnings(app, v, has_import_warnings);
+            note_filter_step_import_warnings(app, v, has_import_warnings, import_warning_status);
             let pending = v.get("pending").and_then(Value::as_bool) == Some(true)
                 || v.get("filter").and_then(|f| f.get("pending")).and_then(Value::as_bool) == Some(true);
             if !pending && raw.older_process_version.is_some() {
-                apply_opened_older_version_status(app, &raw, has_import_warnings, notices_before);
+                apply_opened_older_version_status(app, &raw, has_import_warnings, None, notices_before);
             }
         }
         Err(e) => {
@@ -775,7 +799,7 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
             && pending.raw.older_process_version.is_some()
         {
             // A conversion error's notice (after `notices_before`) keeps its error status.
-            apply_opened_older_version_status(app, &pending.raw, pending.has_import_warnings, notices_before);
+            apply_opened_older_version_status(app, &pending.raw, pending.has_import_warnings, pending.import_warning_status.as_deref(), notices_before);
             app.tell_side_results(&e.command, result);
             return true;
         }
@@ -794,10 +818,8 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
                         craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
                     }
                     let filter_pending = res.get("filter").and_then(|f| f.get("pending")).and_then(Value::as_bool) == Some(true);
-                    if filter_pending {
-                        note_filter_step_import_warnings(app, res, has_import_warnings);
-                    } else {
-                        apply_opened_older_version_status(app, &pending.raw, has_import_warnings, notices_before);
+                    if !filter_pending {
+                        apply_opened_older_version_status(app, &pending.raw, has_import_warnings, None, notices_before);
                     }
                 }
                 Err(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
