@@ -100,13 +100,14 @@ fn a_size_used_inside_a_conditional_is_remembered_too() {
     assert_eq!(scripted(&mut app), Some(31.0));
 }
 
-/// The dialog holds whole sizes, so it opens with the whole number nearest to the size that ran.
+/// The dialog holds whole sizes, so it opens with the whole number nearest to the size that ran. The script runs with
+/// the nearest whole size itself (#27718), so the dialog shows the size that ran.
 #[test]
 fn a_fraction_is_remembered_as_the_nearest_whole_size() {
     let mut app = app();
     let used = reply_size(&app.run(CRYSTALLIZE, json!({"cellSize": 10.6})).unwrap());
-    assert!(used.is_some_and(|used| (used - 10.6).abs() < 1e-3), "the script's own size ran: {used:?}");
-    assert_eq!(opens_with(&mut app, CRYSTALLIZE, "cellSize"), Some(11.0));
+    assert_eq!(used, Some(11.0), "the script runs with the nearest whole size");
+    assert_eq!(opens_with(&mut app, CRYSTALLIZE, "cellSize"), used, "the dialog shows the size that ran");
 }
 
 #[test]
