@@ -196,7 +196,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     } else {
         k
     };
-    let params = with_round_corner_layers(app, idx, &cmd, params);
+    let mut params = with_round_corner_layers(app, idx, &cmd, params);
+    photocraft_engine::filters_ext::supply_tiles_ink_colours(&app.session, &cmd, &mut params);
     let params = match proxy_pivot {
         Some(pivot) => with_legacy_pivot(params, pivot),
         None => params,

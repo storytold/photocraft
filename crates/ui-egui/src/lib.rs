@@ -841,6 +841,8 @@ pub struct PhotocraftApp {
     pub(crate) after_transform_commit: Option<(String, serde_json::Value)>,
     /// The file Raw Options waits to have checked for a camera raw before it opens.
     pub(crate) raw_options_check: Option<crate::dialogs::raw_options_ui::Check>,
+    /// The values Raw Options last opened a file with, and that file's size in bytes, for this session (#29367).
+    pub(crate) raw_options_last: Option<(u64, craft::ui::patterns::form_dialogs::DialogFields)>,
     /// Last mirrored or imported OS image; this can predate the current internal copy.
     os_clip_sig: Option<u64>,
     /// Hash of the last copy we exported; `None` once another image was imported or the copy was purged.
@@ -1235,6 +1237,8 @@ mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
 mod smart_sharpen_noise_unit_tests;
 #[cfg(test)]
+mod smart_sharpen_slider_rounding_tests;
+#[cfg(test)]
 mod smudge_alt_finger_tests;
 #[cfg(test)]
 mod spherize_range_alert_tests;
@@ -1252,6 +1256,8 @@ mod wave_slider_scale_tests;
 mod zigzag_last_values_tests;
 #[cfg(test)]
 mod zigzag_mnemonic_tests;
+#[cfg(test)]
+mod zigzag_slider_integer_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
@@ -2218,3 +2224,6 @@ mod guide_layout_preview_color_tests;
 mod new_artboard_selects_tool_tests;
 #[cfg(test)]
 mod new_artboard_size_fields_tests;
+
+#[cfg(test)]
+mod twirl_grid_preview_tests;

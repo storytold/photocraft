@@ -43,6 +43,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",
     "layer.flattenImage.hiddenLayers",
+    "layer.layerStyle.createLayer.warning",
     "filter.convertForSmartFilters.info",
     "edit.purge.confirmation",
     "view.screenMode.fullScreen.notice",

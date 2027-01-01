@@ -84,6 +84,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         DE_INTERLACE => de_interlace(params),
         TRACE_CONTOUR => trace_contour(params),
         "filter.stylize.tiles" => tiles(params),
+        "filter.distort.twirl" => twirl(params),
         super::COLOR_HALFTONE => color_halftone(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
@@ -147,6 +148,7 @@ fn lens_correction(params: &mut [Param]) {
             "edge" => tl!("Edge"),
             "distortion" => tl!("Remove Distortion"),
             "redCyan" => tl!("Fix Red/Cyan Fringe"),
+            "greenMagenta" => tl!("Fix Green/Magenta Fringe"),
             "blueYellow" => tl!("Fix Blue/Yellow Fringe"),
             "vignetteAmount" => tl!("Vignette Amount"),
             "vignetteMidpoint" => tl!("Vignette Midpoint"),
@@ -1153,6 +1155,34 @@ fn mezzotint(params: &mut [Param]) {
     for index in starts {
         *p = p.clone().separated_at(index);
     }
+}
+
+#[path = "distort_grid.rs"]
+mod distort_grid;
+
+/// Twirl's cross of grid lines (#32297), drawn and described using the dialog's current Angle.
+fn twirl(params: &mut Vec<Param>) {
+    params.push(distort_grid::row("__twirlGrid", Label::from(tl!("Twirl preview")), 2, |env, fields| {
+        let angle = fields.number("angle").unwrap_or(50.0) as f32;
+        let angle = if angle.is_finite() { angle } else { 0.0 };
+        let template = if angle > 0.0 {
+            tl!("Cross twisted {angle}° clockwise")
+        } else if angle < 0.0 {
+            tl!("Cross twisted {angle}° counterclockwise")
+        } else {
+            tl!("Straight cross at {angle}°")
+        };
+        let magnitude = f64::from(angle.abs());
+        let units = env.units();
+        // A stored fractional angle can be too small to express at this precision.
+        let degrees = if magnitude > 0.0 && magnitude < 0.005 {
+            crate::i18n::fmt(tl!("less than {angle}"), &[("angle", &units.number_ungrouped(0.01, 2..=2))])
+        } else {
+            units.number_ungrouped(magnitude, 0..=2)
+        };
+        let description = crate::i18n::fmt(template, &[("angle", &degrees)]);
+        (description, move |u, v| photocraft_algo::twirl_point(u, v, angle))
+    }));
 }
 
 #[cfg(test)]
