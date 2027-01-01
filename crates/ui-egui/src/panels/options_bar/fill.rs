@@ -180,14 +180,19 @@ fn bucket_mode_entries_with(app: &PhotocraftApp, behind: bool) -> Vec<Entry<Pain
 
 /// The swatch's tooltip: the pattern's name, size and, when known, the mode of the document it was defined from.
 pub(crate) fn pattern_tip(p: &photocraft_doc::Pattern) -> String {
-    let (w, h) = (p.width.to_string(), p.height.to_string());
+    pattern_tip_at(p, (p.width, p.height), p.display_name())
+}
+
+/// A library preview may be much smaller than the tile it represents.
+pub(crate) fn pattern_tip_at(p: &photocraft_doc::Pattern, (width, height): (u32, u32), name: &str) -> String {
+    let (w, h) = (width.to_string(), height.to_string());
     match p.source_mode {
         Some(mode) => {
             let mode = tl!(crate::canvas::mode_name(mode));
             // The name goes last: a placeholder written in it must not be filled in as one.
-            crate::i18n::fmt(tl!("{name} ({w} by {h} pixels, {mode} mode)"), &[("w", &w), ("h", &h), ("mode", mode), ("name", p.display_name())])
+            crate::i18n::fmt(tl!("{name} ({w} by {h} pixels, {mode} mode)"), &[("w", &w), ("h", &h), ("mode", mode), ("name", name)])
         }
-        None => crate::i18n::fmt(tl!("{name} ({w} by {h} pixels)"), &[("w", &w), ("h", &h), ("name", p.display_name())]),
+        None => crate::i18n::fmt(tl!("{name} ({w} by {h} pixels)"), &[("w", &w), ("h", &h), ("name", name)]),
     }
 }
 
@@ -203,7 +208,9 @@ fn pattern_swatch(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let id = held.map(|p| p.id.clone()).unwrap_or_default();
     let tip = held.map(pattern_tip);
     let on = app.ui.tool_options.bucket_fill_pattern;
-    let picked = ui.add_enabled_ui(on, |ui| crate::panels::preset_browser::pattern_picker_with_tip(app, ui, &id, tip)).inner;
+    use craft::ui::contract::ShowContainer as _;
+    use craft::ui::layout_components::Row;
+    let picked = Row::new().enabled(on).show(ui, |ui, _| crate::panels::preset_browser::pattern_picker_with_tip(app, ui, &id, tip.clone())).inner.flatten();
     if let Some(pattern) = picked {
         select_bucket_pattern(app, &pattern);
     }
@@ -419,6 +426,10 @@ mod bucket_clear_background_tests;
 #[cfg(test)]
 #[path = "paint_bucket_indexed_bar_tests.rs"]
 mod paint_bucket_indexed_bar_tests;
+
+#[cfg(test)]
+#[path = "../pattern_swatch_alignment_tests.rs"]
+mod pattern_swatch_alignment_tests;
 
 #[cfg(test)]
 #[path = "fill_opacity_slider_tests.rs"]

@@ -290,9 +290,13 @@ fn indexed_matte_tool_seeds_use_document_encoded_rgb() {
 }
 
 #[test]
-fn only_direction_angles_get_the_dial() {
-    // Every listed command still has a degree `angle` row, so the list cannot go stale.
+fn directions_and_lens_correction_get_the_dial() {
     let mut app = new_app();
+    let cmd = "filter.lensCorrection";
+    let rows = params(&mut app, cmd, photocraft_engine::commands::find(cmd).unwrap().params);
+    let angle = rows.iter().find(|p| p.key == "angle").unwrap();
+    assert!(matches!(angle.kind, ParamKind::Angle { min, max, decimals, .. } if min <= -360.0 && max >= 360.0 && decimals >= 2));
+    // Every listed command still has a degree `angle` row, so the list cannot go stale.
     let mut has_dial = |cmd: &str| {
         let spec = photocraft_engine::commands::find(cmd).unwrap_or_else(|| panic!("{cmd} is not a command")).params;
         params(&mut app, cmd, spec).iter().any(|p| p.key == "angle" && matches!(p.kind, ParamKind::Angle { .. }))
@@ -300,10 +304,8 @@ fn only_direction_angles_get_the_dial() {
     for cmd in ANGLE_DIAL {
         assert!(has_dial(cmd), "{cmd} has no angle dial");
     }
-    // Rotation amounts and angles with another zero keep their slider.
-    for cmd in
-        ["filter.distort.twirl", "image.rotation.arbitrary", "image.crop", "filter.blurGallery.tiltShift", "filter.lensCorrection", "filter.render.flame"]
-    {
+    // Other rotation amounts and angles with another zero keep their slider.
+    for cmd in ["filter.distort.twirl", "image.rotation.arbitrary", "image.crop", "filter.blurGallery.tiltShift", "filter.render.flame"] {
         assert!(!has_dial(cmd), "{cmd}");
     }
 }
@@ -1400,6 +1402,7 @@ fn fixed_size_filters_preview_at_the_scale_they_apply() {
     let edge = json!([0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0, -1, 4, -1, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0]);
     for (cmd, p) in [
         ("filter.distort.ripple", json!({"amount": 300.0, "size": "large"})),
+        ("filter.distort.wave", json!({})),
         ("filter.stylize.diffuse", json!({"mode": "normal"})),
         ("filter.stylize.oilPaint", json!({})),
         ("filter.stylize.tiles", json!({})),
@@ -1616,6 +1619,33 @@ fn median_in_a_smart_filter_stack_keeps_the_existing_proxy_plan() {
     assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, &st.doc, "layer.smartFilter.setParams", &params), 4);
     let direct = json!({"layer": layer.0, "radius": 6.0});
     assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, &st.doc, "filter.noise.median", &direct), 4);
+}
+
+#[test]
+fn only_rendered_smart_filters_constrain_the_preview_size() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.pixelate.crystallize", json!({"cellSize": 18})).unwrap();
+    app.session.execute("filter.stylize.emboss", json!({})).unwrap();
+    let plan = |app: &PhotocraftApp, command: &str, index: usize| {
+        let st = app.session.active().unwrap();
+        let params = json!({"layer": st.active_layer.unwrap().0, "index": index, "params": {}});
+        smart_preview_factor(&st.doc, command, &params, 4, true)
+    };
+    let blend = "layer.smartFilter.blendingOptions";
+    let edit = "layer.smartFilter.setParams";
+    // Blending the lower filter leaves out Emboss. Editing its parameters still renders both.
+    let cells_only = preview_factor("filter.pixelate.crystallize", &json!({"cellSize": 18}), 4);
+    assert_eq!(plan(&app, blend, 0), cells_only);
+    assert!(plan(&app, blend, 1) < cells_only);
+    assert!(plan(&app, edit, 0) < cells_only);
+    app.session.execute("layer.smartFilter.setVisible", json!({"index": 1, "visible": false})).unwrap();
+    assert_eq!(plan(&app, edit, 0), cells_only);
+    app.session.execute("layer.smartFilter.disableSmartFilters", json!({"enabled": false})).unwrap();
+    assert!(plan(&app, edit, 0) > cells_only);
 }
 
 /// #27718: a later stage must not lower the factor to one that does not divide an earlier Crystallize's cells.
@@ -2228,6 +2258,40 @@ fn ok_at_clouds_seed_0_drops_the_earlier_seed_preview() {
     }
 }
 
+/// #27685: Crystallize draws new cells on every run and still needs its preview, so its dialog draws one seed when it
+/// opens: OK applies the previewed cells, while the Seed field, Last Filter and the next opening don't keep that seed.
+#[test]
+fn crystallize_applies_the_previewed_cells_and_draws_new_ones_next_time() {
+    const COMMAND: &str = "filter.pixelate.crystallize";
+    let pixels = |doc: &Document| doc.layers[0].surface().unwrap().read_region(photocraft_geom::Rect::new(0, 0, 48, 32));
+    let previewed = |app: &mut PhotocraftApp| {
+        let id = open(app, COMMAND).unwrap();
+        passes(app, 2);
+        assert_eq!(field_json(app, id, "seed").as_f64(), Some(0.0), "the Seed field shows no drawn seed");
+        let ctx = app.ctx().clone();
+        crate::canvas::ensure_filter_preview(app, 0, &ctx);
+        let preview = app.filter_preview.as_ref().expect("the live preview ran");
+        assert_eq!(preview.key.k, 1, "a small document previews at full size");
+        (id, pixels(preview.result.as_ref().expect("the live preview has a result")))
+    };
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 32})).unwrap();
+    app.run("filter.render.clouds", json!({"seed": 7})).unwrap();
+    let original = pixels(&app.session.active().unwrap().doc);
+    let (id, shown) = previewed(&mut app);
+    assert_ne!(shown, original);
+    assert!(ok(&mut app, id));
+    assert_eq!(pixels(&app.session.active().unwrap().doc), shown, "OK applies the previewed cells");
+    let (_, params) = app.session.journal.iter().rfind(|(command, _)| command == COMMAND).cloned().unwrap();
+    assert_eq!(params["seed"].as_f64(), Some(0.0), "a recorded step stays random: {params}");
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("filter.lastFilter", json!({})).unwrap();
+    assert_ne!(pixels(&app.session.active().unwrap().doc), shown, "Last Filter draws new cells");
+    app.run("edit.undo", json!({})).unwrap();
+    let (_, again) = previewed(&mut app);
+    assert_ne!(again, shown, "the next opening draws new cells");
+}
+
 /// The table behind [`every_preview_shows_what_ok_applies`]: every previewed command at a
 /// plain 1/4 proxy and at its chosen factor, on each test image.
 /// `cargo test -p photocraft-ui-egui --lib filter_dialog::tests::sweep_all_previews -- --ignored --nocapture`
@@ -2766,6 +2830,8 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
 mod lens_correction_defaults_tests;
 #[path = "lens_labels_tests.rs"]
 mod lens_labels_tests;
+#[path = "lens_reopen_tests.rs"]
+mod lens_reopen_tests;
 
 #[test]
 fn trim_checkbox_drag_clears_then_checks_without_touching_the_fourth_side() {
@@ -2829,4 +2895,35 @@ fn picture_frame_preview_measures_the_selection_on_the_reduced_copy() {
     doc.selection = Some(sel);
     let preview = preview_document(&doc, Some(bg), PICTURE_FRAME, &json!({"frame": 13}), 2).expect("a preview");
     assert_eq!(preview.size.width, 100);
+}
+
+const DE_INTERLACE: &str = "filter.video.deInterlace";
+const EMPTY_AREA_FRENCH: &str = "Impossible d'exécuter la commande car la zone sélectionnée est vide.";
+
+/// #28016: OK in the De-Interlace dialog on an empty layer shows the refusal in the interface language, in the status
+/// bar and in the notice, while the command's own error stays the stable English text.
+#[test]
+fn ok_on_an_empty_layer_shows_the_translated_deinterlace_refusal() {
+    let catalog = "\tCould not complete the command because the selected area is empty.\t\
+                   Impossible d'exécuter la commande car la zone sélectionnée est vide.\n";
+    let frame = |app: &mut PhotocraftApp| {
+        let ctx = app.ctx().clone();
+        crate::testing::run_ui(&ctx, Default::default(), |ui| crate::dialogs::run(app, ui));
+    };
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let steps = app.session.active().unwrap().history.past_len();
+    let language = crate::i18n::fixture_lang("fr", catalog);
+    let dialog = open(&mut app, DE_INTERLACE).expect("the dialog opens");
+    frame(&mut app);
+    frame(&mut app);
+    let ctx = app.ctx().clone();
+    crate::i18n::with_language(language, || {
+        crate::dialogs::confirm(&mut app, &ctx, dialog).ok();
+        frame(&mut app);
+    });
+    assert_eq!(app.ui.status, EMPTY_AREA_FRENCH);
+    assert!(app.ui.status_error);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step");
 }

@@ -9,6 +9,8 @@ use photocraft_geom::Rect;
 fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    // The Background itself scales only with a selection (#30946).
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
     s
 }
 

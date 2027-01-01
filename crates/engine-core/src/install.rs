@@ -173,6 +173,8 @@ pub fn register(install: &mut Install) {
     hooks.before_command.push(crate::float_cmds::before_dispatch);
     hooks.admit.push(crate::channel_cmds::admit_quick_mask);
     hooks.admit.push(crate::gradient_fill_cmds::admit_create);
+    hooks.admit.push(crate::smart_cmds::admit_transfer);
+    hooks.admit.push(crate::extra_cmds::admit_hiding_index_layer);
     hooks.admit.push(crate::vector_cmds::admit_stroke_tool);
     hooks.recorded_steps.push(("layer.newFillLayer.gradient", |s, id, p, pre_selected| {
         Some(crate::gradient_fill_cmds::recorded_new_layer(s, crate::layer_multi_cmds::recorded_step(s, id, p.clone(), pre_selected)))
@@ -197,11 +199,12 @@ pub fn register(install: &mut Install) {
     hooks.check_params.push(|_, id, p| crate::filters::validate_params(id, p));
     hooks.check_params.push(crate::mode_cmds::check_duotone_inks);
     hooks.run_params.push(crate::filters_ext::journal_shape_path);
+    hooks.run_params.push(crate::filters_ext::journal_drawn_seed);
     hooks.run_params.push(crate::filters_ext::journal_halftone_radius);
     hooks.run_params.push(crate::print_cmds::journal_params);
     hooks.start_params.push(crate::layer_copy_cmds::journal_names);
     hooks.run_params.push(crate::presets::tools::journal_params);
-    hooks.run_params.push(crate::filters_ext::supply_cell_size);
+    hooks.run_params.push(crate::filters_ext::supply_last_values);
     hooks.after_edit.push(crate::edit_menu_cmds::after_command);
     hooks.prefs_applied.push(|s| crate::plugin_cmds::sync_prefs(s));
     hooks.document_closing.push(|s, index| {
@@ -227,6 +230,7 @@ pub fn register(install: &mut Install) {
     hooks.flush_recording.push(crate::actions_cmds::flush_recording);
 
     // store
+    hooks.admit.push(crate::presets::styles::admit_apply);
     hooks.check_params.push(|s, id, p| if id == "file.new" { crate::document_preset_cmds::validate_new_params(s, p) } else { Ok(()) });
     hooks.after_command.push(|s, _, _| s.sync_preset_store());
     // Clone sources set in a closing document are emptied (#27622). One in an open document keeps
@@ -234,6 +238,13 @@ pub fn register(install: &mut Install) {
     hooks.document_closing.push(|s, index| {
         if let Some(id) = s.docs.get(index).map(|d| d.doc.id) {
             s.presets_mut().clone.forget_doc(id);
+        }
+    });
+    // A native file keeps its document id, so a proof left behind would be found again on reopening (#30841).
+    hooks.document_closing.push(|s, index| {
+        use crate::color_cmds::ColorExt;
+        if let Some(id) = s.docs.get(index).map(|d| d.doc.id) {
+            s.color_mut().forget_proof(id);
         }
     });
     hooks.doc_id_reserved.push(|s, id| s.presets().clone.slots.iter().any(|slot| slot.document == Some(id)));

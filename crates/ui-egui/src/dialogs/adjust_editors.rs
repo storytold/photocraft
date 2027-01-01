@@ -53,7 +53,7 @@ mod curves_preset_menu_tests;
 #[cfg(test)]
 mod hue_saturation_preset_menu_tests;
 
-pub(crate) use session::{PropertiesAdjust, layer_key};
+pub(crate) use session::{PropertiesAdjust, layer_key, show_live};
 pub use session::{layer_editor, layer_reset};
 
 /// Kinds with an Image › Adjustments dialog edited here (Color Lookup has its own editor in `adjust_ui`; Invert has
@@ -206,6 +206,12 @@ pub enum AdjustAsk {
     /// The Vibrance Properties' White balance button was toggled (#18838): the host arms (`true`) or disarms its
     /// canvas eyedropper.
     WhiteBalance(bool),
+    /// The Levels dialog's Options… (#25743): the host opens Auto Color Correction Options and runs Auto with what
+    /// it answers.
+    AutoOptions,
+    /// The Levels dialog's Auto button set its rows: the host takes the error of an earlier Auto that could not run
+    /// out of the status bar (#25743).
+    AutoRan,
 }
 
 /// Which row of a dialog's Preset gear menu was picked: Curves (#14379), Hue/Saturation (#14756).
@@ -510,11 +516,14 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.events.map(|value| reset_legacy_toggle(value, legacy, reset)), |value| AdjustValue::BrightnessContrast { value })
         }
         ("levels", AdjustValue::Levels { levels }) => {
-            let mut panel = LevelsPanel::new("Levels", Bind::bound(&mut *levels), setup.channels.clone())
+            let panel = LevelsPanel::new("Levels", Bind::bound(&mut *levels), setup.channels.clone())
                 .histograms(&setup.histograms)
-                .pickers(Bind::bound(&mut *cx.picker))
                 .channel(Bind::bound(&mut *cx.channel))
                 .context(context);
+            // The dialog has Auto, Options… (#25743) and the point pickers in its button column (#25727,
+            // `adjust_dialog::levels_column`), and the levels in a group box; Properties keeps the pickers in the panel
+            // and has no Options… (a Levels layer has it in the Properties menu).
+            let mut panel = if context.is_dialog() { panel.footer_auto(cx.pressed == Some(0)).framed() } else { panel.pickers(Bind::bound(&mut *cx.picker)) };
             if let Some(canvas) = cx.canvas {
                 panel = panel.canvas(canvas);
             }
@@ -525,6 +534,9 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                 panel = panel.picker_enabled(craft::imaging::ui::adjust::TonePicker::Gray, false);
             }
             let out = panel.show(ui);
+            // Options… is the column's second footer button, read like Auto (the first); Properties shows none.
+            let in_dialog = context.is_dialog();
+            let options = in_dialog && cx.pressed == Some(1);
             // The panel reports `Some` only while Alt-dragging an input end and `None` as
             // soon as that gesture ends. Keep the previous report in shared setup state:
             // setup is cloned for each pass, and a per-clone Cell loses the release edge.
@@ -549,7 +561,8 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                 Some(row) => levels_auto_events(out.edit, out.channel, row),
                 None => out.edit,
             };
-            lifted(edit, |levels| AdjustValue::Levels { levels })
+            let ask = if options { Some(AdjustAsk::AutoOptions) } else { (auto && in_dialog).then_some(AdjustAsk::AutoRan) };
+            AdjustOut { ask, ..lifted(edit, |levels| AdjustValue::Levels { levels }) }
         }
         ("curves", AdjustValue::Curves { curves }) => {
             // The Preset gear at the top of the dialog, where the reference puts it right of the
@@ -795,6 +808,9 @@ fn side_dialog_rows(ui: &mut Ui, name: &'static str, fields: &[AdjustField], val
 
 #[cfg(test)]
 mod exposure_layout_tests;
+
+#[cfg(test)]
+mod levels_dialog_layout_tests;
 
 #[cfg(test)]
 mod posterize_layout_tests;

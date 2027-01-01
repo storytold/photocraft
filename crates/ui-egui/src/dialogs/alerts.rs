@@ -136,8 +136,8 @@ pub(crate) fn ask_reset_preferences_on_quit(app: &mut PhotocraftApp, parent: Opt
 
 fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
     use super::{
-        assign_profile_layers_alert, convert_layers_filters_prompt, convert_layers_prompt, delete_layer_prompt, live_shape_prompt, mask_trash_prompt,
-        replace_layer_mask_prompt, video_transform_prompt, warp_grid_prompt,
+        assign_profile_layers_alert, convert_layers_filters_prompt, convert_layers_prompt, delete_layer_comp_prompt, delete_layer_prompt, live_shape_prompt,
+        mask_trash_prompt, replace_layer_mask_prompt, video_transform_prompt, warp_grid_prompt,
     };
     use crate::analysis::note_alerts::{DELETE_NOTE_PREF, NoteQuestion};
 
@@ -153,8 +153,10 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(delete_layer_prompt::PREF)
     } else if prompt.tag_as::<delete_layer_prompt::MenuDelete>().is_some() {
         Some(delete_layer_prompt::MENU_PREF)
-    } else if prompt.tag_as::<super::delete_character_styles_prompt::DeleteStyles>().is_some() {
-        Some(super::delete_character_styles_prompt::PREF)
+    } else if prompt.tag_as::<delete_layer_comp_prompt::DeleteComp>().is_some() {
+        Some(delete_layer_comp_prompt::PREF)
+    } else if let Some(asked) = prompt.tag_as::<super::delete_text_styles_prompt::DeleteStyles>() {
+        Some(asked.pref())
     } else if prompt.tag_as::<live_shape_prompt::LiveShapeAsk>().is_some() {
         Some(live_shape_prompt::PREF)
     } else if prompt.tag_as::<video_transform_prompt::VideoTransform>().is_some() {
@@ -167,6 +169,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(convert_layers_filters_prompt::PREF)
     } else if prompt.tag_as::<super::convert_smart_filters_info::ConvertInfo>().is_some() {
         Some(super::convert_smart_filters_info::PREF)
+    } else if prompt.tag_as::<super::create_layer_warning::CreateLayer>().is_some() {
+        Some(super::create_layer_warning::PREF)
     } else if prompt.tag_as::<super::flatten_hidden_alert::FlattenHidden>().is_some() {
         Some(super::flatten_hidden_alert::PREF)
     } else if prompt.tag_as::<super::purge_prompt::PurgeAsk>().is_some() {

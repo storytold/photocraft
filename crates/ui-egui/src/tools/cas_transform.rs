@@ -15,6 +15,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use craft::behavior::OwnerClass;
 use craft::behavior::geometry::SnapLine;
+use craft::behavior::geometry::quad::BoxPart;
 use craft::draw::ui::transform::{
     ApplyBy, TransformBox, TransformChoice, TransformEdit, TransformMenuWords, TransformPhase, TransformReach, TransformSession, TransformSettings,
     TransformWarp,
@@ -165,18 +166,22 @@ pub(crate) fn context_menu<W: TransformWarp>(session: &TransformSession<W>, word
     entries
 }
 
-/// What [`show_overlay`] reported: the same fields Free Transform's overlay hands the canvas.
+/// What [`show_overlay`] reported: the fields Free Transform's overlay hands the canvas, and the pointed part.
 pub(crate) struct OverlayShown<W> {
     pub edits: Vec<TransformEdit<W>>,
     pub snapped: Vec<SnapLine>,
     pub apply: Option<ApplyBy>,
     pub discard: bool,
+    /// The part of the box the open press holds.
+    pub held: Option<BoxPart>,
+    /// The part the open press holds, else the one a press at the pointer would take ([`FreeTransform::pointed`]).
+    pub pointed: Option<BoxPart>,
 }
 
 /// The Content-Aware Scale box on the canvas: the same overlay as Free Transform, with
 /// [`context_menu`] on the right click so every entry is greyed.
 pub(crate) fn show_overlay<W: TransformWarp>(session: &TransformSession<W>, settings: &TransformSettings, ui: &mut Ui, rect: egui::Rect) -> OverlayShown<W> {
-    let mut out = OverlayShown { edits: Vec::new(), snapped: Vec::new(), apply: None, discard: false };
+    let mut out = OverlayShown { edits: Vec::new(), snapped: Vec::new(), apply: None, discard: false, held: None, pointed: None };
     if session.phase() == TransformPhase::Warp {
         return out;
     }
@@ -194,6 +199,10 @@ pub(crate) fn show_overlay<W: TransformWarp>(session: &TransformSession<W>, sett
     out.apply = shown.apply;
     out.discard = shown.discard;
     out.snapped = shown.snapped;
+    out.held = shown.held;
+    // With Alt a press inside places the reference point instead of moving the box.
+    let alt = craft::ui::runtime::pointer::mods(ui.ctx()).alt;
+    out.pointed = shown.held.or_else(|| shown.hovered.map(|part| if alt && part == BoxPart::Inside { BoxPart::Pivot } else { part }));
     // A menu takes the keys by its first enabled row, and this one has none: the box still gets Escape, which is then
     // the open menu's (#30941). A panel's flyout is a popup too, with keys of its own.
     if out.discard
@@ -215,6 +224,33 @@ pub(crate) fn show_overlay<W: TransformWarp>(session: &TransformSession<W>, sett
         }
     }
     out
+}
+
+/// Only Content-Aware Scale needs a non-collapsed box for the pixel-size command.
+/// A zero field can end a gesture after a valid update, so finish the gesture at
+/// the current box instead of leaving it open or reverting to the starting size.
+pub(crate) fn keep_valid_size<W>(t: &FreeTransform, edit: &mut TransformEdit<W>) -> bool {
+    use craft::behavior::EditEvent;
+    let TransformEdit::Fields(event) = edit else { return true };
+    let event = &mut **event;
+    let committing = matches!(event, EditEvent::Commit { .. });
+    let row = match event {
+        EditEvent::Update { value, .. } => value,
+        EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => after,
+        _ => return true,
+    };
+    let quad = row.state.quad;
+    let current = t.session.quad();
+    let collapsed_width = current[0] != current[1] && quad[0] == quad[1];
+    let collapsed_height = current[0] != current[3] && quad[0] == quad[3];
+    if !collapsed_width && !collapsed_height {
+        return true;
+    }
+    if committing {
+        row.state = *t.session.state();
+        return true;
+    }
+    false
 }
 
 /// The box's size, document px (its bounding box: the box only scales and moves).
@@ -366,25 +402,48 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
         option_cells::range_alert(app, ui, &alert);
     }
     Divider::vertical().show(ui);
+    // The session previews the entry the open list is on and goes back on Escape; only a pick is remembered, also a
+    // pick of None where the remembered channel is missing (#30921).
+    let mut picked_protect: Option<Option<String>> = None;
     Field::new(tl!("Protect")).layout(caption).sizing(Sizing::Content).show(ui, |ui, _| {
         let channels: Vec<String> = app.session.active().map(|st| st.doc.channels.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
         let mut entries: Vec<Entry<Option<String>>> = vec![Entry::new(None, tl!("None"))];
         entries.extend(channels.iter().map(|name| Entry::new(Some(name.clone()), name.clone())));
         let pick = Select::new(tl!("Protect"), Bind::given(o.protect.clone()), &entries).sizing(Sizing::Content).show(ui);
-        if let Some(protect) = pick.value() {
+        if let Some(protect) = pick.events.landed() {
             next.protect = protect.clone();
         }
+        picked_protect = pick.events.committed().cloned();
     });
     let skin = Checkbox::new(Bind::given(o.protect_skin_tones)).label(tl!("Protect skin tones")).show(ui);
     if let Some(on) = skin.value().copied() {
         next.protect_skin_tones = on;
     }
-    if next != o
-        && let Some(s) = app.ui.transform.as_mut()
-    {
-        s.content_aware = Some(next);
+    if next != o {
+        // The next session starts with what was left here, after Commit and after Cancel (#30921).
+        let remembered = &mut app.ui.tool_options;
+        if next.amount != o.amount {
+            remembered.content_aware_amount = next.amount;
+        }
+        if next.protect_skin_tones != o.protect_skin_tones {
+            remembered.content_aware_skin_tones = next.protect_skin_tones;
+        }
+        if let Some(s) = app.ui.transform.as_mut() {
+            s.content_aware = Some(next);
+        }
+    }
+    if let Some(protect) = picked_protect {
+        app.ui.tool_options.content_aware_protect = protect;
     }
 }
+
+#[cfg(test)]
+#[path = "cas_options_remembered_tests.rs"]
+mod cas_options_remembered_tests;
+
+#[cfg(test)]
+#[path = "cas_link_default_tests.rs"]
+mod cas_link_default_tests;
 
 #[cfg(test)]
 #[path = "cas_protect_focus_tests.rs"]
@@ -404,6 +463,10 @@ mod cas_context_menu_tests;
 #[cfg(test)]
 #[path = "cas_menu_escape_tests.rs"]
 mod cas_menu_escape_tests;
+
+#[cfg(test)]
+#[path = "cas_zero_size_tests.rs"]
+mod cas_zero_size_tests;
 
 #[cfg(test)]
 mod tests {

@@ -129,6 +129,10 @@ pub struct DirectSelection {
     /// The path the primary press still down landed on, until a drag begins: its release is a click on that path (#33489).
     #[serde(skip)]
     pub(crate) pressed: Option<PathRef>,
+    /// The overlay that took the Curvature Pen's press on an anchor of a finished path, until it drags or is released:
+    /// a click there is a History step of its own (#12752). Tiled panes each run one, and all see the release.
+    #[serde(skip)]
+    pub(crate) pressed_anchor: Option<egui::Id>,
     #[serde(skip)]
     pub(crate) owner: Option<Owner>,
     /// The saved path whose anchors the first Escape hid (#13072): the next Escape deactivates it,
@@ -169,6 +173,9 @@ struct SelectionValidation {
 pub(crate) struct Owner {
     document: photocraft_doc::DocId,
     source: std::sync::Weak<photocraft_doc::Document>,
+    /// The admission serial of the open document ([`photocraft_engine::Session::document_serial`]): a reopened document
+    /// with the same ID has another one.
+    serial: Option<u64>,
     revision: u64,
     layer: Option<photocraft_doc::LayerId>,
     selected_path: Option<String>,
@@ -193,6 +200,7 @@ impl Owner {
         Some(Self {
             document: st.doc.id,
             source: std::sync::Arc::downgrade(&st.doc),
+            serial: app.session.document_serial(st.doc.id),
             revision: st.revision,
             layer: st.active_layer,
             selected_path: app.ui.selected_path.clone(),
@@ -206,6 +214,19 @@ impl Owner {
     #[cfg(test)]
     pub(crate) fn selection_computations(&self) -> usize {
         self.validation.borrow().computations
+    }
+
+    /// A save that is no edit can leave the open document another allocation at the same revision: the owner follows it
+    /// while it is still the same open document (same ID and admission serial). A document reopened under its ID, or an
+    /// edit, does not.
+    fn follow(&mut self, session: &photocraft_engine::Session) {
+        if let Some(st) = session.documents().iter().find(|st| st.doc.id == self.document)
+            && st.revision == self.revision
+            && self.serial.is_some()
+            && session.document_serial(self.document) == self.serial
+        {
+            self.source = std::sync::Arc::downgrade(&st.doc);
+        }
     }
 
     fn same_target(&self, app: &PhotocraftApp) -> bool {
@@ -310,6 +331,32 @@ pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
     }
     let path = app.session.active()?.doc.paths.get(index)?;
     (app.ui.selected_path.as_deref() == Some(path.name.as_str())).then_some(index)
+}
+
+/// Whether `path` is the active shape layer's and Convert Point has not drawn its anchors yet: a first drag from an
+/// anchor moves it (#12743).
+pub(crate) fn shape_anchors_undrawn(app: &PhotocraftApp, path: PathRef) -> bool {
+    let (PathRef::Layer(id), Some(st)) = (path, app.session.active()) else { return false };
+    is_active_shape(app, id) && app.canvas_tools.vector.convert_drawn_shape != Some((st.doc.id, id))
+}
+
+/// Whether layer `id` is the active one, a shape layer and the only layer selected. With several selected the drags
+/// convert each shape (#33381): the overlay can hide the anchors of one path only.
+fn is_active_shape(app: &PhotocraftApp, id: u64) -> bool {
+    app.session.active().is_some_and(|st| {
+        st.active_layer == Some(LayerId(id))
+            && st.selected_layers().len() < 2
+            && st.doc.layer(LayerId(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)))
+    })
+}
+
+/// Forgets the shape whose anchors were drawn once another layer is active, or a tool other than Direct Selection and
+/// Convert Point.
+fn clear_stale_drawn_shape(app: &mut PhotocraftApp) {
+    let active = app.session.active().and_then(|st| Some((st.doc.id, st.active_layer?.0)));
+    if !owns(app.ui.tool) || app.canvas_tools.vector.convert_drawn_shape != active {
+        app.canvas_tools.vector.convert_drawn_shape = None;
+    }
 }
 
 /// The active shape layer while Delete Anchor Point edits its path and its anchors have not been drawn yet: only its
@@ -499,6 +546,12 @@ pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
 /// Clear stale anchors and gestures. True when a gesture was running and is cancelled with them.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) -> bool {
     clear_stale_escape(app);
+    clear_stale_drawn_shape(app);
+    // A save over the document's own file can move it to a new allocation at the same revision.
+    let ds = &mut app.ui.direct_selection;
+    for owner in ds.owner.iter_mut().chain(ds.editing.iter_mut()) {
+        owner.follow(&app.session);
+    }
     track_drawn_shape(app);
     // Once anything ended it the shape layer's path stays selected (#27735).
     if app.ui.unselected_shape_path.is_some() && !crate::vector_ui::shape_path_unselected(app) {
@@ -617,7 +670,10 @@ pub(crate) fn selection(app: &PhotocraftApp, bezier: BezierTool) -> PathSelectio
     if app.ui.tool == Tool::PathSelection && bezier == BezierTool::Direct {
         return PathSelection::new(target, Vec::new(), None).shown(ds.shown.clone());
     }
-    PathSelection::new(target, ds.anchors.iter().map(knot).collect(), ds.segment.as_ref().map(knot)).shown(ds.shown.clone())
+    // The anchors a Convert Point click hid (#12743) are drawn for Direct Selection, the tool or its ⌘.
+    let hidden_by_convert = bezier == BezierTool::Direct && owns(app.ui.tool);
+    let shown = ds.shown.clone().filter(|shown| !(hidden_by_convert && shown.is_empty()));
+    PathSelection::new(target, ds.anchors.iter().map(knot).collect(), ds.segment.as_ref().map(knot)).shown(shown)
 }
 
 /// The paths the overlay edits with `bezier`, back to front, and their refs in the same order. A
@@ -887,6 +943,12 @@ mod convert_point_escape_tests;
 mod convert_point_drag_segment_tests;
 
 #[cfg(test)]
+mod convert_point_hidden_anchor_tests;
+
+#[cfg(test)]
+mod convert_point_alt_segment_tests;
+
+#[cfg(test)]
 mod delete_key_tests;
 
 #[cfg(test)]
@@ -894,6 +956,9 @@ mod live_shape_warning_tests;
 
 #[cfg(test)]
 mod history_names_tests;
+
+#[cfg(test)]
+mod constrain_segment_tests;
 
 #[cfg(test)]
 mod options_bar_tests;

@@ -5,6 +5,10 @@
 //! The readers follow the PSD import in `photocraft-text` (`para_style`, `apply_txt2_hyphenation`),
 //! for the limits only.
 //!
+//! The same holds for the word spacing, letter spacing and glyph scaling of its paragraphs (#29156):
+//! the file's real ranges are in the kept type data (`WordSpacing`, `LetterSpacing`, `GlyphSpacing`) and
+//! the block (`/17` to `/19`), and the export would write the defaults over them.
+//!
 //! Hanging punctuation (#31472) came later and has its own marker: a layer without it loads with
 //! the setting off, and an edit would write that over the file's. It is read from the type data
 //! alone, as the import does.
@@ -13,7 +17,7 @@ use craft_psd::descriptor::Value as D;
 use craft_psd::engine_data::{self as ed, Value as E};
 use craft_psd::text::envelope::parse_tysh;
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{ParagraphRun, ParagraphStyle};
+use photocraft_doc::text::{ParagraphRun, ParagraphStyle, SpacingRange};
 
 /// The most runs read from a file's run arrays.
 const MAX_RUNS: usize = 65_536;
@@ -27,15 +31,19 @@ pub(crate) fn parse_txt2(data: &[u8]) -> Option<E> {
     ed::parse(&wrapped).ok().filter(|v| matches!(v, E::Dict(_)))
 }
 
-/// What a saved type layer's paragraphs lack.
-#[derive(Clone, Copy)]
+/// What a saved type layer's paragraphs lack, because the document it was saved in did not keep it yet.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Missing {
+    /// The hyphenation limits (#29151).
     pub limits: bool,
+    /// The word spacing, letter spacing and glyph scaling (#29156).
+    pub spacing: bool,
+    /// Hanging punctuation (#31472).
     pub hanging: bool,
 }
 
-/// Gives `layer` the `missing` settings: hanging punctuation from its `psd_raw`, the limits from its
-/// `psd_raw` and `txt2`, as far as those still describe its text. The Hyphenate switch the layer has
+/// Gives `layer` the `missing` settings: hanging punctuation from its `psd_raw`, the limits and the spacing ranges
+/// from its `psd_raw` and `txt2`, as far as those still describe its text. The Hyphenate switch the layer has
 /// stays. A layer without paragraphs (the default paragraph) is given them when one is not the default.
 pub(crate) fn restore(layer: &mut TextLayer, txt2: Option<&E>, missing: Missing) {
     let Some(raw) = layer.psd_raw.clone() else { return };
@@ -54,19 +62,27 @@ pub(crate) fn restore(layer: &mut TextLayer, txt2: Option<&E>, missing: Missing)
         if missing.limits {
             engine_limits(layer, &engine, txt.as_deref());
         }
+        if missing.spacing {
+            engine_spacing(layer, &engine, txt.as_deref());
+        }
         if missing.hanging {
             let hanging = |look: Look| look("Hanging").and_then(E::as_bool).unwrap_or(false);
             engine_values(layer, &engine, txt.as_deref(), hanging, |style, on| style.hanging_punctuation = *on);
         }
     }
-    if missing.limits
+    if (missing.limits || missing.spacing)
         && let Some(txt2) = txt2
         && let Some((text, runs)) = txt2_paragraph_runs(&tysh, txt2)
     {
         let own_text = |t: &str| t.strip_suffix('\r').unwrap_or(t).replace('\r', "\n") == layer.text;
         if own_text(text) {
-            txt2_limits(layer, text, runs);
-        } else {
+            if missing.limits {
+                txt2_limits(layer, text, runs);
+            }
+            if missing.spacing {
+                txt2_spacing(layer, text, runs);
+            }
+        } else if missing.limits {
             // A text edit of a release from before the limits left the file's own text in this
             // block, so its paragraphs cannot be matched to the layer's. Capitalized words are in
             // no other place: when every paragraph says the same, the whole layer takes it.
@@ -199,6 +215,37 @@ fn engine_values<'a, T: PartialEq>(
     layer.paragraphs = overlay(std::mem::take(&mut layer.paragraphs), &segs, apply);
 }
 
+/// The spacing ranges of a paragraph, in the order of [`ParagraphStyle`]'s `word_spacing`, `letter_spacing` and
+/// `glyph_scaling`; one the file lacks or does not hold as three numbers is `None`.
+type Ranges = [Option<SpacingRange>; 3];
+
+/// The `WordSpacing`, `LetterSpacing` and `GlyphSpacing` of the engine data, and the `/17`, `/18` and `/19` of the
+/// shared block, as the import reads them (three finite numbers).
+const SPACING_NAMES: [&str; 3] = ["WordSpacing", "LetterSpacing", "GlyphSpacing"];
+const SPACING_NUMBERS: [&str; 3] = ["17", "18", "19"];
+
+fn spacing_range(v: &E) -> Option<SpacingRange> {
+    let [minimum, desired, maximum] = v.as_array()? else { return None };
+    let number = |v: &E| v.as_f64().map(|v| v as f32).filter(|v| v.is_finite());
+    Some(SpacingRange { minimum: number(minimum)?, desired: number(desired)?, maximum: number(maximum)? })
+}
+
+fn set_ranges(style: &mut ParagraphStyle, ranges: &Ranges) {
+    let fields = [&mut style.word_spacing, &mut style.letter_spacing, &mut style.glyph_scaling];
+    for (field, range) in fields.into_iter().zip(ranges) {
+        if let Some(range) = range {
+            *field = *range;
+        }
+    }
+}
+
+/// The spacing ranges of `engine`'s paragraph runs over the layer's paragraphs ([`engine_values`]); a range a run lacks
+/// leaves the value as it is.
+fn engine_spacing(layer: &mut TextLayer, engine: &E, txt: Option<&str>) {
+    let read = |look: Look| -> Ranges { SPACING_NAMES.map(|name| look(name).and_then(spacing_range)) };
+    engine_values(layer, engine, txt, read, set_ranges);
+}
+
 /// The text and paragraph runs (`/5 /0`) of the numbered `Txt2` object that `tysh`'s `TextIndex`
 /// names.
 fn txt2_paragraph_runs<'a>(tysh: &craft_psd::text::envelope::TySh, txt2: &'a E) -> Option<(&'a str, &'a [E])> {
@@ -239,6 +286,19 @@ fn txt2_limits(layer: &mut TextLayer, text: &str, runs: &[E]) {
         style.hyphenation_zone = p.get("14").and_then(zone).unwrap_or(style.hyphenation_zone);
         style.hyphenate_capitalized = p.get("15").and_then(E::as_bool).unwrap_or(style.hyphenate_capitalized);
     });
+}
+
+/// The spacing ranges (`/17` to `/19`) of the `Txt2` paragraph runs `runs` over the layer's paragraphs; a key a run
+/// lacks leaves the value as it is.
+fn txt2_spacing(layer: &mut TextLayer, text: &str, runs: &[E]) {
+    let lens = byte_lengths(text, &runs.iter().map(|r| r.get("1").and_then(E::as_f64).unwrap_or(0.0)).collect::<Vec<_>>());
+    let segs: Vec<(usize, Option<Ranges>)> = lens
+        .into_iter()
+        .zip(runs.iter().map(|r| r.path(&["0", "0", "5"])))
+        .map(|(len, p)| (len, p.map(|p| SPACING_NUMBERS.map(|key| p.get(key).and_then(spacing_range)))))
+        .collect();
+    let segs: Vec<(usize, Option<&Ranges>)> = segs.iter().map(|(len, r)| (*len, r.as_ref())).collect();
+    layer.paragraphs = overlay(std::mem::take(&mut layer.paragraphs), &segs, set_ranges);
 }
 
 /// `paragraphs` split where the segments `segs` (UTF-8 length, value) change, each piece passed to

@@ -371,6 +371,55 @@ fn layer_block_follows_a_kept_merged_transparency_marker() {
     assert!(matches!(saved.layer_info_placement, LayerInfoPlacement::GlobalBlock { index: 0, .. }));
 }
 
+/// #31542: a paragraph's kinsoku set is read from the text block alone, so the export adds one, and the set comes back.
+#[test]
+fn a_kinsoku_set_brings_a_text_block_and_survives_a_save() {
+    use photocraft_doc::text::{Kinsoku, Mojikumi, ParagraphRun, ParagraphStyle};
+    let mut doc = Document::new("t", photocraft_geom::Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+    let style = ParagraphStyle { kinsoku: Kinsoku::JisMaximum, mojikumi: Mojikumi::Set2, ..Default::default() };
+    let paragraphs = vec![ParagraphRun { len: 4, style: ParagraphStyle::default() }, ParagraphRun { len: 3, style: style.clone() }];
+    let mut text = photocraft_doc::TextLayer { text: "One\nTwo".into(), paragraphs, ..Default::default() };
+    text.sync_summary();
+    text.psd_raw = photocraft_text::psd::build_tysh(&text, 72.0, None).map(std::sync::Arc::new);
+    doc.layers.push(Layer::new("T", LayerContent::Text(text)));
+    let file = document_to_psd(&doc).unwrap();
+    assert!(file.global_blocks.iter().any(|b| b.key == *b"Txt2"));
+    let (back, _) = crate::psd_import::psd_to_document(&PsdFile::from_bytes(&file.to_bytes().unwrap()).unwrap());
+    let LayerContent::Text(t) = &back.layers.last().unwrap().content else { panic!("not type") };
+    let sets: Vec<_> = t.paragraph_runs().into_iter().map(|p| (p.style.kinsoku, p.style.mojikumi)).collect();
+    assert_eq!(sets, [(Kinsoku::None, Mojikumi::None), (style.kinsoku, style.mojikumi)]);
+}
+
+/// #31542: a block that splits one paragraph run of the file by its sets leaves the later paragraphs their styles.
+#[test]
+fn a_paragraph_run_split_by_its_sets_leaves_later_styles_in_place() {
+    use photocraft_doc::text::{Kinsoku, ParagraphRun, ParagraphStyle, TextAlign};
+    use photocraft_text::engine_data::Value as E;
+    let mut doc = Document::new("t", photocraft_geom::Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+    let centered = ParagraphStyle { align: TextAlign::Center, style_sheet: Some(2), ..Default::default() };
+    let attrs = photocraft_doc::text_styles::diff_attrs(&ParagraphStyle { style_sheet: None, ..centered.clone() }, &ParagraphStyle::default());
+    let def = photocraft_doc::text_styles::ParagraphStyleDef { id: 2, name: "Centered".into(), para_attrs: attrs, ..Default::default() };
+    doc.text_styles.paragraph.push(def);
+    let weak = ParagraphStyle { kinsoku: Kinsoku::JisWeak, ..Default::default() };
+    let paragraphs = vec![ParagraphRun { len: 8, style: weak }, ParagraphRun { len: 3, style: centered }];
+    let mut text = photocraft_doc::TextLayer { text: "One\nTwo\nSix".into(), paragraphs, ..Default::default() };
+    text.sync_summary();
+    text.psd_raw = photocraft_text::psd::build_tysh(&text, 72.0, None).map(std::sync::Arc::new);
+    doc.layers.push(Layer::new("T", LayerContent::Text(text)));
+    let mut file = document_to_psd(&doc).unwrap();
+    let block = file.global_blocks.iter_mut().find(|b| b.key == *b"Txt2").unwrap();
+    let mut e = photocraft_text::psd::parse_txt2(&block.data).unwrap();
+    let Some(E::Array(objects)) = e.get_mut("1").and_then(|o| o.get_mut("1")) else { panic!("objects") };
+    let Some(E::Array(runs)) = objects[0].get_mut("0").and_then(|m| m.get_mut("5")).and_then(|p| p.get_mut("0")) else { panic!("runs") };
+    runs[1].get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("5")).unwrap().set("27", E::Name("nil".into()));
+    let E::Dict(items) = e else { panic!("block") };
+    block.data = photocraft_text::engine_data::write_bare(&items);
+    let (back, _) = crate::psd_import::psd_to_document(&PsdFile::from_bytes(&file.to_bytes().unwrap()).unwrap());
+    let LayerContent::Text(t) = &back.layers.last().unwrap().content else { panic!("not type") };
+    let read: Vec<_> = t.paragraph_runs().into_iter().map(|p| (p.len, p.style.kinsoku, p.style.style_sheet.is_some())).collect();
+    assert_eq!(read, [(4, Kinsoku::JisWeak, false), (4, Kinsoku::None, false), (3, Kinsoku::None, true)]);
+}
+
 /// #9563: a `Txt2` kept from the opened file is dropped once no type layer is left (Photoshop
 /// drops it too); with a type layer the block is still written.
 #[test]
@@ -801,6 +850,7 @@ fn writer(doc: &Document) -> Ex<'static> {
         cc: 3,
         cmyk: false,
         version: Version::Psd,
+        uncompressed: false,
         next_id: 0,
         used_ids: Default::default(),
         layer_ids: Default::default(),
@@ -814,6 +864,7 @@ fn writer(doc: &Document) -> Ex<'static> {
         patterns: Vec::new(),
         pattern_space: photocraft_compose::pattern::PatternSpace::of_pixels(doc),
         background: None,
+        index_layer_locks: None,
     }
 }
 
@@ -1289,4 +1340,28 @@ fn embed_icc_off_writes_no_profile_resource_for_an_indexed_document() {
         assert_eq!((off.header.color_mode, off.header.version == Version::Psb), (PsdMode::Indexed, force_psb));
         assert!(!off.resources.iter().any(|r| r.id == ids::ICC_PROFILE), "psb {force_psb}: off");
     }
+}
+
+/// Copies of a smart object share their contents: the scan for video layers reads each once, however many copies hold it.
+#[test]
+fn the_scan_for_video_in_smart_objects_reads_shared_contents_once() {
+    let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
+    let mut doc = Document::new("contents", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    doc.layers = vec![photocraft_doc::Layer::raster("a", fmt)].into();
+    for _ in 0..4 {
+        let bytes = std::sync::Arc::new(photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap());
+        let copy = |_| {
+            let source = photocraft_doc::SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes: bytes.clone() };
+            photocraft_doc::Layer::new("smart", LayerContent::Smart(photocraft_doc::SmartObject::new(source, photocraft_geom::Affine::IDENTITY, None)))
+        };
+        doc.layers = (0..6).map(copy).collect::<Vec<_>>().into();
+    }
+    let mut scan = super::document::VideoScan::new(&Interrupt::NONE);
+    assert!(!scan.inside(&doc, 0));
+    assert_eq!(scan.seen.len(), 4, "one read per level, not one per copy");
+
+    let cancelled = || true;
+    let ctl = Interrupt::cancel_only(&cancelled);
+    let mut scan = super::document::VideoScan::new(&ctl);
+    assert!(!scan.inside(&doc, 0) && scan.seen.is_empty(), "a cancelled export reads nothing");
 }

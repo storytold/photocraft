@@ -11,6 +11,9 @@ use super::screen_mode_names;
 use super::{GuideKinds, LANGUAGE, PhotocraftApp, SCREEN_MODES, Show, SnapTo, TILE_BOUNDS, Value, json};
 use crate::canvas::compare_split::COMMAND as COMPARE;
 
+/// The dialog preference of the Pattern Preview warning's "Don't show again" box.
+pub(crate) const PATTERN_PREVIEW_PREF: &str = "patternPreviewWarning";
+
 /// The ids `panel_docking::command` runs for Window › panels and Type › Panels.
 const PANEL_IDS: [&str; 30] = [
     "window.panel.layerComps",
@@ -65,7 +68,7 @@ pub(crate) fn choose_pixel_aspect(app: &mut PhotocraftApp, choice: String) {
     let options = &mut app.ui.view;
     let before = options.display_aspect();
     options.pixel_aspect = choice;
-    let (after, flip) = (options.display_aspect(), options.flip_horizontal);
+    let after = options.display_aspect();
     if after == before {
         return;
     }
@@ -75,7 +78,7 @@ pub(crate) fn choose_pixel_aspect(app: &mut PhotocraftApp, choice: String) {
         let Some(size) = crate::canvas::zoom_all_windows::document_size(app, key) else { continue };
         let Some(view) = crate::canvas::document_windows::view_mut(app, key) else { continue };
         // Only distances on the screen count here, so any canvas rectangle and display scale do.
-        let shown = |aspect| view.canvas_view(egui::Rect::ZERO, 1.0, flip, aspect);
+        let shown = |aspect| view.canvas_view(egui::Rect::ZERO, 1.0, view.flip_horizontal, aspect);
         let corner = |shown: &craft::behavior::CanvasView| {
             let corners = [(0.0, 0.0), (size.width, 0.0), (0.0, size.height), (size.width, size.height)];
             corners.into_iter().map(|corner| shown.to_screen(corner.into())).reduce(|a, b| a.min(b)).unwrap_or_default()
@@ -131,11 +134,13 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 /// View items the reference application greys with no document open: Rulers, Flip Horizontal, Pattern Preview, Extras
-/// and Pixel Aspect Ratio with its submenu (#19551). Show, Snap, Snap To and Guides keep their no-document state.
+/// and Pixel Aspect Ratio with its submenu (#19551), and Snap (#32394). Show, Snap To and Guides keep their no-document
+/// state.
 pub fn needs_document(id: &str) -> bool {
     matches!(
         id,
         "view.rulers"
+            | "view.snap"
             | "view.extras"
             | "view.flipHorizontal"
             | "view.patternPreview"
@@ -174,7 +179,7 @@ fn show_enabled(app: &PhotocraftApp, key: &str) -> bool {
         "none" => !show_all_off(app),
         "showExtrasOptions" => !session(),
         // The tile bounds outline the document among the Pattern Preview copies (#18315).
-        "patternPreviewTileBounds" => app.ui.view.pattern_preview,
+        "patternPreviewTileBounds" => super::pattern_preview_on(app),
         _ => true,
     }
 }
@@ -216,7 +221,7 @@ fn all_on(app: &PhotocraftApp) -> bool {
     let mut show = o.show;
     let per_doc = app.active_show();
     per_doc.apply_to_show(&mut show);
-    let tile_bounds_on = !o.pattern_preview || active_tile_bounds_shown(app);
+    let tile_bounds_on = !super::pattern_preview_on(app) || active_tile_bounds_shown(app);
     show == all_shown() && o.extras && per_doc.grid && per_doc.guides && !app.session.prefs().artboard_names_hidden && tile_bounds_on
 }
 
@@ -291,7 +296,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         "view.rotateView" | "view.actualSize" => doc,
         COMPARE => crate::canvas::compare_split::on(app) || crate::canvas::compare_split::available(app),
         // The tile bounds outline the document among the Pattern Preview copies, so there is nothing to show without them.
-        TILE_BOUNDS => doc && app.ui.view.pattern_preview,
+        TILE_BOUNDS => doc && super::pattern_preview_on(app),
         // None has something to clear only while a Snap To target is checked (#19606).
         "view.snapTo.none" => {
             let s = app.ui.view.snap_to;
@@ -344,7 +349,7 @@ fn show_all_off(app: &PhotocraftApp) -> bool {
     ]
     .iter()
     .all(|k| show_slot(&mut show, k).is_none_or(|b| !*b));
-    let tile_bounds_off = !app.ui.view.pattern_preview || !active_tile_bounds_shown(app);
+    let tile_bounds_off = !super::pattern_preview_on(app) || !active_tile_bounds_shown(app);
     show_off && !app.ui.extras.grid && !app.ui.extras.guides && app.session.prefs().artboard_names_hidden && tile_bounds_off
 }
 
@@ -419,9 +424,9 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
     Some(match id {
         "view.extras" => o.extras,
-        "view.flipHorizontal" => o.flip_horizontal,
+        "view.flipHorizontal" => flip_checked(app),
         "view.pixelAspectRatioCorrection" => o.pixel_aspect_correction,
-        "view.patternPreview" => o.pattern_preview,
+        "view.patternPreview" => super::pattern_preview_on(app),
         COMPARE => crate::canvas::compare_split::on(app),
         "view.pixelArtPreview" => o.pixel_art_preview,
         _ => return None,
@@ -811,6 +816,9 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     if id == "view.rotateView" {
         return rotate_command(app, p);
     }
+    if id == "view.flipHorizontal" {
+        return flip_command(app, p);
+    }
     if id == COMPARE {
         return crate::canvas::compare_split::command(app, p);
     }
@@ -834,8 +842,9 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     }
     if id == TILE_BOUNDS {
         let doc = app.session.active().and_then(|d| super::doc_instance(app, d.doc.id)).ok_or("no document open")?;
+        let pattern_preview = super::pattern_preview_on(app);
         let o = &mut app.ui.view;
-        if !o.pattern_preview {
+        if !pattern_preview {
             return Err("Pattern Preview Tile Bounds needs View › Pattern Preview on".into());
         }
         let on = flag_param(p, !o.tile_bounds_hidden.contains(&doc));
@@ -975,10 +984,6 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             }
             Ok(json!(on))
         }
-        "view.flipHorizontal" => {
-            o.flip_horizontal = flag_param(p, o.flip_horizontal);
-            Ok(json!(o.flip_horizontal))
-        }
         "view.pixelAspectRatioCorrection" => {
             let was = o.pixel_aspect_correction;
             let on = flag_param(p, was);
@@ -989,6 +994,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             Ok(json!(on))
         }
         "view.patternPreview" => {
+            let active = app.session.active().and_then(|st| Some((st.doc.id, app.session.tracked(st.doc.id)?.source())));
             let was = o.pattern_preview;
             let on = flag_param(p, was);
             if on && !was && app.session.active().is_some_and(|st| st.doc.has_artboards()) {
@@ -996,10 +1002,18 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             }
             o.pattern_preview = on;
             if o.pattern_preview && !was {
-                // Turning Pattern Preview on checks Pattern Preview Tile Bounds again, also where it was unchecked.
-                o.tile_bounds_hidden.clear();
+                // Turning Pattern Preview on checks the document's Pattern Preview Tile Bounds again.
+                o.tile_bounds_hidden.retain(|d| Some(*d) != active);
+                // A command can run before the first app frame, with no window to dismiss a modal.
+                if app.frame > 0 && !app.control_invoked && !app.automation_input && !app.programmatic_playback {
+                    let _ = crate::dialogs::alerts::warning_once(
+                        app,
+                        tl!("Transforming pixel layers in Pattern Preview can give unexpected results. For best results, use Smart Objects."),
+                        PATTERN_PREVIEW_PREF,
+                    );
+                }
             }
-            Ok(json!(o.pattern_preview))
+            Ok(json!(on))
         }
         "view.pixelArtPreview" => {
             o.pixel_art_preview = flag_param(p, o.pixel_art_preview);
@@ -1017,6 +1031,19 @@ fn rotate_command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     let v = app.ui.views.get_mut(i).ok_or("no document open")?;
     v.rotation = rotation;
     Ok(json!({"rotation": v.rotation}))
+}
+
+/// Whether the active view is mirrored: View › Flip Horizontal's check mark.
+pub(crate) fn flip_checked(app: &PhotocraftApp) -> bool {
+    app.session.active_index().and_then(|i| app.ui.views.get(i)).is_some_and(|v| v.flip_horizontal)
+}
+
+/// `view.flipHorizontal`: mirror the active view, or turn it back. The document's other views keep their own.
+fn flip_command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
+    let i = app.session.active_index().ok_or("no document open")?;
+    let v = app.ui.views.get_mut(i).ok_or("no document open")?;
+    v.flip_horizontal = flag_param(p, v.flip_horizontal);
+    Ok(json!(v.flip_horizontal))
 }
 
 fn finite_number(p: &Value, key: &str) -> Result<Option<f32>, String> {
@@ -1085,3 +1112,6 @@ mod view_show_enabled_states_tests;
 #[cfg(test)]
 #[path = "../type_orientation_check_tests.rs"]
 mod type_orientation_check_tests;
+#[cfg(test)]
+#[path = "../view_pattern_preview_note_tests.rs"]
+mod view_pattern_preview_note_tests;

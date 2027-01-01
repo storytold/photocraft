@@ -14,9 +14,13 @@ use serde_json::{Value, json};
 use super::export_log;
 use crate::PhotocraftApp;
 
-/// One log row as the table shows it: the row id and the text of each column.
+/// The first column, which holds the row numbers (#30792). Its header has no text and no tooltip, as measured.
+const NUMBER: &str = "rowNumber";
+
+/// One log row as the table shows it: the row id, the row number and the text of each data point column.
 struct Row {
     id: u64,
+    number: String,
     cells: Vec<(ColumnKey, String)>,
 }
 
@@ -56,20 +60,59 @@ fn cell_text(key: &str, value: Option<&Value>) -> String {
     }
 }
 
+/// The tooltip of a column header: the column's name, a dash and a sentence on what the column holds. Keys are the
+/// engine's `COLUMNS`; one it does not list (none today) has no tooltip of its own.
+pub(super) fn column_tip(key: &str) -> Option<String> {
+    Some(
+        match key {
+            "label" => tl!("Label – the name of the measurement."),
+            "dateTime" => tl!("Date and Time – when the measurement was made."),
+            "document" => tl!("Document – the document the measurement was made in."),
+            "source" => tl!("Source – what was measured: a selection, the ruler or the count."),
+            "scale" => tl!("Scale – the measurement scale of the document."),
+            "scaleUnits" => tl!("Scale Units – the unit of the measurement scale."),
+            "scaleFactor" => tl!("Scale Factor – the pixels per scale unit of the measurement scale; empty when the scale is not valid."),
+            "count" => tl!("Count – how many features, ruler lines or visible count markers were measured."),
+            "area" => tl!("Area – the size of the feature, in squared scale units."),
+            "perimeter" => tl!("Perimeter – the length of the feature's outline, in scale units."),
+            "circularity" => tl!("Circularity – how close the shape of the feature is to a circle."),
+            "height" => tl!("Height – the height of the feature, in scale units."),
+            "width" => tl!("Width – the width of the feature, in scale units."),
+            "grayMin" => tl!("Gray Value (Minimum) – the darkest gray value in the feature."),
+            "grayMax" => tl!("Gray Value (Maximum) – the lightest gray value in the feature."),
+            "grayMean" => tl!("Gray Value (Mean) – the average gray value of the feature."),
+            "grayMedian" => tl!("Gray Value (Median) – the middle gray value of the feature."),
+            "integratedDensity" => tl!("Integrated Density – the sum of the gray values of the feature."),
+            "histogram" => tl!("Histogram – the distribution of the gray values of the feature."),
+            "length" => tl!("Length – the length of the measured line, or the sum of the protractor's two lines, in scale units."),
+            "angle" => tl!("Angle – the direction of the measured line, or the angle between the protractor's two lines, in degrees."),
+            _ => return None,
+        }
+        .to_string(),
+    )
+}
+
 /// The panel body: the actions row over the table of recorded measurements.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let log = &app.session.analysis.log;
     // The column keys are the static ones of `COLUMNS`, which the engine's own column list names.
-    let columns: Vec<(&'static str, &'static str)> =
-        analysis_cmds::log_columns(log).into_iter().filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1))).collect();
+    let columns: Vec<(&'static str, &'static str)> = analysis_cmds::log_columns(log, &app.session.analysis.data_points)
+        .into_iter()
+        .filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1)))
+        .collect();
     let rows: Vec<Row> = log
         .iter()
-        .map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(key, r.values.get(*key)))).collect() })
+        .map(|r| Row {
+            id: r.id,
+            number: format!("{:04}", r.number),
+            cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(key, r.values.get(*key)))).collect(),
+        })
         .collect();
     let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
 
     LayoutRow::new().show(ui, |ui, _| {
-        let can_record = crate::menus::is_enabled(app, "image.analysis.recordMeasurements");
+        // The Image menu's greying while type is edited is the menu's alone (#30411).
+        let can_record = crate::menus::is_enabled_outside_the_menu(app, "image.analysis.recordMeasurements");
         if Button::new(Label::from(tl!("Record Measurements"))).enabled(can_record).show(ui).clicked() {
             let ctx = ui.ctx().clone();
             let _ = crate::menus::invoke(app, &ctx, "image.analysis.recordMeasurements", json!({}));
@@ -96,7 +139,16 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     });
 
-    let specs: Vec<ColumnSpec> = columns.iter().map(|(key, name)| ColumnSpec::new(ColumnKey::new(key), tl!(name), ColumnWidth::Content).resizable()).collect();
+    let data_points = columns.iter().map(|(key, name)| {
+        let spec = ColumnSpec::new(ColumnKey::new(key), tl!(name), ColumnWidth::Content).resizable();
+        match column_tip(key) {
+            Some(tip) => spec.tip(tip),
+            None => spec,
+        }
+    });
+    let mut number = ColumnSpec::new(ColumnKey::new(NUMBER), "", ColumnWidth::Content);
+    number.tabular = true;
+    let specs: Vec<ColumnSpec> = std::iter::once(number).chain(data_points).collect();
     // PLAN: assumed `AnalysisUi::log_selected` is a `Selection<u64>`.
     let out = Table::<u64>::new("Measurement Log", specs)
         .striped(true)
@@ -105,6 +157,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .show_items(ui, &Rows(&rows), &mut |key, icx| {
             let mut row = ListRow::new(String::new()).cells(icx.cells()).striped(icx.row.striped);
             if let Some(r) = rows.iter().find(|r| r.id == *key) {
+                row = row.cell(ColumnKey::new(NUMBER), r.number.clone());
                 for (column, text) in &r.cells {
                     row = row.cell(column.clone(), text.clone());
                     // By column too: another cell can read the same, e.g. a document named "✓".

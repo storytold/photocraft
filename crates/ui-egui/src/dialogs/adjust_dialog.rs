@@ -15,7 +15,9 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 
-use craft::imaging::ui::adjust::{AdjustDialogCx, ColorBalanceTone, CurvesPanel, HostedAdjustDialog as FrameworkDialog, ToneChannels, TonePicker};
+use craft::imaging::ui::adjust::{
+    AdjustDialogCx, ColorBalanceTone, CurvesPanel, HostedAdjustDialog as FrameworkDialog, LevelsPanel, ToneChannels, TonePicker, TonePickerRow,
+};
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Sampler as _, Show as _, pressed};
@@ -959,6 +961,45 @@ fn shared_editor(
     }
 }
 
+/// The Levels dialog's button column (#25727, measured): OK, Cancel, Auto, Options… (#25743), the three point pickers in
+/// one row, then Preview. Auto is the first footer button, whose press the Levels editor reads as
+/// `AdjustDialogCx::pressed == Some(0)`, and Options… the second (`Some(1)`).
+/// The pickers follow the setup of the pass, as the editor does, so a retarget or a mode change reaches them too.
+fn levels_column(dialog: FrameworkDialog<DialogValue, AdjustAsk>, setup: Arc<Mutex<EditorSetup>>) -> FrameworkDialog<DialogValue, AdjustAsk> {
+    let pickers = setup.clone();
+    dialog
+        .button_place(ButtonPlace::Side)
+        .footer_button(move |ui, _, channel| {
+            // A missing target shows no editor: there is nothing for Auto to measure.
+            let histograms = setup.lock().ok().filter(|setup| !setup.stale).map(|setup| setup.histograms.clone()).unwrap_or_default();
+            // The panel clamps the stored channel to the ones it lists; Auto follows the channel it shows.
+            LevelsPanel::auto_button(ui, &histograms, channel.min(histograms.len().saturating_sub(1)))
+        })
+        // Options… follows Auto (#25743): its press is the second footer button's, `AdjustDialogCx::pressed == Some(1)`.
+        .footer_button(|ui, _, _| LevelsPanel::auto_options_button(ui))
+        .side_controls(move |ui, cx| {
+            let Ok(setup) = pickers.lock().map(|setup| (setup.stale, setup.pickers_unavailable, setup.gray_picker_unavailable, setup.channels.is_gray()))
+            else {
+                return;
+            };
+            let (stale, unavailable, no_gray, gray_channels) = setup;
+            let mut row = TonePickerRow::new(Bind::bound(&mut *cx.picker)).uncaptioned();
+            // A missing target has no point to set: an armed picker lets no canvas press through the dialog then.
+            if let Some(canvas) = cx.canvas.filter(|_| !stale) {
+                row = row.canvas(canvas);
+            }
+            if unavailable {
+                row = row.unavailable();
+            }
+            // A grey document has no Neutral Gray point; a missing target has no point to set at all.
+            for picker in TonePicker::ALL {
+                let off = stale || (picker == TonePicker::Gray && (no_gray || gray_channels || cx.context.is_gray()));
+                row = row.enabled_picker(picker, !off);
+            }
+            let _ = row.show(ui);
+        })
+}
+
 /// Alt+Cancel (Reset) restores engine defaults for the kind and the dialog's mode. The host passes the live value first
 /// and the opening value second.
 fn reset_target(kind: String, gradient_map: Option<Arc<Mutex<EditorSetup>>>) -> impl Fn(&DialogValue, &DialogValue) -> DialogValue + Send + 'static {
@@ -1068,6 +1109,9 @@ fn open_hosted(
     }
     if kind == "curves" {
         dialog = dialog.resizable(true).remember(SaveKey::new("photocraft.adjust.curves"));
+    }
+    if kind == "levels" {
+        dialog = levels_column(dialog, setup.clone());
     }
     let side = match kind.as_str() {
         "exposure" => Some(("exposure", tl!("Exposure").to_string(), adjust_editors::exposure_dialog_rows as fn(&mut egui::Ui, &mut AdjustValue) -> bool)),
@@ -1267,12 +1311,74 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
             }
             // The dialog shows no White balance button.
             AdjustAsk::WhiteBalance(_) => {}
+            AdjustAsk::AutoRan => clear_auto_error(app),
+            AdjustAsk::AutoOptions => {
+                // The request can come in the pass right after a conversion, before the dialog followed it: the
+                // options dialog keeps what it opens with.
+                follow_target(app, id);
+                feed_levels_depth(app);
+                if let Some(setup) = levels_setup(app, id) {
+                    super::auto_color_options::open(app, id, &setup);
+                }
+            }
         }
+    }
+    if let Some(options) = super::auto_color_options::answer_for(app, id) {
+        levels_auto_with(app, id, &options);
     }
     while let Some((key, color)) = crate::color_picker_ui::answer_for(app, id) {
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
             adjust_editors::answer_color(&mut dialog.value_mut().value, &key, color);
         }
+    }
+}
+
+/// What the open Levels dialog `id` shows: its channels and their histograms.
+fn levels_setup(app: &PhotocraftApp, id: DialogId) -> Option<EditorSetup> {
+    let open = app.adjust_open.as_ref().filter(|open| open.id == id && open.kind == "levels")?;
+    open.setup.lock().ok().map(|setup| setup.clone())
+}
+
+/// Auto Color Correction Options' OK over the Levels dialog `id` (#25743): Auto runs again with `options` over the
+/// histograms the dialog shows and its rows go into the dialog's value, as the Auto button's do. An algorithm that
+/// cannot run for this target is reported and leaves the value as it is. The target is the document as it is now: after
+/// a conversion to another colour mode under the dialog, the histograms counted before it are not used, and a target
+/// that is gone is reported like an algorithm that cannot run.
+fn levels_auto_with(app: &mut PhotocraftApp, id: DialogId, options: &super::auto_color_options::AutoOptions) {
+    // The answer can come in the pass right after a conversion, before the dialog followed it, or with no pass in
+    // between (two control requests in a row): the depth the algorithms are judged by is read now.
+    follow_target(app, id);
+    feed_levels_depth(app);
+    let Some(setup) = levels_setup(app, id) else { return };
+    // A target that does not resolve now (a Smart Filter's document left the front, automation addressed a layer that
+    // is not there) has no histograms: the ones the dialog kept were counted on another target.
+    let gone = app.adjust_open.as_ref().is_none_or(|open| target_context(app, open.smart_filter.as_ref(), &open.recorded).is_err());
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) else { return };
+    let AdjustValue::Levels { levels } = &dialog.value().value else { return };
+    let found = if gone || setup.stale { Err(target_unavailable()) } else { super::auto_color_options::levels_auto(&setup, options, levels) };
+    match found {
+        Ok(levels) => {
+            dialog.value_mut().value = AdjustValue::Levels { levels };
+            clear_auto_error(app);
+        }
+        Err(error) => {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
+    }
+}
+
+/// The error of an Auto whose target is gone, in the words the dialog shows in place of its rows.
+fn target_unavailable() -> String {
+    tl!("The adjustment target is missing or unavailable.").to_string()
+}
+
+/// An Auto that ran (the Auto button's, or one with options) answers an earlier one that could not: its error leaves
+/// the status bar. Any other message stays.
+fn clear_auto_error(app: &mut PhotocraftApp) {
+    if app.ui.status_error && (super::auto_color_options::is_refusal(&app.ui.status) || app.ui.status == target_unavailable()) {
+        app.ui.status.clear();
+        app.ui.status_error = false;
     }
 }
 
@@ -1517,19 +1623,20 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
             return;
         }
         let Ok(seeded) = seed(app, &open.kind, &open.recorded, open.smart_filter.as_ref(), open.normalized.as_ref()) else { return };
-        let kind = open.kind.clone();
-        let setup = build_setup(app, &kind, &seeded.target, seeded.mode, false);
-        let Some(open) = app.adjust_open.as_mut() else { return };
-        if let Ok(mut shared) = open.setup.lock() {
-            *shared = setup;
-        }
-        (open.mode, open.target, open.unresolved, open.picker_base, open.picked) = (seeded.mode, seeded.target, false, None, None);
-        if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
-            dialog.seed(DialogValue { value: seeded.value, cx: seeded.cx });
-        }
+        seed_again(app, id, seeded);
         return;
     }
     let Ok(target) = resolved else { return };
+    // A conversion under the open Levels dialog (the control channel, the CLI) keeps the layer and changes the
+    // channels and histograms Auto and its options read (#25743): a changed mode is a changed target. The rows and
+    // parameters of the mode before do not describe the converted document either (CMYK rows would be written under
+    // the ink keys of an RGB document): the dialog seeds again in the new mode, for the target it was opened on.
+    if open.kind == "levels" && curve_mode(app, &open.kind, &target) != open.mode {
+        let recorded = Value::Object(addressing(&open.recorded));
+        let Ok(seeded) = seed(app, &open.kind, &recorded, open.smart_filter.as_ref(), None) else { return };
+        seed_again(app, id, seeded);
+        return;
+    }
     if target.layer == open.target.layer && target.channel == open.target.channel {
         return;
     }
@@ -1545,6 +1652,20 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
         dialog.seed(shown);
     }
     (open.mode, open.target, open.picker_base, open.picked) = (smart_mode, target, None, None);
+}
+
+/// Replaces what the open dialog `id` shows and edits by `seeded`: its value, its target and what the editor reads.
+fn seed_again(app: &mut PhotocraftApp, id: DialogId, seeded: Seeded) {
+    let Some(kind) = app.adjust_open.as_ref().map(|open| open.kind.clone()) else { return };
+    let setup = build_setup(app, &kind, &seeded.target, seeded.mode, false);
+    let Some(open) = app.adjust_open.as_mut() else { return };
+    if let Ok(mut shared) = open.setup.lock() {
+        *shared = setup;
+    }
+    (open.mode, open.target, open.unresolved, open.picker_base, open.picked) = (seeded.mode, seeded.target, false, None, None);
+    if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
+        dialog.seed(DialogValue { value: seeded.value, cx: seeded.cx });
+    }
 }
 
 /// What OK on the open dialog runs, `(command, its params, the dialog's params)`: the adjustment command on the dialog's
@@ -1569,7 +1690,8 @@ fn run_confirmed(app: &mut PhotocraftApp, ctx: &egui::Context, open: &OpenAdjust
     if crate::actions::record_again::owns_dialog(app, open.id) {
         crate::actions::record_again::confirm(app, open.id, &command, run_params)?;
     } else {
-        crate::actions::run_step_dialog(app, open.id, &command, run_params)?;
+        let reply = crate::actions::run_step_dialog(app, open.id, &command, run_params)?;
+        crate::adjust_preview::hold_for_job(app, open.id, &reply);
     }
     remember(app, ctx, open, &value.cx, &params);
     if open.remember_choices
@@ -1598,6 +1720,8 @@ fn answer_held(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) {
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) else { return };
     let edited = dialog.edited();
     let Some(value) = dialog.take_ok() else { return };
+    // While the dialog is still the open one: its preview stands in for a background job's result.
+    crate::adjust_preview::refresh(app);
     let Some(open) = app.adjust_open.take() else { return };
     let answer = confirm(app, ctx, &open, &value, edited);
     if answer.is_err() {
@@ -1658,3 +1782,7 @@ mod selective_color_remembered_tests;
 #[cfg(test)]
 #[path = "adjust_editors/threshold_histogram_selection_tests.rs"]
 mod threshold_histogram_selection_tests;
+
+#[cfg(test)]
+#[path = "adjust_editors/levels_auto_options_tests.rs"]
+mod levels_auto_options_tests;

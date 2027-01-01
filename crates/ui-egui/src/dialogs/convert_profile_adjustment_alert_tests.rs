@@ -4,7 +4,7 @@ use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use photocraft_doc::{Adjustment, Layer, LayerContent};
 use serde_json::json;
 
-use super::{alerts, convert_profile_adjustment_alert::ConvertProfileAdjustments};
+use super::{alerts, convert_profile_adjustment_alert::ConvertProfileAdjustments, convert_profile_smart_alert::ConvertSmartAsk};
 use crate::PhotocraftApp;
 
 fn fixture(depth: u32) -> Box<PhotocraftApp> {
@@ -62,6 +62,15 @@ fn answer(app: &mut PhotocraftApp, choice: &str) {
     confirm(app, id);
 }
 
+/// The fixtures hold a visible smart object, so the adjustment answer is followed by the rasterize question (#14265):
+/// Don't Rasterize keeps the smart object.
+fn keep_smart_objects(app: &mut PhotocraftApp) {
+    let id = alerts::prompt_tagged::<ConvertSmartAsk>(app).expect("the smart object question");
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "choice", json!("alternate")).unwrap();
+    confirm(app, id);
+}
+
 fn has_hue(app: &PhotocraftApp) -> bool {
     app.session.active().unwrap().doc.walk().iter().any(|(_, _, layer)| matches!(layer.content, LayerContent::Adjustment(Adjustment::HueSaturation { .. })))
 }
@@ -88,6 +97,7 @@ fn ok_discards_hue_retains_smart_and_is_one_undo_step() {
     let id = form(&mut app, "sgray", false);
     confirm(&mut app, id);
     answer(&mut app, "proceed");
+    keep_smart_objects(&mut app);
     assert!(!has_hue(&app));
     assert!(app.session.active().unwrap().doc.layers.iter().any(|layer| matches!(layer.content, LayerContent::Smart(_))));
     assert_eq!(app.session.active().unwrap().doc.mode, photocraft_color::ColorMode::Grayscale);
@@ -167,6 +177,7 @@ fn an_answer_keeps_its_requesting_document_when_another_tab_is_active() {
     app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
     let other = app.session.active().unwrap().doc.id;
     answer(&mut app, "proceed");
+    keep_smart_objects(&mut app);
     assert_eq!(app.session.active().unwrap().doc.id, original);
     assert_eq!(app.session.documents().iter().find(|st| st.doc.id == other).unwrap().doc.mode, photocraft_color::ColorMode::Rgb);
     assert_eq!(app.session.documents().iter().find(|st| st.doc.id == original).unwrap().doc.mode, photocraft_color::ColorMode::Grayscale);
@@ -289,6 +300,7 @@ fn added_kinds_alone_open_the_confirmation_and_ok_discards_nested_layers_once() 
         assert!(question(&app).is_some(), "{kind}");
         assert_eq!(*app.session.active().unwrap().doc, *before, "confirmation precedes conversion");
         answer(&mut app, "proceed");
+        keep_smart_objects(&mut app);
         let st = app.session.active().unwrap();
         assert_eq!(st.doc.mode, photocraft_color::ColorMode::Grayscale);
         assert!(st.doc.layer(id).is_none(), "{kind}");
