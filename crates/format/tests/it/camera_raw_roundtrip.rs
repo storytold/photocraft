@@ -69,6 +69,7 @@ fn pcraft_roundtrips_camera_raw_smart_filter_params() {
             svgz_as_vector: false,
             source: SmartSource::Embedded { file_name: "inner.png".into(), bytes: std::sync::Arc::new(vec![1, 2, 3, 4]) },
             source_size: None,
+            drawn_from: None,
             transform: Affine::IDENTITY,
             smart_filters: vec![SmartFilter {
                 command: "filter.cameraRaw".into(),

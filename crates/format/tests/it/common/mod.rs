@@ -187,6 +187,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             svgz_as_vector: false,
             source: SmartSource::Embedded { file_name: "inner.png".into(), bytes: blob(11, 2000) },
             source_size: None,
+            drawn_from: None,
             transform: Affine::scale(0.5),
             smart_filters: vec![SmartFilter {
                 command: "filter.blur.gaussian".into(),
@@ -222,6 +223,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             svgz_as_vector: false,
             source: SmartSource::Linked { path: "/tmp/linked.psd".into() },
             source_size: Some(Size::new(17, 23)),
+            drawn_from: None,
             transform: Affine::IDENTITY,
             smart_filters: vec![],
             cache: None,
