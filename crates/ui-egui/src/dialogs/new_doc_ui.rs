@@ -38,10 +38,12 @@ const MODES: [(ColorMode, DialogMode); 5] = [
     (ColorMode::Lab, DialogMode::Lab),
 ];
 
-/// Use the English unit spellings from Print and Info in File › New (#31078).
+/// Use the English unit spellings from Print and Info in File › New (#31078), in the hosted dialog and in the legacy
+/// one that the "Use Legacy “New Document” Interface" preference opens instead.
 /// Override each untranslated name separately so a partially translated language keeps its own names.
 pub(super) fn with_unit_names(app: &mut PhotocraftApp, ui: &mut egui::Ui, show: impl FnOnce(&mut PhotocraftApp, &mut egui::Ui)) {
-    if app.framework.dialogs.get::<HostedNewDocument>().is_none() {
+    let open = app.framework.dialogs.get::<HostedNewDocument>().is_some() || app.framework.dialogs.get::<super::legacy_new_dialog::LegacyNew>().is_some();
+    if !open {
         return show(app, ui);
     }
     let names = Env::of(ui).words::<UnitWords>();
