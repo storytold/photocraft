@@ -1,6 +1,7 @@
 //! #32445: Wave dialog layout, labels, unitless Min/Max pairs, and radio groups for Type and Undefined Areas.
 
 use craft::ui::dialog::DialogId;
+use craft::ui::patterns::form_dialogs::ParamKind;
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::Harness;
@@ -172,15 +173,30 @@ fn wave_smart_filter_opens_with_the_same_layout_and_stored_values() {
 #[test]
 fn wave_labels_translate_and_proxy_preview_scales_wavelength_and_amplitude() {
     let catalog = "\tNumber of Generators\tNombre de générateurs\n\tWavelength\tLongueur d'onde\n\tAmplitude\tAmplitude F\n\tMin.\tMin FR\n\tMax.\tMax FR\n\tType\tGenre\n\tSine\tSinus\n\tTriangle\tTriangle FR\n\tSquare\tCarré\n\tUndefined Areas\tZones non définies\n\tWrap Around\tBoucler\n\tRepeat Edge Pixels\tRépéter les pixels\n";
-    let labels: Vec<String> = crate::i18n::with_language(crate::i18n::fixture_lang("fr", catalog), || {
+    let (labels, options): (Vec<String>, Vec<String>) = crate::i18n::with_language(crate::i18n::fixture_lang("fr", catalog), || {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         let spec = photocraft_engine::commands::find(WAVE).unwrap().params;
-        crate::dialogs::filter_dialog::params(&mut app, WAVE, spec).iter().map(|p| p.label.as_str().to_owned()).collect()
+        let params = crate::dialogs::filter_dialog::params(&mut app, WAVE, spec);
+        let labels = params.iter().map(|p| p.label.as_str().to_owned()).collect();
+        let options = params
+            .iter()
+            .filter_map(|p| match &p.kind {
+                ParamKind::Radio { options, .. } => Some(options),
+                _ => None,
+            })
+            .flatten()
+            .map(|(_, label)| label.as_str().to_owned())
+            .collect();
+        (labels, options)
     });
     assert!(labels.contains(&"Nombre de générateurs".to_owned()), "{labels:?}");
     assert!(labels.contains(&"Longueur d'onde".to_owned()), "{labels:?}");
     assert!(labels.contains(&"Min FR".to_owned()), "{labels:?}");
     assert!(labels.contains(&"Max FR".to_owned()), "{labels:?}");
+    assert!(labels.contains(&"Amplitude F".to_owned()), "{labels:?}");
+    assert!(labels.contains(&"Genre".to_owned()), "{labels:?}");
+    assert!(labels.contains(&"Zones non définies".to_owned()), "{labels:?}");
+    assert_eq!(options, ["Sinus", "Triangle FR", "Carré", "Boucler", "Répéter les pixels"]);
 
     // Reduced preview still scales wavelengths and amplitudes by proxy factor 4.
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
