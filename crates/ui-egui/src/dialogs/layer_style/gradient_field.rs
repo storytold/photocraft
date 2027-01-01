@@ -175,9 +175,11 @@ const EDITOR_KEY: &str = "photocraft.layerStyle.gradientEditor";
 pub(crate) const TOOL_EDITOR_KEY: &str = "photocraft.gradientTool.gradientEditor";
 /// Where the Gradient tool's editor keeps the size the user leaves it at.
 const TOOL_EDITOR_SIZE: SaveKey = SaveKey::new("photocraft.gradientTool.gradientEditor");
-/// The size the Gradient tool's editor opens at until the user resizes it, and the least it can be resized to: the
-/// reference application's 477 x 540.
+/// The size the Gradient tool's editor opens at until the user resizes it: the reference application's 477 x 540.
 const TOOL_EDITOR_OPENING: [f32; 2] = [477.0, 540.0];
+/// The least the Gradient tool's editor can be resized to, so it fits a short window. The reference's own minimum was
+/// not measured; this keeps the stop bar, one row of stop fields and the buttons in view.
+const TOOL_EDITOR_LEAST: [f32; 2] = [360.0, 320.0];
 /// The most colour stops `gradient.presets.stop {action: "set"}` takes.
 const TOOL_MAX_STOPS: usize = 1024;
 /// The Save As Preset button's index in the form's picks: the extra buttons count from 2.
@@ -216,17 +218,22 @@ pub(crate) struct GradientEditorDialog {
     /// The Gradient tool's editor is open: its window keeps its size under a save key, where the framework would also
     /// keep a closed state that the next opening reads, so the dialog holds its open state itself.
     open: bool,
+    /// The foreground and background colours the Gradient tool's editor shows its live stops in; `None` from the
+    /// Layer Style dialog.
+    colors: Option<([f32; 4], [f32; 4])>,
 }
 
 impl GradientEditorDialog {
     /// The editor on `opening`.
     pub(crate) fn new(opening: EditedGradient) -> Self {
-        GradientEditorDialog { draft: opening, opener: Opener::LayerStyle, save: false, open: true }
+        GradientEditorDialog { draft: opening, opener: Opener::LayerStyle, save: false, open: true, colors: None }
     }
 
-    /// The Gradient tool's editor on its gradient `stops`, with Smoothness at 100 % (#28934).
-    pub(crate) fn for_tool(stops: GradientStops) -> Self {
-        GradientEditorDialog { draft: EditedGradient { stops, smoothness: 100.0 }, opener: Opener::Tool, save: false, open: true }
+    /// The Gradient tool's editor on its gradient `stops`, with Smoothness at 100 % (#28934). Its stop bar draws the
+    /// ramp the tool paints, with the foreground and background stops in `fg` and `bg`.
+    pub(crate) fn for_tool(stops: GradientStops, fg: [f32; 4], bg: [f32; 4]) -> Self {
+        let draft = EditedGradient { stops, smoothness: 100.0 };
+        GradientEditorDialog { draft, opener: Opener::Tool, save: false, open: true, colors: Some((fg, bg)) }
     }
 
     /// The gradient as edited.
@@ -239,10 +246,53 @@ impl GradientEditorDialog {
         std::mem::take(&mut self.save)
     }
 
-    /// The dialog's values in the command grammar, as automation lists them.
+    /// The dialog's values in the command grammar, as automation lists them. The Gradient tool's editor lists no
+    /// `midpoints`, which it does not show.
     fn fields(&self) -> Value {
         let (stops, opacity) = stops_to_json(&self.draft.stops);
-        json!({KEY: stops, OPACITY_KEY: opacity, MIDPOINTS_KEY: midpoints_to_json(&self.draft.stops), SMOOTHNESS_KEY: self.draft.smoothness})
+        let mut fields = json!({KEY: stops, OPACITY_KEY: opacity, SMOOTHNESS_KEY: self.draft.smoothness});
+        if self.opener == Opener::LayerStyle {
+            fields[MIDPOINTS_KEY] = midpoints_to_json(&self.draft.stops);
+        }
+        fields
+    }
+
+    /// `Err` when `value` is not a valid `field` (`stops` or `opacityStops`) for this editor: the Layer Style
+    /// command's grammar and limit, or for the Gradient tool's editor up to [`TOOL_MAX_STOPS`] stops, as many as
+    /// `gradient.presets.stop` takes.
+    fn check_stops(&self, field: &str, value: &Value) -> Result<(), String> {
+        let check = |value: Value| photocraft_engine::layer_style::check_gradient_params(&json!({field: value}), "ui.dialog.set").map_err(|e| e.to_string());
+        let max = photocraft_engine::layer_style::MAX_STOPS;
+        let entries = match value.as_array() {
+            Some(entries) if self.opener == Opener::Tool && entries.len() > max => entries,
+            _ => return check(value.clone()),
+        };
+        if entries.len() > TOOL_MAX_STOPS {
+            return Err(format!("field `{field}`: at most {TOOL_MAX_STOPS} stops"));
+        }
+        // The Layer Style check takes at most `max` entries at once and checks each on its own, so the entries go
+        // through in runs it takes (at least two each).
+        let mut start = 0;
+        while start < entries.len() {
+            let end = if entries.len() - start <= max { entries.len() } else { start + max - 1 };
+            check(Value::Array(entries[start..end].to_vec())).map_err(|e| format!("entries from {start}: {e}"))?;
+            start = end;
+        }
+        Ok(())
+    }
+
+    /// `stops` with the foreground and background links of the current colour stops kept where automation gave the
+    /// same colour at the same place in the list: the command grammar has no word for a live colour.
+    fn keep_links(&self, mut stops: GradientStops) -> GradientStops {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let same = |a: Srgba, b: Srgba| [a.r, a.g, a.b].map(q) == [b.r, b.g, b.b].map(q);
+        for (new, old) in stops.color.iter_mut().zip(&self.draft.stops.color) {
+            if old.tag != 0 && same(new.color, old.color) {
+                new.tag = old.tag;
+                new.color = old.color;
+            }
+        }
+        stops
     }
 }
 
@@ -266,12 +316,22 @@ impl StackDialog for GradientEditorDialog {
                 .tooltip(Label::from(tl!("Adds the current gradient to the Gradients panel").to_string()));
             let [width, height] = TOOL_EDITOR_OPENING;
             form = form.button_place(ButtonPlace::Side).extra_buttons([save]).shaped(move |dialog| {
-                dialog.resizable(true).remember(TOOL_EDITOR_SIZE).overlay(|overlay| overlay.size(egui::vec2(width, height)).min_size(egui::vec2(width, height)))
+                let [least_width, least_height] = TOOL_EDITOR_LEAST;
+                dialog
+                    .resizable(true)
+                    .remember(TOOL_EDITOR_SIZE)
+                    .overlay(|overlay| overlay.size(egui::vec2(width, height)).min_size(egui::vec2(least_width, least_height)))
             });
         }
         let max = if tool { TOOL_MAX_STOPS } else { photocraft_engine::layer_style::MAX_STOPS };
+        // The tool's stop bar draws the ramp the tool paints, with its live stops in the current colours.
+        let sampler = self.colors.map(|(fg, bg)| crate::gradient_ui::stops::sampler(fg, bg));
         let shown = form.show(ui, |ui, _form, draft| {
-            let _ = GradientEditor::new(tl!("Gradient stops").to_string(), Bind::bound(&mut draft.stops))
+            let mut editor = GradientEditor::new(tl!("Gradient stops").to_string(), Bind::bound(&mut draft.stops));
+            if let Some(sampler) = &sampler {
+                editor = editor.sampler(sampler);
+            }
+            let _ = editor
                 // No more stops a row than the command takes, so the Layer Style OK cannot refuse the edit.
                 .rules(StopRules::new(StopRows::Split).stops(2, max))
                 // The document keeps the colour midpoints only; the transparency ones stay halfway. The tool's
@@ -326,7 +386,11 @@ impl StackDialog for GradientEditorDialog {
             }
             KEY | OPACITY_KEY | MIDPOINTS_KEY => {
                 let mut fields = self.fields();
-                photocraft_engine::layer_style::check_gradient_params(&json!({field: value.clone()}), "ui.dialog.set").map_err(|e| e.to_string())?;
+                if field == MIDPOINTS_KEY {
+                    photocraft_engine::layer_style::check_gradient_params(&json!({field: value.clone()}), "ui.dialog.set").map_err(|e| e.to_string())?;
+                } else {
+                    self.check_stops(field, &value)?;
+                }
                 let segments = self.draft.stops.color.len().saturating_sub(1);
                 if field == MIDPOINTS_KEY && value.as_array().map(Vec::len) != Some(segments) {
                     return Err(format!("field `{field}` must hold {segments} numbers, one per segment between the colour stops"));
@@ -341,7 +405,7 @@ impl StackDialog for GradientEditorDialog {
                 if field == KEY && given != Some(stops.color.len()) {
                     return Err(format!("field `{field}`: a colour the editor cannot read"));
                 }
-                self.draft.stops = stops;
+                self.draft.stops = if self.opener == Opener::Tool { self.keep_links(stops) } else { stops };
             }
             _ => return Err(format!("the Gradient Editor has no field `{field}`")),
         }

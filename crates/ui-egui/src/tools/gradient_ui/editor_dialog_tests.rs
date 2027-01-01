@@ -264,5 +264,94 @@ fn the_dialog_opens_at_the_reference_size() {
     let mut h = app();
     click_preview(&mut h);
     let size: Vec2 = window(&h).size();
-    assert!(size.x >= 470.0 && size.y >= 530.0, "the dialog opens at least 477 x 540: {size:?}");
+    assert!((size - vec2(477.0, 540.0)).length() < 12.0, "the dialog opens at about 477 x 540: {size:?}");
+}
+
+/// The default gradient runs from the foreground to the background colour: both stops follow those colours.
+fn live_tool_gradient(h: &mut H) {
+    h.state_mut().run("gradient.presets.stop", json!({"action": "set", "stops": [[0, "foreground"], [1, "background"]]})).unwrap();
+    h.run_steps(2);
+}
+
+#[test]
+fn a_colour_picked_for_a_foreground_stop_in_the_popover_stays_that_colour_after_ok() {
+    let mut h = app();
+    live_tool_gradient(&mut h);
+    click_preview(&mut h);
+    let at = h.get_by_label("Color stop 1 of 2").rect().center();
+    click_at(&mut h, at);
+    // The selected stop's Color well opens the colour popover; its hex field takes the new colour.
+    let inside = window(&h);
+    let well = h.query_all_by_role(Role::ColorWell).map(|n| n.rect()).find(|r| inside.contains_rect(*r)).expect("the stop's Color well").center();
+    click_at(&mut h, well);
+    let hex = h
+        .query_all_by_role(Role::TextInput)
+        .filter(|n| n.accesskit_node().label().as_deref() == Some("Hex color"))
+        .map(|n| n.rect())
+        // The Color panel has one too: the popover's is the one by the well.
+        .min_by(|a, b| a.center().distance(well).total_cmp(&b.center().distance(well)))
+        .expect("the popover's hex field");
+    click_at(&mut h, hex.center());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text("ff0000".into()));
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+    let shown = crate::gradient_ui::editor::open_dialog(h.state()).expect("the editor is open").current().stops.color[0];
+    assert!(shown.color.r > 0.99 && shown.color.g < 0.01 && shown.color.b < 0.01, "the popover recoloured the stop: {shown:?}");
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog()).unwrap();
+    h.run_steps(3);
+    let stops = tool_stops(&h);
+    assert!(same_stops(&stops[..1], &[(0.0, rgb(0xff0000))]), "the picked red is kept, not the foreground link: {stops:?}");
+    assert_eq!(stops[1].1, StopColor::Background, "the other stop still follows the background colour");
+}
+
+#[test]
+fn an_opacity_edit_by_automation_keeps_the_live_stops() {
+    let mut h = app();
+    live_tool_gradient(&mut h);
+    click_preview(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog(), "opacityStops", json!([[0, 50], [1, 100]])).unwrap();
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog()).unwrap();
+    h.run_steps(3);
+    let stops = tool_stops(&h);
+    assert_eq!(stops.iter().map(|(_, c)| *c).collect::<Vec<_>>(), [StopColor::Foreground, StopColor::Background], "both stops stay live");
+    assert!(h.state().session.presets().gradient.opacity.len() == 2, "the transparency was stored");
+}
+
+#[test]
+fn automation_takes_as_many_stops_as_the_tool_keeps() {
+    let mut h = app();
+    click_preview(&mut h);
+    let many = |n: usize| Value::Array((0..n).map(|i| json!([i as f64 / (n - 1) as f64, "#336699"])).collect());
+    let ctx = h.ctx.clone();
+    let dialogs = &mut h.state_mut().framework.dialogs;
+    assert!(dialogs.set_json_field(&ctx, dialog(), "stops", many(300)).is_ok(), "more stops than a layer style takes");
+    assert!(dialogs.set_json_field(&ctx, dialog(), "stops", many(1025)).is_err(), "more than the tool's gradient keeps");
+    let bad = json!([[0, "#336699"], [1, "nope"]]);
+    assert!(dialogs.set_json_field(&ctx, dialog(), "stops", bad).is_err(), "a colour the command cannot read");
+}
+
+#[test]
+fn ok_without_an_edit_keeps_a_gradient_automation_chose_meanwhile() {
+    let mut h = app();
+    click_preview(&mut h);
+    h.state_mut().run("gradient.presets.stop", json!({"action": "set", "stops": [[0, "#112233"], [1, "#445566"]]})).unwrap();
+    let chosen = tool_stops(&h);
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog()).unwrap();
+    h.run_steps(3);
+    assert_eq!(tool_stops(&h), chosen, "an unedited OK runs nothing");
+}
+
+#[test]
+fn save_as_preset_names_the_saved_preset_in_the_status_bar() {
+    let mut h = app();
+    click_preview(&mut h);
+    let at = h.get_by_role_and_label(Role::Button, "Save As Preset").rect().center();
+    click_at(&mut h, at);
+    let status = h.state().ui.status.clone();
+    assert!(status.starts_with("Gradient ") && status.ends_with(" saved") && !h.state().ui.status_error, "{status:?}");
 }

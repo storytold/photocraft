@@ -103,6 +103,24 @@ pub(crate) fn of_preset(preset: &GradientPreset, fg: [f32; 4], bg: [f32; 4]) -> 
     GradientStops::with_opacity(color, opacity)
 }
 
+/// `stops` with the foreground and background links dropped from every stop whose colour is no longer the colour the
+/// link showed (`fg` or `bg`): a colour picked for a live stop is kept as that colour.
+pub(crate) fn unlink_recoloured(stops: &GradientStops, fg: [f32; 4], bg: [f32; 4]) -> GradientStops {
+    let mut out = stops.clone();
+    for s in &mut out.color {
+        let shown = match s.tag {
+            FOREGROUND => fg,
+            BACKGROUND => bg,
+            _ => continue,
+        };
+        let c = s.color;
+        if [c.r, c.g, c.b].iter().zip(&shown).any(|(a, b)| (a - b).abs() > SAME) {
+            s.tag = 0;
+        }
+    }
+    out
+}
+
 /// `fill` with the stops `stops`: a stop whose sRGB did not change keeps its document colour, a picked colour becomes
 /// RGB (the document's mode is applied where the fill is committed). Midpoints are centred when every one is.
 /// A fill that is not a gradient is returned as it is. A fill that keeps Photoshop's own gradient has those stops edited
@@ -358,7 +376,7 @@ mod tests {
     /// through GRD export. Explicit deletion and ordinary opaque presets stay empty in app state.
     /// The GRD writer encodes opaque ramps with two default 100% endpoint stops.
     #[test]
-    fn mounted_editor_color_edit_preserves_imported_opaque_opacity_through_export() {
+    fn dialog_color_edit_preserves_imported_opaque_opacity_through_export() {
         use egui_kittest::Harness;
         use photocraft_engine::presets::PresetsExt;
 
@@ -408,7 +426,7 @@ mod tests {
         color_edit(&mut h, "#00aa00");
 
         let current = &h.state().session.presets().gradient;
-        assert_ne!(current.stops, imported.stops, "the Color well changed a preset stop");
+        assert_ne!(current.stops, imported.stops, "the colour edit changed a preset stop");
         assert_eq!(current.stops[0].1, StopColor::Rgb([0.0, 170.0 / 255.0, 0.0]));
         assert_eq!(current.opacity, imported.opacity, "the editor commit keeps imported opacity stop positions");
         assert_eq!(current.opacity_midpoints, imported.opacity_midpoints, "the editor commit keeps imported opacity midpoints");
