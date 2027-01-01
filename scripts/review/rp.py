@@ -15,9 +15,9 @@
 How it works: the program collects the changed functions whole, what they call, who calls them, the other writers of the
 fields they write, the craft-libs diff when the pin moves, past findings on these files, and the repository's own rules
 (AGENTS.md, as `main` has it). That pack is the cached first part of each question; the system prompt holds only our own words, so text
-of the change never stands there. Then calls without tools on it: four question sets and `Altered` (which guarantees does this change take away?), side
-by side; the program fetches the code elsewhere that relies on them, `More` judges it; the settling call reads the code all of
-them asked for; `Appeal` attacks its dismissals.
+of the change never stands there. Calls without tools review the pack, with `Altered` for the guarantees the change takes away
+and `Joins` for what it plugs into. `More` and `Joined` judge the code fetched for them. Settling, `Appeal` and the closing calls
+can read that code again, in what their lookup budgets leave after the findings' own requests, whether answered before or not.
 
 Reads the repo and GitHub; writes into <out>, and into .git what review.py says. Sends the changed code, the PR text and its issues to the
 model behind the `claude` command, on your account.
@@ -41,8 +41,8 @@ sys.path.insert(0, HERE)
 import review as rv  # noqa: E402
 
 os.environ["GIT_NO_LAZY_FETCH"] = "1"  # a partial clone must not fetch missing blobs one by one
-CAP = {"changed": 200_000, "defs": 60_000, "callers": 45_000, "writers": 14_000, "tests": 130_000, "gone": 60_000, "docs": 24_000,
-       "pr": 9_000, "rules": 24_000, "past": 5_000, "libs": 60_000, "siblings": 9_000, "last": 20_000}
+CAP = {"changed": 200_000, "defs": 60_000, "callers": 45_000, "writers": 14_000, "tests": 130_000, "gone": 60_000, "docs": 24_000, "scripts": 150_000,
+       "pr": 60_000, "rules": 24_000, "past": 5_000, "libs": 60_000, "siblings": 9_000, "last": 20_000}
 PUBLISHED = "https://github.com/storytold/craft-libs.git"  # where craft-libs commits are published
 # variables that point git at another repository than the one `-C` names
 GIT_REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR",
@@ -331,8 +331,22 @@ class Libs:
         return "\n".join(f"{i:5} \t{x}" for i, x in enumerate(t.splitlines(), 1) if a <= i <= z) if t else ""
 
 
-def lib_code(libs, hits, most):
-    """The code around lines found in craft-libs: a whole item where one is defined there, else the surroundings."""
+def unseen(printed, key, a, z):
+    """The runs (first, last) of the lines a to z that `printed[key]` does not hold yet; adds them there."""
+    new = [n for n in range(max(a, 1), z + 1) if n not in printed[key]]
+    printed[key].update(new)
+    runs = []
+    for n in new:
+        if runs and runs[-1][1] == n - 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    return runs
+
+
+def lib_code(libs, hits, most, printed=None):
+    """The code around lines found in craft-libs: a whole item where one is defined there, else the surroundings.
+    `printed` ({file: line numbers}, see `show`): lines it holds are not printed again, and the lines printed are added to it."""
     out, last, texts = [], None, {}
     for path, ln, text in sorted(hits, key=lambda h: (is_test(h[0]), not FN.match(h[2]) and not ITEM.match(h[2]))):
         if text.strip().startswith("//") or (last and last[0] == path and last[1] <= ln <= last[2]):
@@ -341,7 +355,10 @@ def lib_code(libs, hits, most):
             texts[path] = libs.git("show", f"{libs.new}:{path}") or ""
         it = next((i for i in items(texts[path]) if i[2] <= ln <= i[3]), None) if FN.match(text) or ITEM.match(text) else None
         a, z = (it[2], min(it[3], it[2] + 130)) if it else (max(1, ln - 8), ln + 14)
-        out.append(f"craft-libs {path}:{ln}\n" + "\n".join(f"{i:5} \t{x}" for i, x in enumerate(texts[path].splitlines(), 1) if a <= i <= z))
+        rows = texts[path].splitlines()
+        spans = unseen(printed, f"craft-libs:{path}", a, min(z, len(rows))) if printed is not None else [[a, min(z, len(rows))]]
+        shown = "\n".join(f"{i:5} \t{rows[i - 1]}" for x, y in spans for i in range(x, y + 1))
+        out.append(f"craft-libs {path}:{ln}\n" + (shown or "(shown above)") + (f"\n(cut after line {z})" if it and it[3] > z else ""))
         last = (path, a, z)
         if len(out) == most:
             break
@@ -475,6 +492,7 @@ class Change:
         self.files = [f["path"] for f in m["files"] if not f["generated"]]
         self.h = hunks(rv.run("git", "diff", "-U0", "--no-renames", *ref))
         self.partly = []
+        self.left = []  # searches whose code did not fit into the question that asked for it
         self.gone = {}  # deleted Rust files: path -> old text
         # deleted files have no hunk entry (`+++ /dev/null`); they are shown whole (Rust) or as a diff (the rest), so they are not lost
         self.deleted = {f["path"] for f in m["files"] if not f["generated"] and f["add"] == "0" and not src.text(f["path"])}
@@ -696,6 +714,23 @@ def r_early(ch):
                     wrote = k
 
 
+@rule("generated-counts")
+def r_counts(ch):
+    """The scorecard misses a changed parity count, or the live count rises without a higher floor."""
+    p, base = "docs/parity-checklist.md", ch.src.meta["merge_base"]
+    was, now = [re.search(r"(\d+) of \d+ menu items live", ch.src.text(p, r)) for r in (base, None)]
+    if not was or not now or was.group() == now.group():
+        return
+    went = f"the count went from {was.group()} to {now.group()}"
+    card = ch.src.text("docs/scorecard.md")  # generated files are not in `ch.files`
+    if card and not re.search(rf"(?<!\d){now.group()}", card):
+        yield p, 0, f"{went}, docs/scorecard.md does not say so: run `cargo xtask scorecard`"
+    f = "crates/ui-egui/src/menus/parity.rs"
+    floor = [re.search(r"\bFLOOR: usize = (\d+)", ch.src.text(f, r)) for r in (base, None)]
+    if all(floor) and int(now.group(1)) > int(was.group(1)) and int(floor[1].group(1)) <= int(floor[0].group(1)):
+        yield f, 0, f"{went}, `FLOOR` is {floor[1].group(1)} (was {floor[0].group(1)}). Raise it?"
+
+
 def check(ch):
     """The hits of the fixed rules. `ch.broken` says which rule stopped or found more than is shown: that is not a clean result."""
     out, ch.broken = [], []
@@ -762,12 +797,30 @@ class Budget:
                 continue
             text.append(b)
             used += len(b)
+        if key in ("changed", "tests", "gone"):
+            self.unread += out
+        if key in ("docs", "libs"):
+            self.partly += out
+        self.put(title, text, out, len(blocks))
+
+    def add_diffs(self, key, title, diffs, each):
+        """`diffs`: (path, diff). `each` and `CAP[key]` count the characters of the diffs, not the headings. A diff over one of them is
+        cut there, and left out only when nothing remains; both are named."""
+        used, text, out = 0, [], []
+        for p, d in diffs:
+            most = min(each, CAP[key] - used)
+            if len(d) > most:
+                self.partly.append(f"{p} (after its first {most:,} characters)" if most else p)
+                if not most:
+                    out.append(p)
+                    continue
+            text.append(f"\n## {p}\n" + d[:most])
+            used += min(len(d), most)
+        self.put(title, text, out, len(diffs))
+
+    def put(self, title, text, out, of):
         if out:
-            self.cut.append(f"{title}: {len(out)} of {len(blocks)} blocks left out (size): " + ", ".join(x[:90] for x in out[:12]))
-            if key in ("changed", "tests", "gone"):
-                self.unread += out
-            if key in ("docs", "libs"):
-                self.partly += out
+            self.cut.append(f"{title}: {len(out)} of {of} blocks left out (size): " + ", ".join(x[:90] for x in out[:12]))
         if text:
             self.parts.append(f"\n# {title}\n" + "\n".join(text))
 
@@ -813,9 +866,17 @@ def pack(ch, rules, only=None):
     b.add("rules", "The repository's rules, as main has them",
           [f"\n## {p}\n{t}" for p in m.get("instructions", []) for t in [s.text(p, m.get("main") or m["merge_base"])]
            if t.strip() and not re.fullmatch(r"@\S*AGENTS\.md", t.strip())])
+    def whole(text, name, start=12_000, end=6_000):  # "Done when" stands at the end of an issue
+        rest = len(text) - start - end
+        if rest > 0:
+            b.partly.append(f"{name} ({rest:,} characters in its middle)")
+        return text if rest <= 0 else f"{text[:start]}\n(cut: {rest} characters are not shown)\n{text[-end:]}"
+
     b.add("pr", "The change in the author's words (claims to check)",
-          [f"Title: {m['title']}\n\n{m['body'][:5000]}\n"] + [f"\nIssue #{i['number']}: {i['title']}\n{i['body'][:3500]}\n"
-                                                             for i in m["issues"][:2]])
+          [f"Title: {m['title']}\n\n{whole(m['body'], 'the PR text')}\n"] + [f"\nIssue #{i['number']}: {i['title']}\n{whole(i['body'], 'issue #' + str(i['number']))}\n"
+                                                             for i in m["issues"][:2]]
+          + [f"\nIssue #{i['number']}: {i['title']} (its text is not shown)\n" for i in m["issues"][2:]])
+    b.partly += [f"issue #{i['number']}" for i in m["issues"][2:]]
     prod = [p for p in ch.rs if not is_test(p)]
     tests = [p for p in ch.rs if is_test(p)]
 
@@ -845,13 +906,19 @@ def pack(ch, rules, only=None):
         b.add("last", "The last review's findings, with the author's answer. The changed code above is only what was written since",
               [f"- #{x['id']} [{x['verdict']}] {x['path']}:{x['line']} {x['title']}\n  Trigger: {x['trigger']}\n  Answer: {x['answer']}"
                for x in m["after"]["findings"]])
-    docs = []
+    docs, scripts = [], []
     for p in ch.files:
         if p not in ch.rs and p not in ch.gone and (ch.h.get(p) or p in ch.deleted) and not p.endswith(".lock"):
             d = rv.run("git", "diff", "-U2", m["merge_base"], s.head, "--", p)
-            docs.append(f"\n## {p}\n" + d[:5000])
+            if not p.endswith((".md", ".txt", ".tsv", ".csv", ".json", ".svg", ".html", ".ftl", ".po")):  # code is read whole
+                scripts.append((p, d))
+                continue
+            docs.append(f"\n## {p}\n" + d[:5000])  # texts in part
             if len(d) > 5000:
                 b.partly.append(f"{p} (after its first 5,000 characters)")
+    if only is None:  # further parts hold what is left of the Rust code
+        # deletions last: they must not take the room of code that stays
+        b.add_diffs("scripts", "Changed scripts, workflows and settings", sorted(scripts, key=lambda x: x[0] in ch.deleted), 50_000)
     b.add("docs", "Other changed files", docs)
 
     b.add("libs", "craft-libs: what the moved pin brings in (part of this change)", s.libs().diff())
@@ -990,7 +1057,10 @@ PASSES = {
    the depth it is stated for, and would the old wrong result fall outside it? Does a comparison leave out a part (only alpha, one
    channel, the centre, the count, the end but not the step before)? Does the fixture reach the branch? Does it depend on
    language, fonts, GPU, keys, temp folders? Which claim of the PR has no test and is wrong or doubtful in the code?
-2. Each claim of the title, body and issue ("Done when"), word by word, against the code: which one does the code not keep?
+2. Each claim of the title, body and issue ("Done when"), word by word, against the code: which one does the code not keep? Then each
+   thing the issue or body calls not measured, unchanged or out of scope (a depth, a mode, a layer kind, a tool, a case): follow it into the
+   changed condition, list or helper. When it now behaves differently from before and neither text allows
+   that for the case, that is a defect: name the line that lets it in.
 3. Each doc comment, params doc and docs/*.md statement near the change or about the changed behaviour: still true?
 4. Platforms: Windows (AltGr reads as Ctrl+Alt, NumLock), macOS, X11, Wayland, XWayland, web, automation without keyboard.
 5. Keyboard and accessibility: new control, icon or drawn surface with role, name and state; activation through an
@@ -1106,6 +1176,30 @@ this change alters, and then code from elsewhere that was searched for them. Do 
 
 """
 
+JOINS = """Do not report defects now. List what this change **plugs into**: up to 16 things it adds or uses whose real effect is decided by code
+elsewhere, above all code **not** in the evidence. Go through every added line for these:
+- an entry added to a list, table, match or registry: who reads that list, and what do they do with each entry in every mode, depth and kind?
+- a flag, builder call, trait method or default of a shared type (dialog, prompt, job, tool, command spec): who tests it, what else does it
+  switch on, and what do the parts nobody set do (Escape, the close button, cancel, automation, Preview off)?
+- a new field, option or checkbox: where are its neighbours saved, restored, reset, copied and shown, and who else reads or writes the same field?
+- an error, message or status it produces: who receives it, is it translated and shown, and can the user do what it asks for?
+- a condition on the current tool, key, dialog, selection or document: which existing feature changes that for a moment (a held key, an open
+  picker, a lent tool, the same event pass)?
+- work, a result or a copy started before, which arrives after the new state is set.
+- an operation its neighbours do behind a guard (a size limit, a lock, a check for cancel, a boundary rule for a caret or range).
+Fill one finding each: `title`: what is plugged into what, `trigger`: when it takes effect, `why`: what the change takes for granted about it.
+`need`: one to four searches that find the deciding code: `readers <fixed text>` (lines that hold the text, with their surroundings: the list, flag,
+field, or a **neighbour** of it that has the treatment the new one may lack), `fn <name>` or `show <path> <from>-<to>`. confidence: how likely
+something is missing there."""
+JOINED = """Other passes have already reported the defects listed below. Do not repeat or judge them. After them stands a list of the places this
+change plugs into, and then the code that was searched for them. Go through that code place by place.
+1. What does it do with the new entry, flag, field, message or condition, step by step, up to what the user sees or what is stored? A side
+   effect nobody asked for, a default that contradicts the title, body or a comment, and a mode, depth or kind the issue wants unchanged are defects.
+2. Compare the new one with its neighbours there: what do they get (saved, restored, reset, guarded, translated, cancelled, listed) that
+   the new one does not? When the neighbours lack it too, it is a defect only if the title, body, a comment or the issue promises it.
+
+"""
+
 
 def reply_list(d, key):
     """The list `key` of a reply, or None when the reply holds no JSON object or no such list."""
@@ -1193,71 +1287,153 @@ def ask(out, prompt, key, effort, model):
     return got
 
 
-def readers(ch, text, most=12):
-    """Lines that hold `text`, outside tests first, each with its function's head and surroundings."""
+def ends(text):
+    """`text` as a pattern that does not match inside a longer name."""
+    return (r"\b" if re.match(r"\w", text) else "") + re.escape(text) + (r"\b" if re.search(r"\w$", text) else "")
+
+
+def places(find, asked):
+    """(lines, note): the text with its quotes, else without them, else also inside longer names; the note says which.
+    `find(pattern, word)` gives the lines a pattern matches; every one of them holds `word`."""
+    text = asked.strip()
+    bare = text.strip("\"'`")
+    quoted = bool(re.fullmatch(r'"[^"]+"', text))
+    rows = find(re.escape(text), bare) if quoted else []
+    if rows:
+        return rows, "only with the quotes"
+    rows = find(ends(bare), bare)
+    return (rows, "nowhere with the quotes" if quoted else "") if rows else (find(re.escape(bare), bare), "only inside longer names")
+
+
+def held(rows, note, where="lines", most=0):
+    """The line under a search result that says how much there was."""
+    more = [x for x in (f"{most} shown" if most and len(rows) > most else "", note) if x]
+    return f"\n({len(rows)} {where} hold it{', ' * bool(more)}{', '.join(more)})" if rows else ""
+
+
+def fresh(ch, path, a, z, printed):
+    """The lines a to z of a file of the reviewed head that `printed` does not hold yet, as excerpts; adds them there."""
+    got = [excerpt(ch, path, x, y, mark=False) for x, y in unseen(printed, path, a, min(z, len(ch.src.lines(path))))]
+    return "\n".join(got) or "(shown above)"
+
+
+def readers(ch, text, most=12, printed=None):
+    """(lines that hold `text`, outside tests first, each with its function's head and surroundings; the note of `places`).
+    Lines that `printed` (see `show`) holds are not printed again."""
     s, out, last = ch.src, [], None
-    hits = sorted((h for h in s.grep([text]) if not h[2].strip().startswith("//")), key=lambda h: is_test(h[0]))
+    printed = collections.defaultdict(set) if printed is None else printed
+    rows, note = places(lambda p, w: [h for h in s.grep([p], fixed=False, names=[w]) if not h[2].strip().startswith("//")], text)
+    hits = sorted(rows, key=lambda h: is_test(h[0]))
     for path, ln, _ in [h for h in hits if not is_test(h[0])][:most] or hits[:3]:
         if last and last[0] == path and ln <= last[1]:
             continue
         it = next((i for i in reversed(items(s.text(path))) if i[1] == "fn" and i[2] <= ln <= i[3]), None)
         a, z = max(1, ln - 7), ln + 9
-        out.append(f"{path}:{ln}" + (f" in fn {it[0]} ({it[2]}-{it[3]})" if it else "") + "\n" + excerpt(ch, path, a, z, mark=False))
+        out.append(f"{path}:{ln}" + (f" in fn {it[0]} ({it[2]}-{it[3]})" if it else "") + "\n" + fresh(ch, path, a, z, printed))
         last = (path, z)
-    return "\n".join(out) + (f"\n({len(hits)} lines hold it)" if hits else "")
+    return "\n".join(out) + held(hits, note, most=len(out)), note
 
 
-def fetch(ch, needs, cap=70_000, seen=None):
-    """The code the passes asked for; `seen` collects the requests already answered."""
-    s, out, used, libs = ch.src, [], 0, None
+SHOW = re.compile(r"show\s+(craft-libs[\s:]+)?(\S+?)[\s:]+(\d+)(?:\s*[-,]\s*(\d+))?")
+
+
+def show(ch, path, first, last, printed, lib=False):
+    """The lines of a file, here or in craft-libs (`lib`: only there), which `printed` ({file: line numbers}; a file of craft-libs
+    is keyed `craft-libs:<path>`) does not hold yet, at most 161 of them; adds them there."""
+    s, libs, (first, last) = ch.src, ch.src.libs(), sorted((first, last))
+    if not lib and not s.text(path):  # a name without its folders: looked for in the tree of the reviewed head, not in the checkout's index
+        found = [f for f in rv.run("git", "ls-tree", "-r", "-z", "--name-only", s.head, check=False).split("\0") if f.endswith("/" + path)]
+        if len(found) > 1:
+            return "(several files have this name: " + ", ".join(found[:12]) + (" and more" if found[12:] else "") + ")"
+        path = found[0] if found else path
+    here = not lib and bool(s.text(path))
+    rows = s.lines(path) if here else (libs.git("show", f"{libs.new}:{path}") or "").splitlines() if libs.ok else []
+    if not rows:
+        return "(no such file)" if libs.ok else "(no such file here; craft-libs is not available at the pinned commit)"
+    key = path if here else f"craft-libs:{path}"
+    want = range(max(first, 1), min(last, len(rows)) + 1)
+    new = [n for n in want if n not in printed[key]]
+    if not new:
+        return "(shown above)" if want else f"({path} has {len(rows)} lines)"
+    out, now = [], new[:161]
+    for n in now:  # runs of lines that follow each other
+        if out and out[-1][1] == n - 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    printed[key].update(now)
+    text = "\n".join(excerpt(ch, path, a, z, mark=False) if here else "\n".join(f"{n:5} \t{rows[n - 1]}" for n in range(a, z + 1)) for a, z in out)
+    return text + ("\n(the other lines of this range are shown above)" if len(new) < len(want) else "") + (f"\n(cut after line {now[-1]})" if new[161:] else "")
+
+
+def look_up(ch, q, printed=None):
+    """The answer to a `fn`, `grep` or `readers` request. Lines that `printed` (see `show`) holds are not printed again."""
+    s, t = ch.src, ""
+    printed = collections.defaultdict(set) if printed is None else printed
+    kind, _, text = q.partition(" ")
+    if kind not in ("fn", "grep", "readers"):  # a bare name
+        kind, text = "readers", q
+    # quotes go before the name is cut out; an empty name or text would match every function or line. A text to find may be only symbols
+    name = re.sub(r"\W.*", "", text.strip().split("::")[-1].strip("\"'`")) if kind == "fn" else text.strip().strip("\"'`")
+    if not name.strip():
+        return "(no text to search for)"
+    libs = s.libs()
+    in_libs = "and the pinned craft-libs" if libs.ok else "; craft-libs is not available at the pinned commit"
+    if kind == "fn":
+        rows = s.grep([rf"\bfn {re.escape(name)}\b"], fixed=False, names=[f"fn {name}"])
+        for path, ln, _ in rows:
+            if t.count("\n## ") == 2:
+                break
+            it = next((i for i in items(s.text(path)) if i[0] == name and i[2] <= ln <= i[3]), None)
+            if it:
+                t += f"\n## {path}:{it[2]}-{it[3]}\n" + fresh(ch, path, it[2], min(it[3], it[2] + 130), printed) + "\n"
+                t += f"(cut after line {it[2] + 130})\n" if it[3] > it[2] + 130 else ""
+        where = f"(it stands in {', '.join(f'{a}:{b}' for a, b, _ in rows[:12])}{' and more' if rows[12:] else ''})" if rows else ""
+        if not t:  # places that are no function (a comment, a use) do not answer: the library may hold it
+            return "\n".join(x for x in (where, lib_code(libs, libs.grep(rf"\bfn {re.escape(name)}\b"), 3, printed)) if x) \
+                or f"(no such function in the Rust files of crates and apps {in_libs})"
+        return t + where * bool(rows[2:])
+    if kind == "readers":
+        t, note = readers(ch, text, printed=printed)
+    else:
+        rows, note = places(lambda p, w: s.grep([p], fixed=False, names=[w], paths=("crates", "apps", "docs")), text)
+        t = "\n".join(f"{a}:{b}: {c.strip()[:150]}" for a, b, c in rows[:25]) + held(rows, note, most=25)
+    if not t.strip() or "longer" in note:  # the whole name may stand in craft-libs at the pinned rev
+        rows, note = places(lambda p, w: [h for h in libs.grep(p) if kind == "grep" or not h[2].strip().startswith("//")], text)
+        if rows and (not t.strip() or "longer" not in note):
+            code = lib_code(libs, rows, 8, printed) if kind == "readers" else "\n".join(f"craft-libs {a}:{b}: {c.strip()[:150]}" for a, b, c in rows[:15])
+            t += ("\n" if t else "") + code + held(rows, note, "lines of craft-libs", 8 if kind == "readers" else 15)
+    elif re.fullmatch(r"\W*(?:pub )?(?:struct |enum |trait |fn )?[A-Z]\w+(?:::\w+)?\W*", text):
+        # used here, defined in the library: the definition decides more often than the uses
+        names = re.findall(r"\b([A-Z]\w+)(?:::(\w+))?", text)[0]
+        pat = rf"\b(struct|enum|trait) {names[0]}\b" + (rf"|\bfn {names[1]}\b" if names[1] and names[1] != "new" else "")
+        if not re.search(rf"\b(struct|enum|trait) {names[0]}\b", t):
+            t += "\n" + lib_code(libs, libs.grep(pat), 3, printed) + "\n(of craft-libs only the definition was looked for)" * libs.ok
+    else:
+        t += "\n(craft-libs was not searched)" if libs.ok else "\n(craft-libs is not available at the pinned commit)"
+    docs = ", apps and docs" if kind != "readers" else " and apps"
+    return t if t.strip() else f"(nothing found; searched: Rust, shader, toml and md files of crates{docs} {in_libs})"
+
+
+def fetch(ch, needs, cap=70_000, seen=None, then=()):
+    """The code the passes asked for: `needs`, then each list of `then`, which gets the room that is left. `seen` collects the requests
+    answered. What does not fit is noted in `ch.left`."""
+    out, used, printed = [], 0, collections.defaultdict(set)
     seen = set() if seen is None else seen
     asked = set()  # in this call: a request that did not fit is not answered twice, and stays open for a later call
-    for q in needs:
-        q = q.strip().strip("`")
-        if q in seen or q in asked:
+    # within each list exact places first: a broad search must not take their room
+    for q in [q for group in (needs, *then) for q in sorted((q.strip().strip("`") for q in group), key=lambda q: not q.startswith(("show ", "fn ")))]:
+        if q in asked:
             continue
         asked.add(q)
-        t = ""
-        m = re.match(r"show\s+(\S+?)[\s:]+(\d+)\s*[-,]\s*(\d+)", q)
-        if m:
-            a, z = int(m.group(2)), min(int(m.group(3)), int(m.group(2)) + 160)
-            path = m.group(1)
-            if not s.text(path):
-                c = [f for f in rv.run("git", "ls-files", check=False).splitlines() if f.endswith("/" + path)]
-                path = c[0] if len(c) == 1 else path
-            t = excerpt(ch, path, a, z, mark=False)
-        elif q.startswith("fn "):
-            name = re.sub(r"\W.*", "", q[3:].strip().split("::")[-1])
-            for path, ln, _ in s.grep([rf"\bfn {re.escape(name)}\b"], fixed=False, names=[f"fn {name}"])[:2]:
-                it = next((i for i in items(s.text(path)) if i[0] == name and i[2] <= ln <= i[3]), None)
-                if it:
-                    t += f"{path}:{it[2]}-{it[3]}\n" + excerpt(ch, path, it[2], min(it[3], it[2] + 130), mark=False) + "\n"
-        elif q.startswith("grep "):
-            t = "\n".join(f"{a}:{b}: {c.strip()[:150]}" for a, b, c in s.grep([q[5:].strip().strip("\"'")], paths=("crates", "apps", "docs"))[:25])
-        elif q.startswith("readers "):
-            t = readers(ch, q[8:].strip().strip("\"'`"))
-        if not t.strip():  # not in this repository: look in craft-libs at the pinned rev
-            libs = s.libs()
-            if m:
-                t = libs.show(m.group(1), int(m.group(2)), min(int(m.group(3)), int(m.group(2)) + 160))
-            elif q.startswith("fn "):
-                t = lib_code(libs, libs.grep(rf"\bfn {re.escape(name)}\b"), 3)
-            elif q.startswith("readers "):
-                t = lib_code(libs, libs.grep(re.escape(q[8:].strip().strip("\"'`"))), 8)
-            else:
-                t = "\n".join(f"craft-libs {a}:{b}: {c.strip()[:150]}" for a, b, c in
-                              libs.grep(re.escape(q.split(" ", 1)[-1].strip().strip("\"'`")))[:15])
-        elif q.startswith(("grep ", "readers ")) and re.fullmatch(r"\W*(?:pub )?(?:struct |enum |trait |fn )?[A-Z]\w+(?:::\w+)?\W*", q.split(" ", 1)[1]):
-            # used here, defined in the library: the definition decides more often than the uses
-            libs = s.libs()
-            names = re.findall(r"\b([A-Z]\w+)(?:::(\w+))?", q.split(" ", 1)[1])[0]
-            pat = rf"\b(struct|enum|trait) {names[0]}\b" + (rf"|\bfn {names[1]}\b" if names[1] and names[1] != "new" else "")
-            if not re.search(rf"\b(struct|enum|trait) {names[0]}\b", t):
-                t += "\n" + lib_code(libs, libs.grep(pat), 3)
-        t = t or "(nothing found)"
+        m, before = SHOW.match(q), {p: set(n) for p, n in printed.items()}
+        t = (show(ch, m.group(2), int(m.group(3)) - (0 if m.group(4) else 20), int(m.group(4) or int(m.group(3)) + 40), printed, bool(m.group(1))) if m
+             else "(write `show <path> <from>-<to>`)" if q.startswith("show ") else look_up(ch, q, printed))
         if used + len(t) > cap:
+            printed = collections.defaultdict(set, before)
             out.append(f"\n## {q}\n(left out, size)")
-            if len(t) > cap:  # too large for any call: do not ask again
+            ch.left.append(q)
+            if len(t) > max(cap, 95_000):  # too large for any call (a closing call has the most room): do not ask again
                 seen.add(q)
             continue
         seen.add(q)
@@ -1267,8 +1443,13 @@ def fetch(ch, needs, cap=70_000, seen=None):
 
 
 def needs_answer(x):
-    """Every confirmed finding that is not trivial, and an open one that would be major. Of ten that stayed open, a check by hand found one true (26 December 2026)."""
-    return x["verdict"] == "confirmed" and x.get("severity") != "trivial" or x["verdict"] == "open" and x.get("severity") == "major"
+    """Every confirmed finding that is not trivial, and an open one that would be major or change behaviour: about two more for each review. Of 22 later
+    findings of other reviewers that a result had named, 8 had stood among the open ones that asked for no answer (29 December 2026).
+    One that no call gave a severity or kind (`unclassified`) holds minor and behaviour in their place, so it needs an answer too."""
+    if x.get("severity") == "trivial":
+        return False
+    return x["verdict"] == "confirmed" or x["verdict"] == "open" \
+        and (x.get("severity") == "major" or x.get("severity") == "minor" and x.get("kind") == "behaviour")
 
 
 def result_key(res):
@@ -1286,12 +1467,24 @@ def unfinished(m, res):
 
 
 def stale_report(out, res):
-    """A sentence when result.md is not the report of result.json (a run that stopped between writing the two): the numbers in it mean other findings."""
+    """A sentence when result.md does not match result.json, including the groups that tell the author what to answer."""
     p = os.path.join(out, "result.md")
-    if os.path.isfile(p):
-        with open(p, encoding="utf-8") as f:
-            if f"Result {result_key(res)}" not in f.read():
-                return f"{p} is not the report of {os.path.join(out, 'result.json')}: run `rp.py run <out>` again before you answer"
+    legacy = "report_digest" not in res
+    try:
+        with open(p, "rb") as f:
+            text = f.read()
+    except FileNotFoundError:
+        if legacy:  # older results could be used without a report
+            return
+    except OSError:
+        pass
+    else:
+        if legacy:
+            if f"Result {result_key(res)}".encode() in text:  # reports written before the separate digest
+                return
+        elif hashlib.sha256(text).hexdigest() == res["report_digest"]:
+            return
+    return f"{p} is not the report of {os.path.join(out, 'result.json')}: run `rp.py run <out>` again before you answer"
 
 
 def load_round(out):
@@ -1317,8 +1510,8 @@ def missing(res, ans):
 def answer(out, text):
     """Store the author's answers; returns what still has none."""
     _, res, ans = load_round(out)
-    if stale_report(out, res):
-        print("NOT TAKEN: " + stale_report(out, res).replace("<out>", out))
+    if sentence := stale_report(out, res):
+        print("NOT TAKEN: " + sentence.replace("<out>", out))
         return False
     ids = {x["id"] for x in res["results"] if "id" in x}
     bad = []
@@ -1396,7 +1589,7 @@ def review(out, effort, model, settle=True):
         if not ch.unread or set(ch.unread) == only:
             break
         only = set(ch.unread)
-    ch.partly = partly
+    ch.partly, ch.left = partly, []
     print(f"{len(dirs)} pack{'s' * (len(dirs) > 1)} built", flush=True)
     with cf.ThreadPoolExecutor(2) as ex:
         parts = list(ex.map(lambda d: one_part(ch, d, effort, model, settle), dirs))
@@ -1410,63 +1603,93 @@ def review(out, effort, model, settle=True):
 
 def one_part(ch, out, effort, model, settle):
     """All calls on one pack: (results, raw findings, cost per call)."""
-    cost, found, altered = {}, [], []
+    cost, found, far_from = {}, [], {}
     after = ch.src.meta.get("after")
     texts = {"Fixes": FIXES, **{k: PASSES[k] for k in ("paths", "lines", "reach")}} if after else dict(PASSES)
     if sum(len(re.findall(r"#\[test\]", "\n".join(x for _, x in v["del"]))) for v in ch.h.values()) + len(ch.gone) > 2:
         texts["trim"] = TRIM
     if not after:
         texts["Altered"] = ALTERED
+    if settle:
+        texts["Joins"] = JOINS
     names = list(texts)
     first, cost[names[0]] = ask(out, texts[names[0]] + ASK_TAIL, "findings", effort, model)  # writes the cache
     with cf.ThreadPoolExecutor(9) as ex:
-        rest = list(ex.map(lambda k: ask(out, texts[k] + (ASK_TAIL if k != "Altered" else ""), "findings", effort, model), names[1:]))
+        rest = list(ex.map(lambda k: ask(out, texts[k] + (ASK_TAIL if k not in ("Altered", "Joins") else ""), "findings", effort, model), names[1:]))
     for k, (r, c) in zip(names, [(first, cost[names[0]])] + rest):
         cost[k] = c
-        if k == "Altered":
-            altered = r
+        if k in ("Altered", "Joins"):
+            far_from[k] = r
             continue
         found += [{**f, "pass": k} for f in r]
-    seen, code = set(), ""
-    if settle and altered:
-        far = fetch(ch, [q for f in altered for q in f["need"][:4]], 95_000, seen)
-        r, cost["More"] = ask(out, MORE + "\n\n# Reported already\n" + "\n".join(f"- {f['path']}:{f['line']} {f['title']}" for f in found)
-                              + "\n\n# Altered guarantees\n" + "\n".join(f"- {f['title']} ({f['trigger']}) {f['why']}" for f in altered)
-                              + "\n\n# Code found for them\n" + far + ASK_TAIL, "findings", effort, model)
-        found += [{**f, "pass": "More"} for f in r]
-    return *decide(ch, out, effort, model, found, cost, settle), cost
+    # code from elsewhere, searched for what the change alters and for what it plugs into, each judged by a call of its own
+    asks, lookups = [], {}
+    known = "\n\n# Reported already\n" + "\n".join(f"- {f['path']}:{f['line']} {f['title']}" for f in found)
+    for src, name, head, title in (("Altered", "More", MORE, "Altered guarantees"), ("Joins", "Joined", JOINED, "What the change plugs into")):
+        rows = far_from.get(src)
+        if settle and rows:
+            lookups[name] = [q for f in rows for q in f["need"][:4]]
+            far = fetch(ch, lookups[name], 95_000)
+            asks.append((name, head + known + f"\n\n# {title}\n" + "\n".join(f"- {f['title']} ({f['trigger']}) {f['why']}" for f in rows)
+                         + "\n\n# Code found for them\n" + far + ASK_TAIL))
+    with cf.ThreadPoolExecutor(2) as ex:
+        for (name, _), (r, c) in zip(asks, list(ex.map(lambda x: ask(out, x[1], "findings", effort, model), asks))):
+            cost[name] = c
+            found += [{**f, "pass": name} for f in r]
+    return *decide(ch, out, effort, model, found, cost, settle, lookups), cost
 
 
-def decide(ch, out, effort, model, found, cost, settle=True):
+def decide(ch, out, effort, model, found, cost, settle=True, lookups=None):
     """Merge the raw findings and trace each: (results, raw findings)."""
-    res = [{**f, "verdict": "open", "reason": f["why"], "fix": "", "severity": "minor", "kind": "behaviour"} for f in found]
+    lookups = lookups or {}
+
+    def origins(rows):
+        return [found[i - 1] for x in rows for i in x["from"] if 0 < i <= len(found)]
+
+    def earlier(rows=None):
+        # Each call needs its own evidence. A new finding from settling can come from any of the lookup passes.
+        source = found if rows is None or any(not x["from"] for x in rows) else origins(rows)
+        return [q for name in dict.fromkeys(f["pass"] for f in source) for q in lookups.get(name, ())]
+
+    def gather(needs, rows, cap, had):
+        """The code for one call, and the requests it answers, in this order: the findings' `needs` not in `had` (the requests answered
+        before), their repeated `needs`, the lookups behind `rows` not in `had`, then the repeated lookups. Each later group gets the room that is left."""
+        needs, more = ([q.strip().strip("`") for q in qs] for qs in (needs, earlier(rows)))
+        got = set()
+        text = fetch(ch, [q for q in needs if q not in had], cap, got, (needs, [q for q in more if q not in had], more))
+        return text, got
+
+    had = set()  # the requests answered so far; before the second closing call, only those the first one answered
+    res = [{**f, "verdict": "open", "reason": f["why"], "fix": "", "severity": "minor", "kind": "behaviour", "unclassified": True} for f in found]
     if settle and found:
         lst = "\n".join(f"{i}. [{f['pass']}, {f['confidence']}] {f['path']}:{f['line']} {f['title']}\n   Trigger: {f['trigger']}\n   {f['why']}"
                         for i, f in enumerate(found, 1))
-        code = fetch(ch, [q for f in found for q in f["need"][:3]], 80_000, set())
+        code, had = gather([q for f in found for q in f["need"][:3]], None, 80_000, had)
         r, cost["settle"] = ask(out, SETTLE + lst + "\n\n# Code the passes asked for\n" + code, "results", effort, model)
         res = r
         used = {i for x in res for i in x["from"]}
-        res += [{**f, "from": [i], "verdict": "open", "severity": "minor", "kind": "behaviour", "reason": "not settled by the last call: " + f["why"], "fix": ""}
+        res += [{**f, "from": [i], "verdict": "open", "severity": "minor", "kind": "behaviour", "reason": "not settled by the last call: " + f["why"], "fix": "",
+                 "unclassified": True}
                 for i, f in enumerate(found, 1) if i not in used]
         gone = [x for x in res if x["verdict"] == "refuted"]
         if gone:
+            code, got = gather([q for f in origins(gone) for q in f["need"][:3]], gone, 40_000, had)
+            had |= got
             r, cost["Appeal"] = ask(out, APPEAL + "\n".join(f"{i}. {x['path']}:{x['line']} {x['title']}\n   Trigger: {x['trigger']}\n   "
                                                             f"Dismissed because: {x['reason']}" for i, x in enumerate(gone, 1))
-                                    + "\n\n# Code\n" + fetch(ch, [q for x in gone for i in x["from"] if 0 < i <= len(found)
-                                                                  for q in found[i - 1]["need"][:3]], 40_000), "results", effort, model)
+                                    + "\n\n# Code\n" + code, "results", effort, model)
             for x in r:
                 for i in x["from"]:
                     if x["verdict"] != "refuted" and 0 < i <= len(gone):
                         gone[i - 1].update(verdict="open", appeal=True, need=x["need"], reason=f"dismissed first ({gone[i - 1]['reason']}), but: {x['reason']}")
-        seen = set()
         for k in ("Close", "Close again"):
             more = [x for x in res if x["verdict"] == "open" and x["kind"] != "test"]
             if not more:
                 break
-            far = fetch(ch, [q for x in more for q in x.get("need", [])[:4]], 95_000, seen)
-            if k != "Close" and not far:
+            needs = [q for x in more for q in x.get("need", [])[:4]]
+            if k != "Close" and all(q.strip().strip("`") in had for q in needs):
                 break  # nothing new to read
+            far, had = gather(needs, more, 95_000, had)
             r, cost[k] = ask(out, CLOSE + "\n".join(f"{i}. {x['path']}:{x['line']} {x['title']}\n   Trigger: {x['trigger']}\n   "
                                                     + (f"So far: {x['trace']}\n   " if k != "Close" and x.get("trace") else "") + x["reason"]
                                                     for i, x in enumerate(more, 1)) + "\n\n# Code\n" + far, "results", effort, model)
@@ -1474,6 +1697,8 @@ def decide(ch, out, effort, model, found, cost, settle=True):
                 for i in x["from"]:
                     if 0 < i <= len(more):
                         more[i - 1].update({f: x[f] for f in ("verdict", "severity", "kind", "trace", "reason", "fix", "need") if f == "need" or x.get(f)})
+                        if x.get("severity") and x.get("kind"):
+                            more[i - 1].pop("unclassified", None)
     return res, found
 
 
@@ -1485,14 +1710,14 @@ def write_result(ch, out, rules, res, found, cost):
     for i, x in enumerate(res, 1):
         x["id"] = i
     data = {"title": ch.src.meta["title"], "head": ch.src.head, "merge_base": ch.src.meta["merge_base"], "unread": ch.unread + ch.partly, "rules": rules, "broken_rules": ch.broken, "raw": found, "results": res, "calls": cost, "total": total}
-    with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1, ensure_ascii=False)
     md = [f"# {data['title']}\n\nReviewed: {data['head']}. Result {result_key(data)}. Tokens: {total['write']:,} written, {total['read']:,} from cache, {total['out']:,} out; "
           f"list price ${total['cost']:.2f}.\n"]
     if data["unread"]:
         md.append("**Not reviewed, too large or not readable** (read these yourself, or split the change): " + ", ".join(data["unread"]) + "\n")
     if ch.broken:
         md.append("**Fixed rules that did not run to the end:** " + "; ".join(ch.broken) + "\n")
+    if ch.left:
+        md.append("**Searches whose code did not fit** (at least one question was judged without it): " + ", ".join(f"`{q}`" for q in dict.fromkeys(ch.left)) + "\n")
     libs = ch.src.libs()
     if not libs.ok:
         md.append("**craft-libs was not found at the pinned commit**, so findings that depend on it are unproven (see `RP_CRAFT_LIBS` in SKILL.md).\n")
@@ -1504,16 +1729,20 @@ def write_result(ch, out, rules, res, found, cost):
                   "<the line that makes it impossible>` or `<id> left <why, as the PR body says it>`. Then `rp.py run <out2> local --after "
                   f"{out} --body FILE` reviews the fixes.\n")
     groups = [("Answer each of these", ask_for), ("True but trivial: chosen, at the very edge, or there before (take what costs a line)", [x for x in res if x["verdict"] == "confirmed" and x not in ask_for]),
-              ("Not proven (nobody found the deciding code; most of these are wrong)", [x for x in res if x["verdict"] == "open" and x not in ask_for]),
+              ("Not proven, and trivial or only about a test or words (nobody found the deciding code; most of these are wrong)", [x for x in res if x["verdict"] == "open" and x not in ask_for]),
               ("Refuted (reopen one when its reason does not hold)", [x for x in res if x["verdict"] == "refuted"])]
     for name, rows in groups:
         md.append(f"\n## {name} ({len(rows)})\n")
         for x in rows:
-            md.append(f"- **#{x['id']} {x['path']}:{x['line']}** ({x['verdict']}, {x['severity']}, {x['kind']}) {x['title']}\n  Trigger: {x['trigger']}\n"
+            unjudged = x["verdict"] == "open" and x.get("unclassified")  # its severity and kind are placeholders
+            what = ", not classified" if unjudged else f", {x['severity']}, {x['kind']}"
+            md.append(f"- **#{x['id']} {x['path']}:{x['line']}** ({x['verdict']}{what}) {x['title']}\n  Trigger: {x['trigger']}\n"
                       + (f"  Trace: {x['trace']}\n" if x.get("trace") and x["verdict"] != "refuted" else "") + f"  {x['reason']}"
                       + (f"\n  Fix: {x['fix']}" if x["fix"] and x["verdict"] != "refuted" else ""))
-    with open(os.path.join(out, "result.md"), "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(md) + "\n")
+    text = "\n".join(md) + "\n"
+    data["report_digest"] = hashlib.sha256(text.encode()).hexdigest()  # independent of the key for saved answers
+    rv.write(out, "result.json", json.dumps(data, indent=1, ensure_ascii=False))
+    rv.write(out, "result.md", text)
 
 
 def main():

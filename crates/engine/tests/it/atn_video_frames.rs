@@ -85,6 +85,7 @@ pub(super) fn fixture(depth: u32) -> (Session, LayerId) {
     );
     video.frames = frames;
     let timeline = doc.timeline.as_mut().unwrap();
+    timeline.duration = 3;
     timeline.current = 1;
     timeline.work_start = 1;
     timeline.work_end = 2;
