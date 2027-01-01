@@ -1,6 +1,6 @@
-//! #26928: Convert to Linked on a smart object made from layers suggests `.psb` and writes a real
-//! PSB file; `.psb` never holds PhotoCraft's own format, while placed PNG/PSD/pcraft files and
-//! `.pcraft` targets keep their byte-for-byte behaviour.
+//! #26928: Convert to Linked suggests `.psb` for a smart object made from layers and exports
+//! PhotoCraft contents in the target format. `.pcraft` targets and sources in other formats
+//! keep their byte-for-byte behaviour.
 
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{FilterLayer, Layer, LayerContent, LayerId, SmartObject, SmartSource};
@@ -251,13 +251,30 @@ fn placed_png_and_psd_are_still_written_byte_for_byte() {
 #[test]
 fn converted_layer_with_pcraft_path_still_writes_pcraft() {
     let dir = temp_dir("keep-pcraft");
+    let dotted_dir = dir.path().join("project.v1");
+    std::fs::create_dir(&dotted_dir).unwrap();
     let (mut s, id) = make_converted_single("SO-Pixel", "rgb", 8, 72.0);
     let (_, original_bytes) = super::contents_of(&s.active().unwrap().doc, id).unwrap();
-    let out = dir.path().join("SO-Pixel.pcraft");
-    s.execute(TO_LINKED, json!({"layer": id.0, "path": out.to_str().unwrap()})).unwrap();
-    let disk = std::fs::read(&out).unwrap();
-    assert!(photocraft_format::is_pcraft(&disk));
-    assert_eq!(disk, *original_bytes);
+    for name in ["SO-Pixel.PCRAFT", "SO-Pixel"] {
+        let out = dotted_dir.join(name);
+        s.execute(TO_LINKED, json!({"layer": id.0, "path": out.to_str().unwrap()})).unwrap();
+        let disk = std::fs::read(&out).unwrap();
+        assert!(photocraft_format::is_pcraft(&disk));
+        assert_eq!(disk, *original_bytes);
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+}
+
+#[test]
+fn converted_layer_exports_psd_and_dotfile_psb() {
+    let dir = temp_dir("target-format");
+    let (mut s, id) = make_converted_single("SO-Pixel", "rgb", 8, 72.0);
+    for (name, header) in [("x.psd", b"8BPS\x00\x01"), (".psb", PSB_MAGIC)] {
+        let path = dir.path().join(name);
+        s.execute(TO_LINKED, json!({"layer": id.0, "path": path.to_str().unwrap()})).unwrap();
+        assert!(std::fs::read(&path).unwrap().starts_with(header), "wrong format for {name}");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
 }
 
 #[test]
@@ -307,4 +324,48 @@ fn converted_nested_relative_link_resolves_against_source_document() {
     let opened = super::decode_source("Outer.psb", &disk).unwrap();
     assert_eq!(opened.layers.len(), 1);
     assert!(matches!(opened.layers[0].content, LayerContent::Smart(_)), "nested smart object should remain editable in PSB");
+}
+
+#[test]
+fn placed_nested_relative_link_uses_recorded_origin_for_both_exports() {
+    let dir = temp_dir("placed-rel-link");
+    let source_dir = dir.path().join("source");
+    let parent_dir = dir.path().join("parent");
+    std::fs::create_dir(&source_dir).unwrap();
+    std::fs::create_dir(&parent_dir).unwrap();
+    let png = |color: [u8; 3]| {
+        let img = photocraft_codecs::Image::from_u8(8, 8, photocraft_codecs::ChannelLayout::Rgb, color.repeat(64)).unwrap();
+        photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &Default::default()).unwrap()
+    };
+    let art = source_dir.join("nested.png");
+    let source_png = png([220, 40, 30]);
+    std::fs::write(&art, &source_png).unwrap();
+    std::fs::write(parent_dir.join("nested.png"), png([30, 40, 220])).unwrap();
+
+    let mut inner = crate::session();
+    inner.execute("file.new", json!({"width": 24, "height": 24})).unwrap();
+    let inner_id = layer_id(&inner.execute("file.placeLinked", json!({"path": art.to_str().unwrap()})).unwrap());
+    let source = source_dir.join("inner.pcraft");
+    inner.saved_to(source.to_str().unwrap().to_owned());
+    inner.execute("layer.smartObjects.relinkToFile", json!({"layer": inner_id.0, "path": "nested.png"})).unwrap();
+    let contents = photocraft_format::save_to_bytes(&inner.active().unwrap().doc, &Default::default()).unwrap();
+    std::fs::write(&source, contents).unwrap();
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 24, "height": 24})).unwrap();
+    s.saved_to(parent_dir.join("parent.pcraft").to_str().unwrap().to_owned());
+    let id = layer_id(&s.execute("file.placeEmbedded", json!({"path": source.to_str().unwrap(), "smartObject": true})).unwrap());
+    for (command, name) in [(TO_LINKED, "linked.psb"), ("layer.smartObjects.exportContents", ".psb")] {
+        let out = parent_dir.join(name);
+        s.execute(command, json!({"layer": id.0, "path": out.to_str().unwrap()})).unwrap();
+        let disk = std::fs::read(&out).unwrap();
+        assert!(disk.starts_with(PSB_MAGIC), "{command} should export PSB");
+        let opened = super::decode_source(name, &disk).unwrap();
+        let nested = opened.layers.iter().find(|layer| matches!(layer.content, LayerContent::Smart(_))).expect("nested smart object should remain editable");
+        let (_, embedded) = super::contents_of(&opened, nested.id).unwrap();
+        assert_eq!(*embedded, source_png, "{command} should embed the file beside the placed document");
+        if command == TO_LINKED {
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+    }
 }

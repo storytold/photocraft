@@ -206,7 +206,7 @@ fn apply(s: &mut Session, file: &str, origin: Option<&str>, Decoded { r, pixels,
     // Embedded (not linked): the original file name keeps its extension, so Edit Contents opens it.
     let source = SmartSource::Embedded { file_name: file.to_string(), bytes: bytes.clone() };
     let so = SmartObject::new(source, placement, Some(pixels));
-    // Edit Contents resolves the contents' relative links against the file they came from (#12239).
+    // Keep the source path for relative links in Edit Contents and contents exports (#12239).
     if let Some(origin) = origin {
         s.note_smart_origin(doc.id, so.contents_id, origin.to_string(), &bytes);
     }

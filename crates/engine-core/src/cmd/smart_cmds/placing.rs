@@ -818,7 +818,7 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
         *active = Some(new_id);
         Ok(json!({"layer": new_id.0}))
     })?;
-    // The copy's contents came from the same file: Edit Contents resolves their relative links there too (#12239).
+    // The copy's contents came from the same file and resolve relative links there too (#12239).
     if let (Some((original, fresh, bytes)), Some(parent)) = (copied, s.active().map(|d| d.doc.id))
         && let Some(origin) = s.smart_origin(parent, original, &bytes)
     {
