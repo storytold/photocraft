@@ -6,7 +6,7 @@
 //! arrangement serves every theme.
 
 use craft::behavior::Axis;
-use craft::behavior::dock::{Action, Column, DockEdge, DockPlacement, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
+use craft::behavior::dock::{Action, Column, DockEdge, DockPlacement, Floating, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
 use craft::color_ui::ui::{ColorPanelCommand, ColorPanelLayout, ColorPanelMenu, ColorPanelShown};
 use craft::ui::contract::{Scroll, ShowContainer as _};
 use craft::ui::docking::DockHeights;
@@ -657,6 +657,67 @@ pub(crate) fn keep_glyphs_apart(before: &Workspace<String>, actions: &[Action<St
     if above_styles && let Err(error) = after.apply(Action::step_group(glyphs, false), false, |panel: &String| permissions(panel)) {
         log::warn!("Glyphs did not go below the style panels: {error}");
     }
+}
+
+/// The panels of the group holding `panel`, in order; just `panel` when it sits in no tab group, none when it is not in
+/// `layout`.
+fn group_of(layout: &Layout<String>, panel: &String) -> Vec<String> {
+    let Some(place) = layout.place(panel) else { return Vec::new() };
+    if let Some(group) = layout.group(&place) {
+        return group.panels.clone();
+    }
+    match layout.node_of(&place) {
+        Some(Node::Tabs { panels, .. }) => panels.clone(),
+        _ => vec![panel.clone()],
+    }
+}
+
+/// Keeps the place the Timeline returns to below the canvas when the Measurement Log moves away (#30814). With the
+/// Timeline closed, opening the log restores it at the Timeline's place, and the dock then records the Timeline as a tab
+/// before the log, so that opening it joins the log. Hidden records are not updated when the log moves, so a log that
+/// was floated, or dragged into another group, would take the Timeline along. When `actions` made `after` of `before`
+/// and moved the log out of its group while the Timeline is closed and recorded against it, the Timeline takes the place
+/// the log left: the log's location before the actions.
+pub(crate) fn keep_timeline_below_canvas(before: &Workspace<String>, actions: &[Action<String>], after: &mut Workspace<String>) {
+    let (log, timeline) = ("measurementLog".to_owned(), "timeline".to_owned());
+    let (from, to) = (before.layout(), after.layout());
+    let Some(at) = after.hidden().iter().position(|(panel, location)| *panel == timeline && location.anchor.as_ref() == Some(&log)) else { return };
+    if !from.contains(&log) || !to.contains(&log) || from.contains(&timeline) || to.contains(&timeline) {
+        return;
+    }
+    // Only a move of the log itself, alone or with its group, column or window; another panel that joins it is no move.
+    let place = from.place(&log);
+    let column = || place.as_ref().and_then(|place| from.column(place));
+    let moved = actions.iter().any(|action| match action {
+        Action::Move { panel, .. } | Action::MovePanel { panel, .. } | Action::Float { panel, .. } => *panel == log,
+        Action::MoveGroup { panel, .. } => group_of(from, panel).contains(&log),
+        Action::MoveColumn { panel, .. } | Action::MoveWindow { panel, .. } => column().is_some_and(|column| column.panels().any(|member| member == panel)),
+        _ => false,
+    });
+    let floats = |layout: &Layout<String>| matches!(layout.place(&log), Some(PanelPlace::Floating { .. }));
+    let mates = |layout: &Layout<String>| group_of(layout, &log).into_iter().filter(|member| *member != log).collect::<Vec<_>>();
+    let left = moved && (mates(from) != mates(to) || floats(from) != floats(to) || place != to.place(&log));
+    if !left {
+        return;
+    }
+    // Where the log stood; when what it stood beside moved with it, the Timeline's own place in the layout of one panel
+    // below the canvas.
+    let standing = from
+        .location(&log)
+        .ok()
+        .filter(|location| location.floating.is_none() && location.anchor.as_ref().is_some_and(|anchor| to.contains(anchor) && *anchor != log));
+    let Some(standing) =
+        standing.or_else(|| full_layout(false).location(&timeline).ok()).filter(|location| location.anchor.as_ref().is_some_and(|anchor| to.contains(anchor)))
+    else {
+        return;
+    };
+    let mut hidden = after.hidden().to_vec();
+    let record = &mut hidden[at].1;
+    // Its own group, height and the rest stay; a place in a window is no place below the canvas.
+    (record.floating, record.anchor, record.placement, record.size, record.sibling) =
+        (None, standing.anchor, standing.placement, standing.size, standing.sibling);
+    // Not `replace`, which would give every floating window a new id and so a new OS window.
+    *after = Workspace::from_parts(after.layout().clone(), hidden, after.floated().to_vec());
 }
 
 /// The workspace a first launch and Reset show: Essentials.
