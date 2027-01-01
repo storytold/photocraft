@@ -1302,8 +1302,10 @@ fn dark_strokes_stretch(c: &mut [Px], (bp, wp): (f32, f32)) {
         } else {
             continue;
         };
-        // Each channel is at most `m`, so dividing by it first stays finite even for a tiny `m`.
-        *p = [clamp01(p[0] / m * new_m), clamp01(p[1] / m * new_m), clamp01(p[2] / m * new_m)];
+        // Each channel is at most `m`, so dividing by it first stays finite even for a tiny `m`. A negative
+        // channel would divide to infinity there, and infinity times a `new_m` of 0 is no number: it ends black.
+        let scale = |v: f32| clamp01(v.max(0.0) / m * new_m);
+        *p = [scale(p[0]), scale(p[1]), scale(p[2])];
     }
 }
 

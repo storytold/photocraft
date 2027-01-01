@@ -204,6 +204,14 @@ fn dark_strokes_single_tone_crossed_shares_stack_and_grayscale_stay_valid() {
     let out = apply_in(&f32_row, &dark_strokes(5.0, 0.0, 10.0), row, row, None, row);
     assert!(out.read_region(row).iter().all(|v| v.is_finite()), "tiny channels must stay finite");
 
+    // A finite negative channel beside a tiny one ends black, not as no number.
+    let neg_row = Rect::new(0, 0, 3, 1);
+    let mut neg = Surface::new(PixelFormat::RGBA32F);
+    let neg_data = [-1.0, tiny, 0.0, 1.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0];
+    neg.write_region(neg_row, &neg_data);
+    let out = apply_in(&neg, &dark_strokes(5.0, 6.0, 2.0), neg_row, neg_row, None, neg_row);
+    assert!(out.read_region(neg_row).iter().all(|v| v.is_finite()), "negative channels must stay finite");
+
     // Stack with another effect before and after Dark Strokes is tile-independent.
     let s = test_surface(256);
     let bounds = Rect::new(0, 0, 256, 256);
