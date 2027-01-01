@@ -258,6 +258,9 @@ fn veil(name: &str, color: Color, opacity: f32, mask: Option<Surface>) -> Layer 
     l
 }
 
+/// The one view opacity measured against the reference application (#31866).
+const LINEAR_VEIL_OPACITY: f32 = 0.5;
+
 /// Linear-light overlay veil for opaque 8-bit RGB backdrops (#31866), keeping translucent
 /// pixels as a translucent tint so the checkerboard stays visible behind them.
 fn linear_veil_layer(doc: &Document, color: [f32; 3], opacity: f32, kind: VeilMask, coverage: &Coverage) -> Layer {
@@ -265,7 +268,8 @@ fn linear_veil_layer(doc: &Document, color: [f32; 3], opacity: f32, kind: VeilMa
     if bounds.is_empty() {
         return veil("Select and Mask view", Color::rgb(color[0], color[1], color[2]), opacity, None);
     }
-    let backdrop = photocraft_compose::flatten_to_surface(doc, PixelFormat::RGBA8, None);
+    // Flattened on the first tile that needs a veil, so a view with nothing to veil costs no flatten.
+    let mut backdrop: Option<Surface> = None;
     let src_lin = color.map(srgb_to_linear);
     let mut surf = Surface::new(PixelFormat::RGBA8);
     for tc in bounds.tiles() {
@@ -282,7 +286,7 @@ fn linear_veil_layer(doc: &Document, color: [f32; 3], opacity: f32, kind: VeilMa
         if cov.iter().all(|&c| (weight(c).clamp(0.0, 1.0) * opacity) <= 0.0) {
             continue;
         }
-        let bg = backdrop.read_region(rect);
+        let bg = backdrop.get_or_insert_with(|| photocraft_compose::flatten_to_surface(doc, PixelFormat::RGBA8, None)).read_region(rect);
         let mut out = vec![0.0f32; cov.len() * 4];
         for (i, &c) in cov.iter().enumerate() {
             let alpha = (weight(c).clamp(0.0, 1.0) * opacity).clamp(0.0, 1.0);
@@ -314,7 +318,8 @@ fn show(doc: &mut Document, active: Option<LayerId>, recipe: &MaskViewRecipe, co
         && doc.depth == SampleType::U8;
     for v in &recipe.veils {
         let opacity = v.opacity * v.color.a;
-        let layer = if linear_rgb8 && opacity > 0.0 && opacity < 1.0 {
+        // Only the measured 50 % mixes in linear light; other opacities keep the display-value mix.
+        let layer = if linear_rgb8 && (opacity - LINEAR_VEIL_OPACITY).abs() < 1e-4 {
             linear_veil_layer(doc, [v.color.r, v.color.g, v.color.b], opacity, v.mask, coverage)
         } else {
             let mask = match v.mask {

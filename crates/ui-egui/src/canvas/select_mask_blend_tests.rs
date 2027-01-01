@@ -104,3 +104,44 @@ fn extreme_opacities_onion_skin_and_original_doc_stay_intact() {
     assert!(px[3].abs_diff(204) <= 2, "OnionSkin 20% leaves 80% alpha, got {px:?}");
     assert_eq!(flatten_u8(&doc, 15, 5), [128, 128, 128, 255]);
 }
+
+#[test]
+fn unmeasured_opacities_keep_the_display_value_mix() {
+    let doc = test_doc();
+    let active = doc.layers.first().map(|l| l.id);
+    let params = json!({"radius": 0});
+
+    // On Black at 25 % over white: 75 % of 255 in display values, not the linear-light mix.
+    let on_black = preview_proxy(doc.clone(), active, &params, &recipe(MaskViewMode::OnBlack, 25.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
+    assert_rgb_near(flatten_u8(&on_black, 5, 5), [191, 191, 191], "OnBlack 25% White");
+
+    let overlay = preview_proxy(doc, active, &params, &recipe(MaskViewMode::Overlay, 75.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
+    assert_rgb_near(flatten_u8(&overlay, 5, 5), [255, 64, 64], "Overlay 75% White");
+}
+
+#[test]
+fn translucent_backdrop_keeps_a_translucent_tint() {
+    let mut doc = test_doc();
+    if let Some(bg) = doc.layers.first_mut().and_then(|l| l.surface_mut()) {
+        bg.fill_rect(Rect::new(10, 0, 20, 10), &[128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 0.5]);
+    }
+    let active = doc.layers.first().map(|l| l.id);
+    let params = json!({"radius": 0});
+    let view = preview_proxy(doc, active, &params, &recipe(MaskViewMode::Overlay, 50.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
+    let px = flatten_u8(&view, 15, 5);
+    // Red at 50 % over grey at 50 % alpha: alpha 0.75, and the red tint is not the opaque linear mix (205, 92, 92).
+    assert!(px[3].abs_diff(191) <= 3, "translucent pixel stays translucent, got {px:?}");
+    assert!(px[0].abs_diff(213) <= 4 && px[1].abs_diff(43) <= 4, "display-value tint over the translucent pixel, got {px:?}");
+}
+
+#[test]
+fn non_rgb8_documents_keep_the_display_value_mix() {
+    let mut doc = Document::with_background("d", Size::new(40, 10), ColorMode::Rgb, SampleType::U16, Color::WHITE);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(30, 0, 40, 10), &[1.0]);
+    doc.selection = Some(sel);
+    let active = doc.layers.first().map(|l| l.id);
+    let params = json!({"radius": 0});
+    let view = preview_proxy(doc, active, &params, &recipe(MaskViewMode::Overlay, 50.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
+    assert_rgb_near(flatten_u8(&view, 5, 5), [255, 128, 128], "Overlay 16-bit White");
+}
