@@ -109,6 +109,30 @@ fn opened_status_with_older_version(raw: &RawOpen) -> String {
     }
 }
 
+/// Updates the status bar after an immediate or redeveloped RAW open finishes, preserving any
+/// error reported during `finish_open_raw` / `commit_open_raw` and appending the older-version
+/// note while keeping warning tone when non-routine import warnings are present.
+fn apply_opened_older_version_status(app: &mut PhotocraftApp, raw: &RawOpen, has_import_warnings: bool, notices_before: usize, status_before: &str) {
+    let reported_error = app.ui.notices.get(notices_before..).is_some_and(|slice| slice.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad));
+    if reported_error {
+        return;
+    }
+    let reported_warning = has_import_warnings || (app.ui.status_error && app.ui.status != status_before);
+    if reported_warning {
+        if let Some((_, version)) = &raw.older_process_version {
+            let note = super::sidecar::older_process_version_note(version);
+            if app.ui.status.is_empty() {
+                app.ui.status = opened_status_with_older_version(raw);
+            } else {
+                app.ui.status = format!("{}; {note}", app.ui.status);
+            }
+        }
+        return;
+    }
+    app.ui.status = opened_status_with_older_version(raw);
+    app.ui.status_error = false;
+}
+
 /// Queues the open-time dialog for the document whose import completed, independent of the
 /// active tab: the dialog shows on the next frame, or adds it to its filmstrip when it is already
 /// open. A delayed completion for a closed document must not review another photograph.
@@ -612,6 +636,9 @@ pub fn opened_without_dialog(
     if auto_tone && let Some(px) = app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).and_then(|l| l.surface()).map(|s| sample_pixels(s, 512)) {
         photocraft_algo::camera_raw::auto_tone(&px, &mut params);
     }
+    let has_import_warnings = !without_develop_note(warnings).is_empty();
+    let notices_before = app.ui.notices.len();
+    let status_before = app.ui.status.clone();
     let r = if params.is_identity() && raw.crop.is_none() {
         let defaults = app.session.prefs().raw_defaults.clone();
         finish_open_raw(app, index, params, None, &raw, &defaults)
@@ -623,8 +650,7 @@ pub fn opened_without_dialog(
             let pending = v.get("pending").and_then(Value::as_bool) == Some(true)
                 || v.get("filter").and_then(|f| f.get("pending")).and_then(Value::as_bool) == Some(true);
             if !pending && raw.older_process_version.is_some() {
-                app.ui.status = opened_status_with_older_version(&raw);
-                app.ui.status_error = false;
+                apply_opened_older_version_status(app, &raw, has_import_warnings, notices_before, &status_before);
             }
         }
         Err(e) => {
@@ -702,11 +728,13 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
     if pending.filter_step {
         // The Camera Raw Defaults' conversions follow the Camera Raw step, whatever its outcome:
         // the document still opens in the workflow's colour space and depth.
+        let mut conversion_error = false;
         if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
             let active = app.session.active_index();
             let used = app.session.use_order();
             if let Err(err) = apply_raw_conversions(app, index, &pending.defaults) {
                 crate::notices::error(app, format!("{}: {err}", pending.raw.name));
+                conversion_error = true;
             }
             if let Some(i) = active {
                 app.session.set_active(i);
@@ -723,8 +751,10 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         if let photocraft_engine::jobs::JobOutcome::Done(ref result) = e.outcome
             && pending.raw.older_process_version.is_some()
         {
-            app.ui.status = opened_status_with_older_version(&pending.raw);
-            app.ui.status_error = false;
+            if !conversion_error {
+                app.ui.status = opened_status_with_older_version(&pending.raw);
+                app.ui.status_error = false;
+            }
             app.tell_side_results(&e.command, result);
             return true;
         }
@@ -732,16 +762,22 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         return false;
     }
     match &e.outcome {
-        photocraft_engine::jobs::JobOutcome::Done(v) => match finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults) {
-            Ok(_) => {
-                if pending.remember {
-                    craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
+        photocraft_engine::jobs::JobOutcome::Done(v) => {
+            let notices_before = app.ui.notices.len();
+            let status_before = app.ui.status.clone();
+            match finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults) {
+                Ok(ref res) => {
+                    if pending.remember {
+                        craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
+                    }
+                    let filter_pending = res.get("filter").and_then(|f| f.get("pending")).and_then(Value::as_bool) == Some(true);
+                    if !filter_pending {
+                        apply_opened_older_version_status(app, &pending.raw, false, notices_before, &status_before);
+                    }
                 }
-                app.ui.status = opened_status_with_older_version(&pending.raw);
-                app.ui.status_error = false;
+                Err(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
             }
-            Err(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
-        },
+        }
         photocraft_engine::jobs::JobOutcome::Failed(err) => {
             // The document stays open, developed with the defaults; from the dialog, it goes back
             // to the filmstrip with its settings, which may have no sidecar to keep them.

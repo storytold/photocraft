@@ -2248,6 +2248,95 @@ fn batch_result_surfaces_older_process_version_for_different_output_path() {
     assert!(!routine_shown, "routine opening diagnostics must remain suppressed: {:?}", app.ui.notices);
 }
 
+/// Regression: when a no-dialog RAW open has an older-version sidecar with neutral adjustments
+/// alongside an independent import warning (e.g. unreadable embedded DNG XMP), the status bar
+/// appends the older-version note while preserving the existing warning count and warning tone,
+/// and any conversion error reported by `finish_open_raw` is also preserved.
+#[test]
+fn opened_without_dialog_preserves_import_warnings_and_conversion_errors() {
+    let neutral_old_xmp = concat!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#,
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"<rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" "#,
+        r#"crs:ProcessVersion="6.7"/>"#,
+        r#"</rdf:RDF></x:xmpmeta>"#,
+    );
+
+    // Case 1: older-version neutral sidecar + independent import warning preserves warning count & tone.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, dng) = raw_app();
+        app.services.import = Some(Box::new(|name: &str, b: &[u8], opts: &photocraft_io::ImportOptions| {
+            let mut r = photocraft_io::import_with_options(name, b, opts).map_err(|e| e.to_string())?;
+            r.warnings.push("DNG XMP metadata is not UTF-8".into());
+            Ok((r.document, r.warnings))
+        }));
+        app.session.prefs.edit(|p| p.raw_defaults.open_in_camera_raw = false);
+        let raw_path = dir.path().join("IMG_0600.dng").to_string_lossy().into_owned();
+        std::fs::write(&raw_path, &dng).unwrap();
+        std::fs::write(sidecar_path(&raw_path), neutral_old_xmp).unwrap();
+        app.open_file(&raw_path, &dng).unwrap();
+
+        assert!(app.ui.status_error, "warning tone must be preserved: {}", app.ui.status);
+        assert!(app.ui.status.contains("with 2 warnings"), "warning count must be preserved: {}", app.ui.status);
+        assert!(app.ui.status.contains("6.7"), "older-version note must be appended: {}", app.ui.status);
+        assert!(
+            app.ui.notices.iter().any(|n| n.lines.iter().any(|l| l.contains("DNG XMP metadata is not UTF-8"))),
+            "independent import warning notice must remain: {:?}",
+            app.ui.notices
+        );
+        let warn_notices: Vec<_> = app
+            .ui
+            .notices
+            .iter()
+            .filter(|n| n.tone == craft::theme::variant::Tone::Warn && n.title.contains("IMG_0600.xmp") && n.title.contains("6.7"))
+            .collect();
+        assert_eq!(warn_notices.len(), 1, "expected one older-version Warn notice: {:?}", app.ui.notices);
+    }
+
+    // Case 2: only the routine develop note + older-version neutral sidecar keeps neutral success status.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, dng) = raw_app();
+        app.session.prefs.edit(|p| p.raw_defaults.open_in_camera_raw = false);
+        let raw_path = dir.path().join("IMG_0601.dng").to_string_lossy().into_owned();
+        std::fs::write(&raw_path, &dng).unwrap();
+        std::fs::write(sidecar_path(&raw_path), neutral_old_xmp).unwrap();
+        app.open_file(&raw_path, &dng).unwrap();
+
+        assert!(!app.ui.status_error, "routine-only open must use neutral status: {}", app.ui.status);
+        assert!(app.ui.status.contains("Opened IMG_0601.dng") && app.ui.status.contains("6.7"), "{}", app.ui.status);
+    }
+
+    // Case 3: conversion error reported by `finish_open_raw` before returning Ok is preserved.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, dng) = raw_app();
+        app.session.prefs.edit(|p| {
+            p.raw_defaults.open_in_camera_raw = false;
+            p.raw_defaults.open_as_smart_object = true;
+        });
+        let raw_path = dir.path().join("IMG_0602.dng").to_string_lossy().into_owned();
+        std::fs::write(&raw_path, &dng).unwrap();
+        std::fs::write(sidecar_path(&raw_path), neutral_old_xmp).unwrap();
+
+        // Open a document with no active layer so `open_as_smart_object` fails inside `finish_open_raw`.
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        app.run("select.deselectLayers", json!({})).unwrap();
+        let index = app.session.active_index().unwrap();
+        let warnings = vec![format!("DNG {} (ahd demosaic) into 16-bit ProPhoto RGB", photocraft_io::raw::DEVELOPED_NOTE)];
+        opened_without_dialog(&mut app, index, "IMG_0602.dng", Some(&raw_path), None, &warnings);
+
+        assert!(app.ui.status_error, "conversion error tone must be preserved: {}", app.ui.status);
+        assert!(app.ui.status.starts_with("IMG_0602.dng: "), "conversion error message must not be overwritten by older-version status: {}", app.ui.status);
+        assert!(
+            app.ui.notices.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.starts_with("IMG_0602.dng: ")),
+            "conversion error notice must be posted: {:?}",
+            app.ui.notices
+        );
+    }
+}
+
 #[path = "sidecar_choice_tests.rs"]
 mod sidecar_choice_tests;
 
