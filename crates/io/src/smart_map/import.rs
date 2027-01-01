@@ -21,7 +21,7 @@ pub(crate) const fn code(c: &[u8; 4]) -> i32 {
     i32::from_be_bytes(*c)
 }
 
-const KNOWN: [Known; 56] = [
+const KNOWN: [Known; 57] = [
     Known { class: "GsnB", filter_id: code(b"GsnB"), name: "Gaussian Blur...", command: "filter.blur.gaussianBlur" },
     Known { class: "boxblur", filter_id: 840, name: "Box Blur...", command: "filter.blur.boxBlur" },
     Known { class: "MtnB", filter_id: code(b"MtnB"), name: "Motion Blur...", command: "filter.blur.motionBlur" },
@@ -74,10 +74,11 @@ const KNOWN: [Known; 56] = [
     Known { class: SMART_SHARPEN, filter_id: 1131, name: "Smart Sharpen...", command: "filter.sharpen.smartSharpen" },
     Known { class: "DstS", filter_id: code(b"DstS"), name: "Dust & Scratches...", command: "filter.noise.dustAndScratches" },
     // Distort (Photoshop 27, `corpus`-style check: one smart object per filter saved from Photoshop
-    // and read back). Shear isn't mapped yet: its curve lives on Photoshop's own grid.
+    // and read back).
     Known { class: "Pnch", filter_id: code(b"Pnch"), name: "Pinch...", command: "filter.distort.pinch" },
     Known { class: "Plr ", filter_id: code(b"Plr "), name: "Polar Coordinates...", command: "filter.distort.polarCoordinates" },
     Known { class: "Rple", filter_id: code(b"Rple"), name: "Ripple...", command: "filter.distort.ripple" },
+    Known { class: "Shr ", filter_id: code(b"Shr "), name: "Shear...", command: "filter.distort.shear" },
     Known { class: "Sphr", filter_id: code(b"Sphr"), name: "Spherize...", command: "filter.distort.spherize" },
     Known { class: "Twrl", filter_id: code(b"Twrl"), name: "Twirl...", command: "filter.distort.twirl" },
     Known { class: "Wave", filter_id: code(b"Wave"), name: "Wave...", command: "filter.distort.wave" },
@@ -519,8 +520,39 @@ pub(super) fn known_params(class: &str, f: Option<&Descriptor>, item: &Descripto
     Some((k.command, params))
 }
 
+/// PSD stores horizontal offsets in 64ths and vertical positions on a one-based grid.
+/// Reject curves that the renderer would sort or merge on playback.
+pub(super) fn shear_curve(points: &[[f64; 2]]) -> bool {
+    points.iter().all(|&[t, x]| (0.0..=1.0).contains(&t) && (-1.0..=63.0 / 64.0).contains(&x))
+        && points.windows(2).all(|p| p[1][0] as f32 - p[0][0] as f32 >= 1e-6)
+}
+
+pub(super) const SHEAR_POINTS: std::ops::RangeInclusive<usize> = 2..=4096;
+
+fn shear_params(f: &Descriptor) -> Option<J> {
+    if !exact_keys(f, &["ShrP", "UndA", "ShrS", "ShrE"]) {
+        return None;
+    }
+    let Value::List(grid) = f.get("ShrP")? else { return None };
+    if !SHEAR_POINTS.contains(&grid.len()) || int(f, "ShrS")? != 0 || int(f, "ShrE")? != i32::try_from(grid.len() - 1).ok()? {
+        return None;
+    }
+    let areas = enum_name(f, "UndA", "UndA", &UNDEFINED_AREAS)?;
+    let mut points = Vec::with_capacity(grid.len());
+    for entry in grid {
+        let Value::Descriptor(point) = entry else { return None };
+        if !point.class_id.is("Pnt ") || !exact_keys(point, &["Hrzn", "Vrtc"]) {
+            return None;
+        }
+        let t = (double(point, "Vrtc")? - 1.0) / 127.0;
+        points.push([t, double(point, "Hrzn")? / 64.0]);
+    }
+    shear_curve(&points).then(|| json!({"points": points, "undefinedAreas": areas}))
+}
+
 fn distort_filter_params(class: &str, f: &Descriptor) -> Option<J> {
     Some(match (class, Some(f)) {
+        ("Shr ", Some(f)) => shear_params(f)?,
         ("Pnch", Some(f)) if exact_keys(f, &["Amnt"]) => json!({"amount": int(f, "Amnt")?}),
         ("Twrl", Some(f)) if exact_keys(f, &["Angl"]) => json!({"angle": int(f, "Angl")?}),
         ("Rple", Some(f)) if exact_keys(f, &["Amnt", "RplS"]) => json!({"amount": int(f, "Amnt")?, "size": enum_name(f, "RplS", "RplS", &RIPPLE_SIZE)?}),
