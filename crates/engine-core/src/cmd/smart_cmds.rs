@@ -904,7 +904,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToLinked",
             "Convert to Linked…",
             SO,
-            r##"{"layer":id?,"path":str} (writes the contents there and links that layer alone. Copies that shared its contents stay as they are. Exports `.pcraft` contents in the format named by a non-`.pcraft` extension and returns export warnings. Writes the stored bytes for `.pcraft` or extensionless destinations and for contents in other formats. The default is the active layer when it is a smart object, else the top-most selected one)"##,
+            r##"{"layer":id?,"path":str} (writes the contents there and links that layer alone. Copies that shared its contents stay as they are. Exports `.pcraft` contents in the format named by a non-`.pcraft` extension the exporter can write (such as `.psb`, `.psd`, `.ora`, `.pdf` or a raster image format) and returns export warnings. Writes the stored bytes for `.pcraft`, extensionless or unfamiliar-extension (such as `.bak`) destinations and for contents in other formats. The default is the active layer when it is a smart object, else the top-most selected one)"##,
             |s| if mixed_selection(s) { Ok(()) } else { has_smart(s) },
             |s, p| convert_to_linked(s, &selected_target(s, p, is_smart))
         ),
