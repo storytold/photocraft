@@ -52,3 +52,49 @@ fn random_shapes_differ_and_can_be_repeated_by_their_seed() {
     let (_, step) = s.journal.iter().rfind(|(id, _)| id == TREE).unwrap();
     assert!(step.get(DRAWN_SEED).is_none() && step["randomizeShapes"] == true, "{step}");
 }
+
+/// What the active layer holds, after Last Filter has run on a new layer of Tree.
+fn layer_pixels(s: &Session) -> Vec<f32> {
+    let st = s.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds())
+}
+
+#[test]
+fn last_filter_repeats_tree_and_a_random_one_draws_a_new_tree() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap();
+    // A random run, as its dialog sends it with the seed drawn for its preview.
+    s.execute(TREE, json!({"newLayer": true, "randomizeShapes": true, DRAWN_SEED: 4321})).unwrap();
+    let drawn = layer_pixels(&s);
+    assert_eq!(crate::filters::last_filter(&s).unwrap().0, TREE);
+    assert!(s.is_enabled("filter.lastFilter"));
+    let layers = s.active().unwrap().doc.layer_count();
+    s.execute("filter.lastFilter", json!({})).unwrap();
+    let (id, step) = s.journal.last().unwrap();
+    assert_eq!(id, TREE);
+    assert!(step["randomizeShapes"] == true && step.get("seed").is_none(), "{step}");
+    assert_eq!(s.active().unwrap().doc.layer_count(), layers + 1, "Tree's own newLayer carries over");
+    assert_ne!(layer_pixels(&s), drawn, "the repeat draws another tree");
+    // A fixed Arrangement repeats as the same tree.
+    s.execute(TREE, json!({"newLayer": true, "arrangement": 3})).unwrap();
+    let fixed = layer_pixels(&s);
+    s.execute("filter.lastFilter", json!({})).unwrap();
+    assert_eq!(layer_pixels(&s), fixed);
+}
+
+#[test]
+fn last_filter_refuses_tree_on_a_smart_object_as_tree_does() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
+    s.execute(TREE, json!({})).unwrap();
+    assert!(s.is_enabled("filter.lastFilter"));
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    assert!(!s.is_enabled(TREE));
+    assert!(!s.is_enabled("filter.lastFilter"));
+    assert!(s.execute("filter.lastFilter", json!({})).is_err());
+    // A Tree that drew on a new layer repeats on one, which a Smart Object takes.
+    s.execute(TREE, json!({"newLayer": true})).unwrap();
+    assert!(s.is_enabled("filter.lastFilter"));
+    assert!(s.execute("filter.lastFilter", json!({})).is_ok());
+}

@@ -1325,6 +1325,16 @@ pub fn specs() -> Vec<CommandSpec> {
                     let lens = crate::commands::find(id).ok_or("unknown saved filter")?;
                     return (lens.enabled)(s);
                 }
+                // Tree has its own command and preconditions, not `FilterParams`: it draws on a new layer or the active
+                // one, so the layer need not be one a filter can change, but a Smart Object is refused (#32280).
+                if let Some((id, p)) = last.as_ref().filter(|(id, _)| id == crate::render_cmds::TREE) {
+                    let tree = crate::commands::find(id).ok_or("unknown saved filter")?;
+                    (tree.enabled)(s)?;
+                    return match crate::render_cmds::smart_object_refusal_reason(s, p).map_err(|e| e.to_string())? {
+                        Some(why) => Err(why.into()),
+                        None => Ok(()),
+                    };
+                }
                 // RAW Develop refuses more document modes than the other filters do. The mode comes first:
                 // a Type layer's reason offers to rasterize it, for a filter that would then refuse.
                 if last.as_ref().is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
@@ -1419,9 +1429,9 @@ pub(crate) fn remember_halftone_values(s: &mut Session, params: &Value) {
 /// such as the Filter Gallery record the layer they ran on, and Last Filter applies to the
 /// current layer, as in Photoshop (#1270).
 pub fn last_filter(s: &Session) -> Option<(String, Value)> {
-    // RAW Develop has no `FilterParams`; Last Filter runs its own command (see `repeat_last_filter`).
+    // RAW Develop and Tree have no `FilterParams`; Last Filter runs their own commands (see `repeat_last_filter`).
     let repeats = |id: &str, p: &Value| {
-        if id == crate::lens_cmds::LENS {
+        if id == crate::lens_cmds::LENS || id == crate::render_cmds::TREE {
             return true;
         }
         if id == crate::lens_cmds::RAW {

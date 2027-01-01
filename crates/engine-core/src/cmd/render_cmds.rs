@@ -227,6 +227,9 @@ fn tree_seed(m: &mut Map<String, Value>) -> Result<u32> {
     })
 }
 
+/// The command id of Filter › Render › Tree.
+pub(crate) const TREE: &str = "filter.render.tree";
+
 fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
     smart_object_refusal(s, p)?;
     let mut m = normalized(p, &["leavesColor", "branchesColor"]);
@@ -310,7 +313,7 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: true,
         },
         CommandSpec {
-            id: "filter.render.tree",
+            id: TREE,
             label: "Tree…",
             menu: &["Filter", "Render"],
             shortcut: None,
