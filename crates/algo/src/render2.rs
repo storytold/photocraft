@@ -1003,6 +1003,8 @@ pub struct TreeSpec {
     pub branches_color: [f32; 4],
     /// Flat shading (no light variation).
     pub flat_shading: bool,
+    /// Camera tilt, 0–24 (0 = straight from the side).
+    pub tilt: f32,
     pub seed: u32,
     /// Where the tree stands, the middle of its lower edge, as a fraction of the area.
     pub x: f32,
@@ -1025,6 +1027,7 @@ impl Default for TreeSpec {
             custom_branch_color: false,
             branches_color: [0.36, 0.25, 0.16, 1.0],
             flat_shading: false,
+            tilt: 0.0,
             seed: 0,
             x: 0.5,
             y: 0.95,
@@ -1156,12 +1159,64 @@ impl TreeCtx<'_> {
 }
 
 /// Scales `tree` so that its larger side is `side` px and stands it on `foot`: the crowns of some types are wider than the
-/// tree is high, and some hang below the foot of the trunk.
-fn stand(tree: &mut [Prim], foot: (f32, f32), side: f32) {
-    let Some(b) = tree.iter().map(Prim::extent).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))) else { return };
+/// tree is high, and some hang below the foot of the trunk. Returns where `foot` landed in the scaled tree.
+fn stand(tree: &mut [Prim], foot: (f32, f32), side: f32) -> (f32, f32) {
+    let Some(b) = tree.iter().map(Prim::extent).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))) else {
+        return foot;
+    };
     let k = side / (b.2 - b.0).max(b.3 - b.1);
     if k.is_finite() {
-        tree.iter_mut().for_each(|p| p.place(k, ((b.0 + b.2) / 2.0, b.3), foot));
+        let from = ((b.0 + b.2) / 2.0, b.3);
+        tree.iter_mut().for_each(|p| p.place(k, from, foot));
+        (foot.0 + (foot.0 - from.0) * k, foot.1 + (foot.1 - from.1) * k)
+    } else {
+        foot
+    }
+}
+
+/// Projects the stood tree from an elevated camera tilted by `tilt` (0–24) around `anchor`,
+/// keeping the foot of the trunk in place while foreshortening height and gently flaring higher
+/// branches closer to the camera.
+fn tilt_view(tree: &mut [Prim], anchor: (f32, f32), ref_height: f32, tilt: f32) {
+    if tilt <= 0.0 || !ref_height.is_finite() || ref_height <= 1e-3 {
+        return;
+    }
+    let (sin_t, cos_t) = (tilt * 2.0).to_radians().sin_cos();
+    let dist = ref_height * 8.0;
+    let proj = |p: (f32, f32)| -> ((f32, f32), f32) {
+        let dx = p.0 - anchor.0;
+        let dy = p.1 - anchor.1;
+        // Above anchor dy < 0, so higher parts sit closer to an elevated camera (scale > 1).
+        let s = 1.0 / (1.0 + (dy / dist) * sin_t).clamp(0.4, 2.5);
+        ((anchor.0 + dx * s, anchor.1 + dy * cos_t * s), s)
+    };
+    for prim in tree.iter_mut() {
+        match &mut prim.shape {
+            Shape::Capsule { a, b, ra, rb } => {
+                let (pa, sa) = proj(*a);
+                let (pb, sb) = proj(*b);
+                *a = pa;
+                *b = pb;
+                *ra *= sa;
+                *rb *= sb;
+            }
+            Shape::Ellipse { c, rx, ry, angle } => {
+                let (pc, sc) = proj(*c);
+                *c = pc;
+                let (sx, sy) = (sc, sc * cos_t);
+                let (sn, cs) = angle.sin_cos();
+                let (a, b) = (sx * *rx * cs, -sx * *ry * sn);
+                let (e, f) = (sy * *rx * sn, sy * *ry * cs);
+                let s00 = a * a + b * b;
+                let s11 = e * e + f * f;
+                let s01 = a * e + b * f;
+                let avg = 0.5 * (s00 + s11);
+                let rad = (0.5 * (s00 - s11)).hypot(s01);
+                *rx = (avg + rad).max(0.0).sqrt();
+                *ry = (avg - rad).max(0.0).sqrt();
+                *angle = 0.5 * (2.0 * s01).atan2(s00 - s11);
+            }
+        }
     }
 }
 
@@ -1313,7 +1368,11 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
     t.leaves.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let mut out = t.branches;
     out.extend(t.leaves.into_iter().map(|(_, p)| p));
-    stand(&mut out, base, h / 0.9);
+    let anchor = stand(&mut out, base, h / 0.9);
+    let tilt = if spec.tilt.is_finite() { spec.tilt.clamp(0.0, 24.0) } else { 0.0 };
+    if tilt > 0.0 {
+        tilt_view(&mut out, anchor, h / 0.9, tilt);
+    }
     out
 }
 

@@ -240,6 +240,13 @@ pub fn register(install: &mut Install) {
             s.presets_mut().clone.forget_doc(id);
         }
     });
+    // A native file keeps its document id, so a proof left behind would be found again on reopening (#30841).
+    hooks.document_closing.push(|s, index| {
+        use crate::color_cmds::ColorExt;
+        if let Some(id) = s.docs.get(index).map(|d| d.doc.id) {
+            s.color_mut().forget_proof(id);
+        }
+    });
     hooks.doc_id_reserved.push(|s, id| s.presets().clone.slots.iter().any(|slot| slot.document == Some(id)));
 }
 
