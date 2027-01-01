@@ -54,9 +54,12 @@ fn assert_kept(app: &mut PhotocraftApp, diamond: &ShapePreset, how: &str) {
     assert!(!app.ui.status_error, "{how}: {}", app.ui.status);
 }
 
+/// A way to delete the Diamond.
+type Delete = fn(&mut PhotocraftApp);
+
 #[test]
 fn every_way_to_delete_the_shape_leaves_it_with_the_tool() {
-    let ways: [(&str, fn(&mut PhotocraftApp)); 4] = [
+    let ways: [(&str, Delete); 4] = [
         ("the command", |app| {
             app.run("shape.presets.edit", json!({"action": "delete", "preset": "Diamond"})).unwrap();
         }),
