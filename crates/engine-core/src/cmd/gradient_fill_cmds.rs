@@ -645,10 +645,14 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         *active = Some(id);
         Ok(id)
     })?;
-    // Without a transparency of its own the drag still draws the preset.
+    // Without stops of its own the drag still draws the preset. An explicit transparency that changes the preset's ramp
+    // makes a gradient of its own: the note then holds the layer's gradient, which is no library row, so a step matches
+    // the actual stops. One that leaves the ramp as it is keeps the preset and its row.
     if p.get("gradient").is_some_and(Value::is_string) || p.get("stops").is_none() {
         let named = json!({"gradient": p.get("gradient")});
-        let preset = preset_param(s, &named, CREATE)?;
+        let library = preset_param(s, &named, CREATE)?;
+        let made = preset_param(s, p, CREATE)?;
+        let preset = if crate::presets::gradients::same_layer_ramp(s, &library, &made) { library } else { made };
         // The tool's gradient keeps the row it was selected from; a named preset has none.
         let row = if p.get("gradient").is_some_and(Value::is_string) { None } else { crate::presets::gradients::tool_row(s, &preset) };
         crate::presets::gradients::note_given(s, id, &preset, row);

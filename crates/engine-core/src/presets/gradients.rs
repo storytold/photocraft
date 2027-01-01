@@ -1312,11 +1312,21 @@ fn row_preset<'a>(groups: &'a [Group<GradientPreset>], row: &Row) -> Option<&'a 
 }
 
 /// The row of the preset a call names (`preset`, with `group` or `presetPath`), which tells equal presets in two
-/// groups apart. `None` for explicit stops and for the tool's gradient.
+/// groups apart. A call with neither `preset` nor `stops` uses the tool's gradient, so it keeps the row the tool's
+/// gradient was selected from ([`tool_row`]); explicit stops have none.
 fn preset_row(s: &Session, p: &Value) -> Option<Row> {
     let groups = &s.presets().gradients;
-    let target = super::find_param_loc(groups, str_param(p, "preset")?, p)?.item(groups);
+    let Some(name) = str_param(p, "preset") else {
+        return if p.get("stops").is_none() { tool_row(s, &s.presets().gradient) } else { None };
+    };
+    let target = super::find_param_loc(groups, name, p)?.item(groups);
     row_of(groups, target)
+}
+
+/// Whether presets `a` and `b` give the same gradient to a layer made now: the same colour and transparency stops, for
+/// the current foreground and background colours.
+pub(crate) fn same_layer_ramp(s: &Session, a: &GradientPreset, b: &GradientPreset) -> bool {
+    same_ramp(&a.fill_stops(s.tools.foreground, s.tools.background), &b.fill_stops(s.tools.foreground, s.tools.background))
 }
 
 /// The row the Gradient tool's gradient was selected from, and the gradient it was.

@@ -697,3 +697,79 @@ fn next_preset_drops_the_rows_of_a_deleted_preset_only() {
     s.execute("gradient.presets.edit", json!({"action": "delete", "preset": &order[twin], "presetPath": [&order[twin]]})).unwrap();
     assert!(!noted(&s), "its preset was deleted: the rows go");
 }
+
+/// #32956: the default library appended once more has groups of other names and presets of the same ones. A row path
+/// of the group and the name reaches the copy picked, so the step from the last preset of the appended library stops
+/// there instead of going on from the original one.
+#[test]
+fn next_preset_stops_at_the_last_preset_of_an_appended_default_library() {
+    let mut s = session();
+    s.execute("gradient.presets.reset", json!({"append": true})).unwrap();
+    let appended = s.presets().gradients.last().unwrap().name.clone();
+    assert_ne!(appended, "Neutrals", "the appended group has a name of its own");
+    let path = json!([appended, "Sand_02"]);
+    let drawn = |s: &mut Session| {
+        s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    };
+    s.execute("gradient.presets.select", json!({"preset": "Sand_02", "presetPath": path, "applyToLayer": false})).unwrap();
+    drawn(&mut s);
+    assert_eq!(s.execute("gradient.fill.nextPreset", json!({})).unwrap(), json!({"unchanged": true}), "a layer drawn with the appended copy");
+
+    // The task bar's picker sets the preset with its stops and the same path.
+    let mut s = session();
+    s.execute("gradient.presets.reset", json!({"append": true})).unwrap();
+    drawn(&mut s);
+    let stops = json!([[0, "#a89070"], [0.5, "#d4c4a8"], [1, "#f0e6d2"]]);
+    s.execute("gradient.fill.set", json!({"stops": stops, "preset": "Sand_02", "presetPath": path})).unwrap();
+    assert_eq!(s.execute("gradient.fill.nextPreset", json!({})).unwrap(), json!({"unchanged": true}), "a layer set to the appended copy");
+
+    // A path that names no group of the preset is refused, and one with the original group reaches the original copy.
+    assert!(s.execute("gradient.presets.select", json!({"preset": "Sand_02", "presetPath": ["No such group", "Sand_02"]})).is_err());
+    s.execute("gradient.presets.select", json!({"preset": "Sand_02", "presetPath": ["Neutrals", "Sand_02"], "applyToLayer": false})).unwrap();
+    drawn(&mut s);
+    assert_eq!(step(&mut s), order(&s)[order(&s).iter().position(|n| n == "Sand_02").unwrap() + 1], "the original copy goes on into the appended library");
+}
+
+/// #32956: a command that takes the current gradient (no `preset`, no `stops`) keeps the row the tool's gradient was
+/// selected from, for the layer it makes or changes and for the tool. (Explicit stops have no row, and the step finds
+/// them by their stops.)
+#[test]
+fn next_preset_continues_from_the_tool_row_for_a_command_that_uses_the_current_gradient() {
+    let legacy = || {
+        let mut s = session();
+        s.execute("gradient.presets.appendLegacy", json!({})).unwrap();
+        s.execute("gradient.presets.select", json!({"preset": "Black, White", "presetPath": legacy_black_white(), "applyToLayer": false})).unwrap();
+        s
+    };
+    // Apply makes a layer.
+    let mut s = legacy();
+    s.execute("gradient.presets.apply", json!({})).unwrap();
+    assert_eq!(step(&mut s), "Spectrum", "a layer applied with the current gradient");
+
+    // Select changes the active Gradient Fill layer, and the tool keeps its row for the next layer.
+    let mut s = legacy();
+    s.execute("gradient.fill.create", json!({"gradient": "Sand_02", "from": [6, 24], "to": [58, 24]})).unwrap();
+    s.execute("gradient.presets.select", json!({})).unwrap();
+    assert_eq!(step(&mut s), "Spectrum", "a layer changed to the current gradient");
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    assert_eq!(step(&mut s), "Spectrum", "the tool kept its row");
+}
+
+/// #32956: an explicit transparency makes the layer a gradient of its own, which is no preset of the library: the step
+/// starts from the layer's stops, falling back to the tool's gradient. A transparency that leaves the ramp as it is
+/// keeps the preset.
+#[test]
+fn next_preset_does_not_take_a_layer_with_its_own_transparency_for_the_named_preset() {
+    let mut s = session();
+    let order = order(&s);
+    let last = order.last().unwrap().clone();
+    let draw = |s: &mut Session, transparency: serde_json::Value| {
+        s.execute("gradient.fill.create", json!({"gradient": last, "transparency": transparency, "from": [6, 24], "to": [58, 24]})).unwrap();
+    };
+    draw(&mut s, json!([[0, 100], [1, 37]]));
+    assert_eq!(step(&mut s), order[1], "a changed ramp steps from the tool's gradient, not from the last preset");
+
+    let mut s = session();
+    draw(&mut s, json!([[0, 100], [1, 100]]));
+    assert_eq!(s.execute("gradient.fill.nextPreset", json!({})).unwrap(), json!({"unchanged": true}), "an opaque override leaves the preset as it was");
+}
