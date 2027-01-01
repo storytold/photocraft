@@ -17,7 +17,8 @@ use craft::ui::dialog::StandardPrompt;
 use photocraft_engine::analysis_cmds::REMOVED_COLUMNS_PREF;
 
 const RECORD: &str = "image.analysis.recordMeasurements";
-const TRASH: &str = "Delete selected measurements";
+/// The trash button's name while columns are selected.
+const TRASH: &str = "Delete selected columns";
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// An app with two selection rows, the first selected. Its columns: Label, Area, Perimeter, Circularity, Height, and

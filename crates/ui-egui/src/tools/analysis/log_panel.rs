@@ -469,7 +469,9 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let selected = app.ui.analysis.log_selected.items.clone();
         let picked_columns = view(ui.ctx()).columns;
         let enabled = !selected.is_empty() || !picked_columns.is_empty();
-        if IconButton::new(IconId::new("trash")).label(Label::from(tl!("Delete selected measurements"))).enabled(enabled).show(ui).clicked() {
+        // Named for what it deletes now.
+        let trash = if picked_columns.is_empty() { tl!("Delete selected measurements") } else { tl!("Delete selected columns") };
+        if IconButton::new(IconId::new("trash")).label(Label::from(trash)).enabled(enabled).show(ui).clicked() {
             // With columns selected by their header, it deletes those; a row click clears them.
             if picked_columns.is_empty() {
                 super::ask_delete_measurements(app, selected);
