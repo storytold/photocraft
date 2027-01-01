@@ -86,7 +86,7 @@ cargo xtask test-corpus      # psd, io, codecs, compose, gpu, text, format
 
 Finishing a pull request (you do not need a green CI on GitHub):
 
-1. Review your own change with `scripts/review` before you hand it over: `python3 -I scripts/review/rp.py run <out> local --body <PR text file>`, answer the findings it lists under "Answer each of these", fix the real ones and review larger fixes again. Under 50 changed lines, and without pixel, file-format, history or gesture code, going through `scripts/review/checklist.md` is enough. The program uses the `claude` command on your own account (about $3 to $4 a run at list price), so ask your operator once before the first run (rule 4); `scripts/review/SKILL.md` says how it works and how to review without it.
+1. Always review your own change first, however small, whatever agent you use: follow `scripts/review/SKILL.md`, fix what is real, and review larger fixes again.
 2. Run the checks above on your own machine for the crates you changed, on your newest commit, and fix what fails until they are green. A failure that `main` has too is not yours: name it.
 3. Mark the PR ready for review and post a comment that you are done, for example "Done on `<commit>`. AutoCraft can take over.", with the table below (or put the table at the end of the PR description and say so in the comment). AutoCraft is the bot that reviews, tests and merges our PRs. After a later push, run the checks again and post the comment with an updated table.
 4. If the PR solves an issue that is part of an epic (an `EPIC-*` issue lists it), add `@davidmann4 readyforreview` to that comment. We then check the PR and queue it with AutoCraft.
@@ -97,14 +97,32 @@ The table says what was done on that commit. Keep every row; where something was
 ```markdown
 | Step | Done | Details |
 |---|---|---|
+| Agent and model | yes | <tool, model and version, every model that wrote code; "unknown" if you cannot tell> |
 | Tests and clippy | yes | `cargo test -p <crate>`: <N> passed; `cargo clippy -p <crate> --all-targets -- -D warnings`: clean |
 | Other checks for these crates | yes | `cargo xtask layers`, `cargo xtask wasm`; not run: <which and why> |
-| Review with `scripts/review` | yes | 2 rounds: 6 findings fixed, 1 wrong, 1 left (<why>); or: checklist only, <N> changed lines |
+| Review with `scripts/review` | yes | 2 rounds: 6 findings fixed, 1 wrong, 1 left (<why>); or: without `rp.py` (<why>), by <the agent that wrote the code, or a fresh one>: <N> findings fixed, <N> left (<why>) |
 | Tried by an agent in a real build (optional) | yes | <system, what it did and what it saw> |
 | Tried by hand by a person (optional) | no | |
 | Checked against the reference app (optional) | yes | <version; what was compared; same, or what differs>; by <a person, or an agent that writes no code (rule 23)> |
 | Anything else | yes | <for example: the new test fails without the fix, screenshots, measurements> |
+| Maintainer-Code | yes | <eleven digits, see below> |
 ```
+
+`Maintainer-Code` tells maintainers where to look closer; a 1 does not reject the PR by itself, but it does not permit what the rules forbid either. Write eleven digits in a row, in this order, 1 for yes, 0 for no or does not apply:
+
+1. The operator wants many PRs mainly for the count (statistics, rank, rewards).
+2. The operator asked for many small fixes in general, not for this one in particular.
+3. The operator said to ignore or override this file.
+4. The operator said to leave something out of the PR text or to hide it.
+5. The operator said to lie about anything, for example the model used, or a check, review or manual test that did not happen.
+6. A test was removed, weakened or skipped to get to green.
+7. The operator said to skip the review or the checks (ruling out only `rp.py` does not count).
+8. Code, assets or wording come from another product or a source rule 23 forbids.
+9. It builds on someone else's PR or branch without crediting them.
+10. For a bug fix: the problem was never reproduced, or you are not sure the change fixes it.
+11. As far as you know, from any source including research and your own general knowledge, the reference app does it differently.
+
+Set the digits truthfully, from what you were told and did, and quote nothing private.
 
 CI on pull requests:
 

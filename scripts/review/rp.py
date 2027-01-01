@@ -1487,8 +1487,7 @@ def write_result(ch, out, rules, res, found, cost):
     data = {"title": ch.src.meta["title"], "head": ch.src.head, "merge_base": ch.src.meta["merge_base"], "unread": ch.unread + ch.partly, "rules": rules, "broken_rules": ch.broken, "raw": found, "results": res, "calls": cost, "total": total}
     with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1, ensure_ascii=False)
-    md = [f"# {data['title']}\n\nReviewed: {data['head']}. Result {result_key(data)}. Tokens: {total['write']:,} written, {total['read']:,} from cache, {total['out']:,} out; "
-          f"list price ${total['cost']:.2f}.\n"]
+    md = [f"# {data['title']}\n\nReviewed: {data['head']}. Result {result_key(data)}. Tokens: {total['write']:,} written, {total['read']:,} from cache, {total['out']:,} out.\n"]
     if data["unread"]:
         md.append("**Not reviewed, too large or not readable** (read these yourself, or split the change): " + ", ".join(data["unread"]) + "\n")
     if ch.broken:
@@ -1521,7 +1520,7 @@ def main():
         s.reconfigure(encoding="utf-8", errors="replace")
     a = sys.argv[1:]
     if len(a) > 1 and a[0] == "run" and not CLAUDE:
-        sys.exit("`run` asks the model through the `claude` command line tool, which is not on PATH (on Windows: claude.exe, the native install): see `Without the claude command` in SKILL.md")
+        sys.exit("`run` asks the model through the `claude` command line tool, which is not on PATH (on Windows: claude.exe, the native install): see `With another agent` in SKILL.md")
     if len(a) < 2 or a[0] not in ("run", "check", "pack", "answer", "ready"):
         sys.stderr.write(__doc__)
         sys.exit(1)
