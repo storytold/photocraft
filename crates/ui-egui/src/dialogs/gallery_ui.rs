@@ -586,9 +586,16 @@ fn open_on(
 ) -> Result<(), String> {
     let st = app.session.active().ok_or("no document")?;
     let canvas = st.doc.bounds();
-    // OK frames the filters by the selection's content bounds when it is not empty (a smart filter
-    // being edited re-renders by the canvas).
-    let frame = st.doc.selection.as_ref().map(Surface::content_bounds).filter(|b| !b.is_empty() && smart_filter.is_none()).unwrap_or(canvas);
+    // OK frames the filters by the selection's content bounds when it is not empty, except where the
+    // engine re-renders from a Smart Object's source: a smart filter being edited, or one added to a
+    // Smart Object whose source can be read (the selection becomes its filter mask) use the canvas.
+    // A Smart Object without a readable source is filtered on its cache by the selection's bounds.
+    let by_canvas = smart_filter.is_some()
+        || matches!(
+            st.doc.layer(layer).map(|l| &l.content),
+            Some(LayerContent::Smart(sm)) if photocraft_engine::smart_cmds::source_bytes(&st.doc.metadata, &sm.source).is_some()
+        );
+    let frame = st.doc.selection.as_ref().map(Surface::content_bounds).filter(|b| !b.is_empty() && !by_canvas).unwrap_or(canvas);
     let document = st.doc.id;
     let layer_name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
     let mut session = FilterGallerySession::new(GalleryFilter::ColoredPencil.key(), &PcCatalog);

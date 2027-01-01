@@ -179,6 +179,28 @@ fn preview_frames_the_filter_by_the_selection_as_ok_does() {
     assert_eq!(source.frame, source.canvas);
 }
 
+/// A filter added to a Smart Object is rendered from its source by the canvas, whatever the
+/// selection (which becomes the filter mask): the preview is framed by the canvas too.
+#[test]
+fn preview_of_a_smart_object_is_framed_by_the_canvas_as_ok_is() {
+    let mut app = app();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 13, "y": 11, "width": 60, "height": 40})).unwrap();
+    open(&mut app).unwrap();
+    ui(&mut app, json!({"filter": "halftonePattern"})).unwrap();
+    let source = source_of(&app);
+    assert_eq!(source.frame, source.canvas);
+    let layer = app.gallery.as_ref().unwrap().layer;
+    let params = source.command_params(&effects_of(&app));
+    let selection = Rect::new(13, 11, 73, 51);
+    let preview = preview_pixels(&source.src, source.bounds(), &params, source.canvas, 1, &Interrupt::NONE).unwrap();
+    let result = applied(&app, layer, &params);
+    let worst = |a: &Surface, b: &Surface| a.read_region(selection).iter().zip(&b.read_region(selection)).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+    assert!(worst(&preview, &result) < 1.5 / 255.0, "OK puts the dots where the preview does");
+    let by_selection = preview_pixels(&source.src, Bounds { canvas: source.canvas, frame: selection }, &params, source.canvas, 1, &Interrupt::NONE).unwrap();
+    assert!(worst(&by_selection, &result) > 1.5 / 255.0, "a selection-framed preview would put them elsewhere");
+}
+
 #[test]
 fn gallery_on_a_transparent_layer_shows_fixed_filter_samples() {
     let mut empty = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
