@@ -60,7 +60,8 @@ fn limits_need_a_permissions_password() {
         assert!(bad(p).contains("need a `pdfPermissionsPassword`"), "{key}");
     }
     // A limit spelled out at its documented default limits nothing.
-    let defaults = json!({"pdfOpenPassword": "a", "pdfPrinting": "none", "pdfChanges": "none", "pdfCopy": false, "pdfScreenReaders": false, "pdfPlainMetadata": false});
+    let defaults =
+        json!({"pdfOpenPassword": "a", "pdfPrinting": "none", "pdfChanges": "none", "pdfCopy": false, "pdfScreenReaders": false, "pdfPlainMetadata": false});
     assert!(pdf_security_params(&defaults, "x").unwrap().is_some());
 }
 
@@ -210,7 +211,10 @@ fn batch_and_layers_to_files_refuse_the_keys() {
     let e = s.execute("file.export.layersToFiles", json!({"dir": out, "format": "pdf", "pdfOpenPassword": "hunter2"})).expect_err("refused").to_string();
     assert!(!e.contains("hunter2"), "{e}");
     let e = s
-        .execute("file.automate.batch", json!({"source": "open", "steps": [], "destination": "folder", "output": out, "format": "pdf", "pdfOpenPassword": "hunter2"}))
+        .execute(
+            "file.automate.batch",
+            json!({"source": "open", "steps": [], "destination": "folder", "output": out, "format": "pdf", "pdfOpenPassword": "hunter2"}),
+        )
         .expect_err("refused")
         .to_string();
     assert!(e.contains("PDF passwords") && !e.contains("hunter2"), "{e}");

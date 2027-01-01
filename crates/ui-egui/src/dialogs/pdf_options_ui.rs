@@ -763,7 +763,9 @@ fn security_problem(work: &Work) -> Option<String> {
             PdfSecurityProblem::EmptyPermissionsPassword => tl!("Type a permissions password, or turn it off in Security."),
             PdfSecurityProblem::SamePasswords => tl!("The password to open the file and the permissions password must be different."),
             PdfSecurityProblem::PlainMetadataNeedsAes => tl!("Plain-text metadata needs 256-bit AES encryption."),
-            PdfSecurityProblem::Rc4DropsCharacters => tl!("128-bit RC4 can't keep every character of the password. Choose 256-bit AES, or a password of Latin letters, digits and signs."),
+            PdfSecurityProblem::Rc4DropsCharacters => {
+                tl!("128-bit RC4 can't keep every character of the password. Choose 256-bit AES, or a password of Latin letters, digits and signs.")
+            }
         }
         .to_string(),
     )
@@ -813,12 +815,36 @@ fn security(ui: &mut Ui, work: &mut Work, refused: bool) {
     group(ui, "document-open", tl!("Document Open"), |ui| {
         check(ui, "open-on", tl!("Ask for a password before the file opens"), plain || sec.open_on, &mut sec.open_on);
         let on = plain && sec.open_on;
-        password_rows(ui, "open-password", tl!("Document Open Password"), tl!("Re-type Document Open Password"), on, &mut sec.open, &mut sec.open_retype, refused);
+        password_rows(
+            ui,
+            "open-password",
+            tl!("Document Open Password"),
+            tl!("Re-type Document Open Password"),
+            on,
+            &mut sec.open,
+            &mut sec.open_retype,
+            refused,
+        );
     });
     group(ui, "permissions", tl!("Permissions"), |ui| {
-        check(ui, "permissions-on", tl!("Limit printing, changes and copying unless a password is given"), plain || sec.permissions_on, &mut sec.permissions_on);
+        check(
+            ui,
+            "permissions-on",
+            tl!("Limit printing, changes and copying unless a password is given"),
+            plain || sec.permissions_on,
+            &mut sec.permissions_on,
+        );
         let on = plain && sec.permissions_on;
-        password_rows(ui, "permissions-password", tl!("Permissions Password"), tl!("Re-type Permissions Password"), on, &mut sec.permissions, &mut sec.permissions_retype, refused);
+        password_rows(
+            ui,
+            "permissions-password",
+            tl!("Permissions Password"),
+            tl!("Re-type Permissions Password"),
+            on,
+            &mut sec.permissions,
+            &mut sec.permissions_retype,
+            refused,
+        );
         note(ui, tl!("Readers ask for this password before they allow what the limits below forbid."));
         let printing = [
             Entry::new(PdfPrinting::None, label(tl!("None"))),

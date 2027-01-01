@@ -122,11 +122,7 @@ fn limits_are_greyed_until_the_permissions_password_is_on() {
     let (mut h, _) = app("t.pdf");
     ask(&mut h);
     set(&mut h, "section", json!("security"));
-    let limits = [
-        "Allow copying the content",
-        "Allow screen readers to read the text",
-        "Leave the metadata unencrypted",
-    ];
+    let limits = ["Allow copying the content", "Allow screen readers to read the text", "Leave the metadata unencrypted"];
     for name in limits {
         assert!(disabled(&h, name), "{name} is greyed without a permissions password");
     }
