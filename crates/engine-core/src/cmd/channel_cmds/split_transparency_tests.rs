@@ -1,6 +1,7 @@
 //! #32104: Split Channels on a single non-Background layer writes white (1.0) for fully
-//! transparent pixels in the color documents, preserves unmasked unpremultiplied color pixels,
-//! and appends an active `<document>_<layer name> Transparency` grayscale document.
+//! transparent pixels in the color documents and preserves unmasked, unpremultiplied color pixels
+//! without layer effects. The active `<document>_<layer name> Transparency` grayscale document
+//! holds final coverage, including effects.
 
 use std::sync::Arc;
 
@@ -66,6 +67,20 @@ fn single_layer_partial_alpha_splits_unpremultiplied_color_white_empty_and_activ
         assert_eq!(d.doc.mode, ColorMode::Grayscale);
         assert_eq!(d.history.entries(), ["Split Channels"]);
     }
+}
+
+#[test]
+fn drop_shadow_affects_transparency_without_coloring_empty_pixels() {
+    let mut s = half_painted_layer0(255);
+    s.execute("layer.layerStyle.dropShadow", json!({"useGlobalLight": false, "angle": 180, "distance": 4, "size": 0, "opacity": 75, "color": "#000000"}))
+        .unwrap();
+    s.execute("channel.split", json!({})).unwrap();
+
+    // The shadow lands on the empty right half. Only Transparency should include it.
+    for c in 0..3 {
+        assert_eq!(gray_u8(&s, c, 6, 1), 255, "color channel {c} at the shadow");
+    }
+    assert!(gray_u8(&s, 3, 6, 1) > 0, "expected shadow coverage in Transparency");
 }
 
 #[test]

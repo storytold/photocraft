@@ -142,7 +142,7 @@ fn render_split_pixels(doc: &Document, mode: ColorMode, white_transparent: bool,
     Ok((px, n, alpha))
 }
 
-/// Render `doc`'s final coverage (alpha) plane, including layer opacity and masks,
+/// Render `doc`'s final coverage (alpha) plane, including layer opacity, masks, and effects,
 /// accounting for `retained_bytes_per_px` already held by the caller.
 fn render_alpha_plane(doc: &Document, mode: ColorMode, retained_bytes_per_px: u64) -> Result<Vec<f32>> {
     let area = doc.bounds();
@@ -189,13 +189,14 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
             (px, n, Some((layer.name.as_str(), vec![0.0; npx])))
         }
         Some(layer) => {
-            // Color documents hold the layer's own unmasked, unpremultiplied pixels (with white
-            // where the layer's own alpha is zero), while the Transparency document holds final
-            // coverage including opacity and masks (#32104).
+            // Color documents hold the layer's own unmasked, unpremultiplied pixels without
+            // effects, with white where the layer's own alpha is zero. The Transparency document
+            // holds final coverage including opacity, masks, and effects (#32104).
             let unmasked_differs = layer.mask.as_ref().is_some_and(|m| m.enabled)
                 || layer.vector_mask.as_ref().is_some_and(|m| m.enabled)
                 || layer.opacity < 1.0
-                || layer.fill_opacity < 1.0;
+                || layer.fill_opacity < 1.0
+                || photocraft_compose::effects::has_effects(layer);
             if unmasked_differs {
                 let retained = (doc.pixel_format().channels() as u64).saturating_mul(4);
                 let peak = if mode == ColorMode::Cmyk { 40u64 } else { 20u64 }.saturating_add(retained);
@@ -206,6 +207,7 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
                     l.vector_mask = None;
                     l.opacity = 1.0;
                     l.fill_opacity = 1.0;
+                    l.effects.enabled = false;
                 }
                 let (px, n, _) = render_split_pixels(&color_doc, mode, true, false)?;
                 let alpha = render_alpha_plane(&doc, mode, (n as u64).saturating_mul(4))?;
