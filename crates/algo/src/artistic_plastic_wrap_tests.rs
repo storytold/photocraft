@@ -72,6 +72,21 @@ fn smoothness_keeps_a_faint_edge_lit_in_grayscale() {
 }
 
 #[test]
+fn smoothness_keeps_a_small_faint_patch_lit_in_grayscale() {
+    let area = Rect::new(0, 0, 512, 512);
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    s.fill_rect(area, &[80.0 / 255.0]);
+    s.fill_rect(Rect::new(253, 253, 260, 260), &[100.0 / 255.0]);
+    let input = s.read_region(area);
+    let lit = |p: &[f32]| p.iter().zip(&input).filter(|(o, i)| **o > **i + 0.003).count();
+    let narrow = lit(&wrap(&s, area, 15.0, 9.0, 1.0, 512));
+    assert!(narrow > 0);
+    for smooth in [7.0, 15.0] {
+        assert!(lit(&wrap(&s, area, 15.0, 9.0, smooth, 512)) > 0, "{smooth}");
+    }
+}
+
+#[test]
 fn separate_reflections_soften_fine_checks_most_at_intermediate_detail() {
     let area = Rect::new(0, 0, 96, 96);
     let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));

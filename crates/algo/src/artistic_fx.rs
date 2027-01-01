@@ -1009,9 +1009,10 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
 
                 // Let the rim take over from the broad sheen on a slope.
                 let slope = (gx[i] * gx[i] + gy[i] * gy[i]).sqrt();
-                // A wider blur lowers the same edge's peak in proportion, so compare the
-                // blurred strength scaled back to the narrowest blur's width.
-                let spread = smoothstep(0.0006, 0.005, edges[i] * broaden) * (1.0 - 0.75 * smoothstep(0.002, 0.004, slope));
+                // A wider blur lowers the peak of a long edge in proportion to its width and
+                // of a small patch, whose strength spreads over both axes, with the square of
+                // it. Compare the blurred strength scaled back to the narrowest blur's width.
+                let spread = smoothstep(0.0006, 0.005, edges[i] * broaden * broaden) * (1.0 - 0.75 * smoothstep(0.002, 0.004, slope));
                 let dense = smoothstep(0.025, 0.12, edges[i]);
                 let weight = spread * (1.0 - dense) + reflection * dense;
                 let [r, g, b] = *p;
