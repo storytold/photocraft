@@ -129,6 +129,18 @@ fn the_command_takes_a_layer_as_the_row_drop_does() {
     assert!(layer(&s, fill).clipped);
 }
 
+/// A Gray swatch keeps its level in a Grayscale document instead of a round trip through RGB.
+#[test]
+fn a_gray_swatch_keeps_its_level_in_a_grayscale_fill() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 30, "mode": "grayscale", "background": "white"})).unwrap();
+    s.execute("swatches.add", json!({"name": "Ink", "color": {"model": "gray", "values": [30]}})).unwrap();
+    let fill = made(&s.execute("swatches.apply", json!({"swatch": "Ink", "at": [5, 5]})).unwrap());
+    let color = solid(layer(&s, fill)).unwrap();
+    assert_eq!(color.mode, ColorMode::Grayscale);
+    assert!((color.c[0] - 0.7).abs() < 1e-6, "{:?}", color.c);
+}
+
 /// The type drop's History state targets the type layer, as the other drops' states target theirs: Undo makes the
 /// layer active before the drop active again, Redo the type layer.
 #[test]
@@ -171,8 +183,11 @@ fn a_drop_outside_the_canvas_or_on_an_unmeasured_target_changes_nothing() {
     let unchanged = |s: &mut Session, params: Value| {
         let before = s.active().unwrap().doc.clone();
         let steps = past(s);
+        let journaled = s.journal.len();
         let reply = s.execute("swatches.apply", params.clone()).unwrap();
         assert_eq!(reply["layer"], Value::Null, "{params}");
+        assert!(reply["reason"].as_str().is_some_and(|why| !why.is_empty()), "{params}: the reply says why");
+        assert_eq!(s.journal.len(), journaled, "{params}: an action records no step that would colour a layer on replay");
         assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before), "{params}");
         assert_eq!((past(s), active(s)), (steps, background), "{params}");
         assert_eq!(s.tools.foreground, [0.0, 1.0, 0.0, 1.0], "{params}: the foreground stays");
@@ -188,6 +203,24 @@ fn a_drop_outside_the_canvas_or_on_an_unmeasured_target_changes_nothing() {
     s.execute("layer.select", json!({"layer": background.0})).unwrap();
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 5, "height": 5})).unwrap();
     unchanged(&mut s, json!({"swatch": "Blue", "at": [100, 100]}));
+    // Nor were Quick Mask or a targeted mask.
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    // Quick Mask has its own colour pair, so the foreground is checked against the one it shows.
+    let (steps, foreground) = (past(&s), s.tools.foreground);
+    let reply = s.execute("swatches.apply", json!({"swatch": "Blue", "at": [100, 100]})).unwrap();
+    assert_eq!((reply["layer"].clone(), past(&s), s.tools.foreground), (Value::Null, steps, foreground), "Quick Mask");
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert!(s.active().unwrap().doc.selection.is_none(), "Quick Mask held no selection");
+    // A pixel layer in a group with Lock All: the new fill layer would go into the locked group.
+    let inner = corner(&mut s);
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    assert_ne!(active(&s), inner, "the group is active");
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert!(doc.effective_locks(inner).all && !doc.layer(inner).unwrap().locks.all, "locked by its group alone");
+    s.execute("layer.select", json!({"layer": background.0})).unwrap();
+    unchanged(&mut s, json!({"swatch": "Blue", "layer": inner.0}));
 }
 
 /// A drop leaves a floating selection floating: a drop with a selection changes nothing.
@@ -201,7 +234,7 @@ fn a_drop_leaves_a_floating_selection_floating() {
     assert_eq!(s.execute("swatches.apply", json!({"swatch": "RGB Red", "at": [5, 100]})).unwrap()["layer"], Value::Null);
     assert!(s.execute("swatches.apply", json!({"swatch": "RGB Red", "at": [1]})).is_err());
     let st = s.active().unwrap();
-    assert!(st.floating.is_some(), "the piece was placed");
+    assert!(st.floating.is_some(), "the piece still floats");
     assert_eq!(st.history.past_len(), steps);
 }
 

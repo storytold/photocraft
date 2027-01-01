@@ -2709,6 +2709,11 @@ impl Session {
         if crate::smart_cmds::clear_does_nothing(self, id, &params) && before.kept(self) {
             return;
         }
+        // A swatch drop that changed nothing (outside the canvas, on a layer that takes no swatch) would colour a layer
+        // of another document on replay (#32157).
+        if id == crate::swatch_cmds::APPLY && before.kept(self) {
+            return;
+        }
         crate::filters::note_run(self, id, &params);
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
             self.journal.truncate(from);
