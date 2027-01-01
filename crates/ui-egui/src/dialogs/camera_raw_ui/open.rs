@@ -141,8 +141,8 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     if let Some((params, original)) = kept {
         return open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: Some(original), auto_tone: false });
     }
-    // The file's sidecar (`IMG_0001.xmp` beside it) fills the dialog, as Camera Raw's does; the
-    // status bar names what it could not apply.
+    // Stored settings fill the dialog. The status bar names settings it could not apply.
+    let mut unsupported_notice = None;
     let (params, auto_tone) = if let Some((loaded, report, file)) = read_configured_sidecar(app, raw.document, raw.path.as_deref(), &raw.name) {
         raw.crop = report.crop;
         // A filmstrip raw keeps the marks its queueing read (`queue_open_dialog`): its tile shows
@@ -152,15 +152,22 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
             raw.read_marks = report.marks.clone();
         }
         raw.original_from_sidecar = true;
-        app.ui.status = super::sidecar::unsupported_settings_notice(&file, &report.ignored)
-            .unwrap_or_else(|| crate::i18n::fmt(tl!("Settings from {name}"), &[("name", &file)]));
+        unsupported_notice = super::sidecar::unsupported_settings_notice(&file, &report.ignored);
+        app.ui.status = unsupported_notice.clone().unwrap_or_else(|| crate::i18n::fmt(tl!("Settings from {name}"), &[("name", &file)]));
         app.ui.status_error = false;
         (loaded, false)
     } else {
         raw.crop = None;
         default_adjustments(app, raw.document, &raw.name)
     };
-    open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: None, auto_tone })
+    let document = raw.document;
+    open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: None, auto_tone })?;
+    if let Some(notice) = unsupported_notice
+        && let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == document)
+    {
+        held.reported_notice = Some(notice);
+    }
+    Ok(())
 }
 
 /// Gives `raw` its preview curve and, when the open's decode is still kept, that decode for Open's re-develop. This

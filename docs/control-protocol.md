@@ -793,15 +793,17 @@ keeps the dialog open for correction. Nothing else writes document history.
 
 With **Always use sidecar XMP files** in Preferences › RAW Defaults › Sidecars, a raw file opened
 from a path reads its sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`) and Open or Done writes changed
-settings back. **Ignore sidecar XMP files** skips those reads and writes. Older settings with
-`rawDefaults.writeXmpSidecars` off select Ignore. PhotoCraft cannot write embedded DNG XMP, and
+settings back. When no adjacent sidecar is available, a DNG can supply its own develop settings,
+including for a pathless drop. An unreadable or invalid adjacent sidecar falls back to RAW Defaults.
+**Ignore sidecar XMP files** skips sidecar reads and writes and embedded develop settings. Older
+settings with `rawDefaults.writeXmpSidecars` off select Ignore. PhotoCraft cannot write embedded DNG XMP, and
 does not write a sidecar beside a DNG, over another application's sidecar, or for a control or
 MCP request.
 Open also applies the other Camera Raw Defaults (Sharpen For as part of the Camera Raw step, then
 colour space, bit depth and Open as Smart Object, so the step works on the pixels the dialog
 previewed; Apply auto tone fills the dialog), reported as `defaults` in the commit's reply; the
-resolution is set when the file opens. With "Open in Camera Raw" off the sidecar and the defaults
-apply without the dialog. A sidecar's crop (`crs:HasCrop="True"` with `CropTop` / `CropLeft` /
+resolution is set when the file opens. With "Open in Camera Raw" off the settings and the defaults
+apply without the dialog. A stored crop (`crs:HasCrop="True"` with `CropTop` / `CropLeft` /
 `CropBottom` / `CropRight`, fractions of the raw as stored, before its Orientation) crops the
 document as Open re-develops it, before the Camera Raw step; the dialog previews the whole frame.
 A straightened crop (`CropAngle` not 0) is named as not supported and not applied.

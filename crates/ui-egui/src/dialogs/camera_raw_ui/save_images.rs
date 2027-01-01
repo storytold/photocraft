@@ -13,7 +13,6 @@ use photocraft_engine::jobs::{JobCtx, JobEvent, JobId, JobOutcome, Started};
 
 use super::filmstrip::{resume_settings, tile_sidecar_start};
 use super::open::document_index;
-use super::sidecar::read_configured_sidecar;
 use super::{PhotocraftApp, RawOpen, Value, from_framework, hosted, hosted_mut, json, workspace_demosaic};
 
 /// A Save Images job that is running.
@@ -100,36 +99,27 @@ fn inputs_with_notices(app: &PhotocraftApp, raws: &[usize]) -> (Vec<RawSaveInput
             // The shown raw as the session has it: its crop is the one Open applies, which a sidecar read when it was
             // first shown may have set after the shelf copy was made.
             let mut raw = if shown { session_raw.clone() } else { held.clone() };
-            // The shown raw and a raw shown before (its settings kept) have their crop resolved already.
             let shelf_held = app.raw_shelf.iter().find(|held| held.raw.document == raw.document);
-            let retained = shown || shelf_held.is_some_and(|held| held.kept.is_some());
-            let notice_reported = shelf_held.is_some_and(|held| held.notice_reported);
+            let reported_notice = shelf_held.and_then(|held| held.reported_notice.as_ref());
             let kept = shelf_held.and_then(|held| held.kept.clone());
             let mut unsupported_notice = if shown { None } else { shelf_held.and_then(|held| held.pending_notice.clone()) };
             let (settings, original) = match (workspace.item_settings(*index).cloned(), kept) {
                 (Some(settings), Some((_, original))) => (settings, original),
-                (Some(settings), None) => {
-                    // Under Ignore a new read finds no sidecar: a never-shown raw starts from the sidecar settings its
-                    // tile was loaded with, as an edit synced onto it does.
-                    let original = if shown {
-                        app.raw.as_ref().map(|s| s.original.clone())
-                    } else if let Some(came) = tile_sidecar_start(app, *index) {
-                        raw.original_from_sidecar = true;
-                        Some(came)
-                    } else {
-                        let (_, orig, notice) = super::filmstrip::first_settings_with_notice(app, &mut raw);
-                        unsupported_notice = notice;
-                        orig
-                    };
-                    let original = original.unwrap_or_else(|| settings.clone());
+                (Some(settings), None) if shown => {
+                    let original = app.raw.as_ref().map_or_else(|| settings.clone(), |session| session.original.clone());
                     (settings, original)
                 }
                 (None, Some(kept)) => kept,
-                (None, None) => {
-                    let (settings, original, notice) = super::filmstrip::first_settings_with_notice(app, &mut raw);
-                    unsupported_notice = notice;
-                    let original = original.unwrap_or_else(|| settings.clone());
-                    (settings, original)
+                (settings, None) => {
+                    if let (Some(settings), Some(came)) = (settings, tile_sidecar_start(app, *index)) {
+                        raw.original_from_sidecar = true;
+                        (settings, came)
+                    } else {
+                        let (settings, original, notice) = super::filmstrip::first_settings_with_notice(app, &mut raw);
+                        unsupported_notice = notice;
+                        let original = original.unwrap_or_else(|| settings.clone());
+                        (settings, original)
+                    }
                 }
             };
             // Under Ignore XMP Sidecars the sidecar's edits move onto the defaults, as Open moves them.
@@ -139,32 +129,10 @@ fn inputs_with_notices(app: &PhotocraftApp, raws: &[usize]) -> (Vec<RawSaveInput
             } else {
                 workspace.filmstrip().get(*index).and_then(|tile| tile.demosaic).map_or(raw.demosaic, from_framework)
             };
-            // The sidecar's crop as Open applies it: none with Ignore XMP Sidecars on. A raw whose settings the dialog
-            // already holds keeps the crop it was read with, as Open does; one never read yet is read now, with its
-            // crop, as `first_settings` reads it for Open.
-            let crop = if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
-                None
-            } else if retained {
-                raw.crop
-            } else {
-                let fallback = if raw.crop.is_none() || unsupported_notice.is_none() {
-                    read_configured_sidecar(app, raw.document, raw.path.as_deref(), &raw.name)
-                } else {
-                    None
-                };
-                if let Some((_, report, file)) = fallback {
-                    if unsupported_notice.is_none() {
-                        unsupported_notice = super::sidecar::unsupported_settings_notice(&file, &report.ignored);
-                    }
-                    raw.crop.or(report.crop)
-                } else {
-                    raw.crop
-                }
-            };
+            let crop = if app.session.prefs().raw_defaults.ignore_xmp_sidecars { None } else { raw.crop };
             if !shown
-                && !notice_reported
                 && !app.session.prefs().raw_defaults.ignore_xmp_sidecars
-                && let Some(notice) = unsupported_notice
+                && let Some(notice) = unsupported_notice.filter(|notice| Some(notice) != reported_notice)
             {
                 notices.push((raw.document, notice));
             }
@@ -194,7 +162,7 @@ pub(super) fn start(app: &mut PhotocraftApp, raws: &[usize], options: SaveImages
     for (doc_id, notice) in unsupported_notices {
         if let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == doc_id) {
             held.pending_notice = None;
-            held.notice_reported = true;
+            held.reported_notice = Some(notice.clone());
         }
         crate::notices::post(app, notice, Vec::new(), craft::theme::variant::Tone::Warn, None);
     }

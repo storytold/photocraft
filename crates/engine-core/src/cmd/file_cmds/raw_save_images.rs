@@ -35,18 +35,20 @@ pub struct RawSaveInput {
     pub bytes: Option<Arc<Vec<u8>>>,
     /// Its RAW Develop settings.
     pub settings: CameraRaw,
+    /// Whether a path-only command input should read settings from the source DNG.
+    use_stored_settings: bool,
     /// Its demosaic.
     pub demosaic: Demosaic,
     /// The rendering used to open the raw in RAW Develop.
     pub camera_matching: bool,
-    /// Its sidecar's crop, which the develop applies as Open does.
+    /// Its resolved crop, which the develop applies as Open does.
     pub crop: Option<photocraft_io::camera_raw_xmp::Crop>,
 }
 
 impl RawSaveInput {
     /// The raw named `name` at `path`, developed with `settings` and `demosaic`.
     pub fn new(name: impl Into<String>, path: Option<String>, settings: CameraRaw, demosaic: Demosaic) -> Self {
-        RawSaveInput { name: name.into(), path, bytes: None, settings, demosaic, camera_matching: false, crop: None }
+        RawSaveInput { name: name.into(), path, bytes: None, settings, use_stored_settings: false, demosaic, camera_matching: false, crop: None }
     }
 
     /// The raw's bytes, so it is not read again.
@@ -56,7 +58,7 @@ impl RawSaveInput {
         self
     }
 
-    /// The sidecar's crop.
+    /// The crop resolved in RAW Develop.
     #[must_use]
     pub fn crop(mut self, crop: Option<photocraft_io::camera_raw_xmp::Crop>) -> Self {
         self.crop = crop;
@@ -189,8 +191,12 @@ fn sharpened(prefs: &Preferences, settings: &mut CameraRaw, options: &SaveImages
 }
 
 /// The developed raw `input`, converted, fitted and ready to encode, in a session of its own.
-fn develop(prefs: &Preferences, input: &RawSaveInput, bytes: &[u8], options: &SaveImagesOptions, ctx: &JobCtx) -> Result<Session> {
-    let s = &input.settings;
+fn develop(prefs: &Preferences, input: &RawSaveInput, bytes: &[u8], options: &SaveImagesOptions, ctx: &JobCtx) -> Result<(Session, Option<String>)> {
+    let stored = if input.use_stored_settings && !prefs.raw_defaults.ignore_xmp_sidecars { photocraft_io::raw::dng_stored_settings(bytes) } else { None };
+    let (s, crop, notice) = match &stored {
+        Some((settings, report)) => (settings, report.crop, super::raw_open::unsupported_settings_notice(&input.name, &report.ignored)),
+        None => (&input.settings, input.crop, None),
+    };
     let tuning = RawTuning {
         temperature: s.temperature,
         tint: s.tint,
@@ -201,7 +207,7 @@ fn develop(prefs: &Preferences, input: &RawSaveInput, bytes: &[u8], options: &Sa
         clarity: s.clarity,
         texture: s.texture,
         dehaze: s.dehaze,
-        crop: input.crop,
+        crop,
         camera_matching: input.camera_matching,
     };
     let (developed, white_balance) =
@@ -217,7 +223,7 @@ fn develop(prefs: &Preferences, input: &RawSaveInput, bytes: &[u8], options: &Sa
     }
     ctx.check()?;
     finish(&mut scratch, options)?;
-    Ok(scratch)
+    Ok((scratch, notice))
 }
 
 /// The developed photo in `scratch` fitted to the chosen size, then converted to the chosen colour space and depth.
@@ -388,7 +394,7 @@ fn save_one(
     ctx.check()?;
     // Each file's scratch pixels are checked on their own: an unreadable read fails this file, not the save.
     let generation = photocraft_raster::spill::read_error_generation();
-    let scratch = develop(prefs, input, &bytes, options, ctx)?;
+    let (scratch, settings_notice) = develop(prefs, input, &bytes, options, ctx)?;
     let mut naming = NameInput::new(input.name.clone());
     naming.folder = folder_name;
     naming.date = scratch.active().map(|state| capture_date(&state.doc)).unwrap_or_default();
@@ -400,11 +406,15 @@ fn save_one(
     // Past this point the file is written whole, or not at all.
     ctx.check()?;
     let (out, unconfirmed) = publish(&out, &bytes, &options.extension_text(), leftovers, ctx)?;
-    let note = match (note, unconfirmed) {
-        (Some(note), Some(more)) => Some(format!("{note}; {more}")),
-        (note, more) => note.or(more),
-    };
-    Ok((out, note))
+    let mut notes = [settings_notice, note, unconfirmed].into_iter().flatten();
+    let warning = notes.next().map(|mut first| {
+        for note in notes {
+            first.push_str("; ");
+            first.push_str(&note);
+        }
+        first
+    });
+    Ok((out, warning))
 }
 
 /// Saves `inputs` with `options`, one file after the other, reporting progress on `ctx`: `{files, errors: [{file,
@@ -460,6 +470,7 @@ fn bad(message: impl Into<String>) -> EngineError {
 }
 
 /// `file.rawSaveImages`: `{"files": [{"path", "settings"?, "demosaic"?}…], "options": {…}}`.
+/// An omitted or null `settings` uses the admitted DNG's stored settings and crop unless XMP is ignored.
 pub(super) fn raw_save_images(s: &mut Session, p: &Value) -> Result<Value> {
     let options: SaveImagesOptions = match p.get("options") {
         None | Some(Value::Null) => SaveImagesOptions::default(),
@@ -472,12 +483,15 @@ pub(super) fn raw_save_images(s: &mut Session, p: &Value) -> Result<Value> {
     let mut inputs = Vec::with_capacity(files.len());
     for file in files {
         let path = file.get("path").and_then(Value::as_str).filter(|path| !path.is_empty()).ok_or_else(|| bad("each file needs a path"))?;
-        let settings: CameraRaw = match file.get("settings") {
-            None | Some(Value::Null) => CameraRaw::default(),
+        let explicit = file.get("settings").filter(|value| !value.is_null());
+        let settings: CameraRaw = match explicit {
+            None => CameraRaw::default(),
             Some(value) => serde_json::from_value(value.clone()).map_err(|error| bad(format!("{path}: settings: {error}")))?,
         };
         settings.validate_changes(&CameraRaw::default()).map_err(|error| bad(format!("{path}: settings: {error}")))?;
-        inputs.push(RawSaveInput::new(file_name_of(path), Some(path.to_owned()), settings, demosaic_param(file.get("demosaic"))?));
+        let mut input = RawSaveInput::new(file_name_of(path), Some(path.to_owned()), settings, demosaic_param(file.get("demosaic"))?);
+        input.use_stored_settings = explicit.is_none();
+        inputs.push(input);
     }
     let prefs = s.prefs().clone();
     crate::jobs::run(s, "Save Images", false, move |ctx| Ok(save_raw_images(&prefs, &inputs, &options, ctx)), |_, report| Ok(report))

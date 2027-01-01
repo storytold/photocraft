@@ -12,26 +12,8 @@ type Prior = (CameraRaw, Option<photocraft_io::camera_raw_xmp::Crop>);
 /// Read only a bounded regular XMP file. No ambient sidecar reads are granted to gated sessions.
 #[cfg(not(target_arch = "wasm32"))]
 fn prior_settings(path: Option<&str>) -> Result<Option<Prior>> {
-    use std::io::Read;
     let Some(path) = path else { return Ok(None) };
-    let sidecar = match path.rsplit_once('.') {
-        Some((stem, ext)) if !ext.contains(['/', '\\']) => format!("{stem}.xmp"),
-        _ => format!("{path}.xmp"),
-    };
-    let meta = match std::fs::metadata(&sidecar) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(EngineError::Other(format!("{sidecar}: {error}"))),
-    };
-    let cap = photocraft_io::camera_raw_xmp::MAX_XMP_BYTES;
-    if !meta.is_file() || meta.len() > cap as u64 {
-        return Err(EngineError::Other(format!("{sidecar}: RAW settings must be a regular file of at most {cap} bytes")));
-    }
-    let file = std::fs::File::open(&sidecar).map_err(|error| EngineError::Other(format!("{sidecar}: {error}")))?;
-    let mut bytes = Vec::new();
-    file.take(cap as u64 + 1).read_to_end(&mut bytes).map_err(|error| EngineError::Other(format!("{sidecar}: {error}")))?;
-    let mut settings = CameraRaw::default();
-    let report = photocraft_io::camera_raw_xmp::load(&mut settings, &bytes).map_err(|error| EngineError::Other(format!("{sidecar}: {error}")))?;
+    let Some((sidecar, settings, report)) = load_adjacent_sidecar(path)? else { return Ok(None) };
     if !report.ignored.is_empty() {
         return Err(EngineError::Other(format!("{sidecar}: unsupported prior RAW settings: {}", report.ignored.join(", "))));
     }
@@ -212,35 +194,39 @@ struct PendingRawSettings {
     unsupported: Vec<String>,
 }
 
-/// Read an adjacent `.xmp` sidecar for a default folder run if present.
-/// Returns `Ok(None)` when no sidecar exists beside `path`, or `Err` when a present sidecar
-/// cannot be read or parsed (so it never silently falls back to embedded DNG settings).
+/// Load the adjacent sidecar from a single bounded regular-file handle. A rejected sidecar
+/// returns an error so callers only fall back to embedded settings for a missing sidecar.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_adjacent_sidecar(path: &str) -> Result<Option<PendingRawSettings>> {
-    use std::io::Read;
+fn load_adjacent_sidecar(path: &str) -> Result<Option<(String, CameraRaw, photocraft_io::camera_raw_xmp::LoadReport)>> {
+    use std::io::ErrorKind;
     let sidecar = match path.rsplit_once('.') {
         Some((stem, ext)) if !ext.contains(['/', '\\']) => format!("{stem}.xmp"),
         _ => format!("{path}.xmp"),
     };
-    let meta = match std::fs::metadata(&sidecar) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    let cap = photocraft_io::camera_raw_xmp::MAX_XMP_BYTES;
+    let bytes = match photocraft_format::read_file_limited(std::path::Path::new(&sidecar), cap as u64) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound && std::fs::symlink_metadata(&sidecar).is_err_and(|e| e.kind() == ErrorKind::NotFound) => {
+            return Ok(None);
+        }
+        Err(error) if matches!(error.kind(), ErrorKind::FileTooLarge | ErrorKind::InvalidInput) => {
+            return Err(EngineError::Other(format!("{sidecar}: RAW settings must be a regular file of at most {cap} bytes")));
+        }
         Err(error) => return Err(EngineError::Other(format!("{sidecar}: {error}"))),
     };
-    let cap = photocraft_io::camera_raw_xmp::MAX_XMP_BYTES;
-    if !meta.is_file() || meta.len() > cap as u64 {
-        return Err(EngineError::Other(format!("{sidecar}: RAW settings must be a regular file of at most {cap} bytes")));
-    }
-    let file = std::fs::File::open(&sidecar).map_err(|error| EngineError::Other(format!("{sidecar}: {error}")))?;
-    let mut bytes = Vec::new();
-    file.take(cap as u64 + 1).read_to_end(&mut bytes).map_err(|error| EngineError::Other(format!("{sidecar}: {error}")))?;
-    if bytes.len() > cap {
-        return Err(EngineError::Other(format!("{sidecar}: RAW settings must be a regular file of at most {cap} bytes")));
-    }
     let mut settings = CameraRaw::default();
     let report = photocraft_io::camera_raw_xmp::load(&mut settings, &bytes).map_err(|error| EngineError::Other(format!("{sidecar}: {error}")))?;
-    let source_name = super::paths::file_name(&sidecar);
-    Ok(Some(PendingRawSettings { source_name, settings, crop: report.crop, unsupported: report.ignored }))
+    Ok(Some((sidecar, settings, report)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_adjacent_sidecar(path: &str) -> Result<Option<PendingRawSettings>> {
+    Ok(load_adjacent_sidecar(path)?.map(|(sidecar, settings, report)| PendingRawSettings {
+        source_name: super::paths::file_name(&sidecar),
+        settings,
+        crop: report.crop,
+        unsupported: report.ignored,
+    }))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -342,13 +328,8 @@ fn apply_raw_settings_to_document(
     let demosaic = photocraft_io::raw::developed_demosaic(warnings).unwrap_or_else(|| defaults.demosaic.method());
     let tuning = sensor_tuning(&settings, demosaic, crop, warnings);
     develop_settings(name, bytes, document, warnings, &mut settings, &tuning).map_err(|error| crate::error::io_open_error(name, error))?;
-    let unsupported_notice = if !unsupported.is_empty() {
-        let notice = format!("Settings from {source_name}; {} not supported: {}", unsupported.len(), unsupported.join(", "));
-        warnings.push(notice.clone());
-        Some(notice)
-    } else {
-        None
-    };
+    let unsupported_notice = unsupported_settings_notice(&source_name, &unsupported);
+    warnings.extend(unsupported_notice.iter().cloned());
     if !settings.is_identity() {
         // Finish the RGB controls on the working-space import, before the caller's document
         // admission and profile policies. The scratch command only works on in-memory pixels.
@@ -360,6 +341,10 @@ fn apply_raw_settings_to_document(
         *document = std::sync::Arc::try_unwrap(developed).unwrap_or_else(|doc| (*doc).clone());
     }
     Ok(unsupported_notice)
+}
+
+pub(super) fn unsupported_settings_notice(name: &str, ignored: &[String]) -> Option<String> {
+    (!ignored.is_empty()).then(|| format!("Settings from {name}; {} not supported: {}", ignored.len(), ignored.join(", ")))
 }
 
 /// A saved installed RAW profile could not be used. Both open paths use the factory space.

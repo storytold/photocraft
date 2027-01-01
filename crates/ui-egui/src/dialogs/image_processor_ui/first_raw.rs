@@ -26,7 +26,7 @@ pub(crate) fn has_pending(app: &PhotocraftApp) -> bool {
     pending(app).is_some_and(|held| app.session.owns_image_processor_raw_preview(held.document))
 }
 
-/// Only this captured automation run's preview document skips implicit XMP. Another document of the
+/// Only this captured automation run's preview document skips adjacent sidecar reads. Another document of the
 /// same file, such as the user's own open of it, still reads and keeps its sidecar. Keep the real source
 /// path for titles, sensor access and explicitly requested operations; never change global RAW defaults.
 pub(crate) fn skips_implicit_sidecar(app: &PhotocraftApp, document: DocId) -> bool {

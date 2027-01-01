@@ -244,6 +244,8 @@ fn deferred_raw_opening_keeps_default_develop_for_sensor_and_rgb_dng_settings() 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn batch_and_image_processor_folder_paths_apply_dng_stored_settings() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+
     let temp = tempfile::tempdir().unwrap();
     let src_plain = temp.path().join("src-plain");
     let src_stored = temp.path().join("src-stored");
@@ -333,6 +335,30 @@ fn batch_and_image_processor_folder_paths_apply_dng_stored_settings() {
     let (exp_size, exp_red) = open_output(std::path::Path::new(ip_exp_file));
     assert_eq!(exp_size, (W as u32, H as u32), "explicit rawSettings with no crop overrides embedded DNG crop");
     assert!(exp_red < plain_red, "explicit rawSettings (-1 EV) overrides embedded DNG exposure (+1 EV)");
+
+    // 5. A notice from the folder input leaves later action Opens on the ordinary opening policy.
+    let action_input = temp.path().join("action-input.dng");
+    let primary = dng_with_xmp(Some(&xmp_with_crs(r#"crs:VignetteAmount="-20" crs:HasSettings="True""#)));
+    std::fs::write(&action_input, &primary).unwrap();
+    std::fs::write(stored_path.with_extension("xmp"), b"invalid XMP").unwrap();
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action::new("Open RAW", vec![ActionStep::new("file.openAs", json!({"path": stored_path}))])).unwrap();
+    for (command, label) in [("file.automate.batch", "batch"), ("file.scripts.imageProcessor", "processor")] {
+        for (ignore, size) in [(false, stored_size), (true, plain_size)] {
+            s.prefs.edit(|prefs| prefs.raw_defaults.ignore_xmp_sidecars = ignore);
+            let result = s
+                .execute(
+                    command,
+                    json!({
+                        "input": [action_input], "output": temp.path().join(format!("out-{label}-{ignore}")), "format": "png", "action": "Open RAW",
+                    }),
+                )
+                .unwrap();
+            assert_eq!(result["errors"], json!([]), "{result}");
+            let file = result["files"][0].as_str().expect("folder action output file");
+            assert_eq!(open_output(std::path::Path::new(file)).0, size, "{label}: ignoreXmpSidecars={ignore}");
+        }
+    }
 }
 
 /// Default Batch (both suppress flags off, or `suppressWarnings` only) and default Image Processor
@@ -545,7 +571,10 @@ fn batch_rejects_unsupported_stored_dng_settings_across_open_modes() {
         assert!(exported.exists(), "{label}: expected exported file even with unsupported stored key");
         assert!(open_mean_red(&exported) > plain_red, "{label}: expected supported +1 EV adjustment to apply");
         let notices = res["notices"].as_array().unwrap_or_else(|| panic!("{label}: expected notices array in {res}"));
-        assert!(notices.iter().any(|notice| notice.to_string().contains("VignetteAmount")), "{label}: expected notice naming VignetteAmount, got {notices:?}");
+        let setting_notices: Vec<_> = notices.iter().filter(|notice| notice["unsupportedRawSettings"].is_string()).collect();
+        assert_eq!(setting_notices.len(), 1, "{label}: expected one unsupported-settings notice, got {notices:?}");
+        assert!(setting_notices[0]["unsupportedRawSettings"].as_str().unwrap().contains("VignetteAmount"), "{label}: {notices:?}");
+        assert_eq!(setting_notices[0]["file"], json!(src.join("lens.dng")), "{label}: the notice names the input");
     }
 
     // suppressOpenOptions goes through prepare_with_settings -> dng_prior_settings and still refuses.

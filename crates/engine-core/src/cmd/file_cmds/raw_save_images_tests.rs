@@ -69,6 +69,52 @@ fn each_raw_is_developed_with_its_own_settings_and_named_by_the_parts_with_one_c
 }
 
 #[test]
+fn path_only_save_uses_embedded_dng_settings_and_reports_unsupported_keys() {
+    use photocraft_io::camera_raw_xmp::CRS_NS;
+    use photocraft_raw::testgen::Val;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lens.dng");
+    let plain = dir.path().join("plain.dng");
+    let xmp = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="{CRS_NS}" crs:HasSettings="True" crs:Exposure2012="+1.00" crs:HasCrop="True" crs:CropLeft="0" crs:CropTop="0" crs:CropRight="0.5" crs:CropBottom="0.5" crs:VignetteAmount="-20"/></rdf:RDF></x:xmpmeta>"#
+    );
+    let (w, h) = SIZE;
+    let mut spec = DngSpec::cfa(w, h, vec![12000; w * h]);
+    std::fs::write(&plain, spec.build()).unwrap();
+    spec.ifd0_extra.push((700, Val::Byte(xmp.into_bytes())));
+    std::fs::write(&path, spec.build()).unwrap();
+
+    let mut s = crate::session();
+    let mut run = |file: Value, folder: &str, ignore: bool| {
+        s.prefs.edit(|prefs| prefs.raw_defaults.ignore_xmp_sidecars = ignore);
+        let result = s
+            .execute(
+                RAW_SAVE_IMAGES,
+                json!({
+                    "files": [file], "options": {"format": "png", "destination": "newLocation", "folder": dir.path().join(folder)},
+                }),
+            )
+            .unwrap();
+        assert_eq!(result["errors"], json!([]), "{result}");
+        let out = Path::new(result["files"][0].as_str().unwrap());
+        (picture(out), result["warnings"].clone())
+    };
+    let (baseline, _) = run(json!({"path": plain}), "plain", false);
+    let (stored, warnings) = run(json!({"path": path}), "stored", false);
+    assert_eq!((stored.1, stored.2), ((w / 2) as u32, (h / 2) as u32));
+    assert!(stored.0 > baseline.0, "stored exposure brightens the crop");
+    assert_eq!(warnings.as_array().unwrap().len(), 1, "{warnings}");
+    assert!(warnings[0]["file"].as_str().unwrap().ends_with("lens.png"), "{warnings}");
+    assert!(warnings[0]["warning"].as_str().unwrap().contains("VignetteAmount"), "{warnings}");
+    let (null, null_warnings) = run(json!({"path": path, "settings": null}), "null", false);
+    assert_eq!(null, stored);
+    assert_eq!(null_warnings[0]["warning"], warnings[0]["warning"]);
+    assert_eq!(run(json!({"path": path, "settings": {}}), "explicit", false), (baseline, json!([])));
+    assert_eq!(run(json!({"path": path}), "ignored", true), (baseline, json!([])));
+}
+
+#[test]
 fn a_taken_name_is_never_replaced_and_the_other_raws_are_still_written() {
     let dir = tempfile::tempdir().unwrap();
     let [a, b] = raws(dir.path(), &["a.dng", "b.dng"]).try_into().unwrap();

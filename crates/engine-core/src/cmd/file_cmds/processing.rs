@@ -292,11 +292,12 @@ fn process_image_processor_folder(
         let defaults = source.session.prefs().raw_defaults.clone();
         let trusted = source.session.authorize.is_none() && !crate::jobs::authorization_installed();
         let prepare = |scratch: &mut Session, path: &str| {
+            scratch.prefs.edit(|prefs| prefs.raw_defaults.ignore_xmp_sidecars = defaults.ignore_xmp_sidecars);
             let bytes = read_file(path)?;
             let name = super::paths::file_name(path);
             let (doc, _, notice) = super::open::import_source_at_raw_ppi_with_stored_settings(raw_ppi, &name, Some(path), trusted, &bytes, &defaults)?;
             if let Some(notice) = notice {
-                scratch.batch_open_notices.get_or_insert_with(Vec::new).push(json!({"file": path, "warnings": [notice]}));
+                scratch.batch_open_notices.get_or_insert_with(Vec::new).push(super::open::batch_raw_settings_notice(path, &notice));
             }
             scratch.add_document(doc, Some(path.to_string()));
             Ok(())

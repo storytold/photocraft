@@ -807,16 +807,21 @@ warnings and the applied color-policy report remain in the Batch result's
 are not changed. Defaults and recorded Open decoder options remain effective.
 This does not suppress fidelity warnings.
 
-Suppress File Open Options uses the caller's RAW defaults and supported prior
-XMP settings without a dialog. Sensor-stage adjustments use the RAW developer,
+Suppress File Open Options Dialogs uses the caller's RAW defaults and supported
+prior XMP settings without a dialog. Sensor-stage adjustments use the RAW developer,
 followed by remaining Camera Raw adjustments and the selected workflow profile,
 depth and Smart Object setting. Unsupported prior settings fail the input rather
 than being ignored; this includes absolute white balance, lens and geometry data.
-Only a regular XMP sidecar beside the named RAW file is read; embedded DNG
-settings are not represented. Implicit sidecar reads require a trusted session
-because gated sessions have no sidecar read capability. An unsuppressed profile
-question fails this noninteractive input; Suppress Color Profile Warnings is a
-separate option. Neither source nor XMP is rewritten by opening. This is the
+A regular XMP sidecar beside the named RAW file takes precedence over develop
+settings embedded in a DNG. Implicit sidecar reads require a trusted session
+because gated sessions have no sidecar read capability. Folder runs with
+Suppress File Open Options Dialogs off apply supported embedded DNG settings,
+preferring an adjacent sidecar for those DNGs in trusted sessions. They report
+unsupported settings in `notices` as `unsupportedRawSettings`, with the source
+path in `file`. The Ignore sidecar XMP files preference skips both sources of
+settings. With Suppress File Open Options Dialogs on, an unsuppressed profile
+question fails the input.
+Suppress Color Profile Warnings is a separate option. Neither source nor XMP is rewritten by opening. This is the
 supported subset, not complete prior-XMP parity.
 
 This maps supported text-path folder forms. Alias bytes, open-document sources

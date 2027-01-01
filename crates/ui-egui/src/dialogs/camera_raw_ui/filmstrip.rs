@@ -27,9 +27,8 @@ pub struct HeldRaw {
     /// Unsupported-setting notice captured when a never-shown filmstrip item was edited via
     /// [`take_item`], kept until the item is shown or committed (Open / Save Images).
     pub(super) pending_notice: Option<String>,
-    /// Whether this filmstrip item's unsupported-setting notice has already been reported
-    /// (by showing the item or committing it via Save Images), independent of `kept`.
-    pub(super) notice_reported: bool,
+    /// The last unsupported-setting notice shown for this item, independent of `kept`.
+    pub(super) reported_notice: Option<String>,
     /// The filmstrip thumbnail until it is first handed to the workspace, then its texture.
     pub(super) thumb: Option<egui::ColorImage>,
     /// The default develop at thumbnail size (straight RGBA, width, height): an edit synced to the
@@ -50,7 +49,7 @@ impl HeldRaw {
     pub(super) fn new(app: &PhotocraftApp, raw: RawOpen) -> Self {
         let px = super::open::document_index(app, raw.document).and_then(|i| thumbnail_pixels(app, i));
         let thumb = px.as_ref().and_then(|t| thumb_image(app, raw.document, &t.px, t.w, t.h));
-        HeldRaw { raw, kept: None, pending_notice: None, notice_reported: false, thumb, thumb_px: px.map(std::sync::Arc::new), tex: None }
+        HeldRaw { raw, kept: None, pending_notice: None, reported_notice: None, thumb, thumb_px: px.map(std::sync::Arc::new), tex: None }
     }
 }
 
@@ -205,18 +204,19 @@ pub(super) fn sync_pictures(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// Camera Raw Defaults' Auto, or the defaults the first time).
 pub(super) fn open_held(app: &mut PhotocraftApp, ctx: &egui::Context, i: usize) -> Result<(), String> {
     let held = app.raw_shelf.get(i).ok_or("no raw file at that place in the filmstrip")?;
-    let (raw, kept, pending_notice, notice_reported) = (held.raw.clone(), held.kept.clone(), held.pending_notice.clone(), held.notice_reported);
+    let (raw, kept) = (held.raw.clone(), held.kept.clone());
+    let pending_notice = held.pending_notice.clone().filter(|notice| Some(notice) != held.reported_notice.as_ref());
     let document = raw.document;
     open_raw_with(app, ctx, raw, kept)?;
-    if !app.session.prefs().raw_defaults.ignore_xmp_sidecars {
+    if !app.session.prefs().raw_defaults.ignore_xmp_sidecars
+        && let Some(notice) = pending_notice
+    {
         if let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == document) {
             held.pending_notice = None;
-            held.notice_reported = true;
+            held.reported_notice = Some(notice.clone());
         }
-        if !notice_reported && let Some(notice) = pending_notice {
-            app.ui.status = notice;
-            app.ui.status_error = false;
-        }
+        app.ui.status = notice;
+        app.ui.status_error = false;
     }
     Ok(())
 }
@@ -462,7 +462,7 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
         .map(|(_, h)| h.raw.document)
         .collect();
     let others: Vec<photocraft_doc::DocId> = app.raw_shelf.iter().map(|h| h.raw.document).filter(|id| *id != raw.document && !dropped.contains(id)).collect();
-    let first = open_entry(app, raw.clone(), Some((params.clone(), original.clone())), None, true).map(|(v, params)| {
+    let first = open_entry(app, raw.clone(), Some((params.clone(), original.clone())), None, None).map(|(v, params)| {
         // Only a shown raw that opened gives Apply Previous Settings its settings.
         super::open::remember_on_success(app, &params, &v);
         v
@@ -486,7 +486,7 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
     for id in others {
         let Some(held) = app.raw_shelf.iter().find(|h| h.raw.document == id) else { continue };
         let name = held.raw.name.clone();
-        match open_entry(app, held.raw.clone(), held.kept.clone(), held.pending_notice.clone(), held.notice_reported) {
+        match open_entry(app, held.raw.clone(), held.kept.clone(), held.pending_notice.clone(), held.reported_notice.clone()) {
             Ok((v, _)) => {
                 opened.push(tag_document(app, v));
                 app.raw_shelf.retain(|h| h.raw.document != id);
@@ -514,21 +514,21 @@ fn open_entry(
     mut raw: RawOpen,
     kept: Option<(CameraRaw, CameraRaw)>,
     pending_notice: Option<String>,
-    notice_reported: bool,
+    reported_notice: Option<String>,
 ) -> Result<(Value, CameraRaw), String> {
     let (params, original, notice) = match kept {
         Some(kept) => {
             let (params, original) = resume_settings(app, &mut raw, kept)?;
-            let notice = (!notice_reported && !app.session.prefs().raw_defaults.ignore_xmp_sidecars).then_some(pending_notice).flatten();
+            let notice = if app.session.prefs().raw_defaults.ignore_xmp_sidecars { None } else { pending_notice };
             (params, Some(original), notice)
         }
         None => {
             let (params, original, notice) = first_settings_with_notice(app, &mut raw);
-            (params, original, (!notice_reported).then_some(notice).flatten())
+            (params, original, notice)
         }
     };
     let reply = commit_open_raw(app, &params, &raw, original.as_ref())?;
-    if let Some(notice) = notice {
+    if let Some(notice) = notice.filter(|notice| Some(notice) != reported_notice.as_ref()) {
         crate::notices::post(app, notice, Vec::new(), craft::theme::variant::Tone::Warn, None);
     }
     return_on_failure(app, &reply, original.as_ref().unwrap_or(&CameraRaw::default()));

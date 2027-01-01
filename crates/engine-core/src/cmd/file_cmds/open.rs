@@ -26,11 +26,28 @@ pub(crate) fn batch_open_params(s: &Session, id: &str, params: &Value) -> Option
     Some(effective)
 }
 
-/// Keep import warnings and the applied color policy when only profile questions are suppressed.
-pub(crate) fn batch_open_notice(s: &mut Session, name: &str, warnings: &[String], color: &Value) {
-    if let Some(notices) = &mut s.batch_open_notices {
-        notices.push(json!({"file":name,"warnings":warnings,"color":color}));
+/// Keep import warnings with the Batch opening policy, and unsupported settings with their source.
+pub(crate) fn batch_open_notice(s: &mut Session, name: &str, warnings: &[String], color: &Value, unsupported_raw_settings: Option<&str>) {
+    if s.batch_applies_opening_policy
+        && let Some(notices) = &mut s.batch_open_notices
+    {
+        let mut notice = json!({"file": name, "warnings": warnings, "color": color});
+        if let Some(warning) = unsupported_raw_settings {
+            notice["unsupportedRawSettings"] = json!(warning);
+        }
+        notices.push(notice);
+    } else if let Some(warning) = unsupported_raw_settings {
+        if let Some(binding) = &mut s.batch_open {
+            binding.notices.push(batch_raw_settings_notice(name, warning));
+        } else if let Some(notices) = &mut s.batch_open_notices {
+            notices.push(batch_raw_settings_notice(name, warning));
+        }
     }
+}
+
+/// Keep the source path and distinguish the warning from routine import diagnostics.
+pub(super) fn batch_raw_settings_notice(path: &str, warning: &str) -> Value {
+    json!({"file": path, "warnings": [warning], "unsupportedRawSettings": warning})
 }
 
 /// Record provenance after a redirected native Open succeeds, including repeated Opens.
@@ -84,9 +101,9 @@ pub(super) fn import_source_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -
     Ok((doc, r.source_read_only))
 }
 
-/// [`import_source_at_raw_ppi`], also applying stored Camera Raw settings (adjacent `.xmp`
-/// sidecar in a trusted session, otherwise embedded DNG settings) when present and not ignored,
-/// returning any unsupported-setting notice.
+/// [`import_source_at_raw_ppi`], also applying embedded DNG settings when enabled. A trusted
+/// session checks for an adjacent `.xmp` only for DNGs that carry settings. Returns any
+/// unsupported-setting notice.
 pub(super) fn import_source_at_raw_ppi_with_stored_settings(
     raw_ppi: f64,
     name: &str,
@@ -298,11 +315,11 @@ pub fn open_bytes_as_with_options(
     opts.psd_approved_estimate = None;
     // A Batch scratch session without RAW settings (only the profile warnings are suppressed)
     // renders RAWs as Batch does with both options off: no camera matching, no opening preset.
-    let batch_factory_raw = s.batch_open_notices.is_some() && s.batch_raw_open.is_none();
+    let batch_factory_raw = s.batch_applies_opening_policy && s.batch_raw_open.is_none();
     if batch_factory_raw {
         opts.camera_matching = None;
     }
-    let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), as_ext, path.as_deref(), bytes)?;
+    let raw = if s.defer_raw_opening_adjustments { None } else { super::raw_open::prepare(s, &decode_name, &file_name(name), as_ext, path.as_deref(), bytes)? };
     let (r, raw_settings) = if let Some((imported, settings)) = raw {
         (imported, Some(settings))
     } else {
@@ -312,23 +329,21 @@ pub fn open_bytes_as_with_options(
         })?;
         (r, None)
     };
-    if (s.batch_open.is_some() || s.batch_open_notices.is_some()) && r.preview_only {
+    if (s.batch_open.is_some() || s.batch_applies_opening_policy) && r.preview_only {
         return Err(EngineError::Other(format!("{name}: only an embedded preview could be read; Batch cannot process it as the source")));
     }
     let mut doc = r.document;
     let mut warnings = r.warnings;
     tag_exr_colorspace(s, &decode_name, &mut doc);
     raw_defaults(s, &warnings, &mut doc);
-    let mut stored_raw_notice = None;
-    if raw_settings.is_none() && !s.defer_raw_opening_adjustments {
-        if batch_factory_raw {
-            let trusted = s.authorize.is_none() && !crate::jobs::authorization_installed();
-            let _ =
-                super::raw_open::apply_stored_raw_settings(&decode_name, path.as_deref(), trusted, bytes, &s.prefs().raw_defaults, &mut doc, &mut warnings)?;
-        } else {
-            stored_raw_notice = super::raw_open::apply_raw_opening_preset_with_notice(s, &decode_name, bytes, &mut doc, &mut warnings)?;
-        }
-    }
+    let stored_raw_notice = if raw_settings.is_some() || s.defer_raw_opening_adjustments {
+        None
+    } else if batch_factory_raw {
+        let trusted = s.authorize.is_none() && !crate::jobs::authorization_installed();
+        super::raw_open::apply_stored_raw_settings(&decode_name, path.as_deref(), trusted, bytes, &s.prefs().raw_defaults, &mut doc, &mut warnings)?
+    } else {
+        super::raw_open::apply_raw_opening_preset_with_notice(s, &decode_name, bytes, &mut doc, &mut warnings)?
+    };
     let notice_path = if s.batch_open_notices.is_some() || s.batch_open.is_some() { path.clone() } else { None };
     let path = match template_name(s, name) {
         Some(untitled) => {
@@ -353,13 +368,8 @@ pub fn open_bytes_as_with_options(
     {
         warnings.push(notice.into());
     }
-    batch_open_notice(s, notice_path.as_deref().unwrap_or(name), &warnings, &color);
-    if s.batch_open_notices.is_none()
-        && let Some(notice) = stored_raw_notice
-        && let Some(binding) = &mut s.batch_open
-    {
-        binding.notices.push(json!({"file": notice_path.as_deref().unwrap_or(name), "warnings": [notice]}));
-    }
+    let notice_path = notice_path.as_deref().unwrap_or(name);
+    batch_open_notice(s, notice_path, &warnings, &color, stored_raw_notice.as_deref());
     // Import notes (e.g. how a camera raw was developed, or that only its preview opened).
     Ok(json!({"document": i, "color": color, "warnings": warnings}))
 }
@@ -444,7 +454,7 @@ fn open_photoshop_raw(s: &mut Session, path: &str, bytes: &[u8], layout: &photoc
     if let Some(st) = s.active_mut() {
         st.source_read_only = r.source_read_only;
     }
-    batch_open_notice(s, &name, &r.warnings, &color);
+    batch_open_notice(s, &name, &r.warnings, &color, None);
     Ok(json!({"document": i, "color": color, "warnings": r.warnings}))
 }
 

@@ -1081,6 +1081,22 @@ fn batch_writes_the_actions_pdf_x() {
     assert!(app.ui.status.contains("Canceled") && !app.ui.status_error, "{}", app.ui.status);
 }
 
+#[test]
+fn batch_result_displays_unsupported_raw_settings_against_the_source_path() {
+    let (mut app, _) = app_with(0);
+    let result = json!({
+        "files": ["out/lens.png"],
+        "notices": [
+            {"file": "in/lens.dng", "warnings": ["Routine RAW import", "VignetteAmount is unsupported"], "color": {},
+             "unsupportedRawSettings": "VignetteAmount is unsupported"},
+            {"file": "out/lens.png", "warnings": ["Routine import at the output path"], "color": {}},
+            {"file": "out/lens.png", "warnings": ["Export omitted metadata"]}
+        ]
+    });
+    crate::dialogs::batch_result(&mut app, &result);
+    assert_eq!(app.ui.notices.last().unwrap().lines, ["in/lens.dng: VignetteAmount is unsupported", "out/lens.png: Export omitted metadata"]);
+}
+
 /// A fresh form leaves the documented `same` default when an action has multiple save points.
 #[test]
 fn batch_form_does_not_infer_pdf_from_multiple_recorded_saves() {

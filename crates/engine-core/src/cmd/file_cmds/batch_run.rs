@@ -1445,6 +1445,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     if quiet_raw {
                         scratch.batch_raw_open = Some(raw_settings.clone());
                     }
+                    scratch.batch_applies_opening_policy = true;
                     scratch.batch_open_notices = Some(Vec::new());
                 }
                 if override_open {
@@ -1463,7 +1464,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                             super::open::import_source_at_raw_ppi_with_stored_settings(raw_ppi, &name, Some(path), trusted, &bytes, &raw_settings)?;
                         read_only_source.set(read_only);
                         if let Some(notice) = notice {
-                            scratch.batch_open_notices.get_or_insert_with(Vec::new).push(json!({"file": path, "warnings": [notice]}));
+                            scratch.batch_open_notices.get_or_insert_with(Vec::new).push(super::open::batch_raw_settings_notice(path, &notice));
                         }
                         scratch.add_document(doc, Some(path.to_string()));
                     }

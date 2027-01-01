@@ -23,10 +23,13 @@ enum SidecarRead {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn read_sidecar_status(path: &str) -> SidecarRead {
+    use std::io::ErrorKind;
     let sidecar = sidecar_path(path);
     let bytes = match photocraft_format::read_file_limited(std::path::Path::new(&sidecar), photocraft_io::camera_raw_xmp::MAX_XMP_BYTES as u64) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return SidecarRead::Absent,
+        Err(e) if e.kind() == ErrorKind::NotFound && std::fs::symlink_metadata(&sidecar).is_err_and(|e| e.kind() == ErrorKind::NotFound) => {
+            return SidecarRead::Absent;
+        }
         Err(_) => {
             log::warn!("{sidecar}: not a readable sidecar of at most {} bytes, ignored", photocraft_io::camera_raw_xmp::MAX_XMP_BYTES);
             return SidecarRead::Rejected;
@@ -58,10 +61,10 @@ pub(super) fn unsupported_settings_notice(file: &str, ignored: &[String]) -> Opt
     ))
 }
 
-/// Read develop settings for the app's automatic open, filmstrip and Save Images paths, unless
-/// the user chose to ignore XMP sidecars or `document` is Image Processor's gated first preview
-/// (another document of the same file still reads them). Explicit Load Settings remains a
-/// separate file-picker action.
+/// Read develop settings for the app's automatic open, filmstrip and Save Images paths unless
+/// the user chose to ignore XMP sidecars. Image Processor's gated preview can use the admitted
+/// document's metadata. Adjacent sidecars require a trusted preview. Explicit Load Settings
+/// remains a separate file-picker action.
 ///
 /// Precedence (not measured in the reference application; keeps today's sidecar behaviour):
 /// 1. With `ignore_xmp_sidecars` on, both adjacent `.xmp` sidecars and settings stored inside a
@@ -76,10 +79,12 @@ pub(super) fn read_configured_sidecar(
     path: Option<&str>,
     name: &str,
 ) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
-    if app.session.prefs().raw_defaults.ignore_xmp_sidecars || crate::dialogs::image_processor_ui::first_raw::skips_implicit_sidecar(app, document) {
+    if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
         return None;
     }
-    if let Some(path) = path {
+    if let Some(path) = path
+        && !crate::dialogs::image_processor_ui::first_raw::skips_implicit_sidecar(app, document)
+    {
         match read_sidecar_status(path) {
             SidecarRead::Loaded(loaded) => return Some(*loaded),
             SidecarRead::Rejected => return None,

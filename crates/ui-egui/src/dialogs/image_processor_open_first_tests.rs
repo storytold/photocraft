@@ -241,6 +241,33 @@ fn done_applies_the_chosen_settings_to_the_run_without_writing_a_sidecar() {
 }
 
 #[test]
+fn gated_first_preview_resolves_embedded_settings_on_the_default_develop() {
+    use photocraft_raw::testgen::Val;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("lens.dng");
+    let (w, h) = (24, 16);
+    let mut spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535));
+    let mut stored = photocraft_algo::camera_raw::CameraRaw::default();
+    stored.exposure = 1.0;
+    let crop = photocraft_io::camera_raw_xmp::Crop { top: 0.25, left: 0.25, bottom: 0.75, right: 0.75 };
+    spec.ifd0_extra.push((700, Val::Byte(photocraft_io::camera_raw_xmp::save_with_crop(&stored, Some(crop)).into_bytes())));
+    fs::write(&path, spec.build()).unwrap();
+    stored.exposure = -1.0;
+    fs::write(path.with_extension("xmp"), photocraft_io::camera_raw_xmp::save(&stored)).unwrap();
+
+    let mut app = app().unwrap();
+    app.automation_input = true;
+    let response = app.run(COMMAND, params(&[path], &root.path().join("out"))).unwrap();
+    assert_eq!(response["pending"], true);
+    let size = app.session.active().unwrap().doc.size;
+    assert_eq!((size.width, size.height), (w as u32, h as u32), "the preview keeps the whole sensor develop");
+    let state = camera_raw_ui::describe(&app);
+    assert_eq!(state["params"]["exposure"], 1.0, "the dialog loads the admitted DNG's settings");
+    assert_eq!(app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().crop, Some(crop));
+}
+
+#[test]
 fn gated_first_preview_does_not_read_implicit_sidecars_and_keeps_source_identity() {
     let root = tempfile::tempdir().unwrap();
     let a = root.path().join("a.dng");

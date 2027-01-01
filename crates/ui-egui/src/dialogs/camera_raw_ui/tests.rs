@@ -1961,7 +1961,7 @@ fn dng_stored_settings_respect_rejected_sidecars_pathless_opens_and_report_unsup
     use photocraft_raw::testgen::{DngSpec, Val, mosaic, scene};
 
     let xmp = format!(
-        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="{CRS_NS}" crs:HasSettings="True" crs:Exposure2012="+1.00" crs:VignetteAmount="-20"/></rdf:RDF></x:xmpmeta>"#
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="{CRS_NS}" crs:HasSettings="True" crs:Exposure2012="+1.00" crs:HasCrop="True" crs:CropLeft="0.25" crs:CropTop="0.25" crs:CropRight="0.75" crs:CropBottom="0.75" crs:VignetteAmount="-20"/></rdf:RDF></x:xmpmeta>"#
     );
     let (w, h) = (32, 24);
     let mut spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535));
@@ -1976,6 +1976,11 @@ fn dng_stored_settings_respect_rejected_sidecars_pathless_opens_and_report_unsup
     assert_eq!(params.exposure, 1.0);
     assert_eq!(report.ignored, vec!["VignetteAmount".to_string()]);
     assert_eq!(file, "pathless.dng");
+    let ctx = app.ctx().clone();
+    let raw = take_queued(&mut app).expect("pathless RAW queued for the dialog");
+    open_raw(&mut app, &ctx, raw).unwrap();
+    assert_eq!(shown(&app).exposure, 1.0);
+    assert_eq!(session(&app).raw_open.as_ref().unwrap().crop, report.crop);
 
     // 2. A present but malformed sidecar is rejected without falling back to DNG embedded settings.
     let dir = tempfile::tempdir().unwrap();
@@ -1992,6 +1997,8 @@ fn dng_stored_settings_respect_rejected_sidecars_pathless_opens_and_report_unsup
     let (mut no_dialog_app, _) = raw_app();
     no_dialog_app.session.prefs.edit(|p| p.raw_defaults.open_in_camera_raw = false);
     no_dialog_app.open_bytes("nodialog.dng", &dng).unwrap();
+    let size = no_dialog_app.session.active().unwrap().doc.size;
+    assert_eq!((size.width, size.height), (w as u32 / 2, h as u32 / 2));
     assert!(
         no_dialog_app.ui.notices.iter().any(|n| n.title.contains("VignetteAmount")),
         "no-dialog open should post a notice naming VignetteAmount: {:?}",
@@ -2043,10 +2050,12 @@ fn rejected_sidecar_clears_queued_dng_embedded_crop_on_first_open_and_filmstrip(
     let dng_path_str = dng_path.to_str().unwrap();
 
     // Queue without a sidecar: the queued RawOpen captures the DNG's embedded crop.
-    let (mut app, _) = raw_app();
+    let (mut app, plain) = raw_app();
     let ctx = app.ctx().clone();
+    app.open_bytes("first.dng", &plain).unwrap();
     app.open_bytes_from("cropped.dng", &dng, Some(dng_path_str)).unwrap();
-    let mut raw_for_filmstrip = app.raw_shelf[0].raw.clone();
+    super::filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    let mut raw_for_filmstrip = app.raw_shelf[1].raw.clone();
     assert!(raw_for_filmstrip.crop.is_some(), "queued DNG should capture its embedded crop");
 
     // A malformed sidecar appears before first display / filmstrip resolution.
@@ -2056,10 +2065,11 @@ fn rejected_sidecar_clears_queued_dng_embedded_crop_on_first_open_and_filmstrip(
     let _ = super::filmstrip::first_settings_with_notice(&app, &mut raw_for_filmstrip);
     assert!(raw_for_filmstrip.crop.is_none(), "rejected sidecar must clear stale queued embedded crop in filmstrip");
 
-    // 2. First display (open_raw) clears the stale embedded crop before opening the dialog.
-    let raw = take_queued(&mut app).expect("queued raw");
-    assert!(raw.crop.is_some());
-    open_raw(&mut app, &ctx, raw).unwrap();
+    let inputs = super::save_images::inputs(&app, &[1]);
+    assert_eq!(inputs[0].settings.exposure, 0.0, "Save Images uses the same defaults as Open after the sidecar is rejected");
+    assert!(inputs[0].crop.is_none(), "Save Images clears the queued embedded crop too");
+
+    super::filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
     assert!(session(&app).raw_open.as_ref().expect("open raw").crop.is_none(), "rejected sidecar must clear stale queued embedded crop on first display");
 }
 
@@ -2074,7 +2084,7 @@ fn edited_never_shown_filmstrip_item_keeps_unsupported_setting_notice_until_comm
     );
     let (w, h) = (32, 24);
     let mut spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535));
-    spec.ifd0_extra.push((700, Val::Byte(xmp.into_bytes())));
+    spec.ifd0_extra.push((700, Val::Byte(xmp.as_bytes().to_vec())));
     let dng = spec.build();
 
     // 1. Edited never-shown item committed via Open reports the notice once, while tile init stays silent.
@@ -2137,7 +2147,10 @@ fn edited_never_shown_filmstrip_item_keeps_unsupported_setting_notice_until_comm
     let (mut unedited_app, plain_dng) = raw_app();
     let unedited_ctx = unedited_app.ctx().clone();
     unedited_app.open_bytes("first.dng", &plain_dng).unwrap();
-    unedited_app.open_bytes("second.dng", &dng).unwrap();
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = source_dir.path().join("second.dng");
+    std::fs::write(&source, &dng).unwrap();
+    unedited_app.open_bytes_from("second.dng", &dng, source.to_str()).unwrap();
     let unedited_first = unedited_app.raw_shelf[0].raw.clone();
     super::open::open_raw(&mut unedited_app, &unedited_ctx, unedited_first.clone()).unwrap();
     let out_dir2 = tempfile::tempdir().unwrap();
@@ -2146,8 +2159,13 @@ fn edited_never_shown_filmstrip_item_keeps_unsupported_setting_notice_until_comm
     options2.folder = out_dir2.path().to_string_lossy().into_owned();
     options2.format = SaveFormat::Png;
     let _ = super::save_images::start(&mut unedited_app, &[0, 1], options2.clone()).unwrap();
+    let _ = super::save_images::start(&mut unedited_app, &[0, 1], options2.clone()).unwrap();
+    // Another writer adds a sidecar with a different ignored key after the first save.
+    let replacement = xmp.replace("VignetteAmount=\"-20\"", "Temperature=\"6500\"");
+    std::fs::write(source.with_extension("xmp"), replacement).unwrap();
     let _ = super::save_images::start(&mut unedited_app, &[0, 1], options2).unwrap();
     let _ = super::filmstrip::open_all(&mut unedited_app, &CameraRaw::default(), &unedited_first, &CameraRaw::default(), (&[0, 1], 2)).unwrap();
+    assert_eq!(unedited_app.ui.notices.iter().filter(|n| n.title.contains("Temperature")).count(), 1, "a changed sidecar reports its new ignored key once");
     let unedited_count = unedited_app.ui.notices.iter().filter(|n| n.title.contains("VignetteAmount")).count();
     assert_eq!(
         unedited_count,

@@ -33,21 +33,18 @@ pub(crate) fn batch_result(app: &mut PhotocraftApp, result: &Value) {
     if result.get("pending").and_then(Value::as_bool) == Some(true) {
         return;
     }
-    // What the written files could not hold, also of a canceled run; the notices about opening the
-    // inputs stay in the reply.
+    // Export warnings belong to written destinations. Unsupported RAW settings belong to source files.
     let files = result["files"].as_array();
-    let written = |notice: &&Value| files.is_some_and(|files| files.contains(&notice["file"]));
-    let lost: Vec<String> = result["notices"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(written)
-        .flat_map(|notice| {
-            let file = notice["file"].as_str().unwrap_or_default();
-            notice["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(move |warning| format!("{file}: {warning}"))
-        })
-        .collect();
-    crate::notices::io_warnings(app, tl!("Batch"), &lost);
+    let mut warnings = Vec::new();
+    for notice in result["notices"].as_array().into_iter().flatten() {
+        let file = notice["file"].as_str().unwrap_or_default();
+        if let Some(warning) = notice["unsupportedRawSettings"].as_str() {
+            warnings.push(format!("{file}: {warning}"));
+        } else if notice.get("color").is_none() && files.is_some_and(|files| files.contains(&notice["file"])) {
+            warnings.extend(notice["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|warning| format!("{file}: {warning}")));
+        }
+    }
+    crate::notices::io_warnings(app, tl!("Batch"), &warnings);
     if result.get("cancelled").and_then(Value::as_bool) == Some(true) {
         // The notice stays; a stop the user asked for isn't an error.
         app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", tl!("Batch"))]);

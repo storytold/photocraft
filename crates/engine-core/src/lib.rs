@@ -239,7 +239,9 @@ pub struct Session {
     last_open_serial: u64,
     /// Override Open belongs only to one Batch scratch session, never to caller preferences.
     pub(crate) batch_open: Option<state::BatchOpen>,
-    /// Import diagnostics retained by a Batch scratch that suppresses only profile prompts.
+    /// Whether this scratch session applies a Batch opening suppression option.
+    pub(crate) batch_applies_opening_policy: bool,
+    /// Per-file opening and export diagnostics collected for a folder run.
     pub(crate) batch_open_notices: Option<Vec<Value>>,
     /// Frozen RAW workflow settings for one noninteractive Batch input.
     pub(crate) batch_raw_open: Option<prefs::RawDefaults>,
