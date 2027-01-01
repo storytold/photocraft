@@ -4,14 +4,25 @@ use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
-use crate::{BlurPath, FilterParams, apply};
+use crate::{BlurPath, FilterParams, apply, apply_tiled};
 
 /// Path Blur along one straight path on an opaque black layer with `white` set to white.
 fn blurred(area: Rect, white: Rect, points: [[f32; 2]; 2], speed: f32, taper: f32, centered: bool) -> Surface {
+    let (layer, params) = setup(area, white, points, speed, taper, centered);
+    apply(&layer, &params, area, area, None)
+}
+
+/// [`blurred`] computed in blocks of `tile` px (the automatic block size grows with the halo).
+fn blurred_in_tiles(area: Rect, white: Rect, points: [[f32; 2]; 2], speed: f32, taper: f32, centered: bool, tile: i32) -> Surface {
+    let (layer, params) = setup(area, white, points, speed, taper, centered);
+    apply_tiled(&layer, &params, area, area, None, tile, None)
+}
+
+fn setup(area: Rect, white: Rect, points: [[f32; 2]; 2], speed: f32, taper: f32, centered: bool) -> (Surface, FilterParams) {
     let mut layer = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
     layer.fill_rect(area, &[0.0, 0.0, 0.0, 1.0]);
     layer.fill_rect(white, &[1.0; 4]);
-    apply(&layer, &FilterParams::PathBlur { paths: vec![BlurPath { points: points.to_vec(), speed, taper }], centered }, area, area, None)
+    (layer, FilterParams::PathBlur { paths: vec![BlurPath { points: points.to_vec(), speed, taper }], centered })
 }
 
 fn pixel(x: i32, y: i32) -> Rect {
@@ -84,11 +95,13 @@ fn vertical_and_diagonal_paths_smear_only_forward() {
 
 #[test]
 fn long_uncentered_streaks_are_not_cut_at_tile_borders() {
-    // Tile size is 256 px: a 200 px streak starting at x 200 crosses the x = 256 tile border
-    // far beyond half its length (100 px), so a half-length halo would cut it off at x = 356.
+    // Explicit 256 px blocks (the automatic size for this halo is 448 px, which would hold the
+    // rightward streak in one block): the rightward streak (x 200..=400) and the leftward one
+    // (x 240..=440) both cross the x = 256 border, so a half-length halo (100 px) would cut
+    // them where the source lies more than 100 px outside the block.
     let area = Rect::new(0, 0, 640, 8);
     for (points, white_x, start_x, step) in [(RIGHT, 200, 200, 1), (LEFT, 440, 440, -1)] {
-        let layer = blurred(area, Rect::new(white_x, 0, white_x + 1, 8), points, 200.0, 0.0, false);
+        let layer = blurred_in_tiles(area, Rect::new(white_x, 0, white_x + 1, 8), points, 200.0, 0.0, false, 256);
         let streak = levels(&layer, (start_x, 4), (step, 0), 201);
         let middle = &streak[1..200];
         assert!(
