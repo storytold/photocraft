@@ -356,6 +356,7 @@ fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -
         // Shape pixels are cut at the canvas (#2389), as in `fit_canvas`.
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
     }
+    move_origin(doc, (sx, sy));
     (sx, sy)
 }
 
@@ -400,7 +401,15 @@ fn fit_canvas_over(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
         // shapes against it, leaving them missing or clipped (#2389).
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
     }
+    move_origin(doc, (sx, sy));
     (sx, sy)
+}
+
+/// The artboards' zero point follows a shift that shows a board or a layer past the canvas corner, so every board keeps
+/// the position Properties shows for it (#31362).
+pub fn move_origin(doc: &mut Document, (dx, dy): (i32, i32)) {
+    let [x, y] = doc.artboard_origin;
+    doc.artboard_origin = [x.saturating_add(dx), y.saturating_add(dy)];
 }
 
 /// Keep the Color Sampler points and the painting symmetry on their pixels after an edit shifted
@@ -1032,6 +1041,7 @@ fn add_beside(s: &mut Session, p: &Value) -> Result<Value> {
     let (nid, rect, (fx, fy)) = s.edit(label, |doc, active| {
         if (sx, sy) != (0, 0) {
             crate::image_cmds::translate_doc(doc, cmd, sx, sy)?;
+            move_origin(doc, (sx, sy));
             doc.size = Size::new(grown(doc.size.width, sx), grown(doc.size.height, sy));
             crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
         }
