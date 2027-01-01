@@ -94,12 +94,44 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         }
         MEZZOTINT => mezzotint(params),
         "filter.noise.addNoise" => add_noise(params),
+        "view.proofSetup" => proof_setup(params),
         _ => {}
     }
     // Which space a Blur Gallery filter's pins are in (Path Blur's included) is the dialog's own business, not a row
     // the user sets.
     if photocraft_engine::smart_cmds::is_blur_gallery(command) {
         params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
+    }
+}
+
+/// Proof Setup's two groups, captions and intents, as the reference's Customize Proof Condition has them (#27935).
+fn proof_setup(params: &mut Vec<Param>) {
+    for p in params.iter_mut() {
+        match p.key.as_str() {
+            "profile" => {
+                p.label = Label::from(tl!("Device to Simulate"));
+                *p = p.clone().access_key('D');
+            }
+            "intent" => {
+                p.label = Label::from(tl!("Rendering Intent"));
+                p.kind = ParamKind::choice(
+                    vec![
+                        ("perceptual".into(), Label::from(tl!("Perceptual"))),
+                        ("saturation".into(), Label::from(tl!("Saturation"))),
+                        ("relative".into(), Label::from(tl!("Relative Colorimetric"))),
+                        ("absolute".into(), Label::from(tl!("Absolute Colorimetric"))),
+                    ],
+                    Some("relative".to_owned()),
+                );
+            }
+            "simulatePaper" => p.label = Label::from(tl!("Simulate Paper Color")),
+            _ => {}
+        }
+    }
+    for (first, title) in [("profile", tl!("Proof Conditions")), ("simulatePaper", tl!("Display Options (On-Screen)"))] {
+        if let Some(at) = params.iter().position(|p| p.key == first) {
+            params.insert(at, Param::section(title));
+        }
     }
 }
 
