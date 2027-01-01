@@ -810,10 +810,12 @@ fn apply_drop(s: &mut Session, d: &SwatchApply, rgb: [f32; 3]) -> Result<photocr
             Ok(id)
         }),
         SwatchDrop::TypeColor => {
-            // The type command's own History state, "Set Character Style"; the layer is made active after it, which
-            // is not a History state.
+            // The type command's own History state, "Set Character Style"; the layer is made active after it, and
+            // that state then targets it, so Redo makes it active again as the other drops' states do.
             crate::presets::call(s, "type.setStyle", json!({"layer": id.0, "color": hex(rgb)}))?;
             s.select_layer(id)?;
+            let st = s.active_mut().ok_or(crate::EngineError::NoDocument)?;
+            st.history.set_current_layers(st.layer_target());
             Ok(id)
         }
     }

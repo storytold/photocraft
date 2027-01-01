@@ -129,6 +129,21 @@ fn the_command_takes_a_layer_as_the_row_drop_does() {
     assert!(layer(&s, fill).clipped);
 }
 
+/// The type drop's History state targets the type layer, as the other drops' states target theirs: Undo makes the
+/// layer active before the drop active again, Redo the type layer.
+#[test]
+fn undo_and_redo_of_a_type_drop_restore_its_active_layer() {
+    let mut s = session();
+    let text = made(&s.execute("type.create", json!({"text": "MMM", "x": 80, "y": 50, "size": 30})).unwrap());
+    let pixels = corner(&mut s);
+    assert_eq!(active(&s), pixels);
+    drop_red(&mut s, json!({"layer": text.0}), "Set Character Style");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(active(&s), pixels, "undo");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(active(&s), text, "redo");
+}
+
 #[test]
 fn a_cmyk_swatch_keeps_its_inks_in_the_fill_and_the_foreground() {
     let mut s = crate::session();
