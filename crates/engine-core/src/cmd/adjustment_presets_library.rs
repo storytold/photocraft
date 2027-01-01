@@ -44,7 +44,7 @@ pub const PICTURE_SIDE: u32 = 120;
 /// The largest picture kept with a preset, in bytes of PNG.
 const MAX_PICTURE_BYTES: usize = 1 << 20;
 /// The most changes kept while no preset store is attached, to merge into the stored library when it is.
-const MAX_PENDING: usize = 1_000;
+pub(crate) const MAX_PENDING: usize = 1_000;
 /// How deep a selected group's layers are read for adjustment layers.
 const MAX_LAYER_DEPTH: usize = 64;
 
@@ -157,7 +157,7 @@ pub struct AdjustmentLibrary {
     /// A preset store was attached: its library is the one shown.
     attached: bool,
     /// The changes made before that, with the ids they made.
-    pending: Vec<(Op, Option<String>)>,
+    pending: Vec<(Op, Vec<String>)>,
 }
 
 impl Default for AdjustmentLibrary {
@@ -243,6 +243,17 @@ fn builtin_ids(group: &LibGroup, out: &mut Vec<String>) {
     }
 }
 
+impl Op {
+    fn command(&self) -> &'static str {
+        match self {
+            Op::Save { .. } => SAVE,
+            Op::NewGroup { .. } => NEW_GROUP,
+            Op::Rename { .. } => RENAME,
+            Op::Delete { .. } => DELETE,
+        }
+    }
+}
+
 impl AdjustmentLibrary {
     /// Counts the library's changes.
     pub fn revision(&self) -> u64 {
@@ -262,10 +273,11 @@ impl AdjustmentLibrary {
         group_at(&self.groups, &path)
     }
 
-    fn fresh_id(&mut self, prefix: &str) -> String {
+    fn fresh_id(&mut self, prefix: &str, cmd: &str) -> Result<String> {
+        let next = self.next_id.checked_add(1).ok_or_else(|| bad(cmd, "no ids are left for new presets and groups"))?;
         let id = format!("{prefix}.{}", self.next_id);
-        self.next_id = self.next_id.saturating_add(1);
-        id
+        self.next_id = next;
+        Ok(id)
     }
 
     /// The path of the group `id` names; a preset's id or an unknown one is refused.
@@ -277,35 +289,32 @@ impl AdjustmentLibrary {
         }
     }
 
-    /// Makes `op`: the id it made, or what it answers.
-    fn make(&mut self, op: &Op) -> Result<(Value, Option<String>)> {
-        let cmd = match op {
-            Op::Save { .. } => SAVE,
-            Op::NewGroup { .. } => NEW_GROUP,
-            Op::Rename { .. } => RENAME,
-            Op::Delete { .. } => DELETE,
-        };
+    /// Makes `op`: what it answers and the ids it made (a Save: its preset's, then the group's when it made one).
+    fn make(&mut self, op: &Op) -> Result<(Value, Vec<String>)> {
+        let cmd = op.command();
         if matches!(op, Op::Save { .. } | Op::NewGroup { .. }) && entries(&self.groups) >= MAX_ENTRIES {
             return Err(bad(cmd, format!("the library holds {MAX_ENTRIES} presets and groups, the most it takes")));
         }
         let made = match op {
             Op::Save { group, preset } => {
+                let mut made_group = None;
                 let path = match group {
                     Some(id) => self.group_path(id, SAVE, "group")?,
                     None => {
                         // No group named: the first one, which is in view at the top of the panel.
                         if self.groups.is_empty() {
-                            let id = self.fresh_id("group");
+                            let id = self.fresh_id("group", SAVE)?;
+                            made_group = Some(id.clone());
                             self.groups.push(LibGroup { id, name: "Presets".into(), builtin: None, presets: Vec::new(), groups: Vec::new() });
                         }
                         vec![0]
                     }
                 };
-                let id = self.fresh_id("own");
+                let id = self.fresh_id("own", SAVE)?;
                 let group = group_at_mut(&mut self.groups, &path).ok_or_else(|| bad(SAVE, "the group is gone"))?;
                 group.presets.insert(0, LibPreset { id: id.clone(), ..preset.clone() });
                 let group = group.id.clone();
-                (json!({"id": id, "group": group}), Some(id))
+                (json!({"id": id, "group": group}), std::iter::once(id).chain(made_group).collect())
             }
             Op::NewGroup { parent, name } => {
                 let path = match parent {
@@ -315,14 +324,14 @@ impl AdjustmentLibrary {
                 if path.as_ref().map_or(0, Vec::len) + 1 > MAX_GROUP_DEPTH {
                     return Err(bad(NEW_GROUP, format!("groups nest at most {MAX_GROUP_DEPTH} deep")));
                 }
-                let id = self.fresh_id("group");
+                let id = self.fresh_id("group", NEW_GROUP)?;
                 let group = LibGroup { id: id.clone(), name: name.clone(), builtin: None, presets: Vec::new(), groups: Vec::new() };
                 match path {
                     // After the parent's presets and its other groups.
                     Some(path) => group_at_mut(&mut self.groups, &path).ok_or_else(|| bad(NEW_GROUP, "the group is gone"))?.groups.push(group),
                     None => self.groups.push(group),
                 }
-                (json!({"id": id, "group": parent}), Some(id))
+                (json!({"id": id, "group": parent}), vec![id])
             }
             Op::Rename { id, name } => {
                 let (path, preset) = locate(&self.groups, id).ok_or_else(|| unknown(RENAME, id))?;
@@ -331,7 +340,7 @@ impl AdjustmentLibrary {
                     Some(at) => group.presets.get_mut(at).ok_or_else(|| unknown(RENAME, id))?.name.clone_from(name),
                     None => group.name.clone_from(name),
                 }
-                (json!({"id": id, "name": name}), None)
+                (json!({"id": id, "name": name}), Vec::new())
             }
             Op::Delete { id } => {
                 let (path, preset) = locate(&self.groups, id).ok_or_else(|| unknown(DELETE, id))?;
@@ -359,7 +368,7 @@ impl AdjustmentLibrary {
                     }
                 }
                 self.deleted_builtins.extend(gone);
-                (json!({ "deleted": id }), None)
+                (json!({ "deleted": id }), Vec::new())
             }
         };
         self.rev = self.rev.wrapping_add(1);
@@ -368,8 +377,12 @@ impl AdjustmentLibrary {
 
     /// Makes `op` and, until a store is attached, keeps it to make again on the stored library.
     fn run(&mut self, op: Op) -> Result<Value> {
+        // A change that could not be made again once the store is attached is refused, not lost then.
+        if !self.attached && self.pending.len() >= MAX_PENDING {
+            return Err(bad(op.command(), format!("the presets are still loading and {MAX_PENDING} changes wait for them; try again")));
+        }
         let (answer, made) = self.make(&op)?;
-        if !self.attached && self.pending.len() < MAX_PENDING {
+        if !self.attached {
             self.pending.push((op, made));
         }
         Ok(answer)
@@ -383,20 +396,36 @@ impl AdjustmentLibrary {
         library.attached = true;
         library.rev = self.rev.wrapping_add(1);
         let base = library.rev;
-        // Ids made before the store was attached are made anew on the stored library.
-        let mut ids: HashMap<String, String> = HashMap::new();
+        // Ids made before the store was attached are made anew on the stored library. One whose change could not be
+        // made again maps to nothing, and the changes to it are dropped rather than made to a stored entry that
+        // happens to have the same id.
+        let mut ids: HashMap<String, Option<String>> = HashMap::new();
         for (mut op, made) in pending {
-            let id_of = |id: &String| ids.get(id).cloned().unwrap_or_else(|| id.clone());
-            match &mut op {
-                Op::Save { group, .. } => *group = group.as_ref().map(id_of).filter(|id| matches!(locate(&library.groups, id), Some((_, None)))),
-                Op::NewGroup { parent, .. } => *parent = parent.as_ref().map(id_of).filter(|id| matches!(locate(&library.groups, id), Some((_, None)))),
-                Op::Rename { id, .. } | Op::Delete { id } => *id = id_of(id),
-            }
-            // A change to what the stored library no longer holds is dropped.
-            if let Ok((_, Some(new))) = library.make(&op)
-                && let Some(old) = made
-            {
-                ids.insert(old, new);
+            let is_group = |id: &String| matches!(locate(&library.groups, id), Some((_, None)));
+            let kept = match &mut op {
+                // A parent that is gone, or that could not be made again, leaves the new entry where one with no
+                // parent goes.
+                Op::Save { group, .. } | Op::NewGroup { parent: group, .. } => {
+                    *group = group.take().and_then(|id| ids.get(&id).cloned().unwrap_or(Some(id))).filter(is_group);
+                    true
+                }
+                Op::Rename { id, .. } | Op::Delete { id } => match ids.get(id) {
+                    Some(Some(new)) => {
+                        *id = new.clone();
+                        true
+                    }
+                    Some(None) => false,
+                    None => true,
+                },
+            };
+            let answer = if kept { library.make(&op).ok() } else { None };
+            let remade = answer.as_ref().map(|(value, new)| match &op {
+                // A group a Save made is the group the preset went into now.
+                Op::Save { .. } => new.first().cloned().into_iter().chain(value.get("group").and_then(Value::as_str).map(str::to_string)).collect(),
+                _ => new.clone(),
+            });
+            for (at, old) in made.into_iter().enumerate() {
+                ids.insert(old, remade.as_ref().and_then(|new: &Vec<String>| new.get(at).cloned()));
             }
         }
         let changed = library.rev != base;
@@ -532,6 +561,15 @@ fn picture_of(doc: &Document) -> Option<Arc<Vec<u8>>> {
 
 /// A PNG picture as width, height and RGBA bytes (for the panel's tiles).
 pub fn decode_picture(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    // The size from the PNG header first, so a small file can't claim a huge image.
+    let side = |at: usize| png.get(at..at + 4).and_then(|b| <[u8; 4]>::try_from(b).ok()).map(u32::from_be_bytes);
+    if png.get(..8) != Some(b"\x89PNG\r\n\x1a\n".as_slice()) || png.get(12..16) != Some(b"IHDR".as_slice()) {
+        return None;
+    }
+    let (w, h) = (side(16)?, side(20)?);
+    if w == 0 || h == 0 || w > 4 * PICTURE_SIDE || h > 4 * PICTURE_SIDE {
+        return None;
+    }
     let image = photocraft_codecs::decode(png).ok()?;
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 || width > 4 * PICTURE_SIDE || height > 4 * PICTURE_SIDE {
@@ -559,6 +597,11 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     if ids.len() > MAX_ENTRIES {
         return Err(bad(SAVE, "too many layers"));
     }
+    // Bottom to top, as the layers stack, whatever order they were named in.
+    let index = doc.layers.index();
+    let mut ids = ids;
+    ids.sort_by(|a, b| index.path(*a).cmp(&index.path(*b)));
+    ids.dedup();
     let mut steps = Vec::new();
     let mut seen = BTreeSet::new();
     for id in ids {
@@ -829,7 +872,10 @@ pub(crate) fn decode_file(bytes: &[u8]) -> std::result::Result<AdjustmentLibrary
     let mut reader = Reader { ids: BTreeSet::new(), entries: 0 };
     let groups: Vec<LibGroup> = file.groups.into_iter().map(|group| reader.group(group, 1)).collect::<std::result::Result<_, _>>()?;
     let deleted_builtins: BTreeSet<String> = file.deleted_builtins.into_iter().collect();
-    let mut library = AdjustmentLibrary { groups, next_id: file.next_id.max(1), rev: 0, deleted_builtins, attached: false, pending: Vec::new() };
+    // Past every id the file holds, whatever its counter says, so a new id is never one in use.
+    let used = reader.ids.iter().filter_map(|id| id.strip_prefix("own.").or_else(|| id.strip_prefix("group."))).filter_map(|n| n.parse::<u64>().ok()).max();
+    let next_id = used.map_or(Some(1), |n| n.checked_add(1)).ok_or("no ids are left")?.max(file.next_id);
+    let mut library = AdjustmentLibrary { groups, next_id, rev: 0, deleted_builtins, attached: false, pending: Vec::new() };
     for seed in seed_groups(&library.deleted_builtins) {
         if !reader.ids.contains(&seed.id) {
             let presets: Vec<LibPreset> = seed.presets.into_iter().filter(|preset| !reader.ids.contains(&preset.id)).collect();
@@ -843,6 +889,9 @@ pub(crate) fn decode_file(bytes: &[u8]) -> std::result::Result<AdjustmentLibrary
         {
             group.presets.extend(missing);
         }
+    }
+    if entries(&library.groups) > MAX_ENTRIES {
+        return Err(format!("more than {MAX_ENTRIES} presets and groups with the built-in ones"));
     }
     Ok(library)
 }

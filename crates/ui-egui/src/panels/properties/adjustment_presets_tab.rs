@@ -273,7 +273,18 @@ fn first_free_name(app: &PhotocraftApp, word: &str) -> String {
 fn pictures(ctx: &egui::Context, app: &PhotocraftApp, items: &[Item]) -> HashMap<String, Option<egui::TextureHandle>> {
     let id = egui::Id::unique("photocraft.adjustments.presets.pictures");
     let mut pictures = ctx.data(|data| data.get_temp::<HashMap<String, Option<egui::TextureHandle>>>(id)).unwrap_or_default();
-    let mut made = false;
+    // A deleted preset's picture goes; a preset in a closed group keeps its own.
+    fn ids(groups: &[LibGroup], out: &mut std::collections::HashSet<String>) {
+        for group in groups {
+            out.extend(group.presets.iter().map(|preset| preset.id.clone()));
+            ids(&group.groups, out);
+        }
+    }
+    let mut live = std::collections::HashSet::new();
+    ids(&library(&app.session).groups, &mut live);
+    let before = pictures.len();
+    pictures.retain(|id, _| live.contains(id));
+    let mut made = pictures.len() != before;
     for item in items {
         if pictures.contains_key(&item.id) {
             continue;
@@ -336,11 +347,11 @@ fn buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui, picked: Option<&Picked>) 
             IconButton::new(IconId::new("folder")).label(Label::from(tl!("Create a new preset group"))).tooltip(tl!("Create a new preset group")).show(ui);
         let delete = IconButton::new(IconId::new("trash")).label(Label::from(tl!("Delete"))).tooltip(tl!("Delete")).enabled(picked.is_some()).show(ui);
         if save.clicked() {
-            let name = first_free_name(app, "Preset");
+            let name = first_free_name(app, tl!("Preset"));
             ask_name(app, Naming::Preset { group: target_group(app, picked) }, name);
         }
         if group.clicked() {
-            let name = first_free_name(app, "Group");
+            let name = first_free_name(app, tl!("Group"));
             ask_name(app, Naming::Group { parent: target_group(app, picked) }, name);
         }
         if delete.clicked()

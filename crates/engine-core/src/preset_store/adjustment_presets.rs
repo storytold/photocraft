@@ -36,15 +36,15 @@ pub(super) fn attach(s: &mut Session, stored: Option<AdjustmentLibrary>) {
 
 impl PresetStore {
     /// Writes the library when it changed since the last load or write. A file that failed to load is never written:
-    /// the change is warned once and kept for this session only. A failed write is warned and tried again at the
-    /// next change.
+    /// the change is warned once and kept for this session only. A library too large or not readable back is warned
+    /// and not tried again until it changes; an I/O error is warned and tried again at the next command.
     pub fn sync_adjustment_presets(&mut self, library: &AdjustmentLibrary) {
         let rev = library.revision();
         if self.adjustment_rev == rev {
             return;
         }
-        self.adjustment_rev = rev;
         if self.adjustment_skipped {
+            self.adjustment_rev = rev;
             if !std::mem::replace(&mut self.adjustment_warned, true) {
                 self.warnings.push(format!(
                     "Couldn't save adjustment presets: {ADJUSTMENT_PRESETS_FILE} could not be read, so it was left unchanged; changes last until PhotoCraft quits"
@@ -52,16 +52,25 @@ impl PresetStore {
             }
             return;
         }
-        let written = encode_file(library).and_then(|bytes| {
+        let bytes = encode_file(library).and_then(|bytes| {
             if bytes.len() as u64 > MAX_ADJUSTMENT_PRESETS_BYTES {
                 return Err(format!("the presets take more than {} MB", MAX_ADJUSTMENT_PRESETS_BYTES >> 20));
             }
             // A library a later load would refuse must not replace one it takes.
             decode_file(&bytes)?;
-            self.backend.write(ADJUSTMENT_PRESETS_FILE, &bytes)
+            Ok(bytes)
         });
-        if let Err(e) = written {
-            self.warnings.push(format!("Couldn't save adjustment presets: {e}"));
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.adjustment_rev = rev;
+                self.warnings.push(format!("Couldn't save adjustment presets: {e}"));
+                return;
+            }
+        };
+        match self.backend.write(ADJUSTMENT_PRESETS_FILE, &bytes) {
+            Ok(()) => self.adjustment_rev = rev,
+            Err(e) => self.warnings.push(format!("Couldn't save adjustment presets: {e}")),
         }
     }
 

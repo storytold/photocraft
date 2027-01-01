@@ -478,3 +478,144 @@ fn an_own_presets_channel_settings_are_written_for_its_documents_mode() {
     let Err(EngineError::Disabled(_, reason)) = s.execute(APPLY, json!({ "preset": own })) else { panic!("RGB took a CMYK curve") };
     assert!(reason.contains("written for CMYK documents"), "{reason}");
 }
+
+/// A store whose writes of the presets file fail while `fail` is set.
+#[derive(Clone, Default)]
+struct FlakyWrites {
+    mem: MemBackend,
+    fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl crate::preset_store::PresetBackend for FlakyWrites {
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        self.mem.list()
+    }
+    fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
+        self.mem.read(name, max)
+    }
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        if name == ADJUSTMENT_PRESETS_FILE && self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("disk full".into());
+        }
+        self.mem.write(name, bytes)
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        self.mem.remove(name)
+    }
+}
+
+#[test]
+fn a_failed_write_is_tried_again_at_the_next_command() {
+    let flaky = FlakyWrites::default();
+    let mut s = crate::session();
+    s.attach_preset_store(open(Box::new(flaky.clone())));
+    flaky.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    s.execute(NEW_GROUP, json!({"name": "Kept"})).unwrap();
+    assert!(stored(&flaky.mem).is_none(), "the write failed");
+    flaky.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    // Any command, not a library change.
+    s.execute(LIST, json!({})).unwrap();
+    let file: Value = serde_json::from_slice(&stored(&flaky.mem).expect("written at the next command")).unwrap();
+    assert!(file["groups"].as_array().unwrap().iter().any(|group| group["name"] == "Kept"));
+}
+
+#[test]
+fn changes_past_the_pending_limit_are_refused_not_lost() {
+    let mut s = crate::session();
+    for n in 0..super::library::MAX_PENDING {
+        s.execute(RENAME, json!({"id": "tone", "name": format!("Tone {n}")})).unwrap();
+    }
+    let refused = s.execute(RENAME, json!({"id": "tone", "name": "One too many"}));
+    assert!(matches!(refused, Err(EngineError::BadParams { .. })), "{refused:?}");
+    assert_eq!(library(&s).group("tone").unwrap().name, format!("Tone {}", super::library::MAX_PENDING - 1), "the library is unchanged");
+}
+
+#[test]
+fn a_change_whose_entry_could_not_be_made_again_is_dropped_not_made_to_another() {
+    // A stored library at its limit, with an own `group.1`.
+    let mut deleted = Vec::new();
+    for group in &super::AdjustmentLibrary::default().groups {
+        deleted.push(group.id.clone());
+        deleted.extend(group.presets.iter().map(|preset| preset.id.clone()));
+    }
+    let groups: Vec<Value> =
+        (1..=super::library::MAX_ENTRIES).map(|n| json!({"id": format!("group.{n}"), "name": format!("Stored {n}"), "presets": [], "groups": []})).collect();
+    let file = json!({"format": "photocraft-adjustment-presets", "version": 1, "nextId": 1, "deletedBuiltins": deleted, "groups": groups});
+    let mem = MemBackend::default();
+    mem.files.lock().unwrap().insert(ADJUSTMENT_PRESETS_FILE.into(), serde_json::to_vec(&file).unwrap());
+
+    // Before attaching, a session makes its own `group.1` and renames it. The New Group can't be made again on the
+    // full stored library, so the rename must not reach the stored `group.1`.
+    let mut early = crate::session();
+    let early_group = early.execute(NEW_GROUP, json!({"name": "Early"})).unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(early_group, "group.1", "the same id as a stored group");
+    early.execute(RENAME, json!({"id": early_group, "name": "Renamed early"})).unwrap();
+    let warnings = early.attach_preset_store(open(Box::new(mem.clone())));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(library(&early).group("group.1").unwrap().name, "Stored 1", "the stored group keeps its name");
+}
+
+#[test]
+fn a_group_a_save_made_before_attaching_is_followed_to_where_the_preset_went() {
+    let mem = MemBackend::default();
+    let (mut first, _) = attached(&mem);
+    first.execute(NEW_GROUP, json!({"name": "Stored"})).unwrap();
+
+    // With every group deleted, a Save makes a group for its preset; the rename of that group lands on the group the
+    // preset goes into on the stored library.
+    let mut early = crate::session();
+    new_doc(&mut early, "rgb");
+    let curves = add(&mut early, "curves", json!({}));
+    for id in group_ids(&listed(&mut early)) {
+        early.execute(DELETE, json!({"id": id})).unwrap();
+    }
+    let saved = early.execute(SAVE, json!({"name": "Early", "layers": [curves]})).unwrap();
+    let made_group = saved["group"].as_str().unwrap().to_string();
+    early.execute(RENAME, json!({"id": made_group, "name": "Where it went"})).unwrap();
+    early.attach_preset_store(open(Box::new(mem.clone())));
+    let list = listed(&mut early);
+    let holder = list["groups"].as_array().unwrap().iter().find(|group| preset_names(group).contains(&"Early".to_string()));
+    assert_eq!(holder.map(|group| group["name"].clone()), Some(json!("Where it went")));
+}
+
+#[test]
+fn a_stored_file_never_hands_out_an_id_in_use_nor_grows_past_the_limit() {
+    // A counter behind the ids the file holds.
+    let behind = json!({
+        "format": "photocraft-adjustment-presets", "version": 1, "nextId": 1,
+        "groups": [{"id": "group.7", "name": "Mine", "presets": [], "groups": []}]
+    });
+    let mut library = super::decode_file(&serde_json::to_vec(&behind).unwrap()).unwrap();
+    let mut s = crate::session();
+    std::mem::swap(super::library_mut(&mut s), &mut library);
+    let id = s.execute(NEW_GROUP, json!({"name": "New"})).unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(id, "group.8");
+
+    // Own groups up to the limit, with the built-ins still to add: refused whole.
+    let groups: Vec<Value> = (1..=super::library::MAX_ENTRIES).map(|n| json!({"id": format!("group.{n}"), "name": "G", "presets": [], "groups": []})).collect();
+    let full = json!({"format": "photocraft-adjustment-presets", "version": 1, "nextId": 1, "groups": groups});
+    let refused = super::decode_file(&serde_json::to_vec(&full).unwrap());
+    assert!(refused.is_err_and(|e| e.contains("presets and groups")));
+}
+
+#[test]
+fn a_picture_that_claims_a_huge_size_is_refused_before_decoding() {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend_from_slice(&100_000u32.to_be_bytes());
+    png.extend_from_slice(&100_000u32.to_be_bytes());
+    png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    assert!(decode_picture(&png).is_none());
+    assert!(decode_picture(b"").is_none());
+    assert!(decode_picture(b"\x89PNG\r\n\x1a\n").is_none());
+}
+
+#[test]
+fn layers_named_out_of_order_are_saved_bottom_first() {
+    let mut s = rgb();
+    let curves = add(&mut s, "curves", json!({"points": [[0, 0], [70, 100], [255, 255]]}));
+    let hue = add(&mut s, "hueSaturation", json!({"saturation": -40}));
+    let id = s.execute(SAVE, json!({"name": "Order", "layers": [hue, curves]})).unwrap()["id"].as_str().unwrap().to_string();
+    let (_, preset) = library(&s).preset(&id).unwrap();
+    let super::Body::Own { steps, .. } = &preset.body else { panic!("an own preset") };
+    assert_eq!(steps.iter().map(|step| step.kind.as_str()).collect::<Vec<_>>(), ["curves", "hueSaturation"]);
+}
