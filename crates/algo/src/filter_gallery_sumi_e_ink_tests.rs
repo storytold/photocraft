@@ -79,3 +79,28 @@ fn even_narrow_strokes_turn_checks_into_stripes_running_up_to_the_right() {
         assert!(change(95) < change(97) * 0.5, "width {width}");
     }
 }
+
+#[test]
+fn colour_stored_under_transparency_draws_no_rim() {
+    let layer = |hidden: f32| {
+        let mut s = Surface::new(PixelFormat::RGBA8);
+        s.fill_rect(B, &[hidden, hidden, hidden, 0.0]);
+        s.fill_rect(Rect::new(32, 0, 64, 96), &[0.5, 0.5, 0.5, 1.0]);
+        s
+    };
+    let (black, white) = (layer(0.0), layer(1.0));
+    for tile in [96, 13] {
+        let (a, b) = (ink(&black, 10.0, 15.0, tile), ink(&white, 10.0, 15.0, tile));
+        for i in 0..96 * 96 {
+            let k = i * 4;
+            if i % 96 >= 32 && i % 96 < 64 {
+                assert_eq!(a[k..k + 4], b[k..k + 4], "hidden colour shows at pixel {i}");
+            }
+        }
+    }
+    // Opaque grey beside nothing is no contrast edge: Pressure leaves it as it is.
+    let (plain, rimmed) = (ink(&white, 10.0, 0.0, 96), ink(&white, 10.0, 15.0, 96));
+    for i in (0..96 * 96).filter(|i| (32..64).contains(&(i % 96))) {
+        assert_eq!(plain[i * 4..i * 4 + 4], rimmed[i * 4..i * 4 + 4], "rim at pixel {i}");
+    }
+}

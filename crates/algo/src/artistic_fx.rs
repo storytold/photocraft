@@ -471,7 +471,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::InkOutlines => (g("strokeLength") / 2.0) as i32 + 3,
         F::Spatter => (g("sprayRadius") * 1.5).ceil() as i32 + 2,
         F::SprayedStrokes => g("sprayRadius").ceil() as i32 + (g("strokeLength") / 2.0) as i32 + 3,
-        F::SumiE => 5 + gs(0.36 * g("strokeWidth")),
+        F::SumiE => sumi_e_reach(g("strokeWidth")),
         F::Glass => glass_limit(e).ceil() as i32 + 2,
         F::OceanRipple => {
             let (amplitude, drift) = ocean_ripple_shift(g("rippleMagnitude"));
@@ -501,6 +501,11 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
 /// How far Glowing Edges carries one pixel into another: the blur and the edge window.
 fn glowing_edges_spread(e: &GalleryEffect) -> i32 {
     gs(0.3 + e.get("smoothness") * 0.25) + (e.get("edgeWidth") / 2.0).ceil() as i32 + 2
+}
+
+/// Pixels Sumi-e reads: the diagonal stroke and the wider average Width sets, which reads the stroke averages.
+fn sumi_e_reach(width: f32) -> i32 {
+    5 + gs(0.36 * width)
 }
 
 /// Which pixels of `r` (inside `src`) are fully transparent; empty without an alpha channel.
@@ -867,7 +872,7 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
 /// handles its own filters and reports whether the effect was one of them.
 fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
     let handled = apply_artistic(e, win)
-        || apply_brush_strokes(e, win)
+        || apply_brush_strokes(e, win, hidden)
         || apply_distort(e, win, cover)
         || apply_sketch(e, win, ctx)
         || apply_stylize_texture(e, win, hidden, ctx, alpha);
@@ -1060,7 +1065,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
 }
 
 /// Brush Strokes filters.
-fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
+fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     match e.filter {
@@ -1170,6 +1175,8 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
             let width = g("strokeWidth");
             let pressure = g("strokePressure");
             let con = g("contrast") / 40.0;
+            // The colour stored under fully transparent pixels is no edge: they take their neighbours' colour.
+            bleed_into_hidden(&mut win.c, hidden, w, h, sumi_e_reach(width));
             // Average the peaks separately: mixing two equally bright colours
             // can lower the peak of the mix, but should not draw a rim.
             let mut tone: Vec<_> = win.c.iter().map(brightness).collect();
