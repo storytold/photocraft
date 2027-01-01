@@ -523,7 +523,7 @@ fn record_again_duotone_without_inks_keeps_the_documents_own_inks() {
 /// built-in ones the rows would open with for a step without `inks`.
 #[test]
 fn record_again_duotone_reset_restores_the_recorded_inks() {
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
     let inks = json!([{"name": "Red", "color": "#cc0000"}, {"name": "Blue", "color": "#0000cc"}]);
     let mut h = duotone_step(json!({"type": "duotone", "inks": inks}));
     let id = open(&mut h);

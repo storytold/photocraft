@@ -250,7 +250,7 @@ fn graph(ui: &mut egui::Ui, curve: &mut Curve, focus: &mut Option<usize>, drag: 
     painter.rect_stroke(bar, 0.0, grid, egui::StrokeKind::Inside);
     // The curve the ink prints with, cut off at 0 and 100 by the ink's own density.
     let line = egui::Stroke::new(sizes.line, visuals.strong_text_color());
-    let samples: Vec<egui::Pos2> = plotted(curve).into_iter().map(|p| to_screen(p)).collect();
+    let samples: Vec<egui::Pos2> = plotted(curve).into_iter().map(&to_screen).collect();
     painter.add(egui::Shape::line(samples, line));
     // A point dragged out of the graph goes, when released, unless it is an end: those stay.
     let hidden = drag.filter(|(gray, outside)| *outside && !same_gray(*gray, 0.0) && !same_gray(*gray, 100.0)).map(|(gray, _)| gray);
