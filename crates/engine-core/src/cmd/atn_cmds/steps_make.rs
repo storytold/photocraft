@@ -628,12 +628,12 @@ fn type_shape_descriptor() -> Descriptor {
     desc("null").with("null", class_ref("contentLayer")).with("Usng", target_ref("textLayer"))
 }
 
-/// Make events another module maps: a type path, an artboard, a layer style or a frame,
+/// Make events another module maps: a work path, an artboard, a layer style or a frame,
 /// tried in that order.
 fn delegated_make_from(d: &Descriptor) -> Option<Mapped> {
     let class = get_ref(d, "null").and_then(ref_class);
     match class.as_deref() {
-        Some("Path") => return Some(super::steps_type_path::from(d)),
+        Some("Path") => return Some(super::steps_work_path::from(d).unwrap_or_else(|| super::steps_type_path::from(d))),
         // Layer › New › Artboard and Artboard from Layers (#10723).
         Some("artboardSection") => return Some(super::steps_artboard_section::from(d)),
         _ => {}
@@ -828,6 +828,9 @@ fn recorded_percent(opacity: f64) -> Option<f64> {
 pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
     if id == "image.calculations" {
         return super::steps_calculations::to_descriptor(p);
+    }
+    if id == super::steps_work_path::COMMAND {
+        return super::steps_work_path::to(p);
     }
     if id == super::steps_type_path::COMMAND {
         return super::steps_type_path::to(p);

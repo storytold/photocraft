@@ -298,6 +298,7 @@ fn convert_action(file: &AtnFile, a: &AtnAction, set: &str, unsupported: &mut Ve
             Mapped::Steps(mut s) => {
                 super::steps_gallery::remember_event(item, &mut s);
                 super::steps_stack::remember_item(item, &mut s);
+                super::steps_work_path::remember_item(item, &mut s);
                 super::steps_video::remember(item, &mut s);
                 (s, item.enabled)
             }
@@ -438,6 +439,9 @@ pub(super) fn export_item(id: &str, params: &Value, set: &str) -> Option<AtnItem
         && let Some((event, name)) = super::steps_gallery::recorded_event(id, &params)
     {
         return Some(AtnItem { event, dictionary: name, descriptor: Some(descriptor), ..Default::default() });
+    }
+    if let Some((event, dictionary)) = super::steps_work_path::exported_event(id, &params) {
+        return Some(AtnItem { event, dictionary, descriptor: Some(descriptor), ..Default::default() });
     }
     let event = if id == "path.set" || e.code.is_empty() { AtnEvent::name(e.name) } else { AtnEvent::Code(e.code.as_bytes().try_into().ok()?) };
     let omit_descriptor = super::steps_stack::without_descriptor(id, &params) || super::steps_video::omitted(id, &params);
@@ -626,6 +630,7 @@ pub fn export(
                     // form has no key for (#32131): they saved as that event before they were mapped.
                     if has_photoshop_adapter(id)
                         && !super::steps_flame::refused_stays_native(id)
+                        && !super::steps_work_path::refused_stays_native(id, params)
                         && id != "select.saveSelection"
                         && !super::steps_channels::refused_stays_native(id)
                     {
