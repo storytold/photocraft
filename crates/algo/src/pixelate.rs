@@ -1,6 +1,6 @@
 //! Pixelate: Color Halftone, Crystallize, Facet, Fragment, Mezzotint, Pointillize.
 //!
-//! Cell layouts are anchored at the reference bounds' origin and random
+//! Cell layouts are anchored to the reference bounds and random
 //! choices hash document coordinates, so output is independent of tiling.
 
 use photocraft_geom::Rect;
@@ -14,12 +14,14 @@ mod crystallize_cell_count_tests;
 mod crystallize_edge_cells_tests;
 mod facet;
 #[cfg(test)]
+mod pointillize_antialias_tests;
+#[cfg(test)]
 mod reference;
 mod screen;
 #[cfg(test)]
 mod tests;
 
-use crate::fxutil::{MAXC, cell_point, native, ncol, rgba, set_rgba, subtractive, via_rgb, xy};
+use crate::fxutil::{MAXC, cell_point, native, ncol, subtractive, via_rgb, xy};
 use crate::image::Image;
 use crate::noise::hash01;
 use crate::{Ctx, MezzotintType};
@@ -36,8 +38,13 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
     let sub = subtractive(ctx);
     let mut res = src.crop(out);
     let b = ctx.bounds;
-    let (ox, oy) = (b.x0 as f32, b.y0 as f32);
-    let rot: Vec<(f32, f32)> = (0..cc.max(3)).map(|c| angles[c.min(3)].to_radians().sin_cos()).collect();
+    let (ox, oy) = (b.x0 as f32 + 0.5 * b.width() as f32, b.y0 as f32 + 0.5 * b.height() as f32);
+    // Each axis starts half a diagonal before the centre. Discard whole cells
+    // to keep the shift within half a cell of the unshifted grid.
+    let half = 0.5 * f64::from(b.width()).hypot(f64::from(b.height()));
+    let step = f64::from(cell);
+    let shift = (half - (half / step).round() * step) as f32;
+    let rot: Vec<(f32, f32)> = (0..cc.max(3)).map(|c| angles[c.min(3)].rem_euclid(360.0).to_radians().sin_cos()).collect();
     let clip = b.intersect(&src.rect);
     if clip.is_empty() {
         return res;
@@ -70,11 +77,11 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
             let (s, co) = rot[c];
             // Rotate into screen space.
             let (u, w2) = (fx * co + fy * s, -fx * s + fy * co);
-            let (cu, cv) = ((u / cell).floor(), (w2 / cell).floor());
+            let (cu, cv) = (((u + shift) / cell).round(), ((w2 + shift) / cell).round());
             let mut cov: f32 = 0.0;
             for dj in -1..=1 {
                 for di in -1..=1 {
-                    let (mu, mv) = ((cu + di as f32 + 0.5) * cell, (cv + dj as f32 + 0.5) * cell);
+                    let (mu, mv) = ((cu + di as f32) * cell - shift, (cv + dj as f32) * cell - shift);
                     let d = ((u - mu).powi(2) + (w2 - mv).powi(2)).sqrt();
                     if d >= rmax + 0.5 {
                         continue;
@@ -286,16 +293,16 @@ pub(crate) fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed:
 pub(crate) fn mezzotint(src: &Image, out: Rect, ctx: &Ctx, kind: MezzotintType, seed: u32) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
-    let rgb = via_rgb(ctx);
+    let lab = via_rgb(ctx);
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
-        if rgb {
-            let mut c = rgba(ctx, px);
-            for (k, v) in c.iter_mut().enumerate().take(3) {
-                *v = if *v > mezzo_threshold(kind, x, y, k as u32, seed) { 1.0 } else { 0.0 };
+        if lab {
+            // Lab thresholds L, a and b directly to their two stored extremes using one shared value (#30873).
+            let t = mezzo_threshold(kind, x, y, 0, seed);
+            for v in px.iter_mut().take(cc) {
+                *v = if *v > t { 1.0 } else { 0.0 };
             }
-            set_rgba(ctx, px, c);
         } else {
             for (k, v) in px.iter_mut().enumerate().take(cc) {
                 *v = if *v > mezzo_threshold(kind, x, y, k as u32, seed) { 1.0 } else { 0.0 };
@@ -303,6 +310,69 @@ pub(crate) fn mezzotint(src: &Image, out: Rect, ctx: &Ctx, kind: MezzotintType, 
         }
     }
     res
+}
+
+/// Sampled colour of dot `cell` centred at `center` with its per-dot brightness jitter.
+fn pointillize_dot_color(src: &Image, ctx: &Ctx, cell: (i32, i32), center: (f32, f32), seed: u32, out: &mut [f32; MAXC]) {
+    let n = src.ch;
+    let (sx, sy) = (center.0.floor() as i32, center.1.floor() as i32);
+    for (c, d) in out.iter_mut().enumerate().take(n) {
+        *d = src.get(sx, sy, c);
+    }
+    let j = (hash01(cell.0, cell.1, 17, seed) - 0.5) * 0.08;
+    let cc = ncol(ctx, n);
+    let sub = subtractive(ctx);
+    for d in out.iter_mut().take(cc) {
+        *d = (*d + if sub { -j } else { j }).clamp(0.0, 1.0);
+    }
+}
+
+/// Weight of the winning dot's colour where a runner-up dot (`second` deep, still reaching the pixel) meets it
+/// within 1 px of depth; `None` when the winner's colour stays as it is. The runner-up's share is the depth-based
+/// share times the ratio of its antialiased coverage to the winner's. So it fades to zero where the runner-up stops
+/// covering the pixel (depth -0.5), is one half at equal depth however far the two cover it (no step where they
+/// swap places), and is the depth-based share where both fully cover it.
+fn dot_blend_weight(depth: f32, second: f32) -> Option<f32> {
+    if second <= -0.5 || depth - second >= 1.0 {
+        return None;
+    }
+    let w = (0.5 + 0.5 * (depth - second)).clamp(0.5, 1.0);
+    let coverage = |d: f32| (d + 0.5).clamp(0.0, 1.0);
+    // `depth >= second > -0.5`, so the winner's coverage is never zero.
+    let ratio = coverage(second) / coverage(depth);
+    Some(if ratio >= 1.0 { w } else { w + (1.0 - w) * (1.0 - ratio) })
+}
+
+/// Mix the colour `other` into `win` with weight `w` on `win`. Samples with different alpha (the last channel
+/// when `alpha`) weigh each colour by its alpha, so the hidden colour of a transparent dot never tints the
+/// visible one; the alpha itself mixes linearly. Equal alpha mixes the channels straight.
+fn mix_dot_colors(win: &mut [f32], other: &[f32], w: f32, alpha: bool) {
+    let n = win.len().min(other.len());
+    let straight = |a: f32, b: f32| b + (a - b) * w;
+    if alpha && n > 0 && win[n - 1] != other[n - 1] {
+        let (wa, oa) = (win[n - 1], other[n - 1]);
+        let (weight_win, weight_other) = (wa * w, oa * (1.0 - w));
+        let mixed = weight_win + weight_other;
+        for c in 0..n - 1 {
+            win[c] = if mixed > 0.0 { (win[c] * weight_win + other[c] * weight_other) / mixed } else { straight(win[c], other[c]) };
+        }
+        win[n - 1] = straight(wa, oa);
+        return;
+    }
+    for c in 0..n {
+        win[c] = straight(win[c], other[c]);
+    }
+}
+
+/// Finish a Pointillize pixel in `canvas`: mix the runner-up (its colour and the winner's weight) into the winning
+/// dot's colour `dot`, then lay that over the canvas with the winner's antialiased coverage. Both mixes weigh colours
+/// by alpha, so the pixel has no colour step where the runner-up stops reaching it, even under a transparent winner.
+fn lay_dot(canvas: &mut [f32], dot: &mut [f32], depth: f32, runner: Option<(&[f32], f32)>, alpha: bool) {
+    if let Some((other, w)) = runner {
+        mix_dot_colors(dot, other, w, alpha);
+    }
+    mix_dot_colors(dot, canvas, (depth + 0.5).clamp(0.0, 1.0), alpha);
+    canvas.copy_from_slice(dot);
 }
 
 /// Pointillize: randomly sized dots, coloured from the image at their centre,
@@ -315,12 +385,14 @@ fn pointillize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u
     let bg = native(ctx, background);
     let mut res = src.crop(out);
     let mut dot = [0.0f32; MAXC];
+    let mut dot2 = [0.0f32; MAXC];
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
         let (cx, cy) = (((fx - origin.0) / cell).floor() as i32, ((fy - origin.1) / cell).floor() as i32);
-        // The dot whose edge the pixel is deepest inside wins.
+        // Track the deepest and runner-up dots so touching dot borders anti-alias over ~1 px.
         let mut best: Option<(f32, i32, i32, f32, f32)> = None;
+        let mut second: Option<(f32, i32, i32, f32, f32)> = None;
         for dy in -1..=1 {
             for dx in -1..=1 {
                 let (gx, gy) = (cx + dx, cy + dy);
@@ -328,8 +400,13 @@ fn pointillize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u
                 let rad = cell * (0.45 + 0.35 * hash01(gx, gy, 13, seed));
                 let d = ((px0 - fx).powi(2) + (py0 - fy).powi(2)).sqrt();
                 let depth = rad - d;
-                if depth > -0.5 && best.is_none_or(|bb| depth > bb.0) {
-                    best = Some((depth, gx, gy, px0, py0));
+                if depth > -0.5 {
+                    if best.is_none_or(|bb| depth > bb.0) {
+                        second = best;
+                        best = Some((depth, gx, gy, px0, py0));
+                    } else if second.is_none_or(|sb| depth > sb.0) {
+                        second = Some((depth, gx, gy, px0, py0));
+                    }
                 }
             }
         }
@@ -341,21 +418,15 @@ fn pointillize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u
             canvas[n - 1] = a_orig.max(bg[n - 1].min(1.0));
         }
         if let Some((depth, gx, gy, px0, py0)) = best {
-            let (sx, sy) = (px0.floor() as i32, py0.floor() as i32);
-            for (c, d) in dot.iter_mut().enumerate().take(n) {
-                *d = src.get(sx, sy, c);
+            pointillize_dot_color(src, ctx, (gx, gy), (px0, py0), seed, &mut dot);
+            let mut runner = None;
+            if let Some((d2, gx2, gy2, px2, py2)) = second
+                && let Some(w) = dot_blend_weight(depth, d2)
+            {
+                pointillize_dot_color(src, ctx, (gx2, gy2), (px2, py2), seed, &mut dot2);
+                runner = Some((&dot2[..n], w));
             }
-            // Slight per-dot brightness jitter, as in pointillist strokes.
-            let j = (hash01(gx, gy, 17, seed) - 0.5) * 0.08;
-            let cc = ncol(ctx, n);
-            let sub = subtractive(ctx);
-            for d in dot.iter_mut().take(cc) {
-                *d = (*d + if sub { -j } else { j }).clamp(0.0, 1.0);
-            }
-            let k = (depth + 0.5).clamp(0.0, 1.0);
-            for c in 0..n {
-                canvas[c] += (dot[c] - canvas[c]) * k;
-            }
+            lay_dot(&mut canvas[..n], &mut dot[..n], depth, runner, ctx.alpha);
         }
         px.copy_from_slice(&canvas[..n]);
     }
