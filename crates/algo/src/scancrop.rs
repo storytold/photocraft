@@ -397,13 +397,32 @@ pub fn find_photos_with_min_short_side(w: usize, h: usize, rgba: &[[f32; 4]], mi
         comps.push(px);
     }
     let total = (sw * sh) as f64;
-    // A shadow at the edge that is too wide for a line is no photo either.
+    // A shadow at the edge that is too wide for a line is no photo either. A compact component that lies wholly within the
+    // strip, no longer along the edge than twice its depth there, is shaped like a small photo and not like the lid's shadow,
+    // which runs along the edge: it goes on to the size check.
     let strip = 3 * r as usize;
     let is_shadow = |c: &[usize]| {
-        [c.iter().map(|i| i % sw).max(), c.iter().map(|i| sw - 1 - i % sw).max(), c.iter().map(|i| i / sw).max(), c.iter().map(|i| sh - 1 - i / sw).max()]
-            .iter()
-            .flatten()
-            .any(|deepest| *deepest < strip)
+        let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0usize, usize::MAX, 0usize);
+        for &i in c {
+            let (x, y) = (i % sw, i / sw);
+            x0 = x0.min(x);
+            x1 = x1.max(x);
+            y0 = y0.min(y);
+            y1 = y1.max(y);
+        }
+        if c.is_empty() {
+            return false;
+        }
+        let (across_x, across_y) = (x1 - x0 + 1, y1 - y0 + 1);
+        // Whether the component lies within the strip of an edge, its depth there and its length along the edge.
+        [
+            (x1 < strip, across_x, across_y),
+            (sw - 1 - x0 < strip, across_x, across_y),
+            (y1 < strip, across_y, across_x),
+            (sh - 1 - y0 < strip, across_y, across_x),
+        ]
+        .iter()
+        .any(|&(inside, depth, along)| inside && along > 2 * depth)
     };
     // For a hull with axis-aligned extents W and H, the fitted rectangle has area at most W * H,
     // so its short side is at most sqrt(W * H). Adding 1 px to that side is covered by adding

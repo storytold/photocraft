@@ -346,6 +346,21 @@ fn a_small_photo_at_the_edge_is_found_as_elsewhere() {
     }
 }
 
+/// A small photo a few working cells from the edge lies wholly in the strip where the shadow of the lid goes. It is shaped
+/// like a photo, not like a line along the edge, so it is found on a large scan as in a smaller selection of it.
+#[test]
+fn a_small_photo_near_the_edge_of_a_large_scan_is_found_as_in_a_selection() {
+    // A working cell is 5 px here, and the photo ends in the 10th row of cells.
+    let (w, h) = (4000, 1200);
+    let scan = scan(w, h, &[([1530.0, 32.5], 60.0, 45.0, 0.0, 90.0)]);
+    let (sx, sw, sh) = (1200, 800, 600);
+    let selection: Vec<[f32; 4]> = (0..sh).flat_map(|y| scan[y * w + sx..y * w + sx + sw].iter().copied()).collect();
+    for (found, what) in [(find(w, h, &scan), "the scan"), (find(sw, sh, &selection), "the selection")] {
+        let [f] = &found[..] else { panic!("{what}: {found:?}") };
+        assert!(f.width.min(f.height) >= 45.0 && f.width.max(f.height) <= 66.0 && f.width.min(f.height) <= 51.0, "{what}: {f:?}");
+    }
+}
+
 #[test]
 fn an_irregular_photo_is_filtered_by_its_fitted_short_side() {
     let (w, h) = (800, 600);
