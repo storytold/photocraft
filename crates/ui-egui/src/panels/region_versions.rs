@@ -232,12 +232,12 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// ([`families_key`](crate::type_tool::families_key)). Properties also shows whether a transform box is open: its
 /// Transform fields only read while one is (#17887), and a box applied or cancelled without a change runs no command.
 ///
-/// Modifier Keys, Brush Settings, Brushes, Color, Swatches, Gradients, Patterns, Styles, Shapes, Tool Presets and Glyphs
-/// show no document state beyond what their own keys name (Color the targeted alpha channel, Glyphs the active type
-/// layer's font), so a command, a layer click or a target runs none of them, and a tool switch only those that show the
-/// tool (Brush Settings' Transfer section, Brushes' size field, Tool Presets' list). Each holds the state of its own
-/// that its panel menu, a picker in the options bar or the control channel changes without running the panel. Every
-/// other panel shows only what [`version`] holds.
+/// Modifier Keys, Brush Settings, Brushes, Color, Swatches, Gradients, Patterns, Styles, Shapes, Tool Presets and
+/// Glyphs show no document state beyond what their own keys name (Color the targeted alpha channel, Glyphs the active
+/// type layer's font and whether its Free Transform box is open), so a command, a layer click or a target runs none of
+/// them, and a tool switch only those that show the tool (Brush Settings' Transfer section, Brushes' size field, Tool
+/// Presets' list). Each holds the state of its own that its panel menu, a picker in the options bar or the control
+/// channel changes without running the panel. Every other panel shows only what [`version`] holds.
 pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     match id {
         // The thumbnail composites the same display document as the canvas, so it follows the previews of `previews`: the
@@ -272,8 +272,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // A transform box opens, changes and closes without a document edit; what it holds in the header still
             // changes (#17889, #20038).
             let transform_hold = super::layers::transform_hold(app);
-            // The new Pattern Fill layer an open dialog lists follows its values and leaves at Cancel (#25825).
-            let holds = (transform_hold, crate::pattern_fill_ui::panel_key(app));
+            // The new Pattern Fill layer an open dialog lists follows its values and leaves at Cancel (#25825). A new
+            // Solid Color fill's picker lists its layer while it is open (#26629).
+            let holds = (transform_hold, crate::pattern_fill_ui::panel_key(app), crate::solid_fill_ui::listed_key(app));
             version(app, (app.canvas_hover_layer, fonts, shown_edits(app).tracked, requests, crop, monitor, shut, holds, refusals(app)))
         }
         "info" => {

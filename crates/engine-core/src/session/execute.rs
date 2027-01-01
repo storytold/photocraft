@@ -50,6 +50,9 @@ impl Session {
         if id == "slice.combine" {
             crate::slice_cmds::precheck_combine(params)?;
         }
+        if id == "history.deleteSnapshot" {
+            crate::history_cmds::selected_param(params)?;
+        }
         // The one place New Group and Group from Layers refuse a Mode the document greys (#18278): `execute` and
         // `precheck` both come through here.
         if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
@@ -154,10 +157,8 @@ impl Session {
         if let Some(why) = crate::video_cmds::paint_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
-        // Tree on a smart object likewise, so a refused call leaves a floating selection floating (#32299).
-        if id == "filter.render.tree" {
-            crate::render_cmds::smart_object_refusal(self, &run_params)?;
-        }
+        // Refuse Flame and Tree before dispatch drops a floating selection (#30316, #32299).
+        crate::render_cmds::smart_object_refusal(self, id, &run_params)?;
         // An empty Box Blur / Minimum target is refused before dispatch drops a floating selection (#27243, #30898).
         crate::filters::pre_drop_empty_refusal(self, id, &run_params)?;
         // An empty Black & White target stays enabled, but must refuse before dispatch drops a
@@ -363,14 +364,14 @@ impl Session {
     pub(crate) fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
         hidden_target::menu_refusal(self, id, params)
             .map(String::from)
-            // A default Tree call on a smart object is refused (#32299); `newLayer: true` opts out.
             .or_else(|| {
-                (id == "filter.render.tree")
-                    .then(|| crate::render_cmds::smart_object_refusal_reason(self, &channel_cmds::inject_target(self, id, params.clone())).ok().flatten())
+                let target = channel_cmds::inject_target(self, id, params.clone());
+                crate::render_cmds::smart_object_refusal_reason(self, id, &target)
+                    .ok()
                     .flatten()
                     .map(String::from)
+                    .or_else(|| self.precondition(spec, &target).err())
             })
-            .or_else(|| self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err())
             .or_else(|| self.job_conflict(id, spec.journal))
     }
 
@@ -611,6 +612,9 @@ impl Session {
         // Delete Layer naming its layer is judged on that layer's locks, not on the selection's (#30489).
         if spec.id == "layer.delete" {
             return commands::delete_refusal(self, params);
+        }
+        if spec.id == "layer.createClippingMask" {
+            return crate::cmd::table::model::layer_menu::create_clip_refusal(self, params);
         }
         // Convert to Smart Object (or for Smart Filters) naming its layer is judged on that layer, not on the selection
         // the menu reads (#26177).

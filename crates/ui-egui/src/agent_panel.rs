@@ -7,7 +7,9 @@
 //! Behind the suite's `AI-MCP` flag: without it the Window menu has no Agent item and the command is
 //! refused. While the person does not let agents use PhotoCraft (Preferences › AI Integrations and
 //! the ArtCraft Launcher's switch), the panel says so and starts nothing; a turn running then is
-//! stopped. On the web it says agent programs run only in the desktop app.
+//! stopped. In a window with no agent link because its control server couldn't start
+//! (`Services::agent_link_problem`), it says that instead. On the web it says agent programs run
+//! only in the desktop app.
 
 use std::sync::Arc;
 
@@ -116,7 +118,15 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 /// The panel while agents may not use PhotoCraft: why, and the way to Preferences › AI Integrations.
+/// With an `agent_link_problem` no setting there helps, so it shows the problem and no button.
 fn off(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(why) = app.services.agent_link_problem {
+        Stack::new().fill().show(ui, |ui, _| {
+            let _ = Notice::new(Tone::Neutral, tl!(why)).layout(NoticeLayout::Inline).show(ui);
+        });
+        return;
+    }
     let mut open = false;
     Stack::new().fill().show(ui, |ui, _| {
         let _ = Notice::new(Tone::Neutral, tl!("AI agents may not use PhotoCraft now. Let them in Preferences › AI Integrations, then ask the agent here."))
