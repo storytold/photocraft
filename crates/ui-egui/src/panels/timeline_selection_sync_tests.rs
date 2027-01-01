@@ -86,6 +86,30 @@ fn a_track_click_on_another_layer_targets_the_whole_layer_again() {
 }
 
 #[test]
+fn a_track_click_on_another_masked_layer_targets_its_pixels() {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 32, "background": "white"})).unwrap();
+    for name in ["Red", "Green"] {
+        app.run("layer.new.layer", json!({"name": name})).unwrap();
+        app.run("layer.layerMask.hideAll", json!({})).unwrap();
+    }
+    app.run("timeline.create", json!({"duration": 150})).unwrap();
+    app.ui.mask_target = true;
+    app.sync_mask_targets();
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1000.0, 500.0)).build_ui_state(|ui, app| body(app, ui), app);
+    h.run_steps(3);
+    assert!(h.state().ui.mask_target, "Green's mask is targeted");
+    h.get_by_label("Green: clip from frame 1 to 150").click();
+    h.run_steps(3);
+    assert!(h.state().ui.mask_target, "a click on the active layer keeps its mask targeted");
+    h.get_by_label("Red: clip from frame 1 to 150").click();
+    h.run_steps(3);
+    assert!(!h.state().ui.mask_target, "another layer's track targets its pixels, as its Layers row does");
+    assert_ne!(h.state().session.active().unwrap().channel_view.target, ChannelTarget::LayerMask);
+}
+
+#[test]
 fn a_range_click_is_judged_by_the_layers_the_engine_selects() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 32, "background": "white"})).unwrap();

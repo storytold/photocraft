@@ -526,6 +526,17 @@ fn click_targets_composite(st: &photocraft_engine::DocState, change: &SelectionC
     click_targets_composite_from(st, st.selected_layers(), change)
 }
 
+/// The actions a click on `id` alone takes after its `layer.select`, as a plain click on the layer's name takes them
+/// ([`target_on_click`]): a layer that was not active has its mask untargeted, so the next edit reaches its pixels. The
+/// Timeline's track click asks before it selects, with `was_active` read then, and runs them with [`run_actions`].
+pub(crate) fn track_click_actions(app: &mut PhotocraftApp, id: LayerId, was_active: bool, plain_click: bool) -> Vec<Action> {
+    let mut actions = Vec::new();
+    if let Some(l) = app.session.active().and_then(|st| st.doc.layer(id)).cloned() {
+        target_on_click(app, &l, was_active, None, plain_click, &mut actions);
+    }
+    actions
+}
+
 /// [`click_targets_composite`] for a selection (`selected`) read before the click, when the state has already moved on:
 /// the Timeline asks after its `layer.select`, as a range's members are only known then.
 pub(crate) fn click_targets_composite_from(st: &photocraft_engine::DocState, selected: &[LayerId], change: &SelectionChange<LayerId>) -> bool {

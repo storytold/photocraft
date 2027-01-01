@@ -265,6 +265,14 @@ fn track_rows(app: &mut PhotocraftApp, ui: &mut egui::Ui, duration: usize, curre
             crate::type_tool::commit_before_selecting(app, &members, mode == "toggle");
         }
         let before = app.session.active().map(|st| st.selected_layers().to_vec()).unwrap_or_default();
+        // A click on one layer takes the mask target as a plain click on its Layers row does.
+        let single = match mode {
+            "replace" => true,
+            "range" => app.session.active().is_some_and(|st| range_members(st, layer) == [layer.0]),
+            _ => false,
+        };
+        let was_active = app.session.active().is_some_and(|st| st.active_layer == Some(layer));
+        let targets = if single { super::layers_events::track_click_actions(app, layer, was_active, mode == "replace") } else { Vec::new() };
         let revealed = crate::layer_reveal::mark(app);
         let _ = app.run("layer.select", json!({"layer": layer.0, "mode": mode}));
         crate::layer_reveal::file(app, revealed);
@@ -275,6 +283,7 @@ fn track_rows(app: &mut PhotocraftApp, ui: &mut egui::Ui, duration: usize, curre
         if app.session.active().is_some_and(|st| super::layers_events::click_targets_composite_from(st, &before, &change)) {
             let _ = app.run("channel.target", json!({"channel": "composite"}));
         }
+        super::layers_events::run_actions(app, ui.ctx(), targets);
     }
 }
 
