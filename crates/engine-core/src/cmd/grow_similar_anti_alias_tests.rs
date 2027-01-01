@@ -11,10 +11,17 @@ fn a_visible_gray_mask_keeps_hard_edges_instead_of_sampling_hidden_rgb() {
     assert!(super::shown_gray(&s).is_some());
     for cmd in ["select.grow", "select.similar"] {
         s.execute("select.rect", rect.clone()).unwrap();
-        s.execute(cmd, json!({"tolerance":0,"antiAlias":true})).unwrap();
+        let result = s.execute(cmd, json!({"tolerance":0,"antiAlias":true})).unwrap();
         let mask = super::current_mask(&s.active().unwrap().doc).1;
         assert_eq!(mask[0], 1.0);
         assert_eq!(mask[1], 0.0);
+        // The caller is told the smoothing it asked for was not applied.
+        assert_eq!(result["warnings"].as_array().map(Vec::len), Some(1), "{cmd}: {result}");
+        assert!(result["warnings"][0].as_str().unwrap().contains("antiAlias"), "{cmd}: {result}");
+        // Not asking for it gives no warning.
+        s.execute("select.rect", rect.clone()).unwrap();
+        let plain = s.execute(cmd, json!({"tolerance":0,"antiAlias":false})).unwrap();
+        assert!(plain.get("warnings").is_none(), "{cmd}: {plain}");
     }
 }
 
@@ -60,12 +67,16 @@ fn the_native_fringe_uses_the_document_channels_target_and_exclusive_bound() {
 }
 
 fn strip(depth: u32, colours: &[[f32; 3]]) -> crate::Session {
+    strip_rgba(depth, &colours.iter().map(|&[r, g, b]| [r, g, b, 1.0]).collect::<Vec<_>>())
+}
+
+fn strip_rgba(depth: u32, colours: &[[f32; 4]]) -> crate::Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 5, "height": 1, "depth": depth, "background": "transparent"})).unwrap();
     s.edit("test strip", |doc, active| {
         let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-        for (x, &[r, g, b]) in colours.iter().enumerate() {
-            surface.fill_rect(Rect::new(x as i32, 0, x as i32 + 1, 1), &[r, g, b, 1.0]);
+        for (x, colour) in colours.iter().enumerate() {
+            surface.fill_rect(Rect::new(x as i32, 0, x as i32 + 1, 1), colour);
         }
         Ok(())
     })
@@ -105,8 +116,43 @@ fn a_red_target_excludes_green_and_blue_from_the_fringe() {
     compare_edge(&mut s, 0, 1, false);
 }
 
+/// The mask after selecting the first `width` pixels of a strip and running `cmd` with smoothing.
+fn grown(s: &mut crate::Session, cmd: &str, width: i32, tolerance: u8) -> Vec<f32> {
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": width, "height": 1})).unwrap();
+    s.execute(cmd, json!({"tolerance": tolerance, "antiAlias": true})).unwrap();
+    super::current_mask(&s.active().unwrap().doc).1
+}
+
+#[test]
+fn a_fully_transparent_seed_gives_no_fringe_onto_an_opaque_pixel() {
+    let black = |a: f32| [0.0, 0.0, 0.0, a];
+    let mut s = strip_rgba(8, &[black(0.0), black(8.0 / 255.0), black(1.0)]);
+    for cmd in ["select.grow", "select.similar"] {
+        let mask = grown(&mut s, cmd, 1, 10);
+        assert_eq!(mask[2], 0.0, "{cmd}");
+    }
+}
+
+#[test]
+fn one_seed_colour_at_two_opacities_stays_the_reference() {
+    let gray = |v: f32, a: f32| [v / 255.0, v / 255.0, v / 255.0, a];
+    let mut s = strip_rgba(8, &[gray(100.0, 128.0 / 255.0), gray(100.0, 1.0), gray(110.0, 1.0), gray(120.0, 1.0)]);
+    for (cmd, contiguous) in [("select.grow", true), ("select.similar", false)] {
+        s.execute("select.magicWand", json!({"x": 0, "y": 0, "tolerance": 10, "contiguous": contiguous, "antiAlias": true})).unwrap();
+        let expected = super::current_mask(&s.active().unwrap().doc).1[3];
+        assert!(expected > 0.0 && expected < 1.0, "{cmd}");
+        assert_eq!(grown(&mut s, cmd, 2, 10)[3], expected, "{cmd}");
+    }
+}
+
 #[test]
 fn grow_and_similar_can_match_the_wand_fringe_without_crossing_transparency() {
+    for tolerance in [10, 32] {
+        wand_fringe_at(tolerance);
+    }
+}
+
+fn wand_fringe_at(tolerance: u8) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 8, "background": "transparent"})).unwrap();
     for (rect, colour) in [(Rect::new(2, 1, 6, 6), "#ff0000"), (Rect::new(6, 1, 9, 6), "#eb0f0f"), (Rect::new(11, 1, 14, 6), "#ff0000")] {
@@ -114,17 +160,17 @@ fn grow_and_similar_can_match_the_wand_fringe_without_crossing_transparency() {
     }
     let mask = |s: &crate::Session| super::current_mask(&s.active().unwrap().doc).1;
     for (cmd, contiguous) in [("select.grow", true), ("select.similar", false)] {
-        s.execute("select.magicWand", json!({"x": 3, "y": 2, "tolerance": 10, "contiguous": contiguous, "antiAlias": true})).unwrap();
+        s.execute("select.magicWand", json!({"x": 3, "y": 2, "tolerance": tolerance, "contiguous": contiguous, "antiAlias": true})).unwrap();
         let wand = mask(&s);
-        assert!(wand[2 * 16 + 6] > 0.0 && wand[2 * 16 + 6] < 1.0);
+        assert!(wand[2 * 16 + 6] > 0.0 && wand[2 * 16 + 6] < 1.0, "{cmd} at {tolerance}");
         let mut run = |params| {
             s.execute("select.rect", json!({"x": 3, "y": 2, "width": 2, "height": 2})).unwrap();
             s.execute(cmd, params).unwrap();
             mask(&s)
         };
-        let hard = run(json!({"tolerance": 10}));
+        let hard = run(json!({"tolerance": tolerance}));
         assert!(hard.iter().all(|&v| v == 0.0 || v == 1.0));
-        assert_eq!(run(json!({"tolerance": 10, "antiAlias": false})), hard);
-        assert_eq!(run(json!({"tolerance": 10, "antiAlias": true})), wand, "{cmd}");
+        assert_eq!(run(json!({"tolerance": tolerance, "antiAlias": false})), hard);
+        assert_eq!(run(json!({"tolerance": tolerance, "antiAlias": true})), wand, "{cmd} at {tolerance}");
     }
 }

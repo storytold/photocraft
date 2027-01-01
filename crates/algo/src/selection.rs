@@ -1923,32 +1923,88 @@ const COLOR_INDEX_BUDGET: usize = if cfg!(target_pointer_width = "64") { 4 << 30
 
 /// Grow and Similar use the wand's one-pixel fringe outside their completed selection.
 pub struct WandFringe {
-    seed: Option<[u8; 5]>,
+    seed: FringeSeed,
+    /// Some seed is fully transparent.
+    transparent: bool,
     tolerance: i32,
     distance: ColorDistance,
     any_opacity: bool,
 }
 
+/// What the visible seeds of a [`WandFringe`] amount to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FringeSeed {
+    /// Every seed is fully transparent: the wand gives such a selection no visible fringe.
+    Hidden,
+    /// All visible seeds are one colour: the wand's reference.
+    Single([u8; 5]),
+    /// Several visible colours.
+    Several,
+}
+
 impl WandFringe {
     /// Samples hold up to four colour components followed by opacity. RGB leaves the fourth
-    /// colour at zero. Resolve the reference once, ignoring fully transparent samples.
+    /// colour at zero. Resolve the reference once, ignoring fully transparent samples. With
+    /// `any_opacity` the opacity of a visible seed plays no part in whether two seeds are one
+    /// colour.
     pub fn new(seeds: impl Iterator<Item = [u8; 5]>, distance: ColorDistance, any_opacity: bool, tolerance: f32, bound: WandBound) -> Self {
-        let mut visible = seeds.filter(|p| p[4] != 0);
-        let seed = visible.next().filter(|seed| visible.all(|p| p == *seed));
-        Self { seed, tolerance: wand_max_diff(tolerance, bound), distance, any_opacity }
+        let same = |a: [u8; 5], b: [u8; 5]| if any_opacity { a[..4] == b[..4] } else { a == b };
+        let (mut seed, mut transparent) = (FringeSeed::Hidden, false);
+        for p in seeds {
+            if p[4] == 0 {
+                transparent = true;
+                continue;
+            }
+            seed = match seed {
+                FringeSeed::Hidden => FringeSeed::Single(p),
+                FringeSeed::Single(first) if same(first, p) => seed,
+                _ => FringeSeed::Several,
+            };
+            if seed == FringeSeed::Several && transparent {
+                break;
+            }
+        }
+        Self { seed, transparent, tolerance: wand_max_diff(tolerance, bound), distance, any_opacity }
+    }
+
+    /// Whether the visible seeds are one colour, so that the wand's own rule can decide which
+    /// pixels belong to the region the fringe surrounds.
+    pub fn is_single_colour(&self) -> bool {
+        matches!(self.seed, FringeSeed::Single(_))
+    }
+
+    /// Whether the wand, clicked on the single visible seed colour, selects `pixel`: a fully
+    /// transparent pixel when a seed is transparent too, else the wand's colour distance within
+    /// its tolerance. Never true unless [`Self::is_single_colour`].
+    pub fn region_contains(&self, pixel: [u8; 5]) -> bool {
+        let FringeSeed::Single(seed) = self.seed else { return false };
+        let [r, g, b, k, a] = pixel;
+        if a == 0 && self.transparent {
+            return true;
+        }
+        let [x, y, z, black, alpha] = seed;
+        let distance = self.distance.rgb([r, g, b, a], [x, y, z, alpha]).max(i32::from(k.abs_diff(black)));
+        let opacity = if self.any_opacity { a != 0 } else { i32::from(a.abs_diff(alpha)) <= self.tolerance };
+        opacity && distance <= self.tolerance
     }
 
     /// A single visible seed is the wand reference. For several colours take the strongest
-    /// match along the local edge without searching the entire palette per pixel.
+    /// match along the local edge without searching the entire palette per pixel. Seeds that are
+    /// all transparent leave no visible fringe.
     pub fn coverage(&self, pixel: [u8; 5], neighbours: impl Iterator<Item = [u8; 5]>) -> f32 {
+        let single = match self.seed {
+            FringeSeed::Hidden => return 0.0,
+            FringeSeed::Single(seed) => Some(seed),
+            FringeSeed::Several => None,
+        };
         let [r, g, b, k, a] = pixel;
         let mut coverage = 0;
         for local in neighbours.filter(|p| p[4] != 0) {
-            let [x, y, z, black, alpha] = self.seed.unwrap_or(local);
+            let [x, y, z, black, alpha] = single.unwrap_or(local);
             let distance = self.distance.rgb([r, g, b, a], [x, y, z, alpha]).max(i32::from(k.abs_diff(black)));
             let opacity = fringe_alpha(i32::from(a), i32::from(alpha), self.any_opacity);
             coverage = coverage.max(fringe_coverage((distance - self.tolerance) as f32, opacity));
-            if self.seed.is_some() || coverage == 255 {
+            if single.is_some() || coverage == 255 {
                 break;
             }
         }

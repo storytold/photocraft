@@ -893,8 +893,10 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
     let tolerance = f(p, "tolerance", 32.0);
     let tol = tolerance / 255.0;
     let all_layers = b(p, "sampleAllLayers", false);
-    // Gray mask views have no measured soft edge. Never derive one from the hidden image.
-    let anti_alias = b(p, "antiAlias", false) && shown_gray_surface(s).is_none();
+    // Gray mask views have no measured soft edge. Never derive one from the hidden image; the
+    // result says so instead of presenting a hard edge as the smoothing that was asked for.
+    let gray_shown = b(p, "antiAlias", false) && shown_gray_surface(s).is_some();
+    let anti_alias = b(p, "antiAlias", false) && !gray_shown;
     let (area, mut px) = sample_pixels(s, all_layers, None)?;
     // A hidden RGB channel must not stop the region before the visible edge. The default
     // non-antialiased commands keep comparing the full picture.
@@ -910,6 +912,41 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
         return Err(EngineError::Other("selection is empty".into()));
     }
     let (w, h) = (area.width() as usize, area.height() as usize);
+    let distance = wand_distance(s);
+    let any_opacity = !all_layers && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).is_some());
+    let native = if anti_alias { wand_native_surface(s, all_layers) } else { None };
+    let colors = selected_wand_colors(s);
+    let bound = if native.is_some() { sel::WandBound::Below } else { sel::WandBound::AtMost };
+    let sample = |i: usize| {
+        // Only seeds and the one-pixel border need native levels. Read into a stack
+        // buffer instead of allocating another plane for the entire canvas.
+        if let Some((bounds, surf)) = native {
+            let mut pixel = [0.0; 5];
+            surf.read_pixel(bounds.x0 + (i % w) as i32, bounds.y0 + (i / w) as i32, &mut pixel);
+            let components = surf.channels() - usize::from(surf.format().alpha);
+            let mut sample = pixel.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+            let alpha = if surf.format().alpha { sample[components] } else { 255 };
+            sample[components..4].fill(0);
+            sample[4] = alpha;
+            if let Some(colors) = colors {
+                keep_wand_colors(&mut sample, 5, components, colors);
+            }
+            return sample;
+        }
+        rgba_levels(px[i])
+    };
+    let fringe = anti_alias.then(|| {
+        let seeds = m.iter().enumerate().filter(|(_, v)| **v >= 0.5).map(|(i, _)| sample(i));
+        sel::WandFringe::new(seeds, distance, any_opacity, tolerance, bound)
+    });
+    // An anti-aliased RGB selection of one visible colour grows by the wand's own colour
+    // distance, so the fringe surrounds the region the wand would select. Everything else
+    // keeps the matcher.
+    let wand_region = fringe.as_ref().filter(|f| native.is_none() && f.is_single_colour());
+    let hit = |q: [f32; 4]| match wand_region {
+        Some(fringe) => fringe.region_contains(rgba_levels(q)),
+        None => matcher.matches(q),
+    };
     let mut out = crate::allocation::filled(m.len(), 0.0f32, "growing a selection")?;
     for (o, v) in out.iter_mut().zip(&m) {
         *o = if *v >= 0.5 { 1.0 } else { 0.0 };
@@ -935,7 +972,7 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
             let (x, y) = (i % w, i / w);
             let n = [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)];
             for j in n.into_iter().flatten() {
-                if out[j] == 0.0 && matcher.matches(px[j]) {
+                if out[j] == 0.0 && hit(px[j]) {
                     out[j] = 1.0;
                     try_push(&mut stack, j)?;
                 }
@@ -946,46 +983,20 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
         {
             use rayon::prelude::*;
             out.par_iter_mut().zip(px.par_iter()).for_each(|(o, q)| {
-                if *o == 0.0 && matcher.matches(*q) {
+                if *o == 0.0 && hit(*q) {
                     *o = 1.0;
                 }
             });
         }
         #[cfg(target_arch = "wasm32")]
         for (o, q) in out.iter_mut().zip(&px) {
-            if *o == 0.0 && matcher.matches(*q) {
+            if *o == 0.0 && hit(*q) {
                 *o = 1.0;
             }
         }
     }
-    if anti_alias {
-        let distance = wand_distance(s);
-        let any_opacity = !all_layers && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).is_some());
-        drop(matcher);
-        let native = wand_native_surface(s, all_layers);
-        let colors = selected_wand_colors(s);
-        let bound = if native.is_some() { sel::WandBound::Below } else { sel::WandBound::AtMost };
-        let sample = |i: usize| {
-            // Only seeds and the one-pixel border need native levels. Read into a stack
-            // buffer instead of allocating another plane for the entire canvas.
-            if let Some((bounds, surf)) = native {
-                let mut pixel = [0.0; 5];
-                surf.read_pixel(bounds.x0 + (i % w) as i32, bounds.y0 + (i / w) as i32, &mut pixel);
-                let components = surf.channels() - usize::from(surf.format().alpha);
-                let mut sample = pixel.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-                let alpha = if surf.format().alpha { sample[components] } else { 255 };
-                sample[components..4].fill(0);
-                sample[4] = alpha;
-                if let Some(colors) = colors {
-                    keep_wand_colors(&mut sample, 5, components, colors);
-                }
-                return sample;
-            }
-            let [r, g, b, a] = px[i].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-            [r, g, b, 0, a]
-        };
-        let seeds = m.iter().enumerate().filter(|(_, v)| **v >= 0.5).map(|(i, _)| sample(i));
-        let fringe = sel::WandFringe::new(seeds, distance, any_opacity, tolerance, bound);
+    drop(matcher);
+    if let Some(fringe) = fringe {
         // Read only the hard mask so a fringe can never grow another fringe. Reuse the
         // original selection buffer instead of allocating another canvas-sized mask.
         for (i, value) in m.iter_mut().enumerate() {
@@ -1004,7 +1015,18 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
         }
         out = m;
     }
-    set_selection(s, if contiguous { "Grow" } else { "Similar" }, area, out, SelectionMode::Replace)
+    let result = set_selection(s, if contiguous { "Grow" } else { "Similar" }, area, out, SelectionMode::Replace)?;
+    let warnings = if gray_shown { vec![GRAY_VIEW_ANTI_ALIAS_WARNING.to_string()] } else { Vec::new() };
+    Ok(crate::adjust_params::with_warnings(result, warnings))
+}
+
+/// `antiAlias: true` of Grow and Similar with a gray plane shown as the picture: the edge stays hard.
+const GRAY_VIEW_ANTI_ALIAS_WARNING: &str = "antiAlias was not applied: a gray layer mask, alpha channel or Quick Mask is shown as the picture and its soft edge is not measured, so the selection keeps hard edges";
+
+/// A sampled pixel as the 8-bit levels the wand measures: colour, a fourth colour left at zero, opacity.
+fn rgba_levels(q: [f32; 4]) -> [u8; 5] {
+    let [r, g, b, a] = q.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+    [r, g, b, 0, a]
 }
 
 fn lasso(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1267,7 +1289,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.grow",
             "Grow",
             ["Select"],
-            r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false,"antiAlias":bool=false}"##,
+            r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false,"antiAlias":bool=false (true softens the first column of pixels outside the selection as the Magic Wand does; while a gray layer mask, alpha channel or Quick Mask is shown as the picture the edge stays hard and the result carries a warning)}"##,
             grow_similar_enabled,
             |s, p| grow_similar(s, p, true)
         ),
@@ -1275,7 +1297,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.similar",
             "Similar",
             ["Select"],
-            r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false,"antiAlias":bool=false}"##,
+            r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false,"antiAlias":bool=false (true softens the first column of pixels outside the selection as the Magic Wand does; while a gray layer mask, alpha channel or Quick Mask is shown as the picture the edge stays hard and the result carries a warning)}"##,
             grow_similar_enabled,
             |s, p| grow_similar(s, p, false)
         ),
