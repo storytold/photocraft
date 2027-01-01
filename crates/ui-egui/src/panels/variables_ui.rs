@@ -782,7 +782,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
                     dialog.state = fresh;
                 }
             }
-            Err(error) => app.ui.status = error,
+            Err(error) => app.ui.status = crate::app::refusal_status(&error),
         }
     }
     let _ = take_ok(app);
@@ -800,7 +800,8 @@ pub(crate) fn take_ok(app: &mut PhotocraftApp) -> Result<(), String> {
             again.state = answer.state;
             app.framework.dialogs.open(again);
         }
-        app.ui.status.clone_from(&error);
+        // The status names the refusal in the interface language; the control caller gets the engine's English error.
+        app.ui.status = crate::app::refusal_status(&error);
         return Err(error);
     }
     Ok(())

@@ -161,3 +161,82 @@ fn layer_kinds_without_a_measured_rule_take_every_type() {
         check(layer, &["visibility", "pixelReplacement", "textReplacement"]);
     }
 }
+
+/// The refusal of a Define is refused before a floating selection drops: the piece floats on, the pixels, the selection
+/// and the history stay as they were, whichever refusal it is.
+#[test]
+fn a_refused_define_leaves_a_floating_selection_floating() {
+    let mut painted = pixel_layer("Badge");
+    painted.surface_mut().unwrap().fill_rect(Rect::new(2, 2, 8, 8), &[1.0, 0.0, 0.0, 1.0]);
+    let id = painted.id;
+    let mut s = session(vec![painted]);
+    let background = s.active().unwrap().doc.background().unwrap().id;
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 4, "dy": 3})).unwrap();
+
+    let state = |s: &Session| {
+        let st = s.active().unwrap();
+        let piece = crate::float_cmds::floating(st).map(|f| (f.layer, f.offset));
+        (piece, st.doc.clone(), st.doc.selection.clone(), st.history.past_len())
+    };
+    let before = state(&s);
+    assert_eq!(before.0, Some((id, (4, 3))), "the piece floats");
+    let defs = |defs: &[(&str, LayerId, &str)]| defs.iter().map(|(name, layer, ty)| json!({"name": name, "layer": layer.0, "type": ty})).collect::<Vec<_>>();
+    let refused = [
+        ("a type the layer does not take", json!({"defs": defs(&[("v", id, "textReplacement")])})),
+        ("a variable on the Background", json!({"defs": defs(&[("v", background, "visibility")])})),
+        ("a second variable of one type", json!({"defs": defs(&[("a", id, "visibility"), ("b", id, "visibility")])})),
+        ("a duplicate name", json!({"defs": defs(&[("a", id, "visibility"), ("a", id, "pixelReplacement")])})),
+        ("a layer the document does not have", json!({"defs": defs(&[("a", LayerId(9999), "visibility")])})),
+        ("data sets that are no list", json!({"defs": [], "dataSets": 3})),
+        ("no list of definitions", json!({})),
+    ];
+    for (what, params) in refused {
+        assert!(s.execute(DEFINE, params).is_err(), "{what}");
+        assert!(state(&s) == before, "{what}: the piece floats on and nothing else changed");
+    }
+
+    // What Define accepts drops the piece first, as before any other command.
+    s.execute(DEFINE, json!({"defs": defs(&[("show", id, "visibility")])})).unwrap();
+    let after = state(&s);
+    assert_eq!(after.0, None);
+    assert!(after.3 > before.3, "the drop and the edit are history states");
+}
+
+/// The refusal a Define gives is the sentence the app reads back, whatever the layer is called.
+#[test]
+fn the_refusal_text_reads_back_into_its_parts() {
+    let names = ["Badge", "a `tick` and a {type}", "x` can't have a Visibility variable", "the Type layer `y", ""];
+    for name in names {
+        for var_type in ["Visibility", "Pixel Replacement", "Text Replacement"] {
+            let (layer, var_type) = (name.to_string(), var_type.to_string());
+            for refusal in [
+                VariableRefusal::Background { layer: layer.clone(), var_type: var_type.clone() },
+                VariableRefusal::Kind { kind: "Smart Object".into(), layer: layer.clone(), var_type: var_type.clone() },
+                VariableRefusal::Duplicate { layer: layer.clone(), var_type: var_type.clone() },
+            ] {
+                let error = EngineError::BadParams { cmd: DEFINE.into(), msg: refusal.text() }.to_string();
+                assert_eq!(variable_refusal_parts(&error), Some(("", refusal.clone())), "{error}");
+                let nested = format!("action `A` step 2 failed: {error}");
+                assert_eq!(variable_refusal_parts(&nested), Some(("action `A` step 2 failed: ", refusal)), "{nested}");
+            }
+        }
+    }
+    assert_eq!(variable_refusal_parts("duplicate variable `a`"), None);
+    assert_eq!(variable_refusal_parts("the Pixel layer `a` can't have a Sparkle variable"), None);
+    assert_eq!(variable_refusal_parts("x: the Pixel layer `a` can't have a Visibility variable"), None, "not a Define's");
+}
+
+/// What the engine's error says is what [`VariableRefusal`] words, for each of the three refusals.
+#[test]
+fn a_refused_define_names_the_layer_and_the_type_in_the_error() {
+    let text = Layer::new("title", LayerContent::Text(TextLayer { text: "Old".into(), ..Default::default() }));
+    let id = text.id;
+    let mut s = session(vec![text]);
+    let error = define(&mut s, &[("v", id, "pixelReplacement")]).unwrap_err();
+    assert!(error.ends_with("the Type layer `title` can't have a Pixel Replacement variable"), "{error}");
+    let (before, refusal) = variable_refusal_parts(&error).unwrap();
+    assert_eq!(before, "");
+    assert_eq!(refusal, VariableRefusal::Kind { kind: "Type".into(), layer: "title".into(), var_type: "Pixel Replacement".into() });
+}

@@ -1371,6 +1371,9 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         let sentence = crate::i18n::fmt(tl!("Exposure needs an RGB or Grayscale document (this one is {mode})"), &[("mode", mode)]);
         return Some(format!("{}{sentence}", without_wrapper(before)));
     }
+    if let Some((before, refusal)) = photocraft_engine::variables_cmds::variable_refusal_parts(error) {
+        return Some(format!("{}{}", without_wrapper(before), variable_refusal_sentence(&refusal)));
+    }
     [
         BRIGHTNESS_CONTRAST_UNAVAILABLE,
         BRIGHTNESS_CONTRAST_EMPTY,
@@ -1413,6 +1416,43 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         };
         Some(format!("{}{text}", without_wrapper(before)))
     })
+}
+
+/// The sentence of a variable Define refused, in the interface language: its template and the variable type and layer
+/// kind it names are translated, the layer's name is not (#26715). The engine's own error stays English.
+fn variable_refusal_sentence(refusal: &photocraft_engine::variables_cmds::VariableRefusal) -> String {
+    use crate::i18n::fmt;
+    use photocraft_engine::variables_cmds::VariableRefusal;
+    fn var_type(name: &str) -> &str {
+        match name {
+            "Visibility" => tl!("Visibility"),
+            "Pixel Replacement" => tl!("Pixel Replacement"),
+            "Text Replacement" => tl!("Text Replacement"),
+            other => other,
+        }
+    }
+    match refusal {
+        VariableRefusal::Background { layer, var_type: name } => {
+            fmt(tl!("the Background layer `{layer}` can't have a {type} variable"), &[("layer", layer), ("type", var_type(name))])
+        }
+        VariableRefusal::Kind { kind, layer, var_type: name } => {
+            let kind = match kind.as_str() {
+                "Pixel" => tl!("Pixel"),
+                "Group" => tl!("Group"),
+                "Adjustment" => tl!("Adjustment"),
+                "Fill" => tl!("Fill"),
+                "Type" => tl!("Type"),
+                "Shape" => tl!("Shape"),
+                "Smart Object" => tl!("Smart Object"),
+                "Filter" => tl!("Filter"),
+                other => other,
+            };
+            fmt(tl!("the {kind} layer `{layer}` can't have a {type} variable"), &[("kind", kind), ("layer", layer), ("type", var_type(name))])
+        }
+        VariableRefusal::Duplicate { layer, var_type: name } => {
+            fmt(tl!("the layer `{layer}` already has a {type} variable"), &[("layer", layer), ("type", var_type(name))])
+        }
+    }
 }
 
 #[cfg(test)]

@@ -28,7 +28,8 @@ fn a_refused_ok_brings_the_dialog_back_with_every_entry() {
 
     let reason = crate::dialogs::testing::confirm(&mut app, id).unwrap_err();
     assert!(reason.contains("the Pixel layer `Badge` can't have a Text Replacement variable"), "{reason}");
-    assert_eq!(app.ui.status, reason);
+    assert!(reason.starts_with("invalid parameters for `image.variables.define`: "), "the engine's error is kept for automation: {reason}");
+    assert_eq!(app.ui.status, "the Pixel layer `Badge` can't have a Text Replacement variable", "the status names the refusal only");
     assert!(app.session.active().unwrap().doc.variables.defs.is_empty(), "nothing is stored");
     let again = app.framework.dialogs.get::<VariablesDialog>().expect("the dialog is open again");
     assert_eq!(again.state, entered);
@@ -65,4 +66,35 @@ fn a_new_row_starts_with_a_layer_that_takes_it() {
     }
     assert_eq!(h.state().defs.iter().map(|d| d.layer).collect::<Vec<_>>(), [one, two]);
     app.run("image.variables.define", h.state().params()).unwrap();
+}
+
+/// The refusal reaches the status line in the interface language, with the type and the layer kind translated and the
+/// layer's name as it is; the error the command returns stays English. Each of the three refusals.
+#[test]
+fn a_refused_ok_shows_the_refusal_in_the_interface_language() {
+    const CATALOG: &str = "\tthe {kind} layer `{layer}` can't have a {type} variable\t{type} est impossible sur le calque {kind} « {layer} »\n\
+        \tthe Background layer `{layer}` can't have a {type} variable\tle fond « {layer} » refuse {type}\n\
+        \tthe layer `{layer}` already has a {type} variable\t« {layer} » a déjà {type}\n\
+        \tPixel\tPixel FR\n\tVisibility\tVisibilité\n\tText Replacement\tTexte FR\n";
+    let french = crate::i18n::fixture_lang("fr", CATALOG);
+    let mut app = PhotocraftApp::new(Session::new(), Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    let background = app.session.active().unwrap().doc.background().unwrap().id.0;
+    let layer = app.run("layer.new.layer", json!({"name": "{type} `x`"})).unwrap()["layer"].clone();
+    let define = |layer: &Value, types: &[&str]| {
+        let defs: Vec<Value> = types.iter().enumerate().map(|(i, ty)| json!({"name": format!("v{i}"), "layer": layer, "type": ty})).collect();
+        json!({"defs": defs})
+    };
+    let cases = [
+        (define(&json!(background), &["visibility"]), "le fond « Background » refuse Visibilité".to_string()),
+        (define(&layer, &["textReplacement"]), "Texte FR est impossible sur le calque Pixel FR « {type} `x` »".to_string()),
+        (define(&layer, &["visibility", "visibility"]), "« {type} `x` » a déjà Visibilité".to_string()),
+    ];
+    for (params, shown) in cases {
+        let error = crate::i18n::with_language(french, || app.run("image.variables.define", params)).unwrap_err();
+        assert!(error.contains("can't have a") || error.contains("already has a"), "the engine's error stays English: {error}");
+        assert_eq!(app.ui.status, shown);
+    }
+    let error = app.run("image.variables.define", define(&layer, &["textReplacement"])).unwrap_err();
+    assert!(error.ends_with("the Pixel layer `{type} `x`` can't have a Text Replacement variable"), "{error}");
 }

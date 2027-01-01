@@ -190,15 +190,16 @@ fn drop_values_of(vars: &mut Variables, mut gone: HashSet<String>) {
 /// The Background layer and the types a layer kind has no checkbox for take no such variable; a layer holds one variable
 /// per type (#26715). The kinds this was not measured for (gradient and pattern fills, adjustments other than Levels,
 /// artboards, frames, video layers) still take every type; a filter layer every type but text, which it can't hold.
-fn check_type(doc: &Document, layer: &Layer, kind: &VarKind, defs: &[VariableDef]) -> std::result::Result<(), String> {
-    let label = match kind {
-        VarKind::Visibility => "Visibility",
-        VarKind::PixelReplacement { .. } => "Pixel Replacement",
-        VarKind::TextReplacement => "Text Replacement",
-    };
-    let name = &layer.name;
+fn check_type(doc: &Document, layer: &Layer, kind: &VarKind, defs: &[VariableDef]) -> std::result::Result<(), VariableRefusal> {
+    let var_type = match kind {
+        VarKind::Visibility => VARIABLE_TYPES[0],
+        VarKind::PixelReplacement { .. } => VARIABLE_TYPES[1],
+        VarKind::TextReplacement => VARIABLE_TYPES[2],
+    }
+    .to_owned();
+    let layer_name = layer.name.clone();
     if doc.is_background(layer.id) {
-        return Err(format!("the Background layer `{name}` can't have a {label} variable"));
+        return Err(VariableRefusal::Background { layer: layer_name, var_type });
     }
     let unmeasured = layer.frame.is_some() || layer.video.is_some();
     let (pixels, text) = match &layer.content {
@@ -216,23 +217,92 @@ fn check_type(doc: &Document, layer: &Layer, kind: &VarKind, defs: &[VariableDef
         VarKind::TextReplacement => text,
     };
     if !offered {
-        return Err(format!("the {} layer `{name}` can't have a {label} variable", layer.content.kind_name()));
+        return Err(VariableRefusal::Kind { kind: layer.content.kind_name().to_owned(), layer: layer_name, var_type });
     }
     if defs.iter().any(|d| d.layer == layer.id && std::mem::discriminant(&d.kind) == std::mem::discriminant(kind)) {
-        return Err(format!("the layer `{name}` already has a {label} variable"));
+        return Err(VariableRefusal::Duplicate { layer: layer_name, var_type });
     }
     Ok(())
 }
 
+/// Why [`check_type`] refused a variable. The engine's error is [`Self::text`], English, for scripts and automation;
+/// the app reads the parts back with [`variable_refusal_parts`] and shows the sentence in the interface language, the
+/// layer's name as it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VariableRefusal {
+    /// The Background layer takes no variable.
+    Background { layer: String, var_type: String },
+    /// The layer's kind (`kind`, as [`LayerContent::kind_name`] names it) has no such variable.
+    Kind { kind: String, layer: String, var_type: String },
+    /// The layer has a variable of this type already.
+    Duplicate { layer: String, var_type: String },
+}
+
+/// The names of the three variable types in a refusal, as the dialog lists them.
+pub const VARIABLE_TYPES: [&str; 3] = ["Visibility", "Pixel Replacement", "Text Replacement"];
+
+/// The start of the error of a refused variable in a Define request: the wrapper of [`EngineError::BadParams`].
+const DEFINE_REFUSAL_WRAPPER: &str = "invalid parameters for `image.variables.define`: ";
+
+impl VariableRefusal {
+    /// The refusal as the engine words it.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Background { layer, var_type } => format!("the Background layer `{layer}` can't have a {var_type} variable"),
+            Self::Kind { kind, layer, var_type } => format!("the {kind} layer `{layer}` can't have a {var_type} variable"),
+            Self::Duplicate { layer, var_type } => format!("the layer `{layer}` already has a {var_type} variable"),
+        }
+    }
+
+    /// The refusal `sentence` is, when it is one of [`Self::text`]'s. The layer's name may hold any text, so the fixed
+    /// words are read from both ends of the sentence and the type is one of the three the engine names.
+    fn from_text(sentence: &str) -> Option<Self> {
+        for var_type in VARIABLE_TYPES {
+            let var_type = var_type.to_owned();
+            if let Some(head) = sentence.strip_suffix(format!("` already has a {var_type} variable").as_str()) {
+                return Some(Self::Duplicate { layer: head.strip_prefix("the layer `")?.to_owned(), var_type });
+            }
+            if let Some(head) = sentence.strip_suffix(format!("` can't have a {var_type} variable").as_str()) {
+                let (kind, layer) = head.strip_prefix("the ")?.split_once(" layer `")?;
+                let layer = layer.to_owned();
+                return Some(if kind == "Background" { Self::Background { layer, var_type } } else { Self::Kind { kind: kind.to_owned(), layer, var_type } });
+            }
+        }
+        None
+    }
+}
+
+/// Splits `error` into what comes before a refused variable's sentence and the refusal, when it is the error of a
+/// Define request ([`VariableRefusal::text`] after the command's wrapper) alone or at the end of a longer message after a
+/// `: ` (a failed action step, a batch's first failure). What comes before leaves out the wrapper. `None` for any
+/// other text.
+pub fn variable_refusal_parts(error: &str) -> Option<(&str, VariableRefusal)> {
+    let (before, sentence) = error.split_once(DEFINE_REFUSAL_WRAPPER).map_or(("", error), |(before, rest)| (before, rest));
+    (before.is_empty() || before.ends_with(": ")).then_some(())?;
+    Some((before, VariableRefusal::from_text(sentence)?))
+}
+
 // --------------------------------------------------------------------------- commands
 
-fn define(s: &mut Session, p: &Value) -> Result<Value> {
-    let defs_in = p.get("defs").and_then(Value::as_array).ok_or_else(|| bad("image.variables.define", "need `defs`"))?;
-    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+/// What a Define request stores, judged from the request and the document alone.
+struct Definition {
+    defs: Vec<VariableDef>,
+    /// The data sets when the request has `dataSets`.
+    sets: Option<Vec<DataSet>>,
+    /// The names of the variables the document holds for a deleted layer.
+    stale: HashSet<String>,
+}
+
+/// Every refusal of Define that reads the request and the document only, in the order the command gives them, and
+/// what it stores otherwise. [`define_refusal`] runs it ahead of a floating selection's drop, the command on the
+/// document itself, so both refuse the same requests.
+fn check_definition(doc: &Document, p: &Value) -> Result<Definition> {
+    const CMD: &str = "image.variables.define";
+    let defs_in = p.get("defs").and_then(Value::as_array).ok_or_else(|| bad(CMD, "need `defs`"))?;
     let mut defs = Vec::with_capacity(defs_in.len());
     for d in defs_in {
-        let name = d.get("name").and_then(Value::as_str).ok_or_else(|| bad("image.variables.define", "a def needs `name`"))?;
-        let layer = LayerId(d.get("layer").and_then(Value::as_u64).ok_or_else(|| bad("image.variables.define", "a def needs `layer`"))?);
+        let name = d.get("name").and_then(Value::as_str).ok_or_else(|| bad(CMD, "a def needs `name`"))?;
+        let layer = LayerId(d.get("layer").and_then(Value::as_u64).ok_or_else(|| bad(CMD, "a def needs `layer`"))?);
         let Some(bound) = doc.layer(layer) else {
             // A variable the document still holds for a deleted layer (an older file) comes back from a client, renamed
             // or not: it goes instead of failing the whole define (#26707). A layer no variable was bound to stays an error.
@@ -241,24 +311,39 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
             }
             return Err(EngineError::NoLayer(layer));
         };
-        let kind = parse_kind(d).ok_or_else(|| bad("image.variables.define", "a def needs a valid `type`"))?;
+        let kind = parse_kind(d).ok_or_else(|| bad(CMD, "a def needs a valid `type`"))?;
         // A variable the document already holds on this layer with this type stays as it is, also where the rules
         // would refuse it now (an older file, a type layer that was rasterized): a client that sends the list back
         // can still save the rest. Only what the request adds beyond those is checked (#26715).
         let same = |e: &&VariableDef| e.layer == layer && std::mem::discriminant(&e.kind) == std::mem::discriminant(&kind);
         if defs.iter().filter(same).count() >= doc.variables.defs.iter().filter(same).count() {
-            check_type(&doc, bound, &kind, &defs).map_err(|e| bad("image.variables.define", e))?;
+            check_type(doc, bound, &kind, &defs).map_err(|e| bad(CMD, e.text()))?;
         }
         if defs.iter().any(|e: &VariableDef| e.name == name) {
-            return Err(bad("image.variables.define", format!("duplicate variable `{name}`")));
+            return Err(bad(CMD, format!("duplicate variable `{name}`")));
         }
         defs.push(VariableDef { name: name.to_string(), layer, kind });
     }
     // The values of a variable held for a deleted layer go with it, so a later variable of that name does not take
     // them up (#26707).
-    let stale: HashSet<String> = doc.variables.defs.iter().filter(|d| doc.layer(d.layer).is_none()).map(|d| d.name.clone()).collect();
+    let stale = doc.variables.defs.iter().filter(|d| doc.layer(d.layer).is_none()).map(|d| d.name.clone()).collect();
+    let sets = p.get("dataSets").map(|_| parse_data_sets(p, CMD)).transpose()?;
+    Ok(Definition { defs, sets, stale })
+}
+
+/// Define's refusals that read only the request and the document (a variable a layer kind does not take, a duplicate,
+/// a malformed request), given before a floating selection drops (`Session::admit`): a refused Define leaves the piece
+/// floating, with no drop and no History step (#26715). Without a piece, the command's own check refuses it.
+pub(crate) fn admit_define(s: &Session, id: &str, p: &Value) -> Result<()> {
+    match s.active() {
+        Some(st) if id == "image.variables.define" && crate::float_cmds::drops_for(s, id) => check_definition(&st.doc, p).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+fn define(s: &mut Session, p: &Value) -> Result<Value> {
+    let Definition { defs, sets, stale } = check_definition(&s.active().ok_or(EngineError::NoDocument)?.doc, p)?;
     // The dialog edits both pages at once: its OK is one command, so one history state.
-    let sets = p.get("dataSets").map(|_| parse_data_sets(p, "image.variables.define")).transpose()?;
     edit_vars(s, |v| {
         v.defs = defs;
         if let Some(sets) = sets {
