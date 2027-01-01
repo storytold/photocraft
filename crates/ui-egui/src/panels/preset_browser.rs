@@ -2989,11 +2989,13 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
             };
             ui.selected.insert(panel.id.into(), renamed);
         }
-        PresetEvent::MoveTo { key: PresetKey::Item(key), group: PresetKey::Group(group), .. } if ui.selected.get(panel.id) == Some(key) => {
+        PresetEvent::MoveTo { key: PresetKey::Item(key), group: PresetKey::Group(group), .. }
+            if panel.id != PATTERNS.id && ui.selected.get(panel.id) == Some(key) =>
+        {
             let moved = moved_key(key, group);
             ui.selected.insert(panel.id.into(), moved);
         }
-        PresetEvent::Reorder(edit) => {
+        PresetEvent::Reorder(edit) if panel.id != PATTERNS.id => {
             // The moved preset's selection follows it into its landing folder (the last folder above the
             // landing row, as `act` reads it); a moved folder's presets keep their keys.
             if let Some(mv) = edit.value()
@@ -3071,15 +3073,25 @@ fn open_pattern_folder(app: &mut PhotocraftApp, reply: &Value, rows: &[PresetKey
         }
     });
     let Some(key) = key else { return };
-    let folder = PresetKey::Group(key);
     let mut folders: Vec<PresetRow<PresetKey>> =
         rows.iter().filter(|key| matches!(key, PresetKey::Group(_))).map(|key| PresetRow::group(key.clone(), String::new(), 0)).collect();
+    let parent_at = key.find(SUBGROUP_SEP).map(|sep| {
+        let parent = PresetKey::Group(key[..sep].to_string());
+        folders.iter().position(|row| row.key == parent).unwrap_or_else(|| {
+            folders.push(PresetRow::group(parent, String::new(), 0));
+            folders.len() - 1
+        })
+    });
+    let folder = PresetKey::Group(key);
     // A folder the New made is not among the rows yet; it comes after them.
     let at = folders.iter().position(|row| row.key == folder).unwrap_or_else(|| {
         folders.push(PresetRow::group(folder, String::new(), 0));
         folders.len() - 1
     });
     if let Some(state) = app.ui.presets_ui.browsers.get_mut(PATTERNS.id) {
+        if let Some(parent_at) = parent_at {
+            state.set_open(&folders, parent_at, DefaultOpen::First, true);
+        }
         state.set_open(&folders, at, DefaultOpen::First, true);
     }
 }
