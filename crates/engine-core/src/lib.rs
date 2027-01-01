@@ -229,6 +229,13 @@ pub type PackageFolderName = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync
 pub struct Session {
     /// The open documents, each in a `Tracked`: views key on its revision, which every write moves.
     docs: Vec<craft_tracked::Tracked<DocState>>,
+    /// An SVG opened by [`Session::start_open`] and its variants draws at this × its own size
+    /// (the Open SVG dialog's answer, #8910); `None` is its own size. The UI sets it around the
+    /// one open it answers.
+    pub svg_open_scale: Option<f32>,
+    /// The version of that SVG whose size the dialog showed: the next open refuses any other,
+    /// and takes this. The UI sets it around the one open it answers.
+    pub svg_open_source: Option<jobs::SourceFingerprint>,
     /// Each open document's native save cache, shared with its save workers; dropped when the document closes.
     pcraft_caches: std::collections::HashMap<photocraft_doc::DocId, photocraft_io::PcraftExportCache>,
     documents_generation: u64,
@@ -284,6 +291,8 @@ pub struct Session {
     pub(crate) staged_tool_preset_brush_base: Option<(String, photocraft_paint::BrushSettings)>,
     /// Log of executed commands (for action recording and debugging).
     pub journal: Vec<(String, Value)>,
+    /// A composite filter is running inline on its individual Multichannel plates.
+    filtering_all_inks: bool,
     /// What each filter last ran with, by command id (#27720).
     pub(crate) last_runs: std::collections::HashMap<String, filters::LastRun>,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
@@ -450,6 +459,10 @@ pub struct Session {
     /// document, source read-only)`. The shell takes them with [`Session::take_held_open`].
     held_opens: Vec<(u64, Document, bool)>,
     next_held_open: u64,
+    /// The identity of the file an interactive open of a raw read, taken from the handle the import decoded
+    /// (`(id, identity)`): the open's result names it, and the shell takes it with [`Session::take_source_file`].
+    source_files: Vec<(u64, photocraft_io::FileIdentity)>,
+    next_source_file: u64,
     pub(crate) pending_preflights: Vec<jobs::PendingPsdPreflight>,
     next_pending_preflight: u64,
     /// Shared native memory supervision, owned and stopped by the last session using it.
@@ -490,7 +503,11 @@ mod clear_guides_greyed_tests;
 #[cfg(test)]
 mod clone_source_closed_document_tests;
 #[cfg(test)]
+mod clouds_multichannel_tests;
+#[cfg(test)]
 mod compare_before_image_tests;
+#[cfg(test)]
+mod deinterlace_empty_layer_tests;
 #[cfg(test)]
 mod deinterlace_modes_tests;
 #[cfg(test)]
@@ -540,6 +557,8 @@ mod image_assets_question_mark_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
+mod minimum_empty_layer_tests;
+#[cfg(test)]
 mod minimum_lock_transparency_tests;
 #[cfg(test)]
 mod minimum_radius_limits_tests;
@@ -551,6 +570,8 @@ mod new_group_open_group_tests;
 mod new_layer_name_counter_tests;
 #[cfg(test)]
 mod offset_background_fill_tests;
+#[cfg(test)]
+mod offset_empty_layer_tests;
 #[cfg(test)]
 mod offset_lock_transparency_tests;
 #[cfg(test)]
