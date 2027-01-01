@@ -585,6 +585,8 @@ impl Session {
         let d = self.docs.remove(index).into_inner();
         self.release_image_processor_raw_preview(d.doc.id);
         self.pcraft_caches.remove(&d.doc.id);
+        #[cfg(any(unix, windows))]
+        self.file_menu.desktop_asset_dirs.remove(&d.doc.id);
         self.document_instances.remove(&d.doc.id);
         self.open_serials.remove(&d.doc.id);
         self.documents_generation = self.documents_generation.wrapping_add(1);

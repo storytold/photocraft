@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::image_assets_with;
+use super::{desktop_asset_target, image_assets_with, image_assets_with_lookup};
 use crate::Session;
 
 fn unsaved(name: &str) -> Session {
@@ -86,4 +86,160 @@ fn a_link_in_place_of_the_generated_folder_cannot_redirect_the_write() {
     assert!(image_assets_with(&mut s, &json!({}), || Some(desktop.path().into())).is_err());
     assert!(s.file_menu.image_assets.is_empty());
     assert!(elsewhere.path().read_dir().unwrap().next().is_none());
+}
+
+#[cfg(unix)]
+fn non_utf8_name() -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
+    std::ffi::OsString::from_vec(vec![0xff])
+}
+
+#[cfg(windows)]
+fn non_utf8_name() -> std::ffi::OsString {
+    use std::os::windows::ffi::OsStringExt;
+    std::ffi::OsString::from_wide(&[0xD800])
+}
+
+#[cfg(not(any(unix, windows)))]
+fn non_utf8_name() -> &'static str {
+    "unrepresentable-desktop"
+}
+
+fn desktop_path_text(path: &Path) -> Option<&str> {
+    // Targets without a native path constructor simulate a failed conversion on the fixture.
+    #[cfg(not(any(unix, windows)))]
+    if path.components().any(|component| component.as_os_str() == non_utf8_name()) {
+        return None;
+    }
+    path.to_str()
+}
+
+#[cfg(any(unix, windows))]
+fn with_desktop_fixture(on_desktop: impl FnOnce(&Path), _without_desktop: impl FnOnce()) {
+    let temp = tempfile::tempdir().unwrap();
+    on_desktop(temp.path());
+}
+
+#[cfg(not(any(unix, windows)))]
+fn with_desktop_fixture(_on_desktop: impl FnOnce(&Path), without_desktop: impl FnOnce()) {
+    without_desktop();
+}
+
+fn assert_rejects_non_utf8_desktop(s: &mut Session, root: &Path) {
+    let non_utf8 = root.join(non_utf8_name());
+    // Supply the lookup results because some filesystems cannot store the invalid component.
+    let error = image_assets_with_lookup(s, &json!({}), |name| {
+        desktop_asset_target(&non_utf8, name, |_| panic!("resolved a non-UTF-8 Desktop path"), desktop_path_text).map(Some)
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("not valid UTF-8"), "{error}");
+    assert!(s.file_menu.image_assets.is_empty());
+    let error = image_assets_with_lookup(s, &json!({}), |name| desktop_asset_target(root, name, |_| Ok(non_utf8), desktop_path_text).map(Some)).unwrap_err();
+    assert!(error.to_string().contains("not valid UTF-8"), "{error}");
+    assert!(s.file_menu.image_assets.is_empty());
+}
+
+fn assert_desktop_is_deferred(s: &mut Session) {
+    let reply = image_assets_with(s, &json!({}), || panic!("looked up an unsupported Desktop")).unwrap();
+    assert_eq!(reply["enabled"], true);
+    assert!(reply["dir"].is_null() && reply["note"].as_str().unwrap().contains("saved"));
+}
+
+#[test]
+fn a_non_utf8_desktop_path_fails_before_enabling_and_can_be_retried() {
+    with_desktop_fixture(
+        |root| {
+            let mut s = unsaved("Design");
+            assert_rejects_non_utf8_desktop(&mut s, root);
+            assert!(root.read_dir().unwrap().next().is_none());
+            let reply = image_assets_with(&mut s, &json!({}), || Some(root.into())).unwrap();
+            check_export(&reply, &root.join("Design-assets"));
+        },
+        || {
+            let mut s = unsaved("Design");
+            assert_rejects_non_utf8_desktop(&mut s, Path::new("Desktop"));
+            assert_desktop_is_deferred(&mut s);
+        },
+    );
+}
+
+#[test]
+fn long_desktop_folder_names_make_room_for_the_suffix_at_a_character_boundary() {
+    let exact = "x".repeat(248);
+    let long_ascii = "y".repeat(248);
+    let long_unicode = "z".repeat(247);
+    for (name, stem) in [(exact.clone(), exact), (format!("{long_ascii}y"), long_ascii), (format!("{long_unicode}界"), long_unicode)] {
+        let expected = format!("{stem}-assets");
+        let root = Path::new("Desktop");
+        let (_, target) = desktop_asset_target(root, &name, |path| Ok(path.to_owned()), Path::to_str).unwrap();
+        assert_eq!(target, root.join(&expected));
+        with_desktop_fixture(
+            |desktop| {
+                let mut s = unsaved(&name);
+                assert_eq!(s.active().unwrap().doc.name, name);
+                let reply = image_assets_with(&mut s, &json!({}), || Some(desktop.into())).unwrap();
+                check_export(&reply, &desktop.join(&expected));
+            },
+            || assert_desktop_is_deferred(&mut unsaved(&name)),
+        );
+    }
+}
+
+#[test]
+fn a_second_document_cannot_overwrite_a_colliding_desktop_export() {
+    with_desktop_fixture(
+        |desktop| {
+            let mut first = unsaved("Design?");
+            let mut second = unsaved("Design*");
+            let dir = desktop.join("Design_-assets");
+            let logo = dir.join("logo.png");
+            let reply = image_assets_with(&mut first, &json!({}), || Some(desktop.into())).unwrap();
+            check_export(&reply, &dir);
+            std::fs::write(&logo, b"first document's output").unwrap();
+
+            let error = image_assets_with(&mut second, &json!({}), || Some(desktop.into())).unwrap_err();
+            assert!(error.to_string().contains("already exists"), "{error}");
+            assert!(second.file_menu.image_assets.is_empty());
+            assert_eq!(std::fs::read(&logo).unwrap(), b"first document's output");
+
+            let explicit = desktop.join("Second");
+            let reply = image_assets_with(&mut second, &json!({"dir": explicit}), || panic!("explicit folder looked up the Desktop")).unwrap();
+            check_export(&reply, &explicit);
+            image_assets_with(&mut first, &json!({"on": false}), || panic!("turning off looked up the Desktop")).unwrap();
+            std::fs::remove_file(&logo).unwrap();
+            let reply = image_assets_with(&mut first, &json!({}), || Some(desktop.into())).unwrap();
+            check_export(&reply, &dir);
+        },
+        || {
+            assert_desktop_is_deferred(&mut unsaved("Design?"));
+            assert_desktop_is_deferred(&mut unsaved("Design*"));
+        },
+    );
+}
+
+#[test]
+fn a_directory_recreated_by_another_writer_is_never_reused() {
+    with_desktop_fixture(
+        |desktop| {
+            let mut s = unsaved("Design");
+            let reply = image_assets_with(&mut s, &json!({}), || Some(desktop.into())).unwrap();
+            let dir = desktop.join("Design-assets");
+            check_export(&reply, &dir);
+            let moved = desktop.join("Moved");
+            std::fs::rename(&dir, &moved).unwrap();
+            std::fs::create_dir(&dir).unwrap();
+
+            let error = image_assets_with(&mut s, &json!({"on": true}), || Some(desktop.into())).unwrap_err();
+            assert!(error.to_string().contains("already exists"), "{error}");
+            assert!(dir.read_dir().unwrap().next().is_none());
+            assert!(moved.join("logo.png").is_file());
+
+            std::fs::remove_dir(&dir).unwrap();
+            let reply = image_assets_with(&mut s, &json!({"on": true}), || Some(desktop.into())).unwrap();
+            check_export(&reply, &dir);
+        },
+        || {
+            assert_desktop_is_deferred(&mut unsaved("Design"));
+        },
+    );
 }

@@ -292,6 +292,9 @@ pub struct FileMenuState {
     pub slices_locked: bool,
     /// Documents with File › Generate › Image Assets on.
     pub image_assets: craft_tracked::Tracked<Vec<DocId>>,
+    /// Desktop asset directories created for documents that are still open.
+    #[cfg(any(unix, windows))]
+    pub(crate) desktop_asset_dirs: std::collections::HashMap<DocId, std::sync::Arc<crate::web_cmds::DesktopAssetDir>>,
     /// File › Print settings used last (Print One Copy repeats them).
     pub last_print: Option<Value>,
     /// Save for Web settings used last.

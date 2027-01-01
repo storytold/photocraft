@@ -204,6 +204,15 @@ pub(super) fn asset_path_components(relative: &str) -> Result<Vec<&str>> {
 /// Resolve a generated asset below the selected output directory. The atomic writer follows an
 /// existing file symlink, so reject it and directory symlinks before writing.
 pub(super) fn asset_output_path(dir: &str, relative: &str) -> Result<(String, String)> {
+    asset_output_path_with(dir, relative, || {
+        let chosen_root: std::path::PathBuf = std::path::Path::new(dir).components().collect();
+        std::fs::create_dir_all(&chosen_root).map_err(|e| other(format!("asset output directory {dir:?}: {e}")))?;
+        // A caller-selected root may be a symlink to an existing directory.
+        std::fs::canonicalize(&chosen_root).map_err(|e| other(format!("asset output directory {dir:?}: {e}")))
+    })
+}
+
+fn asset_output_path_with(dir: &str, relative: &str, root: impl FnOnce() -> Result<std::path::PathBuf>) -> Result<(String, String)> {
     if dir.is_empty() {
         return Err(other("image assets need an output directory"));
     }
@@ -215,11 +224,7 @@ pub(super) fn asset_output_path(dir: &str, relative: &str) -> Result<(String, St
         reported.push(part);
     }
     let file = parts.pop().ok_or_else(|| other(format!("asset path {relative:?} is empty")))?;
-    let chosen_root: std::path::PathBuf = std::path::Path::new(dir).components().collect();
-    std::fs::create_dir_all(&chosen_root).map_err(|e| other(format!("asset output directory {dir:?}: {e}")))?;
-    // The caller chose this root, so a symlink to an existing directory is intentional. All
-    // document-derived components below it are checked against its canonical target.
-    let root = std::fs::canonicalize(&chosen_root).map_err(|e| other(format!("asset output directory {dir:?}: {e}")))?;
+    let root = root()?;
     let mut parent = root.clone();
     for part in parts {
         parent.push(part);
@@ -281,6 +286,10 @@ const MAX_ASSET_REQUESTS: usize = 16 * MAX_ASSET_FILES;
 /// An asset whose pixels could not be read from the scratch disk is reported in `errors` and not
 /// written; the check is per asset, so one written before the failure stands.
 pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
+    generate_assets_with(doc, |relative| asset_output_path(dir, relative))
+}
+
+fn generate_assets_with(doc: &Document, output_path: impl Fn(&str) -> Result<(String, String)>) -> (Vec<String>, Vec<Value>) {
     let dpi = f64::from(doc.resolution_dpi.max(1.0));
     let mut defaults: Option<Vec<AssetDefault>> = None;
     let mut by_layer: Vec<Vec<(LayerId, AssetSpec)>> = Vec::new();
@@ -406,7 +415,7 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 if spec.format == "webp" {
                     // Encoding reads only `wdoc`, which the export pipeline checks itself.
                     scratch.check()?;
-                    let (out, reported) = asset_output_path(dir, &rel)?;
+                    let (out, reported) = output_path(&rel)?;
                     crate::file_cmds::save_doc(&wdoc, &out, None)?;
                     written.insert(key);
                     return Ok(Some(reported));
@@ -414,7 +423,7 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 let buf = photocraft_compose::flatten(&wdoc);
                 let o = optimize(&buf.px, wdoc.size.width as usize, wdoc.bounds(), &st, None, None, None, wdoc.resolution_dpi, false)?;
                 scratch.check()?;
-                let (out, reported) = asset_output_path(dir, &rel)?;
+                let (out, reported) = output_path(&rel)?;
                 write_file(&out, &o.bytes)?;
                 written.insert(key);
                 Ok(Some(reported))
@@ -442,6 +451,7 @@ pub fn assets_dir(doc_path: &str) -> String {
 
 /// File › Generate › Image Assets: toggles generation for the active document (or sets it with
 /// `on`) and, when it is on and the output folder is known, writes the assets now.
+/// A generated Desktop directory must have a UTF-8 path and may only be reused by its document.
 pub(super) fn image_assets(s: &mut Session, p: &Value) -> Result<Value> {
     image_assets_with(s, p, || {
         #[cfg(not(any(test, target_arch = "wasm32")))]
@@ -457,6 +467,17 @@ pub(super) fn image_assets(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn image_assets_with(s: &mut Session, p: &Value, desktop: impl FnOnce() -> Option<std::path::PathBuf>) -> Result<Value> {
+    image_assets_with_lookup(s, p, |document| {
+        cfg!(any(unix, windows))
+            .then(desktop)
+            .flatten()
+            .filter(|root| root.is_absolute() && root.is_dir())
+            .map(|root| desktop_asset_target(&root, document, std::path::Path::canonicalize, std::path::Path::to_str))
+            .transpose()
+    })
+}
+
+fn image_assets_with_lookup(s: &mut Session, p: &Value, desktop: impl FnOnce(&str) -> Result<Option<(String, std::path::PathBuf)>>) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id: DocId = d.doc.id;
     let was = s.file_menu.image_assets.contains(&id);
@@ -464,24 +485,28 @@ fn image_assets_with(s: &mut Session, p: &Value, desktop: impl FnOnce() -> Optio
         s.file_menu.image_assets.retain(|x| *x != id);
         return Ok(json!({"enabled": false}));
     }
-    let dir = if let Some(dir) = p.get("dir").and_then(Value::as_str) {
-        Some(dir.to_string())
-    } else if let Some(path) = d.path.as_deref() {
-        Some(assets_dir(path))
-    } else if let Some(root) = desktop().filter(|dir| dir.is_absolute() && dir.is_dir()) {
-        let target = root.join(format!("{}-assets", crate::file_cmds::sanitize(&d.doc.name)));
-        // A generated name, unlike an explicit output directory, must not redirect the export.
-        if target.is_symlink() {
-            return Err(other(format!("asset output directory {target:?} is a symbolic link")));
-        }
-        target.into_os_string().into_string().ok()
-    } else {
-        None
-    };
+    let dir = p.get("dir").and_then(Value::as_str).map(str::to_owned).or_else(|| d.path.as_deref().map(assets_dir));
+    let desktop = if dir.is_none() { desktop(&d.doc.name)? } else { None };
+    #[cfg(any(unix, windows))]
+    let desktop = desktop
+        .map(|(dir, path)| {
+            let previous = s.file_menu.desktop_asset_dirs.get(&id).map(std::sync::Arc::as_ref);
+            let claim = DesktopAssetDir::claim(&path, previous)?;
+            Ok::<_, EngineError>((dir, path, claim))
+        })
+        .transpose()?;
+    #[cfg(not(any(unix, windows)))]
+    let _ = desktop;
     if !was {
         s.file_menu.image_assets.push(id);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    #[cfg(any(unix, windows))]
+    if let Some((dir, path, claim)) = desktop {
+        let (files, errors) = generate_assets_with(&d.doc, |relative| asset_output_path_with(&dir, relative, || claim.resolve(&path)));
+        s.file_menu.desktop_asset_dirs.insert(id, std::sync::Arc::new(claim));
+        return Ok(json!({"enabled": true, "dir": dir, "files": files, "errors": errors}));
+    }
     match dir {
         Some(dir) if !cfg!(target_arch = "wasm32") => {
             let (files, errors) = generate_assets(&d.doc, &dir);
@@ -489,6 +514,102 @@ fn image_assets_with(s: &mut Session, p: &Value, desktop: impl FnOnce() -> Optio
         }
         _ => Ok(json!({"enabled": true, "dir": null, "files": [], "note": "assets are written when the document is saved"})),
     }
+}
+
+/// An open handle keeps the claimed directory's identity valid even if the name is replaced.
+#[cfg(any(unix, windows))]
+#[derive(Debug)]
+pub(crate) struct DesktopAssetDir {
+    #[cfg(unix)]
+    handle: std::fs::File,
+    #[cfg(windows)]
+    handle: same_file::Handle,
+}
+
+#[cfg(any(unix, windows))]
+impl DesktopAssetDir {
+    fn open(path: &std::path::Path) -> std::io::Result<Self> {
+        let ty = std::fs::symlink_metadata(path)?.file_type();
+        if ty.is_symlink() {
+            return Err(std::io::Error::other("is a symbolic link"));
+        }
+        if !ty.is_dir() {
+            return Err(std::io::Error::other("is not a directory"));
+        }
+        #[cfg(unix)]
+        let handle = {
+            use rustix::fs::{Mode, OFlags};
+            rustix::fs::open(path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).map(std::fs::File::from)?
+        };
+        #[cfg(windows)]
+        let handle = same_file::Handle::from_path(path)?;
+        Ok(Self { handle })
+    }
+
+    fn is_same(&self, other: &Self) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let (a, b) = (self.handle.metadata()?, other.handle.metadata()?);
+            Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+        }
+        #[cfg(windows)]
+        {
+            Ok(self.handle == other.handle)
+        }
+    }
+
+    fn claim(path: &std::path::Path, previous: Option<&Self>) -> Result<Self> {
+        let failed = |e| other(format!("asset output directory {path:?}: {e}"));
+        // Creating the directory exclusively detects collisions even across sessions and processes.
+        let created = match std::fs::create_dir(path) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(e) => return Err(failed(e)),
+        };
+        let claim = Self::open(path).map_err(failed)?;
+        if !created {
+            let owned = previous.map(|previous| previous.is_same(&claim)).transpose().map_err(failed)?.unwrap_or(false);
+            if !owned {
+                return Err(other(format!("asset output directory {path:?} already exists. Choose an explicit output directory or a different document name")));
+            }
+        }
+        claim.resolve(path)?;
+        Ok(claim)
+    }
+
+    fn resolve(&self, path: &std::path::Path) -> Result<std::path::PathBuf> {
+        let failed = |e| other(format!("asset output directory {path:?}: {e}"));
+        let current = Self::open(path).map_err(failed)?;
+        let root = std::fs::canonicalize(path).map_err(failed)?;
+        desktop_asset_path(&root, std::path::Path::to_str)?;
+        if !self.is_same(&current).map_err(failed)? || (root != path && !self.is_same(&Self::open(&root).map_err(failed)?).map_err(failed)?) {
+            return Err(other(format!("asset output directory {path:?} changed")));
+        }
+        Ok(root)
+    }
+}
+
+fn desktop_asset_target(
+    root: &std::path::Path,
+    document: &str,
+    canonicalize: impl FnOnce(&std::path::Path) -> std::io::Result<std::path::PathBuf>,
+    to_str: impl for<'a> Fn(&'a std::path::Path) -> Option<&'a str>,
+) -> Result<(String, std::path::PathBuf)> {
+    const SUFFIX: &str = "-assets";
+    // Leave room for the suffix within the 255-byte component limit used by common filesystems.
+    let stem = crate::file_cmds::sanitize(document);
+    let stem = &stem[..stem.floor_char_boundary(255 - SUFFIX.len())];
+    let name = format!("{stem}{SUFFIX}");
+    let dir = desktop_asset_path(&root.join(&name), &to_str)?.to_owned();
+    let root = canonicalize(root).map_err(|e| other(format!("Desktop directory {root:?}: {e}")))?;
+    let path = root.join(name);
+    desktop_asset_path(&path, to_str)?;
+    Ok((dir, path))
+}
+
+fn desktop_asset_path(path: &std::path::Path, to_str: impl FnOnce(&std::path::Path) -> Option<&str>) -> Result<&str> {
+    to_str(path).ok_or_else(|| other(format!("asset output directory {path:?} is not valid UTF-8")))
 }
 
 #[cfg(test)]
