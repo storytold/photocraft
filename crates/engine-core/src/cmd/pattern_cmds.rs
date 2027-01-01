@@ -137,14 +137,13 @@ pub(crate) fn resolve_or_named(s: &Session, key: &str, p: &Value) -> std::result
     }
 }
 
-/// Finds the recalled overlay's exact id or its stored name, with the first library item as the fallback.
+/// Finds the recalled overlay's exact id or its stored name: the active document's first, then the library. `None` when
+/// neither holds it; a caller that shows a stand-in for a missing pattern picks it itself.
 /// The second return value indicates a library pattern whose pixels may still need to be read.
 pub fn recalled_overlay_pattern<'a>(s: &'a Session, id: &str, name: &str) -> Option<(&'a Pattern, bool)> {
     use photocraft_doc::pattern::find;
     let name = if id.is_empty() { name } else { "" };
-    s.active()
-        .and_then(|d| find(&d.doc.patterns, id, name).map(|p| (p, false)))
-        .or_else(|| find(&s.patterns.items, id, name).or_else(|| s.patterns.items.first()).map(|p| (p, true)))
+    s.active().and_then(|d| find(&d.doc.patterns, id, name).map(|p| (p, false))).or_else(|| find(&s.patterns.items, id, name).map(|p| (p, true)))
 }
 
 /// The pattern [`resolve_or_named`] finds, without reading its pixels, and whether the library
@@ -229,7 +228,7 @@ pub(crate) fn resolve_effect_as(s: &Session, fx: photocraft_doc::Effect, recorde
                     return Err(bad(CMD, "`pattern` needs one string id or name"));
                 }
                 let (pattern, in_library) = recalled_overlay_pattern(s, id.unwrap_or_default(), name.unwrap_or_default())
-                    .ok_or_else(|| bad(CMD, "no library pattern (see pattern.list)"))?;
+                    .ok_or_else(|| bad(CMD, format!("no pattern \"{}\" (see pattern.list)", id.or(name).unwrap_or_default())))?;
                 if in_library { full(s, pattern).map_err(|e| bad(CMD, e))? } else { pattern.clone() }
             } else if !id.is_empty() && !name.is_empty() {
                 // A loaded or recorded overlay names its pattern by both: a foreign id falls back

@@ -858,23 +858,34 @@ fn recalled_pattern_choice(params: &StyleParams) -> Option<Value> {
 }
 
 /// Drops the recalled identity of each instance whose Pattern field no longer shows what the recall showed, unless
-/// `keep_found` is set and the recall found the remembered pattern itself: choosing the shown pattern again is then a
-/// choice of the remembered one, by its typed id or name, which a plain key would not keep apart from another
-/// pattern's name. When the recall showed a fallback for a missing pattern, choosing the shown one again is a choice of
-/// that fallback, not of the remembered pattern, which a pattern imported since could make findable. Commands that
-/// set a field name a plain key, so they drop it (`keep_found` unset).
-fn drop_changed_recalled_patterns(style: &mut LayerStyle, keep_found: bool) {
+/// `keep_recalled` is set: choosing the shown pattern again is then a choice of the remembered one, by its typed id or
+/// name, which a plain key would not keep apart from another pattern's name. Only a remembered pattern that was found
+/// keeps an identity ([`recall_pattern`]); the fallback shown for a missing one is a plain key, so a pattern imported
+/// since never takes its place. Commands that set a field name a plain key, so they drop it (`keep_recalled` unset).
+fn drop_changed_recalled_patterns(style: &mut LayerStyle, keep_recalled: bool) {
     for effect in &mut style.effects {
-        drop_changed_recalled_pattern(&mut effect.params, keep_found);
+        drop_changed_recalled_pattern(&mut effect.params, keep_recalled);
     }
 }
 
 /// [`drop_changed_recalled_patterns`] for one instance's `params`.
-fn drop_changed_recalled_pattern(params: &mut StyleParams, keep_found: bool) {
-    let Some(StyleValue::Other(identity)) = params.get(RECALLED_PATTERN) else { return };
-    let found = keep_found && serde_json::from_str::<Value>(identity).is_ok_and(|identity| identity["found"] == json!(true));
-    if !found && recalled_pattern_choice(params).is_none() {
+fn drop_changed_recalled_pattern(params: &mut StyleParams, keep_recalled: bool) {
+    if !keep_recalled && recalled_pattern_choice(params).is_none() {
         params.0.remove(RECALLED_PATTERN);
+    }
+}
+
+/// Puts the first library pattern in place of a recalled pattern that has gone from the document and the library since
+/// the dialog opened, as opening without it shows: the engine refuses an identity that finds nothing.
+fn replace_lost_recalled_patterns(session: &Session, style: &mut LayerStyle) {
+    for effect in &mut style.effects {
+        let Some(identity) = recalled_pattern_choice(&effect.params) else { continue };
+        let key = |field| identity[field].as_str().unwrap_or_default();
+        if photocraft_engine::pattern_cmds::recalled_overlay_pattern(session, key("id"), key("name")).is_some() {
+            continue;
+        }
+        effect.params.0.remove(RECALLED_PATTERN);
+        effect.params.0.insert("pattern".into(), StyleValue::Text(stored_pattern(session, "", "")));
     }
 }
 
@@ -891,7 +902,9 @@ fn remembered_pattern_overlay(effect: &Effect, light: f32) -> Value {
     values
 }
 
-/// Resolves the pattern of remembered values and keeps its identity for preview and OK.
+/// Resolves the pattern of remembered values. The page shows the remembered pattern, or the first library pattern when
+/// it is in neither the document nor the library. Only a remembered pattern that was found keeps its identity for
+/// preview and OK; the fallback goes on as the plain key shown, so it is never taken for the remembered pattern.
 fn recall_pattern(session: &Session, last: &mut Value) -> Option<Value> {
     let last = last.as_object_mut()?;
     let mut take_key = |key| last.remove(key).and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
@@ -899,14 +912,11 @@ fn recall_pattern(session: &Session, last: &mut Value) -> Option<Value> {
     if id.is_empty() && name.is_empty() {
         return None;
     }
-    let found = photocraft_engine::pattern_cmds::recalled_overlay_pattern(session, &id, &name);
-    let shown = found.map_or("", |(p, _)| if p.id.is_empty() { p.name.as_str() } else { p.id.as_str() });
-    // The found pattern is the remembered one, not the first library pattern standing in for a missing one.
-    let key = if id.is_empty() { name.as_str() } else { "" };
-    let found = found.is_some_and(|(p, _)| photocraft_doc::pattern::find(std::slice::from_ref(p), &id, key).is_some());
-    let identity = if id.is_empty() { json!({"name": name}) } else { json!({"id": id}) };
+    let found = photocraft_engine::pattern_cmds::recalled_overlay_pattern(session, &id, &name).map(|(pattern, _)| pattern);
+    let shown = found.or_else(|| session.patterns.items.first()).map_or("", |p| if p.id.is_empty() { p.name.as_str() } else { p.id.as_str() });
+    let identity = found.map(|_| if id.is_empty() { json!({"name": name}) } else { json!({"id": id}) });
     last.insert("pattern".into(), json!(shown));
-    Some(json!({"shown": shown, "pattern": identity, "found": found}))
+    identity.map(|identity| json!({"shown": shown, "pattern": identity}))
 }
 
 /// Effects whose new instances start from the last successful OK. Drop Shadow, Gradient Overlay,
@@ -1725,6 +1735,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let opened_name = std::mem::take(&mut app.layer_style_opened_name);
         if let DialogResult::Ok(mut answer) = result {
             drop_changed_recalled_patterns(&mut answer.style, true);
+            replace_lost_recalled_patterns(&app.session, &mut answer.style);
             let name = answer.name.as_deref().filter(|text| *text != opened_name);
             app.layer_style_pattern_edits.observe(&answer.style);
             finish(app, doc, layer, &answer.style, name, &loaded);
@@ -2140,7 +2151,8 @@ fn preview_source(app: &PhotocraftApp, idx: usize) -> Option<(LayerStyle, LayerI
     if !dialog.draft().preview || dialog.is_comparing() {
         return None;
     }
-    let style = color_picker::preview_style(app)?;
+    let mut style = color_picker::preview_style(app)?;
+    replace_lost_recalled_patterns(&app.session, &mut style);
     let mut hasher = DefaultHasher::new();
     (doc, layer, st.revision, style.render_hash()).hash(&mut hasher);
     for identity in style.effects.iter().filter_map(|effect| recalled_pattern_choice(&effect.params)) {

@@ -1286,8 +1286,8 @@ fn discard_preserved_style_blocks(layer: &mut photocraft_doc::Layer) {
 /// Each entry builds an effect from `params`, or edits the snapshot it carried
 /// (`fx`: the effect JSON as the dialog loaded it, kept verbatim for everything the
 /// dialog doesn't model) with the params present. A recalled Pattern Overlay can use `{"id": key}` or
-/// `{"name": key}` in `params.pattern` for an exact id or name lookup with the first library pattern
-/// as fallback. Unknown kinds, kind/snapshot
+/// `{"name": key}` in `params.pattern` for an exact id or name lookup, an error when no pattern of
+/// the document or the library has it. Unknown kinds, kind/snapshot
 /// mismatches and malformed snapshots are errors, never panics.
 fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.layerStyle.replace";
@@ -1638,7 +1638,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Layer Style",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id,"blendingOptions":{…layer.layerStyle.blendingOptions params…}?,"globalLight":{"angle":deg?,"altitude":deg?}?,"effects":[{"kind":"dropShadow|innerShadow|outerGlow|innerGlow|stroke|colorOverlay|gradientOverlay|patternOverlay|satin|bevelEmboss","params":{…layer.layerStyle.<kind> params…},"fx":<effect snapshot carried through the Layer Style dialog, optional>}],"effectsVisible":bool? (the list's master switch, the Layers panel's "Effects" eye, as a recorded Set of the layer's effects sets it; absent: the layer's switch is kept)} (replaces the layer's whole effect list and applies optional blending and light settings in one history state; an entry with `fx` edits that effect with the params present, one without builds from params; Pattern Overlay also accepts params.pattern as {"id":key} or {"name":key}, with the first library pattern as fallback)"##,
+            params: r##"{"layer":id,"blendingOptions":{…layer.layerStyle.blendingOptions params…}?,"globalLight":{"angle":deg?,"altitude":deg?}?,"effects":[{"kind":"dropShadow|innerShadow|outerGlow|innerGlow|stroke|colorOverlay|gradientOverlay|patternOverlay|satin|bevelEmboss","params":{…layer.layerStyle.<kind> params…},"fx":<effect snapshot carried through the Layer Style dialog, optional>}],"effectsVisible":bool? (the list's master switch, the Layers panel's "Effects" eye, as a recorded Set of the layer's effects sets it; absent: the layer's switch is kept)} (replaces the layer's whole effect list and applies optional blending and light settings in one history state; an entry with `fx` edits that effect with the params present, one without builds from params; Pattern Overlay also accepts params.pattern as {"id":key} or {"name":key}, the pattern with that exact id or name in the document or the library, an error when there is none)"##,
             enabled: has_unlocked_layer,
             run: replace_effects,
             journal: true,
