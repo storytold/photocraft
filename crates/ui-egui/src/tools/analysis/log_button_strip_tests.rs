@@ -12,9 +12,9 @@ use crate::tools::analysis::log_panel;
 use crate::{PhotocraftApp, Services};
 
 const RECORD: &str = "Record Measurements";
-const SELECT: &str = "Select all measurements";
-const DESELECT: &str = "Deselect all measurements";
-const EXPORT: &str = "Export selected measurements";
+const SELECT: &str = "Select All";
+const DESELECT: &str = "Deselect All";
+const EXPORT: &str = "Export selected measurements (CSV)";
 const DELETE: &str = "Delete selected measurements";
 const ICONS: [&str; 4] = [SELECT, DESELECT, EXPORT, DELETE];
 const WIDTH: f32 = 700.0;
@@ -94,7 +94,13 @@ fn a_button_with_nothing_to_act_on_is_greyed() {
 
 #[test]
 fn every_button_has_a_tooltip() {
-    for (name, tip) in [(RECORD, "Record measurements to the Measurement Log"), (SELECT, SELECT), (DESELECT, DESELECT), (EXPORT, EXPORT), (DELETE, DELETE)] {
+    for (name, tip) in [
+        (RECORD, "Record measurements to the Measurement Log"),
+        (SELECT, "Select all measurements"),
+        (DESELECT, "Deselect all measurements"),
+        (EXPORT, "Export selected measurements"),
+        (DELETE, DELETE),
+    ] {
         let mut h = panel(2);
         let first = h.state().session.analysis.log[0].id;
         h.state_mut().ui.analysis.log_selected = craft::behavior::Selection::new(vec![first], Some(first), Some(first));
