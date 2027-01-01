@@ -458,7 +458,7 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let r = match p.get("channel") {
         None | Some(Value::Null) => match st.channel_view.target {
             ChannelTarget::Alpha(i) if !st.channel_view.all_inks && i < doc.channels.len() => ChanRef::Alpha(i),
-            _ => return Err(bad(cmd, "missing or unknown `channel`")),
+            _ => return Err(bad(cmd, "no single alpha or spot channel is targeted; target one or pass `channel`")),
         },
         Some(v) => parse_ref(v, doc).ok_or_else(|| bad(cmd, "missing or unknown `channel`"))?,
     };

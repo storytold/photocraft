@@ -383,3 +383,17 @@ fn non_lossless_spot_names_stay_kept_and_reported() {
         assert_eq!(step.command, PHOTOSHOP_STEP, "step must stay actions.photoshopStep rather than corrupting the name");
     }
 }
+
+#[test]
+fn imported_spot_set_without_targeted_alpha_or_spot_reports_clear_error() {
+    let set_spot = desc("null").with("null", target_ref("Chnl")).with("T   ", D::Descriptor(desc("SCch").with("Opct", D::Integer(45))));
+    let bytes = action_file(vec![atn_item(*b"setd", "Set", set_spot)]);
+    let imported = import(&bytes).unwrap();
+    assert!(imported.unsupported.is_empty());
+    let step = &imported.actions[0].steps[0];
+
+    let mut s = test_session();
+    // Composite channel is targeted by default (no alpha or spot channel targeted).
+    let err = s.execute(&step.command, step.params.clone()).expect_err("spot options must fail when composite is targeted");
+    assert!(err.to_string().contains("no single alpha or spot channel is targeted; target one or pass `channel`"), "unexpected error: {err}");
+}
