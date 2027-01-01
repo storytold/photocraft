@@ -20,10 +20,6 @@ pub(crate) fn filter_label(f: &photocraft_doc::SmartFilter) -> String {
     if command == "image.adjustments.vibrance" {
         return tl!("Color and vibrance").to_string();
     }
-    // Field Blur's row reads like the menu it comes from, as in the reference (#29914).
-    if command == "filter.blurGallery.fieldBlur" {
-        return tl!("Blur Gallery").to_string();
-    }
     if command == photocraft_engine::smart_cmds::UNSUPPORTED_FILTER {
         let name = f.params.get("name").and_then(Value::as_str).unwrap_or("Smart filter");
         return format!("{} (kept, not editable)", name.trim_end_matches("...").trim_end_matches('…'));
@@ -32,10 +28,14 @@ pub(crate) fn filter_label(f: &photocraft_doc::SmartFilter) -> String {
         .map_or_else(|| command.rsplit('.').next().unwrap_or(command).to_string(), |c| tl!(c.label).trim_end_matches('…').to_string())
 }
 
-/// The name in the filter's row of the Layers panel: a Path Blur reads Blur Gallery there, as in the reference application
-/// (#31528). Its dialogs keep [`filter_label`].
+/// Field Blur (#29914) and Path Blur (#31528) read "Blur Gallery" in the Layers panel.
+/// Blending Options uses [`filter_label`].
 pub(crate) fn row_label(f: &photocraft_doc::SmartFilter) -> String {
-    if f.command == "filter.blurGallery.pathBlur" { tl!("Blur Gallery").to_string() } else { filter_label(f) }
+    if f.command == "filter.blurGallery.pathBlur" || (f.command == "filter.blurGallery.fieldBlur" && f.params["__mockupSurface"] != true) {
+        tl!("Blur Gallery").to_string()
+    } else {
+        filter_label(f)
+    }
 }
 
 /// Smart Filters header + one row per filter (top filter first, as in Photoshop) under a smart
