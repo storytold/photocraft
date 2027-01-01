@@ -210,6 +210,9 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         // A recorded step opens on its own values, so Reset gives them back, and the Shape menu offers
         // the step's library shape (#31907, #31918). The menu item passes no values and opens the ordinary dialog.
         crate::filter_dialog::open_smart_edit(app, command, recorded, Value::Null)
+    } else if crate::filter_dialog::SIGNED_LONG_SEED_FILTERS.contains(&command) {
+        // A step recorded with a seed past the signed long keeps it in the Seed row, or OK would send another seed.
+        crate::filter_dialog::open_recorded_seed(app, command, values)
     } else if crate::filter_dialog::has_dialog(command) || crate::adjust_dialog::has_dialog(command) {
         crate::dialogs::open_command_dialog(app, command, &label_of(command))
     } else if command == "layer.frame.convert" {

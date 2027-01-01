@@ -121,6 +121,62 @@ fn a_recorded_seed_past_the_signed_long_survives_reopening_and_ok() {
     assert!(seed(&h, id) <= i64::from(i32::MAX));
 }
 
+/// The same for a recorded action step, played or recorded again: its editor opens on the seed and OK keeps it.
+#[test]
+fn a_recorded_step_with_a_seed_past_the_signed_long_keeps_it_through_record_again() {
+    let recorded = i64::from(i32::MAX) + 1;
+    for command in crate::filter_dialog::SIGNED_LONG_SEED_FILTERS {
+        let (mut h, id) = open_with(|app| crate::panels::actions::open_recorded_editor(app, command, &json!({"seed": recorded})).unwrap());
+        assert_eq!(seed(&h, id), recorded, "{command}");
+        apply(&mut h);
+        let (_, params) = h.state().session.journal.last().cloned().unwrap();
+        assert_eq!(params["seed"], json!(recorded), "{command}");
+        // A step within the signed long, and one past the unsigned limit, open as before.
+        let (h, id) = open_with(|app| crate::panels::actions::open_recorded_editor(app, command, &json!({"seed": 7})).unwrap());
+        assert_eq!(seed(&h, id), 7, "{command}");
+        let (h, id) = open_with(|app| crate::panels::actions::open_recorded_editor(app, command, &json!({"seed": i64::from(u32::MAX) + 1})).unwrap());
+        assert!(seed(&h, id) <= i64::from(i32::MAX), "{command}");
+    }
+}
+
+/// Reopening a stored Smart Filter with a seed past the signed long updates that filter: OK runs
+/// `layer.smartFilter.setParams` on it, keeps the seed, and adds no second filter.
+#[test]
+fn ok_on_a_reopened_smart_filter_updates_it_and_keeps_its_seed() {
+    let recorded = i64::from(i32::MAX) + 1;
+    for command in crate::filter_dialog::SIGNED_LONG_SEED_FILTERS {
+        let (mut h, id) = open_with(|app| {
+            app.run("layer.new.layer", json!({})).unwrap();
+            app.run("edit.fill", json!({"color": "#bf8040"})).unwrap();
+            app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+            app.run(command, json!({"seed": recorded})).unwrap();
+            let layer = app.session.active().unwrap().active_layer.unwrap();
+            let target = crate::smart_filter_dialog::target(app, layer, 0).unwrap();
+            assert!(crate::smart_filter_dialog::is_target(&target), "{command}");
+            let stored = smart_filters(app, layer);
+            assert_eq!(stored.len(), 1, "{command}");
+            assert_eq!(stored[0].params["seed"], json!(recorded), "{command}");
+            crate::filter_dialog::open_smart_edit(app, command, stored[0].params.as_object().unwrap(), target).unwrap()
+        });
+        assert_eq!(seed(&h, id), recorded, "{command}");
+        apply(&mut h);
+        let (journaled, _) = h.state().session.journal.last().cloned().unwrap();
+        assert_eq!(journaled, "layer.smartFilter.setParams", "{command}");
+        let layer = h.state().session.active().unwrap().active_layer.unwrap();
+        let stored = smart_filters(h.state(), layer);
+        assert_eq!(stored.len(), 1, "{command}");
+        assert_eq!(stored[0].command, command);
+        assert_eq!(stored[0].params["seed"], json!(recorded), "{command}");
+    }
+}
+
+fn smart_filters(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Vec<photocraft_doc::SmartFilter> {
+    match &app.session.active().unwrap().doc.layer(layer).unwrap().content {
+        photocraft_doc::LayerContent::Smart(sm) => sm.smart_filters.clone(),
+        _ => panic!("not a Smart Object"),
+    }
+}
+
 #[test]
 fn unsigned_filter_seeds_have_both_limits_and_fibers_keeps_negative_seeds() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

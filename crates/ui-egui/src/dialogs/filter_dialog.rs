@@ -1964,6 +1964,16 @@ fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param>
 /// Opens `command`'s schema dialog using the current settings and editing target. The dialog's key
 /// is the command; Match Color captures its destination document and layer.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
+    open_checked(app, command, None)
+}
+
+/// [`open`] for a recorded Add Noise or Diffuse step, played or recorded again: a seed past the signed 32-bit long
+/// (a script can record any `u32`) stays in the Seed row, as in [`open_smart_edit`] (see [`seed_as_recorded`]).
+pub(crate) fn open_recorded_seed(app: &mut PhotocraftApp, command: &str, recorded: &Value) -> Result<DialogId, String> {
+    open_checked(app, command, Some(recorded))
+}
+
+fn open_checked(app: &mut PhotocraftApp, command: &str, recorded: Option<&Value>) -> Result<DialogId, String> {
     // Render's drawings on a locked layer: an alert explains the lock instead of opening the dialog. The error
     // stays English for automation; the status bar translates it (`translated_refusal`).
     if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
@@ -1976,7 +1986,7 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
     {
         refuse_locked_warp_text(app, &targets)?;
     }
-    open_as(app, command, previews(command), None, None)
+    open_as(app, command, previews(command), None, recorded)
 }
 
 /// Warp Text on a type layer with a locked position: the alert says so instead of the dialog (#32434).
@@ -2061,7 +2071,8 @@ pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogI
     open_as(app, command, true, None, None)
 }
 
-/// `recorded` are the params of a recorded Warp Text step, whose targets replace the ones a menu entry would change.
+/// `recorded` are the params of a recorded step: a Warp Text step's targets replace the ones a menu entry would change,
+/// and an Add Noise or Diffuse seed past the signed 32-bit long keeps its Seed row's `u32` limit.
 fn open_as(
     app: &mut PhotocraftApp,
     command: &str,
@@ -2071,6 +2082,7 @@ fn open_as(
 ) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let mut params = params(app, command, spec.params);
+    seed_as_recorded(&mut params, command, recorded.and_then(Value::as_object).unwrap_or(&Map::new()));
     if command == "layer.frame.convert" && layer.is_some() {
         params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
     }
@@ -2391,8 +2403,8 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))
 }
 
-/// An Add Noise or Diffuse smart filter recorded with a seed past the signed 32-bit long the dialog draws
-/// from (a script can record any `u32`) keeps it: the Seed row takes that `u32` limit, so the dialog opens on, and
+/// An Add Noise or Diffuse smart filter or action step recorded with a seed past the signed 32-bit long the dialog
+/// draws from (a script can record any `u32`) keeps it: the Seed row takes that `u32` limit, so the dialog opens on, and
 /// OK sends, the recorded seed. Other recorded seeds, and new dialogs, keep the row's limit.
 fn seed_as_recorded(params: &mut [Param], command: &str, recorded: &Map<String, Value>) {
     if !SIGNED_LONG_SEED_FILTERS.contains(&command) {
