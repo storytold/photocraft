@@ -54,6 +54,25 @@ fn netpbm_float_transparency_is_rejected_before_encoding() {
     assert!(error.contains("Netpbm") && error.contains("32-bit"), "unexpected error: {error}");
 }
 
+#[test]
+fn opaque_netpbm_float_export_is_allowed() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4, "depth": 32, "background": "white"})).unwrap();
+    let fields = Map::from_iter([(String::from("format"), json!("pnm")), (String::from("scale"), json!(100)), (String::from("transparency"), json!(true))]);
+    let document = default_export_document(&app.session.active().unwrap().doc, &fields, None).unwrap();
+    let encoded = photocraft_io::export(&document, "opaque.pnm", &settings(&fields).io_options()).unwrap();
+    assert!(!encoded.bytes.is_empty());
+}
+
+#[test]
+fn grayscale_dpx_transparency_is_rejected_before_encoding() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4, "mode": "grayscale", "background": "transparent"})).unwrap();
+    let fields = Map::from_iter([(String::from("format"), json!("dpx")), (String::from("scale"), json!(100)), (String::from("transparency"), json!(true))]);
+    let error = default_export_document(&app.session.active().unwrap().doc, &fields, None).unwrap_err();
+    assert!(error.contains("DPX") && error.contains("grayscale"), "unexpected error: {error}");
+}
+
 use super::*;
 use photocraft_engine::color_cmds::ColorExt;
 

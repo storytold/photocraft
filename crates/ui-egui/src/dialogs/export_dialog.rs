@@ -893,14 +893,21 @@ fn export_document(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>
     }
     let fmt = s_fmt(f);
     let transparency = f.get("transparency").and_then(Value::as_bool).unwrap_or(true);
-    if fmt == "pnm" && doc.depth == SampleType::F32 && transparency {
-        return Err(tl!("Netpbm cannot preserve transparency for 32-bit output").to_string());
+    if fmt == "dpx" && doc.mode == ColorMode::Grayscale && transparency {
+        return Err(tl!("DPX cannot preserve transparency for grayscale output").to_string());
     }
     if f.get("smallerFile").and_then(Value::as_bool) == Some(true) && fmt != "png" {
         return Err("Smaller File applies only to PNG export".into());
     }
     if !transparency || fmt == "jpg" {
         session.execute("layer.flattenImage", json!({})).map_err(|e| e.to_string())?;
+    }
+    if fmt == "pnm" && doc.depth == SampleType::F32 && transparency {
+        let current = session.active().ok_or("export failed")?;
+        let has_transparency = photocraft_compose::render(&current.doc, current.doc.bounds()).px.iter().any(|pixel| pixel[3] < 1.0);
+        if has_transparency {
+            return Err(tl!("Netpbm cannot preserve transparency for 32-bit output").to_string());
+        }
     }
     // An old compact preset or recorded step may still request the unsupported combination.
     // Preserve its explicit metadata/profile choices, using the regular PNG writer as the UI does.
