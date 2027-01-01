@@ -157,10 +157,8 @@ impl Session {
         if let Some(why) = crate::video_cmds::paint_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
-        // Tree on a smart object likewise, so a refused call leaves a floating selection floating (#32299).
-        if id == "filter.render.tree" {
-            crate::render_cmds::smart_object_refusal(self, &run_params)?;
-        }
+        // Refuse Flame and Tree before dispatch drops a floating selection (#30316, #32299).
+        crate::render_cmds::smart_object_refusal(self, id, &run_params)?;
         // An empty Box Blur / Minimum target is refused before dispatch drops a floating selection (#27243, #30898).
         crate::filters::pre_drop_empty_refusal(self, id, &run_params)?;
         // An empty Black & White target stays enabled, but must refuse before dispatch drops a
@@ -359,14 +357,14 @@ impl Session {
     pub(crate) fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
         hidden_target::menu_refusal(self, id, params)
             .map(String::from)
-            // A default Tree call on a smart object is refused (#32299); `newLayer: true` opts out.
             .or_else(|| {
-                (id == "filter.render.tree")
-                    .then(|| crate::render_cmds::smart_object_refusal_reason(self, &channel_cmds::inject_target(self, id, params.clone())).ok().flatten())
+                let target = channel_cmds::inject_target(self, id, params.clone());
+                crate::render_cmds::smart_object_refusal_reason(self, id, &target)
+                    .ok()
                     .flatten()
                     .map(String::from)
+                    .or_else(|| self.precondition(spec, &target).err())
             })
-            .or_else(|| self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err())
             .or_else(|| self.job_conflict(id, spec.journal))
     }
 

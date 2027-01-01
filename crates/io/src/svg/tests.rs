@@ -946,7 +946,7 @@ fn bounded_canvas_bounds_match_the_import_at_the_exact_24_mp_boundary() {
     let canvas = |h: u32| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4000\" height=\"{h}\"><rect width=\"8\" height=\"8\"/></svg>");
     assert_eq!(bounded_canvas_bounds(canvas(6000).as_bytes(), BUDGET).unwrap(), Rect::new(0, 0, 4000, 6000));
     assert!(bounded_canvas_bounds(canvas(6001).as_bytes(), BUDGET).unwrap_err().to_string().contains("cache budget"));
-    // A larger request never lifts the 24 MP rasterisation limit, and parse budgets still apply.
+    // A larger request never lifts the 24 MP canvas-area limit, and parse budgets still apply.
     assert!(bounded_canvas_bounds(canvas(6001).as_bytes(), u64::MAX).is_err());
     assert!(bounded_canvas_bounds(b"<svg", BUDGET).is_err());
     let huge_image = format!(
@@ -1834,4 +1834,16 @@ fn every_raster_refusal_reason_is_reported_once() {
     let dropped = |what: &str| result.warnings.iter().filter(|w| w.contains("was dropped because") && w.contains(what)).count();
     assert_eq!(dropped("rasterising limit"), 1, "{:?}", result.warnings);
     assert_eq!(dropped("too much memory"), 1, "{:?}", result.warnings);
+}
+
+/// Canvas measurement accepts drawings past the 24 MP layer-cache canvas limit without
+/// rendering them, while parse-time limits still apply (#29941).
+#[test]
+fn canvas_bounds_measures_past_24mp_while_keeping_parse_limits() {
+    let huge = format!("<svg {NS} width=\"5120\" height=\"5120\"><rect width=\"5120\" height=\"5120\" fill=\"red\"/></svg>");
+    assert_eq!(canvas_bounds(huge.as_bytes(), MAX_RASTER_PIXELS).unwrap(), Rect::new(0, 0, 5120, 5120));
+    assert!(bounded_canvas_bounds(huge.as_bytes(), MAX_RASTER_PIXELS).is_err());
+
+    let deep = format!("<svg {NS} width=\"10\" height=\"10\">{}{}</svg>", "<g>".repeat(MAX_XML_DEPTH + 2), "</g>".repeat(MAX_XML_DEPTH + 2));
+    assert!(canvas_bounds(deep.as_bytes(), MAX_RASTER_PIXELS).is_err());
 }

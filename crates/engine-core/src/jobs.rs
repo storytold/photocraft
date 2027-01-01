@@ -2127,7 +2127,11 @@ impl Session {
         // Minimum too: a piece cut away can leave its layer empty only once placed, which it then refuses (#30898).
         let minimum = id == crate::filters::MINIMUM_ID;
         // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
-        let adjustment = matches!(id, crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID);
+        // Photo Filter refuses the same empty layer (#25861).
+        let adjustment = matches!(
+            id,
+            crate::adjust_cmds::PHOTO_FILTER_ID | crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID
+        );
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
         // leaves the document as it was. A selected snapshot delete too: the return can fail on the snapshot above
         // (unreadable scratch tiles), and a delete that fails leaves the piece floating (#30344).
@@ -2482,7 +2486,7 @@ impl Session {
 
     /// Every ink of a Multichannel document is the target (#19850): run `id` on each ink plate in
     /// turn, as one history step, and give back the last plate's result. A failure on any plate
-    /// leaves the document as it was. Runs inline: a plate's filter or stroke finishes before the
+    /// leaves the document, the history, Fade, the journal and the filter's remembered values (`last_runs`) as they were. Runs inline: a plate's filter or stroke finishes before the
     /// next starts, so a job-capable command is not started in the background here.
     fn dispatch_on_each_ink(&mut self, id: &str, mut params: Value, inks: &[usize]) -> Result<Started> {
         let index = self.active.ok_or(EngineError::NoDocument)?;
@@ -2490,6 +2494,8 @@ impl Session {
         let action_history = self.action_history.clone();
         let journal_mark = self.journal.len();
         let fade = self.edit_state.fade.clone();
+        // Each plate that succeeds notes the values the filter ran with for the next call that leaves them out.
+        let last_run = self.last_runs.get(id).cloned();
         // A plate's step can mark a recording automation's (`note_step_origin`); a rollback drops that step.
         let provenance =
             self.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(self).list.action(idx).map(|a| (idx, a.automation)));
@@ -2538,6 +2544,12 @@ impl Session {
                     // The inks that ran left a Fade of their own; the one from before fits the document again.
                     self.edit_state.fade = fade;
                 }
+                // The values of the plates that ran are not those of a run that happened: the filter's last run is the one
+                // before, or none.
+                match last_run {
+                    Some(run) => self.last_runs.insert(id.to_owned(), run),
+                    None => self.last_runs.remove(id),
+                };
                 // A plate that was kept before another failed is not a step of the recording.
                 self.journal.truncate(journal_mark);
                 if let Some((idx, automation)) = provenance {
@@ -3058,6 +3070,10 @@ mod mosaic_multichannel_tests;
 #[cfg(test)]
 #[path = "pixelate_multichannel_tests.rs"]
 mod pixelate_multichannel_tests;
+
+#[cfg(test)]
+#[path = "tiles_multichannel_tests.rs"]
+mod tiles_multichannel_tests;
 
 #[cfg(test)]
 #[path = "minimum_multichannel_tests.rs"]
