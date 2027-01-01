@@ -525,6 +525,7 @@ mod tests {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
             document: None,
         });
         assert!(!eligible(&app));
@@ -587,6 +588,7 @@ mod tests {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
             document: None,
         });
 
@@ -620,6 +622,7 @@ mod tests {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
             document: None,
         });
         assert!(crate::menus::is_enabled(&app, "type.warpText"));
@@ -639,6 +642,7 @@ mod tests {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
             document: None,
         });
         app.ui.task_bar_shown = Some([10.0, 20.0, 110.0, 50.0]);

@@ -407,8 +407,17 @@ pub(super) fn start_edit_at(app: &mut PhotocraftApp, ctx: &egui::Context, id: La
         return;
     }
     let off = seen.unwrap_or_else(|| offset_at(app, id, x, y));
-    app.ui.text_edit =
-        Some(TextEdit { layer: id.0, document: active_doc_id(app), caret: off, anchor: off, session: key, created: false, mask: false, mask_start_mode: None });
+    app.ui.text_edit = Some(TextEdit {
+        layer: id.0,
+        document: active_doc_id(app),
+        caret: off,
+        anchor: off,
+        session: key,
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+        vertical_mask: false,
+    });
     // The frame commits an edit that is no mask while a Type Mask tool is in hand: edit with
     // the Type tool, as Move's double-click does, and give the mask tool back at the end.
     app.ui.text_edit_return_tool = app.ui.tool.is_type_mask().then_some(app.ui.tool);
@@ -543,6 +552,7 @@ pub(crate) fn create_params(app: &PhotocraftApp, is_box: bool, s: &TypeSnapshot)
 pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, target: Option<PathClick>, s: &TypeSnapshot) -> Result<u64, String> {
     let o = &s.options;
     let mask = s.tool.is_type_mask();
+    let vertical_mask = s.tool == crate::state::Tool::VerticalTypeMask;
     let n = p.get("text").and_then(serde_json::Value::as_str).unwrap_or("").chars().count();
     let key = session_key(app);
     p["coalesce"] = json!(key);
@@ -583,7 +593,7 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
         // The session's one state is the mask's from the start, not a New Type Layer (#12071); the
         // Vertical Type Mask tool's state is named after that tool (#29460).
         if let Some(st) = app.session.active_mut() {
-            st.history.set_current_label(if s.tool == crate::state::Tool::VerticalTypeMask {
+            st.history.set_current_label(if vertical_mask {
                 photocraft_engine::type_mask_cmds::VERTICAL_TYPE_MASK_LABEL
             } else {
                 photocraft_engine::type_mask_cmds::TYPE_MASK_LABEL
@@ -591,8 +601,17 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
         }
     }
     // Like Photoshop: the placeholder is selected, so typing replaces it.
-    app.ui.text_edit =
-        Some(TextEdit { layer: id, document: active_doc_id(app), caret: n, anchor: 0, session: key, created: true, mask, mask_start_mode: s.mask_start_mode });
+    app.ui.text_edit = Some(TextEdit {
+        layer: id,
+        document: active_doc_id(app),
+        caret: n,
+        anchor: 0,
+        session: key,
+        created: true,
+        mask,
+        mask_start_mode: s.mask_start_mode,
+        vertical_mask,
+    });
     app.ui.text_edit_return_tool = None;
     Ok(id)
 }

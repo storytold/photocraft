@@ -177,6 +177,7 @@ fn only_the_selected_characters_are_previewed_in_the_new_colour() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     let history = committed(&app).3;
     pick(&mut app, "#00ff00");

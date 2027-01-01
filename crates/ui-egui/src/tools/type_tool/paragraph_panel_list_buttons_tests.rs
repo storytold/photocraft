@@ -157,6 +157,7 @@ fn while_editing_the_buttons_follow_and_change_only_the_paragraphs_the_selection
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     };
     // A caret in the listed first paragraph.
     app.ui.text_edit = Some(edit(1, 1));
@@ -186,6 +187,7 @@ fn a_bare_caret_changes_only_its_own_paragraph() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     let mut h = panel(app);
     assert_eq!(pressed(&h), [true, false]);
@@ -232,6 +234,7 @@ fn selecting_the_whole_text_counts_the_empty_last_paragraph() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     let mut h = panel(app);
     assert_eq!(pressed(&h), [false, false], "the whole text mixes a listed and an unlisted paragraph");

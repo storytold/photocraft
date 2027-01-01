@@ -26,8 +26,9 @@ const CMD: &str = "type.createSelection";
 /// What an allocation failure names: the buffers are no longer bounded by the canvas.
 const PURPOSE: &str = "the Type Mask selection";
 /// The history state of a committed Type Mask, named after its tool as the reference application
-/// names it (#12071, #13097). The tools' working layer is relabelled to it as soon as it is made, so
-/// typing never lists New Type Layer.
+/// names it (#12071, #13097). This is the Horizontal Type Mask tool's label: its working layer is
+/// relabelled to it as soon as it is made, so typing never lists New Type Layer. The Vertical Type
+/// Mask tool's working layer is relabelled to [`VERTICAL_TYPE_MASK_LABEL`] instead.
 pub const TYPE_MASK_LABEL: &str = "Type Mask Tool";
 
 /// The history state of a Type Mask made with the Vertical Type Mask tool (#29460).

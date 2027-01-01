@@ -88,6 +88,22 @@ fn the_name_follows_the_tool_not_the_orientation_at_commit() {
 }
 
 #[test]
+fn the_name_survives_a_one_state_history_limit_and_a_character_toggle() {
+    // With History States at 1 every recorded state drops the earlier ones, the mask's first state
+    // included; the commit still names the tool that started the mask.
+    for (tool, want) in [(Tool::VerticalTypeMask, "Vertical Type Mask Tool"), (Tool::HorizontalTypeMask, "Type Mask Tool")] {
+        let mut app = new_app(tool);
+        app.session.active_mut().unwrap().history.max_states = 1;
+        type_mask(&mut app, false);
+        super::toggle_char_style(&mut app, super::CharToggle::FauxBold);
+        commit_with(&mut app, Modifiers::NONE);
+        assert!(app.ui.text_edit.is_none(), "{tool:?}: the session ended");
+        let entries = app.session.active().unwrap().history.entries();
+        assert_eq!(entries.last().map(String::as_str), Some(want), "{tool:?}: {entries:?}");
+    }
+}
+
+#[test]
 fn choosing_another_tool_keeps_the_vertical_mask_tool_name() {
     let mut app = new_app(Tool::VerticalTypeMask);
     let before = listed(&app);

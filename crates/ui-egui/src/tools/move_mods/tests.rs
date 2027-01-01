@@ -483,6 +483,7 @@ fn arrow_keys_ignored_during_text_edit() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     assert!(!press(&mut app, egui::Key::ArrowRight, egui::Modifiers::NONE));
     assert!(!press(&mut app, egui::Key::ArrowDown, egui::Modifiers::SHIFT));

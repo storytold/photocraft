@@ -168,6 +168,7 @@ mod tests {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
         });
         assert!(insert(&mut app, "→"));
         assert!(insert(&mut app, "€"));

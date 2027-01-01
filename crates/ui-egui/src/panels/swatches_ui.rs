@@ -439,6 +439,7 @@ mod tests {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
         });
         use_swatch(&mut app, "Red", false);
         let red = [230.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0];

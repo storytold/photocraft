@@ -145,6 +145,7 @@ fn mixed_colors_in_an_edit_selection_start_the_picker_at_white() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     let mut h = bar_harness(app);
     click_well(&mut h);
@@ -166,6 +167,7 @@ fn one_color_in_an_edit_selection_keeps_the_picker_start() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     let mut h = bar_harness(app);
     click_well(&mut h);
@@ -246,6 +248,7 @@ fn session(app: &mut PhotocraftApp, id: LayerId, caret: usize, anchor: usize) {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     app.ui.panels.context_task_bar = true;
     app.sync_views();
@@ -465,6 +468,7 @@ fn the_options_bar_well_of_a_mixed_edit_selection_is_a_black_question_mark_on_wh
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     let h = bar_harness(app);
     assert_question_on_white(&h, "Text color");
