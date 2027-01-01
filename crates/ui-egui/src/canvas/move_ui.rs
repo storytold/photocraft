@@ -1617,7 +1617,7 @@ pub(crate) fn floating_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
     Some(f.offset_by(&st.doc, drag_delta(app)))
 }
 
-fn projected_float<'a>(app: &'a PhotocraftApp, f: &photocraft_engine::float_cmds::Floating, (dx, dy): (i32, i32)) -> Option<&'a Document> {
+pub(crate) fn projected_float<'a>(app: &'a PhotocraftApp, f: &photocraft_engine::float_cmds::Floating, (dx, dy): (i32, i32)) -> Option<&'a Document> {
     let st = app.session.active()?;
     app.move_preview
         .as_ref()

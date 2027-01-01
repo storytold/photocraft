@@ -108,8 +108,9 @@ fn picture(app: &PhotocraftApp, ctx: &egui::Context, id: DialogId, composite: Op
         if crate::channel_view::prints_inks(&st.doc, &st.channel_view) { crate::channel_view::Screen::key(app.session.color(), &st.doc, None) } else { 0 };
     let view_keys = [display_key, spot_key, crate::scratch_reads::generation()];
     let view = (st.channel_view.clone(), crate::channel_view::Look::of(&app.session, st), st.active_layer, view_keys);
-    if cache.view.as_ref() != Some(&view) {
-        cache = Cache { view: Some(view), ..Default::default() };
+    let gray = crate::channel_view::preview_gray_profiles(app, st);
+    if cache.view.as_ref() != Some(&view) || cache.gray != gray {
+        cache = Cache { view: Some(view), gray, ..Default::default() };
     }
 
     // Unfiltered proxy: built once per document revision and factor (cheap at the proxy factor).
@@ -193,11 +194,7 @@ fn upload(ctx: &egui::Context, app: &PhotocraftApp, name: &str, doc: &Document, 
     // The cached document and the pane's document-pixel coordinates stay at full size.
     let factor = texture_factor(doc.size.width, doc.size.height, ctx.input(|i| i.max_texture_side));
     let (width, height) = (doc.size.width.div_ceil(factor), doc.size.height.div_ceil(factor));
-    let overlay = app
-        .session
-        .active_index()
-        .and_then(|idx| crate::channel_view::Overlay::of(app, idx, doc, None))
-        .and_then(|overlay| overlay.render(doc, doc.bounds(), factor));
+    let overlay = app.session.active().and_then(|st| crate::channel_view::preview(app, st, doc, factor));
     let overlay = match overlay {
         Some(pixels) if pixels.iter().all(|p| p.a() == 255) => {
             let image = egui::ColorImage::new([width as usize, height as usize], pixels);
@@ -245,6 +242,7 @@ struct CachedTex {
 /// The dialog's live textures: the filtered proxy and the unfiltered proxy.
 #[derive(Clone, Default)]
 struct Cache {
+    gray: Option<(u64, u64)>,
     filtered: Option<CachedTex>,
     original: Option<CachedTex>,
     view: Option<(photocraft_engine::channel_cmds::ChannelView, crate::channel_view::Look, Option<photocraft_doc::LayerId>, [u64; 3])>,

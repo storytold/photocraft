@@ -897,3 +897,87 @@ fn anti_aliased_satin_shifts_both_copies() {
         assert_eq!(shifts(s), shifts(flag_off), "the {what} Satin program moved with Anti-aliased");
     }
 }
+
+/// An outer Smooth bevel past a straight hard edge (#25694): the CPU's window, in which a partially
+/// covered or bent (curved, diagonal) shape edge withholds the reach, is computed once as a row and a column pass that both shading
+/// stages read.
+#[test]
+fn outer_smooth_bevel_shading_carries_the_hard_edge_window() {
+    use crate::plan::Kernel;
+    use photocraft_doc::{Bevel, BevelStyle, BevelTechnique, Contour};
+    let bevel = |style, technique, size, soften| {
+        Effect::BevelEmboss(Bevel {
+            enabled: true,
+            style,
+            technique,
+            depth: 1.0,
+            up: true,
+            size,
+            soften,
+            angle: 90.0,
+            altitude: 30.0,
+            use_global_light: false,
+            gloss_contour: Contour::Linear,
+            gloss_anti_alias: false,
+            highlight: FxCommon::new(BlendMode::Screen, 1.0),
+            highlight_color: photocraft_color::Color::WHITE,
+            shadow: FxCommon::new(BlendMode::Multiply, 1.0),
+            shadow_color: photocraft_color::Color::BLACK,
+            contour: None,
+            texture: None,
+        })
+    };
+    let shading = |e: &Effect| -> Vec<([f32; 4], i32)> {
+        let p = program(e, &GlobalLight::default(), false);
+        p.stages.iter().filter(|s| s.kernel == Kernel::MBevelShade).map(|s| (s.p3, s.radius)).collect()
+    };
+    let window = |e: &Effect| -> Vec<([f32; 4], i32)> {
+        let p = program(e, &GlobalLight::default(), false);
+        p.stages.iter().filter(|s| s.kernel == Kernel::MPartial).map(|s| (s.p0, s.radius)).collect()
+    };
+    // Size 7: the tent blur has radius 6, so the window is 7 px.
+    let hard = bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 7.0, 0.0);
+    // The row pass reads one more pixel (each window pixel's right and lower neighbour).
+    assert_eq!(window(&hard), vec![([0.0, 7.0, 0.0, 0.0], 8), ([1.0, 7.0, 0.0, 0.0], 7)]);
+    assert_eq!(shading(&hard), vec![([1.0, 0.0, 0.0, 1.0], 1); 2]);
+    // Chisel, softened, other-size, contoured and textured Smooth bevels have no window (or no
+    // reach to restrict): only the measured Size 7 configuration reaches past.
+    let Effect::BevelEmboss(base) = bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 7.0, 0.0) else { unreachable!() };
+    let contoured =
+        Effect::BevelEmboss(Bevel { contour: Some(photocraft_doc::BevelContour { contour: Contour::Linear, range: 1.0, anti_alias: false }), ..base.clone() });
+    let textured = Effect::BevelEmboss(Bevel {
+        texture: Some(photocraft_doc::BevelTexture {
+            name: "t".into(),
+            id: String::new(),
+            scale: 1.0,
+            depth: 1.0,
+            invert: false,
+            link: true,
+            phase: (0.0, 0.0),
+        }),
+        ..base
+    });
+    // An outer chisel bevel always reaches one pixel past (its flag is on) but has no window.
+    let chisel = bevel(BevelStyle::OuterBevel, BevelTechnique::ChiselHard, 7.0, 0.0);
+    assert!(window(&chisel).is_empty(), "{chisel:?}");
+    let stages = shading(&chisel);
+    assert_eq!(stages.len(), 2, "{chisel:?}");
+    for (p3, _) in stages {
+        assert_eq!((p3[0], p3[3]), (1.0, 0.0), "{chisel:?}");
+    }
+    for e in [
+        bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 7.0, 2.0),
+        bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 6.0, 0.0),
+        bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 5.0, 0.0),
+        bevel(BevelStyle::Emboss, BevelTechnique::Smooth, 7.0, 0.0),
+        contoured,
+        textured,
+    ] {
+        assert!(window(&e).is_empty(), "{e:?}");
+        let stages = shading(&e);
+        assert_eq!(stages.len(), 2, "{e:?}");
+        for (p3, _) in stages {
+            assert_eq!((p3[0], p3[3]), (0.0, 0.0), "{e:?}: no reach flag, no window flag");
+        }
+    }
+}

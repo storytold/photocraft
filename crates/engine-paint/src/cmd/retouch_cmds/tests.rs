@@ -955,13 +955,22 @@ fn the_dab_copy_budget_counts_the_rendered_extent_and_the_halo() {
     assert!(super::reject_huge_extent("t", &stroke, 0, haloed - 1).is_ok(), "without the halo the same budget still fits");
 }
 
+/// Whether the active layer has its pixels locked.
+fn pixel_lock(s: &Session) -> bool {
+    let st = s.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().locks.pixels
+}
+
 #[test]
 fn history_brush_reads_a_source_when_its_pixels_were_locked() {
     // Given a white layer locked in history state 1, then unlocked and filled red.
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16, "depth": 8, "mode": "rgb", "background": "white"})).unwrap();
-    s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
-    s.execute("layer.lockLayers", json!({"pixels": false})).unwrap();
+    // Set the locks directly: the Lock Layers dialog preserves the Background's locks (#30758).
+    s.execute("layer.setProps", json!({"locks": {"pixels": true}})).unwrap();
+    assert!(pixel_lock(&s));
+    s.execute("layer.setProps", json!({"locks": {"pixels": false}})).unwrap();
+    assert!(!pixel_lock(&s));
     s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
 
     // When History Brush samples the locked historical pixels.
@@ -978,7 +987,8 @@ fn history_brush_refuses_a_locked_destination_when_source_is_unlocked() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16, "depth": 8, "mode": "rgb", "background": "white"})).unwrap();
     s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+    s.execute("layer.setProps", json!({"locks": {"pixels": true}})).unwrap();
+    assert!(pixel_lock(&s));
 
     // When History Brush samples the unlocked source and attempts to paint the locked destination.
     let result = s.execute("paint.historyBrush", json!({"points": [[8, 8]], "size": 4, "hardness": 100, "state": 0}));

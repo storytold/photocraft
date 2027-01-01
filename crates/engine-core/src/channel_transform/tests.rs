@@ -1260,6 +1260,26 @@ fn off_canvas_colour_samples_move_in_and_out_without_clipping_or_changing_other_
 }
 
 #[test]
+fn the_scalar_selection_limit_does_not_apply_to_layer_pixels() {
+    let s = session(ColorMode::Rgb, SampleType::U8);
+    let st = s.active().unwrap();
+    let mut doc = (*st.doc).clone();
+    // Keep the canvas small so only the selection can trigger the area guard.
+    let mut selection = Surface::new(photocraft_color::PixelFormat::GRAY8);
+    selection.write_pixel(0, 0, &[1.0]);
+    selection.write_pixel(10_000, 9_999, &[1.0]);
+    doc.selection = Some(selection);
+    assert_eq!(source_bounds(&doc, st.active_layer, &json!({"target":"pixels"})).unwrap(), None);
+    let err = source_bounds(&doc, st.active_layer, &json!({"target":{"color":0}})).unwrap_err();
+    assert!(err.to_string().contains("100 megapixel"), "{err}");
+    let mut sparse = doc.clone();
+    sparse.selection.as_mut().unwrap().write_pixel(100_000_000, 6_000, &[1.0]);
+    assert!(source_bounds(&sparse, st.active_layer, &json!({"target":"pixels"})).is_err(), "guard the full off-canvas box");
+    doc.layers[0].content = LayerContent::Fill(photocraft_doc::Fill::Solid(Color::WHITE));
+    assert!(source_bounds(&doc, st.active_layer, &json!({"target":"pixels"})).is_err(), "a flattened preview still needs a dense buffer");
+}
+
+#[test]
 fn remote_sparse_colour_samples_are_rejected_before_extraction() {
     let mut s = session(ColorMode::Rgb, SampleType::F32);
     s.edit("remote sample", |doc, active| {

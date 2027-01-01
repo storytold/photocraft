@@ -203,11 +203,14 @@ fn selected_background_colour_sets_move_without_bypassing_user_locks() {
             assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &no_selection));
             s.execute("select.rect", json!({"x": 4, "y": 6, "width": 4, "height": 4})).unwrap();
             for field in ["pixels", "all"] {
-                s.execute("layer.lockLayers", json!({(field): true})).unwrap();
+                // Lock Layers leaves the Background alone (#30758). Set the actual user lock.
+                s.execute("layer.setProps", json!({"locks":{(field):true}})).unwrap();
                 let locked = s.active().unwrap().doc.clone();
+                let locks = locked.effective_locks(id);
+                assert!(if field == "pixels" { locks.pixels } else { locks.all });
                 assert!(s.execute("layer.translate", json!({"dx": 2})).is_err());
                 assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &locked));
-                s.execute("layer.lockLayers", json!({(field): false})).unwrap();
+                s.execute("layer.setProps", json!({"locks":{(field):false}})).unwrap();
             }
         }
     }
@@ -1899,6 +1902,9 @@ fn stroke_materializes_an_implicit_filter_mask_without_a_selection() {
             s.execute("select.all", json!({})).unwrap();
         }
         s.execute("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap();
+        if !stored {
+            s.execute("layer.smartFilter.deleteFilterMask", json!({})).unwrap();
+        }
         if s.active().unwrap().doc.selection.is_some() {
             s.execute("select.deselect", json!({})).unwrap();
         }

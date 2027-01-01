@@ -1586,11 +1586,15 @@ impl Session {
         opts.keep_raw = confirm_damage && self.prefs().raw_defaults.open_in_camera_raw;
         opts.psd_high_memory_approved = approve_high_memory;
         opts.psd_approved_estimate = approved_estimate;
+        opts.svg_scale = self.svg_open_scale.unwrap_or(1.0);
+        let expected_fingerprint = expected_fingerprint.or_else(|| self.svg_open_source.take());
         let test_memory_scope = photocraft_io::memory::TestMemoryScope::capture();
         enum WorkResult {
             // The import, whether it is damaged, the native RAW source kept for the opening
-            // preset, and what its Document Fonts folder gave.
-            Decoded(Box<(photocraft_io::ImportResult, bool)>, Option<Vec<u8>>, crate::document_fonts::Activation),
+            // preset, what its Document Fonts folder gave, and the identity of the file it decoded
+            // (a path's, read from the handle the import read; `None` for bytes, or a file that
+            // changed while it was read).
+            Decoded(Box<(photocraft_io::ImportResult, bool)>, Option<Vec<u8>>, crate::document_fonts::Activation, Option<photocraft_io::FileIdentity>),
             PreflightNeeded { required: u64, soft_limit: u64, hard_limit: u64, available_ram: Option<u64>, source: OpenSource, fingerprint: SourceFingerprint },
         }
         self.start_job_with_spawn(
@@ -1624,7 +1628,7 @@ impl Session {
                         ctx.progress(0.02, "Decoding");
                         let res = ctx.stage(0.02, 0.95, "Decoding", |ctl| photocraft_io::import_for_open_with(&name_w, &bytes, &opts, ctl));
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported), None, Default::default()),
+                            Ok(imported) => WorkResult::Decoded(Box::new(imported), None, Default::default(), None),
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // The buffer cannot change while it is decoded, so the identity
                                 // captured before reading is still exact.
@@ -1652,7 +1656,7 @@ impl Session {
                             import_path(&name_w, &p, &opts, expected_fingerprint.as_ref(), ctl, &mut opened, confirm_damage.then_some(&mut raw_source))
                         });
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported), raw_source, fonts),
+                            Ok(imported) => WorkResult::Decoded(Box::new(imported), raw_source, fonts, opened),
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // This identity is the one read from the handle that was
                                 // estimated, and the verified import refused a handle that is
@@ -1715,18 +1719,28 @@ impl Session {
                         "uncertainCapacityWarning": uncertain_capacity,
                     }))
                 }
-                WorkResult::Decoded(imported, raw_source, document_fonts) => {
+                WorkResult::Decoded(imported, raw_source, document_fonts, source_file) => {
                     let (mut r, damaged) = *imported;
                     r.warnings.extend(document_fonts.warnings);
                     let document_fonts = document_fonts.families;
                     crate::file_cmds::tag_exr_colorspace(s, &name_a, &mut r.document);
                     crate::file_cmds::raw_defaults(s, &r.warnings, &mut r.document);
                     let raw = r.warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
+                    // Only an interactive raw open reaches the Camera Raw dialog, which reads the identity.
+                    let source_file = source_file.filter(|_| raw && confirm_damage).map(|identity| s.keep_source_file(identity));
+                    let with_source_file = |mut result: Value| {
+                        if let Some(id) = source_file {
+                            result["sourceFile"] = json!(id);
+                        }
+                        result
+                    };
                     let damaged = confirm_damage && damaged;
                     let question = s.color().open_question(&r.document).filter(|_| !raw);
                     if damaged || question.is_some() {
                         let held = s.hold_open(r.document, r.source_read_only);
-                        return Ok(json!({"held": held, "name": name_a, "warnings": r.warnings, "color": question, "damaged": damaged, "documentFonts": document_fonts}));
+                        return Ok(with_source_file(
+                            json!({"held": held, "name": name_a, "warnings": r.warnings, "color": question, "damaged": damaged, "documentFonts": document_fonts}),
+                        ));
                     }
                     let (index, color) = s.open_document(r.document, None);
                     let id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
@@ -1734,7 +1748,7 @@ impl Session {
                         st.source_read_only = r.source_read_only;
                         st.opening_raw_source = raw_source.map(Arc::new);
                     }
-                    Ok(json!({"document": index, "docId": id.0, "name": name_a, "warnings": r.warnings, "color": color, "documentFonts": document_fonts}))
+                    Ok(with_source_file(json!({"document": index, "docId": id.0, "name": name_a, "warnings": r.warnings, "color": color, "documentFonts": document_fonts})))
                 }
             },
         )
@@ -2157,11 +2171,20 @@ impl Session {
         // the canvas, which Trim then refuses (#26687).
         // Merge Channels too: it refuses its sources in the command, and closes nothing when it does (#32099).
         let requires_pixels = crate::filters::requires_pixels(id);
+        // Minimum too: a piece cut away can leave its layer empty only once placed, which it then refuses (#30898).
+        let minimum = id == crate::filters::MINIMUM_ID;
         // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
-        let adjustment = matches!(id, crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID);
+        // Photo Filter refuses the same empty layer (#25861).
+        let adjustment = matches!(
+            id,
+            crate::adjust_cmds::PHOTO_FILTER_ID | crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID
+        );
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
-        // leaves the document as it was. And the video frame commands that check pixels: the dropped piece can put the
+        // leaves the document as it was. A selected snapshot delete too: the return can fail on the snapshot above
+        // (unreadable scratch tiles), and a delete that fails leaves the piece floating (#30344).
+        // And the video frame commands that check pixels: the dropped piece can put the
         // frame back to its footage, which Duplicate and Restore then refuse, and Reload Frame refuses a file it can't read.
+        // New Video Layer from File too: it refuses an unnumbered still after the drop (#30185).
         // View edits and geometry commands also validate arguments (such
         // as a Warp mesh) after admission, when a float has already dropped.
         let checkpoint = if crate::float_cmds::view_edits_document(id)
@@ -2174,13 +2197,24 @@ impl Session {
             || id == "edit.contentAwareScale"
             // Make Selection refuses a mask that does not fit in memory (#29268).
             || crate::cmd::vector_cmds::MAKE_SELECTION_IDS.contains(&id)
+            // Checked Contract can also refuse an enlarged mask after the piece drops.
+            || (id == "select.modify.contract" && params.get("applyAtCanvasBounds").and_then(Value::as_bool) == Some(true))
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
+            // A new Background can need a working profile that automation may not read (#28328).
+            || id == "file.new"
             || id == "image.trim"
             || id == "channel.merge"
             || requires_pixels
+            || minimum
             || adjustment
             || id == "filter.distort.displace"
+            || (id == "history.deleteSnapshot" && params.get("selected").and_then(Value::as_bool) == Some(true))
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
+            || id == "layer.videoLayers.newVideoLayerFromFile"
+            // A Levels preset load or Levels Auto refuses a damaged preset file, an unknown algorithm or a canvas
+            // too large to analyse.
+            || id == "levels.presets.load"
+            || id == "levels.auto"
         {
             self.active.and_then(|index| {
                 self.docs
@@ -2200,6 +2234,8 @@ impl Session {
         // the process alive, not the session consistent: anything else a panic left half-changed
         // stays so. It needs an unwinding build; the desktop profiles unwind, the wasm32 web build
         // aborts.
+        // A Make Work Path step a failed command ran before it failed is not a choice to remember (#29307).
+        let work_path_tolerance = crate::filters::peek_work_path_tolerance(self);
         let result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.dispatch_with_commit(id, params, background, live_commit))).unwrap_or_else(|_| {
                 self.jobs.spawn = false;
@@ -2218,8 +2254,11 @@ impl Session {
             // A worker can still refuse geometry after dispatch. It keeps
             // the placed source, but must validate against the live, pre-drop
             // document when it lands. Never roll back later edits or views.
-            let mut restore =
-                result.as_ref().is_err_and(|error| !requires_pixels || matches!(error, EngineError::Other(why) if why == crate::filters::SELECTED_AREA_EMPTY));
+            let mut restore = result.as_ref().is_err_and(|error| {
+                !(requires_pixels || minimum)
+                    || matches!(error, EngineError::Other(why) if (requires_pixels && why == crate::filters::SELECTED_AREA_EMPTY)
+                        || (minimum && why == crate::filters::MINIMUM_EMPTY))
+            });
             if let Ok(Started::Job(jid)) = &result
                 && crate::channel_transform::resolves_geometry(id)
                 && let Some(f) = crate::float_cmds::floating(&state)
@@ -2235,6 +2274,9 @@ impl Session {
                 **current = state.into_inner();
                 self.action_history = action_history;
             }
+        }
+        if result.is_err() {
+            crate::filters::restore_work_path_tolerance(self, work_path_tolerance);
         }
         // The image staged for Vanishing Point's next call belongs to this one dispatch: the command takes
         // it, and a call refused before it runs (a mode or depth, a target, a job, bad params) must not
@@ -2260,6 +2302,11 @@ impl Session {
         // effect.
         if let Some(gate) = self.authorize {
             gate(id, &params)?;
+            // A delete that returns the document to the snapshot above is a restore too: it is refused before the
+            // delete's admission commits anything.
+            if let Some(restore) = crate::history_cmds::return_before_delete(self, id, &params) {
+                gate("history.selectSnapshot", &restore)?;
+            }
         }
         if let Some(reason) = crate::channel_transform::refusal(self, id, &params, spec.journal) {
             return Err(EngineError::Disabled(id.into(), reason.into()));
@@ -2510,32 +2557,49 @@ impl Session {
 
     /// Every ink of a Multichannel document is the target (#19850): run `id` on each ink plate in
     /// turn, as one history step, and give back the last plate's result. A failure on any plate
-    /// leaves the document as it was. Runs inline: a plate's filter or stroke finishes before the
+    /// leaves the document, the history, Fade, the journal and the filter's remembered values (`last_runs`) as they were. Runs inline: a plate's filter or stroke finishes before the
     /// next starts, so a job-capable command is not started in the background here.
-    fn dispatch_on_each_ink(&mut self, id: &str, params: Value, inks: &[usize]) -> Result<Started> {
+    fn dispatch_on_each_ink(&mut self, id: &str, mut params: Value, inks: &[usize]) -> Result<Started> {
         let index = self.active.ok_or(EngineError::NoDocument)?;
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
         let action_history = self.action_history.clone();
         let journal_mark = self.journal.len();
         let fade = self.edit_state.fade.clone();
+        // Each plate that succeeds notes the values the filter ran with for the next call that leaves them out.
+        let last_run = self.last_runs.get(id).cloned();
         // A plate's step can mark a recording automation's (`note_step_origin`); a rollback drops that step.
         let provenance =
             self.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(self).list.action(idx).map(|a| (idx, a.automation)));
         // One key for the plates, so their edits share a step; a key the caller gave stays theirs.
         let key =
             params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
+        // Clouds / Difference Clouds without an explicit seed draw one shared pattern across every ink (#30235),
+        // passed via `DRAWN_SEED` so the journal and recorded actions keep no seed.
+        if matches!(id, "filter.render.clouds" | "filter.render.differenceClouds")
+            && params.get("seed").and_then(Value::as_f64).is_none_or(|n| (n.round() as i64 as u32) == 0)
+            // A supplied seed the renderer would reject (zero, or past u32) is drawn over once for the whole run.
+            && params.get(crate::filters_ext::DRAWN_SEED).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).is_none_or(|v| v == 0)
+        {
+            if !params.is_object() {
+                params = json!({});
+            }
+            params[crate::filters_ext::DRAWN_SEED] = json!(crate::filters_ext::fresh_seed());
+        }
         let mut last = Value::Null;
         // Each plate is a single-channel target while its command runs, so it isn't fanned out again.
         if let Some(st) = self.active_mut() {
             st.channel_view.all_inks = false;
         }
+        let ink_filter = crate::channel_cmds::is_ink_filter(id);
+        let previous = std::mem::replace(&mut self.filtering_all_inks, ink_filter);
         let result = self.run_on_inks(id, &params, inks, &key, &mut last);
+        self.filtering_all_inks = previous;
         match result {
             Ok(()) => {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
                     st.channel_view.all_inks = true;
                 }
-                if crate::channel_cmds::INK_FILTERS.contains(&id) {
+                if ink_filter {
                     let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
                     self.journal_inks_as_one_step(journal_mark, own_key);
                     // Fade holds the last ink alone: fading it would shift the colours (#27246).
@@ -2551,6 +2615,12 @@ impl Session {
                     // The inks that ran left a Fade of their own; the one from before fits the document again.
                     self.edit_state.fade = fade;
                 }
+                // The values of the plates that ran are not those of a run that happened: the filter's last run is the one
+                // before, or none.
+                match last_run {
+                    Some(run) => self.last_runs.insert(id.to_owned(), run),
+                    None => self.last_runs.remove(id),
+                };
                 // A plate that was kept before another failed is not a step of the recording.
                 self.journal.truncate(journal_mark);
                 if let Some((idx, automation)) = provenance {
@@ -2701,6 +2771,7 @@ impl Session {
         if id == crate::filters::COLOR_HALFTONE {
             crate::filters::remember_halftone_values(self, &params);
         }
+        crate::filters::note_work_path_run(self, id, &params);
         if !journal || crate::actions_record::keeps_nothing(id, &params) {
             return;
         }
@@ -3064,6 +3135,10 @@ mod zigzag_multichannel_tests;
 mod trace_contour_multichannel_tests;
 
 #[cfg(test)]
+#[path = "stylize_multichannel_tests.rs"]
+mod stylize_multichannel_tests;
+
+#[cfg(test)]
 #[path = "emboss_multichannel_tests.rs"]
 mod emboss_multichannel_tests;
 
@@ -3084,6 +3159,10 @@ mod mosaic_multichannel_tests;
 mod pixelate_multichannel_tests;
 
 #[cfg(test)]
+#[path = "tiles_multichannel_tests.rs"]
+mod tiles_multichannel_tests;
+
+#[cfg(test)]
 #[path = "minimum_multichannel_tests.rs"]
 mod minimum_multichannel_tests;
 
@@ -3098,6 +3177,10 @@ mod median_multichannel_tests;
 #[cfg(test)]
 #[path = "dust_and_scratches_multichannel_tests.rs"]
 mod dust_and_scratches_multichannel_tests;
+
+#[cfg(test)]
+#[path = "wind_multichannel_tests.rs"]
+mod wind_multichannel_tests;
 
 #[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]

@@ -80,7 +80,7 @@ fn free_transform_keeps_alpha_and_spot_swatches() {
     app.run("channel.new", json!({"name": "Alpha 1", "fill": "selection"})).unwrap();
     app.run("tools.setColors", json!({"foreground": MASK[0], "background": MASK[1]})).unwrap();
     app.run("channel.newSpot", json!({"name": "Ink"})).unwrap();
-    app.run("select.deselect", json!({})).unwrap();
+    assert!(app.session.active().unwrap().doc.selection.is_none(), "the spot took the selection");
 
     for name in ["Alpha 1", "Ink"] {
         app.run("channel.target", json!({"channel": name})).unwrap();

@@ -336,9 +336,27 @@ fn lone_ink_px(doc: &Document, ink: &AlphaChannel, v: &ChannelView, r: Rect, fac
     }))
 }
 
+/// A change of Gray or monitor also invalidates a filter pane's two cached pictures.
+pub(crate) fn preview_gray_profiles(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> Option<(u64, u64)> {
+    solo_gray(&st.doc, &st.channel_view)?;
+    Some(GrayRamp::of(app, None)?.profiles)
+}
+
+/// The view in a filter pane uses the same working Gray and monitor as the main window.
+pub(crate) fn preview(app: &PhotocraftApp, st: &photocraft_engine::DocState, doc: &Document, factor: u32) -> Option<Vec<Color32>> {
+    Overlay::for_state(app, st, doc, None)?.render(doc, doc.bounds(), factor)
+}
+
 /// The channel view of `r` (document pixels, sampled every `factor` px) as premultiplied pixels,
-/// or `None` when the plain composite is all there is to show.
+/// or `None` when the plain composite is all there is to show. Without a session, use the default
+/// working Gray and sRGB display.
 pub fn render(doc: &Document, v: &ChannelView, r: Rect, factor: u32, look: Look, active: Option<photocraft_doc::LayerId>) -> Option<Vec<Color32>> {
+    if !r.is_empty()
+        && let Some(channel) = solo_gray(doc, v)
+        && let Some(gray) = GrayRamp::new(craft::cms::Builtin::DotGain20Compat.profile(), craft::cms::Builtin::Srgb.profile())
+    {
+        return Some(gray.render(channel, r, factor));
+    }
     render_with_source(doc, v, r, factor, look, active, CompositeSource { display: None, band_rows: 0, screen: &Screen::default() })
 }
 
@@ -713,12 +731,115 @@ fn view_key(v: &ChannelView, look: Look) -> u64 {
     s.bytes().fold(seed, |h, b| h.wrapping_mul(1_099_511_628_211).wrapping_add(b as u64))
 }
 
+/// The grayscale views measured in #30113. A Quick Mask or layer mask, a spot over the image
+/// and a single colour component keep their own display rules; `None` too while the plain composite shows.
+fn solo_gray<'a>(doc: &'a Document, view: &ChannelView) -> Option<&'a AlphaChannel> {
+    if shows_composite(doc, view)
+        || doc.depth != photocraft_color::SampleType::U8
+        || view.shown_layer_mask(doc).is_some()
+        || (doc.quick_mask.is_some() && !view.quick_mask_hidden)
+    {
+        return None;
+    }
+    if let Some(ink) = lone_ink(doc) {
+        return (!view.suppress_mask_fallback || view.alpha_shown(0)).then_some(ink);
+    }
+    if let Some(LoneAlpha::Gray(alpha)) = LoneAlpha::of(doc, view) {
+        return Some(alpha);
+    }
+    if view.visible_colors(color_count(doc)) != 0 {
+        return None;
+    }
+    let mut visible = doc.channels.iter().enumerate().filter(|(i, _)| view.alpha_shown(*i));
+    let (_, channel) = visible.next()?;
+    (visible.next().is_none() && channel.spot.is_none()).then_some(channel)
+}
+
+/// What a display's kept [`GrayRamp`] was built from, all of it known without reading the working Gray profile.
+#[derive(Clone, PartialEq)]
+struct RampKey {
+    gray: Option<String>,
+    /// Changes when the profile file the setting names is replaced or appears.
+    stamp: Option<(std::time::SystemTime, u64)>,
+    /// Changes when that file's server stops or starts answering.
+    revision: u64,
+    monitor: u64,
+}
+
+/// One lookup per channel sample, kept for each display and shared across canvas tiles and frames.
+pub(super) struct GrayRamp {
+    profiles: (u64, u64),
+    levels: [Color32; 256],
+}
+
+impl GrayRamp {
+    pub(super) fn for_view(app: &PhotocraftApp, doc: &Document, view: &ChannelView, display: Option<u32>) -> Option<std::sync::Arc<Self>> {
+        solo_gray(doc, view)?;
+        Self::of(app, display)
+    }
+
+    pub(super) fn key(&self) -> u64 {
+        self.profiles.0.rotate_left(7) ^ self.profiles.1.rotate_left(37)
+    }
+
+    pub(super) fn pixels(&self, doc: &Document, view: &ChannelView, r: Rect, factor: u32) -> Option<Vec<Color32>> {
+        if r.is_empty() {
+            return None;
+        }
+        Some(self.render(solo_gray(doc, view)?, r, factor))
+    }
+
+    fn of(app: &PhotocraftApp, display: Option<u32>) -> Option<std::sync::Arc<Self>> {
+        let color = app.session.color();
+        let display = display.or(color.main_display);
+        // The engine keeps each display's resolved monitor profile, so asking every time reads no file.
+        let monitor = color.monitor_for(display);
+        // The stamp and then the revision are read before `working` resolves the profile.
+        let key = RampKey {
+            gray: color.working_space_spec(ColorMode::Grayscale).map(str::to_owned),
+            stamp: color.working_space_stamp(ColorMode::Grayscale),
+            revision: color.working_space_revision(),
+            monitor: monitor.content_hash(),
+        };
+        let id = egui::Id::unique(("channel_view.gray_ramp", display));
+        if let Some((kept, ramp)) = app.ctx().data(|d| d.get_temp::<(RampKey, Option<std::sync::Arc<Self>>)>(id))
+            && kept == key
+        {
+            return ramp;
+        }
+        // A refused transform is kept too, so it doesn't read the profile again every frame.
+        let ramp = Self::new(&color.working(ColorMode::Grayscale), &monitor).map(std::sync::Arc::new);
+        app.ctx().data_mut(|d| d.insert_temp(id, (key, ramp.clone())));
+        ramp
+    }
+
+    fn new(gray: &craft::cms::Profile, monitor: &craft::cms::Profile) -> Option<Self> {
+        let options = craft::cms::TransformOptions { intent: craft::cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+        let transform = craft::cms::cached(gray, monitor, options).ok()?;
+        let mut levels = [Color32::BLACK; 256];
+        levels[255] = Color32::WHITE;
+        for (i, level) in levels.iter_mut().enumerate().take(255).skip(1) {
+            let mut rgb = [0.0; 3];
+            transform.eval(&[i as f32 / 255.0], &mut rgb).ok()?;
+            *level = Color32::from_rgb(q(rgb[0]), q(rgb[1]), q(rgb[2]));
+        }
+        Some(Self { profiles: (gray.content_hash(), monitor.content_hash()), levels })
+    }
+
+    fn render(&self, channel: &AlphaChannel, r: Rect, factor: u32) -> Vec<Color32> {
+        let ink = channel.spot.is_some();
+        mask_px(&channel.surface, r, factor, |x| self.levels[usize::from(q(if ink { 1.0 - x } else { x }))])
+    }
+}
+
+/// A channel or mask view as the canvas's raster source draws it over the composite, for any region at any factor.
 pub(crate) struct Overlay {
     view: ChannelView,
     look: Look,
     active: Option<photocraft_doc::LayerId>,
     screen: Screen,
     display: Option<std::sync::Arc<photocraft_engine::display_color::CanvasDisplay>>,
+    gray: Option<std::sync::Arc<GrayRamp>>,
     /// Changes with the view, its look and, for printed spot inks, the display transform.
     pub(crate) key: u64,
 }
@@ -727,23 +848,31 @@ impl Overlay {
     /// The view document `idx` shows of `doc` (its committed or previewed composite) on `display` (`None`: the main
     /// window's); `None` while the plain composite shows.
     pub(crate) fn of(app: &PhotocraftApp, idx: usize, doc: &Document, display: Option<u32>) -> Option<Overlay> {
-        let st = app.session.documents().get(idx)?;
+        Self::for_state(app, app.session.documents().get(idx)?, doc, display)
+    }
+
+    fn for_state(app: &PhotocraftApp, st: &photocraft_engine::DocState, doc: &Document, display: Option<u32>) -> Option<Overlay> {
         let view = st.channel_view.clone();
         if shows_composite(&st.doc, &view) {
             return None;
         }
         let look = Look::of(&app.session, st);
         let inks = prints_inks(doc, &view);
+        let gray = GrayRamp::for_view(app, doc, &view, display);
         let (screen, screen_key) =
             if inks { (Screen::of(app.session.color(), doc, display), Screen::key(app.session.color(), doc, display)) } else { (Screen::default(), 0) };
         let (display, display_key) = crate::canvas::canvas_display(app, doc, display);
         let key = view_key(&view, look) ^ screen_key.rotate_left(17) ^ display_key ^ u64::from(lone_ink(doc).is_some()).rotate_left(63);
-        Some(Overlay { view, look, active: st.active_layer, screen, display, key })
+        let key = gray.as_ref().map_or(key, |ramp| key ^ ramp.key());
+        Some(Overlay { view, look, active: st.active_layer, screen, display, gray, key })
     }
 
     /// The view's pixels over `r` of `doc`, one sample every `factor` pixels from `r`'s origin, row by row
     /// (`r`'s size divided by `factor`, rounded up); `None` where it draws nothing.
     pub(crate) fn render(&self, doc: &Document, r: Rect, factor: u32) -> Option<Vec<Color32>> {
+        if let Some(pixels) = self.gray.as_ref().and_then(|gray| gray.pixels(doc, &self.view, r, factor)) {
+            return Some(pixels);
+        }
         render_with_source(
             doc,
             &self.view,
@@ -766,3 +895,80 @@ mod tests;
 #[cfg(test)]
 #[path = "channel_view_lone_ink_tests.rs"]
 mod lone_ink_tests;
+
+#[test]
+fn working_gray_changes_solo_alpha_and_single_ink_tones_without_editing_the_channel() {
+    use serde_json::json;
+    for ink in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 3, "height": 1})).unwrap();
+        if ink {
+            app.run("image.mode.multichannel", json!({})).unwrap();
+            for index in [2, 1] {
+                app.run("channel.delete", json!({"channel":index})).unwrap();
+            }
+        } else {
+            app.run("channel.new", json!({})).unwrap();
+        }
+        app.run("channel.target", json!({"channel":0})).unwrap();
+        app.session
+            .edit("levels", |doc, _| {
+                let b = doc.bounds();
+                let samples = if ink { [1.0, 0.6, 0.0] } else { [0.0, 0.5, 1.0] };
+                doc.channels[0].surface.write_region(b, &samples);
+                Ok(())
+            })
+            .unwrap();
+        let stored = |app: &PhotocraftApp| {
+            let doc = &app.session.active().unwrap().doc;
+            doc.channels[0].surface.read_region(doc.bounds())
+        };
+        let before = stored(&app);
+        let view = |app: &PhotocraftApp| {
+            let doc = &app.session.active().unwrap().doc;
+            let overlay = Overlay::of(app, 0, doc, None).unwrap();
+            let px = overlay.render(doc, doc.bounds(), 1).unwrap();
+            assert_eq!(preview(app, app.session.active().unwrap(), doc, 1).unwrap(), px);
+            assert_eq!((px[0], px[2]), (Color32::BLACK, Color32::WHITE));
+            assert_eq!(px[1], Color32::from_gray(px[1].r()));
+            (overlay.key, px[1].r())
+        };
+        app.run("edit.colorSettings", json!({"workingGray":"dot-gain-20-compat","monitorProfile":"srgb"})).unwrap();
+        let (key, dot) = view(&app);
+        app.run("edit.colorSettings", json!({"workingGray":"gray-gamma-2.2"})).unwrap();
+        let (new_key, gamma) = view(&app);
+        assert_ne!(key, new_key);
+        assert!(gamma < dot, "ink {ink}: {gamma} vs {dot}");
+        app.run("edit.colorSettings", json!({"spotDotGain":30})).unwrap();
+        assert_eq!(view(&app).1, gamma);
+        assert_eq!(stored(&app), before);
+    }
+}
+
+#[test]
+fn a_replaced_working_gray_file_changes_the_solo_channel_tones() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gray.icc");
+    let write = |id: &str| std::fs::write(&file, craft::cms::Builtin::from_id(id).unwrap().profile().to_bytes().as_slice()).unwrap();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1, "height": 1})).unwrap();
+    app.run("channel.new", json!({})).unwrap();
+    app.run("channel.target", json!({"channel":0})).unwrap();
+    app.session
+        .edit("levels", |doc, _| {
+            let b = doc.bounds();
+            doc.channels[0].surface.write_region(b, &[0.5]);
+            Ok(())
+        })
+        .unwrap();
+    write("dot-gain-20-compat");
+    app.run("edit.colorSettings", json!({"workingGray": file.to_str().unwrap(), "monitorProfile":"srgb"})).unwrap();
+    let tone = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        preview(app, st, &st.doc, 1).unwrap()[0].r()
+    };
+    let dot = tone(&app);
+    write("gray-gamma-2.2");
+    assert!(tone(&app) < dot);
+}

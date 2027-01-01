@@ -452,8 +452,15 @@ pub fn source_bounds(doc: &Document, layer: Option<LayerId>, p: &Value) -> Resul
 fn source_bounds_inner(doc: &Document, layer: Option<LayerId>, p: &Value) -> Result<Option<Rect>> {
     check_locks(doc, layer, p)?;
     if let Some(selection) = &doc.selection {
+        // The pixel box uses the stored selection extent, including off-canvas marks.
+        // Raster layers budget the lift in split_area. Bound the preview frame too,
+        // without applying the scalar resampling limit to ordinary layer pixels.
         let area = if p["target"] == "pixels" { selection.content_bounds() } else { selection_bounds(selection, doc.bounds()) };
-        validate_area(area)?;
+        if p["target"] == "pixels" && layer.and_then(|id| doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_))) {
+            validate_frame_storage(area)?;
+        } else {
+            validate_area(area)?;
+        }
     }
     if let Some(colors) = crate::color_channels::explicit(p, crate::channel_cmds::color_count(doc))? {
         source_budget(doc, layer, colors)?;
@@ -494,8 +501,12 @@ pub fn validate_area(r: Rect) -> Result<()> {
     if u64::from(r.width()).saturating_mul(u64::from(r.height())) > 100_000_000 {
         return Err(bad("channel transform exceeds the 100 megapixel working area limit"));
     }
+    validate_frame_storage(r)
+}
+
+fn validate_frame_storage(r: Rect) -> Result<()> {
     if tiled_pixels(r).is_none_or(|n| n > 128 * 1024 * 1024) {
-        return Err(bad("channel transform working area needs too much memory; use a smaller frame or selection"));
+        return Err(bad("transform working area needs too much memory; use a smaller frame or selection"));
     }
     Ok(())
 }

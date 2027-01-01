@@ -481,27 +481,31 @@ fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
             // New Spot Channel is not available in 32-bit documents (#32128).
             let spot = depth != 32;
             for (command, params) in [("channel.newSpot", json!({})), ("channel.new", json!({"fill":"selection"}))].into_iter().skip(usize::from(!spot)) {
+                let selected = doc(&s).selection.clone().unwrap();
                 s.execute(command, params).unwrap();
                 let channel = &doc(&s).channels.last().unwrap().surface;
                 assert!(channel == &expected, "all stored samples, depth {depth}, default {default}, {command}");
+                assert_eq!(doc(&s).selection.is_some(), command == "channel.new", "a spot channel takes the place of the selection");
                 if depth == 8 && default == 0.0 {
                     // #15980: a tile inside the canvas is shared with the selection, not converted through a plane the
                     // size of the canvas, which took a second on a large document.
                     let tile = |s: &Surface| s.tiles().find(|(c, _)| c.rect().contains(500, 252)).map(|(_, t)| t.clone()).unwrap();
-                    assert!(std::sync::Arc::ptr_eq(&tile(channel), &tile(doc(&s).selection.as_ref().unwrap())), "{command}");
-                    // Mutating the new channel must not change the selection it was made from.
+                    assert!(std::sync::Arc::ptr_eq(&tile(channel), &tile(&selected)), "{command}");
+                    // Mutating the new channel must not change the selection it was made from, which Undo brings back below.
                     let patch = Rect::new(500, 252, 501, 253);
                     s.edit("Edit channel", |doc, _| {
                         doc.channels[0].surface.fill_rect(patch, &[0.0]);
                         Ok(())
                     })
                     .unwrap();
-                    assert!(doc(&s).selection.as_ref().unwrap().pixel(500, 252)[0] > 0.0);
+                    let made_from = if command == "channel.new" { doc(&s).selection.as_ref().unwrap() } else { &selected };
+                    assert!(made_from.pixel(500, 252)[0] > 0.0, "{command}");
                     assert_eq!(doc(&s).channels[0].surface.pixel(500, 252), [0.0]);
                     assert!(s.undo());
                 }
                 assert!(s.undo());
                 assert!(doc(&s).channels.is_empty());
+                assert!(doc(&s).selection.as_ref() == Some(&selected), "the selection is as it was, depth {depth}, default {default}, {command}");
             }
             if spot {
                 s.execute("channel.newSpot", json!({"fromSelection": false})).unwrap();
@@ -1303,4 +1307,31 @@ fn adding_to_a_selection_past_the_canvas_edge_matches_the_full_canvas_path() {
             assert!((at(&got) - at(&expected)).abs() < 1e-4, "{op}: ({x}, {y})");
         }
     }
+}
+
+#[test]
+fn selecting_a_layer_without_the_implicit_mask_restores_the_composite() {
+    let mut s = session();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let lower = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel":"composite"})).unwrap();
+    s.execute("channel.setVisible", json!({"channel":"composite","visible":false})).unwrap();
+    let st = s.active().unwrap();
+    assert!(st.channel_view.fallback_layer_mask(&st.doc, st.active_layer).is_some());
+    let upper = st.active_layer;
+    s.execute("layer.renameLayer", json!({"layer":lower.0,"name":"Renamed"})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.active_layer, upper);
+    assert_eq!(st.channel_view.visible_colors(3), 0, "an explicit-layer command must leave the implicit mask visible");
+    s.execute("layer.select", json!({"layer":lower.0})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.active_layer, Some(lower));
+    assert_eq!(st.channel_view.visible_colors(3), 3);
+    s.execute("layer.select", json!({"layer":upper.unwrap().0})).unwrap();
+    s.execute("channel.setVisible", json!({"channel":"composite","visible":false})).unwrap();
+    assert_eq!(s.active().unwrap().channel_view.visible_colors(3), 0);
+    s.execute("layer.delete", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().channel_view.visible_colors(3), 3, "the only mask was deleted");
 }

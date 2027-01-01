@@ -490,6 +490,21 @@ pub(crate) fn fix_view(st: &mut DocState) {
     }
 }
 
+/// Recover an implicit view only outside a transform's deliberate all-hidden state.
+pub(crate) fn recover_empty_view(st: &mut DocState) {
+    let v = &st.channel_view;
+    let doc = &st.doc;
+    if !v.suppress_mask_fallback
+        && v.visible_colors(color_count(doc)) == 0
+        && (0..doc.channels.len()).all(|i| !v.alpha_shown(i))
+        && (doc.quick_mask.is_none() || v.quick_mask_hidden)
+        && v.shown_layer_mask(doc).is_none()
+        && v.fallback_layer_mask(doc, st.active_layer).is_none()
+    {
+        st.channel_view.color_hidden.clear();
+    }
+}
+
 /// Bump the revision for a view-only change without dirtying a clean document. The channels
 /// shown change the picture, so the whole canvas is drawn again.
 pub(super) fn touch(st: &mut DocState) {

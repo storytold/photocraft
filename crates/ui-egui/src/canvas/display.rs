@@ -656,3 +656,7 @@ mod tests {
         assert!(!baked(1.0005, 0.0), "cells of 8.004 device pixels");
     }
 }
+
+#[cfg(test)]
+#[path = "duotone_canvas_colour_tests.rs"]
+mod duotone_canvas_colour_tests;

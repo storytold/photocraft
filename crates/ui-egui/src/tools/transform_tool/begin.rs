@@ -299,6 +299,46 @@ fn begin_made(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde_json::
     begin_on(app, ctx, Entry::Command, None, params)
 }
 
+fn check_lone_visibility(
+    app: &PhotocraftApp,
+    st: &photocraft_engine::DocState,
+    params: &serde_json::Value,
+    bounds: photocraft_geom::Rect,
+) -> Result<(), String> {
+    let grey_fallback = super::grey_mask_preview(st, &params["target"]) && photocraft_engine::channel_transform::validate_area(bounds).is_ok();
+    if !grey_fallback && !photocraft_engine::channel_transform::visible(&app.session, params).map_err(|e| e.to_string())? {
+        return Err(photocraft_engine::channel_transform::HIDDEN.into());
+    }
+    Ok(())
+}
+
+/// Refusing a preview must not publish the pending Move or add a history step.
+/// Only a channel preview includes the translated selection. For a layer or
+/// mask, compute the selection as it will be when the floating piece drops.
+fn check_floating_preview(
+    app: &PhotocraftApp,
+    st: &photocraft_engine::DocState,
+    f: &photocraft_engine::float_cmds::Floating,
+    params: &serde_json::Value,
+) -> Result<(), String> {
+    let cached = crate::move_ui::floating_channel(app).and_then(|_| crate::move_ui::projected_float(app, f, f.offset));
+    let moved;
+    let projected = if let Some(doc) = cached {
+        doc
+    } else {
+        moved = photocraft_engine::float_cmds::dropped(st, (0, 0)).ok_or("Could not place the floating selection")?;
+        &moved
+    };
+    if let Some(bounds) = photocraft_engine::channel_transform::source_bounds(projected, st.active_layer, params).map_err(|e| e.to_string())? {
+        if bounds.is_empty() {
+            return Err("Could not transform: nothing is selected".into());
+        }
+        check_lone_visibility(app, st, params, bounds)?;
+        crate::channel_transform_preview::preview_scales(projected, crate::proxy::reduced_previews(app), false)?;
+    }
+    Ok(())
+}
+
 /// Opens the box over `path` (`path.transform`'s params and the path they name), or without one over the layer, mask or
 /// channel.
 fn begin_on(
@@ -352,7 +392,12 @@ fn begin_on(
         }
         return Err(error.to_string());
     }
-    if app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some()) {
+    if let Some(st) = app.session.active()
+        && let Some(f) = photocraft_engine::float_cmds::floating(st)
+    {
+        if params["target"] != "pixels" {
+            check_floating_preview(app, st, f, &params)?;
+        }
         app.run("select.drop", json!({}))?;
     }
     let target = params["target"].clone();
@@ -360,10 +405,7 @@ fn begin_on(
     let (mut doc, document_path) = (st.doc.clone(), st.link_path().map(str::to_string));
     let lone = photocraft_engine::channel_transform::source_bounds(&doc, st.active_layer, &params).map_err(|e| e.to_string())?;
     if let Some(bounds) = lone {
-        let grey_fallback = super::grey_mask_preview(st, &target) && photocraft_engine::channel_transform::validate_area(bounds).is_ok();
-        if !grey_fallback && !photocraft_engine::channel_transform::visible(&app.session, &params).map_err(|e| e.to_string())? {
-            return Err(photocraft_engine::channel_transform::HIDDEN.into());
-        }
+        check_lone_visibility(app, st, &params, bounds)?;
         return begin_lone(app, ctx, bounds, target, entry);
     }
     let id = st.active_layer.ok_or("no active layer")?;
@@ -449,6 +491,7 @@ fn begin_on(
             placed: None,
             free_transform_warp: false,
             drag: None,
+            pointed: None,
             canvas_focus_pending: true,
         });
         let selected = selected_now(app);
@@ -500,6 +543,7 @@ fn begin_on(
         placed: placed.map(|(_, _, p)| p),
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -759,6 +803,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -1013,6 +1058,7 @@ pub(crate) fn begin_content_aware(
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     });
     Ok(())
@@ -1136,6 +1182,7 @@ fn begin_lone(app: &mut PhotocraftApp, ctx: &egui::Context, b: photocraft_geom::
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     };
     // The full-resolution live compositor lifts a dense mask patch before drawing.
@@ -1253,6 +1300,7 @@ fn open_path_box(
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: false,
     });
     Ok(())
@@ -1335,6 +1383,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: false,
     });
     Ok(())
@@ -1755,14 +1804,22 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     let current = text.warp.clone();
     let mut plain = without_type_warp(&doc, id);
     // The committed Warp Text bends the text crate's `warp_box` (one line of point type: its text box, else
-    // the laid-out lines' bounds), not a paragraph's text box. The mesh and its texels cover the visible
-    // letters, a lower box, so the preview bends less than the commit (#28578). The box `begin` framed stays the session's outside Warp.
-    let Some(b) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else {
+    // the laid-out lines' bounds), not a paragraph's text box or the ink: the mesh and its texels cover the
+    // same box, so the preview keeps the shape the commit gives, and a Cylinder's handles sit on the text box
+    // as in the reference (#28577). The box `begin` framed stays the session's outside Warp.
+    let Some(ink) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else {
         // Overset text paints nothing: the box is the paragraph frame, which has no type to warp.
         app.ui.status = "Could not warp: the text has no visible type to warp".into();
         return Err(app.ui.status.clone());
     };
+    let b = photocraft_engine::warp_cmds::type_warp_box(&doc, text).map_or(ink, |b| b.doc);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
+    let cylinder = photocraft_engine::warp_cmds::type_cylinder_doc_space(&doc, text);
+    if cylinder.is_none() && current.as_ref().is_some_and(photocraft_text::warp::is_cylinder) {
+        // One Warp can't show (from a PSD: vertical, distorted, damaged). Opened as Arc 0, Enter would drop it.
+        app.ui.status = "Could not warp: this type has a cylinder that can't be edited. Type > Warp Text can replace it".into();
+        return Err(app.ui.status.clone());
+    }
     // Texels read over another area (a paragraph's box, letters outside it) are read again over `b`,
     // and kept as the box mode's texels for leaving Warp ([`OtherTexels`]).
     let reframed = photocraft_engine::transform_cmds::transform_frame_of(&plain, &[id]) != b;
@@ -1798,6 +1855,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         vertical: !w.horizontal,
         ..Warp::none(rect)
     });
+    let warp = cylinder.unwrap_or(warp);
     // A paragraph's box is not the warp's bounds: the session takes them as its frame while in Warp
     // and gives the box back on leaving it, as for a smart object's stored warp.
     let warp = SessionWarp::new(warp, true);

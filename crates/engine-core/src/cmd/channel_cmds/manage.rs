@@ -114,6 +114,10 @@ pub(super) fn new_spot(s: &mut Session, p: &Value) -> Result<Value> {
     let before = view_before_step(s);
     let (i, id) = s.edit("New Spot Channel", |doc, _| {
         let surface = if from_sel { channel_from_selection(doc) } else { Surface::new(channel_format(doc)) };
+        if from_sel {
+            // The ink takes the place of the selection (#32125).
+            doc.selection = None;
+        }
         let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Spot Color"));
         // After the spot channels at the top of the list, before every alpha channel (#27562).
         let i = doc.channels.iter().position(|c| c.spot.is_none()).unwrap_or(doc.channels.len());
@@ -345,22 +349,7 @@ pub(super) fn fix_view_now(s: &mut Session) {
 fn refresh_view(st: &mut DocState, transform_locked: bool) {
     fix_view(st);
     st.channel_view.suppress_mask_fallback = transform_locked;
-    // Recover an empty view only for ordinary eye/target operations. Document edits and
-    // undo/redo preserve valid visibility exactly, including all eyes hidden by a transform.
-    let n = st.doc.channels.len();
-    let colors = color_count(&st.doc);
-    let quick = st.doc.quick_mask.is_some();
-    let shown = {
-        let doc = &st.doc;
-        let v = &st.channel_view;
-        (0..n).any(|i| v.alpha_shown(i))
-            || (quick && !v.quick_mask_hidden)
-            || v.shown_layer_mask(doc).is_some()
-            || v.fallback_layer_mask(doc, st.active_layer).is_some()
-    };
-    if st.channel_view.visible_colors(colors) == 0 && !shown && !transform_locked {
-        st.channel_view.color_hidden.clear();
-    }
+    super::view::recover_empty_view(st);
     touch(st);
 }
 

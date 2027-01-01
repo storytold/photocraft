@@ -88,7 +88,7 @@ fn panel_menus(app: &PhotocraftApp) -> Value {
 /// The agent link for `ui.inspect`: its status (`port`, `launchFlags`, `error`), the suite's
 /// `AI-MCP` flag (`mcpFlag`) and the ArtCraft Launcher's switch (`launcher`).
 fn agent_link_json(app: &PhotocraftApp) -> Value {
-    let status = app.services.agent_link.as_ref().map(|link| link.status().clone()).unwrap_or_default();
+    let status = app.services.agent_link_status();
     let switch = app.services.agent_switch.as_ref();
     let mut v = json!(status);
     if let Some(m) = v.as_object_mut() {
@@ -322,7 +322,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "taskBar": task_bar,
         "dockTabs": legacy.get("dockTabs").cloned().unwrap_or(Value::Null),
         "docking": app.ui.docking,
-        "statusInfo": app.ui.chrome.status_info,
+        "statusInfo": crate::chrome_ui::status_key(&app.ui.chrome, app.session.active().map(|st| st.doc.id)),
         "view": view,
         "views": app.ui.views,
         // Read-only transient view state: the document itself and its history are unchanged.

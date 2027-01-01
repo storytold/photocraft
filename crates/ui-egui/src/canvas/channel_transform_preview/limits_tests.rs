@@ -230,3 +230,35 @@ mod gpu_tests {
         }
     }
 }
+
+#[test]
+fn a_small_channel_on_a_large_canvas_checks_the_display_before_dropping_the_float() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::{AlphaChannel, Layer};
+    use photocraft_raster::Surface;
+    let mut doc = Document::new("small mark", Size::new(30_000, 30_000), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::raster("pixels", doc.pixel_format()));
+    let mut samples = Surface::new(PixelFormat::GRAY8);
+    samples.write_pixel(8, 8, &[1.0]);
+    doc.channels.push(AlphaChannel::new("saved", samples));
+    assert!(preview_scales(&doc, false, false).is_err());
+    assert!(preview_scales(&doc, true, false).unwrap().0 > 1);
+    doc.layers[0].mask = Some(photocraft_doc::LayerMask::reveal_all());
+    for (channel, target) in [(json!(0), json!({"channel":0})), (json!("mask"), json!("mask"))] {
+        let mut a = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        a.session.add_document(doc.clone(), None);
+        a.session.prefs.edit(|p| p.performance.low_resolution_previews = false);
+        a.run("channel.target", json!({"channel":channel})).unwrap();
+        a.run("select.rect", json!({"x":8,"y":8,"width":2,"height":2})).unwrap();
+        a.run("select.float", json!({"target":target,"dx":1})).unwrap();
+        let st = a.session.active().unwrap();
+        let (before, steps) = (st.doc.clone(), st.history.past_len());
+        let error = crate::transform_tool::begin(&mut a, &egui::Context::default()).unwrap_err();
+        assert!(error.contains("working area limit"), "{error}");
+        let st = a.session.active().unwrap();
+        assert!(Arc::ptr_eq(&st.doc, &before));
+        assert_eq!(st.history.past_len(), steps);
+        assert_eq!(photocraft_engine::float_cmds::floating(st).unwrap().offset, (1, 0));
+        assert!(a.ui.transform.is_none());
+    }
+}

@@ -269,7 +269,7 @@ impl Preview {
 /// A dense proxy of a sparse surface can traverse an enormous empty bounding rectangle.
 /// Keep those sources sparse and resample only the selected native region; reduce their
 /// displayed image separately. Ordinary captures retain their existing proxy path.
-fn preview_scales(doc: &Document, reduced: bool, native_geometry: bool) -> Result<(u32, u32), String> {
+pub(crate) fn preview_scales(doc: &Document, reduced: bool, native_geometry: bool) -> Result<(u32, u32), String> {
     let factor = if photocraft_compose::proxy::proxy_faithful(doc) { crate::proxy::preview_factor(doc, reduced) } else { 1 };
     let mut sparse = false;
     doc.for_each_surface(|surface| {
@@ -277,11 +277,16 @@ fn preview_scales(doc: &Document, reduced: bool, native_geometry: bool) -> Resul
             sparse = true;
         }
     });
-    if !sparse && (!native_geometry || factor == 1) {
+    // A small mark on an otherwise empty canvas still needs a full display
+    // buffer. Check the actual preview dimensions before any dense allocation.
+    let width = doc.size.width.div_ceil(factor);
+    let height = doc.size.height.div_ceil(factor);
+    let fits = |w: u32, h: u32| w > 0 && h > 0 && u64::from(w) * u64::from(h) <= 100_000_000 && u64::from(w) * 16 <= 16 << 20;
+    if !sparse && (!native_geometry || factor == 1) && fits(width, height) {
         return Ok((factor, 1));
     }
     // Band compositing bounds row storage independently from the sparse source's extent.
-    if doc.size.width == 0 || doc.size.height == 0 || doc.size.area() > 100_000_000 || u64::from(doc.size.width) * 16 > 16 << 20 {
+    if !fits(doc.size.width, doc.size.height) {
         return Err("Could not transform: the sparse preview canvas exceeds its working area limit".into());
     }
     // render_bands rounds upward to full render tiles, even on very wide canvases.
@@ -459,14 +464,15 @@ pub(crate) fn texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, 
     let st = app.session.documents().get(idx)?;
     let (display, display_key) = crate::canvas::canvas_display(app, &st.doc, output);
     let transform = app.ui.transform.as_ref()?;
-    let pv = app.transform_preview.as_mut()?;
-    let linked = pv.channel.is_none();
-    let preview = pv.channel.as_mut().or(pv.linked_mask_view.as_mut())?;
+    let linked = app.transform_preview.as_ref()?.channel.is_none();
     let t = &geometry;
     let mut view = st.channel_view.clone();
     if linked {
         view.layer_mask = mask_view(st);
     }
+    let gray = crate::channel_view::GrayRamp::for_view(app, &st.doc, &view, output);
+    let pv = app.transform_preview.as_mut()?;
+    let preview = pv.channel.as_mut().or(pv.linked_mask_view.as_mut())?;
     let look = crate::channel_view::Look::of(&app.session, st);
     let in_color = look.in_color;
     // Colour mixing is performed on the native layer, before any display conversion. Other
@@ -534,11 +540,18 @@ pub(crate) fn texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, 
     }
     let inks = crate::channel_view::prints_inks(&preview.shown, &view);
     let screen_key = if inks { crate::channel_view::Screen::key(app.session.color(), &preview.shown, output) } else { 0 };
-    let key = (view.clone(), look, display_key ^ screen_key.rotate_left(17));
+    let gray_key = gray.as_ref().map_or(0, |ramp| ramp.key());
+    let key = (view.clone(), look, display_key ^ screen_key.rotate_left(17) ^ gray_key);
     if preview.shown.scratch_health().is_ok() && preview.textures.get(&output).is_none_or(|entry| entry.view.as_ref() != Some(&key)) {
         let generation = photocraft_raster::spill::read_error_generation();
         let screen = if inks { crate::channel_view::Screen::of(app.session.color(), &preview.shown, output) } else { crate::channel_view::Screen::default() };
-        let image = limit_image(preview.image(&view, look, display.as_deref(), &screen), ctx.input(|i| i.max_texture_side));
+        let bounds = preview.shown.bounds();
+        let factor = preview.display_factor;
+        let image = match gray.and_then(|ramp| ramp.pixels(&preview.shown, &view, bounds, factor)) {
+            Some(pixels) => ColorImage::new([bounds.width().div_ceil(factor) as usize, bounds.height().div_ceil(factor) as usize], pixels),
+            None => preview.image(&view, look, display.as_deref(), &screen),
+        };
+        let image = limit_image(image, ctx.input(|i| i.max_texture_side));
         // Match the ordinary canvas at native resolution. A proxy, sparse display reduction
         // or renderer-limited upload still needs filtered magnification of its reduced texels.
         let full_resolution = image.size == [preview.native.size.width as usize, preview.native.size.height as usize];
@@ -619,6 +632,37 @@ mod tests {
         let mut app = PhotocraftApp::new(session, crate::Services::default());
         app.sync_views();
         app
+    }
+
+    #[test]
+    fn solo_alpha_transform_uses_the_same_working_gray_as_the_canvas() {
+        let mut a = PhotocraftApp::new(Session::new(), crate::Services::default());
+        a.run("file.new", json!({"width":16,"height":16})).unwrap();
+        a.run("channel.new", json!({})).unwrap();
+        a.run("channel.target", json!({"channel":0})).unwrap();
+        a.session
+            .edit("levels", |doc, _| {
+                let b = doc.bounds();
+                doc.channels[0].surface.fill_rect(b, &[0.5]);
+                Ok(())
+            })
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut tones = Vec::new();
+        for gray in ["dot-gain-20-compat", "gray-gamma-2.2"] {
+            a.run("edit.colorSettings", json!({"workingGray":gray,"monitorProfile":"srgb"})).unwrap();
+            let doc = a.session.active().unwrap().doc.clone();
+            let expected = crate::channel_view::Overlay::of(&a, 0, &doc, None).unwrap().render(&doc, doc.bounds(), 1).unwrap();
+            crate::transform_tool::begin(&mut a, &ctx).unwrap();
+            let id = texture(&mut a, &ctx, 0, None).unwrap();
+            let mut delta = ctx.tex_manager().write().take_delta();
+            let egui::ImageData::Color(image) = &delta.set.get(&id).unwrap()[0].image;
+            assert_eq!(image.pixels, expected);
+            tones.push(expected[0]);
+            delta.clear();
+            crate::transform_tool::cancel(&mut a);
+        }
+        assert_ne!(tones[0], tones[1]);
     }
 
     #[test]
@@ -1235,6 +1279,16 @@ mod tests {
             assert_eq!(a.session.active().unwrap().channel_view, before);
             assert!(a.session.active().unwrap().channel_transform.is_none());
             assert!(a.ui.transform.is_none());
+            if target == "mask" {
+                a.run("select.rect", json!({"x":2,"y":2,"width":4,"height":4})).unwrap();
+                a.run("select.float", json!({"target":"mask","dx":1})).unwrap();
+                let steps = a.session.active().unwrap().history.past_len();
+                let error = crate::transform_tool::begin(&mut a, &egui::Context::default()).unwrap_err();
+                assert!(error.contains(photocraft_engine::channel_transform::HIDDEN), "{error}");
+                let st = a.session.active().unwrap();
+                assert_eq!(st.history.past_len(), steps);
+                assert_eq!(photocraft_engine::float_cmds::floating(st).unwrap().offset, (1, 0));
+            }
         }
     }
 

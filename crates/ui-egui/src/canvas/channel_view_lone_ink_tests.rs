@@ -109,6 +109,17 @@ fn one_eye_off_in_quick_mask_leaves_the_other_channel_in_grayscale() {
     assert_eq!(view(&app), before, "leaving with the ink hidden");
 }
 
+#[test]
+fn the_filter_pane_shows_the_composite_where_the_canvas_does() {
+    let mut app = one_ink(0);
+    quick_mask(&mut app, true);
+    eye(&mut app, json!("quickMask"), false);
+    eye(&mut app, json!(0), false);
+    assert!(view(&app).is_none());
+    let st = app.session.active().unwrap();
+    assert!(preview(&app, st, &st.doc, 1).is_none());
+}
+
 /// Left with the mask alone, the two halves of the ink and of the mask look alike for Cyan; Yellow
 /// tells them apart.
 #[test]
