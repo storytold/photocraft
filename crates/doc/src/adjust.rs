@@ -21,6 +21,16 @@ pub fn is_identity_curve(points: &[CurvePoint]) -> bool {
     first.input == 0.0 && last.input == 1.0 && points.iter().all(|p| p.input == p.output) && points.windows(2).all(|w| w[0].input < w[1].input)
 }
 
+/// Whether `points` is just the two end points 0→0 and 1→1 (or too short to be a curve). Unlike
+/// [`is_identity_curve`], a diagonal curve with intermediate anchors is not one: code that drops a
+/// curve record as "default" uses this so the user's anchors are kept.
+pub fn is_endpoint_line(points: &[CurvePoint]) -> bool {
+    match points {
+        [a, b] => a.input == 0.0 && a.output == 0.0 && b.input == 1.0 && b.output == 1.0,
+        p => p.len() < 2,
+    }
+}
+
 /// A 3D LUT file format (Photoshop's `LUTFormat`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum LutFormat {
@@ -635,5 +645,15 @@ mod tests {
         assert!(!is_identity_curve(&[pt(1.0, 1.0), pt(0.0, 0.0)]));
         assert!(!is_identity_curve(&[pt(0.0, 0.0), pt(0.5, 0.5), pt(0.5, 0.5), pt(1.0, 1.0)]));
         assert!(!is_identity_curve(&[pt(0.0, 0.0), pt(f32::NAN, f32::NAN), pt(1.0, 1.0)]));
+    }
+
+    #[test]
+    fn is_endpoint_line_keeps_intermediate_anchors() {
+        let pt = |x: f32, y: f32| CurvePoint { input: x, output: y };
+        assert!(is_endpoint_line(&[]));
+        assert!(is_endpoint_line(&[pt(0.5, 0.5)]));
+        assert!(is_endpoint_line(&[pt(0.0, 0.0), pt(1.0, 1.0)]));
+        assert!(!is_endpoint_line(&[pt(0.0, 0.0), pt(0.5, 0.5), pt(1.0, 1.0)]));
+        assert!(!is_endpoint_line(&[pt(0.0, 0.1), pt(1.0, 1.0)]));
     }
 }

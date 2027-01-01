@@ -81,6 +81,23 @@ fn lab_curves_refusal_preserves_floating_selection_pixels_selection_and_history(
         assert_eq!(crate::float_cmds::floating(st).map(|f| (f.layer, f.offset, f.moved)), float_before, "{cmd}: floating selection must remain floating");
     }
 
+    // A Curves eyedropper is refused in Lab too, so it must not drop the floating piece first.
+    for cmd in [NEW_CURVES, IMAGE_CURVES] {
+        let mut s = new_doc("lab", "#828080");
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+        s.execute("select.float", json!({"dx": 2, "dy": 1})).unwrap();
+        let doc_before = s.active().unwrap().doc.clone();
+        let history_before = history_len(&s);
+
+        let params = json!({"points": [[0, 255], [255, 0]], "eyedropper": {"point": "black", "color": [0.2, 0.2, 0.2]}});
+        let err = s.execute(cmd, params).expect_err(&format!("{cmd} must refuse a Lab eyedropper"));
+        assert!(matches!(err, crate::EngineError::BadParams { .. }), "{cmd} expected BadParams, got {err:?}");
+        let st = s.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&st.doc, &doc_before), "{cmd}: document must remain untouched");
+        assert_eq!(history_len(&s), history_before, "{cmd}: no history step added");
+        assert!(crate::float_cmds::floating(st).is_some(), "{cmd}: floating selection must remain floating");
+    }
+
     // Target-aware: an explicit Lab color-channel target is still allowed and drops the floating selection.
     let mut s = new_doc("lab", "#828080");
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();

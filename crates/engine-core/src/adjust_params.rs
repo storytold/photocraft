@@ -360,12 +360,17 @@ pub(crate) fn lab_curves_composite_refusal(s: &crate::Session, id: &str, p: &Val
     if !matches!(id, "layer.newAdjustmentLayer.curves" | "image.adjustments.curves") || !crate::float_cmds::drops_for(s, id) {
         return Ok(());
     }
-    if p.get("eyedropper").is_some() {
-        return Ok(());
-    }
     let Some(mode) = s.active().map(|st| st.doc.mode).filter(|&mode| mode == ColorMode::Lab) else {
         return Ok(());
     };
+    // A Curves `eyedropper` resolves in the document's mode (or Grayscale on a mask, alpha channel or Quick Mask of
+    // `image.adjustments.curves`), and Curves refuses Lab pickers, so refuse it here before a floating selection drops.
+    if p.get("eyedropper").is_some() {
+        if id == "image.adjustments.curves" && crate::channel_cmds::gray_target(p).is_some() {
+            return Ok(());
+        }
+        return check_eyedropper("curves eyedropper", CurvesEyedropper::Black, [0.0; 3], mode, false);
+    }
     if id == "image.adjustments.curves" && (crate::channel_cmds::gray_target(p).is_some() || crate::color_channels::target(s, p)?.is_some()) {
         return Ok(());
     }
@@ -2186,7 +2191,7 @@ fn curves(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<
         }
     }
     let [c0, c1, c2, black] = chans;
-    let identity = if pencil { is_identity_map(&black) } else { photocraft_doc::adjust::is_identity_curve(&black) };
+    let identity = if pencil { is_identity_map(&black) } else { photocraft_doc::adjust::is_endpoint_line(&black) };
     let black = if space == ToneSpace::Cmyk && !identity { black } else { Vec::new() };
     Ok(Adjustment::Curves { master, per_channel: [c0, c1, c2], space, black, pencil })
 }
