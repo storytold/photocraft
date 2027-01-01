@@ -71,7 +71,10 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
     match command {
         POLAR_COORDINATES => polar_coordinates(params),
         INDEXED_COLOR => indexed_color(app, params),
-        LENS_BLUR => lens_blur(app, params),
+        LENS_BLUR => {
+            lens_blur(app, params);
+            lens_blur_focal_point_row(params);
+        }
         MATCH_COLOR => match_color(app, params),
         photocraft_engine::lens_cmds::LENS => lens_correction(params),
         COLOR_LOOKUP => color_lookup(app, params),
@@ -496,6 +499,20 @@ pub(crate) fn lens_blur_channels(app: &PhotocraftApp, fields: &mut DialogFields)
     } else if source.as_deref().is_some_and(|s| s == "channel" || channel_of_choice(s).is_some()) {
         fields.set("depthMap", "none");
     }
+}
+
+/// Lens Blur's Set Focal Point check box under Source (#30690), as the reference shows it there: on (the dialog opens with
+/// it on), a click in the preview sets Blur Focal Distance to the depth under it (`filter_preview_ui`). Greyed with
+/// source None, which has no depth. A row of the dialog only: the command's closed schema leaves its key out.
+fn lens_blur_focal_point_row(params: &mut Vec<Param>) {
+    let Some((at, ParamKind::Choice { options, .. })) = params.iter().enumerate().find(|(_, p)| p.key == "depthMap").map(|(at, p)| (at, &p.kind)) else {
+        return;
+    };
+    let sources: Vec<String> = options.iter().filter(|(id, _)| id != "none").map(|(id, _)| id.clone()).collect();
+    let row = Param::new(super::LENS_BLUR_SET_FOCAL_POINT, Label::from(tl!("Set Focal Point")), ParamKind::bool(true))
+        .not_remembered()
+        .enabled_when_in("depthMap", sources);
+    params.insert(at + 1, row);
 }
 
 // --- Installed profiles ----------------------------------------------------------------------------------------
