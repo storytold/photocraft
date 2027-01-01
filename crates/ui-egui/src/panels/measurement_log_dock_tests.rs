@@ -163,3 +163,21 @@ fn a_floating_timeline_keeps_its_window_when_the_log_moves_away() {
     assert_eq!(window, Some(rect), "at the rectangle it closed at");
     assert!(probe::group_of(&app, LOG).contains(&"layers".to_owned()), "the log stays where it was put");
 }
+
+/// A panel the log stood beside that stays where it was is still a place to go back to: the Timeline reopens where its
+/// group stood in the column, not below the canvas.
+#[test]
+fn the_timeline_goes_back_beside_a_panel_that_did_not_move() {
+    let mut app = app();
+    show(&mut app, LOG, true);
+    show(&mut app, TIMELINE, true);
+    apply(&mut app, vec![Action::move_group(LOG.to_owned(), Target::at("color".to_owned(), DockPlacement::group(true, None)))]).unwrap();
+    assert!(!below_the_canvas(&app, LOG));
+    show(&mut app, TIMELINE, false);
+    apply(&mut app, vec![Action::move_beside(LOG.to_owned(), "layers".to_owned(), DockPlacement::tab(None))]).unwrap();
+    show(&mut app, TIMELINE, true);
+    let layout = app.ui.docking.layout();
+    let column = layout.place(&TIMELINE.to_owned()).and_then(|place| layout.column(&place)).expect("in a column");
+    assert!(column.panels().any(|panel| panel == "properties"), "beside Properties, where its group stood");
+    assert!(!below_the_canvas(&app, TIMELINE));
+}

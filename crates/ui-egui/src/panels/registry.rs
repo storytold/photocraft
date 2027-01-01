@@ -677,7 +677,7 @@ fn group_of(layout: &Layout<String>, panel: &String) -> Vec<String> {
 /// before the log, so that opening it joins the log. Hidden records are not updated when the log moves, so a log that
 /// was floated, or dragged into another group, would take the Timeline along. When `actions` made `after` of `before`
 /// and moved the log out of its group while the Timeline is closed and recorded against it, the Timeline takes the place
-/// the log left: the log's location before the actions, unless that was beside a panel that moved with the log, when it
+/// the log left: the log's location before the actions, unless that was beside a panel the actions moved with the log, when it
 /// is the Timeline's own place below the canvas. A Timeline that closed in a window keeps that window's rectangle and
 /// loses only its tie to the log.
 pub(crate) fn keep_timeline_below_canvas(before: &Workspace<String>, actions: &[Action<String>], after: &mut Workspace<String>) {
@@ -688,14 +688,21 @@ pub(crate) fn keep_timeline_below_canvas(before: &Workspace<String>, actions: &[
         return;
     }
     // Only a move of the log itself, alone or with its group, column or window; another panel that joins it is no move.
+    // `carried` holds the panels these moves took along with it.
     let place = from.place(&log);
-    let column = || place.as_ref().and_then(|place| from.column(place));
-    let moved = actions.iter().any(|action| match action {
-        Action::Move { panel, .. } | Action::MovePanel { panel, .. } | Action::Float { panel, .. } => *panel == log,
-        Action::MoveGroup { panel, .. } => group_of(from, panel).contains(&log),
-        Action::MoveColumn { panel, .. } | Action::MoveWindow { panel, .. } => column().is_some_and(|column| column.panels().any(|member| member == panel)),
-        _ => false,
-    });
+    let column = || place.as_ref().and_then(|place| from.column(place)).map(|column| column.panels().cloned().collect::<Vec<_>>());
+    let mut carried: Vec<String> = Vec::new();
+    let mut moved = false;
+    for action in actions {
+        let unit = match action {
+            Action::Move { panel, .. } | Action::MovePanel { panel, .. } | Action::Float { panel, .. } if *panel == log => vec![log.clone()],
+            Action::MoveGroup { panel, .. } => Some(group_of(from, panel)).filter(|group| group.contains(&log)).unwrap_or_default(),
+            Action::MoveColumn { panel, .. } | Action::MoveWindow { panel, .. } => column().filter(|members| members.contains(panel)).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        moved |= !unit.is_empty();
+        carried.extend(unit);
+    }
     let floats = |layout: &Layout<String>| matches!(layout.place(&log), Some(PanelPlace::Floating { .. }));
     let mates = |layout: &Layout<String>| group_of(layout, &log).into_iter().filter(|member| *member != log).collect::<Vec<_>>();
     let left = moved && (mates(from) != mates(to) || floats(from) != floats(to) || place != to.place(&log));
@@ -709,15 +716,12 @@ pub(crate) fn keep_timeline_below_canvas(before: &Workspace<String>, actions: &[
         // it follows the log into no other window or group.
         (record.anchor, record.placement, record.size, record.sibling) = (None, DockPlacement::tab(None), None, Vec::new());
     } else {
-        // The panels that moved with the log: where the log stood is no place to go back to when it stood beside one.
-        let column = to.place(&log).and_then(|place| to.column(&place));
-        let together = |anchor: &String| group_of(to, &log).contains(anchor) || column.is_some_and(|column| column.panels().any(|member| member == anchor));
         // Where the log stood; when what it stood beside moved with it, the Timeline's own place in the layout of one panel
         // below the canvas.
         let standing = from
             .location(&log)
             .ok()
-            .filter(|location| location.floating.is_none() && location.anchor.as_ref().is_some_and(|anchor| to.contains(anchor) && !together(anchor)));
+            .filter(|location| location.floating.is_none() && location.anchor.as_ref().is_some_and(|anchor| to.contains(anchor) && !carried.contains(anchor)));
         let Some(standing) = standing
             .or_else(|| full_layout(false).location(&timeline).ok())
             .filter(|location| location.anchor.as_ref().is_some_and(|anchor| to.contains(anchor)))
