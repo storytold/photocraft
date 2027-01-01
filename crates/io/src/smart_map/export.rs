@@ -1,8 +1,8 @@
 use super::import::{
-    CHANNELS, CUSTOM_CELL, CUSTOM_OFFSET, CUSTOM_SCALE, DIFFUSE_MODES, EXTRUDE_DEPTH, EXTRUDE_DEPTHS, EXTRUDE_SIZE, EXTRUDE_TYPES, GALLERY_COMMAND, Known,
-    LENSES, MEZZOTINT_TYPES, NO_OPTIONS, OFFSET_FILL, POLAR_MODE, RADIAL_METHOD, RADIAL_QUALITY, RIPPLE_SIZE, SMART_BLUR_MODE, SMART_BLUR_QUALITY,
-    SMART_SHARPEN, SPHERIZE_MODE, TILE_COUNT, TILE_FILLS, TILE_OFFSET, TRACE_EDGES, UNDEFINED_AREAS, WAVE_TYPE, WIND_DIRECTIONS, WIND_METHODS, ZIGZAG_STYLE,
-    colour_rgbc, enum_param, from_hex, gallery_item, known_by_command, pf_range, pi_range, seed_param,
+    AUTO_COMMANDS, CHANNELS, CUSTOM_CELL, CUSTOM_OFFSET, CUSTOM_SCALE, DIFFUSE_MODES, EXTRUDE_DEPTH, EXTRUDE_DEPTHS, EXTRUDE_SIZE, EXTRUDE_TYPES,
+    GALLERY_COMMAND, Known, LENSES, MEZZOTINT_TYPES, NO_OPTIONS, OFFSET_FILL, POLAR_MODE, RADIAL_METHOD, RADIAL_QUALITY, REDUCE_NOISE, RIPPLE_SIZE,
+    SMART_BLUR_MODE, SMART_BLUR_QUALITY, SMART_SHARPEN, SPHERIZE_MODE, TILE_COUNT, TILE_FILLS, TILE_OFFSET, TRACE_EDGES, UNDEFINED_AREAS, WAVE_TYPE,
+    WIND_DIRECTIONS, WIND_METHODS, ZIGZAG_STYLE, colour_rgbc, enum_param, from_hex, gallery_item, known_by_command, pf_range, pi_range, seed_param,
 };
 use super::placed::enumv;
 use super::{
@@ -101,6 +101,17 @@ fn adjustments(p: &J, curves: bool) -> Result<Value, String> {
     Ok(Value::List(list))
 }
 
+/// The `Adjs` entry of a Levels filter saved with Auto: the flag of `command` and no values (#28028). `None` for
+/// the plain Levels command.
+fn auto_levels(command: &str, p: &J) -> Result<Option<Value>, String> {
+    let Some((flag, _)) = AUTO_COMMANDS.iter().find(|(_, auto)| *auto == command) else { return Ok(None) };
+    if let Some(key) = p.as_object().and_then(|o| o.keys().find(|key| !is_meta(key))) {
+        return Err(format!("setting `{key}` has no PSD equivalent"));
+    }
+    let entry = Descriptor::new("LvlA").with("Chnl", channel_ref(b"Cmps")).with(flag, Value::Boolean(true));
+    Ok(Some(Value::List(vec![Value::Descriptor(entry)])))
+}
+
 /// Crystallize's and Pointillize's cell size range (`ClSz`, a `long`).
 pub(super) const CELL_SIZE: (i32, i32) = (3, 300);
 
@@ -125,15 +136,55 @@ fn bool_param(p: &J, key: &str) -> Value {
     Value::Boolean(p.get(key).and_then(J::as_bool).unwrap_or(false))
 }
 
+/// Match the native amount shorthand, including its f32 arithmetic. Keep doubles on
+/// the grid so positions between whole dialog ticks survive a save and reopen.
+fn shear_grid(p: &J) -> Option<Vec<Value>> {
+    let points = match p.get("points") {
+        None | Some(J::Null) => {
+            let amount = match p.get("amount") {
+                None | Some(J::Null) => 0.0,
+                Some(n) => n.as_f64()? as f32,
+            };
+            vec![[0.0, 0.0], [0.5, f64::from(amount.clamp(-100.0, 100.0) / 100.0)], [1.0, 0.0]]
+        }
+        Some(J::Array(list)) if super::import::SHEAR_POINTS.contains(&list.len()) => {
+            let mut points = Vec::with_capacity(list.len());
+            for pair in list {
+                let [t, x] = pair.as_array()?.as_slice() else { return None };
+                points.push([t.as_f64()?, x.as_f64()?]);
+            }
+            points
+        }
+        _ => return None,
+    };
+    if !super::import::shear_curve(&points) {
+        return None;
+    }
+    let mut grid = Vec::with_capacity(points.len());
+    for [t, x] in points {
+        let y = 1.0 + t * 127.0;
+        if ((y - 1.0) / 127.0) as f32 != t as f32 {
+            return None;
+        }
+        grid.push(Value::Descriptor(Descriptor::new("Pnt ").with("Hrzn", Value::Double(x * 64.0)).with("Vrtc", Value::Double(y))));
+    }
+    Some(grid)
+}
+
 /// The `Fltr` descriptor of a modelled filter (`None` = written without options).
 fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
     let d = Descriptor::new(k.class);
     Ok(Some(match k.class {
-        "GsnB" | "boxblur" | "Mdn " | "HghP" | "Mxm " | "Mnm " => {
+        "GsnB" | "boxblur" | "Mdn " | "HghP" => {
             if p.get("preserve").and_then(J::as_str).is_some_and(|s| s == "roundness") {
                 return Err("“preserve roundness” has no PSD equivalent".into());
             }
             d.with("Rds ", unit(b"#Pxl", pf(p, "radius", 1.0)))
+        }
+        // Roundness is `preserveShape`; Squareness, the default, is written without it as before (#30885).
+        "Mxm " | "Mnm " => {
+            let d = d.with("Rds ", unit(b"#Pxl", pf(p, "radius", 1.0)));
+            if p.get("preserve").and_then(J::as_str) == Some("roundness") { d.with("preserveShape", enumv("preserveShape", "roundness")) } else { d }
         }
         "MtnB" => d.with("Angl", pi(p, "angle", 0.0)).with("Dstn", unit(b"#Pxl", pf(p, "distance", 10.0))),
         "UnsM" => d.with("Amnt", unit(b"#Prc", pf(p, "amount", 50.0))).with("Rds ", unit(b"#Pxl", pf(p, "radius", 1.0))).with("Thsh", pi(p, "threshold", 0.0)),
@@ -151,15 +202,21 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
             .with("SmBQ", enum_param(p, "quality", "high", "SmBQ", &SMART_BLUR_QUALITY)?)
             .with("SmBM", enum_param(p, "mode", "normal", "SmBM", &SMART_BLUR_MODE)?),
         "RdlB" => {
-            // Photoshop wrote no centre key for a centred blur; an off-centre one is unmeasured.
-            for k in ["centerX", "centerY"] {
-                if (pf_range(p, k, 0.5, 0.0, 1.0)? - 0.5).abs() > 1e-9 {
-                    return Err("an off-centre Radial Blur centre is not written to PSD".into());
-                }
-            }
-            d.with("Amnt", pi_range(p, "amount", 10.0, 1, 100)?)
+            let d = d
+                .with("Amnt", pi_range(p, "amount", 10.0, 1, 100)?)
                 .with("BlrM", enum_param(p, "method", "spin", "BlrM", &RADIAL_METHOD)?)
-                .with("BlrQ", enum_param(p, "quality", "good", "BlrQ", &RADIAL_QUALITY)?)
+                .with("BlrQ", enum_param(p, "quality", "good", "BlrQ", &RADIAL_QUALITY)?);
+            // An explicit centre is stored even at the midpoint or beyond the edge (#30154).
+            if p["centerX"].is_null() && p["centerY"].is_null() {
+                d
+            } else {
+                let coordinate = |key: &str| match p.get(key) {
+                    None | Some(J::Null) => Ok(Value::Double(0.5)),
+                    Some(v) => v.as_f64().filter(|x| x.is_finite()).map(Value::Double).ok_or_else(|| format!("setting `{key}` is not a number")),
+                };
+                let centre = Descriptor::new("Pnt ").with("Hrzn", coordinate("centerX")?).with("Vrtc", coordinate("centerY")?);
+                d.with("Cntr", Value::Descriptor(centre))
+            }
         }
         "Msc " => d.with("ClSz", unit(b"#Pxl", pf(p, "cellSize", 10.0))),
         // Photoshop's Mezzotint has no seed (it is random on every render), so `seed` is not saved.
@@ -186,6 +243,21 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
                 .with("noiseReduction", unit(b"#Prc", pf(p, "reduceNoise", 10.0).clamp(0.0, 100.0)))
                 .with("blur", enumv("blurType", "GsnB"))
         }
+        // Strength and Preserve Details are whole numbers in Photoshop, in one `composite` entry whose
+        // Preserve Details is left out at Strength 0 (#31788).
+        REDUCE_NOISE => {
+            let whole = |key: &str, default: f64, hi: f64| pf(p, key, default).round().clamp(0.0, hi) as i32;
+            let strength = whole("strength", 6.0, 10.0);
+            let mut composite = Descriptor::new("channelDenoiseParams").with("Chnl", channel_ref(b"Cmps")).with("Amnt", Value::Integer(strength));
+            if strength > 0 {
+                composite = composite.with("EdgF", Value::Integer(whole("preserveDetails", 60.0, 100.0)));
+            }
+            d.with("channelDenoise", Value::List(vec![Value::Descriptor(composite)]))
+                .with("ClNs", unit(b"#Prc", pf(p, "reduceColorNoise", 45.0).clamp(0.0, 100.0)))
+                .with("Shrp", unit(b"#Prc", pf(p, "sharpenDetails", 25.0).clamp(0.0, 100.0)))
+                .with("removeJPEGArtifact", Value::Boolean(p.get("removeJpegArtifact").and_then(J::as_bool).unwrap_or(false)))
+                .with("preset", Value::Text(UnicodeString::new_nul("Default")))
+        }
         // Photoshop stores whole pixels and levels.
         "DstS" => {
             let whole = |key: &str, default: f64, lo: f64, hi: f64| Value::Integer(pf(p, key, default).round().clamp(lo, hi) as i32);
@@ -193,7 +265,7 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
         }
         // Photoshop stores no random seed for these: `seed` is ours only and is not written.
         "Dfs " => d.with("Md  ", enum_out(p, "mode", "normal", "DfsM", &DIFFUSE_MODES)?),
-        "TrcC" => d.with("Lvl ", pi_in(p, "level", 128.0, 0, 255)).with("Edg ", enum_out(p, "edge", "lower", "CntE", &TRACE_EDGES)?),
+        "TrcC" => d.with("Lvl ", pi_in(p, "level", 128.0, 0, 255)).with("Edg ", enum_out(p, "edge", "upper", "CntE", &TRACE_EDGES)?),
         "Crst" => d.with("ClSz", pi_in(p, "cellSize", 10.0, CELL_SIZE.0, CELL_SIZE.1)),
         "Pntl" => d.with("ClSz", pi_in(p, "cellSize", 5.0, CELL_SIZE.0, CELL_SIZE.1)),
         // Photoshop stores no random seed for these: our `seed` is not written.
@@ -240,7 +312,7 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
         }
         "Fbrs" => d.with("Vrnc", pi(p, "variance", 16.0)).with("Strg", pi(p, "strength", 4.0)).with("RndS", seed_param(p)),
         "Clds" | "DfrC" => d.with("FlRs", seed_param(p)),
-        "Lvls" => d.with("Adjs", adjustments(p, false)?),
+        "Lvls" => d.with("Adjs", auto_levels(k.command, p)?.map_or_else(|| adjustments(p, false), Ok)?),
         "Crvs" => d.with("Adjs", adjustments(p, true)?),
         "adaptCorrect" => {
             if p.as_object().is_some_and(|o| o.keys().any(|k| !is_meta(k))) {
@@ -255,6 +327,14 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
         "Pnch" => d.with("Amnt", pi(p, "amount", 50.0)),
         "Twrl" => d.with("Angl", pi(p, "angle", 50.0)),
         "Rple" => d.with("Amnt", pi(p, "amount", 100.0)).with("RplS", enum_param(p, "size", "medium", "RplS", &RIPPLE_SIZE)?),
+        "Shr " => {
+            let grid = shear_grid(p).ok_or("the Shear curve cannot be represented on the PSD grid")?;
+            let end = i32::try_from(grid.len() - 1).map_err(|_| "too many Shear points")?;
+            d.with("ShrP", Value::List(grid))
+                .with("UndA", enum_param(p, "undefinedAreas", "wrap", "UndA", &UNDEFINED_AREAS)?)
+                .with("ShrS", Value::Integer(0))
+                .with("ShrE", Value::Integer(end))
+        }
         "Sphr" => d.with("Amnt", pi(p, "amount", 100.0)).with("SphM", enum_param(p, "mode", "normal", "SphM", &SPHERIZE_MODE)?),
         "Plr " => d.with("Cnvr", enum_param(p, "mode", "rectangularToPolar", "Cnvr", &POLAR_MODE)?),
         "ZgZg" => {

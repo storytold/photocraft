@@ -93,6 +93,9 @@ pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f
     if matches!(kind, Kind::Border) && r < EMPTY_DISTANCE && seeds.first().is_some_and(|first| seeds.iter().all(|seed| seed == first)) {
         return out;
     }
+    // Other shapes, wider bands and fractional ones were not measured: they keep the linear ramp (#26935).
+    let mut outer = if matches!(kind, Kind::Border) && r <= 20.0 && r.fract() == 0.0 { rectangle_distances(&seeds, cw) } else { None };
+    let measured = outer.is_some();
     let distance = |seeds: &[bool]| {
         if r <= 5.0 { edt_bounded(seeds, cw, ch, r + 1.0) } else { edt(seeds, cw, ch) }
     };
@@ -100,13 +103,15 @@ pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f
     for pass in 0..passes {
         // Drop each distance plane before the next pass. Border never keeps two float
         // distance planes or two seed masks alive together.
-        let d = distance(&seeds);
+        // Only the outside pass uses the sum of the two offsets. The inside keeps its square corners.
+        let d = outer.take().unwrap_or_else(|| distance(&seeds));
         for (y, (src, dst)) in m.chunks_exact(w).zip(out.chunks_exact_mut(w)).skip(b.y0).take(ch).enumerate() {
             let (Some(src), Some(dst), Some(dist)) = (src.get(b.x0..b.x1), dst.get_mut(b.x0..b.x1), d.get(y * cw..(y + 1) * cw)) else { continue };
             for ((v, out), d) in src.iter().zip(dst).zip(dist) {
                 *out = match kind {
                     Kind::Expand => v.max((r + 1.0 - d).clamp(0.0, 1.0)),
                     Kind::Contract => 1.0 - (1.0 - v).max((r + 1.0 - d).clamp(0.0, 1.0)),
+                    Kind::Border if (*v >= 0.5) == (pass == 1) && measured => measured_border(*d, r, pass == 1),
                     Kind::Border if (*v >= 0.5) == (pass == 1) => (1.0 - (d - 1.0) / r).clamp(0.0, 1.0),
                     Kind::Border => *out,
                 };
@@ -119,6 +124,39 @@ pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f
         }
     }
     out
+}
+
+/// Outside one filled rectangle the band cuts corners at 45 degrees (#26936). Use the
+/// thresholded seeds for the bounds, since the cropped window can also include faint pixels.
+fn rectangle_distances(seeds: &[bool], w: usize) -> Option<Vec<f32>> {
+    let top = seeds.iter().position(|v| *v)? / w;
+    let bottom = seeds.iter().rposition(|v| *v)? / w;
+    let mut rows = seeds.chunks_exact(w).skip(top).take(bottom - top + 1);
+    let first = rows.next()?;
+    let left = first.iter().position(|v| *v)?;
+    let right = first.iter().rposition(|v| *v)?;
+    if first[left..=right].contains(&false) || !rows.all(|row| row == first) {
+        return None;
+    }
+    let mut distances = Vec::with_capacity(seeds.len());
+    for y in 0..seeds.len() / w {
+        let dy = y.abs_diff(y.clamp(top, bottom));
+        distances.extend((0..w).map(|x| (dy + x.abs_diff(x.clamp(left, right))) as f32));
+    }
+    Some(distances)
+}
+
+/// Border's strength `d` px from the other side of a rectangle's edge, for whole widths up to 20 px: it falls by a whole
+/// number of levels per pixel, and odd widths have a single full pixel, the first inside the edge (#26935).
+fn measured_border(d: f32, r: f32, inside: bool) -> f32 {
+    let odd = r % 2.0 == 1.0;
+    let steps = if odd && !inside { d } else { d - 1.0 };
+    let width = if odd { r + 1.0 } else { r };
+    // The rounded step can leave a few levels at the end of the band.
+    if steps >= width {
+        return 0.0;
+    }
+    ((255.0 - steps * (255.0 / width).round()) / 255.0).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]

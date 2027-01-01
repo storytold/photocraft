@@ -182,13 +182,22 @@ fn history_pattern_and_content_aware() {
     assert!(close(px(&s, 17, 12), [0x33 as f32 / 255.0, 0x66 as f32 / 255.0, 0x99 as f32 / 255.0, 1.0]), "{:?}", px(&s, 17, 12));
 }
 
+/// Whether the active layer has its pixels locked.
+fn pixel_lock(s: &Session) -> bool {
+    let st = s.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().locks.pixels
+}
+
 #[test]
 fn history_fill_reads_a_source_when_its_pixels_were_locked() {
     // Given a white layer locked in history state 1, then unlocked and filled red.
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
-    s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
-    s.execute("layer.lockLayers", json!({"pixels": false})).unwrap();
+    // Set the locks directly: the Lock Layers dialog preserves the Background's locks (#30758).
+    s.execute("layer.setProps", json!({"locks": {"pixels": true}})).unwrap();
+    assert!(pixel_lock(&s));
+    s.execute("layer.setProps", json!({"locks": {"pixels": false}})).unwrap();
+    assert!(!pixel_lock(&s));
     s.execute(CMD, json!({"color": "#ff0000"})).unwrap();
 
     // When Fill reads the locked historical pixels.
@@ -205,7 +214,8 @@ fn history_fill_refuses_a_locked_destination_when_source_is_unlocked() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
     s.execute(CMD, json!({"color": "#ff0000"})).unwrap();
-    s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+    s.execute("layer.setProps", json!({"locks": {"pixels": true}})).unwrap();
+    assert!(pixel_lock(&s));
 
     // When Fill reads the unlocked source and attempts to write to the locked destination.
     let result = s.execute(CMD, json!({"contents": "history", "state": 0}));
@@ -410,7 +420,7 @@ fn history_fill_per_tile_matches_the_area_buffer() {
         let mut px = vec![[0.0f32; 4]; area.width() as usize * area.height() as usize];
         source.layer(id).unwrap().surface().unwrap().read_rgba_into(area, &mut px);
         let mut expected = st.doc.layer(id).unwrap().surface().unwrap().clone();
-        let b = Blend { mode: BlendMode::Multiply, opacity: 0.6, keep_alpha: false, restore: true, threshold: false, mask_target: false };
+        let b = Blend { mode: BlendMode::Multiply, opacity: 0.6, keep_alpha: false, restore: true, threshold: false, mask_target: false, opacity_steps: false };
         blend_into(&mut expected, area, &Source::Pixels(area, px), Some(&sel), b).unwrap();
 
         s.execute(CMD, json!({"contents": "history", "state": state, "mode": "multiply", "opacity": 60})).unwrap();

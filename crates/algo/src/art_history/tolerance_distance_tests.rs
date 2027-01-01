@@ -3,6 +3,10 @@
 use super::*;
 
 fn written(source: [f32; 4], current: [f32; 4], tolerance: f32) -> u32 {
+    written_over(source, current, tolerance, None)
+}
+
+fn written_over(source: [f32; 4], current: [f32; 4], tolerance: f32, white: Option<&[f32]>) -> u32 {
     let source = source.repeat(16 * 16);
     let mut dest = current.repeat(16 * 16);
     let dab = Dab { x: 8.5, y: 8.5, theta: 0.0, radius: 1.0, pressure: 1.0 };
@@ -25,7 +29,7 @@ fn written(source: [f32; 4], current: [f32; 4], tolerance: f32) -> u32 {
         selection: None,
         lock_transparent: false,
         alpha: Some(3),
-        white: None,
+        white,
     })
     .unwrap()
 }
@@ -69,11 +73,14 @@ fn colour_requires_strictly_more_than_tolerance_and_zero_always_starts() {
 }
 
 #[test]
-fn alpha_keeps_its_existing_scale_and_inclusive_threshold() {
+fn alpha_counts_as_the_colour_it_shows_over_white() {
     let source = grey(0.5);
-    assert!(written(source, [0.5, 0.5, 0.5, 0.4], 1.0) > 0);
-    assert!(written(source, [0.5, 0.5, 0.5, 0.6], 0.5) > 0);
-    assert_eq!(written(source, [0.5, 0.5, 0.5, 0.8], 0.5), 0);
+    let starts = |alpha: f32, tolerance: f32| written_over(source, [0.5, 0.5, 0.5, alpha], tolerance, Some(&[1.0; 3])) > 0;
+    assert!(starts(0.4, 1.0));
+    // At 60 % it shows as 0.7: 0.35 from the source, 0.52 from white.
+    assert!(starts(0.6, 0.3));
+    assert!(!starts(0.6, 0.5));
+    assert!(!starts(0.8, 0.5));
 }
 
 #[test]
