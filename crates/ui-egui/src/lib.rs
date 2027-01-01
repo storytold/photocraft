@@ -792,6 +792,10 @@ pub struct PhotocraftApp {
     /// (`canvas::transform_controls`): reading the source's bounds can decode it, so it is kept per frame.
     pub(crate) placed_box_memo: Option<canvas::PlacedBoxMemo>,
     pub(crate) point_box_memo: std::cell::Cell<Option<canvas::PointBoxMemo>>,
+    /// The document point of a selection tool's plain ⌘ press that it accepted as inside the selection and handed to the
+    /// Move tool (#29255). The Move press takes it, so it keeps the active layer whatever the selection's hit test says at
+    /// the same point, and Auto-Select does not pick another layer.
+    pub(crate) selection_inside_handoff: Option<[f64; 2]>,
     /// Move-tool ⇧/⌥ drag state (move_mods).
     pub(crate) move_mods: move_mods::MoveDrag,
     /// Cached document for a modal text Style Options color preview.

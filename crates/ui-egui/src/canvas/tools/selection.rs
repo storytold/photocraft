@@ -689,9 +689,10 @@ fn leave_click_slop(press: &mut Option<egui::Pos2>, pointer: &ToolPointer, cx: &
 }
 
 impl SelectionPass<'_> {
-    /// Plain Cmd inside the selection moves a lone adjustment layer when the layer itself is targeted (#29255).
-    fn hands_adjustment_to_move(&self, pos: egui::Pos2, mods: Mods, cx: &ToolContext<'_>) -> bool {
-        mods == Mods::CMD
+    /// Plain Cmd inside the selection moves a lone adjustment layer when the layer itself is targeted (#29255). Returns the
+    /// document point of the press when it is handed over.
+    fn hands_adjustment_to_move(&self, pos: egui::Pos2, mods: Mods, cx: &ToolContext<'_>) -> Option<Point> {
+        let handed = mods == Mods::CMD
             && !self.probe.floating()
             && self.scope.with_app(|app| {
                 app.session.active().is_some_and(|st| {
@@ -703,7 +704,8 @@ impl SelectionPass<'_> {
                 // Only an outline on this canvas can take this press to close it.
                 state.outline_canvas.is_some_and(|owner| Some(owner) != self.canvas) || !state.outline_open()
             }
-            && cx.space().is_some_and(|space| self.probe.inside_selection(space.view.to_doc(pos)))
+            && cx.space().is_some_and(|space| self.probe.inside_selection(space.view.to_doc(pos)));
+        handed.then(|| cx.space().map(|space| space.view.to_doc(pos))).flatten()
     }
 
     /// Is a click of this tool one the document refuses, which leaves a floating piece as it is (#27202)?
@@ -732,7 +734,13 @@ impl CanvasTool for SelectionPass<'_> {
                 self.with(|t| t.each_pass(cx));
             }
         }
-        if pointer.button == PointerButton::Primary && self.hands_adjustment_to_move(pointer.pos, pointer.mods, cx) {
+        // Any earlier handoff that no Move press took is stale.
+        self.scope.with_app(|app| app.selection_inside_handoff = None);
+        if pointer.button == PointerButton::Primary
+            && let Some(at) = self.hands_adjustment_to_move(pointer.pos, pointer.mods, cx)
+        {
+            // The Move press keeps this tool's inside decision, including the 100% zoom shift, and moves the layer.
+            self.scope.with_app(|app| app.selection_inside_handoff = Some([at.x, at.y]));
             return ToolAction::Ignored;
         }
         let kind = self.state.borrow().marquee.marquee_kind();
@@ -799,7 +807,7 @@ impl CanvasTool for SelectionPass<'_> {
 
     /// The Magic Wand's cursor asks its marquee over the selection, which needs the state mutably.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        if cx.gesture_id().is_none() && cx.pointer.is_some_and(|pointer| self.hands_adjustment_to_move(pointer.pos, cx.mods, cx)) {
+        if cx.gesture_id().is_none() && cx.pointer.is_some_and(|pointer| self.hands_adjustment_to_move(pointer.pos, cx.mods, cx).is_some()) {
             return whole_layer_move_cursor();
         }
         if self.which == Which::Wand {
