@@ -19,6 +19,16 @@ fn positional_comp_export_refuses_unreadable_scratch_tiles() {
     let out = root.join("out");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&out).unwrap();
+    struct RestoreScratch {
+        root: std::path::PathBuf,
+    }
+    impl Drop for RestoreScratch {
+        fn drop(&mut self) {
+            let _ = spill::configure(None, 0);
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+    let _restore = RestoreScratch { root: root.clone() };
 
     let mut session = Session::new();
     session.edit_prefs(|p| {
