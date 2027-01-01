@@ -28,7 +28,11 @@ fn new_artboard_selects_the_tool_only_after_interactive_ok() {
     let mut action = Action::new("Board", vec![ActionStep::new(command, json!({"width":48,"height":36}))]);
     action.dialogs.insert(0);
     app.session.actions_mut().list.push(action).unwrap();
+    // The step's dialog is shown (#25788): the action waits at it, and its OK keeps the tool too.
     app.run("actions.play", json!({"action":"Board"})).unwrap();
+    show(&mut app);
+    let id = top(&app);
+    confirm(&mut app, id).unwrap();
     assert_eq!(app.session.active().unwrap().doc.artboards().len(), 2);
     assert_eq!(app.ui.tool, Tool::Move);
 

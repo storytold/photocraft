@@ -8,6 +8,11 @@
 //!
 //! `layerSectionStart` and `layerSectionEnd` are ids of the recording session, so they are not
 //! settings: a loaded step keeps them only inside its recorded descriptor.
+//!
+//! The reference event has no key for New Artboard's dialog nesting the layers the board meets
+//! (`nestLayers`, #25788), and an event without one makes an empty board, as it always did.
+//! A step that nests saves PhotoCraft's own boolean `nestLayers` = true beside `artboardRect`,
+//! and only that key makes a loaded step nest.
 
 use super::descriptors::{class_ref, desc, jstr, target_ref, text};
 use super::fields::{Mapped, step};
@@ -24,6 +29,9 @@ const MAX_SOURCE_BYTES: usize = 64 * 1024;
 /// The rectangle's edges in the order the step records them, with the `[x, y, w, h]` slot each
 /// one comes from.
 const EDGES: [&str; 4] = ["Top ", "Left", "Btom", "Rght"];
+/// PhotoCraft's own key of a New Artboard event that nests the layers the board meets; an event
+/// without it, as every one recorded before it, makes an empty board.
+const NEST: &str = "nestLayers";
 
 /// What one step makes.
 #[derive(Debug, PartialEq)]
@@ -39,6 +47,8 @@ enum Section {
 struct Settings {
     section: Section,
     name: Option<String>,
+    /// A New Artboard step that nests the layers the board meets (`nestLayers`).
+    nest: bool,
 }
 
 /// How many times `d` holds `key`.
@@ -76,9 +86,10 @@ fn rect(r: &Descriptor) -> Option<[i64; 4]> {
 
 /// The measured forms only: `null` = class `artboardSection`, then either `artboardRect` (a new
 /// artboard) or `From` = the target layer (Artboard from Layers), optional session ids (longs)
-/// and an optional `Nm  `, each key at most once and nothing else.
+/// and an optional `Nm  `, each key at most once and nothing else. A new artboard may also carry
+/// PhotoCraft's `nestLayers` boolean.
 fn recorded(d: &Descriptor) -> Option<Settings> {
-    const KEYS: [&str; 6] = ["null", "From", "layerSectionStart", "layerSectionEnd", "Nm  ", "artboardRect"];
+    const KEYS: [&str; 7] = ["null", "From", "layerSectionStart", "layerSectionEnd", "Nm  ", "artboardRect", NEST];
     if d.items.iter().any(|(k, _)| !KEYS.iter().any(|key| k.is(key))) || KEYS.iter().any(|key| count(d, key) > 1) {
         return None;
     }
@@ -97,7 +108,12 @@ fn recorded(d: &Descriptor) -> Option<Settings> {
         (None, Some(D::Descriptor(r))) => Section::Board(rect(r)?),
         _ => return None,
     };
-    Some(Settings { section, name })
+    let nest = match d.get(NEST) {
+        None => false,
+        Some(D::Boolean(nest)) if matches!(section, Section::Board(_)) => *nest,
+        Some(_) => return None,
+    };
+    Some(Settings { section, name, nest })
 }
 
 /// The descriptor a step recorded in PhotoCraft saves as: the measured keys without the session
@@ -114,6 +130,9 @@ fn canonical(settings: &Settings) -> Descriptor {
         let edges = [y, x, y + h, x + w];
         let r = EDGES.iter().zip(edges).fold(desc("classFloatRect"), |r, (key, v)| r.with(key, D::Double(v as f64)));
         d = d.with("artboardRect", D::Descriptor(r));
+    }
+    if settings.nest {
+        d = d.with(NEST, D::Boolean(true));
     }
     d
 }
@@ -132,6 +151,9 @@ pub(super) fn from(d: &Descriptor) -> Mapped {
     };
     if let Some(name) = &settings.name {
         p["name"] = name.as_str().into();
+    }
+    if settings.nest {
+        p[NEST] = true.into();
     }
     // Keep named recordings even in canonical form so playback can identify their name. Compare
     // bytes for unnamed recordings because descriptor equality equates -0.0 and 0.0.
@@ -172,13 +194,14 @@ fn native_rect(p: &Value) -> Option<[i64; 4]> {
 
 /// A native step the event holds. New Artboard needs its position and size, and neither form may
 /// set what the step doesn't record: a preset, a background other than the default white, a
-/// colour, the Background taken into the first board, or (Artboard from Layers) a size of its
-/// own. Those refuse export rather than play differently. `exactFit` (the Artboard tool's canvas
-/// growth, not measured in the reference) is not recorded.
+/// colour, the Background taken into the first board, or (Artboard from Layers) a size of its own.
+/// Those refuse export rather than play differently. `nestLayers` (#25788) is saved as PhotoCraft's
+/// own key, which is the only way a loaded step nests; `false` is the empty board. `exactFit` (the
+/// Artboard tool's canvas growth, not measured in the reference) is not recorded.
 fn native(id: &str, p: &Value) -> Option<Settings> {
     let m = p.as_object()?;
     let allowed: &[&str] = if id == NEW {
-        &["rect", "x", "y", "width", "height", "name", "preset", "background", "takeBackground", "exactFit", SOURCE]
+        &["rect", "x", "y", "width", "height", "name", "preset", "background", "takeBackground", "nestLayers", "exactFit", SOURCE]
     } else {
         &["name", "width", "height", "background", SOURCE]
     };
@@ -202,7 +225,12 @@ fn native(id: &str, p: &Value) -> Option<Settings> {
         }
         Section::FromLayers
     };
-    Some(Settings { section, name })
+    let nest = match p.get(NEST) {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(nest)) => *nest,
+        Some(_) => return None,
+    };
+    Some(Settings { section, name, nest })
 }
 
 fn source_descriptor(p: &Value) -> Option<Descriptor> {
@@ -236,7 +264,10 @@ pub(crate) fn omit_recorded_artboard_name(id: &str, p: &mut Value) {
 /// canonical form of the step's settings.
 pub(super) fn to(id: &str, p: &Value) -> Option<Descriptor> {
     let settings = native(id, p)?;
-    let source = source_descriptor(p)
-        .filter(|d| recorded(d).is_some_and(|r| r.section == settings.section && r.name.as_deref().unwrap_or("") == settings.name.as_deref().unwrap_or("")));
+    let source = source_descriptor(p).filter(|d| {
+        recorded(d).is_some_and(|r| {
+            r.section == settings.section && r.nest == settings.nest && r.name.as_deref().unwrap_or("") == settings.name.as_deref().unwrap_or("")
+        })
+    });
     Some(source.unwrap_or_else(|| canonical(&settings)))
 }

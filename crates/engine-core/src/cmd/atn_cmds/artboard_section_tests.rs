@@ -209,7 +209,7 @@ fn native_steps_save_the_measured_keys() {
         (NEW, json!({"rect": [10, 20, 100, 50], "name": "Hero"}), no_ids(new_board("Hero", [20.0, 10.0, 70.0, 110.0]))),
         (
             NEW,
-            json!({"x": 10, "y": 20, "width": 100, "height": 50, "name": "Hero", "preset": "", "background": "white", "takeBackground": false}),
+            json!({"x": 10, "y": 20, "width": 100, "height": 50, "name": "Hero", "preset": "", "background": "white", "takeBackground": false, "nestLayers": false}),
             no_ids(new_board("Hero", [20.0, 10.0, 70.0, 110.0])),
         ),
         (NEW, json!({"rect": [10.0, 20, 100, 50], "name": ""}), unnamed.clone()),
@@ -232,8 +232,9 @@ fn native_steps_save_the_measured_keys() {
 
 /// A native step the event can't hold is refused: a board without a position (it lands beside
 /// the last one), a fractional or empty size, an edge past the 32-bit range, a preset, another
-/// background or colour, the Background taken into the first board, a size of its own for
-/// Artboard from Layers, a layer target, or a name that isn't text.
+/// background or colour, the Background taken into the first board, a `nestLayers` that isn't
+/// true or false, a size of its own for Artboard from Layers, a layer target, or a name that isn't
+/// text.
 #[test]
 fn settings_the_event_cannot_hold_are_refused() {
     for (id, p) in [
@@ -253,6 +254,9 @@ fn settings_the_event_cannot_hold_are_refused() {
         (NEW, json!({"rect": [10, 20, 100, 50], "background": "custom", "color": "#00ff00"})),
         (NEW, json!({"rect": [10, 20, 100, 50], "color": "#ffffff"})),
         (NEW, json!({"rect": [10, 20, 100, 50], "takeBackground": true})),
+        (NEW, json!({"rect": [10, 20, 100, 50], "nestLayers": "yes"})),
+        (NEW, json!({"rect": [10, 20, 100, 50], "nestLayers": 1})),
+        (FROM_LAYERS, json!({"nestLayers": true})),
         (NEW, json!({"rect": [10, 20, 100, 50], "name": 3})),
         (FROM_LAYERS, json!({"width": 1080, "height": 0})),
         (FROM_LAYERS, json!({"height": 1350})),
@@ -261,6 +265,95 @@ fn settings_the_event_cannot_hold_are_refused() {
         (FROM_LAYERS, json!({"rect": [10, 20, 100, 50]})),
     ] {
         assert!(exported(id, &p).is_none(), "{id} {p}");
+    }
+}
+
+/// `d` with PhotoCraft's `nestLayers` key set to `v`.
+fn nesting(d: Descriptor, v: D) -> Descriptor {
+    d.with("nestLayers", v)
+}
+
+/// The New Artboard dialog's OK nests the layers the board meets (#25788), and the reference event
+/// has no key for that: a saved step that nests carries PhotoCraft's own `nestLayers`, and an event
+/// without it (every one saved before) makes an empty board, whatever the layers under it.
+#[test]
+fn a_nesting_step_saves_its_own_key_and_an_event_without_it_stays_empty() {
+    let base = |name: &str| {
+        let mut d = new_board(name, [0.0, 0.0, 100.0, 100.0]);
+        d.items.retain(|(k, _)| !k.is("layerSectionStart") && !k.is("layerSectionEnd"));
+        d
+    };
+    // The save side: the key only for a step that nests, the empty board's event as it was.
+    let nests = json!({"rect": [0, 0, 100, 100], "name": "Hero", "nestLayers": true});
+    assert_eq!(exported(NEW, &nests), Some(nesting(base("Hero"), D::Boolean(true))));
+    for p in [json!({"rect": [0, 0, 100, 100], "name": "Hero", "nestLayers": false}), json!({"rect": [0, 0, 100, 100], "name": "Hero"})] {
+        assert_eq!(exported(NEW, &p), Some(base("Hero")), "{p}");
+    }
+    // The load side, and back: every form saves as it was read, and only the key nests at playback.
+    let cases = [
+        (new_board("Hero", [0.0, 0.0, 100.0, 100.0]), false),
+        (nesting(new_board("Hero", [0.0, 0.0, 100.0, 100.0]), D::Boolean(false)), false),
+        (nesting(new_board("Hero", [0.0, 0.0, 100.0, 100.0]), D::Boolean(true)), true),
+        (nesting(base("Hero"), D::Boolean(true)), true),
+    ];
+    for (d, nest) in cases {
+        let (mut s, r) = load(vec![make_item(d.clone())]);
+        assert_eq!(r["unsupported"], json!([]), "{r}");
+        let ActionStep { command, params } = s.actions().list.actions()[0].steps[0].clone();
+        assert_eq!(command, NEW);
+        assert_eq!(params.get("nestLayers"), nest.then_some(&json!(true)), "{params}");
+        assert_eq!(saved(&mut s)[0].descriptor.as_ref().map(Descriptor::to_bytes), Some(d.to_bytes()));
+        s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+        let played = s.execute("actions.play", json!({"action": "A"})).unwrap();
+        assert_eq!(played["ran"], 1, "{played}");
+        let doc = &s.active().unwrap().doc;
+        let inside: Vec<&str> = doc.layer(doc.artboards()[0].0).unwrap().children().unwrap().iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(inside, if nest { vec!["Layer 0"] } else { vec![] }, "{params}");
+        assert_eq!(doc.background().is_none(), nest, "{params}");
+    }
+}
+
+/// A board made through the New Artboard dialog's parameters (a size and no position) is journaled
+/// with the rectangle it took, so the recorded step saves, loads and plays to the same board, with the
+/// same layers in it, and a call that names its place keeps what it passed.
+#[test]
+fn a_dialog_recorded_board_saves_loads_and_plays_the_same() {
+    let dialog = json!({"name": "Hero", "preset": "", "width": 100, "height": 50, "background": "white", "nestLayers": true});
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("actions.record", json!({"name": "A"})).unwrap();
+    s.execute(NEW, dialog.clone()).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let recorded = s.actions().list.actions()[0].steps[0].params.clone();
+    assert_eq!(recorded["rect"], json!([0, 0, 100, 50]), "{recorded}");
+    assert!(["x", "y", "width", "height"].iter().all(|k| recorded.get(k).is_none()), "{recorded}");
+    assert_eq!(recorded["nestLayers"], json!(true));
+    let board_after = |s: &Session| {
+        let doc = &s.active().unwrap().doc;
+        let (id, _, board) = doc.artboards()[0];
+        (board.rect, doc.layer(id).unwrap().children().unwrap().iter().map(|l| l.name.clone()).collect::<Vec<_>>(), doc.background().is_none())
+    };
+    let made = board_after(&s);
+    assert_eq!(made, (Rect::new(0, 0, 100, 50), vec!["Layer 0".to_string()], true));
+    let items = saved(&mut s);
+    let (mut loaded, r) = load(items);
+    assert_eq!(r["unsupported"], json!([]), "{r}");
+    loaded.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    let played = loaded.execute("actions.play", json!({"action": "A"})).unwrap();
+    assert_eq!(played["ran"], 1, "{played}");
+    assert_eq!(board_after(&loaded), made);
+    // A call that names its place, or doesn't nest, journals as it ran.
+    for p in [
+        json!({"rect": [5, 6, 70, 80], "nestLayers": true}),
+        json!({"x": 1, "y": 2, "width": 30, "height": 40, "nestLayers": true}),
+        json!({"width": 30, "height": 40}),
+    ] {
+        let mut t = crate::session();
+        t.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+        t.execute("actions.record", json!({"name": "A"})).unwrap();
+        t.execute(NEW, p.clone()).unwrap();
+        t.execute("actions.stop", json!({})).unwrap();
+        assert_eq!(t.actions().list.actions()[0].steps[0].params, p);
     }
 }
 
@@ -285,6 +378,9 @@ fn other_forms_keep_the_photoshop_step() {
         replaced(board.clone(), "Nm  ", D::Integer(1)),
         replaced(board.clone(), "null", D::Reference(vec![ReferenceItem::Class(class("artboard"))])),
         replaced(board.clone(), "artboardRect", D::Integer(0)),
+        nesting(board.clone(), D::Integer(1)),
+        nesting(from_layers("Cards"), D::Boolean(true)),
+        nesting(board.clone(), D::Boolean(true)).with("nestLayers", D::Boolean(true)),
         new_board("Hero", [20.0, 10.5, 70.0, 110.0]),
         new_board("Hero", [20.0, 10.0, 20.0, 110.0]),
         new_board("Hero", [20.0, 110.0, 70.0, 10.0]),

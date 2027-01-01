@@ -700,13 +700,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 crate::dialogs::filter_dialog::artboard_from_layers_preset::row(Label::from(tl!("Preset"))).not_remembered(),
                 new_artboard_size_row(&units, "width", tl!("Width"), w, ppi),
                 new_artboard_size_row(&units, "height", tl!("Height"), h, ppi),
-                choice(
-                    "background",
-                    tl!("Background Contents"),
-                    opts(&[("white", tl!("White")), ("black", tl!("Black")), ("transparent", tl!("Transparent"))]),
-                    "white",
-                )
-                .not_remembered(),
+                new_artboard_background(None),
             ];
             Some((params, fields))
         }
@@ -1672,6 +1666,27 @@ pub(crate) fn batch_recorded_editor(app: &mut PhotocraftApp, title: &str, values
     let dir = crate::dialogs::file_forms::default_dir(app);
     let (rows, fields) = batch_form(app, &dir, Some(values)).ok_or("No action is available for Batch.")?;
     Ok(open_form(app, "file.automate.batch", title, rows, fields, Value::Null))
+}
+
+/// New Artboard's form for a recorded step (a paused playback or Record Again): the form Layer > New > Artboard opens,
+/// filled by the caller with the step's values (#25788). A step recorded with a custom background (the Artboard tool's
+/// colour) gets a Custom choice beside White, Black and Transparent, so its editor shows and keeps it; the colour itself
+/// stays with the step ([`crate::filter_dialog::hidden_values`]).
+pub(crate) fn new_artboard_recorded_editor(app: &mut PhotocraftApp, values: &Value) -> Result<DialogId, String> {
+    let (mut rows, fields) = params_for(app, "layer.new.artboard").ok_or_else(|| tl!("No document.").to_string())?;
+    if let Some(custom) = values.get("background").and_then(Value::as_str).and_then(|id| ["custom", "other"].into_iter().find(|custom| *custom == id))
+        && let Some(row) = rows.iter_mut().find(|row| row.key == "background")
+    {
+        *row = new_artboard_background(Some(custom));
+    }
+    Ok(open_form(app, "layer.new.artboard", "", rows, fields, Value::Null))
+}
+
+/// New Artboard's Background Contents row; `custom` adds the recorded step's own `custom` or `other` choice.
+fn new_artboard_background(custom: Option<&str>) -> Param {
+    let mut options = opts(&[("white", tl!("White")), ("black", tl!("Black")), ("transparent", tl!("Transparent"))]);
+    options.extend(custom.map(|id| (id.to_owned(), Label::from(tl!("Custom")))));
+    choice("background", tl!("Background Contents"), options, "white").not_remembered()
 }
 
 /// Recorded editors keep the original policy, including omitted/default fields, until the

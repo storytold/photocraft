@@ -380,7 +380,17 @@ for a name of its own). Both or neither of `artboardRect` and `From`, another
 `From` target, a repeated or extra key, or a value of another type stays a kept
 step. The step records no background, preset or size of the dialog's own, so a
 native step that sets one of those, takes the Background into the first board, or
-(New Artboard) has no position of its own refuses export.
+(New Artboard) has no position of its own refuses export. A New Artboard step
+recorded from the dialog, which sends a size and no position, is journaled with
+the rectangle the board took, so it saves. The dialog's OK also nests the layers
+the board meets (`nestLayers`), unless the active layer is inside an artboard, and
+the editor of a recorded step (a paused action or Record Again) keeps the step's own
+`nestLayers`, `takeBackground`, `exactFit` and `color` and the corner of its board instead of setting them (a custom
+background is a Custom choice of that editor). The measured event has no key for nesting: a step
+that nests saves PhotoCraft's own boolean `nestLayers` = true beside
+`artboardRect`, and only that key makes a loaded step nest. An event without it,
+as every one saved before, makes an empty board; `nestLayers` = false is the same
+and saves back as it was read. The key is kept only on a New Artboard event.
 
 Crop and Straighten Photos executes the native scan operation once, creating one
 document per photo found inside the selection. The source loses the selection in

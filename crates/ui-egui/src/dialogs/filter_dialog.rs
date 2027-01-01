@@ -626,6 +626,10 @@ const PATTERN_LAYER_PROPERTIES: [&str; 5] = ["name", "labelColor", "mode", "opac
 /// background still makes that artboard. A Convert to Frame step can name the layer it converts. Equalize's editor asks
 /// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381). An imported Flame
 /// step hides the recorded descriptor it is saved back from. A Pattern Fill step keeps the layer properties it recorded.
+/// A New Artboard step keeps its `nestLayers`, `takeBackground`, `exactFit` and `color` (the Artboard tool's step has
+/// them) and the position of its board (`x` and `y`, or the corner of its `rect`), which its form has no rows for
+/// (#25788). Its custom background is a choice of the form only for a step that has one
+/// (`new_artboard_recorded_editor`).
 /// A Warp Text step that removed Faux Bold holds it in the editor's own fields, [`open_recorded_warp_text`].
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
     if command == crate::equalize_ui::COMMAND {
@@ -636,12 +640,41 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
     }
     let hidden: &[&str] = match command {
         "layer.new.artboardFromLayers" => &["background", "color"],
+        "layer.new.artboard" => &["nestLayers", "takeBackground", "exactFit", "color"],
         "layer.frame.convert" => &["layer"],
         "filter.render.flame" => &[photocraft_engine::atn_cmds::FLAME_SOURCE],
         PATTERN_FILL_CREATE => &PATTERN_LAYER_PROPERTIES,
         _ => &[],
     };
-    hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
+    let mut kept: Map<String, Value> = hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect();
+    if command == "layer.new.artboard" {
+        let place =
+            recorded_artboard_rect(recorded).map_or_else(|| ["x", "y"].map(|key| recorded.get(key).cloned()), |[x, y, ..]| [Some(x.clone()), Some(y.clone())]);
+        for (key, value) in ["x", "y"].into_iter().zip(place) {
+            kept.extend(value.filter(|v| !v.is_null()).map(|v| (key.to_owned(), v)));
+        }
+    }
+    kept
+}
+
+/// A New Artboard step recorded through its dialog names its board by `rect`, which the form has no row for: its size
+/// goes to `values` as the Width and Height the editor is filled with, and its corner stays with the answer
+/// ([`hidden_values`]). Any other command, and a step without such a `rect`, is left as it is.
+pub(crate) fn seed_recorded_artboard_size(command: &str, values: &mut Value) {
+    if command != "layer.new.artboard" {
+        return;
+    }
+    let Some([_, _, width, height]) = recorded_artboard_rect(values).cloned() else { return };
+    if let Some(object) = values.as_object_mut() {
+        object.insert("width".into(), width);
+        object.insert("height".into(), height);
+    }
+}
+
+/// The `[x, y, width, height]` of the `rect` a New Artboard step recorded through its dialog holds, when it is four
+/// numbers: the step says where the board went and how large it is (see `artboard_cmds::journal_resolved_rect`).
+pub(crate) fn recorded_artboard_rect(recorded: &Value) -> Option<&[Value; 4]> {
+    <&[Value; 4]>::try_from(recorded.get("rect")?.as_array()?.as_slice()).ok().filter(|rect| rect.iter().all(Value::is_number))
 }
 
 /// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
@@ -2868,6 +2901,18 @@ fn adapt_save_selection(command: &str, map: &mut Map<String, Value>) {
     }
 }
 
+/// Layer > New > Artboard's OK moves the layers the board meets into it (#25788); direct calls keep an
+/// empty board. Only that dialog's own answer says it: an editor of a recorded step (a paused action or
+/// Record Again) keeps the `nestLayers` the step has, and a step without it makes an empty board.
+fn nest_under_new_artboard(command: &str, own_dialog: bool, params: &mut Value) {
+    if command == "layer.new.artboard"
+        && own_dialog
+        && let Some(map) = params.as_object_mut()
+    {
+        map.insert("nestLayers".into(), json!(true));
+    }
+}
+
 /// Nest the Calculations picker fields before command-schema filtering.
 fn adapt_calculations_sources(command: &str, map: &mut Map<String, Value>) {
     if command == super::calculations_ui::COMMAND {
@@ -3319,6 +3364,7 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
         result.fields.set(MATCH_COLOR_TARGET_SELECTED, target_selected);
     }
     let mut params = without_unchanged_frame_size(app, command, command_params(command, &result.fields));
+    nest_under_new_artboard(command, token.is_none(), &mut params);
     let captured = crate::dialogs::params::captured(app, command);
     crate::menus::drop_unchanged_frame_size(command, &captured, &mut params);
     let params = with_exr_parts_source(app, command, params);
