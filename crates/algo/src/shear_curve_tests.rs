@@ -32,4 +32,7 @@ fn the_curve_is_limited_as_the_filter_reads_it() {
     assert_eq!(curve.points(), [[0.0, 1.0], [1.0, -1.0]]);
     assert_eq!((curve.at(-0.5), curve.at(0.5), curve.at(2.0)), (1.0, 0.0, -1.0), "a straight line, flat past the ends");
     assert_eq!(ShearCurve::new(&[]).at(0.5), 0.0);
+    // A NaN point is left out instead of breaking the evaluation.
+    assert_eq!(ShearCurve::new(&[[f32::NAN, 0.0]]).at(0.5), 0.0);
+    assert_eq!(ShearCurve::new(&[[0.0, 0.5], [0.5, f32::NAN], [1.0, 0.5]]).at(0.5), 0.5);
 }

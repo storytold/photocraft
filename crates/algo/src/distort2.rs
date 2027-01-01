@@ -253,9 +253,10 @@ pub struct ShearCurve {
 
 impl ShearCurve {
     /// The curve through `points` as the filter reads them: each limited to t 0..1 and offset -1..1, sorted by t, and of
-    /// points closer than 1e-6 in t only the first kept.
+    /// points closer than 1e-6 in t only the first kept. A point with a NaN is left out.
     pub fn new(points: &[[f32; 2]]) -> Self {
-        let mut points: Vec<[f32; 2]> = points.iter().map(|p| [p[0].clamp(0.0, 1.0), p[1].clamp(-1.0, 1.0)]).collect();
+        let mut points: Vec<[f32; 2]> =
+            points.iter().filter(|p| !p[0].is_nan() && !p[1].is_nan()).map(|p| [p[0].clamp(0.0, 1.0), p[1].clamp(-1.0, 1.0)]).collect();
         points.sort_by(|a, b| a[0].total_cmp(&b[0]));
         points.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6);
         let bends = spline_bends(&points);

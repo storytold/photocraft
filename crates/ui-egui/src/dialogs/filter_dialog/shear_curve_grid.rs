@@ -132,9 +132,11 @@ impl Curve {
 
     /// Every point on whole units inside the grid, as the dialog stores them: the ends on the top and bottom rows, and
     /// of the points between that land on the same row (or an end's row) only the first kept.
-    fn snap(&mut self) {
+    /// Gives where each point went: its new index, or `None` when it was dropped.
+    fn snap(&mut self) -> Vec<Option<usize>> {
         let last = self.points.len().saturating_sub(1);
         let mut snapped: Vec<[f64; 2]> = Vec::with_capacity(self.points.len());
+        let mut moved = Vec::with_capacity(self.points.len());
         for (i, p) in self.points.iter().enumerate() {
             let x = p[0].round().clamp(LEFT, RIGHT);
             let y = match i {
@@ -143,11 +145,15 @@ impl Curve {
                 _ => p[1].round().clamp(TOP, BOTTOM),
             };
             let taken = snapped.last().is_some_and(|before: &[f64; 2]| y <= before[1]) || (i != last && y >= BOTTOM);
-            if !taken {
+            if taken {
+                moved.push(None);
+            } else {
+                moved.push(Some(snapped.len()));
                 snapped.push([x, y]);
             }
         }
         self.points = snapped;
+        moved
     }
 
     /// Adds a point at the grid position `at`, or takes the point already on that row; gives its index.
@@ -171,8 +177,7 @@ impl Curve {
     /// Adds a point halfway between the point `i` and the next one (the one before, for the last point), when a whole
     /// row lies between them; gives its index.
     pub(crate) fn add_beside(&mut self, i: usize) -> Option<usize> {
-        self.snap();
-        let i = i.min(self.points.len().checked_sub(1)?);
+        let i = (*self.snap().get(i)?)?;
         let (a, b) = if i + 1 < self.points.len() { (i, i + 1) } else { (i.checked_sub(1)?, i) };
         let (from, to) = (*self.points.get(a)?, *self.points.get(b)?);
         if to[1] - from[1] < 2.0 || self.points.len() >= MAX_POINTS {
@@ -191,18 +196,20 @@ impl Curve {
 
     /// Moves the point `i` towards the grid position `at`: an end only sideways, a point between both ways but not onto
     /// or past its neighbours' rows; always inside the grid.
-    pub(crate) fn move_to(&mut self, i: usize, at: [f64; 2]) {
-        self.snap();
+    /// Gives the point's index after the move, `None` when there is no such point.
+    pub(crate) fn move_to(&mut self, i: usize, at: [f64; 2]) -> Option<usize> {
+        let i = (*self.snap().get(i)?)?;
         if !at.iter().all(|v| v.is_finite()) {
-            return;
+            return Some(i);
         }
         let end = self.is_end(i);
         let (above, below) = (i.checked_sub(1).and_then(|j| self.points.get(j)).map(|p| p[1]), i.checked_add(1).and_then(|j| self.points.get(j)).map(|p| p[1]));
-        let Some(p) = self.points.get_mut(i) else { return };
+        let p = self.points.get_mut(i)?;
         p[0] = at[0].round().clamp(LEFT, RIGHT);
         if !end && let (Some(above), Some(below)) = (above, below) {
             p[1] = at[1].round().clamp(above + 1.0, below - 1.0);
         }
+        Some(i)
     }
 
     /// Removes the point `i` when it lies between the ends.
@@ -351,7 +358,8 @@ fn show(ui: &mut egui::Ui, fields: &mut DialogFields) -> egui::Response {
             if let Some(edit) = key_edit(ui, &mut curve, i) {
                 edited = true;
                 match edit {
-                    KeyEdit::Moved => {}
+                    KeyEdit::Moved(j) if j != i => focus_after = Some(j),
+                    KeyEdit::Moved(_) => {}
                     KeyEdit::Added(j) => focus_after = Some(j),
                     KeyEdit::Removed => {
                         removed = Some(i);
@@ -367,7 +375,7 @@ fn show(ui: &mut egui::Ui, fields: &mut DialogFields) -> egui::Response {
         let dragging = ui.input(|input| input.pointer.primary_down());
         if let Some(at) = pointer {
             if dragging {
-                curve.move_to(i, grid(rect, at));
+                held.dragging = curve.move_to(i, grid(rect, at));
                 edited = true;
             } else {
                 if outside_px(ui, rect, at) > REMOVE_OUTSIDE_PX && curve.remove(i) {
@@ -409,7 +417,7 @@ fn show(ui: &mut egui::Ui, fields: &mut DialogFields) -> egui::Response {
 
 /// What a key did to the focused point.
 enum KeyEdit {
-    Moved,
+    Moved(usize),
     Added(usize),
     Removed,
 }
@@ -426,8 +434,7 @@ fn key_edit(ui: &mut egui::Ui, curve: &mut Curve, i: usize) -> Option<KeyEdit> {
         } else {
             continue;
         };
-        curve.move_to(i, [p[0].round() + dx * step, p[1].round() + dy * step]);
-        return Some(KeyEdit::Moved);
+        return curve.move_to(i, [p[0].round() + dx * step, p[1].round() + dy * step]).map(KeyEdit::Moved);
     }
     if [Key::Insert, Key::Plus, Key::Equals].into_iter().any(|key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key))) {
         return curve.add_beside(i).map(KeyEdit::Added);
@@ -453,6 +460,9 @@ pub(crate) fn remember(ctx: &egui::Context, fields: &DialogFields) {
 /// The remembered curve into the `fields` a Shear dialog opens with.
 pub(crate) fn restore(ctx: &egui::Context, fields: &mut DialogFields) {
     let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
+    if fields.contains(KEY) {
+        return;
+    }
     if let Some(curve) = saved_value::<Option<DialogFields>>(ctx, &key).and_then(|saved| saved.get(KEY).cloned()) {
         fields.set(KEY, curve);
     }

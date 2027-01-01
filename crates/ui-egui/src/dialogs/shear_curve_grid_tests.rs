@@ -407,8 +407,14 @@ fn ui_dialog_set_sets_the_curve_and_refuses_what_is_no_curve() {
         assert!(set(&mut h, id, "points", broken).is_err(), "{}", &shown[..shown.len().min(40)]);
     }
     assert_eq!(positions(&h), ["32, 1", "-32, 128"], "a refused value changes nothing");
+    // Amount, which has no row of its own, still takes a value; its bend replaces the curve.
+    set(&mut h, id, "amount", json!(50)).unwrap();
+    assert_eq!(positions(&h), ["0, 1", "32, 65", "0, 128"]);
+    assert!(params(&h, id).get("points").is_none() && params(&h, id)["amount"] == json!(50.0), "{}", params(&h, id));
+    assert!(set(&mut h, id, "amount", json!(150)).is_err(), "Amount keeps its range");
+    set(&mut h, id, "points", json!([[0.0, 0.5], [1.0, -0.5]])).unwrap();
     set(&mut h, id, "points", Value::Null).unwrap();
-    assert_eq!(positions(&h), ["0, 1", "0, 128"], "null goes back to Amount's bend");
+    assert_eq!(positions(&h), ["0, 1", "32, 65", "0, 128"], "null goes back to Amount's bend");
 }
 
 /// Amount and points still do in a script what they did: the same bend gives the same pixels either way.
@@ -460,6 +466,19 @@ fn broken_points_never_panic() {
         assert!(Curve::of(&fields).points().iter().all(|p| p[0].is_finite()));
     }
     assert_eq!(to_grid(to_native([-64.0, 128.0])), [-64.0, 128.0]);
+}
+
+/// A point that lands on another's row when the curve is stored in whole units goes; the point an edit names is still
+/// the one that moves.
+#[test]
+fn an_edit_moves_its_point_when_a_close_one_is_dropped() {
+    let mut curve = Curve::from_native(&[[0.0, 0.0], [0.001, 0.25], [0.5, 0.1], [1.0, 0.0]]);
+    assert_eq!(curve.points().len(), 4);
+    assert_eq!(curve.move_to(2, [20.0, 70.0]), Some(1), "the third point is the second after the first row's one went");
+    assert_eq!(curve.points(), [[0.0, 1.0], [20.0, 70.0], [0.0, 128.0]]);
+    let mut curve = Curve::from_native(&[[0.0, 0.0], [0.001, 0.25], [1.0, 0.0]]);
+    assert_eq!(curve.move_to(1, [20.0, 70.0]), None, "the dropped point moves nothing");
+    assert_eq!(curve.points(), [[0.0, 1.0], [0.0, 128.0]]);
 }
 
 /// The grid's units are the ones recorded actions use (`steps_distort.rs`).
