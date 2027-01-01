@@ -13,7 +13,7 @@ use serde_json::json;
 const W: i32 = 96;
 const H: i32 = 64;
 
-fn session(depth: u64) -> Session {
+pub(crate) fn session(depth: u64) -> Session {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": W, "height": H, "depth": depth})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
@@ -35,7 +35,7 @@ fn session(depth: u64) -> Session {
     s
 }
 
-fn smart(doc: &Document) -> (u64, SmartObject) {
+pub(crate) fn smart(doc: &Document) -> (u64, SmartObject) {
     doc.walk()
         .into_iter()
         .find_map(|(_, _, l)| match &l.content {
@@ -125,7 +125,9 @@ fn smart_objects_and_filters_survive_psd() {
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 40, "height": 64})).unwrap();
         s.execute("filter.noise.addNoise", json!({"amount": 20, "seed": 3, "distribution": "gaussian"})).unwrap();
         s.execute("select.deselect", json!({})).unwrap();
-        s.execute("layer.smartFilter.blendingOptions", json!({"opacity": 0.5, "blend": "screen"})).unwrap();
+        // RGB 32-bit documents refuse Screen (#26619).
+        let blend = if depth == 32 { "multiply" } else { "screen" };
+        s.execute("layer.smartFilter.blendingOptions", json!({"opacity": 0.5, "blend": blend})).unwrap();
         s.execute("filter.stylize.emboss", json!({"angle": 120, "height": 2, "amount": 80})).unwrap();
         s.execute("layer.smartFilter.setVisible", json!({"index": 2, "visible": false})).unwrap();
         let id = s.active().unwrap().active_layer.unwrap().0;
@@ -153,6 +155,8 @@ fn smart_objects_and_filters_survive_psd() {
             }
         }
         assert_eq!(after.filters_enabled, before.filters_enabled);
+        assert_eq!(before.drawn_interpolation, Some(photocraft_geom::Interpolation::BicubicAutomatic), "the default preference");
+        assert_eq!(after.drawn_interpolation, before.drawn_interpolation, "depth {depth}: drawing method");
         // The filter mask covers the same pixels (PSD extends it with white past its bounds).
         let (ma, mb) = (after.filter_mask.as_ref().unwrap(), before.filter_mask.as_ref().unwrap());
         assert_eq!((ma.enabled, ma.linked), (mb.enabled, mb.linked));
@@ -696,6 +700,8 @@ fn cs2_plld_only_smart_object_opens_its_contents() {
     for (a, b) in after.transform.m.iter().zip(before.transform.m) {
         assert!((a - b).abs() < 1e-9, "transform {:?} vs {:?}", after.transform, before.transform);
     }
+    assert_eq!(before.drawn_interpolation, Some(photocraft_geom::Interpolation::BicubicAutomatic), "the default preference");
+    assert_eq!(after.drawn_interpolation, before.drawn_interpolation);
     let (name, src) = photocraft_engine::smart_cmds::contents_of(&back, photocraft_doc::LayerId(bid)).expect("the contents are available");
     let inner = decode_source(&name, &src).unwrap();
     assert_eq!((inner.size, inner.layers.len()), (nested.size, nested.layers.len()));
@@ -887,7 +893,7 @@ fn hue_saturation_smart_filter_survives_psd_and_re_renders() {
 /// `doc` saved as PSD with each placed layer's stored size (`Sz  ` in `SoLd`) set to `k` times its
 /// contents' pixel size, its corners and pixels kept: the file frames the same art in the same
 /// place, by a stored size that isn't the contents' pixel size.
-fn with_stored_size_scaled(doc: &Document, k: f64) -> Vec<u8> {
+pub(crate) fn with_stored_size_scaled(doc: &Document, k: f64) -> Vec<u8> {
     use craft_psd::descriptor::{Descriptor, Id, Value, VersionedDescriptor};
     let out = photocraft_io::export(doc, "psd", &Default::default()).unwrap();
     let mut file = craft_psd::PsdFile::from_bytes(&out.bytes).unwrap();
@@ -912,7 +918,7 @@ fn with_stored_size_scaled(doc: &Document, k: f64) -> Vec<u8> {
 }
 
 /// The visible pixels' box of smart object `id`.
-fn shown(doc: &Document, id: u64) -> Rect {
+pub(crate) fn shown(doc: &Document, id: u64) -> Rect {
     match &doc.layer(photocraft_doc::LayerId(id)).unwrap().content {
         LayerContent::Smart(sm) => sm.cache.as_ref().expect("rendered").content_bounds(),
         _ => panic!("not a smart object"),
@@ -920,7 +926,7 @@ fn shown(doc: &Document, id: u64) -> Rect {
 }
 
 /// Every edge of `got` within a pixel of `want`'s.
-fn same_frame(got: Rect, want: Rect) -> bool {
+pub(crate) fn same_frame(got: Rect, want: Rect) -> bool {
     [(got.x0, want.x0), (got.y0, want.y0), (got.x1, want.x1), (got.y1, want.y1)].iter().all(|(a, b)| (a - b).abs() <= 1)
 }
 

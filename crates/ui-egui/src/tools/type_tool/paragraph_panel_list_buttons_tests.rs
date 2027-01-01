@@ -196,6 +196,16 @@ fn a_bare_caret_changes_only_its_own_paragraph() {
     assert_eq!(pressed(&h), [false, false]);
     click(&mut h, NUMBERED);
     assert_eq!(lists(h.state(), id), "bnb");
+    // Reset Paragraph keeps to the caret's paragraph too (#31471).
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "type.resetParagraph", json!({})).unwrap();
+    assert_eq!(lists(h.state(), id), "b-b");
+    // And to a selection's: from the first into the second, which is listed again first.
+    click(&mut h, BULLETED);
+    assert_eq!(lists(h.state(), id), "bbb");
+    h.state_mut().ui.text_edit.as_mut().unwrap().anchor = 1;
+    crate::menus::invoke(h.state_mut(), &ctx, "type.resetParagraph", json!({})).unwrap();
+    assert_eq!(lists(h.state(), id), "--b");
 }
 
 #[test]
@@ -240,4 +250,12 @@ fn selecting_the_whole_text_counts_the_empty_last_paragraph() {
     assert_eq!(pressed(&h), [false, false], "the whole text mixes a listed and an unlisted paragraph");
     click(&mut h, BULLETED);
     assert_eq!(lists(h.state(), id), "bb");
+}
+
+/// #31469: the heading over the two list buttons reads "Bullets and Numbering", as in the reference application.
+#[test]
+fn the_heading_over_the_list_buttons_reads_bullets_and_numbering() {
+    let h = panel(new_app(Tool::Move));
+    assert!(h.query_by_label("Bullets and Numbering").is_some(), "the Paragraph panel has a Bullets and Numbering heading");
+    assert!(h.query_by_label("Lists").is_none(), "the old Lists heading is gone");
 }

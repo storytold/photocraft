@@ -1,6 +1,6 @@
 //! Consolidate document history after commands finish their own atomic transactions.
 use crate::symmetry_cmds::SavedHistory;
-use crate::{EngineError, Result, Session};
+use crate::{DocState, EngineError, Result, Session};
 use photocraft_doc::{DocId, Document};
 use photocraft_ops::{ColorSamplerChange, History, LayerTarget};
 use std::collections::HashSet;
@@ -15,11 +15,17 @@ struct BeforeDocument {
     saved: SavedHistory,
     layers: LayerTarget,
     color_samplers: Vec<[f64; 2]>,
+    sampler_ids: Vec<u32>,
     coalesce: Option<String>,
     saved_revision: u64,
     clean: bool,
     /// The painting symmetry in force before the action, which Undo of its one state brings back.
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    /// The channel view before the action, which Undo brings back when a step changed the colour mode.
+    channel_view: crate::channel_cmds::ChannelView,
+    /// The channel views kept for Undo of the states before the action. A step that runs past the history limit drops
+    /// those of the states it drops, and both come back when the action becomes one state.
+    undo_channel_views: Vec<(u64, u64, Option<crate::channel_cmds::ChannelView>, Vec<crate::channel_cmds::RedoView>)>,
 }
 
 impl BeforeDocument {
@@ -31,10 +37,13 @@ impl BeforeDocument {
             saved: SavedHistory::of(st),
             layers: st.layer_target(),
             color_samplers: st.color_samplers.clone(),
+            sampler_ids: st.sampler_ids_held(),
             coalesce: st.coalesce.clone(),
             saved_revision: st.saved_revision,
-            clean: !st.is_dirty(),
+            clean: st.at_saved_revision(),
             symmetry: st.symmetry.clone(),
+            channel_view: st.channel_view.clone(),
+            undo_channel_views: st.undo_channel_views.clone(),
         }
     }
 }
@@ -48,6 +57,9 @@ pub(crate) struct ActionHistory {
     /// own (Symmetry Off), which the action's one state then stands for even when the document
     /// stays as it was.
     symmetry_steps: Vec<DocId>,
+    /// The documents whose colour mode a step of the action changed, also when a later one changed
+    /// it back.
+    mode_steps: Vec<DocId>,
 }
 
 /// Active playback and retained dialog continuations keep their chosen history policy.
@@ -58,7 +70,7 @@ pub(crate) fn history_policy_in_use(s: &Session) -> bool {
 /// The outer play owns one lazy scope; nested plays share its document snapshots.
 pub(crate) fn begin(s: &mut Session, name: &str) {
     if s.action_history.is_none() && s.prefs().actions.create_single_history_state {
-        s.action_history = Some(ActionHistory { name: name.into(), external: false, before: Vec::new(), symmetry_steps: Vec::new() });
+        s.action_history = Some(ActionHistory { name: name.into(), external: false, before: Vec::new(), symmetry_steps: Vec::new(), mode_steps: Vec::new() });
     }
 }
 
@@ -70,6 +82,16 @@ pub(crate) fn note_symmetry_step(s: &mut Session) {
         && !group.symmetry_steps.contains(&id)
     {
         group.symmetry_steps.push(id);
+    }
+}
+
+/// A step of the playing action changed the active document's colour mode.
+pub(crate) fn note_mode_step(s: &mut Session) {
+    let Some(id) = s.active().map(|st| st.doc.id) else { return };
+    if let Some(group) = &mut s.action_history
+        && !group.mode_steps.contains(&id)
+    {
+        group.mode_steps.push(id);
     }
 }
 
@@ -177,9 +199,12 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             continue;
         }
         let mut history = before.saved.history.clone();
+        // The view the action's one state brings back and makes again, joined from those of its steps.
+        let mut joined_view = None;
         // Discarded command-local rows may have been visible while a dialog was open. Their
         // identifiers must not be allocated to a different state after consolidation.
         history.reserve_ids_from(&st.history);
+        history.keep_watch_from(&st.history);
         history.max_states = st.history.max_states;
         history.max_bytes = st.history.max_bytes;
         history.non_linear = st.history.non_linear;
@@ -187,10 +212,24 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // its own, which Undo takes back: the action keeps one too. A symmetry set as a tool
         // setting made no state, and the action makes none for it.
         let symmetry_step = group.symmetry_steps.contains(&before.id) && st.symmetry != before.symmetry;
-        let samplers_changed =
-            st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision() && st.color_samplers != before.color_samplers;
-        if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step && !samplers_changed {
-            *st.doc_mut() = before.doc.clone();
+        // A sampler replaced by a new one at the same place is a change too.
+        let samplers_changed = st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision()
+            && (st.color_samplers != before.color_samplers || st.sampler_ids_held() != before.sampler_ids);
+        // `first_ids` is unsaved bookkeeping, not content: a Background converted to a layer and back is no change.
+        // A video layer's own equality is only its stack shape: frames changed behind an
+        // unchanged display (Reload Frame keeping the edits) are still a change.
+        let unchanged = *st.doc == Document { first_ids: st.doc.first_ids.clone(), ..before.doc.as_ref().clone() }
+            && crate::damage::same_video_frames(&st.doc, &before.doc);
+        if unchanged && !symmetry_step && !samplers_changed {
+            // Equal content can still have had its canvas turned (a blank one), which the before image follows.
+            let canvas_state = st.doc.canvas_state;
+            let mut doc = before.doc.clone();
+            if doc.canvas_state.0 != canvas_state.0 {
+                Arc::make_mut(&mut doc).canvas_state = canvas_state;
+            }
+            *st.doc_mut() = doc;
+            // A channel the action made again is the earlier one now, at the same place.
+            st.channel_view.channels.iter_mut().zip(before.doc.channel_ids()).for_each(|(channel, earlier)| *channel = earlier);
             st.coalesce = before.coalesce.clone();
             if before.clean && st.saved_revision == before.saved_revision {
                 st.saved_revision = st.revision;
@@ -198,11 +237,22 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         } else {
             let visibility = st.history.captured_visibility().unwrap_or(st.history.current_visibility()).to_vec();
             history.set_current_layers(before.layers.clone());
-            let change = samplers_changed.then(|| ColorSamplerChange::new(&before.color_samplers, &st.color_samplers));
+            let sampler_ids = st.sampler_ids();
+            let change =
+                samplers_changed.then(|| ColorSamplerChange::new(&before.color_samplers, &st.color_samplers).with_ids(&before.sampler_ids, &sampler_ids));
             history.record_with_color_samplers(format!("Action: {}", group.name), before.doc.clone(), st.layer_target(), change);
             history.add_current_visibility(&visibility);
             st.coalesce = None;
+            // Undo and Redo of the one state bring the channel view back as those of the steps would, the first ones included
+            // that have fallen off the list. A later state has a higher id.
+            let start = &before.saved.history;
+            let steps: Vec<_> = st.history.row_ids().take(st.history.past_len() + 1).filter(|id| start.row_of(*id).is_none()).collect();
+            let (earlier, first) = (start.row_ids().max(), steps.iter().min().copied());
+            let gone = |id| steps.contains(&id) || (Some(id) > earlier && Some(id) < first);
+            crate::channel_cmds::join_views(st, gone, (Some(start.current_id()), Some(history.current_id())));
+            joined_view = st.undo_channel_views.iter().find(|(_, to, ..)| *to == history.current_id()).cloned();
         }
+        history.set_stroke_ends(st.history.stroke_ends());
         history.preserve_action_clear(&st.history);
         if let Some(source) = history.preserve_action_brush_source(&st.history) {
             let (source, restore_on_clear_undo) = match source {
@@ -231,6 +281,18 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // started from the one before them, and the states the history kept their own.
         let from = before.saved.history.row_id(before.saved.history.past_len());
         crate::symmetry_cmds::state_made(st, from, before.symmetry.clone());
+        // So are the channel views its steps kept, and the states before it have theirs again. When a step
+        // changed the colour mode, the one state goes back to the view from before the action and forward
+        // to the one the action left (#29067).
+        st.undo_channel_views = before.undo_channel_views.clone();
+        st.undo_channel_views.extend(joined_view);
+        if group.mode_steps.contains(&before.id)
+            && from != st.history.row_id(st.history.past_len())
+            && let Some(from) = from
+        {
+            let after = crate::channel_cmds::RedoView::Whole(Box::new(st.channel_view.clone()));
+            crate::channel_cmds::keep_step_view(st, from, Some(before.channel_view.clone()), Some(after));
+        }
     }
 }
 
@@ -292,6 +354,17 @@ struct PausedDocument {
     source_snapshot: Option<u64>,
 }
 
+impl PausedDocument {
+    fn of(st: &DocState) -> Self {
+        Self { id: st.doc.id, doc: st.doc.clone(), history: HistoryBinding::of(&st.history), source_snapshot: st.source_snapshot }
+    }
+
+    /// Whether `st` still holds the document and history this was taken from.
+    fn matches(&self, st: &DocState) -> bool {
+        Arc::ptr_eq(&st.doc, &self.doc) && HistoryBinding::of(&st.history) == self.history && st.source_snapshot == self.source_snapshot
+    }
+}
+
 /// Exact document/history binding of a dialog continuation. Never stored in dialog JSON.
 #[derive(Clone, Debug)]
 pub struct ActionHistoryContinuation {
@@ -305,8 +378,8 @@ pub struct ActionHistoryContinuation {
 }
 
 impl ActionHistoryContinuation {
-    /// Resume before the dialog's edit; intervening edits must never join the original play.
-    pub fn resume(&self, s: &mut Session) -> Result<()> {
+    /// Whether the paused documents and their histories are still as this left them.
+    fn check(&self, s: &Session) -> Result<()> {
         if s.action_history.is_some() || s.active().map(|st| st.doc.id) != self.active {
             return Err(EngineError::Other("the paused action's document is no longer current".into()));
         }
@@ -314,10 +387,45 @@ impl ActionHistoryContinuation {
             let Some(st) = s.docs.iter().find(|st| st.doc.id == before.id) else {
                 return Err(EngineError::Other("a paused action's document was closed".into()));
             };
-            if !Arc::ptr_eq(&st.doc, &before.doc) || HistoryBinding::of(&st.history) != before.history || st.source_snapshot != before.source_snapshot {
+            if !before.matches(st) {
                 return Err(EngineError::Other("the paused action's document or history changed".into()));
             }
         }
+        Ok(())
+    }
+
+    /// Whether nothing changed since this was taken, so [`Self::resume`] would find its documents as it left them.
+    pub fn is_current(&self, s: &Session) -> bool {
+        self.check(s).is_ok()
+    }
+
+    /// The continuation after an edit of the paused action's document that is no step of the action and must not join
+    /// its history: the Remove tool's waiting strokes applied between two paced steps. The edit stays a History state of
+    /// its own, and the action's later steps start a new scope on top of it. Ask [`Self::is_current`] just before the
+    /// edit: this takes the paused action's document as it is now. `None` when another paused document changed or closed.
+    pub fn after_outside_edit(&self, s: &Session) -> Option<Self> {
+        let edited = self.active?;
+        let mut next = self.clone();
+        for paused in &mut next.documents {
+            let st = s.docs.iter().find(|st| st.doc.id == paused.id)?;
+            if paused.id == edited {
+                *paused = PausedDocument::of(st);
+            } else if !paused.matches(st) {
+                return None;
+            }
+        }
+        if let Some(group) = &mut next.group {
+            // Captured again at the action's next edit, from the document as the outside edit left it.
+            group.before.retain(|before| before.id != edited);
+            group.symmetry_steps.retain(|id| *id != edited);
+            group.mode_steps.retain(|id| *id != edited);
+        }
+        Some(next)
+    }
+
+    /// Resume before the dialog's edit; intervening edits must never join the original play.
+    pub fn resume(&self, s: &mut Session) -> Result<()> {
+        self.check(s)?;
         if self.resumed.swap(true, Ordering::SeqCst) {
             return Err(EngineError::Other("the paused action was already resumed".into()));
         }
@@ -377,7 +485,7 @@ impl ActionHistoryContinuation {
             .docs
             .iter()
             .filter(|st| Some(st.doc.id) == active || group.as_ref().is_some_and(|g| g.before.iter().any(|b| b.id == st.doc.id)))
-            .map(|st| PausedDocument { id: st.doc.id, doc: st.doc.clone(), history: HistoryBinding::of(&st.history), source_snapshot: st.source_snapshot })
+            .map(|st| PausedDocument::of(st))
             .collect();
         Self { _policy_lease: policy_lease, resumed: Arc::new(AtomicBool::new(false)), group, active, documents }
     }
@@ -516,6 +624,20 @@ mod tests {
     }
 
     #[test]
+    /// The remembered first ids (#32202) alone are no change: no history state for an action that puts everything back.
+    fn an_action_that_converts_the_background_and_back_adds_no_state() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width":4,"height":4,"background":"white"})).unwrap();
+        s.execute("actions.setHistory", json!({"singleState":true})).unwrap();
+        let states = s.active().unwrap().history.past_len();
+        begin_document_history(&mut s, "Round trip");
+        s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+        s.execute("layer.new.backgroundFromLayer", json!({})).unwrap();
+        finish_document_history(&mut s);
+        assert_eq!(s.active().unwrap().history.past_len(), states);
+    }
+
+    #[test]
     /// A dialog continuation cannot adopt another caller's active grouping scope.
     fn idle_dialog_rebind_never_takes_an_unrelated_parent_scope() {
         for single in [false, true] {
@@ -526,7 +648,8 @@ mod tests {
             let continuation = ActionHistoryContinuation::capture(&mut s);
             // An independently owned parent scope must never be taken, even for a paused
             // per-step action whose policy is now protected from changes.
-            s.action_history = Some(ActionHistory { name: "Parent".into(), external: true, before: Vec::new(), symmetry_steps: Vec::new() });
+            s.action_history =
+                Some(ActionHistory { name: "Parent".into(), external: true, before: Vec::new(), symmetry_steps: Vec::new(), mode_steps: Vec::new() });
             let before = s.active().unwrap().doc.clone();
             let rows = s.active().unwrap().history.entries();
             assert!(continuation.suspend_after_edit(&mut s).is_err());

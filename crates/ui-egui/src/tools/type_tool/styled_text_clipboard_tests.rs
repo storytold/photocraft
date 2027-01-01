@@ -236,6 +236,7 @@ fn paste_of_a_run_with_an_out_of_limit_size_still_inserts() {
         text: "Hello".into(),
         runs: vec![(5, photocraft_doc::text::CharStyle { size_pt: 5000.0, tracking: 20_000.0, underline: true, ..Default::default() })],
         character_styles: Vec::new(),
+        paragraph: None,
     });
     begin_edit(&mut app, LayerId(target));
     assert!(LayerHost::new(&mut app, LayerId(target)).replace(4..4, "Hello", EditKind::Pasted).is_some(), "the paste goes through");
@@ -406,4 +407,163 @@ fn only_the_original_clipboard_item_pastes_with_its_runs() {
         assert_eq!(result.text, "BHiaseHiHi");
         assert!(!result.char_runs()[0].style.underline && result.char_runs()[0].len >= 3);
     }
+}
+
+/// Copy and Cut sent as `ui.key` keep the character styles, as real key presses do, and only while the copy stays on
+/// the clipboard; a refused styled write leaves the window's plain copy (#27109).
+#[test]
+fn copies_made_by_automation_input_keep_their_styles() {
+    use crate::canvas_tool_menu::{self, MenuKind, PASTE_TEXT_ATTRIBUTES};
+    use crate::state::Tool;
+    use std::{cell::RefCell, rc::Rc};
+
+    /// The clipboard's text, and whether the Type editor's own write put it there.
+    #[derive(Default)]
+    struct Os {
+        text: Option<String>,
+        owned: bool,
+    }
+    struct Clipboard {
+        os: Rc<RefCell<Os>>,
+        writable: bool,
+    }
+    impl crate::TypeClipboard for Clipboard {
+        fn copy(&mut self, text: &str) -> bool {
+            if self.writable {
+                *self.os.borrow_mut() = Os { text: Some(text.into()), owned: true };
+            }
+            self.writable
+        }
+        fn owns_paste(&mut self) -> bool {
+            self.os.borrow().owned
+        }
+    }
+    fn edit(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, params: serde_json::Value, selection: (usize, usize)) -> LayerId {
+        let id = h.state_mut().run("type.create", params).unwrap()["layer"].as_u64().unwrap();
+        if h.state().session.active().unwrap().doc.layers.len() == 2 {
+            h.state_mut().run("type.setStyle", json!({"layer": id, "range": [0, 1], "size": 36, "underline": true})).unwrap();
+        }
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "type.editText", json!({})).unwrap();
+        h.run_steps(8);
+        let ed = h.state_mut().ui.text_edit.as_mut().unwrap();
+        (ed.anchor, ed.caret) = selection;
+        h.run_steps(2);
+        LayerId(id)
+    }
+
+    // The styled write is refused, or another program puts the same text on the clipboard before the paste.
+    for (key, writable, replaced) in [("C", true, false), ("X", true, false), ("C", false, false), ("C", true, true)] {
+        let case = format!("{key}, writable {writable}, replaced {replaced}");
+        let os = Rc::new(RefCell::new(Os::default()));
+        let read = os.clone();
+        let services = Services {
+            type_clipboard: Some(Box::new(Clipboard { os: os.clone(), writable })),
+            clipboard_get_text: Some(Box::new(move || Ok(read.borrow().text.clone()))),
+            ..Services::default()
+        };
+        let (mut h, transport) = crate::lifecycle_tests::app_harness(services, 1);
+        h.state_mut().ui.tool = Tool::Type;
+        // The "H" is styled and the "i" is not.
+        let source = edit(&mut h, json!({"text": "Hi!", "size": 18, "x": 4, "y": 12}), (0, 2));
+
+        let (request, reply) = crate::ControlRequest::new("ui.key", json!({"key": key, "command": true}));
+        transport.send(request).unwrap();
+        let mut answer = None;
+        for _ in 0..16 {
+            h.step();
+            answer = answer.or_else(|| reply.try_recv().ok());
+            // The window's part: a plain copy left in the output goes to the clipboard.
+            for command in &h.output().platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    *os.borrow_mut() = Os { text: Some(text.clone()), owned: false };
+                }
+            }
+        }
+        assert_eq!(answer.expect("ui.key was answered")["ok"], true, "{case}");
+        assert_eq!(os.borrow().text.as_deref(), Some("Hi"), "{case}: the text is on the clipboard");
+        assert_eq!(text_of(h.state(), source).text, if key == "X" { "!" } else { "Hi!" }, "{case}");
+        if replaced {
+            os.borrow_mut().owned = false;
+        }
+
+        crate::type_tool::commit(h.state_mut());
+        let target = edit(&mut h, json!({"text": "Base", "size": 18, "x": 4, "y": 24}), (4, 4));
+        let reply = crate::lifecycle_tests::answered(&mut h, &transport, "ui.key", json!({"key": "V", "command": true}));
+        assert_eq!(reply["ok"], true, "{case}: {reply}");
+        h.run_steps(2);
+
+        let kept = writable && !replaced;
+        let styled = |app: &PhotocraftApp| -> Vec<bool> {
+            text_of(app, target).char_runs().iter().flat_map(|r| vec![r.style.underline && r.style.size_pt == 36.0; r.len]).collect()
+        };
+        assert_eq!(text_of(h.state(), target).text, "BaseHi", "{case}");
+        assert_eq!(styled(h.state()), [false, false, false, false, kept, false], "{case}: styled characters");
+        if !kept {
+            continue;
+        }
+
+        // Paste Text Attributes gives the copied style to the selected "Base".
+        let ed = h.state_mut().ui.text_edit.as_mut().unwrap();
+        (ed.anchor, ed.caret) = (0, 4);
+        assert!(canvas_tool_menu::open(h.state_mut(), Tool::Type, MenuKind::TypeEdit { spelling: None }, egui::pos2(300.0, 300.0), [4.0, 24.0], None));
+        let ctx = h.ctx.clone();
+        canvas_tool_menu::choose(h.state_mut(), &ctx, PASTE_TEXT_ATTRIBUTES);
+        assert_eq!(styled(h.state()), [true, true, true, true, true, false], "{case}: Paste Text Attributes");
+    }
+}
+
+/// A copy from inside a paragraph that holds two paragraph runs (a line break was deleted) remembers the style the
+/// paragraph is shown with, the style at its start, not that of the run holding the first copied character (#28246).
+#[test]
+fn a_styled_copy_inside_a_paragraph_with_two_runs_remembers_the_shown_paragraph_style() {
+    use photocraft_doc::text::TextAlign;
+    let mut app = app();
+    let source = app.run("type.create", json!({"text": "A\nB", "size": 18, "x": 40, "y": 40})).unwrap()["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": source, "range": [2, 3], "align": "center"})).unwrap();
+    app.run("type.edit", json!({"layer": source, "replace": {"start": 1, "end": 2, "text": ""}})).unwrap();
+    assert_eq!(photocraft_engine::type_cmds::paragraph_style_at(text_of(&app, LayerId(source)), 1).align, TextAlign::Center);
+
+    begin_edit(&mut app, LayerId(source));
+    super::remember_selection(&mut app, TextSelection::new(1, 2));
+    let remembered = app.ui.styled_text_clipboard.as_ref().and_then(|clip| clip.paragraph.clone()).expect("a styled copy");
+    assert_eq!(remembered.align, TextAlign::Left);
+}
+
+/// Paste Text Attributes at a caret gives its paragraph the attributes of the first copied character's paragraph
+/// (#28246), here from a copy that starts inside the first of two paragraphs. A font chosen at the caret stays chosen.
+#[test]
+fn paste_text_attributes_at_a_caret_styles_its_paragraph() {
+    use crate::canvas_tool_menu::{self, MenuKind, PASTE_TEXT_ATTRIBUTES};
+    let mut app = app();
+    let mut create = |text: &str| app.run("type.create", json!({"text": text, "size": 18, "x": 40, "y": 40})).unwrap()["layer"].as_u64().unwrap();
+    let (source, target) = (create("One\nTwo"), create("First\nSecond\nThird"));
+    app.run("type.setStyle", json!({"layer": source, "range": [0, 3], "align": "center", "startIndent": 9, "hyphenate": true})).unwrap();
+    app.run("type.setStyle", json!({"layer": source, "range": [4, 7], "align": "right"})).unwrap();
+
+    begin_edit(&mut app, LayerId(source));
+    super::remember_selection(&mut app, TextSelection::new(1, 6));
+    begin_edit(&mut app, LayerId(target));
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (8, 8);
+    assert!(super::set_font(&mut app, &json!({"font": "Inter", "fontStyle": "Bold"})));
+    let before = text_of(&app, LayerId(target)).char_runs();
+    assert!(canvas_tool_menu::open(&mut app, crate::state::Tool::Type, MenuKind::TypeEdit { spelling: None }, egui::pos2(10.0, 10.0), [40.0, 60.0], None));
+    let ctx = app.ctx().clone();
+    canvas_tool_menu::choose(&mut app, &ctx, PASTE_TEXT_ATTRIBUTES);
+
+    let t = text_of(&app, LayerId(target));
+    let of = |at: usize| photocraft_engine::type_cmds::paragraph_style_at(t, at);
+    use photocraft_doc::text::TextAlign;
+    assert_eq!((of(8).align, of(8).start_indent_pt, of(8).hyphenate), (TextAlign::Center, 9.0, true));
+    assert_eq!([of(0).align, of(14).align], [TextAlign::Left; 2]);
+    assert_eq!(t.char_runs(), before);
+    assert!(super::pending(&app).is_some());
+
+    // A selection gives its paragraphs the same.
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (1, 3);
+    assert!(canvas_tool_menu::open(&mut app, crate::state::Tool::Type, MenuKind::TypeEdit { spelling: None }, egui::pos2(10.0, 10.0), [40.0, 60.0], None));
+    canvas_tool_menu::choose(&mut app, &ctx, PASTE_TEXT_ATTRIBUTES);
+    assert_eq!(photocraft_engine::type_cmds::paragraph_style_at(text_of(&app, LayerId(target)), 0).align, TextAlign::Center);
 }

@@ -187,13 +187,22 @@ mod shape_tests;
 
 /// Smart Blur: averages only neighbours within `threshold` levels of the
 /// centre pixel (so edges stay crisp); Edge Only / Overlay Edge draw the
-/// edges (where neighbours differ by more than the threshold) in white.
+/// edges ([`draw_edges`]) in white, on black or on the blurred image.
+/// Alpha weighs the colours and stays as it is (#31988).
 ///
 /// Neighbours outside `src` read as zero, as [`Image::get`] does. Pixels whose whole
 /// kernel lies inside `src` (all of them, with the usual halo) read neighbours at
 /// precomputed offsets into the window instead of by coordinates, and for up to five
 /// channels go through [`smart_rows`] (#7921).
 pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: f32, quality: BlurQuality, mode: SmartBlurMode) -> Vec<f32> {
+    if mode != SmartBlurMode::Normal {
+        let mut res = match mode {
+            SmartBlurMode::EdgeOnly => src.crop(out),
+            _ => smart_blur(src, out, ctx, radius, threshold, quality, SmartBlurMode::Normal),
+        };
+        draw_edges(src, out, ctx, threshold, mode == SmartBlurMode::EdgeOnly, &mut res);
+        return res;
+    }
     let n = src.ch;
     let cc = ncol(ctx, n);
     let r = radius.clamp(0.1, 100.0);
@@ -207,11 +216,16 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
     let stride = ((ri + target - 1) / target).max(1);
     let win = src.rect;
     let ww = win.width() as isize;
+    // At small radii the eight neighbours gain weight gradually. The measured
+    // stripe response is about 3 levels at 0.5 px and 7 at 1 px (#31992).
+    // Interpolate between the centre alone and a uniform 3 × 3 average.
+    let mix = ((r - 0.1) / 0.9).min(1.0);
+    let neighbour_weight = mix / (9.0 - 8.0 * mix);
     // Each offset with its distance in samples within the window.
     let offs: Vec<(i32, i32, isize)> = (-ri..=ri)
         .step_by(stride as usize)
         .flat_map(|dy| (-ri..=ri).step_by(stride as usize).map(move |dx| (dx, dy)))
-        .filter(|(dx, dy)| ((dx * dx + dy * dy) as f32) <= r * r + 0.5)
+        .filter(|(dx, dy)| (dx * dx + dy * dy) as f32 <= (r * r + 0.5).max(2.0))
         .map(|(dx, dy)| (dx, dy, (dy as isize * ww + dx as isize) * n as isize))
         .collect();
     let at = |x: i32, y: i32| win.contains(x, y).then(|| ((y - win.y0) as usize * ww as usize + (x - win.x0) as usize) * n);
@@ -219,12 +233,11 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
     let data = &src.data[..];
     // The pixel at sample `i`, or zeros outside the window.
     let sample = |i: Option<usize>| i.and_then(|i| data.get(i..i + n)).unwrap_or(&zeros[..n]);
-    let white = native(ctx, [1.0, 1.0, 1.0, 1.0]);
-    let black = native(ctx, [0.0, 0.0, 0.0, 1.0]);
     let mut res = src.crop(out);
     let inner = Rect::new(win.x0.saturating_add(ri), win.y0.saturating_add(ri), win.x1.saturating_sub(ri), win.y1.saturating_sub(ri)).intersect(&out);
     let lin: Vec<isize> = offs.iter().map(|o| o.2).collect();
     let rows = match (mode, n, ctx.alpha) {
+        (SmartBlurMode::Normal, _, _) if neighbour_weight < 1.0 => Rect::EMPTY,
         (SmartBlurMode::Normal, 1, false) => smart_rows::<1, false>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 1, true) => smart_rows::<1, true>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 2, false) => smart_rows::<2, false>(src, out, inner, &lin, t, &mut res),
@@ -252,24 +265,15 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
         }
         let me: [f32; MAXC] = std::array::from_fn(|c| if c < n { px[c] } else { 0.0 });
         let differs = |q: &[f32]| q[..cc].iter().zip(&me).any(|(q, m)| (q - m).abs() > t);
-        if mode != SmartBlurMode::Normal {
-            let edge = [(1, 0), (0, 1), (-1, 0), (0, -1)].into_iter().any(|(dx, dy)| differs(sample(at(x + dx, y + dy))));
-            let a = if ctx.alpha { px[n - 1] } else { 1.0 };
-            if edge {
-                px[..cc].copy_from_slice(&white[..cc]);
-            } else if mode == SmartBlurMode::EdgeOnly {
-                px[..cc].copy_from_slice(&black[..cc]);
-            }
-            if ctx.alpha {
-                px[n - 1] = a;
-            }
-            continue;
-        }
         let interior = x - ri >= win.x0 && x + ri < win.x1 && y - ri >= win.y0 && y + ri < win.y1;
         let centre = if interior { at(x, y) } else { None };
         acc[..n].fill(0.0);
         let mut wsum = 0.0f32;
         for &(dx, dy, d) in &offs {
+            let weight = if dx == 0 && dy == 0 { 1.0 } else { neighbour_weight };
+            if weight == 0.0 {
+                continue;
+            }
             let q = sample(match centre {
                 Some(c) => c.checked_add_signed(d),
                 None => at(x + dx, y + dy),
@@ -280,24 +284,44 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
             if ctx.alpha {
                 let a = q[n - 1];
                 for (s, v) in acc.iter_mut().zip(&q[..cc]) {
-                    *s += v * a;
+                    *s += v * a * weight;
                 }
-                acc[n - 1] += a;
+                acc[n - 1] += a * weight;
             } else {
                 for (s, v) in acc.iter_mut().zip(q) {
-                    *s += v;
+                    *s += v * weight;
                 }
             }
-            wsum += 1.0;
+            wsum += weight;
         }
         if wsum > 0.0 {
             for c in 0..n {
                 px[c] = acc[c] / wsum;
             }
             unpremul_px(px, ctx.alpha);
+            if ctx.alpha {
+                px[n - 1] = me[n - 1];
+            }
         }
     }
     res
+}
+
+/// Paints the edges of `src` white in `res`, on black if `only`; alpha stays. An edge is one pixel wide: the pixel
+/// whose right or lower neighbour differs by more than the threshold (#31987).
+fn draw_edges(src: &Image, out: Rect, ctx: &Ctx, threshold: f32, only: bool, res: &mut [f32]) {
+    let (n, cc) = (src.ch, ncol(ctx, src.ch));
+    let t = threshold.clamp(0.1, 100.0) / 255.0;
+    let (white, black) = (native(ctx, [1.0; 4]), native(ctx, [0.0, 0.0, 0.0, 1.0]));
+    for (i, px) in res.chunks_exact_mut(n).enumerate() {
+        let (x, y) = xy(out, i);
+        let differs = |dx: i32, dy: i32| (0..cc).any(|c| (src.get(x + dx, y + dy, c) - src.get(x, y, c)).abs() > t);
+        if differs(1, 0) || differs(0, 1) {
+            px[..cc].copy_from_slice(&white[..cc]);
+        } else if only {
+            px[..cc].copy_from_slice(&black[..cc]);
+        }
+    }
 }
 
 /// Smart Blur's normal mode over `inner` (pixels whose whole kernel lies in `src`) for `N`
@@ -357,10 +381,14 @@ fn smart_rows<const N: usize, const A: bool>(src: &Image, out: Rect, inner: Rect
         };
         for ((px, s), &w) in dst.as_chunks_mut::<N>().0.iter_mut().zip(&acc).zip(&wsum) {
             if w > 0.0 {
+                let own = px[N - 1];
                 for c in 0..N {
                     px[c] = s[c] / w;
                 }
                 unpremul_px(px, A);
+                if A {
+                    px[N - 1] = own;
+                }
             }
         }
     }
@@ -370,7 +398,14 @@ fn smart_rows<const N: usize, const A: bool>(src: &Image, out: Rect, inner: Rect
 mod dense_rgba;
 
 #[cfg(test)]
+mod smart_alpha_tests;
+#[cfg(test)]
+mod smart_edge_modes_tests;
+#[cfg(test)]
 mod smart_tests;
+
+#[cfg(test)]
+mod smart_small_radius_tests;
 
 // ---------- lens blur ----------
 
@@ -389,6 +424,9 @@ pub(crate) struct LensSpec<'a> {
     pub mono: bool,
     pub seed: u32,
     pub depth_map: Option<&'a Image>,
+    /// Keep the earlier noise scaling (a quarter of the amount, Gaussian halved again) for
+    /// documents whose full-range noise was not measured: all but 8-bit RGB.
+    pub legacy_noise: bool,
 }
 
 /// Depth levels the per-pixel iris radius is interpolated between.
@@ -406,10 +444,17 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
     let rmax = spec.radius.clamp(0.0, 100.0);
     let blades = spec.blades.clamp(3, 8);
     let curv = spec.curvature.clamp(0.0, 100.0) / 100.0;
-    let rot = spec.rotation.to_radians();
+    // A point spreads opposite the offsets we gather, so a left-facing corner needs a
+    // right-facing sample. Image y increases downwards, hence the negative rotation.
+    let rot = if (0.0..=360.0).contains(&spec.rotation) {
+        -spec.rotation.to_radians()
+    } else {
+        // Preserve the previous interpretation of out-of-range scripted angles.
+        spec.rotation.to_radians() - PI / 2.0
+    };
     let iris = move |u: f32, v: f32| {
         let rho = (u * u + v * v).sqrt();
-        let pr = polygon_radius(v.atan2(u), blades, rot - PI / 2.0);
+        let pr = polygon_radius(v.atan2(u), blades, rot);
         rho <= pr + (1.0 - pr) * curv
     };
     let levels: Vec<Spans> = (0..=LENS_LEVELS).map(|k| Spans::new(rmax * k as f32 / LENS_LEVELS as f32, iris)).collect();
@@ -450,7 +495,8 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
         Some(if spec.invert { 1.0 - d } else { d })
     };
     let focal = spec.focal.clamp(0.0, 255.0) / 255.0;
-    let amount = spec.noise.clamp(0.0, 100.0) / 100.0 * 0.25;
+    let (amount_scale, gaussian_scale) = if spec.legacy_noise { (0.25, 0.5) } else { (1.0, 1.0) };
+    let amount = spec.noise.clamp(0.0, 100.0) / 100.0 * amount_scale;
     let mut acc = [0.0f64; MAXC];
     let mut acc2 = [0.0f64; MAXC];
     let mut px = [0.0f32; MAXC];
@@ -483,7 +529,7 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
                         Distribution::Gaussian => {
                             let u1 = hash01(x, y, ch * 2 + 301, spec.seed).max(1e-7);
                             let u2 = hash01(x, y, ch * 2 + 302, spec.seed);
-                            (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos() * amount * 0.5
+                            (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos() * amount * gaussian_scale
                         }
                     };
                 }

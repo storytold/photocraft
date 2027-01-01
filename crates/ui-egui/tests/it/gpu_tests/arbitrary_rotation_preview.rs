@@ -5,6 +5,7 @@
 //! leaves the canvas as it is until OK. The size-changing preview the canvas still places is opened
 //! with its Preview box through `filter_dialog::open_previewing`.
 
+use super::live_stroke_canvas::{DEVICE, rendered};
 use egui::accesskit::Toggled;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_ui_egui::PhotocraftApp;
@@ -23,8 +24,10 @@ fn harness() -> Option<Harness> {
             .wgpu_setup(photocraft_ui_egui::gpu_canvas::wgpu_setup())
             .build_eframe(|cc| {
                 PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+                crate::longer_scratch_wait();
                 let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
                 if let Some(rs) = cc.wgpu_render_state.as_ref() {
+                    DEVICE.set(Some(rs.device.clone()));
                     app.set_wgpu(rs.clone());
                 }
                 app
@@ -99,7 +102,8 @@ fn blue(h: &mut Harness, name: &str) -> (usize, u32, u32) {
         .map(|r| r.expand(4.0))
         .into_iter()
         .collect();
-    let img = h.render().expect("render");
+    // A loaded software adapter can take more than the 10 s egui_kittest waits for one frame.
+    let img = rendered(h, Harness::render);
     if let Some(dir) = std::env::var_os("PHOTOCRAFT_ROTATION_EVIDENCE_DIR") {
         std::fs::create_dir_all(&dir).expect("evidence directory");
         img.save(std::path::Path::new(&dir).join(format!("{name}.png"))).expect("save UI frame");
