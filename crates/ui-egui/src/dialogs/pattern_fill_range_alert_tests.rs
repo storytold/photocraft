@@ -10,12 +10,15 @@ use super::*;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// A new document and a new Pattern Fill dialog over it, shown through `dialogs::run`.
+/// A new document and a new Pattern Fill dialog over it, shown through `dialogs::run`. The menu opens the New Layer
+/// step first; it is confirmed here, so Pattern Fill is the only open dialog.
 fn dialog() -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, cmds::CREATE, json!({})).unwrap();
+    let new_layer = crate::new_layer_ui::testing::top(&app);
+    crate::dialogs::confirm(&mut app, &ctx, new_layer).unwrap();
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(egui::vec2(1200.0, 900.0))
