@@ -171,7 +171,7 @@ fn known_view(app: &mut PhotocraftApp) {
 }
 
 /// The events that use a preset: Patterns select on a click and fill on a double click or a drop; Styles apply,
-/// Shift adding the effects, and a drop styles the active layer; Gradients select, rename on a double click (#17724)
+/// a Shift-click adds effects and a drop without Shift at the press replaces them. Gradients select, rename on a double click (#17724)
 /// and apply on a drop; Shapes pick, place and place at a drop; Tool Presets apply.
 #[test]
 fn each_panel_uses_a_preset_its_own_way() {
