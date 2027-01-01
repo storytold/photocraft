@@ -1,7 +1,7 @@
 //! The open-time dialog's filmstrip: raws opened together wait side by side in one RAW Develop
 //! dialog. Each keeps its own settings and demosaic choice when another is shown; an edit made
 //! with several raws selected reaches each of them (the workspace reports them as
-//! `RawDevelopEvent::Item`). Open develops the selected raws and closes the others, Cancel closes
+//! `RawDevelopEvent::Item`). Open keeps edited companions for a later decision. Cancel closes
 //! every one. The framework's `RawFilmstrip` draws the tiles and keeps the selection; this module
 //! holds the raws and their thumbnails.
 
@@ -13,6 +13,7 @@ use super::{
 };
 use craft::imaging::ui::raw_develop::{RawFilmItem, RawFilmMeta, RawLabel};
 use photocraft_engine::color_cmds::ColorExt;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 /// Long side of a filmstrip thumbnail, in pixels.
 const THUMB_SIDE: usize = 240;
@@ -29,6 +30,19 @@ pub struct HeldRaw {
     /// The default develop at thumbnail size (straight RGBA, width, height): an edit synced to the
     /// raw redraws its thumbnail from it.
     thumb_px: Option<std::sync::Arc<ThumbPixels>>,
+    /// The raw-stage preview of this raw's file, read when an edit synced to it first redraws its thumbnail (outer
+    /// `None`: not read yet; inner `None`: the file changed since its import, can't be read or does not decode). A
+    /// queued raw holds no decode, and the sensor data is not kept for this, only what the preview needs.
+    pub(super) thumb_stage: Option<Option<std::sync::Arc<photocraft_io::raw::RawStage>>>,
+    /// The thumbnail shows a synced edit without `thumb_stage`, which was not read yet: it is redrawn once it is.
+    thumb_due: bool,
+    /// The worker reading `thumb_stage`.
+    stage_read: Option<Receiver<Option<std::sync::Arc<photocraft_io::raw::RawStage>>>>,
+    /// The file at the raw's path as its import read it, taken from the handle the import decoded (`None`: it read
+    /// bytes, or the file changed while it was read, so no file is known to match the imported pixels): `thumb_stage`
+    /// is read only from that file, not from one saved over it since, so the stage and the thumbnail's pixels come
+    /// from the same file.
+    pub(super) file: Option<photocraft_io::FileIdentity>,
     // PLAN: the framework tile takes a `SizedTexture`, which does not own its texture: the handle stays here so the texture lives as long as the raw is held.
     tex: Option<egui::TextureHandle>,
 }
@@ -45,7 +59,7 @@ impl HeldRaw {
         let doc = raw_document(app, &raw);
         let px = doc.and_then(thumbnail_pixels);
         let thumb = doc.zip(px.as_ref()).and_then(|(doc, t)| thumb_image(app, doc, &t.px, t.w, t.h));
-        HeldRaw { raw, kept: None, thumb, thumb_px: px.map(std::sync::Arc::new), tex: None }
+        HeldRaw { raw, kept: None, thumb, thumb_px: px.map(std::sync::Arc::new), thumb_stage: None, thumb_due: false, stage_read: None, file: None, tex: None }
     }
 }
 
@@ -245,6 +259,7 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
         let (px, w, h) = shrink(&developed, source.pw, source.ph);
         held.thumb = Some(image(&px, w, h, &source.display));
         held.tex = None;
+        held.thumb_due = false;
     }
 }
 
@@ -268,7 +283,10 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
             }
         }
     };
-    let thumb = held.thumb_px.as_ref().filter(|_| thumbnail).and_then(|base| synced_thumb(app, raw_document(app, &held.raw)?, base, &settings));
+    // Exposure and white balance act before the camera's tone curve in the preview and in Open: so in the thumbnail.
+    // A raw never decoded shows the RGB develop until a worker has read its stage (`read_thumb_stages`).
+    let stage = held.thumb_stage.clone().or_else(|| held.raw.decoded.as_ref().map(|d| Some(std::sync::Arc::new(d.raw_stage()))));
+    let thumb = held.thumb_px.as_ref().filter(|_| thumbnail).and_then(|base| synced_thumb(app, &held.raw, base, stage.clone().flatten(), &settings));
     let Some(held) = app.raw_shelf.get_mut(index) else { return };
     held.kept = Some((settings, original));
     held.raw.crop = crop;
@@ -277,10 +295,94 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     if let Some(demosaic) = demosaic {
         held.raw.demosaic = from_framework(demosaic);
     }
+    if thumbnail {
+        held.thumb_due = stage.is_none() && held.thumb_px.is_some();
+        held.thumb_stage = stage;
+    }
     if let Some(thumb) = thumb {
         held.thumb = Some(thumb);
         held.tex = None;
     }
+}
+
+/// Reads the raw stages the synced thumbnails wait for and redraws each thumbnail as its stage arrives. Reading one
+/// takes a read and a decode of the whole file, so the desktop app (background jobs on) does it on a worker, one raw at
+/// a time to hold one file's sensor data; elsewhere (tests, the web) one raw is read in each pass.
+pub(super) fn read_thumb_stages(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    for held in &mut app.raw_shelf {
+        let Some(read) = &held.stage_read else { continue };
+        match read.try_recv() {
+            Ok(stage) => held.thumb_stage = Some(stage),
+            Err(TryRecvError::Disconnected) => held.thumb_stage = Some(None),
+            Err(TryRecvError::Empty) => continue,
+        }
+        held.stage_read = None;
+    }
+    start_stage_read(app, ctx);
+    for index in 0..app.raw_shelf.len() {
+        let Some(held) = app.raw_shelf.get(index).filter(|held| held.thumb_due) else { continue };
+        let Some(stage) = held.thumb_stage.clone() else { continue };
+        // Without a stage the RGB develop it shows stays.
+        let thumb = match (stage, &held.thumb_px, &held.kept) {
+            (Some(stage), Some(base), Some((settings, _))) => synced_thumb(app, &held.raw, base, Some(stage), settings),
+            _ => None,
+        };
+        let Some(held) = app.raw_shelf.get_mut(index) else { continue };
+        held.thumb_due = false;
+        if let Some(thumb) = thumb {
+            held.thumb = Some(thumb);
+            held.tex = None;
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Starts reading the next stage a thumbnail waits for, unless one is being read.
+fn start_stage_read(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if app.raw_shelf.iter().any(|held| held.stage_read.is_some()) {
+        return;
+    }
+    let background = app.background_jobs && cfg!(not(target_arch = "wasm32"));
+    let Some(held) = app.raw_shelf.iter_mut().find(|held| held.thumb_due && held.thumb_stage.is_none()) else { return };
+    let (bytes, path, file) = (held.raw.bytes.clone(), held.raw.path.clone(), held.file.clone());
+    let read = move || read_stage(bytes.as_deref().map(Vec::as_slice), path.as_deref(), file.as_ref());
+    if !background {
+        held.thumb_stage = Some(read());
+        // The next raw waiting is read in the next pass.
+        ctx.request_repaint();
+        return;
+    }
+    let (send, receive) = std::sync::mpsc::channel();
+    let repaint = ctx.clone();
+    let spawned = std::thread::Builder::new().name("camera-raw-thumb".into()).spawn(move || {
+        // The raw may have left the filmstrip meanwhile: nobody takes the stage then.
+        let _ = send.send(read());
+        repaint.request_repaint();
+    });
+    match spawned {
+        Ok(_) => held.stage_read = Some(receive),
+        Err(error) => {
+            log::warn!("{}: its thumbnail has no tone curve, no worker started: {error}", held.raw.name);
+            held.thumb_stage = Some(None);
+        }
+    }
+}
+
+/// The raw-stage preview of a raw opened from `bytes`, else from the file at `path` while it is still `file`. The decode
+/// (the open's kept one, which stays kept for its dialog, else one made now and dropped again) gives the small stage.
+fn read_stage(bytes: Option<&[u8]>, path: Option<&str>, file: Option<&photocraft_io::FileIdentity>) -> Option<std::sync::Arc<photocraft_io::raw::RawStage>> {
+    let bytes = match bytes {
+        Some(bytes) => std::borrow::Cow::Borrowed(bytes),
+        #[cfg(not(target_arch = "wasm32"))]
+        None => std::borrow::Cow::Owned(super::open::read_unchanged_raw_file(path?, file?)?),
+        #[cfg(target_arch = "wasm32")]
+        None => {
+            let _ = (path, file);
+            return None;
+        }
+    };
+    let stage = photocraft_io::raw::kept_raw_stage(&bytes).or_else(|| photocraft_io::raw::RawDecode::new(&bytes).ok().map(|decode| decode.raw_stage()))?;
+    Some(std::sync::Arc::new(stage))
 }
 
 /// While Ignore is on, the sidecar settings tile `index` was loaded with, when it was loaded from one (its settings
@@ -321,9 +423,17 @@ pub(super) fn take_workspace_items(app: &mut PhotocraftApp) {
     }
 }
 
-/// The thumbnail of `doc` developed with `settings` from its default develop at thumbnail
-/// size: the RGB develop, as the filter's preview runs it.
-fn synced_thumb(app: &PhotocraftApp, doc: &photocraft_doc::Document, base: &ThumbPixels, settings: &CameraRaw) -> Option<egui::ColorImage> {
+/// The thumbnail of `raw` developed with `settings` from its default develop at thumbnail
+/// size: the RGB develop, as the filter's preview runs it, with the raw-stage settings (Exposure, white balance,
+/// Shadows ...) applied under the camera's tone curve `stage` as the dialog's preview does.
+fn synced_thumb(
+    app: &PhotocraftApp,
+    raw: &RawOpen,
+    base: &ThumbPixels,
+    stage: Option<std::sync::Arc<photocraft_io::raw::RawStage>>,
+    settings: &CameraRaw,
+) -> Option<egui::ColorImage> {
+    let doc = raw_document(app, raw)?;
     let encoding_gamma = photocraft_engine::lens_cmds::encoding_gamma(doc);
     let full_w = (doc.bounds().width().max(1)) as usize;
     let float = doc.layers.iter().find_map(|l| l.surface()).is_some_and(|s| s.format().sample == photocraft_color::SampleType::F32);
@@ -332,7 +442,7 @@ fn synced_thumb(app: &PhotocraftApp, doc: &photocraft_doc::Document, base: &Thum
         base: ProxyBase {
             proxy: std::sync::Arc::new(px.clone()),
             selection: None,
-            raw_curve: None,
+            raw_curve: stage,
             float,
             size: (*w, *h),
             full_w,
@@ -405,7 +515,7 @@ fn auto_settings(app: &PhotocraftApp, raw: &RawOpen) -> Option<CameraRaw> {
 /// Open with raws in the filmstrip: the selected raws in the order of the filmstrip, so their tabs stand in it too; the
 /// shown one as the dialog has it, every other with its own settings. `selected` holds the selected filmstrip places and
 /// how many tiles the filmstrip has; a raw queued after the dialog opened has no tile and waits for the next dialog. The
-/// raws not selected close, as Cancel closes them, once a raw has opened; when none opens, every raw stays at
+/// unchanged companions close once a raw has opened; when none opens, every raw stays at
 /// its place in the filmstrip, so the dialog's tiles still name them. One reply for one raw, `{"opened": [...]}` for several. A
 /// raw leaves the filmstrip once it has opened or its background develop has started: one that
 /// fails stays or comes back there with its settings, so the dialog returns for it (or Cancel still
@@ -416,7 +526,14 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
     let (mut chosen, mut dropped) = (Vec::new(), Vec::new());
     for (at, held) in app.raw_shelf.iter().enumerate().take(tiles) {
         let id = held.raw.document;
-        if id == raw.document || places.contains(&at) { chosen.push(id) } else { dropped.push(id) }
+        if id == raw.document || places.contains(&at) {
+            chosen.push(id);
+        } else if pending_edits(held) {
+            // A later display failure could otherwise discard the companion's edits.
+            super::open::check_companion_preview(app, &held.raw).map_err(|error| format!("{}: {error}", held.raw.name))?;
+        } else {
+            dropped.push(id);
+        }
     }
     if !chosen.contains(&raw.document) {
         chosen.push(raw.document);
@@ -531,7 +648,14 @@ fn untag_document(app: &PhotocraftApp, (mut reply, id): (Value, Option<photocraf
     reply
 }
 
-/// Takes the raws `ids` off the filmstrip, as Cancel does: the ones Open was not asked to open.
+/// An excluded companion can carry changes even when it has never been shown.
+fn pending_edits(held: &HeldRaw) -> bool {
+    held.raw.trash
+        || shown_marks(&held.raw.marks) != shown_marks(&held.raw.read_marks)
+        || has_done_edits(&held.raw, held.kept.as_ref().map(|(current, original)| (current, original)))
+}
+
+/// Dismiss only the unchanged companions identified before admitting the selection.
 fn close_raws(app: &mut PhotocraftApp, ids: &[photocraft_doc::DocId]) {
     app.raw_shelf.retain(|h| !ids.contains(&h.raw.document));
 }

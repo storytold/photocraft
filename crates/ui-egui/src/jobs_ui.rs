@@ -57,12 +57,11 @@ pub struct OpenTab {
     pub order: Option<OpenOrder>,
 }
 
-/// A file's place in a set opened together (File › Open with several files, paths on the command
-/// line, the OS's "open these documents"): the set's tabs end up in its order whatever order the
-/// background opens finish in (#3248), small files first otherwise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A file's place in a set opened together. The tabs follow the set's order even if the files
+/// finish in a different order or wait for an Open SVG dialog (#3248, #8910).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OpenOrder {
-    /// The set, from [`begin_batch`].
+    /// The set, from [`begin_batch`] or [`begin_batch_at`].
     pub batch: u64,
     /// The file's position in the set.
     pub seq: usize,
@@ -269,6 +268,8 @@ pub struct SaveJob {
 pub struct JobsUi {
     /// Background opens, in tab order.
     pub opens: Vec<OpenTab>,
+    /// A profile prompt discarded the tab after apply but before its UI event.
+    pub(crate) cancelled_prompt_results: std::collections::HashSet<JobId>,
     /// Supplied RAW buffers kept until their background open jobs finish (#12415).
     pub(crate) open_bytes: std::collections::HashMap<JobId, Arc<Vec<u8>>>,
     /// Sets of files opened together that still have members opening (see [`OpenOrder`]).
@@ -317,6 +318,9 @@ pub struct JobsUi {
     /// Channel loads started in the Channels panel: they warn when nothing ends up more than half selected (#29168),
     /// if their document is still the one shown.
     pub(crate) panel_channel_loads: Vec<JobId>,
+    /// Background brush imports (`brush.presets.importAbr`) that started from a file drop: they report in the status
+    /// bar but leave the panels alone. Taken when the job ends, however it ends.
+    pub(crate) dropped_brush_imports: Vec<JobId>,
     /// Interactive Batch output folders awaiting the jobs that were given those destinations.
     pub(crate) batch_folder_jobs: Vec<(JobId, craft::ui::patterns::form_dialogs::FieldValue)>,
     /// Opened Files can pause for an error decision without creating a worker job.
@@ -386,6 +390,15 @@ fn show_unseen(app: &mut PhotocraftApp) {
         && crate::panels::history::current_key(app).as_ref() == Some(&key)
     {
         app.ui.history_reveal = Some(key);
+    }
+}
+
+impl JobsUi {
+    /// Forget that job `id` was a brush import started from a file drop; true when it was one.
+    pub(crate) fn take_dropped_brush_import(&mut self, id: JobId) -> bool {
+        let before = self.dropped_brush_imports.len();
+        self.dropped_brush_imports.retain(|job| *job != id);
+        self.dropped_brush_imports.len() < before
     }
 }
 
@@ -642,7 +655,8 @@ fn waiting_batches(app: &PhotocraftApp) -> Vec<u64> {
     let held = app.held_memory_prompts.iter().filter_map(|m| m.order.map(|o| o.batch)).chain(app.held_opens.iter().filter_map(|h| h.order.map(|o| o.batch)));
     let queued = app.jobs.pending_opens.iter().filter_map(|p| p.order.map(|o| o.batch));
     let opening = app.jobs.opens.iter().filter_map(|o| o.order.map(|o| o.batch));
-    held.chain(queued).chain(opening).collect()
+    // An SVG's size being read, or its dialog open, keeps its set too (#8910).
+    held.chain(queued).chain(opening).chain(crate::svg_open_ui::waiting_batches(app)).collect()
 }
 
 /// Whether a member of `batch` is a raw the open-time Camera Raw dialog still has: on its filmstrip, where it is no
@@ -669,11 +683,13 @@ pub(crate) fn end_batch(app: &mut PhotocraftApp) {
     }
 }
 
-/// The files still opening were cancelled: only the sets with raws that Camera Raw's open-time dialog has go on, for the
-/// places of those raws.
-pub(crate) fn cancel_batches(app: &mut PhotocraftApp) {
+/// Retain sets still waiting for an SVG size dialog as well as sets held by RAW Develop.
+pub(crate) fn keep_batches(app: &mut PhotocraftApp, keep: &[u64]) {
     let mut batches = std::mem::take(&mut app.jobs.batches);
     batches.retain_mut(|batch| {
+        if keep.contains(&batch.id) {
+            return true;
+        }
         batch.failures.clear();
         batch.raw_held |= batch_in_camera_raw(app, batch);
         batch.raw_held
@@ -1070,6 +1086,8 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if pressed(ctx) {
         settle_healing(app);
     }
+    // An SVG whose file changed under the Open SVG dialog is read again, once the dialog has refused its OK.
+    crate::svg_open_ui::remeasure(app);
     let ended = app.session.poll_jobs();
     // A finishing step's script event (Print) may have picked a preset: it applies to the tool active now, before
     // handling the events changes anything.
@@ -1341,15 +1359,75 @@ fn job_warnings(app: &mut PhotocraftApp, command: &str, result: &Value) {
     }
 }
 
+/// The discarded open owns only its handles and its unchanged raw admission.
+/// A document opened again with the same id has a different serial.
+fn discard_prompt_result(app: &mut PhotocraftApp, result: &Value) {
+    if let Some(handle) = result.get("sourceFile").and_then(Value::as_u64) {
+        let _ = app.session.take_source_file(handle);
+    }
+    if let Some(id) = result.get("pendingPreflight").and_then(Value::as_u64) {
+        let _ = app.session.cancel_pending_preflight(id);
+        return;
+    }
+    if let Some(handle) = result.get("held").and_then(Value::as_u64) {
+        if let Some((doc, _)) = app.session.take_held_open(handle)
+            && result.get("smartObject").and_then(Value::as_bool) == Some(true)
+        {
+            let _ = app.session.take_smart_origins(doc.id);
+        }
+        return;
+    }
+    let Some(id) = result.get("docId").and_then(Value::as_u64).map(DocId) else { return };
+    let Some(serial) = result.get("docSerial").and_then(Value::as_u64) else { return };
+    if app.session.document_serial(id) == Some(serial)
+        && let Some(revision) = result.get("rawRevision")
+        && let Some(index) = app.session.documents().iter().position(|st| st.doc.id == id && *revision == json!([st.revision, st.saved_revision]))
+    {
+        app.session.close(index);
+        app.sync_views();
+    }
+}
+
+/// Only the admitted opening may consume a delayed raw result. Other job types do not carry a serial.
+fn stale_open(app: &PhotocraftApp, value: &Value) -> bool {
+    let Some(serial) = value.get("docSerial") else { return false };
+    let current = value.get("docId").and_then(Value::as_u64).and_then(|id| app.session.document_serial(DocId(id)));
+    current.is_none() || serial.as_u64() != current
+}
+
+/// Resolve cancelled or retired Open targets before any job waiter sees the outcome.
+fn reconcile_open_result(app: &mut PhotocraftApp, e: &mut JobEvent) {
+    // A cancelled tab must not report success to a waiter, including Open as Smart Object.
+    if app.jobs.cancelled_prompt_results.remove(&e.id)
+        && let JobOutcome::Done(value) = &e.outcome
+    {
+        discard_prompt_result(app, value);
+        e.outcome = JobOutcome::Cancelled;
+        e.error = None;
+    } else if app.jobs.opens.iter().any(|tab| tab.job == e.id)
+        && let JobOutcome::Done(value) = &e.outcome
+        && stale_open(app, value)
+    {
+        if let Some(handle) = value.get("sourceFile").and_then(Value::as_u64) {
+            let _ = app.session.take_source_file(handle);
+        }
+        e.outcome = JobOutcome::Failed("the open job's document was closed".into());
+        e.error = None;
+    }
+}
+
 /// Handles one finished job: optional completion beep, waiting control replies, and the
 /// command-specific open, save, transform and recovery paths.
-fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
+fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, mut e: JobEvent) {
+    reconcile_open_result(app, &mut e);
     crate::adjust_preview::job_ended(app, e.id);
     let cancelled_batch = stopped_with_report(&e);
     end_batch_folder_job(app, ctx, &e);
     let loads = app.jobs.panel_channel_loads.len();
     app.jobs.panel_channel_loads.retain(|id| *id != e.id);
     let panel_channel_load = app.jobs.panel_channel_loads.len() < loads;
+    // Taken however the import ended; only a finished one decides below whether Brushes is shown.
+    let dropped_brush_import = app.jobs.take_dropped_brush_import(e.id);
     let copies = app.jobs.alerting_copies.len();
     app.jobs.alerting_copies.retain(|id| *id != e.id);
     let alerting_copy = app.jobs.alerting_copies.len() < copies;
@@ -1390,6 +1468,10 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     crate::liquify_ui::on_job_event(app, &e);
     healing_ended(app, &e);
     if ended_elsewhere(app, &e) {
+        return;
+    }
+    // An SVG's size, read before the Open SVG dialog (#8910).
+    if crate::svg_open_ui::on_measure_event(app, &e) {
         return;
     }
     if app.jobs.place.as_ref().is_some_and(|p| p.job == e.id)
@@ -1463,8 +1545,8 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             app.ui.status = imported.clone();
             app.ui.status_error = false;
             crate::notices::io_result_warnings(app, &v, &imported);
-            // The import's result is in the Brushes panel.
-            let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
+            // The import's result is in the Brushes panel (unless dropped onto the app).
+            let _ = (!dropped_brush_import).then(|| crate::panels::panel_docking::show_panel(app, "brushes", Some(true)));
         }
         JobOutcome::Done(ref result) if matches!(e.command.as_str(), "file.print" | "file.printOneCopy") => {
             app.sync_views();
@@ -1609,7 +1691,10 @@ fn finish_open_bytes(
     }
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    // The file the import decoded, read from its own handle: a raw's filmstrip thumbnail reads its stage only from it.
+    let file = v.get("sourceFile").and_then(Value::as_u64).and_then(|id| app.session.take_source_file(id));
     let held = |doc, read_only, question, policy_applied, smart_origins| crate::open_prompt::Held {
+        file: file.clone(),
         doc,
         read_only,
         damage_pending: v.get("damaged").and_then(Value::as_bool).unwrap_or(false),
@@ -1637,6 +1722,9 @@ fn finish_open_bytes(
     // poll_jobs applies all ready jobs before the shell handles their events. An earlier
     // handler may have moved or closed tabs, so the apply-time index is no longer authority.
     let document = v.get("docId").and_then(Value::as_u64).map(DocId).ok_or("the open job returned no document identity")?;
+    if stale_open(app, v) {
+        return Err("the open job's document was closed".into());
+    }
     let index = app.session.documents().iter().position(|st| st.doc.id == document).ok_or("the open job's document is missing")?;
     // An earlier file is waiting on its prompt: this document waits after it, in order.
     if crate::open_prompt::waiting(app) {
@@ -1657,7 +1745,7 @@ fn finish_open_bytes(
     {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
-    after_open(app, document, name, path, &warnings, bytes.as_ref())?;
+    after_open(app, document, name, path, &warnings, bytes.as_ref(), file)?;
     crate::camera_raw_ui::keep_place(app, document, slot, order);
     keep_last_active(app, order);
     Ok(())
@@ -1673,12 +1761,13 @@ pub(crate) fn after_open(
     path: Option<&str>,
     warnings: &[String],
     bytes: Option<&Arc<Vec<u8>>>,
+    file: Option<photocraft_io::FileIdentity>,
 ) -> Result<(), String> {
     let index = app.session.documents().iter().position(|st| st.doc.id == document).ok_or("the opened document is missing")?;
     let native_raw = app.session.document_mut(document).and_then(|st| st.opening_raw_source.take());
     let bytes = native_raw.as_ref().or(bytes);
     if crate::camera_raw_ui::wants_open_dialog(app, warnings) {
-        crate::camera_raw_ui::queue_open_dialog(app, document, name, path, bytes, warnings)?;
+        crate::camera_raw_ui::queue_open_dialog_with_file(app, document, name, path, bytes, file, warnings)?;
         let opened = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
         app.ui.status_error = false;
         // The dialog says how the raw was developed.

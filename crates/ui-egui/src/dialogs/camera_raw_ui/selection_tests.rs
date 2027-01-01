@@ -157,3 +157,72 @@ fn a_raw_the_dialog_does_not_show_waits_for_the_next_one() {
         assert_eq!(shown, Some(late), "{action}: the next dialog shows it");
     }
 }
+
+#[test]
+fn an_edited_unselected_raw_returns_after_a_successful_subset_open() {
+    for (field, change) in [
+        ("settings", json!({"contrast": 24.0})),
+        ("method", json!({"demosaic":"bilinear"})),
+        ("rating", json!({"rating": 3})),
+        ("label", json!({"label":"approved"})),
+        ("deletion", json!({"markedForDeletion":true})),
+    ] {
+        let (mut app, ctx) = three_raws();
+        let first = app.raw_shelf[0].raw.document;
+        let third = app.raw_shelf[2].raw.document;
+        ui(&mut app, &ctx, json!({"set": change}));
+        ui(&mut app, &ctx, json!({"set":{"show":2}}));
+        assert!(app.has_unsaved_work(), "{field}");
+        ui(&mut app, &ctx, json!({"commit":true}));
+        assert_eq!(app.session.documents().len(), 1, "{field}");
+        assert_eq!(app.session.documents()[0].doc.id, third);
+        assert_eq!(app.raw_shelf.len(), 1, "{field}: only the edited companion returns");
+        assert_eq!(app.raw_shelf[0].raw.document, first);
+        assert_eq!(app.raw.as_ref().and_then(|s| s.raw_open.as_ref()).unwrap().document, first);
+        assert!(app.has_unsaved_work(), "{field}");
+        let held = &app.raw_shelf[0].raw;
+        match field {
+            "settings" => assert_eq!(super::settings(&app).unwrap().contrast, 24.0),
+            "method" => assert_ne!(held.demosaic, held.developed_with),
+            "rating" => assert_eq!(held.marks.rating, 3),
+            "label" => assert!(held.marks.label.is_some()),
+            _ => assert!(held.trash),
+        }
+        ui(&mut app, &ctx, json!({"cancel":true}));
+        assert!(app.raw_shelf.is_empty() && app.raw.is_none());
+        assert_eq!(app.session.documents().len(), 1);
+        assert_eq!(app.session.documents()[0].doc.id, third);
+    }
+}
+
+#[test]
+fn an_oversized_edited_companion_does_not_fall_back_to_defaults() {
+    let (mut app, ctx) = three_raws();
+    let ids: Vec<_> = app.raw_shelf.iter().map(|h| h.raw.document).collect();
+    let set_width = |app: &mut PhotocraftApp, width| {
+        std::sync::Arc::make_mut(app.raw_shelf[1].raw.developed.as_mut().unwrap()).size.width = width;
+    };
+    let width = app.raw_shelf[1].raw.developed.as_ref().unwrap().size.width;
+    set_width(&mut app, 2_000_000);
+    ui(&mut app, &ctx, json!({"set":{"select":[1]}}));
+    ui(&mut app, &ctx, json!({"set":{"contrast":24}}));
+    assert_eq!(kept(&app, 1).unwrap().contrast, 24.0);
+    ui(&mut app, &ctx, json!({"set":{"select":[]}}));
+    let request = json!({"ui":{"commit":true}});
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &request).unwrap();
+    for _ in 0..3 {
+        super::take(&mut app, &ctx);
+    }
+    assert!(reply.unwrap_err().contains("too large"));
+    assert!(app.session.documents().is_empty());
+    assert_eq!(app.raw_shelf.iter().map(|h| h.raw.document).collect::<Vec<_>>(), ids);
+    assert!(app.raw.is_some() && app.has_unsaved_work());
+    assert_eq!(kept(&app, 1).unwrap().contrast, 24.0);
+    // Remove the synthetic preview fault. One Open admits the shown raw and the companion returns, still edited.
+    set_width(&mut app, width);
+    ui(&mut app, &ctx, json!({"commit":true}));
+    assert_eq!(app.session.documents().len(), 1);
+    assert_eq!(app.raw_shelf.len(), 1);
+    assert_eq!(app.raw_shelf[0].raw.document, ids[1]);
+    assert_eq!(super::settings(&app).unwrap().contrast, 24.0);
+}

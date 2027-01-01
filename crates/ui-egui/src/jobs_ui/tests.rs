@@ -1593,3 +1593,65 @@ fn a_kept_reveal_does_not_replace_one_a_command_filed() {
     crate::jobs_ui::tick(&mut app, &ctx);
     assert_eq!(app.pending_reveal.map(|(layer, _)| layer), Some(explicit));
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn admission13_cancel_after_apply_answers_only_cancelled_open_waiters_without_success() {
+    use photocraft_engine::jobs::{JobEvent, JobOutcome};
+    for command in [photocraft_engine::jobs::OPEN_JOB, "file.openAsSmartObject"] {
+        let mut app = identity_app();
+        let ctx = app.ctx().clone();
+        let id = JobId(9001);
+        let other = JobId(9002);
+        app.jobs.opens.push(super::OpenTab { job: id, name: "late.dng".into(), path: None, error_source: None, slot: None, order: None });
+        let cancelled = wait_for_job(&mut app, id);
+        let unrelated = wait_for_job(&mut app, other);
+        // Simulate already applied, with pending events. No file is opened.
+        crate::open_prompt::answer(&mut app, None).unwrap();
+        let event = |id, command: &str| JobEvent {
+            id,
+            command: command.into(),
+            label: "pending".into(),
+            document: None,
+            outcome: JobOutcome::Done(json!({"document": 0, "docId": 999, "docSerial": 999})),
+            error: None,
+        };
+        super::on_events(&mut app, &ctx, vec![event(id, command), event(other, "test.other")]);
+        let reply = cancelled.try_recv().unwrap();
+        assert_eq!(reply["ok"], false, "{command}: {reply}");
+        assert_eq!(reply["errorCode"], json!(photocraft_engine::error::AutomationErrorCode::Cancelled));
+        assert!(reply.get("result").is_none());
+        assert_eq!(unrelated.try_recv().unwrap()["ok"], true);
+        assert!(app.session.active().unwrap().is_dirty());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_reopened_raw_is_not_acknowledged_to_an_earlier_open_request() {
+    use photocraft_engine::jobs::{JobEvent, JobOutcome};
+    for command in [photocraft_engine::jobs::OPEN_JOB, "file.openAsSmartObject"] {
+        let mut app = identity_app();
+        let ctx = app.ctx().clone();
+        let control = IdentityControl::capture(&app);
+        let id = JobId(9010);
+        let doc = app.session.active().unwrap().doc.id;
+        let serial = app.session.document_serial(doc).unwrap().wrapping_add(1);
+        app.jobs.opens.push(super::OpenTab { job: id, name: "earlier.dng".into(), path: None, error_source: None, slot: None, order: None });
+        let reply = wait_for_job(&mut app, id);
+        let event = JobEvent {
+            id,
+            command: command.into(),
+            label: "Open".into(),
+            document: None,
+            outcome: JobOutcome::Done(json!({"document": 0, "docId": doc.0, "docSerial": serial, "warnings": [photocraft_io::raw::DEVELOPED_NOTE]})),
+            error: None,
+        };
+        super::on_events(&mut app, &ctx, vec![event]);
+        let answer = reply.try_recv().unwrap();
+        assert_eq!(answer["ok"], false, "{command}: {answer}");
+        assert!(answer.get("result").is_none());
+        assert!(app.jobs.opens.is_empty() && app.raw_shelf.is_empty());
+        control.assert_untouched(&app);
+    }
+}

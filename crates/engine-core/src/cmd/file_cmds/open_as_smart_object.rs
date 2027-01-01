@@ -227,7 +227,12 @@ fn apply(s: &mut Session, file: &str, origin: Option<&str>, Decoded { r, pixels,
     let id = s.documents().get(index).map(|st| st.doc.id.0);
     // Admission numbers the document again, so the reply reads the name it was admitted under.
     let name = s.documents().get(index).map_or(name, |st| st.doc.name.clone());
-    Ok(json!({"document": index, "docId": id, "name": name, "layer": layer_id.0, "warnings": warnings, "color": color, "smartObject": true}))
+    let mut result = json!({"document": index, "docId": id, "name": name, "layer": layer_id.0, "warnings": warnings, "color": color, "smartObject": true});
+    if raw && let Some(state) = s.documents().get(index) {
+        result["docSerial"] = json!(s.document_serial(state.doc.id));
+        result["rawRevision"] = json!([state.revision, state.saved_revision]);
+    }
+    Ok(result)
 }
 
 /// The name of a new document made from the file `base`: numbered after the highest untitled one

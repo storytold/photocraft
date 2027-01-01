@@ -757,6 +757,35 @@ fn shadows_of_a_raw_open_act_on_the_raw_data_and_the_preview_shows_it() {
     assert!(mean_red(&app) > before + 0.01, "{before} → {}", mean_red(&app));
 }
 
+/// #28599: a DNG without a tone curve gets a default one, and Exposure acts before it, in the preview as in Open.
+#[test]
+fn the_preview_of_exposure_on_a_dng_without_a_curve_is_what_open_gives() {
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let (w, h) = (48, 32);
+    let mut spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 30000));
+    spec.as_shot_neutral = Some([0.5, 1.0, 0.7]);
+    spec.tone_curve = None;
+    let dng = spec.build();
+    for exposure in [-1.0, 1.0] {
+        let (mut app, _) = raw_app();
+        let ctx = app.ctx().clone();
+        app.open_bytes("IMG_0004.dng", &dng).unwrap();
+        let raw = take_queued(&mut app).unwrap();
+        open_raw(&mut app, &ctx, raw).unwrap();
+        settle(&mut app);
+        let unchanged = processed(&app);
+        develop(&mut app, &ctx, json!({"ui": {"set": {"exposure": exposure}}}));
+        let preview = processed(&app);
+        let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+        assert_eq!(r["redeveloped"], true, "{r}");
+        let opened = pixels(&app);
+        let off = |px: &[[f32; 4]]| px.as_flattened().iter().zip(&opened).map(|(a, b)| (a - b).abs()).sum::<f32>() / opened.len() as f32;
+        assert_eq!(preview.len() * 4, opened.len());
+        assert!(off(&unchanged) > 0.03, "Exposure {exposure} changes the picture: {}", off(&unchanged));
+        assert!(off(&preview) < 0.004, "Exposure {exposure}: {} off", off(&preview));
+    }
+}
+
 #[test]
 fn clarity_texture_and_dehaze_of_a_raw_open_act_on_the_raw_data() {
     let (mut app, dng) = raw_app();
@@ -1180,6 +1209,7 @@ fn raws_dropped_between_tabs_keep_their_place_when_a_prompt_is_cancelled() {
             path: None,
             warnings: vec![],
             bytes: None,
+            file: None,
             slot: None,
             order: None,
             question: Some(json!({"missing": false, "working": "sRGB", "embedded": "Adobe RGB"})),
@@ -1304,7 +1334,7 @@ fn switching_filmstrip_raws_decodes_no_file_and_keeps_each_curve() {
     }
     assert_eq!(photocraft_io::raw::decodes_on_this_thread(), before, "no switch decodes a file");
     for (held, file) in app.raw_shelf.iter().zip(&files) {
-        assert_eq!(held.raw.curve.as_deref(), Some(&photocraft_io::raw::tone_curve(file)));
+        assert_eq!(held.raw.curve.as_deref().map(|stage| &stage.curve), Some(&photocraft_io::raw::tone_curve(file)));
     }
 }
 
@@ -2153,6 +2183,7 @@ fn a_pathless_raw_held_behind_a_prompt_keeps_bytes_when_the_camera_raw_preferenc
             path: None,
             warnings: Vec::new(),
             bytes: None,
+            file: None,
             slot: None,
             order: None,
             question: None,
@@ -2310,3 +2341,101 @@ mod raw_ratings_tests;
 
 #[path = "open_as_smart_object_raw_tests.rs"]
 mod open_as_smart_object_raw_tests;
+
+#[test]
+fn a_partial_open_at_the_job_limit_retains_the_unselected_edit_as_well() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    for i in 0..18 {
+        app.open_bytes(&format!("img{i:02}.dng"), &dng).unwrap();
+        app.raw_shelf[i].kept = Some((cr!(exposure: 0.5), CameraRaw::default()));
+    }
+    let unselected = app.raw_shelf[17].raw.document;
+    app.raw_shelf[17].kept = Some((cr!(contrast: 24.0), CameraRaw::default()));
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    app.background_jobs = true;
+    let choice: Vec<_> = (1..17).collect();
+    let request = json!({"ui": {"set": {"select": choice}, "commit": true}});
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &request).unwrap().unwrap();
+    assert_eq!(reply["opened"].as_array().unwrap().len(), 16);
+    assert_eq!(app.raw_redevelop.len(), 16);
+    assert_eq!(app.raw_shelf.len(), 2);
+    assert_eq!(app.raw_shelf[1].raw.document, unselected);
+    assert_eq!(app.raw_shelf[1].kept.as_ref().unwrap().0.contrast, 24.0);
+    for _ in 0..3000 {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        if app.raw_redevelop.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.raw_redevelop.is_empty());
+    assert_eq!(app.session.documents().len(), 16);
+    assert_eq!(app.raw_shelf.len(), 2);
+    assert_eq!(app.raw_shelf[1].raw.document, unselected);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cancelled_prompt_does_not_admit_or_report_a_late_raw_or_close_a_reopened_one() {
+    for (landed, reopen) in [(false, false), (true, false), (true, true)] {
+        let (mut app, dng) = raw_app();
+        let ctx = app.ctx().clone();
+        app.background_jobs = true;
+        app.open_bytes("owned.dng", &dng).unwrap();
+        let job = app.jobs.opens.first().unwrap().job;
+        let mut replacement = None;
+        if landed {
+            app.session.wait_job(job).unwrap();
+            let id = app.session.active().unwrap().doc.id;
+            if reopen {
+                let first = app.session.document_serial(id);
+                let old = app.session.close(0).unwrap().into_document();
+                let index = app.session.add_document((*old).clone(), Some("other.pcraft".into()));
+                assert_eq!(app.session.documents()[index].doc.id, id);
+                assert_ne!(first, app.session.document_serial(id));
+                replacement = Some((id, app.session.document_serial(id)));
+                app.sync_views();
+            }
+        }
+        let (request, reply) = crate::ControlRequest::new("engine.execute", json!({}));
+        let channel = app.control.get_or_insert_with(|| craft::automation::ControlChannel::new(std::sync::mpsc::channel().1));
+        channel.settle(request, crate::control::Reply::AfterJob(job.0), None, 0.0);
+        crate::open_prompt::answer(&mut app, None).unwrap();
+        crate::jobs_ui::tick(&mut app, &ctx);
+        assert!(app.jobs.opens.is_empty() && app.jobs.open_bytes.is_empty());
+        let reply = reply.try_recv().unwrap();
+        assert_eq!(reply["ok"], false, "a cancelled photograph was reported successful: {reply}");
+        assert_eq!(reply["errorCode"], json!(photocraft_engine::error::AutomationErrorCode::Cancelled));
+        assert!(reply.get("result").is_none());
+        assert!(app.raw_shelf.is_empty());
+        assert_eq!(app.session.documents().len(), usize::from(reopen));
+        if let Some((id, serial)) = replacement {
+            assert_eq!(app.session.document_serial(id), serial);
+            assert_eq!(app.session.active().unwrap().path.as_deref(), Some("other.pcraft"));
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cancelling_a_raw_prompt_preserves_a_later_saved_revision_of_the_same_admission() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    app.open_bytes("owned.dng", &dng).unwrap();
+    let job = app.jobs.opens.first().unwrap().job;
+    app.session.wait_job(job).unwrap();
+    let id = app.session.active().unwrap().doc.id;
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let state = app.session.active_mut().unwrap();
+    state.saved_revision = state.revision;
+    let revision = state.revision;
+    let history = state.history.past_len();
+    assert!(!state.is_dirty());
+    crate::open_prompt::answer(&mut app, None).unwrap();
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert!(app.jobs.opens.is_empty() && app.jobs.open_bytes.is_empty() && app.raw_shelf.is_empty());
+    let current = app.session.active().unwrap();
+    assert_eq!((current.doc.id, current.revision, current.history.past_len()), (id, revision, history));
+}
