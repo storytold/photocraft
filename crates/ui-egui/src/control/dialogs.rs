@@ -33,6 +33,7 @@ pub(crate) const KINDS: &[(&str, Opener)] = &[
         let label = photocraft_engine::commands::find(cmd).map(|c| c.label).unwrap_or(cmd);
         crate::dialogs::open_command_dialog(app, cmd, label)
     }),
+    ("justification", |app, _, _| crate::type_tool::justification_dialog::open(app)),
     ("hyphenation", |app, _, _| crate::type_tool::hyphenation_dialog::open(app)),
     ("newSnapshot", |app, _, _| crate::snapshot_dialog::open(app).ok_or_else(|| "no document is open".to_string())),
     ("newBrushPreset", |app, _, _| Ok(crate::brush_preset_dialog::open(app, None))),
@@ -288,6 +289,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::convert_profile_smart_alert::ConvertSmartAsk, &[("rasterize", "proceed"), ("dontRasterize", "alternate"), CANCEL]),
     prompt!(crate::dialogs::warp_grid_prompt::WarpGridAsk, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::warp_text_faux_bold_prompt::WarpFauxBold, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_filters_prompt::ConvertLayersFilters, &[("yes", "proceed"), ("no", "alternate")]),
     prompt!(crate::dialogs::convert_smart_filters_info::ConvertInfo, &[("ok", "proceed")]),
     prompt!(crate::dialogs::flatten_hidden_alert::FlattenHidden, &[("ok", "proceed"), CANCEL]),
@@ -296,7 +298,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::delete_layer_comp_prompt::DeleteComp, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::MenuDelete, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
-    prompt!(crate::dialogs::delete_character_styles_prompt::DeleteStyles, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
+    prompt!(crate::dialogs::delete_text_styles_prompt::DeleteStyles, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_prompt::RetainTransforms, &[("yes", "proceed"), ("no", "alternate"), CANCEL]),
     prompt!(crate::dialogs::type_styles_clash_prompt::StylesClash, &[("replace", "proceed"), ("skip", "alternate"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
@@ -359,6 +361,7 @@ pub(crate) fn map_request(app: &PhotocraftApp, id: DialogId, field: &str, value:
         let mapped = value.as_str().and_then(|v| row.values.iter().find(|(from, _)| *from == v)).map_or(value, |(_, to)| json!(to));
         return vec![(row.to.to_string(), mapped)];
     }
+    let value = if key.as_deref() == Some("layer.new.artboard") { crate::view_cmds::dialogs::new_artboard_size_write(field, value) } else { value };
     vec![(field.to_string(), hex_as_color(&current, field, value))]
 }
 
@@ -451,6 +454,10 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
         return Some(command);
     }
     let key = key_of(app, id)?;
+    // Open SVG's OK opens the file the dialog was opened for: it is judged as `file.open` of it.
+    if key == crate::dialogs::svg_open_ui::KEY {
+        return crate::dialogs::svg_open_ui::command(app);
+    }
     // Merge to HDR Pro's source dialog is no command, but its OK reads the files it lists (#14013): it is judged as
     // the merge it collects the sources for, with those files as `paths`.
     if key == crate::dialogs::hdr_sources_dialog::KEY {
@@ -469,6 +476,10 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     // Custom Grid Size is judged as the grid change its OK runs, with the columns and rows it gives.
     if crate::transform_tool::owns_custom_grid(&key) {
         return crate::transform_tool::custom_grid_command(fields_of(app, id));
+    }
+    // Justification is judged as the `type.setStyle` its OK runs, with the target it opened on and its values.
+    if crate::type_tool::justification_dialog::owns(&key) {
+        return crate::type_tool::justification_dialog::command(app, id);
     }
     // Character Style Options is judged as the style change its OK runs.
     if let Some(command) = crate::type_panels_ui::options_dialog::command(app, id) {
@@ -698,6 +709,19 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     {
         return err(refusal);
     }
+    // Yes on a Delete Styles question deletes only the styles it asked about: styles renamed or made again since leave
+    // the question open with the refusal as the reply, and nothing is kept of a ticked "Don't show again".
+    if !answers_cancel(app, id)
+        && let Some(refusal) = crate::dialogs::delete_text_styles_prompt::refusal(app, id)
+    {
+        return err(refusal);
+    }
+    // ... and the delete command it runs is judged as when sent directly, so a denied deletion is the reply's error too.
+    if !answers_cancel(app, id)
+        && let Err(error) = crate::dialogs::delete_text_styles_prompt::authorize(app, id)
+    {
+        return super::control_error(error);
+    }
     // Preferences writes its changes as Apply does before it closes, so a change the engine refuses is the reply's error
     // and the window stays open with it, instead of an OK that saved nothing (#26500). A window with a dialog open over
     // it cannot close, so it writes nothing either.
@@ -716,6 +740,9 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     // Load Default Type Styles asks about one kind after the other, then loads: the reply names the next question or gives
     // the load's refusal.
     let asks_styles = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::type_styles_clash_prompt::StylesClash>(app) == Some(id);
+    // Justification's OK runs `type.setStyle` after the dialog closed: an error of the engine that the dialog's checks
+    // could not foresee (a value it rejects) is the reply's error, as for the styles question.
+    let reports = asks_styles || key_of(app, id).is_some_and(|key| crate::type_tool::justification_dialog::owns(&key));
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && answers_cancel(app, id);
     // Yes on the replace or the delete question was judged above (`command_of`), so its answer is not judged again as
     // synthetic input.
@@ -737,7 +764,7 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
             crate::dialogs::confirm(app, ctx, id).map_err(photocraft_engine::EngineError::Other)?;
             return Ok(crate::dialogs::mode_change_vibrance::open_question(app).map_or(Value::Null, crate::menus::dialog_reply));
         }
-        if asks_styles {
+        if reports {
             app.ui.status_error = false;
         }
         let from_input = app.automation_input;
@@ -748,7 +775,7 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         if let Some(outcome) = crate::dialogs::convert_profile_smart_alert::reply(app, asking) {
             return outcome.map_err(photocraft_engine::EngineError::Other);
         }
-        if asks_styles && app.ui.status_error {
+        if reports && app.ui.status_error {
             return Err(photocraft_engine::EngineError::Other(app.ui.status.clone()));
         }
         let opened = if asks_styles {

@@ -118,7 +118,7 @@ fn canvas(tool: Tool, build_up: bool) -> H {
     app.ui.tool = tool;
     crate::paint_mouse::sync_tool_brush(&mut app);
     app.run("tools.setBrush", json!({"brush": {"size": 40.0, "hardness": 1.0, "buildUp": build_up}})).unwrap();
-    app.ui.tool_options.exposure = 50.0;
+    app.ui.tool_options.dodge.exposure = 50.0;
     app.sync_views();
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 600.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {

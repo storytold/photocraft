@@ -146,7 +146,32 @@ fn returning_to_data_sets_resets_the_order_but_keeps_the_selected_variable() {
     h.state_mut().set_json_field(&ctx, "page", json!("dataSets")).unwrap();
     h.run_steps(3);
     sorted(&h, "Name", Ascending, ["Badge", "Photo", "Title"]);
-    assert_eq!(h.state().table.selected.as_deref(), Some("Title"));
+    assert_eq!(h.state().table.selected, Some(0));
+}
+
+#[test]
+fn reset_from_define_restores_data_sets_in_name_order() {
+    let mut h = harness(true);
+    click_header(&mut h, "Layer");
+    sorted(&h, "Layer", SortDirection::Ascending, ["Photo", "Title", "Badge"]);
+
+    h.get_by_role_and_label(Role::Tab, "Define").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::ColumnHeader, "Layer").is_none());
+
+    h.event(Event::ModifiersChanged(Modifiers::ALT));
+    h.run_steps(2);
+    let reset = h.get_by_role_and_label(Role::Button, "Reset").rect().center();
+    h.event(Event::PointerMoved(reset));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: reset, button: PointerButton::Primary, pressed, modifiers: Modifiers::ALT });
+        h.run_steps(1);
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(3);
+
+    sorted(&h, "Name", SortDirection::Ascending, ["Badge", "Photo", "Title"]);
 }
 
 fn edit_title(h: &mut PageHarness) {
@@ -184,6 +209,70 @@ fn enter_without_blur_keeps_the_summary_and_value_order_frozen() {
 }
 
 #[test]
+fn table_updates_the_first_saved_value_and_fills_missing_names_once() {
+    let mut h = page();
+    let ctx = h.ctx.clone();
+    let mut sets = h.state().state.data_sets.clone();
+    let mut duplicate_title = sets[0].values[1].clone();
+    duplicate_title.value = Cell::Text("Later entry".into());
+    sets[0].values.push(duplicate_title.clone());
+    sets[1].values.truncate(1);
+    h.state_mut().set_json_field(&ctx, "dataSets", json!(sets)).unwrap();
+    h.run_steps(2);
+
+    let second = &h.state().state.data_sets[1].values;
+    assert_eq!(second.iter().map(|v| v.variable.as_str()).collect::<Vec<_>>(), ["Title", "Badge", "Photo"]);
+    assert_eq!(second[0].value, Cell::Text("Beta".into()));
+    assert_eq!(second[1].value, Cell::Flag(true));
+    assert_eq!(second[2].value, Cell::Text(String::new()));
+
+    edit_title(&mut h);
+    let first = &h.state().state.data_sets[0].values;
+    assert_eq!(first.iter().map(|v| v.variable.as_str()).collect::<Vec<_>>(), ["Photo", "Title", "Badge", "Title"]);
+    assert_eq!(first[1].value, Cell::Text("Zulu".into()));
+    assert_eq!(first[3], duplicate_title);
+
+    let mut defs = h.state().state.defs.clone();
+    let mut new = defs[2].clone();
+    new.name = "Other Photo".into();
+    defs.extend([new.clone(), new]);
+    h.state_mut().set_json_field(&ctx, "defs", json!(defs)).unwrap();
+    h.run_steps(2);
+    for set in &h.state().state.data_sets {
+        let added: Vec<_> = set.values.iter().filter(|cell| cell.variable == "Other Photo").collect();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].value, Cell::Text(String::new()));
+    }
+}
+
+#[test]
+fn setting_the_current_data_set_does_not_commit_a_focused_value() {
+    let mut h = page();
+    click_header(&mut h, "Value");
+    edit_title(&mut h);
+
+    let ctx = h.ctx.clone();
+    h.state_mut().set_json_field(&ctx, "cur", json!(0)).unwrap();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Title").is_focused());
+    assert!(has_cell(&h, "Alpha") && !has_cell(&h, "Zulu"));
+    sorted(&h, "Value", SortDirection::Ascending, ["Title", "Photo", "Badge"]);
+
+    h.get_by_role_and_label(Role::TextInput, "Name").click();
+    h.run_steps(3);
+    assert!(has_cell(&h, "Zulu") && !has_cell(&h, "Alpha"));
+    sorted(&h, "Value", SortDirection::Ascending, ["Photo", "Badge", "Title"]);
+    h.get_by_role_and_label(Role::TextInput, "Title").click();
+    h.run_steps(2);
+    assert_eq!(h.state().table.editing.as_deref(), Some("Zulu"));
+    h.state_mut().set_json_field(&ctx, "cur", json!(1)).unwrap();
+    assert!(h.state().table.editing.is_none(), "a real switch discards the previous set's snapshot");
+    h.run_steps(3);
+    sorted(&h, "Value", SortDirection::Ascending, ["Photo", "Title", "Badge"]);
+    assert!(has_cell(&h, "Beta") && !has_cell(&h, "Zulu"));
+}
+
+#[test]
 fn leaving_the_editor_refreshes_the_summary_without_changing_the_selected_row() {
     let mut h = page();
     edit_title(&mut h);
@@ -213,12 +302,48 @@ fn removing_an_earlier_definition_keeps_the_surviving_variable_selected() {
     click_header(&mut h, "Name"); // Badge stays selected but is no longer the default first row.
     assert_eq!(h.get_by_role_and_label(Role::ListItem, "Badge, Visibility").accesskit_node().is_selected(), Some(true));
     // The same removal as on Define: Photo now occupies Badge's old index.
-    h.state_mut().state.defs.remove(0);
+    let dialog = h.state_mut();
+    dialog.table.remove_definition(&mut dialog.state.defs, 0);
     h.run_steps(3);
     assert_eq!(h.get_by_role_and_label(Role::ListItem, "Badge, Visibility").accesskit_node().is_selected(), Some(true));
     h.get_by_role_and_label(Role::CheckBox, "Visible").click();
     h.run_steps(3);
     assert_eq!(h.state().state.data_sets[0].values[2].value, Cell::Flag(true));
+}
+
+#[test]
+fn a_rename_and_duplicate_names_keep_the_exact_definition_selected() {
+    let mut h = harness(true);
+    h.get_by_role_and_label(Role::Tab, "Define").click();
+    h.run_steps(3);
+    // Rename Badge to an existing name. The first row in name order is now Photo, not Title.
+    h.state_mut().state.defs[1].name = "Title".into();
+    h.get_by_role_and_label(Role::Tab, "Data Sets").click();
+    h.run_steps(3);
+    let badge = h.get_by_role_and_label(Role::ListItem, "Title, Visibility");
+    assert_eq!(badge.accesskit_node().is_selected(), Some(true));
+    click_header(&mut h, "Layer");
+    assert_eq!(h.get_by_role_and_label(Role::ListItem, "Title, Visibility").accesskit_node().is_selected(), Some(true));
+    assert_eq!(h.state().state.data_sets[0].values[2].variable, "Badge");
+
+    // A wholesale replacement can reuse the index for a different definition.
+    let mut defs = h.state().state.defs.clone();
+    defs.swap(1, 2);
+    h.state_mut().set_json_field(&egui::Context::default(), "defs", json!(defs)).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().table.selected, Some(1)); // Photo, first by layer.
+    assert_eq!(h.get_by_role_and_label(Role::ListItem, "Photo, Pixel Replacement").accesskit_node().is_selected(), Some(true));
+}
+
+#[test]
+fn deleting_the_selected_definition_falls_back_to_the_first_displayed_row() {
+    let mut h = page();
+    click_header(&mut h, "Name");
+    let dialog = h.state_mut();
+    dialog.table.remove_definition(&mut dialog.state.defs, 1);
+    h.run_steps(3);
+    // Photo inherited the removed index, but Title comes first in descending order.
+    assert_eq!(h.get_by_role_and_label(Role::ListItem, "Title, Text Replacement").accesskit_node().is_selected(), Some(true));
 }
 
 #[test]

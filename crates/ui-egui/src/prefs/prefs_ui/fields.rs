@@ -249,6 +249,7 @@ const FILE_HANDLING_KEY_ORDER: &[&str] = &[
     "ignoreExifProfileTag",
     "ignoreRotationMetadata",
     "askBeforeSavingLayeredTiff",
+    "disablePsdCompression",
     "maximizePsdCompatibility",
     "recentFileCount",
     "lowercaseExtension",
@@ -1002,6 +1003,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
     row(rules, "ignoreExifProfileTag", &|r| r.label("Ignore EXIF Profile Tag").group(COMPATIBILITY));
     row(rules, "ignoreRotationMetadata", &|r| r.label("Ignore Rotation Metadata").group(COMPATIBILITY));
     row(rules, "askBeforeSavingLayeredTiff", &|r| r.label("Ask Before Saving Layered TIFF Files").group(COMPATIBILITY));
+    row(rules, "disablePsdCompression", &|r| r.group(COMPATIBILITY));
     row(rules, "maximizePsdCompatibility", &|r| {
         r.label("Maximize PSD and PSB File Compatibility").choices(&[("never", "Never"), ("always", "Always"), ("ask", "Ask")]).group(COMPATIBILITY)
     });
@@ -1298,6 +1300,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "darkTheme" => "Dark Theme",
         "lightTheme" => "Light Theme",
         "automaticallyCheckUpdates" => "Automatically Check for Updates",
+        "disablePsdCompression" => "Disable Compression of PSD and PSB Files",
         "createNewLayerWhenBrushing" => "Create new layer when brushing",
         // Export › Quick Export Color Space, as the reference application writes it (#13783).
         "convertToSrgb" => "Convert to sRGB",
@@ -1360,6 +1363,8 @@ pub(super) fn choice_label(v: &str) -> String {
         "hueWheelLarge" => "Hue Wheel (Large)".into(),
         "winTab" => "WinTab".into(),
         "exr" => "EXR".into(),
+        // Edit Log Items entry, in title case (#25939).
+        "sessionsOnly" => "Sessions Only".into(),
         // Export › Quick Export Format, as the reference application lists them (#13783).
         "png" => "PNG".into(),
         "jpg" => "JPG".into(),
