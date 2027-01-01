@@ -583,6 +583,10 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     if id == "filter.render.flame"
         && let Some(why) = app.session.disabled_reason_with(id, &app.with_mask_target(id, params.clone()))
     {
+        // Spelled out as a literal, like Tree's below, so the i18n coverage tool lists it for translators.
+        if why == "Flame isn't available on a Smart Object." {
+            return Some(tl!("Flame isn't available on a Smart Object.").into());
+        }
         return Some(tl!(&why).to_owned());
     }
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
