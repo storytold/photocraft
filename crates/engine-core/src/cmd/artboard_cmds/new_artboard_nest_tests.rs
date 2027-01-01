@@ -145,6 +145,33 @@ fn a_background_with_pixels_kept_outside_the_canvas_stays_a_pixel_layer() {
     assert_eq!(px.rgba(830, 20), [0.0, 0.0, 1.0, 1.0]);
 }
 
+/// The same through the commands: a crop that keeps the cropped pixels shows only white, and the
+/// Background made again by both locks still holds the coloured pixels the crop hid.
+#[test]
+fn a_cropped_background_keeps_the_pixels_the_crop_hid() {
+    let mut s = session();
+    s.edit("Paint", |doc, _| {
+        let fmt = doc.pixel_format();
+        doc.background_mut()
+            .unwrap()
+            .surface_mut()
+            .unwrap()
+            .fill_rect(Rect::new(600, 400, 700, 500), &photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 1.0, 1.0]));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.crop", json!({"x": 0, "y": 0, "width": 400, "height": 300, "deleteCroppedPixels": false})).unwrap();
+    let bottom = doc(&s).layers[0].id;
+    s.execute("layer.select", json!({"layer": bottom.0})).unwrap();
+    s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
+    assert_eq!(doc(&s).background().map(|l| l.id), Some(bottom), "the bottom raster is the Background again");
+    let r = new_board(&mut s, "B", [0, 0, 400, 300]);
+    let layer_0 = board(&s, &r).children().unwrap().first().unwrap();
+    assert_eq!(layer_0.name, "Layer 0");
+    let px = layer_0.surface().expect("a pixel layer, not a fill that drops the hidden pixels");
+    assert_eq!(px.rgba(650, 450), [0.0, 0.0, 1.0, 1.0]);
+}
+
 #[test]
 fn a_background_with_varied_pixels_becomes_a_pixel_layer_with_its_pixels() {
     let mut s = session();

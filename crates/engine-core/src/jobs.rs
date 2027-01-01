@@ -2432,6 +2432,11 @@ impl Session {
                         }
                     }
                 }));
+                // A New Artboard that nests layers and placed itself journals the place it took.
+                let mut params = params;
+                if id == "layer.new.artboard" {
+                    crate::artboard_cmds::journal_resolved_rect(&mut params, &v);
+                }
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     self.after_command(id, params, spec.journal, automation, Some(nested_from), pre_selected.as_deref(), &record_before)
                 }));

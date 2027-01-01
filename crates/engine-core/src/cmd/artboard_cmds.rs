@@ -559,6 +559,22 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
 }
 
+/// The params `layer.new.artboard` journals when the caller asked for nesting without saying where
+/// the board goes (the New Artboard dialog sends a size only): the `rect` the command resolved,
+/// which is its result's, in place of `x`, `y`, `width` and `height`. The step then says where the
+/// board went, as the fixed rectangle of a saved action needs (#25788). A call that names its
+/// `rect` or all four numbers, or that doesn't nest, journals as it ran.
+pub(crate) fn journal_resolved_rect(params: &mut Value, result: &Value) {
+    let given = |key: &str| params.get(key).is_some_and(|v| !v.is_null());
+    let placed = given("rect") || ["x", "y", "width", "height"].iter().all(|key| given(key));
+    let (Some(rect), true) = (result.get("rect").filter(|r| r.is_array()), params.get("nestLayers") == Some(&json!(true)) && !placed) else { return };
+    let Some(object) = params.as_object_mut() else { return };
+    for key in ["x", "y", "width", "height"] {
+        object.remove(key);
+    }
+    object.insert("rect".into(), rect.clone());
+}
+
 /// New Artboard's OK (#25788): moves into `board` every visible top-level layer or group that is
 /// not fully locked and not an artboard and whose bounds meet `rect` (a group whole, its children
 /// outside the rect too), in their order, with the empty pixel layers at the bottom of the board.

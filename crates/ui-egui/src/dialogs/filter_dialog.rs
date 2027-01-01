@@ -598,6 +598,7 @@ const PATTERN_LAYER_PROPERTIES: [&str; 5] = ["name", "labelColor", "mode", "opac
 /// background still makes that artboard. A Convert to Frame step can name the layer it converts. Equalize's editor asks
 /// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381). An imported Flame
 /// step hides the recorded descriptor it is saved back from. A Pattern Fill step keeps the layer properties it recorded.
+/// A New Artboard step keeps its `nestLayers`, which its form has no row for (#25788).
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
     if command == crate::equalize_ui::COMMAND {
         return ["layer", "target"]
@@ -607,6 +608,7 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
     }
     let hidden: &[&str] = match command {
         "layer.new.artboardFromLayers" => &["background", "color"],
+        "layer.new.artboard" => &["nestLayers"],
         "layer.frame.convert" => &["layer"],
         "filter.render.flame" => &[photocraft_engine::atn_cmds::FLAME_SOURCE],
         PATTERN_FILL_CREATE => &PATTERN_LAYER_PROPERTIES,
@@ -2679,7 +2681,6 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if command == super::auto_align_ui::COMMAND {
         super::auto_align_ui::command_params(&mut map, fields);
     }
-    nest_under_new_artboard(command, &mut map);
     adapt_calculations_sources(command, &mut map);
     // After dialog keys have been reshaped into command keys (Image Processor's jpeg/width
     // becomes jpeg.width, and so on). Doing this earlier dropped those rows.
@@ -2703,9 +2704,14 @@ fn adapt_save_selection(command: &str, map: &mut Map<String, Value>) {
     }
 }
 
-/// New Artboard's OK moves the layers the board meets into it (#25788); direct calls keep an empty board.
-fn nest_under_new_artboard(command: &str, map: &mut Map<String, Value>) {
-    if command == "layer.new.artboard" {
+/// Layer > New > Artboard's OK moves the layers the board meets into it (#25788); direct calls keep an
+/// empty board. Only that dialog's own answer says it: an editor of a recorded step (a paused action or
+/// Record Again) keeps the `nestLayers` the step has, and a step without it makes an empty board.
+fn nest_under_new_artboard(command: &str, own_dialog: bool, params: &mut Value) {
+    if command == "layer.new.artboard"
+        && own_dialog
+        && let Some(map) = params.as_object_mut()
+    {
         map.insert("nestLayers".into(), json!(true));
     }
 }
@@ -3148,6 +3154,7 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
         result.fields.set(MATCH_COLOR_TARGET_SELECTED, target_selected);
     }
     let mut params = without_unchanged_frame_size(app, command, command_params(command, &result.fields));
+    nest_under_new_artboard(command, token.is_none(), &mut params);
     let captured = crate::dialogs::params::captured(app, command);
     crate::menus::drop_unchanged_frame_size(command, &captured, &mut params);
     let params = with_exr_parts_source(app, command, params);
