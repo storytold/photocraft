@@ -878,7 +878,7 @@ mod tests {
         s
     }
 
-    fn panel_histograms(s: &photocraft_engine::Session) -> Histograms {
+    fn editor_histograms(s: &photocraft_engine::Session) -> Histograms {
         compute_histograms(&s.active().unwrap().doc, IMAGE, ToneSpace::Rgb, HistScope::Selection)
     }
 
@@ -894,7 +894,7 @@ mod tests {
     fn split_image_histogram_counts_only_black_and_white() {
         for (w, h, split) in [(1000, 1000, 334), (1000, 1000, 500), (1000, 600, 1), (777, 333, 389), (2000, 50, 1999), (64, 64, 32)] {
             let s = split_doc(w, h, split, None);
-            let hist = panel_histograms(&s);
+            let hist = editor_histograms(&s);
             assert_eq!(hist.level, 1, "{w}x{h}: every pixel is counted");
             assert_eq!(hist.pixel_count, u64::from(w) * u64::from(h), "{w}x{h}: Pixels counts the whole canvas");
             for c in 0..4 {
@@ -904,7 +904,7 @@ mod tests {
                 assert_eq!(u64::from(hist[c][255]), u64::from(w - split) * u64::from(h), "{w}x{h} split {split}: white pixels");
             }
         }
-        let half = panel_histograms(&split_doc(1000, 1000, 500, None));
+        let half = editor_histograms(&split_doc(1000, 1000, 500, None));
         assert!((mean(&half[0]) - 127.5).abs() < 1e-9, "a 50/50 split has mean 127.5, got {}", mean(&half[0]));
     }
 
@@ -914,7 +914,7 @@ mod tests {
         for bits in [16, 32] {
             let s = split_doc(1000, 400, 334, Some(bits));
             assert_eq!(s.active().unwrap().doc.depth.bits(), bits, "the document is {bits}-bit");
-            let hist = panel_histograms(&s);
+            let hist = editor_histograms(&s);
             for c in 0..4 {
                 let stray: Vec<(usize, u32)> = hist[c].iter().copied().enumerate().filter(|&(i, v)| v > 0 && i != 0 && i != 255).collect();
                 assert!(stray.is_empty(), "{bits}-bit channel {c}: invented values {stray:?}");
@@ -926,8 +926,9 @@ mod tests {
 
     /// Above the exact-count size a nearest-neighbour proxy stands in (cache level > 1): it is
     /// smaller, yet still only holds black and white. It stands in whenever no selection mask is
-    /// sampled — the editors always, the panel while nothing is selected — and a
-    /// selection-masked count stays exact (level 1).
+    /// sampled, and a selection-masked count stays exact (level 1). This counts through the
+    /// editors' sampling; the Histogram panel's own power-of-two sampling is covered by
+    /// `panel_proxy_of_a_split_image_counts_only_black_and_white`.
     #[test]
     fn large_split_image_counts_a_nearest_proxy_without_inventing_greys() {
         let s = split_doc(6000, 3000, 2001, None);
