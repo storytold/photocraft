@@ -2415,7 +2415,11 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     if library_shape {
         opening.set("shape", rows::LIBRARY_SHAPE);
     }
-    crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
+    // A stored filter without a space keeps the canvas, as the engine renders it. A recorded step (no target) that names
+    // none opens as the ordinary dialog does, without `pinSpace`, so the engine picks the space of the layer it lands on.
+    if !target.is_null() || recorded.contains_key(photocraft_engine::smart_cmds::PIN_SPACE) {
+        crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
+    }
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), true);
     // PLAN: assumed `open_param_unsaved`, as in `open_with_spec`.
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))

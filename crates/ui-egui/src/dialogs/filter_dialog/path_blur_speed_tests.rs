@@ -131,3 +131,18 @@ fn a_reduced_preview_of_a_new_call_without_speed_uses_fifty_percent() {
     };
     assert!(picture(listed(json!({})), 2) == picture(listed(json!({"speedPercent": 50})), 2));
 }
+
+/// A recorded step opens as the ordinary dialog does, without `pinSpace`: the engine stamps the Smart Object's space when
+/// the step lands on one, so confirming the editor does not pin the paths to the canvas. A stored filter and a record
+/// that names a space keep theirs.
+#[test]
+fn a_recorded_step_opens_without_a_pin_space() {
+    for step in [json!({}), json!({"speed": 120}), json!({"speedPercent": 200, "taper": 10})] {
+        let mut app = app();
+        let id = crate::panels::actions::runner::open_recorded_editor(&mut app, PATH_BLUR, &step).unwrap();
+        assert!(sent(&mut app, id).get("pinSpace").is_none(), "{step}");
+    }
+    let mut app = app();
+    let id = super::open_smart_edit(&mut app, PATH_BLUR, &object(json!({"pinSpace": "object"})), Value::Null).unwrap();
+    assert_eq!(sent(&mut app, id)["pinSpace"], "object");
+}
