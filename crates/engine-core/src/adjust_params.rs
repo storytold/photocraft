@@ -1763,8 +1763,17 @@ fn curves_end_point_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [
                     // level, leave the channels unchanged.
                     type Candidate = (Option<f32>, Vec<CurvePoint>, f32);
                     let step = 1.0 / 255.0 / CURVE_COORDINATE_PRECISION;
-                    let output_at =
-                        |curve: &[CurvePoint], x: f32| photocraft_compose::adjust::curve_samples::<256>(curve).get(eight_bit_index(x)).copied().unwrap_or(0.0);
+                    // A whole-level sample reads the 256-level table an 8-bit document renders with. A
+                    // fractional sample (16-bit or float documents) reads the interpolated 4096-entry
+                    // table those documents render with, so it is not rounded to a level.
+                    let output_at = |curve: &[CurvePoint], x: f32| {
+                        let level = x.clamp(0.0, 1.0) * 255.0;
+                        if (level - level.round()).abs() < 1e-3 {
+                            photocraft_compose::adjust::curve_samples::<256>(curve).get(eight_bit_index(x)).copied().unwrap_or(0.0)
+                        } else {
+                            lut_at(&photocraft_compose::adjust::curve_lut(curve), x)
+                        }
+                    };
                     let candidates: [Vec<Candidate>; 3] = std::array::from_fn(|i| {
                         let unchanged = || (None, per_channel[i].clone(), output_at(&per_channel[i], sample[i]));
                         let (b, w) = bounds[i];
@@ -1781,7 +1790,14 @@ fn curves_end_point_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [
                         let mut placed: Vec<Candidate> = (-8i32..=8)
                             .filter_map(|k| {
                                 let mut candidate = per_channel[i].clone();
-                                let mid = try_insert_gray_midpoint(&mut candidate, serialized_curve_level(grid + k as f32 * step) / 255.0)?;
+                                let level = serialized_curve_level(grid + k as f32 * step);
+                                // Keep the one-level margin to both end points; allow the rounding
+                                // of the grid itself.
+                                let slack = 0.5 / CURVE_COORDINATE_PRECISION + 1e-4;
+                                if level < lo * 255.0 - slack || level > hi * 255.0 + slack {
+                                    return None;
+                                }
+                                let mid = try_insert_gray_midpoint(&mut candidate, level / 255.0)?;
                                 let output = output_at(&candidate, sample[i]);
                                 Some((Some(mid), candidate, output))
                             })

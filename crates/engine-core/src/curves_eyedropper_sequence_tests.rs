@@ -413,3 +413,43 @@ fn gray_pick_on_narrow_channels_keeps_the_sample_neutral_after_serialization() {
     let spread = outs[0].max(outs[1]).max(outs[2]) - outs[0].min(outs[1]).min(outs[2]);
     assert!(spread <= 1.0, "saved curves must map the gray sample within one level, got {outs:?}");
 }
+
+#[test]
+fn gray_pick_midpoints_keep_a_level_from_end_points_on_a_very_narrow_channel() {
+    // Red's valid range for a midpoint is 0.04 level wide; the nearby grid options must not reach
+    // past it and leave less than a level to an end point.
+    let base = json!({
+        "red": [[128, 0], [130.04, 255]],
+        "green": [[0, 0], [255, 255]],
+        "blue": [[16, 0], [255, 255]]
+    });
+    let gray = curves_eyedropper(&base, CurvesEyedropper::NeutralGray, [129.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    for curve in curve_channels(&gray) {
+        if let [first, mid, last] = curve.as_slice() {
+            assert!((mid.input - first.input) * 255.0 >= 1.0 - 0.006, "midpoint too close to the black end: {curve:?}");
+            assert!((last.input - mid.input) * 255.0 >= 1.0 - 0.006, "midpoint too close to the white end: {curve:?}");
+        }
+    }
+}
+
+#[test]
+fn gray_pick_on_a_fractional_sample_is_judged_at_the_sample_not_a_rounded_level() {
+    // A 16-bit sample near level 80.249 renders through the interpolated table, not level 80.
+    let base = json!({
+        "red": [[16, 0], [255, 255]],
+        "green": [[48, 0], [255, 255]],
+        "blue": [[80, 0], [255, 255]]
+    });
+    let value = 20624.0 / 65535.0;
+    let gray = curves_eyedropper(&base, CurvesEyedropper::NeutralGray, [value; 3], ColorMode::Rgb).unwrap();
+    let saved = from_params("curves", &to_params(&gray), None, ColorMode::Rgb).unwrap();
+    let outs = std::array::from_fn::<f32, 3, _>(|c| {
+        let curve = &curve_channels(&saved)[c];
+        let lut = photocraft_compose::adjust::curve_lut(curve);
+        let f = value * (lut.len() - 1) as f32;
+        let i = f.floor() as usize;
+        (lut[i] + (lut[(i + 1).min(lut.len() - 1)] - lut[i]) * (f - i as f32)) * 255.0
+    });
+    let spread = outs[0].max(outs[1]).max(outs[2]) - outs[0].min(outs[1]).min(outs[2]);
+    assert!(spread <= 1.0, "the rendered sample must be neutral within one level, got {outs:?}");
+}
