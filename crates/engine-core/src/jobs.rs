@@ -1554,6 +1554,8 @@ impl Session {
         opts.keep_raw = confirm_damage && self.prefs().raw_defaults.open_in_camera_raw;
         opts.psd_high_memory_approved = approve_high_memory;
         opts.psd_approved_estimate = approved_estimate;
+        opts.svg_scale = self.svg_open_scale.unwrap_or(1.0);
+        let expected_fingerprint = expected_fingerprint.or_else(|| self.svg_open_source.take());
         let test_memory_scope = photocraft_io::memory::TestMemoryScope::capture();
         enum WorkResult {
             // The import, whether it is damaged, the native RAW source kept for the opening
@@ -2127,7 +2129,9 @@ impl Session {
         // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
         let adjustment = matches!(id, crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID);
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
-        // leaves the document as it was. And the video frame commands that check pixels: the dropped piece can put the
+        // leaves the document as it was. A selected snapshot delete too: the return can fail on the snapshot above
+        // (unreadable scratch tiles), and a delete that fails leaves the piece floating (#30344).
+        // And the video frame commands that check pixels: the dropped piece can put the
         // frame back to its footage, which Duplicate and Restore then refuse, and Reload Frame refuses a file it can't read.
         // New Video Layer from File too: it refuses an unnumbered still after the drop (#30185).
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
@@ -2140,12 +2144,15 @@ impl Session {
             // Checked Contract can also refuse an enlarged mask after the piece drops.
             || (id == "select.modify.contract" && params.get("applyAtCanvasBounds").and_then(Value::as_bool) == Some(true))
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
+            // A new Background can need a working profile that automation may not read (#28328).
+            || id == "file.new"
             || id == "image.trim"
             || id == "channel.merge"
             || requires_pixels
             || minimum
             || adjustment
             || id == "filter.distort.displace"
+            || (id == "history.deleteSnapshot" && params.get("selected").and_then(Value::as_bool) == Some(true))
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
             || id == "layer.videoLayers.newVideoLayerFromFile"
             // A Levels preset load or Levels Auto refuses a damaged preset file, an unknown algorithm or a canvas
@@ -2219,6 +2226,11 @@ impl Session {
         // effect.
         if let Some(gate) = self.authorize {
             gate(id, &params)?;
+            // A delete that returns the document to the snapshot above is a restore too: it is refused before the
+            // delete's admission commits anything.
+            if let Some(restore) = crate::history_cmds::return_before_delete(self, id, &params) {
+                gate("history.selectSnapshot", &restore)?;
+            }
         }
         let mut params = params;
         // Color Halftone fills the values a call leaves out from the session's last run, for the run and its journal
