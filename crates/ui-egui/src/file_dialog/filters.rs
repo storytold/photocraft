@@ -248,7 +248,7 @@ pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopy
 
 /// Keep the exact extension, including compound extensions and individual Netpbm types.
 pub(super) fn embedded_save_request(path: &Path, ext: &str) -> PickRequest {
-    named_save_request("document", path).suggested_extension(ext).filter(ext, &[ext])
+    named_save_request("document", path).suggested_extension(ext).filter(ext.to_ascii_uppercase(), &[ext])
 }
 
 fn named_save_request(purpose: &str, path: &Path) -> PickRequest {
