@@ -177,6 +177,43 @@ fn a_smart_objects_preview_keeps_its_mask_out_as_the_commit_leaves_the_mask_in_p
 }
 
 #[test]
+fn a_smart_objects_last_texel_of_an_odd_wide_layer_is_masked_inside_its_own_frame() {
+    // 2049 px wide: the preview takes every 2nd pixel, so its last texel covers only x=2048.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.execute("file.new", json!({"width": 2100, "height": 64, "background": "transparent"})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 2049, 8), &[0.8, 0.2, 0.1, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mask = doc.layer_mut(id).unwrap().mask.as_mut().unwrap();
+            for y in 0..8 {
+                for x in 2049..2100 {
+                    mask.surface.write_pixel(x, y, &[0.0]);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    let (_, bounds) = layer_info(&app);
+    assert_eq!((bounds.width(), bounds.x0), (2049, 0));
+    let ctx = app.ctx().clone();
+    crate::distort_ui::menu(&mut app, &ctx, "layer.smartObjects.perspectiveWarp", &json!({})).unwrap().unwrap();
+    let (image, _) = session_preview(&app);
+    assert_eq!(image.size[0], 1025, "the preview has a partial last texel");
+    assert_eq!(image.pixels[image.size[0] - 1].a(), 255, "the last texel shows x=2048, which the mask shows");
+    assert_eq!(image.pixels[0].a(), 255);
+}
+
+#[test]
 fn a_smart_object_without_a_mask_keeps_the_plain_preview() {
     let mut app = app();
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();

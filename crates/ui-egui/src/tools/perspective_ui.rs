@@ -88,11 +88,14 @@ impl Stationary {
     /// `base` with each texel hidden as much as the masks hide the point the map sends it to.
     fn image(&self, bounds: Rect, map: Option<&PerspectiveMap>) -> egui::ColorImage {
         let [w, h] = self.base.size;
-        let half = self.step as f64 / 2.0;
+        let (bw, bh) = (bounds.width().max(1) as usize, bounds.height().max(1) as usize);
+        // A texel's centre lies in the source frame: the last texel of a row or column may cover
+        // fewer than `step` pixels, so its centre is the middle of the pixels it does cover.
+        let centre = |t: usize, len: usize| (t * self.step) as f64 + ((t + 1) * self.step).min(len).saturating_sub(t * self.step) as f64 / 2.0;
         let mut values = Vec::with_capacity(w * h);
         for ty in 0..h {
             for tx in 0..w {
-                let (x, y) = (f64::from(bounds.x0) + (tx * self.step) as f64 + half, f64::from(bounds.y0) + (ty * self.step) as f64 + half);
+                let (x, y) = (f64::from(bounds.x0) + centre(tx, bw), f64::from(bounds.y0) + centre(ty, bh));
                 let (x, y) = map.map_or((x, y), |m| m.map(x, y));
                 values.push((self.mask.keep(x, y) * 255.0).round() as u8);
             }
