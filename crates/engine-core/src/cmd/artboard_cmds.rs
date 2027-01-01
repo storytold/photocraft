@@ -911,9 +911,11 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
 /// "Edit Artboard" for one board and "Edit Artboards" for several (used by the options bar and
 /// Properties panel, #33254, #31354). `width`, `height`, `x`, `y`, `preset`, `background`, `color`
 /// and `moveContents` apply to all listed boards; omitted axes keep each board's own value. A
-/// preset uses the orientation of the lowest listed board in the layer stack for all boards. A
-/// board is listed by id, or by name as a recorded step names it, with its `occurrence` when
-/// several boards share the name. `width` and `height` require `resizeLayers: true`.
+/// preset uses the orientation of the lowest listed board in the layer stack for all boards (its
+/// own width and height when that board is square). Moving contents refuses a listed board that
+/// holds another listed board that it would move. A board is listed by id, or by name as a
+/// recorded step names it, with its `occurrence` when several boards share the name. `width` and
+/// `height` require `resizeLayers: true`.
 fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "layer.artboard.set";
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -947,6 +949,24 @@ fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, "a `width` or `height` with `layers` needs \"resizeLayers\": true"));
     }
     let targets = plan_several_targets(&d.doc, &ids, [px, py, width, height], preset_dims, move_contents, cmd)?;
+    if move_contents {
+        // Moving a board moves every board nested in it with its contents, so a listed board inside
+        // a listed board that moves would shift twice, and end away from its planned rect.
+        for (id, (_, dx, dy)) in ids.iter().zip(&targets) {
+            let nested = d.doc.layer(*id).and_then(|l| ids.iter().find(|other| *other != id && layer_contains(l, **other)));
+            if (*dx, *dy) != (0, 0)
+                && let Some(inner) = nested
+            {
+                return Err(bad(
+                    cmd,
+                    format!(
+                        "artboard {} holds the listed artboard {} and would move it twice; list one of them, or pass \"moveContents\": false",
+                        id.0, inner.0
+                    ),
+                ));
+            }
+        }
+    }
     let label = if ids.len() == 1 { "Edit Artboard" } else { "Edit Artboards" };
     let shift = s.edit(label, |doc, _| {
         let needs_move = move_contents && targets.iter().any(|(_, dx, dy)| (*dx, *dy) != (0, 0));
@@ -972,6 +992,11 @@ fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     follow_shift(s, shift);
     Ok(json!({"layers": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
+}
+
+/// Whether layer `id` lies anywhere below `l`.
+fn layer_contains(l: &Layer, id: LayerId) -> bool {
+    l.children().is_some_and(|c| c.iter().any(|ch| ch.id == id || layer_contains(ch, id)))
 }
 
 fn parse_several_ids(doc: &Document, p: &Value, cmd: &str) -> Result<Vec<LayerId>> {
@@ -2503,7 +2528,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.artboard.set",
             "Edit Artboard",
             &[],
-            r##"{"layer":id? (default: the active artboard),"layers":[id|name|{"name":str,"occurrence":int},…]? (set width, height, x, y, preset and background on all listed artboards; layer, rect and name are refused),"resizeLayers":bool? (must be true with a width or height for layers),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
+            r##"{"layer":id? (default: the active artboard),"layers":[id|name|{"name":str,"occurrence":int},…]? (set width, height, x, y, preset and background on all listed artboards; layer, rect and name are refused; with moveContents, a listed board that holds another listed board and moves is refused),"resizeLayers":bool? (must be true with a width or height for layers),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
             has_active_artboard,
             set_props
         ),
