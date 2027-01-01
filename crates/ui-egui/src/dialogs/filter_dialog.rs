@@ -2017,7 +2017,7 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
     small_area_alert(app, command)?;
-    displace_target(app, command, None)?;
+    displace_target(app, command, &Value::Null)?;
     if command == "type.warpText"
         && let Some(targets) = crate::type_tool::formatting_params(app)
     {
@@ -2073,22 +2073,41 @@ pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Opti
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
     small_area_alert(app, command)?;
-    displace_target(app, command, layer)?;
+    displace_target(app, command, &layer.map_or(Value::Null, |id| json!({"layer": id.0})))?;
     open_as(app, command, previews(command), layer, None)
 }
 
-/// Check the same layer and channel as OK before asking for scales or a displacement map.
-fn displace_target(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<(), String> {
-    if command != "filter.distort.displace" {
+/// The command id of Filter > Distort > Displace.
+pub(crate) const DISPLACE: &str = "filter.distort.displace";
+
+/// Opens Displace for a recorded step: the empty-layer check reads the layer and target the step names, as OK runs
+/// them, not the active layer's.
+pub(crate) fn open_recorded_displace(app: &mut PhotocraftApp, values: &Value) -> Result<DialogId, String> {
+    displace_target(app, DISPLACE, values)?;
+    open_as(app, DISPLACE, previews(DISPLACE), None, None)
+}
+
+/// Check the same layer and channel as OK before asking for scales or a displacement map. `recorded` holds the
+/// `layer` and `target` of a recorded step, which decide over the active layer and the Layers panel's target;
+/// `Null` for a menu call. Only the empty-layer refusal stops the dialog: any other error (no document, an unknown
+/// layer, a scratch read) is the engine's to report on OK, as before.
+fn displace_target(app: &mut PhotocraftApp, command: &str, recorded: &Value) -> Result<(), String> {
+    if command != DISPLACE {
         return Ok(());
     }
-    let params = layer.map_or_else(|| json!({}), |id| json!({"layer":id.0}));
-    let params = photocraft_engine::channel_cmds::inject_target(&app.session, command, app.with_mask_target(command, params));
-    photocraft_engine::filters::displace_empty_refusal(&app.session, &params).map_err(|error| {
-        let why = error.to_string();
-        crate::dialogs::alerts::alert(app, crate::app::translated_refusal(&why).unwrap_or_else(|| tl!(&why).to_string()));
-        why
-    })
+    let named: Map<String, Value> = ["layer", "target"]
+        .into_iter()
+        .filter_map(|key| recorded.get(key).filter(|value| !value.is_null()).map(|value| (key.to_owned(), value.clone())))
+        .collect();
+    let params = photocraft_engine::channel_cmds::inject_target(&app.session, command, app.with_mask_target(command, Value::Object(named)));
+    match photocraft_engine::filters::displace_empty_refusal(&app.session, &params) {
+        Err(error) if error.to_string() == photocraft_engine::filters::DISPLACE_EMPTY => {
+            let why = error.to_string();
+            crate::dialogs::alerts::alert(app, crate::app::translated_refusal(&why).unwrap_or_else(|| tl!(&why).to_string()));
+            Err(why)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Picture Frame in an area it is too large for: an alert says so instead of opening the dialog (#31608). The error
