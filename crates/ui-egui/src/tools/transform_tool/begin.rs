@@ -1514,9 +1514,10 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
         return false;
     }
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
+    let nearest = app.ui.transform.as_ref().is_some_and(|t| t.session.interpolation() == craft::draw::ui::transform::Interpolation::NearestNeighbor);
     let Some(pv) = app.transform_preview.as_mut() else { return false };
     let bare = pv.styled.is_some() && bare_texels(&plain, id, pv.clip.as_ref());
-    let (image, uv) = warp_preview_image_bounds(&drawn_in(&plain, view), id, r, max_side, bare);
+    let (image, uv) = warp_preview_image_bounds(&drawn_in(&plain, view), id, r, max_side, bare, nearest);
     let unwarped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-unwarped"), PreviewPixels::new(image, uv));
     pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped), texture_rect: None, stored_warp: true, stale: false });
     true
