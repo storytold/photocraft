@@ -107,6 +107,28 @@ fn note_paper_tones_swap_invariance_and_blue_yellow_pair() {
     let dark_v = near_out[(32 * SIDE as usize + 32) * 4];
     let light_v = near_out[(32 * SIDE as usize + (SIDE as usize - 32)) * 4];
     assert!(dark_v < light_v, "dark paper ({dark_v}) must stay darker than light paper ({light_v})");
+
+    // Near-black dark colors lift to (almost) neutral gray instead of a strongly tinted paper,
+    // and the lift is continuous from black up to a colour already at the lift target.
+    for dark in [[1.0 / 255.0, 0.0, 0.0], [0.0, 0.0, 1.0 / 255.0], [2.0 / 255.0, 1.0 / 255.0, 1.0 / 255.0]] {
+        let out = render_with(&split, BOUNDS, (25.0, 0.0, 0.0), (dark, [1.0; 3]), 256);
+        let p = &out[(32 * SIDE as usize + 32) * 4..][..3];
+        let spread = p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]);
+        assert!(spread < 0.02, "near-black {dark:?} gave tinted dark paper {p:?}");
+        assert!(p[0].max(p[1]).max(p[2]) > 0.65, "near-black {dark:?} was not lifted: {p:?}");
+    }
+    let mut prev: Option<[f32; 3]> = None;
+    for k in 0..=40 {
+        let dark = [0.0, 0.0, k as f32 / 40.0 * 0.7];
+        let out = render_with(&split, BOUNDS, (25.0, 0.0, 0.0), (dark, [1.0; 3]), 256);
+        let p = &out[(32 * SIDE as usize + 32) * 4..][..3];
+        if let Some(q) = prev {
+            for c in 0..3 {
+                assert!((p[c] - q[c]).abs() < 0.1, "lift jumps between neighbouring darks at step {k}: {q:?} -> {p:?}");
+            }
+        }
+        prev = Some([p[0], p[1], p[2]]);
+    }
 }
 
 #[test]

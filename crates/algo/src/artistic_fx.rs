@@ -1544,8 +1544,13 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) ->
             let dark_paper = if dark_max < 1e-4 {
                 [lift, lift, lift]
             } else if dark_max < lift {
-                let s = lift / dark_max;
-                [darker[0] * s, darker[1] * s, darker[2] * s]
+                // Blend the neutral lift (gray) into the hue-keeping scaled
+                // colour `v * lift / dark_max` by how close the dark colour
+                // already is to the lift target (`t`), so near-black colours
+                // stay gray and the lift is continuous. The blend reduces to
+                // `v + lift * (1 - t)`; its brightest channel is exactly `lift`.
+                let t = dark_max / lift;
+                map(darker, |v| v + lift * (1.0 - t))
             } else {
                 darker
             };
