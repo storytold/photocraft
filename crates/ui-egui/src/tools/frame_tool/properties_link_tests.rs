@@ -62,6 +62,25 @@ fn linked_field_limits_are_the_sizes_a_linked_edit_writes() {
 }
 
 #[test]
+fn an_unlinked_edit_keeps_the_requested_length_exact() {
+    use super::properties::resized_linear;
+    let [a, b, c, d] = resized_linear([100.0, 0., 0., 50.0, 0., 0.], 0, 110.0, false).expect("an edit");
+    assert_eq!([a, b, c, d], [110.0, 0., 0., 50.0]);
+    // The size limits still bind.
+    assert_eq!(resized_linear([100.0, 0., 0., 50.0, 0., 0.], 0, 0.5, false).map(|m| m[0].hypot(m[1]) >= 1.0), Some(true));
+    assert_eq!(resized_linear([100.0, 0., 0., 50.0, 0., 0.], 0, f64::NAN, false), None);
+
+    // Through the field: the pixel bounds of the frame at X = 0 are exactly as wide as the width entered.
+    let (mut h, id) = linked_harness([100.0, 0., 0., 50.0, 0., 0.]);
+    h.get_by_label("Constrain proportions").click();
+    h.run_steps(4);
+    enter(&mut h, 0, "110");
+    let frame = frame_layer(h.state(), id).frame.unwrap();
+    assert_eq!(frame.transform.m[0], 110.0);
+    assert_eq!(frame.bounds().width(), 110);
+}
+
+#[test]
 fn a_linked_edit_that_clamps_back_to_the_current_size_is_no_edit() {
     use super::properties::resize_scales;
     assert_eq!(resize_scales([2.0, 0., 0., 1.0, 0., 0.], 0, 1.0, true), None);

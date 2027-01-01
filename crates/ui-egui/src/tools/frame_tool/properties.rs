@@ -107,6 +107,26 @@ pub(super) fn resize_scales(m: [f64; 6], edited: usize, target: f64, linked: boo
     Some(scales)
 }
 
+/// The linear part `[a, b, c, d]` of `m` after an edit of the column `edited` to `target` pixels, as `resize_scales`
+/// limits it. An unlinked edit that needed no correction takes the requested length from `(column × target) /
+/// current`, which is exact for an axis-aligned column, where `column × (target / current)` can be a rounding step
+/// off and push the frame's pixel bounds a pixel wider. That result must pass the same size check.
+pub(super) fn resized_linear(m: [f64; 6], edited: usize, target: f64, linked: bool) -> Option<[f64; 4]> {
+    let scales = resize_scales(m, edited, target, linked)?;
+    let [a, b, c, d, ..] = m;
+    let mut linear = [a * scales[0], b * scales[0], c * scales[1], d * scales[1]];
+    if !linked {
+        let (column, current) = if edited == 0 { ([a, b], a.hypot(b)) } else { ([c, d], c.hypot(d)) };
+        if scales[edited] == target / current {
+            let exact = column.map(|n| n * target / current);
+            if SIZE.contains(&exact[0].hypot(exact[1])) {
+                linear[2 * edited..2 * edited + 2].copy_from_slice(&exact);
+            }
+        }
+    }
+    Some(linear)
+}
+
 /// The lowest and highest length the column `edited` of `m` can take in a linked edit, as `resize_scales` writes
 /// them: the shared scale limits, moved inward by the same correction, so the field's proposal at an end is the
 /// value the frame ends up with. An end the edit would leave as it is stays at the current length. `None` when no
@@ -156,7 +176,7 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
         FieldGroup::new(tl!("Frame")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
             let mut values = [w, h, x, y];
             let mut edited = None;
-            let mut scales = [1.0; 2];
+            let mut linear = [a, b, c, d];
             Row::new().fill_width().show(ui, |ui, _| {
                 let link = egui::Id::unique("frame.properties.link_dimensions");
                 let mut linked = ui.ctx().data(|data| data.get_temp(link)).unwrap_or(false);
@@ -184,11 +204,11 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
                             restored = Some(r.before);
                             edited = Some(ch);
                         }
-                    } else if let Some(next) = resize_scales([a, b, c, d, x, y], i, v, linked) {
+                    } else if let Some(next) = resized_linear([a, b, c, d, x, y], i, v, linked) {
                         if linked {
-                            scales = next;
+                            linear = next;
                         } else {
-                            scales[i] = next[i];
+                            linear[2 * i..2 * i + 2].copy_from_slice(&next[2 * i..2 * i + 2]);
                         }
                         edited = Some(ch);
                     }
@@ -205,8 +225,7 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
                 }
             });
             if let Some(ch) = edited {
-                let [sx, sy] = scales;
-                let [na, nb, nc, nd] = restored.unwrap_or([a * sx, b * sx, c * sy, d * sy]);
+                let [na, nb, nc, nd] = restored.unwrap_or(linear);
                 geometry = Some(([na, nb, nc, nd, values[2], values[3]], ch));
             }
             let (ch, pick) = stroke::cells(app, ui, &mut stroke_value, &format!("frame:{}:stroke", id.0));
