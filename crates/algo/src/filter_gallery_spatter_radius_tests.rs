@@ -45,6 +45,17 @@ fn the_largest_spray_reaches_far_beyond_the_patch_borders() {
 }
 
 #[test]
+fn radius_ten_and_below_keep_the_previous_reach() {
+    for radius in [0.0_f32, 1.0, 5.0, 10.0] {
+        for smoothness in [1.0_f32, 5.0, 10.0, 15.0] {
+            let feature = 1.0 + smoothness * 0.35;
+            let old = (radius * 1.2 / feature).min(radius);
+            assert_eq!(crate::artistic_fx::spatter_reach(radius, feature), old, "{radius} {smoothness}");
+        }
+    }
+}
+
+#[test]
 fn distance_increases_with_radius_and_stays_short_for_smooth_default_sprays() {
     let b = Rect::new(0, 0, 192, 48);
     let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
