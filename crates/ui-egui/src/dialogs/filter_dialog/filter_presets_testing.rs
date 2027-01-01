@@ -1,5 +1,5 @@
-//! What the Preset menu's tests share (#30308 Flame, #31602 Picture Frame): one function per "Done when" line, run
-//! by each filter's test file with its own command and values.
+//! What the Preset menu's tests share (#30308 Flame, #31602 Picture Frame, #32284 Tree): one function per "Done when"
+//! line, run by each filter's test file with its own command and values.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -599,8 +599,7 @@ pub(crate) fn a_preset_with_unknown_or_missing_keys_does_not_panic(case: &Case) 
         },
     ];
     stored.extend((0..MAX_PRESETS + 50).map(|n| Saved { name: format!("n{n:04}"), values: Map::new() }));
-    let slot = if case.command == "filter.render.flame" { "photocraft.filterPresets.flame" } else { "photocraft.filterPresets.pictureFrame" };
-    craft::ui::runtime::memory::set_saved_value(&o.h.ctx, &craft::ui::runtime::memory::SaveKey::new(slot), stored);
+    craft::ui::runtime::memory::set_saved_value(&o.h.ctx, super::list_key(case.command).unwrap(), stored);
     o.h.run_steps(3);
     let listed = names(&o.h, case);
     assert_eq!(listed.len(), MAX_PRESETS);
@@ -741,7 +740,7 @@ pub(crate) fn a_save_without_a_file_dialog_asks_for_the_name(case: &Case) {
 pub(crate) fn other_filter_dialogs_have_no_preset_row() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
-    for command in ["filter.render.tree", "filter.render.fibers", "filter.blur.gaussianBlur", "edit.colorSettings"] {
+    for command in ["filter.render.fibers", "filter.blur.gaussianBlur", "filter.sharpen.unsharpMask", "edit.colorSettings"] {
         assert!(!super::offers(command), "{command}");
         let spec = photocraft_engine::commands::find(command).unwrap();
         let rows = crate::dialogs::filter_dialog::params(&mut app, command, spec.params);

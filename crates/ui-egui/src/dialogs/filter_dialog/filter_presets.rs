@@ -1,5 +1,5 @@
-//! The Preset menu of Filter › Render › Flame (#30308) and Picture Frame (#31602): one dropdown above the other rows
-//! with the current entry, Default, the saved presets, Load Preset…, Save Preset…, Delete Preset… and Custom.
+//! The Preset menu of Filter › Render › Flame (#30308), Picture Frame (#31602) and Tree (#32284): one dropdown above the
+//! other rows with the current entry, Default, the saved presets, Load Preset…, Save Preset…, Delete Preset… and Custom.
 //!
 //! The menu is a custom row ([`row`]); [`reconcile`] does the rest after each pass of the dialog host and after each
 //! `ui.dialog.set`: Default and a saved preset load their values, any later change of a field shows Custom, and the
@@ -10,7 +10,7 @@
 //! the app's saved interface state, one list per filter, so it is the same on the desktop and on the web; a file is
 //! only what Load Preset… reads and Save Preset… writes ([`PresetFile`], our own versioned JSON, `.pcpreset`).
 //!
-//! The module is not tied to the two filters: a filter dialog opts in with an entry in [`COMMANDS`].
+//! The module is not tied to these filters: a filter dialog opts in with an entry in [`COMMANDS`].
 
 use craft::ui::contract::{Bind, Entry, Show as _};
 use craft::ui::dialog::{Alert, DialogId, PromptAnswer, PromptChoice, StackDialog, StandardPrompt, dialog_id};
@@ -25,10 +25,12 @@ use serde_json::{Map, Value, json};
 use crate::PhotocraftApp;
 
 const FLAME: &str = "filter.render.flame";
+const TREE: &str = "filter.render.tree";
 /// The filter dialogs with a Preset menu.
-const COMMANDS: [&str; 2] = [FLAME, PICTURE_FRAME];
+const COMMANDS: [&str; 3] = [FLAME, PICTURE_FRAME, TREE];
 static FLAME_LIST: SaveKey = SaveKey::new("photocraft.filterPresets.flame");
 static PICTURE_FRAME_LIST: SaveKey = SaveKey::new("photocraft.filterPresets.pictureFrame");
+static TREE_LIST: SaveKey = SaveKey::new("photocraft.filterPresets.tree");
 
 /// The menu's row: its value is the entry the menu shows.
 pub(crate) const KEY: &str = "__preset";
@@ -84,10 +86,11 @@ pub(crate) fn offers(command: &str) -> bool {
 }
 
 /// The key of `command`'s saved list.
-fn list_key(command: &str) -> Option<&'static SaveKey> {
+pub(crate) fn list_key(command: &str) -> Option<&'static SaveKey> {
     match command {
         FLAME => Some(&FLAME_LIST),
         PICTURE_FRAME => Some(&PICTURE_FRAME_LIST),
+        TREE => Some(&TREE_LIST),
         _ => None,
     }
 }
@@ -648,3 +651,7 @@ mod flame_presets_tests;
 #[cfg(test)]
 #[path = "../picture_frame_presets_tests.rs"]
 mod picture_frame_presets_tests;
+
+#[cfg(test)]
+#[path = "../tree_presets_tests.rs"]
+mod tree_presets_tests;

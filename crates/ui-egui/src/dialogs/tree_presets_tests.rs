@@ -1,0 +1,65 @@
+//! #32284: Tree's Preset menu, the render filters' menu of Flame and Picture Frame. Default restores every field, a
+//! saved preset is listed and gives back its values when picked or loaded, Delete Preset… is greyed for Custom and
+//! Default, a taken name is asked about, a damaged or foreign file changes nothing and says why, and the menu works by
+//! keyboard. The cases are shared (`filter_dialog::filter_presets::testing`).
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use serde_json::json;
+
+use super::testing::{self, Case};
+
+fn case() -> Case {
+    Case {
+        command: "filter.render.tree",
+        other: "filter.render.flame",
+        edits: [("leavesAmount", json!(80)), ("branchesHeight", json!(200)), ("leavesSize", json!(150))],
+        again: json!(20),
+        too_large: ("leavesSize", json!(500)),
+    }
+}
+
+#[test]
+fn the_preset_menu_is_the_first_row_with_the_measured_entries() {
+    testing::the_preset_menu_is_the_first_row_with_the_measured_entries(&case());
+}
+
+#[test]
+fn default_restores_every_field_and_an_edit_shows_custom() {
+    testing::default_restores_every_field_and_an_edit_shows_custom(&case());
+}
+
+#[test]
+fn a_saved_preset_is_listed_and_gives_back_its_values() {
+    testing::a_saved_preset_is_listed_and_gives_back_its_values(&case());
+}
+
+#[test]
+fn delete_is_greyed_for_custom_and_default() {
+    testing::delete_is_greyed_for_custom_and_default(&case());
+}
+
+#[test]
+fn saving_under_a_taken_name_asks_before_replacing() {
+    testing::saving_under_a_taken_name_asks_before_replacing(&case());
+}
+
+#[test]
+fn a_damaged_or_foreign_file_says_why_and_changes_nothing() {
+    testing::a_damaged_or_foreign_file_says_why_and_changes_nothing(&case());
+}
+
+#[test]
+fn the_menu_and_its_entries_work_by_keyboard() {
+    testing::the_menu_and_its_entries_work_by_keyboard(&case());
+}
+
+#[test]
+fn a_preset_with_unknown_or_missing_keys_does_not_panic() {
+    testing::a_preset_with_unknown_or_missing_keys_does_not_panic(&case());
+}
+
+#[test]
+fn an_answer_for_a_closed_dialog_changes_nothing() {
+    testing::an_answer_for_a_closed_dialog_changes_nothing(&case());
+}
