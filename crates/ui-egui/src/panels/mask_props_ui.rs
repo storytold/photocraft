@@ -133,11 +133,16 @@ mod mask_feather_curve_tests;
 fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, section: &MaskSection, density: f32, feather: f32) {
     let Some(document) = app.session.active().map(|s| s.doc.id.0) else { return };
     let layer_id = layer.id.0;
+    // Apply, Disable/Enable and Delete go by `can_run`, as the Layers panel's mask controls do: the Layer › Layer Mask
+    // menu greys as a whole with several layers selected or a Lock All (#30512), but each button names its layer and
+    // its command still runs. Lock All (the layer's own or its group's) is refused by Apply and Delete alone; Disable/
+    // Enable needs only the mask.
+    let locked = app.session.active().is_some_and(|s| s.doc.effective_locks(layer.id).all);
     let action_enablement = section.actions.as_ref().map(|a| ActionEnablement {
         load: crate::menus::is_enabled(app, "select.loadSelection"),
-        apply: a.apply_cmd.is_some_and(|cmd| crate::menus::is_enabled(app, cmd)),
-        toggle: crate::menus::is_enabled(app, a.enabled_cmd),
-        delete: crate::menus::is_enabled(app, a.delete_cmd),
+        apply: !locked && a.apply_cmd.is_some_and(|cmd| crate::menus::can_run(app, cmd)),
+        toggle: crate::menus::can_run(app, a.enabled_cmd),
+        delete: !locked && crate::menus::can_run(app, a.delete_cmd),
     });
     let mut edits: Vec<Value> = Vec::new();
     let mut commands: Vec<(&'static str, Value)> = Vec::new();

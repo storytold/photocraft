@@ -177,27 +177,71 @@ fn delete_button_deletes_mask_without_dialog_and_returns_to_layer_page() {
 }
 
 /// Done-when 5: buttons are greyed whenever their underlying engine command is unavailable
-/// (Lock All greys Apply, Toggle, and Delete; non-raster layers grey Apply).
+/// (Lock All greys Apply and Delete, which the engine refuses, not Toggle; non-raster layers grey
+/// Apply). The Layer › Layer Mask menu's whole-menu greying (Lock All, several layers selected)
+/// does not hold the buttons.
 #[test]
 fn buttons_grey_when_underlying_commands_are_unavailable() {
-    // Lock All on a pixel layer with a mask: Apply, Toggle, and Delete are greyed; Load stays live.
+    // Lock All on a pixel layer with a mask: Apply and Delete are greyed; Load and Toggle stay live.
     let mut session = masked_pixel_session();
     session.execute("layer.lockLayers", json!({"all": true})).unwrap();
     let mut h = harness(session);
     assert!(!disabled(&h, LOAD), "Load selection stays available under Lock All");
     assert!(disabled(&h, APPLY), "Apply is greyed under Lock All");
-    assert!(disabled(&h, TOGGLE), "Toggle is greyed under Lock All");
+    assert!(!disabled(&h, TOGGLE), "Toggle stays live under Lock All: the engine only needs a mask");
     assert!(disabled(&h, DELETE), "Delete is greyed under Lock All");
 
     let before = history_len(&h);
-    for label in [APPLY, TOGGLE, DELETE] {
+    for label in [APPLY, DELETE] {
         h.get_by_role_and_label(Role::Button, label).click();
         frames(&mut h, 2);
     }
     assert_eq!(history_len(&h), before, "greyed buttons must not record history steps");
     let st = h.state().session.active().unwrap();
+    assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().mask.is_some(), "mask must remain");
+
+    h.get_by_role_and_label(Role::Button, TOGGLE).click();
+    frames(&mut h, 3);
+    let st = h.state().session.active().unwrap();
     let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().expect("mask must remain");
-    assert!(mask.enabled, "greyed toggle must not disable mask");
+    assert!(!mask.enabled, "Toggle runs under Lock All");
+    assert_eq!(history_len(&h), before + 1);
+    assert_eq!(undo_label(&h).as_deref(), Some("Disable Layer Mask"));
+
+    // A group's Lock All reaches the layer inside it: the engine refuses Apply and Delete there too.
+    let mut grouped = masked_pixel_session();
+    grouped.execute("layer.groupLayers", json!({})).unwrap();
+    let (layer, group) = {
+        let d = grouped.active().unwrap();
+        let group = d.active_layer.unwrap();
+        (d.doc.layer(group).unwrap().children().unwrap()[0].id, group)
+    };
+    grouped.execute("layer.select", json!({"layer": group.0})).unwrap();
+    grouped.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    grouped.execute("layer.select", json!({"layer": layer.0})).unwrap();
+    let h = harness(grouped);
+    assert!(disabled(&h, APPLY), "Apply is greyed under a group's Lock All");
+    assert!(!disabled(&h, TOGGLE), "Toggle stays live under a group's Lock All");
+    assert!(disabled(&h, DELETE), "Delete is greyed under a group's Lock All");
+
+    // Two layers selected, the active one's mask targeted: the menu greys, the buttons do not.
+    let mut session = masked_pixel_session();
+    let masked = session.active().unwrap().active_layer.unwrap();
+    session.execute("layer.new.layer", json!({})).unwrap();
+    session.execute("layer.select", json!({"layer": masked.0, "mode": "add"})).unwrap();
+    let d = session.active().unwrap();
+    assert_eq!(d.selected_layers().len(), 2, "two layers are selected");
+    assert_eq!(d.active_layer, Some(masked), "the masked layer is active");
+    let mut h = harness(session);
+    assert!(crate::enable_rules::layer_mask_menu_blocks(h.state(), "layer.layerMask.delete"), "the Layer Mask menu is greyed as a whole");
+    for label in ROW {
+        assert!(!disabled(&h, label), "{label} stays live with several layers selected");
+    }
+    let before = history_len(&h);
+    h.get_by_role_and_label(Role::Button, TOGGLE).click();
+    frames(&mut h, 3);
+    assert_eq!(history_len(&h), before + 1);
+    assert_eq!(undo_label(&h).as_deref(), Some("Disable Layer Mask"));
 
     // Non-raster layer (group with a layer mask): Apply is greyed; Load, Toggle, and Delete stay live.
     let mut group_session = photocraft_engine::Session::new();
