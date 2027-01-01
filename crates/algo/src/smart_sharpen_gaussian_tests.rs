@@ -197,7 +197,8 @@ fn smart_sharpen_unmeasured_settings_preserve_previous_output() {
     assert_eq!([channel_u8(&default_out, split - 1, mid_y), channel_u8(&default_out, split, mid_y)], [26, 230]);
 
     // Unmeasured radii and Reduce Noise > 0% (including at Radius 3 px) must match the
-    // uncalibrated baseline exactly.
+    // uncalibrated baseline exactly. Radius 3 px with Reduce Noise 10% is also checked against
+    // the frozen original kernel in sharpen/tests.rs, independent of the helpers used here.
     for (radius, reduce_noise) in [(1.0, 0.0), (1.0, 10.0), (2.0, 0.0), (3.0, 10.0), (5.0, 0.0)] {
         let params = FilterParams::SmartSharpen { amount: 100.0, radius, reduce_noise };
         let actual = apply_in(&src, &params, bounds, bounds, None, bounds);

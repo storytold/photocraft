@@ -220,7 +220,7 @@ fn smart_sharpen_keeps_selected_pixels_identical_to_the_original_kernel() {
     for format in [PixelFormat::GRAY8, PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
         let surface = source(area, format);
         let ctx = Ctx { bounds: area, mode: format.mode, alpha: format.alpha };
-        for (radius, reduce_noise) in [(0.1, 0.0), (1.0, 10.0), (64.0, 100.0)] {
+        for (radius, reduce_noise) in [(0.1, 0.0), (1.0, 10.0), (3.0, 10.0), (64.0, 100.0)] {
             let original = Image::read_clamped(&surface, area.inflate((radius * 3.0_f32).ceil() as i32), area);
             let kernel = reference::gaussian_kernel(radius);
             let blurred = reference::conv_sep(&original, area, &kernel, &kernel, format.alpha);
