@@ -1291,15 +1291,19 @@ fn dark_strokes_stretch(c: &mut [Px], (bp, wp): (f32, f32)) {
         if m >= 1.0 - 1e-6 {
             continue;
         }
+        // With no span left, the tone both points sit on is the one most of the layer shares: it stays as it
+        // is, and only the tones below it go black and the ones above it white.
         let new_m = if span > 1e-6 {
             clamp01((m - bp) / span)
-        } else if m > wp {
+        } else if m < bp.min(wp) {
+            0.0
+        } else if m > bp.max(wp) {
             1.0
         } else {
-            0.0
+            continue;
         };
-        let k = new_m / m;
-        *p = [clamp01(p[0] * k), clamp01(p[1] * k), clamp01(p[2] * k)];
+        // Each channel is at most `m`, so dividing by it first stays finite even for a tiny `m`.
+        *p = [clamp01(p[0] / m * new_m), clamp01(p[1] / m * new_m), clamp01(p[2] / m * new_m)];
     }
 }
 

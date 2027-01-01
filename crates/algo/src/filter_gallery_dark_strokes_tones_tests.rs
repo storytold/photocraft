@@ -182,6 +182,28 @@ fn dark_strokes_single_tone_crossed_shares_stack_and_grayscale_stay_valid() {
         }
     }
 
+    // A layer that is one mid-tone keeps it at the default settings: the tone both quantiles land on is not crushed to black.
+    for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA32F] {
+        let mut flat = Surface::new(fmt);
+        let flat_r = Rect::new(0, 0, 32, 32);
+        flat.write_region(flat_r, &[200.0_f32 / 255.0, 50.0 / 255.0, 50.0 / 255.0, 1.0].repeat(32 * 32));
+        let out = apply_in(&flat, &dark_strokes(5.0, 6.0, 2.0), flat_r, flat_r, None, flat_r);
+        let mean = mean_rgb(&out, Rect::new(8, 8, 24, 24));
+        assert!((mean[0] - 200.0).abs() < 2.0 && (mean[1] - 50.0).abs() < 2.0, "{fmt:?}: flat red must stay: {mean:?}");
+    }
+
+    // A very small channel value scales to finite channels (no infinite factor times a zero channel).
+    let tiny = 1e-40_f32;
+    let row = Rect::new(0, 0, 5, 1);
+    let mut f32_row = Surface::new(PixelFormat::RGBA32F);
+    let mut data = Vec::new();
+    for px in [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [tiny, tiny / 2.0, 0.0], [1.0, 1.0, 1.0]] {
+        data.extend_from_slice(&[px[0], px[1], px[2], 1.0]);
+    }
+    f32_row.write_region(row, &data);
+    let out = apply_in(&f32_row, &dark_strokes(5.0, 0.0, 10.0), row, row, None, row);
+    assert!(out.read_region(row).iter().all(|v| v.is_finite()), "tiny channels must stay finite");
+
     // Stack with another effect before and after Dark Strokes is tile-independent.
     let s = test_surface(256);
     let bounds = Rect::new(0, 0, 256, 256);
@@ -286,4 +308,14 @@ fn dark_strokes_ignores_transparent_hidden_pixels_keeps_endpoint_shares_and_acco
     let glass_ds = working_bytes(&FilterParams::FilterGallery { effects: vec![glass.clone(), ds] }, big, big, 4);
     let glass_only = working_bytes(&FilterParams::FilterGallery { effects: vec![glass] }, big, big, 4);
     assert!(glass_ds > glass_only && glass_ds - ds_bytes >= 4096 * 4096 * 40, "glass_ds={glass_ds}, ds_bytes={ds_bytes}");
+
+    // Effects before Dark Strokes run over the whole image during preparation, Cutout or not: admission charges that pass
+    // and the effects' windows for the tiles, as it does for a stack with a Cutout.
+    let stack = |effects: Vec<GalleryEffect>| working_bytes(&FilterParams::FilterGallery { effects }, big, big, 4);
+    let glowing = GalleryEffect::new(GalleryFilter::GlowingEdges);
+    let ds = GalleryEffect::new(GalleryFilter::DarkStrokes);
+    let pencil_ds = stack(vec![pencil, ds.clone()]);
+    let glowing_ds = stack(vec![glowing, ds.clone()]);
+    assert!(pencil_ds >= ds_bytes + 4096 * 4096 * 48 - 4096 * 4096 * 28, "pencil_ds={pencil_ds}, ds_bytes={ds_bytes}");
+    assert!(glowing_ds >= ds_bytes + 4096 * 4096 * 20, "glowing_ds={glowing_ds}, ds_bytes={ds_bytes}");
 }
