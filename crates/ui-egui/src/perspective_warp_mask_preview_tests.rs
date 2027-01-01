@@ -121,6 +121,40 @@ fn soft_mask_edges_stay_soft_in_the_preview() {
 }
 
 #[test]
+fn a_feather_at_the_layers_edge_is_blurred_with_the_mask_outside_it_as_in_the_result() {
+    let mut app = app();
+    // The mask hides everything left of the layer's pixels (x 200), which it shows.
+    add_mask(&mut app, 200, W, false);
+    let (id, bounds) = layer_info(&app);
+    app.session
+        .edit("feather", |doc, _| {
+            doc.layer_mut(id).unwrap().mask.as_mut().unwrap().feather = 20.0;
+            Ok(())
+        })
+        .unwrap();
+    begin(&mut app);
+    let (image, _) = session_preview(&app);
+    let origin = (bounds.x0, bounds.y0);
+    let edge = alpha(&image, 200, 300, origin);
+    let inside = alpha(&image, 300, 300, origin);
+    assert!(edge < inside, "the feather fades the layer in at its edge, as the result does: {edge} vs {inside}");
+    let want = result_alpha(&app, id, 200, 300) * 255.0;
+    assert!((f32::from(edge) - want).abs() <= 2.0, "the preview edge {edge} matches the result {want}");
+}
+
+#[test]
+fn a_smart_objects_preview_keeps_its_mask_out_as_the_commit_leaves_the_mask_in_place() {
+    let mut app = app();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    add_mask(&mut app, 200, 400, false);
+    let (_, bounds) = layer_info(&app);
+    let ctx = app.ctx().clone();
+    crate::distort_ui::menu(&mut app, &ctx, "layer.smartObjects.perspectiveWarp", &json!({})).unwrap().unwrap();
+    let (image, _) = session_preview(&app);
+    assert_eq!(alpha(&image, 450, 200, (bounds.x0, bounds.y0)), 255, "the mask does not travel with a smart object's pixels");
+}
+
+#[test]
 fn a_layer_without_a_mask_looks_as_before() {
     let mut app = app();
     let (id, bounds) = layer_info(&app);

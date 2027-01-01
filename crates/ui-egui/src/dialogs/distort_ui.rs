@@ -205,7 +205,10 @@ pub(crate) fn surface_image(surf: &Surface, r: Rect, max_side: usize) -> ColorIm
 /// [`surface_image`] for a layer with an enabled, linked pixel mask: the preview hides what the
 /// mask hides (its density and feather included, as the compositor applies them), and the soft
 /// edges stay soft (#31111). Gradients written in the mask surface show as they do in the result.
-pub(crate) fn surface_image_masked(surf: &Surface, r: Rect, max_side: usize, layer: &Layer) -> ColorImage {
+/// The feather is blurred with the mask values around `r`: its reach past `r`, kept inside
+/// `canvas` (the document's bounds, where the compositor continues the edge values), so the rim
+/// of `r` matches the result.
+pub(crate) fn surface_image_masked(surf: &Surface, r: Rect, max_side: usize, layer: &Layer, canvas: Rect) -> ColorImage {
     let mask = layer.mask.as_ref().filter(|m| m.enabled && m.linked);
     let combined = mask.and_then(|_| {
         // Only the pixel mask moves with the pixels in Perspective Warp's commit (#3083), so the
@@ -213,7 +216,9 @@ pub(crate) fn surface_image_masked(surf: &Surface, r: Rect, max_side: usize, lay
         let mut only_pixel_mask = Layer::new(layer.name.clone(), LayerContent::Raster(Surface::new(surf.format())));
         only_pixel_mask.id = layer.id;
         only_pixel_mask.mask = mask.cloned();
-        photocraft_compose::masks::combined_mask(&only_pixel_mask, r)
+        let reach = photocraft_compose::masks::pixel_feather_reach(&only_pixel_mask);
+        let grown = Rect::new(r.x0.saturating_sub(reach), r.y0.saturating_sub(reach), r.x1.saturating_add(reach), r.y1.saturating_add(reach));
+        photocraft_compose::masks::combined_mask(&only_pixel_mask, grown.intersect(&canvas).union(&r))
     });
     surface_image_mask_source(surf, r, max_side, mask, combined.as_ref())
 }

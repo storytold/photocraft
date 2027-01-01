@@ -90,7 +90,7 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
     if app.ui.transform.is_some() {
         return Err("finish Free Transform first".into());
     }
-    let (layer, surface, _) = crate::distort_ui::active_pixels(app)?;
+    let (layer, surface, smart) = crate::distort_ui::active_pixels(app)?;
     let st = app.session.active().ok_or("no document")?;
     let l = st.doc.layer(layer).ok_or("no layer")?;
     let bounds = surface.content_bounds();
@@ -99,7 +99,13 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
     }
     let opacity = l.opacity * l.fill_opacity;
     let preview_doc = crate::distort_ui::without_layer(&st.doc, layer);
-    let image = crate::distort_ui::surface_image_masked(&surface, bounds, 2048, l);
+    // A smart object's commit records a smart filter and leaves its mask where it is, so the mask
+    // does not move with the pixels: only a pixel layer's preview carries its linked mask.
+    let image = if smart {
+        crate::distort_ui::surface_image(&surface, bounds, 2048)
+    } else {
+        crate::distort_ui::surface_image_masked(&surface, bounds, 2048, l, st.doc.bounds())
+    };
     let document = st.doc.id;
     let key = app.ui.alloc_id();
     let textures = PreviewTextures::new(&mut app.texture_serials, format!("persp-{key}"), PreviewPixels::new(image, [1.0, 1.0]));
