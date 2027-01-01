@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::Session;
 
-const FILTERS: [&str; 19] = [
+const FILTERS: &[&str] = &[
     "filter.blur.radialBlur",
     "filter.blur.smartBlur",
     "filter.distort.pinch",
@@ -26,9 +26,15 @@ const FILTERS: [&str; 19] = [
     "filter.pixelate.pointillize",
     "filter.render.differenceClouds",
     "filter.render.lensFlare",
+    "filter.sharpen.sharpen",
+    "filter.sharpen.sharpenEdges",
+    "filter.sharpen.sharpenMore",
     "filter.sharpen.unsharpMask",
+    "filter.stylize.findEdges",
+    "filter.stylize.solarize",
     "filter.stylize.tiles",
     "filter.stylize.wind",
+    "filter.stylize.extrude",
     "filter.video.ntscColors",
 ];
 
@@ -75,12 +81,14 @@ fn runs(s: &mut Session, id: &str, params: Value) {
 
 #[test]
 fn filters_that_need_pixels_stop_on_an_empty_layer() {
-    for id in FILTERS {
+    for &id in FILTERS {
         let (mut s, painted, empty) = session();
         refused(&mut s, id, id, json!({}));
         // The layer the call names decides, and Last Filter follows the same rule.
         runs(&mut s, id, json!({"layer": painted.0}));
         refused(&mut s, id, "filter.lastFilter", json!({}));
+        // A filter can leave no pixels in the selection, and only pixels float (#27188): bring the square back.
+        s.execute("edit.undo", json!({})).unwrap();
         s.execute("layer.select", json!({"layer": painted.0})).unwrap();
         s.execute("select.rect", json!({"x": 8, "y": 8, "width": 6, "height": 6})).unwrap();
         s.execute("select.float", json!({"dx": 1})).unwrap();
@@ -90,10 +98,17 @@ fn filters_that_need_pixels_stop_on_an_empty_layer() {
 
 #[test]
 fn filters_that_need_pixels_still_run_as_smart_filters() {
-    for id in FILTERS {
+    for &id in FILTERS {
         let (mut s, painted, _) = session();
         s.execute("layer.select", json!({"layer": painted.0})).unwrap();
         s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         runs(&mut s, id, json!({}));
     }
+}
+
+#[test]
+fn extrude_pyramids_also_stops_on_an_empty_layer() {
+    let (mut s, _, _) = session();
+    let id = "filter.stylize.extrude";
+    refused(&mut s, id, id, json!({"type": "pyramids"}));
 }

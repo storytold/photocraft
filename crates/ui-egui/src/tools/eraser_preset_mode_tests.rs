@@ -82,7 +82,7 @@ fn a_script_event_pick_under_another_tool_does_not_reach_the_eraser_later() {
     app.ui.tool = Tool::Brush;
     app.ui.tool_options.eraser_mode = "brush".into();
     let doc = app.session.active().unwrap().doc.id;
-    crate::jobs_ui::after_open(&mut app, doc, "opened.png", None, &[], None).unwrap();
+    crate::jobs_ui::after_open(&mut app, doc, "opened.png", None, &[], None, None).unwrap();
     assert_eq!(app.session.tools.current_preset.as_deref(), Some("Pencil"), "the script picked the preset");
     assert_eq!(app.session.tools.picked_eraser_mode, None, "the hook took it");
 
@@ -110,7 +110,7 @@ fn a_script_that_picks_both_eraser_modes_ends_the_shift_click_line() {
             prefs.script_events.bindings = vec![ScriptBinding { event: "openDocument".into(), script: None, steps: Some(json!(steps)), name: "pick".into() }];
         });
         app.last_stroke_end = Some((doc, [1.0, 1.0, 1.0]));
-        crate::jobs_ui::after_open(&mut app, doc, "opened.png", None, &[], None).unwrap();
+        crate::jobs_ui::after_open(&mut app, doc, "opened.png", None, &[], None, None).unwrap();
         assert_eq!(app.ui.tool_options.eraser_mode, "brush");
         assert_eq!(app.last_stroke_end.is_some(), line_kept, "{picks:?}");
     }
