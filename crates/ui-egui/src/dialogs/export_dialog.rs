@@ -893,21 +893,33 @@ fn export_document(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>
     }
     let fmt = s_fmt(f);
     let transparency = f.get("transparency").and_then(Value::as_bool).unwrap_or(true);
-    if fmt == "dpx" && doc.mode == ColorMode::Grayscale && transparency {
-        return Err(tl!("DPX cannot preserve transparency for grayscale output").to_string());
-    }
     if f.get("smallerFile").and_then(Value::as_bool) == Some(true) && fmt != "png" {
         return Err("Smaller File applies only to PNG export".into());
     }
     if !transparency || fmt == "jpg" {
         session.execute("layer.flattenImage", json!({})).map_err(|e| e.to_string())?;
     }
-    if fmt == "pnm" && doc.depth == SampleType::F32 && transparency {
-        let current = session.active().ok_or("export failed")?;
-        let has_transparency = photocraft_compose::render(&current.doc, current.doc.bounds()).px.iter().any(|pixel| pixel[3] < 1.0);
-        if has_transparency {
-            return Err(tl!("Netpbm cannot preserve transparency for 32-bit output").to_string());
+    let has_transparency = |prepared: &Document| -> Result<bool, String> {
+        let mut found = false;
+        match photocraft_compose::try_render_bands(prepared, prepared.bounds(), 0, |band| {
+            if band.px.iter().any(|pixel| pixel[3] < 1.0) {
+                found = true;
+                Err(())
+            } else {
+                Ok(())
+            }
+        }) {
+            Ok(()) => Ok(false),
+            Err(photocraft_compose::RenderBandsError::Sink(())) => Ok(found),
+            Err(photocraft_compose::RenderBandsError::Allocation(error)) => Err(format!("could not inspect exported transparency: {error}")),
         }
+    };
+    let current = session.active().ok_or("export failed")?;
+    if fmt == "dpx" && transparency && current.doc.mode == ColorMode::Grayscale && has_transparency(&current.doc)? {
+        return Err(tl!("DPX cannot preserve transparency for grayscale output").to_string());
+    }
+    if fmt == "pnm" && current.doc.depth == SampleType::F32 && transparency && has_transparency(&current.doc)? {
+        return Err(tl!("Netpbm cannot preserve transparency for 32-bit output").to_string());
     }
     // An old compact preset or recorded step may still request the unsupported combination.
     // Preserve its explicit metadata/profile choices, using the regular PNG writer as the UI does.

@@ -73,6 +73,32 @@ fn grayscale_dpx_transparency_is_rejected_before_encoding() {
     assert!(error.contains("DPX") && error.contains("grayscale"), "unexpected error: {error}");
 }
 
+#[test]
+fn opaque_grayscale_dpx_export_is_allowed() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4, "mode": "grayscale", "background": "white"})).unwrap();
+    let fields = Map::from_iter([(String::from("format"), json!("dpx")), (String::from("scale"), json!(100)), (String::from("transparency"), json!(true))]);
+    let document = default_export_document(&app.session.active().unwrap().doc, &fields, None).unwrap();
+    let encoded = photocraft_io::export(&document, "opaque-gray.dpx", &settings(&fields).io_options()).unwrap();
+    assert!(!encoded.bytes.is_empty());
+}
+
+#[test]
+fn grayscale_dpx_srgb_export_is_allowed() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4, "mode": "grayscale", "background": "transparent"})).unwrap();
+    let fields = Map::from_iter([
+        (String::from("format"), json!("dpx")),
+        (String::from("profile"), json!("srgb")),
+        (String::from("scale"), json!(100)),
+        (String::from("transparency"), json!(true)),
+    ]);
+    let document = default_export_document(&app.session.active().unwrap().doc, &fields, None).unwrap();
+    assert_eq!(document.mode, ColorMode::Rgb);
+    let encoded = photocraft_io::export(&document, "srgb-gray.dpx", &settings(&fields).io_options()).unwrap();
+    assert!(!encoded.bytes.is_empty());
+}
+
 use super::*;
 use photocraft_engine::color_cmds::ColorExt;
 
