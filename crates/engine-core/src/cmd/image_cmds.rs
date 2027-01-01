@@ -2045,20 +2045,24 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
         let d = &s.active().ok_or(EngineError::NoDocument)?.doc;
         (d.depth, d.mode)
     };
+    let flatten = if depth == SampleType::F32 { mode_change_flatten(p, "image.mode.bits32")? } else { false };
     let working = crate::color_cmds::ColorExt::color(s).working(mode);
     if current == depth {
+        if flatten {
+            s.edit(&format!("{} Bits/Channel", depth.bits()), |doc, active| crate::color_cmds::flatten_for_conversion(doc, active, "image.mode.bits32"))?;
+        }
         // History::record clears redo even when an edit closure leaves the document unchanged.
         return Ok(Value::Null);
     }
     // Named after the menu item, e.g. "16 Bits/Channel", as the reference application does.
-    let p = p.clone();
+    let explicit_flatten = p.get("flatten").is_some();
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         let mut merged = None;
         let target = DiscardingMode::Bits32;
-        if depth == SampleType::F32 && float_merge(doc).is_some() {
-            if mode_change_flatten(&p, "image.mode.bits32")? {
+        if depth == SampleType::F32 {
+            if flatten {
                 crate::color_cmds::flatten_for_conversion(doc, active, "image.mode.bits32")?;
-            } else if p.get("flatten").is_some() && target.discards_from(doc) {
+            } else if explicit_flatten && target.discards_from(doc) {
                 discard_mode_adjustments(doc, active, target, false);
             }
             // Light layers are merged also after the discarded layers were removed. Left here: every discarded
@@ -2565,7 +2569,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.bits32",
             "32 Bits/Channel",
             ["Image", "Mode"],
-            r##"{"flatten":bool (RGB 8-bit documents with an adjustment layer this depth cannot keep: Vibrance, Clarity and dehaze, Invert, Posterize, Threshold or Gradient Map; true flattens the image first; false discards such layers and keeps the others; without it a visible one is merged with the layers below it, as is a Vibrance layer in a group unless true)}"##,
+            r##"{"flatten":bool (true flattens the layers into one Background before converting; false, for an RGB 8-bit document with an adjustment layer this depth cannot keep — Vibrance, Clarity and dehaze, Invert, Posterize, Threshold or Gradient Map — discards such layers and keeps the others; without it a visible such layer is merged with the layers below it, as is a Vibrance layer in a group unless true)}"##,
             bits32_enabled,
             |s, p| convert_depth(s, SampleType::F32, p)
         ),

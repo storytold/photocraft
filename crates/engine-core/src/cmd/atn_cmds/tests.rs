@@ -1011,12 +1011,17 @@ fn settings_at_the_value_the_event_plays_still_export() {
 
 /// Every exported command has a canonical import, including recorded full-stack navigation.
 #[test]
-/// 32 Bits/Channel with an explicit `flatten` choice (`false` is OK in the mode prompt, `true` is Flatten) has no ATN field, so it is not written as a plain `Dpth` that replays as the merge.
+/// 32 Bits/Channel with `flatten: false` (OK in the mode prompt's discard warning) has no ATN field, so it is not written as a plain `Dpth` that replays as the merge; `flatten: true` is written as Flatten Image then `Dpth`.
 fn bits32_discard_choice_is_not_exported_as_a_plain_depth() {
     crate::install().unwrap();
     assert!(export_item("image.mode.bits32", &json!({"flatten": false}), "S").is_none());
-    assert!(export_item("image.mode.bits32", &json!({"flatten": true}), "S").is_none());
+    assert!(convert::export_items("image.mode.bits32", &json!({"flatten": false}), "S").is_none());
     assert!(export_item("image.mode.bits32", &json!({}), "S").is_some());
+    let items = convert::export_items("image.mode.bits32", &json!({"flatten": true}), "S").unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].event, AtnEvent::Code(*b"FltI"));
+    assert_eq!(items[1].descriptor.as_ref().and_then(|d| get_num(d, "Dpth")), Some(32.0));
+    assert_eq!(convert::export_items("image.mode.bits32", &json!({}), "S").unwrap().len(), 1);
 }
 
 /// The Bitmap event has no field for a Diffusion Dither step's own grain seed, so saving names the step instead of
