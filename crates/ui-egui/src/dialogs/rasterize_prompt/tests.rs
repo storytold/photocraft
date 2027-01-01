@@ -379,6 +379,32 @@ fn convert_to_smart_object_applies_a_smart_filter() {
     assert_eq!(sm.smart_filters.iter().map(|f| f.command.as_str()).collect::<Vec<_>>(), [BLUR]);
 }
 
+/// A Color Halftone radius a smart object refuses (#27337) but a pixel layer takes: converting is refused before
+/// anything changes, and Rasterize still applies the filter with it.
+#[test]
+fn convert_to_smart_object_refuses_a_radius_the_smart_filter_would_refuse() {
+    const HALFTONE: &str = "filter.pixelate.colorHalftone";
+    let params = json!({"maxRadius": 200});
+    let mut app = app_with(Kind::Type);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, HALFTONE, params.clone()).unwrap();
+    let id = prompt(&app).expect("Color Halftone asks first on a type layer");
+    let before = (past(&app), app.session.active().unwrap().revision);
+    answer(&mut app, id);
+    assert!(app.ui.status_error, "the default says why nothing ran: {}", app.ui.status);
+    assert_eq!(active_content(&app), "Type", "the layer keeps its text");
+    assert_eq!((past(&app), app.session.active().unwrap().revision), before, "no history step");
+
+    let mut app = app_with(Kind::Type);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, HALFTONE, params).unwrap();
+    let id = prompt(&app).unwrap();
+    choose(&mut app, id, "proceed").unwrap();
+    answer(&mut app, id);
+    assert_eq!(active_content(&app), "Pixel");
+    assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some(HALFTONE));
+}
+
 /// A filter without a dialog runs straight after rasterizing.
 #[test]
 fn a_filter_without_a_dialog_runs_after_rasterizing() {

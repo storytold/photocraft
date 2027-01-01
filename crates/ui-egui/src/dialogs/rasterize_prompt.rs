@@ -16,6 +16,8 @@
 //! Point, uses the type rasterization message and offers Rasterize and Cancel, with Rasterize as
 //! the default. After conversion or rasterization, the filter continues as if chosen from the menu.
 //! To choose conversion explicitly, set `choice` to `alternate` or to the control alias `smartObject`.
+//! Converting is refused, with nothing changed, when the filter's parameters are ones a smart object refuses
+//! (a Color Halftone `maxRadius` outside 4..127); Rasterize still takes them.
 //! On a painting tool's prompt, Alternate is Learn More (the adapter's `learnMore`).
 //!
 //! The pin warp (`edit.puppetWarp`) chosen on a type layer asks too, with OK and Cancel (#29675): the layer is
@@ -731,6 +733,11 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
         && !is_type_layer_reason(&reason)
     {
         return Err(reason);
+    }
+    // A smart object refuses a Color Halftone radius the pixel layer takes: refuse it before converting, or the
+    // layer would stay a smart object without the filter.
+    if smart {
+        photocraft_engine::filters::smart_halftone_radius_refusal(filter, &app.with_mask_target(filter, params.clone())).map_err(|e| e.to_string())?;
     }
     let command = if smart { "layer.smartObjects.convertToSmartObject" } else { Kind::Type.command() };
     let converted = app.run(command, json!({ "layer": layer }))?;
