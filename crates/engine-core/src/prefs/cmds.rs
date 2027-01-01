@@ -43,6 +43,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",
     "layer.flattenImage.hiddenLayers",
+    "layer.layerStyle.createLayer.warning",
     "filter.convertForSmartFilters.info",
     "edit.purge.confirmation",
     "view.screenMode.fullScreen.notice",
@@ -106,8 +107,7 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
     // All or nothing: the whole batch is staged and checked on a copy before the session keeps it.
     let (candidate, color_changed) = stage_changes(s, &changes).map_err(|e| bad(cmd, e))?;
     if color_changed {
-        s.color_mut().settings = candidate.color;
-        s.color().release_unnamed_holds();
+        crate::color_cmds::replace_settings(s, candidate.color);
     }
     s.prefs.edit(|p| *p = candidate.prefs);
     // `colorSettings.blendTextGamma` and `spotDotGain` live in the compositor too, as
@@ -206,8 +206,7 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
     }
     match path {
         Some("colorSettings") => {
-            s.color_mut().settings = Default::default();
-            s.color().release_unnamed_holds();
+            crate::color_cmds::replace_settings(s, Default::default());
         }
         // One colour setting: `Preferences` has no `colorSettings`, so take the default
         // from `ColorSettings` and route it like `prefs.set` does.
@@ -218,8 +217,7 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
             super::saved::set_pref(s, path, def, true).map_err(|e| bad("prefs.reset", e))?;
         }
         None => {
-            s.color_mut().settings = Default::default();
-            s.color().release_unnamed_holds();
+            crate::color_cmds::replace_settings(s, Default::default());
             s.edit_prefs(|p| p.reset(None)).map_err(|e| bad("prefs.reset", e))?;
         }
         Some(path) => {

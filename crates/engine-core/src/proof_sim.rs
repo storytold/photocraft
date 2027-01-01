@@ -261,14 +261,30 @@ pub fn set_kind(s: &mut Session, kind: ProofKind) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, doc) = (st.doc.id, st.doc.clone());
     let plates = matches!(kind, ProofKind::Plate(_) | ProofKind::CmyPlate);
-    let working = if plates { Some(s.color().resolve("working-cmyk", Some(&doc), Some(photocraft_color::ColorMode::Cmyk))?) } else { None };
-    let pv = s.color_mut().proof_mut(id);
-    if let Some(w) = working {
-        pv.setup.profile = w;
-        pv.setup.name = "working-cmyk".into();
-        // Preserve Numbers is refused on a CMYK profile (#27938), so the working CMYK replaces it.
-        pv.setup.preserve_numbers = false;
-    }
+    let cmyk = photocraft_color::ColorMode::Cmyk;
+    let working = if !plates {
+        None
+    } else if s.authorize.is_some() && s.color().working_reads_file(None, cmyk) {
+        // Automation can't read a working space stored as a profile file (as in `session_proof`): the built-in profile
+        // stands in, and the result names it.
+        Some(crate::color_cmds::ProofSetup::default().profile)
+    } else {
+        Some(s.color().resolve("working-cmyk", Some(&doc), Some(cmyk))?)
+    };
+    let pv = match working {
+        Some(w) => {
+            let pv = s.color_mut().proof_mut_replacing(id);
+            pv.setup.profile = w;
+            pv.setup.name = "working-cmyk".into();
+            // Preserve Numbers is refused on a CMYK profile (#27938), so the working CMYK replaces it.
+            pv.setup.preserve_numbers = false;
+            pv
+        }
+        None => {
+            crate::color_cmds::settle_proof(s, id);
+            s.color_mut().proof_mut(id)
+        }
+    };
     pv.setup.kind = kind;
     pv.enabled = true;
     Ok(json!({"proof": kind.id(), "profile": pv.setup.profile.description, "proofColors": true}))
