@@ -1302,7 +1302,11 @@ mod new_brush_remember_tests;
 #[cfg(test)]
 mod new_brush_tip_thumbnail_tests;
 #[cfg(test)]
+mod shear_curve_grid_tests;
+#[cfg(test)]
 mod shear_scripted_values_tests;
+#[cfg(test)]
+mod shear_undefined_areas_tests;
 
 #[cfg(test)]
 mod calculations_source2_group_tests;

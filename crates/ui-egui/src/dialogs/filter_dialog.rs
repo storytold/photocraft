@@ -35,6 +35,7 @@ mod color_settings_presets;
 pub(crate) mod emboss_angle;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
+pub(crate) mod shear_curve_grid;
 pub(crate) mod warp_text_styles;
 pub(crate) use color_settings_presets::{
     COMMAND as COLOR_SETTINGS_COMMAND, gamma_alert_id as color_settings_alert_id, reconcile as reconcile_color_settings, row as color_settings_preset_row,
@@ -701,7 +702,12 @@ pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
     let runs: Vec<(String, Value)> =
         app.session.journal.get(from..).unwrap_or_default().iter().filter(|(id, _)| STICKY_RUNS.contains(&id.as_str())).cloned().collect();
     let filters = std::iter::once("filter.pixelate.crystallize").chain(STICKY_RUNS.iter().copied().filter(|id| id.starts_with("filter.")));
-    let taken: Vec<(String, Value)> = filters.filter_map(|id| app.session.take_filter_run(id).map(|p| (id.to_owned(), p))).collect();
+    let mut taken: Vec<(String, Value)> = filters.filter_map(|id| app.session.take_filter_run(id).map(|p| (id.to_owned(), p))).collect();
+    // The session's record of a run keeps the values earlier runs passed, a Shear curve too, which a run with Amount
+    // alone did not use: a journaled Shear run says what ran (#31924).
+    if runs.iter().any(|(id, _)| id == shear_curve_grid::COMMAND) {
+        taken.retain(|(id, _)| id != shear_curve_grid::COMMAND);
+    }
     for (command, passed) in runs.into_iter().chain(taken) {
         remember_run(app, &command, &passed);
     }
@@ -709,7 +715,7 @@ pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
 
 /// Merges the values `passed` to `command` into its dialog's remembered values. A number is stored as the dialog's row can
 /// hold it: a Range value is limited to the row's bounds, and a non-finite number or a whole-number float beyond the i64 range is not stored. Shear's
-/// Amount is not stored when the run passed a `points` curve.
+/// Amount is not stored when the run passed a `points` curve, and its curve is (#31924).
 fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
     use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
     let (Some(spec), Some(passed)) = (photocraft_engine::commands::find(command), passed.as_object()) else { return };
@@ -775,6 +781,9 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
             fields.set(remembered_key.to_owned(), value);
             changed = true;
         }
+    }
+    if command == shear_curve_grid::COMMAND {
+        changed |= shear_curve_grid::remember_run(&mut fields, &passed, shear_curve);
     }
     if changed {
         set_saved_value::<Option<DialogFields>>(&ctx, &key, Some(fields));
@@ -1472,6 +1481,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == CUSTOM_FILTER {
         remember_custom_kernel(ctx, &result.fields);
+    }
+    if command == shear_curve_grid::COMMAND {
+        shear_curve_grid::remember(ctx, &result.fields);
     }
     if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
@@ -2260,6 +2272,10 @@ fn open_as(
         && params.iter().any(|param| param.key == CUSTOM_KERNEL && param.accepts(&param.key, kernel))
     {
         fields.set(CUSTOM_KERNEL, kernel.clone());
+    }
+    // Shear opens with the curve of the last OK or run (#31924), which its custom row does not remember itself.
+    if command == shear_curve_grid::COMMAND {
+        shear_curve_grid::restore(app.ctx(), &mut fields);
     }
     // Trim opens on Top left pixel color where Transparent pixels is greyed, also when that was the remembered
     // choice; the four sides keep their stored values (#26687).

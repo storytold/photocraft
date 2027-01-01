@@ -243,19 +243,47 @@ fn curve_at(pts: &[[f32; 2]], bends: &[f64], t: f64) -> f64 {
     a * f64::from(from[1]) + b * f64::from(to[1]) + bend
 }
 
+/// The curve Shear bends the rows along (#31925): through `[t, offset]` points, t from the first row (0) to the last
+/// (1), offset in half-heights. The Shear dialog draws this same curve (#31924).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShearCurve {
+    points: Vec<[f32; 2]>,
+    bends: Vec<f64>,
+}
+
+impl ShearCurve {
+    /// The curve through `points` as the filter reads them: each limited to t 0..1 and offset -1..1, sorted by t, and of
+    /// points closer than 1e-6 in t only the first kept. A point with a NaN is left out.
+    pub fn new(points: &[[f32; 2]]) -> Self {
+        let mut points: Vec<[f32; 2]> =
+            points.iter().filter(|p| !p[0].is_nan() && !p[1].is_nan()).map(|p| [p[0].clamp(0.0, 1.0), p[1].clamp(-1.0, 1.0)]).collect();
+        points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        points.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6);
+        let bends = spline_bends(&points);
+        Self { points, bends }
+    }
+
+    /// The points the curve goes through, as [`ShearCurve::new`] kept them.
+    pub fn points(&self) -> &[[f32; 2]] {
+        &self.points
+    }
+
+    /// The offset at `t`, in half-heights. Past the ends it keeps the value of the last point; no points give 0.
+    pub fn at(&self, t: f64) -> f64 {
+        curve_at(&self.points, &self.bends, t)
+    }
+}
+
 /// Shear: each row shifts horizontally by the curve through `points` (`[t, offset]`, t from the first row to the last,
 /// offset in half-heights, #31925).
 pub(crate) fn shear(src: &Image, out: Rect, ctx: &Ctx, points: &[[f32; 2]], undefined: UndefinedAreas) -> Vec<f32> {
     let b = ctx.bounds;
-    let mut pts: Vec<[f32; 2]> = points.iter().map(|p| [p[0].clamp(0.0, 1.0), p[1].clamp(-1.0, 1.0)]).collect();
-    pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6);
-    let bends = spline_bends(&pts);
+    let curve = ShearCurve::new(points);
     let (half, last) = (f64::from(b.height()) / 2.0, (f64::from(b.height()) - 1.0).max(1.0));
     // Per-row offsets are shared by every pixel of the row. Whole widths change nothing in a wrapped image, and the columns
     // stay exact without them: the curve swings far past two points that are close together.
     let turn = if undefined == UndefinedAreas::Wrap { f64::from(b.width().max(1)) } else { f64::INFINITY };
-    let rows: Vec<f32> = (out.y0..out.y1).map(|y| (curve_at(&pts, &bends, (f64::from(y) - f64::from(b.y0)) / last) * half % turn) as f32).collect();
+    let rows: Vec<f32> = (out.y0..out.y1).map(|y| (curve.at((f64::from(y) - f64::from(b.y0)) / last) * half % turn) as f32).collect();
     remap(src, out, ctx, edge_of(undefined), |x, y| {
         let i = ((y - 0.5) as i32 - out.y0).clamp(0, rows.len() as i32 - 1) as usize;
         (x - rows[i], y)
