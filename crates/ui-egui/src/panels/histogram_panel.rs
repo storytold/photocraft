@@ -232,7 +232,8 @@ fn pools_rgb(mode: ColorMode) -> bool {
 }
 
 /// The 256 bins of `channel` in `h` (counted in the space of a document of `mode`), for the plot. Pooled RGB counts
-/// that do not fit in `u32` are scaled down together, keeping the plot's shape; [`wide_bins`] has them exactly.
+/// that do not fit in `u32` are scaled down together, keeping the plot's shape; the panel's own statistics, which
+/// read these bins, are then approximate. [`wide_bins`] has them exactly.
 pub fn bins(h: &Histograms, mode: ColorMode, channel: HistChannel) -> &[u32; 256] {
     use HistChannel::*;
     if pools_rgb(mode) && matches!(channel, Composite | Colors) {

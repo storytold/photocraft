@@ -49,8 +49,9 @@ impl Default for Histograms {
 pub(crate) struct PooledRgb {
     /// The exact counts, for the statistics.
     pub exact: [u64; 256],
-    /// The counts for the plot, whose shape is all it reads: the exact counts, or when one would not fit in `u32`
-    /// every count divided by the same factor (rounded up, so no occupied level vanishes).
+    /// The counts the panel's plot and statistics read, which take `u32` bins: the exact counts, or when one would not
+    /// fit in `u32` every count divided by the same factor (rounded up, so no occupied level vanishes). In that case
+    /// the panel's Count, Mean and Std Dev are approximate; `ui.inspect` uses `exact`.
     pub plot: [u32; 256],
 }
 
