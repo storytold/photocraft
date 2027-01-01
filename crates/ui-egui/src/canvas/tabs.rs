@@ -586,17 +586,9 @@ pub(crate) fn docked_view_keys(app: &PhotocraftApp) -> Vec<(usize, ViewKey)> {
     docked_document_indices(app).into_iter().flat_map(|i| docked_views_of(app, i).into_iter().map(move |key| (i, key))).collect()
 }
 
-/// The document the main window's single canvas shows: the active one, or while the active document floats the docked
-/// one the strip showed last (its group's `shown`: Float in Window leaves the last tab there, #16892), else the first
-/// docked one.
+/// The document of the view shown on the main window's single canvas.
 pub(crate) fn main_canvas_document(app: &PhotocraftApp) -> Option<usize> {
-    let active = app.session.active()?;
-    if is_docked(app, active.doc.id) {
-        return app.session.active_index();
-    }
-    let docked = docked_document_indices(app);
-    let shown = app.ui.document_windows.docked.first().and_then(|group| group.shown).and_then(|key| document_index(app, key.doc));
-    shown.filter(|idx| docked.contains(idx)).or_else(|| docked.first().copied())
+    document_index(app, main_canvas_key(app)?.doc)
 }
 
 /// The strip's group keeps the docked view the strip shows (the active document's front view), so it stays on that tab
@@ -610,10 +602,25 @@ pub(super) fn remember_shown_tab(app: &mut PhotocraftApp) {
     }
 }
 
-/// The view the main window's single canvas shows, of [`main_canvas_document`]: its front view while that is docked,
-/// else its first docked view.
+/// The main canvas shows the active view while docked. When another view floats, keep
+/// the strip's exact tab, including its zoom, even for views of the same document (#13145).
 pub(crate) fn main_canvas_key(app: &PhotocraftApp) -> Option<ViewKey> {
-    docked_key_of(app, main_canvas_document(app)?)
+    let active = active_key(app)?;
+    let docked = &app.ui.document_windows.docked;
+    if docked.iter().any(|group| group.documents.contains(&active)) {
+        return Some(active);
+    }
+    if let Some(strip) = docked.first()
+        && let Some(shown) = strip.shown
+        && strip.documents.contains(&shown)
+        && document_index(app, shown.doc).is_some()
+    {
+        return Some(shown);
+    }
+    // A torn-off tab can leave the strip without a selection. Prefer another view
+    // of its document, then the first docked document in session order.
+    let idx = if is_docked(app, active.doc) { app.session.active_index()? } else { *docked_document_indices(app).first()? };
+    docked_key_of(app, idx)
 }
 
 /// The view of document `idx` the main window shows: its front view while that is docked, else its first docked view.

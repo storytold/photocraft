@@ -157,6 +157,34 @@ fn closing_one_of_two_views_keeps_the_document_open() {
 }
 
 #[test]
+fn activating_a_floating_view_preserves_the_selected_docked_tab_and_zoom() {
+    use super::super::document_windows::{activate_tab, activate_view};
+    use super::super::tabs::{main_canvas_document, remember_shown_tab};
+    let mut h = six_documents();
+    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let (first, second) = w1_views(&h);
+    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let floating = front_key(h.state(), 0).unwrap();
+    invoke(&mut h, "window.arrange.floatInWindow", json!({})).unwrap();
+    let w2 = ViewKey::first(h.state().session.documents()[1].doc.id);
+    for (tab, index) in [(second, 0), (w2, 1), (first, 0)] {
+        let app = h.state_mut();
+        activate_tab(app, tab);
+        remember_shown_tab(app);
+        assert_eq!(main_canvas_key(app), Some(tab));
+        activate_view(app, floating);
+        remember_shown_tab(app);
+        assert_eq!(front_key(app, 0), Some(floating));
+        assert_eq!(main_canvas_key(app), Some(tab), "the docked view should not switch when focusing the float");
+        assert_eq!(main_canvas_document(app), Some(index));
+    }
+    assert!(near(zoom_of(&h, first), W1_ZOOM) && near(zoom_of(&h, second), 1.0));
+    invoke(&mut h, "window.arrange.consolidateAllToTabs", json!({})).unwrap();
+    assert_eq!(main_canvas_key(h.state()), Some(floating), "the active view is now docked");
+    assert_eq!(views_of(h.state(), first.doc).len(), 3);
+}
+
+#[test]
 fn the_second_view_takes_part_in_tile_n_up_float_and_consolidate() {
     let mut h = six_documents();
     invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
