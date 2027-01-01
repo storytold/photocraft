@@ -1627,7 +1627,7 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
         && let Some(result) = {
             // Input queued before this key has not run yet, so the key would act ahead of it: the client waits for the
             // reply of its earlier keys.
-            if crate::move_mods::clone_source_takes(app, ctx, press.key.to_egui(), press.mods) && !WindowHost::of(ctx).injected_idle() {
+            if crate::move_mods::is_clone_source_chord(press.key.to_egui(), press.mods) && !WindowHost::of(ctx).injected_idle() {
                 return Some(err("Input sent earlier has not run yet: send the Clone Stamp's nudge key after its reply"));
             }
             // Automation input, so the automation policy judges `cloneSource.set` as it judges `ui.dialog.*`.
@@ -1641,8 +1641,14 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
         app.commands_run += 1;
         ctx.request_repaint();
         return Some(match result {
-            Ok(()) => ok(json!({"cloneSource": true})),
-            Err(e) => err(e),
+            Ok(()) => {
+                crate::move_mods::report_clone_result(app, Ok(()));
+                ok(json!({"cloneSource": true}))
+            }
+            Err(e) => {
+                crate::move_mods::report_clone_result(app, Err(e.clone()));
+                err(e)
+            }
         });
     }
     let alt_tap = if req.method == "ui.key" { alt_tap(&req.params) } else { None };

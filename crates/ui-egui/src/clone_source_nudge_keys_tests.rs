@@ -488,3 +488,22 @@ fn the_control_channels_keys_move_and_turn_the_source_too() {
     assert_eq!(view_rotation(&h), 15.0);
     assert_eq!(slot(&h).rotation, 0.25);
 }
+
+#[test]
+fn a_nudge_after_a_click_on_a_layers_row_takes_the_layers_row_route() {
+    let mut h = paired();
+    open_panel(&mut h);
+    let row = crate::layers_panel_nodes::name_point(&h, "Layer 1");
+    crate::layers_panel_nodes::click(&mut h, row, Modifiers::NONE);
+    assert!(h.state().layers_rows_clicked, "the click left the rows with the keys");
+    let runs = h.state().commands_run;
+    // Alt+Shift with ← and → belong to commands of the Layers panel while its rows have the keys, so only ↑ and ↓ nudge.
+    key(&mut h, Key::ArrowDown, ALT_SHIFT);
+    // The rows hold an arrow a few frames before they hand it to the tool.
+    h.run_steps(12);
+    assert_eq!(offset(&h), Some([-24.0, -25.0]), "the rows' arrow is the nudge");
+    assert!(h.state().commands_run > runs);
+    key(&mut h, Key::ArrowRight, ALT_SHIFT);
+    h.run_steps(12);
+    assert_eq!(offset(&h), Some([-24.0, -25.0]), "a chord a Layers command holds stays its own");
+}

@@ -290,11 +290,22 @@ pub(crate) fn clone_source_keys(app: &mut PhotocraftApp, ctx: &egui::Context, ra
 }
 
 /// A refused key says why in the status bar and to a screen reader.
-fn report_clone_result(app: &mut PhotocraftApp, result: Result<(), String>) {
-    if let Err(e) = result {
-        announce_clone(app, e.clone());
-        app.ui.status = e;
-        app.ui.status_error = true;
+pub(crate) fn report_clone_result(app: &mut PhotocraftApp, result: Result<(), String>) {
+    match result {
+        Err(e) => {
+            announce_clone(app, e.clone());
+            app.ui.status = e.clone();
+            app.ui.status_error = true;
+            app.ctx().data_mut(|d| d.insert_temp(egui::Id::new("clone-source-keys-status"), e));
+        }
+        // A key that works takes back the refusal it left in the status bar, and only that.
+        Ok(()) => {
+            let written = app.ctx().data_mut(|d| d.remove_temp::<String>(egui::Id::new("clone-source-keys-status")));
+            if written.is_some_and(|text| text == app.ui.status) {
+                app.ui.status.clear();
+                app.ui.status_error = false;
+            }
+        }
     }
 }
 
@@ -339,6 +350,12 @@ pub(crate) fn rotate_view_right_on_default_key(ctx: &egui::Context) -> bool {
             def.command.id == *id && keymap.bindings(&def.command).iter().any(|b| b.trigger.single_chord().is_some_and(|c| c.effective(platform) == chord.effective(platform)))
         })
     })
+}
+
+/// Whether `key` with `mods` is one of the Clone Stamp's ⌥⇧ keys, whichever tool is active.
+pub(crate) fn is_clone_source_chord(key: egui::Key, mods: Mods) -> bool {
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, IntlBackslash, Period};
+    mods.alt && mods.shift && !mods.cmd && !mods.ctrl && matches!(key, ArrowLeft | ArrowRight | ArrowUp | ArrowDown | Period | IntlBackslash)
 }
 
 /// Whether [`clone_source_injected_key`] would take `key` now, without running it.
@@ -410,7 +427,8 @@ fn announce_clone(app: &PhotocraftApp, text: String) {
 /// Announces what the Clone Stamp's keys did since the last frame, inside the frame's pass.
 pub(crate) fn say_clone_keys(ctx: &egui::Context) {
     let said = ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Vec<String>>(egui::Id::new("clone-source-keys-say"))));
-    for text in said {
+    // A held key repeats within a frame and between frames: the last word is the one that counts.
+    if let Some(text) = said.into_iter().next_back() {
         craft::ui::runtime::access::announce(ctx, text, craft::ui::runtime::access::Politeness::Polite);
     }
 }
@@ -423,6 +441,16 @@ pub(crate) fn say_clone_keys(ctx: &egui::Context) {
 fn clone_nudge_keys(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mods) -> CloneKey {
     let ctx = app.ctx().clone();
     if !clone_source_keys_apply(app, &ctx) || !(mods.alt && mods.shift) || mods.cmd || mods.ctrl {
+        return None;
+    }
+    // The Layers-row route comes here too: a command the keymap puts on the chord keeps it, as for the raw hook.
+    let arrow = match (direction.x.partial_cmp(&0.0), direction.y.partial_cmp(&0.0)) {
+        (Some(std::cmp::Ordering::Less), _) => egui::Key::ArrowLeft,
+        (Some(std::cmp::Ordering::Greater), _) => egui::Key::ArrowRight,
+        (_, Some(std::cmp::Ordering::Less)) => egui::Key::ArrowUp,
+        _ => egui::Key::ArrowDown,
+    };
+    if clone_key_is_anothers(&ctx, arrow, mods) {
         return None;
     }
     // The pairing the panel lists (`offset()`): like an edit of the panel's offset fields, the nudge makes it the pairing
@@ -450,6 +478,12 @@ fn clone_nudge_keys(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mods) 
         app.commands_run += 1;
         announce_clone(app, format!("{} {}, {}", tl!("Clone source offset"), offset[0], offset[1]));
     }))
+}
+
+/// Whether the macOS menu should lay Rotate View Right out without its key: the nudge keys take its default key now.
+pub(crate) fn rotate_view_right_key_is_taken(app: &PhotocraftApp) -> bool {
+    let ctx = app.ctx();
+    clone_source_keys_apply(app, ctx) && rotate_view_right_on_default_key(ctx)
 }
 
 /// Whether the Clone Stamp's ⌥⇧ keys move the clone source now: the Clone Stamp with Aligned on, a source paired by a

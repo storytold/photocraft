@@ -176,6 +176,8 @@ impl PhotocraftApp {
     /// Shared UI body.
     pub fn ui_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // What the Clone Stamp's keys did in the input hook, said inside this frame's pass (#27610).
+        crate::move_mods::say_clone_keys(&ctx);
         // What the logic tick left of a type edit, for the input of every window this pass shows (#28596).
         type_tool::note_text_edit_open(self, &ctx);
         crate::canvas::paint_tool::note_press(&ctx);

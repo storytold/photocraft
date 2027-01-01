@@ -53,7 +53,7 @@ fn keyless_rows(app: &PhotocraftApp) -> Vec<&'static str> {
         (PIXEL_ASPECT, greyed_but_runnable(app)),
         (TEXT_ATTRIBUTES_KEY_OWNER, text_attributes_key(app)),
         (LAYER_MASK, crate::enable_rules::layer_mask_menu_blocks(app, LAYER_MASK)),
-        ("view.rotateRight", crate::move_mods::clone_nudges(app) && crate::move_mods::rotate_view_right_on_default_key(app.ctx())),
+        ("view.rotateRight", crate::move_mods::rotate_view_right_key_is_taken(app)),
     ];
     let mut keyless: Vec<&'static str> = rows.into_iter().filter_map(|(id, keyless)| keyless.then_some(id)).collect();
     if crate::enable_rules::editing_here(app) {
