@@ -1383,6 +1383,7 @@ fn reset_values(command: &str, params: &[Param], opening: &DialogFields) -> Dial
 /// last confirmed ones, or those of the smart filter.
 const RESETS_TO_OPENING: &[&str] = &[
     "filter.blur.gaussianBlur",
+    rows::LENS_BLUR,
     rows::SHAPE_BLUR,
     "filter.distort.polarCoordinates",
     "filter.distort.ripple",
@@ -1507,15 +1508,18 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
 }
 
-/// A recorded Shape Blur step opens through [`open_smart_edit`], on its own values and with no remember key, so that
-/// Reset gives those values back (#31918). Its OK is a use of the dialog all the same: the menu dialog opens on it
+/// A recorded Shape Blur or Lens Blur step opens through [`open_smart_edit`], on its own values and with no remember key, so
+/// that Reset gives those values back (#31918, #30691). Its OK is a use of the dialog all the same: the menu dialog opens on it
 /// next, as it does after any other recorded step. The values are saved as the dialog would, through the rows of the
-/// menu dialog: the library shape's entry has no row there and is not kept.
-fn remember_recorded_shape_blur(app: &mut PhotocraftApp, ctx: &egui::Context, result: &ParamResult) {
+/// menu dialog: the library shape's entry has no row there and is not kept. Other commands' steps keep theirs themselves.
+fn remember_recorded_blur(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, result: &ParamResult) {
     use craft::ui::runtime::memory::set_saved_value;
-    let Some(spec) = photocraft_engine::commands::find(rows::SHAPE_BLUR) else { return };
-    let params = params(app, rows::SHAPE_BLUR, spec.params);
-    let key = SaveKey::named(super::params::memory_scope(rows::SHAPE_BLUR));
+    if !matches!(command, rows::SHAPE_BLUR | rows::LENS_BLUR) {
+        return;
+    }
+    let Some(spec) = photocraft_engine::commands::find(command) else { return };
+    let params = params(app, command, spec.params);
+    let key = SaveKey::named(super::params::memory_scope(command));
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(ParamDialog::remembered(&params, &result.fields)));
 }
 
@@ -2330,6 +2334,14 @@ fn open_as(
     {
         fields.set("angle", angle);
     }
+    // Lens Blur opens with the Source of the last confirmed one on this document (#30691). A recorded step that names none
+    // runs without one, so its editor shows None.
+    if command == rows::LENS_BLUR
+        && !crate::bitmap_dialog::is_opening_recorded_step(app.ctx())
+        && let Some(source) = rows::remembered_lens_blur_source(app)
+    {
+        fields.set("depthMap", source);
+    }
     // Match Color opens with the amounts of the last confirmed one. Not in `reset`: Alt + Reset gives the defaults.
     if command == MATCH_COLOR {
         super::match_color_amounts::restore(app.ctx(), &mut fields);
@@ -2557,6 +2569,8 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         opening.set("shape", rows::LIBRARY_SHAPE);
     }
     crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
+    // A recorded Lens Blur step's editor lists the alpha channels of the document it opened on, as the menu dialog does.
+    let target = if command == rows::LENS_BLUR && target.is_null() { json!({ LENS_BLUR_DOCUMENT: app.session.active().map(|st| st.doc.id) }) } else { target };
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), true);
     // PLAN: assumed `open_param_unsaved`, as in `open_with_spec`.
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))
@@ -3495,6 +3509,13 @@ pub(super) fn finish(
     {
         crate::view_cmds::dialogs::apply_image_confirmed(app, doc, &result.fields);
     }
+    if outcome.is_ok()
+        && cmd == rows::LENS_BLUR
+        && token.is_none()
+        && let Some(doc) = opened_on
+    {
+        rows::remember_lens_blur_source(app, doc, &result.fields);
+    }
     // Folder batches return Ok with per-file errors too; only a fully successful run replaces menu settings.
     if cmd == super::lens_batch_ui::COMMAND && outcome.as_ref().is_ok_and(|r| r.get("errors").and_then(Value::as_array).is_some_and(Vec::is_empty)) {
         crate::view_cmds::dialogs::lens_batch_confirmed(app, &result.fields);
@@ -3553,9 +3574,10 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         remember_successful_dialog_options(ctx, &cmd, result);
-        // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
-        if token.is_some() && command == rows::SHAPE_BLUR && captured.is_null() {
-            remember_recorded_shape_blur(app, ctx, result);
+        // A step dialog of a playing action holds no smart-filter target (Lens Blur's holds its document); a smart filter's
+        // own edit stays unsaved.
+        if token.is_some() && captured.get("index").is_none() {
+            remember_recorded_blur(app, ctx, command, result);
         }
         // Put back while the job runs: `remember_runs` stores the size when it lands.
         if let (Some(before), Ok(reply)) = (held_size, &outcome)

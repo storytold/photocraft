@@ -451,9 +451,9 @@ fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
         if let ParamKind::Choice { options, default, .. } = &mut depth_map.kind {
             options.retain(|(id, _)| id != "channel");
             options.extend(names.iter().enumerate().map(|(i, name)| (channel_choice(i), Label::from(name.clone()))));
-            // A source that names a channel of one document is never carried to another, so the menu opens as None.
             *default = Some("none".into());
         }
+        // The form would carry a channel's index to another document: see [`remember_lens_blur_source`].
         *depth_map = depth_map.clone().not_remembered();
     }
     if let Some(depth_map) = row(params, "depthMap")
@@ -466,6 +466,41 @@ fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
             }
         }
     }
+}
+
+/// The Depth Map Source of the last confirmed Lens Blur: the document it ran on, the menu's entry and, for an alpha
+/// channel, which one that was.
+#[derive(Clone)]
+struct LensBlurSource {
+    /// The admission serial of the document: a saved copy opened later can have its id.
+    document: u64,
+    choice: String,
+    channel: Option<photocraft_doc::ChannelId>,
+}
+
+fn lens_blur_source_id() -> egui::Id {
+    egui::Id::unique("photocraft.lens-blur-source")
+}
+
+/// Keeps the Source of a Lens Blur that ran on `document` for its next opening there (#30691).
+pub(crate) fn remember_lens_blur_source(app: &PhotocraftApp, document: photocraft_doc::DocId, fields: &DialogFields) {
+    let Some(choice) = fields.text("depthMap").map(str::to_owned) else { return };
+    let Some(serial) = app.session.document_serial(document) else { return };
+    let doc = app.session.documents().iter().find(|st| st.doc.id == document);
+    let channel = channel_of_choice(&choice).and_then(|i| doc?.doc.channels.get(i)).map(|channel| channel.id.clone());
+    app.ctx().data_mut(|data| data.insert_temp(lens_blur_source_id(), LensBlurSource { document: serial, choice, channel }));
+}
+
+/// The Source Lens Blur opens with, `None` for the menu's own default. A channel is found again by its id, wherever it is
+/// in the list now; one that is gone, and any source kept for another document, is not offered.
+pub(crate) fn remembered_lens_blur_source(app: &PhotocraftApp) -> Option<String> {
+    let kept = app.ctx().data(|data| data.get_temp::<LensBlurSource>(lens_blur_source_id()))?;
+    let doc = &app.session.active().filter(|st| app.session.document_serial(st.doc.id) == Some(kept.document))?.doc;
+    if channel_of_choice(&kept.choice).is_none() {
+        return Some(kept.choice);
+    }
+    let kept = kept.channel?;
+    doc.channels.iter().position(|channel| channel.id.is(&kept)).map(channel_choice)
 }
 
 /// Lens Blur's Shape menu entries, from Triangle (3) to Octagon (8).
