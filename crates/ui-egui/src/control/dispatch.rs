@@ -307,7 +307,8 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
                 return Ok(json!({"strokes": app.remove_pending.len()}));
             }
             // These bypass `menus::invoke`: apply a live Type box first unless only its view changes.
-            if !crate::menus::invoke::keeps_box_drag(id) {
+            // A Trap the engine cancels changes nothing, so it leaves the box alone too.
+            if !crate::menus::invoke::keeps_box_drag(id) && !crate::dialogs::trap_ui::cancels(app, id, &params) {
                 crate::type_box_preview::end_drag(app);
             }
             // Save a Copy and Save Contents write the path being drawn too, as from the menu (#33131).

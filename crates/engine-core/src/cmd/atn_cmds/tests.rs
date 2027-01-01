@@ -4831,6 +4831,15 @@ fn trap_wider_than_photoshop_takes_is_refused() {
     assert_eq!(d.items, desc("null").with("Wdth", px(32767.0)).items);
 }
 
+/// A Trap step recorded on several visible layers carries `flatten` (#26677), which the event has
+/// no key for: it still saves, as the same event a width-only step writes.
+#[test]
+fn trap_step_that_flattens_is_written_as_its_width() {
+    let flattening = export_item("image.trap", &json!({"width": 2, "flatten": true}), "S").unwrap().descriptor.unwrap();
+    let plain = export_item("image.trap", &json!({"width": 2}), "S").unwrap().descriptor.unwrap();
+    assert_eq!(flattening.items, plain.items);
+}
+
 /// The channel or colour step `d` of the Photoshop event `name`, as PhotoCraft loads it.
 fn channel_step(name: &str, d: Descriptor) -> Mapped {
     let event = if name.len() == 4 { AtnEvent::Code(name.as_bytes().try_into().unwrap()) } else { AtnEvent::name(name) };
