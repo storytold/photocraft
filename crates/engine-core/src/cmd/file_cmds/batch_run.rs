@@ -916,8 +916,9 @@ struct PendingExplicitWrite {
 struct ExplicitSaveTracker {
     pending: Vec<PendingExplicitWrite>,
     save_as: Vec<(photocraft_doc::DocId, String, SaveOpts, bool)>,
-    /// The source document identity and revision captured by the latest recorded `file.saveACopy`.
-    source_copy: Option<(photocraft_doc::DocId, u64)>,
+    /// The source document identity, revision, and pending destination key captured by the latest
+    /// recorded `file.saveACopy`. Cleared if a later write replaces that pending destination.
+    source_copy: Option<(photocraft_doc::DocId, u64, String)>,
 }
 
 impl ExplicitSaveTracker {
@@ -926,8 +927,15 @@ impl ExplicitSaveTracker {
         self.pending.iter().any(|entry| entry.key == key)
     }
 
+    fn pending_targets(&self, dest: &str) -> bool {
+        self.pending.iter().any(|entry| super::paths::same_file(&entry.dest, dest))
+    }
+
     fn upsert(&mut self, dest: String, doc: Arc<Document>, opts: SaveOpts) {
         let key = pending_write_key(&dest);
+        if self.source_copy.as_ref().is_some_and(|(_, _, copy_key)| copy_key == &key) {
+            self.source_copy = None;
+        }
         if let Some(entry) = self.pending.iter_mut().find(|entry| entry.key == key) {
             entry.dest = dest;
             entry.doc = doc;
@@ -1018,16 +1026,19 @@ impl ExplicitSaveTracker {
         self.save_as.iter().any(|(_, _, _, from_source)| *from_source)
     }
 
-    /// True when a recorded `file.saveACopy` from the source document already holds the final
-    /// revision and no plain Save asked to write the default destination.
+    /// True when a recorded `file.saveACopy` from the source document still holds the final
+    /// revision at its pending destination and no plain Save asked to write the default destination.
     fn source_handled_by_copy(&self, scratch: &Session, has_plain_save: bool) -> bool {
         if has_plain_save {
             return false;
         }
-        let Some((copy_doc_id, copy_rev)) = self.source_copy else {
+        let Some((copy_doc_id, copy_rev, copy_key)) = &self.source_copy else {
             return false;
         };
-        scratch.active().is_none_or(|st| st.doc.id == copy_doc_id && st.revision == copy_rev)
+        if !self.pending.iter().any(|entry| entry.key == *copy_key) {
+            return false;
+        }
+        scratch.active().is_none_or(|st| st.doc.id == *copy_doc_id && st.revision == *copy_rev)
     }
 
     fn flush(
@@ -1490,7 +1501,8 @@ fn stage_recorded_save(
         let doc_id = st.doc.id;
         tracker.record_save_as(doc_id, dest, opts, from_source);
     } else if from_source {
-        tracker.source_copy = scratch.active().map(|st| (st.doc.id, st.revision));
+        let copy_key = pending_write_key(&dest);
+        tracker.source_copy = scratch.active().map(|st| (st.doc.id, st.revision, copy_key));
     }
     Ok(true)
 }
@@ -2073,8 +2085,17 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     let source_handled_by_copy = tracker.source_handled_by_copy(scratch, saved.is_some());
                     if tracker.has_source_save_as() || source_handled_by_copy {
                         check_opened(scratch)?;
+                        let prior_save = saved.filter(|_| !tracker.pending_targets(out));
+                        if let Some(doc) = &prior_save {
+                            validate_result(scratch, doc)?;
+                        }
                         tracker.flush(scratch, &source_path, export_notice_sources, ctx, &explicit_outputs, &explicit_claims)?;
-                        explicit_outputs.borrow_mut().skip_default_out = true;
+                        if let Some(doc) = prior_save {
+                            let warnings = save_batch_doc(&doc, out, &encode_format, save.clone(), ctx)?;
+                            record_export_warnings(scratch, out, export_notice_sources.then_some(source_path.as_str()), warnings);
+                        } else {
+                            explicit_outputs.borrow_mut().skip_default_out = true;
+                        }
                         return Ok(true);
                     }
                     // While the saved document is still open the steps after the save reach the result too
