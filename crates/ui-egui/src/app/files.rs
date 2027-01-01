@@ -159,6 +159,7 @@ impl PhotocraftApp {
         }
         let import = self.services.import.as_ref().ok_or("no importer configured")?;
         let mut opts = photocraft_io::ImportOptions {
+            svg_scale: self.session.svg_open_scale.unwrap_or(1.0),
             keep_raw: self.session.prefs().raw_defaults.open_in_camera_raw,
             ..photocraft_engine::jobs::import_options(self.session.prefs())
         };
@@ -217,6 +218,8 @@ impl PhotocraftApp {
                 warnings: warnings.clone(),
                 // Even an inline open can wait behind a prompt while the file or opening preferences change.
                 bytes: developed.then(|| std::sync::Arc::new(bytes.to_vec())),
+                // Decoded from `bytes`: nothing says the file at `path` is what they were read from.
+                file: None,
                 slot,
                 order,
                 question,
@@ -797,6 +800,7 @@ impl PhotocraftApp {
         let mut settings = ExportSettings {
             image_previews: previews,
             psd_maximize_compatibility: maximize,
+            psd_disable_compression: file_handling.disable_psd_compression,
             pcraft_full_composite: file_handling.pcraft_full_composite,
             // Save and Save As say when a document's Content Credentials could not be attached (#16838); Save a Copy
             // turns this off (`ParkedSave::settings`, `write_copy`).

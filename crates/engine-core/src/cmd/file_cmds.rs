@@ -65,7 +65,7 @@ pub use info_gps::{GPS_FIELDS, gps_data};
 pub(crate) use open::is_open_as_format;
 pub use open::{
     PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, dds_import_param, open_bytes_as, open_bytes_as_with_options, place_bytes, place_label,
-    place_refusal, raw_defaults, raw_layout_param, revert_with,
+    place_refusal, raw_defaults, raw_layout_param, revert_with, selection_centre,
 };
 pub(crate) use open::{PlaceInput, apply_place, import, import_placed, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
@@ -730,6 +730,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "file_cmds/flatten_effects_clip_base_tests.rs"]
 mod flatten_effects_clip_base_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/flatten_effects_hidden_tests.rs"]
+mod flatten_effects_hidden_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/load_dicom_files_tests.rs"]
