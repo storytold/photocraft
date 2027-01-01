@@ -1,0 +1,207 @@
+//! #27642: with a Grayscale document active the Color panel shows Grayscale Slider in place of its slider views and
+//! draws its wells in grey; the stored colours, the ramp and the stored view stay, the panel menu greys the other
+//! slider views, and an RGB document brings the stored view back.
+
+use craft::color_ui::ui::{ColorPanelCommand, ColorPanelMode, ColorPanelRamp};
+use egui::accesskit::Role;
+use egui::vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
+
+use craft::ui::runtime::commands::CommandSet as _;
+
+use crate::PhotocraftApp;
+
+/// An app with foreground 255,0,0 and background white, the panel on RGB Sliders with the CMYK Spectrum ramp, and one
+/// document per `(mode, depth)`, the last one active.
+fn app(docs: &[(&str, u32)]) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for (mode, depth) in docs {
+        app.run("file.new", json!({"width": 40, "height": 30, "mode": mode, "depth": depth, "background": "white"})).unwrap();
+    }
+    app.run("tools.setColors", json!({"foreground": "#ff0000", "background": "#ffffff"})).unwrap();
+    app.ui.color_panel.panel.mode = ColorPanelMode::RgbSliders;
+    app.ui.color_panel.panel.ramp = ColorPanelRamp::CmykSpectrum;
+    app
+}
+
+/// The Color tab for `app` in a 300 x 200 pt group.
+fn color_tab(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(300.0, 200.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut Box<PhotocraftApp>| {
+            if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                crate::panels::color::panel(app, ui);
+            }
+        },
+        app,
+    );
+    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::studio());
+    h.run_steps(3);
+    h
+}
+
+/// The channels of the panel's slider rows, by their accessible names (the K row is named "Gray").
+fn letters(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
+    ["Red", "Green", "Blue", "Gray", "Cyan", "Magenta", "Yellow", "Black"]
+        .into_iter()
+        .filter(|l| h.query_all_by_role(Role::Slider).any(|n| n.accesskit_node().label().is_some_and(|label| label == *l)))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The colour the foreground well draws, from its accessible value (its hex).
+fn foreground_well(h: &Harness<'_, Box<PhotocraftApp>>) -> [u8; 3] {
+    let node =
+        h.query_all_by_role(Role::RadioButton).find(|n| n.accesskit_node().label().is_some_and(|l| l == "Foreground color")).expect("the foreground well");
+    let hex = node.accesskit_node().value().expect("the well's hex").trim_start_matches('#').to_owned();
+    let byte = |i: usize| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()).expect("a hex byte");
+    [byte(0), byte(2), byte(4)]
+}
+
+fn assert_grey(rgb: [u8; 3], what: &str) {
+    let [r, g, b] = rgb;
+    assert!(r == g && g == b, "{what}: a grey well, got {rgb:?}");
+    assert!((120..=140).contains(&r), "{what}: red as about 130,130,130, got {rgb:?}");
+}
+
+/// The Color panel menu's states: (enabled, checked) of `command`.
+fn menu_state(app: &PhotocraftApp, command: ColorPanelCommand) -> (bool, Option<bool>) {
+    let states = crate::panels::registry::color_source_states(app, "color");
+    let state = states.iter().find(|(c, _)| ColorPanelCommand::from_ref(c) == Some(command)).map(|(_, s)| s.clone()).expect("the command's state");
+    (state.is_enabled(), state.is_checked())
+}
+
+#[test]
+fn a_grayscale_document_shows_one_k_slider_and_grey_swatches() {
+    for depth in [8, 16, 32] {
+        let h = color_tab(app(&[("grayscale", depth)]));
+        assert_eq!(letters(&h), ["Gray"], "{depth}-bit: Grayscale Slider");
+        assert_grey(foreground_well(&h), &format!("{depth}-bit"));
+        let app = h.state();
+        assert_eq!(app.session.tools.foreground, [1.0, 0.0, 0.0, 1.0], "{depth}-bit: the foreground stays 255,0,0");
+        assert_eq!(app.ui.color_panel.panel.mode, ColorPanelMode::RgbSliders, "{depth}-bit: the stored view stays");
+        assert_eq!(app.ui.color_panel.panel.ramp, ColorPanelRamp::CmykSpectrum, "{depth}-bit: the ramp is not changed");
+    }
+}
+
+#[test]
+fn the_slider_views_are_greyed_in_a_grayscale_document() {
+    let h = color_tab(app(&[("grayscale", 8)]));
+    let app = h.state();
+    for command in [
+        ColorPanelCommand::RgbSliders,
+        ColorPanelCommand::HsbSliders,
+        ColorPanelCommand::CmykSliders,
+        ColorPanelCommand::LabSliders,
+        ColorPanelCommand::WebColorSliders,
+    ] {
+        assert!(!menu_state(app, command).0, "{command:?} is greyed");
+    }
+    for command in [
+        ColorPanelCommand::HueCube,
+        ColorPanelCommand::BrightnessCube,
+        ColorPanelCommand::ColorWheel,
+        ColorPanelCommand::GrayscaleSlider,
+        ColorPanelCommand::CopyHtml,
+        ColorPanelCommand::CopyHex,
+        ColorPanelCommand::RgbSpectrum,
+        ColorPanelCommand::CmykSpectrum,
+        ColorPanelCommand::GrayscaleRamp,
+        ColorPanelCommand::CurrentColors,
+        ColorPanelCommand::WebSafeRamp,
+    ] {
+        assert!(menu_state(app, command).0, "{command:?} is enabled");
+    }
+    assert_eq!(menu_state(app, ColorPanelCommand::GrayscaleSlider).1, Some(true), "Grayscale Slider is the checked view");
+    assert_ne!(menu_state(app, ColorPanelCommand::RgbSliders).1, Some(true), "the stored RGB Sliders is not checked");
+}
+
+#[test]
+fn a_cube_picked_in_a_grayscale_document_shows_with_grey_swatches() {
+    for (command, mode) in [
+        (ColorPanelCommand::HueCube, ColorPanelMode::HueCube),
+        (ColorPanelCommand::BrightnessCube, ColorPanelMode::BrightnessCube),
+        (ColorPanelCommand::ColorWheel, ColorPanelMode::ColorWheel),
+    ] {
+        let mut h = color_tab(app(&[("grayscale", 8)]));
+        assert!(menu_state(h.state(), command).0, "{command:?} can be picked");
+        let _ = crate::panels::color::run_menu_command(h.state_mut(), command);
+        h.run_steps(3);
+        assert_eq!(h.state().ui.color_panel.panel.mode, mode, "{command:?} is stored");
+        assert!(letters(&h).is_empty(), "{command:?} is shown, not a slider view");
+        assert_eq!(menu_state(h.state(), command).1, Some(true), "{command:?} is checked");
+        assert_grey(foreground_well(&h), &format!("{command:?}"));
+    }
+}
+
+#[test]
+fn an_rgb_document_brings_the_earlier_view_back() {
+    let mut h = color_tab(app(&[("rgb", 8), ("grayscale", 8)]));
+    assert_eq!(letters(&h), ["Gray"], "the Grayscale document");
+    h.state_mut().session.set_active(0);
+    h.run_steps(3);
+    assert_eq!(letters(&h), ["Red", "Green", "Blue"], "the RGB document: RGB Sliders again");
+    assert_eq!(foreground_well(&h), [255, 0, 0], "the RGB document: the coloured well");
+    assert!(menu_state(h.state(), ColorPanelCommand::RgbSliders).0, "RGB Sliders is enabled again");
+    h.state_mut().session.set_active(1);
+    h.run_steps(3);
+    assert_eq!(letters(&h), ["Gray"], "back to the Grayscale document");
+}
+
+#[test]
+fn a_grayscale_slider_picked_by_hand_stays_for_rgb_documents() {
+    let mut h = color_tab(app(&[("rgb", 8), ("grayscale", 8)]));
+    let _ = crate::panels::color::run_menu_command(h.state_mut(), ColorPanelCommand::GrayscaleSlider);
+    h.run_steps(3);
+    h.state_mut().session.set_active(0);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.color_panel.panel.mode, ColorPanelMode::GrayscaleSlider);
+    assert_eq!(letters(&h), ["Gray"], "the RGB document keeps the picked Grayscale Slider");
+    assert_eq!(foreground_well(&h), [255, 0, 0], "with the coloured well");
+}
+
+/// Pins behaviour the change must keep: the forced view is never stored nor written to the preferences.
+#[test]
+fn the_switched_view_is_not_stored() {
+    let mut h = color_tab(app(&[("grayscale", 8)]));
+    h.run_steps(5);
+    crate::color_panel_ui::persist(h.state_mut());
+    let app = h.state();
+    assert_eq!(app.ui.color_panel.panel.mode, ColorPanelMode::RgbSliders);
+    let stored: crate::state::ColorPanelState = serde_json::from_value(app.session.prefs().color_panel.clone()).unwrap();
+    assert_eq!(stored.panel.mode, ColorPanelMode::RgbSliders, "the preferences keep RGB Sliders");
+    assert_eq!(stored.panel.ramp, ColorPanelRamp::CmykSpectrum);
+}
+
+/// Pins behaviour the change must keep: the copy entries copy the stored RGB colour, not its grey.
+#[test]
+fn copy_hex_copies_the_stored_colour_in_a_grayscale_document() {
+    let mut h = color_tab(app(&[("grayscale", 8)]));
+    let app = h.state_mut();
+    assert_eq!(crate::panels::color::run_menu_command(app, ColorPanelCommand::CopyHex).as_deref(), Some("ff0000"));
+    assert_eq!(crate::panels::color::run_menu_command(app, ColorPanelCommand::CopyHtml).as_deref(), Some("color=\"#ff0000\""));
+}
+
+/// Pins behaviour the change must keep: CMYK, Lab, no document and a targeted alpha channel keep today's panel.
+#[test]
+fn other_modes_no_document_and_an_alpha_target_keep_todays_panel() {
+    /// The documents of each case, by name.
+    type Docs = &'static [(&'static str, u32)];
+    let cases: [(&str, Docs); 4] = [("RGB", &[("rgb", 8)]), ("CMYK", &[("cmyk", 8)]), ("Lab", &[("lab", 8)]), ("no document", &[])];
+    for (name, docs) in cases {
+        let h = color_tab(app(docs));
+        assert_eq!(letters(&h), ["Red", "Green", "Blue"], "{name}: the stored view");
+        assert_eq!(foreground_well(&h), [255, 0, 0], "{name}: the coloured well");
+        assert!(menu_state(h.state(), ColorPanelCommand::RgbSliders).0, "{name}: RGB Sliders enabled");
+    }
+    // An alpha channel of a Grayscale document: one K slider over the Grayscale Ramp, as today (#17645).
+    let mut app = app(&[("grayscale", 8)]);
+    app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    app.run("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
+    let h = color_tab(app);
+    assert_eq!(letters(&h), ["Gray"]);
+    assert_eq!(h.state().ui.color_panel.shown(true).ramp, ColorPanelRamp::GrayscaleRamp);
+    assert!(menu_state(h.state(), ColorPanelCommand::RgbSliders).0, "the alpha target's menu stays as today");
+    assert_eq!(h.state().ui.color_panel.panel.mode, ColorPanelMode::RgbSliders);
+}

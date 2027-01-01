@@ -344,19 +344,39 @@ fn info_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) 
     true
 }
 
-/// The Color panel menu's states, from the panel's own state.
+/// The Color panel menu's states, from the panel's own state. In a Grayscale document (outside the K slider view of an
+/// alpha channel or Quick Mask) the view it shows is the checked one and the RGB, HSB, CMYK, Lab and Web Color Sliders
+/// are greyed (#27642).
 fn color_states(app: &PhotocraftApp) -> SourceStates {
-    let state = &app.ui.color_panel.panel;
+    let gray = color_gray_menu(app);
+    let state = if gray { app.ui.color_panel.shown_in(false, true) } else { app.ui.color_panel.panel };
     // Photoshop's layout: the views follow the state's mode, and the foreground and background always hold a colour.
-    ColorPanelMenu::states(ColorPanelLayout::ForegroundBackground, state, &ColorPanelShown::Mode(state.mode), true)
+    ColorPanelMenu::states(ColorPanelLayout::ForegroundBackground, &state, &ColorPanelShown::Mode(state.mode), true)
         .into_iter()
-        .map(|(command, state)| (command.into(), state))
+        .map(|(command, state)| {
+            let slider = matches!(
+                command,
+                ColorPanelCommand::RgbSliders
+                    | ColorPanelCommand::HsbSliders
+                    | ColorPanelCommand::CmykSliders
+                    | ColorPanelCommand::LabSliders
+                    | ColorPanelCommand::WebColorSliders
+            );
+            (command.into(), if gray && slider { state.enabled(false) } else { state })
+        })
         .collect()
 }
 
-/// [`color_states`], derived from the panel's state.
-fn color_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
-    derived_states(app, name, &app.ui.color_panel.panel, || color_states(app))
+/// Whether the Color panel menu follows a Grayscale document (#27642): one is active and no alpha channel or Quick
+/// Mask forces the K slider, whose menu stays as today.
+fn color_gray_menu(app: &PhotocraftApp) -> bool {
+    super::color::gray_document(app) && !super::color::k_slider_view(app)
+}
+
+/// [`color_states`], derived from the panel's state and whether a Grayscale document is active.
+pub(crate) fn color_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let facts = (app.ui.color_panel.panel, color_gray_menu(app));
+    derived_states(app, name, &facts, || color_states(app))
 }
 
 /// Runs a fired Color panel menu command; Copy Color as HTML and Copy Color's Hex Code put their text on the

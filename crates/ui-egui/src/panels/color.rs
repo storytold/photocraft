@@ -3,22 +3,32 @@
 
 use craft::behavior::EditEvent;
 use craft::cms::convert::CmykConverter;
-use craft::color_ui::ui::{ColorPanel, ColorPanelAction, ColorPanelCommand, ColorPanelMenu, ColorPanelState, PanelTarget, PickedColor};
-use craft::theme::Srgba;
+use craft::color_ui::ui::{
+    ColorPanel, ColorPanelAction, ColorPanelCommand, ColorPanelMenu, ColorPanelMode, ColorPanelState, ColorPanelWords, PairWell, PanelTarget, PickedColor, Well,
+};
+use craft::theme::{ModelValues, Srgba};
 use craft::ui::contract::{Bind, MemoKey, MemoProps, MemoView, Outbox};
 use photocraft_color::{ColorMode, SampleType};
 use serde_json::json;
 
+use photocraft_engine::color_cmds::embedded_profile;
+
 use super::PhotocraftApp;
+use super::toolbar::{chip_gray, draw_grey_level, gray_level, gray_space, grey_equivalent_in};
 use crate::color_picker_ui::{PickTarget, converter, inks_of, remember_converter, same_inks};
+
+/// A gray profile and the gamma from a level to its value, as `toolbar::gray_space` gives it.
+type GraySpace = (std::sync::Arc<craft::cms::Profile>, f64);
 
 /// The Color tab: the panel in the view its panel menu picked (#6000).
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let colors = [srgba(app.session.tools.foreground), srgba(app.session.tools.background)];
     let inks = std::array::from_fn(|role| app.session.tools.picked_role_cmyk(role));
     let alpha = k_slider_view(app);
-    let state = app.ui.color_panel.shown(alpha);
+    let gray_doc = gray_document(app);
+    let state = app.ui.color_panel.shown_in(alpha, gray_doc);
     let converter = panel_converter(app, state);
+    let (wells, k) = gray_view(app);
     let mut sent = Vec::new();
     let props = ColorProps {
         colors,
@@ -27,12 +37,14 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         state,
         cmyk_profile: converter.profile().content_hash(),
         converter,
+        wells,
+        k,
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("color-panel", props, color_view).show(ui);
     for event in sent {
         match event {
-            ColorEvent::State(state) => app.ui.color_panel.take(state, alpha),
+            ColorEvent::State(state) => app.ui.color_panel.take_in(state, alpha, gray_doc),
             ColorEvent::Edit(target, event) => set_color(app, target, &event),
             ColorEvent::PickColor(target) => {
                 crate::color_picker_ui::open(app, target_name(target));
@@ -58,6 +70,11 @@ struct ColorProps<'a> {
     cmyk_profile: u64,
     #[memo_props(covered_by = "cmyk_profile", reason = "the ICC profile determines the converter's transforms")]
     converter: CmykConverter,
+    /// The foreground and background as the wells draw them in a Grayscale document: their greys (#27642).
+    wells: Option<[Srgba; 2]>,
+    /// The K of the foreground and background through the gray profile that counts (#27648); `None` reads the
+    /// panel's own weighted sum.
+    k: [Option<f32>; 2],
     out: Outbox<'a, ColorEvent>,
 }
 
@@ -77,11 +94,23 @@ enum ColorEvent {
 fn color_view(props: &mut ColorProps<'_>, ui: &mut egui::Ui) {
     let before = props.state;
     let role = usize::from(before.background);
+    let mut active = if before.background { Well::Secondary } else { Well::Primary };
     let mut panel = ColorPanel::new(Bind::bound(&mut props.state), props.colors).dynamic_tracks(props.dynamic).cmyk(&props.converter);
     if let Some(inks) = props.inks[role] {
         panel = panel.edited(Some(PickedColor::in_model(props.colors[role], crate::color_picker_ui::inks_model(inks))));
+    } else if let Some(k) = props.k[role].filter(|_| before.mode == ColorPanelMode::GrayscaleSlider) {
+        panel = panel.edited(Some(PickedColor::in_model(props.colors[role], ModelValues::new("gray", &[k]))));
+    }
+    if let Some([fg, bg]) = props.wells {
+        // The wells draw the greys; the cubes, the wheel and the rows keep editing the stored colours (#27642).
+        let words = craft::ui::runtime::env::Env::of(ui).words::<ColorPanelWords>();
+        let wells = [PairWell::new(words.foreground.clone(), fg), PairWell::new(words.background.clone(), bg)];
+        panel = panel.wells(wells, Bind::bound(&mut active));
     }
     let out = panel.show(ui);
+    if props.wells.is_some() {
+        props.state.background = active == Well::Secondary;
+    }
     if props.state != before {
         props.out.send(ColorEvent::State(props.state));
     }
@@ -101,7 +130,7 @@ fn color_view(props: &mut ColorProps<'_>, ui: &mut egui::Ui) {
 /// to the current one runs nothing, so it leaves no empty history step.
 fn set_color(app: &mut PhotocraftApp, target: PanelTarget, event: &EditEvent<PickedColor>) {
     let Some(picked) = event.landed() else { return };
-    let c = picked.color;
+    let c = gray_typed(app, picked).unwrap_or(picked.color);
     let now = match target {
         PanelTarget::Background => app.session.tools.background,
         _ => app.session.tools.foreground,
@@ -146,9 +175,61 @@ fn set_color(app: &mut PhotocraftApp, target: PanelTarget, event: &EditEvent<Pic
 /// and the panel's settings in that view, which its panel menu and the control channel change without running it.
 pub(crate) fn panel_key(app: &PhotocraftApp) -> u128 {
     let inks: [Option<[f32; 4]>; 2] = std::array::from_fn(|role| app.session.tools.picked_role_cmyk(role));
-    let state = app.ui.color_panel.shown(k_slider_view(app));
+    let state = app.ui.color_panel.shown_in(k_slider_view(app), gray_document(app));
     let cmyk_profile = panel_converter(app, state).profile().content_hash();
-    MemoKey::of(&(state, inks, cmyk_profile))
+    let (wells, k) = gray_view(app);
+    let wells = wells.map(|w| w.map(|c| [c.r, c.g, c.b, c.a]));
+    MemoKey::of(&(state, inks, cmyk_profile, wells, k))
+}
+
+/// Whether a Grayscale document is active (every bit depth): the panel shows its slider views as Grayscale Slider and
+/// draws its wells in grey (#27642). The K slider view (an alpha channel, Quick Mask) wins, as today.
+pub(crate) fn gray_document(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale)
+}
+
+/// The gray space the wells draw their greys in, in a Grayscale document outside the K slider view: the document's
+/// own gray profile, or the Gray working space when it has none (#27642).
+fn well_space(app: &PhotocraftApp) -> Option<GraySpace> {
+    if k_slider_view(app) || !gray_document(app) {
+        return None;
+    }
+    let doc = &app.session.active()?.doc;
+    Some(embedded_profile(doc).map_or_else(|| chip_gray(&app.session), gray_space))
+}
+
+/// The gray space the K row reads through (#27648): a Grayscale document's own profile; with no document, and in a
+/// CMYK or Lab document, the Gray working space. `None` keeps the panel's weighted sum: an RGB document, an untagged
+/// Grayscale document and the other modes (not measured), and the K slider view of an alpha channel or Quick Mask.
+fn k_space(app: &PhotocraftApp) -> Option<GraySpace> {
+    if k_slider_view(app) {
+        return None;
+    }
+    let Some(st) = app.session.active() else { return Some(chip_gray(&app.session)) };
+    match st.doc.mode {
+        ColorMode::Grayscale => embedded_profile(&st.doc).map(gray_space),
+        ColorMode::Cmyk | ColorMode::Lab => Some(chip_gray(&app.session)),
+        _ => None,
+    }
+}
+
+/// The wells' greys and the K of the foreground and background, as [`well_space`] and [`k_space`] give them.
+fn gray_view(app: &PhotocraftApp) -> (Option<[Srgba; 2]>, [Option<f32>; 2]) {
+    let colors = [app.session.tools.foreground, app.session.tools.background];
+    let wells = well_space(app).map(|space| colors.map(|c| srgba(grey_equivalent_in(&space, c).unwrap_or(c))));
+    let k = k_space(app).map_or([None, None], |space| colors.map(|c| gray_level(&space, c).map(|level| ((1.0 - level) * 100.0) as f32)));
+    (wells, k)
+}
+
+/// A K typed or dragged in the K row, as a colour through [`k_space`]: the whole 8-bit level of that K in the gray
+/// profile (K 50 is 149,149,149 in Dot Gain 20 %, 129,129,129 in Gray Gamma 2.2), so the row reads the same K back
+/// (#27648). `None` for another model, or where the panel's own conversion counts.
+fn gray_typed(app: &PhotocraftApp, picked: &PickedColor) -> Option<Srgba> {
+    let values = picked.model.as_ref().filter(|values| values.model == "gray")?;
+    let k = values.values.first().copied().filter(|k| k.is_finite())?;
+    let space = k_space(app)?;
+    let level = ((1.0 - f64::from(k.clamp(0.0, 100.0)) / 100.0) * 255.0).round();
+    draw_grey_level(&space, level, picked.color.a).map(srgba)
 }
 
 fn panel_converter(app: &PhotocraftApp, state: ColorPanelState) -> CmykConverter {
@@ -174,7 +255,7 @@ pub(crate) fn alpha_target(app: &PhotocraftApp) -> bool {
 /// Whether the panel shows one K slider: an alpha channel is targeted (#17645), or Quick Mask is on in an RGB 8-bit
 /// document with the Quick Mask row active (#31904). The K slider view is not stored (`ColorPanelState::shown`/`take`).
 /// A layer mask, a spot channel, a picked colour channel and the other modes were not measured and keep the stored view.
-fn k_slider_view(app: &PhotocraftApp) -> bool {
+pub(crate) fn k_slider_view(app: &PhotocraftApp) -> bool {
     alpha_target(app) || quick_mask_target(app)
 }
 
