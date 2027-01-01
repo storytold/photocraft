@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use craft::imaging::scopes::histogram_statistics;
+use craft::imaging::scopes::HistogramStatistics;
 use craft::imaging::ui::adjust::{ToneChannel, ToneSpace as UiToneSpace};
 use craft::imaging::ui::histogram::{ChannelColor, LevelRange};
 use craft::imaging::ui::scopes::{
@@ -225,9 +225,20 @@ pub fn color_channels(mode: ColorMode) -> &'static [HistChannel] {
     }
 }
 
-/// The 256 bins of `channel` in `h` (counted in the space of a document of `mode`).
+/// Whether the panel offers `mode` as red, green and blue channels: its composite and Colors then count every
+/// channel sample at its own level. Gray modes have no colour channels.
+fn pools_rgb(mode: ColorMode) -> bool {
+    tone_space(mode) == ToneSpace::Rgb && !gray(mode)
+}
+
+/// The 256 bins of `channel` in `h` (counted in the space of a document of `mode`), for the plot. Pooled RGB counts
+/// that do not fit in `u32` are scaled down together, keeping the plot's shape; the panel's own statistics, which
+/// read these bins, are then approximate. [`wide_bins`] has them exactly.
 pub fn bins(h: &Histograms, mode: ColorMode, channel: HistChannel) -> &[u32; 256] {
     use HistChannel::*;
+    if pools_rgb(mode) && matches!(channel, Composite | Colors) {
+        return &h.pooled_rgb().plot;
+    }
     let i = match (tone_space(mode), channel) {
         (_, Luminosity) => return &h.lum,
         (ToneSpace::Rgb, Red) | (ToneSpace::Cmyk, Cyan) | (ToneSpace::Lab, A) => 1,
@@ -237,6 +248,14 @@ pub fn bins(h: &Histograms, mode: ColorMode, channel: HistChannel) -> &[u32; 256
         _ => 0,
     };
     &h[i]
+}
+
+/// The exact counts of [`bins`], for the statistics.
+pub fn wide_bins(h: &Histograms, mode: ColorMode, channel: HistChannel) -> [u64; 256] {
+    if pools_rgb(mode) && matches!(channel, HistChannel::Composite | HistChannel::Colors) {
+        return h.pooled_rgb().exact;
+    }
+    bins(h, mode, channel).map(u64::from)
 }
 
 /// The label a channel is listed under in a document of `mode`.
@@ -706,11 +725,48 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
     true
 }
 
+/// `craft::imaging::scopes::histogram_statistics` (same rules) over 64-bit counts, which pooled RGB counts need: its
+/// `u32` counts cannot hold them.
+fn wide_statistics(bins: &[u64], levels: Option<[u8; 2]>) -> Option<HistogramStatistics> {
+    let total: u64 = bins.iter().sum();
+    if total == 0 {
+        return None;
+    }
+    let total_f = total as f64;
+    let mean = bins.iter().enumerate().map(|(level, count)| level as f64 * *count as f64).sum::<f64>() / total_f;
+    let variance = bins.iter().enumerate().map(|(level, count)| (level as f64 - mean).powi(2) * *count as f64).sum::<f64>() / total_f;
+    let mut running = 0u128;
+    let median = bins
+        .iter()
+        .position(|count| {
+            running += u128::from(*count);
+            running * 2 >= u128::from(total)
+        })
+        .unwrap_or(0);
+    let last = bins.len() - 1;
+    let top = u8::try_from(last).unwrap_or(u8::MAX);
+    let level = levels.map(|[a, b]| [a.min(b).min(top), a.max(b).min(top)]);
+    let sum = |lo: u8, hi: u8| bins[usize::from(lo)..=usize::from(hi)].iter().sum::<u64>();
+    let count = level.map(|[lo, hi]| sum(lo, hi));
+    let percentile = level.map(|[lo, hi]| 100.0 * (if lo == hi { sum(0, hi) } else { sum(lo, hi) }) as f64 / total_f);
+    let clipped = [100.0 * bins[0] as f64 / total_f, 100.0 * bins[last] as f64 / total_f];
+    Some(HistogramStatistics {
+        mean,
+        standard_deviation: variance.sqrt(),
+        median: u8::try_from(median).unwrap_or(u8::MAX),
+        pixels: total,
+        level,
+        count,
+        percentile,
+        clipped,
+    })
+}
+
 /// The statistics `ui.inspect` reports for `bins`, inspecting `levels`. `pixels` is the count the Pixels row reports:
 /// every pixel the count kept, transparent ones included, so with a selection it is the selection's size, while the
 /// moments and ratios come from the bins, which hold only the visible pixels. `None` when nothing was counted.
-fn statistics_json(bins: &[u32], levels: Option<[u8; 2]>, pixels: u64) -> Option<Value> {
-    let visible = histogram_statistics(bins, levels);
+fn statistics_json(bins: &[u64], levels: Option<[u8; 2]>, pixels: u64) -> Option<Value> {
+    let visible = wide_statistics(bins, levels);
     if visible.is_none() && pixels == 0 {
         return None;
     }
@@ -765,9 +821,13 @@ pub fn inspect(app: &PhotocraftApp) -> Value {
         "current": entry.zip(committed).is_some_and(|(e, k)| e.key == HistKey { preview: e.key.preview, ..k }),
         "cacheLevel": entry.map(|e| e.hist.level.max(1)),
         "maxCacheLevel": max_cache_level(app),
-        "stats": entry.and_then(|e| statistics_json(bins(&e.hist, mode, ch), range, e.hist.pixel_count)),
+        "stats": entry.and_then(|e| statistics_json(&wide_bins(&e.hist, mode, ch), range, e.hist.pixel_count)),
     })
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "histogram_rgb_pooled_tests.rs"]
+mod histogram_rgb_pooled_tests;
