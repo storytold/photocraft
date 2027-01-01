@@ -194,15 +194,20 @@ struct PendingRawSettings {
     unsupported: Vec<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn sidecar_path(path: &str) -> String {
+    match path.rsplit_once('.') {
+        Some((stem, ext)) if !ext.contains(['/', '\\']) => format!("{stem}.xmp"),
+        _ => format!("{path}.xmp"),
+    }
+}
+
 /// Load the adjacent sidecar from a single bounded regular-file handle. A rejected sidecar
 /// returns an error so callers only fall back to embedded settings for a missing sidecar.
 #[cfg(not(target_arch = "wasm32"))]
 fn load_adjacent_sidecar(path: &str) -> Result<Option<(String, CameraRaw, photocraft_io::camera_raw_xmp::LoadReport)>> {
     use std::io::ErrorKind;
-    let sidecar = match path.rsplit_once('.') {
-        Some((stem, ext)) if !ext.contains(['/', '\\']) => format!("{stem}.xmp"),
-        _ => format!("{path}.xmp"),
-    };
+    let sidecar = sidecar_path(path);
     let cap = photocraft_io::camera_raw_xmp::MAX_XMP_BYTES;
     let bytes = match photocraft_format::read_file_limited(std::path::Path::new(&sidecar), cap as u64) {
         Ok(bytes) => bytes,
@@ -219,26 +224,43 @@ fn load_adjacent_sidecar(path: &str) -> Result<Option<(String, CameraRaw, photoc
     Ok(Some((sidecar, settings, report)))
 }
 
+enum SidecarRead {
+    Loaded(Box<PendingRawSettings>),
+    Absent,
+    Rejected(String),
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-fn read_adjacent_sidecar(path: &str) -> Result<Option<PendingRawSettings>> {
-    Ok(load_adjacent_sidecar(path)?.map(|(sidecar, settings, report)| PendingRawSettings {
-        source_name: super::paths::file_name(&sidecar),
-        settings,
-        crop: report.crop,
-        unsupported: report.ignored,
-    }))
+fn read_adjacent_sidecar(path: &str) -> SidecarRead {
+    match load_adjacent_sidecar(path) {
+        Ok(Some((sidecar, settings, report))) => SidecarRead::Loaded(Box::new(PendingRawSettings {
+            source_name: super::paths::file_name(&sidecar),
+            settings,
+            crop: report.crop,
+            unsupported: report.ignored,
+        })),
+        Ok(None) => SidecarRead::Absent,
+        Err(error) => {
+            let sidecar = sidecar_path(path);
+            let msg = error.to_string();
+            let reason = msg.strip_prefix(&format!("{sidecar}: ")).unwrap_or(&msg);
+            SidecarRead::Rejected(format!("{}: sidecar ignored: {reason}", super::paths::file_name(&sidecar)))
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn read_adjacent_sidecar(_path: &str) -> Result<Option<PendingRawSettings>> {
-    Ok(None)
+fn read_adjacent_sidecar(_path: &str) -> SidecarRead {
+    SidecarRead::Absent
 }
 
 /// Apply stored Camera Raw settings for default Batch and Image Processor folder runs unless
 /// disabled by `ignore_xmp_sidecars`: only for a DNG that carries embedded settings, where an
-/// adjacent `.xmp` sidecar overrides those embedded settings in a trusted session. RAW files
-/// without embedded DNG settings are left untouched (no sidecar is read). Does not apply
-/// opening presets. Returns the unsupported-setting notice when any stored keys were ignored.
+/// adjacent `.xmp` sidecar overrides those embedded settings in a trusted session. An unreadable
+/// or invalid adjacent sidecar falls back to RAW Defaults and returns a notice rather than
+/// failing the file. RAW files without embedded DNG settings are left untouched (no sidecar is
+/// read). Does not apply opening presets. Returns any unsupported-setting or ignored-sidecar
+/// notice.
 pub(super) fn apply_stored_raw_settings(
     name: &str,
     path: Option<&str>,
@@ -254,11 +276,17 @@ pub(super) fn apply_stored_raw_settings(
     let Some((settings, report)) = photocraft_io::raw::dng_stored_settings(bytes) else {
         return Ok(None);
     };
-    let sidecar = match path {
-        Some(path) if trusted => read_adjacent_sidecar(path)?,
-        _ => None,
+    let pending = match path {
+        Some(path) if trusted => match read_adjacent_sidecar(path) {
+            SidecarRead::Loaded(pending) => *pending,
+            SidecarRead::Absent => PendingRawSettings { source_name: name.to_string(), settings, crop: report.crop, unsupported: report.ignored },
+            SidecarRead::Rejected(warning) => {
+                warnings.push(warning.clone());
+                return Ok(Some(warning));
+            }
+        },
+        _ => PendingRawSettings { source_name: name.to_string(), settings, crop: report.crop, unsupported: report.ignored },
     };
-    let pending = sidecar.unwrap_or_else(|| PendingRawSettings { source_name: name.to_string(), settings, crop: report.crop, unsupported: report.ignored });
     apply_raw_settings_to_document(name, bytes, defaults, document, warnings, pending)
 }
 
@@ -269,16 +297,18 @@ pub(super) fn apply_stored_raw_settings(
 /// sidecar on disk) and keeps warning behaviour for unsupported stored keys. For a recorded
 /// Batch open (`batch_open` set), a trusted session lets an adjacent `.xmp` sidecar override
 /// embedded DNG settings (without reading ambient sidecars for RAWs without embedded settings
-/// or in gated sessions), and unsupported stored keys are reported as warnings/notices after
-/// applying supported settings. With `ignore_xmp_sidecars` on, stored settings are ignored and
-/// the configured opening preset applies instead.
+/// or in gated sessions), falls back to RAW Defaults with a notice if an adjacent sidecar
+/// cannot be loaded, and reports unsupported stored keys as warnings/notices after applying
+/// supported settings. With `ignore_xmp_sidecars` on, stored settings are ignored and the
+/// configured opening preset applies instead.
 pub fn apply_raw_opening_preset(s: &Session, name: &str, bytes: &[u8], document: &mut Document, warnings: &mut Vec<String>) -> Result<()> {
     let _ = apply_raw_opening_preset_with_notice(s, name, bytes, document, warnings)?;
     Ok(())
 }
 
-/// [`apply_raw_opening_preset`], returning any unsupported-setting notice produced from stored
-/// RAW settings so recorded Batch opens (`overrideOpen`) can surface it in the Batch result.
+/// [`apply_raw_opening_preset`], returning any unsupported-setting or ignored-sidecar notice
+/// produced from stored RAW settings so recorded Batch opens (`overrideOpen`) can surface it
+/// in the Batch result.
 pub(super) fn apply_raw_opening_preset_with_notice(
     s: &Session,
     name: &str,
@@ -291,26 +321,46 @@ pub(super) fn apply_raw_opening_preset_with_notice(
     }
     let defaults = &s.prefs().raw_defaults;
     let stored = if defaults.ignore_xmp_sidecars { None } else { photocraft_io::raw::dng_stored_settings(bytes) };
+    let mut sidecar_notice = None;
     let pending = match stored {
         Some((settings, report)) => {
             let sidecar = match &s.batch_open {
-                Some(binding) if s.authorize.is_none() && !crate::jobs::authorization_installed() => read_adjacent_sidecar(&binding.path)?,
-                _ => None,
+                Some(binding) if s.authorize.is_none() && !crate::jobs::authorization_installed() => read_adjacent_sidecar(&binding.path),
+                _ => SidecarRead::Absent,
             };
-            sidecar.unwrap_or_else(|| PendingRawSettings { source_name: name.to_string(), settings, crop: report.crop, unsupported: report.ignored })
+            match sidecar {
+                SidecarRead::Loaded(pending) => Some(*pending),
+                SidecarRead::Absent => Some(PendingRawSettings { source_name: name.to_string(), settings, crop: report.crop, unsupported: report.ignored }),
+                SidecarRead::Rejected(warning) => {
+                    sidecar_notice = Some(warning);
+                    None
+                }
+            }
         }
+        None => None,
+    };
+    let pending = match pending {
+        Some(pending) => pending,
         None => {
             let exif = document.metadata.exif.as_deref().map(Vec::as_slice);
             let Some(settings) = defaults.opening_preset(exif).cloned() else {
                 if let Some(warning) = defaults.opening_preset_warning(exif) {
                     warnings.push(warning.into());
                 }
-                return Ok(None);
+                if let Some(notice) = &sidecar_notice {
+                    warnings.push(notice.clone());
+                }
+                return Ok(sidecar_notice);
             };
             PendingRawSettings { source_name: name.to_string(), settings, crop: None, unsupported: Vec::new() }
         }
     };
-    apply_raw_settings_to_document(name, bytes, defaults, document, warnings, pending)
+    let notice = apply_raw_settings_to_document(name, bytes, defaults, document, warnings, pending)?;
+    if let Some(sidecar_warning) = sidecar_notice {
+        warnings.push(sidecar_warning.clone());
+        return Ok(Some(sidecar_warning));
+    }
+    Ok(notice)
 }
 
 fn apply_raw_settings_to_document(

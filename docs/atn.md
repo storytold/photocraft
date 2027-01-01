@@ -816,7 +816,9 @@ A regular XMP sidecar beside the named RAW file takes precedence over develop
 settings embedded in a DNG. Implicit sidecar reads require a trusted session
 because gated sessions have no sidecar read capability. Folder runs with
 Suppress File Open Options Dialogs off apply supported embedded DNG settings,
-preferring an adjacent sidecar for those DNGs in trusted sessions. They report
+preferring an adjacent sidecar for those DNGs in trusted sessions. An unreadable
+or invalid adjacent sidecar falls back to RAW Defaults and is reported in
+`notices` rather than failing the input. They report
 unsupported settings in `notices` as `unsupportedRawSettings`, with the source
 path in `file`. The Ignore sidecar XMP files preference skips both sources of
 settings. With Suppress File Open Options Dialogs on, an unsuppressed profile

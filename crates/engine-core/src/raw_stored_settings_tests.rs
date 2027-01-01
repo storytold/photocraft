@@ -748,3 +748,126 @@ fn batch_override_open_honors_ignore_xmp_sidecars_and_sidecar_precedence() {
     assert_eq!(ga_size, ((W / 2) as u32, (H / 2) as u32), "gated overrideOpen must not read ambient sidecar and uses embedded crop");
     assert!(ga_red > plain_red, "gated overrideOpen must not read ambient sidecar and uses embedded +1 EV");
 }
+
+/// Default Batch, `suppressWarnings`-only Batch, recorded `overrideOpen` Batch, and default Image
+/// Processor folder runs must not fail when a DNG with stored settings sits beside a metadata-only
+/// or malformed adjacent `.xmp` sidecar: they fall back to RAW Defaults, export the file, and
+/// report the ignored sidecar in `notices` (even when an opening preset re-develops the raw).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn default_batch_and_override_open_tolerate_unloadable_adjacent_xmp_beside_stored_dng() {
+    let temp = tempfile::tempdir().unwrap();
+    let src_plain = temp.path().join("src-plain");
+    let src_metadata = temp.path().join("src-metadata");
+    let src_malformed = temp.path().join("src-malformed");
+    for dir in [&src_plain, &src_metadata, &src_malformed] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let plain = dng_with_xmp(None);
+    let mut embedded = CameraRaw::default();
+    embedded.exposure = 1.0;
+    let crop = Crop { top: 0.25, left: 0.25, bottom: 0.75, right: 0.75 };
+    let with_settings = dng_with_xmp(Some(&photocraft_io::camera_raw_xmp::save_with_crop(&embedded, Some(crop))));
+    let metadata_only_xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" dc:creator="Camera"/></rdf:RDF></x:xmpmeta>"#;
+
+    std::fs::write(src_plain.join("photo.dng"), &plain).unwrap();
+    std::fs::write(src_metadata.join("photo.dng"), &with_settings).unwrap();
+    std::fs::write(src_metadata.join("photo.xmp"), metadata_only_xmp).unwrap();
+    std::fs::write(src_malformed.join("photo.dng"), &with_settings).unwrap();
+    std::fs::write(src_malformed.join("photo.xmp"), b"not valid xmp").unwrap();
+
+    let open_output = |path: &std::path::Path| {
+        let bytes = std::fs::read(path).unwrap();
+        let mut s = crate::session();
+        file_cmds::open_bytes_as(&mut s, path.file_name().unwrap().to_str().unwrap(), &bytes, None, None).unwrap();
+        let doc = &s.active().unwrap().doc;
+        ((doc.size.width, doc.size.height), mean_red(&s))
+    };
+
+    let out_plain = temp.path().join("out-plain");
+    let mut s = crate::session();
+    s.execute("file.automate.batch", json!({"input": src_plain.to_string_lossy(), "output": out_plain.to_string_lossy(), "format": "png", "steps": []}))
+        .unwrap();
+    let (_, plain_red) = open_output(&out_plain.join("photo.png"));
+
+    for (kind, src_dir) in [("metadata-only", &src_metadata), ("malformed", &src_malformed)] {
+        // 1. Default Batch, suppressWarnings-only Batch, and recorded overrideOpen Batch.
+        let batch_cases: [(&str, serde_json::Value); 3] = [
+            ("default", json!({"steps": []})),
+            ("suppress-warnings", json!({"suppressWarnings": true, "steps": []})),
+            ("override-open", json!({"overrideOpen": true, "steps": [["file.openAs", {"path": "recorded.dng"}]]})),
+        ];
+        for (mode, extra) in batch_cases {
+            let out = temp.path().join(format!("out-{kind}-{mode}"));
+            let mut params = json!({
+                "input": src_dir.to_string_lossy(),
+                "output": out.to_string_lossy(),
+                "format": "png",
+            });
+            if let (Some(dst), Some(src_obj)) = (params.as_object_mut(), extra.as_object()) {
+                for (k, v) in src_obj {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            let mut s = crate::session();
+            let res = s.execute("file.automate.batch", params).unwrap();
+            assert_eq!(res["errors"], json!([]), "{kind}/{mode}: expected no errors, got {res}");
+            let exported = out.join("photo.png");
+            assert!(exported.exists(), "{kind}/{mode}: expected exported file");
+            let (size, red) = open_output(&exported);
+            assert_eq!(size, (W as u32, H as u32), "{kind}/{mode}: rejected sidecar falls back to RAW Defaults (uncropped)");
+            assert!((red - plain_red).abs() < 1e-3, "{kind}/{mode}: rejected sidecar falls back to RAW Defaults exposure");
+            let notices = res["notices"].as_array().unwrap_or_else(|| panic!("{kind}/{mode}: expected notices in {res}"));
+            assert!(
+                notices.iter().any(|n| n["unsupportedRawSettings"].as_str().is_some_and(|w| w.contains("photo.xmp"))),
+                "{kind}/{mode}: expected notice naming photo.xmp, got {notices:?}"
+            );
+        }
+
+        // 2. Recorded overrideOpen with an opening preset configured: preset applies and
+        //    the ignored-sidecar notice survives develop_settings in both warnings and batch notices.
+        let dng_path = src_dir.join("photo.dng");
+        let dng_path_str = dng_path.to_string_lossy().into_owned();
+        let mut s = crate::session();
+        s.execute(
+            "prefs.set",
+            json!({"values": {
+                "rawDefaults.openingDefault": "preset:Dark",
+                "rawDefaults.developPresets": [{"name": "Dark", "settings": {"exposure": -0.75}}]
+            }}),
+        )
+        .unwrap();
+        s.batch_open = Some(crate::state::BatchOpen { path: dng_path_str.clone(), sources: Vec::new(), raw_ppi: 300.0, read_only: false, notices: Vec::new() });
+        let reply = file_cmds::open_bytes_as(&mut s, "photo.dng", &with_settings, None, Some(dng_path_str)).unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert_eq!((doc.size.width, doc.size.height), (W as u32, H as u32), "{kind}/override-preset: falls back to opening preset (uncropped)");
+        assert!(mean_red(&s) < plain_red, "{kind}/override-preset: opening preset (-0.75 EV) applies");
+        let warnings: Vec<&str> = reply["warnings"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert!(
+            warnings.iter().any(|w| w.contains("photo.xmp")),
+            "{kind}/override-preset: ignored-sidecar warning must survive develop_settings: {warnings:?}"
+        );
+        let batch_notices = &s.batch_open.as_ref().unwrap().notices;
+        assert!(
+            batch_notices.iter().any(|n| n["unsupportedRawSettings"].as_str().is_some_and(|w| w.contains("photo.xmp"))),
+            "{kind}/override-preset: ignored-sidecar notice must be recorded in batch_open notices: {batch_notices:?}"
+        );
+
+        // 3. Default Image Processor folder run.
+        let out_ip = temp.path().join(format!("out-{kind}-ip"));
+        let mut s = crate::session();
+        let ip_res =
+            s.execute("file.scripts.imageProcessor", json!({"input": src_dir.to_string_lossy(), "output": out_ip.to_string_lossy(), "format": "png"})).unwrap();
+        assert_eq!(ip_res["errors"], json!([]), "{kind}/ip: expected no errors, got {ip_res}");
+        let ip_file = ip_res["files"][0].as_str().expect("Image Processor exported file");
+        let (ip_size, ip_red) = open_output(std::path::Path::new(ip_file));
+        assert_eq!(ip_size, (W as u32, H as u32), "{kind}/ip: rejected sidecar falls back to RAW Defaults (uncropped)");
+        assert!((ip_red - plain_red).abs() < 1e-3, "{kind}/ip: rejected sidecar falls back to RAW Defaults exposure");
+        let ip_notices = ip_res["notices"].as_array().unwrap_or_else(|| panic!("{kind}/ip: expected notices in {ip_res}"));
+        assert!(
+            ip_notices.iter().any(|n| n["unsupportedRawSettings"].as_str().is_some_and(|w| w.contains("photo.xmp"))),
+            "{kind}/ip: expected notice naming photo.xmp, got {ip_notices:?}"
+        );
+    }
+}

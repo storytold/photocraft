@@ -795,6 +795,10 @@ With **Always use sidecar XMP files** in Preferences › RAW Defaults › Sideca
 from a path reads its sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`) and Open or Done writes changed
 settings back. When no adjacent sidecar is available, a DNG can supply its own develop settings,
 including for a pathless drop. An unreadable or invalid adjacent sidecar falls back to RAW Defaults.
+Standalone noninteractive opens (`file.open`, `app.open`, headless `doc.open`) and headless
+`file.rawSaveImages` use only settings stored inside the opened file and do not read adjacent `.xmp`
+sidecars (trusted Batch and Image Processor folder runs still check adjacent sidecars as documented
+in `docs/atn.md`).
 **Ignore sidecar XMP files** skips sidecar reads and writes and embedded develop settings. Older
 settings with `rawDefaults.writeXmpSidecars` off select Ignore. PhotoCraft cannot write embedded DNG XMP, and
 does not write a sidecar beside a DNG, over another application's sidecar, or for a control or
