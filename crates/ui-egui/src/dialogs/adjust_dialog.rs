@@ -13,6 +13,7 @@
 //! turns the host's OK or Cancel into the command, the Actions step hooks and the remembered settings.
 
 use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use craft::imaging::ui::adjust::{
@@ -887,25 +888,46 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
     }
 }
 
+/// The pass a reset tone of [`EditorSetup::tone`] was first read in, until then [`TONE_UNREAD`].
+type TonePass = Arc<AtomicU64>;
+
+/// No editor has read the reset tone yet.
+const TONE_UNREAD: u64 = u64::MAX;
+
 /// The kind's editor over a setup the app can replace when the target changes.
 fn shared_editor(
     kind: String,
     setup: Arc<Mutex<EditorSetup>>,
+    tone_pass: TonePass,
     selective_opening: Option<u64>,
 ) -> impl for<'b> Fn(&mut egui::Ui, &mut DialogValue, &mut AdjustDialogCx<'b>) -> Option<AdjustAsk> + Send + 'static {
     move |ui, value, cx| {
+        let pass_nr = ui.ctx().cumulative_pass_nr();
+        let mut first_read = false;
         let setup = {
             let mut shared = setup.lock().ok()?;
-            let pass = shared.clone();
-            // Supply a reset tone for one pass, then let the editor remember later radio picks.
-            shared.tone = None;
-            pass
+            // Supply a reset tone to every call of the editor in one pass, as a pass calls it more than once and only one
+            // call draws, then let the editor remember later radio picks.
+            if shared.tone.is_some() {
+                match tone_pass.load(Ordering::Relaxed) {
+                    TONE_UNREAD => {
+                        tone_pass.store(pass_nr, Ordering::Relaxed);
+                        first_read = true;
+                    }
+                    read_in if read_in != pass_nr => {
+                        shared.tone = None;
+                        tone_pass.store(TONE_UNREAD, Ordering::Relaxed);
+                    }
+                    _ => {}
+                }
+            }
+            shared.clone()
         };
         if setup.stale {
             ui.label(tl!("The adjustment target is missing or unavailable.").to_string());
             return None;
         }
-        if setup.tone == Some(ColorBalanceTone::Midtones) {
+        if first_read && setup.tone == Some(ColorBalanceTone::Midtones) {
             announce(ui.ctx(), tl!("Color Balance reset. Midtones selected.").to_string(), Politeness::Polite);
         }
         // The editor keeps its range picker in widget memory. Give each normal opening
@@ -1006,6 +1028,7 @@ fn open_hosted(
         crate::actions::abandoned(app, token);
     }
     let setup = Arc::new(Mutex::new(build_setup(app, &kind, &seeded.target, seeded.mode, seeded.unresolved)));
+    let tone_pass: TonePass = Arc::new(AtomicU64::new(TONE_UNREAD));
     let gray = gray_context(app, &kind, &seeded.target);
     let dynamic = app.session.prefs().interface.dynamic_color_sliders;
     let selective_opening = (remember_choices && kind == "selectiveColor").then(|| app.ctx().cumulative_pass_nr());
@@ -1014,13 +1037,13 @@ fn open_hosted(
         format!("photocraft.adjust.{kind}"),
         super::filter_dialog::title_of(spec.label),
         value,
-        shared_editor(kind.clone(), setup.clone(), selective_opening),
+        shared_editor(kind.clone(), setup.clone(), tone_pass.clone(), selective_opening),
     )
     .context(dynamic, gray)
     .json_form(json_form)
     .held_ok();
     if kind == "colorBalance" {
-        let setup = setup.clone();
+        let (setup, tone_pass) = (setup.clone(), tone_pass.clone());
         dialog = dialog.reset_with(move |current, _| {
             // Reset the shifts on the live value so Preserve Luminosity stays as the user left it.
             let mut reset = current.clone();
@@ -1028,6 +1051,7 @@ fn open_hosted(
                 value.reset();
                 if let Ok(mut shared) = setup.lock() {
                     shared.tone = Some(ColorBalanceTone::Midtones);
+                    tone_pass.store(TONE_UNREAD, Ordering::Relaxed);
                 }
             }
             reset

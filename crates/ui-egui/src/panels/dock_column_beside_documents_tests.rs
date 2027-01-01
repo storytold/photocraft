@@ -42,14 +42,18 @@ fn shown(h: &AppHarness, panel: &str) -> Rect {
     probe::group_rect(h, panel).unwrap_or_else(|| panic!("{panel} is drawn"))
 }
 
+/// How far inside the documents a drop still lies in the band along the edge of the dock beside them, which reaches half
+/// the dock's edge band (12 pt) past the edge.
+const REACH_INTO_DOCUMENTS: f32 = 6.0;
+
 /// A point just inside the documents' left or right edge, past the edge of the dock beside them.
 fn beside_documents(h: &AppHarness, left: bool) -> Pos2 {
     let middle = h.state().last_canvas_rect.center();
     let columns = probe::dock_columns(&h.ctx);
     let x = if left {
-        columns.iter().map(|rect| rect.right()).filter(|x| *x < middle.x).fold(0.0, f32::max) + 14.0
+        columns.iter().map(|rect| rect.right()).filter(|x| *x < middle.x).fold(0.0, f32::max) + REACH_INTO_DOCUMENTS
     } else {
-        columns.iter().map(|rect| rect.left()).filter(|x| *x > middle.x).fold(f32::INFINITY, f32::min) - 14.0
+        columns.iter().map(|rect| rect.left()).filter(|x| *x > middle.x).fold(f32::INFINITY, f32::min) - REACH_INTO_DOCUMENTS
     };
     pos2(x, middle.y)
 }

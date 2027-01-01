@@ -857,7 +857,8 @@ fn drawings_the_svg_renderer_panics_on_are_errors_not_crashes() {
     let r = open(&svg);
     assert_eq!(r.document.layers.len(), 1, "{:?}", r.document.layers.iter().map(|l| &l.name).collect::<Vec<_>>());
     assert!(matches!(r.document.layers[0].content, LayerContent::Shape(_)));
-    assert!(r.warnings.iter().any(|w| w.contains("could not be rendered")), "{:?}", r.warnings);
+    // The shared renderer catches that panic and refuses the element, so the warning names the drawing's part that cannot be drawn.
+    assert!(r.warnings.iter().any(|w| w.contains("was dropped") && w.contains("cannot be drawn")), "{:?}", r.warnings);
     // The same drawing as a smart object, and past the element limit (opened as one pixel layer).
     let e = svg::rasterize(svg.as_bytes(), 1.0).err().unwrap_or_else(|| panic!("rendered"));
     assert!(matches!(e, IoError::Svg(_)), "{e}");
