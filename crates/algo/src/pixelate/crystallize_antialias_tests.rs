@@ -1,6 +1,7 @@
 //! #27666: Crystallize borders between cells are anti-aliased in a band about 1 px wide,
 //! while cell interiors and flat areas keep their exact colours, tiling does not change pixels,
-//! transparent neighbours do not bleed RGB (#27663), and Pointillize is unchanged.
+//! transparent neighbours do not bleed RGB (#27663), zero-alpha blends keep the owner's colour,
+//! and Pointillize is unchanged.
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_raster::Surface;
@@ -114,37 +115,54 @@ fn crystallize_antialiased_borders_are_tile_invariant() {
     }
 }
 
-/// #27663: Anti-aliasing a border between an opaque cell and a transparent cell blends alpha
-/// without bleeding the transparent cell's RGB channels into the opaque colour.
+/// #27663: A zero-alpha cell does not affect a visible neighbour's RGB, even at very low alpha.
 #[test]
 fn crystallize_border_mixing_does_not_bleed_transparent_rgb() {
     let bounds = Rect::new(0, 0, 160, 100);
     let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha: true };
-    let orange = [1.0f32, 0.5, 0.0, 1.0];
     let transparent_blue = [0.0f32, 0.0, 1.0, 0.0];
     let mut src = Image::new(bounds, 4);
-    for (i, px) in src.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let (x, _) = xy(bounds, i);
-        *px = if x < 80 { orange } else { transparent_blue };
-    }
-
-    for cell_size in [20.0f32, 60.0] {
-        let fast = crystallize(&src, bounds, &ctx, cell_size, 3);
-        let direct = crystallize_direct(&src, bounds, &ctx, cell_size, 3);
-        assert!(bits_equal(&fast, &direct), "fast vs direct mismatch with alpha at cell_size={cell_size}");
-
-        let mut partial_alpha = 0usize;
-        for px in fast.as_chunks::<4>().0 {
-            let a = px[3];
-            if a > 0.0 && a < 1.0 {
-                partial_alpha += 1;
-            }
-            if a > 1e-7 {
-                assert!(bits_equal(&px[..3], &orange[..3]), "transparent RGB bled into border pixel at cell_size={cell_size}: {px:?}");
-            }
+    for orange_alpha in [1.0, 1e-7] {
+        let orange = [1.0, 0.5, 0.0, orange_alpha];
+        for (i, px) in src.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, _) = xy(bounds, i);
+            *px = if x < 80 { orange } else { transparent_blue };
         }
-        assert!(partial_alpha > 0, "expected anti-aliased alpha border pixels at cell_size={cell_size}");
+
+        for cell_size in [20.0f32, 60.0] {
+            let fast = crystallize(&src, bounds, &ctx, cell_size, 3);
+            let direct = crystallize_direct(&src, bounds, &ctx, cell_size, 3);
+            assert!(bits_equal(&fast, &direct), "fast vs direct mismatch with alpha at cell_size={cell_size}");
+
+            let mut partial_alpha = 0usize;
+            for px in fast.as_chunks::<4>().0 {
+                let a = px[3];
+                if a > 0.0 && a < orange_alpha {
+                    partial_alpha += 1;
+                }
+                if a > 0.0 {
+                    assert!(bits_equal(&px[..3], &orange[..3]), "border RGB changed at cell_size={cell_size}, source alpha={orange_alpha}: {px:?}");
+                }
+            }
+            assert!(partial_alpha > 0, "expected anti-aliased alpha border pixels at cell_size={cell_size}, source alpha={orange_alpha}");
+        }
     }
+}
+
+#[test]
+fn crystallize_border_blends_keep_hidden_and_low_alpha_colours() {
+    let orange = [1.0, 0.5, 0.0, 0.0];
+    let blue = [0.0, 0.0, 1.0, 0.0];
+    let mut mixed = [0.0; 4];
+    for (owner, neighbour) in [(orange, blue), (blue, orange)] {
+        cells::mix_cells(&mut mixed, &owner, &neighbour, 0.25, true);
+        assert!(bits_equal(&mixed, &owner), "zero alpha should keep the owner's stored colour: {mixed:?}");
+    }
+
+    let faint_orange = [1.0, 0.5, 0.0, 1e-7];
+    cells::mix_cells(&mut mixed, &faint_orange, &blue, 0.25, true);
+    assert!(mixed[3] > 0.0 && mixed[3] < faint_orange[3]);
+    assert!(bits_equal(&mixed[..3], &faint_orange[..3]), "positive alpha should keep the visible colour: {mixed:?}");
 }
 
 /// Pointillize shares the site grid and `certified_span` machinery and must stay bit-for-bit

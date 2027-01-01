@@ -181,14 +181,22 @@ fn certified_span<const DOTS: bool>(grid: &Grid, ids: &[usize; 9], x0: i32, y: i
 /// to the perpendicular bisector between `p1` and `p2`. Returns `f32::INFINITY` when the
 /// sites coincide or coordinates overflow so no blend happens.
 pub(super) fn bisector_distance(p1: (f32, f32), p2: (f32, f32), d1: f32, d2: f32) -> f32 {
-    let span = ((p2.0 - p1.0).powi(2) + (p2.1 - p1.1).powi(2)).sqrt();
+    bisector_distance_with_span(site_span(p1, p2), d1, d2)
+}
+
+fn site_span(p1: (f32, f32), p2: (f32, f32)) -> f32 {
+    ((p2.0 - p1.0).powi(2) + (p2.1 - p1.1).powi(2)).sqrt()
+}
+
+fn bisector_distance_with_span(span: f32, d1: f32, d2: f32) -> f32 {
     if span > 0.0 && span.is_finite() { (d2 - d1) / (2.0 * span) } else { f32::INFINITY }
 }
 
 /// Blend a pixel near a Voronoi border between its owning cell `c1` and neighbouring cell `c2`,
 /// where `weight` is `c2`'s share in `(0.0, 0.5]`. Flat regions (`c1 == c2` bitwise) copy `c1`
 /// verbatim so rounding never alters flat colours. With alpha, mixing is premultiplied so
-/// transparent cells never bleed their RGB into opaque neighbours (#27663).
+/// zero-alpha cells never bleed their colour into visible neighbours (#27663). When the blended
+/// alpha is nonpositive or NaN, keep the owning cell's colour.
 pub(super) fn mix_cells(dst: &mut [f32], c1: &[f32], c2: &[f32], weight: f32, alpha: bool) {
     let n = dst.len();
     if c1.len() < n || c2.len() < n {
@@ -207,7 +215,7 @@ pub(super) fn mix_cells(dst: &mut [f32], c1: &[f32], c2: &[f32], weight: f32, al
         let wa2 = a2 * w2;
         let a = wa1 + wa2;
         dst[n - 1] = a;
-        if a > 1e-7 {
+        if a > 0.0 {
             if wa2 == 0.0 {
                 dst[..n - 1].copy_from_slice(&c1[..n - 1]);
             } else if wa1 == 0.0 {
@@ -218,7 +226,7 @@ pub(super) fn mix_cells(dst: &mut [f32], c1: &[f32], c2: &[f32], weight: f32, al
                 }
             }
         } else {
-            dst[..n - 1].fill(0.0);
+            dst[..n - 1].copy_from_slice(&c1[..n - 1]);
         }
     } else {
         for ((d, &s1), &s2) in dst.iter_mut().zip(&c1[..n]).zip(&c2[..n]) {
@@ -338,46 +346,62 @@ impl CrystallizeRow {
         self.weights.fill(0.0);
     }
 
-    /// Resolve owners and border-blend weights for a non-certified run `[x0, x1)` on row `y`.
+    /// Resolve owners and border-blend weights for one run, reusing site-pair spans across its pixels.
     fn scan_run(&mut self, grid: &Grid, neighbours: &[usize; 9], x0: i32, fy: f32, range: std::ops::Range<usize>) -> Option<()> {
         let distances = self.distances.get_mut(range.clone())?;
         let best_hs = self.best_hs.get_mut(range.clone())?;
         let owners = self.owners.get_mut(range.clone())?;
         let others = self.others.get_mut(range.clone())?;
         let weights = self.weights.get_mut(range)?;
-        owners.fill(*neighbours.get(4)? as u32);
-        for &i in neighbours {
-            let site = grid.sites.get(i)?;
-            let dy2 = (site.point.1 - fy).powi(2);
+        let mut points = [(0.0, 0.0); 9];
+        for (point, &id) in points.iter_mut().zip(neighbours) {
+            *point = grid.sites.get(id)?.point;
+        }
+        let dy2s = points.map(|(_, y)| (y - fy).powi(2));
+        owners.fill(4);
+        for (k, (&(px, _), dy2)) in points.iter().zip(dy2s).enumerate() {
             for (offset, (distance, owner)) in distances.iter_mut().zip(owners.iter_mut()).enumerate() {
                 let fx = (x0 + offset as i32) as f32 + 0.5;
-                let d = (site.point.0 - fx).powi(2) + dy2;
+                let d = (px - fx).powi(2) + dy2;
                 if d < *distance {
                     *distance = d;
-                    *owner = i as u32;
+                    *owner = k as u32;
                 }
             }
         }
-        for &j in neighbours {
-            let other = grid.sites.get(j)?;
-            let dy2 = (other.point.1 - fy).powi(2);
+        let mut used = [false; 9];
+        for &owner in owners.iter() {
+            used[owner as usize] = true;
+        }
+        let mut spans = [[0.0; 9]; 9];
+        for (k, &point) in points.iter().enumerate() {
+            for (j, &other) in points.iter().enumerate().skip(k + 1) {
+                if used[k] || used[j] {
+                    let span = site_span(point, other);
+                    spans[k][j] = span;
+                    spans[j][k] = span;
+                }
+            }
+        }
+        for (((&(px, _), dy2), &id), site_spans) in points.iter().zip(dy2s).zip(neighbours).zip(&spans) {
             for (offset, (((&d1, &owner), best_h), other_slot)) in
                 distances.iter().zip(owners.iter()).zip(best_hs.iter_mut()).zip(others.iter_mut()).enumerate()
             {
-                if owner as usize == j {
-                    continue;
-                }
                 let fx = (x0 + offset as i32) as f32 + 0.5;
-                let d2 = (other.point.0 - fx).powi(2) + dy2;
-                let p1 = grid.sites.get(owner as usize)?.point;
-                let h = bisector_distance(p1, other.point, d1, d2);
-                if h < *best_h {
-                    *best_h = h;
-                    *other_slot = j as u32;
+                let d2 = (px - fx).powi(2) + dy2;
+                let span = site_spans[owner as usize];
+                // A squared-distance gap of at least one site span is at least half a pixel from its bisector.
+                if d2 - d1 < span {
+                    let h = bisector_distance_with_span(span, d1, d2);
+                    if h < *best_h {
+                        *best_h = h;
+                        *other_slot = id as u32;
+                    }
                 }
             }
         }
-        for (weight, (&best_h, &other_slot)) in weights.iter_mut().zip(best_hs.iter().zip(others.iter())) {
+        for (owner, (weight, (&best_h, &other_slot))) in owners.iter_mut().zip(weights.iter_mut().zip(best_hs.iter().zip(others.iter()))) {
+            *owner = neighbours[*owner as usize] as u32;
             if other_slot != u32::MAX {
                 *weight = (0.5 - best_h).clamp(0.0, 0.5);
             }
