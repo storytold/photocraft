@@ -123,6 +123,32 @@ fn toggling_keeps_a_floating_selection_floating_and_adds_no_history_state() {
 }
 
 #[test]
+fn assets_made_while_a_piece_floats_show_the_piece_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = dir.path().join("assets").to_string_lossy().into_owned();
+    let mut s = session_with_asset_layer(true);
+    let layer = s.active().unwrap().doc.layers.last().unwrap().id;
+    s.execute("layer.select", json!({"layer": layer.0})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 5})).unwrap();
+    let history_before = s.active().unwrap().history.past_len();
+
+    s.execute("file.generate.imageAssets", json!({"on": true, "dir": assets})).unwrap();
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert_eq!(st.history.past_len(), history_before);
+    assert_eq!(st.doc.layers.last().unwrap().surface().unwrap().read_region(photocraft_geom::Rect::new(3, 3, 4, 4))[3], 1.0, "the open document is unchanged");
+
+    let img = photocraft_codecs::decode(&std::fs::read(std::path::Path::new(&assets).join("icon.png")).unwrap())
+        .unwrap()
+        .convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
+    assert_eq!(img.dimensions(), (16, 16));
+    let alpha = |x: usize, y: usize| img.data()[(y * 16 + x) * 4 + 3];
+    assert_eq!(alpha(3, 3), 0, "the hole the piece left is in the asset");
+    assert_eq!(alpha(8, 3), 255, "the piece is where the canvas shows it");
+}
+
+#[test]
 fn undo_and_redo_keep_image_assets_state() {
     let mut s = session_with_asset_layer(true);
     s.execute("layer.new.layer", json!({})).unwrap();

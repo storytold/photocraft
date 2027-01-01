@@ -446,6 +446,18 @@ pub(super) fn image_assets(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, before) = (st.doc.id, st.doc.clone());
     let on = p.get("on").and_then(Value::as_bool).unwrap_or(!before.image_assets);
+    let dir = p.get("dir").and_then(Value::as_str).map(str::to_string).or_else(|| st.path.as_deref().map(assets_dir));
+    let generates = on && dir.is_some() && !cfg!(target_arch = "wasm32");
+    // A floating piece stays floating (`keeps_floating`), so the assets are made from the document as the canvas shows it,
+    // the piece in place. It is placed before anything changes: a piece that cannot be placed refuses the command
+    // instead of exporting the pixels it left.
+    let shown = match crate::float_cmds::floating(st) {
+        Some(_) if generates => Some(std::sync::Arc::new(
+            crate::float_cmds::displayed(st, (0, 0))
+                .ok_or_else(|| EngineError::Other("the floating selection could not be placed to generate the assets".into()))?,
+        )),
+        _ => None,
+    };
     // States that share a document go on sharing it, so Undo/Redo and snapshots keep the setting.
     let mut switched: std::collections::HashMap<*const Document, std::sync::Arc<Document>> = std::collections::HashMap::new();
     let held = st.history.documents().chain(st.type_steps.documents()).chain(st.snapshots().iter().map(|snap| &snap.doc));
@@ -483,13 +495,12 @@ pub(super) fn image_assets(s: &mut Session, p: &Value) -> Result<Value> {
         crate::action_history::replace_documents(s, id, replacement);
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let dir = p.get("dir").and_then(Value::as_str).map(str::to_string).or_else(|| st.path.as_deref().map(assets_dir));
     if !on {
         return Ok(json!({"enabled": false}));
     }
     match dir {
         Some(dir) if !cfg!(target_arch = "wasm32") => {
-            let (files, errors) = generate_assets(&st.doc, &dir);
+            let (files, errors) = generate_assets(shown.as_deref().unwrap_or(&st.doc), &dir);
             Ok(json!({"enabled": true, "dir": dir, "files": files, "errors": errors}))
         }
         _ => Ok(json!({"enabled": true, "dir": null, "files": [], "note": "assets are written when the document is saved"})),
