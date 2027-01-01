@@ -295,14 +295,27 @@ pub(super) fn convert_mode_from(d: &Descriptor) -> Mapped {
     if mode == "Mltc" && layer_options {
         return Mapped::Unsupported { harmless: false };
     }
-    // Bitmap to Grayscale records a size ratio; only 1 keeps the pixels as they are.
-    if options.and_then(|o| get_num(o, "Rt  ")).is_some_and(|r| (r - 1.0).abs() > 1e-9) {
-        return Mapped::Unsupported { harmless: false };
-    }
+    // Bitmap to Grayscale records a size ratio, which no other mode takes; 1 keeps the pixels as they are.
+    let ratio = match options.filter(|o| o.get("Rt  ").is_some()) {
+        None => 1,
+        Some(o) => match get_num(o, "Rt  ").and_then(|r| crate::color_cmds::size_ratio(&json!(r))) {
+            Some(ratio) if ratio == 1 || mode == "Grys" => ratio,
+            _ => return Mapped::Unsupported { harmless: false },
+        },
+    };
     match lookup(MODES, &mode) {
-        Some(m) if flatten && FLATTENS.contains(&m) => step(&format!("image.mode.{m}"), json!({"flatten": true})),
-        Some(_) if flatten => Mapped::Unsupported { harmless: false },
-        Some(m) => none(&format!("image.mode.{m}")),
+        Some(m) if flatten && !FLATTENS.contains(&m) => Mapped::Unsupported { harmless: false },
+        Some(m) => {
+            let id = format!("image.mode.{m}");
+            let mut params = Map::new();
+            if flatten {
+                params.insert("flatten".into(), json!(true));
+            }
+            if ratio > 1 {
+                params.insert("ratio".into(), json!(ratio));
+            }
+            if params.is_empty() { none(&id) } else { step(&id, Value::Object(params)) }
+        }
         None => Mapped::Unsupported { harmless: false },
     }
 }
@@ -357,7 +370,14 @@ pub(super) fn convert_mode_to(id: &str, p: &Value) -> Option<Descriptor> {
         "image.mode.bitmap" => bitmap_to(p)?,
         _ => {
             let mode = id.strip_prefix("image.mode.")?;
-            let mut d = desc("null").with("T   ", D::Class(class(lookup_back(MODES, mode)?)));
+            let code = lookup_back(MODES, mode)?;
+            // Grayscale's Size Ratio is an option of an object of the mode's class; one the command refuses has no form.
+            let ratio = match p.get("ratio").filter(|v| mode == "grayscale" && !v.is_null()) {
+                Some(v) => crate::color_cmds::size_ratio(v)?,
+                None => 1,
+            };
+            let target = if ratio > 1 { D::Descriptor(desc(code).with("Rt  ", long(f64::from(ratio)))) } else { D::Class(class(code)) };
+            let mut d = desc("null").with("T   ", target);
             if mode != "multichannel" {
                 let flatten = FLATTENS.contains(&mode) && p.get("flatten").and_then(Value::as_bool).unwrap_or(false);
                 d = d.with("Fltt", D::Boolean(flatten)).with("Rstr", D::Boolean(false));

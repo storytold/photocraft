@@ -95,7 +95,7 @@ fn title_bar_pref(prefs: &photocraft_engine::prefs::Preferences) -> TitleBarPref
 /// that empty too the channel's default agent folder: stable uses
 /// `Documents/ArtCraft/Agents/PhotoCraft`; Nightly uses its private profile's `AgentFiles`.
 /// It is created only when first used (`AgentSettings::folders_with`). A flag's
-/// root that can't be opened stops the launch (exit status 2) as before. A preference's root that
+/// or variable's root that can't be opened is an error ([`control_setup`] decides whether it stops the launch). A preference's root that
 /// can't be opened, or isn't an absolute path (it would depend on the folder the app was started
 /// from), is left out, so that direction fails closed, and the warning says why: a folder moved
 /// since it was chosen must not stop the app from starting. Each folder is opened once, so one
@@ -394,29 +394,53 @@ fn linux_display_session(display_server: photocraft_engine::prefs::LinuxDisplayS
 type Control = (std::net::TcpListener, String, photocraft_automation::workspace::AuthorizedWorkspace);
 
 /// What [`control_setup`] set up: the control server when it is on, and a notice for the window
-/// (a preference's automation folder that wasn't used).
+/// (a preference's automation folder that wasn't used, or a server that couldn't start).
 struct ControlSetup {
     control: Option<Control>,
     warning: Option<ControlNotice>,
+    /// Only variables asked for the server and it couldn't start. Unlike a launch nobody asked a
+    /// server of, the window then opens no agent link either: Let Agents Connect, or a port saved
+    /// in the preferences, would start a server under other credentials and folders on the port
+    /// the failed request named.
+    env_failed: bool,
 }
 
 /// A notice for the window about the control server: a Dock launch has no console.
 struct ControlNotice {
     title: &'static str,
     lines: Vec<String>,
+    /// The server is off: the notice stays until it is dismissed.
+    failed: bool,
+    /// `{name}` values for the lines, filled in once the window has set the language.
+    args: Vec<(String, String)>,
 }
 
-/// The `--control` server's port, token and workspace, when it is on (exits 2 on a bad
-/// configuration). Preferences › AI Integrations (`prefs`, read before the window opens) decide
-/// whether agents may drive this launch, and its folders stand in for automation roots no flag
-/// names. The server the agents switch starts is the agent link's, not this.
+/// Why the control server can't start.
+struct ControlError {
+    reason: String,
+    /// The token file that was refused. Without it, the next start creates a new one.
+    refused_token: Option<std::path::PathBuf>,
+}
+
+impl From<String> for ControlError {
+    fn from(reason: String) -> Self {
+        Self { reason, refused_token: None }
+    }
+}
+
+/// The `--control` server's port, token and workspace, when it is on. A server that can't start
+/// exits 2 when a flag asked for it, so a script sees the failure; when only variables did
+/// (`from_env`), the app opens without it and a notice says why (#35237). Preferences › AI
+/// Integrations (`prefs`, read before the window opens) decide whether agents may drive this
+/// launch, and its folders stand in for automation roots no flag names. The server the agents switch starts is the agent link's, not this.
 fn control_setup(
     prefs: &photocraft_engine::prefs::Integrations,
     cli_port: Option<u16>,
+    from_env: bool,
     auth: photocraft_automation::args::ControlArgs,
     automation: &photocraft_automation::args::AutomationArgs,
 ) -> ControlSetup {
-    control_setup_in(services::config_dir(), prefs, cli_port, auth, automation)
+    control_setup_in(services::config_dir(), prefs, cli_port, from_env, auth, automation)
 }
 
 /// [`control_setup`] with the settings folder and Preferences › AI Integrations given.
@@ -424,6 +448,7 @@ fn control_setup_in(
     settings: Option<std::path::PathBuf>,
     prefs: &photocraft_engine::prefs::Integrations,
     cli_port: Option<u16>,
+    from_env: bool,
     auth: photocraft_automation::args::ControlArgs,
     automation: &photocraft_automation::args::AutomationArgs,
 ) -> ControlSetup {
@@ -437,23 +462,55 @@ fn control_setup_in(
         craft::automation::agents::remove_stale_connection(dir);
     }
     let Some(port) = port else {
-        return ControlSetup { control: None, warning: None };
+        return ControlSetup { control: None, warning: None, env_failed: false };
     };
-    let listener = match std::net::TcpListener::bind(("127.0.0.1", port)) {
-        Ok(listener) => listener,
+    match open_control(port, auth, automation, &prefs.agents) {
+        Ok(setup) => setup,
         Err(error) => {
-            eprintln!("photocraft: control server failed to bind 127.0.0.1:{port}: {error}");
-            std::process::exit(2);
+            // The log file too: a launcher discards standard error (#35237).
+            log::error!("{}", error.reason);
+            if !from_env {
+                eprintln!("photocraft: {}", error.reason);
+                std::process::exit(2);
+            }
+            ControlSetup { control: None, warning: Some(control_not_started_notice(&error)), env_failed: true }
         }
-    };
+    }
+}
+
+/// The notice for a control server that only variables asked for and that couldn't start.
+fn control_not_started_notice(error: &ControlError) -> ControlNotice {
+    use photocraft_ui_egui::i18n;
+    let why = i18n::t(
+        "The environment variable PHOTOCRAFT_CONTROL_PORT asks PhotoCraft to let add-ons and scripts connect. That could not be set up, so they can't connect through it:",
+    );
+    let mut lines = vec![why.to_owned(), error.reason.clone()];
+    let mut args = Vec::new();
+    if let Some(file) = &error.refused_token {
+        lines.push(i18n::t("If you still use the add-on, delete the file {file}. PhotoCraft creates a new one at the next start.").to_owned());
+        args.push(("file".to_owned(), file.display().to_string()));
+    }
+    let remove =
+        i18n::t("If you no longer use the add-on, remove the environment variables whose names start with PHOTOCRAFT_CONTROL_ or PHOTOCRAFT_AUTOMATION_.");
+    lines.push(remove.to_owned());
+    // The window's own agent connection is off too (`own_agent_link`). Translated when shown.
+    lines.push(photocraft_ui_egui::CONTROL_SERVER_FAILED.to_owned());
+    ControlNotice { title: i18n::t("Add-ons can't connect"), lines, failed: true, args }
+}
+
+/// The control server on `port`: its listener, token and workspace, or why it can't start.
+fn open_control(
+    port: u16,
+    auth: photocraft_automation::args::ControlArgs,
+    automation: &photocraft_automation::args::AutomationArgs,
+    agents: &craft::automation::agents::AgentSettings,
+) -> Result<ControlSetup, ControlError> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|error| format!("control server failed to bind 127.0.0.1:{port}: {error}"))?;
     let (supplied, token_file) = (auth.control_token, auth.control_token_file);
-    let token = match photocraft_automation::security::server_token(supplied.as_deref(), token_file.as_deref()) {
-        Ok(token) => token,
-        Err(e) => {
-            eprintln!("photocraft: cannot configure control authentication: {e}");
-            std::process::exit(2);
-        }
-    };
+    let token = photocraft_automation::security::server_token(supplied.as_deref(), token_file.as_deref()).map_err(|e| ControlError {
+        reason: format!("cannot configure control authentication: {e}"),
+        refused_token: token_file.clone().filter(|file| file.is_file()),
+    })?;
     if let Some(path) = &token_file {
         eprintln!("photocraft: control token file: {}", path.display());
     } else if supplied.is_none() {
@@ -461,19 +518,27 @@ fn control_setup_in(
     } else {
         eprintln!("photocraft: using supplied control token");
     }
-    let (workspace, warning) = match automation_workspace(automation, &prefs.agents) {
-        Ok(workspace) => workspace,
-        Err(error) => {
-            eprintln!("photocraft: cannot configure automation workspace: {error}");
-            std::process::exit(2);
-        }
-    };
+    let (workspace, warning) = automation_workspace(automation, agents).map_err(|error| format!("cannot configure automation workspace: {error}"))?;
     if let Some(warning) = &warning {
         eprintln!("photocraft: {warning}");
         log::warn!("{warning}");
     }
-    let warning = warning.map(|w| ControlNotice { title: "Automation folder not used", lines: w.lines().map(str::to_owned).collect() });
-    ControlSetup { control: Some((listener, token, workspace)), warning }
+    let warning =
+        warning.map(|w| ControlNotice { title: "Automation folder not used", lines: w.lines().map(str::to_owned).collect(), failed: false, args: Vec::new() });
+    Ok(ControlSetup { control: Some((listener, token, workspace)), warning, env_failed: false })
+}
+
+/// The agent link of a window with no launch server: the agents switch and Preferences › AI
+/// Integrations start and stop its own server. None after a server that only variables asked for
+/// couldn't start (`env_failed`): a server that came up on the same port meanwhile would run under
+/// other credentials and folders. The window then keeps why, for the Agents page and Window › Agent.
+fn own_agent_link(app: &mut PhotocraftApp, env_failed: bool) -> Option<craft::automation::agents::AgentLink> {
+    if env_failed {
+        app.services.agent_link_problem = Some(photocraft_ui_egui::CONTROL_SERVER_FAILED);
+        return None;
+    }
+    app.services.agent_automation = Some(Box::new(services::agent_automation));
+    Some(craft::automation::agents::AgentLink::new(services::config_dir(), photocraft_engine::build_info::long_version()))
 }
 
 /// Record this start's backend in the GPU startup marker, if the marker is locked.
@@ -621,6 +686,7 @@ fn main() -> eframe::Result {
         auth,
         automation,
         mut launch_options,
+        control_from_env,
     } = launch;
 
     // Imported ICC profiles (Edit › Color Settings › Load…, `edit.importProfile`) live next to
@@ -630,7 +696,11 @@ fn main() -> eframe::Result {
     }
 
     attach_log_file(logger);
-    let reset_request = std::sync::Arc::new(reset_preferences::Request::watch(reset_preferences, control_port.is_some()));
+    let reset_request = std::sync::Arc::new(reset_preferences::Request::watch(
+        reset_preferences,
+        control_port.is_some() && !control_from_env,
+        control_port.is_some() && control_from_env,
+    ));
 
     // The saved preferences the launch needs before the window opens, read once without opening
     // the settings store (the app opens it later).
@@ -669,6 +739,26 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     let instance_lock = services::config_dir().and_then(|dir| single_instance::lock_alone(&dir).ok());
 
+    // Bind and authenticate the authorized control listener before display/GPU initialization.
+    // Here, ahead of the plugins and the settings-store thread: a launch that only variables asked
+    // a server for may still end in the reset question below, which nothing may be reading the
+    // settings file for.
+    let ControlSetup { control, warning: control_warning, env_failed } = if launch_profile::current().is_nightly() {
+        // No inherited stable token file/Launcher agent switch is consulted by this first protocol.
+        ControlSetup { control: None, warning: None, env_failed: false }
+    } else {
+        control_setup(&prefs.integrations, control_port, control_from_env, auth, &automation)
+    };
+    // The keys held meanwhile belong to a person's launch: a server that variables asked for and
+    // that runs is a script's, which nobody could answer for.
+    reset_request.control_started(control.is_some());
+    if reset_request.wanted_early() {
+        reset_preferences::ask_and_restart(&prefs.interface.language, single_instance.as_ref(), Vec::new(), &Vec::new);
+        return Ok(());
+    }
+    // Leftover variables whose server is off don't make this launch a script's.
+    let automated = control_port.is_some() && (control.is_some() || !control_from_env);
+
     init_user_plugins();
 
     // The primary's one-time work that doesn't need the window runs while the window and the
@@ -686,14 +776,6 @@ fn main() -> eframe::Result {
     let settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
     let settings_in_callback = settings.clone();
     photocraft_ui_egui::warm::startup(&prefs.interface.language);
-
-    // Bind and authenticate the authorized control listener before display/GPU initialization.
-    let ControlSetup { control, warning: control_warning } = if launch_profile::current().is_nightly() {
-        // No inherited stable token file/Launcher agent switch is consulted by this first protocol.
-        ControlSetup { control: None, warning: None }
-    } else {
-        control_setup(&prefs.integrations, control_port, auth, &automation)
-    };
 
     #[cfg(target_os = "linux")]
     let native_session = linux_libs::session_from_env(|name| std::env::var(name).ok());
@@ -978,17 +1060,15 @@ fn main() -> eframe::Result {
                     let ctx = cc.egui_ctx.clone();
                     move || ctx.request_repaint()
                 }));
-                let link = if let Some((listener, token, _)) = control {
+                app.services.agent_link = if let Some((listener, token, _)) = control {
                     let host = craft::ui::runtime::windows::WindowHost::of(&cc.egui_ctx);
                     let (requests, server) = craft::automation::server::serve(listener, token, host)?;
                     eprintln!("photocraft: control server listening on {}", server.addr);
                     app = app.with_control(requests);
-                    craft::automation::agents::AgentLink::from_launch(server)
+                    Some(craft::automation::agents::AgentLink::from_launch(server))
                 } else {
-                    app.services.agent_automation = Some(Box::new(services::agent_automation));
-                    craft::automation::agents::AgentLink::new(services::config_dir(), photocraft_engine::build_info::long_version())
+                    own_agent_link(&mut app, env_failed)
                 };
-                app.services.agent_link = Some(link);
                 // Window › Agent works through the same link (`photocraft_automation::in_app`).
                 app.services.agent_tools = Some(services::agent_tools());
             }
@@ -1077,10 +1157,15 @@ fn main() -> eframe::Result {
                 let (title, lines) = x11_unavailable_notice(flatpak_override.as_deref());
                 photocraft_ui_egui::notices::post(&mut app, title, lines, craft::theme::variant::Tone::Neutral, None);
             }
-            // A preference's automation folder that couldn't be opened, or a token file it couldn't
-            // write: a Dock launch has no console.
-            if let Some(ControlNotice { title, lines }) = control_warning {
-                photocraft_ui_egui::notices::post(&mut app, title, lines, craft::theme::variant::Tone::Neutral, None);
+            // A preference's automation folder that couldn't be opened, or a control server that
+            // variables asked for and that couldn't start: a Dock launch has no console.
+            if let Some(ControlNotice { title, lines, failed, args }) = control_warning {
+                let tone = if failed { craft::theme::variant::Tone::Bad } else { craft::theme::variant::Tone::Neutral };
+                let id = photocraft_ui_egui::notices::post(&mut app, title, lines, tone, None);
+                if let Some(notice) = app.ui.notices.iter_mut().find(|n| n.id == id) {
+                    notice.sticky = failed;
+                    notice.args = args;
+                }
             }
             Ok(app)
         }),
@@ -1167,7 +1252,7 @@ fn main() -> eframe::Result {
         // dropping a client that stopped answering), not a failed start.
         let started = window_shown.load(std::sync::atomic::Ordering::Relaxed);
         log::error!("{}: {error}", startup_report::log_headline(started));
-        if startup_report::needs_dialog(control_port.is_some()) {
+        if startup_report::needs_dialog(automated) {
             startup_report::show(&error.to_string(), &started_renderer, started_note.as_deref(), logger.and_then(logging::AppLogger::path).as_deref(), started);
         }
     }
@@ -1334,6 +1419,39 @@ mod tests {
         assert_eq!(port, None);
         assert!(warning.is_some_and(|w| w.contains("Allow Agent Control") && w.contains("9000")), "the refusal names the port");
         assert_eq!(super::control_port_for(None, &agent_prefs(false, 7878)), (None, None), "off beats a preferred port");
+    }
+
+    /// #35237: variables an add-on left behind name a token file that is refused. The app starts
+    /// without the server, and the notice names the file to delete.
+    #[test]
+    fn a_token_file_only_variables_name_is_refused_without_stopping_the_launch() {
+        let dir = temp_dir("stale-control-token");
+        let file = dir.join("control.token");
+        std::fs::write(&file, "not a token").unwrap();
+        let auth = photocraft_automation::args::ControlArgs { control_token: None, control_token_file: Some(file.clone()) };
+        let setup = super::control_setup_in(None, &agent_prefs(true, 0), Some(0), true, auth, &flags(Some(&dir), Some(&dir)));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(setup.control.is_none(), "a refused token must not open the server");
+        assert!(setup.env_failed, "and the window must not start a replacement through the agent link");
+        let notice = setup.warning.expect("the window says why");
+        assert!(notice.failed, "it stays until dismissed");
+        assert!(notice.lines.iter().any(|l| l.contains("delete") && l.contains("{file}")), "{:?}", notice.lines);
+        assert_eq!(notice.args, [("file".to_owned(), file.display().to_string())]);
+    }
+
+    /// #35237: after a server that only variables asked for failed, the window has no agent link,
+    /// so a saved Let Agents Connect (or Control Port) can't start a server on that port; with no
+    /// such request the link is there as before.
+    #[test]
+    fn a_failed_variable_request_leaves_the_window_without_an_agent_link() {
+        let mut app = super::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        assert!(super::own_agent_link(&mut app, true).is_none());
+        assert!(app.services.agent_automation.is_none(), "no policy for a server that isn't there");
+        assert!(app.services.agent_link_problem.is_some(), "the window keeps why");
+        let mut app = super::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        assert!(super::own_agent_link(&mut app, false).is_some());
+        assert!(app.services.agent_automation.is_some());
+        assert!(app.services.agent_link_problem.is_none());
     }
 
     fn agent_prefs(allow: bool, port: u32) -> photocraft_engine::prefs::Integrations {
