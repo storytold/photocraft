@@ -4,7 +4,8 @@ use egui::{Event, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::Harness;
 use serde_json::{Value, json};
 
-use super::{PhotocraftApp, is_front, is_shown, probe};
+use super::{PhotocraftApp, is_front, is_shown, probe, show, show_panel};
+use crate::app::framework::BuildApp;
 
 fn invoke(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, String> {
     let ctx = app.ctx().clone();
@@ -33,6 +34,40 @@ fn a_toggle_hides_and_shows_a_panel_under_the_lock_and_a_close_is_still_refused(
         assert_eq!(after.floating[0].rect, before.floating[0].rect, "{panel}: the window's place");
     }
     assert!(app.workspaces.set.locked, "the lock stays on");
+}
+
+/// A hide asked while the dock draws (as a button in a panel's body asks it) is held until the pass ends, and the
+/// panel is hidden then, under the lock too.
+#[test]
+fn a_hide_asked_while_the_dock_draws_hides_the_panel_under_the_lock() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    for (panel, x) in [("info", 100), ("gradients", 700)] {
+        show_panel(&mut app, panel, Some(true)).unwrap();
+        invoke(&mut app, "window.panel.float", json!({"panel": panel, "x": x, "y": 100})).unwrap();
+    }
+    invoke(&mut app, "workspace.lock", json!({})).unwrap();
+    let mut asked = false;
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1400.0, 900.0)).build_app(
+        move |ui, app: &mut PhotocraftApp| {
+            if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                if !asked && is_front(app, "gradients") {
+                    asked = true;
+                    // What a panel body does: the hide goes to the running dock pass.
+                    craft::ui::docking::open_requests::<String>(ui.ctx());
+                    show_panel(app, "gradients", None).unwrap();
+                    let _ = craft::ui::docking::close_requests::<String>(ui.ctx());
+                    assert!(is_shown(app, "gradients"), "the hide waits for the end of the pass");
+                }
+                show(app, ui, false);
+            }
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(6);
+    assert!(!is_shown(h.state(), "gradients"), "the pass hid the Gradients panel");
+    assert!(is_shown(h.state(), "info"), "the other panel stays");
+    assert!(h.state().workspaces.set.locked, "the lock stays on");
 }
 
 /// A toggle while the mouse holds the divider above the bottom dock saves no step of the drag, locked or not; its end does.

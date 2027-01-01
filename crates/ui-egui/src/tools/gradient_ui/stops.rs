@@ -17,9 +17,40 @@ use photocraft_engine::presets::gradients::{GradientPreset, StopColor};
 use serde_json::{Value, json};
 
 /// The tag of a preset stop that follows the foreground colour.
-const FOREGROUND: u64 = u64::MAX - 1;
+pub(crate) const FOREGROUND: u64 = u64::MAX - 1;
 /// The tag of a preset stop that follows the background colour.
-const BACKGROUND: u64 = u64::MAX;
+pub(crate) const BACKGROUND: u64 = u64::MAX;
+
+/// The `gradient.presets.stop` word of a live stop's tag: `"foreground"` or `"background"`; `None` for another tag.
+pub(crate) fn live_word(tag: u64) -> Option<&'static str> {
+    match tag {
+        FOREGROUND => Some("foreground"),
+        BACKGROUND => Some("background"),
+        _ => None,
+    }
+}
+
+/// The tag of the `gradient.presets.stop` word `word`, and whether it is the foreground; `None` for another colour.
+pub(crate) fn live_tag(word: &str) -> Option<(u64, bool)> {
+    match word {
+        "foreground" => Some((FOREGROUND, true)),
+        "background" => Some((BACKGROUND, false)),
+        _ => None,
+    }
+}
+
+/// `stops` with each live stop in the colour it follows now, `fg` or `bg`.
+pub(crate) fn recolour_live(stops: &GradientStops, fg: [f32; 4], bg: [f32; 4]) -> GradientStops {
+    let mut out = stops.clone();
+    for s in &mut out.color {
+        match s.tag {
+            FOREGROUND => s.color = Srgba::rgb(fg[0], fg[1], fg[2]),
+            BACKGROUND => s.color = Srgba::rgb(bg[0], bg[1], bg[2]),
+            _ => {}
+        }
+    }
+    out
+}
 /// How close two channels are for a stop to count as unchanged.
 const SAME: f32 = 1e-6;
 
@@ -101,6 +132,26 @@ pub(crate) fn of_preset(preset: &GradientPreset, fg: [f32; 4], bg: [f32; 4]) -> 
         .collect();
     let opacity = if is_opaque(&preset.opacity) { Vec::new() } else { sorted(&preset.opacity).iter().map(|(t, a)| OpacityStop::new(*t, *a)).collect() };
     GradientStops::with_opacity(color, opacity)
+}
+
+/// `stops` with the foreground and background links dropped from every stop whose colour is no longer the colour the
+/// link showed (`fg` or `bg`) in 8 bits: a colour picked for a live stop is kept as that colour, while a colour that
+/// only went through a conversion keeps the link.
+pub(crate) fn unlink_recoloured(stops: &GradientStops, fg: [f32; 4], bg: [f32; 4]) -> GradientStops {
+    let mut out = stops.clone();
+    for s in &mut out.color {
+        let shown = match s.tag {
+            FOREGROUND => fg,
+            BACKGROUND => bg,
+            _ => continue,
+        };
+        let c = s.color;
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        if [c.r, c.g, c.b].map(q) != [shown[0], shown[1], shown[2]].map(q) {
+            s.tag = 0;
+        }
+    }
+    out
 }
 
 /// `fill` with the stops `stops`: a stop whose sRGB did not change keeps its document colour, a picked colour becomes
@@ -358,7 +409,7 @@ mod tests {
     /// through GRD export. Explicit deletion and ordinary opaque presets stay empty in app state.
     /// The GRD writer encodes opaque ramps with two default 100% endpoint stops.
     #[test]
-    fn mounted_editor_color_edit_preserves_imported_opaque_opacity_through_export() {
+    fn dialog_color_edit_preserves_imported_opaque_opacity_through_export() {
         use egui_kittest::Harness;
         use photocraft_engine::presets::PresetsExt;
 
@@ -408,7 +459,7 @@ mod tests {
         color_edit(&mut h, "#00aa00");
 
         let current = &h.state().session.presets().gradient;
-        assert_ne!(current.stops, imported.stops, "the Color well changed a preset stop");
+        assert_ne!(current.stops, imported.stops, "the colour edit changed a preset stop");
         assert_eq!(current.stops[0].1, StopColor::Rgb([0.0, 170.0 / 255.0, 0.0]));
         assert_eq!(current.opacity, imported.opacity, "the editor commit keeps imported opacity stop positions");
         assert_eq!(current.opacity_midpoints, imported.opacity_midpoints, "the editor commit keeps imported opacity midpoints");

@@ -171,6 +171,13 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             color.with_alpha(color.a * opacity)
         };
         let swatch = GradientSwatch::new(tl!("Gradient picker").to_string(), &tool_stops).sampler(&sampler).show(ui);
+        app.gradient.picker_focused = swatch.response.has_focus();
+        if app.gradient.refocus_picker && super::editor::open_dialog(app).is_none() {
+            app.gradient.refocus_picker = false;
+            if ui.ctx().cumulative_pass_nr() <= app.gradient.refocus_until {
+                ui.memory_mut(|memory| memory.request_focus(swatch.response.id));
+            }
+        }
         // In Gradient mode the preview toggles the presets as the arrow does. With a modifier held or in Classic gradient
         // it opens the Gradient Editor dialog; with a gradient fill layer selected, the Properties panel with that
         // layer's rows (#28938, #28934).
