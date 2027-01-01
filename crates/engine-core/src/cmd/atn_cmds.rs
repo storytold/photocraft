@@ -315,4 +315,6 @@ mod spot_channel_steps_tests;
 #[cfg(test)]
 mod focus_area_step_tests;
 #[cfg(test)]
+mod min_max_shape_tests;
+#[cfg(test)]
 mod save_selection_step_tests;
