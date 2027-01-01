@@ -147,6 +147,31 @@ fn lock_position_stays_enabled_with_one_colour_channel_targeted() {
 }
 
 #[test]
+fn the_background_layers_own_position_lock_adds_no_refusal() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 100, "height": 80, "background": "white"})).unwrap();
+    app.sync_views();
+    let st = app.session.active().unwrap();
+    let background = st.active_layer.and_then(|id| st.doc.layer(id)).expect("the Background is active");
+    let layer = background.id.0;
+    assert!(st.doc.is_background(background.id) && background.locks.position, "File › New leaves a Background with Lock position on");
+    // The menu row stays greyed on the Background by its own rule (`background_blocks`), not by a lock.
+    assert!(!enabled(&app, ID), "the Background greys the entry as before");
+    // The lock rule adds no refusal of its own: the engine turns the Background into a normal layer first.
+    assert!(super::refusal(&app, ID, &json!({})).is_none(), "the Background's own Lock position is not a reason to refuse");
+    let steps = history_len(&app);
+    control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"layer": layer, "planes": PLANES()}})).unwrap_or_else(|e| panic!("the warp commits: {e}"));
+    assert!(history_len(&app) > steps, "the warp added a History step");
+    assert!(!app.ui.status_error, "no error: {}", app.ui.status);
+
+    // Lock all on the Background still refuses.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 100, "height": 80, "background": "white"})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    assert!(super::refusal(&app, ID, &json!({})).is_some(), "Lock all on the Background still refuses a new session");
+}
+
+#[test]
 fn an_explicit_colour_target_in_the_call_decides_the_position_lock_refusal() {
     let (app, _) = app_with_lock(Some(json!({"position": true})));
     assert!(super::refusal(&app, ID, &json!({})).is_some(), "composite: Lock position refuses a new session");

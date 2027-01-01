@@ -339,7 +339,9 @@ fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value)
 /// on a smart object, a lock held by a group or with a selection today's state stays. The engine
 /// skips the position lock when a colour channel is targeted, so Lock position greys only without
 /// one: the call's own `target` when it has one, else the Channels panel's selection (`params` is
-/// `Null` for the menu's state). Lock all greys in every case.
+/// `Null` for the menu's state). The Background's own position lock does not grey it: the engine turns
+/// the Background into a normal layer before it checks the locks, so the command runs on it. Lock all
+/// greys in every case.
 fn perspective_warp_locks_grey(app: &crate::PhotocraftApp, named: Option<photocraft_doc::LayerId>, params: &serde_json::Value) -> bool {
     let Some(st) = app.session.active() else { return false };
     if st.doc.selection.is_some() {
@@ -347,7 +349,10 @@ fn perspective_warp_locks_grey(app: &crate::PhotocraftApp, named: Option<photocr
     }
     named.or(st.active_layer).and_then(|id| st.doc.layer(id)).is_some_and(|l| {
         matches!(l.content, LayerContent::Raster(_))
-            && (l.locks.all || (l.locks.position && photocraft_engine::color_channels::target(&app.session, params).ok().flatten().is_none()))
+            && (l.locks.all
+                || (l.locks.position
+                    && !st.doc.is_background(l.id)
+                    && photocraft_engine::color_channels::target(&app.session, params).ok().flatten().is_none()))
     })
 }
 
@@ -447,9 +452,11 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         return true;
     }
     // Perspective Warp is greyed on a pixel layer with Lock all or Lock position (#31110, measured):
-    // the commit refuses those locks, so the session would open and only fail at Commit. Lock
-    // transparent pixels and Lock image pixels keep the entry enabled, and so does an open
-    // session, so it can still be committed or cancelled.
+    // the commit refuses those locks, so the session would open and only fail at Commit. The
+    // Background's own Lock position is no such lock (the engine turns it into a normal layer
+    // first; `disabled_for` greys the Background by its own rule). Lock transparent pixels and Lock
+    // image pixels keep the entry enabled, and so does an open session, so it can still be
+    // committed or cancelled.
     if id == "edit.perspectiveWarp" && app.distort.perspective.is_none() && perspective_warp_locks_grey(app, None, &serde_json::Value::Null) {
         return true;
     }
