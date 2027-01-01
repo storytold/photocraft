@@ -613,21 +613,26 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
 }
 
 /// The layers `ids` of `doc` as a document of their own, for a graphic of the Libraries panel (#31322): cropped to what they
-/// show, as Convert to Smart Object crops its contents, but to the canvas when their paint depends on it. A hidden layer is
-/// taken like the others.
+/// show, as Convert to Smart Object crops its contents, but to the canvas when their paint depends on it. Hidden layers stay hidden
+/// beside one that shows, which they could cover, and are shown when there would be nothing to see else.
 pub(crate) fn document_of_layers(doc: &Document, name: &str, ids: &[LayerId]) -> Result<Document> {
     let layer = |id: &LayerId| doc.layer(*id).ok_or(EngineError::NoLayer(*id));
-    let layers = if let [only] = ids {
+    let mut layers = if let [only] = ids {
         vec![smart_contents_layer(layer(only)?, doc.is_background(*only), true)]
     } else {
         let mut layers = ids.iter().map(|id| layer(id).cloned()).collect::<Result<Vec<_>>>()?;
         if clipped_to_one_base(&doc.layers, ids) {
             layers.iter_mut().for_each(|l| l.clipped = false);
         }
-        layers.iter_mut().for_each(|l| l.visible = true);
         layers
     };
-    match cropped_contents(doc, name, layers, None, &painted_over_canvas)? {
+    let hidden = layers.iter().any(|l| !l.visible);
+    let mut contents = cropped_contents(doc, name, layers.clone(), None, &painted_over_canvas)?;
+    if hidden && matches!(contents, Contents::Empty) {
+        layers.iter_mut().for_each(|l| l.visible = true);
+        contents = cropped_contents(doc, name, layers, None, &painted_over_canvas)?;
+    }
+    match contents {
         Contents::Shown(contents, ..) => Ok(*contents),
         Contents::Empty => Err(other("there is nothing to see on the layer")),
         Contents::TooLarge => Err(other("the layers are too large to keep in a library")),
