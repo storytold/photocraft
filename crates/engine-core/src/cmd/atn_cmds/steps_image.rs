@@ -393,8 +393,13 @@ pub(super) fn camera_raw_from(d: &Descriptor) -> Mapped {
         }
         Some(v) if v.is_finite() && v.fract() == 0.0 && !(3.0..=6.0).contains(&v) => {
             // Whole numbers of any size (a `LargeInteger` past 32 bits included) are named as they
-            // are, not narrowed; `+ 0.0` turns a recorded -0 into 0.
-            return Mapped::UnsupportedReason { reason: format!("Camera Raw Filter process version {} is not supported by PhotoCraft", v + 0.0) };
+            // are, not narrowed; `+ 0.0` turns a recorded -0 into 0. A `LargeInteger` is printed
+            // from its own `i64`, as the `f64` in `v` rounds values past 2^53.
+            let shown = match d.get("PrVN") {
+                Some(D::LargeInteger(i)) => i.to_string(),
+                _ => (v + 0.0).to_string(),
+            };
+            return Mapped::UnsupportedReason { reason: format!("Camera Raw Filter process version {shown} is not supported by PhotoCraft") };
         }
         _ => {}
     }

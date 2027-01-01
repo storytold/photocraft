@@ -165,7 +165,7 @@ fn unknown_and_mismatched_process_versions_stay_unplayable() {
     }
 
     // Versions outside the 32-bit range keep their full value in the reason.
-    for bad_ver in [2_147_483_648_i64, -2_147_483_649, 5_000_000_000] {
+    for bad_ver in [2_147_483_648_i64, -2_147_483_649, 5_000_000_000, 9_007_199_254_740_993, i64::MAX, i64::MIN] {
         let d = desc("null")
             .with("CrVe", D::Text(UnicodeString::new_nul("16.1.1")))
             .with("PrVN", D::LargeInteger(bad_ver))
