@@ -1003,7 +1003,9 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
     row(rules, "ignoreExifProfileTag", &|r| r.label("Ignore EXIF Profile Tag").group(COMPATIBILITY));
     row(rules, "ignoreRotationMetadata", &|r| r.label("Ignore Rotation Metadata").group(COMPATIBILITY));
     row(rules, "askBeforeSavingLayeredTiff", &|r| r.label("Ask Before Saving Layered TIFF Files").group(COMPATIBILITY));
-    row(rules, "disablePsdCompression", &|r| r.group(COMPATIBILITY));
+    row(rules, "disablePsdCompression", &|r| {
+        r.help("Stores layers and channels uncompressed. Saving is often much faster, but files can be larger by a third or more.").group(COMPATIBILITY)
+    });
     row(rules, "maximizePsdCompatibility", &|r| {
         r.label("Maximize PSD and PSB File Compatibility").choices(&[("never", "Never"), ("always", "Always"), ("ask", "Ask")]).group(COMPATIBILITY)
     });
