@@ -856,6 +856,10 @@ fn paints_nothing(layer: &Layer, area: Rect, has_clipped: bool) -> bool {
 /// `mapDocument` index with optional `mapLayer` id), and the alpha channel Lens Blur reads its
 /// depth from (`depthChannel`, an index or a name).
 pub(crate) fn resolve(s: &Session, fp: &mut FilterParams, p: &Value) -> Result<()> {
+    // A new run refuses a texture file it cannot read (#30066).
+    if let FilterParams::FilterGallery { effects } = fp {
+        return resolve_gallery_textures(effects);
+    }
     if let FilterParams::LensBlur { depth: DepthSource::Channel, depth_map, .. } = fp {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let channel = p
@@ -945,6 +949,9 @@ fn map_from_path(path: &str, layer: Option<u64>) -> Result<Option<(algo::Image, 
 /// [`crate::doc_path::resolve`] allows. `mapDocument` needs the session and is left unresolved.
 pub(crate) fn resolve_map_path(fp: &mut FilterParams, p: &Value, ctl: &photocraft_raster::Interrupt) -> Result<()> {
     resolve_shape_kernel(fp, p, ctl)?;
+    if let FilterParams::FilterGallery { effects } = fp {
+        read_stored_textures(effects);
+    }
     if let FilterParams::Displace { map, map_8bit, .. } = fp
         && map.is_none()
         && let Some(path) = map_path(p)
@@ -955,6 +962,83 @@ pub(crate) fn resolve_map_path(fp: &mut FilterParams, p: &Value, ctl: &photocraf
         }
     }
     Ok(())
+}
+
+/// Largest texture a gallery filter loads (#30066): 4096 x 4096 pixels, 32 MiB of heights.
+const MAX_TEXTURE_PIXELS: u64 = 4096 * 4096;
+
+/// The textures read last, by path, length and modification time: the preview renders many times and every smart
+/// filter re-render reads the file again.
+type TextureCache = Vec<((String, u64, Option<std::time::SystemTime>), Arc<algo::TextureHeights>)>;
+static TEXTURES: std::sync::Mutex<TextureCache> = std::sync::Mutex::new(Vec::new());
+const TEXTURES_KEPT: usize = 4;
+
+/// The file name of `path` for messages, or the path when it has none.
+fn file_name(path: &str) -> String {
+    std::path::Path::new(path).file_name().map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
+}
+
+/// The heights of the Filter Gallery texture in the PSD at `path`: the brightness of the flattened file laid over white
+/// (Rec. 709 luma of its colour). A file that is missing, not a PSD or PSB, empty, not RGB or Grayscale, or larger than
+/// [`MAX_TEXTURE_PIXELS`] is refused with a message that names it.
+pub(crate) fn texture_from_path(path: &str) -> Result<Arc<algo::TextureHeights>> {
+    let name = file_name(path);
+    let key = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map(|m| (path.to_owned(), m.len(), m.modified().ok()));
+    if let Some(key) = &key
+        && let Some(found) = TEXTURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().find(|(k, _)| k == key)
+    {
+        return Ok(found.1.clone());
+    }
+    let bytes =
+        crate::allocation::read_file_within(path, MAX_MAP_FILE_BYTES).map_err(|e| EngineError::Other(format!("cannot read the texture `{name}`: {e}")))?;
+    if !bytes.starts_with(b"8BPS") {
+        return Err(EngineError::Other(format!("the texture `{name}` is not a Photoshop (PSD) file")));
+    }
+    let doc = crate::file_cmds::import(path, &bytes).map_err(|e| EngineError::Other(format!("cannot open the texture `{name}`: {e}")))?;
+    if matches!(doc.mode, ColorMode::Cmyk | ColorMode::Lab | ColorMode::Multichannel) {
+        return Err(EngineError::Other(format!("the texture `{name}` has to be an RGB or Grayscale file")));
+    }
+    let area = doc.bounds();
+    let pixels = u64::from(area.width()).saturating_mul(u64::from(area.height()));
+    if pixels > MAX_TEXTURE_PIXELS {
+        return Err(EngineError::Other(format!("the texture `{name}` is larger than 4096 x 4096 pixels")));
+    }
+    let (img, _) = map_from_document(&doc, None)?.ok_or_else(|| EngineError::Other(format!("the texture `{name}` is empty")))?;
+    let brightness: Vec<f32> = img.data.as_chunks::<4>().0.iter().map(|[r, g, b, _]| 0.2126 * r + 0.7152 * g + 0.0722 * b).collect();
+    let heights = algo::TextureHeights::from_brightness(img.rect.width(), img.rect.height(), &brightness)
+        .ok_or_else(|| EngineError::Other(format!("the texture `{name}` is empty")))?;
+    let heights = Arc::new(heights);
+    if let Some(key) = key {
+        let mut cache = TEXTURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.retain(|(k, _)| k.0 != key.0);
+        cache.insert(0, (key, heights.clone()));
+        cache.truncate(TEXTURES_KEPT);
+    }
+    Ok(heights)
+}
+
+/// Reads the texture file of every gallery effect that names one and has not read it yet. The first file that cannot
+/// be read is the error.
+pub(crate) fn resolve_gallery_textures(effects: &mut [algo::GalleryEffect]) -> Result<()> {
+    for e in effects {
+        if let (Some(path), None) = (e.texture_file.as_deref(), &e.loaded_texture) {
+            e.loaded_texture = Some(texture_from_path(path)?);
+        }
+    }
+    Ok(())
+}
+
+/// [`resolve_gallery_textures`] for a smart filter's re-render: the paths are stored in the document, so they are
+/// followed only as [`crate::doc_path::resolve`] allows, and an effect whose file cannot be read keeps the built-in
+/// texture its list names. The open of the document says which files are missing
+/// ([`crate::gallery_cmds::missing_textures`]).
+pub(crate) fn read_stored_textures(effects: &mut [algo::GalleryEffect]) {
+    for e in effects {
+        if let (Some(path), None) = (e.texture_file.as_deref(), &e.loaded_texture) {
+            let file = crate::doc_path::resolve(path).ok();
+            e.loaded_texture = file.and_then(|file| texture_from_path(&file.to_string_lossy()).ok());
+        }
+    }
 }
 
 /// Rebuild a custom kernel from portable vector data for direct and Smart Filter rendering.

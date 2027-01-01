@@ -993,6 +993,20 @@ fn filesystem_command_paths_and_profiles_fail_closed() {
     assert!(authorize_desktop_engine_step("file.saveACopy", &serde_json::json!({})).is_err());
 }
 
+#[test]
+fn filter_gallery_texture_files_are_ambient_reads() {
+    // #30066: a gallery filter's texture file, also inside a stack's effects.
+    assert!(authorize_engine_command("filter.gallery.glass", &serde_json::json!({"textureFile": "/outside/t.psd"})).is_err());
+    assert!(authorize_engine_command("filter.gallery.glass", &serde_json::json!({"textureFile": ""})).is_ok());
+    for effect in [
+        serde_json::json!({"filter": "texturizer", "params": {"textureFile": "/outside/t.psd"}}),
+        serde_json::json!({"filter": "texturizer", "textureFile": "t.psd"}),
+    ] {
+        assert!(authorize_engine_command("filter.filterGallery", &serde_json::json!({"effects": [{"filter": "cutout"}, effect]})).is_err());
+    }
+    assert!(authorize_engine_command("filter.filterGallery", &serde_json::json!({"effects": [{"filter": "texturizer", "params": {"relief": 4}}]})).is_ok());
+}
+
 /// The menu item's message box is fine, a file is not (#30854).
 #[test]
 fn migrate_presets_is_allowed_only_without_parameters() {

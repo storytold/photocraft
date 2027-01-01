@@ -9,23 +9,32 @@
 //! smart filter on a smart object). Automation drives the open workspace through
 //! `control::dialogs::workspace_ui`.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use craft::behavior::PixelSize;
+use craft::behavior::{IconId, PixelSize};
+use craft::host::{PickId, PickRequest, Picked};
 use craft::imaging::ui::filter_gallery::{
     EffectLayer, FilterCatalog, FilterCategory, FilterGalleryEvent, FilterGalleryOpen, FilterGallerySession, FilterGallerySource, FilterGalleryWorkspace,
     GalleryFilter as CatalogFilter, GalleryThumb,
 };
 use craft::imaging::ui::wide_angle::PreviewDone;
+use craft::ui::buttons::IconButton;
 use craft::ui::canvas::{PixelRect, RasterSource};
+use craft::ui::contract::{Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::dialog::HostedWorkspace;
 use craft::ui::dialog::{DialogId, DialogResult};
-use craft::ui::patterns::form_dialogs::{Param, ParamKind};
+use craft::ui::display::{Elide, Shade, Text};
+use craft::ui::layout_components::Row;
+use craft::ui::menu::Menu;
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource};
+use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::pending::Job;
+use craft::ui::style::TypeRole;
 use egui::Color32;
 use photocraft_algo::{FilterParams, GALLERY_CATEGORIES, GalleryFilter};
 use photocraft_doc::{DocId, LayerContent, LayerId};
@@ -116,6 +125,69 @@ fn named(mut param: Param) -> Param {
     param
 }
 
+/// The texture file of a filter with a Texture list (#30066).
+const TEXTURE_FILE: &str = photocraft_engine::gallery_cmds::TEXTURE_FILE;
+/// The Texture list's value when the file was loaded: the row drops the file once another texture is picked in the list.
+/// The window's own field, never sent to the command.
+const TEXTURE_FOR: &str = "textureFor";
+/// Where the Load Texture… entry leaves its request for [`take`] (the egui context's temporary data).
+fn load_request_id() -> egui::Id {
+    egui::Id::unique("filterGallery.loadTexture")
+}
+
+/// A text field of the form, also one automation set as a JSON string.
+fn field_text<'a>(fields: &'a DialogFields, key: &str) -> &'a str {
+    match fields.get(key) {
+        Some(FieldValue::Text(text)) => text,
+        Some(FieldValue::Json(Value::String(text))) => text,
+        _ => "",
+    }
+}
+
+/// The row beside the Texture list: a menu button with one entry, Load Texture…, which asks [`take`] to open the file
+/// dialog, and the name of the loaded file. Picking another texture in the list drops the file.
+fn texture_row() -> Param {
+    Param::custom(TEXTURE_FILE, Label::Empty, |ui, fields, _cx| {
+        let loaded_for = fields.get(TEXTURE_FOR).cloned();
+        if !field_text(fields, TEXTURE_FILE).is_empty() && loaded_for.is_some() && fields.get("texture") != loaded_for.as_ref() {
+            fields.set(TEXTURE_FILE, "");
+            fields.remove(TEXTURE_FOR);
+        }
+        let path = field_text(fields, TEXTURE_FILE).to_owned();
+        Row::new()
+            .show(ui, |ui, _| {
+                let label = tl!("Load Texture").to_string();
+                let button = IconButton::new(IconId::new("chevron_down")).label(label.clone()).popup(PopupKind::Menu).show(ui);
+                let mut entry = Entry::new(0u8, tl!("Load Texture…").to_string());
+                if cfg!(target_arch = "wasm32") {
+                    entry = entry.disabled_reason(tl!("Loading a texture file needs the desktop app").to_string());
+                }
+                if Menu::new(label).opened_by(&button, Trigger::Press).pick(ui, &[entry]).picked.is_some() {
+                    ui.ctx().data_mut(|data| data.insert_temp(load_request_id(), true));
+                }
+                if let Some(name) = Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned()).filter(|_| !path.is_empty()) {
+                    Text::new(name).role(TypeRole::Caption).shade(Shade::Muted).elide(Elide::Middle).tooltip(path.clone()).show(ui);
+                }
+            })
+            .output
+    })
+    .companions([TEXTURE_FOR])
+    .opens_with("")
+    .on_set(set_texture_file)
+}
+
+/// Automation sets the texture file as text, as the file dialog's answer does.
+fn set_texture_file(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    match value {
+        Value::String(text) => fields.set(key, text),
+        Value::Null => {
+            fields.remove(key);
+        }
+        other => fields.set(key, FieldValue::Json(other)),
+    }
+    Ok(())
+}
+
 /// The engine's gallery filters as the workspace's catalog.
 pub(crate) struct PcCatalog;
 
@@ -132,7 +204,15 @@ impl FilterCatalog for PcCatalog {
 
     fn filter(&self, key: &str) -> Option<CatalogFilter> {
         let f = GalleryFilter::from_key(key)?;
-        let mut params: Vec<Param> = Param::parse_list(f.params_doc()).into_iter().map(named).collect();
+        let mut params: Vec<Param> = Param::parse_list(f.params_doc()).into_iter().filter(|p| p.key != TEXTURE_FILE).map(named).collect();
+        // Load Texture… sits beside the Texture list (#30066).
+        if photocraft_engine::gallery_cmds::has_texture_file(f)
+            && let Some(at) = params.iter().position(|p| p.key == "texture")
+        {
+            let list = params.remove(at).beside_next();
+            params.insert(at, list);
+            params.insert(at + 1, texture_row());
+        }
         // The registry notation leaves colour values as `json`, which the parser drops; the effect's own colour is a
         // swatch row (the foreground and background are the session's, set by `uses_colors`).
         if f.params_doc().contains("\"glowColor\":json") {
@@ -177,6 +257,13 @@ impl PcGallerySource {
     pub(crate) fn command_params(&self, effects: &[EffectLayer]) -> Value {
         let mut effects = serde_json::to_value(effects).unwrap_or(Value::Null);
         map_glow_colors(&mut effects, egui::ecolor::linear_from_gamma);
+        // The window's own field stays in the window, and an empty texture file names none.
+        for params in effects.as_array_mut().into_iter().flatten().filter_map(|e| e.get_mut("params")?.as_object_mut()) {
+            params.remove(TEXTURE_FOR);
+            if params.get(TEXTURE_FILE).is_some_and(|file| file.as_str().is_none_or(str::is_empty)) {
+                params.remove(TEXTURE_FILE);
+            }
+        }
         let p = json!({
             "effects": effects,
             "foreground": self.foreground,
@@ -281,6 +368,8 @@ pub(crate) struct GalleryApp {
     /// Editing smart filter `index` of the layer: OK updates it instead of adding a filter.
     smart_filter: Option<usize>,
     source: Arc<PcGallerySource>,
+    /// The open Load Texture file dialog and the effect layer that asked for it.
+    texture_pick: Option<(PickId, craft::imaging::ui::filter_gallery::LayerId)>,
 }
 
 /// The open gallery's fields for automation, with the document, layer and smart filter it edits.
@@ -298,7 +387,7 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
 /// Acts on what the gallery reported this frame: opens the colour picker for a swatch, hands the
 /// picked colour back, and runs OK's stack. Takes only what is queued now, so a second pass in a
 /// frame finds nothing left to repeat.
-pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(id) = app.gallery.as_ref().map(|g| g.id) else { return };
 
     let events = app.framework.dialogs.get_mut_by_id::<Hosted>(id).map(|h| h.take_events()).unwrap_or_default();
@@ -312,8 +401,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     {
         h.workspace_mut().set_color(&key, color);
     }
+    take_texture(app, ctx, id);
     let Some(result) = app.framework.dialogs.take_by_id::<Hosted>(id) else { return };
-    let Some(g) = app.gallery.take() else { return };
+    let Some(mut g) = app.gallery.take() else { return };
+    if let Some((ticket, _)) = g.texture_pick.take() {
+        app.framework.host().files().forget(ticket);
+    }
     let DialogResult::Ok(session) = result else { return };
     if !session.effects.iter().any(|e| e.visible) {
         return;
@@ -330,6 +423,49 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         app.ui.status = e;
         app.ui.status_error = true;
     }
+}
+
+/// Load Texture… (#30066): opens the file dialog the menu entry asked for, for the selected effect layer, and takes its
+/// answer. A file the engine cannot use gives a message and leaves the texture as it was; Cancel changes nothing.
+fn take_texture(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) {
+    let asked = ctx.data_mut(|data| data.remove_temp::<bool>(load_request_id())).unwrap_or(false);
+    if asked && app.gallery.as_ref().is_some_and(|g| g.texture_pick.is_none()) {
+        let layer = app.framework.dialogs.get_by_id::<Hosted>(id).and_then(|h| {
+            let workspace = h.workspace();
+            workspace.session().effects.get(workspace.selected()).map(|effect| effect.id)
+        });
+        if let Some(layer) = layer {
+            let pick = PickRequest::open("gallery-texture").title(tl!("Load Texture").to_string()).filter(tl!("Photoshop (*.PSD)").to_string(), &["psd"]);
+            let ticket = app.framework.host().files().pick(pick);
+            if let Some(g) = app.gallery.as_mut() {
+                g.texture_pick = Some((ticket, layer));
+            }
+        }
+    }
+    let Some((ticket, layer)) = app.gallery.as_ref().and_then(|g| g.texture_pick) else { return };
+    let Some(picked) = app.framework.host().files().take_answer(ticket) else { return };
+    if let Some(g) = app.gallery.as_mut() {
+        g.texture_pick = None;
+    }
+    let path = match picked {
+        Picked::Paths(_) | Picked::Saved { .. } => picked.first_path(),
+        Picked::Failed(why) => {
+            crate::notices::error(app, why);
+            return;
+        }
+        _ => None,
+    };
+    let Some(path) = path else { return };
+    let path = path.to_string_lossy().into_owned();
+    if let Err(why) = photocraft_engine::gallery_cmds::load_texture(&path) {
+        crate::notices::error(app, crate::i18n::fmt(tl!("Could not load the texture: {why}"), &[("why", &why)]));
+        return;
+    }
+    let Some(h) = app.framework.dialogs.get_mut_by_id::<Hosted>(id) else { return };
+    let list = h.workspace().session().effects.iter().find(|effect| effect.id == layer).and_then(|effect| effect.fields.get("texture").cloned());
+    let mut entries = vec![(TEXTURE_FILE.to_owned(), FieldValue::Text(path))];
+    entries.extend(list.map(|list| (TEXTURE_FOR.to_owned(), list)));
+    h.workspace_mut().set_layer_fields(layer, entries);
 }
 
 /// A nearest-neighbour copy of `r` of `surf`, every `k`-th pixel, placed at the origin.
@@ -374,7 +510,8 @@ fn render(src: &Surface, params: &Value) -> Surface {
 /// the pixels equal the same crop of the applied result; then `k`×`k` blocks are averaged.
 /// `None` when cancelled.
 fn preview_pixels(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32, ctl: &Interrupt) -> Option<Surface> {
-    let effects = photocraft_engine::gallery_cmds::effects_from_json(params).unwrap_or_default();
+    let mut effects = photocraft_engine::gallery_cmds::effects_from_json(params).unwrap_or_default();
+    photocraft_engine::gallery_cmds::with_textures(&mut effects);
     let fp = FilterParams::FilterGallery { effects };
     let mut content = src.content_bounds();
     // The command filters a mask or channel over the whole canvas, also where nothing is stored.
@@ -477,6 +614,12 @@ fn effects_from(p: &Value, catalog: &PcCatalog) -> Vec<EffectLayer> {
             for (k, v) in layer.fields.iter() {
                 fields.set(k, v.clone());
             }
+            // A recorded texture file stays until another texture is picked in the list.
+            if !field_text(&fields, TEXTURE_FILE).is_empty()
+                && let Some(list) = fields.get("texture").cloned()
+            {
+                fields.set(TEXTURE_FOR, list);
+            }
             layer.fields = fields;
             Some(layer)
         })
@@ -544,7 +687,18 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, layer: LayerId, index: usize) 
         .ok_or("the smart object's contents are unavailable (missing linked file?)")?;
     let fg = colour_param(&p, "foreground").unwrap_or(app.session.tools.foreground);
     let bg = colour_param(&p, "background").unwrap_or(app.session.tools.background);
-    open_on(app, layer, src, json!("pixels"), effects_from(&p, &PcCatalog), [fg, bg], Some(index))
+    open_on(app, layer, src, json!("pixels"), effects_from(&p, &PcCatalog), [fg, bg], Some(index))?;
+    // A texture file the filter names and that can no longer be read: the preview shows the list's built-in texture, as
+    // the layer does, and the user is told why (#30066).
+    let missing: Vec<String> = photocraft_engine::gallery_cmds::effects_from_json(&p)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| e.texture_file)
+        .filter_map(|file| photocraft_engine::gallery_cmds::load_texture(&file).err())
+        .map(|why| crate::i18n::fmt(tl!("{why}; the built-in texture is used"), &[("why", &why)]))
+        .collect();
+    crate::notices::io_warnings(app, tl!("Filter Gallery"), &missing);
+    Ok(())
 }
 
 fn open_on(
@@ -571,7 +725,7 @@ fn open_on(
 
     let shared: Arc<dyn FilterGallerySource> = source.clone();
     let id = app.framework.dialogs.open(HostedWorkspace::new(workspace, shared));
-    app.gallery = Some(GalleryApp { id, document, layer, smart_filter, source });
+    app.gallery = Some(GalleryApp { id, document, layer, smart_filter, source, texture_pick: None });
     Ok(())
 }
 
@@ -581,5 +735,8 @@ mod filter_gallery_entry_order_tests;
 #[cfg(test)]
 #[path = "filter_gallery_labels_tests.rs"]
 mod filter_gallery_labels_tests;
+#[cfg(test)]
+#[path = "filter_gallery_load_texture_tests.rs"]
+mod filter_gallery_load_texture_tests;
 #[cfg(test)]
 mod tests;

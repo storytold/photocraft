@@ -971,6 +971,17 @@ pub fn authorize_desktop_engine_step(id: &str, params: &Value) -> photocraft_eng
 }
 
 fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
+    // A Filter Gallery texture file (#30066): a gallery filter's own `textureFile`, or one in any effect of a stack, whose
+    // settings sit in `params` or beside `filter`.
+    let texture = |p: &Value| p.get("textureFile").and_then(Value::as_str).is_some_and(|path| !path.is_empty());
+    if id.starts_with("filter.gallery.") && texture(params) {
+        return true;
+    }
+    if id == "filter.filterGallery"
+        && params.get("effects").and_then(Value::as_array).is_some_and(|effects| effects.iter().any(|e| texture(e) || e.get("params").is_some_and(texture)))
+    {
+        return true;
+    }
     let keys: &[&str] = match id {
         "image.adjustments.colorLookup" | "layer.newAdjustmentLayer.colorLookup" | "layer.setAdjustment" => &["file"],
         "filter.distort.displace" => &["mapPath"],

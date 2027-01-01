@@ -8,6 +8,8 @@
 //! names and ranges follow Photoshop's dialogs; the looks are our own approximations.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -47,10 +49,10 @@ gallery! {
     PaletteKnife = "paletteKnife", "Palette Knife", "Artistic", r#"{"strokeSize":1..50=25,"strokeDetail":1..3=3,"softness":0..10=0}"#;
     PlasticWrap = "plasticWrap", "Plastic Wrap", "Artistic", r#"{"highlightStrength":0..20=15,"detail":1..15=9,"smoothness":1..15=7}"#;
     PosterEdges = "posterEdges", "Poster Edges", "Artistic", r#"{"edgeThickness":0..10=2,"edgeIntensity":0..10=1,"posterization":0..6=2}"#;
-    RoughPastels = "roughPastels", "Rough Pastels", "Artistic", r#"{"strokeLength":0..40=6,"strokeDetail":1..20=4,"texture":"brick|burlap|canvas|sandstone"="canvas","scaling":50..200=100,"relief":0..50=20,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight","invert":bool}"#;
+    RoughPastels = "roughPastels", "Rough Pastels", "Artistic", r#"{"strokeLength":0..40=6,"strokeDetail":1..20=4,"texture":"brick|burlap|canvas|sandstone"="canvas","scaling":50..200=100,"relief":0..50=20,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight","invert":bool,"textureFile":text}"#;
     SmudgeStick = "smudgeStick", "Smudge Stick", "Artistic", r#"{"strokeLength":0..10=2,"highlightArea":0..20=0,"intensity":0..10=10}"#;
     Sponge = "sponge", "Sponge", "Artistic", r#"{"brushSize":0..10=2,"definition":0..25=12,"smoothness":1..15=5}"#;
-    Underpainting = "underpainting", "Underpainting", "Artistic", r#"{"brushSize":0..40=6,"textureCoverage":0..40=16,"texture":"brick|burlap|canvas|sandstone"="canvas","scaling":50..200=100,"relief":0..50=4,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight"="top","invert":bool}"#;
+    Underpainting = "underpainting", "Underpainting", "Artistic", r#"{"brushSize":0..40=6,"textureCoverage":0..40=16,"texture":"brick|burlap|canvas|sandstone"="canvas","scaling":50..200=100,"relief":0..50=4,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight"="top","invert":bool,"textureFile":text}"#;
     Watercolor = "watercolor", "Watercolor", "Artistic", r#"{"brushDetail":1..14=9,"shadowIntensity":0..10=1,"texture":1..3=1}"#;
     // ---- Brush Strokes ----
     AccentedEdges = "accentedEdges", "Accented Edges", "Brush Strokes", r#"{"edgeWidth":1..14=2,"edgeBrightness":0..50=38,"smoothness":1..15=5}"#;
@@ -63,14 +65,14 @@ gallery! {
     SumiE = "sumiE", "Sumi-e", "Brush Strokes", r#"{"strokeWidth":3..15=10,"strokePressure":0..15=2,"contrast":0..40=16}"#;
     // ---- Distort ----
     DiffuseGlow = "diffuseGlow", "Diffuse Glow", "Distort", r#"{"graininess":0..10=6,"glowAmount":0..20=10,"clearAmount":0..20=15,"background":json}"#;
-    Glass = "glass", "Glass", "Distort", r#"{"distortion":0..20=5,"smoothness":1..15=3,"texture":"blocks|canvas|frosted|tinyLens"="frosted","scaling":50..200=100,"invert":bool}"#;
+    Glass = "glass", "Glass", "Distort", r#"{"distortion":0..20=5,"smoothness":1..15=3,"texture":"blocks|canvas|frosted|tinyLens"="frosted","scaling":50..200=100,"invert":bool,"textureFile":text}"#;
     OceanRipple = "oceanRipple", "Ocean Ripple", "Distort", r#"{"rippleSize":1..15=9,"rippleMagnitude":0..20=9}"#;
     // ---- Sketch (foreground = ink, background = paper) ----
     BasRelief = "basRelief", "Bas Relief", "Sketch", r#"{"detail":1..15=13,"smoothness":1..15=3,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight","foreground":json,"background":json}"#;
     ChalkCharcoal = "chalkCharcoal", "Chalk & Charcoal", "Sketch", r#"{"charcoalArea":0..20=6,"chalkArea":0..20=6,"strokePressure":0..5=1,"foreground":json,"background":json}"#;
     Charcoal = "charcoal", "Charcoal", "Sketch", r#"{"charcoalThickness":1..7=1,"detail":0..5=5,"lightDarkBalance":0..100=50,"foreground":json,"background":json}"#;
     Chrome = "chrome", "Chrome", "Sketch", r#"{"detail":0..10=4,"smoothness":0..10=7}"#;
-    ConteCrayon = "conteCrayon", "Conté Crayon", "Sketch", r#"{"foregroundLevel":1..15=11,"backgroundLevel":1..15=7,"texture":"brick|burlap|canvas|sandstone"="canvas","scaling":50..200=100,"relief":0..50=4,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight"="top","invert":bool,"foreground":json,"background":json}"#;
+    ConteCrayon = "conteCrayon", "Conté Crayon", "Sketch", r#"{"foregroundLevel":1..15=11,"backgroundLevel":1..15=7,"texture":"brick|burlap|canvas|sandstone"="canvas","scaling":50..200=100,"relief":0..50=4,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight"="top","invert":bool,"textureFile":text,"foreground":json,"background":json}"#;
     GraphicPen = "graphicPen", "Graphic Pen", "Sketch", r#"{"strokeLength":1..15=15,"lightDarkBalance":0..100=50,"strokeDirection":"rightDiagonal|horizontal|leftDiagonal|vertical","foreground":json,"background":json}"#;
     HalftonePattern = "halftonePattern", "Halftone Pattern", "Sketch", r#"{"size":1..12=1,"contrast":0..50=5,"patternType":"circle|dot|line"="dot","foreground":json,"background":json}"#;
     NotePaper = "notePaper", "Note Paper", "Sketch", r#"{"imageBalance":0..50=25,"graininess":0..20=10,"relief":0..25=11,"foreground":json,"background":json}"#;
@@ -88,7 +90,7 @@ gallery! {
     MosaicTiles = "mosaicTiles", "Mosaic Tiles", "Texture", r#"{"tileSize":2..100=12,"groutWidth":1..15=3,"lightenGrout":0..10=9}"#;
     Patchwork = "patchwork", "Patchwork", "Texture", r#"{"squareSize":0..10=4,"relief":0..25=8}"#;
     StainedGlass = "stainedGlass", "Stained Glass", "Texture", r#"{"cellSize":2..50=10,"borderThickness":1..20=4,"lightIntensity":0..10=3,"foreground":json}"#;
-    Texturizer = "texturizer", "Texturizer", "Texture", r#"{"texture":"brick|burlap|canvas|sandstone"="canvas","scaling":50..200=100,"relief":0..50=4,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight"="top","invert":bool}"#;
+    Texturizer = "texturizer", "Texturizer", "Texture", r#"{"texture":"brick|burlap|canvas|sandstone"="canvas","scaling":50..200=100,"relief":0..50=4,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight"="top","invert":bool,"textureFile":text}"#;
 }
 
 /// The gallery's folders, in order.
@@ -176,6 +178,63 @@ impl GalleryFilter {
 /// Photoshop's default Neon Glow colour (a saturated sky blue).
 pub const NEON_DEFAULT: [f32; 4] = [0.0, 0.62, 1.0, 1.0];
 
+/// The heights of a texture loaded from a file, 0–1, for the filters with a Texture list (Load Texture…, #30066). The
+/// texture repeats edge to edge.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TextureHeights {
+    width: u32,
+    height: u32,
+    /// Row by row, 0–65535 for 0–1.
+    heights: Vec<u16>,
+}
+
+impl TextureHeights {
+    /// The heights of a `width` x `height` picture from its brightness, 0–1 row by row (a value outside is held to it,
+    /// and one that is no number is 0). `None` when the picture is empty or `brightness` has another length.
+    pub fn from_brightness(width: u32, height: u32, brightness: &[f32]) -> Option<TextureHeights> {
+        let count = usize::try_from(u64::from(width) * u64::from(height)).ok()?;
+        if count == 0 || brightness.len() != count {
+            return None;
+        }
+        let heights = brightness.iter().map(|v| (if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 } * 65535.0).round() as u16).collect();
+        Some(TextureHeights { width, height, heights })
+    }
+
+    /// The width in pixels.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// The height in pixels.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// The height at `(x, y)` in texture pixels, between the four nearest pixels, repeating edge to edge.
+    pub fn sample(&self, x: f64, y: f64) -> f32 {
+        let (w, h) = (f64::from(self.width), f64::from(self.height));
+        let (x, y) = (if x.is_finite() { x.rem_euclid(w) } else { 0.0 }, if y.is_finite() { y.rem_euclid(h) } else { 0.0 });
+        let (fx, fy) = (x.floor(), y.floor());
+        let (tx, ty) = ((x - fx) as f32, (y - fy) as f32);
+        // `rem_euclid` can round up to the width itself.
+        let (x0, y0) = ((fx as u32) % self.width.max(1), (fy as u32) % self.height.max(1));
+        let (x1, y1) = ((x0 + 1) % self.width.max(1), (y0 + 1) % self.height.max(1));
+        let at = |x: u32, y: u32| {
+            let i = u64::from(y) * u64::from(self.width) + u64::from(x);
+            usize::try_from(i).ok().and_then(|i| self.heights.get(i)).map_or(0.0, |v| f32::from(*v) / 65535.0)
+        };
+        let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * tx;
+        let bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * tx;
+        top + (bottom - top) * ty
+    }
+}
+
+impl fmt::Debug for TextureHeights {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextureHeights").field("width", &self.width).field("height", &self.height).finish_non_exhaustive()
+    }
+}
+
 /// One effect layer of the gallery: a filter with its values. Choice values are indices into
 /// the filter's choice list; bools are 0/1. Colours are straight sRGB RGBA, 0–1.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -190,6 +249,13 @@ pub struct GalleryEffect {
     pub background: [f32; 4],
     #[serde(default = "neon")]
     pub color: [f32; 4],
+    /// The PSD file a filter with a Texture list uses in place of the built-in texture (`textureFile`), as given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_file: Option<String>,
+    /// The heights read from [`Self::texture_file`]; only the engine reads the file. While they are missing, the
+    /// built-in texture the list names is used.
+    #[serde(skip)]
+    pub loaded_texture: Option<Arc<TextureHeights>>,
 }
 
 fn black() -> [f32; 4] {
@@ -209,7 +275,7 @@ impl GalleryEffect {
         for p in filter.params() {
             values.insert(p.key.to_string(), p.default_value());
         }
-        GalleryEffect { filter, values, foreground: black(), background: white(), color: neon() }
+        GalleryEffect { filter, values, foreground: black(), background: white(), color: neon(), texture_file: None, loaded_texture: None }
     }
 
     /// Sets a numeric value (clamped to its range), a choice by index, or a bool.

@@ -1624,7 +1624,11 @@ impl Session {
                             import_path(&name_w, &p, &opts, expected_fingerprint.as_ref(), ctl, &mut opened, confirm_damage.then_some(&mut raw_source))
                         });
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported), raw_source, fonts, opened),
+                            Ok(mut imported) => {
+                                // Filter Gallery textures a smart filter names and that are not there (#30066).
+                                imported.0.warnings.extend(crate::gallery_cmds::missing_textures(&imported.0.document, Some(std::path::Path::new(&p))));
+                                WorkResult::Decoded(Box::new(imported), raw_source, fonts, opened)
+                            }
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // This identity is the one read from the handle that was
                                 // estimated, and the verified import refused a handle that is
