@@ -84,3 +84,42 @@ fn brighter_rims_lift_a_shallow_ramp_more() {
         assert!(src[x] < usual[x] && usual[x] < bright[x] && bright[x] - src[x] < 0.1);
     }
 }
+
+/// Runs the effects in a stack over `area`, which is also the canvas.
+fn stack(source: &Surface, effects: Vec<GalleryEffect>, area: Rect) -> Vec<f32> {
+    let params = FilterParams::FilterGallery { effects };
+    apply_tiled(source, &params, area, area, None, 64, Some(area)).read_region(area)
+}
+
+#[test]
+fn a_rim_reaches_the_canvas_border_after_a_cutout() {
+    let cutout = || GalleryEffect::new(GalleryFilter::Cutout);
+    let accented = || GalleryEffect::new(GalleryFilter::AccentedEdges);
+    // The shape touches the top and bottom border, and the smaller canvas has little room beside the median window.
+    for size in [80, 24] {
+        let area = Rect::new(0, 0, size, size);
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+        s.fill_rect(Rect::new(0, 0, size / 2, size), &[0.7]);
+        let plain = stack(&s, vec![cutout()], area);
+        let rimmed = stack(&s, vec![cutout(), accented()], area);
+        assert!(plain != rimmed, "size {size}");
+        let row = |v: &[f32], y: i32| v[(y * size) as usize..((y + 1) * size) as usize].to_vec();
+        for y in 0..size {
+            assert_eq!(row(&rimmed, y), row(&rimmed, size / 2), "size {size} row {y}");
+        }
+    }
+}
+
+#[test]
+fn a_rim_does_not_darken_what_is_brighter_than_white() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
+    s.fill_rect(Rect::new(0, 0, 40, 80), &[2.0, 1.0, 0.5]);
+    let mut e = GalleryEffect::new(GalleryFilter::AccentedEdges);
+    e.set("edgeBrightness", 38.0);
+    let out = stack(&s, vec![e], B);
+    for y in 0..80 {
+        for x in 0..40 {
+            assert_eq!(&out[(y * 80 + x) * 3..][..2], &[1.0, 1.0], "({x}, {y})");
+        }
+    }
+}

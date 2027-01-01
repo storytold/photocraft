@@ -1078,23 +1078,31 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
             let (radius, width) = accented_window(e);
             // Equal peaks make no edge, even where the hue changes. A median rounds
             // corners without spreading out a straight step or flattening a ramp.
-            // The input already includes the median's margin. Keep its temporary
-            // planes within that window, even at the limits of document coordinates.
-            let inside = win.r.inflate(-(radius as i32));
-            if inside.is_empty() {
+            // The median reads `radius` pixels past every pixel of the window. A tile's
+            // window already holds that margin as pixels no one outputs, but the window
+            // may also end at the canvas edge (after a Cutout), so the edge pixels are
+            // repeated into the margin and every pixel of the window gets its median.
+            if w == 0 || h == 0 {
                 return true;
             }
-            let (iw, ih) = (inside.width() as usize, inside.height() as usize);
-            let peaks = Image { rect: win.r, ch: 1, data: win.c.iter().map(brightness).collect() };
-            let smoothed = crate::noise::median(&peaks, inside, radius as f32, None);
-            let ranges = window_range(smoothed.as_chunks::<1>().0, iw, ih, width);
+            let padded = win.r.inflate(radius as i32);
+            let (pw, ph) = (padded.width() as usize, padded.height() as usize);
+            let mut data = Vec::with_capacity(pw * ph);
+            for y in padded.y0..padded.y1 {
+                let row = (y.clamp(win.r.y0, win.r.y1 - 1) - win.r.y0) as usize * w;
+                data.extend((padded.x0..padded.x1).map(|x| brightness(&win.c[row + (x.clamp(win.r.x0, win.r.x1 - 1) - win.r.x0) as usize])));
+            }
+            let peaks = Image { rect: padded, ch: 1, data };
+            let smoothed = crate::noise::median(&peaks, win.r, radius as f32, None);
+            let ranges = window_range(smoothed.as_chunks::<1>().0, w, h, width);
             // A ramp rising one level per pixel gains about 7 levels at the default
             // width and brightness, 13 at full brightness (#28528).
             let gain = (g("edgeBrightness") - 25.0) * 0.25;
-            for (i, [range]) in ranges.into_iter().enumerate() {
+            for (p, [range]) in win.c.iter_mut().zip(ranges) {
                 if range > 0.0 && gain != 0.0 {
-                    let p = &mut win.c[(i / iw + radius) * w + i % iw + radius];
-                    *p = with_brightness(*p, clamp01(brightness(p) + gain * range));
+                    // Brighter than white, as in a 32-bit picture, a rim never pulls the pixel down to white.
+                    let own = brightness(p);
+                    *p = with_brightness(*p, (own + gain * range).clamp(0.0, own.max(1.0)));
                 }
             }
         }
