@@ -158,9 +158,10 @@ fn recorded_clicks_keep_their_colours_and_not_their_places() {
 /// A subtracted click leaves the box between two steps of the Lab grid, and the step selects the same at any fuzziness.
 #[test]
 fn a_subtracted_click_replays_as_it_was() {
-    // At 0.001 the edge moves less than a thousandth off its step. The last one ends at L 88, between two steps of the grid
-    // but with no more than two decimals.
-    for (fuzziness, points, subtracted) in [(0.001, [90, 140], 90), (1.0, [90, 140], 90), (40.0, [90, 140], 90), (51.0, [0, 226], 255)] {
+    // At 1e-9 the lower edge at black is just above zero, and the recording must leave it there. At 0.001 the edge moves
+    // less than a thousandth off its step. The last one ends at L 88, between two steps of the grid but with no more than
+    // two decimals.
+    for (fuzziness, points, subtracted) in [(1e-9, [0, 255], 0), (0.001, [90, 140], 90), (1.0, [90, 140], 90), (40.0, [90, 140], 90), (51.0, [0, 226], 255)] {
         let points = points.map(|x| [x, 1]);
         let (picked, kept) = recorded(json!({"fuzziness": fuzziness, "points": points, "subtractPoints": [[subtracted, 1]]}));
         assert_eq!(selected(kept.clone()), picked, "{kept}");

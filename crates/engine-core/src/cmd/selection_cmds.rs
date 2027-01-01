@@ -534,7 +534,7 @@ impl ColorRangeSamples {
     /// colours of its Lab grid, elsewhere the box is rounded outwards, so that it still holds every sample. A subtracted
     /// sample can leave the box between two steps of the grid, however close to one: that box is kept as it is, and
     /// [`names_grid_steps`] tells. A bound of it that happens to have two decimals, such as L 88, gets more in a place the
-    /// command does not read.
+    /// command does not read, and it is a bound that stayed on a step, so that the selection does not change.
     pub(crate) fn recorded_box(&self) -> [[f64; 3]; 2] {
         let steps = [self.range.lo, self.range.hi];
         // Samples are steps of the grid exactly, so any other value is an edge that a subtracted one moved.
@@ -542,10 +542,26 @@ impl ColorRangeSamples {
         if self.grid && !on_grid {
             let [mut lo, mut hi] = steps.map(|c| c.map(f64::from));
             if names_grid_steps(&lo) && names_grid_steps(&hi) {
-                // Less than what separates two values of the command's precision, outwards.
+                // Less than what separates two values of the command's precision. A bound that is a step of the grid moves
+                // outwards: no pixel lies between it and its new place, whatever the fuzziness. The edge a subtracted click
+                // moved must stay where it is, as a fuzziness of 1e-9 weighs its distance to black.
                 let more = |v: f64| (v.abs() * f64::from(f32::EPSILON) / 8.0).max(1e-9);
-                lo[0] -= more(lo[0]);
-                hi[0] += more(hi[0]);
+                let snapped = steps.map(sel::quantize_lab8);
+                let on_step = |end: usize| (0..3).find(|i| snapped[end][*i] == steps[end][*i]);
+                if let Some(i) = on_step(0) {
+                    lo[i] -= more(lo[i]);
+                } else if let Some(i) = on_step(1) {
+                    hi[i] += more(hi[i]);
+                } else {
+                    // Every bound was moved: the lightness edges go away from their nearest step, which keeps one just above
+                    // zero above zero.
+                    let away = |v: f64| {
+                        let step = (v * 100.0).round() / 100.0;
+                        v + if v < step { -more(v) } else { more(v) }
+                    };
+                    lo[0] = away(lo[0]);
+                    hi[0] = away(hi[0]);
+                }
             }
             return [lo, hi];
         }
