@@ -53,8 +53,12 @@ fn document() -> Document {
 /// The app on `document()` with the Crop tool picked, drawn offscreen by the GPU canvas or the CPU one; `None` without
 /// a graphics adapter.
 fn harness(gpu: bool, delete: bool) -> Option<Harness> {
+    harness_on(document(), gpu, delete)
+}
+
+fn harness_on(doc: Document, gpu: bool, delete: bool) -> Option<Harness> {
     let mut session = Session::new();
-    session.add_document(document(), None);
+    session.add_document(doc, None);
     // Only a missing adapter skips: a panic while the app is built fails the test.
     match std::panic::catch_unwind(|| egui_kittest::wgpu::create_render_state(crate::gpu_canvas::wgpu_setup(), Default::default())) {
         Ok(_) => {}
@@ -87,20 +91,21 @@ fn harness(gpu: bool, delete: bool) -> Option<Harness> {
     Some(h)
 }
 
-/// Pulls the frame's bottom right corner out over every patch.
-fn grow(h: &mut Harness) {
+/// Drags the frame's corner at the document point `from` to `to`.
+fn pull(h: &mut Harness, from: [i32; 2], to: [i32; 2]) {
     let ctx = h.ctx.clone();
-    let [x, y] = CANVAS;
-    let events = json!([
-        {"kind": "move", "x": x, "y": y},
-        {"kind": "down", "x": x, "y": y},
-        {"kind": "move", "x": x + 30, "y": y + 30},
-        {"kind": "move", "x": x + 60, "y": y + 50},
-        {"kind": "up", "x": x + 60, "y": y + 50},
-    ]);
+    let event = |kind: &str, [x, y]: [i32; 2]| json!({"kind": kind, "x": x, "y": y});
+    let half = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
+    let events = [event("move", from), event("down", from), event("move", half), event("move", to), event("up", to)];
     let (request, _) = crate::control::ControlRequest::new("ui.pointer", json!({"tool": "crop", "events": events}));
     let _ = crate::control::handle(h.state_mut(), &ctx, &request);
     h.run_steps(8);
+}
+
+/// Pulls the frame's bottom right corner out over every patch.
+fn grow(h: &mut Harness) {
+    let [x, y] = CANVAS;
+    pull(h, CANVAS, [x + 60, y + 50]);
     let frame = crate::crop_ui::frame(h.state()).expect("a crop frame").rect;
     assert!(frame.x1 > 165.0 && frame.y1 > 110.0, "the frame reaches over the patches: {frame:?}");
 }
@@ -177,6 +182,265 @@ fn a_frame_that_adds_no_fill_shows_the_layers_over_transparency() {
     }
     let [red, hidden, empty] = after_the_crop(&mut h, [RED, HIDDEN, EMPTY]);
     assert!(red[3] == 1.0 && hidden[3] == 0.0 && empty[3] == 0.0, "as the crop leaves them");
+}
+
+/// #35248: with the frame inside the canvas, the layers past it show round the frame, under the shield, with Delete
+/// Cropped Pixels on as well; hidden and masked ones do not widen the area, and an edit of the frame composites nothing.
+#[test]
+fn the_layers_past_the_canvas_show_shaded_around_the_frame() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    // Right of every pixel the document shows: the masked and the hidden layer reach here, unseen.
+    const FAR: [i32; 2] = [171, 11];
+    for (gpu, delete) in [(true, true), (false, false)] {
+        let mut doc = document();
+        for layer in &mut doc.layers {
+            if layer.name == "Masked" || layer.name == "Hidden" {
+                layer.surface_mut().unwrap().fill_rect(DRect::new(165, 0, 180, 80), &[1.0, 0.0, 0.0, 1.0]);
+            }
+            if let Some(mask) = layer.mask.as_mut() {
+                mask.surface.fill_rect(DRect::new(100, 0, 200, 100), &[0.0]);
+            }
+        }
+        let Some(mut h) = harness_on(doc, gpu, delete) else { return };
+        // It floats over the shaded area.
+        h.state_mut().ui.panels.context_task_bar = false;
+        let idle = on_screen(&mut h, [RED])[0];
+        assert!(idle[0].abs_diff(idle[1]) < 40, "nothing before the crop starts: {idle:?}");
+        h.state_mut().ui.tool_options.crop.shield.auto_center_preview = false;
+        let inside = CANVAS.map(|side| side - 20);
+        pull(&mut h, CANVAS, inside);
+        let frame = crate::crop_ui::frame(h.state()).expect("a crop frame").rect;
+        assert!(frame.x1 < f64::from(CANVAS[0]) && frame.y1 < f64::from(CANVAS[1]), "the frame is inside the canvas: {frame:?}");
+        if !drawn_by(&h, gpu) {
+            continue;
+        }
+        let [red, below, gap, far] = on_screen(&mut h, [RED, BELOW, EMPTY, FAR]);
+        for shaded in [red, below] {
+            assert!(shaded[0] > shaded[1] + 40 && shaded[0] < 200, "delete {delete}: shaded red: {shaded:?}");
+        }
+        let filled = gap[0] > gap[2] + 20;
+        assert_eq!(filled, delete, "between the layers the crop's fill, else the checkerboard: {gap:?}");
+        assert!(far.iter().all(|v| v.abs_diff(far[0]) < 12), "delete {delete}: the pasteboard past the shown pixels: {far:?}");
+        let around = |h: &Harness| h.ctx.data(|d| d.get_temp::<AllSurroundings>(surroundings_id())).unwrap()[&CanvasHost::main(0)].clone();
+        let before = around(&h);
+        assert!(before.extent.x1 < FAR[0], "{:?}", before.extent);
+        pull(&mut h, inside, [150, 100]);
+        assert_ne!(crate::crop_ui::frame(h.state()).unwrap().rect, frame, "the frame moved");
+        assert_eq!(around(&h).bands[0].texture.id(), before.bands[0].texture.id(), "the pictures stay");
+    }
+}
+
+/// Effects widen the preview, including on a group. An opaque, unmasked fill contributes the paint clipped to it.
+/// A fill bounded by its mask contributes its own paint as well.
+#[test]
+fn the_shown_extent_ends_with_what_the_layers_show() {
+    let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
+    let extent = |layers: Vec<Layer>| {
+        let mut doc = Document::new("extent", Size::new(canvas.width(), canvas.height()), ColorMode::Rgb, SampleType::U8);
+        doc.layers = layers.into();
+        shown_extent(&doc, layers_reach(&doc, canvas), canvas, look(1))
+    };
+    // 14 px square, its right edge at 138.
+    let red = || patch(&document(), "Red", RED, [1.0, 0.0, 0.0, 1.0]);
+    let endless = || Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::WHITE)));
+    let plain = extent(vec![red()]);
+    assert_eq!(plain.x1, 138);
+    assert_eq!(extent(vec![endless(), red()]), plain, "an endless fill below");
+    let mut clipped = red();
+    clipped.clipped = true;
+    assert_eq!(extent(vec![endless(), clipped]), plain, "clipped to an endless fill");
+    let mut ended = endless();
+    let mut mask = LayerMask::hide_all();
+    mask.surface.fill_rect(DRect::new(100, 0, 150, 20), &[1.0]);
+    ended.mask = Some(mask);
+    assert_eq!(extent(vec![ended.clone()]).x1, 150, "a fill its mask ends");
+    let mut group = Layer::group("Group", vec![ended]);
+    group.effects.items.push(stroke(4.0));
+    assert_eq!(extent(vec![group]).x1, 154, "the stroke of a group around it");
+}
+
+/// The area `layers` make the preview on the canvas of `CANVAS`'s size.
+fn extent_of(layers: Vec<Layer>) -> DRect {
+    let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
+    let mut doc = Document::new("extent", Size::new(canvas.width(), canvas.height()), ColorMode::Rgb, SampleType::U8);
+    doc.layers = layers.into();
+    shown_extent(&doc, layers_reach(&doc, canvas), canvas, look(1))
+}
+
+fn polygon(points: &[(f64, f64)], inverted: bool) -> photocraft_doc::vector::Path {
+    let mut path = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polygon(points)]);
+    path.inverted = inverted;
+    path
+}
+
+/// A raster patch (14 px square at `RED`'s place, moved to end at `end` on the right) that its mask hides entirely.
+fn masked_patch(end: i32) -> Layer {
+    let mut layer = patch(&document(), "Hidden by its mask", [end - 7, 11], [1.0, 0.0, 0.0, 1.0]);
+    let mut mask = LayerMask::reveal_all();
+    mask.surface.fill_rect(DRect::new(100, 0, 300, 100), &[0.0]);
+    layer.mask = Some(mask);
+    layer
+}
+
+/// A fill below 100 % density, or inside out, goes on past its path, and the crop draws it all over the new canvas: it
+/// ends the area at its path, so masked-out pixels beyond the canvas do not widen it.
+#[test]
+fn a_soft_or_inverted_shape_ends_the_area_at_its_path() {
+    let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
+    for (density, inverted) in [(0.5, false), (1.0, true)] {
+        let mut shape = photocraft_doc::ShapeLayer {
+            path: polygon(&[(10.0, 10.0), (60.0, 10.0), (60.0, 50.0), (10.0, 50.0)], inverted),
+            fill: Some(Fill::Solid(Color::WHITE)),
+            ..Default::default()
+        };
+        shape.density = density;
+        let shape = Layer::new("Shape", LayerContent::Shape(shape));
+        assert_eq!(extent_of(vec![shape, masked_patch(180)]), canvas, "density {density}, inverted {inverted}");
+    }
+}
+
+#[test]
+fn a_soft_or_inverted_clipping_base_keeps_its_coverage() {
+    let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
+    let mut clipped = patch(&document(), "Clipped", RED, [1.0, 0.0, 0.0, 1.0]);
+    let patch_extent = extent_of(vec![clipped.clone()]);
+    clipped.clipped = true;
+    for (density, inverted) in [(0.5, false), (1.0, true)] {
+        let shape = photocraft_doc::ShapeLayer {
+            path: polygon(&[(10.0, 10.0), (60.0, 10.0), (60.0, 50.0), (10.0, 50.0)], inverted),
+            fill: Some(Fill::Solid(Color::WHITE)),
+            density,
+            ..Default::default()
+        };
+        for grouped in [true, false] {
+            let mut base = Layer::new("Shape", LayerContent::Shape(shape.clone()));
+            base.advanced.blend_clipped = grouped;
+            let mut hidden = clipped.clone();
+            hidden.visible = false;
+            assert_eq!(extent_of(vec![base.clone(), hidden, clipped.clone(), masked_patch(180)]), patch_extent);
+
+            let mut masked = base.clone();
+            let mut mask = LayerMask::reveal_all();
+            mask.surface.fill_rect(DRect::new(120, 0, 200, 80), &[0.0]);
+            masked.mask = Some(mask);
+            let group = Layer::group("Group", vec![masked, clipped.clone()]);
+            assert_eq!(extent_of(vec![group]), canvas);
+
+            let transparent = photocraft_doc::ShapeLayer { fill: Some(Fill::Solid(Color::TRANSPARENT)), ..shape.clone() };
+            base.content = LayerContent::Shape(transparent);
+            assert_eq!(extent_of(vec![base, clipped.clone()]), canvas);
+        }
+    }
+}
+
+/// Blend If tests the colour of the base a layer is clipped to: where it hides the clipped layer, the layer does not
+/// widen the area, the base being white here.
+#[test]
+fn blend_if_hides_what_is_clipped_to_an_endless_base() {
+    use photocraft_doc::{BlendIf, BlendRange};
+    let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
+    let mut clipped = patch(&document(), "Clipped", RED, [1.0, 0.0, 0.0, 1.0]);
+    let patch_extent = extent_of(vec![clipped.clone()]);
+    clipped.clipped = true;
+    let ranges = |this: BlendRange, underlying: BlendRange| {
+        let mut blend_if = BlendIf::default();
+        blend_if.set(0, [this, underlying]);
+        blend_if
+    };
+    let up_to = |white: u8| BlendRange { black: [0, 0], white: [white, white] };
+    let shape = photocraft_doc::ShapeLayer {
+        path: polygon(&[(10.0, 10.0), (60.0, 10.0), (60.0, 50.0), (10.0, 50.0)], true),
+        fill: Some(Fill::Solid(Color::WHITE)),
+        ..Default::default()
+    };
+    let bases = [Layer::new("Shape", LayerContent::Shape(shape)), Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::WHITE)))];
+    for base in bases {
+        for grouped in [true, false] {
+            let mut base = base.clone();
+            base.advanced.blend_clipped = grouped;
+            let with = |base: Layer, clipped: Layer| extent_of(vec![base, clipped]);
+            assert_eq!(with(base.clone(), clipped.clone()), patch_extent, "no Blend If, grouped {grouped}");
+
+            // The base's own colour above its white cutoff hides the group it clips; one by one, only the base.
+            let mut hides = base.clone();
+            hides.blend_if = ranges(up_to(200), BlendRange::FULL);
+            assert_eq!(with(hides.clone(), clipped.clone()), if grouped { canvas } else { patch_extent }, "This Layer, grouped {grouped}");
+            hides.blend_if = ranges(up_to(255), BlendRange::FULL);
+            assert_eq!(with(hides, clipped.clone()), patch_extent, "a cutoff that hides nothing, grouped {grouped}");
+
+            // The colour beneath the clipped layer is the base's.
+            let mut under = clipped.clone();
+            under.blend_if = ranges(BlendRange::FULL, up_to(128));
+            assert_eq!(with(base.clone(), under), canvas, "Underlying Layer, grouped {grouped}");
+        }
+    }
+}
+
+#[test]
+fn endless_fill_clipping_uses_the_bases_opacity() {
+    let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
+    let mut clipped = patch(&document(), "Clipped", RED, [1.0, 0.0, 0.0, 1.0]);
+    let patch_extent = extent_of(vec![clipped.clone()]);
+    clipped.clipped = true;
+    for grouped in [true, false] {
+        let at_zero_fill = if grouped { canvas } else { patch_extent };
+        for (opacity, fill_opacity, expected) in [(0.0, 1.0, canvas), (1.0, 0.0, at_zero_fill), (0.5, 0.5, patch_extent)] {
+            let mut base = Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::WHITE)));
+            base.advanced.blend_clipped = grouped;
+            base.opacity = opacity;
+            base.fill_opacity = fill_opacity;
+            assert_eq!(extent_of(vec![base, clipped.clone()]), expected, "grouped {grouped}, opacity {opacity}, fill {fill_opacity}");
+        }
+    }
+    let transparent = Layer::new("Transparent fill", LayerContent::Fill(Fill::Solid(Color::TRANSPARENT)));
+    assert_eq!(extent_of(vec![transparent, clipped]), canvas);
+}
+
+/// Layers clipped to a fill layer without an end show where the fill layer's masks let them.
+#[test]
+fn what_is_clipped_to_an_endless_fill_keeps_the_fills_mask() {
+    let endless = || Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::WHITE)));
+    let mut base = endless();
+    let mut mask = LayerMask::reveal_all();
+    mask.surface.fill_rect(DRect::new(130, 0, 200, 100), &[0.0]);
+    base.mask = Some(mask);
+    let clipped = |end: i32| {
+        let mut layer = patch(&document(), "Clipped", [end - 7, 11], [1.0, 0.0, 0.0, 1.0]);
+        layer.clipped = true;
+        layer
+    };
+    let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
+    assert_eq!(extent_of(vec![base.clone(), clipped(180)]), canvas, "all of it masked out");
+    // Pixels 124 to 138 of the patch: those left of the mask's black show.
+    assert_eq!(extent_of(vec![base, clipped(138)]).x1, 130, "the part the fill's mask shows");
+}
+
+/// A sharp corner's stroke reaches far past the path it follows.
+#[test]
+fn a_sharp_strokes_tip_widens_the_area() {
+    let stroke = photocraft_doc::vector::ShapeStroke { width: 4.0, ..Default::default() };
+    let shape = photocraft_doc::ShapeLayer { path: polygon(&[(10.0, 38.0), (112.0, 40.0), (10.0, 42.0)], false), stroke: Some(stroke), ..Default::default() };
+    let extent = extent_of(vec![Layer::new("Spike", LayerContent::Shape(shape))]);
+    assert!(extent.x1 > CANVAS[0], "the tip past the canvas: {extent:?}");
+}
+
+/// Each axis is held to the largest side a crop makes on its own, and the room goes to the sides that overhang.
+#[test]
+fn the_area_is_held_to_the_crop_limit_by_axis() {
+    let side = MAX_DIMENSION as i32;
+    assert_eq!(fit_axis((0, 100), (0, 4000)), (0, 4000), "within the limit nothing changes");
+    let (before, after) = fit_axis((0, 100), (-50, 2 * side));
+    assert_eq!((before, after - before), (-50, side), "a small overhang is kept, the rest goes to the side that overhangs");
+    let (before, after) = fit_axis((0, 100), (-10 * side, 10 * side));
+    assert!(after - before <= side && before < 0 && after > 100, "both sides share the room: {before}..{after}");
+    assert_eq!(fit_axis((0, side), (-5, side + 5)), (0, side), "a canvas at the limit has no room");
+    // A canvas as long as the limit allows still shows what lies below it.
+    let mut doc = Document::new("long", Size::new(MAX_DIMENSION, 100), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Below", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(DRect::new(10, 100, 60, 200), &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(layer);
+    let canvas = doc.bounds();
+    assert_eq!(layers_reach(&doc, canvas), DRect::new(0, 0, side, 200));
 }
 
 #[test]
