@@ -3056,7 +3056,12 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             if let Some(why) = app.session.disabled_reason_with(id, params) {
                 return Some(Err(why));
             }
-            let layer = match photocraft_engine::smart_cmds::convert_to_linked_selection(&app.session)? {
+            // A `layer` param names the target, as the engine resolves it; else the selection does.
+            let resolved = match photocraft_engine::smart_cmds::convert_to_linked_resolve(&app.session, params) {
+                Ok(resolved) => resolved,
+                Err(e) => return Some(Err(e.to_string())),
+            };
+            let layer = match resolved {
                 Ok(layer) => layer,
                 Err(why) => {
                     let message = match why {

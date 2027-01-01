@@ -285,18 +285,25 @@ fn can_convert_to_linked(s: &Session) -> std::result::Result<(), String> {
     }
     has_smart(s)
 }
-fn convert_to_linked_target(s: &Session, p: &Value) -> Result<LayerId> {
+/// Resolves the embedded smart object `layer.smartObjects.convertToLinked` acts on for `p`: the
+/// layer a non-null `layer` param names (refused with a reason when it is not an embedded smart
+/// object), else the one the selection gives (`convert_to_linked_selection`). The outer `Err` is an
+/// unknown layer or no open document.
+pub fn convert_to_linked_resolve(s: &Session, p: &Value) -> Result<std::result::Result<LayerId, ConvertToLinkedRefusal>> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     if p.get("layer").is_some_and(|v| !v.is_null()) {
         let id = layer_param(s, p)?;
         let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         if is_embedded_smart(&d.doc.metadata, layer) {
-            return Ok(id);
+            return Ok(Ok(id));
         }
         let refusal = if layer.is_group() { ConvertToLinkedRefusal::NoneEmbedded } else { ConvertToLinkedRefusal::NotEmbedded };
-        return Err(other(refusal.message()));
+        return Ok(Err(refusal));
     }
-    convert_to_linked_selection(s).ok_or(EngineError::NoDocument)?.map_err(|r| other(r.message()))
+    convert_to_linked_selection(s).ok_or(EngineError::NoDocument)
+}
+fn convert_to_linked_target(s: &Session, p: &Value) -> Result<LayerId> {
+    convert_to_linked_resolve(s, p)?.map_err(|r| other(r.message()))
 }
 /// New Smart Object via Copy: exactly one embedded smart object selected (a PSD placed layer whose
 /// file is embedded in the PSD counts as embedded).

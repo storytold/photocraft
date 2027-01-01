@@ -283,3 +283,23 @@ fn unmeasured_selections_stay_greyed_in_a_document_with_a_smart_object() {
     assert!(!err.contains("none of the selected layers"), "{err}");
     assert!(!out.exists());
 }
+
+#[test]
+fn resolve_follows_the_named_layer_and_not_the_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session();
+    let (linked_id, _) = linked_smart(&mut s, &dir, "named-linked.pcraft");
+    let embedded_id = embedded_smart(&mut s);
+    select(&mut s, &[embedded_id]);
+
+    // No layer named: the selection decides.
+    assert_eq!(super::convert_to_linked_resolve(&s, &json!({})).unwrap(), Ok(embedded_id));
+    assert_eq!(super::convert_to_linked_resolve(&s, &json!({"layer": null})).unwrap(), Ok(embedded_id));
+    // A named linked smart object is refused, though the active layer is an embedded one.
+    assert_eq!(super::convert_to_linked_resolve(&s, &json!({"layer": linked_id.0})).unwrap(), Err(ConvertToLinkedRefusal::NotEmbedded));
+    // A named embedded smart object is the target whatever the selection.
+    select(&mut s, &[linked_id]);
+    assert_eq!(super::convert_to_linked_resolve(&s, &json!({"layer": embedded_id.0})).unwrap(), Ok(embedded_id));
+    // An unknown layer is an error, not a refusal.
+    assert!(super::convert_to_linked_resolve(&s, &json!({"layer": 999_999})).is_err());
+}
