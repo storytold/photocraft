@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -27,9 +28,15 @@ fn enabled(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// Whether `layer` is protected from cleanup and also shields everything inside it:
-/// any lock (All, Transparency, Pixels, Position, Artboard), or an artboard, frame or video layer.
+/// any lock (All, Transparency, Pixels, Position, Artboard), or an artboard, frame, video or generative layer.
 fn is_protected(layer: &Layer) -> bool {
-    layer.locks.any() || layer.frame.is_some() || layer.video.is_some() || layer.artboard().is_some()
+    layer.locks.any() || layer.frame.is_some() || layer.video.is_some() || layer.artboard().is_some() || is_generative(layer)
+}
+
+/// Whether `layer` keeps a prompt and variations beside the pixels it shows, which may be clear while another
+/// variation is painted. A `pcGn` block still among the PSD blocks is one a later version wrote and this one can't read.
+fn is_generative(layer: &Layer) -> bool {
+    layer.generative.is_some() || layer.psd_blocks.iter().any(|(key, _)| key == b"pcGn")
 }
 
 /// Whether `layer` (and its entire subtree, for a group) is empty and unlocked.
@@ -38,7 +45,8 @@ fn is_empty_subtree(doc: &Document, layer: &Layer) -> bool {
         return false;
     }
     match &layer.content {
-        LayerContent::Raster(surface) => surface.default_is_clear() && surface.covered_bounds().is_empty(),
+        // Compares the stored tiles: pixel bounds can't hold the last column or row of the coordinate range.
+        LayerContent::Raster(surface) => surface.default_is_clear() && surface.same_pixels(&Surface::new(surface.format())),
         LayerContent::Text(text) => text.text.trim().is_empty(),
         LayerContent::Group(group) => group.children.iter().all(|child| is_empty_subtree(doc, child)),
         LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Shape(_) | LayerContent::Smart(_) | LayerContent::Filter(_) => false,
@@ -121,20 +129,16 @@ fn ids_within(layer: &Layer) -> Vec<LayerId> {
     std::iter::once(layer.id).chain(inside).collect()
 }
 
-/// The layer that becomes active when the active one is removed: a surviving selected layer first,
-/// else the nearest visible remaining row below it in the Layers panel, then above it (#30027).
+/// The layer that becomes active when the active one is removed: the nearest visible remaining row below it in the
+/// Layers panel, then above it (#30027), whether or not that row or another surviving layer is selected.
 fn active_after_delete(st: &crate::DocState, gone: &[LayerId]) -> Option<LayerId> {
     let active = st.active_layer?;
     let removed: HashSet<LayerId> = gone.iter().filter_map(|id| st.doc.layer(*id)).flat_map(ids_within).collect();
-    let stays = |id: &LayerId| !removed.contains(id);
-    let rows: Vec<LayerId> = crate::layer_multi_cmds::deletion_neighbours(&st.doc, active).into_iter().filter(stays).collect();
-    let selected = st.selected_layers();
-    let kept = rows.iter().find(|id| selected.contains(id)).or_else(|| selected.iter().find(|id| stays(id)));
     let open = st.doc.path_of(active)?;
     let is_open =
         |group: &[usize]| open.starts_with(group) || st.doc.layer_at(group).is_some_and(|l| matches!(&l.content, LayerContent::Group(g) if g.expanded));
-    let shown = |id: &&LayerId| st.doc.path_of(**id).is_some_and(|path| (1..path.len()).filter_map(|depth| path.get(..depth)).all(is_open));
-    kept.or_else(|| rows.iter().find(shown)).copied()
+    let shown = |id: &LayerId| st.doc.path_of(*id).is_some_and(|path| (1..path.len()).filter_map(|depth| path.get(..depth)).all(is_open));
+    crate::layer_multi_cmds::deletion_neighbours(&st.doc, active).into_iter().find(|id| !removed.contains(id) && shown(id))
 }
 
 fn remove_doomed(layers: &mut Vec<Layer>, doomed: &HashSet<LayerId>) {
@@ -178,6 +182,8 @@ fn run_cleanup(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"deleted": 0, "changed": false}));
     }
 
+    // A tile that can't be read back reads as clear: refuse rather than call its layer empty.
+    let guard = crate::artboard_cmds::ScratchGuard::new(&st.doc)?;
     let mut doomed = Vec::new();
     match scope {
         Scope::Document => collect_document(&st.doc, &st.doc.layers, &mut doomed),
@@ -186,6 +192,7 @@ fn run_cleanup(s: &mut Session, p: &Value) -> Result<Value> {
             collect_selected(&st.doc, &st.doc.layers, &selected, &mut doomed);
         }
     }
+    guard.check()?;
     spare_last(&st.doc, &mut doomed);
 
     let doomed_set: HashSet<LayerId> = doomed.iter().copied().collect();

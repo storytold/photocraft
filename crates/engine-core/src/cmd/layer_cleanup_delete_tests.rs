@@ -2,9 +2,12 @@
 //! scope while leaving locked layers, locked groups (and their children), non-empty layers, and
 //! non-pixel/special layers alone.
 
+use std::sync::Arc;
+
 use photocraft_color::PixelFormat;
-use photocraft_doc::{Layer, LayerContent, LayerId, ShapeLayer, TextLayer, VideoData};
+use photocraft_doc::{Generative, Layer, LayerContent, LayerId, ShapeLayer, TextLayer, VideoData};
 use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 use serde_json::json;
 
 use crate::Session;
@@ -530,4 +533,73 @@ fn no_active_layer_stays_without_an_active_or_selected_layer() {
     let st = s.active().unwrap();
     assert_eq!(st.active_layer, None);
     assert!(st.selected_layers().is_empty());
+}
+
+#[test]
+fn generative_layers_with_clear_pixels_are_kept_with_their_variations() {
+    let (mut s, _bg) = doc_with_bg();
+    let group = new_group(&mut s, "Group");
+    let generative = new_empty(&mut s, Some("Generative"));
+    // A later version's block, which this one keeps but can't read.
+    let later = new_empty(&mut s, Some("Later"));
+    move_into(&mut s, generative, group);
+    move_into(&mut s, later, group);
+    s.edit("make generative", |doc, _| {
+        let layer = doc.layer_mut(generative).unwrap();
+        let clear = layer.surface().unwrap().clone();
+        let mut painted = clear.clone();
+        painted.fill_rect(Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+        layer.generative = Some(Arc::new(Generative::new("a cloud", vec![clear, painted])));
+        doc.layer_mut(later).unwrap().psd_blocks.push((*b"pcGn", Arc::new(vec![0, 0, 0, 99])));
+        Ok(())
+    })
+    .unwrap();
+
+    let reply = s.execute(CLEANUP, json!({})).unwrap();
+    assert_eq!(reply["deleted"], 0);
+
+    select_layers(&mut s, &[group]);
+    let reply = s.execute(CLEANUP, json!({"scope": "selected"})).unwrap();
+    assert_eq!(reply["deleted"], 0);
+    assert!(has(&s, group) && has(&s, generative) && has(&s, later));
+}
+
+#[test]
+fn a_pixel_in_the_last_column_or_row_of_the_coordinate_range_is_content() {
+    let (mut s, _bg) = doc_with_bg();
+    let last_column = new_empty(&mut s, Some("LastColumn"));
+    let last_row = new_empty(&mut s, Some("LastRow"));
+    let empty = new_empty(&mut s, Some("Empty"));
+    s.edit("paint at the limits", |doc, _| {
+        for (id, x, y) in [(last_column, i32::MAX, 0), (last_row, 0, i32::MAX)] {
+            let LayerContent::Raster(surface) = &mut doc.layer_mut(id).unwrap().content else {
+                panic!("expected raster layer");
+            };
+            *surface = Surface::new(surface.format());
+            surface.write_pixel(x, y, &[1.0, 0.0, 0.0, 1.0]);
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    let reply = s.execute(CLEANUP, json!({})).unwrap();
+    assert_eq!(reply["deleted"], 1);
+    assert!(!has(&s, empty));
+    assert!(has(&s, last_column) && has(&s, last_row));
+}
+
+#[test]
+fn the_nearest_layer_below_becomes_active_over_a_selected_layer_above() {
+    let (mut s, _bg) = doc_with_bg();
+    let below = new_empty(&mut s, Some("Below"));
+    paint_rect(&mut s, below, Rect::new(0, 0, 4, 4), [1.0, 0.0, 0.0, 1.0]);
+    let empty = new_empty(&mut s, Some("Empty"));
+    let above = new_empty(&mut s, Some("Above"));
+    paint_rect(&mut s, above, Rect::new(4, 4, 8, 8), [0.0, 1.0, 0.0, 1.0]);
+    s.execute("layer.select", json!({"layers": [above.0, empty.0]})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(empty));
+
+    let reply = s.execute(CLEANUP, json!({})).unwrap();
+    assert_eq!(reply["deleted"], 1);
+    assert_eq!(s.active().unwrap().active_layer, Some(below));
 }
