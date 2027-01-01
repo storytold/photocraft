@@ -44,6 +44,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 doc.selection = if has_on_canvas_pixels(&inverted, doc.bounds()) { Some(inverted) } else { None };
                 Ok(())
             })?;
+            // Automation gets the outcome the menu warns about (#31843); a selection that remains keeps the `null` reply.
+            if s.active().is_some_and(|st| st.doc.selection.is_none()) {
+                return Ok(serde_json::json!({"noPixels": true}));
+            }
             Ok(Value::Null)
         }),
         cmd!(

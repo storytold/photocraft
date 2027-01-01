@@ -81,3 +81,14 @@ fn inverse_of_a_soft_selection_stays_a_selection() {
     assert_eq!(value[0], 1.0, "far from the feathered square the inverse is fully selected");
     assert!(session.is_enabled("select.deselect"));
 }
+
+/// #31843: the reply tells a script that nothing is selected; an inverse that leaves something keeps the `null` reply.
+#[test]
+fn the_reply_says_when_the_inverse_leaves_nothing() {
+    let mut session = session_4x3();
+    session.execute("select.all", json!({})).unwrap();
+    assert_eq!(session.execute("select.inverse", json!({})).unwrap(), json!({"noPixels": true}));
+
+    session.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 3})).unwrap();
+    assert_eq!(session.execute("select.inverse", json!({})).unwrap(), json!(null));
+}

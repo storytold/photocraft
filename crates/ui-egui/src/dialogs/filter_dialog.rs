@@ -3532,6 +3532,19 @@ pub(super) fn finish(
     let running =
         app.session.active().is_some_and(|st| app.filter_preview.as_ref().is_some_and(|p| p.key.doc == st.doc.id) && app.session.job_on(st.doc.id).is_some());
     settle_preview(app, &cmd, &params, outcome.is_ok() && running);
+    // Smooth or Contract that leaves nothing selected says so once the dialog has closed (#32006, #26971). Scripts and
+    // a playing action's step dialog get the `selected` reply alone.
+    if token.is_none()
+        && let Ok(r) = &outcome
+        && r.get("selected").and_then(Value::as_bool) == Some(false)
+        && let Some(pref) = match cmd.as_str() {
+            "select.modify.smooth" => Some("select.modify.smooth.noPixelsSelected"),
+            "select.modify.contract" => Some("select.modify.contract.noPixelsSelected"),
+            _ => None,
+        }
+    {
+        let _ = crate::dialogs::alerts::warning_once(app, tl!("No pixels are selected."), pref);
+    }
     // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert. What a file could not hold
     // (a PNG-8 not interlaced, spot plates a PDF with JPEG encoding leaves out) is reported as well (#13949).
     if let Ok(r) = &outcome
@@ -4191,6 +4204,9 @@ mod color_halftone_labels_tests;
 #[path = "contract_selection_labels_tests.rs"]
 mod contract_selection_labels_tests;
 #[cfg(test)]
+#[path = "contract_selection_no_pixels_tests.rs"]
+mod contract_selection_no_pixels_tests;
+#[cfg(test)]
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;
 #[cfg(test)]
@@ -4223,6 +4239,9 @@ mod replace_color_field_input_tests;
 #[cfg(test)]
 #[path = "smooth_selection_labels_tests.rs"]
 mod smooth_selection_labels_tests;
+#[cfg(test)]
+#[path = "smooth_selection_no_pixels_tests.rs"]
+mod smooth_selection_no_pixels_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
