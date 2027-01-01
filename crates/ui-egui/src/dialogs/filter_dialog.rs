@@ -1448,9 +1448,48 @@ fn pinch_alerts_id() -> egui::Id {
     egui::Id::unique("pc-pinch-amount-alert")
 }
 
-/// Discards the pending Pinch alerts of every dialog that is not one of the `hosted` Pinch dialogs.
+/// The Amount field's edit target in one Pinch dialog: the dialog's values as the row last left them, and how often they
+/// changed outside it.
+#[derive(Clone, Default)]
+struct PinchTextSession {
+    left: Option<DialogFields>,
+    outside: u64,
+}
+
+type PinchTextSessions = std::collections::HashMap<DialogId, PinchTextSession>;
+
+fn pinch_sessions_id() -> egui::Id {
+    egui::Id::unique("pc-pinch-amount-session")
+}
+
+/// The Amount field's edit target: another one once the dialog's values changed outside the row, by the dialog's Undo or
+/// Redo too, so the field's own Undo can't step through text typed before that (as the generic range row does).
+fn pinch_text_session(ui: &egui::Ui, dialog: DialogId, fields: &DialogFields) -> u64 {
+    ui.ctx().data_mut(|d| {
+        let sessions = d.get_temp_mut_or_default::<PinchTextSessions>(pinch_sessions_id());
+        let session = sessions.entry(dialog).or_default();
+        if session.left.as_ref() != Some(fields) {
+            session.left = Some(fields.clone());
+            session.outside += 1;
+        }
+        session.outside
+    })
+}
+
+/// Notes the dialog's values as the row left them, so the row's own writes do not start another text session.
+fn pinch_session_left(ui: &egui::Ui, dialog: DialogId, fields: &DialogFields) {
+    ui.ctx().data_mut(|d| {
+        d.get_temp_mut_or_default::<PinchTextSessions>(pinch_sessions_id()).entry(dialog).or_default().left = Some(fields.clone());
+    });
+}
+
+/// Discards the pending Pinch alerts and text sessions of every dialog that is not one of the `hosted` Pinch dialogs.
 pub(crate) fn retain_pinch_alerts(ctx: &egui::Context, hosted: &[DialogId]) {
     ctx.data_mut(|d| {
+        if let Some(sessions) = d.get_temp::<PinchTextSessions>(pinch_sessions_id()) {
+            let kept: PinchTextSessions = sessions.into_iter().filter(|(dialog, _)| hosted.contains(dialog)).collect();
+            d.insert_temp(pinch_sessions_id(), kept);
+        }
         if let Some(alerts) = d.get_temp::<PinchAlerts>(pinch_alerts_id()) {
             let kept: PinchAlerts = alerts.into_iter().filter(|(dialog, _)| hosted.contains(dialog)).collect();
             d.insert_temp(pinch_alerts_id(), kept);
@@ -1531,12 +1570,15 @@ fn pinch_amount_row(p: &Param) -> Param {
     Param::custom(PINCH_AMOUNT, label, move |ui, fields, cx| {
         let value = fields.number(PINCH_AMOUNT).filter(|v| v.is_finite()).unwrap_or(PINCH_DEFAULT).clamp(*PINCH_RANGE.start(), *PINCH_RANGE.end());
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let dialog = craft::ui::runtime::overlay::running_dialog(ui.ctx()).unwrap_or(egui::Id::NULL);
+        let session = pinch_text_session(ui, dialog, fields);
         let mut slider = craft::ui::form::SliderField::new(caption.clone(), Bind::given(value), PINCH_RANGE)
             .layout(craft::ui::form::SliderFieldLayout::Stacked)
             .after_slider(craft::ui::form::AfterSlider::FocusNumber)
             .step(1.0)
             .unit_kind(UnitKind::Percent)
             .field_decimals(craft::ui::form::FieldDecimals::AtMost(0))
+            .edit_target(session)
             .id_salt(PINCH_AMOUNT)
             .caption_access_key('A', None);
         if let Some(key) = cx.part_key(PINCH_AMOUNT) {
@@ -1550,6 +1592,7 @@ fn pinch_amount_row(p: &Param) -> Param {
         // The landed value: a cancelled drag or typed edit gives the old value back.
         if let Some(v) = shown.edit.events.landed().copied().filter(|v| v.is_finite()) {
             fields.set(PINCH_AMOUNT, v.clamp(*PINCH_RANGE.start(), *PINCH_RANGE.end()));
+            pinch_session_left(ui, dialog, fields);
         }
         cx.gesture(&shown.edit.events);
         cx.unparsed(shown.edit.unparsed || alert_active);
