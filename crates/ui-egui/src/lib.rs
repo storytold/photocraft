@@ -1225,6 +1225,8 @@ mod surface_blur_threshold_unit_tests;
 #[cfg(test)]
 mod wand_no_pixels_warning_tests;
 #[cfg(test)]
+mod wave_empty_field_tests;
+#[cfg(test)]
 mod wave_script_values_tests;
 #[cfg(test)]
 mod wave_slider_scale_tests;

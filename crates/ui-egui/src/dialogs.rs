@@ -540,8 +540,12 @@ pub(crate) mod params {
     /// by the pass that took the input, so a second pass of the frame answers nothing twice.
     pub(crate) fn answer_requests(app: &mut PhotocraftApp, ctx: &egui::Context) {
         settle_picks(app, ctx);
+        let mut has_wave = false;
         for id in hosted(app) {
             let key = key_of(app, id);
+            if key.as_deref().is_some_and(filter_dialog::is_wave) {
+                has_wave = true;
+            }
             let Some(dialog) = dialog_mut(app, id) else { continue };
             let (colour, path, dropper, listing, footer, mut range) = (
                 dialog.take_color_request(),
@@ -589,6 +593,10 @@ pub(crate) mod params {
                     let env = craft::ui::runtime::env::Env::of_root(ctx);
                     range = filter_dialog::range_alert(&env, command, dialog.fields(), &edited).or(range);
                 }
+            } else if key.as_deref().is_some_and(filter_dialog::is_wave)
+                && let Some(alert) = filter_dialog::take_wave_alert(ctx)
+            {
+                range = Some(alert);
             } else if matches!(key.as_deref(), Some("filter.blur.surfaceBlur" | "layer.newFilterLayer.blur.surfaceBlur"))
                 && let Some(alert) = range.take()
             {
@@ -648,6 +656,9 @@ pub(crate) mod params {
             if key.as_deref() == Some(image_processor_ui::COMMAND) {
                 image_processor_ui::take_settings_action(app, ctx, id);
             }
+        }
+        if !has_wave {
+            filter_dialog::clear_wave_alert(ctx);
         }
     }
 
