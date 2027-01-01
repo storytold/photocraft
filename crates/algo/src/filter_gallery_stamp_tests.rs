@@ -117,6 +117,27 @@ fn stamp_outlines_midtones_against_lighter_neighbors_and_keeps_flats_clean() {
 }
 
 #[test]
+fn stamp_flat_black_is_foreground_from_balance_one_and_background_at_zero() {
+    let (w, h) = (128, 64);
+    let bounds = Rect::new(0, 0, w, h);
+    let flat_0 = rgb_surface(w, h, |_, _| [0.0, 0.0, 0.0, 1.0]);
+    // A large black shape on white must stay solid, not hollow, at the lowest settings.
+    let square = rgb_surface(w, h, |x, y| {
+        let v = if (24..104).contains(&x) && (8..56).contains(&y) { 0.0 } else { 1.0 };
+        [v, v, v, 1.0]
+    });
+    for balance in [1.0, 2.0, 3.0] {
+        let out = render_with(&flat_0, bounds, balance, 5.0, [0.0; 3], [1.0; 3], 256);
+        assert!(out.as_chunks::<4>().0.iter().all(|p| p[..3] == [0.0; 3]), "flat black must be Foreground at balance {balance}");
+        let out = render_with(&square, bounds, balance, 5.0, [0.0; 3], [1.0; 3], 256);
+        let centre = (32 * w as usize + w as usize / 2) * 4;
+        assert_eq!(out[centre], 0.0, "black shape interior must be Foreground at balance {balance}");
+    }
+    let out = render_with(&flat_0, bounds, 0.0, 5.0, [0.0; 3], [1.0; 3], 256);
+    assert!(out.as_chunks::<4>().0.iter().all(|p| p[..3] == [1.0; 3]), "balance 0 must be all Background");
+}
+
+#[test]
 fn stamp_keeps_the_opaque_side_of_a_transparency_edge_background() {
     let (w, h) = (128, 64);
     let bounds = Rect::new(0, 0, w, h);

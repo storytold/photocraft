@@ -1586,8 +1586,12 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) ->
             let fl = -1.20;
             let thr_mid = (79.5 - 9.5 * t) / 255.0;
             let b = (g("lightDarkBalance") / 50.0).clamp(0.0, 1.0);
-            let thr = if b <= 0.05 {
-                (fl - 0.05) + (0.01 - (fl - 0.05)) * (b / 0.05)
+            // Only Balance 0 sits below the score floor (all Background); any higher setting keeps
+            // the threshold just above 0 so flat black stays Foreground.
+            let thr = if b <= 0.0 {
+                fl - 0.05
+            } else if b <= 0.05 {
+                0.01
             } else if b <= 0.5 {
                 0.01 + (thr_mid - 0.01) * ((b - 0.05) / 0.45)
             } else {
