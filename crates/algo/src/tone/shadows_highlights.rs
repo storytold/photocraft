@@ -320,14 +320,28 @@ fn interp(table: &[(f32, f32)], x: f32) -> f32 {
 }
 
 /// Color: the h of the colour-difference gain for positive values, exp(h · F^p). From 40 up, h and
-/// p are fitted to the reference's results at Color 40, 60, 75 and 100 (#26558).
-const COLOR_UP: [(f32, f32); 10] =
-    [(0.0, 0.0), (1.0, 0.1566), (2.0, 0.2271), (5.0, 0.3776), (10.0, 0.5653), (20.0, 0.8669), (40.0, 1.315), (60.0, 1.578), (75.0, 1.747), (100.0, 1.965)];
+/// p are fitted to the reference's results at Color 40, 60, 75 and 100 (#26558). The entry at 300 is for a scripted
+/// Color (#26563): the one measured +300 result is at the gamut's edge, which any h from about 2.8 up gives, so it
+/// goes on along the segment before it; nothing between 100 and 300 was measured.
+const COLOR_UP: [(f32, f32); 11] = [
+    (0.0, 0.0),
+    (1.0, 0.1566),
+    (2.0, 0.2271),
+    (5.0, 0.3776),
+    (10.0, 0.5653),
+    (20.0, 0.8669),
+    (40.0, 1.315),
+    (60.0, 1.578),
+    (75.0, 1.747),
+    (100.0, 1.965),
+    (300.0, 3.709),
+];
 /// The p of the positive gain: 1 up to Color 20, then falling, so small and large corrections
 /// saturate closer together as Color rises.
 const COLOR_UP_POWER: [(f32, f32); 5] = [(20.0, 1.0), (40.0, 0.99), (60.0, 0.94), (75.0, 0.905), (100.0, 0.87)];
-/// … and the h of the gain for negative values, 1 − h · F^[`COLOR_DOWN_POWER`], by −Color.
-const COLOR_DOWN: [(f32, f32); 5] = [(0.0, 0.0), (25.0, 0.494), (50.0, 0.813), (75.0, 1.027), (100.0, 1.212)];
+/// … and the h of the gain for negative values, 1 − h · F^[`COLOR_DOWN_POWER`], by −Color. The entry at 300 is fitted
+/// to the reference's one result at a scripted Color −300 (#26563); nothing between 100 and 300 was measured.
+const COLOR_DOWN: [(f32, f32); 6] = [(0.0, 0.0), (25.0, 0.494), (50.0, 0.813), (75.0, 1.027), (100.0, 1.212), (300.0, 1.70)];
 const COLOR_DOWN_POWER: f32 = 1.26;
 
 /// Midtone: (value, k, p) of k · (Y − ½) · (4Y(1 − Y))^p.
@@ -374,6 +388,10 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
         return;
     }
     let lum: Vec<f32> = px.iter().map(|q| (q[0].max(q[1]).max(q[2]) + luma([q[0], q[1], q[2]])) / 2.0).collect();
+    // The clips stretch the image the curves then lift; the neighbourhood above keeps the brightness it had (#26554).
+    if amounts {
+        clip_levels(px, p.black_clip, p.white_clip);
+    }
     let ls = (sa > 0.0).then(|| neighbourhood(&lum, w, h, p.shadow_radius));
     let share_neighbourhood = ls.is_some() && (p.highlight_radius - p.shadow_radius).abs() < 1e-3;
     let highlight = (ha > 0.0 && !share_neighbourhood).then(|| neighbourhood(&lum, w, h, p.highlight_radius));
@@ -403,12 +421,11 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
             *out = midtone(luma(adj).clamp(0.0, 1.0));
         }
     });
-    if amounts {
-        clip_levels(&mut y2, px, p.black_clip, p.white_clip);
-    }
     let color = if amounts { p.color } else { 0.0 };
     let positive_color = color >= 0.0;
     let color_gain = if positive_color { interp(&COLOR_UP, color) } else { interp(&COLOR_DOWN, -color) };
+    // The h at Color −100, where the dialog's range ends.
+    let dialog_down_gain = interp(&COLOR_DOWN, 100.0);
     let color_power = if positive_color { interp(&COLOR_UP_POWER, color) } else { COLOR_DOWN_POWER };
     par_rows(px, w, 1, |y, row| {
         for (x, q) in row.iter_mut().enumerate() {
@@ -418,8 +435,14 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
             let y1 = luma([q[0], q[1], q[2]]);
             let yn = y2[y * w + x];
             let f = (yn - y1).abs() / yn.max(y1).max(1e-6);
-            let change = color_gain * f.powf(color_power);
-            let g = if positive_color { change.exp() } else { (1.0 - change).max(0.0) };
+            let fp = f.powf(color_power);
+            // Down to Color −100 the gain stops at grey. A scripted Color past −100 takes the rest of its h below
+            // that, which turns the hue over as in the reference (#26563).
+            let g = if positive_color {
+                (color_gain * fp).exp()
+            } else {
+                (1.0 - color_gain.min(dialog_down_gain) * fp).max(0.0) - (color_gain - dialog_down_gain).max(0.0) * fp
+            };
             let d = [(q[0] - y1) * g, (q[1] - y1) * g, (q[2] - y1) * g];
             // Shorten the colour difference where it would leave 0..=1.
             let mut k = 1.0f32;
@@ -438,40 +461,114 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
     });
 }
 
-/// Black and White Clip: stretches the new luma so `black`% of pixels reach 0 and `white`% reach 1.
-fn clip_levels(y2: &mut [f32], px: &[[f32; 4]], black: f32, white: f32) {
+/// Apply one levels mapping to RGB before the tone curves (#26554). Count three samples for each pixel with positive alpha.
+/// When both clips are at least 50 %, keep the median split. If extended levels meet, use the old ranks for that filter.
+/// Skip the stretch if the resulting bins are less than a thousandth apart.
+fn clip_levels(px: &mut [[f32; 4]], mut black: f32, mut white: f32) {
     if black <= 0.0 && white <= 0.0 {
         return;
     }
-    let mut hist = vec![0u32; 4096];
-    let mut n = 0u32;
-    for (&y, q) in y2.iter().zip(px) {
-        if q[3] > 0.0 {
-            hist[(y.clamp(0.0, 1.0) * 4095.0).round() as usize] += 1;
+    if black.min(white) >= 50.0 {
+        threshold_at_median(px);
+        return;
+    }
+    let bin = |v: f32| (v.clamp(0.0, 1.0) * 4095.0).round() as usize;
+    let mut hist = vec![0u64; 4096];
+    let mut n = 0u64;
+    for q in px.iter().filter(|q| q[3] > 0.0) {
+        for &v in &q[..3] {
+            hist[bin(v)] += 1;
             n += 1;
         }
     }
     if n == 0 {
         return;
     }
-    let find = |pct: f32, rev: bool| -> f32 {
-        let target = (pct.clamp(0.0, 50.0) / 100.0 * n as f32) as u32;
+    // The bin that holds the clip's value, and how many values of that bin lie outside the clip.
+    let find = |pct: f32, rev: bool| -> (usize, usize) {
+        let target = clip_rank(pct, n);
         let mut acc = 0;
         for k in 0..4096 {
             let i = if rev { 4095 - k } else { k };
-            acc += hist[i];
-            if acc > target {
-                return i as f32 / 4095.0;
+            if acc + hist[i] > target {
+                return (i, (target - acc) as usize);
             }
+            acc += hist[i];
         }
-        if rev { 0.0 } else { 1.0 }
+        (if rev { 0 } else { 4095 }, 0)
     };
-    let (lo, hi) = (if black > 0.0 { find(black, false) } else { 0.0 }, if white > 0.0 { find(white, true) } else { 1.0 });
-    if hi - lo < 1e-3 {
+    let (a, b) = loop {
+        let a = if black > 0.0 { find(black, false) } else { (0, 0) };
+        let b = if white > 0.0 { find(white, true) } else { (4095, 0) };
+        if (b.0 as f32 - a.0 as f32) / 4095.0 >= 1e-3 {
+            break (a, b);
+        }
+        // For unmeasured full or crossed levels, use the ranks that existing filters used (#26554).
+        if black > 50.0 {
+            black = 50.0;
+        } else if white > 50.0 {
+            white = 50.0;
+        } else {
+            return;
+        }
+    };
+    // The bins only find the two values: the mapping takes the values themselves, so that levels a few bins apart
+    // still reach 0 and 1 and not the distance of a bin centre from them.
+    let level = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    let value_in = |(i, rank): (usize, usize), rev: bool| -> Option<f32> {
+        let mut values: Vec<f32> = px.iter().filter(|q| q[3] > 0.0).flat_map(|q| [q[0], q[1], q[2]]).filter(|&v| bin(v) == i).map(level).collect();
+        let at = if rev { values.len().checked_sub(rank + 1)? } else { rank };
+        (at < values.len()).then(|| *values.select_nth_unstable_by(at, f32::total_cmp).1)
+    };
+    let lo = if black > 0.0 { value_in(a, false).unwrap_or(a.0 as f32 / 4095.0) } else { 0.0 };
+    let hi = if white > 0.0 { value_in(b, true).unwrap_or(b.0 as f32 / 4095.0) } else { 1.0 };
+    for q in px.iter_mut().filter(|q| q[3] > 0.0) {
+        for v in &mut q[..3] {
+            *v = ((*v - lo) / (hi - lo)).clamp(0.0, 1.0);
+        }
+    }
+}
+
+/// `pct` % (0..=100) of `n`, rounded down, with `pct` taken as the decimal it was written as: the shortest one, of two
+/// to nine places, that gives this `f32`. In floating point alone, 29 % of 3000 and 0.01 % of 30000 come out just
+/// under the whole number.
+fn clip_rank(pct: f32, n: u64) -> u64 {
+    let pct = pct.clamp(0.0, 100.0);
+    for places in 2..=9 {
+        let scale = 10u64.pow(places);
+        let units = (f64::from(pct) * scale as f64).round();
+        if (units / scale as f64) as f32 == pct {
+            return (u128::from(n) * units as u128 / (100 * u128::from(scale))) as u64;
+        }
+    }
+    (f64::from(pct) * n as f64 / 100.0) as u64
+}
+
+/// Clips of 50 % each: half of the channel values of the opaque pixels go to 0 and half to 1. The median is taken
+/// from the values themselves, not from histogram bins, so two levels are told apart however close they are. The
+/// median level joins the smaller side, which is the split nearest to half and half; an image of one level has no
+/// side to send anywhere and is left alone.
+fn threshold_at_median(px: &mut [[f32; 4]]) {
+    let level = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    let opaque = px.iter().filter(|q| q[3] > 0.0).count();
+    let mut values: Vec<f32> = Vec::with_capacity(opaque * 3);
+    values.extend(px.iter().filter(|q| q[3] > 0.0).flat_map(|q| [q[0], q[1], q[2]]).map(level));
+    if values.is_empty() {
         return;
     }
-    for y in y2.iter_mut() {
-        *y = ((*y - lo) / (hi - lo)).clamp(0.0, 1.0);
+    let middle = values.len() / 2;
+    let median = *values.select_nth_unstable_by(middle, f32::total_cmp).1;
+    let below = values.iter().filter(|&&v| v < median).count();
+    let above = values.iter().filter(|&&v| v > median).count();
+    if below == 0 && above == 0 {
+        return;
+    }
+    let median_is_white = below >= above;
+    for q in px.iter_mut().filter(|q| q[3] > 0.0) {
+        for v in &mut q[..3] {
+            let l = level(*v);
+            *v = if l > median || (median_is_white && l == median) { 1.0 } else { 0.0 };
+        }
     }
 }
 
@@ -501,6 +598,35 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_full_clip_ranks_all_visible_channel_samples() {
+        for n in [1, 3 * 4097 * 4097, u64::MAX] {
+            for pct in [100.0, 250.0] {
+                assert_eq!(clip_rank(pct, n), n);
+            }
+        }
+    }
+
+    #[test]
+    fn crossed_script_clips_keep_the_existing_levels() {
+        let source = [[0.125, 0.5, 0.875, 1.0], [0.25, 0.625, 1.0, 0.5], [0.375, 0.75, 0.0, 1.0], [0.5, 0.0, 1.0, 0.0]];
+        let clip = |black, white| {
+            let mut px = source;
+            clip_levels(&mut px, black, white);
+            px
+        };
+        let split = [[0.0, 1.0, 1.0, 1.0], [0.0, 1.0, 1.0, 0.5], [0.0, 1.0, 0.0, 1.0], source[3]];
+        for (black, white) in [(50.0, 50.0), (70.0, 60.0), (100.0, 50.0), (50.0, 100.0)] {
+            assert_eq!(clip(black, white), split, "{black}/{white}");
+        }
+        // At 70/29 the two ranks select the same sample even though the percentages add to less than 100.
+        for (black, white) in [(70.0_f32, 40.0_f32), (40.0, 70.0), (70.0, 29.0), (100.0, 0.0), (0.0, 100.0)] {
+            let old = clip(black.min(50.0), white.min(50.0));
+            assert_ne!(old, source);
+            assert_eq!(clip(black, white), old, "{black}/{white}");
         }
     }
 
@@ -600,6 +726,10 @@ mod tests {
 #[cfg(test)]
 #[path = "shadows_highlights_clip_gate_tests.rs"]
 mod clip_gate_tests;
+
+#[cfg(test)]
+#[path = "shadows_highlights_clip_stretch_tests.rs"]
+mod clip_stretch_tests;
 
 #[cfg(test)]
 #[path = "shadows_highlights_large_radius_tests.rs"]

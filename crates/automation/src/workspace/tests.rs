@@ -993,6 +993,18 @@ fn filesystem_command_paths_and_profiles_fail_closed() {
     assert!(authorize_desktop_engine_step("file.saveACopy", &serde_json::json!({})).is_err());
 }
 
+/// The menu item's message box is fine, a file is not (#30854).
+#[test]
+fn migrate_presets_is_allowed_only_without_parameters() {
+    let migrate = |p: serde_json::Value| authorize_desktop_engine_command("edit.presets.migratePresets", &p);
+    for none in [serde_json::json!({}), serde_json::Value::Null] {
+        assert!(migrate(none).is_ok());
+    }
+    for key in ["path", "file", "merge"] {
+        assert!(migrate(serde_json::json!({ key: "presets.json" })).is_err(), "{key}");
+    }
+}
+
 #[test]
 fn desktop_mode_changes_are_refused_only_where_they_could_read_a_profile_file() {
     let desktop = |id: &str, params: serde_json::Value| authorize_desktop_engine_command(id, &params);
@@ -1285,8 +1297,11 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("layer.layerStyle.contours.save", serde_json::json!({"path": "/outside/set.shc"})),
         ("curves.presets.save", serde_json::json!({"path": "/outside/Curve.pcrv", "curves": {"points": [[0, 0], [255, 255]]}})),
         ("curves.presets.load", serde_json::json!({"path": "/outside/Curve.pcrv"})),
+        ("levels.presets.save", serde_json::json!({"path": "/outside/Levels.plvl"})),
+        ("levels.presets.load", serde_json::json!({"path": "/outside/Levels.plvl"})),
         ("tool.presets.load", serde_json::json!({"path": "/outside/Tools.pcpresets"})),
         ("type.characterStyle.load", serde_json::json!({"path": "/outside/Styles.psd"})),
+        ("type.paragraphStyle.load", serde_json::json!({"path": "/outside/Styles.psd"})),
         ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets"})),
         ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets", "listOnly": true})),
         ("shadowsHighlights.presets.save", serde_json::json!({"path": "/outside/Untitled.SHH"})),
@@ -1311,10 +1326,13 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("layer.layerStyle.contours.load", serde_json::json!({"data": "QUJD"})),
         ("tool.presets.load", serde_json::json!({"data": "QUJD"})),
         ("type.characterStyle.load", serde_json::json!({"data": "QUJD"})),
+        ("type.paragraphStyle.load", serde_json::json!({"data": "QUJD"})),
         ("tool.presets.save", serde_json::json!({})),
         ("layer.layerStyle.contours.save", serde_json::json!({"names": ["a"]})),
         ("curves.presets.load", serde_json::json!({"data": "QUJD"})),
         ("curves.presets.save", serde_json::json!({"curves": {"points": [[0, 0], [255, 255]]}})),
+        ("levels.presets.load", serde_json::json!({"data": "QUJD"})),
+        ("levels.presets.save", serde_json::json!({"name": "Punchy"})),
         ("shadowsHighlights.presets.save", serde_json::json!({"shadowAmount": 40})),
         ("shadowsHighlights.presets.save", serde_json::json!({"path": null, "shadowAmount": 40})),
         ("shadowsHighlights.presets.load", serde_json::json!({"data": "QUJD"})),
@@ -1329,6 +1347,7 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         "scriptEvents.enabled",
         ".scriptEvents",
         ".scriptEvents.enabled",
+        "historyLog",
         "historyLog.filePath",
         ".historyLog.filePath",
         "plugIns.additionalPluginsFolder",
@@ -1351,6 +1370,9 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
     );
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "interface.language", "value": "fr"})).is_ok());
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "fileHandling.autosave", "value": false})).is_ok());
+    assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "historyLog.contentCredentials.document", "value": "all"})).is_ok());
+    // The per-document switch of the same setting (#27779) names an open document, no file.
+    assert!(authorize_engine_command("file.setContentCredentials", &serde_json::json!({"document": 0, "enabled": true})).is_ok());
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "general.beepWhenDone", "value": true})).is_ok());
     assert!(
         authorize_engine_command("prefs.set", &serde_json::json!({"values": {"general.beepWhenDone": true, "general.autoUpdateOpenDocuments": true}})).is_err(),
@@ -1648,6 +1670,9 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
     let params = if matches!(id, "gradient.presets.select" | "gradient.presets.apply" | "gradient.presets.edit" | "pattern.presets.edit" | "style.presets.edit")
     {
         params.replace("\"presetPath\":[names]? (exact row path)", "")
+    } else if id == "shape.presets.place" {
+        // A History step name (#31961). Remove only that value before checking for other paths.
+        params.replace("\"Make Shape from Path\"", "")
     } else {
         params.to_owned()
     };
@@ -1709,6 +1734,8 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
             | "layer.vectorMask.info"
             | "layer.vectorMask.currentPath"
             | "paint.symmetryFromPath"
+            // The `path` form of Outline Fill fills an inline vector path, as shape.create takes it.
+            | "paint.outlineFill"
             // "New Symmetry Path" and "Transform Path" name History steps; a path symmetry's
             // source is a document path (#17381).
             | "paint.setSymmetry"
@@ -1742,6 +1769,15 @@ fn inline_preset_row_paths_do_not_hide_filesystem_parameters() {
         assert!(documents_filesystem_path_params(id, &with_file), "{id}");
     }
     assert!(documents_filesystem_path_params("other.command", r#""presetPath":[names]? (exact row path)"#));
+}
+
+#[test]
+fn a_history_step_name_does_not_hide_filesystem_parameters() {
+    let step = r#""historyName":"Make Shape from Path""#;
+    assert!(!documents_filesystem_path_params("shape.presets.place", step));
+    let with_file = format!(r#"{step},"filePath":string"#);
+    assert!(documents_filesystem_path_params("shape.presets.place", &with_file));
+    assert!(documents_filesystem_path_params("other.command", step));
 }
 
 #[test]
@@ -2277,4 +2313,19 @@ fn lens_profile_file_paths_are_ambient_reads() {
     }
     assert!(authorize_engine_command("filter.lensCorrection", &serde_json::json!({"profilePath": ""})).is_ok());
     assert!(authorize_engine_command("filter.lensCorrection", &serde_json::json!({"profileXml": "<CameraProfiles/>"})).is_ok());
+}
+
+/// A FIFO is refused at once: opening it for reading would block until a writer appears.
+#[cfg(unix)]
+#[test]
+fn read_refuses_a_fifo_without_blocking() {
+    let (inside, _, workspace) = roots("fifo-read");
+    let made = std::process::Command::new("mkfifo").arg(inside.join("pipe")).status();
+    if !made.is_ok_and(|s| s.success()) {
+        return; // no mkfifo on this system: nothing to assert
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(workspace.read("pipe").map_err(|e| e.to_string())));
+    let error = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("read blocked on a FIFO").unwrap_err();
+    assert!(error.contains("not a regular file"), "{error}");
 }

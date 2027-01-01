@@ -4,17 +4,33 @@
 //! (#29007).
 
 use craft::ui::contract::MemoProps;
-use craft::ui::patterns::form_dialogs::{Param, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use craft::ui::primitives::{Glyph, IconSpec};
+use craft::ui::runtime::env::Label;
 use craft::ui::style::UiTokens;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
 use photocraft_geom::warp::{StyleWarp, WarpStyle};
 
+use crate::PhotocraftApp;
+
 pub(super) const COMMAND: &str = "type.warpText";
 pub(super) const KEY: &str = "style";
+const UNUSED_BY_CYLINDER: [&str; 4] = ["orientation", "bend", "horizontalDistortion", "verticalDistortion"];
 
-/// The style each group of the menu starts with, after None.
-const GROUP_STARTS: [WarpStyle; 4] = [WarpStyle::Arc, WarpStyle::Arch, WarpStyle::Flag, WarpStyle::Fisheye];
+/// Picking None puts the other values back to their defaults, so the next style starts from them; one style to
+/// another keeps them (#32426).
+fn none_resets_values(fields: &mut DialogFields) {
+    if fields.text(KEY) != Some("none") {
+        return;
+    }
+    fields.set("orientation", "horizontal");
+    fields.set("bend", 50.0);
+    fields.set("horizontalDistortion", 0.0);
+    fields.set("verticalDistortion", 0.0);
+}
+
+/// The style each group of the menu starts with, after None. Cylinder is listed only for a layer that has one.
+const GROUP_STARTS: [WarpStyle; 5] = [WarpStyle::Arc, WarpStyle::Arch, WarpStyle::Flag, WarpStyle::Fisheye, WarpStyle::Cylinder];
 
 /// The icon of one style: a 3 × 3 grid over a unit box, warped by the style at its default Bend (None: the
 /// untouched grid). Our own art.
@@ -114,9 +130,21 @@ impl Glyph for StyleGlyph {
     }
 }
 
-/// The Style row with an icon beside each option and a separator before each group.
-pub(super) fn style_row(mut p: Param) -> Param {
-    let ParamKind::Choice { options, .. } = &p.kind else { return p };
+/// Greys the rows a Cylinder doesn't use while it is the picked style: Warp Text only keeps the layer's own (#28577).
+pub(super) fn cylinder_greying(params: Vec<Param>, fields: &DialogFields) -> Vec<Param> {
+    if fields.text(KEY) != Some("cylinder") {
+        return params;
+    }
+    params.into_iter().map(|p| if UNUSED_BY_CYLINDER.contains(&p.key.as_str()) { p.disabled() } else { p }).collect()
+}
+
+/// The Style row with an icon beside each option, a separator before each group and [`none_resets_values`]. Cylinder
+/// is an option only for a layer that has one (#28577).
+pub(super) fn style_row(app: &PhotocraftApp, mut p: Param) -> Param {
+    let ParamKind::Choice { options, .. } = &mut p.kind else { return p };
+    if crate::type_tool::target_text(app).and_then(|t| t.warp.as_ref()).is_some_and(photocraft_text::warp::is_cylinder) {
+        options.push(("cylinder".to_owned(), Label::from(tl!("Cylinder").to_owned())));
+    }
     let ids: Vec<String> = options.iter().map(|(id, _)| id.clone()).collect();
     for (index, id) in ids.iter().enumerate() {
         let Some(style) = WarpStyle::parse(id) else { continue };
@@ -127,5 +155,5 @@ pub(super) fn style_row(mut p: Param) -> Param {
             p = p.separated_at(index);
         }
     }
-    p
+    p.on_change(none_resets_values)
 }

@@ -21,7 +21,13 @@ mod color_range_performance;
 #[cfg(test)]
 mod color_range_window_tests;
 #[cfg(test)]
+mod contract_off_canvas_tests;
+#[cfg(test)]
+mod wand_bitmap_refusal_tests;
+#[cfg(test)]
 mod wand_color_mode_tests;
+#[cfg(test)]
+mod wand_colour_distance_tests;
 #[cfg(test)]
 mod wand_group_target_tests;
 #[cfg(test)]
@@ -295,6 +301,9 @@ fn wand_average(px: &sel::WandPixels, (x, y): (i32, i32), size: u32) -> Option<[
 /// Layers off (#11784). The UI shows it in an error dialog with an OK button.
 pub const WAND_GROUP_TARGET_ERROR: &str = "Could not use the magic wand because the target is a group.";
 
+/// The refusal of the Magic Wand in a Bitmap document (#27202). The UI shows it in an error dialog with an OK button.
+pub const WAND_BITMAP_ERROR: &str = "The Magic Wand cannot select in Bitmap mode. Convert the image to Grayscale first.";
+
 /// Is the targeted layer the group the reference case measured: a group with layers in it, not
 /// inside another group and with no group inside it? An empty group and nested groups were not
 /// measured and keep reading the composite, as before (#11784).
@@ -303,6 +312,30 @@ fn group_target(s: &Session) -> bool {
         let top = d.active_layer.and_then(|id| d.doc.layers.iter().find(|l| l.id == id));
         top.and_then(|l| l.children()).is_some_and(|c| !c.is_empty() && !c.iter().any(|l| l.is_group()))
     })
+}
+
+/// Is the active document in Bitmap mode, where the Magic Wand is refused (#27202)?
+pub fn wand_refuses_bitmap(s: &Session) -> bool {
+    s.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap)
+}
+
+/// The `check_params` hook: the Magic Wand is refused in a Bitmap document before a floating selection drops, so that
+/// neither the selection nor the history changes (#27202).
+pub(crate) fn check_wand_mode(s: &Session, id: &str, _: &Value) -> Result<()> {
+    if id == "select.magicWand" && wand_refuses_bitmap(s) { Err(EngineError::Other(WAND_BITMAP_ERROR.into())) } else { Ok(()) }
+}
+
+/// How the wand measures the colour difference of an RGBA picture. In an 8- or 16-bit RGB or an
+/// Indexed Color document opposite channel changes count (#33313). With some colour channels
+/// targeted the others read as zero, which would make a false pair, so each channel counts on its
+/// own (of two targeted channels the reference also compares that pair, which is not done yet).
+/// So does everything that was not measured: 32-bit RGB, other modes sampled as RGB.
+fn wand_distance(s: &Session) -> sel::ColorDistance {
+    use photocraft_doc::{ColorMode, SampleType};
+    let paired = s
+        .active()
+        .is_some_and(|d| matches!((d.doc.mode, d.doc.depth), (ColorMode::Rgb | ColorMode::Indexed, SampleType::U8) | (ColorMode::Rgb, SampleType::U16)));
+    if paired && selected_wand_colors(s).is_none() { sel::ColorDistance::HalvedPairsVisible } else { sel::ColorDistance::LargestChannel }
 }
 
 fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
@@ -374,6 +407,7 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
         within: within.as_deref(),
         reference,
         any_opacity,
+        distance: wand_distance(s),
         ..sel::WandMatch::new(f(p, "tolerance", 32.0), contiguous, b(p, "antiAlias", true), bound)
     };
     let region = sel::wand_region_on(&pixels, (x, y), &how);
@@ -675,7 +709,7 @@ fn color_range(s: &mut Session, p: &Value) -> Result<Value> {
             // warning shows them: judged on the composite, in the space the canvas shows it in
             // (#14224), so the selection marks the same pixels the warning marks.
             let d = s.active().ok_or(EngineError::NoDocument)?;
-            let pv = s.color().proof(d.doc.id);
+            let pv = crate::color_cmds::session_proof(s, d.doc.id);
             let (m, _) = s.color().gamut_mask(&d.doc, &pv.setup, pv.gamut_threshold)?;
             (d.doc.bounds(), m.iter().map(|v| f32::from(*v) / 255.0).collect())
         }
@@ -722,10 +756,28 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     }
     // Feather's reach comes from its kernel. The other operations reach at most ceil(r).
     let reach = if op == "feather" { sel::feather_reach(r) } else { r.ceil() as usize };
-    // Keep both mask conversion and tiled replacement within the affected region. The
-    // zero halo makes internal window edges inert; nonzero edges can only be canvas edges,
-    // so the existing Apply effect at canvas bounds padding still has the same meaning.
-    let area = modify_window::area(doc, reach as f32);
+    // A crossing outline can extend far beyond the canvas. Check the window itself
+    // before allocating its mask, as well as the padded size below.
+    let area = match (op, at_bounds) {
+        ("feather", true) => modify_window::feather_area(doc, reach),
+        ("contract", true) => modify_window::contract_area(doc, reach as f32),
+        _ => modify_window::area(doc, reach as f32),
+    };
+    if area.size().area() > MAX_MODIFY_PIXELS as u64 {
+        return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
+    }
+    // An enlarged window can be many canvases. Before reading it, budget the input,
+    // the padded copy and two more padded-size buffers for morphology or cropping (#10024).
+    if area.intersect(&canvas) != area {
+        let margin = (reach as u64).saturating_add(2).saturating_mul(2);
+        let side = |n: u32| u64::from(n).saturating_add(margin);
+        let padded_pixels = side(area.width()).saturating_mul(side(area.height()));
+        // Packing a multichannel input down to coverage retains the original allocation.
+        let channels = doc.selection.as_ref().map_or(1, Surface::channels) as u64;
+        let input_samples = area.size().area().saturating_mul(channels);
+        let peak_bytes = padded_pixels.saturating_mul(3).saturating_add(input_samples).saturating_mul(size_of::<f32>() as u64);
+        crate::memory_gate::ensure(&format!("{op} the selection"), peak_bytes)?;
+    }
     let m = sel::mask_from_surface(doc.selection.as_ref(), area);
     let (w, h) = (area.width() as usize, area.height() as usize);
     // A margin past the reach keeps the padded edge out of reach. A selection clear of the
@@ -748,10 +800,13 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         "smooth" => sel::smooth(&padded, pw, ph, r),
         _ => sel::feather(&padded, pw, ph, r),
     };
-    let out = if pad == 0 { out } else { crop_mask(&out, pw, pad, w, h) };
+    let mut out = if pad == 0 { out } else { crop_mask(&out, pw, pad, w, h) };
+    if op == "feather" && at_bounds {
+        modify_window::preserve_short_kernel(doc, area, reach, r, &mut out);
+    }
     let label = match op {
         "expand" => "Expand Selection",
-        "contract" => "Contract Selection",
+        "contract" => "Contract",
         // The reference names the step "Border"; "Border Selection" is the dialog title only (#26943).
         "border" => "Border",
         "smooth" => "Smooth",
@@ -834,6 +889,8 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
     let (_, m) = current_mask(&s.active().ok_or(EngineError::NoDocument)?.doc);
     let matcher =
         sel::ColorMatcher::new(px.iter().zip(&m).filter_map(|(q, v)| (*v >= 0.5).then_some(*q)), tol).map_err(|message| EngineError::Other(message.into()))?;
+    // Similar at the highest tolerance was not measured.
+    let matcher = if contiguous { matcher.apart_from_transparent() } else { matcher };
     if matcher.is_empty() {
         return Err(EngineError::Other("selection is empty".into()));
     }
@@ -912,7 +969,16 @@ fn lasso(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let step = if b(p, "polygonal", false) { "Polygonal Lasso" } else { named.unwrap_or("Lasso") };
-    polygon_selection(s, "select.lasso", step, &pts, p)
+    let mut reply = polygon_selection(s, "select.lasso", step, &pts, p)?;
+    // Automation reports what the Lasso gesture warns about, without opening UI (#34064).
+    let weak = s.active().is_some_and(|st| {
+        let mask = st.doc.selection.as_ref();
+        mask.is_some_and(|mask| crate::cmd::table::core::select_menu::no_pixels_above_half(mask, st.doc.bounds()))
+    });
+    if weak {
+        reply["noPixelsAbove50Percent"] = json!(true);
+    }
+    Ok(reply)
 }
 
 /// The History step name for `historyName` `n`: refused when it has a control or line-break
@@ -927,8 +993,8 @@ fn history_name(n: &str) -> Option<&str> {
     photocraft_plugins::manifest::printable_name(t).then_some(t)
 }
 
-/// Selects the polygon `pts` with the lasso tools' `mode`, `antiAlias` and `feather` params, as
-/// one history step called `label`.
+/// Selects the polygon `pts` with the lasso tools' `mode`, `antiAlias`, `feather` and
+/// `clipToCanvas` params, as one history step called `label`.
 pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[(f32, f32)], p: &Value) -> Result<Value> {
     let feather = f(p, "feather", 0.0);
     // Select › Modify › Feather's range.
@@ -959,13 +1025,15 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
         })?;
         return Ok(json!({ "selected": selected }));
     }
+    // The Lasso tool adds nothing past the canvas edge (#34074).
+    let clip = b(p, "clipToCanvas", false);
     // Only the rows the polygon spans (#4532): rows outside it are empty, and full-width rows
     // keep `lasso_window`'s coverage bit-identical (its x arithmetic is relative to the area's left
     // edge; its y samples are whole rows plus the same sub-row fractions). Points on the
-    // pasteboard widen the area, so the part past the canvas edge stays selected (#18117).
-    // And only the columns it spans: a narrow outline on a wide canvas must not allocate every
+    // pasteboard widen the area, so the part past the canvas edge stays selected (#18117),
+    // unless `clip` is set. And only the columns it spans: a narrow outline on a wide canvas must not allocate every
     // row at the canvas's width. `lasso_window` keeps the whole-area arithmetic.
-    let wide = lasso_area(pts, area);
+    let wide = if clip { area } else { lasso_area(pts, area) };
     let band = polygon_window_rect(pts, wide);
     check_edge_samples(cmd, pts, band, p)?;
     let anti_alias = b(p, "antiAlias", true);
@@ -1009,15 +1077,20 @@ const LASSO_REACH_MIN: i32 = 1024;
 /// canvas keeps its mask bounded.
 const LASSO_REACH_MAX: i32 = 8192;
 
-/// The area a lasso polygon `pts` is rasterised over (#18117): `canvas` widened to the polygon's
-/// points, up to the canvas's own width and height past each edge (within
-/// [`LASSO_REACH_MIN`]..=[`LASSO_REACH_MAX`]). A polygon inside the canvas gets the canvas itself,
+/// The furthest a selection drawn by a lasso or a path reaches past `canvas`: the canvas's own width and height past each
+/// edge, within [`LASSO_REACH_MIN`]..=[`LASSO_REACH_MAX`].
+pub(crate) fn selection_limit(canvas: Rect) -> Rect {
+    let reach = |side: u32| i32::try_from(side).unwrap_or(i32::MAX).clamp(LASSO_REACH_MIN, LASSO_REACH_MAX);
+    let (rx, ry) = (reach(canvas.width()), reach(canvas.height()));
+    Rect::new(canvas.x0.saturating_sub(rx), canvas.y0.saturating_sub(ry), canvas.x1.saturating_add(rx), canvas.y1.saturating_add(ry))
+}
+
+/// The area a lasso polygon `pts` is rasterised over (#18117) unless `clipToCanvas` is set: `canvas` widened to the polygon's
+/// points, up to [`selection_limit`]. A polygon inside the canvas gets the canvas itself,
 /// and one past its right or bottom edge keeps the canvas's left and top edges, so their coverage
 /// stays bit-identical.
 fn lasso_area(pts: &[(f32, f32)], canvas: Rect) -> Rect {
-    let reach = |side: u32| i32::try_from(side).unwrap_or(i32::MAX).clamp(LASSO_REACH_MIN, LASSO_REACH_MAX);
-    let (rx, ry) = (reach(canvas.width()), reach(canvas.height()));
-    let limit = Rect::new(canvas.x0.saturating_sub(rx), canvas.y0.saturating_sub(ry), canvas.x1.saturating_add(rx), canvas.y1.saturating_add(ry));
+    let limit = selection_limit(canvas);
     let finite = pts.iter().filter(|q| q.0.is_finite() && q.1.is_finite());
     let (lo, hi) = finite.fold(((f32::INFINITY, f32::INFINITY), (f32::NEG_INFINITY, f32::NEG_INFINITY)), |(lo, hi), &(x, y)| {
         ((lo.0.min(x), lo.1.min(y)), (hi.0.max(x), hi.1.max(y)))
@@ -1094,7 +1167,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.magicWand",
             "Magic Wand",
             [],
-            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; on the active layer's own pixels opacity plays no part, so a visible point selects every visible pixel within tolerance of its colour and a fully transparent point only fully transparent pixels; sampleAllLayers samples the RGB composite and compares its opacity too; a top-level group target that holds layers and no nested group, with sampleAllLayers false and no alpha, Quick Mask or layer mask shown as the picture, is refused, and the selection and history stay as they are (an empty or nested group still selects, not measured); sampleSize 1 is Point Sample, else the side of the averaged square; with mode replace a point outside the document is not sampled, so it is not refused on a group target either: it selects nothing and records a Deselect step)"##,
+            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; in 8- and 16-bit RGB and Indexed Color with no single colour channels targeted, opposite channel changes count too: each halved channel pair must stay within half the tolerance; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; on the active layer's own pixels opacity plays no part, so a visible point selects every visible pixel within tolerance of its colour and a fully transparent point only fully transparent pixels; sampleAllLayers samples the RGB composite and compares its opacity too; a top-level group target that holds layers and no nested group, with sampleAllLayers false and no alpha, Quick Mask or layer mask shown as the picture, is refused, and the selection and history stay as they are (an empty or nested group still selects, not measured); sampleSize 1 is Point Sample, else the side of the averaged square; with mode replace a point outside the document is not sampled, so it is not refused on a group target either: it selects nothing and records a Deselect step; a Bitmap document is refused at any point, and the selection and history stay as they are)"##,
             has_doc,
             magic_wand
         ),
@@ -1139,7 +1212,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.lasso",
             "Lasso",
             [],
-            r##"{"points":[[x,y],…],"mode":"replace|add|subtract|intersect"="replace","antiAlias":bool=true,"feather":px=0,"polygonal":bool=false,"historyName"?:text (1..64 characters with a visible one, no control, line-break or hidden format characters, invisible padding at the ends (spaces, joiners, fillers, blank Braille and other default-ignorable blanks, and selectors cut off by them) trimmed; the History step name when a tool other than the Lasso draws it, e.g. "Patch Tool"; default "Lasso")}"##,
+            r##"{"points":[[x,y],…],"mode":"replace|add|subtract|intersect"="replace","antiAlias":bool=true,"feather":px=0,"polygonal":bool=false,"clipToCanvas":bool=false (true drops the part past the canvas edge, as the Lasso tool does; with a feather it is always dropped),"historyName"?:text (1..64 characters with a visible one, no control, line-break or hidden format characters, invisible padding at the ends (spaces, joiners, fillers, blank Braille and other default-ignorable blanks, and selectors cut off by them) trimmed; the History step name when a tool other than the Lasso draws it, e.g. "Patch Tool"; default "Lasso")}"##,
             has_doc,
             lasso
         ),
@@ -1163,7 +1236,11 @@ mod polygon_lasso_off_canvas_selection_tests;
 #[cfg(test)]
 mod border_history_name_tests;
 #[cfg(test)]
+mod contract_history_name_tests;
+#[cfg(test)]
 mod feather_history_name_tests;
+#[cfg(test)]
+mod feather_off_canvas_tests;
 
 #[cfg(test)]
 #[path = "select_modes_tests.rs"]

@@ -2,8 +2,10 @@
 //! Selection, Stroke Path, Fill Path, Clipping Path, Transform Path, Define Custom Shape and Make
 //! Work Path. Each is a `ParamDialog` opened through `dialogs::params::open_param`, which gives it
 //! the remembered-values key `photocraft.<command>`. Fill Path remembers every row (#29250) and Stroke
-//! Path its Simulate Pressure (#10527). Clipping Path's Flatness opens at the document's (#29185); every
-//! other row opens at its default.
+//! Path its Simulate Pressure (#10527). Make Work Path keeps Tolerance (#29307).
+//! Make Selection's Feather Radius and Anti-aliased open with the
+//! values the engine keeps for `path.toSelection` (#29272) and Clipping Path's Flatness at the document's
+//! (#29185); every other row opens at its default.
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::Alert;
@@ -77,10 +79,11 @@ fn make_selection_params(app: &PhotocraftApp) -> Vec<Param> {
     if !has_selection {
         mode = mode.disabled_options(["add", "subtract", "intersect"]);
     }
+    let (feather, anti_alias) = photocraft_engine::vector_cmds::make_selection_values(&app.session);
     vec![
         Param::section(tl!("Rendering").to_string()),
-        number("feather", "Feather Radius:", (0.0, 250.0), 0.0, 1).unit_label(tl!("pixels")).alert_without_unit(),
-        plain("antiAlias", "Anti-aliased", ParamKind::bool(true)),
+        number("feather", "Feather Radius:", (0.0, 250.0), feather, 1).unit_label(tl!("pixels")).alert_without_unit(),
+        plain("antiAlias", "Anti-aliased", ParamKind::bool(anti_alias)),
         Param::section(tl!("Operation").to_string()),
         mode,
     ]
@@ -211,7 +214,27 @@ fn transform_params(_: &PhotocraftApp) -> Vec<Param> {
 
 /// Photoshop's Make Work Path… asks for the tolerance first.
 fn work_path_params(_: &PhotocraftApp) -> Vec<Param> {
-    vec![number("tolerance", "Tolerance:", (0.5, 10.0), 2.0, 1)]
+    vec![Param::new("tolerance", tl!("Tolerance:"), ParamKind::number(Some(0.5), Some(10.0), 2.0, 1.0, 1))]
+}
+
+fn work_path_memory() -> SaveKey {
+    SaveKey::named(crate::dialogs::params::memory_scope("select.toWorkPath"))
+}
+
+/// Plain clicks in Paths follow the last successful choice, including a played action (#29307).
+pub(crate) fn work_path_tolerance(ctx: &egui::Context) -> f64 {
+    saved_value::<Option<DialogFields>>(ctx, &work_path_memory())
+        .and_then(|fields| fields.number("tolerance"))
+        .filter(|value| (0.5..=10.0).contains(value))
+        .unwrap_or(2.0)
+}
+
+/// Stores the tolerance of the last successful Make Work Path run that passed an in-range one; the session leaves out
+/// a run that used the default or had a value the command clamps, which keep the dialog's choice.
+pub(crate) fn remember_work_path(ctx: &egui::Context, tolerance: f64) {
+    let mut fields = DialogFields::new();
+    fields.set("tolerance", tolerance);
+    set_saved_value(ctx, &work_path_memory(), Some(fields));
 }
 
 /// Opens the dialog of `command` for the path `name` (the Paths panel menu, Alt-click on its Stroke
@@ -279,7 +302,9 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
         rows.insert(0, crate::filter_dialog::custom_shape_preview_row(app, Some(name)));
     }
     let key = command.to_owned();
-    let title = title(command, subpaths);
+    // Stroke Path is named for one subpath only from Path Selection; Direct Selection keeps the path title (#29331).
+    let stroke_subpath = app.ui.tool == Tool::PathSelection && subpaths.is_some_and(|s| s.len() == 1);
+    let title = title(command, subpaths, stroke_subpath);
     crate::dialogs::params::open_param(app, command, fields, Value::Null, move |fields: &mut DialogFields| {
         ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields)).opens_on_field(key == "edit.defineCustomShape")
     });
@@ -287,12 +312,14 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
 
 /// The dialog title, including the dedicated naming form used by Define Custom Shape. Fill Subpath… on one subpath
 /// opens "Fill Subpath", as in the reference (#29254); several subpaths keep "Fill Path" (not measured).
-fn title(command: &str, subpaths: Option<&[usize]>) -> &'static str {
+/// `stroke_subpath` names Stroke Path's dialog for one subpath.
+fn title(command: &str, subpaths: Option<&[usize]>, stroke_subpath: bool) -> &'static str {
     match command {
         "edit.defineCustomShape" => "Shape Name",
         "path.toSelection" => "Make Selection",
         "path.fill" if subpaths.is_some_and(|s| s.len() == 1) => "Fill Subpath",
         "path.fill" => "Fill Path",
+        "path.stroke" if stroke_subpath => "Stroke Subpath",
         "path.stroke" => "Stroke Path",
         "path.clippingPath.set" => "Clipping Path",
         "path.transform" => "Transform Path",
@@ -438,7 +465,7 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
 
 /// Each of the dialog's four operations is the History step Selection Change (#12917, #29288). Only a
 /// step this run added is renamed: `revision` is from before it.
-fn name_make_selection_step(app: &mut PhotocraftApp, revision: Option<u64>) {
+pub(crate) fn name_make_selection_step(app: &mut PhotocraftApp, revision: Option<u64>) {
     if let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision) {
         st.history.set_current_label("Selection Change");
     }
@@ -470,3 +497,7 @@ mod define_custom_shape_alert_tests;
 #[cfg(test)]
 #[path = "fill_path_title_tests.rs"]
 mod fill_path_title_tests;
+
+#[cfg(test)]
+#[path = "stroke_subpath_title_tests.rs"]
+mod stroke_subpath_title_tests;

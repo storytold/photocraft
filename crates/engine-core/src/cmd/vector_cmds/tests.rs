@@ -5,6 +5,9 @@ use super::*;
 #[path = "combine_shapes_hidden_top_layer_tests.rs"]
 mod combine_shapes_hidden_top_layer_tests;
 
+#[path = "make_selection_hard_edge_tests.rs"]
+mod make_selection_hard_edge_tests;
+
 /// Rejected strokes roll back earlier geometry edits without adding history.
 #[test]
 fn stroke_validation_rejects_hostile_values_without_editing_history() {
@@ -653,7 +656,7 @@ fn open_pen_paths_make_the_same_selection_as_closed_paths() {
     for mode in ["replace", "add", "subtract", "intersect"] {
         s.execute("select.rect", json!({"x": 30, "y": 30, "width": 34, "height": 25})).unwrap();
         s.execute("path.set", json!({"path": {"subpaths": [{"closed": false, "knots": knots}]}})).unwrap();
-        s.execute("path.toSelection", json!({"mode": mode, "antiAlias": false})).unwrap();
+        s.execute("path.toSelection", json!({"mode": mode, "antiAlias": false, "feather": 0})).unwrap();
         let mask = selection_mask(&s);
         let at = |x: usize, y: usize| mask[y * 80 + x];
         assert_eq!(at(20, 20), if matches!(mode, "replace" | "add") { 1.0 } else { 0.0 }, "{mode}: path-only");
@@ -898,6 +901,63 @@ fn transform_work_saved_and_shape_paths() {
     s.execute("path.transform", json!({"name":"layer","layer":id,"matrix":[1,0,0,1,5,0]})).unwrap();
     assert_eq!(shape(&s, id).path.subpaths[0].knots[0].anchor.x, 15.0);
     assert!(shape(&s, id).cache.is_some());
+}
+
+/// #34025: a path far from the origin scaled up about its centre needs a shift beyond 1000000, which stays valid; a
+/// shift outside f32's range, or not a number, is refused and changes nothing.
+#[test]
+fn transform_translation_reaches_beyond_a_million() {
+    let mut s = session(100, 100, 8);
+    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[0, 0], [100000, 0], [100000, 10]]}]}})).unwrap();
+    s.execute("path.transform", json!({"scaleX": 22, "translateX": 1_050_000, "anchors": [[0, 0], [0, 1], [0, 2]], "stepName": "Transform Path"})).unwrap();
+    // The centre (50000) is the pivot: 50000 + 22 * (x - 50000) + 1050000 sends 0 to 0 and 100000 to 2200000.
+    let xs: Vec<f64> = doc(&s).work_path.as_ref().unwrap().subpaths[0].knots.iter().map(|k| k.anchor.x).collect();
+    assert_eq!(xs, [0.0, 2_200_000.0, 2_200_000.0]);
+    let steps = s.active().unwrap().history.past_len();
+    for bad in [json!(1e39), json!("far"), json!(null)] {
+        assert!(s.execute("path.transform", json!({"translateX": bad})).is_err());
+    }
+    assert!(s.execute("path.transform", json!({"scaleX": 1e7})).is_err(), "the scale keeps its limit");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
+/// #34025: a shift whose result leaves f32's range is refused for the whole path and for anchors alike, and leaves the
+/// path and History as they were; one whose result stays in range is kept. A layer's shape keeps the limit of 1000000.
+#[test]
+fn transform_refuses_a_result_outside_the_path_range() {
+    let mut s = session(100, 100, 8);
+    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[3e38, 0], [3e38, 10]]}]}})).unwrap();
+    let before = doc(&s).work_path.clone();
+    let steps = s.active().unwrap().history.past_len();
+    assert!(s.execute("path.transform", json!({"translateX": 3e38})).is_err());
+    assert!(s.execute("path.transform", json!({"translateX": 3e38, "anchors": [[0, 0], [0, 1]]})).is_err());
+    assert_eq!(doc(&s).work_path, before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    s.execute("path.transform", json!({"translateX": -3e38})).unwrap();
+    assert_eq!(doc(&s).work_path.as_ref().unwrap().subpaths[0].knots[0].anchor.x, 0.0);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    let id = s.execute("shape.create", json!({"kind":"rect","rect":[10,10,20,20]})).unwrap()["layer"].as_u64().unwrap();
+    assert!(s.execute("path.transform", json!({"name":"layer","layer":id,"translateX":2_000_000})).is_err());
+}
+
+/// A work path with more subpaths than `path.set` takes (a traced selection, a type layer's outline) can still be moved:
+/// only the coordinates of the result are checked.
+#[test]
+fn transform_moves_a_work_path_with_more_subpaths_than_path_set_takes() {
+    let mut s = session(100, 100, 8);
+    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[0, 0], [1, 1]]}]}})).unwrap();
+    s.edit("Seed", |d, _| {
+        let path = d.work_path.as_mut().unwrap();
+        let one = path.subpaths[0].clone();
+        path.subpaths.resize(4100, one);
+        Ok(())
+    })
+    .unwrap();
+    assert!(vector::flatten::validate_path(doc(&s).work_path.as_ref().unwrap()).is_err(), "path.set would refuse it");
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("path.transform", json!({"translateX": 5, "angle": 90})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    assert_eq!(doc(&s).work_path.as_ref().unwrap().subpaths.len(), 4100);
 }
 
 /// Distort / Perspective and Warp of a path (#3027): the anchors land on the quad's corners, one
@@ -1691,6 +1751,97 @@ fn arrowhead_dimensions_take_the_field_ranges() {
     assert!(matches!(sh.live, Some(LiveShape::ArrowLine { weight, .. }) if weight == 0.0), "{:?}", sh.live);
 }
 
+/// #33981: a line resized by a handle takes its linked masks along, as the shape tools' box does, and leaves an unlinked
+/// one. A locked position refuses the resize whatever its step is called.
+#[test]
+fn a_line_resize_moves_its_linked_masks_and_respects_the_position_lock() {
+    for linked in [true, false] {
+        let mut s = session(160, 120, 8);
+        s.execute("shape.create", json!({"kind": "line", "from": [20, 50], "to": [120, 50], "weight": 20})).unwrap();
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.edit("masks", |doc, active| {
+            let l = doc.layer_mut(active.unwrap()).unwrap();
+            let m = l.mask.as_mut().unwrap();
+            // Hides the line's lower half, from its axis to its lower side.
+            m.surface.fill_rect(photocraft_geom::Rect::new(20, 50, 120, 60), &[0.0]);
+            m.linked = linked;
+            let path = match &l.content {
+                LayerContent::Shape(sh) => sh.path.clone(),
+                _ => panic!("a shape layer"),
+            };
+            l.vector_mask = Some(photocraft_doc::VectorMask { path, enabled: true, linked, density: 1.0, feather: 0.0 });
+            Ok(())
+        })
+        .unwrap();
+        // The upper side stays at 40, the lower one goes from 60 to 80, and the axis from 50 to 60.
+        s.execute("shape.edit", json!({"scaleThickness": {"factor": 2.0, "keep": "left"}})).unwrap();
+        let st = s.active().unwrap();
+        let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        let shown = |y| l.mask.as_ref().unwrap().surface.sample_channel(70, y, 0) > 0.5;
+        assert_eq!((shown(55), shown(75)), if linked { (true, false) } else { (false, true) }, "linked: {linked}");
+        let (_, top, _, bottom) = l.vector_mask.as_ref().unwrap().path.control_bounds().unwrap();
+        let want = if linked { 80.0 } else { 60.0 };
+        assert!((top - 40.0).abs() < 1e-6 && (bottom - want).abs() < 1e-6, "{top} {bottom}, linked: {linked}");
+        // About its middle nothing turns over: the hidden half stays the lower one, also when the line does not change.
+        // Over its upper side it does, and the hidden half comes to lie on top.
+        for (factor, keep, visible, hidden) in [(-1.0, "middle", 55, 75), (-0.5, "middle", 55, 65), (-1.0, "left", 45, 35)] {
+            s.execute("shape.edit", json!({"scaleThickness": {"factor": factor, "keep": keep}})).unwrap();
+            let st = s.active().unwrap();
+            let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
+            let shown = |y| mask.surface.sample_channel(70, y, 0) > 0.5;
+            if linked {
+                assert_eq!((shown(visible), shown(hidden)), (true, false), "{factor} {keep}");
+            } else {
+                assert_eq!((shown(45), shown(55), shown(65)), (true, false, true), "{factor} {keep}, unlinked");
+            }
+        }
+
+        // Along a slanted line too, and over to its other side: the mask still outlines the line.
+        s.execute("shape.edit", json!({"from": [30, 40], "to": [110, 80]})).unwrap();
+        let line_and_mask = |s: &Session| {
+            let st = s.active().unwrap();
+            let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
+            let LayerContent::Shape(sh) = &l.content else { panic!("a shape layer") };
+            (sh.path.clone(), l.vector_mask.as_ref().unwrap().path.clone())
+        };
+        s.edit("mask", |doc, active| {
+            let l = doc.layer_mut(active.unwrap()).unwrap();
+            let LayerContent::Shape(sh) = &l.content else { panic!("a shape layer") };
+            l.vector_mask.as_mut().unwrap().path = sh.path.clone();
+            Ok(())
+        })
+        .unwrap();
+        for resize in [
+            json!({"scaleThickness": {"factor": -0.5, "keep": "right"}}),
+            json!({"scaleLength": {"factor": 0.5, "keep": "to"}}),
+            json!({"scaleThickness": {"factor": 3.0, "keep": "left"}}),
+        ] {
+            let kept = line_and_mask(&s).1;
+            s.execute("shape.edit", resize.clone()).unwrap();
+            let (line, mask) = line_and_mask(&s);
+            let bounds = |p: &photocraft_doc::vector::Path| p.control_bounds().unwrap();
+            let (a, b) = (bounds(if linked { &line } else { &kept }), bounds(&mask));
+            let off = [a.0 - b.0, a.1 - b.1, a.2 - b.2, a.3 - b.3];
+            assert!(off.iter().all(|d| d.abs() < 1e-6), "{resize}, linked: {linked}: {off:?}");
+        }
+
+        s.edit("lock", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().locks.position = true;
+            Ok(())
+        })
+        .unwrap();
+        let before = line_and_mask(&s);
+        for (scale, keep) in [("scaleThickness", "left"), ("scaleLength", "from")] {
+            for step in [json!(null), json!("Transform Path")] {
+                let mut resize = json!({"stepName": step});
+                resize[scale] = json!({"factor": 2.0, "keep": keep});
+                assert!(s.execute("shape.edit", resize).is_err(), "the position is locked, {scale}, step {step}");
+            }
+        }
+        assert_eq!(line_and_mask(&s), before);
+    }
+}
+
 /// #33235: what a line end's drag commits ("Transform Path" with `scaleLength`): the line it runs on gets longer along
 /// its own direction, so a recorded drag keeps another line's place. The arrowhead length scales past 50,000 px, and a
 /// disabled arrowhead's sizes under 0.1 px stay as they are. Explicit lengths are held to the range.
@@ -1713,9 +1864,9 @@ fn a_line_end_drag_commits_the_scaled_arrowhead_sizes() {
         .execute("shape.create", json!({"kind": "line", "from": [10, 20], "to": [110, 20], "arrowEnd": true, "arrowWidth": 20, "arrowLength": 50_000}))
         .unwrap();
     let id = created["layer"].as_u64().unwrap();
-    for (length, step) in [(100_000.0, json!(null)), (100_000.0, json!("Transform Path")), (0.099_999_9, json!("Transform Path"))] {
+    for (length, step) in [(100_000.0, json!(null)), (0.099_999_9, json!(null)), (100.0, json!("Transform Path"))] {
         let explicit = json!({"layer": id, "from": [10, 20], "to": [210, 20], "arrowLength": length, "stepName": step});
-        assert!(s.execute("shape.edit", explicit).is_err(), "an explicit length stays within the range: {length}");
+        assert!(s.execute("shape.edit", explicit).is_err(), "an explicit length stays within the range and is no Transform Path: {length}");
     }
     // The drag as recorded has no `layer`: it runs on the active line.
     let drag = json!({"scaleLength": {"factor": 2.0, "keep": "from"}, "stepName": "Transform Path"});
@@ -1736,6 +1887,12 @@ fn a_line_end_drag_commits_the_scaled_arrowhead_sizes() {
         json!({"scaleLength": {"factor": 2.0, "keep": "start"}}),
         json!({"scaleLength": {"factor": 1e308, "keep": "from"}}),
         json!({"scaleLength": {"factor": 2.0, "keep": "from"}, "to": [1, 1]}),
+        json!({"scaleLength": {"factor": 2.0, "keep": "from"}, "move": [5, 0]}),
+        json!({"scaleThickness": {"factor": 0.0, "keep": "left"}}),
+        json!({"scaleThickness": {"factor": 2.0, "keep": "from"}}),
+        json!({"scaleThickness": {"factor": 1e308, "keep": "left"}}),
+        json!({"scaleThickness": {"factor": 2.0, "keep": "left"}, "transform": [1, 0, 0, 1, 5, 0]}),
+        json!({"scaleThickness": {"factor": 2.0, "keep": "left"}, "scaleLength": {"factor": 2.0, "keep": "from"}}),
     ] {
         let before = live(&s, other);
         assert!(s.execute("shape.edit", bad.clone()).is_err(), "{bad}");
@@ -1909,4 +2066,37 @@ fn path_delete_named_layer_without_a_layer_key_is_a_saved_path() {
     assert!(doc(&s).paths.iter().any(|p| p.name == "layer"));
     s.execute("path.delete", json!({"name": "layer"})).unwrap();
     assert!(doc(&s).paths.iter().all(|p| p.name != "layer"));
+}
+
+/// #33468: with several layers selected a new shape goes above the topmost of them, whichever is
+/// active, at the root and inside a group; with one selected it goes directly above that one.
+#[test]
+fn a_new_shape_goes_above_the_topmost_selected_layer() {
+    fn draw(s: &mut Session, name: &str) -> u64 {
+        s.execute("shape.create", json!({"name": name, "rect": [20, 20, 30, 30]})).unwrap()["layer"].as_u64().unwrap()
+    }
+    for grouped in [false, true] {
+        for selected in [&["Low", "High"][..], &["High", "Low"], &["Low"]] {
+            let mut s = session(100, 80, 8);
+            for name in ["Low", "High", "Top"] {
+                draw(&mut s, name);
+            }
+            if grouped {
+                s.execute("layer.select", json!({"name": "Low"})).unwrap();
+                s.execute("layer.select", json!({"name": "High", "mode": "add"})).unwrap();
+                s.execute("layer.select", json!({"name": "Top", "mode": "add"})).unwrap();
+                s.execute("layer.groupLayers", json!({})).unwrap();
+            }
+            for (i, name) in selected.iter().enumerate() {
+                s.execute("layer.select", json!({"name": name, "mode": if i == 0 { "replace" } else { "add" }})).unwrap();
+            }
+            let new = LayerId(draw(&mut s, "New"));
+            let st = s.active().unwrap();
+            assert_eq!(st.selected_layers(), &[new]);
+            let siblings = if grouped { st.doc.layers.iter().find_map(|l| l.children()).unwrap() } else { &st.doc.layers };
+            let below = siblings.iter().position(|l| l.id == new).and_then(|i| siblings.get(i.checked_sub(1)?)).unwrap();
+            let expected = if selected.len() > 1 { "High" } else { "Low" };
+            assert_eq!(below.name, expected, "grouped {grouped}, selected {selected:?}");
+        }
+    }
 }

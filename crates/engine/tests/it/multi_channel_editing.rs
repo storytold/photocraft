@@ -1073,9 +1073,10 @@ fn named_layers_resolve_identically_for_painting_and_component_restoration() {
         ("path.fill", json!({"color":"#ffffff"})),
         ("path.stroke", json!({"size":9,"color":"#ffffff"})),
     ] {
-        // A 32-bit document refuses the Background Eraser (#11912) and Shadows/Highlights (#26564):
-        // they are checked at 16 bits.
-        let mut s = setup("rgb", if matches!(command, "paint.backgroundEraser" | "image.adjustments.shadowsHighlights") { 16 } else { 32 });
+        // A 32-bit document refuses the Background Eraser (#11912), Shadows/Highlights (#26564) and Lens Correction
+        // (#30206): they are checked at 16 bits.
+        let refused_at_32 = matches!(command, "paint.backgroundEraser" | "image.adjustments.shadowsHighlights" | "filter.lensCorrection");
+        let mut s = setup("rgb", if refused_at_32 { 16 } else { 32 });
         let id = s.active().unwrap().active_layer.unwrap();
         let name = s.active().unwrap().doc.layer(id).unwrap().name.clone();
         let before = surface(&s);
@@ -1304,13 +1305,24 @@ fn geometric_filters_on_colour_sets_preserve_background_identity_and_linked_mask
 }
 
 #[test]
+fn vibrance_refuses_lab_even_on_a_channel_subset() {
+    for indices in [vec![0], vec![0, 2]] {
+        let mut s = setup("lab", 32);
+        s.execute("channel.target", json!({"colors":indices})).unwrap();
+        let before = surface(&s);
+        assert!(s.execute("image.adjustments.vibrance", json!({"vibrance":40})).is_err());
+        assert!(surface(&s) == before);
+    }
+}
+
+#[test]
 fn colour_adjustments_keep_the_original_cross_component_inputs() {
     // One mode and depth per command; Color Balance runs twice so RGB also sees a second depth. Both
     // index sets run in every case.
     let cases = [
         ("rgb", 8, "image.adjustments.channelMixer", json!({"red":[0,100,0,0]})),
         ("cmyk", 16, "image.adjustments.hueSaturation", json!({"saturation":-30})),
-        ("lab", 32, "image.adjustments.vibrance", json!({"vibrance":40})),
+        ("rgb", 16, "image.adjustments.vibrance", json!({"vibrance":40})),
         ("cmyk", 32, "image.adjustments.colorBalance", json!({"midtones":[20,-10,30]})),
         ("lab", 8, "image.adjustments.photoFilter", json!({"color":"#ff0000","density":70})),
         ("rgb", 16, "image.adjustments.colorBalance", json!({"midtones":[20,-10,30]})),
@@ -1555,6 +1567,7 @@ fn copy_and_cut_resolve_the_same_layer_for_composite_and_colour_targets() {
         s.execute("edit.fill", json!({"color":"#00ff80"})).unwrap();
         let active_before = surface(&s);
         s.execute("tools.setColors", json!({"background":"#000000"})).unwrap();
+        s.execute("select.all", json!({})).unwrap();
         if !indices.is_empty() {
             s.execute("channel.target", json!({"colors":indices})).unwrap();
         }
@@ -1741,6 +1754,9 @@ fn stroke_materializes_an_implicit_filter_mask_without_a_selection() {
             s.execute("select.all", json!({})).unwrap();
         }
         s.execute("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap();
+        if !stored {
+            s.execute("layer.smartFilter.deleteFilterMask", json!({})).unwrap();
+        }
         if s.active().unwrap().doc.selection.is_some() {
             s.execute("select.deselect", json!({})).unwrap();
         }
