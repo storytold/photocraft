@@ -167,3 +167,48 @@ fn waiting_strokes_hold_the_history() {
     assert_eq!(state(&app), held, "a row click leaves the history and the strokes");
     assert!(app.session.active().unwrap().history.can_redo(), "Redo was there to run");
 }
+
+/// Deleting the selected snapshot returns the document to the snapshot above it (#30344), so waiting strokes hold it as
+/// they hold a click on that snapshot: the panel's trash, a drag onto the trash, the panel menu's Delete and the control
+/// channel's `engine.execute`. Deleting a snapshot that isn't selected moves nothing and still runs.
+#[test]
+fn waiting_strokes_hold_deleting_the_selected_snapshot() {
+    use craft::ui::patterns::panels::{HistoryEvent, HistoryKey};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("history.newSnapshot", json!({})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("history.newSnapshot", json!({})).unwrap();
+    let snapshots = |app: &PhotocraftApp| app.session.active().unwrap().snapshots().iter().map(|snap| snap.id).collect::<Vec<_>>();
+    let ids = snapshots(&app);
+    let (above, selected) = (ids[ids.len() - 2], ids[ids.len() - 1]);
+    crate::panels::history::apply(&mut app, HistoryEvent::Select(HistoryKey::Snapshot(selected)));
+    assert_eq!(crate::panels::selected_snapshot(&app), Some(selected));
+    wait_two_strokes(&mut app);
+    assert_eq!(crate::panels::selected_snapshot(&app), Some(selected), "still selected");
+    let held = state(&app);
+    let current = app.session.active().unwrap().history.current_id();
+    let delete_on = |app: &PhotocraftApp| {
+        crate::panels::history_menu_ui::command_states(app)
+            .iter()
+            .find(|(command, _)| command.id == "history.deleteState")
+            .is_some_and(|(_, state)| *state == craft::ui::runtime::commands::CommandState::new().enabled(true))
+    };
+    assert!(!delete_on(&app), "the panel menu's Delete is grey");
+    crate::panels::history::apply(&mut app, HistoryEvent::Delete(None));
+    crate::panels::history::apply(&mut app, HistoryEvent::Delete(Some(HistoryKey::Snapshot(selected))));
+    // The control channel's `engine.execute` holds it too.
+    let ctx = app.ctx().clone();
+    let request =
+        crate::control::ControlRequest::new("engine.execute", json!({"command": "history.deleteSnapshot", "params": {"snapshot": selected, "selected": true}}));
+    let crate::control::Reply::Done(refused) = crate::control::handle(&mut app, &ctx, &request.0) else { panic!("expected an immediate reply") };
+    assert_eq!((refused["ok"].clone(), refused["errorCode"].clone()), (json!(false), json!("command_disabled")), "{refused}");
+    assert_eq!(snapshots(&app), ids, "the selected snapshot stays");
+    assert_eq!(state(&app), held, "the history and the strokes stay");
+    assert_eq!(app.session.active().unwrap().history.current_id(), current, "the document stays at its state");
+    // The snapshot above isn't selected: deleting it moves nothing, so it runs while the strokes wait.
+    crate::panels::history::apply(&mut app, HistoryEvent::Delete(Some(HistoryKey::Snapshot(above))));
+    assert!(!snapshots(&app).contains(&above), "the other snapshot is deleted");
+    assert_eq!(state(&app), held);
+}
