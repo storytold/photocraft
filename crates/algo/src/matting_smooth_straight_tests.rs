@@ -359,6 +359,47 @@ fn rounding_does_not_depend_on_where_the_blocks_start() {
     }
 }
 
+/// The two branches of a wedge whose apex touches a speck diagonally are cut apart at the apex. They are still the two
+/// branches of one apex when the blocks cut the wedge, so another shape far away cannot change how the apex is rounded.
+#[test]
+fn a_diagonal_contact_does_not_make_rounding_depend_on_where_the_blocks_start() {
+    let (w, h) = (512, 220);
+    let mask = |inside: &dyn Fn(i32, i32) -> bool| -> Vec<f32> { (0..w * h).map(|i| f32::from(inside((i % w) as i32, (i / w) as i32))).collect() };
+    let wedge = |x: i32, y: i32| (x - 256).abs() <= y - 80 && y < 180 || (x, y) == (257, 79);
+    let alone = mask(&wedge);
+    let with_speck = mask(&|x, y| wedge(x, y) || (x, y) == (0, 200));
+    for amount in [50.0, 100.0] {
+        let whole: Vec<u8> = refine_buffer(None, &alone, w, h, &smooth(amount)).iter().map(|v| (v * 255.0).round() as u8).collect();
+        let (a, b) = (in_blocks(&alone, (w, h), amount), in_blocks(&with_speck, (w, h), amount));
+        for y in 60..150 {
+            for x in 150..362 {
+                let i = y * w + x;
+                assert!(a[i].abs_diff(whole[i]) <= 1, "Smooth {amount}, ({x}, {y}): blocks {}, whole {}", a[i], whole[i]);
+                assert!(b[i].abs_diff(whole[i]) <= 1, "Smooth {amount}, ({x}, {y}), with a far speck: blocks {}, whole {}", b[i], whole[i]);
+            }
+        }
+    }
+}
+
+/// A speck of one pixel at the border of the canvas, close to where a tilted edge meets it, is not the other branch of a tip:
+/// the edge goes on across the border, as it does without the speck.
+#[test]
+fn a_speck_at_the_border_does_not_make_an_edge_a_corner() {
+    for inverted in [false, true] {
+        let edge = |x: i32, y: i32| (x >= 110 + y) != inverted;
+        for gap in [3, 4, 6] {
+            let speck = |x: i32, y: i32| (x, y) == (110 - gap, 0);
+            let alone = hard(edge);
+            let mask = hard(|x, y| edge(x, y) != speck(x, y));
+            let near_edge = |x: i32, y: i32| y < 60 && (x - y - 110).abs() <= 1;
+            for amount in [25.0, 50.0, 100.0] {
+                let (new, old) = (new_and_old(&mask, amount).0, new_and_old(&alone, amount).0);
+                assert!(difference(&new, &old, near_edge) < 1e-3, "speck {gap} px away, inverted {inverted}, Smooth {amount}");
+            }
+        }
+    }
+}
+
 #[test]
 fn inactive_smooth_leaves_the_read_and_output_bounds_alone() {
     for base in [RefineParams::default(), RefineParams { radius: 4.0, ..Default::default() }] {

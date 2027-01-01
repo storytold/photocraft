@@ -88,7 +88,8 @@ const DEEP_SHARE: (f32, f32) = (0.5, 0.75);
 const NEAR_SOFT: usize = 26;
 /// The corner path follows the nearest outline for up to this many four-neighbour steps.
 const BESIDE: usize = 13;
-/// Two ends of outlines this close along a side of the buffer (px) are the tip of one shape, whichever outlines they belong to.
+/// Two ends of outlines this close along a side of the buffer (px) are the tip of one shape, whichever outlines they belong to,
+/// as long as both outlines are long enough to be straight: a speck beside an edge is no other branch of a tip.
 const TIP: isize = 4;
 /// An outline can continue across a buffer side this many steps from its endpoint. The halo exceeds this reach plus
 /// [`BESIDE`], so a tile boundary cannot supply continuation evidence to an output pixel.
@@ -464,7 +465,7 @@ struct Edge {
     /// The nearby buffer sides reached at each end of the outline.
     border_ends: [u8; 2],
     /// Which outline is nearest, or None when different outlines are equally close, unless they end at a common side of the
-    /// buffer (see [`Edge::join`]).
+    /// buffer (see [`Edge::join`]). Outlines that a diagonal contact cuts apart around one pixel count as one (see [`Shapes`]).
     outline: Option<usize>,
 }
 
@@ -490,16 +491,91 @@ impl Edge {
     }
 }
 
+/// Which outlines of a mask are one, and which of them are long enough to be straight.
+struct Shapes {
+    /// The first outline each outline is one with, by the order the outlines are walked in.
+    first: Vec<usize>,
+    /// The steps of each outline together with those it is one with, by the first of them.
+    steps: Vec<usize>,
+    /// Where the long outlines end at the sides of the buffer.
+    ends: Ends,
+}
+
+impl Shapes {
+    /// A first walk over the outlines of `m`. Where an outline stops at a diagonal contact, it goes on around the same pixel
+    /// with another. They are the two branches of one apex there, as they are when nothing cuts them in two, and whether a
+    /// block of the canvas cuts the outline further away does not change that.
+    fn new(m: &[f32], w: usize, h: usize) -> Self {
+        let (mut first, mut own_steps): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+        let (mut resumes, mut saddles, mut open) = (std::collections::HashMap::new(), Vec::new(), Vec::new());
+        walk_outlines(m, w, h, |outline| {
+            let id = first.len();
+            first.push(id);
+            own_steps.push(outline.steps.len());
+            if outline.resumes {
+                resumes.insert((outline.steps[0].selected, outline.steps[0].direction), id);
+            }
+            if let Some(next) = outline.saddle {
+                saddles.push((id, next));
+            }
+            if let Some(ends) = outline.ends(w, h) {
+                open.push((id, ends));
+            }
+        });
+        let find = |first: &mut Vec<usize>, mut id: usize| {
+            while first[id] != id {
+                first[id] = first[first[id]];
+                id = first[id];
+            }
+            id
+        };
+        for (id, next) in saddles {
+            if let Some(&other) = resumes.get(&(next.selected, next.direction)) {
+                let (a, b) = (find(&mut first, id), find(&mut first, other));
+                first[a.max(b)] = a.min(b);
+            }
+        }
+        let mut steps = vec![0; first.len()];
+        for (id, own) in own_steps.into_iter().enumerate() {
+            let root = find(&mut first, id);
+            first[id] = root;
+            steps[root] += own;
+        }
+        let mut shapes = Self { first, steps, ends: Ends::new(w, h) };
+        let long: Vec<_> = open.into_iter().filter(|(id, _)| shapes.long(*id)).collect();
+        for (_, ends) in long {
+            for (corner, sides) in ends {
+                shapes.ends.add(corner, sides);
+            }
+        }
+        shapes
+    }
+    /// The first outline that outline `id` is one with.
+    fn of(&self, id: usize) -> usize {
+        self.first[id]
+    }
+    /// Whether the outlines that outline `id` is one with can be straight: they have enough steps for a straight piece.
+    fn long(&self, id: usize) -> bool {
+        self.steps[self.first[id]] >= STRAIGHT_RUN as usize
+    }
+}
+
 /// The [`Edge`] of every pixel of the hard mask `m` up to [`BESIDE`] pixels from its outline, each from the outline it is
 /// nearest to: a small shape next to a straight edge so keeps its own.
 fn beside_straight_edges(m: &[f32], w: usize, h: usize) -> Option<Vec<Edge>> {
+    let shapes = Shapes::new(m, w, h);
     let mut edges = vec![Edge::default(); w * h];
     let mut ring = vec![usize::MAX; w * h];
     let mut last = Vec::new();
     let mut id = 0;
     walk_outlines(m, w, h, |outline| {
         let straight = outline.straightness(m, w, h);
-        let [(first_border, first_tip), (last_border, last_tip)] = outline.borders(m, w, h);
+        let long = shapes.long(id);
+        let [(first_border, first_tip), (last_border, last_tip)] = match outline.ends(w, h) {
+            Some(ends) if long => ends.map(|(corner, sides)| (sides, shapes.ends.tip_at(corner, sides))),
+            _ => [(0, false); 2],
+        };
+        let shape = shapes.of(id);
         for (k, step) in outline.steps.iter().enumerate() {
             let straight = straight.get(k).copied().unwrap_or(0.0);
             let (near_first, near_last) = (k < TO_BORDER, outline.steps.len() - 1 - k < TO_BORDER);
@@ -511,7 +587,7 @@ fn beside_straight_edges(m: &[f32], w: usize, h: usize) -> Option<Vec<Edge>> {
             if near_last && last_tip {
                 border_ends[0] |= last_border;
             }
-            let edge = Edge { straight, border_ends, outline: Some(id) };
+            let edge = Edge { straight, border_ends, outline: Some(shape) };
             for side in [step.selected, step.other(w)] {
                 if ring[side] == 0 {
                     edges[side].join(edge);
@@ -588,25 +664,44 @@ impl Step {
     }
 }
 
-/// Whether the mask changes at the pixel corner `(x, y)` on the buffer `side` and again within [`TIP`] pixels along it.
-fn tip_at_border(m: &[f32], w: usize, h: usize, (x, y): (isize, isize), side: u8) -> bool {
-    // The first pixel along the side, the distance between neighbours along it, their number, and the corner's place.
-    let (base, stride, len, at) = match side {
-        0b0001 => (0, w, h, y),
-        0b0010 => (w - 1, w, h, y),
-        0b0100 => (0, 1, w, x),
-        0b1000 => ((h - 1) * w, 1, w, x),
-        _ => return false,
-    };
-    let selected = |k: isize| m[base + k as usize * stride] >= 0.5;
-    let changes = |k: isize| (1..len as isize).contains(&k) && selected(k - 1) != selected(k);
-    (1..=TIP).any(|d| changes(at + d) || changes(at - d))
+/// The pixel corners on each side of the buffer (left, right, top, bottom) where an outline that can be straight ends. A
+/// shorter one, such as a speck, is no other branch of a tip.
+struct Ends([Vec<bool>; 4]);
+
+impl Ends {
+    fn new(w: usize, h: usize) -> Self {
+        Self([vec![false; h + 1], vec![false; h + 1], vec![false; w + 1], vec![false; w + 1]])
+    }
+    /// The index of the side and the place of the pixel corner `(x, y)` along it.
+    fn place((x, y): (isize, isize), side: u8) -> Option<(usize, usize)> {
+        let along = match side {
+            0b0001 | 0b0010 => y,
+            0b0100 | 0b1000 => x,
+            _ => return None,
+        };
+        Some((side.trailing_zeros() as usize, usize::try_from(along).ok()?))
+    }
+    fn add(&mut self, corner: (isize, isize), side: u8) {
+        if let Some(end) = Self::place(corner, side).and_then(|(side, along)| self.0[side].get_mut(along)) {
+            *end = true;
+        }
+    }
+    /// Whether an outline ends at the pixel corner `(x, y)` on the buffer `side` and another one within [`TIP`] pixels along it.
+    fn tip_at(&self, corner: (isize, isize), side: u8) -> bool {
+        let Some((index, at)) = Self::place(corner, side) else { return false };
+        let ends = |along: Option<usize>| along.and_then(|along| self.0[index].get(along)).copied().unwrap_or(false);
+        (1..=TIP as usize).any(|d| ends(at.checked_add(d)) || ends(at.checked_sub(d)))
+    }
 }
 
 /// A connected outline of the hard mask, split at diagonal contacts and at the buffer border.
 struct Outline {
     steps: Vec<Step>,
     closed: bool,
+    /// Where the outline stops at a diagonal contact, the step that goes on around the same pixel. It starts another outline.
+    saddle: Option<Step>,
+    /// Whether the outline starts where another one stopped at a diagonal contact.
+    resumes: bool,
 }
 
 /// The outlines of the hard mask `m`. The border of the buffer is none: the mask goes on there.
@@ -622,6 +717,8 @@ fn walk_outlines(m: &[f32], w: usize, h: usize, mut visit: impl FnMut(&Outline))
     };
     // Stop at a saddle where two boundaries touch diagonally. This separates them for both
     // mask polarities, so tracing a hole cannot connect outlines that tracing a shape separates.
+    // The step that goes on around the same pixel where `after` stops at a saddle.
+    let turn = |step: Step| Step { direction: (step.direction + 1) % 4, ..step };
     let after = |step: Step| {
         let ((x, y), (dx, dy)) = (((step.selected % w) as isize, (step.selected / w) as isize), step.delta());
         let ahead = on(x + dx, y + dy)?;
@@ -629,7 +726,7 @@ fn walk_outlines(m: &[f32], w: usize, h: usize, mut visit: impl FnMut(&Outline))
         let (lx, ly) = (x + dx + dy, y + dy - dx);
         let ahead_left = on(lx, ly) == Some(true);
         if !ahead {
-            return (!ahead_left).then_some(Step { direction: (step.direction + 1) % 4, ..step });
+            return (!ahead_left).then_some(turn(step));
         }
         let at = |x: isize, y: isize| y as usize * w + x as usize;
         Some(if ahead_left {
@@ -639,10 +736,12 @@ fn walk_outlines(m: &[f32], w: usize, h: usize, mut visit: impl FnMut(&Outline))
         })
     };
     let mut walked = vec![0u8; w * h];
-    let mut outline = Outline { steps: Vec::new(), closed: false };
-    let mut walk = |first: Step| {
+    let mut outline = Outline { steps: Vec::new(), closed: false, saddle: None, resumes: false };
+    let mut walk = |first: Step, resumes: bool| {
         outline.steps.clear();
+        outline.resumes = resumes;
         outline.closed = false;
+        outline.saddle = None;
         let mut step = Some(first);
         while let Some(at) = step {
             let bit = 1u8 << at.direction;
@@ -653,6 +752,11 @@ fn walk_outlines(m: &[f32], w: usize, h: usize, mut visit: impl FnMut(&Outline))
             walked[at.selected] |= bit;
             outline.steps.push(at);
             step = after(at);
+            if step.is_none() {
+                // At a saddle the pixel ahead is not selected and the one ahead on the left is.
+                let ((x, y), (dx, dy)) = (((at.selected % w) as isize, (at.selected / w) as isize), at.delta());
+                outline.saddle = (on(x + dx, y + dy) == Some(false) && on(x + dx + dy, y + dy - dx) == Some(true)).then(|| turn(at));
+            }
         }
         if !outline.steps.is_empty() {
             visit(&outline);
@@ -669,31 +773,31 @@ fn walk_outlines(m: &[f32], w: usize, h: usize, mut visit: impl FnMut(&Outline))
             let ((x, y), (dx, dy)) = (((i % w) as isize, (i / w) as isize), step.delta());
             let behind = on(x - dx, y - dy);
             let behind_left = on(x - dx + dy, y - dy - dx);
-            if behind.is_none() || (behind == Some(false) && behind_left == Some(true)) {
-                walk(step);
+            let resumes = behind == Some(false) && behind_left == Some(true);
+            if behind.is_none() || resumes {
+                walk(step, resumes);
             } else {
                 remaining.push(step);
             }
         }
     }
     for step in remaining {
-        walk(step);
+        walk(step, false);
     }
 }
 
 impl Outline {
-    /// The buffer sides at each end of the outline, and whether the end is the tip of a shape there: the mask changes again
-    /// within [`TIP`] pixels along that side.
-    fn borders(&self, m: &[f32], w: usize, h: usize) -> [(u8, bool); 2] {
+    /// The pixel corners at the two ends of an open outline and the buffer sides they lie on.
+    fn ends(&self, w: usize, h: usize) -> Option<[((isize, isize), u8); 2]> {
         if self.closed {
-            return [(0, false); 2];
+            return None;
         }
-        let border = |x, y| outside(x - 1, y - 1, w, h) | outside(x, y, w, h);
-        let (x, y) = self.steps[0].start(w);
+        let border = |(x, y): (isize, isize)| outside(x - 1, y - 1, w, h) | outside(x, y, w, h);
+        let first = self.steps[0].start(w);
         let last = self.steps[self.steps.len() - 1];
         let ((end_x, end_y), (dx, dy)) = (last.start(w), last.delta());
         let end = (end_x + dx, end_y + dy);
-        [((x, y), border(x, y)), (end, border(end.0, end.1))].map(|((x, y), sides)| (sides, tip_at_border(m, w, h, (x, y), sides)))
+        Some([first, end].map(|corner| (corner, border(corner))))
     }
 
     /// How straight the outline is at each step: the best of the pieces of [`STRAIGHT_RUN`] length the step is in, for those
