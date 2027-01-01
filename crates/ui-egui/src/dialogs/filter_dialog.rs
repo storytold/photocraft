@@ -2397,6 +2397,8 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         opening.set("shape", rows::LIBRARY_SHAPE);
     }
     crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
+    // A recorded Lens Blur step's editor lists the alpha channels of the document it opened on, as the menu dialog does.
+    let target = if command == rows::LENS_BLUR && target.is_null() { json!({ LENS_BLUR_DOCUMENT: app.session.active().map(|st| st.doc.id) }) } else { target };
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), true);
     // PLAN: assumed `open_param_unsaved`, as in `open_with_spec`.
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))

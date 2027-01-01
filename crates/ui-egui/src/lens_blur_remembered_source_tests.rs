@@ -162,6 +162,21 @@ fn reset_in_the_editor_of_a_recorded_step_gives_the_steps_values_back() {
     assert_eq!(radius(h.state()), Some(4.0));
 }
 
+/// The editor of a recorded step names its alpha channel in the document it opened on: another document that becomes
+/// active is refused, as in the menu dialog.
+#[test]
+fn the_editor_of_a_recorded_step_refuses_a_channel_of_another_document() {
+    let mut app = app();
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    let id = crate::panels::actions::open_recorded_editor(&mut app, LENS_BLUR, &json!({"radius": 4})).unwrap();
+    passes(&mut app);
+    let opened = crate::dialogs::params::captured(&app, LENS_BLUR);
+    assert!(filter_dialog::validate_lens_blur_document(&app, LENS_BLUR, &opened, Some("channel")).is_ok());
+    new_document(&mut app);
+    assert!(filter_dialog::validate_lens_blur_document(&app, LENS_BLUR, &opened, Some("channel")).is_err());
+    cancel(&mut app, id);
+}
+
 /// A native file keeps its id, so the document opened from it later can have the id of one that was closed.
 #[test]
 fn a_closed_document_opened_again_starts_without_a_source() {
