@@ -67,6 +67,31 @@ fn long_streaks_run_down_to_the_right_in_dark_and_middle_tones() {
 }
 
 #[test]
+fn the_light_end_of_a_ramp_keeps_its_highlight_cut_at_the_defaults() {
+    // One level per column from 128 to 255.
+    let mut s = gray();
+    for x in 0..128 {
+        s.fill_rect(Rect::new(x, 0, x + 1, 128), &[(128 + x) as f32 / 255.0]);
+    }
+    let e = GalleryEffect::new(GalleryFilter::SmudgeStick);
+    let out = apply_tiled(&s, &FilterParams::FilterGallery { effects: vec![e] }, B, B, None, 128, Some(B)).read_region(B);
+    let (mut sum, mut n) = (0.0, 0.0);
+    for y in 8..120 {
+        // Source levels 201 to 222, where the lift cut measured in #28520 applies.
+        for x in 73..95 {
+            let own = (128 + x) as f32 / 255.0;
+            let lift = ((own - 0.787) / 0.213).clamp(0.0, 1.0);
+            let old = (own * 0.8275 + lift).min(1.0);
+            let diff = out[128 * y + x] - old;
+            assert!(diff.abs() < 0.04, "{x},{y}: {} vs {old}", out[128 * y + x]);
+            sum += diff;
+            n += 1.0;
+        }
+    }
+    assert!((sum / n).abs() < 0.02, "{}", sum / n);
+}
+
+#[test]
 fn the_colour_stored_under_transparency_does_not_darken_a_light_shapes_edge() {
     // The layer is cleared to transparent black, which must not spread into the shape.
     let mut s = Surface::new(PixelFormat::RGBA8);

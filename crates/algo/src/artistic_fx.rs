@@ -430,7 +430,8 @@ fn with_brightness(p: Px, to: f32) -> Px {
     if from > 0.0 { map(p, |v| v / from * to) } else { grey(to) }
 }
 
-/// Lifts the light tones of `p`. `before` is its brightness without Film Grain's grain or the darker tones of Smudge Stick.
+/// Lifts the light tones of `p`. `before` is its brightness without Film Grain's grain or the darker tones of Smudge Stick
+/// (for a step to darker tones, the darker tone; a gradient keeps the pixel's own).
 /// Highlight Area 0 to 20 moves the start of the lift from 201 down to 0 and the tone lifted all the way to white from 255
 /// down to 145, both measured (#28520). Intensity is how much of the lift is added.
 fn highlights(p: Px, before: f32, area: f32, intensity: f32) -> Px {
@@ -1048,7 +1049,13 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
                         m = m.min(at(x.saturating_sub(d), y.saturating_sub(d)));
                     }
                     let grain = 0.12 * streak.powi(3) * (1.0 - clamp01(m));
-                    *p = highlights(with_brightness(*p, m * 0.8275 + grain), m, area, inten);
+                    // The lift is steep, so on a gradient the few levels the tip reaches over must not
+                    // lower it: the pixel's own tone counts where the tip found almost the same, and the
+                    // spread tone where it found a real step, so a white pixel by black stays unlifted.
+                    let own = at(x, y);
+                    let same = smoothstep(24.0 / 255.0, 8.0 / 255.0, own - m);
+                    let before = m + (own - m) * same;
+                    *p = highlights(with_brightness(*p, m * 0.8275 + grain), before, area, inten);
                 }
             });
         }
