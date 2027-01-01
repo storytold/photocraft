@@ -1,6 +1,7 @@
 """selftest: the parts of rp.py without a model call, on a small repository made here. python3 -I selftest.py"""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -79,6 +80,8 @@ res = [{"id": 1, "verdict": "confirmed", "kind": "behaviour", "path": A, "line":
        {"id": 2, "verdict": "open", "kind": "test", "path": A, "line": 2, "title": "weak test", "trigger": "t"},
        {"id": 4, "verdict": "confirmed", "severity": "trivial", "kind": "words", "path": A, "line": 3, "title": "tiny", "trigger": "t"},
        {"id": 3, "verdict": "confirmed", "severity": "minor", "kind": "behaviour", "path": A, "line": 3, "title": "maybe", "trigger": "t"}]
+open_ones = [{"verdict": "open", "severity": s, "kind": k} for s, k in (("minor", "behaviour"), ("major", "test"), ("minor", "test"), ("trivial", "behaviour"))]
+check("an open finding needs an answer when it is major or changes behaviour", [rp.needs_answer(x) for x in open_ones] == [True, True, False, False])
 rv.write(o1, "result.json", json.dumps({"results": res}))
 git("add", "crates")
 git("commit", "-qm", "round one")
@@ -137,6 +140,231 @@ check("a fixed rule that stops is named", any("weak-assert" in x for x in ch.bro
 rp.RULES["weak-assert"] = rule
 rp.check(ch)
 check("no rule is named when all ran", ch.broken == [])
+git("checkout", "-qf", "-b", "texts", "main")
+COUNT, FLOOR = "docs/parity-checklist.md", "crates/ui-egui/src/menus/parity.rs"
+put("docs/scorecard.md", "**5 of 9**\n")
+put(COUNT, "**5 of 9 menu items live (55.6%).**\n")
+put(FLOOR, "pub const FLOOR: usize = 5;\nconst HEADLESS: u32 = 1;\n")
+git("add", "-A")
+git("commit", "-qm", "counts")
+git("update-ref", "refs/remotes/origin/main", "HEAD")
+put(COUNT, "**6 of 9 menu items live (66.7%).**\n")
+put(FLOOR, "pub const FLOOR: usize = 5;\nconst HEADLESS: u32 = 2;\n")
+put("crates/a/src/far.rs", "pub fn calls_far() -> u32 {\n    far()\n}\npub fn long() {\n" + "    far();\n" * 200 + "}\n")
+put("crates/a/src/aa.rs", "pub fn farther() {}\n// a comment names Widg\nstruct WidgetBox;\n")
+put("crates/a/src/loc.rs", "// fn draw is in craft-libs\npub fn flip(a: &mut u8) {\n    *a ^= 1;  // \u26a0\n}\n")
+put("scripts/long.py", "".join(f"x{i} = {i}\n" for i in range(3_000)))
+git("add", "scripts")
+
+
+def hits(name):
+    return [(x["path"], x["line"]) for x in rp.check(ch) if x["rule"] == name]
+
+
+ch, pack = prep(os.path.join(d, "o8"))
+check("a scorecard and a FLOOR left behind are named", hits("generated-counts") == [(COUNT, 0), (FLOOR, 0)])
+check("a script is in the pack whole", "+x2999 = 2999" in pack and not any("long.py" in x for x in ch.partly))
+got = rp.fetch(ch, ["readers far", "fn calls_far", "show crates/a/src/far.rs 1-3", "show crates/a/src/far.rs 2-3"])
+check("the code a change plugs into is found, exact places first", got.index("## show") < got.index("## readers far")
+      and "far.rs:2 in fn calls_far" in got and not ch.left)
+check("a search for a name does not find longer names", "lines hold it" in got and "farther" not in got)
+check("a search that falls back says so", "nowhere with the quotes" in rp.fetch(ch, ['readers "far"']) and "only inside longer names" in rp.fetch(ch, ["readers arthe"]))
+check("a name that stands only in a comment is searched inside longer names", "struct WidgetBox" in rp.fetch(ch, ["readers Widg"]))
+got = rp.fetch(ch, ["show crates/a/src/far.rs 1-20", "show crates/a/src/far.rs 10-30"])
+check("lines of overlapping ranges are shown once", all(len(re.findall(rf"(?m)^\s*{n}\b", got)) == 1 for n in (1, 9, 10, 20, 21, 30)))
+check("a shortened range says so", "(cut after line 161)" in rp.fetch(ch, ["show crates/a/src/far.rs 1-200"]))
+check("a range shown already is not printed again, and a file's end is no cut", "(shown above)" in rp.fetch(ch, ["show crates/a/src/aa.rs 1-3", "show crates/a/src/aa.rs 1-900"]) and "cut after" not in rp.fetch(ch, ["show crates/a/src/aa.rs 1-900"]))
+check("the rest of a long range follows", "  162 \t" in rp.fetch(ch, ["show crates/a/src/far.rs 1-161", "show crates/a/src/far.rs 1-200"]))
+got = rp.fetch(ch, ["show crates/a/src/far.rs 11-171", "show crates/a/src/far.rs 172-190", "show crates/a/src/far.rs 1-195"])
+check("only the new lines around a shown range are printed, all of them", all(len(re.findall(rf"(?m)^\s*{n} \t", got)) == 1 for n in range(1, 196)) and "cut after" not in got)
+check("a request without a verb or a text is answered as such", "struct WidgetBox" in rp.fetch(ch, ["WidgetBox"]) and "no text" in rp.fetch(ch, ["readers "]) and "    1 \t" in rp.fetch(ch, ["show crates/a/src/aa.rs 2"]))
+check("a name without its folders is looked for in the reviewed head, not in the checkout's index", "calls_far" in rp.fetch(ch, ["show far.rs 1-3"]) and "no such file" not in rp.fetch(ch, ["show far.rs 1-3"]))
+check("a quoted function name is looked up", all("pub fn calls_far" in rp.fetch(ch, [f"fn {q}calls_far{q}"]) for q in ('"', "'", "`"))
+      and "pub fn calls_far" in rp.fetch(ch, ['fn far::"calls_far"']))
+check("an empty function name searches nothing", all("no text" in rp.fetch(ch, [q]) for q in ('fn ""', 'grep "  "', "fn ::", "fn <u8>", "fn", "grep ''", "readers `")))
+check("symbols and operators are searched as fixed text", all("loc.rs:3" in rp.fetch(ch, [q]) for q in ("grep ^=", 'grep "^="', "readers ^=", "grep \u26a0", "readers \u26a0")))
+got = rp.fetch(ch, ["fn calls_far", "readers far", "show crates/a/src/far.rs 1-3"])
+check("lines shown by one kind of request are not printed again by another", got.count("pub fn calls_far") == 1 and "(shown above)" in got)
+
+
+class Shared:
+    """Stands for craft-libs: a whole name that this repository has only inside longer names."""
+    ok, new, code = True, "x", "pub fn draw(widg: bool) {\n    if Widg {}\n}\n"
+
+    def grep(self, pat):
+        return [("crates/w.rs", n, x) for n, x in enumerate(self.code.splitlines(), 1) if re.search(pat, x)]
+
+    def git(self, *a):
+        return self.code if a[1] == "x:crates/w.rs" else "library text\n" if a[1] == "x:crates/a/src/aa.rs" else None
+
+
+libs, ch.src.libs = ch.src.libs, Shared
+check("a whole name in craft-libs is found beside longer names here", all(x in rp.fetch(ch, ["readers Widg"]) for x in ("struct WidgetBox", "if Widg {}", "1 lines of craft-libs")))
+check("a craft-libs file is shown, once", rp.fetch(ch, ["show crates/w.rs 1-3", "show craft-libs crates/w.rs 1-2"]).count("if Widg") == 1)
+got = rp.fetch(ch, ["show craft-libs crates/a/src/aa.rs 1-1"])
+check("an explicit craft-libs request is not answered from this repository", "library text" in got and "farther" not in got)
+got = rp.fetch(ch, ["fn draw"])
+check("a place that is no function does not keep the library from answering", "pub fn draw(widg" in got and "it stands in crates/a/src/loc.rs:1" in got)
+ch.src.libs = libs
+check("with nothing in the library the place is named", "it stands in crates/a/src/loc.rs:1" in rp.fetch(ch, ["fn draw"]))
+rp.fetch(ch, ["fn calls_far"], cap=5)
+check("a search that did not fit is noted", ch.left == ["fn calls_far"])
+put("docs/scorecard.md", "**6 of 9 menu items live**\n")
+put(FLOOR, "pub const FLOOR: usize = 6;\nconst HEADLESS: u32 = 2;\n")
+ch, pack = prep(os.path.join(d, "o9"))
+check("counts that moved together are fine", hits("generated-counts") == [])
+put(FLOOR, "pub const FLOOR: usize = 4;\n")
+ch, _ = prep(os.path.join(d, "o10"))
+check("a higher live count with a lower FLOOR is named", hits("generated-counts") == [(FLOOR, 0)])
+put(COUNT, "**4 of 9 menu items live (44.4%).**\n")
+put(FLOOR, "pub const FLOOR: usize = 5;\n")
+put("docs/scorecard.md", "**5 of 9**, and another line\n")
+ch, pack = prep(os.path.join(d, "o10"))
+check("a lower live count needs a current scorecard and no higher FLOOR", hits("generated-counts") == [(COUNT, 0)])
+ch.src.meta["body"] = "THE START " + "x" * 30_000 + " THE END"
+ch.src.meta["issues"] = [{"number": n, "title": f"issue {n}", "body": "long " * 5_000 + f"done when {n}"} for n in (1, 2, 3)]
+pack = rp.pack(ch, [])
+check("long texts are read at both ends, and what is left out is named", all(x in pack for x in ("THE START", "THE END", "done when 1", "done when 2", "characters are not shown", "issue 3 (its text")))
+real, asked = rp.ask, {}
+
+
+def answer(out, text, key, *_):
+    """Stands for the model: names one place the change plugs into and has no findings."""
+    asked[text[:40]] = text
+    place = {"path": A, "line": 1, "title": "far is used", "trigger": "always", "why": "it returns 2", "need": ["fn calls_far"], "kind": "behaviour"}
+    return [place] if text.startswith(rp.JOINS[:40]) else [], {"cost": 0, "write": 0, "read": 0, "out": 0, "sec": 0}
+
+
+rp.ask, ch.left = answer, []
+try:
+    rp.one_part(ch, os.path.join(d, "o9"), "low", "none", True)
+    fetch = rp.fetch
+    rp.fetch = lambda ch, needs, cap=0, seen=None, then=(): fetch(ch, needs, 5, seen, then)
+    finding = {"path": A, "line": 1, "title": "t", "trigger": "x", "why": "w", "need": ["fn calls_far"], "kind": "behaviour", "severity": "minor", "confidence": "high", "pass": "paths"}
+    rp.decide(ch, os.path.join(d, "o9"), "low", "none", [finding], {}, True)
+    rp.fetch = fetch
+finally:
+    rp.ask = real
+check("a search of the settling question that did not fit is reported", set(ch.left) == {"fn calls_far"})
+raw = rp.decide(ch, os.path.join(d, "o9"), "low", "none", [finding], {}, False)[0]
+check("without the settling call a finding still asks for an answer", raw and all(rp.needs_answer(x) for x in raw))
+rp.write_result(ch, os.path.join(d, "o9"), [], raw, [finding], {})
+with open(os.path.join(d, "o9", "result.md"), encoding="utf-8") as f:
+    text = f.read()
+check("and result.md lists it to be answered, as not classified", "## Answer each of these (1)" in text and "(open, not classified) t" in text)
+
+
+def closes(out, text, key, *_):
+    """Stands for the model: the settling call drops the finding, the closing call classifies it."""
+    row = {"from": [1], "verdict": "open", "severity": "minor", "kind": "behaviour", "trace": "", "reason": "r", "fix": "", "need": []}
+    return [row] if text.startswith(rp.CLOSE[:40]) else [], {"cost": 0, "write": 0, "read": 0, "out": 0, "sec": 0}
+
+
+try:
+    rp.ask = closes
+    late = rp.decide(ch, os.path.join(d, "o9"), "low", "none", [finding], {}, True)[0]
+    rp.ask = lambda *a: ([], {})
+    never = rp.decide(ch, os.path.join(d, "o9"), "low", "none", [finding], {}, True)[0]
+finally:
+    rp.ask = real
+check("a finding the settling call dropped asks for an answer, whether or not a later call classifies it",
+      [(rp.needs_answer(x), "unclassified" in x) for x in late + never] == [(True, False), (True, True)])
+rp.write_result(ch, os.path.join(d, "o9"), [], [], [], {})
+with open(os.path.join(d, "o9", "result.md"), encoding="utf-8") as f:
+    text = f.read()
+check("result.md names it, and the texts that were cut", "did not fit" in text and "`fn calls_far`" in text and "issue #1 (" in text)
+second = asked.get(rp.JOINED[:40], "")
+check("the code of a place the change plugs into reaches the question that judges it", "far is used" in second and "pub fn calls_far" in second)
+
+
+def trace_lookups(out, prompt, key, *_):
+    """Both lookup passes find a defect without requesting any more code."""
+    cost = {"cost": 0, "write": 0, "read": 0, "out": 0, "sec": 0}
+    if prompt.startswith(rp.JOINS):
+        return [finding], cost
+    if prompt.startswith(rp.ALTERED):
+        return [{**finding, "need": ["show crates/a/src/loc.rs 1-4"]}], cost
+    if prompt.startswith((rp.JOINED, rp.MORE)):
+        return [{**finding, "need": []}], cost
+    if key == "results":
+        traced.append(prompt)
+        row = {**finding, "from": [1, 2], "verdict": "refuted", "reason": "r", "trace": "t", "fix": "", "need": []}
+        if prompt.startswith(rp.SETTLE):
+            return [row], cost
+        if prompt.startswith(rp.APPEAL):
+            return [{**row, "from": [1], "verdict": "open"}], cost
+        return [{**row, "from": [1], "verdict": "open", "need": ["show crates/a/src/aa.rs 1-3"]}], cost
+    return [], cost
+
+
+traced, rp.ask = [], trace_lookups
+try:
+    rp.one_part(ch, os.path.join(d, "o10"), "low", "none", True)
+finally:
+    rp.ask = real
+check("settling, appeal and both closing calls receive the lookup evidence even with empty requests",
+      len(traced) == 4 and all(t.count("pub fn calls_far") == 1 and "pub fn flip" in t for t in traced) and "struct WidgetBox" in traced[-1])
+
+OLD, BROAD = "show crates/a/src/far.rs 1-161", "grep far"
+room = len(rp.fetch(ch, [OLD]))  # holds the exact lines, or the search and not those lines
+
+
+def crowded(need, settled, lookups):
+    """The prompts of the settling and closing calls on one finding that asks for `need`; the settling call replies `settled`."""
+    prompts = []
+
+    def stub(out, prompt, key, *_):
+        prompts.append(prompt)
+        row = {**finding, "verdict": "open", "reason": "r", "trace": "t", "fix": "", "from": [1], "need": [BROAD]}
+        return [{**row, **settled} if prompt.startswith(rp.SETTLE) else row], {"cost": 0, "write": 0, "read": 0, "out": 0, "sec": 0}
+
+    rp.ask, rp.fetch = stub, lambda ch, needs, cap=0, seen=None, then=(): fetch(ch, needs, room, seen, then)
+    try:
+        rp.decide(ch, os.path.join(d, "o10"), "low", "none", [{**finding, "need": [need]}], {}, True, lookups)
+    finally:
+        rp.ask, rp.fetch = real, fetch
+    return prompts
+
+
+def answered(prompt, q):
+    return f"## {q}\n" in prompt and f"## {q}\n(left out" not in prompt
+
+
+got = crowded(BROAD, {"need": [OLD]}, {"paths": [OLD]})
+check("repeated lookups do not take the room of a finding's search when it is settled", answered(got[0], BROAD))
+check("nor of a search only the first closing call asked for", len(got) == 3 and answered(got[2], BROAD) and not answered(got[2], OLD))
+got = crowded(OLD, {"from": [], "need": [BROAD]}, {})
+check("nor, in the first closing call, of a search the settling call asked for", answered(got[1], BROAD) and not answered(got[1], OLD))
+got = crowded(OLD, {"verdict": "refuted", "need": [OLD]}, {"paths": [BROAD]})
+check("the appeal receives the code of the dismissed finding even when settling left out a lookup",
+      len(got) > 1 and got[1].startswith(rp.APPEAL) and answered(got[1], OLD) and not answered(got[1], BROAD))
+
+report_out = os.path.join(d, "o10")
+report_file = os.path.join(report_out, "result.md")
+classified = {k: v for k, v in raw[0].items() if k != "unclassified"}
+rp.write_result(ch, report_out, [], [classified], [], {})
+with open(report_file, encoding="utf-8") as f:
+    old_report = f.read()
+check("a matching report accepts answers", rp.answer(report_out, "1 fixed the deciding code now handles it"))
+for grouping in ({"kind": "test"}, {"unclassified": True}):
+    rp.write_result(ch, report_out, [], [{**classified, **grouping}], [], {})
+    _, updated, answers = rp.load_round(report_out)
+    rv.write(report_out, "result.md", old_report)
+    check(f"a stale report is refused after changing only {next(iter(grouping))}",
+          answers and any("not the report" in p for p in rp.ready(report_out, "HEAD")) and not rp.answer(report_out, "1 wrong the same words again"))
+os.unlink(report_file)
+check("a new result without a report is refused", rp.stale_report(report_out, updated))
+os.mkdir(report_file)
+check("a report read error is reported as a mismatch", rp.stale_report(report_out, updated))
+os.rmdir(report_file)
+rp.write_result(ch, report_out, [], [classified], [], {})
+_, updated, answers = rp.load_round(report_out)
+check("rewriting the report restores readiness with the saved answer", answers and not rp.stale_report(report_out, updated))
+updated.pop("report_digest", None)
+check("a matching report from an older version is accepted", not rp.stale_report(report_out, updated))
+git("add", "-A")
+git("commit", "-qm", "texts")
+git("update-ref", "refs/remotes/origin/main", "main")
 git("checkout", "-qf", "-b", "onlydel", "main")
 os.unlink(A)
 os.unlink("AGENTS.md")
@@ -167,6 +395,30 @@ check("the range of a round with --base is all it covers", any("deleted or moved
 ch, pack = prep(o7, o6)
 rv.write(o7, "result.json", json.dumps({"results": []}))
 check("a round after a fix-only round does not cover what came before its base", any("deleted or moved" in p for p in rp.ready(o7, "HEAD", rv.snapshot(o7))))
+git("checkout", "-qf", "fix")
+git("checkout", "-qf", "-b", "tools", "main")
+put("scripts/old.py", "".join(f"y{i} = {i}\n" for i in range(2_000)))
+git("add", "scripts")
+git("commit", "-qm", "a script")
+git("update-ref", "refs/remotes/origin/main", "HEAD")
+git("checkout", "-qf", "-b", "bigtools")
+os.unlink("scripts/old.py")
+ch, pack = prep(os.path.join(d, "o11"))
+check("a deleted script is shown whole", "-y1999 = 1999" in pack and not ch.partly)
+for name, rows in (("s1", 6_000), ("s2", 6_000), ("s3", 6_000)):
+    put(f"scripts/{name}.py", "".join(f"x{i} = {i}\n" for i in range(rows)))
+git("add", "scripts")
+ch, pack = prep(os.path.join(d, "o12"))
+check("three scripts cut at 50,000 characters are all shown, and a deletion does not take their room",
+      all(f"## scripts/s{n}.py" in pack and f"scripts/s{n}.py (after its first 50,000 characters)" in ch.partly for n in (1, 2, 3))
+      and "scripts/old.py" in ch.partly and "Changed scripts, workflows and settings: 1 of 4 blocks left out" in pack)
+put("scripts/s3.py", "".join(f"x{i} = {i}\n" for i in range(2_000)))
+put("scripts/s4.py", "".join(f"x{i} = {i}\n" for i in range(6_000)))
+git("add", "scripts")
+ch, pack = prep(os.path.join(d, "o13"))
+cut = [x for x in ch.partly if x.startswith("scripts/s4.py (after its first ")]
+check("a script over what is left of the budget is shown up to there, and the cut is named",
+      "## scripts/s4.py" in pack and len(cut) == 1 and 0 < int(re.sub(r"\D", "", cut[0].split("first")[1])) < 50_000)
 git("checkout", "-qf", "fix")
 git("remote", "add", "origin", "git@github.com:someone/photocraft.git")
 git("remote", "add", "upstream", "https://github.com/storytold/photocraft.git")

@@ -29,11 +29,11 @@ pub struct ShadowsHighlights {
     pub highlight_amount: f32,
     pub highlight_tone: f32,
     pub highlight_radius: f32,
-    /// Colour (saturation) correction in -100..=100, applied where tones were changed.
+    /// Colour correction for changed tones. The dialog range is -100..=100. The script range is -300..=300.
     pub color: f32,
     /// Midtone contrast in -100..=100.
     pub midtone: f32,
-    /// Percent of pixels clipped to black / white (0..=50).
+    /// Black and white clip percentages of all RGB samples with positive alpha. The dialog limit is 50. Scripts can supply up to 100.
     pub black_clip: f32,
     pub white_clip: f32,
 }

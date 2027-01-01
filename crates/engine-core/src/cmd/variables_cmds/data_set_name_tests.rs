@@ -237,7 +237,7 @@ fn an_import_does_not_repeat_a_name_by_cutting_it() {
 }
 
 /// An import never makes two names of the file equal by cutting them: it is refused, with nothing imported. A name
-/// given twice is the file's own repeat, and stays.
+/// given twice is no such case: its later row is numbered, as for any repeated name.
 #[test]
 fn a_long_import_name_does_not_take_a_short_names_place() {
     let mut s = document();
@@ -257,8 +257,10 @@ fn a_long_import_name_does_not_take_a_short_names_place() {
     assert_eq!(s.active().unwrap().history.past_len(), steps, "a refused file adds no step");
     super::import_data_sets_text(&mut s, &format!("Title\n{one}\n{one}\nTwice\nTwice\n"), &params).unwrap();
     let stored = names(&s);
-    assert_eq!(stored[..2], [short.as_str(), short.as_str()], "the same name again is the file's own repeat");
-    assert_eq!(stored[2], stored[3], "a repeat within the file stays");
+    assert_eq!(stored[0], short, "the first of a name keeps it");
+    assert_eq!(stored[1], "Data Set 2", "the same name again is numbered");
+    assert_eq!(stored[2], "Twice");
+    assert_eq!(stored[3], "Data Set 4", "a repeat within the file is numbered");
 }
 
 /// An appended name longer than a set keeps, whose first 255 characters are a name the document has, is refused with
