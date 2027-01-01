@@ -285,6 +285,10 @@ impl Session {
         if crate::float_cmds::drops_for(self, id) {
             channel_cmds::admit_command(self, id, &run_params)?;
         }
+        // Divide Slice that is refused (only layer-based slices, a slice too small, too many parts) likewise.
+        if id == "slice.divide" && crate::float_cmds::drops_for(self, id) {
+            crate::slice_cmds::divide_refusal(self, id, params)?;
+        }
         // Migrate Presets without a file fails; it must not do so after dropping a floating selection (#30854).
         if id == "edit.presets.migratePresets" {
             crate::migrate_cmds::require_path(params)?;

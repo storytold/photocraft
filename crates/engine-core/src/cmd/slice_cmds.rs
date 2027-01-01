@@ -239,9 +239,9 @@ fn apply_options(sl: &mut Slice, p: &Value, cmd: &str) -> Result<()> {
     Ok(())
 }
 
-/// What `"slice"` (id) or `"number"` addresses: a stored slice, or an auto slice that isn't
-/// stored yet (its rectangle).
-#[derive(Clone, Copy)]
+/// A target addressed by a stored slice ID or a resolved slice number. Auto slices are
+/// represented by their rectangle.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Stored(u32),
     Auto(Rect),
@@ -677,67 +677,178 @@ impl Cut {
     }
 }
 
-fn divide(s: &mut Session, p: &Value) -> Result<Value> {
+fn divide_targets(s: &Session, p: &Value, cmd: &str) -> Result<Vec<Target>> {
+    let has_slices = p.get("slices").is_some();
+    let has_numbers = p.get("numbers").is_some();
+    if !has_slices && !has_numbers {
+        return Ok(vec![find(s, p, cmd)?]);
+    }
+    if p.get("slice").is_some() || p.get("number").is_some() {
+        return Err(bad(cmd, "give \"slice\"/\"number\" or \"slices\"/\"numbers\", not both"));
+    }
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let mut targets = Vec::new();
+    let mut push_unique = |t: Target| {
+        if !targets.contains(&t) {
+            targets.push(t);
+        }
+    };
+    if let Some(v) = p.get("slices") {
+        let a = v.as_array().ok_or_else(|| bad(cmd, "\"slices\" must be an array of slice ids"))?;
+        for item in a {
+            let id = crate::commands::u32_id(cmd, "slices", item)?;
+            if d.doc.slices.get(id).is_none() {
+                return Err(bad(cmd, format!("no slice with id {id}")));
+            }
+            push_unique(Target::Stored(id));
+        }
+    }
+    if let Some(v) = p.get("numbers") {
+        let a = v.as_array().ok_or_else(|| bad(cmd, "\"numbers\" must be an array of positive slice numbers"))?;
+        if !a.is_empty() {
+            // Resolve once from the initial layout so auto-slice numbers and bounds are fixed before any edit.
+            let resolved = slices::resolve(&d.doc);
+            for item in a {
+                let n = super::params::int_value(item)
+                    .filter(|&n| n > 0)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| bad(cmd, format!("`numbers` = {item} is not a positive slice number")))?;
+                let r = resolved.iter().find(|r| r.number == n).ok_or_else(|| bad(cmd, format!("no slice number {n}")))?;
+                let t = match r.id {
+                    Some(id) => Target::Stored(id),
+                    None => Target::Auto(r.rect),
+                };
+                push_unique(t);
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Err(bad(cmd, "give at least one slice"));
+    }
+    Ok(targets)
+}
+
+fn divide_one(doc: &mut Document, target: Target, rows: &[i32], columns: &[i32], cmd: &str) -> Result<Vec<u32>> {
+    let id = store(doc, target)?;
+    let pos = doc.slices.list.iter().position(|sl| sl.id == id).ok_or_else(|| bad(cmd, "no such slice"))?;
+    let src = doc.slices.list.remove(pos);
+    let mut ids = Vec::new();
+    let mut parts = Vec::new();
+    let mut next_id = doc.slices.next_id();
+    for ys in rows.windows(2) {
+        for xs in columns.windows(2) {
+            let (x0, x1) = (xs[0], xs[1]);
+            let (y0, y1) = (ys[0], ys[1]);
+            let nid = if ids.is_empty() {
+                id
+            } else {
+                let mut candidate = next_id.ok_or_else(exhausted_id)?;
+                if candidate == id {
+                    candidate = candidate.checked_add(1).ok_or_else(exhausted_id)?;
+                }
+                next_id = candidate.checked_add(1);
+                candidate
+            };
+            ids.push(nid);
+            // The first part keeps the original's options; the others start fresh.
+            let base = if parts.is_empty() { Slice { origin: SliceOrigin::User, layer: None, ..src.clone() } } else { Slice::default() };
+            parts.push(Slice { id: nid, rect: Rect::new(x0, y0, x1, y1), ..base });
+        }
+    }
+    for (k, sl) in parts.into_iter().enumerate() {
+        doc.slices.list.insert((pos + k).min(doc.slices.list.len()), sl);
+    }
+    Ok(ids)
+}
+
+/// What a Divide call will do, worked out before anything is edited.
+struct DividePlan {
+    /// Per target, in order: its row and column edges.
+    plans: Vec<(Target, Vec<i32>, Vec<i32>)>,
+    /// The ids of the layer-based slices the call skips.
+    skipped: Vec<u32>,
+    /// How many parts the call makes.
+    parts: usize,
+}
+
+/// Whether a Divide call is refused (a bad target, nothing to divide, too many parts, a slice too small).
+/// `Session::admit` asks before a floating selection drops, so a refused call leaves it floating with no History step.
+pub(crate) fn divide_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "slice.divide" {
+        return Ok(());
+    }
+    plan_divide(s, p).map(|_| ())
+}
+
+fn plan_divide(s: &Session, p: &Value) -> Result<DividePlan> {
     let cmd = "slice.divide";
-    let t = find(s, p, cmd)?;
+    let raw_targets = divide_targets(s, p, cmd)?;
     let down = Cut::param(p, cmd, "horizontal", "horizontalSize")?;
     let across = Cut::param(p, cmd, "vertical", "verticalSize")?;
-    let r = match t {
-        Target::Auto(r) => r,
-        Target::Stored(id) => s.active().and_then(|d| d.doc.slices.get(id)).map(|sl| sl.rect).ok_or_else(|| bad(cmd, "no such slice"))?,
-    };
-    let (down_parts, across_parts) = (down.parts(r.height()), across.parts(r.width()));
-    if down_parts == 1 && across_parts == 1 {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let mut skipped = Vec::new();
+    let mut planned = Vec::with_capacity(raw_targets.len());
+    for t in raw_targets {
+        let r = match t {
+            Target::Auto(r) => r,
+            Target::Stored(id) => {
+                let sl = doc.slices.get(id).ok_or_else(|| bad(cmd, "no such slice"))?;
+                if sl.origin == SliceOrigin::Layer {
+                    skipped.push(id);
+                    continue;
+                }
+                sl.rect
+            }
+        };
+        if r.is_empty() {
+            return Err(bad(cmd, "the slice is too small to divide that many times"));
+        }
+        let (down_parts, across_parts) = (down.parts(r.height()), across.parts(r.width()));
+        planned.push((t, r, down_parts, across_parts));
+    }
+    if planned.is_empty() {
+        return Err(bad(cmd, "layer-based slices can't be divided"));
+    }
+    planned.retain(|&(_, _, down_parts, across_parts)| down_parts > 1 || across_parts > 1);
+    if planned.is_empty() {
         return Err(bad(
             cmd,
             "give \"horizontal\" or \"horizontalSize\" (slices down) and/or \"vertical\" or \"verticalSize\" (slices across) that make more than one part",
         ));
     }
-    let total = down_parts.saturating_mul(across_parts);
+    let total: i64 = planned.iter().fold(0i64, |acc, &(_, _, down_parts, across_parts)| acc.saturating_add(down_parts.saturating_mul(across_parts)));
     if total > i64::from(MAX_DIVIDE_PARTS) {
-        return Err(bad(cmd, format!("{down_parts} x {across_parts} = {total} parts is more than one division makes ({MAX_DIVIDE_PARTS})")));
+        if let &[(_, _, down_parts, across_parts)] = planned.as_slice() {
+            return Err(bad(cmd, format!("{down_parts} x {across_parts} = {total} parts is more than one division makes ({MAX_DIVIDE_PARTS})")));
+        }
+        return Err(bad(cmd, format!("{total} parts is more than one division makes ({MAX_DIVIDE_PARTS})")));
     }
-    if down_parts > i64::from(r.height()) || across_parts > i64::from(r.width()) {
-        return Err(bad(cmd, "the slice is too small to divide that many times"));
+    for &(_, r, down_parts, across_parts) in &planned {
+        if down_parts > i64::from(r.height()) || across_parts > i64::from(r.width()) {
+            return Err(bad(cmd, "the slice is too small to divide that many times"));
+        }
     }
-    let rows = down.edges(r.y0, r.height());
-    let columns = across.edges(r.x0, r.width());
-    let n = total as usize;
-    // An auto slice is promoted inside the same step: one undo restores it.
+    let plans: Vec<(Target, Vec<i32>, Vec<i32>)> =
+        planned.into_iter().map(|(t, r, _, _)| (t, down.edges(r.y0, r.height()), across.edges(r.x0, r.width()))).collect();
+    Ok(DividePlan { plans, skipped, parts: total as usize })
+}
+
+fn divide(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "slice.divide";
+    let DividePlan { plans, skipped, parts: n } = plan_divide(s, p)?;
+    // Auto slices are promoted inside the same step: one undo restores every divided slice.
     let ids = s.edit("Divide Slices", |doc, _| {
-        let id = store(doc, t)?;
-        let src = doc.slices.get(id).cloned().ok_or_else(|| bad(cmd, "no such slice"))?;
-        let pos = doc.slices.list.iter().position(|sl| sl.id == id).unwrap_or(0);
-        doc.slices.list.retain(|sl| sl.id != id);
-        let mut ids = Vec::new();
-        let mut parts = Vec::new();
-        let mut next_id = doc.slices.next_id();
-        for ys in rows.windows(2) {
-            for xs in columns.windows(2) {
-                let (x0, x1) = (xs[0], xs[1]);
-                let (y0, y1) = (ys[0], ys[1]);
-                let nid = if ids.is_empty() {
-                    id
-                } else {
-                    let mut candidate = next_id.ok_or_else(exhausted_id)?;
-                    if candidate == id {
-                        candidate = candidate.checked_add(1).ok_or_else(exhausted_id)?;
-                    }
-                    next_id = candidate.checked_add(1);
-                    candidate
-                };
-                ids.push(nid);
-                // The first part keeps the original's options; the others start fresh.
-                let base = if parts.is_empty() { Slice { origin: SliceOrigin::User, layer: None, ..src.clone() } } else { Slice::default() };
-                parts.push(Slice { id: nid, rect: Rect::new(x0, y0, x1, y1), ..base });
-            }
+        let mut all_ids = Vec::with_capacity(n);
+        for (target, rows, columns) in &plans {
+            all_ids.extend(divide_one(doc, *target, rows, columns, cmd)?);
         }
-        for (k, sl) in parts.into_iter().enumerate() {
-            doc.slices.list.insert((pos + k).min(doc.slices.list.len()), sl);
-        }
-        Ok(ids)
+        Ok(all_ids)
     })?;
-    Ok(json!({"slices": ids, "count": n}))
+    let mut result = json!({"slices": ids, "count": n});
+    if !skipped.is_empty() {
+        result["skipped"] = json!(skipped);
+    }
+    Ok(result)
 }
 
 fn list(s: &mut Session) -> Result<Value> {
@@ -896,7 +1007,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "slice.divide",
             "Divide Slice…",
             &[],
-            r##"{"slice":id? or "number":n? (positive resolved slice number),"horizontal":n?=1 (slices down, clamped to 1–1000) or "horizontalSize":n? (height in pixels, at least 1),"vertical":n?=1 (slices across, clamped to 1–1000) or "verticalSize":n? (width in pixels, at least 1)} (give a slice ID or number; use either count or size per axis; the last sized part takes the rest; at most 10000 parts) → {slices,count}"##,
+            r##"{"slice":id? or "number":n? (positive resolved slice number) or "slices":[id…]? or "numbers":[n…]? (positive resolved slice numbers, rounded like "number"),"horizontal":n?=1 (slices down, clamped to 1–1000) or "horizontalSize":n? (height in pixels, at least 1),"vertical":n?=1 (slices across, clamped to 1–1000) or "verticalSize":n? (width in pixels, at least 1)} (give one or more slice IDs or numbers; layer-based slices are skipped in a mixed selection and refused when they are the only targets; targets that make only one part are left unchanged; any empty user or auto slice prevents division of all targets; use either count or size per axis; the last sized part takes the rest; at most 10000 parts total) → {slices,count,skipped?} ("skipped" lists the IDs of layer-based slices when any were skipped)"##,
             unlocked,
             divide
         ),
@@ -974,3 +1085,7 @@ mod flatten_keeps_slices_tests;
 #[cfg(test)]
 #[path = "slice_cmds/lock_per_document_tests.rs"]
 mod lock_per_document_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/divide_several_tests.rs"]
+mod divide_several_tests;
