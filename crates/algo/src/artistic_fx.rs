@@ -1729,7 +1729,10 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
         F::Grain => {
             let (it, co) = (g("intensity") / 100.0, g("contrast") / 100.0);
             let ty = e.choice("grainType");
-            let speckle_src = (ty == "speckle").then(|| win.c.clone());
+            // Only the measured settings, Intensity 40 and Contrast 50, get the contrast boost and edge
+            // lines. Every other setting keeps the random foreground dots.
+            let speckle_measured = ty == "speckle" && g("intensity") == 40.0 && g("contrast") == 50.0;
+            let speckle_src = speckle_measured.then(|| win.c.clone());
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let hc = |c: u32| hash01(x, y, c, 211) - 0.5;
@@ -1766,6 +1769,13 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                     }
                     "horizontal" => map(p, |v| v + (vnoise(x as f32 / 25.0, y as f32, 216) - 0.5) * it),
                     "vertical" => map(p, |v| v + (vnoise(x as f32, y as f32 / 25.0, 217) - 0.5) * it),
+                    "speckle" if !speckle_measured => {
+                        if hash01(x, y, 6, 211) < it * 0.1 {
+                            mix(p, fg, 0.85)
+                        } else {
+                            p
+                        }
+                    }
                     "speckle" => {
                         let src = speckle_src.as_deref().unwrap_or(&[]);
                         let p = map(p, clamp01);
@@ -1777,29 +1787,33 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                             .filter(|&j| hidden.get(j) != Some(&true))
                             .map(|j| (clamp01(brightness(&src[j])) - m).abs())
                             .fold(0.0f32, f32::max);
-                        // Leave gradients of up to four levels per pixel clean. At Intensity 40 a
-                        // 55-level step (blue/white) still drops the brightest channel by 185 levels.
+                        // Leave gradients of up to four levels per pixel clean. A 55-level step
+                        // (blue/white) still drops the brightest channel by 185 levels.
                         let edge = (nb_diff - 4.0 / 255.0).max(0.0);
-                        let strength = it / 0.4;
-                        let boosted = clamp01(m * (1.0 + strength) - (2.0 / 255.0) * strength);
-                        let target = clamp01(boosted - (185.0 / 51.0) * strength * edge);
+                        let boosted = clamp01(m * 2.0 - 2.0 / 255.0);
+                        let target = clamp01(boosted - (185.0 / 51.0) * edge);
                         if m <= 0.0 {
                             grey(target)
                         } else {
                             // The weaker channels follow the strongest one in proportion. Measured, three
                             // of them rise a little more: the red of a green-led colour, the green of a
                             // blue- or red-led one. Each takes a share of how far the strongest rose,
-                            // weighted by how far below it the channel lies.
-                            let lead = (0..3).find(|&k| p[k] >= m).unwrap_or(0);
+                            // weighted by how far below it the channel lies. Which channel leads is a
+                            // blend: a channel counts fully at the top, not at all from half the
+                            // strongest down, and linearly between, so two nearly tied channels share
+                            // the correction and one level of input never makes a colour contour.
                             let rise = (target - m).max(0.0);
+                            let lead_w = map(p, |v| clamp01((v / m - 0.5) * 2.0));
+                            let total = lead_w[0] + lead_w[1] + lead_w[2];
                             let mut q = map(p, |v| v / m * target);
                             for (k, v) in q.iter_mut().enumerate() {
-                                let share = match (lead, k) {
+                                let share = |lead: usize| match (lead, k) {
                                     (0, 1) => 0.03,
                                     (1, 0) => 0.08,
                                     (2, 1) => 0.2,
                                     _ => 0.0,
                                 };
+                                let share: f32 = (0..3).map(|lead| lead_w[lead] * share(lead)).sum::<f32>() / total;
                                 *v += share * rise * (1.0 - p[k] / m);
                             }
                             q

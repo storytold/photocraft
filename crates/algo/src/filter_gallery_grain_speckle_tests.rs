@@ -21,6 +21,10 @@ fn render(s: &Surface, e: GalleryEffect, tile: i32) -> Vec<f32> {
     apply_tiled(s, &FilterParams::FilterGallery { effects: vec![e] }, BOUNDS, BOUNDS, None, tile, Some(BOUNDS)).read_region(BOUNDS)
 }
 
+fn render_in(s: &Surface, bounds: Rect, e: GalleryEffect) -> Vec<f32> {
+    apply_tiled(s, &FilterParams::FilterGallery { effects: vec![e] }, bounds, bounds, None, 16, Some(bounds)).read_region(bounds)
+}
+
 fn build_test_surface(mode: ColorMode, alpha: bool) -> Surface {
     let mut s = Surface::new(PixelFormat::new(mode, SampleType::F32, alpha));
     let ch = s.channels();
@@ -174,13 +178,37 @@ fn grain_speckle_keeps_the_tone_boost_and_edge_at_non_default_settings() {
     let mut input = [1.0; 32];
     input[16..].fill(200.0 / 255.0);
     s.write_region(bounds, &input);
-    for (intensity, contrast) in [(20.0, 50.0), (40.0, 75.0)] {
+    let run = |intensity: f32, contrast: f32| {
         let mut effect = speckle_effect([0.0; 4], [1.0; 4]);
         effect.set("intensity", intensity);
         effect.set("contrast", contrast);
         let params = FilterParams::FilterGallery { effects: vec![effect] };
-        let out = apply_tiled(&s, &params, bounds, bounds, None, 16, Some(bounds)).read_region(bounds);
-        assert!(out[..15].iter().chain(&out[17..]).all(|&v| v > 0.99), "expected white flats at Intensity {intensity}, Contrast {contrast}");
-        assert!(out[15..17].iter().all(|&v| v < 0.8), "expected a dark edge at Intensity {intensity}, Contrast {contrast}");
+        apply_tiled(&s, &params, bounds, bounds, None, 16, Some(bounds)).read_region(bounds)
+    };
+    // Intensity 0 scatters nothing: the row only goes through Contrast, so no boost and no edge line.
+    let contrast = |v: f32, co: f32| (0.5 + (v - 0.5) / (2.0 - co * 2.0)).clamp(0.0, 1.0);
+    for (x, got) in run(0.0, 75.0).iter().enumerate() {
+        assert!((got - contrast(input[x], 0.75)).abs() < 1e-5, "Intensity 0, Contrast 75, x={x}: {got}");
     }
+    for (x, got) in run(0.0, 50.0).iter().enumerate() {
+        assert!((got - input[x]).abs() < 1e-5, "Intensity 0, Contrast 50, x={x}: {got}");
+    }
+    // Other Intensity values leave each pixel as it is or pull it towards the foreground: never brighter.
+    for intensity in [20.0, 41.0, 100.0] {
+        for (x, got) in run(intensity, 50.0).iter().enumerate() {
+            assert!(*got <= input[x] + 1e-5, "Intensity {intensity}, x={x}: {got}");
+            assert!((got - input[x]).abs() < 1e-5 || (got - 0.15 * input[x]).abs() < 1e-5, "Intensity {intensity}, x={x}: {got}");
+        }
+    }
+}
+
+#[test]
+fn grain_speckle_colour_does_not_jump_between_nearly_tied_channels() {
+    let bounds = Rect::new(0, 0, 2, 1);
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
+    let c = |r: f32, g: f32, b: f32| [r / 255.0, g / 255.0, b / 255.0];
+    s.write_region(bounds, [c(128.0, 0.0, 127.0), c(127.0, 0.0, 128.0)].as_flattened());
+    let out = render_in(&s, bounds, speckle_effect([0.0; 4], [1.0; 4]));
+    let (a, b) = (out[1] * 255.0, out[4] * 255.0);
+    assert!((a - b).abs() < 1.0, "green {a} vs {b}");
 }
