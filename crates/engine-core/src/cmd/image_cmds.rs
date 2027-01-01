@@ -56,7 +56,8 @@ fn bits32_enabled(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// Applies `f` to every pixel surface of a layer tree: content (raster or
-/// cached text/shape/smart pixels), fill caches, stored video frames (current and original),
+/// cached text/shape/smart pixels), fill caches, stored video frames (current and original; frames showing their footage
+/// follow it as changed, see `video_cmds::visit_frames`),
 /// a generative layer's variations, and (if `masks`) masks.
 pub(crate) fn for_each_surface(layers: &mut [Layer], masks: bool, f: &mut dyn FnMut(&mut Surface, bool)) {
     for l in layers {
@@ -78,10 +79,11 @@ fn for_each_layer_surface(l: &mut Layer, masks: bool, f: &mut dyn FnMut(&mut Sur
     }
     // The displayed content is only a copy of the frame at the playhead; the other frames
     // would keep the old geometry and depth and come back stale when scrubbing (#4956).
+    // A frame that showed its footage follows the footage as changed (`visit_frames`), the displayed copy too.
+    let mut follows = None;
     if let Some(v) = &mut l.video {
-        for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
-            f(frame, false);
-        }
+        let content = if let LayerContent::Raster(s) = &l.content { Some(s.generation()) } else { None };
+        follows = crate::video_cmds::visit_frames(v, content, f);
     }
     // A generative layer's stored variations resize with the pixels it currently shows.
     if let Some(g) = &mut l.generative {
@@ -90,7 +92,12 @@ fn for_each_layer_surface(l: &mut Layer, masks: bool, f: &mut dyn FnMut(&mut Sur
         }
     }
     match &mut l.content {
-        LayerContent::Raster(s) => f(s, false),
+        LayerContent::Raster(s) => {
+            f(s, false);
+            if let Some(frame) = follows {
+                *s = frame;
+            }
+        }
         LayerContent::Text(t) => {
             if let Some(c) = &mut t.cache {
                 f(c, false)

@@ -222,6 +222,9 @@ pub struct VideoDataM {
     /// Whether alpha was detected on footage import, replacement, or reload (missing in older files = false).
     #[serde(default)]
     pub has_alpha: bool,
+    /// Frames Interpret Footage found painted (missing in older files = none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub painted: Vec<bool>,
 }
 
 /// A generative layer's variations (Edit › Generative Fill), beside the pixels the layer shows.

@@ -137,6 +137,11 @@ fn tysh_fractional_widths(tysh: &[u8]) -> Option<bool> {
 }
 
 fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifest::VideoDataM {
+    // Only the marks of frames that exist, without the trailing unmarked ones.
+    let mut painted: Vec<bool> = (0..v.frames.len()).map(|i| v.marked_painted(i)).collect();
+    while painted.last() == Some(&false) {
+        painted.pop();
+    }
     crate::manifest::VideoDataM {
         frames: v.frames.iter().map(|f| surface_m(f, sink)).collect(),
         original_frames: v.original_frames.as_ref().map(|frames| frames.iter().map(|f| surface_m(f, sink)).collect()),
@@ -147,6 +152,7 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
         alpha: v.alpha,
         matte: v.matte,
         has_alpha: v.has_alpha,
+        painted,
     }
 }
 
@@ -467,6 +473,7 @@ impl Loader<'_> {
             alpha: m.alpha,
             matte: m.matte,
             has_alpha: m.has_alpha,
+            painted: m.painted.clone(),
         })
     }
 

@@ -52,6 +52,10 @@ pub struct VideoData {
     pub matte: [u8; 3],
     /// Whether alpha was detected in the footage on import, replacement, or a later frame reload.
     pub has_alpha: bool,
+    /// Frames that Interpret Footage found painted when it changed the alpha interpretation. They stay painted
+    /// even when their pixels later equal the footage as interpreted then, as pixels alone can't tell the two apart.
+    /// Use [`Self::marked_painted`] and [`Self::mark_painted`]; a frame past the end of the list isn't marked.
+    pub painted: Vec<bool>,
 }
 
 impl VideoData {
@@ -66,6 +70,36 @@ impl VideoData {
             alpha: VideoAlpha::Ignore,
             matte: [0, 0, 0],
             has_alpha: false,
+            painted: Vec::new(),
+        }
+    }
+    /// Whether Interpret Footage found frame `i` painted and the frame hasn't been restored or reloaded since.
+    pub fn marked_painted(&self, i: usize) -> bool {
+        self.painted.get(i).copied().unwrap_or(false)
+    }
+    /// Mark frame `i` as painted, or clear its mark.
+    pub fn mark_painted(&mut self, i: usize, painted: bool) {
+        if painted {
+            if self.painted.len() <= i {
+                self.painted.resize(i + 1, false);
+            }
+            self.painted[i] = true;
+        } else if let Some(mark) = self.painted.get_mut(i) {
+            *mark = false;
+        }
+    }
+    /// Keep the marks aligned with the frames when a frame is inserted at `i` (`painted`: its own mark).
+    pub fn insert_painted_mark(&mut self, i: usize, painted: bool) {
+        if i < self.painted.len() {
+            self.painted.insert(i, painted);
+        } else if painted {
+            self.mark_painted(i, true);
+        }
+    }
+    /// Keep the marks aligned with the frames when frame `i` is removed.
+    pub fn remove_painted_mark(&mut self, i: usize) {
+        if i < self.painted.len() {
+            self.painted.remove(i);
         }
     }
     pub fn len(&self) -> usize {
@@ -94,6 +128,7 @@ impl PartialEq for VideoData {
             && self.alpha == o.alpha
             && self.matte == o.matte
             && self.has_alpha == o.has_alpha
+            && (0..self.frames.len()).all(|i| self.marked_painted(i) == o.marked_painted(i))
     }
 }
 

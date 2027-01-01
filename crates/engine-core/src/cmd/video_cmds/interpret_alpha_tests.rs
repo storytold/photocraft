@@ -396,3 +396,129 @@ fn spec_lists_alpha_and_matte_parameters() {
     assert!(spec.params.contains("matte"), "params: {}", spec.params);
     assert!(spec.params.contains("premultiplied"), "params: {}", spec.params);
 }
+
+/// A frame that showed its footage still does after a depth conversion changed the frames and the originals one by one.
+#[test]
+fn unpainted_frames_stay_unpainted_through_depth_conversions() {
+    let dir = tmpdir("depth");
+    write_half_rgba_png(&format!("{dir}/frame_001.png"), 4, 2, [100, 0, 0, 128]);
+    write_half_rgba_png(&format!("{dir}/frame_002.png"), 4, 2, [100, 0, 0, 128]);
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 2, "background": "white"})).unwrap();
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir.clone()})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("layer.videoLayers.interpretFootage", json!({"alpha": "premultiplied", "matte": "#000000"})).unwrap();
+
+    for command in ["image.mode.bits16", "image.mode.bits8"] {
+        s.execute(command, json!({})).unwrap();
+        assert!(!s.is_enabled("layer.videoLayers.restoreAllFrames"), "{command}: no frame counts as painted");
+        let v = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+        for (frame, original) in v.frames.iter().zip(v.original_frames.as_ref().unwrap()) {
+            assert!(frame.same_pixels(&interpret_frame(original, v.alpha, v.matte)), "{command}: the frame is its footage as interpreted");
+        }
+    }
+
+    // Straight brings the footage back for the frame at the playhead and for the other frame.
+    s.execute("layer.videoLayers.interpretFootage", json!({"alpha": "straight"})).unwrap();
+    let v = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    for (frame, original) in v.frames.iter().zip(v.original_frames.as_ref().unwrap()) {
+        assert!(frame.same_pixels(original));
+    }
+    assert!(v.frames[0].same_pixels(s.active().unwrap().doc.layer(id).unwrap().surface().unwrap()), "the layer shows the first frame");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A painted frame stays painted through a depth conversion.
+#[test]
+fn a_painted_frame_stays_painted_through_a_depth_conversion() {
+    let dir = tmpdir("depth-painted");
+    write_half_rgba_png(&format!("{dir}/frame_001.png"), 4, 2, [100, 0, 0, 128]);
+    write_half_rgba_png(&format!("{dir}/frame_002.png"), 4, 2, [100, 0, 0, 128]);
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 2, "background": "white"})).unwrap();
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir.clone()})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("layer.videoLayers.interpretFootage", json!({"alpha": "premultiplied", "matte": "#000000"})).unwrap();
+    s.edit("paint", |doc, _| {
+        let surf = crate::pixels_mut(doc.layer_mut(id).unwrap())?;
+        let green = photocraft_raster::from_rgba(&surf.format(), [0.0, 1.0, 0.0, 1.0]);
+        surf.fill_rect(Rect::new(0, 0, 4, 2), &green);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.bits16", json!({})).unwrap();
+    s.execute("layer.videoLayers.interpretFootage", json!({"alpha": "straight"})).unwrap();
+    let p = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(0, 0);
+    assert_eq!([p[0], p[1], p[2]], [0.0, 1.0, 0.0], "the painted frame keeps its paint");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Paint that equals the footage under another interpretation stays paint when the interpretation changes back.
+#[test]
+fn paint_equal_to_another_interpretation_of_the_footage_is_not_replaced() {
+    let dir = tmpdir("coincide");
+    write_half_rgba_png(&format!("{dir}/frame_001.png"), 4, 2, [100, 0, 0, 128]);
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 2, "background": "white"})).unwrap();
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir.clone()})).unwrap()["layer"].as_u64().unwrap());
+    // The left half becomes [0, 0, 0, 128], which is the footage under Premultiplied with a white matte.
+    s.edit("paint", |doc, _| {
+        let surf = crate::pixels_mut(doc.layer_mut(id).unwrap())?;
+        let dark = photocraft_raster::from_rgba(&surf.format(), [0.0, 0.0, 0.0, 128.0 / 255.0]);
+        surf.fill_rect(Rect::new(0, 0, 2, 2), &dark);
+        Ok(())
+    })
+    .unwrap();
+    let painted = |s: &Session| s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(0, 0)[0];
+
+    s.execute("layer.videoLayers.interpretFootage", json!({"alpha": "premultiplied", "matte": "#ffffff"})).unwrap();
+    assert_eq!(painted(&s), 0.0, "the paint is kept");
+    assert!(s.is_enabled("layer.videoLayers.restoreFrame"), "the frame is still painted, though it looks like the footage now");
+    s.execute("layer.videoLayers.interpretFootage", json!({"alpha": "straight"})).unwrap();
+    assert_eq!(painted(&s), 0.0, "the paint is kept when the interpretation changes back");
+
+    // Restore Frame discards the paint and the mark: the frame follows the interpretation again.
+    s.execute("layer.videoLayers.restoreFrame", json!({})).unwrap();
+    assert!(painted(&s) > 0.3, "the footage is back");
+    s.execute("layer.videoLayers.interpretFootage", json!({"alpha": "premultiplied", "matte": "#ffffff"})).unwrap();
+    assert_eq!(painted(&s), 0.0, "an unpainted frame follows the new interpretation");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Only RGB 8-bit footage is demultiplied; the other modes and depths keep their frames.
+#[test]
+fn only_rgb_8_bit_footage_is_demultiplied() {
+    for fmt in [
+        photocraft_color::PixelFormat::GRAYA8,
+        photocraft_color::PixelFormat::RGBA16,
+        photocraft_color::PixelFormat::RGBA32F,
+        photocraft_color::PixelFormat::CMYKA8,
+    ] {
+        let mut raw = Surface::new(fmt);
+        let px = photocraft_raster::from_rgba(&fmt, [0.4, 0.0, 0.0, 0.5]);
+        raw.fill_rect(Rect::new(0, 0, 2, 1), &px);
+        assert!(interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3]).same_pixels(&raw), "{fmt:?}");
+    }
+    let mut raw = Surface::new(photocraft_color::PixelFormat::RGBA8);
+    raw.fill_rect(Rect::new(0, 0, 2, 1), &[0.4, 0.0, 0.0, 0.5]);
+    assert!(!interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3]).same_pixels(&raw));
+}
+
+/// A wrong value is refused before a floating selection drops: the piece still floats, with no History step.
+#[test]
+fn a_refused_interpretation_leaves_a_moved_floating_selection_floating() {
+    let dir = tmpdir("floating");
+    write_half_rgba_png(&format!("{dir}/frame_001.png"), 4, 2, [100, 0, 0, 128]);
+    for bad in [json!({"alpha": "bogus"}), json!({"matte": "#123"}), json!({"fps": 0})] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 4, "height": 2, "background": "white"})).unwrap();
+        s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir.clone()})).unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+        s.execute("select.float", json!({"dx": 1})).unwrap();
+        let float = |s: &Session| crate::float_cmds::floating(s.active().unwrap()).map(|f| (f.layer, f.offset));
+        let (piece, states) = (float(&s), s.active().unwrap().history.past_len());
+        assert!(piece.is_some(), "the moved piece floats");
+        s.execute("layer.videoLayers.interpretFootage", bad.clone()).unwrap_err();
+        assert_eq!(float(&s), piece, "{bad}: the same pending move");
+        assert_eq!(s.active().unwrap().history.past_len(), states, "{bad}: no History state");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

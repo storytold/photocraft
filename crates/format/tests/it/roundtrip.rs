@@ -1326,6 +1326,7 @@ fn video_layer_frames_survive_roundtrip() {
     vd.original_frames = Some(vd.frames.clone());
     vd.source = VideoSource::File { path: "/tmp/seq".into() };
     vd.show_altered = false;
+    vd.mark_painted(1, true);
     l.video = Some(vd);
     doc.layers.push(l);
 
@@ -1337,6 +1338,7 @@ fn video_layer_frames_survive_roundtrip() {
     assert_eq!(v.original_frames.as_ref().unwrap()[2].rgba(1, 1), v.frames[2].rgba(1, 1));
     assert_eq!(v.fps, 24.0);
     assert!(!v.show_altered);
+    assert_eq!((0..3).map(|i| v.marked_painted(i)).collect::<Vec<_>>(), [false, true, false], "the frame Interpret Footage found painted stays marked");
     assert_eq!(v.source, VideoSource::File { path: "/tmp/seq".into() });
     assert_eq!(back.timeline.as_ref().unwrap().duration, 3);
     // A middle frame's pixel survived.

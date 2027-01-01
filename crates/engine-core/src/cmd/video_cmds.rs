@@ -62,7 +62,8 @@ fn hides_everything(v: &VideoData) -> bool {
 
 /// Apply alpha interpretation to a raw footage frame: `Premultiplied` removes `matte` from
 /// semi-transparent pixels (`(c - matte * (1 - a)) / a`, clamped to `0..=1`); `Straight` and
-/// `Ignore` return the raw footage unchanged (COW clone).
+/// `Ignore` return the raw footage unchanged (COW clone). Only RGB 8-bit footage is demultiplied, the
+/// one format whose values are measured; every other mode and depth keeps its frame as it is.
 fn interpret_frame(raw: &Surface, alpha: photocraft_doc::video::VideoAlpha, matte: [u8; 3]) -> Surface {
     if alpha != photocraft_doc::video::VideoAlpha::Premultiplied {
         return raw.clone();
@@ -70,7 +71,7 @@ fn interpret_frame(raw: &Surface, alpha: photocraft_doc::video::VideoAlpha, matt
     let fmt = raw.format();
     let n = fmt.channels();
     let color = fmt.mode.color_channels();
-    if !fmt.alpha || color == 0 || n <= color {
+    if !fmt.alpha || fmt.mode != ColorMode::Rgb || fmt.sample != photocraft_color::SampleType::U8 || color == 0 || n <= color {
         return raw.clone();
     }
     let matte_rgb = [f32::from(matte[0]) / 255.0, f32::from(matte[1]) / 255.0, f32::from(matte[2]) / 255.0];
@@ -303,9 +304,7 @@ impl Stack<'_> {
         let at = if i == self.at { dropped.as_ref().or(self.shown) } else { None };
         let Some(frame) = at.or_else(|| self.video.frames.get(i)) else { return false };
         match &self.video.original_frames {
-            Some(footage) => {
-                footage.get(i).map_or_else(|| !is_blank(frame), |original| differs_from_footage(frame, original, self.video.alpha, self.video.matte))
-            }
+            Some(footage) => footage.get(i).map_or_else(|| !is_blank(frame), |original| painted_frame(self.video, i, frame, original)),
             // A file layer saved before footage frames were stored: nothing says what its frames were.
             None => self.is_footage() || !is_blank(frame),
         }
@@ -331,6 +330,43 @@ fn differs_from_footage(frame: &Surface, original: &Surface, alpha: VideoAlpha, 
         Some(matte) => !frame.same_pixels(&interpret_frame(original, alpha, matte)),
         None => !frame.same_pixels(original),
     })
+}
+
+/// Whether frame `i` of `v` is painted: Interpret Footage marked it painted, or it differs from the interpreted footage.
+fn painted_frame(v: &VideoData, i: usize, frame: &Surface, original: &Surface) -> bool {
+    v.marked_painted(i) || differs_from_footage(frame, original, v.alpha, v.matte)
+}
+
+/// Apply `f` to every stored frame of a video layer, the painted ones and the original footage. A change of pixels that
+/// treats each surface by itself (depth, colour profile, resampling with noise) can leave a frame that showed its
+/// footage a few levels off the interpretation of the changed footage, so it would count as painted. Such a frame follows
+/// its changed original again, as it does when the interpretation changes. Painted frames keep what `f` made of them.
+/// `content` is the generation of the layer's displayed surface, a copy of the frame at the playhead: the result is that
+/// frame as it is now when it was one of those, so the layer's content can follow it and `store` does not bring the
+/// separately changed pixels back.
+pub(crate) fn visit_frames(v: &mut VideoData, content: Option<u64>, f: &mut dyn FnMut(&mut Surface, bool)) -> Option<Surface> {
+    let Some(originals) = &v.original_frames else {
+        v.frames.iter_mut().for_each(|frame| f(frame, false));
+        return None;
+    };
+    let painted: Vec<bool> = v.frames.iter().zip(originals).enumerate().map(|(i, (frame, original))| painted_frame(v, i, frame, original)).collect();
+    let before: Vec<u64> = originals.iter().map(Surface::generation).collect();
+    let shown = content.and_then(|generation| v.frames.iter().position(|frame| frame.generation() == generation));
+    for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
+        f(frame, false);
+    }
+    let (alpha, matte) = (v.alpha, v.matte);
+    let originals = v.original_frames.as_ref()?;
+    let mut follows = None;
+    for (i, ((frame, original), &kept)) in v.frames.iter_mut().zip(originals).zip(&painted).enumerate() {
+        if !kept && before.get(i).is_some_and(|&generation| generation != original.generation()) {
+            *frame = interpret_frame(original, alpha, matte);
+            if shown == Some(i) {
+                follows = Some(frame.clone());
+            }
+        }
+    }
+    follows
 }
 
 /// The frame and original generations (0 for no original), and the matte only for Premultiplied.
@@ -571,6 +607,7 @@ fn insert_blank(s: &mut Session, _p: &Value) -> Result<Value> {
         check_frame_growth(v.frames.len(), v.original_frames.as_ref().map(Vec::len))?;
         let at = cur.saturating_add(1).min(v.frames.len());
         v.frames.insert(at, blank_of(fmt));
+        v.insert_painted_mark(at, false);
         if let Some(original) = &mut v.original_frames {
             // The stacks stay aligned, but never index past a shorter one.
             original.insert(at.min(original.len()), blank_of(fmt));
@@ -584,11 +621,13 @@ fn duplicate_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         if let Some(f) = v.frames.get(cur) {
             check_frame_growth(v.frames.len(), v.original_frames.as_ref().map(Vec::len))?;
             let f = f.clone();
+            let painted = v.marked_painted(cur);
             if let Some(original) = &mut v.original_frames {
                 let orig = original.get(cur).cloned().unwrap_or_else(|| blank_of(f.format()));
                 original.insert((cur + 1).min(original.len()), orig);
             }
             v.frames.insert(cur + 1, f);
+            v.insert_painted_mark(cur + 1, painted);
             return Ok(Some(cur + 1));
         }
         Ok(None)
@@ -599,6 +638,7 @@ fn delete_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     edit_frame(s, "Delete Frame", |v, cur| {
         if v.frames.len() > 1 {
             v.frames.remove(cur);
+            v.remove_painted_mark(cur);
             if let Some(original) = &mut v.original_frames
                 && cur < original.len()
             {
@@ -616,6 +656,7 @@ fn restore_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         if let Some(f) = v.frames.get_mut(cur) {
             *f = restored.unwrap_or_else(|| blank_of(fmt));
         }
+        v.mark_painted(cur, false);
         Ok(())
     })
 }
@@ -627,6 +668,7 @@ fn restore_all(s: &mut Session, _p: &Value) -> Result<Value> {
         for (i, f) in v.frames.iter_mut().enumerate() {
             *f = v.original_frames.as_ref().and_then(|frames| frames.get(i)).map(|raw| interpret_frame(raw, alpha, matte)).unwrap_or_else(|| blank_of(fmt));
         }
+        v.painted.clear();
         Ok(())
     })
 }
@@ -1039,6 +1081,7 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         v.matte = [0, 0, 0];
         v.original_frames = Some(frames.clone());
         v.frames = frames;
+        v.painted.clear();
         v.source = photocraft_doc::VideoSource::File { path: path.clone() };
         Ok(())
     })?;
@@ -1087,8 +1130,22 @@ fn interpret_matte_param(p: &Value) -> Result<Option<[u8; 3]>> {
     }
 }
 
+/// The `check_params` hook: a wrong `fps`, `alpha` or `matte` of Interpret Footage is refused before a floating selection
+/// drops, so a refused command leaves it floating and adds no History step. The command checks them again when it runs.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != INTERPRET_FOOTAGE {
+        return Ok(());
+    }
+    crate::timeline_cmds::fps_param(id, p)?;
+    interpret_alpha_param(p)?;
+    interpret_matte_param(p)?;
+    Ok(())
+}
+
+const INTERPRET_FOOTAGE: &str = "layer.videoLayers.interpretFootage";
+
 fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
-    let fps = crate::timeline_cmds::fps_param("layer.videoLayers.interpretFootage", p)?;
+    let fps = crate::timeline_cmds::fps_param(INTERPRET_FOOTAGE, p)?;
     let alpha = interpret_alpha_param(p)?;
     let matte = interpret_matte_param(p)?;
     edit_video(s, "Interpret Footage", move |v| {
@@ -1101,10 +1158,17 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
         let new_matte = matte.unwrap_or(old_matte);
         if (old_alpha, old_matte) != (new_alpha, new_matte) {
             if let Some(originals) = &v.original_frames {
-                for (frame, original) in v.frames.iter_mut().zip(originals) {
-                    if !differs_from_footage(frame, original, old_alpha, old_matte) {
+                // Painted frames are marked, so they stay painted when a later interpretation of the footage happens to
+                // match their pixels; the others follow the new interpretation.
+                let painted: Vec<bool> =
+                    v.frames.iter().zip(originals).enumerate().map(|(i, (frame, original))| painted_frame(v, i, frame, original)).collect();
+                for ((frame, original), &kept) in v.frames.iter_mut().zip(originals).zip(&painted) {
+                    if !kept {
                         *frame = interpret_frame(original, new_alpha, new_matte);
                     }
+                }
+                for (i, kept) in painted.into_iter().enumerate() {
+                    v.mark_painted(i, kept);
                 }
             }
             v.alpha = new_alpha;
@@ -1154,12 +1218,14 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         let (alpha, matte) = (v.alpha, v.matte);
         let legacy = v.original_frames.is_none();
         let n = v.frames.len();
+        let marked = v.marked_painted(at);
         let original = v.original_frames.get_or_insert_with(|| (0..n).map(|i| frames.get(i).cloned().unwrap_or_else(|| blank_of(fmt))).collect());
         let fresh = frames.swap_remove(at);
         // Paint on the frame stays: the shown frame follows the file only while it is still the
         // interpreted footage. Restore Frame and Show Altered Video off then show the new file frame.
-        let unpainted =
-            !legacy && original.get(at).is_none_or(|footage| v.frames.get(at).is_some_and(|frame| !differs_from_footage(frame, footage, alpha, matte)));
+        let unpainted = !legacy
+            && !marked
+            && original.get(at).is_none_or(|footage| v.frames.get(at).is_some_and(|frame| !differs_from_footage(frame, footage, alpha, matte)));
         if let Some(footage) = original.get_mut(at) {
             *footage = fresh.clone();
         }
