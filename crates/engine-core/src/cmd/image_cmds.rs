@@ -1292,13 +1292,13 @@ const MAX_CROP_SIDE: i32 = 300_000;
 
 /// Image → Crop (to the selection bounds).
 fn crop(s: &mut Session, p: &Value) -> Result<Value> {
-    crop_with(s, p, false)
+    crop_with(s, p, false, false)
 }
 
 /// Image › Reveal All's crop: as `image.crop` with Delete Cropped Pixels off, but the Background
 /// stays a Background and an RGB extension takes white (#30428).
 pub(crate) fn crop_keeping_background(s: &mut Session, p: &Value) -> Result<Value> {
-    crop_with(s, p, true)
+    crop_with(s, p, true, false)
 }
 
 /// A Delete Cropped Pixels off crop turns the Background into a normal layer ("Layer 0", as Layer ›
@@ -1317,7 +1317,10 @@ pub fn crop_deletes_always(mode: ColorMode) -> bool {
     matches!(mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel)
 }
 
-pub(crate) fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value> {
+/// The crop behind `image.crop` and Reveal All. `turn_bitmap` lets a turned frame (`angle`) through in a Bitmap
+/// document: Crop and Straighten Photos sets it, as it turned Bitmap scans before it went through this crop, while
+/// the Crop tool's turned frame stays refused there (#17678).
+pub(crate) fn crop_with(s: &mut Session, p: &Value, keep_background: bool, turn_bitmap: bool) -> Result<Value> {
     let delete = match p.get("deleteCroppedPixels") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(value)) => *value,
@@ -1371,6 +1374,11 @@ pub(crate) fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Re
     }
     if let Some(a) = crop_angle(p)? {
         let rect = explicit.ok_or_else(|| bad("image.crop", "an `angle` needs an explicit `x`, `y`, `width` and `height`"))?;
+        // #17678, measured: a turned crop in a Bitmap document is refused with Image Rotation › Arbitrary's
+        // alert, and nothing changes.
+        if !turn_bitmap {
+            crate::mode_cmds::rotate_arbitrary_enabled(s).map_err(|why| EngineError::Disabled("image.crop".into(), why))?;
+        }
         return rotated_crop(s, rect, a, delete, content_aware, unlock, &target);
     }
     // An explicit rectangle (the Crop tool) may extend past the canvas; a selection crop is clamped.
@@ -1563,9 +1571,6 @@ fn crop_angle(p: &Value) -> Result<Option<f64>> {
 /// overhang and leaving the uncovered corners transparent (#10867), unless the fill goes to it.
 fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_aware: bool, unlock: bool, crop_target: &CropTarget) -> Result<Value> {
     const CMD: &str = "image.crop";
-    // #17678, measured: a turned crop in a Bitmap document is refused with Image Rotation › Arbitrary's
-    // alert, and nothing changes.
-    crate::mode_cmds::rotate_arbitrary_enabled(s).map_err(|why| EngineError::Disabled(CMD.into(), why))?;
     let size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
     let (w, h) = (f64::from(r.width()), f64::from(r.height()));
     let (cx, cy) = (f64::from(r.x0) + w / 2.0, f64::from(r.y0) + h / 2.0);

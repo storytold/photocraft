@@ -132,3 +132,40 @@ fn flat_scan_keeps_background_resolution_depth_and_icc_profile() {
     assert_eq!(copy.doc.icc_profile.as_ref(), Some(&profile));
     assert_eq!(copy.history.entries(), vec!["Duplicate Image", "Crop"]);
 }
+
+#[test]
+fn bitmap_scan_with_a_tilted_photo_gives_one_copy() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name": "bw", "width": 800, "height": 600, "resolution": 72, "mode": "bitmap", "background": "white"})).unwrap();
+    // The blue photo, tilted 12°, painted black on the white scan.
+    let ([x, y, w, h], angle, ..) = PHOTOS[1];
+    let ((sin, cos), (cx, cy)) = (f64::to_radians(angle).sin_cos(), (x + w / 2.0, y + h / 2.0));
+    s.edit("photo", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let ink = photocraft_raster::from_rgba(&surface.format(), [0.0, 0.0, 0.0, 1.0]);
+        for (px, py) in (0..600).flat_map(|py| (0..800).map(move |px| (px, py))) {
+            let (dx, dy) = (f64::from(px) + 0.5 - cx, f64::from(py) + 0.5 - cy);
+            if (cos * dx + sin * dy).abs() < w / 2.0 && (cos * dy - sin * dx).abs() < h / 2.0 {
+                surface.write_pixel(px, py, &ink);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.documents()[0].doc.mode, ColorMode::Bitmap);
+
+    let reply = s.execute(ID, json!({})).unwrap();
+    assert_eq!(reply["photos"].as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(s.documents().len(), 2);
+    let copy = &s.documents()[1];
+    assert_eq!(copy.doc.mode, ColorMode::Bitmap);
+    assert_eq!(copy.history.entries(), vec!["Duplicate Image", "Crop"]);
+    // The photo is dark at the copy's centre.
+    let (cx, cy) = (copy.doc.size.width as i32 / 2, copy.doc.size.height as i32 / 2);
+    assert!(copy.doc.layers[0].surface().unwrap().rgba(cx, cy)[0] < 0.5);
+
+    // The Crop tool's turned frame stays refused in a Bitmap document.
+    s.set_active(0);
+    let err = s.execute("image.crop", json!({"x": 10, "y": 10, "width": 100, "height": 80, "angle": 5})).unwrap_err();
+    assert!(err.to_string().contains("Bitmap"), "{err}");
+}

@@ -1916,8 +1916,18 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
                     "deleteCroppedPixels": true,
                 }),
                 false,
+                true,
             )?;
             out.push(json!({"document": idx, "width": pw, "height": ph, "angle": f.angle, "center": f.center}));
+        }
+        // The run uses up the selection (#29955). Every copy is ready, so a failure above kept it, and we switch
+        // back to the scan to drop its selection in one undoable step. A failure here closes the copies too.
+        if doc.selection.is_some() && !out.is_empty() {
+            s.set_active(source);
+            s.edit("Crop and Straighten Photos", |doc, _| {
+                doc.selection = None;
+                Ok(())
+            })?;
         }
         Ok(())
     })();
@@ -1927,15 +1937,6 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
         }
         s.set_active(source);
         return Err(err);
-    }
-    // The run uses up the selection (#29955). Every copy is ready, so a failure above kept it, and we switch back to
-    // the scan to drop its selection in one undoable step.
-    if doc.selection.is_some() && !out.is_empty() {
-        s.set_active(source);
-        s.edit("Crop and Straighten Photos", |doc, _| {
-            doc.selection = None;
-            Ok(())
-        })?;
     }
     // The first copy is in front afterwards, not the last one (#29950).
     if s.documents().len() > first {
