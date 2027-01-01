@@ -449,6 +449,9 @@ pub(crate) fn translate_layer_wrapped(doc: &Document, l: &mut Layer, dx: i32, dy
     if let Some(r) = &mut l.effects.reference {
         *r = (r.0 + f64::from(dx), r.1 + f64::from(dy));
     }
+    if let Some((x, y)) = l.comp_position {
+        l.comp_position = Some((x.saturating_add(dx), y.saturating_add(dy)));
+    }
     let mask_wrap = wrap.filter(|_| crate::layer_multi_cmds::wraps_linked_masks(&l.content));
     if let Some(m) = &mut l.mask
         && m.linked
