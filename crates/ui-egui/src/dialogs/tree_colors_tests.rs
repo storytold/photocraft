@@ -178,4 +178,18 @@ fn record_again_keeps_the_colours_of_recorded_tree_steps() {
     // A flag a step names off stays off, whatever colour it carries.
     let off = json!({"leavesColor": "#ff0000", "customLeavesColor": false, "branchesColor": "#0000ff", "customBranchColor": false});
     assert_eq!(record_again_drawn(off), default_oak);
+
+    // A swatch the engine drops leaves the colour off, inferred or named on; an absent one leaves a named flag on.
+    for invalid in [
+        json!({"leavesColor": "not-a-color"}),
+        json!({"branchesColor": "not-a-color"}),
+        json!({"leavesColor": "not-a-color", "customLeavesColor": true}),
+        json!({"branchesColor": "#12345", "customBranchColor": true}),
+        json!({"leavesColor": 7, "branchesColor": [1.0, 0.0]}),
+    ] {
+        assert_eq!(drawn(invalid.clone()), default_oak);
+        assert_eq!(record_again_drawn(invalid), default_oak);
+    }
+    let bare = json!({"customBranchColor": true});
+    assert_eq!(record_again_drawn(bare.clone()), drawn(bare));
 }
