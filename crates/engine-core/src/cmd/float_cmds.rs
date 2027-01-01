@@ -551,6 +551,8 @@ fn keeps_floating(id: &str) -> bool {
             // They read their file once, refuse what they must and then drop the piece themselves (#31490).
             | "type.characterStyle.load"
             | "type.paragraphStyle.load"
+            // Listing the Adjustments panel's presets only reads the document (#27430).
+            | crate::cmd::adjustment_presets_cmds::LIST
     ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
 }
 

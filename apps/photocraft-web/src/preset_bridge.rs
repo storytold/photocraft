@@ -11,8 +11,8 @@ use photocraft_engine::{
     Session,
     actions_cmds::{ActionState, ActionsFile, is_action_key},
     preset_store::{
-        self, ACTIONS_FILE, INDEX_FILE, MAX_ACTIONS_BYTES, MAX_GROUP_BYTES, MAX_GROUPS, MAX_INDEX_BYTES, MAX_PATTERNS_BYTES, MAX_PRESETS_PER_GROUP,
-        MAX_STORE_BYTES, MAX_TIP_BYTES, MAX_TYPE_STYLES_BYTES, PATTERNS_FILE, PresetBackend, TYPE_STYLES_FILE,
+        self, ACTIONS_FILE, ADJUSTMENT_PRESETS_FILE, INDEX_FILE, MAX_ACTIONS_BYTES, MAX_ADJUSTMENT_PRESETS_BYTES, MAX_GROUP_BYTES, MAX_GROUPS, MAX_INDEX_BYTES,
+        MAX_PATTERNS_BYTES, MAX_PRESETS_PER_GROUP, MAX_STORE_BYTES, MAX_TIP_BYTES, MAX_TYPE_STYLES_BYTES, PATTERNS_FILE, PresetBackend, TYPE_STYLES_FILE,
     },
 };
 use serde_json::{Value, json};
@@ -161,6 +161,7 @@ pub fn record_limit(name: &str) -> Result<u64, String> {
         ACTIONS_FILE => Ok(MAX_ACTIONS_BYTES),
         PATTERNS_FILE => Ok(MAX_PATTERNS_BYTES),
         TYPE_STYLES_FILE => Ok(MAX_TYPE_STYLES_BYTES),
+        ADJUSTMENT_PRESETS_FILE => Ok(MAX_ADJUSTMENT_PRESETS_BYTES),
         _ if name.starts_with("tips/") && leaf.ends_with(".pctip") => Ok(MAX_TIP_BYTES),
         _ if !name.contains('/') && name.ends_with(".pcbrushes") => Ok(MAX_GROUP_BYTES),
         _ => Err("unknown preset record type".into()),
@@ -654,6 +655,7 @@ mod tests {
         assert_eq!(record_limit("index.json").unwrap(), MAX_INDEX_BYTES);
         assert_eq!(record_limit("tips/a.pctip").unwrap(), MAX_TIP_BYTES);
         assert_eq!(record_limit(TYPE_STYLES_FILE).unwrap(), MAX_TYPE_STYLES_BYTES);
+        assert_eq!(record_limit(ADJUSTMENT_PRESETS_FILE).unwrap(), MAX_ADJUSTMENT_PRESETS_BYTES);
         let b = Bridge::default();
         b.load("index.json", b"initial".to_vec()).unwrap();
         assert!(!b.unsaved(), "hydration is not a user edit");

@@ -294,6 +294,7 @@ pub(crate) mod params {
         crate::prefs_ui::PRESETS_FAMILY,
         crate::swatches_ui::SWATCH_NAME_FAMILY,
         crate::panels::preset_browser::TOOL_PRESET_NAME_FAMILY,
+        crate::dialogs::adjustment_preset_dialogs::NAME_FAMILY,
         ParamFamily { check: Some(crate::crop_presets::check), ..ParamFamily::new(crate::crop_presets::owns, crate::crop_presets::run) },
         crate::actions::dialogs::NEW_SET_FAMILY,
         crate::actions::dialogs::INSERT_STOP_FAMILY,
@@ -810,6 +811,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     type_styles_clash_prompt::answer,
     crate::analysis::dialogs::existing_marker_answer,
     delete_brush_group_alert::answer,
+    adjustment_preset_dialogs::answer_delete,
     delete_group_alert::answer,
     delete_layer_prompt::answer,
     delete_layer_prompt::answer_menu,
@@ -1313,6 +1315,7 @@ mod new_brush_tip_thumbnail_tests;
 #[cfg(test)]
 mod shear_scripted_values_tests;
 
+pub(crate) mod adjustment_preset_dialogs;
 #[cfg(test)]
 mod calculations_source2_group_tests;
 pub(crate) mod calculations_ui;

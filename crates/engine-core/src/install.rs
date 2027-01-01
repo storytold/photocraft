@@ -29,6 +29,7 @@ const TABLES: &[Table] = &[
     ("core::tools", crate::cmd::table::core::tools::specs),
     ("core::queries", crate::cmd::table::core::queries::specs),
     ("image::adjustments", crate::cmd::table::image::adjustments::specs),
+    ("adjustment_presets_cmds", crate::cmd::adjustment_presets_cmds::specs),
     ("layer_style", crate::layer_style::specs),
     ("contour_lib_cmds", crate::contour_lib_cmds::specs),
     ("layer_list_cmds", crate::layer_list_cmds::specs),
@@ -161,6 +162,7 @@ pub fn register(install: &mut Install) {
     // store
     install.slot::<craft_tracked::Tracked<crate::presets::PresetState>>();
     install.slot::<Option<crate::preset_store::PresetStore>>();
+    install.slot::<crate::cmd::adjustment_presets_cmds::AdjustmentLibrary>();
 
     let hooks = &mut install.hooks;
 
@@ -231,6 +233,7 @@ pub fn register(install: &mut Install) {
 
     // store
     hooks.admit.push(crate::presets::styles::admit_apply);
+    hooks.admit.push(crate::cmd::adjustment_presets_cmds::admit_apply);
     hooks.check_params.push(|s, id, p| if id == "file.new" { crate::document_preset_cmds::validate_new_params(s, p) } else { Ok(()) });
     hooks.after_command.push(|s, _, _| s.sync_preset_store());
     // Clone sources set in a closing document are emptied (#27622). One in an open document keeps
