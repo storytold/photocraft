@@ -296,11 +296,11 @@ pub(crate) fn report_clone_result(app: &mut PhotocraftApp, result: Result<(), St
             announce_clone(app, e.clone());
             app.ui.status = e.clone();
             app.ui.status_error = true;
-            app.ctx().data_mut(|d| d.insert_temp(egui::Id::new("clone-source-keys-status"), e));
+            app.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("clone-source-keys-status"), e));
         }
         // A key that works takes back the refusal it left in the status bar, and only that.
         Ok(()) => {
-            let written = app.ctx().data_mut(|d| d.remove_temp::<String>(egui::Id::new("clone-source-keys-status")));
+            let written = app.ctx().data_mut(|d| d.remove_temp::<String>(egui::Id::unique("clone-source-keys-status")));
             if written.is_some_and(|text| text == app.ui.status) {
                 app.ui.status.clear();
                 app.ui.status_error = false;
@@ -421,12 +421,12 @@ fn turn_clone_source(app: &mut PhotocraftApp) -> Result<(), String> {
 /// Says a change the keys made away from the focus. The keys run in the input hook, before the frame's pass, where a
 /// live-region text would be lost: it waits for [`say_clone_keys`] at the start of the frame.
 fn announce_clone(app: &PhotocraftApp, text: String) {
-    app.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<String>>(egui::Id::new("clone-source-keys-say")).push(text));
+    app.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<String>>(egui::Id::unique("clone-source-keys-say")).push(text));
 }
 
 /// Announces what the Clone Stamp's keys did since the last frame, inside the frame's pass.
 pub(crate) fn say_clone_keys(ctx: &egui::Context) {
-    let said = ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Vec<String>>(egui::Id::new("clone-source-keys-say"))));
+    let said = ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Vec<String>>(egui::Id::unique("clone-source-keys-say"))));
     // A held key repeats within a frame and between frames: the last word is the one that counts.
     if let Some(text) = said.into_iter().next_back() {
         craft::ui::runtime::access::announce(ctx, text, craft::ui::runtime::access::Politeness::Polite);
