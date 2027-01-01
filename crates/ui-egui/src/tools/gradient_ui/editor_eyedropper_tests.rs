@@ -263,6 +263,7 @@ fn the_click_samples_with_the_eyedroppers_sample_setting() {
         h.state_mut().ui.tool_options.eyedropper.source = source;
         h.run_steps(2);
         open(&mut h);
+        click_marker(&mut h, "Color stop 1 of 2");
         click_image(&mut h, [30.5, 150.5]);
         assert_eq!(near(stop_color(&h, 0), [1.0, 1.0, 1.0]), white, "{source:?}: the stop is white only from All Layers: {:?}", stop_color(&h, 0));
     }
@@ -275,6 +276,7 @@ fn with_no_document_open_the_editor_shows_no_eyedropper() {
     h.run_steps(4);
     super::open(h.state_mut());
     h.run_steps(4);
+    click_marker(&mut h, "Color stop 1 of 2");
     assert!(editor(&h).and_then(|editor| editor.selected_color_stop()).is_some(), "a colour stop is selected");
     assert_eq!(shown_tool(h.state()), Tool::Gradient, "nothing to sample: the Gradient tool shows");
 }
@@ -321,6 +323,7 @@ fn the_pick_follows_the_document_it_opened_on_when_an_earlier_one_closes() {
     h.state_mut().run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
     h.run_steps(4);
     open(&mut h);
+    click_marker(&mut h, "Color stop 1 of 2");
     assert_eq!(armed(&h), Some(crate::dialogs::canvas_input::DialogPick::GradientStop), "armed on the second document");
     h.state_mut().run("file.close", json!({"document": 0})).unwrap();
     h.run_steps(6);
@@ -332,6 +335,7 @@ fn the_pick_follows_the_document_it_opened_on_when_an_earlier_one_closes() {
 fn the_pick_is_armed_only_while_the_document_it_opened_on_is_active() {
     let mut h = app();
     open(&mut h);
+    click_marker(&mut h, "Color stop 1 of 2");
     assert!(armed(&h).is_some());
     h.state_mut().run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
     h.run_steps(6);
@@ -346,6 +350,7 @@ fn a_sample_of_the_colour_a_live_stop_shows_keeps_its_link_and_another_colour_dr
     let mut h = app();
     h.state_mut().run("tools.setColors", json!({"foreground": "#ff0000"})).unwrap();
     open(&mut h);
+    click_marker(&mut h, "Color stop 1 of 2");
     let tag = |h: &H| editor(h).unwrap().current().stops.color[0].tag;
     assert_eq!(tag(&h), crate::gradient_ui::stops::FOREGROUND, "the first stop follows the foreground");
     click_image(&mut h, [10.5, 150.5]);

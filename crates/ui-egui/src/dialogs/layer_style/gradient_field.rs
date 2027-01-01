@@ -207,7 +207,8 @@ enum Opener {
 }
 
 /// The Gradient Editor dialog over a Gradient Overlay's gradient (#14911): the stop bar with the selected stop's or
-/// midpoint's fields, and Smoothness. It has no Method control, as in the reference application. OK answers the
+/// midpoint's fields, and Smoothness. The Gradient tool's editor shows both stop rows at all times instead, as the
+/// reference's Stops group (#28953). It has no Method control, as in the reference application. OK answers the
 /// gradient, Cancel nothing; [`current`](GradientEditorDialog::current) holds the gradient as edited, which the
 /// Layer Style dialog previews while the editor is open. The Gradient tool opens it too ([`for_tool`](Self::for_tool)).
 pub(crate) struct GradientEditorDialog {

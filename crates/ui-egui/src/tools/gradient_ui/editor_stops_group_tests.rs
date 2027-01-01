@@ -19,8 +19,8 @@ use crate::state::Tool;
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The opacity row's fields, then the colour row's: the role and accessible name of each.
-const OPACITY_ROW: [(Role, &str); 3] = [(Role::SpinButton, "Opacity"), (Role::SpinButton, "Opacity stop location"), (Role::Button, "Delete opacity stop")];
-const COLOR_ROW: [(Role, &str); 2] = [(Role::SpinButton, "Color stop location"), (Role::Button, "Delete color stop")];
+const OPACITY_ROW: [(Role, &str); 3] = [(Role::SpinButton, "Opacity"), (Role::SpinButton, "Location of opacity stop"), (Role::Button, "Delete opacity stop")];
+const COLOR_ROW: [(Role, &str); 2] = [(Role::SpinButton, "Location of color stop"), (Role::Button, "Delete color stop")];
 
 /// The whole app over a 400 x 300 white document, the Gradient tool in Classic gradient.
 fn app() -> H {
@@ -96,13 +96,23 @@ fn well_has_color(h: &H) -> bool {
     dialog_node(h).query_all_by_label("Color").any(|n| n.accesskit_node().value().is_some_and(|v| v.contains('#')))
 }
 
+/// The Color well: the one control labelled "Color" in the dialog (its visible label aside).
+fn well(h: &H) -> egui_kittest::Node<'_> {
+    let mut wells: Vec<_> = dialog_node(h).query_all_by_label("Color").filter(|n| n.accesskit_node().role() != Role::Label).collect();
+    assert_eq!(wells.len(), 1, "the dialog has one Color well");
+    wells.remove(0)
+}
+
 /// Whether the Color well is greyed.
 fn well_disabled(h: &H) -> bool {
-    dialog_node(h).query_all_by_label("Color").all(|n| n.accesskit_node().is_disabled() || n.accesskit_node().value().is_none())
+    let well = well(h);
+    well.accesskit_node().is_disabled() || well.accesskit_node().value().is_none()
 }
 
 fn rects(h: &H) -> Vec<Rect> {
-    OPACITY_ROW.iter().chain(&COLOR_ROW).map(|(role, name)| field(h, *role, name).rect()).collect()
+    let mut rects: Vec<Rect> = OPACITY_ROW.iter().chain(&COLOR_ROW).map(|(role, name)| field(h, *role, name).rect()).collect();
+    rects.push(well(h).rect());
+    rects
 }
 
 fn click_marker(h: &mut H, name: &str) {
@@ -116,7 +126,7 @@ fn assert_opacity_row_blank(h: &H, why: &str) {
         assert!(disabled(h, role, name), "{why}: {name} is greyed");
     }
     assert_eq!(value(h, Role::SpinButton, "Opacity"), "", "{why}: Opacity is empty");
-    assert_eq!(value(h, Role::SpinButton, "Opacity stop location"), "", "{why}: the opacity Location is empty");
+    assert_eq!(value(h, Role::SpinButton, "Location of opacity stop"), "", "{why}: the opacity Location is empty");
 }
 
 /// Every field of the colour row greyed, the Location empty and the well without a colour.
@@ -125,7 +135,7 @@ fn assert_color_row_blank(h: &H, why: &str) {
         assert!(disabled(h, role, name), "{why}: {name} is greyed");
     }
     assert!(!well_has_color(h) && well_disabled(h), "{why}: the well is greyed and shows no colour");
-    assert_eq!(value(h, Role::SpinButton, "Color stop location"), "", "{why}: the colour Location is empty");
+    assert_eq!(value(h, Role::SpinButton, "Location of color stop"), "", "{why}: the colour Location is empty");
 }
 
 #[test]
@@ -159,11 +169,11 @@ fn selecting_a_stop_enables_only_its_row_and_nothing_moves() {
 
     click_marker(&mut h, "Color stop 2 of 3");
     assert_eq!(editor(&h).unwrap().selected_color_stop(), Some(1));
-    assert!(!disabled(&h, Role::SpinButton, "Color stop location") && !disabled(&h, Role::Button, "Delete color stop"), "the colour row is live");
+    assert!(!disabled(&h, Role::SpinButton, "Location of color stop") && !disabled(&h, Role::Button, "Delete color stop"), "the colour row is live");
     assert!(
-        value(&h, Role::SpinButton, "Color stop location").starts_with("50"),
+        value(&h, Role::SpinButton, "Location of color stop").starts_with("50"),
         "the stop's location: {:?}",
-        value(&h, Role::SpinButton, "Color stop location")
+        value(&h, Role::SpinButton, "Location of color stop")
     );
     assert!(well_has_color(&h), "the well shows the stop's colour");
     assert_opacity_row_blank(&h, "colour stop selected");
@@ -172,7 +182,7 @@ fn selecting_a_stop_enables_only_its_row_and_nothing_moves() {
 
     click_marker(&mut h, "Opacity stop 2 of 3");
     assert_eq!(editor(&h).unwrap().selected_color_stop(), None, "an opacity stop is no colour stop");
-    assert!(!disabled(&h, Role::SpinButton, "Opacity") && !disabled(&h, Role::SpinButton, "Opacity stop location"), "the opacity row is live");
+    assert!(!disabled(&h, Role::SpinButton, "Opacity") && !disabled(&h, Role::SpinButton, "Location of opacity stop"), "the opacity row is live");
     assert!(value(&h, Role::SpinButton, "Opacity").starts_with("40"), "the stop's opacity: {:?}", value(&h, Role::SpinButton, "Opacity"));
     assert_color_row_blank(&h, "opacity stop selected");
     assert_eq!(rects(&h), before, "selecting an opacity stop moves no field");
@@ -238,9 +248,9 @@ fn with_no_stop_selected_tab_reaches_a_marker_and_selects_it() {
     let Some(name) = reached else { panic!("Tab reaches a marker of the stop bar") };
     if name.starts_with("Color stop") {
         assert!(editor(&h).unwrap().selected_color_stop().is_some(), "reaching {name} selects it");
-        assert!(!disabled(&h, Role::SpinButton, "Color stop location"), "its row is live");
+        assert!(!disabled(&h, Role::SpinButton, "Location of color stop"), "its row is live");
     } else {
-        assert!(!disabled(&h, Role::SpinButton, "Opacity stop location"), "reaching {name} selects it: its row is live");
+        assert!(!disabled(&h, Role::SpinButton, "Location of opacity stop"), "reaching {name} selects it: its row is live");
     }
 }
 
@@ -252,8 +262,8 @@ fn the_rows_location_fields_and_delete_buttons_have_names_of_their_own() {
     assert_eq!(dialog.query_all_by_role_and_label(Role::SpinButton, "Location").count(), 0, "no Location field without its row's name");
     assert_eq!(dialog.query_all_by_role_and_label(Role::Button, "Delete stop").count(), 0, "no Delete button without its row's name");
     for (role, name) in [
-        (Role::SpinButton, "Opacity stop location"),
-        (Role::SpinButton, "Color stop location"),
+        (Role::SpinButton, "Location of opacity stop"),
+        (Role::SpinButton, "Location of color stop"),
         (Role::Button, "Delete opacity stop"),
         (Role::Button, "Delete color stop"),
     ] {
@@ -273,5 +283,5 @@ fn the_layer_style_gradient_editor_keeps_the_first_colour_stop_and_its_fields() 
     let dialog = dialog_node(&h);
     assert_eq!(dialog.query_all_by_role_and_label(Role::SpinButton, "Location").count(), 1, "the selected colour stop's Location");
     assert_eq!(dialog.query_all_by_role_and_label(Role::SpinButton, "Opacity").count(), 0, "no opacity row");
-    assert_eq!(dialog.query_all_by_role_and_label(Role::SpinButton, "Color stop location").count(), 0, "no Stops group");
+    assert_eq!(dialog.query_all_by_role_and_label(Role::SpinButton, "Location of color stop").count(), 0, "no Stops group");
 }
