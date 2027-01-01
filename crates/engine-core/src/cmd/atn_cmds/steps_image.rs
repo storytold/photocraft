@@ -347,6 +347,29 @@ pub(crate) const CAMERA_RAW_DESCRIPTOR: &str = "__atnDescriptor";
 /// the retention budget and could not be kept for faithful export.
 pub(crate) const CAMERA_RAW_UNEXPORTABLE: &str = "__atnUnexportable";
 
+/// The hidden param an imported Camera Raw Filter step keeps its recorded panel-name bytes in
+/// (base64), when they differ from the name Save Actions writes for the step, so a localized or
+/// legacy code page name saves back as recorded.
+pub(crate) const CAMERA_RAW_PANEL_NAME: &str = "__atnPanelName";
+
+/// Remember the panel-name bytes of an imported Camera Raw Filter step that keeps its recorded
+/// descriptor. A step without the descriptor cannot be exported, so it has no name to keep.
+pub(super) fn remember_panel_name(item: &craft_psd::atn::AtnItem, steps: &mut [(String, Value)]) {
+    let [(id, Value::Object(p))] = steps else { return };
+    if id != crate::lens_cmds::RAW || !p.contains_key(CAMERA_RAW_DESCRIPTOR) {
+        return;
+    }
+    let canonical = super::events::EVENTS.iter().find(|e| e.ids.contains(&crate::lens_cmds::RAW)).map(|e| e.label.as_bytes());
+    if canonical != Some(item.dictionary.as_slice()) {
+        p.insert(CAMERA_RAW_PANEL_NAME.into(), json!(photocraft_paint::tile::b64_encode(&item.dictionary)));
+    }
+}
+
+/// The panel-name bytes an imported Camera Raw Filter step was recorded with, if it kept them.
+pub(super) fn recorded_panel_name(p: &Value) -> Option<Vec<u8>> {
+    photocraft_paint::tile::b64_decode(jstr(p, CAMERA_RAW_PANEL_NAME)?)
+}
+
 /// The colour grading wheels' keys, the tone curve splits and the vignette style.
 const CAMERA_RAW_GRADES: &[&str] =
     &["STSH", "STSS", "CgSL", "CgMH", "CgMS", "CgML", "STHH", "STHS", "CgHL", "CgGH", "CgGS", "CgGL", "PC_1", "PC_2", "PC_3", "PCVS"];
@@ -574,7 +597,9 @@ pub(super) fn camera_raw_to(_: &str, p: &Value) -> Option<Descriptor> {
     let (mut a, mut b) = (imported.clone(), p.clone());
     for v in [&mut a, &mut b] {
         super::convert::normalise(v);
-        v.as_object_mut()?.remove(CAMERA_RAW_DESCRIPTOR);
+        let object = v.as_object_mut()?;
+        object.remove(CAMERA_RAW_DESCRIPTOR);
+        object.remove(CAMERA_RAW_PANEL_NAME);
     }
     (a == b).then_some(d)
 }

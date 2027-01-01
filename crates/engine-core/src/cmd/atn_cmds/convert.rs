@@ -408,6 +408,7 @@ fn convert_action(file: &AtnFile, a: &AtnAction, set: &str, unsupported: &mut Ve
                 super::steps_gallery::remember_event(item, &mut s);
                 super::steps_stack::remember_item(item, &mut s);
                 super::steps_video::remember(item, &mut s);
+                super::steps_image::remember_panel_name(item, &mut s);
                 (s, item.enabled)
             }
             Mapped::Unsupported { harmless } => {
@@ -560,7 +561,10 @@ pub(super) fn export_item(id: &str, params: &Value, set: &str) -> Option<AtnItem
     let event = if id == "path.set" || e.code.is_empty() { AtnEvent::name(e.name) } else { AtnEvent::Code(e.code.as_bytes().try_into().ok()?) };
     let omit_descriptor = super::steps_stack::without_descriptor(id, &params) || super::steps_video::omitted(id, &params);
     let descriptor = (!omit_descriptor).then_some(descriptor);
-    Some(AtnItem { event, dictionary: e.label.as_bytes().to_vec(), descriptor, ..Default::default() })
+    // An imported Camera Raw Filter step saves under the panel name it was recorded with.
+    let dictionary =
+        (id == crate::lens_cmds::RAW).then(|| super::steps_image::recorded_panel_name(&params)).flatten().unwrap_or_else(|| e.label.as_bytes().to_vec());
+    Some(AtnItem { event, dictionary, descriptor, ..Default::default() })
 }
 
 /// Photoshop applies only the rename when a Set mixes it with opacity or blend mode (#8304):

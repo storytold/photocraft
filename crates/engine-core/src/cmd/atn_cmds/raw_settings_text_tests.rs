@@ -430,6 +430,48 @@ fn xmpp_at_exact_max_xmp_bytes_loads_plays_and_round_trips() {
 }
 
 #[test]
+fn playable_raw_steps_save_back_under_their_recorded_panel_name() {
+    let localized = b"Filtre Camera Raw \x8e".to_vec();
+    let xmpp = v6_with_exposure(-2.0).with("XMPp", D::Text(UnicodeString::new_nul(&xmp_attrs(r#"crs:Exposure2012="+1.00""#))));
+    let plain = v6_with_exposure(1.0);
+    let items = [xmpp.clone(), plain.clone()]
+        .into_iter()
+        .map(|descriptor| AtnItem {
+            event: AtnEvent::name("Adobe Camera Raw Filter"),
+            dictionary: localized.clone(),
+            descriptor: Some(descriptor),
+            ..Default::default()
+        })
+        .chain([raw_item(v6_with_exposure(0.5))])
+        .collect();
+    let mut s = test_session();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let loaded = s.execute("actions.load", json!({"data": b64(&atn_bytes(items))})).unwrap();
+    assert!(loaded["unsupported"].as_array().unwrap().is_empty(), "{loaded}");
+    let played = s.execute("actions.play", json!({"action": "Run"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+
+    // The recorded name never reaches the document's Smart Filters.
+    let doc = &s.active().unwrap().doc;
+    let photocraft_doc::LayerContent::Smart(so) = &doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().content else {
+        panic!("expected smart object");
+    };
+    let filter_json = serde_json::to_string(&so.smart_filters).unwrap();
+    assert!(!filter_json.contains("__atnPanelName"), "{filter_json}");
+
+    let saved = s.execute("actions.save", json!({"action": "Run"})).unwrap();
+    let back = atn::parse(&photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap()).unwrap();
+    let items = &back.actions[0].items;
+    assert_eq!(items[0].dictionary, localized);
+    assert_eq!(items[0].descriptor, Some(xmpp));
+    assert_eq!(items[1].dictionary, localized);
+    assert_eq!(items[1].descriptor, Some(plain));
+    // A step recorded under the standard name keeps it and stores no extra param.
+    assert_eq!(items[2].dictionary, b"Camera Raw Filter");
+    assert!(s.actions().list.actions()[0].steps[2].params.get("__atnPanelName").is_none());
+}
+
+#[test]
 fn xmpp_oversized_text_and_unretainable_descriptors_handle_export_safely() {
     // 1) ASCII text exceeding MAX_XMP_BYTES (~8 MiB UTF-16BE) is refused on playback,
     //    reported in unsupported, AND still preserved verbatim on save + reimport.

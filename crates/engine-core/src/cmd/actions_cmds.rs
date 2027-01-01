@@ -222,6 +222,7 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
     {
         object.remove(crate::atn_cmds::CAMERA_RAW_DESCRIPTOR);
         object.remove(crate::atn_cmds::CAMERA_RAW_UNEXPORTABLE);
+        object.remove(crate::atn_cmds::CAMERA_RAW_PANEL_NAME);
     }
     if id == "edit.contentAwareFill" {
         crate::atn_cmds::caf_remembered(&mut p, s.prefs())?;

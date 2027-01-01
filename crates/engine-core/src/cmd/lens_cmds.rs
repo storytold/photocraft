@@ -838,6 +838,7 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     if let Value::Object(m) = &mut p {
         m.remove(crate::atn_cmds::CAMERA_RAW_DESCRIPTOR);
         m.remove(crate::atn_cmds::CAMERA_RAW_UNEXPORTABLE);
+        m.remove(crate::atn_cmds::CAMERA_RAW_PANEL_NAME);
         if m.get("encodingGamma").is_none()
             && let Some(g) = s.active().map(|d| encoding_gamma(&d.doc)).filter(|g| *g > 0.0)
         {
