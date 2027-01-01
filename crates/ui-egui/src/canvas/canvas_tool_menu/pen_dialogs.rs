@@ -13,13 +13,15 @@ use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDi
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
-use photocraft_color::ColorMode;
+use photocraft_color::{BlendMode, ColorMode};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use super::pen_pending;
 use crate::PhotocraftApp;
-use crate::dialogs::blend_options::{PRESERVE, forced_preserve_transparency, preserve_row, remembered_preserve};
+use crate::dialogs::blend_options::{
+    BEHIND, CLEAR, PRESERVE, document_mode_param, forced_preserve_transparency, preserve_row, remembered_preserve, with_painting_modes,
+};
 use crate::state::Tool;
 
 /// The commands this family's dialogs run.
@@ -106,19 +108,35 @@ pub(super) const FILL_CONTENTS: [(&str, &str); 7] = [
 ];
 
 /// The Fill Path dialog (#29204): Contents, Blending and Rendering.
-fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
+pub(super) fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
     // Fill Path paints the layer's pixels whatever the Channels panel targets.
     let forced = forced_preserve_transparency(app, &Value::Null);
     vec![
         Param::section(tl!("Contents").to_string()),
         fill_contents(app),
         Param::section(tl!("Blending").to_string()),
+        fill_mode(app),
         Param::new("opacity", tl!("Opacity:").to_string(), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)),
         preserve_row(forced),
         Param::section(tl!("Rendering").to_string()),
         Param::new("feather", tl!("Feather Radius (pixels):").to_string(), ParamKind::number(Some(0.0), Some(250.0), 0.0, 1.0, 1)),
         fill_anti_alias(app),
     ]
+}
+
+/// Fill Path's Mode list (#29225): Edit › Fill's document mode list (with Threshold in Indexed Color and Bitmap) and
+/// Behind/Clear entries. Behind, Clear and Dissolve stay greyed while `path.fill` still fills like Normal for them.
+fn fill_mode(app: &PhotocraftApp) -> Param {
+    let row = with_painting_modes(document_mode_param(app, tl!("Mode:"), true), false);
+    let dissolve = BlendMode::Dissolve.key();
+    let greyed: Vec<String> = BlendMode::LAYER_MODES
+        .iter()
+        .map(|m| m.key())
+        .chain([BEHIND, CLEAR])
+        .filter(|k| *k == dissolve || !row.option_enabled(k))
+        .map(str::to_string)
+        .collect();
+    row.disabled_options(greyed)
 }
 
 /// Fill Path's Anti-alias row: greyed and off in a [`hard_edges_only`] document, on elsewhere.
@@ -428,6 +446,7 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
             let mut fill = json!({
                 "name": name,
                 "contents": contents,
+                "mode": f.text("mode").unwrap_or(BlendMode::Normal.key()),
                 "opacity": num("opacity", 100.0),
                 "preserveTransparency": f.bool(PRESERVE).unwrap_or(false),
                 "feather": round1(num("feather", 0.0)),
