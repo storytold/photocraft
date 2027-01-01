@@ -142,10 +142,29 @@ impl FilterCatalog for PcCatalog {
     }
 }
 
+/// The rectangles the preview is computed against: the canvas, and the bounds OK hands the filters
+/// (the selection's content bounds when a non-empty selection exists, else the canvas), so screens
+/// anchored to them, such as Halftone Pattern's dots, fall where OK puts them.
+#[derive(Clone, Copy)]
+pub(crate) struct Bounds {
+    canvas: Rect,
+    frame: Rect,
+}
+
+impl Bounds {
+    /// The canvas, framed by itself.
+    #[cfg(test)]
+    fn of(canvas: Rect) -> Self {
+        Bounds { canvas, frame: canvas }
+    }
+}
+
 /// The layer under the effects for the live preview, and the separate browser sample.
 pub(crate) struct PcGallerySource {
     src: Arc<Surface>,
     canvas: Rect,
+    /// The bounds OK frames the filters by.
+    frame: Rect,
     target: Value,
     foreground: [f32; 4],
     background: [f32; 4],
@@ -158,11 +177,12 @@ pub(crate) struct PcGallerySource {
 }
 
 impl PcGallerySource {
-    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision) -> Self {
+    fn new(src: Surface, canvas: Rect, frame: Rect, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision) -> Self {
         let preview = SharedPicture::new(PixelSize::new(canvas.width().max(1), canvas.height().max(1)));
         PcGallerySource {
             src: Arc::new(src),
             canvas,
+            frame,
             target,
             foreground: colours[0],
             background: colours[1],
@@ -171,6 +191,11 @@ impl PcGallerySource {
             catalog: PcCatalog,
             preview,
         }
+    }
+
+    /// What the preview is computed against.
+    fn bounds(&self) -> Bounds {
+        Bounds { canvas: self.canvas, frame: self.frame }
     }
 
     /// The command params for `effects`: what OK runs and what the preview renders.
@@ -187,9 +212,9 @@ impl PcGallerySource {
 }
 
 /// Renders `vis` at 1/`k` into `picture` and returns the time it took; the render job's body.
-fn paint_preview(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32, picture: &SharedPicture, ctl: &Interrupt) -> Result<Duration, String> {
+fn paint_preview(src: &Surface, bounds: Bounds, params: &Value, vis: Rect, k: u32, picture: &SharedPicture, ctl: &Interrupt) -> Result<Duration, String> {
     let t0 = crate::gpu_canvas::now_ms();
-    let out = preview_pixels(src, canvas, params, vis, k, ctl).ok_or_else(|| "the Filter Gallery preview was cancelled".to_string())?;
+    let out = preview_pixels(src, bounds, params, vis, k, ctl).ok_or_else(|| "the Filter Gallery preview was cancelled".to_string())?;
     picture.replace(image(&out, reduced(vis.width(), k), reduced(vis.height(), k)), k, [vis.x0, vis.y0]);
     Ok(Duration::from_secs_f64(((crate::gpu_canvas::now_ms() - t0) / 1000.0).max(0.0)))
 }
@@ -216,12 +241,12 @@ impl FilterGallerySource for PcGallerySource {
         }
         let k = preview_factor(zoom);
         let params = self.command_params(effects);
-        let (src, canvas, picture) = (self.src.clone(), self.canvas, self.preview.clone());
+        let (src, bounds, picture) = (self.src.clone(), self.bounds(), self.preview.clone());
         Job::new(move |progress, cancel| {
             let cancelled = || cancel.is_cancelled();
             let report = |fraction: f32| progress.report(fraction);
             let ctl = Interrupt::new(&cancelled, &report);
-            paint_preview(&src, canvas, &params, vis, k, &picture, &ctl).map(PreviewDone::new)
+            paint_preview(&src, bounds, &params, vis, k, &picture, &ctl).map(PreviewDone::new)
         })
     }
 
@@ -372,8 +397,11 @@ fn render(src: &Surface, params: &Value) -> Surface {
 /// The preview of `vis` at 1/`k` (#2502): the stack runs at full resolution exactly as OK runs it
 /// (same bounds, same canvas-edge handling, textures and noise seeded by document position), so
 /// the pixels equal the same crop of the applied result; then `k`×`k` blocks are averaged.
+/// `frame` is the bounds OK hands the filters (the selection's content bounds, else the canvas), so
+/// screens anchored to them, such as Halftone Pattern's dots, fall where OK puts them.
 /// `None` when cancelled.
-fn preview_pixels(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32, ctl: &Interrupt) -> Option<Surface> {
+fn preview_pixels(src: &Surface, bounds: Bounds, params: &Value, vis: Rect, k: u32, ctl: &Interrupt) -> Option<Surface> {
+    let Bounds { canvas, frame } = bounds;
     let effects = photocraft_engine::gallery_cmds::effects_from_json(params).unwrap_or_default();
     let fp = FilterParams::FilterGallery { effects };
     let mut content = src.content_bounds();
@@ -382,7 +410,7 @@ fn preview_pixels(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32
         content = content.union(&canvas);
     }
     let area = photocraft_algo::output_area(&fp, content, canvas, None).intersect(&vis);
-    let mut full = if area.is_empty() { src.clone() } else { photocraft_algo::apply_in_with(src, &fp, area, canvas, None, canvas.union(&content), ctl)? };
+    let mut full = if area.is_empty() { src.clone() } else { photocraft_algo::apply_in_with(src, &fp, area, frame, None, canvas.union(&content), ctl)? };
     if let Some(colors) = photocraft_engine::color_channels::explicit(params, src.format().mode.color_channels()).ok()? {
         photocraft_engine::color_channels::restrict_region(src, &mut full, colors, area).ok()?;
     }
@@ -558,6 +586,9 @@ fn open_on(
 ) -> Result<(), String> {
     let st = app.session.active().ok_or("no document")?;
     let canvas = st.doc.bounds();
+    // OK frames the filters by the selection's content bounds when it is not empty (a smart filter
+    // being edited re-renders by the canvas).
+    let frame = st.doc.selection.as_ref().map(Surface::content_bounds).filter(|b| !b.is_empty() && smart_filter.is_none()).unwrap_or(canvas);
     let document = st.doc.id;
     let layer_name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
     let mut session = FilterGallerySession::new(GalleryFilter::ColoredPencil.key(), &PcCatalog);
@@ -566,7 +597,7 @@ fn open_on(
     }
     let size = PixelSize::new(canvas.width().max(1), canvas.height().max(1));
     let thumb_revision = Revision::new(app.texture_serials.mint());
-    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours, thumb_revision));
+    let source = Arc::new(PcGallerySource::new(src, canvas, frame, target, colours, thumb_revision));
     let workspace = FilterGalleryWorkspace::new(FilterGalleryOpen::new(size, layer_name, session));
 
     let shared: Arc<dyn FilterGallerySource> = source.clone();

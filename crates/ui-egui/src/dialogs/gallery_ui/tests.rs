@@ -130,7 +130,7 @@ fn preview_and_thumbnails_render() {
     let source = source_of(&app);
     let effects = effects_of(&app);
     let before = source.preview().revision();
-    let took = paint_preview(&source.src, source.canvas, &source.command_params(&effects), source.canvas, 1, &source.preview, &Interrupt::NONE).unwrap();
+    let took = paint_preview(&source.src, source.bounds(), &source.command_params(&effects), source.canvas, 1, &source.preview, &Interrupt::NONE).unwrap();
     assert!(took < Duration::from_secs(60));
     assert_ne!(source.preview().revision(), before, "the landed preview moves the picture's revision");
     let thumb = source.thumb_source();
@@ -149,6 +149,36 @@ fn preview_and_thumbnails_render() {
     assert!(worst < 2e-3, "preview differs from the result by {worst}");
 }
 
+/// Halftone Pattern's Dot screen starts at the bounds' top-left, which is the selection's when OK
+/// runs with one: the preview is framed the same way, so its dots do not move on OK.
+#[test]
+fn preview_frames_the_filter_by_the_selection_as_ok_does() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    // Neither edge is a whole multiple of the 6 px screen period.
+    app.run("select.rect", json!({"x": 13, "y": 11, "width": 60, "height": 40})).unwrap();
+    open(&mut app).unwrap();
+    ui(&mut app, json!({"filter": "halftonePattern"})).unwrap();
+    let source = source_of(&app);
+    let selection = Rect::new(13, 11, 73, 51);
+    assert_eq!(source.frame, selection);
+    let layer = app.gallery.as_ref().unwrap().layer;
+    let params = source.command_params(&effects_of(&app));
+    let preview = preview_pixels(&source.src, source.bounds(), &params, source.canvas, 1, &Interrupt::NONE).unwrap();
+    let result = applied(&app, layer, &params);
+    assert_eq!(preview.read_region(selection), result.read_region(selection), "OK puts the dots where the preview does");
+    let by_canvas = preview_pixels(&source.src, Bounds::of(source.canvas), &params, source.canvas, 1, &Interrupt::NONE).unwrap();
+    assert_ne!(by_canvas.read_region(selection), result.read_region(selection), "a canvas-framed preview would put them elsewhere");
+
+    // Without a selection, the canvas frames the filter.
+    app.run("select.deselect", json!({})).unwrap();
+    ui(&mut app, json!({"cancel": true})).unwrap();
+    take(&mut app, &ctx);
+    open(&mut app).unwrap();
+    let source = source_of(&app);
+    assert_eq!(source.frame, source.canvas);
+}
+
 #[test]
 fn gallery_on_a_transparent_layer_shows_fixed_filter_samples() {
     let mut empty = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -160,7 +190,7 @@ fn gallery_on_a_transparent_layer_shows_fixed_filter_samples() {
     assert!(empty_source.src.content_bounds().is_empty());
     let canvas = empty_source.canvas;
     let params = empty_source.command_params(&effects_of(&empty));
-    paint_preview(&empty_source.src, canvas, &params, canvas, 1, &empty_source.preview, &Interrupt::NONE).unwrap();
+    paint_preview(&empty_source.src, Bounds::of(canvas), &params, canvas, 1, &empty_source.preview, &Interrupt::NONE).unwrap();
     let (w, h) = (canvas.width() as usize, canvas.height() as usize);
     let mut preview = egui::ColorImage::new([w, h], vec![Color32::BLACK; w * h]);
     empty_source.preview.read(PixelRect::new(canvas.x0, canvas.y0, canvas.x1, canvas.y1), 1, &mut preview);
@@ -210,7 +240,7 @@ fn native_component_gallery_previews_match_commit_and_capture_the_target() {
                 let before = source.src.as_ref().clone();
                 let bounds = source.canvas;
                 let layer = app.gallery.as_ref().unwrap().layer;
-                let preview = preview_pixels(&before, bounds, &params, bounds, 1, &Interrupt::NONE).unwrap();
+                let preview = preview_pixels(&before, Bounds::of(bounds), &params, bounds, 1, &Interrupt::NONE).unwrap();
                 crate::distort_ui::component_tests::protected(&before, &preview, bounds);
                 let thumbnail = render(&before, &params);
                 crate::distort_ui::component_tests::protected(&before, &thumbnail, bounds);
@@ -303,10 +333,10 @@ fn zoomed_out_preview_matches_the_applied_result_scaled_down() {
         let k = preview_factor(0.25);
         assert_eq!(k, 4, "{f}: at 25 % the preview averages 4×4");
         let before = source.preview().revision();
-        paint_preview(&source.src, source.canvas, &params, source.canvas, k, &source.preview, &Interrupt::NONE).unwrap();
+        paint_preview(&source.src, source.bounds(), &params, source.canvas, k, &source.preview, &Interrupt::NONE).unwrap();
         assert_ne!(source.preview().revision(), before, "{f}: the render landed");
         let vis = source.canvas;
-        let shown = preview_pixels(&source.src, source.canvas, &params, vis, k, &Interrupt::NONE).unwrap();
+        let shown = preview_pixels(&source.src, source.bounds(), &params, vis, k, &Interrupt::NONE).unwrap();
         let (w, h) = (reduced(vis.width(), k) as i32, reduced(vis.height(), k) as i32);
         let diff = mean_diff(&shown.read_region(Rect::new(0, 0, w, h)), &reference);
         // The old preview (every 4th pixel, filtered at that size) for comparison.
@@ -329,7 +359,7 @@ fn a_region_renders_the_same_pixels_as_the_full_result() {
         ui(&mut app, json!({"filter": f.key()})).unwrap();
         let params = source.command_params(&effects_of(&app));
         let full = applied(&app, layer, &params).read_region(region);
-        let part = preview_pixels(&source.src, source.canvas, &params, region, 1, &Interrupt::NONE).unwrap();
+        let part = preview_pixels(&source.src, source.bounds(), &params, region, 1, &Interrupt::NONE).unwrap();
         let part = part.read_region(Rect::new(0, 0, region.width() as i32, region.height() as i32));
         let worst = full.iter().zip(&part).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
         // Both sides round to the 8-bit document, so a value on the edge may land one level apart.
@@ -360,7 +390,7 @@ fn background_preview_renders_off_the_ui_thread() {
     let worker_source = source.clone();
     let worker = std::thread::spawn(move || {
         let s = &worker_source;
-        (std::thread::current().id(), paint_preview(&s.src, s.canvas, &params, s.canvas, 1, &s.preview, &Interrupt::NONE))
+        (std::thread::current().id(), paint_preview(&s.src, s.bounds(), &params, s.canvas, 1, &s.preview, &Interrupt::NONE))
     });
     let (thread, done) = worker.join().unwrap();
     assert_ne!(thread, ui_thread);
@@ -389,10 +419,10 @@ fn bench_gallery_preview() {
         std::hint::black_box(render(&sample(&s, canvas, 8), &p));
         let old = ms(t);
         let t = std::time::Instant::now();
-        std::hint::black_box(preview_pixels(&s, canvas, &p, canvas, 8, &Interrupt::NONE));
+        std::hint::black_box(preview_pixels(&s, Bounds::of(canvas), &p, canvas, 8, &Interrupt::NONE));
         let fit = ms(t);
         let t = std::time::Instant::now();
-        std::hint::black_box(preview_pixels(&s, canvas, &p, Rect::new(2400, 1600, 3500, 2400), 1, &Interrupt::NONE));
+        std::hint::black_box(preview_pixels(&s, Bounds::of(canvas), &p, Rect::new(2400, 1600, 3500, 2400), 1, &Interrupt::NONE));
         let screen = ms(t);
         println!("{f:>14}: old fit {old:>5.0} ms, new fit {fit:>6.0} ms, new 100 % (1100x800) {screen:>5.0} ms");
     }
@@ -631,7 +661,7 @@ fn the_gallery_edits_an_adjustment_layers_targeted_mask() {
     open(&mut app).unwrap();
     ui(&mut app, json!({"filter": "grain"})).unwrap();
     let source = source_of(&app);
-    let preview = preview_pixels(&source.src, source.canvas, &source.command_params(&effects_of(&app)), source.canvas, 1, &Interrupt::NONE).unwrap();
+    let preview = preview_pixels(&source.src, source.bounds(), &source.command_params(&effects_of(&app)), source.canvas, 1, &Interrupt::NONE).unwrap();
     let shown = image(&preview, 90, 60);
     assert!(shown.pixels.iter().all(|p| p.r() == p.g() && p.g() == p.b()), "gray preview");
     let tone = |x0: usize| shown.pixels.iter().enumerate().filter(|(i, _)| i % 90 / 45 == x0).map(|(_, p)| u32::from(p.r())).sum::<u32>();
