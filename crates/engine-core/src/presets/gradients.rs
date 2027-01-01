@@ -12,7 +12,7 @@ use photocraft_doc::{BlendMode, Color, Document, Effect, Fill, Gradient, Knockou
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Group, Named, always, bad, edit_groups, find_item, group_index, req_str, str_param, unique_name};
+use super::{Group, Named, OUTSIDE_GROUPS, always, bad, edit_groups, find_item, group_index, req_str, split_outside, str_param, unique_name};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
@@ -797,8 +797,11 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
             "subgroups": g.subgroups.iter().map(|sg| json!({"name": sg.name, "presets": sg.items.iter().map(GradientPreset::to_json).collect::<Vec<_>>()})).collect::<Vec<_>>(),
         })
     }
-    let groups: Vec<Value> = s.presets().gradients.iter().map(group_json).collect();
-    Ok(json!({"groups": groups, "current": s.presets().gradient.to_json()}))
+    // The gradients outside every folder stand after the last one (#28940), apart from the folders.
+    let (folders, outside) = split_outside(&s.presets().gradients);
+    let groups: Vec<Value> = folders.into_iter().map(group_json).collect();
+    let ungrouped: Vec<Value> = outside.into_iter().map(GradientPreset::to_json).collect();
+    Ok(json!({"groups": groups, "ungrouped": ungrouped, "current": s.presets().gradient.to_json()}))
 }
 
 /// What a click on a gradient preset does to the active layer (#17722).
@@ -1024,11 +1027,16 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
     let action = p.get("action").and_then(Value::as_str).ok_or_else(|| bad(cmd, "missing `action` (add|move|delete|color|set|opacity)"))?;
     if action == "set" {
         // The whole gradient at once (an editor commit): the stops and transparency stops replace
-        // the current ones; the preset keeps its name.
+        // the current ones; the preset keeps its name unless `name` gives the editor's Name (#28940).
         if p.get("stops").and_then(Value::as_array).is_some_and(|a| a.len() > 1024) {
             return Err(bad(cmd, "too many colour stops (max 1024)"));
         }
-        let mut replacement = GradientPreset::from_params(&g.name, p, cmd)?;
+        let name = match p.get("name") {
+            None | Some(Value::Null) => g.name.clone(),
+            Some(Value::String(name)) if !name.trim().is_empty() => name.trim().to_owned(),
+            Some(other) => return Err(bad(cmd, format!("`name` takes a non-empty string, got {other}"))),
+        };
+        let mut replacement = GradientPreset::from_params(&name, p, cmd)?;
         if same_stop_locations(&g.stops, &replacement.stops) {
             replacement.color_midpoints.clone_from(&g.color_midpoints);
         }
@@ -1369,11 +1377,21 @@ fn apply_text_overlay(s: &mut Session, id: LayerId, preset: &GradientPreset) -> 
 fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "gradient.presets.new";
     let mut g = if p.get("stops").is_some() { GradientPreset::from_params("", p, CMD)? } else { s.presets().gradient.clone() };
+    // `outside` adds it after the last folder, outside every folder (#28940); without it the first folder, or `group`.
+    let outside = match p.get("outside") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(outside)) => *outside,
+        Some(other) => return Err(bad(CMD, format!("`outside` takes true or false, got {other}"))),
+    };
+    if outside && str_param(p, "group").is_some() {
+        return Err(bad(CMD, "`outside` and `group` exclude each other"));
+    }
     g.name = unique_name(&s.presets().gradients, str_param(p, "name").unwrap_or("Custom"));
     g.folder.clear();
-    let gi = group_index(&mut s.presets_mut().gradients, str_param(p, "group"));
+    let group = if outside { Some(OUTSIDE_GROUPS) } else { str_param(p, "group") };
+    let gi = group_index(&mut s.presets_mut().gradients, group);
     s.presets_mut().gradients[gi].items.push(g.clone());
-    let group = s.presets().gradients[gi].name.clone();
+    let group = Some(s.presets().gradients[gi].name.clone()).filter(|name| name != OUTSIDE_GROUPS);
     presets_changed(s);
     Ok(json!({"name": g.name, "group": group}))
 }
@@ -1381,6 +1399,8 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let action = req_str(p, "action", "gradient.presets.edit")?.to_string();
     let r = edit_groups(&mut s.presets_mut().gradients, &action, p, "gradient.presets.edit")?;
+    // The gradients outside the folders have no folder of their own to keep once the last of them is gone (#28940).
+    s.presets_mut().gradients.retain(|g| g.name != OUTSIDE_GROUPS || !g.items.is_empty() || !g.subgroups.is_empty());
     presets_changed(s);
     Ok(r)
 }
@@ -1414,7 +1434,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient Presets",
             menu: &[],
             shortcut: None,
-            params: "{} → {groups:[{name,presets:[{name,stops,transparency}]}],current}",
+            params: "{} → {groups:[{name,presets:[{name,stops,transparency}]}],ungrouped:[{name,stops,transparency}] (after the last folder),current}",
             enabled: always,
             run: list,
             journal: false,
@@ -1437,7 +1457,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: leak(format!(
-                r##"{{"action":"add|move|delete|color|opacity|set","kind":"color|opacity"="color","index":stop number,"location":0..1,"color":"#rrggbb"|"foreground"|"background" (add: default the colour there),"opacity":0..100,{stops}}} → {{"current"}}. Edits the Gradient tool's current gradient (no layer, midpoints stay centred; set replaces every stop, 2..=1024 colour stops)."##
+                r##"{{"action":"add|move|delete|color|opacity|set","kind":"color|opacity"="color","index":stop number,"location":0..1,"color":"#rrggbb"|"foreground"|"background" (add: default the colour there),"opacity":0..100,"name":string? (set: the gradient's new name; default: it keeps its name),{stops}}} → {{"current"}}. Edits the Gradient tool's current gradient (no layer, midpoints stay centred; set replaces every stop, 2..=1024 colour stops)."##
             )),
             enabled: always,
             run: stop,
@@ -1458,7 +1478,9 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Gradient Preset",
             menu: &[],
             shortcut: None,
-            params: leak(format!(r##"{{"name":str="Custom","group":name?=first,{stops} (default: the current gradient)}}"##)),
+            params: leak(format!(
+                r##"{{"name":str="Custom","group":name?=first,"outside":bool=false (after the last folder, outside every folder; not with group),{stops} (default: the current gradient)}} → {{name,group (null outside)}}"##
+            )),
             enabled: always,
             run: new_preset,
             journal: true,

@@ -1,7 +1,7 @@
 //! #28934: in Classic gradient a click on the options bar's gradient preview opens the Gradient Editor as a modal,
 //! resizable dialog with OK and Cancel, in the whole app. OK stores the gradient in the tool, Cancel and Escape leave
-//! it; none adds a history state. The canvas takes no drag while it is open, Smoothness is 100 % and greyed, Save As
-//! Preset stays, and a selected gradient fill layer keeps its rows in the Properties panel.
+//! it; none adds a history state. The canvas takes no drag while it is open, Smoothness is 100 % and greyed (New, which took
+//! Save As Preset's place, is in `editor_name_new_tests.rs`), and a selected gradient fill layer keeps its rows in the Properties panel.
 
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2, vec2};
@@ -239,23 +239,6 @@ fn a_selected_gradient_fill_layer_keeps_its_rows_in_the_properties_panel() {
     assert!(crate::panel_docking::is_shown(h.state(), "properties"), "the preview shows the Properties panel");
     assert!(markers(&h) > hidden, "Properties shows the fill layer's gradient stops");
     assert_eq!(h.state().session.active().unwrap().doc.layers.len(), layers, "nothing was added");
-}
-
-#[test]
-fn save_as_preset_adds_the_edited_gradient_and_keeps_the_dialog_open() {
-    let mut h = app();
-    let count = |h: &H| h.state().session.presets().gradients.iter().map(|g| g.items.len()).sum::<usize>();
-    let presets = count(&h);
-    let before = tool_stops(&h);
-    click_preview(&mut h);
-    set_stops(&mut h, edited());
-    let at = h.get_by_role_and_label(Role::Button, "Save As Preset").rect().center();
-    click_at(&mut h, at);
-    assert_eq!(count(&h), presets + 1, "one preset was added");
-    let saved = h.state().session.presets().gradients.iter().flat_map(|g| g.items.iter()).any(|g| same_stops(&g.stops, &edited_stops()));
-    assert!(saved, "the new preset holds the edited gradient");
-    assert!(is_open(&h), "the dialog stays open");
-    assert_eq!(tool_stops(&h), before, "the tool's gradient waits for OK");
 }
 
 /// The window size check needs a real size: a zero-sized rect would pass the reopen comparison.

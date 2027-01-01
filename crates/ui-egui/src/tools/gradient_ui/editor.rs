@@ -2,7 +2,11 @@
 //! dialog's Gradient Editor ([`GradientEditorDialog::for_tool`]) over the gradient the tool paints with. The dialog is
 //! modal and resizable and keeps its size for the next opening. OK stores the edited gradient in the tool with one
 //! `gradient.presets.stop {action: "set"}`, Cancel and Escape leave the tool's gradient as it was; neither adds a
-//! history state. Save As Preset adds the gradient as edited to the Gradients panel and leaves the dialog open.
+//! history state.
+//!
+//! Its Presets box lists the Gradients panel's presets (#28939, `editor_presets`): a click loads a preset into the dialog.
+//! The Name field shows the edited gradient's name, "Custom" once it is edited, and New adds the gradient as edited under
+//! that name after the last folder, selected in the box, at once (#28940). OK stores the Name with the gradient.
 //!
 //! With a gradient fill layer selected the preview shows the Properties panel instead, which holds that layer's rows.
 //!
@@ -16,11 +20,16 @@
 use craft::color_ui::ui::gradient::GradientStops;
 use craft::ui::dialog::{DialogId, DialogResult, dialog_id};
 use photocraft_engine::presets::PresetsExt;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{selected_gradient, stops};
-use crate::dialogs::layer_style::gradient_field::{GradientEditorDialog, TOOL_EDITOR_KEY};
+use crate::dialogs::layer_style::gradient_field::{GradientEditorDialog, TOOL_EDITOR_KEY, take_accepted_name};
 use crate::{PhotocraftApp, panel_docking};
+
+#[path = "editor_presets.rs"]
+pub(crate) mod editor_presets;
+
+use editor_presets::PresetsBox;
 
 /// The id of the Gradient tool's Gradient Editor dialog.
 pub(crate) fn dialog() -> DialogId {
@@ -45,47 +54,56 @@ pub(crate) fn open(app: &mut PhotocraftApp) {
         return;
     }
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
-    let shown = stops::of_preset(&app.session.presets().gradient, fg, bg);
+    let current = &app.session.presets().gradient;
+    let (shown, name) = (stops::of_preset(current, fg, bg), current.name.clone());
     // A click on the document's canvas samples into the selected colour stop (#28959).
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
-    app.framework.dialogs.open(GradientEditorDialog::for_tool(shown).sampling(canvas));
+    let presets = PresetsBox::new(app);
+    app.framework.dialogs.open(GradientEditorDialog::for_tool(shown).sampling(canvas).with_presets(name, presets));
 }
 
-/// Once per pass, among the dialog results: Save As Preset picked in the open editor adds its gradient as a preset; an
-/// editor closed with OK stores its gradient in the tool. A cancelled editor changes nothing.
-pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+/// Once per pass, among the dialog results: the open editor's Presets box takes the library as it is now and its
+/// actions run (#28939, #28940); an editor closed with OK stores its gradient and Name in the tool. A cancelled editor
+/// changes nothing.
+pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(open) = app.framework.dialogs.get_mut_by_id::<GradientEditorDialog>(dialog()) {
-        if open.take_save() {
-            let edited = open.current().stops.clone();
-            save(app, &edited);
+        // The box is refreshed from the app, which the open dialog is part of: it travels out and back.
+        let Some(mut presets) = open.take_presets() else { return };
+        presets.refresh(app);
+        let actions = presets.take_actions();
+        if let Some(open) = app.framework.dialogs.get_mut_by_id::<GradientEditorDialog>(dialog()) {
+            open.put_presets(presets);
+        }
+        if actions.is_empty() {
+            return;
+        }
+        if let Some(key) = editor_presets::run(app, ctx, dialog(), actions)
+            && let Some(presets) = app.framework.dialogs.get_mut_by_id::<GradientEditorDialog>(dialog()).and_then(GradientEditorDialog::presets_mut)
+        {
+            presets.select(key);
         }
         return;
     }
     if let Some(DialogResult::Ok(edited)) = app.framework.dialogs.take_by_id::<GradientEditorDialog>(dialog()) {
-        store(app, &edited.stops);
+        let name = take_accepted_name(ctx);
+        store(app, &edited.stops, name);
     }
 }
 
-/// Stores `edited` as the Gradient tool's gradient. A gradient that did not change runs nothing.
-fn store(app: &mut PhotocraftApp, edited: &GradientStops) {
+/// Stores `edited` as the Gradient tool's gradient, named `name` when given (#28940). A gradient that did not change
+/// runs nothing.
+fn store(app: &mut PhotocraftApp, edited: &GradientStops, name: Option<String>) {
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     let preset = app.session.presets().gradient.clone();
-    if stops::of_preset(&preset, fg, bg) == *edited {
+    let name = name.filter(|name| !name.trim().is_empty() && name.trim() != preset.name);
+    if stops::of_preset(&preset, fg, bg) == *edited && name.is_none() {
         return;
     }
-    if let Err(error) = app.run(photocraft_engine::presets::gradients::STOP, stops::preset_params(edited, &preset)) {
-        report(app, error);
-    }
-}
-
-/// Adds `edited` to the Gradients panel as a new preset.
-fn save(app: &mut PhotocraftApp, edited: &GradientStops) {
-    let preset = app.session.presets().gradient.clone();
     let mut params = stops::preset_params(edited, &preset);
-    if let Value::Object(fields) = &mut params {
-        fields.remove("action");
+    if let (Some(name), Value::Object(fields)) = (name, &mut params) {
+        fields.insert("name".into(), json!(name));
     }
-    if let Err(error) = app.run("gradient.presets.new", params) {
+    if let Err(error) = app.run(photocraft_engine::presets::gradients::STOP, params) {
         report(app, error);
     }
 }
@@ -106,3 +124,11 @@ mod editor_eyedropper_tests;
 #[cfg(test)]
 #[path = "editor_stops_group_tests.rs"]
 mod editor_stops_group_tests;
+
+#[cfg(test)]
+#[path = "editor_presets_tests.rs"]
+mod editor_presets_tests;
+
+#[cfg(test)]
+#[path = "editor_name_new_tests.rs"]
+mod editor_name_new_tests;

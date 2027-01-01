@@ -535,7 +535,9 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
             missing_groups.remove(&[group.name.as_str(), sub.name.as_str()][..]);
             entries.extend(sub.items.iter().map(|preset| (vec![group.name.as_str(), sub.name.as_str()], preset)));
         }
-        entries.extend(group.items.iter().map(|preset| (vec![group.name.as_str()], preset)));
+        // The gradients outside every folder (#28940) go to the top level of the file.
+        let base = if group.name == crate::presets::OUTSIDE_GROUPS { Vec::new() } else { vec![group.name.as_str()] };
+        entries.extend(group.items.iter().map(|preset| (base.clone(), preset)));
     }
     for (base, preset) in entries {
         {
@@ -544,7 +546,7 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
             row_path.push(name);
             // Consume each selector at its first match, even when another selector or group also selects this item.
             let legacy = missing_presets.remove(&(false, vec![name]));
-            let exact = if base.len() == 1 { missing_presets.remove(&(true, vec![name])) } else { missing_presets.remove(&(true, row_path)) };
+            let exact = if base.len() <= 1 { missing_presets.remove(&(true, vec![name])) } else { missing_presets.remove(&(true, row_path)) };
             let folder_path: Vec<_> = base.into_iter().chain(preset.folder.iter().map(String::as_str)).collect();
             let mut group_selected = false;
             // Match exact path components. Selecting a folder includes its descendants.

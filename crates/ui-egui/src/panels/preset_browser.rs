@@ -290,7 +290,7 @@ fn swatch_of<'a>(swatches: &'a [Swatch], key: &str) -> Option<&'a Swatch> {
 
 /// The thumbnail sizes of every preset panel, as factors of the grid's large thumbnail (48 pt): 20 to 96 pt in 6 pt
 /// steps, 40 pt by default.
-const THUMB_RANGE: TileZoom = TileZoom::bounded(20.0 / 48.0, 2.0, 6.0 / 48.0, 40.0 / 48.0);
+pub(crate) const THUMB_RANGE: TileZoom = TileZoom::bounded(20.0 / 48.0, 2.0, 6.0 / 48.0, 40.0 / 48.0);
 
 /// Where preset drops are accepted: the active canvas's content rect, rulers excluded; nothing with no document.
 pub(crate) fn canvas_drop_rect(app: &PhotocraftApp) -> Rect {
@@ -652,13 +652,16 @@ fn gradient_inputs(app: &PhotocraftApp) -> (Vec<String>, PanelInputs<Vec<Resolve
             collect_stops(sg, &key, fg, bg, out);
         }
     }
-    let folders: Vec<Folder> = groups.iter().map(|g| folder(g, "")).collect();
+    // The gradients outside every folder stand after the last one (#28940).
+    let (named, outside) = photocraft_engine::presets::split_outside(groups);
+    let folders: Vec<Folder> = named.into_iter().map(|g| folder(g, "")).collect();
+    let top = outside.into_iter().map(|preset| (gradient_component(&preset.name), preset.name.clone())).collect();
     let names = names_of(&folders);
     let mut stops: Vec<ResolvedGradient> = Vec::new();
     for group in groups {
         collect_stops(group, "", fg, bg, &mut stops);
     }
-    (names, PanelInputs::new(&app.ui.presets_ui, GRADIENTS, folders, stops))
+    (names, PanelInputs::new(&app.ui.presets_ui, GRADIENTS, folders, stops).top(top))
 }
 
 /// A gradient preset's row key (its name, or its qualified subgroup key), its folder path below its group or
@@ -702,7 +705,8 @@ fn gradient_source(
                 Some(PresetKey::GradientFolder(path)) => {
                     path.split_first().is_some_and(|(other_group, other_folder)| group == other_group && folder == other_folder)
                 }
-                _ => folder.is_empty(),
+                // Past the last row stand the gradients outside every folder (#28940), where a move cannot land.
+                _ => folder.is_empty() && inputs.top.is_empty(),
             }
         }),
     )
@@ -714,6 +718,7 @@ fn gradient_rows(inputs: &PanelInputs<Vec<ResolvedGradient>>, _: &Env) -> Vec<Pr
     for group in inputs.order.iter().filter_map(|&at| inputs.folders.get(at)) {
         gradient_folder_rows(group, 0, &paths, &mut rows);
     }
+    rows.extend(inputs.top.iter().map(|(key, name)| PresetRow::item(PresetKey::Item(key.clone()), name.clone(), 0)));
     rows
 }
 
@@ -2252,8 +2257,9 @@ fn item_key_parts(key: &str) -> (String, Option<String>, Option<String>) {
     }
 }
 
-/// Escape gradient row components before joining them with the row separator.
-fn gradient_component(name: &str) -> String {
+/// Escape gradient row components before joining them with the row separator: a top-level gradient's or folder's row
+/// key is its escaped name.
+pub(crate) fn gradient_component(name: &str) -> String {
     name.replace('\u{1e}', "\u{1e}e").replace(SUBGROUP_SEP, "\u{1e}s")
 }
 
@@ -3208,7 +3214,7 @@ fn gradient_gear(ui: &mut egui::Ui, view: PickerView, selected: bool) -> Option<
 /// How a gradient picker in `view` shows its presets: the browser's view, its thumbnail zoom and its list rows. Small
 /// Thumbnail is the browser's default zoom and Large Thumbnail twice it, as the reference's thumbnails are; the lists
 /// take the Tool Presets list's rows, from the theme's sizes.
-fn picker_look(view: PickerView, env: &Env) -> (PresetView, f64, PresetListStyle) {
+pub(crate) fn picker_look(view: PickerView, env: &Env) -> (PresetView, f64, PresetListStyle) {
     let small = THUMB_RANGE.default_value();
     let large = (2.0 * small).min(*THUMB_RANGE.range().end());
     match view {
@@ -3224,14 +3230,15 @@ fn picker_look(view: PickerView, env: &Env) -> (PresetView, f64, PresetListStyle
 struct PendingAppendDefaultGradients;
 
 /// Append Default Gradients…: asks first, then appends the default library (`gradient.presets.reset {"append":true}`).
-fn ask_append_default_gradients(app: &mut PhotocraftApp) {
+/// The question opens over the dialog `parent` when one asks it (the Gradient Editor's Presets box, #28939).
+pub(crate) fn ask_append_default_gradients(app: &mut PhotocraftApp, parent: Option<craft::ui::dialog::DialogId>) {
     let prompt = StandardPrompt::custom(tl!("Add the default gradients to the end of the gradient presets?").to_owned())
         .title(tl!("Append Default Gradients").to_owned())
         .icon(IconId::new("warning"))
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
         .tag(PendingAppendDefaultGradients);
-    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+    if crate::dialogs::alerts::open_prompt_under(app, prompt, parent).is_err() {
         crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then append the default gradients again."));
     }
 }
@@ -3417,27 +3424,58 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
                 app.ui.presets_ui.picker_views.insert(key.to_string(), view);
             }
         }
-        Some(GradientGear::AppendDefaults) => ask_append_default_gradients(app),
+        Some(GradientGear::AppendDefaults) => ask_append_default_gradients(app, None),
         Some(GradientGear::Export) => {
             if let Some(PresetKey::Item(name)) = selected {
                 export_selected_gradient(app, &name);
             }
         }
-        Some(GradientGear::Import) => {
-            let loaded = app.pick_file_bytes_filtered(&["grd"], |app, name, bytes| match crate::preset_files_ui::open(app, &name, &bytes) {
-                Some(result) => result.map(|()| Value::Null),
-                None => Err(crate::i18n::fmt(tl!("{file} is not a gradient library (.grd)"), &[("file", &crate::file_open::display_name(&name))])),
-            });
-            if let Err(error) = loaded
-                && error != "cancelled"
-            {
-                app.ui.status = error;
-                app.ui.status_error = true;
-            }
-        }
+        Some(GradientGear::Import) => import_gradients(app),
         None => {}
     }
     picked
+}
+
+/// Import Gradients…: a `.grd` file picked by the user, added to the library as the Gradients panel imports it.
+pub(crate) fn import_gradients(app: &mut PhotocraftApp) {
+    let loaded = app.pick_file_bytes_filtered(&["grd"], |app, name, bytes| match crate::preset_files_ui::open(app, &name, &bytes) {
+        Some(result) => result.map(|()| Value::Null),
+        None => Err(crate::i18n::fmt(tl!("{file} is not a gradient library (.grd)"), &[("file", &crate::file_open::display_name(&name))])),
+    });
+    if let Err(error) = loaded
+        && error != "cancelled"
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
+}
+
+/// The Gradients panel's presets as the Gradient Editor's Presets box shows them (#28939): the folder names, the
+/// source of its rows (the panel's folders in the panel's order, then the gradients outside every folder) with list
+/// thumbnails, and each preset's row key with the preset.
+pub(crate) fn gradient_editor_source(
+    app: &PhotocraftApp,
+) -> (Vec<String>, PresetSource<'static, PresetKey>, Vec<(String, photocraft_engine::presets::gradients::GradientPreset)>) {
+    let (names, inputs) = gradient_inputs(app);
+    let groups = &app.session.presets().gradients;
+    let presets = inputs.thumbs.iter().filter_map(|(key, ..)| gradient_of_key(groups, key).map(|preset| (key.clone(), preset.clone()))).collect();
+    (names, gradient_source(inputs, gradient_thumb), presets)
+}
+
+/// Runs the Gradients panel's commands for `events` of a browser over its presets that showed `rows`, as the panel
+/// does: a rename, a delete (#28939).
+pub(crate) fn apply_gradient_events(app: &mut PhotocraftApp, ctx: &egui::Context, names: &[String], rows: &[PresetKey], events: Vec<PresetEvent<PresetKey>>) {
+    apply(app, ctx, GRADIENTS, names, rows, events);
+}
+
+/// Export Selected Gradients… over `keys` (presets and folders), as the Gradients panel exports its selection.
+pub(crate) fn export_gradient_keys(app: &mut PhotocraftApp, keys: &[PresetKey]) {
+    gradient_export::run_keys(app, keys);
+}
+
+/// Whether Export Selected Gradients… has something to write for `keys`.
+pub(crate) fn gradient_keys_exportable(app: &PhotocraftApp, keys: &[PresetKey]) -> bool {
+    gradient_export::exportable(app, keys)
 }
 
 #[cfg(test)]
