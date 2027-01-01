@@ -209,6 +209,7 @@ fn works_across_all_colour_modes_and_depths() {
         ("grayscale", &[("image.mode.grayscale", json!({}))]),
         ("cmyk", &[("image.mode.cmyk", json!({}))]),
         ("lab", &[("image.mode.lab", json!({}))]),
+        ("multichannel", &[("image.mode.multichannel", json!({}))]),
         ("indexed", &[("image.mode.indexedColor", json!({}))]),
         ("bitmap", &[("image.mode.grayscale", json!({})), ("image.mode.bitmap", json!({}))]),
     ];
@@ -414,14 +415,9 @@ fn reduced_coord_map_preserves_averaged_and_sampled_transforms() {
     assert!((proxy_avg.doc_to_buf(Point::new(16_380.0, 252.0))[0] - 1023.5).abs() < 1e-9);
 
     // Sampled reduction uses integer-factor positions (t * factor), independent of rounded output dimensions.
-    let sampled = ReducedCoordMap::Sampled { factor: 10.0, origin_x: 0.0, origin_y: 0.0 };
+    let sampled = ReducedCoordMap::Sampled { factor: 10.0 };
     assert!((sampled.buf_to_doc([2000.0, 15.0])[0] - 20_000.0).abs() < 1e-9);
     assert!((sampled.doc_to_buf(Point::new(20_000.0, 150.0))[0] - 2000.0).abs() < 1e-9);
-
-    // A sampled window starting at document x = 1000 offsets both directions.
-    let windowed = ReducedCoordMap::Sampled { factor: 10.0, origin_x: 1_000.0, origin_y: 0.0 };
-    assert!((windowed.buf_to_doc([2000.0, 15.0])[0] - 21_000.0).abs() < 1e-9);
-    assert!((windowed.doc_to_buf(Point::new(21_000.0, 150.0))[0] - 2000.0).abs() < 1e-9);
 }
 
 #[test]
@@ -477,9 +473,9 @@ fn very_wide_thin_proxy_document_keeps_short_axis_samples() {
 
 #[test]
 fn very_wide_thin_document_with_layer_effects_keeps_short_axis_samples() {
-    // A drop shadow makes the proxy unfaithful, so the 300,000 x 60 document (18 MP) is sampled.
-    // Sampling by the long-side factor (147) would leave one row; the capped factor keeps 10 rows
-    // over a window around the query.
+    // A drop shadow makes the proxy unfaithful, and the 300,000 x 60 document (18 MP) is above the
+    // averaged-reduction area limit. Sampling by the long-side factor (147) would leave one row, so
+    // the whole document is averaged to 2,048 x 10 samples instead (bins about 147 px wide).
     let mut doc = Document::new("sampled-thin", Size::new(300_000, 60), ColorMode::Rgb, SampleType::U8);
     let mut surf = Surface::new(PixelFormat::RGBA8);
     for x0 in (0..300_000).step_by(30_000) {
@@ -499,10 +495,37 @@ fn very_wide_thin_document_with_layer_effects_keeps_short_axis_samples() {
     let lines = vector::flatten_path(wp, 0.2);
     assert!(!lines.is_empty());
     let max_x_err = lines.iter().flat_map(|pl| &pl.pts).map(|&(x, _)| (x - 150_000.0).abs()).fold(0.0f64, f64::max);
-    assert!(max_x_err <= 8.0, "wide-thin sampled edge deviated from x=150000 by {max_x_err:.3} px");
+    assert!(max_x_err <= 150.0, "wide-thin edge deviated from x=150000 by {max_x_err:.3} px");
 
     let miss = s.execute("path.detectEdge", json!({ "point": [100_000, 30], "tolerance": 4 })).unwrap();
     assert_eq!(miss["found"], json!(false));
+}
+
+#[test]
+fn very_wide_thin_document_with_layer_effects_traces_the_whole_long_edge() {
+    // A horizontal edge along the long side of a 300,000 x 60 document with a drop shadow must be
+    // traced across the whole width, not cut off at a window around the query.
+    let mut doc = Document::new("long-edge", Size::new(300_000, 60), ColorMode::Rgb, SampleType::U8);
+    let mut surf = Surface::new(PixelFormat::RGBA8);
+    fill_rgb_rect(&mut surf, Rect::new(0, 0, 300_000, 30), [0.0, 0.0, 0.0]);
+    fill_rgb_rect(&mut surf, Rect::new(0, 30, 300_000, 60), [1.0, 1.0, 1.0]);
+    let mut layer = Layer::new("Background", LayerContent::Raster(surf));
+    layer.effects.items.push(photocraft_doc::Effect::default_drop_shadow());
+    layer.effects.enabled = true;
+    doc.layers.push(layer);
+    assert!(!photocraft_compose::proxy::proxy_faithful(&doc));
+    let mut s = session_with_doc(doc);
+
+    let q = s.execute("path.detectEdge", json!({ "point": [150_000, 30], "tolerance": 4 })).unwrap();
+    assert_eq!(q["found"], json!(true));
+    assert_eq!(q["closed"], json!(false));
+    let hit = s.execute("path.traceEdge", json!({ "point": [150_000, 30], "tolerance": 4 })).unwrap();
+    assert_eq!(hit["found"], json!(true));
+    let wp = s.active().unwrap().doc.work_path.as_ref().unwrap();
+    let lines = vector::flatten_path(wp, 0.2);
+    let xs: Vec<f64> = lines.iter().flat_map(|pl| &pl.pts).map(|&(x, _)| x).collect();
+    let (min_x, max_x) = (xs.iter().copied().fold(f64::MAX, f64::min), xs.iter().copied().fold(f64::MIN, f64::max));
+    assert!(min_x <= 1_000.0 && max_x >= 299_000.0, "the trace must span the width, got x = {min_x:.0}..{max_x:.0}");
 }
 
 #[test]
