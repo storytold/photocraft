@@ -81,14 +81,19 @@ fn adjustments_rows_take_photoshop_s_letters() {
     assert_eq!(access_key(&h, "Shadows/Highlights…").as_deref(), Some("A"), "Sh_adows/Highlights…");
 }
 
-/// The rows of the menu that is open: each one's label and access key.
-fn open_rows(h: &AppHarness) -> Vec<(String, Option<String>)> {
+/// The rows of the open menu that holds `anchor`: each one's label and access key.
+fn open_rows_with(h: &AppHarness, anchor: &str) -> Vec<(String, Option<String>)> {
     let roles = [Role::MenuItem, Role::MenuItemCheckBox, Role::MenuItemRadio];
-    let left = h.get_by(|node| node.role() == Role::MenuItem && node.label().as_deref() == Some("Transform")).rect().left();
+    let left = h.get_by(|node| node.role() == Role::MenuItem && node.label().as_deref() == Some(anchor)).rect().left();
     h.query_all_by(|node| roles.contains(&node.role()))
         .filter(|row| (row.rect().left() - left).abs() < 1.0)
         .map(|row| (row.accesskit_node().label().unwrap_or_default(), row.accesskit_node().data().access_key().map(str::to_owned)))
         .collect()
+}
+
+/// The rows of the Edit menu that is open: each one's label and access key.
+fn open_rows(h: &AppHarness) -> Vec<(String, Option<String>)> {
+    open_rows_with(h, "Transform")
 }
 
 /// Presses and releases the plain letter `key` with the text it types.
@@ -232,5 +237,36 @@ fn every_preferred_row_is_in_the_menu() {
         let mut starts_a_word = label.char_indices().filter(|(_, c)| c.eq_ignore_ascii_case(&letter)).map(|(at, _)| at == 0 || label[..at].ends_with(' '));
         let first = starts_a_word.next().unwrap_or_else(|| panic!("{label} has no {letter}"));
         assert!(first || !starts_a_word.any(|start| start), "{letter} starts a later word of {label}");
+    }
+}
+
+/// #36191: every Filter submenu has a unique access key (also after Last Filter takes a filter's name), and R opens
+/// Filter › Render.
+#[test]
+fn every_filter_submenu_has_a_unique_letter_and_r_opens_render() {
+    let _english = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let submenus = ["Blur", "Blur Gallery", "Distort", "Noise", "Pixelate", "Render", "Sharpen", "Stylize", "Video", "Other"];
+    for run_clouds in [false, true] {
+        let mut h = two_layers();
+        if run_clouds {
+            h.state_mut().run("filter.render.clouds", json!({})).unwrap();
+        }
+        // Tall enough for the whole menu: rows scrolled out of view have no place on screen.
+        h.set_size(egui::vec2(1440.0, 1400.0));
+        h.run_steps(3);
+        alt(&mut h, Key::T);
+        let rows = open_rows_with(&h, "Render");
+        let mut letters: Vec<&str> = rows.iter().filter_map(|(_, key)| key.as_deref()).collect();
+        let held = letters.len();
+        letters.sort_unstable();
+        letters.dedup();
+        assert_eq!(letters.len(), held, "run_clouds {run_clouds}: {rows:?}");
+        for submenu in submenus {
+            assert!(rows.iter().any(|(label, key)| label == submenu && key.is_some()), "run_clouds {run_clouds}, Filter › {submenu}: {rows:?}");
+        }
+        assert_eq!(access_key(&h, "Render").as_deref(), Some("R"), "_Render");
+        assert!(h.query_by_label("Difference Clouds").is_none(), "the Render submenu is closed");
+        letter(&mut h, Key::R, "r");
+        assert!(h.query_by_label("Difference Clouds").is_some(), "R opens Filter › Render");
     }
 }
