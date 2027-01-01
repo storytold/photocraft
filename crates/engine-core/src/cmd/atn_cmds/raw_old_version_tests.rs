@@ -164,6 +164,20 @@ fn unknown_and_mismatched_process_versions_stay_unplayable() {
         assert!(reason.contains(&format!("process version {bad_ver}")), "PrVN={bad_ver} reason: {reason:?}");
     }
 
+    // Versions outside the 32-bit range keep their full value in the reason.
+    for bad_ver in [2_147_483_648_i64, -2_147_483_649, 5_000_000_000] {
+        let d = desc("null")
+            .with("CrVe", D::Text(UnicodeString::new_nul("16.1.1")))
+            .with("PrVN", D::LargeInteger(bad_ver))
+            .with("PrVe", D::Integer(123))
+            .with("Ex12", D::Double(0.5));
+        let imp = import(&atn_bytes(vec![raw_item(d)])).unwrap();
+        assert_eq!(imp.actions[0].steps[0].command, PHOTOSHOP_STEP, "PrVN={bad_ver}");
+        assert_eq!(imp.unsupported.len(), 1, "PrVN={bad_ver}");
+        let reason = imp.unsupported[0].reason.as_deref().unwrap_or("");
+        assert!(reason.contains(&format!("process version {bad_ver} ")), "PrVN={bad_ver} reason: {reason:?}");
+    }
+
     // Mismatched (PrVN, PrVe) pairs, missing CrVe, or PV 3/4 with unsupported keys stay unplayable.
     let rejected = [
         raw_desc(3, PV5_VE).with("Ex12", D::Double(0.5)),

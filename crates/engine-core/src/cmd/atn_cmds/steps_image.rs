@@ -391,8 +391,10 @@ pub(super) fn camera_raw_from(d: &Descriptor) -> Mapped {
                 reason: "Camera Raw Filter process version 2 (2010) uses legacy tone controls that PhotoCraft cannot play".into(),
             };
         }
-        Some(v) if v.is_finite() && v.fract() == 0.0 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&v) && !(3.0..=6.0).contains(&v) => {
-            return Mapped::UnsupportedReason { reason: format!("Camera Raw Filter process version {} is not supported by PhotoCraft", v as i32) };
+        Some(v) if v.is_finite() && v.fract() == 0.0 && !(3.0..=6.0).contains(&v) => {
+            // Whole numbers of any size (a `LargeInteger` past 32 bits included) are named as they
+            // are, not narrowed; `+ 0.0` turns a recorded -0 into 0.
+            return Mapped::UnsupportedReason { reason: format!("Camera Raw Filter process version {} is not supported by PhotoCraft", v + 0.0) };
         }
         _ => {}
     }
