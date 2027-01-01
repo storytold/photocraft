@@ -221,6 +221,40 @@ fn border_repeats_edge_flat_stays_128_and_alpha_is_unchanged() {
     assert_eq!(pixel_u8(&ramp_out, 11, 2), [148, 148, 148, 200]);
 }
 
+/// A grey surface of `depth`: flat 0.5 for `x < 8`, then a ramp of one 16-bit step per pixel
+/// (`slope` = +1 rising, -1 falling) starting from 0.5.
+fn make_gray_ramp(depth: SampleType, w: i32, h: i32, slope: i32) -> Surface {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, depth, true));
+    let mut data = Vec::with_capacity((w * h * 4) as usize);
+    for _ in 0..h {
+        for x in 0..w {
+            let v = 0.5 + (slope * (x - 8).max(0)) as f32 / 65535.0;
+            data.extend_from_slice(&[v, v, v, 1.0]);
+        }
+    }
+    s.write_region(Rect::new(0, 0, w, h), &data);
+    s
+}
+
+#[test]
+fn shallow_ramps_keep_their_sign_against_flat_areas_in_16_and_32_bit() {
+    let (w, h) = (24, 6);
+    let bounds = Rect::new(0, 0, w, h);
+    for depth in [SampleType::U16, SampleType::F32] {
+        let falling = run_emboss(&make_gray_ramp(depth, w, h, -1), bounds, 0.0, 2.0, 100.0);
+        let rising = run_emboss(&make_gray_ramp(depth, w, h, 1), bounds, 0.0, 2.0, 100.0);
+        let flat_fall = falling.pixel(2, 3)[0];
+        let flat_rise = rising.pixel(2, 3)[0];
+        for x in 10..20 {
+            let f = falling.pixel(x, 3)[0];
+            let r = rising.pixel(x, 3)[0];
+            assert!(f <= flat_fall, "{depth:?} falling ramp at x={x}: {f} above flat {flat_fall}");
+            assert!(r >= flat_rise, "{depth:?} rising ramp at x={x}: {r} below flat {flat_rise}");
+            assert!((f - flat_fall).abs() < 1e-3 && (r - flat_rise).abs() < 1e-3, "{depth:?} x={x}: no jump between flat and ramp ({f}, {r})");
+        }
+    }
+}
+
 #[test]
 fn extreme_heights_do_not_overflow_or_panic() {
     let bounds = Rect::new(0, 0, 8, 8);
@@ -228,7 +262,7 @@ fn extreme_heights_do_not_overflow_or_panic() {
     let img = crate::Image::read(&src, bounds);
     let ctx = crate::Ctx { mode: ColorMode::Rgb, alpha: true, bounds };
     for height in [1e6_f32, 1e12, f32::MAX, f32::INFINITY, f32::NAN, -10.0] {
-        let out = crate::stylize::emboss(&img, bounds, &ctx, 35.0, height, 100.0);
+        let out = crate::stylize::emboss(&img, bounds, &ctx, 35.0, height, 100.0, SampleType::U8);
         assert_eq!(out.len(), (8 * 8 * 4) as usize);
         assert!(out.iter().all(|v| v.is_finite()), "height={height} produced non-finite output");
     }

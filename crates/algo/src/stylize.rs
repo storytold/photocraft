@@ -1,6 +1,6 @@
 //! Mosaic, Emboss, Find Edges, Solarize/Invert (per pixel), Desaturate.
 
-use photocraft_color::PixelFormat;
+use photocraft_color::{PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::{from_rgba, to_rgba};
 
@@ -158,9 +158,11 @@ fn mosaic_sum4(src: &Image, r: Rect, alpha: bool) -> Option<([f32; 4], f32)> {
 ///
 /// The two compared points lie half `height` away on each side, bilinearly sampled
 /// (`(r * cos(angle), -r * sin(angle))` with `r = height.max(1.0) * 0.5`).
-/// Flat areas stay at `0.5` (128 in 8-bit); non-zero differences are centered on
-/// `128 / 255` with a tiny nudge toward 128 so exact 8-bit halves round toward 128.
-pub(crate) fn emboss(src: &Image, out: Rect, ctx: &Ctx, angle: f32, height: f32, amount: f32) -> Vec<f32> {
+/// Flat areas stay at `0.5` (128 in 8-bit). In 8 bits non-zero differences are centered on
+/// `128 / 255` with a tiny nudge toward 128 so exact 8-bit halves round toward 128; at other
+/// depths (`sample` is 16-bit or 32-bit float) the result is `0.5 + difference`, continuous
+/// through flat areas and keeping the sign of faint slopes.
+pub(crate) fn emboss(src: &Image, out: Rect, ctx: &Ctx, angle: f32, height: f32, amount: f32, sample: SampleType) -> Vec<f32> {
     let n = src.ch;
     let w = out.width() as usize;
     if w == 0 || out.height() == 0 || n == 0 {
@@ -237,7 +239,11 @@ pub(crate) fn emboss(src: &Image, out: Rect, ctx: &Ctx, angle: f32, height: f32,
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = (out.x0 as f64 + (i % w) as f64, out.y0 as f64 + (i / w) as f64);
         let delta = k * (sample_lum(x + dx, y + dy) - sample_lum(x - dx, y - dy));
-        let g = if !delta.is_finite() || delta.abs() < 1e-7 {
+        let g = if !delta.is_finite() {
+            0.5
+        } else if sample != SampleType::U8 {
+            (0.5 + delta) as f32
+        } else if delta.abs() < 1e-7 {
             0.5
         } else if delta > 0.0 {
             (MID_8 + delta - HALF_BIAS) as f32
