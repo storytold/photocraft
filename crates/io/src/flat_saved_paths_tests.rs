@@ -283,6 +283,33 @@ fn layered_tiff_keeps_its_paths() {
 }
 
 #[test]
+fn clipping_path_keeps_its_non_ascii_saved_path_in_files_without_a_paths_block() {
+    let name = "Caf\u{e9}";
+    let mut doc = painted_doc(64, 48);
+    doc.paths.push(named_path(name, rect_path(8.0, 6.0, 40.0, 30.0)));
+    doc.clipping_path = Some(ClippingPath { name: name.into(), flatness: 2.0 });
+
+    // A PSD saved without Maximize Compatibility and a layered TIFF carry no `pths` block that could
+    // restore the full name, so the 2999 name has to match the saved path's header byte for byte.
+    let psd = ExportOptions { psd_maximize_compatibility: false, ..Default::default() };
+    let tiff = ExportOptions { tiff_layers: true, ..Default::default() };
+    for (file, opts) in [("clip.psd", psd), ("clip.tif", tiff)] {
+        let saved = crate::export(&doc, file, &opts).unwrap();
+        let opened = crate::import(file, &saved.bytes).unwrap().document;
+        assert_eq!(opened.paths.len(), 1, "{file}");
+        assert_eq!(opened.paths[0].name, name, "{file}");
+        assert_eq!(opened.clipping_path.as_ref().expect("clipping path").name, name, "{file}");
+    }
+
+    let mac_name = craft_psd::resources::encode_resource_name(name);
+    let resources = crate::psd_export::path_resources(&doc, &mut Vec::new());
+    let saved = resources.iter().find(|r| r.id == 2000).expect("saved path");
+    let clip = resources.iter().find(|r| r.id == vector_map::CLIPPING_PATH).expect("clipping path");
+    assert_eq!(saved.name, mac_name);
+    assert_eq!(craft_psd::path::clipping_path_name(&clip.data), Some(mac_name.as_slice()));
+}
+
+#[test]
 fn png_and_exports_without_metadata_write_no_paths() {
     let doc = doc_with_all_paths();
 

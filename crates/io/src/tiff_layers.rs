@@ -811,44 +811,29 @@ pub(crate) fn flat_transparency_and_channels(
     Ok(warnings)
 }
 
-/// Encodes a Clipping Path Name resource (2999) for flat TIFF/JPEG using the same MacRoman
-/// encoder (`encode_resource_name`) as saved-path resource headers, since flat files carry no
-/// PSD `pths` global block to restore non-ASCII names from `?`.
-fn flat_clipping_path_resource(name: &str, flatness: f32) -> Vec<u8> {
-    let encoded = craft_psd::resources::encode_resource_name(name);
-    let len = encoded.len().min(u8::MAX as usize);
-    let mut out = Vec::with_capacity(1 + len + 4);
-    out.push(len as u8);
-    out.extend_from_slice(&encoded[..len]);
-    out.extend_from_slice(&((flatness.max(0.0) * 65536.0) as u32).to_be_bytes());
-    out
-}
-
 /// Merges the document's saved paths (2000–2997), Work Path (1025) and clipping path (2999) into
 /// a flat TIFF or JPEG's Photoshop image resources, preserving any resources already there. A
 /// document without paths leaves `bytes` unchanged.
 pub(crate) fn write_flat_paths(doc: &Document, bytes: &mut Option<Vec<u8>>, warnings: &mut Vec<String>) -> Result<(), IoError> {
     let mut paths = crate::psd_export::path_resources(doc, warnings);
-    if let Some(c) = &doc.clipping_path {
-        if let Some(generated) = paths.iter_mut().find(|r| r.id == crate::vector_map::CLIPPING_PATH) {
-            generated.data = flat_clipping_path_resource(&c.name, c.flatness);
+    if let Some(c) = &doc.clipping_path
+        && !paths.iter().any(|r| r.id == crate::vector_map::CLIPPING_PATH)
+    {
+        let clipping_flatness = crate::psd_export::imported_clipping_flatness_edit(doc);
+        if let Some((_, name, data)) = doc
+            .metadata
+            .psd_resources
+            .iter()
+            .rfind(|(id, _, data)| *id == crate::vector_map::CLIPPING_PATH && crate::psd_export::keep_imported_resource(doc, *id, data))
+        {
+            let mut r = ImageResource::new(
+                crate::vector_map::CLIPPING_PATH,
+                crate::psd_export::imported_resource_data(crate::vector_map::CLIPPING_PATH, data, clipping_flatness),
+            );
+            r.name = craft_psd::resources::encode_resource_name(name);
+            paths.push(r);
         } else {
-            let clipping_flatness = crate::psd_export::imported_clipping_flatness_edit(doc);
-            if let Some((_, name, data)) = doc
-                .metadata
-                .psd_resources
-                .iter()
-                .rfind(|(id, _, data)| *id == crate::vector_map::CLIPPING_PATH && crate::psd_export::keep_imported_resource(doc, *id, data))
-            {
-                let mut r = ImageResource::new(
-                    crate::vector_map::CLIPPING_PATH,
-                    crate::psd_export::imported_resource_data(crate::vector_map::CLIPPING_PATH, data, clipping_flatness),
-                );
-                r.name = craft_psd::resources::encode_resource_name(name);
-                paths.push(r);
-            } else {
-                paths.push(ImageResource::new(crate::vector_map::CLIPPING_PATH, flat_clipping_path_resource(&c.name, c.flatness)));
-            }
+            paths.push(ImageResource::new(crate::vector_map::CLIPPING_PATH, crate::psd_export::clipping_path_resource(&c.name, c.flatness)));
         }
     }
     if paths.is_empty() {
