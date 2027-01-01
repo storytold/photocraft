@@ -693,3 +693,165 @@ fn a_rectangle_less_crop_step_with_no_selection_refuses_the_untouched_frame_as_w
     assert_eq!(w, h);
     assert!(layer_names(&app).contains(&"AfterBare".to_string()));
 }
+
+fn deny_new_layers(id: &str, _p: &Value) -> photocraft_engine::Result<()> {
+    if id == "layer.new.layer" { Err(photocraft_engine::EngineError::Other("layers denied".into())) } else { Ok(()) }
+}
+
+#[test]
+fn an_automated_confirmation_keeps_its_gate_for_the_steps_after_the_crop() {
+    let mut app = new_doc_app(200, 100);
+    add_action(
+        &mut app,
+        "Gated",
+        vec![("image.crop", json!({"x": 10, "y": 10, "width": 100, "height": 60})), ("layer.new.layer", json!({"name": "AfterGated"}))],
+        &[0],
+    );
+    // A person starts it: no gate. The confirmation comes through a control-channel menu call, which installs the
+    // automation gate only while it runs; the policy admits the crop and denies the next step.
+    play(&mut app, &json!({"action": "Gated"})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+    app.session.authorize = Some(deny_new_layers);
+    assert!(crop_ui::apply(&mut app), "{}", app.ui.status);
+    app.session.authorize = None;
+    crop_ui::drain_action_resume(&mut app);
+
+    assert_eq!(doc_size(&app), (100, 60), "the confirmed crop stands");
+    assert!(!layer_names(&app).contains(&"AfterGated".to_string()), "the step the policy denies does not run on a later pass");
+    assert!(app.ui.status_error && app.ui.status.contains("layers denied"), "{}", app.ui.status);
+    assert!(app.paused_playbacks.paused.is_empty());
+}
+
+#[test]
+fn a_confirmation_without_any_gate_leaves_the_rest_of_the_action_ungated() {
+    let mut app = new_doc_app(200, 100);
+    add_action(
+        &mut app,
+        "Ungated",
+        vec![("image.crop", json!({"x": 10, "y": 10, "width": 100, "height": 60})), ("layer.new.layer", json!({"name": "AfterUngated"}))],
+        &[0],
+    );
+    play(&mut app, &json!({"action": "Ungated"})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+    assert!(commit(&mut app), "{}", app.ui.status);
+    assert!(layer_names(&app).contains(&"AfterUngated".to_string()));
+}
+
+#[test]
+fn a_turned_recorded_crop_in_a_bitmap_document_is_refused_not_straightened() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100, "mode": "grayscale"})).unwrap();
+    app.run("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::Move;
+    add_action(&mut app, "Turned", vec![("image.crop", json!({"x": 40, "y": 20, "width": 100, "height": 50, "angle": 30}))], &[0]);
+    let v = play(&mut app, &json!({"action": "Turned"})).unwrap();
+    assert!(v["failed"]["error"].as_str().is_some_and(|e| e.contains("Bitmap")), "{v}");
+    assert_eq!(doc_size(&app), (200, 100));
+    assert!(app.paused_playbacks.crop.is_none() && app.paused_playbacks.paused.is_empty());
+
+    // An angle that is no turn at all is no angle there either.
+    add_action(&mut app, "Upright", vec![("image.crop", json!({"x": 40, "y": 20, "width": 100, "height": 50, "angle": 360}))], &[0]);
+    let v = play(&mut app, &json!({"action": "Upright"})).unwrap();
+    assert_eq!(v["paused"]["dialog"], crop_ui::ACTION_CROP, "{v}");
+}
+
+#[test]
+fn a_recorded_content_aware_fill_survives_the_sync_on_the_background_among_other_layers() {
+    use craft::draw::ui::crop::CropFill;
+
+    let mut app = new_doc_app(200, 100);
+    app.run("layer.new.layer", json!({"name": "Other"})).unwrap();
+    let background = app.session.active().unwrap().doc.layers.iter().find(|l| l.name == "Background").map(|l| l.id.0).unwrap();
+    app.run("layer.select", json!({"layer": background})).unwrap();
+    add_action(&mut app, "Extend", vec![("image.crop", json!({"x": -20, "y": 0, "width": 240, "height": 100, "contentAware": true}))], &[0]);
+    play(&mut app, &json!({"action": "Extend"})).unwrap();
+    assert_eq!(app.ui.tool_options.crop.fill, CropFill::ContentAware);
+    crate::canvas::testing::frame(&mut app);
+    app.sync_views();
+    assert_eq!(app.ui.tool_options.crop.fill, CropFill::ContentAware, "the recorded fill stays while the step is paused");
+
+    // Picking another Fill is the user's own change and ends the hold.
+    app.ui.tool_options.crop.fill = CropFill::Background;
+    app.sync_views();
+    app.ui.tool_options.crop.fill = CropFill::ContentAware;
+    app.sync_views();
+    assert_eq!(app.ui.tool_options.crop.fill, CropFill::Background, "a later pick follows the manual rules");
+    crop_ui::discard(&mut app);
+}
+
+#[test]
+fn a_later_step_that_selects_a_crop_preset_keeps_its_options_once_the_action_resumes() {
+    let mut app = new_doc_app(200, 100);
+    app.run("tool.presets.new", json!({"name": "Square", "tool": "crop", "options": {"toolOptions": {"crop_ratio": "1:1"}}})).unwrap();
+    add_action(
+        &mut app,
+        "CropThenPreset",
+        vec![("image.crop", json!({"x": 10, "y": 10, "width": 160, "height": 80})), ("tool.presets.select", json!({"preset": "Square"}))],
+        &[0],
+    );
+    play(&mut app, &json!({"action": "CropThenPreset"})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+    assert!(commit(&mut app), "{}", app.ui.status);
+    assert_eq!(app.ui.tool_options.crop.ratio, CropRatio::sides(1.0, 1.0), "the preset's ratio is not undone by the user's old options");
+    assert!(app.paused_playbacks.crop_options.is_none());
+}
+
+#[test]
+fn a_turned_action_crop_left_by_switching_documents_turns_its_view_upright() {
+    let mut app = new_doc_app(200, 100);
+    add_action(
+        &mut app,
+        "Turn",
+        vec![("image.crop", json!({"x": 40, "y": 20, "width": 100, "height": 50, "angle": 20})), ("layer.new.layer", json!({"name": "AfterTurn"}))],
+        &[0],
+    );
+    play(&mut app, &json!({"action": "Turn"})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+    crate::canvas::testing::frame(&mut app);
+    assert_ne!(app.ui.views[0].rotation, 0.0, "the view turned with the paused crop");
+
+    app.run("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
+    app.sync_views();
+    crop_ui::each_pass(&mut app);
+    assert!(app.paused_playbacks.crop.is_none());
+    assert_eq!(app.ui.views[0].rotation, 0.0, "the abandoned preview's turn is gone");
+}
+
+#[test]
+fn a_committed_turned_action_crop_on_another_document_turns_its_view_upright() {
+    let mut app = new_doc_app(200, 100);
+    add_action(&mut app, "Turn", vec![("image.crop", json!({"x": 40, "y": 20, "width": 100, "height": 50, "angle": 20}))], &[0]);
+    play(&mut app, &json!({"action": "Turn"})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+    crate::canvas::testing::frame(&mut app);
+    assert_ne!(app.ui.views[0].rotation, 0.0, "the view turned with the paused crop");
+
+    app.run("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
+    app.sync_views();
+    assert!(!crop_ui::apply(&mut app));
+    assert_eq!(app.ui.views[0].rotation, 0.0, "the abandoned preview's turn is gone");
+    assert!(app.paused_playbacks.crop.is_none());
+}
+
+#[test]
+fn a_recorded_size_that_rounds_to_the_canvas_limit_opens_as_the_engine_reads_it() {
+    let mut app = new_doc_app(200, 100);
+    add_action(&mut app, "Wide", vec![("image.crop", json!({"x": 0, "y": 0, "width": 300000.25, "height": 1}))], &[0]);
+    let v = play(&mut app, &json!({"action": "Wide"})).unwrap();
+    assert_eq!(v["paused"]["dialog"], crop_ui::ACTION_CROP, "{v}");
+    assert_eq!(app.paused_playbacks.crop.and_then(|c| c.initial_frame).map(|f| f.rect), Some(Rect::new(0.0, 0.0, 300_000.0, 1.0)));
+    crop_ui::discard(&mut app);
+
+    for (name, step) in [
+        ("Over", json!({"x": 0, "y": 0, "width": 300000.6, "height": 1})),
+        ("Far", json!({"x": 2147483647, "y": 0, "width": 10, "height": 1})),
+        ("Coordinate", json!({"x": 3e9, "y": 0, "width": 10, "height": 1})),
+        ("Empty", json!({"x": 0, "y": 0, "width": 0.4, "height": 1})),
+    ] {
+        add_action(&mut app, name, vec![("image.crop", step)], &[0]);
+        let v = play(&mut app, &json!({"action": name})).unwrap();
+        assert!(v["failed"]["error"].is_string(), "{name}: {v}");
+        assert!(app.paused_playbacks.crop.is_none(), "{name}");
+    }
+}

@@ -1167,7 +1167,10 @@ impl PhotocraftApp {
         // So does Content-Aware Fill once the layer selection can't use it (a smart object, a type layer, the Background
         // among other layers, several layers or none, #28492); it stays on the default after a pixel layer is active
         // again (#17687).
-        if self.ui.tool_options.crop.fill == craft::draw::ui::crop::CropFill::ContentAware && crate::crop_ui::content_aware_fill_greyed(self) {
+        // A paused action's recorded Content-Aware Fill stays until the user picks another Fill.
+        let recorded_fill = crate::crop_ui::keeps_recorded_fill(self);
+        if self.ui.tool_options.crop.fill == craft::draw::ui::crop::CropFill::ContentAware && !recorded_fill && crate::crop_ui::content_aware_fill_greyed(self)
+        {
             self.ui.tool_options.crop.fill = craft::draw::ui::crop::CropFill::Background;
         }
         let same_document = match (&self.path_document, &document) {

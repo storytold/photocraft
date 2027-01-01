@@ -596,13 +596,13 @@ impl ShellRunner<'_> {
         // ratio, crop size or angle before committing.
         if id == "image.crop" {
             return Some(match crate::crop_ui::open_for_action(self.app, p) {
-                Ok(crate::crop_ui::OpenedActionCrop { doc, frame, resample, rectless_frame }) => {
+                Ok(crate::crop_ui::OpenedActionCrop { doc, frame, resample, rectless_frame, content_aware }) => {
                     let token = self.app.paused_playbacks.pause(PlayRef::of(action), i + 1, self.app.session.authorize);
                     if let Some(entry) = self.app.paused_playbacks.paused.get_mut(&token) {
                         entry.doc = Some(doc);
                     }
                     self.app.paused_playbacks.crop =
-                        Some(crate::crop_ui::PausedActionCrop { token, doc, initial_frame: Some(frame), resample, rectless_frame });
+                        Some(crate::crop_ui::PausedActionCrop { token, doc, initial_frame: Some(frame), resample, rectless_frame, content_aware });
                     self.pause(json!({"step": i, "id": id, "dialog": crate::crop_ui::ACTION_CROP}))
                 }
                 Err(error) => StepOutcome::Failed(error),
@@ -1234,6 +1234,11 @@ fn continuation_gate(captured: Option<Gate>, live: Option<Gate>) -> Result<Optio
     Ok(live.or(captured))
 }
 
+/// The gates in force now: the session's, and the automation service's while automation input drives the app.
+fn live_gates(app: &PhotocraftApp) -> (Option<Gate>, Option<Gate>) {
+    (app.session.authorize, if app.automation_input { app.services.automation_authorize } else { None })
+}
+
 /// A playback paused at a step dialog: the action and step it continues from, and the gate it
 /// was playing under (`None` for one a person started).
 #[derive(Clone, Debug)]
@@ -1499,8 +1504,7 @@ fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params
         return Err("the paused command's receiver changed while its dialog was open".into());
     }
     let captured = paused.gate;
-    let saved = app.session.authorize;
-    let service = if app.automation_input { app.services.automation_authorize } else { None };
+    let (saved, service) = live_gates(app);
     for authorize in [captured, saved, service].into_iter().flatten() {
         authorize(command, &params).map_err(|e| e.to_string())?;
     }
@@ -1581,9 +1585,19 @@ pub(crate) fn spelling_change(app: &mut PhotocraftApp, params: Value) -> Result<
 /// ([`resume_crop_step`]), and a command that runs before then must neither join the action's scope nor go unnoticed by it.
 pub(crate) fn run_crop_step(app: &mut PhotocraftApp, token: u64, params: Value) -> Result<Value, String> {
     let history = app.paused_playbacks.paused.get(&token).and_then(|p| p.history.clone());
+    // The gate that admits this confirmation: the captured one with the live one, which a control-channel menu invocation
+    // installs only while it runs. The rest of the action resumes on a later pass without it, so it stays with the continuation.
+    let (saved, service) = live_gates(app);
+    let effective =
+        app.paused_playbacks.paused.get(&token).and_then(|p| continuation_gate(p.gate, continuation_gate(saved, service).ok().flatten()).ok().flatten());
     let result = run_paused_command(app, token, "image.crop", params);
     if app.paused_playbacks.paused.get(&token).is_none_or(|p| p.history.is_some()) {
         return result;
+    }
+    if result.is_ok()
+        && let Some(paused) = app.paused_playbacks.paused.get_mut(&token)
+    {
+        paused.gate = effective.or(paused.gate);
     }
     if let Some(history) = history {
         let suspended = history.suspend_after_edit(&mut app.session);
@@ -1669,8 +1683,7 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
         app.ui.status_error = true;
         return Err(e.to_string());
     }
-    let saved = app.session.authorize;
-    let service = if app.automation_input { app.services.automation_authorize } else { None };
+    let (saved, service) = live_gates(app);
     let remaining = !paused.then.is_empty()
         || !paused.callers.is_empty()
         || app
