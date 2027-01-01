@@ -54,6 +54,13 @@ fn coverage_widens_the_soft_edge_even_without_relief() {
     assert!(low > 0 && low < normal && normal < high, "{low}, {normal}, {high}");
 }
 
+/// What the relief adds: the output minus the same effect with Relief 0.
+fn streak(s: &Surface, e: &GalleryEffect) -> Vec<f32> {
+    let mut flat = e.clone();
+    flat.set("relief", 0.0);
+    paint(s, e, 160).iter().zip(paint(s, &flat, 160)).map(|(a, b)| a - b).collect()
+}
+
 #[test]
 fn canvas_streaks_run_along_a_horizontal_edge_and_invert_reverses_the_light() {
     let mut s = gray();
@@ -66,11 +73,25 @@ fn canvas_streaks_run_along_a_horizontal_edge_and_invert_reverses_the_light() {
     e.set("invert", 0.0);
     e.set_choice("light", "bottom");
     assert!(opposite == paint(&s, &e, 160));
-    e.set("relief", 0.0);
-    let base = paint(&s, &e, 160);
-    let streak = |i: usize| p[i] - base[i];
-    let variation = |stride| (45 * 160..51 * 160).map(|i| (streak(i) - streak(i + stride)).abs()).sum::<f32>();
-    assert!(variation(160) > 2.0 * variation(1));
+    // The shade is scaled by the distance to the edge, which is constant along an edge but falls
+    // steeply across it. So look only along lines parallel to an edge, and divide each step
+    // between neighbours by the line's own spread: what is left is how fast the texture varies.
+    // Along the horizontal edge Canvas is stretched, so it must vary more slowly than along the
+    // vertical edge.
+    let mut vertical = gray();
+    vertical.fill_rect(Rect::new(64, -24, 144, 72), &[1.0]);
+    let (horizontal, vertical) = (streak(&s, &e), streak(&vertical, &e));
+    let roughness = |streak: &[f32], start: usize, stride: usize, len: usize| {
+        let line: Vec<f32> = (0..len).map(|k| streak[start + k * stride]).collect();
+        let mean = line.iter().sum::<f32>() / len as f32;
+        let spread = line.iter().map(|v| (v - mean).abs()).sum::<f32>();
+        assert!(spread > 0.0);
+        line.windows(2).map(|w| (w[0] - w[1]).abs()).sum::<f32>() / spread
+    };
+    // The edges lie at row 48 and column 80 of the 160 px wide region; stay clear of its borders.
+    let along_x = (46..=50).map(|row| roughness(&horizontal, row * 160 + 20, 1, 120)).sum::<f32>();
+    let along_y = (78..=82).map(|col| roughness(&vertical, 16 * 160 + col, 160, 64)).sum::<f32>();
+    assert!(along_x < 0.45 * along_y, "{along_x} {along_y}");
 }
 
 #[test]

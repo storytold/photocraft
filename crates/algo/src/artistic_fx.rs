@@ -1058,7 +1058,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
                 let mut paint = mix(stroke[i], wide[i], 0.4 - 0.16 * size * size);
                 if size > 0.0 {
                     for (channel, &source) in paint.iter_mut().zip(&colour) {
-                        *channel += size * size * 0.42 * (source - *channel).abs();
+                        *channel = clamp01(*channel + size * size * 0.42 * (source - *channel).abs());
                     }
                 }
                 // Sample along the light direction in document coordinates. On Canvas,
@@ -1869,6 +1869,23 @@ mod tests {
             }
         }
         s
+    }
+
+    #[test]
+    fn underpainting_leaves_the_window_in_range_when_the_relief_is_skipped() {
+        // A later effect in a stack reads this window unclamped (only `finish` clamps).
+        let (w, h) = (24, 8);
+        let mut e = GalleryEffect::new(crate::GalleryFilter::Underpainting);
+        e.set("brushSize", 40.0);
+        for (coverage, relief) in [(16.0, 0.0), (0.0, 50.0)] {
+            e.set("textureCoverage", coverage);
+            e.set("relief", relief);
+            let mut c = vec![[1.0; 3]; w * h];
+            c[4 * w + 12] = [0.0; 3];
+            let mut win = Win { r: Rect::new(0, 0, w as i32, h as i32), w, h, c };
+            assert!(apply_artistic(&e, &mut win));
+            assert!(win.c.iter().flatten().all(|v| (0.0..=1.0).contains(v)), "{coverage} {relief}");
+        }
     }
 
     #[test]
