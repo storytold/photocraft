@@ -153,6 +153,8 @@ fn out_of_range_settings_import_as_their_limits_and_play() {
 
 #[test]
 fn lossy_lens_blur_exports_are_reported() {
+    // Saving a PhotoCraft-only event needs the command registry to tell a known command from a future one.
+    crate::install().unwrap();
     for p in [
         json!({"depthMap":"channel","depthChannel":"Depth"}),
         json!({"depthMap":"channel","depthChannel":2147483648_u64}),
