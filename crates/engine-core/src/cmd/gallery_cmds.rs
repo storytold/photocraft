@@ -76,39 +76,75 @@ pub fn has_texture_file(filter: GalleryFilter) -> bool {
     filter.params_doc().contains("\"textureFile\":")
 }
 
-/// The heights of the texture in the PSD at `path`, as a gallery filter with a Texture list uses them; `Err` says why
-/// the file cannot be used, naming it. The window checks a picked file with it before taking it.
-pub fn load_texture(path: &str) -> std::result::Result<Arc<TextureHeights>, String> {
-    crate::filters_ext::texture_from_path(path).map_err(|e| e.to_string())
+/// The file a stored `textureFile` names in the document saved at `document`, as a smart filter re-render of that
+/// document finds it ([`crate::doc_path`]); `Err` says why it is not followed.
+pub fn texture_in(path: &str, document: Option<&std::path::Path>) -> std::result::Result<String, String> {
+    crate::doc_path::resolve_in(path, document)
+        .map(|file| file.to_string_lossy().into_owned())
+        .map_err(|why| crate::doc_path::refusal("the texture", path, why).to_string())
 }
 
-/// Reads the texture files of `effects` for a preview. An effect whose file cannot be read shows the built-in texture
-/// its list names, as a smart filter whose file went missing renders.
-pub fn with_textures(effects: &mut [GalleryEffect]) {
+/// The heights of the texture `path` names in the document saved at `document` (its link path), as a gallery filter
+/// with a Texture list uses them; `Err` says why the file cannot be used, naming it. Reads and decodes the whole file.
+pub fn load_texture(path: &str, document: Option<&std::path::Path>) -> std::result::Result<Arc<TextureHeights>, String> {
+    crate::filters_ext::texture_from_path(&texture_in(path, document)?).map_err(|e| e.to_string())
+}
+
+/// `Ok` when the texture `path` names in the document saved at `document` is there and its header is one a gallery
+/// filter takes (PSD or PSB, RGB or Grayscale, at most 4096 x 4096); `Err` says why not. Reads only the header, so
+/// the window can judge a file at once and leave the decoding to the preview.
+pub fn check_texture(path: &str, document: Option<&std::path::Path>) -> std::result::Result<(), String> {
+    crate::filters_ext::texture_header(&texture_in(path, document)?).map_err(|e| e.to_string())
+}
+
+/// Reads the texture files of `effects` for a preview of the document saved at `document`, with the path rules of its
+/// re-render. An effect whose file cannot be read shows the built-in texture its list names, as a smart filter whose
+/// file went missing renders.
+pub fn with_textures(effects: &mut [GalleryEffect], document: Option<&std::path::Path>) {
     for e in effects {
         if let (Some(path), None) = (e.texture_file.as_deref(), &e.loaded_texture) {
-            e.loaded_texture = crate::filters_ext::texture_from_path(path).ok();
+            e.loaded_texture = load_texture(path, document).ok();
         }
     }
 }
 
 /// The texture files of the Filter Gallery smart filters of `doc` (its layers, not the contents of its smart objects)
-/// that cannot be found next to `document` (the file the document was opened from), as warnings for the open: those
-/// filters render with the built-in texture their list names.
-pub(crate) fn missing_textures(doc: &photocraft_doc::Document, document: Option<&std::path::Path>) -> Vec<String> {
+/// that the document saved at `document` (the path it keeps) cannot use, as warnings for the open: those filters render
+/// with the built-in texture their list names. With `probe` false (an automation gate is installed, which refuses
+/// every texture file) no file is looked at and nothing is reported, so an open says nothing about files outside the
+/// automation folders.
+pub(crate) fn missing_textures(doc: &photocraft_doc::Document, document: Option<&std::path::Path>, probe: bool) -> Vec<String> {
     let mut out = Vec::new();
+    if !probe {
+        return out;
+    }
     for (_, _, layer) in doc.walk() {
         let photocraft_doc::LayerContent::Smart(sm) = &layer.content else { continue };
         for f in &sm.smart_filters {
             for e in effects_of(&f.command, &f.params) {
                 let Some(path) = e.texture_file else { continue };
-                let found = crate::doc_path::resolve_in(&path, document).is_ok_and(|file| file.is_file());
+                let usable = check_texture(&path, document).is_ok();
                 let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-                let warning = format!("Filter Gallery on layer \"{}\": the texture `{name}` was not found; the built-in texture is used", layer.name);
-                if !found && !out.contains(&warning) {
+                let warning = format!("Filter Gallery on layer \"{}\": the texture `{name}` was not found or cannot be used; the built-in texture is used", layer.name);
+                if !usable && !out.contains(&warning) {
                     out.push(warning);
                 }
             }
+        }
+    }
+    out
+}
+
+/// The length and modification time of each texture file `command` with `params` names, as a smart filter re-render
+/// in the current document scope finds them ("-" for one it can't find), for the stage cache: an edited or removed file
+/// renders again.
+pub(crate) fn texture_stamps(command: &str, params: &Value) -> String {
+    let mut out = String::new();
+    for path in effects_of(command, params).into_iter().filter_map(|e| e.texture_file) {
+        let meta = crate::doc_path::resolve(&path).ok().and_then(|file| std::fs::metadata(file).ok());
+        match meta {
+            Some(m) => out.push_str(&format!("{}|{:?};", m.len(), m.modified().ok())),
+            None => out.push_str("-;"),
         }
     }
     out
@@ -123,11 +159,11 @@ fn effects_of(command: &str, params: &Value) -> Vec<GalleryEffect> {
     }
 }
 
-/// Adds [`missing_textures`] of the document an open of `path` just opened (`result["document"]`) to the open's
-/// `warnings`.
-pub(crate) fn warn_missing_textures(s: &Session, result: &mut Value, path: &std::path::Path) {
+/// Adds [`missing_textures`] of the document an open just opened (`result["document"]`) to the open's `warnings`,
+/// resolved against the path the document keeps, as its re-renders are.
+pub(crate) fn warn_missing_textures(s: &Session, result: &mut Value) {
     let Some(doc) = result.get("document").and_then(Value::as_u64).and_then(|i| s.documents().get(usize::try_from(i).ok()?)) else { return };
-    let missing = missing_textures(&doc.doc, Some(path));
+    let missing = missing_textures(&doc.doc, doc.link_path().map(std::path::Path::new), s.authorize.is_none());
     if missing.is_empty() {
         return;
     }
@@ -138,6 +174,24 @@ pub(crate) fn warn_missing_textures(s: &Session, result: &mut Value, path: &std:
             r.insert("warnings".into(), json!(missing));
         }
     }
+}
+
+/// For a `filter.gallery.<key>` smart filter edit `new` (merged into `previous`): another `texture` without a
+/// `textureFile` also clears the stored file, so the texture picked is the one that renders.
+pub(crate) fn drop_replaced_texture(command: &str, previous: &Value, new: &mut Value) {
+    if !command.starts_with("filter.gallery.") || new.get(TEXTURE_FILE).is_some() || previous.get(TEXTURE_FILE).is_none() {
+        return;
+    }
+    if let (Some(texture), Some(map)) = (new.get("texture").cloned(), new.as_object_mut())
+        && previous.get("texture") != Some(&texture)
+    {
+        map.insert(TEXTURE_FILE.into(), json!(""));
+    }
+}
+
+/// Forgets the textures the gallery read (the window closed): the cache holds up to four decoded files.
+pub fn forget_textures() {
+    crate::filters_ext::forget_textures();
 }
 
 /// Refuses a Filter Gallery smart filter edit that names a texture file the filter did not use before and that cannot be

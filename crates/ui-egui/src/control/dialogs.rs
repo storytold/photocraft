@@ -599,6 +599,11 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) ->
         return err("confirm or cancel the dialog open over it first");
     }
     let value = p.get("value").cloned().unwrap_or(Value::Null);
+    if key_of(app, id).as_deref() == Some(crate::gallery_ui::KEY)
+        && let Err(e) = crate::gallery_ui::authorize_texture_request(app, &json!({ field: value }))
+    {
+        return err(e);
+    }
     // An adjustment dialog's address (`target`, `layer`, `document`) is not one of its fields: it retargets the dialog.
     if matches!(field, "target" | "layer" | "document") && app.adjust_open.as_ref().is_some_and(|open| open.id == id) {
         return if crate::adjust_dialog::apply_params(app, id, &json!({ field: value })) {
@@ -890,6 +895,9 @@ pub(crate) fn workspace_ui(app: &mut PhotocraftApp, ctx: &egui::Context, key: &s
         return Err(format!("`{key}` is not open"));
     };
     let Some(request) = ui.as_object() else { return Err("`ui` must be an object".into()) };
+    if key == crate::gallery_ui::KEY {
+        crate::gallery_ui::authorize_texture_request(app, ui)?;
+    }
     let mut committed = None;
     // Each key is applied or refused on its own: a refused key leaves its own value, the keys after it still apply and
     // the reply names every refusal.

@@ -964,8 +964,8 @@ pub(crate) fn resolve_map_path(fp: &mut FilterParams, p: &Value, ctl: &photocraf
     Ok(())
 }
 
-/// Largest texture a gallery filter loads (#30066): 4096 x 4096 pixels, 32 MiB of heights.
-const MAX_TEXTURE_PIXELS: u64 = 4096 * 4096;
+/// Largest texture side a gallery filter loads (#30066): 4096 x 4096 pixels at most, 32 MiB of heights.
+const MAX_TEXTURE_SIDE: u32 = 4096;
 
 /// The textures read last, by path, length and modification time: the preview renders many times and every smart
 /// filter re-render reads the file again.
@@ -978,29 +978,65 @@ fn file_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
 }
 
+/// `Ok` when the file at `path` starts as a texture a gallery filter can use: a PSD or PSB header in RGB or Grayscale
+/// with neither side over [`MAX_TEXTURE_SIDE`]. Reads the 26 header bytes only, so a file is judged before it is
+/// decoded; [`texture_from_path`] still refuses a damaged file past its header.
+pub(crate) fn texture_header(path: &str) -> Result<()> {
+    use std::io::Read;
+    let name = file_name(path);
+    let cannot = |e: std::io::Error| EngineError::Other(format!("cannot read the texture `{name}`: {e}"));
+    let file = std::fs::File::open(path).map_err(cannot)?;
+    if !file.metadata().map_err(cannot)?.is_file() {
+        return Err(EngineError::Other(format!("cannot read the texture `{name}`: not a regular file")));
+    }
+    let mut header = [0u8; 26];
+    file.take(26).read_exact(&mut header).map_err(|_| EngineError::Other(format!("the texture `{name}` is not a Photoshop (PSD) file")))?;
+    let version = u16::from_be_bytes([header[4], header[5]]);
+    if &header[..4] != b"8BPS" || !matches!(version, 1 | 2) {
+        return Err(EngineError::Other(format!("the texture `{name}` is not a Photoshop (PSD) file")));
+    }
+    let height = u32::from_be_bytes([header[14], header[15], header[16], header[17]]);
+    let width = u32::from_be_bytes([header[18], header[19], header[20], header[21]]);
+    // The header's colour mode: 1 Grayscale, 3 RGB.
+    if !matches!(u16::from_be_bytes([header[24], header[25]]), 1 | 3) {
+        return Err(EngineError::Other(format!("the texture `{name}` has to be an RGB or Grayscale file")));
+    }
+    if width > MAX_TEXTURE_SIDE || height > MAX_TEXTURE_SIDE {
+        return Err(EngineError::Other(format!("the texture `{name}` is larger than 4096 x 4096 pixels")));
+    }
+    Ok(())
+}
+
+/// Forgets the textures read so far (the Filter Gallery window closed).
+pub fn forget_textures() {
+    TEXTURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+}
+
 /// The heights of the Filter Gallery texture in the PSD at `path`: the brightness of the flattened file laid over white
-/// (Rec. 709 luma of its colour). A file that is missing, not a PSD or PSB, empty, not RGB or Grayscale, or larger than
-/// [`MAX_TEXTURE_PIXELS`] is refused with a message that names it.
+/// (Rec. 709 luma of its colour). A file that is missing, not a PSD or PSB, empty, not RGB or Grayscale, or wider or
+/// taller than [`MAX_TEXTURE_SIDE`] is refused with a message that names it; the header is judged before the file is
+/// decoded.
 pub(crate) fn texture_from_path(path: &str) -> Result<Arc<algo::TextureHeights>> {
     let name = file_name(path);
-    let key = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map(|m| (path.to_owned(), m.len(), m.modified().ok()));
+    // A file without a modification time is read again each time: its length alone can't tell an edit.
+    let key = std::fs::metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .and_then(|m| Some((path.to_owned(), m.len(), Some(m.modified().ok()?))));
     if let Some(key) = &key
         && let Some(found) = TEXTURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().find(|(k, _)| k == key)
     {
         return Ok(found.1.clone());
     }
+    texture_header(path)?;
     let bytes =
         crate::allocation::read_file_within(path, MAX_MAP_FILE_BYTES).map_err(|e| EngineError::Other(format!("cannot read the texture `{name}`: {e}")))?;
-    if !bytes.starts_with(b"8BPS") {
-        return Err(EngineError::Other(format!("the texture `{name}` is not a Photoshop (PSD) file")));
-    }
     let doc = crate::file_cmds::import(path, &bytes).map_err(|e| EngineError::Other(format!("cannot open the texture `{name}`: {e}")))?;
-    if matches!(doc.mode, ColorMode::Cmyk | ColorMode::Lab | ColorMode::Multichannel) {
+    if !matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) {
         return Err(EngineError::Other(format!("the texture `{name}` has to be an RGB or Grayscale file")));
     }
     let area = doc.bounds();
-    let pixels = u64::from(area.width()).saturating_mul(u64::from(area.height()));
-    if pixels > MAX_TEXTURE_PIXELS {
+    if area.width() > MAX_TEXTURE_SIDE || area.height() > MAX_TEXTURE_SIDE {
         return Err(EngineError::Other(format!("the texture `{name}` is larger than 4096 x 4096 pixels")));
     }
     let (img, _) = map_from_document(&doc, None)?.ok_or_else(|| EngineError::Other(format!("the texture `{name}` is empty")))?;

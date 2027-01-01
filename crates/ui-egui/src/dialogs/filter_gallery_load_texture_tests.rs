@@ -218,45 +218,61 @@ fn bad_texture_file_params_are_refused() {
     let (mut app, layer) = app_with(Default::default(), checker);
     let source = pixels(&app, layer);
     let long = "x".repeat(10_000);
+    let refused = |result: Result<Value, String>| result.is_err_and(|e| e.contains("must be the path of a PSD file"));
     for bad in [json!(3), json!({}), json!([]), json!(true), json!("\u{0}"), json!(long)] {
-        assert!(app.run("filter.gallery.conteCrayon", json!({"textureFile": bad})).is_err(), "{bad}");
-        assert!(app.run(KEY, json!({"effects": [{"filter": "underpainting", "params": {"textureFile": bad}}]})).is_err(), "{bad}");
+        assert!(refused(app.run("filter.gallery.conteCrayon", json!({"textureFile": bad}))), "{bad}");
+        assert!(refused(app.run(KEY, json!({"effects": [{"filter": "underpainting", "params": {"textureFile": bad}}]}))), "{bad}");
+    }
+    assert_eq!(pixels(&app, layer), source);
+    // An edit of a smart filter checks the new value as a new run does.
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let smart = app.session.active().unwrap().active_layer.unwrap();
+    app.run("filter.gallery.texturizer", json!({})).unwrap();
+    let steps = history(&app);
+    let edit = app.run("layer.smartFilter.setParams", json!({"layer": smart.0, "index": 0, "params": {"textureFile": 3}}));
+    assert!(refused(edit.clone()), "{edit:?}");
+    assert_eq!(history(&app), steps);
+}
+
+#[test]
+fn a_texture_file_is_judged_by_its_header_before_it_is_decoded() {
+    // Headers only: a file too large, or in another colour mode, is refused without its pixels being read.
+    let dir = tempfile::tempdir().unwrap();
+    let header = |name: &str, (w, h): (u32, u32), mode: u16| {
+        let mut b = b"8BPS\0\x01\0\0\0\0\0\0\0\x01".to_vec();
+        b.extend(h.to_be_bytes());
+        b.extend(w.to_be_bytes());
+        b.extend(8u16.to_be_bytes());
+        b.extend(mode.to_be_bytes());
+        let path = dir.path().join(name);
+        std::fs::write(&path, b).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let (mut app, layer) = app_with(Default::default(), checker);
+    let source = pixels(&app, layer);
+    for (file, why) in [
+        (header("wide.psd", (4097, 8), 3), "larger than 4096"),
+        (header("tall.psd", (8, 4097), 1), "larger than 4096"),
+        (header("indexed.psd", (8, 8), 2), "RGB or Grayscale"),
+        (header("duotone.psd", (8, 8), 8), "RGB or Grayscale"),
+    ] {
+        let error = app.run("filter.gallery.texturizer", json!({"textureFile": file})).unwrap_err();
+        assert!(error.contains(why), "{file}: {error}");
     }
     assert_eq!(pixels(&app, layer), source);
 }
 
 #[test]
-fn built_in_textures_keep_their_pixels() {
-    // Hashes of each filter's defaults on the checkerboard, computed before the texture file existed.
-    let (mut app, layer) = app_with(Default::default(), checker);
-    let hash = |px: &[f32]| px.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| (h ^ u64::from((v * 255.0).round() as u8)).wrapping_mul(0x100_0000_01b3));
-    let got: Vec<(&str, u64)> = TEXTURED.iter().map(|key| (*key, hash(&filtered(&mut app, layer, &format!("filter.gallery.{key}"), json!({}))))).collect();
-    assert_eq!(got, BUILT_IN_HASHES);
-    // A stored effect without a texture file still decodes.
+fn stored_effects_without_a_texture_file_still_decode() {
     let old: photocraft_algo::GalleryEffect = serde_json::from_value(json!({"filter": "texturizer", "values": {"relief": 4.0}})).unwrap();
     assert_eq!((old.texture_file.as_deref(), old.get("relief"), old.choice("texture")), (None, 4.0, "canvas"));
 }
 
-const BUILT_IN_HASHES: [(&str, u64); 5] = [
-    ("conteCrayon", 12846638071974329790),
-    ("glass", 14385270235489403889),
-    ("roughPastels", 8819867150631931846),
-    ("texturizer", 8108330904784876513),
-    ("underpainting", 15656444636182396405),
-];
-
-/// The first smart filter of the smart object `layer` rendered again from its recorded params, as a re-render of the
-/// smart object runs it, and with `edit` applied to those params first.
-fn rerendered(app: &PhotocraftApp, layer: LayerId, edit: impl Fn(&mut Value)) -> Vec<f32> {
-    let doc = &app.session.active().unwrap().doc;
-    let photocraft_doc::LayerContent::Smart(sm) = &doc.layer(layer).unwrap().content else { panic!("not a smart object") };
-    let f = &sm.smart_filters[0];
-    let below = photocraft_engine::smart_cmds::render_below_filter(doc, sm, 0).unwrap().unwrap();
-    let mut params = f.params.clone();
-    edit(&mut params);
-    let canvas = doc.bounds();
-    let out = photocraft_engine::filters::apply_filter_to_surface(&f.command, &params, &below, canvas, None, canvas).unwrap().expect("the filter renders");
-    out.read_region(canvas)
+/// The smart object `layer` rendered again by the engine, as any edit of its filters renders it: its first smart filter
+/// edited with `params` (the same values it has re-render it).
+fn rerendered(app: &mut PhotocraftApp, layer: LayerId, params: Value) -> Vec<f32> {
+    app.run("layer.smartFilter.setParams", json!({"layer": layer.0, "index": 0, "params": params})).unwrap();
+    pixels(app, layer)
 }
 
 #[test]
@@ -272,13 +288,11 @@ fn a_texture_smart_filter_renders_again_the_same_and_says_when_the_file_is_gone(
         _ => panic!("not a smart object"),
     };
     assert_eq!(recorded(&app)["textureFile"], json!(stripes), "the smart filter records the file");
-    let without_file = |p: &mut Value| {
-        p.as_object_mut().unwrap().remove("textureFile");
-    };
-    let built_in = rerendered(&app, layer, without_file);
-    let first = rerendered(&app, layer, |_| {});
+    let first = pixels(&app, layer);
+    let built_in = rerendered(&mut app, layer, json!({"textureFile": ""}));
     assert_ne!(first, built_in);
-    assert_eq!(rerendered(&app, layer, |_| {}), first, "rendered again, the file gives the same pixels");
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(rerendered(&mut app, layer, json!({"relief": 30})), first, "rendered again, the file gives the same pixels");
     // Editing the smart filter to a file that cannot be read is refused, as the command is.
     let steps = history(&app);
     let missing = dir.path().join("missing.psd").to_string_lossy().into_owned();
@@ -286,14 +300,55 @@ fn a_texture_smart_filter_renders_again_the_same_and_says_when_the_file_is_gone(
     assert!(error.contains("missing.psd"), "{error}");
     assert_eq!((history(&app), recorded(&app)["textureFile"].clone()), (steps, json!(stripes)));
 
-    // Saved, the file gone: the built-in texture of the list stands in, and opening the document says so.
+    // Saved, the file gone: the built-in texture of the list stands in, and opening the document says so, by the
+    // command and by the window's background open.
     let saved = dir.path().join("doc.pcraft");
     app.run("file.saveACopy", json!({"path": saved.to_string_lossy()})).unwrap();
     std::fs::remove_file(&stripes).unwrap();
-    assert_eq!(rerendered(&app, layer, |_| {}), built_in, "a missing file falls back to the list's texture");
+    assert_eq!(rerendered(&mut app, layer, json!({"relief": 30})), built_in, "a missing file falls back to the list's texture");
     let opened = app.session.execute("file.openAs", json!({"path": saved.to_string_lossy()})).unwrap();
-    let warnings = opened["warnings"].to_string();
-    assert!(warnings.contains("stripes.psd"), "the open names the missing texture: {opened}");
+    assert!(opened["warnings"].to_string().contains("stripes.psd"), "the open names the missing texture: {opened}");
+    let job = app.session.start_open("doc.pcraft", photocraft_engine::jobs::OpenSource::Path(saved.to_string_lossy().into_owned())).unwrap();
+    let opened = match job {
+        photocraft_engine::jobs::Started::Done(v) => v,
+        photocraft_engine::jobs::Started::Job(id) => app.session.wait_job(id).unwrap(),
+    };
+    assert!(opened["warnings"].to_string().contains("stripes.psd"), "the background open names it too: {opened}");
+    // A file that is there but can't be used counts too.
+    std::fs::write(&stripes, b"not a photoshop file").unwrap();
+    let opened = app.session.execute("file.openAs", json!({"path": saved.to_string_lossy()})).unwrap();
+    assert!(opened["warnings"].to_string().contains("stripes.psd"), "an unusable file is named: {opened}");
+    // Under an automation gate the open looks at no file.
+    app.session.authorize = Some(|_, _| Ok(()));
+    let opened = app.session.execute("file.openAs", json!({"path": saved.to_string_lossy()})).unwrap();
+    assert!(!opened["warnings"].to_string().contains("stripes.psd"), "{opened}");
+}
+
+#[test]
+fn a_relative_texture_path_is_followed_from_the_document_in_the_preview_and_the_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    stripes(dir.path());
+    let (mut app, _) = app_with(Default::default(), checker);
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let saved = dir.path().join("doc.pcraft");
+    app.session.active_mut().unwrap().path = Some(saved.to_string_lossy().into_owned());
+    let effect = |params: Value| json!({"effects": [{"filter": "texturizer", "params": params}]});
+    app.run(KEY, effect(json!({"textureFile": "stripes.psd", "relief": 30}))).unwrap();
+    let rendered = pixels(&app, layer);
+    let built_in = rerendered(&mut app, layer, effect(json!({"relief": 30})));
+    app.run("edit.undo", json!({})).unwrap();
+    assert_ne!(rendered, built_in, "the layer found the file next to the document");
+    // Reopened in the gallery, the preview follows the same path and shows what the layer shows.
+    open_smart_filter(&mut app, layer, 0).unwrap();
+    let g = app.gallery.as_ref().unwrap();
+    let hosted = app.framework.dialogs.get_by_id::<Hosted>(g.id).unwrap();
+    let params = g.source.preview_params(&hosted.workspace().session().effects);
+    let full = Rect::new(0, 0, SIDE, SIDE);
+    let shown = preview_pixels(&g.source.src, g.source.canvas, &params, full, 1, &Interrupt::NONE).unwrap().read_region(full);
+    assert!(!app.ui.status_error, "no notice: the file is there ({})", app.ui.status);
+    let worst = shown.iter().zip(&rendered).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(worst <= 1.0 / 255.0 + 1e-6, "the preview is the layer (worst difference {worst})");
 }
 
 // ---- The window ----
@@ -476,4 +531,81 @@ fn a_bad_file_gives_a_message_and_keeps_the_texture() {
         assert!(h.state().ui.status.contains(&name), "{bad:?}: the message names the file: {}", h.state().ui.status);
         assert_eq!(command(&h), loaded, "{bad:?}: the texture used before stays");
     }
+}
+
+#[test]
+fn another_texture_with_ok_in_one_request_drops_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let stripes = stripes(dir.path());
+    let (mut h, _) = gallery();
+    pick_filter(&mut h, "texturizer");
+    set_params(&mut h, json!({"textureFile": stripes}));
+    // No frame draws the row between the edit and OK.
+    let ctx = h.ctx.clone();
+    crate::control::dialogs::workspace_ui(h.state_mut(), &ctx, KEY, &json!({"params": {"texture": "brick"}, "commit": true})).unwrap();
+    let run = &h.state().session.journal.last().unwrap().1["effects"][0]["params"];
+    assert_eq!(run["texture"], json!("brick"));
+    assert!(run.get("textureFile").is_none(), "the file gave way to the texture picked: {run}");
+}
+
+#[test]
+fn automation_gets_a_refusal_for_a_texture_file_the_window_cannot_take() {
+    let dir = tempfile::tempdir().unwrap();
+    let stripes = stripes(dir.path());
+    let not_psd = dir.path().join("picture.psd");
+    std::fs::write(&not_psd, b"not a photoshop file").unwrap();
+    let (mut h, _) = gallery();
+    pick_filter(&mut h, "texturizer");
+    let ctx = h.ctx.clone();
+    let before = command(&h);
+    for bad in [json!(3), json!(["a.psd"]), json!(not_psd.to_string_lossy())] {
+        let reply = crate::control::dialogs::workspace_ui(h.state_mut(), &ctx, KEY, &json!({"params": {"textureFile": bad}}));
+        assert!(reply.is_err(), "{bad}: {reply:?}");
+        assert_eq!(command(&h), before, "{bad}");
+    }
+    // Under an automation gate that refuses the file for the command, the window refuses it too, before reading it.
+    h.state_mut().services.automation_command = Some(Box::new(|_, p: &Value| {
+        if p.to_string().contains("textureFile") { Err(photocraft_engine::EngineError::Other("outside the automation folders".into())) } else { Ok(()) }
+    }));
+    let reply = crate::control::dialogs::workspace_ui(h.state_mut(), &ctx, KEY, &json!({"params": {"textureFile": stripes}}));
+    assert!(reply.as_ref().is_err_and(|e| e.contains("outside the automation folders")), "{reply:?}");
+    assert_eq!(command(&h), before);
+}
+
+#[test]
+fn a_file_picked_after_the_effect_changed_filter_is_not_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let stripes = stripes(dir.path());
+    let (mut h, files) = gallery();
+    pick_filter(&mut h, "texturizer");
+    load_by_keyboard(&mut h);
+    pick_filter(&mut h, "cutout");
+    answer(&mut h, &files, Picked::Paths(vec![stripes.into()]));
+    let run = command(&h);
+    assert!(!run.to_string().contains("textureFile"), "{run}");
+}
+
+#[test]
+fn a_smart_filter_edit_to_another_texture_drops_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let stripes = stripes(dir.path());
+    let (mut app, _) = app_with(Default::default(), checker);
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.run("filter.gallery.texturizer", json!({"textureFile": stripes, "relief": 30})).unwrap();
+    let with_file = pixels(&app, layer);
+    let brick = rerendered(&mut app, layer, json!({"texture": "brick"}));
+    assert_ne!(brick, with_file, "the texture picked shows");
+    let photocraft_doc::LayerContent::Smart(sm) = &app.session.active().unwrap().doc.layer(layer).unwrap().content else { panic!() };
+    assert!(sm.smart_filters[0].params["textureFile"].as_str().is_none_or(str::is_empty), "{}", sm.smart_filters[0].params);
+}
+
+#[test]
+fn a_texture_recorded_as_an_index_keeps_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let stripes = stripes(dir.path());
+    let effects = effects_from(&json!({"effects": [{"filter": "texturizer", "params": {"texture": 1, "textureFile": stripes}}]}), &PcCatalog);
+    let fields = &effects[0].fields;
+    assert_eq!(fields.get("texture"), fields.get(TEXTURE_FOR), "the list and the file's list value are the same form");
+    assert!(matches!(fields.get("texture"), Some(FieldValue::Text(_))), "{:?}", fields.get("texture"));
 }

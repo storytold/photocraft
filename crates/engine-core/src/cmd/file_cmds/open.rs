@@ -450,7 +450,7 @@ pub(super) fn open_as(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    crate::gallery_cmds::warn_missing_textures(s, &mut result, std::path::Path::new(&path));
+    crate::gallery_cmds::warn_missing_textures(s, &mut result);
     remember_batch_open(s);
     Ok(result)
 }

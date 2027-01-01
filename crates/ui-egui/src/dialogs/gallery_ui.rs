@@ -9,7 +9,7 @@
 //! smart filter on a smart object). Automation drives the open workspace through
 //! `control::dialogs::workspace_ui`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,12 +26,12 @@ use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::contract::{Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::dialog::HostedWorkspace;
 use craft::ui::dialog::{DialogId, DialogResult};
-use craft::ui::display::{Elide, Shade, Text};
+use craft::ui::display::{Elide, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource};
-use craft::ui::runtime::access::PopupKind;
+use craft::ui::runtime::access::{Politeness, PopupKind, announce};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::pending::Job;
 use craft::ui::style::TypeRole;
@@ -45,7 +45,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 const THUMB: [usize; 2] = [80, 56];
-const KEY: &str = "filter.filterGallery";
+pub(crate) const KEY: &str = "filter.filterGallery";
 
 /// A picture a job writes and the workspace reads as a [`RasterSource`]. Clones share one picture.
 #[derive(Clone)]
@@ -152,6 +152,7 @@ fn texture_row() -> Param {
         if !field_text(fields, TEXTURE_FILE).is_empty() && loaded_for.is_some() && fields.get("texture") != loaded_for.as_ref() {
             fields.set(TEXTURE_FILE, "");
             fields.remove(TEXTURE_FOR);
+            announce(ui.ctx(), tl!("Texture file removed: the texture picked in the list is used").to_string(), Politeness::Polite);
         }
         let path = field_text(fields, TEXTURE_FILE).to_owned();
         Row::new()
@@ -166,7 +167,7 @@ fn texture_row() -> Param {
                     ui.ctx().data_mut(|data| data.insert_temp(load_request_id(), true));
                 }
                 if let Some(name) = Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned()).filter(|_| !path.is_empty()) {
-                    Text::new(name).role(TypeRole::Caption).shade(Shade::Muted).elide(Elide::Middle).tooltip(path.clone()).show(ui);
+                    Text::new(name).role(TypeRole::Caption).elide(Elide::Middle).tooltip(path.clone()).show(ui);
                 }
             })
             .output
@@ -179,6 +180,13 @@ fn texture_row() -> Param {
 /// Automation sets the texture file as text, as the file dialog's answer does, and ties it to the Texture list's value
 /// the same way, so picking another texture in the list drops it.
 fn set_texture_file(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    // As the command takes it: a path or nothing. An absolute path is judged at once (the window has no document path
+    // to follow a relative one), so a file the preview could not show is refused here rather than at OK.
+    match &value {
+        Value::String(text) if Path::new(text).is_absolute() => photocraft_engine::gallery_cmds::check_texture(text, None)?,
+        Value::String(_) | Value::Null => {}
+        _ => return Err(format!("`{TEXTURE_FILE}` must be the path of a PSD file")),
+    }
     if key == TEXTURE_FILE {
         match (&value, fields.get("texture").cloned()) {
             (Value::String(text), Some(list)) if !text.is_empty() => fields.set(TEXTURE_FOR, list),
@@ -244,10 +252,12 @@ pub(crate) struct PcGallerySource {
     thumb_revision: Revision,
     catalog: PcCatalog,
     preview: SharedPicture,
+    /// The path the document keeps, which a stored relative `textureFile` is followed from, as its re-render does.
+    document_path: Option<PathBuf>,
 }
 
 impl PcGallerySource {
-    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision) -> Self {
+    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision, document_path: Option<PathBuf>) -> Self {
         let preview = SharedPicture::new(PixelSize::new(canvas.width().max(1), canvas.height().max(1)));
         PcGallerySource {
             src: Arc::new(src),
@@ -259,6 +269,7 @@ impl PcGallerySource {
             thumb_revision,
             catalog: PcCatalog,
             preview,
+            document_path,
         }
     }
 
@@ -267,9 +278,12 @@ impl PcGallerySource {
         let mut effects = serde_json::to_value(effects).unwrap_or(Value::Null);
         map_glow_colors(&mut effects, egui::ecolor::linear_from_gamma);
         // The window's own field stays in the window, and an empty texture file names none.
+        // A file loaded for another Texture list value than the one picked now gives way to it, also when no frame drew
+        // the row in between (an automation edit and OK in one request).
         for params in effects.as_array_mut().into_iter().flatten().filter_map(|e| e.get_mut("params")?.as_object_mut()) {
-            params.remove(TEXTURE_FOR);
-            if params.get(TEXTURE_FILE).is_some_and(|file| file.as_str().is_none_or(str::is_empty)) {
+            let loaded_for = params.remove(TEXTURE_FOR);
+            let replaced = loaded_for.is_some_and(|list| params.get("texture") != Some(&list));
+            if replaced || params.get(TEXTURE_FILE).is_some_and(|file| file.as_str().is_none_or(str::is_empty)) {
                 params.remove(TEXTURE_FILE);
             }
         }
@@ -296,6 +310,23 @@ pub(crate) fn preview_factor(zoom: f64) -> u32 {
     if zoom.is_finite() && zoom > 0.0 { (1.0 / zoom + 1e-3).floor().clamp(1.0, 4096.0) as u32 } else { 1 }
 }
 
+impl PcGallerySource {
+    /// What the preview renders for `effects`: OK's params, with a stored relative texture path followed from the
+    /// document's path, as the layer's re-render follows it.
+    pub(crate) fn preview_params(&self, effects: &[EffectLayer]) -> Value {
+        let mut params = self.command_params(effects);
+        for e in params.get_mut("effects").and_then(Value::as_array_mut).into_iter().flatten() {
+            let slot = if e.get("params").is_some_and(Value::is_object) { &mut e["params"] } else { e };
+            if let Some(path) = slot.get(TEXTURE_FILE).and_then(Value::as_str)
+                && let Ok(file) = photocraft_engine::gallery_cmds::texture_in(path, self.document_path.as_deref())
+            {
+                slot[TEXTURE_FILE] = json!(file);
+            }
+        }
+        params
+    }
+}
+
 impl FilterGallerySource for PcGallerySource {
     fn catalog(&self) -> &dyn FilterCatalog {
         &self.catalog
@@ -311,7 +342,7 @@ impl FilterGallerySource for PcGallerySource {
             return Job::new(|_, _| Ok(PreviewDone::new(Duration::ZERO)));
         }
         let k = preview_factor(zoom);
-        let params = self.command_params(effects);
+        let params = self.preview_params(effects);
         let (src, canvas, picture) = (self.src.clone(), self.canvas, self.preview.clone());
         Job::new(move |progress, cancel| {
             let cancelled = || cancel.is_cancelled();
@@ -385,12 +416,49 @@ pub(crate) struct GalleryApp {
 pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
     let g = app.gallery.as_ref()?;
     let mut v: Value = crate::distort_ui::workspace_fields(app, KEY).unwrap_or_else(|| json!({}));
+    strip_key(&mut v, TEXTURE_FOR);
     if let Some(o) = v.as_object_mut() {
         o.insert("document".into(), json!(g.document.0));
         o.insert("layer".into(), json!(g.layer.0));
         o.insert("smartFilter".into(), json!(g.smart_filter));
     }
     Some(v)
+}
+
+/// Refuses an automation request on the open gallery that names a texture file when the automation gate refuses it for
+/// the command (rule 18): the preview would otherwise read a file the command may not. The gate is asked with the
+/// file as one effect of a stack, as OK would run it.
+pub(crate) fn authorize_texture_request(app: &PhotocraftApp, request: &Value) -> Result<(), String> {
+    fn texture_files<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+        match v {
+            Value::Object(map) => {
+                out.extend(map.get(TEXTURE_FILE).and_then(Value::as_str).filter(|path| !path.is_empty()));
+                map.values().for_each(|v| texture_files(v, out));
+            }
+            Value::Array(items) => items.iter().for_each(|v| texture_files(v, out)),
+            _ => {}
+        }
+    }
+    let Some(authorize) = app.services.automation_command.as_ref() else { return Ok(()) };
+    let mut files = Vec::new();
+    texture_files(request, &mut files);
+    for file in files {
+        let effects = json!({"effects": [{"filter": GalleryFilter::Texturizer.key(), TEXTURE_FILE: file}]});
+        authorize(KEY, &effects).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// `v` without `key` at any depth: the window's own fields stay out of what automation reads.
+fn strip_key(v: &mut Value, key: &str) {
+    match v {
+        Value::Object(map) => {
+            map.remove(key);
+            map.values_mut().for_each(|v| strip_key(v, key));
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| strip_key(v, key)),
+        _ => {}
+    }
 }
 
 /// Acts on what the gallery reported this frame: opens the colour picker for a swatch, hands the
@@ -416,6 +484,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some((ticket, _)) = g.texture_pick.take() {
         app.framework.host().files().forget(ticket);
     }
+    photocraft_engine::gallery_cmds::forget_textures();
     let DialogResult::Ok(session) = result else { return };
     if !session.effects.iter().any(|e| e.visible) {
         return;
@@ -466,15 +535,23 @@ fn take_texture(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) {
     };
     let Some(path) = path else { return };
     let path = path.to_string_lossy().into_owned();
-    if let Err(why) = photocraft_engine::gallery_cmds::load_texture(&path) {
+    // The header is judged at once; the file is decoded by the preview's job, not in this frame.
+    if let Err(why) = photocraft_engine::gallery_cmds::check_texture(&path, None) {
         crate::notices::error(app, crate::i18n::fmt(tl!("Could not load the texture: {why}"), &[("why", &why)]));
         return;
     }
     let Some(h) = app.framework.dialogs.get_mut_by_id::<Hosted>(id) else { return };
-    let list = h.workspace().session().effects.iter().find(|effect| effect.id == layer).and_then(|effect| effect.fields.get("texture").cloned());
+    // The layer that asked may be gone or hold another filter by now: then the file has nowhere to go.
+    let Some(effect) = h.workspace().session().effects.iter().find(|effect| effect.id == layer) else { return };
+    if !GalleryFilter::from_key(&effect.filter).is_some_and(photocraft_engine::gallery_cmds::has_texture_file) {
+        return;
+    }
+    let list = effect.fields.get("texture").cloned();
+    let name = Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut entries = vec![(TEXTURE_FILE.to_owned(), FieldValue::Text(path))];
     entries.extend(list.map(|list| (TEXTURE_FOR.to_owned(), list)));
     h.workspace_mut().set_layer_fields(layer, entries);
+    announce(ctx, crate::i18n::fmt(tl!("Texture loaded: {name}"), &[("name", &name)]), Politeness::Polite);
 }
 
 /// A nearest-neighbour copy of `r` of `surf`, every `k`-th pixel, placed at the origin.
@@ -520,7 +597,7 @@ fn render(src: &Surface, params: &Value) -> Surface {
 /// `None` when cancelled.
 fn preview_pixels(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32, ctl: &Interrupt) -> Option<Surface> {
     let mut effects = photocraft_engine::gallery_cmds::effects_from_json(params).unwrap_or_default();
-    photocraft_engine::gallery_cmds::with_textures(&mut effects);
+    photocraft_engine::gallery_cmds::with_textures(&mut effects, None);
     let fp = FilterParams::FilterGallery { effects };
     let mut content = src.content_bounds();
     // The command filters a mask or channel over the whole canvas, also where nothing is stored.
@@ -623,16 +700,36 @@ fn effects_from(p: &Value, catalog: &PcCatalog) -> Vec<EffectLayer> {
             for (k, v) in layer.fields.iter() {
                 fields.set(k, v.clone());
             }
-            // A recorded texture file stays until another texture is picked in the list.
+            // A recorded texture file stays until another texture is picked in the list. A Texture recorded as an index is
+            // read as its name first, so the list showing it as a name does not count as another pick.
             if !field_text(&fields, TEXTURE_FILE).is_empty()
                 && let Some(list) = fields.get("texture").cloned()
             {
+                let list = texture_name(&layer.filter, &list).map_or(list, FieldValue::Text);
+                fields.set("texture", list.clone());
                 fields.set(TEXTURE_FOR, list);
             }
             layer.fields = fields;
             Some(layer)
         })
         .collect()
+}
+
+/// The Texture list's choice name for `value`, a recorded index into `filter`'s list; `None` for a name or another value.
+fn texture_name(filter: &str, value: &FieldValue) -> Option<String> {
+    let index = match value {
+        FieldValue::Int(n) => u64::try_from(*n).ok()?,
+        FieldValue::Number(n) if n.is_finite() && *n >= 0.0 => *n as u64,
+        FieldValue::Json(Value::Number(n)) => n.as_u64()?,
+        _ => return None,
+    };
+    let f = GalleryFilter::from_key(filter)?;
+    let names = f.params().into_iter().find_map(|p| match (p.key, p.kind) {
+        ("texture", photocraft_algo::GalleryParamKind::Choice(names)) => Some(names),
+        _ => None,
+    })?;
+    let i = usize::try_from(index).ok()?.min(names.len().checked_sub(1)?);
+    names.get(i).map(|name| (*name).to_owned())
 }
 
 /// Applies `convert` to the red, green and blue of every effect's `glowColor`. The command records it as
@@ -676,7 +773,11 @@ pub fn open(app: &mut PhotocraftApp) -> Result<(), String> {
     let last = app.session.journal.iter().rev().find(|(id, _)| id == KEY).map(|(_, p)| p.clone());
     let effects = last.as_ref().map(|p| effects_from(p, &PcCatalog)).unwrap_or_default();
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
-    open_on(app, layer, src, target, effects, [fg, bg], None)
+    open_on(app, layer, src, target, effects, [fg, bg], None)?;
+    if let Some(p) = &last {
+        texture_notice(app, p);
+    }
+    Ok(())
 }
 
 /// Re-opens Filter Gallery smart filter `index` of smart object `layer` with its recorded stack,
@@ -697,17 +798,28 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, layer: LayerId, index: usize) 
     let fg = colour_param(&p, "foreground").unwrap_or(app.session.tools.foreground);
     let bg = colour_param(&p, "background").unwrap_or(app.session.tools.background);
     open_on(app, layer, src, json!("pixels"), effects_from(&p, &PcCatalog), [fg, bg], Some(index))?;
-    // A texture file the filter names and that can no longer be read: the preview shows the list's built-in texture, as
-    // the layer does, and the user is told why (#30066).
-    let missing: Vec<String> = photocraft_engine::gallery_cmds::effects_from_json(&p)
-        .unwrap_or_default()
+    texture_notice(app, &p);
+    Ok(())
+}
+
+/// Tells the user which texture files of the stack `p` can no longer be used (#30066): the preview shows the list's
+/// built-in texture, as the layer does. Hidden effects count too, as one shown later falls back the same way; the path is
+/// followed as the re-render follows it. Under an automation gate no file is looked at.
+fn texture_notice(app: &mut PhotocraftApp, p: &Value) {
+    if app.session.authorize.is_some() {
+        return;
+    }
+    let document = app.session.active().and_then(|st| st.link_path().map(PathBuf::from));
+    let missing: Vec<String> = p
+        .get("effects")
+        .and_then(Value::as_array)
         .into_iter()
-        .filter_map(|e| e.texture_file)
-        .filter_map(|file| photocraft_engine::gallery_cmds::load_texture(&file).err())
+        .flatten()
+        .filter_map(|e| e.get("params").filter(|v| v.is_object()).unwrap_or(e).get(TEXTURE_FILE)?.as_str().filter(|f| !f.is_empty()).map(str::to_owned))
+        .filter_map(|file| photocraft_engine::gallery_cmds::check_texture(&file, document.as_deref()).err())
         .map(|why| crate::i18n::fmt(tl!("{why}; the built-in texture is used"), &[("why", &why)]))
         .collect();
     crate::notices::io_warnings(app, tl!("Filter Gallery"), &missing);
-    Ok(())
 }
 
 fn open_on(
@@ -729,11 +841,16 @@ fn open_on(
     }
     let size = PixelSize::new(canvas.width().max(1), canvas.height().max(1));
     let thumb_revision = Revision::new(app.texture_serials.mint());
-    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours, thumb_revision));
+    let document_path = st.link_path().map(PathBuf::from);
+    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours, thumb_revision, document_path));
     let workspace = FilterGalleryWorkspace::new(FilterGalleryOpen::new(size, layer_name, session));
 
     let shared: Arc<dyn FilterGallerySource> = source.clone();
     let id = app.framework.dialogs.open(HostedWorkspace::new(workspace, shared));
+    // A gallery opened over another one leaves no file dialog waiting for the old one.
+    if let Some((ticket, _)) = app.gallery.as_mut().and_then(|g| g.texture_pick.take()) {
+        app.framework.host().files().forget(ticket);
+    }
     app.gallery = Some(GalleryApp { id, document, layer, smart_filter, source, texture_pick: None });
     Ok(())
 }

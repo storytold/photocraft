@@ -1405,8 +1405,8 @@ fn ocean_ripple_shift(magnitude: f32) -> (f32, f32) {
     (amplitude, magnitude.powi(3) / 400.0)
 }
 
-/// The built-in texture Glass's numbers follow: a loaded file takes those of the textures other than Frosted and Canvas
-/// (not measured).
+/// The built-in texture Glass's numbers follow. A loaded file is none of them: it gets the reach of Blocks and Tiny Lens
+/// and the slope gain of Canvas (not measured).
 fn glass_kind(e: &GalleryEffect) -> &'static str {
     match tex(e) {
         Tex::Builtin(name) => name,

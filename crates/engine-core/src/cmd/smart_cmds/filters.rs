@@ -374,11 +374,18 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // A texture file the edit names for the first time is read now, so a file that cannot be read refuses the edit
         // as the command refuses it (#30066); the request is authorized first, as a Displace map is.
+        // The new values are checked as a new run checks them (a `textureFile` that is not a string is refused); the
+        // stored ones keep decoding tolerantly.
         if f.command == crate::gallery_cmds::GALLERY || f.command.starts_with("filter.gallery.") {
+            crate::gallery_cmds::validate_params(&f.command, &new)?;
             if let Some(gate) = authorize {
                 gate(&f.command, &new)?;
             }
             crate::gallery_cmds::check_new_textures(&f.command, &f.params, &new)?;
+            // Another built-in texture picked without a file drops the stored file, as picking it in the window does.
+            if !replace {
+                crate::gallery_cmds::drop_replaced_texture(&f.command, &f.params, &mut new);
+            }
         }
         let nothing = json!({});
         let previous = if replace { &nothing } else { &f.params };

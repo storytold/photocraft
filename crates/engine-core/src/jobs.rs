@@ -1549,6 +1549,9 @@ impl Session {
         let label = format!("Opening {name}");
         let name_w = name.to_string();
         let name_a = name.to_string();
+        // Under an automation gate the open looks at no texture file a smart filter names (#30066); read here, as the
+        // worker thread does not see the gate.
+        let probe_textures = self.authorize.is_none() && !authorization_installed();
         let mut opts = import_options(self.prefs());
         // An interactive raw open keeps its sensor data for the Camera Raw dialog it may show.
         opts.keep_raw = confirm_damage && self.prefs().raw_defaults.open_in_camera_raw;
@@ -1596,7 +1599,12 @@ impl Session {
                         ctx.progress(0.02, "Decoding");
                         let res = ctx.stage(0.02, 0.95, "Decoding", |ctl| photocraft_io::import_for_open_with(&name_w, &bytes, &opts, ctl));
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported), None, Default::default(), None),
+                            Ok(mut imported) => {
+                                // Filter Gallery textures a smart filter names and that can't be used (#30066); bytes
+                                // have no document path, so only absolute paths are looked at.
+                                imported.0.warnings.extend(crate::gallery_cmds::missing_textures(&imported.0.document, None, probe_textures));
+                                WorkResult::Decoded(Box::new(imported), None, Default::default(), None)
+                            }
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // The buffer cannot change while it is decoded, so the identity
                                 // captured before reading is still exact.
@@ -1625,8 +1633,9 @@ impl Session {
                         });
                         match res {
                             Ok(mut imported) => {
-                                // Filter Gallery textures a smart filter names and that are not there (#30066).
-                                imported.0.warnings.extend(crate::gallery_cmds::missing_textures(&imported.0.document, Some(std::path::Path::new(&p))));
+                                // Filter Gallery textures a smart filter names and that can't be used (#30066). Under an
+                                // automation gate no file is looked at.
+                                imported.0.warnings.extend(crate::gallery_cmds::missing_textures(&imported.0.document, Some(std::path::Path::new(&p)), probe_textures));
                                 WorkResult::Decoded(Box::new(imported), raw_source, fonts, opened)
                             }
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
