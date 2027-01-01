@@ -669,15 +669,24 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let c = p.get("color").and_then(color).unwrap_or(Color::rgba(fg[0], fg[1], fg[2], fg[3]));
     let rgb = c.to_rgb();
     let src = [rgb[0], rgb[1], rgb[2], c.alpha];
-    let opacity = (f64p(p, "opacity").unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
-    let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
+    let percent = f64p(p, "opacity").unwrap_or(100.0);
     let feather = f64p(p, "feather").unwrap_or(0.0) as f32;
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
-    // With a layer mask targeted (`"target":"mask"`, injected from the Channels panel target),
-    // Fill Path fills that mask, on a pixel or an adjustment layer (#29328). Other targets keep
-    // filling the layer's own pixels, as today.
-    let mask_target = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask;
+    let (mode, opacity, mask_source) = if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let (mode, alpha_paint) = crate::pixel_fill::parse_fill_mode("path.fill", p, Some(doc.mode))?;
+        crate::pixel_fill::check_gray_target_mode("path.fill", "a layer mask", mode)?;
+        crate::pixel_fill::check_mode_available("path.fill", doc, mode)?;
+        if alpha_paint.is_some() {
+            return Err(bad("path.fill", "Behind and Clear need a target with transparency"));
+        }
+        let source = crate::pixel_fill::Source::Color(crate::color_cmds::swatch_in_doc(s, src));
+        (mode, crate::pixel_fill::fill_opacity(mode, percent), Some(source))
+    } else {
+        let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
+        (mode, (percent / 100.0).clamp(0.0, 1.0) as f32, None)
+    };
     s.edit("Fill Path", |doc, _| {
         let area = doc.bounds();
         let r = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
@@ -699,12 +708,17 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
             let mask = sel::mask_from_surface(Some(selection), area);
             cov.iter_mut().zip(&mask).for_each(|(c, m)| *c *= m);
         }
-        if mask_target {
-            // Edit › Fill's own compositing: one history step, the layer's locks checked the way it
-            // checks them on a mask target (Lock all refuses; pixel locks do not apply to a mask).
-            let (surf, lock) = crate::channel_cmds::target_surface(doc, Some(id), p)?;
-            let coverage = sel::mask_to_surface(&cov, area);
-            crate::pixel_fill::blend_color_mask(surf, area, src, None, &coverage, mode, opacity, lock)?;
+        if let Some(source) = &mask_source {
+            // Use Edit › Fill's layer mask lock checks and rounding.
+            let (surf, _) = crate::channel_cmds::target_surface(doc, Some(id), p)?;
+            let coverage = sel::try_mask_to_surface(&cov, area)?;
+            crate::pixel_fill::blend_into(
+                surf,
+                area,
+                source,
+                Some(&coverage),
+                crate::pixel_fill::Blend { mode, opacity, keep_alpha: false, restore: false, threshold: false, mask_target: true },
+            )?;
             surf.prune();
             return Ok(());
         }

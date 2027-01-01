@@ -5,11 +5,15 @@ use serde_json::json;
 
 use crate::Session;
 
-/// A 64 x 48 RGB 8-bit document with a white Background, a pixel layer "Paint" over it filled
-/// blue-green, and a saved path "Two" of two 16 x 16 squares at (8, 8) and (36, 8).
 fn session() -> Session {
+    session_in_mode("rgb")
+}
+
+/// An 8-bit 64 x 48 document with a white Background, a pixel layer "Paint" filled from a
+/// blue-green swatch, and a saved path "Two" of two 16 x 16 squares at (8, 8) and (36, 8).
+fn session_in_mode(mode: &str) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 64, "height": 48, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+    s.execute("file.new", json!({"width": 64, "height": 48, "mode": mode, "depth": 8, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
     s.edit("paint", |doc, _| {
@@ -90,7 +94,7 @@ fn without_a_mask_the_adjustment_layer_is_still_refused() {
 }
 
 #[test]
-fn with_pixels_targeted_nothing_changes_even_with_a_mask() {
+fn with_pixels_targeted_only_the_layer_pixels_are_filled() {
     let mut s = session();
     add_mask(&mut s);
     let outside_mask = mask_at(&s, 12, 12);
@@ -102,7 +106,7 @@ fn with_pixels_targeted_nothing_changes_even_with_a_mask() {
 }
 
 #[test]
-fn selection_antialias_and_feather_shape_the_mask_fill() {
+fn selection_and_feather_shape_the_mask_fill() {
     let mut s = session();
     add_mask(&mut s);
     // A selection covering only the first square's left half: the path's left half is filled, the
@@ -120,7 +124,59 @@ fn selection_antialias_and_feather_shape_the_mask_fill() {
 }
 
 #[test]
-fn a_pixel_layers_mask_target_with_pixel_lock_is_refused_like_edit_fill() {
+fn half_opacity_black_on_a_white_mask_rounds_down() {
+    let mut s = session();
+    add_mask(&mut s);
+    s.execute("path.fill", json!({"name": "Two", "color": "#000000", "opacity": 50, "target": "mask"})).unwrap();
+    assert_eq!(mask_at(&s, 12, 12), 127.0 / 255.0);
+}
+
+#[test]
+fn dissolve_rounds_fractional_mask_opacity_to_a_whole_percent() {
+    let mut s = session();
+    add_mask(&mut s);
+    s.execute("path.fill", json!({"name": "Two", "color": "#000000", "opacity": 99.6, "target": "mask", "mode": "dissolve"})).unwrap();
+    assert!((10..22).all(|y| (10..22).all(|x| mask_at(&s, x, y) == 0.0)), "99.6 % fills the whole path interior like 100 %");
+}
+
+#[test]
+fn a_grayscale_mask_fill_uses_the_document_swatch_gray() {
+    let mut s = session_in_mode("grayscale");
+    add_mask(&mut s);
+    s.tools.foreground = [0.0, 0.0, 1.0, 1.0];
+    s.execute("path.fill", json!({"name": "Two", "color": "#0000ff", "target": "mask"})).unwrap();
+    let level = (mask_at(&s, 12, 12) * 255.0).round() as u8;
+    assert!((69..=70).contains(&level), "expected the blue swatch's converted gray, got {level}");
+    s.undo();
+    s.execute("path.fill", json!({"name": "Two", "target": "mask"})).unwrap();
+    assert_eq!((mask_at(&s, 12, 12) * 255.0).round() as u8, level, "the foreground uses the same conversion");
+}
+
+#[test]
+fn unavailable_modes_are_refused_on_the_mask_before_it_changes() {
+    let mut s = session();
+    add_mask(&mut s);
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    s.execute("select.float", json!({"dx": 2, "target": "mask"})).unwrap();
+    let steps = s.active().unwrap().history.entries();
+    for mode in ["hue", "saturation", "color", "luminosity", "darkercolor", "lightercolor"] {
+        let error = s.execute("path.fill", json!({"name": "Two", "color": "#000000", "mode": mode})).unwrap_err();
+        assert!(error.to_string().contains("is not available on a layer mask"), "{mode}: {error}");
+    }
+    for mode in ["behind", "clear", "passThrough"] {
+        assert!(s.execute("path.fill", json!({"name": "Two", "color": "#000000", "target": "mask", "mode": mode})).is_err(), "{mode}");
+    }
+    assert_eq!(mask_at(&s, 12, 12), 1.0);
+    let state = s.active().unwrap();
+    assert!(state.floating.is_some(), "the refused fill leaves the mask selection floating");
+    assert_eq!(state.history.entries(), steps);
+    s.execute("path.fill", json!({"name": "Two", "color": "#000000", "target": "mask", "mode": "multiply"})).unwrap();
+    assert_eq!(mask_at(&s, 12, 12), 0.0);
+}
+
+#[test]
+fn a_pixel_lock_leaves_the_mask_fillable_and_refuses_the_pixels() {
     // Lock pixels refuses an edit to the layer's pixels, not to its mask: Edit › Fill works the
     // same way, so the mask fill goes through as it does there.
     let mut s = session();

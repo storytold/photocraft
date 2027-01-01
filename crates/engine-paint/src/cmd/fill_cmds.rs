@@ -17,10 +17,12 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::color_cmds::swatch_in_doc;
-use crate::commands::{cmyk_param, color_param, layer_param, parse_blend};
+use crate::commands::{cmyk_param, color_param, layer_param};
 use crate::content_sampling::{content_aware, content_aware_options};
-pub use crate::pixel_fill::greyed_modes;
-use crate::pixel_fill::{AlphaPaint, Blend, Source, alpha_paint_into, blend_into, check_mode_available, keep_in_color_table, snap_black_white};
+use crate::pixel_fill::{
+    AlphaPaint, Blend, Source, alpha_paint_into, blend_into, check_mode_available, fill_opacity, keep_in_color_table, parse_fill_mode, snap_black_white,
+};
+pub use crate::pixel_fill::{greyed_modes, normal_is_threshold};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
@@ -59,11 +61,6 @@ pub fn greyed_contents(mode: ColorMode) -> &'static [&'static str] {
     }
 }
 
-/// Whether a document of `mode` lists Normal as Threshold: its pixels are snapped to its colours, not blended (#17476).
-pub fn normal_is_threshold(mode: ColorMode) -> bool {
-    matches!(mode, ColorMode::Indexed | ColorMode::Bitmap)
-}
-
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
 }
@@ -79,21 +76,6 @@ fn contents(p: &Value) -> Result<&str> {
     }
 }
 
-/// The `mode` param: a blend mode, or one of the two painting modes that are not layer modes (as on the Brush,
-/// #3439). `threshold` names Normal in a document whose list shows it so ([`normal_is_threshold`]).
-fn mode(p: &Value, doc: Option<ColorMode>) -> Result<(BlendMode, Option<AlphaPaint>)> {
-    match p.get("mode") {
-        None | Some(Value::Null) => Ok((BlendMode::Normal, None)),
-        Some(Value::String(m)) if m.eq_ignore_ascii_case("behind") => Ok((BlendMode::Normal, Some(AlphaPaint::Behind))),
-        Some(Value::String(m)) if m.eq_ignore_ascii_case("clear") => Ok((BlendMode::Normal, Some(AlphaPaint::Clear))),
-        Some(Value::String(m)) if m.eq_ignore_ascii_case("threshold") && doc.is_some_and(normal_is_threshold) => Ok((BlendMode::Normal, None)),
-        Some(Value::String(m)) => {
-            parse_blend(m).filter(|m| *m != BlendMode::PassThrough).map(|m| (m, None)).ok_or_else(|| bad(format!("unknown blend mode `{m}`")))
-        }
-        Some(v) => Err(bad(format!("`mode` must be a blend mode name, not {v}"))),
-    }
-}
-
 /// Opacity in percent (0–100) → 0..1. Dissolve takes it as a whole percent, as the reference application does: a
 /// scripted 50.4 % paints exactly the 50 % pattern and 50.6 % the 51 % one (#17480). Other modes keep the fraction.
 fn opacity(p: &Value, mode: BlendMode) -> Result<f32> {
@@ -101,8 +83,7 @@ fn opacity(p: &Value, mode: BlendMode) -> Result<f32> {
         None | Some(Value::Null) => Ok(1.0),
         Some(v) => {
             let o = v.as_f64().filter(|o| o.is_finite()).ok_or_else(|| bad(format!("`opacity` must be a number 0..100, not {v}")))?;
-            let o = if mode == BlendMode::Dissolve { o.round() } else { o };
-            Ok((o.clamp(0.0, 100.0) / 100.0) as f32)
+            Ok(fill_opacity(mode, o))
         }
     }
 }
@@ -137,7 +118,7 @@ pub fn enabled(s: &Session) -> std::result::Result<(), String> {
 /// Edit › Fill.
 pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let contents = contents(p)?;
-    let (mode, alpha_paint) = mode(p, s.active().map(|st| st.doc.mode))?;
+    let (mode, alpha_paint) = parse_fill_mode(CMD, p, s.active().map(|st| st.doc.mode))?;
     let opacity = opacity(p, mode)?;
     let preserve = flag(p, "preserveTransparency", false)?;
     let channel = crate::channel_cmds::is_channel_target(p);
@@ -606,7 +587,6 @@ fn selected_path(s: &Session, p: &Value) -> Result<photocraft_doc::Path> {
 /// Preserve Transparency, and on the Quick Mask with History contents too; the target stays as it was (#17489, #27910).
 fn check_gray_target(target: crate::channel_cmds::Target, contents: &str, mode: BlendMode, preserve: bool) -> Result<()> {
     use crate::channel_cmds::Target;
-    use BlendMode::*;
     let place = match target {
         Target::Pixels => return Ok(()),
         Target::Mask => "a layer mask",
@@ -614,9 +594,7 @@ fn check_gray_target(target: crate::channel_cmds::Target, contents: &str, mode: 
         Target::Alpha(_) => "a channel",
         Target::QuickMask => "the Quick Mask",
     };
-    if matches!(mode, Hue | Saturation | Color | Luminosity | DarkerColor | LighterColor) {
-        return Err(bad(format!("{} is not available on {place}", mode.label())));
-    }
+    crate::pixel_fill::check_gray_target_mode(CMD, place, mode)?;
     if preserve {
         return Err(bad(format!("Preserve Transparency is not available on {place}")));
     }

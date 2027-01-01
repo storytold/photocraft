@@ -282,7 +282,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.fill",
             "Fill Path",
             [],
-            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (fill only these subpaths of the path, by index; default all),"layer":id? (pixel or adjustment layer, default active),"target":"pixels"|"mask"? (mask: fill the active layer's layer mask; default pixels),"color":"#rrggbb"=foreground,"opacity":0..100=100,"mode":"normal|multiply|…"="normal","feather":px=0,"antiAlias":bool=true}"##,
+            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (fill only these subpaths of the path, by index; default all),"layer":id? (defaults to the active layer. Use a pixel layer for pixels or any layer with a mask for a mask target),"target":"pixels"|"mask"? (mask fills that layer's mask. When omitted, uses the current target if it is a layer mask, otherwise pixels),"color":"#rrggbb"=foreground,"opacity":0..100=100 (Dissolve on a mask rounds to a whole percent),"mode":"normal|multiply|…"="normal" (a mask uses Edit Fill's mode restrictions),"feather":px=0,"antiAlias":bool=true}"##,
             has_layer,
             path_fill
         ),
