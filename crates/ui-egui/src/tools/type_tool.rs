@@ -27,6 +27,7 @@ mod glyph_alternates;
 mod host;
 pub(crate) mod hyphenation_dialog;
 pub(crate) mod insertion_style;
+pub(crate) mod justification_dialog;
 mod keyboard_return;
 pub(crate) mod language_options;
 mod layout;
@@ -105,8 +106,13 @@ fn byte_of(text: &str, ci: usize) -> usize {
     photocraft_text::byte_index(text, ci)
 }
 
+/// A new session key. It also remembers which History row is current now, before any command of the session, so an
+/// emptied text can be taken back to exactly that state (`editing::emptied_steps`).
 fn session_key(app: &mut PhotocraftApp) -> String {
-    format!("type-{}", app.ui.alloc_id())
+    let key = format!("type-{}", app.ui.alloc_id());
+    let origin = app.session.active().and_then(|st| st.history.row_id(st.history.past_len()));
+    app.type_edit_origin = origin.map(|row| (key.clone(), row));
+    key
 }
 
 fn active_doc_id(app: &PhotocraftApp) -> Option<u64> {
@@ -182,6 +188,8 @@ mod paragraph_mixed_alignment_tests;
 mod paragraph_panel_caret_scope_tests;
 #[cfg(test)]
 mod paragraph_panel_commit_key_tests;
+#[cfg(test)]
+mod paragraph_panel_field_tooltip_tests;
 #[cfg(test)]
 mod paragraph_panel_list_buttons_tests;
 #[cfg(test)]
@@ -287,3 +295,6 @@ mod mask_overlay_colour_tests;
 
 #[cfg(test)]
 mod traditional_points_tests;
+
+#[cfg(test)]
+mod caret_style_after_backspace_tests;

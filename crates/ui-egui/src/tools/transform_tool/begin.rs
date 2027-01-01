@@ -410,6 +410,7 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
             placed: None,
             free_transform_warp: false,
             drag: None,
+            pointed: None,
             canvas_focus_pending: true,
         });
         let selected = selected_now(app);
@@ -461,6 +462,7 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
         placed: placed.map(|(_, _, p)| p),
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -665,16 +667,31 @@ fn mark_made(app: &mut PhotocraftApp, made: MadeLayer) {
     }
 }
 
+/// Does a box over the layers `ids` move a visible smart object with smart filters that render, itself
+/// or in a group among them?
+fn rendered_filters_among(doc: &Document, ids: &[LayerId]) -> bool {
+    ids.iter().any(|&id| doc.layer(id).is_some_and(|l| l.visible && shows_smart_filters(l)))
+}
+
+/// The box Free Transform opens over the layers `ids`, which the Move tool's controls show too.
+/// Several frame them whole, not the part inside the selection (#25373); one left (a group selected
+/// with its child) keeps its own frame. Empty when the selection holds none of their pixels, unless
+/// a smart object's filters render: its pixels can be more than its frame shows.
+pub(crate) fn several_box(doc: &Document, ids: &[LayerId]) -> photocraft_geom::Rect {
+    use photocraft_engine::transform_cmds as tc;
+    let own = tc::transform_frame_of(doc, ids);
+    if ids.len() < 2 || (own.is_empty() && !rendered_filters_among(doc, ids)) { own } else { tc::whole_frame_of(doc, ids) }
+}
+
 /// Free Transform of the selected layers `ids` together (#6501): the box frames them all, and the
 /// preview moves their composite, drawn over the layers they cover. `active` stays the session's
 /// `layer`, so picking another layer still applies the box. The selected pixels of each pixel
 /// layer move when there is a selection; type, shapes, smart objects and groups move whole.
 fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document>, active: LayerId, ids: Vec<LayerId>, entry: Entry) -> Result<(), String> {
-    use photocraft_engine::transform_cmds as tc;
-    let b = tc::transform_frame_of(&doc, &ids);
+    let b = several_box(&doc, &ids);
     let path = app.session.active().and_then(|state| state.link_path().map(str::to_string));
     let authorize = super::preview_authorization(app);
-    let filtered = ids.iter().any(|&id| doc.layer(id).is_some_and(|l| l.visible && shows_smart_filters(l)));
+    let filtered = rendered_filters_among(&doc, &ids);
     if ids.is_empty() {
         return Err("no layer".into());
     }
@@ -701,6 +718,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -916,6 +934,7 @@ pub(crate) fn begin_content_aware(
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     });
     Ok(())
@@ -1020,6 +1039,7 @@ fn begin_lone(
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -1112,6 +1132,7 @@ fn open_path_box(
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: false,
     });
     Ok(())
@@ -1194,6 +1215,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: false,
     });
     Ok(())
@@ -1611,14 +1633,22 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     let current = text.warp.clone();
     let mut plain = without_type_warp(&doc, id);
     // The committed Warp Text bends the text crate's `warp_box` (one line of point type: its text box, else
-    // the laid-out lines' bounds), not a paragraph's text box. The mesh and its texels cover the visible
-    // letters, a lower box, so the preview bends less than the commit (#28578). The box `begin` framed stays the session's outside Warp.
-    let Some(b) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else {
+    // the laid-out lines' bounds), not a paragraph's text box or the ink: the mesh and its texels cover the
+    // same box, so the preview keeps the shape the commit gives, and a Cylinder's handles sit on the text box
+    // as in the reference (#28577). The box `begin` framed stays the session's outside Warp.
+    let Some(ink) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else {
         // Overset text paints nothing: the box is the paragraph frame, which has no type to warp.
         app.ui.status = "Could not warp: the text has no visible type to warp".into();
         return Err(app.ui.status.clone());
     };
+    let b = photocraft_engine::warp_cmds::type_warp_box(&doc, text).map_or(ink, |b| b.doc);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
+    let cylinder = photocraft_engine::warp_cmds::type_cylinder_doc_space(&doc, text);
+    if cylinder.is_none() && current.as_ref().is_some_and(photocraft_text::warp::is_cylinder) {
+        // One Warp can't show (from a PSD: vertical, distorted, damaged). Opened as Arc 0, Enter would drop it.
+        app.ui.status = "Could not warp: this type has a cylinder that can't be edited. Type > Warp Text can replace it".into();
+        return Err(app.ui.status.clone());
+    }
     // Texels read over another area (a paragraph's box, letters outside it) are read again over `b`,
     // and kept as the box mode's texels for leaving Warp ([`OtherTexels`]).
     let reframed = photocraft_engine::transform_cmds::transform_frame_of(&plain, &[id]) != b;
@@ -1654,6 +1684,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         vertical: !w.horizontal,
         ..Warp::none(rect)
     });
+    let warp = cylinder.unwrap_or(warp);
     // A paragraph's box is not the warp's bounds: the session takes them as its frame while in Warp
     // and gives the box back on leaving it, as for a smart object's stored warp.
     let warp = SessionWarp::new(warp, true);
@@ -1751,6 +1782,10 @@ mod warp_toggle_tests;
 #[cfg(test)]
 #[path = "warp_smart_style_tests.rs"]
 mod warp_smart_style_tests;
+
+#[cfg(test)]
+#[path = "several_layers_frame_ignores_selection_tests.rs"]
+mod several_layers_frame_ignores_selection_tests;
 
 #[cfg(test)]
 #[path = "warp_reset_stored_tests.rs"]

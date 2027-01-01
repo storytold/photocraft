@@ -87,16 +87,28 @@ pub(crate) fn token_of(app: &PhotocraftApp, dialog: DialogId) -> Option<u64> {
 }
 
 /// Puts `warning`, from an earlier part of the same Play, into its result `v`, or into the paused playback when `v` is
-/// paused, which gives it back when it goes on ([`resume`]). A warning either has itself stays.
+/// paused, which gives it back when it goes on ([`resume`]). It goes before a warning either has itself.
 fn carry_warning(app: &mut PhotocraftApp, v: &mut Value, warning: Option<String>) {
     let Some(warning) = warning else { return };
     if let Some(paused) = v.get("paused").filter(|p| p.is_object()) {
         let token = waiting_dialog(paused).and_then(|dialog| paused_token(app, dialog));
         if let Some(entry) = token.and_then(|t| app.paused_playbacks.paused.get_mut(&t)) {
-            entry.warning.get_or_insert(warning);
+            entry.warning = join_warnings(Some(warning), entry.warning.take());
         }
-    } else if v.get("warning").is_none() {
-        v["warning"] = Value::String(warning);
+    } else {
+        let own = v.get("warning").and_then(Value::as_str).map(str::to_owned);
+        v["warning"] = json!(join_warnings(Some(warning), own));
+    }
+}
+
+/// The notices of one Play in the order they came, so a later step's or action's never replaces an earlier one. One
+/// that is already there is not repeated (the same preset step played twice).
+fn join_warnings(earlier: Option<String>, later: Option<String>) -> Option<String> {
+    match (earlier, later) {
+        (Some(earlier), Some(later)) if earlier.contains(&later) => Some(earlier),
+        (Some(earlier), Some(later)) if later.contains(&earlier) => Some(later),
+        (Some(earlier), Some(later)) => Some(format!("{earlier} {later}")),
+        (earlier, later) => earlier.or(later),
     }
 }
 
@@ -137,6 +149,32 @@ fn conditional(app: &mut PhotocraftApp, p: &Value, budget: &mut PlaybackBudget) 
         out["played"] = r["action"].clone();
     }
     Ok(out)
+}
+
+/// The command that holds step `id` with `p`: the command an Insert Menu Item step carries, or, for a Delete Snapshot
+/// step that returns the document to the snapshot above, the click on that snapshot (#30344).
+fn held_command<'a>(app: &PhotocraftApp, id: &'a str, p: &'a Value) -> &'a str {
+    if id == photocraft_engine::atn_cmds::MENU_ITEM {
+        photocraft_engine::atn_cmds::menu_item_command(p).unwrap_or(id)
+    } else {
+        crate::panels::history::waits_as(app, id, p)
+    }
+}
+
+/// A Delete Snapshot step that returns the document to the snapshot above (`held` is that click's command) waits for an
+/// open Free Transform box and a drawn crop frame too (a resumed paced playback can meet either): the step calls the
+/// engine directly, past `app.run`'s holds (#30344).
+fn delete_snapshot_hold(app: &mut PhotocraftApp, id: &str, held: &str) -> Option<StepOutcome> {
+    if held != "history.selectSnapshot" || id != "history.deleteSnapshot" {
+        return None;
+    }
+    if app.ui.transform.is_some() {
+        return Some(StepOutcome::Failed(tl!("Commit or cancel the transform first").into()));
+    }
+    if let Some(Err(error)) = crate::crop_ui::intercept(app, held) {
+        return Some(StepOutcome::Failed(error));
+    }
+    None
 }
 
 /// Step `i` of `action` is a Stop: with its dialog toggle on it shows its message and pauses
@@ -210,6 +248,8 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         // A recorded step opens on its own values, so Reset gives them back, and the Shape menu offers
         // the step's library shape (#31907, #31918). The menu item passes no values and opens the ordinary dialog.
         crate::filter_dialog::open_smart_edit(app, command, recorded, Value::Null)
+    } else if command == crate::filter_dialog::rows::COLOR_TABLE {
+        crate::filter_dialog::open_recorded_color_table(app, values)
     } else if crate::filter_dialog::has_dialog(command) || crate::adjust_dialog::has_dialog(command) {
         crate::dialogs::open_command_dialog(app, command, &label_of(command))
     } else if command == "layer.frame.convert" {
@@ -250,6 +290,10 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     {
         object.remove("shape");
     }
+    // A Flame step recorded before #30294 names its fifth type `multipleFlamesVariousLength`, which the row no longer lists.
+    if let Some(object) = values.as_object_mut() {
+        photocraft_engine::render_cmds::current_flame_values(id, object);
+    }
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;
     if let Some(seeded) = seeded {
@@ -264,11 +308,31 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         let ctx = app.ctx().clone();
         let _ = app.framework.dialogs.set_json_field(&ctx, dialog, crate::dialogs::shadows_highlights_dialog::SHOW_MORE, json!(true));
     }
+    // Warp Text's Style comes first: with None the rows below it would refuse their values (#32425). It is read as the
+    // command reads it: Arc when the step names none, and a PSD name as well as the row's own id.
+    if id == "type.warpText" {
+        use photocraft_text::warp::{psd_style, short_style};
+        let style = values.get("style").and_then(Value::as_str).unwrap_or("arc");
+        if let Some(style) = psd_style(style).and_then(short_style) {
+            let ctx = app.ctx().clone();
+            let _ = app.framework.dialogs.set_json_field(&ctx, dialog, "style", json!(style));
+        }
+    }
     if !crate::sizing::is_sizing(id) {
         let refused = fill_editor(app, dialog, &values);
         crate::dialogs::convert_profile_smart_alert::keep_recorded(app, id, &values);
         if id == "file.automate.batch" {
             crate::menus::view_cmds::dialogs::batch_keep_refused(app, dialog, refused);
+        } else if id == crate::dialogs::shadows_highlights_dialog::COMMAND {
+            // A scripted value past a row's range is held aside, so that an untouched OK keeps it (#26563).
+            let held = crate::dialogs::shadows_highlights_dialog::hold_recorded(refused.iter().map(|(k, v)| (k.as_str(), v)));
+            if !held.is_empty()
+                && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+            {
+                for (key, field) in held {
+                    form.set_field(key, field);
+                }
+            }
         } else if id == crate::filter_dialog::COLOR_HALFTONE {
             // Preserve recorded screen angles outside the dialog's ±360 range when confirming untouched (#27322).
             let angles = crate::filter_dialog::color_halftone_raw_angles(refused.iter().map(|(k, v)| (k.as_str(), v)));
@@ -639,9 +703,12 @@ impl ActionRunner for ShellRunner<'_> {
         }
         // Strokes that came to wait since the playback began (a paced or resumed one) hold each step that would change the
         // document under them or drop them (#33029). An Insert Menu Item step is held by the command it carries.
-        let held = if id == photocraft_engine::atn_cmds::MENU_ITEM { photocraft_engine::atn_cmds::menu_item_command(&p).unwrap_or(id) } else { id };
+        let held = held_command(self.app, id, &p);
         if crate::retouch_ui::wait::blocks(self.app, held) {
             return StepOutcome::Failed(tl!("Apply or reset the Remove strokes first").into());
+        }
+        if let Some(outcome) = delete_snapshot_hold(self.app, id, held) {
+            return outcome;
         }
         match pause_menu_item(self.app, &PlayRef::of(action), i + 1, id, &p) {
             Ok(Some(dialog)) => return self.pause(json!({"step": i, "id": id, "dialog": dialog.value()})),
@@ -749,7 +816,14 @@ impl ActionRunner for ShellRunner<'_> {
                 r
             }
             // An explicit vector paste needs the original OS source, not just an old pixel copy.
-            "edit.paste" if p.get("as").is_some() => app.run_typed(id, p.clone()),
+            // It runs inline, like the other steps: a Smart paste is a background job otherwise, and the next step
+            // would meet a busy document, or the step would count as done before the layer landed (#11158).
+            "edit.paste" if p.get("as").is_some() => {
+                let background = std::mem::replace(&mut app.background_jobs, false);
+                let r = app.run_typed(id, p.clone());
+                app.background_jobs = background;
+                r
+            }
             "file.export.layerCompsToFiles" if interactive => {
                 let mut params = p;
                 match crate::view_cmds::dialogs::add_selected_comp(app, id, &mut params) {
@@ -763,7 +837,8 @@ impl ActionRunner for ShellRunner<'_> {
                 let defer_brush = p.get("deferBrush") == Some(&Value::Bool(true)) && matching_next_tool_preset_brush_step(app, action, i, &p);
                 let selected = crate::preset_panels::tool_presets::select_for_action(app, p.clone(), defer_brush);
                 if let Some(warning) = selected.as_ref().ok().and_then(|reply| reply["warning"].as_str()) {
-                    app.paused_playbacks.warning = Some(warning.to_owned());
+                    let earlier = app.paused_playbacks.warning.take();
+                    app.paused_playbacks.warning = join_warnings(earlier, Some(warning.to_owned()));
                 }
                 selected
             }
@@ -779,6 +854,13 @@ impl ActionRunner for ShellRunner<'_> {
                 let slices_before = crate::tools::slice_ui::before_command(app, id);
                 let r = app.session.execute(id, p.clone());
                 crate::tools::slice_ui::after_command(app, id, r.is_ok(), slices_before);
+                // These engine steps bypass app.run's notice boundary. Report only here:
+                // dialog-confirmed steps already pass through the normal app command route.
+                if id == crate::dialogs::image_processor_ui::COMMAND
+                    && let Ok(reply) = &r
+                {
+                    crate::dialogs::image_processor_ui::first_raw::report_notices(app, reply);
+                }
                 if r.is_ok() {
                     app.after_clipboard_purge(id);
                 }
@@ -1038,7 +1120,7 @@ pub(crate) fn report_play(app: &mut PhotocraftApp, v: &Value) {
         return;
     }
     let Some(failed) = v.get("failed").filter(|f| f.is_object()) else {
-        // Every step ran, but one of them could not do all it recorded: say that instead of the count.
+        // Every step ran, but not all of them could do all they recorded: say that instead of the count.
         if let Some(warning) = v.get("warning").and_then(Value::as_str) {
             app.ui.status = warning.to_owned();
             app.ui.status_error = true;
@@ -1223,7 +1305,7 @@ pub(crate) struct PausedPlayback {
     /// own command ([`run_step_dialog`]), but [`resume`] lets each such action take it again as it
     /// plays, so its callers and the rest of the set keep the gate they had.
     pub(super) kept: bool,
-    /// What a step before the pause could not do ([`PausedPlaybacks::warning`]): it belongs to this Play alone.
+    /// What steps before the pause could not do ([`PausedPlaybacks::warning`]): it belongs to this Play alone.
     warning: Option<String>,
 }
 
@@ -1281,7 +1363,7 @@ pub(crate) struct PausedPlaybacks {
     pub(super) paused: std::collections::HashMap<u64, PausedPlayback>,
     /// The Step by Step or Pause For playback waiting for its next step ([`playback::tick`]).
     pub(super) timer: Option<playback::Timer>,
-    /// What a step of the running Play could not do, though the step succeeded; a pause takes it along
+    /// What steps of the running Play could not do, though they succeeded ([`join_warnings`]); a pause takes it along
     /// ([`PausedPlayback::warning`]).
     warning: Option<String>,
 }
@@ -1439,6 +1521,16 @@ fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params
     app.session.authorize = gate;
     let result = app.run(command, params);
     app.session.authorize = saved;
+    // The playback does not own the first-RAW preview's continuation: the processor would run later,
+    // outside the action, after the steps recorded to follow it. Close the preview and fail the step,
+    // as for an engine-executed step, so the caller abandons the paused action instead of resuming it.
+    if command == crate::dialogs::image_processor_ui::COMMAND
+        && let Ok(reply) = &result
+        && let Some(error) = actions_cmds::nested_failure(command, reply)
+    {
+        crate::dialogs::image_processor_ui::first_raw::cancel(app);
+        return Err(error);
+    }
     result
 }
 
