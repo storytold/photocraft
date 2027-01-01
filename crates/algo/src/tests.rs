@@ -527,7 +527,7 @@ fn noise_is_deterministic_monochrome_and_centred() {
     }
 }
 
-/// RGB8 goldens of the per-channel sampling that monochrome sampling was hoisted out of, at #27279's strength.
+/// RGB8 goldens at #27279's strength, with the extra level for Uniform only (#27282).
 #[test]
 fn monochrome_noise_matches_original_rgb8_bytes() {
     let area = Rect::new(0, 0, 3, 2);
@@ -535,7 +535,7 @@ fn monochrome_noise_matches_original_rgb8_bytes() {
     source.fill_rect(area, &[0.5, 0.5, 0.5]);
     let rgb_bytes = |surface: &Surface| surface.read_region(area).iter().map(|v| (v * 255.0).round() as u8).collect::<Vec<_>>();
     let cases: [(Distribution, [u8; 18]); 2] = [
-        (Distribution::Uniform, [2, 2, 2, 65, 65, 65, 140, 140, 140, 6, 6, 6, 44, 44, 44, 108, 108, 108]),
+        (Distribution::Uniform, [2, 2, 2, 65, 65, 65, 140, 140, 140, 5, 5, 5, 44, 44, 44, 108, 108, 108]),
         (Distribution::Gaussian, [34, 34, 34, 33, 33, 33, 86, 86, 86, 30, 30, 30, 255, 255, 255, 161, 161, 161]),
     ];
     for (distribution, expected) in cases {
@@ -637,12 +637,14 @@ fn minimum_roundness_disc_rows_match_reference() {
 #[test]
 fn minimum_maximum_roundness_match_brute_force() {
     // Exhaustive disc search on a textured image, both operators, a few radii (incl. fractional).
-    let s = pattern(SampleType::F32, R);
-    let img = s.read_region(R);
-    let at = |x: i32, y: i32, c: usize| -> Option<f32> { R.contains(x, y).then(|| img[((y * 40 + x) * 4) as usize + c]) };
-    for radius in [1.0f32, 1.5, 2.9, 4.0] {
-        let ri = radius.floor() as i32;
-        for max in [false, true] {
+    // In 32-bit Minimum uses the square for Roundness too (#30890), so check Minimum on 16-bit
+    // and Maximum on 32-bit.
+    for (max, depth) in [(false, SampleType::U16), (true, SampleType::F32)] {
+        let s = pattern(depth, R);
+        let img = s.read_region(R);
+        let at = |x: i32, y: i32, c: usize| -> Option<f32> { R.contains(x, y).then(|| img[((y * 40 + x) * 4) as usize + c]) };
+        for radius in [1.0f32, 1.5, 2.9, 4.0] {
+            let ri = radius.floor() as i32;
             let p = if max {
                 FilterParams::Maximum { radius, preserve: Preserve::Roundness }
             } else {
@@ -662,7 +664,7 @@ fn minimum_maximum_roundness_match_brute_force() {
                                 }
                             }
                         }
-                        assert!((got.pixel(x, y)[c] - want).abs() < 1e-6, "r {radius} max {max} at {x},{y} c{c}");
+                        assert!((got.pixel(x, y)[c] - want).abs() < 1e-6, "{depth:?} r {radius} max {max} at {x},{y} c{c}");
                     }
                 }
             }

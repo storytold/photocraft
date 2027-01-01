@@ -302,6 +302,7 @@ pub(crate) use targeting::{
     channel_surface_for_filter, clear_channel, clear_color_channel, cut_color_channel, filter_mask_layer, filters_every_ink, filters_target_a_channel,
     mask_target_enabled, routed, targeted_channel,
 };
+pub use targeting::{ink_tone_filter, is_ink_filter};
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{
     ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode, duotone_channel_name, joint_alpha, target_layer_mask_on_redo,
