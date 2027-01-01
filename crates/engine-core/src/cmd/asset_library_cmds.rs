@@ -327,12 +327,14 @@ fn layer_style(s: &Session, p: &Value) -> Result<NewAsset> {
 
 /// The layers a graphic is made of: the ones given, else the selected ones.
 fn graphic_layers(s: &Session, p: &Value, cmd: &str) -> Result<Vec<LayerId>> {
-    match p.get("layers") {
-        None | Some(Value::Null) => Ok(crate::commands::explicit_layer(s, p)?.map_or_else(|| crate::layer_multi_cmds::selected(s), |id| vec![id])),
-        Some(v) => v
-            .as_array()
-            .and_then(|ids| ids.iter().map(|id| id.as_u64().map(LayerId)).collect::<Option<Vec<_>>>())
-            .ok_or_else(|| bad(cmd, "`layers` must be a list of layer ids")),
+    let Some(v) = p.get("layers").filter(|v| !v.is_null()) else {
+        return Ok(crate::commands::explicit_layer(s, p)?.map_or_else(|| crate::layer_multi_cmds::selected(s), |id| vec![id]));
+    };
+    let ids = v.as_array().and_then(|ids| ids.iter().map(|id| id.as_u64().map(LayerId)).collect::<Option<Vec<_>>>());
+    let ids = ids.ok_or_else(|| bad(cmd, "`layers` must be a list of layer ids"))?;
+    match ids.iter().find(|id| s.active().is_none_or(|d| d.doc.layer(**id).is_none())) {
+        Some(missing) => Err(EngineError::NoLayer(*missing)),
+        None => Ok(ids),
     }
 }
 
@@ -346,9 +348,6 @@ fn graphic(s: &Session, p: &Value, cmd: &str) -> Result<NewAsset> {
         return Err(EngineError::Other(format!("a graphic can't be kept from a {:?} document", doc.mode)));
     }
     let ids = graphic_layers(s, p, cmd)?;
-    if let Some(missing) = ids.iter().find(|id| doc.layer(**id).is_none()) {
-        return Err(EngineError::NoLayer(*missing));
-    }
     let ids = crate::layer_multi_cmds::top_level(doc, &ids);
     let top = ids.last().and_then(|id| doc.layer(*id)).ok_or_else(|| EngineError::Other("no layer is selected".into()))?;
     let name = usable_name(&top.name, "Graphic");
