@@ -340,6 +340,32 @@ fn an_opened_files_batch_that_makes_slices_from_guides_drops_the_selection() {
     assert_eq!(app.ui.slices.selected, None, "no guide slice takes the place of the layer-based one");
 }
 
+/// Undoing or redoing the move of a selected user slice puts its rectangle back: no slice was replaced, so it stays selected.
+#[test]
+fn undo_of_a_slice_move_keeps_the_selection() {
+    let mut app = app();
+    app.ui.tool = Tool::SliceSelect;
+    draw(&mut app, DocRect::new(200.0, 200.0, 260.0, 260.0));
+    let number = app.ui.slices.selected.unwrap();
+    let id = resolved(&app, number).unwrap().id.unwrap();
+    let rect_of = |app: &PhotocraftApp| app.session.active().unwrap().doc.slices.get(id).unwrap().rect;
+    let drawn = rect_of(&app);
+    commit_slice(&mut app, number, Some(DocRect::new(200.0, 200.0, 260.0, 260.0)), DocRect::new(210.0, 200.0, 270.0, 260.0));
+    let moved = rect_of(&app);
+    assert_ne!(moved, drawn, "the slice moved");
+    let number = app.ui.slices.selected.unwrap();
+    assert_eq!(resolved(&app, number).unwrap().id, Some(id));
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(rect_of(&app), drawn, "the move was undone");
+    assert!(app.ui.slices.selected.is_some(), "undo");
+    assert!(enabled(&app, SliceCommand::Delete), "its commands stay on");
+    follow_selected(&mut app);
+    assert_eq!(resolved(&app, app.ui.slices.selected.unwrap()).unwrap().id, Some(id), "still the same slice");
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(rect_of(&app), moved, "the move was redone");
+    assert!(app.ui.slices.selected.is_some(), "redo");
+}
+
 /// An undo that leaves the slices as they were keeps the selection.
 #[test]
 fn an_undo_that_leaves_the_slices_keeps_the_selection() {
