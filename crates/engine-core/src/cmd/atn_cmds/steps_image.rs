@@ -5,7 +5,7 @@ use super::descriptors::{
 use super::events::pixel_target;
 use super::fields::{F, Kind, Mapped, fields_from, fields_to, step};
 use super::tables::{CHANNELS, INTERPOLATION, RADIAL_METHOD, RADIAL_QUALITY, channel_of, lookup, lookup_back};
-use super::{D, Descriptor, Map, ReferenceItem, UnicodeString, Value, json};
+use super::{D, Descriptor, Id, Map, ReferenceItem, UnicodeString, Value, json};
 
 /// The reference point of a Free Transform (`QCSt`): `Qcsa` the centre (average), `Qcs0`..`Qcs3`
 /// the corners clockwise from the top left, `Qcs4`..`Qcs7` the sides top, right, bottom, left.
@@ -706,8 +706,8 @@ fn sets_only(p: &Value, allowed: &[&str]) -> bool {
     p.is_null() || p.as_object().is_some_and(|m| m.iter().all(|(k, v)| v.is_null() || allowed.contains(&k.as_str())))
 }
 
-/// Focus Area (`focusMask`) and Remove Background (`removeBackground`): Photoshop runs both with
-/// an empty descriptor. A step that carries settings keeps them as a Photoshop step.
+/// Remove Background (`removeBackground`): Photoshop runs it with an empty descriptor. A step
+/// that carries settings keeps them as a Photoshop step.
 pub(super) fn empty_from(d: &Descriptor, id: &str) -> Mapped {
     if d.items.is_empty() { step(id, json!({})) } else { Mapped::Unsupported { harmless: false } }
 }
@@ -728,19 +728,24 @@ const FOCUS_AREA_KEYS: &[&str] = &[
     "focusMaskOutput",
 ];
 
-/// A plain number (integer or finite double, without a unit).
+/// A finite double without a unit. Integer descriptors are refused: the step saves doubles, so
+/// an integer would load as the default and save back as a different type.
 fn plain_number(v: &D) -> Option<f64> {
     match v {
-        D::Integer(i) => Some(f64::from(*i)),
-        D::LargeInteger(i) => Some(*i as f64),
         D::Double(n) if n.is_finite() => Some(*n),
         _ => None,
     }
 }
 
-/// The step's `key` read by `read`, required to appear exactly once.
+/// Whether `k` is exactly the string ID `key`. These are long string IDs, not space-padded
+/// codes, so a key with trailing spaces is a different, unknown key.
+fn is_key(k: &Id, key: &str) -> bool {
+    k.as_bytes() == key.as_bytes()
+}
+
+/// The step's `key` (compared byte for byte) read by `read`, required to appear exactly once.
 fn required_setting<T>(d: &Descriptor, key: &str, read: impl Fn(&D) -> Option<T>) -> Option<T> {
-    let mut found = d.items.iter().filter(|(k, _)| trimmed(k) == key.trim_end());
+    let mut found = d.items.iter().filter(|(k, _)| is_key(k, key));
     match (found.next(), found.next()) {
         (Some((_, v)), None) => read(v),
         _ => None,
@@ -754,17 +759,18 @@ pub(super) fn focus_area_from(d: &Descriptor) -> Mapped {
     if d.items.is_empty() || focus_area_is_default(d) { step("select.focusArea", json!({})) } else { Mapped::Unsupported { harmless: false } }
 }
 
-/// A `selectionOutput` enumeration's value (`enumerated` alone does not check the type).
-fn selection_output(v: &D) -> Option<String> {
+/// Whether `v` is exactly `selectionOutput.selectionOutputToSelection` (type and value compared
+/// byte for byte); `None` when it is not a `selectionOutput` enumeration.
+fn default_selection_output(v: &D) -> Option<bool> {
     match v {
-        D::Enumerated { type_id, .. } if trimmed(type_id) == "selectionOutput" => enumerated(v),
+        D::Enumerated { type_id, value } if is_key(type_id, "selectionOutput") => Some(is_key(value, "selectionOutputToSelection")),
         _ => None,
     }
 }
 
 fn focus_area_is_default(d: &Descriptor) -> bool {
     let check = || -> Option<bool> {
-        if d.items.len() != FOCUS_AREA_KEYS.len() || !only_keys(d, FOCUS_AREA_KEYS) {
+        if d.items.len() != FOCUS_AREA_KEYS.len() || !d.items.iter().all(|(k, _)| FOCUS_AREA_KEYS.iter().any(|key| is_key(k, key))) {
             return Some(false);
         }
         Some(
@@ -774,17 +780,17 @@ fn focus_area_is_default(d: &Descriptor) -> bool {
                 && !required_setting(d, "focusMaskUseSoftMask", boolean)?
                 && required_setting(d, "focusMaskUseAutoBinarySegSigma", boolean)?
                 && required_setting(d, "focusMaskPowerLaw", plain_number)? == 1.0
-                && required_setting(d, "focusMaskOutput", selection_output)? == "selectionOutputToSelection",
+                && required_setting(d, "focusMaskOutput", default_selection_output)?,
         )
     };
     check().unwrap_or(false)
 }
 
-/// Only a default Focus Area step (no settings, or `mode: "replace"` only) writes the 7 default
-/// keys in Photoshop's recorded order; any other setting has no mapped key on `main` yet and is
-/// refused rather than dropped (#27020).
+/// Only a default Focus Area step (no settings, or `mode` of `"replace"` or `"new"` only, which
+/// the command plays alike) writes the 7 default keys in Photoshop's recorded order; any other
+/// setting has no mapped key on `main` yet and is refused rather than dropped (#27020).
 pub(super) fn focus_area_to(_: &str, p: &Value) -> Option<Descriptor> {
-    let replace = p.get("mode").is_none_or(|v| v.is_null() || v.as_str() == Some("replace"));
+    let replace = p.get("mode").is_none_or(|v| v.is_null() || matches!(v.as_str(), Some("replace" | "new")));
     if !sets_only(p, &["mode"]) || !replace {
         return None;
     }

@@ -54,17 +54,12 @@ fn is_unsupported(d: &Descriptor) -> bool {
 #[test]
 fn default_seven_key_focus_mask_imports_and_round_trips_in_exact_order() {
     let double_desc = default_focus_mask_desc(D::Double(500.0), D::Double(1.0));
-    let int_desc = default_focus_mask_desc(D::Integer(500), D::Integer(1));
-    let large_int_desc = default_focus_mask_desc(D::LargeInteger(500), D::LargeInteger(1));
+    let (id, params) = mapped_step(&double_desc);
+    assert_eq!(id, "select.focusArea");
+    assert_eq!(params, json!({}));
 
-    for d in [&double_desc, &int_desc, &large_int_desc] {
-        let (id, params) = mapped_step(d);
-        assert_eq!(id, "select.focusArea");
-        assert_eq!(params, json!({}));
-
-        let saved = export_item(&id, &params, "Focus Area").expect("default focusArea should export").descriptor.expect("descriptor");
-        assert_eq!(saved.items, double_desc.items, "saved keys/values must match exact 7-key reference order");
-    }
+    let saved = export_item(&id, &params, "Focus Area").expect("default focusArea should export").descriptor.expect("descriptor");
+    assert_eq!(saved.items, double_desc.items, "saved keys/values must match exact 7-key reference order");
 }
 
 #[test]
@@ -182,9 +177,24 @@ fn non_default_and_invalid_focus_mask_steps_stay_unsupported() {
 }
 
 #[test]
+fn integer_typed_values_and_padded_ids_stay_unsupported() {
+    // Integer descriptors would load as the default but save back as doubles.
+    assert!(is_unsupported(&default_focus_mask_desc(D::Integer(500), D::Double(1.0))));
+    assert!(is_unsupported(&default_focus_mask_desc(D::Double(500.0), D::Integer(1))));
+    assert!(is_unsupported(&default_focus_mask_desc(D::LargeInteger(500), D::Double(1.0))));
+    assert!(is_unsupported(&default_focus_mask_desc(D::Double(500.0), D::LargeInteger(1))));
+
+    // Keys and enum values compare byte for byte: trailing spaces make them different, unknown ids.
+    assert!(is_unsupported(&default_with_replaced_key("focusMaskOutput", "focusMaskOutput ", enm("selectionOutput", "selectionOutputToSelection"))));
+    assert!(is_unsupported(&default_with_replaced_key("focusMaskPowerLaw", "focusMaskPowerLaw ", D::Double(1.0))));
+    assert!(is_unsupported(&default_with_override("focusMaskOutput", enm("selectionOutput", "selectionOutputToSelection "))));
+    assert!(is_unsupported(&default_with_override("focusMaskOutput", enm("selectionOutput ", "selectionOutputToSelection"))));
+}
+
+#[test]
 fn focus_area_export_accepts_default_mode_and_refuses_unsupported_params() {
     let expected = default_focus_mask_desc(D::Double(500.0), D::Double(1.0));
-    for params in [json!({}), json!(null), json!({"mode": "replace"}), json!({"mode": null})] {
+    for params in [json!({}), json!(null), json!({"mode": "replace"}), json!({"mode": "new"}), json!({"mode": null})] {
         let saved = export_item("select.focusArea", &params, "Focus Area").expect("default params should export").descriptor.expect("descriptor");
         assert_eq!(saved.items, expected.items, "params {params}");
     }
