@@ -433,7 +433,8 @@ pub(super) enum Nearest {
     Never,
     /// Nearest Neighbor is picked.
     Always,
-    /// The zoom-based smart-object override (#33279), when the sampling resolution is high enough to use level 0.
+    /// The zoom-based smart-object override (#33279), when the box enlarges the pixels by at most the framework's crisp
+    /// scale and the sampling resolution is high enough to use level 0.
     ZoomedIn,
 }
 
