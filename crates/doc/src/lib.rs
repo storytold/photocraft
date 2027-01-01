@@ -112,6 +112,9 @@ impl Locks {
     /// false for an unknown name. Lock Image Pixels includes Lock Transparent Pixels, so, as in
     /// Photoshop, locking the pixels clears the transparency lock, and that one stays off while the
     /// pixels are locked (#4892). Unlocking them clears the one the Lock Layers dialog stored with them (#30767).
+    /// Lock All is a lock of its own: turning it off clears only it, so the locks the dialog stored with All (Image, Position,
+    /// Artboard and the transparency lock) stay on and the Layers panel shows them; Ctrl+/ clears every lock. What the
+    /// reference application does there was not measured.
     pub fn set(&mut self, key: &str, on: bool) -> bool {
         match key {
             "transparency" => self.transparency = on && !self.pixels,

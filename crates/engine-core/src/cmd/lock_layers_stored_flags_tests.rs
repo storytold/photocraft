@@ -136,6 +136,18 @@ fn the_shortcut_still_stores_only_all() {
     assert!(saved(&s).is_empty(), "and unlocks a layer with every lock");
 }
 
+/// Lock All taken off in the panel after All in the dialog clears that lock only (not measured in the reference application):
+/// the other four stay on until each is taken off (Ctrl+/ on the layer while All is on clears every lock, see below).
+#[test]
+fn the_panels_all_taken_off_leaves_the_other_locks_the_dialog_stored() {
+    let (mut s, id) = session();
+    ok(&mut s, &["all"]);
+    s.execute("layer.setProps", json!({"locks": {"all": false}})).unwrap();
+    assert_eq!(names(s.active().unwrap().doc.layer(id).unwrap().locks), ["transparency", "pixels", "position", "artboard"]);
+    s.execute("layer.setProps", json!({"locks": {"transparency": false, "pixels": false, "position": false, "artboard": false}})).unwrap();
+    assert!(!s.active().unwrap().doc.layer(id).unwrap().locks.any(), "each is then taken off on its own");
+}
+
 /// A call that names some of the locks only, as scripts do, sets these alone: the pixel lock holds the transparency lock off.
 #[test]
 fn a_call_with_some_of_the_locks_sets_only_these() {
