@@ -133,6 +133,7 @@ struct State {
     rejected: BTreeMap<String, String>,
     preserve_tips: bool,
     library_problems: Vec<String>,
+    library_read_error: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -150,6 +151,11 @@ pub fn session(backend: Bridge) -> (Session, Vec<String>) {
     backend.state().library_problems = std::mem::take(&mut opened.library_problems);
     let warnings = session.attach_preset_store(opened);
     (session, warnings)
+}
+
+/// Whether the record belongs to a library (they are read apart from the brushes at start-up).
+pub fn is_library_record(name: &str) -> bool {
+    preset_store::library_file_limit(name).is_some()
 }
 
 /// Check metadata before copying a browser record into Rust memory.
@@ -323,9 +329,16 @@ impl Bridge {
             })
     }
 
+    /// Library files the start-up read could not bring in (too slow, too large, or no room for them). They stay in the
+    /// bridge as empty files, so the engine reports them and leaves them alone; brushes, Actions and patterns are not held back.
+    pub fn libraries_not_loaded(&self, error: String) {
+        self.state().library_read_error.get_or_insert(error);
+    }
+
     /// The libraries that could not be read when the session was made.
     pub fn library_problems(&self) -> Vec<String> {
-        self.state().library_problems.clone()
+        let s = self.state();
+        s.library_read_error.iter().chain(&s.library_problems).cloned().collect()
     }
 
     pub fn unsaved(&self) -> bool {
@@ -659,6 +672,26 @@ mod tests {
             b.remove("tips/a.pctip").unwrap();
             assert_eq!(b.read("tips/a.pctip", 100).is_ok(), keeps, "{name}");
         }
+    }
+
+    #[test]
+    fn libraries_left_out_of_the_start_up_read_leave_the_brushes_alone() {
+        let library = "libraries/0123456789abcdef.json";
+        let document = "libraries/0123456789abcdef.fedcba9876543210.pcraft";
+        assert!(is_library_record(library) && is_library_record(document));
+        assert!(!is_library_record("index.json") && !is_library_record("tips/a.pctip"));
+        let b = Bridge::default();
+        // As the start-up read leaves them when it runs out of time: there, but empty.
+        b.load(library, Vec::new()).unwrap();
+        b.load(document, Vec::new()).unwrap();
+        b.libraries_not_loaded("browser preset storage timed out".into());
+        let (_, warnings) = session(b.clone());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let problems = b.library_problems();
+        assert!(problems[0].contains("timed out"), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains(library)), "{problems:?}");
+        assert!(!b.unsaved());
+        assert_eq!(b.read(library, 100).unwrap(), b"");
     }
 
     #[test]
