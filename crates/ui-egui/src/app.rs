@@ -236,6 +236,7 @@ impl PhotocraftApp {
             os_clip_ours: None,
             os_clip_purged: None,
             os_clip_svg: None,
+            os_clip_svg_unknown: false,
             clip_unmirrored: true,
             os_clip_export: None,
             os_clip_export_source: None,
@@ -261,11 +262,15 @@ impl PhotocraftApp {
             raw_reply: None,
             raw_shelf: Vec::new(),
             raw_redevelop: Vec::new(),
+            svg_measures: Vec::new(),
+            svg_waiting: Default::default(),
+            svg_remeasure: Vec::new(),
             raw_save: None,
             wide_angle: None,
             color_picker_live: Vec::new(),
             after_transform_commit: None,
             raw_options_check: None,
+            raw_options_last: None,
             tone_hist: None,
             tone_hist_job: None,
             doc_hist: None,
@@ -562,6 +567,9 @@ mod apply_data_set_alert_tests;
 
 #[cfg(test)]
 mod apply_data_set_missing_file_tests;
+
+#[cfg(test)]
+mod automation_open_policy_tests;
 
 #[cfg(test)]
 mod exit_hook_tests;

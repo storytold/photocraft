@@ -191,6 +191,21 @@ fn name_vector_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
     }
 }
 
+fn name_smart_filter_rows(app: &PhotocraftApp, rows: &mut [Row]) {
+    let layer = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)));
+    let Some(photocraft_doc::LayerContent::Smart(smart)) = layer.map(|l| &l.content) else { return };
+    if !smart.filters_enabled
+        && let Some(item) = find(rows, "layer.smartFilter.disableSmartFilters")
+    {
+        item.label = tl_en!("Enable Smart Filters").into();
+    }
+    if smart.filter_mask.as_ref().is_some_and(|mask| !mask.enabled)
+        && let Some(item) = find(rows, "layer.smartFilter.disableFilterMask")
+    {
+        item.label = tl_en!("Enable Filter Mask").into();
+    }
+}
+
 /// Layer › Video Layers › Hide Altered Video reads Show Altered Video while the active video layer hides its altered
 /// frames (#30676).
 fn name_altered_video_row(app: &PhotocraftApp, rows: &mut [Row]) {
@@ -396,6 +411,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     crate::plugin_ui::rows(app, &mut rows);
     name_layer_mask_rows(app, &mut rows);
     name_vector_mask_rows(app, &mut rows);
+    name_smart_filter_rows(app, &mut rows);
     name_altered_video_row(app, &mut rows);
     // Layer › Merge Layers reads Merge Group with just a group selected, as in Photoshop (#3832).
     if let Some(st) = app.session.active()
@@ -1068,3 +1084,6 @@ pub(crate) fn quick_export_format_name(browser: bool, format: photocraft_engine:
 #[cfg(test)]
 #[path = "filter_mask_entry_tests.rs"]
 mod filter_mask_entry_tests;
+#[cfg(test)]
+#[path = "smart_filter_labels_tests.rs"]
+mod smart_filter_labels_tests;

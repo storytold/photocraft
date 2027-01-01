@@ -19,7 +19,7 @@ fn session() -> Session {
     s
 }
 
-/// A blank video layer of three frames, the first one shown.
+/// A five-second blank video layer grown from a three-frame timeline, with the first frame shown.
 fn blank() -> Session {
     let mut s = session();
     s.execute("timeline.create", json!({"duration": 3, "fps": 24})).unwrap();
@@ -148,7 +148,7 @@ fn a_frame_erased_with_the_eraser_is_no_longer_painted() {
 #[test]
 fn delete_frame_past_the_last_frame_removes_the_one_shown() {
     let mut s = session();
-    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    super::tests::short_blank(&mut s, 1);
     paint(&mut s);
     s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
     s.execute("timeline.setProps", json!({"duration": 5})).unwrap();
@@ -164,7 +164,7 @@ fn delete_frame_past_the_last_frame_removes_the_one_shown() {
 #[test]
 fn past_the_last_frame_the_commands_act_on_the_one_shown() {
     let mut s = session();
-    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    super::tests::short_blank(&mut s, 1);
     s.execute("timeline.setProps", json!({"duration": 3})).unwrap();
     set_frame(&mut s, 2);
     paint(&mut s);
@@ -229,7 +229,7 @@ fn a_restore_refused_after_the_drop_leaves_the_piece_floating() {
 #[test]
 fn an_erased_frame_of_transparent_footage_follows_the_file_on_reload() {
     let dir = tmpdir("states-reload-erased");
-    let file = format!("{dir}/f.png");
+    let file = format!("{dir}/f1.png");
     write_png(&file, 16, 12, "transparent");
     let mut s = session();
     s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": file})).unwrap();
@@ -259,7 +259,7 @@ fn floating_pixels_that_change_nothing_are_no_paint() {
 #[test]
 fn a_reload_refused_after_the_drop_leaves_the_piece_floating() {
     let dir = tmpdir("states-reload-refused");
-    let file = format!("{dir}/f.png");
+    let file = format!("{dir}/f1.png");
     write_png(&file, 16, 12, "#ff0000");
     let mut s = session();
     s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": file})).unwrap();
