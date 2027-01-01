@@ -889,7 +889,8 @@ fn apply_field(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, field
 
 /// A `{ui:{…}}` request on the open hosted workspace `key`: the keys apply in order with `commit` and `cancel` last (a
 /// JSON object keeps no order of its own), each key is applied or refused on its own (the error names every refused key; the others stay
-/// applied), and the reply is the workspace's fields with its `describe` facts.
+/// applied), and the reply is the workspace's fields with its `describe` facts. The one exception: a Filter Gallery
+/// texture file the gates or the file refuse refuses the whole request, so no OK in it runs without the file asked for.
 pub(crate) fn workspace_ui(app: &mut PhotocraftApp, ctx: &egui::Context, key: &str, ui: &Value) -> Result<Value, String> {
     let Some(id) = host(app).open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(key)).map(|d| d.id) else {
         return Err(format!("`{key}` is not open"));

@@ -135,6 +135,12 @@ pub(crate) fn missing_textures(doc: &photocraft_doc::Document, document: Option<
     out
 }
 
+/// [`missing_textures`] for a document a tool loaded from `document` without a session (the CLI's `convert`), where no
+/// automation gate applies.
+pub fn texture_warnings(doc: &photocraft_doc::Document, document: &std::path::Path) -> Vec<String> {
+    missing_textures(doc, Some(document), true)
+}
+
 /// The length and modification time of each texture file `command` with `params` names, as a smart filter re-render
 /// in the current document scope finds them ("-" for one it can't find), for the stage cache: an edited or removed file
 /// renders again.

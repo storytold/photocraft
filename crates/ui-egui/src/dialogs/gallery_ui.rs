@@ -423,9 +423,11 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
     Some(v)
 }
 
-/// Whether an automation gate watches this app: then the window looks at no texture file on its own (rule 18).
+/// Whether automation is driving this request (its input, or the gate a control request installs for its length): then
+/// the window looks at no texture file on its own (rule 18). Installed agent services alone don't count, so a person
+/// using the window by hand is told about a file that is gone.
 fn automation_gated(app: &PhotocraftApp) -> bool {
-    app.automation_input || app.session.authorize.is_some() || app.services.automation_authorize.is_some() || app.services.automation_command.is_some()
+    app.automation_input || app.session.authorize.is_some()
 }
 
 /// Judges each texture file an automation request on the open gallery names, before the window or its preview reads
@@ -446,6 +448,14 @@ pub(crate) fn check_texture_request(app: &PhotocraftApp, request: &Value) -> Res
     let mut files = Vec::new();
     texture_files(request, &mut files);
     let document = app.gallery.as_ref().and_then(|g| g.source.document_path.clone());
+    // A file the window already holds (a reopened smart filter's, sent back unchanged) is not judged again: the smart
+    // filter keeps it by design, and its re-render falls back.
+    let held: Vec<String> = app
+        .gallery
+        .as_ref()
+        .and_then(|g| app.framework.dialogs.get_by_id::<Hosted>(g.id))
+        .map(|h| h.workspace().session().effects.iter().map(|e| field_text(&e.fields, TEXTURE_FILE).to_owned()).collect())
+        .unwrap_or_default();
     for file in files {
         let effects = json!({"effects": [{"filter": GalleryFilter::Texturizer.key(), TEXTURE_FILE: file}]});
         if let Some(gate) = app.session.authorize.or(app.services.automation_authorize) {
@@ -454,7 +464,9 @@ pub(crate) fn check_texture_request(app: &PhotocraftApp, request: &Value) -> Res
         if let Some(judge) = app.services.automation_command.as_ref() {
             judge(KEY, &effects).map_err(|e| e.to_string())?;
         }
-        photocraft_engine::gallery_cmds::check_texture(file, document.as_deref())?;
+        if !held.iter().any(|h| h == file) {
+            photocraft_engine::gallery_cmds::check_texture(file, document.as_deref())?;
+        }
     }
     Ok(())
 }
@@ -745,8 +757,9 @@ fn texture_name(filter: &str, value: &FieldValue) -> Option<String> {
         ("texture", photocraft_algo::GalleryParamKind::Choice(names)) => Some(names),
         _ => None,
     })?;
-    // Past the list it is left as it is, as the engine reads it as the default.
-    names.get(usize::try_from(index).ok()?).map(|name| (*name).to_owned())
+    // Past the list it is the last name, as the engine clamps it.
+    let i = usize::try_from(index).ok()?.min(names.len().checked_sub(1)?);
+    names.get(i).map(|name| (*name).to_owned())
 }
 
 /// Applies `convert` to the red, green and blue of every effect's `glowColor`. The command records it as

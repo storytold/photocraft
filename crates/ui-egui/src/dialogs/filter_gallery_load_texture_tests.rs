@@ -643,3 +643,20 @@ fn a_texture_recorded_as_an_index_keeps_its_file() {
     assert_eq!(fields.get("texture"), fields.get(TEXTURE_FOR), "the list and the file's list value are the same form");
     assert!(matches!(fields.get("texture"), Some(FieldValue::Text(_))), "{:?}", fields.get("texture"));
 }
+
+#[test]
+fn automation_names_a_texture_next_to_the_saved_document() {
+    let dir = tempfile::tempdir().unwrap();
+    stripes(dir.path());
+    let (mut app, _) = app_with(Default::default(), checker);
+    app.session.active_mut().unwrap().path = Some(dir.path().join("doc.pcraft").to_string_lossy().into_owned());
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, KEY, json!({})).unwrap();
+    crate::control::dialogs::workspace_ui(&mut app, &ctx, KEY, &json!({"filter": "texturizer"})).unwrap();
+    let gone = crate::control::dialogs::workspace_ui(&mut app, &ctx, KEY, &json!({"params": {"textureFile": "gone.psd"}}));
+    assert!(gone.is_err(), "{gone:?}");
+    crate::control::dialogs::workspace_ui(&mut app, &ctx, KEY, &json!({"params": {"textureFile": "stripes.psd"}})).unwrap();
+    let g = app.gallery.as_ref().unwrap();
+    let hosted = app.framework.dialogs.get_by_id::<Hosted>(g.id).unwrap();
+    assert_eq!(g.source.command_params(&hosted.workspace().session().effects)["effects"][0]["params"]["textureFile"], json!("stripes.psd"));
+}

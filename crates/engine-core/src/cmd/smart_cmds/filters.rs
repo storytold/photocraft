@@ -379,8 +379,17 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         if f.command == crate::gallery_cmds::GALLERY || f.command.starts_with("filter.gallery.") {
             // Only the values the edit changes: an editor sends every stored value back, and a stored one another path wrote
             // is left as it was.
-            let changed: serde_json::Map<String, Value> =
+            let mut changed: serde_json::Map<String, Value> =
                 new.as_object().into_iter().flatten().filter(|(k, v)| f.params.get(k.as_str()) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+            // A stack's effects one by one: an effect equal to the stored one at its place is not checked again.
+            if let Some(Value::Array(effects)) = changed.get_mut("effects") {
+                let stored = f.params.get("effects").and_then(Value::as_array);
+                let mut i = 0;
+                effects.retain(|e| {
+                    i += 1;
+                    stored.and_then(|s| s.get(i - 1)) != Some(e)
+                });
+            }
             crate::gallery_cmds::validate_params(&f.command, &Value::Object(changed))?;
             if let Some(gate) = authorize {
                 gate(&f.command, &new)?;

@@ -56,6 +56,7 @@ pub(crate) fn convert(a: &ConvertArgs, _out: &mut dyn Write, err: &mut dyn Write
     let mut seen_warnings = std::collections::HashSet::<String>::new();
     warn_dedup(err, &o.warnings, &mut seen_warnings);
     warn_dedup(err, &missing_font_warnings(&o.document), &mut seen_warnings);
+    warn_dedup(err, &photocraft_engine::gallery_cmds::texture_warnings(&o.document, input), &mut seen_warnings);
     let policy = crate::gpu::GpuPolicy::from_args(&a.gpu)?;
     let mut renderer = policy.create_renderer();
     let ws = match renderer.as_mut() {
