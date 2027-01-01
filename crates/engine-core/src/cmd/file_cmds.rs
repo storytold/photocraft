@@ -587,7 +587,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Linked…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (refused for a PDF, whose link would show every page again: place one page with file.placeEmbedded; other files ignore it)}"##,
+            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"fitLikeEmbedded":bool=false (into a frame, size the image as file.placeEmbedded does: one no larger than the frame keeps its size, where File > Place Linked fills the frame),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (refused for a PDF, whose link would show every page again: place one page with file.placeEmbedded; other files ignore it)}"##,
             can_place,
             |s, p| place(s, p, true)
         ),

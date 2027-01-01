@@ -144,6 +144,7 @@ impl PhotocraftApp {
             ctx,
             frame_preview: None,
             drop_places: Default::default(),
+            drag_keys: Default::default(),
             view_docs: Vec::new(),
             path_document: None,
             fps: 0.0,
@@ -405,6 +406,9 @@ impl eframe::App for PhotocraftApp {
     /// Drain the platform's tablet reader (WinTab, Wayland) before the frame's input is processed.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
+        // First, before any hook changes the input: the keys held as files from another application are released here are
+        // the ones this frame's raw input carries, and the drop is routed in a later pass (#30960).
+        self.drag_keys.note_pass(ctx, raw_input);
         let brush_repeats = crate::shortcut_dispatch::brush_shortcut_repeats(self, raw_input);
         self.framework_before_input_with_repeat(ctx, brush_repeats);
         #[cfg(not(target_arch = "wasm32"))]

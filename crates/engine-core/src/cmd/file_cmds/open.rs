@@ -584,6 +584,14 @@ pub(crate) struct PlaceInput {
     pub(super) opts: photocraft_io::ImportOptions,
     /// Preferences ▸ General ▸ Resize Image During Place, unless the params say otherwise.
     pub(super) fit: bool,
+    /// `"fitLikeEmbedded"`: a linked place is sized and positioned as an embedded one is (into a frame, an image no larger
+    /// than the frame keeps its size; on the canvas, the offset is whole unless the embedded place would be a smart
+    /// object), as the drop of a file with Alt held does (#30960). File › Place Linked keeps its cover fit.
+    pub(super) fit_like_embedded: bool,
+    /// Whether the placed smart object keeps a fractional offset (#14114) rather than a whole pixel: a smart object
+    /// placed outside a frame does, unless `fitLikeEmbedded` asks for an embedded place's, which follows the
+    /// smart object preference (a plain pixel layer's offset is whole).
+    pub(super) keep_half_pixel: bool,
     /// Preferences ▸ General ▸ Always Create Smart Objects When Placing, unless the params say
     /// otherwise. A linked place is always a smart object.
     pub(super) smart: bool,
@@ -685,6 +693,10 @@ impl PlaceInput {
         opts.ignore_rotation = false;
         // A placed SVG has one pixel to each unit, the size its smart object renders it at.
         opts.svg_unit_pixels = true;
+        // Preferences ▸ General ▸ Always Create Smart Objects When Placing (on by default): off,
+        // an embedded place lands as a plain pixel layer.
+        let embedded_smart = p.get("smartObject").and_then(Value::as_bool).unwrap_or(prefs.general.always_create_smart_objects_when_placing);
+        let fit_like_embedded = p.get("fitLikeEmbedded").and_then(Value::as_bool).unwrap_or(false);
         Ok(Self {
             name: name.to_string(),
             canvas,
@@ -695,9 +707,9 @@ impl PlaceInput {
             opts,
             // The implicit `fit` is Preferences ▸ General ▸ Resize Image During Place (on by default).
             fit: p.get("fit").and_then(Value::as_bool).unwrap_or(prefs.general.resize_image_during_place),
-            // Preferences ▸ General ▸ Always Create Smart Objects When Placing (on by default): off,
-            // an embedded place lands as a plain pixel layer.
-            smart: linked.is_some() || p.get("smartObject").and_then(Value::as_bool).unwrap_or(prefs.general.always_create_smart_objects_when_placing),
+            fit_like_embedded,
+            keep_half_pixel: if fit_like_embedded { embedded_smart } else { linked.is_some() || embedded_smart },
+            smart: linked.is_some() || embedded_smart,
             doc: match &file {
                 PlaceFile::Bytes(bytes) => (frame.is_some() || photocraft_io::is_svg_input(name, bytes)).then(|| Arc::clone(&d.doc)),
                 PlaceFile::Path(_) => Some(Arc::clone(&d.doc)),
@@ -728,6 +740,7 @@ impl PlaceInput {
     ///
     /// Place Linked refuses it for a PDF (#13136): a linked smart object renders its file again
     /// (after a transform, when the file changes) with every page, and the link can't keep the page.
+    /// For the same reason a linked PDF ignores the preferences' page range, which only an embedded place follows.
     pub(super) fn apply_page(&mut self, bytes: &[u8]) -> Result<()> {
         if !photocraft_io::imports_as_pdf(&self.name, bytes) {
             return Ok(());
@@ -741,6 +754,10 @@ impl PlaceInput {
             }
             self.opts.pdf_pages = Some((page, page));
             self.page = Some(page);
+        } else if self.linked.is_some() {
+            // The link renders every page again, so the first decode shows every page too, not Preferences ▸ File
+            // Handling's range.
+            self.opts.pdf_pages = None;
         }
         Ok(())
     }

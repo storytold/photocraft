@@ -108,7 +108,7 @@ pub fn start() {
                     let (session, warnings) = crate::preset_bridge::session(presets.clone());
                     let actions_revision = session.actions().list.revision();
                     preset_warnings.extend(warnings);
-                    let drag = listen_drag(&pen_target);
+                    let (drag, drop_keys) = listen_drag(&pen_target);
                     let mut services = services(inbox.clone(), place_inbox.clone(), drag_pos_service(pen_target.clone(), drag));
                     let clipboard = type_clipboard::Browser::listen();
                     let pasted = clipboard.pasted.clone();
@@ -145,6 +145,8 @@ pub fn start() {
                         inbox,
                         place_inbox,
                         dropped: Vec::new(),
+                        drop_keys,
+                        dropped_keys: None,
                         unsaved,
                         served,
                         database,
@@ -254,21 +256,40 @@ fn listen_pen(target: &web_sys::HtmlCanvasElement, feed: photocraft_ui_egui::sty
 /// `clientY`): the last `dragover` or `drop` event's.
 type DragPos = Rc<Cell<Option<(f32, f32)>>>;
 
+/// The keys the last `drop` event reported held (#30960), until the frame that takes the dropped files reads them:
+/// eframe's drop events leave the frame's keyboard state as it was, and a key the page saw no keyboard event for (Alt
+/// pressed while the window was not focused) is missing from it.
+type DropKeys = Rc<Cell<Option<egui::Modifiers>>>;
+
+/// The modifiers a drag event reports, as egui names them. The page gets no platform split between Ctrl and Command, so
+/// either one makes `command`.
+fn drag_modifiers(e: &web_sys::MouseEvent) -> egui::Modifiers {
+    let (ctrl, meta) = (e.ctrl_key(), e.meta_key());
+    egui::Modifiers { alt: e.alt_key(), ctrl, shift: e.shift_key(), mac_cmd: meta, command: ctrl || meta }
+}
+
 /// Follows files dragged over the canvas. eframe's drop events carry no pointer position and the
 /// page gets no pointer events during a drag, so this is where a drop lands: on the document's
-/// canvas it places the files, elsewhere it opens them (#5749).
-fn listen_drag(target: &web_sys::HtmlCanvasElement) -> DragPos {
+/// canvas it places the files, elsewhere it opens them (#5749). The drop event's keys come with it
+/// ([`DropKeys`]).
+fn listen_drag(target: &web_sys::HtmlCanvasElement) -> (DragPos, DropKeys) {
     use wasm_bindgen::closure::Closure;
     let pos = DragPos::default();
+    let keys = DropKeys::default();
     for kind in ["dragover", "drop"] {
-        let pos = pos.clone();
-        // A DragEvent is a MouseEvent: only its client position is read.
-        let cb = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| pos.set(Some((e.client_x() as f32, e.client_y() as f32))));
+        let (pos, keys) = (pos.clone(), keys.clone());
+        // A DragEvent is a MouseEvent: only its client position and modifiers are read.
+        let cb = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |e: web_sys::MouseEvent| {
+            pos.set(Some((e.client_x() as f32, e.client_y() as f32)));
+            if kind == "drop" {
+                keys.set(Some(drag_modifiers(&e)));
+            }
+        });
         if target.add_event_listener_with_callback(kind, cb.as_ref().unchecked_ref()).is_ok() {
             cb.forget();
         }
     }
-    pos
+    (pos, keys)
 }
 
 /// `Services::cursor_pos` for the web: the last drag position in egui points, mapped as eframe
@@ -447,6 +468,10 @@ struct WebShell {
     /// The frame's dropped files, taken in `raw_input_hook` before the pass begins, so the framework's window drop
     /// target never sees them and opens or places them a second time (#24251); `logic` handles them.
     dropped: Vec<egui::DroppedFileHandle>,
+    /// The keys the browser's `drop` event reported ([`listen_drag`]).
+    drop_keys: DropKeys,
+    /// The keys held with `dropped`, read from `drop_keys` in the frame the files were taken.
+    dropped_keys: Option<egui::Modifiers>,
     /// Read by the `beforeunload` listener ([`guard_unload`]).
     unsaved: Arc<AtomicBool>,
     served: Served,
@@ -543,8 +568,13 @@ impl eframe::App for WebShell {
         // The shell opens or places the frame's dropped files itself (`logic`). The framework reads them when the pass
         // begins, so they leave the input before it does. Files dropped on the tab strip stay: only the strip knows the
         // slot between two tabs they open in, and as the one target that takes them, it opens them once.
-        if !raw_input.dropped_files.is_empty() && !self.app.dropped_on_tab_strip(ctx) {
-            self.dropped.append(&mut raw_input.dropped_files);
+        if !raw_input.dropped_files.is_empty() {
+            // Read for every drop, so the keys of one the strip took are not left for the next (#30960).
+            let released = self.drop_keys.take();
+            if !self.app.dropped_on_tab_strip(ctx) {
+                self.dropped.append(&mut raw_input.dropped_files);
+                self.dropped_keys = released;
+            }
         }
         // The clipboard key mapping (`Event::PasteImage`), legacy pinch, pen-hold and titlebar
         // normalization live in the app hook and must run here too.
@@ -558,7 +588,9 @@ impl eframe::App for WebShell {
                 dropped.iter().map(|f| f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped".into())).collect();
             // Decided now, where the drop landed: on the document's canvas the files are placed
             // as layers (as on the desktop), elsewhere opened.
-            let (places, target) = self.app.dropped_on_canvas(ctx, &names);
+            // With the keys the drop event reported; the frame's own only when the page gave none.
+            let released = self.dropped_keys.take().unwrap_or_else(|| ctx.input(|i| i.modifiers));
+            let (places, target) = self.app.dropped_on_canvas(ctx, &names, released);
             let target_doc = self.app.session.active().map(|st| st.doc.id);
             let mut files: Vec<_> = dropped.into_iter().zip(names).zip(places).map(|((f, name), place)| (f, name, place, target_doc)).collect();
             // Files to open go in name order (`page_2` before `page_10`), as on the desktop, not

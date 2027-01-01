@@ -102,6 +102,76 @@ pub(crate) fn log_drag_over(ctx: &egui::Context, hovering: usize) {
     }
 }
 
+/// Whether the modifiers held when files were released pick linked placement: Alt alone.
+pub(crate) fn picks_linked_place(mods: egui::Modifiers) -> bool {
+    mods.alt && !(mods.ctrl || mods.shift || mods.mac_cmd || mods.command)
+}
+
+/// The keys held once a pass's raw input has been applied: the state the last of its modifier events reports, else the
+/// one after the pass before. Read before the pass runs. A key let go anywhere in the batch is not counted, and
+/// neither is one held at an earlier pass: the events do not say whether a key went up before or after a drop in the
+/// same batch, so the ordinary drop is the answer when it is not certain.
+fn pass_keys(ctx: &egui::Context, raw: &egui::RawInput) -> egui::Modifiers {
+    raw.events.iter().fold(ctx.input(|i| i.modifiers), |held, event| match event {
+        egui::Event::ModifiersChanged(changed) => *changed,
+        _ => held,
+    })
+}
+
+/// The keys held on the keyboard right now, as the operating system reports them, where the toolkit leaves them out of a
+/// drop. Windows gives a file drop no key state in the events (winit reads the drop's key flags and discards them), and
+/// egui learns of a key only while the window has the focus, so Alt held in the application the files come from is
+/// missing from both. `None` where there is no such read, and in tests, whose keys come from their events.
+#[cfg(all(windows, not(test)))]
+fn native_keys() -> Option<egui::Modifiers> {
+    use winsafe::{GetAsyncKeyState, co::VK};
+    let (alt, ctrl, shift) = (GetAsyncKeyState(VK::MENU), GetAsyncKeyState(VK::CONTROL), GetAsyncKeyState(VK::SHIFT));
+    Some(egui::Modifiers { alt, ctrl, shift, mac_cmd: false, command: ctrl })
+}
+
+#[cfg(not(all(windows, not(test))))]
+fn native_keys() -> Option<egui::Modifiers> {
+    None
+}
+
+/// The keys held when files from another application were released on the window (#30960).
+///
+/// The toolkit hands the drop over with its path only, and the drop is routed and queued passes
+/// later, so the keys of a later pass may no longer be the ones held at release. The app's
+/// `raw_input_hook` notes the keys of the pass that carries the files, and the drop's routing takes
+/// them once ([`Self::take_released`]). Where the system tells the keyboard's state
+/// ([`native_keys`]), the pass that shows the drop reads it then: it is what was held as the files
+/// came in, whether the window had the focus or not. Elsewhere they are the keys the pass's events
+/// leave held ([`pass_keys`]). Keys of the passes before the drop never stand in for them: a key let go
+/// before the release is not counted, and one let go in the same batch as the release, whose order
+/// the events do not give, keeps the ordinary drop.
+#[derive(Debug, Default)]
+pub(crate) struct DragKeys {
+    released: Option<egui::Modifiers>,
+}
+
+impl DragKeys {
+    /// Notes one pass's input (`raw`, read before the pass runs): when files were dropped on the window in it, the
+    /// keys the pass leaves held ([`pass_keys`]), and the keys the system reports ([`native_keys`]).
+    pub(crate) fn note_pass(&mut self, ctx: &egui::Context, raw: &egui::RawInput) {
+        let dropped = !raw.dropped_files.is_empty();
+        self.observe(dropped, pass_keys(ctx, raw), if dropped { native_keys() } else { None });
+    }
+
+    /// Notes one pass's input as [`Self::note_pass`] reads it. `modifiers`: the keys the pass leaves held;
+    /// `native`: the keys the system reported for this pass's drop, which stand for the release when there are any.
+    pub(crate) fn observe(&mut self, dropped: bool, modifiers: egui::Modifiers, native: Option<egui::Modifiers>) {
+        if dropped {
+            self.released = Some(native.unwrap_or(modifiers));
+        }
+    }
+
+    /// The keys held at the last release noted, once: a later drop that was not noted gets `None`.
+    pub(crate) fn take_released(&mut self) -> Option<egui::Modifiers> {
+        self.released.take()
+    }
+}
+
 /// Where a queued canvas drop goes in its document.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CanvasDropTarget {
@@ -145,6 +215,9 @@ pub(crate) enum DropPlace {
     At { source: Box<DropPlace>, target: CanvasDropTarget },
     /// Dropped onto the window (desktop): read from its path, or from the bytes the OS gave.
     File(OsFile),
+    /// A single file with a path, dropped on the canvas with Alt alone held at its release ([`DragKeys`]):
+    /// placed by Place Linked, once. A PDF is one layer with every page, never split into pages.
+    LinkedFile(OsFile),
     /// Read by the shell itself (the browser reads dropped files asynchronously): its name and
     /// contents, delivered through [`Services::place_inbox`](crate::Services::place_inbox).
     Bytes(String, Vec<u8>),
@@ -163,7 +236,7 @@ impl DropPlace {
     fn queued_bytes(&self) -> usize {
         match self {
             Self::At { source, .. } | Self::Pages { source, .. } => source.queued_bytes(),
-            Self::File(f) => f.bytes.as_ref().map_or(0, |b| b.len()),
+            Self::File(f) | Self::LinkedFile(f) => f.bytes.as_ref().map_or(0, |b| b.len()),
             Self::Path(_) => 0,
             Self::Bytes(_, bytes) => bytes.len(),
         }
@@ -174,7 +247,7 @@ impl DropPlace {
     fn holds_bytes(&self) -> bool {
         match self {
             Self::At { source, .. } | Self::Pages { source, .. } => source.holds_bytes(),
-            Self::File(f) => f.bytes.is_some(),
+            Self::File(f) | Self::LinkedFile(f) => f.bytes.is_some(),
             Self::Path(_) => false,
             Self::Bytes(..) => true,
         }
@@ -671,6 +744,12 @@ impl PhotocraftApp {
         notices::error(self, msg);
     }
 
+    /// Tells that an Alt drop cannot link a file that has no path. It is placed as any other drop is,
+    /// by Preferences › General's smart object choice, so the notice does not name what it becomes.
+    fn warn_pathless_link(&mut self, name: &str) {
+        notices::io_warnings(self, name, &[tl!("Cannot link a file without a path. PhotoCraft will place it as usual instead.").into()]);
+    }
+
     /// Files dropped onto the window, routed by `to` ([`DropTo`]). Preset files (brushes,
     /// gradients) always go to their libraries. A native drop carries an absolute path, read in
     /// bounded reads (#375); a drop without a path carries its bytes.
@@ -684,6 +763,10 @@ impl PhotocraftApp {
         // Photoshop does, instead of leaving it behind the source (#5687). A drop on a floating panel's window
         // brings the main window.
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        // The keys held when the files were released, noted by the frame hook; the keys of this pass only when the drop
+        // was never noted (a call that did not come from a window drop).
+        let released = self.drag_keys.take_released().unwrap_or_else(|| ctx.input(|i| i.modifiers));
+        let linked = files.len() == 1 && picks_linked_place(released);
         let mut files: Vec<(String, OsFile)> = files.into_iter().map(|f| (dropped_name(&f), f)).collect();
         if !matches!(to, DropTo::Canvas { .. }) {
             files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
@@ -738,7 +821,15 @@ impl PhotocraftApp {
                     continue;
                 }
                 if let Some(doc) = self.session.active().map(|st| st.doc.id) {
-                    self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), target });
+                    let source = if linked && f.path.as_deref().is_some_and(|path| path.is_absolute()) {
+                        DropPlace::LinkedFile(f)
+                    } else {
+                        if linked {
+                            self.warn_pathless_link(&name);
+                        }
+                        DropPlace::File(f)
+                    };
+                    self.queue_drop(doc, DropPlace::At { source: Box::new(source), target });
                 }
                 continue;
             }
@@ -769,7 +860,11 @@ impl PhotocraftApp {
     /// [`cursor_pos`](Self::cursor_pos). As with a desktop canvas drop, a Free
     /// Transform still open is applied first (#4833). A canvas drop activates the document that
     /// canvas shows, so the active document is the one the files are placed in.
-    pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String]) -> (Vec<bool>, Option<CanvasDropTarget>) {
+    ///
+    /// `released` is the keys the shell saw held with the drop (the browser's drop event), not the keys
+    /// of this pass: a single file dropped with Alt alone can't be linked without a path, so it gets a
+    /// notice that it is placed as usual.
+    pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String], released: egui::Modifiers) -> (Vec<bool>, Option<CanvasDropTarget>) {
         let at = self.cursor_pos(ctx);
         let mut to = self.drop_to(ctx, at);
         // The files go to the document the canvas shows there, which the drop activates, as on the desktop
@@ -794,6 +889,9 @@ impl PhotocraftApp {
         };
         if places.contains(&true) && self.ui.transform.is_some() && !self.place_refused() {
             crate::transform_tool::commit(self);
+        }
+        if places == [true] && picks_linked_place(released) && !self.place_refused() {
+            self.warn_pathless_link(&names[0]);
         }
         (places, destination)
     }
@@ -950,6 +1048,7 @@ impl PhotocraftApp {
             // A frame takes a single image. Bytes tagged Canvas came from the Place dialog.
             let canvas_drop = match &next {
                 DropPlace::File(_) => !matches!(target, Some(CanvasDropTarget::Frame(_))),
+                // A linked PDF is one layer that renders every page of its file: Place Linked refuses a `page`.
                 DropPlace::Bytes(..) => matches!(target, None | Some(CanvasDropTarget::Artboard(_) | CanvasDropTarget::Selection { .. })),
                 _ => false,
             };
@@ -969,21 +1068,7 @@ impl PhotocraftApp {
                     self.failed(tl!("Invalid nested file drop").into());
                     continue;
                 }
-                DropPlace::File(f) => {
-                    let name = dropped_name(&f);
-                    let placed = if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
-                        path_text(path, false).and_then(|path| {
-                            let mut p = params.clone();
-                            p["path"] = serde_json::json!(path);
-                            self.run("file.placeEmbedded", p)
-                        })
-                    } else if let Some(bytes) = &f.bytes {
-                        self.place_bytes_with(&name, bytes.to_vec(), None, &params)
-                    } else {
-                        Err(tl!("couldn't read the file").to_string())
-                    };
-                    (name, placed)
-                }
+                DropPlace::File(_) | DropPlace::LinkedFile(_) => self.place_dropped_source(&next, &params),
                 DropPlace::Bytes(name, bytes) => {
                     let placed = self.place_bytes_with(&name, bytes, None, &params);
                     (name, placed)
@@ -1081,17 +1166,24 @@ impl PhotocraftApp {
         Some(pages)
     }
 
-    /// Places one page of a dropped PDF (`params` name it) from where the file is: its path, or the
+    /// Places a dropped file or one PDF page from where the file is: its path, or the
     /// contents the drop or the browser gave. Returns the file's name and the place's result.
     fn place_dropped_source(&mut self, source: &DropPlace, params: &serde_json::Value) -> (String, Result<serde_json::Value, String>) {
         match source {
-            DropPlace::File(f) => {
+            DropPlace::File(f) | DropPlace::LinkedFile(f) => {
                 let name = dropped_name(f);
                 let placed = if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
                     path_text(path, false).and_then(|path| {
                         let mut p = params.clone();
                         p["path"] = serde_json::json!(path);
-                        self.run("file.placeEmbedded", p)
+                        let command = if matches!(source, DropPlace::LinkedFile(_)) {
+                            // Sized as the ordinary drop is, in a frame too (#30960): only the source differs.
+                            p["fitLikeEmbedded"] = serde_json::json!(true);
+                            "file.placeLinked"
+                        } else {
+                            "file.placeEmbedded"
+                        };
+                        self.run(command, p)
                     })
                 } else if let Some(bytes) = &f.bytes {
                     self.place_bytes_with(&name, bytes.to_vec(), None, params)
@@ -1373,6 +1465,9 @@ impl PhotocraftApp {
 mod auto_update_tests;
 #[cfg(test)]
 mod dialog_order_tests;
+#[cfg(test)]
+#[path = "file_drop_linked_tests.rs"]
+mod file_drop_linked_tests;
 #[cfg(test)]
 #[path = "file_drop_selection_tests.rs"]
 mod file_drop_selection_tests;

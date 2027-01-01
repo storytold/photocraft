@@ -194,10 +194,10 @@ fn a_browser_drop_is_centred_on_the_selection() {
     let mut app = browser_app();
     let ctx = app.ctx().clone();
     let names = ["photo.png".to_string(), "other.png".to_string()];
-    assert_eq!(app.dropped_on_canvas(&ctx, &names[..1]), (vec![true], None), "no selection");
+    assert_eq!(app.dropped_on_canvas(&ctx, &names[..1], egui::Modifiers::NONE), (vec![true], None), "no selection");
     select(&mut app);
-    assert_eq!(app.dropped_on_canvas(&ctx, &names), (vec![true, true], None), "several files");
-    let (_, target) = app.dropped_on_canvas(&ctx, &names[..1]);
+    assert_eq!(app.dropped_on_canvas(&ctx, &names, egui::Modifiers::NONE), (vec![true, true], None), "several files");
+    let (_, target) = app.dropped_on_canvas(&ctx, &names[..1], egui::Modifiers::NONE);
     deliver_browser_drop(&mut app, target);
     assert_eq!(placed(&app), SELECTION);
 }
@@ -207,7 +207,7 @@ fn a_browser_drop_keeps_its_centre_and_leaves_a_replacement_selection_intact() {
     for x in [SELECTION.x0, 50] {
         let mut app = browser_app();
         select(&mut app);
-        let (_, target) = app.dropped_on_canvas(&app.ctx().clone(), &["photo.png".into()]);
+        let (_, target) = app.dropped_on_canvas(&app.ctx().clone(), &["photo.png".into()], egui::Modifiers::NONE);
         app.run("select.deselect", json!({})).unwrap();
         app.run("select.rect", json!({"x": x, "y": SELECTION.y0, "width": SELECTION.width(), "height": SELECTION.height()})).unwrap();
         let replacement = selected(&app).unwrap();
@@ -230,7 +230,7 @@ fn a_preset_counts_towards_the_drop_size_on_desktop_and_in_the_browser() {
     let mut browser = browser_app();
     select(&mut browser);
     let ctx = browser.ctx().clone();
-    assert_eq!(browser.dropped_on_canvas(&ctx, &["photo.png".into(), "brushes.abr".into()]), (vec![true, false], None));
+    assert_eq!(browser.dropped_on_canvas(&ctx, &["photo.png".into(), "brushes.abr".into()], egui::Modifiers::NONE), (vec![true, false], None));
 }
 
 /// A browser drop beside the active frame fills that frame, with a selection too.
@@ -240,9 +240,9 @@ fn a_browser_drop_with_a_frame_active_still_goes_to_the_frame() {
     let ctx = app.ctx().clone();
     app.run("layer.new.frame", json!({"x": 20, "y": 20, "width": 100, "height": 80})).unwrap();
     let names = ["photo.png".to_string()];
-    let before = app.dropped_on_canvas(&ctx, &names);
+    let before = app.dropped_on_canvas(&ctx, &names, egui::Modifiers::NONE);
     select(&mut app);
-    assert_eq!(app.dropped_on_canvas(&ctx, &names), before);
+    assert_eq!(app.dropped_on_canvas(&ctx, &names, egui::Modifiers::NONE), before);
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn a_browser_drop_can_fill_a_frame_activated_while_the_file_is_read() {
     for ellipse in [false, true] {
         let mut app = browser_app();
         app.run("select.rect", json!({"x": 500, "y": 100, "width": 200, "height": 150, "ellipse": ellipse})).unwrap();
-        let (_, target) = app.dropped_on_canvas(&app.ctx().clone(), &["photo.png".into()]);
+        let (_, target) = app.dropped_on_canvas(&app.ctx().clone(), &["photo.png".into()], egui::Modifiers::NONE);
         assert_eq!(target.is_none(), ellipse);
         if !ellipse {
             app.run("select.deselect", json!({})).unwrap();

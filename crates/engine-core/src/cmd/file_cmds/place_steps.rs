@@ -194,8 +194,9 @@ impl PlaceSteps {
             Some(k) => (k / 100.0).max(1e-4),
             None if self.input.frame.is_some() && self.input.fit => {
                 // Embedded images that fit on both axes keep their pixel size. Larger images
-                // and linked placements retain the existing cover fit.
-                if self.input.linked.is_none() && w <= cw && h <= ch { 1.0 } else { (cw / w).max(ch / h) }
+                // and linked placements retain the existing cover fit, unless the caller asks
+                // for the embedded fit (`fitLikeEmbedded`: a dropped file linked by a key).
+                if (self.input.linked.is_none() || self.input.fit_like_embedded) && w <= cw && h <= ch { 1.0 } else { (cw / w).max(ch / h) }
             }
             None if self.input.fit && (w * base > cw || h * base > ch) => (cw / w).min(ch / h),
             None => base,
@@ -271,8 +272,9 @@ impl PlaceSteps {
         let (cw, ch) = input.canvas;
         // Only a smart object placed outside a frame keeps the half pixel (#14114); a pixel layer
         // and a frame's image keep today's whole-pixel offset, and so does a negative offset (which
-        // way the reference rounds it was not measured), axis by axis.
-        let keep = |v: f64| if input.smart && input.frame.is_none() && v >= 0.0 { v } else { v.round() };
+        // way the reference rounds it was not measured), axis by axis. A linked place sized like an
+        // embedded one (`fitLikeEmbedded`) is positioned like it too.
+        let keep = |v: f64| if input.keep_half_pixel && input.frame.is_none() && v >= 0.0 { v } else { v.round() };
         let (dx, dy) = (keep(dx), keep(dy));
         let placement = input.frame.as_ref().map_or(Affine { m: [scale, 0.0, 0.0, scale, dx, dy] }, |(_, f)| {
             f.transform.mul(&Affine { m: [scale / cw, 0.0, 0.0, scale / ch, dx / cw, dy / ch] })
