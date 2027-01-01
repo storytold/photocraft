@@ -91,6 +91,12 @@ impl BakedChecker {
         (x.abs() == y.abs() && side >= 1.0 && side.fract() == 0.0).then_some(BakedChecker { cell: side as i32, dark_first: (x < 0.0) != (y < 0.0), colors })
     }
 
+    /// Cells of `cell` pixels in `colors` whose first cell is the light one, for an image that is not a view of a
+    /// document: a picture of its own, drawn one texel to a device pixel.
+    pub(super) fn flat(cell: f32, colors: [[u8; 3]; 2]) -> Self {
+        BakedChecker { cell: cell.round().clamp(1.0, 1024.0) as i32, dark_first: false, colors }
+    }
+
     /// Mixes the cells under `img`, whose first pixel is the document's pixel `at`: every pixel comes out opaque.
     pub(super) fn mix_under(&self, img: &mut egui::ColorImage, at: [i32; 2]) {
         let decode: [f32; 256] = std::array::from_fn(|v| photocraft_color::convert::srgb_to_linear(v as f32 / 255.0));

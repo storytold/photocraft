@@ -44,6 +44,8 @@ const THUMBNAIL_SIDE: u16 = 100;
 struct Thumbnail {
     /// The source, the layer and their state: another key is another picture.
     key: u64,
+    /// The picture is of the target document (Source is None), not of a source.
+    target: bool,
     image: Arc<egui::ColorImage>,
 }
 
@@ -76,7 +78,7 @@ pub(super) fn arrange(app: &PhotocraftApp, params: &mut Vec<Param>) {
     rows.extend(take("useSelectionInSource").map(|row| row.access_key('r')));
     rows.extend(take("useSelectionInTarget").map(|row| row.access_key('t')));
     rows.extend(relabelled(take("source"), tl!("Source")).map(|row| row.access_key('s')));
-    rows.extend(relabelled(take("sourceLayer"), tl!("Layer")).map(|row| row.access_key('y')));
+    rows.extend(take("sourceLayer").map(|row| row.access_key('y')));
     rows.append(&mut rest);
     rows.push(thumbnail_row());
     *params = rows;
@@ -99,7 +101,10 @@ fn thumbnail_row() -> Param {
         let key = shown.as_ref().map_or(0, |thumbnail| thumbnail.key);
         let render =
             || shown.as_ref().map_or_else(|| egui::ColorImage::filled([1, 1], egui::Color32::TRANSPARENT), |thumbnail| thumbnail.image.as_ref().clone());
-        let label = if fields.text("source").and_then(|value| value.parse::<usize>().ok()).is_some() { tl!("Source thumbnail") } else { tl!("Target thumbnail") };
+        // Named for what the picture shows, which is the target while Source is None.
+        // With no picture yet or its source closed, the form's Source decides.
+        let target = shown.as_ref().map_or_else(|| fields.text("source").and_then(|value| value.parse::<usize>().ok()).is_none(), |thumbnail| thumbnail.target);
+        let label = if target { tl!("Target thumbnail") } else { tl!("Source thumbnail") };
         Picture::new(label, key, render).extent(PictureSize::Thumb(ThumbSize::Custom(ThumbPoints::new(THUMBNAIL_SIDE)))).show(ui)
     })
     .not_remembered()
@@ -117,7 +122,7 @@ fn thumbnail_subject<'a>(app: &'a PhotocraftApp, fields: &Map<String, Value>) ->
         }
         None => {
             let id = crate::dialogs::params::captured(app, MATCH_COLOR).get(0)?.as_u64()?;
-            app.session.documents().iter().find(|target| target.doc.id.0 == id).map(|target| (target, None))
+            app.session.documents().iter().find(|target| target.doc.id.0 == id).map(|target| (&**target, None))
         }
     }
 }
@@ -156,7 +161,21 @@ pub(super) fn refresh_thumbnail(app: &PhotocraftApp, fields: &Map<String, Value>
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let side = (f32::from(THUMBNAIL_SIDE) * ctx.pixels_per_point()).ceil().max(1.0) as u32;
     let display = app.session.color().canvas_display(&subject.doc).ok();
-    (app.session.documents_generation(), subject.doc.id.0, subject.revision, layer.map(|id| id.0), side, display.as_ref().map(|d| d.key), crate::scratch_reads::generation())
+    let target = super::source_index(fields).is_none();
+    // The grid Preferences › Transparency & Gamut sets lies under the picture, so a change of it renders it again.
+    let cells = crate::canvas::document_display::checker_cells(app);
+    let grid = cells.map(|(cell, colors)| (cell.to_bits(), colors));
+    (
+        app.session.documents_generation(),
+        subject.doc.id.0,
+        subject.revision,
+        layer.map(|id| id.0),
+        side,
+        display.as_ref().map(|d| d.key),
+        target,
+        grid,
+        crate::scratch_reads::generation(),
+    )
         .hash(&mut hasher);
     // Never 0, the key of the row with no picture.
     let key = hasher.finish() | 1;
@@ -165,8 +184,10 @@ pub(super) fn refresh_thumbnail(app: &PhotocraftApp, fields: &Map<String, Value>
     }
     let buffer = thumbnail_buffer(&subject.doc, layer, side);
     let picture = display.map_or_else(|| buffer.to_rgba8(), |display| display.to_rgba8(&buffer));
-    let image = Arc::new(egui::ColorImage::from_rgba_unmultiplied([picture.width as usize, picture.height as usize], &picture.pixels));
-    ctx.data_mut(|data| data.insert_temp(thumbnail_slot(), Thumbnail { key, image }));
+    let mut image = egui::ColorImage::from_rgba_unmultiplied([picture.width as usize, picture.height as usize], &picture.pixels);
+    // A picture of pixels has no transparency grid of its own: empty and partly empty pixels show the grid.
+    crate::canvas::document_display::mix_cells_under(cells, &mut image);
+    ctx.data_mut(|data| data.insert_temp(thumbnail_slot(), Thumbnail { key, target, image: Arc::new(image) }));
     ctx.request_repaint();
 }
 

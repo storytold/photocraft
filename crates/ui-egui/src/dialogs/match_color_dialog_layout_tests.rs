@@ -10,7 +10,7 @@ use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
 };
-use photocraft_doc::{Color, ColorMode, Document, Layer, SampleType, Size};
+use photocraft_doc::{Color, ColorMode, Document, Layer, LayerMask, SampleType, Size};
 use photocraft_engine::Session;
 use serde_json::{Value, json};
 
@@ -170,6 +170,41 @@ fn the_thumbnail_shows_the_chosen_source_layer_and_the_target_without_a_source()
     assert!(h.state_mut().session.set_active(0));
     h.run_steps(3);
     assert_eq!(nearest(thumbnail_colour(&h)), "red", "Source None keeps the target that opened the dialog");
+}
+
+/// Whether every pixel of the open dialog's thumbnail is a grey of the transparency grid, which is all an empty
+/// picture shows.
+fn is_empty_thumbnail(h: &AppHarness) -> bool {
+    let shown = h.ctx.data(|data| data.get_temp::<Thumbnail>(thumbnail_slot())).expect("the dialog has a thumbnail");
+    shown.image.pixels.iter().all(|p| p.r() == p.g() && p.g() == p.b())
+}
+
+#[test]
+fn a_hidden_layer_shows_as_the_command_reads_it() {
+    let mut session = Session::new();
+    let mut source = Document::with_background("Source", Size::new(16, 16), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let area = source.bounds();
+    let mut ids = Vec::new();
+    for (name, masked) in [("Plain", false), ("Masked", true)] {
+        let mut layer = Layer::raster(name, source.pixel_format());
+        layer.surface_mut().unwrap().fill_rect(area, &GREEN);
+        layer.visible = false;
+        if masked {
+            layer.mask = Some(LayerMask::reveal_all());
+        }
+        ids.push(layer.id.0);
+        source.layers.push(layer);
+    }
+    session.add_document(source, None);
+    session.add_document(Document::with_background("Target", Size::new(16, 16), ColorMode::Rgb, SampleType::U8, Color::WHITE), None);
+    let (mut h, id) = open(session);
+    set(&mut h, id, "source", json!("0"));
+
+    set(&mut h, id, "sourceLayer", json!(ids[0]));
+    assert!(!is_empty_thumbnail(&h), "a hidden plain raster layer is read as visible");
+    assert_eq!(nearest(thumbnail_colour(&h)), "green");
+    set(&mut h, id, "sourceLayer", json!(ids[1]));
+    assert!(is_empty_thumbnail(&h), "a hidden layer with a mask is read as it is, hidden");
 }
 
 #[test]

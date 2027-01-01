@@ -726,7 +726,8 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
             *param = match_color_selection_checkbox(key, Label::from(label));
         }
     }
-    let label = Label::from(tl!("Source Layer"));
+    // The menu's own name comes from this label, so the list it opens and its edits carry the caption the dialog shows.
+    let label = Label::from(tl!("Layer"));
     let name = label.clone();
     params.retain(|p| p.key != "sourceLayer");
     let count = documents.len();
@@ -776,7 +777,7 @@ pub(super) fn source_layers(fields: &DialogFields) -> Option<Vec<(i64, String)>>
     Some(layers.iter().filter_map(|layer| Some((layer.get("id")?.as_i64()?, layer.get("name")?.as_str()?.to_owned()))).collect())
 }
 
-/// Enables Match Color's Source Layer row for the documents open now, not those open when the dialog opened.
+/// Enables Match Color's Layer row for the documents open now, not those open when the dialog opened.
 pub(super) fn refresh_source_layer(params: &mut [Param], fields: &DialogFields) {
     if let (Some(FieldValue::Json(Value::Array(documents))), Some(layer)) = (fields.get("__sourceLayers"), row(params, "sourceLayer")) {
         // A closed source has no list.
