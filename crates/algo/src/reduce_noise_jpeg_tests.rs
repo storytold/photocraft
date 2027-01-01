@@ -10,8 +10,14 @@ const AREA: Rect = Rect { x0: 0, y0: 0, x1: 240, y1: 160 };
 const WIDTH: usize = 240;
 const HEIGHT: usize = 160;
 
-const JPEG: FilterParams =
-    FilterParams::ReduceNoise { strength: 0.0, preserve_details: 0.0, reduce_color_noise: 0.0, sharpen_details: 0.0, remove_jpeg_artifact: true };
+const JPEG: FilterParams = FilterParams::ReduceNoise {
+    strength: 0.0,
+    preserve_details: 0.0,
+    reduce_color_noise: 0.0,
+    sharpen_details: 0.0,
+    remove_jpeg_artifact: true,
+    channels: crate::NoiseChannels::NONE,
+};
 
 fn surface(colour: impl Fn(i32, i32) -> [f32; 3]) -> Surface {
     let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));

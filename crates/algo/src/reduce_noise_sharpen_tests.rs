@@ -13,11 +13,25 @@ const EDGE: i32 = 80;
 const GRAY: Rect = Rect { x0: 170, y0: 10, x1: 230, y1: 150 };
 
 fn filter(sharpen_details: f32) -> FilterParams {
-    FilterParams::ReduceNoise { strength: 0.0, preserve_details: 0.0, reduce_color_noise: 0.0, sharpen_details, remove_jpeg_artifact: false }
+    FilterParams::ReduceNoise {
+        strength: 0.0,
+        preserve_details: 0.0,
+        reduce_color_noise: 0.0,
+        sharpen_details,
+        remove_jpeg_artifact: false,
+        channels: Default::default(),
+    }
 }
 
 fn defaults(sharpen_details: f32) -> FilterParams {
-    FilterParams::ReduceNoise { strength: 6.0, preserve_details: 60.0, reduce_color_noise: 45.0, sharpen_details, remove_jpeg_artifact: false }
+    FilterParams::ReduceNoise {
+        strength: 6.0,
+        preserve_details: 60.0,
+        reduce_color_noise: 45.0,
+        sharpen_details,
+        remove_jpeg_artifact: false,
+        channels: Default::default(),
+    }
 }
 
 /// The measured picture: dark (30) beside light (220) beside gray, with 10 % Gaussian noise in each channel.
@@ -175,8 +189,14 @@ fn the_effect_grows_from_nothing_as_measured() {
 fn the_size_of_the_tiles_does_not_show() {
     let before = picture();
     // The settings that read furthest.
-    let widest =
-        FilterParams::ReduceNoise { strength: 10.0, preserve_details: 0.0, reduce_color_noise: 100.0, sharpen_details: 100.0, remove_jpeg_artifact: true };
+    let widest = FilterParams::ReduceNoise {
+        strength: 10.0,
+        preserve_details: 0.0,
+        reduce_color_noise: 100.0,
+        sharpen_details: 100.0,
+        remove_jpeg_artifact: true,
+        channels: Default::default(),
+    };
     let tiled = |tile: i32| apply_tiled(&before, &widest, AREA, AREA, None, tile, Some(AREA)).read_region(AREA);
     let (small, large) = (tiled(64), tiled(256));
     // A filter that fails hands back its input, which would agree at any tile size.

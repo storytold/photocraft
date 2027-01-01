@@ -83,7 +83,14 @@ fn new_filters() -> Vec<FilterParams> {
             white_is_high: true,
         },
         FilterParams::Relight { angle: 45.0, elevation: 40.0, intensity: 40.0, ambient: 55.0, warmth: 0.0, softness: 25.0 },
-        FilterParams::ReduceNoise { strength: 6.0, preserve_details: 60.0, reduce_color_noise: 45.0, sharpen_details: 25.0, remove_jpeg_artifact: true },
+        FilterParams::ReduceNoise {
+            strength: 6.0,
+            preserve_details: 60.0,
+            reduce_color_noise: 45.0,
+            sharpen_details: 25.0,
+            remove_jpeg_artifact: true,
+            channels: Default::default(),
+        },
         FilterParams::SmartBlur { radius: 3.0, threshold: 40.0, quality: BlurQuality::High, mode: SmartBlurMode::Normal },
         FilterParams::SmartBlur { radius: 3.0, threshold: 25.0, quality: BlurQuality::Low, mode: SmartBlurMode::OverlayEdge },
         FilterParams::LensBlur {
@@ -253,7 +260,14 @@ fn identities_at_zero_strength() {
         FilterParams::ZigZag { amount: 0.0, ridges: 5.0, style: ZigZagStyle::AroundCenter },
         FilterParams::Custom { kernel: (0..25).map(|i| if i == 12 { 1.0 } else { 0.0 }).collect(), scale: 1.0, offset: 0.0 },
         FilterParams::HsbHsl { input: HsbModel::Hsb, output: HsbModel::Hsb },
-        FilterParams::ReduceNoise { strength: 0.0, preserve_details: 60.0, reduce_color_noise: 0.0, sharpen_details: 0.0, remove_jpeg_artifact: false },
+        FilterParams::ReduceNoise {
+            strength: 0.0,
+            preserve_details: 60.0,
+            reduce_color_noise: 0.0,
+            sharpen_details: 0.0,
+            remove_jpeg_artifact: false,
+            channels: Default::default(),
+        },
         FilterParams::LensBlur {
             radius: 0.0,
             blades: 6,
@@ -292,7 +306,14 @@ fn flat_images_stay_flat() {
         FilterParams::Crystallize { cell_size: 6.0, seed: 1 },
         FilterParams::Facet,
         FilterParams::OilPaint { stylization: 3.0, cleanliness: 4.0, scale: 1.0, bristle_detail: 0.0, lighting: false, angle: -60.0, shine: 2.0 },
-        FilterParams::ReduceNoise { strength: 10.0, preserve_details: 0.0, reduce_color_noise: 100.0, sharpen_details: 0.0, remove_jpeg_artifact: false },
+        FilterParams::ReduceNoise {
+            strength: 10.0,
+            preserve_details: 0.0,
+            reduce_color_noise: 100.0,
+            sharpen_details: 0.0,
+            remove_jpeg_artifact: false,
+            channels: Default::default(),
+        },
         FilterParams::SmartBlur { radius: 3.0, threshold: 25.0, quality: BlurQuality::High, mode: SmartBlurMode::Normal },
         FilterParams::LensBlur {
             radius: 5.0,
@@ -616,7 +637,14 @@ fn reduce_noise_lowers_noise() {
     let inner = Rect::new(8, 8, 32, 22);
     let out = run(
         &s,
-        &FilterParams::ReduceNoise { strength: 10.0, preserve_details: 0.0, reduce_color_noise: 100.0, sharpen_details: 0.0, remove_jpeg_artifact: false },
+        &FilterParams::ReduceNoise {
+            strength: 10.0,
+            preserve_details: 0.0,
+            reduce_color_noise: 100.0,
+            sharpen_details: 0.0,
+            remove_jpeg_artifact: false,
+            channels: Default::default(),
+        },
     );
     for c in 0..3 {
         assert!(variance(&out, inner, c) < variance(&s, inner, c) * 0.5, "channel {c}");

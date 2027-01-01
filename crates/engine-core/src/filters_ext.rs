@@ -251,6 +251,7 @@ const PARAMS: &[(&str, Build)] = &[
         reduce_color_noise: f(p, "reduceColorNoise", 45.0).clamp(0.0, 100.0),
         sharpen_details: f(p, "sharpenDetails", 25.0).clamp(0.0, 100.0),
         remove_jpeg_artifact: b(p, "removeJpegArtifact", false),
+        channels: noise_channels(p),
     }),
     // Blur
     ("filter.blur.smartBlur", smart_blur),
@@ -403,6 +404,19 @@ fn lighting_effects(p: &Value) -> FilterParams {
         texture: choice(p, "texture", "none", TEXTURE_CHANNELS, TextureChannel::None),
         height: f(p, "height", 50.0).clamp(0.0, 100.0),
         white_is_high: b(p, "whiteIsHigh", true),
+    }
+}
+
+/// Reduce Noise's settings of single colour channels, named after the channel: `redStrength`, `redPreserveDetails`.
+fn noise_channels(p: &Value) -> photocraft_algo::NoiseChannels {
+    let channel = |name: &str| photocraft_algo::ChannelNoise {
+        strength: f(p, &format!("{name}Strength"), 0.0).clamp(0.0, 10.0),
+        preserve_details: f(p, &format!("{name}PreserveDetails"), 60.0).clamp(0.0, 100.0),
+    };
+    photocraft_algo::NoiseChannels {
+        rgb: ["red", "green", "blue"].map(channel),
+        lab: ["lightness", "a", "b"].map(channel),
+        cmyk: ["cyan", "magenta", "yellow", "black"].map(channel),
     }
 }
 
@@ -1209,7 +1223,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.noise.reduceNoise",
             "Reduce Noise…",
             ["Filter", "Noise"],
-            r##"{"strength":0..10=6,"preserveDetails":0..100=60,"reduceColorNoise":0..100=45,"sharpenDetails":0..100=25,"removeJpegArtifact":bool}"##
+            r##"{"strength":0..10=6,"preserveDetails":0..100=60,"reduceColorNoise":0..100=45,"sharpenDetails":0..100=25,"removeJpegArtifact":bool,"redStrength":0..10=0,"redPreserveDetails":0..100=60,"greenStrength":0..10=0,"greenPreserveDetails":0..100=60,"blueStrength":0..10=0,"bluePreserveDetails":0..100=60,"lightnessStrength":0..10=0,"lightnessPreserveDetails":0..100=60,"aStrength":0..10=0,"aPreserveDetails":0..100=60,"bStrength":0..10=0,"bPreserveDetails":0..100=60,"cyanStrength":0..10=0,"cyanPreserveDetails":0..100=60,"magentaStrength":0..10=0,"magentaPreserveDetails":0..100=60,"yellowStrength":0..10=0,"yellowPreserveDetails":0..100=60,"blackStrength":0..10=0,"blackPreserveDetails":0..100=60} (the last ten pairs smooth one colour channel on its own, after the other settings; a document uses those of its own mode)"##
         ),
         // Blur
         cmd!(

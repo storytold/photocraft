@@ -28,7 +28,14 @@ fn smooth_noise_and_a_lone_dark_pixel_but_keep_a_line_an_edge_and_colour_differe
     src.fill_rect(Rect::new(48, 0, 49, 100), &[0.96; 3]);
     src.write_pixel(72, 50, &[29.0 / 255.0, 0.0, 1.0 / 255.0]);
     let run = |strength, preserve_details| {
-        let p = FilterParams::ReduceNoise { strength, preserve_details, reduce_color_noise: 0.0, sharpen_details: 0.0, remove_jpeg_artifact: false };
+        let p = FilterParams::ReduceNoise {
+            strength,
+            preserve_details,
+            reduce_color_noise: 0.0,
+            sharpen_details: 0.0,
+            remove_jpeg_artifact: false,
+            channels: Default::default(),
+        };
         apply(&src, &p, area, area, None)
     };
     let full = run(10.0, 0.0);
@@ -77,8 +84,14 @@ fn keep_faint_edges_and_lines_that_are_not_noise() {
                 // Transparency within reach, so the covered pixels are filtered by themselves.
                 src.write_pixel(30, 27, &[0.0; 4]);
             }
-            let p =
-                FilterParams::ReduceNoise { strength: 3.0, preserve_details: 0.0, reduce_color_noise: 0.0, sharpen_details: 0.0, remove_jpeg_artifact: false };
+            let p = FilterParams::ReduceNoise {
+                strength: 3.0,
+                preserve_details: 0.0,
+                reduce_color_noise: 0.0,
+                sharpen_details: 0.0,
+                remove_jpeg_artifact: false,
+                channels: Default::default(),
+            };
             let out = apply(&src, &p, area, area, None);
             let kept = levels(&out.pixel(30, 30)[..3]) - levels(&out.pixel(29, 30)[..3]);
             assert!(kept > 34.0, "shape {shape}, alpha {alpha}: {kept} of 40 levels kept");
@@ -92,7 +105,14 @@ fn keep_a_thin_line_on_uniform_grey() {
     let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
     src.fill_rect(area, &[128.0 / 255.0; 3]);
     src.fill_rect(Rect::new(30, 0, 31, 40), &[244.0 / 255.0; 3]);
-    let p = FilterParams::ReduceNoise { strength: 10.0, preserve_details: 0.0, reduce_color_noise: 0.0, sharpen_details: 0.0, remove_jpeg_artifact: false };
+    let p = FilterParams::ReduceNoise {
+        strength: 10.0,
+        preserve_details: 0.0,
+        reduce_color_noise: 0.0,
+        sharpen_details: 0.0,
+        remove_jpeg_artifact: false,
+        channels: Default::default(),
+    };
     let out = apply(&src, &p, area, area, None);
     let line = levels(&out.pixel(30, 20));
     assert!(line > 220.0, "line {line}");
@@ -105,7 +125,14 @@ fn leave_no_dark_rim_where_an_opaque_shape_meets_transparency() {
     src.fill_rect(area, &[0.0; 4]);
     src.fill_rect(Rect::new(20, 10, 50, 30), &[48.0 / 255.0, 48.0 / 255.0, 48.0 / 255.0, 1.0]);
     let run = |preserve_details| {
-        let p = FilterParams::ReduceNoise { strength: 2.0, preserve_details, reduce_color_noise: 0.0, sharpen_details: 0.0, remove_jpeg_artifact: false };
+        let p = FilterParams::ReduceNoise {
+            strength: 2.0,
+            preserve_details,
+            reduce_color_noise: 0.0,
+            sharpen_details: 0.0,
+            remove_jpeg_artifact: false,
+            channels: Default::default(),
+        };
         apply(&src, &p, area, area, None)
     };
     let (low, normal) = (run(0.0), run(60.0));
@@ -124,7 +151,14 @@ fn smooth_a_noisy_opaque_shape_up_to_transparency_without_a_dark_rim() {
     let add = FilterParams::AddNoise { amount: 10.0, distribution: Distribution::Gaussian, monochromatic: true, seed: 56 };
     let src = apply(&src, &add, shape, area, None);
     let run = |preserve_details| {
-        let p = FilterParams::ReduceNoise { strength: 2.0, preserve_details, reduce_color_noise: 0.0, sharpen_details: 0.0, remove_jpeg_artifact: false };
+        let p = FilterParams::ReduceNoise {
+            strength: 2.0,
+            preserve_details,
+            reduce_color_noise: 0.0,
+            sharpen_details: 0.0,
+            remove_jpeg_artifact: false,
+            channels: Default::default(),
+        };
         apply(&src, &p, area, area, None)
     };
     let (low, normal) = (run(0.0), run(60.0));
@@ -148,7 +182,14 @@ fn keep_the_end_of_a_thin_line_on_a_transparent_layer() {
     let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
     src.fill_rect(area, &[0.0; 4]);
     src.fill_rect(Rect::new(20, 10, 21, 30), &[24.0 / 255.0, 24.0 / 255.0, 24.0 / 255.0, 1.0]);
-    let p = FilterParams::ReduceNoise { strength: 3.0, preserve_details: 0.0, reduce_color_noise: 0.0, sharpen_details: 0.0, remove_jpeg_artifact: false };
+    let p = FilterParams::ReduceNoise {
+        strength: 3.0,
+        preserve_details: 0.0,
+        reduce_color_noise: 0.0,
+        sharpen_details: 0.0,
+        remove_jpeg_artifact: false,
+        channels: Default::default(),
+    };
     let out = apply(&src, &p, area, area, None);
     // The plain filter already takes it to 20; the stronger smoothing adds nothing on top.
     let end = levels(&out.pixel(20, 10)[..3]);
