@@ -2444,10 +2444,10 @@ fn grey_exact(params: Vec<Param>, opening: Option<&IndexedOpening>) -> Vec<Param
     params.into_iter().map(|p| if p.key == "palette" { p.disabled_options([EXACT]) } else { p }).collect()
 }
 
-/// What the Indexed Color dialog remembered for the values an automatic Exact sets, when `result` kept that palette: those
-/// left as they were set do not replace it.
+/// What the Indexed Color dialog remembered for the values an automatic Exact sets: those `result` left as they were set do
+/// not replace it, whatever else was changed.
 fn held_by_automatic_exact(ctx: &egui::Context, command: &str, captured: &Value, result: &ParamResult) -> Vec<(String, Option<FieldValue>)> {
-    if command != INDEXED_COLOR || result.fields.text("palette") != Some(EXACT) {
+    if command != INDEXED_COLOR {
         return Vec::new();
     }
     let set = captured.get(AUTOMATIC_EXACT).and_then(Value::as_object).into_iter().flatten();

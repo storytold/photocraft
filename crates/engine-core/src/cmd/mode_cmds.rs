@@ -493,9 +493,11 @@ fn indexed_gray_settings(s: &Session) -> (bool, TransformOptions) {
 
 /// The colours Indexed Color would count in the active image, read only until there are too many for Exact (#29024).
 /// `None` for an image with transparency, where Transparency and Matte decide, unless its opaque pixels alone have too
-/// many colours. `None` too for an image too large to convert.
+/// many colours. `None` too for an image too large to convert. A floating selection counts where the command drops it.
 pub fn image_colors(s: &Session) -> Option<quantize::ImageColors> {
-    let doc = &s.active()?.doc;
+    let st = s.active()?;
+    let dropped = crate::float_cmds::dropped(st, (0, 0));
+    let doc = dropped.as_ref().unwrap_or(&st.doc);
     check_composite(doc, CMD_INDEXED).ok()?;
     let (default_gray, options) = indexed_gray_settings(s);
     let gray = gray_to_working_rgb(doc, default_gray, options).ok()?;

@@ -123,3 +123,32 @@ fn a_clear_pixel_counts_the_same_wherever_it_is() {
         }
     }
 }
+
+/// The command drops a floating selection before it counts: the hole adds the background colour, and the piece hides what
+/// it covers (#29024).
+#[test]
+fn a_floating_selection_counts_where_it_drops() {
+    for (colors, background, counted) in [(256, "#ff0000", 257), (257, "#000000", 256)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": colors, "height": 1, "mode": "rgb", "depth": 8})).unwrap();
+        s.edit("fixture", |doc, _| {
+            let surface = doc.layers[0].surface_mut().unwrap();
+            for i in 0..colors {
+                surface.write_pixel(i, 0, &[(i % 256) as f32 / 255.0, (i / 256) as f32, 0.0, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute("color.setBackground", json!({"color": background})).unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+        // Off the canvas for 256 colours; onto the last pixel for 257, where the black hole adds no colour.
+        let dx = if colors == 256 { 0 } else { 256 };
+        s.execute("select.float", json!({"dx": dx, "dy": if dx == 0 { 1 } else { 0 }})).unwrap();
+        let steps = s.active().unwrap().history.past_len();
+        assert_eq!(image_colors(&s).map(|c| c.count()), Some(counted), "{colors} colours");
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some() && st.history.past_len() == steps, "counting drops nothing");
+        let exact = s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"}));
+        assert_eq!(exact.is_ok(), counted <= 256, "{colors} colours: {exact:?}");
+    }
+}

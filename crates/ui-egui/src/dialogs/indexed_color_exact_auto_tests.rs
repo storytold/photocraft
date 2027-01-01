@@ -158,6 +158,35 @@ fn a_forced_choice_replaces_the_one_that_did_not_fit() {
     }
 }
 
+/// Another palette is remembered without the number of colours and the None that Exact came with, and each of those by itself.
+#[test]
+fn another_palette_keeps_the_other_remembered_values() {
+    for (colors, forced, remembered) in [(None, None, (32, "web")), (Some(16), None, (16, "web")), (None, Some("primaries"), (32, "primaries"))] {
+        let mut app = app();
+        image(&mut app, 300);
+        let id = open(&mut app);
+        for (key, value) in [("palette", json!("adaptive")), ("colors", json!(32)), ("forced", json!("web"))] {
+            set(&mut app, id, key, value);
+        }
+        close(&mut app, id, true);
+        image(&mut app, 200);
+        let id = open(&mut app);
+        assert_eq!(shown(&app, id), is("exact", 200, "none"));
+        set(&mut app, id, "palette", json!("perceptual"));
+        if let Some(colors) = colors {
+            set(&mut app, id, "colors", json!(colors));
+        }
+        if let Some(forced) = forced {
+            set(&mut app, id, "forced", json!(forced));
+        }
+        close(&mut app, id, true);
+        image(&mut app, 300);
+        let id = open(&mut app);
+        assert_eq!(shown(&app, id), is("perceptual", remembered.0, remembered.1), "{colors:?} {forced:?}");
+        close(&mut app, id, false);
+    }
+}
+
 /// An image with transparency was not measured: it opens as before, and an Exact chosen there is remembered.
 #[test]
 fn an_image_with_transparency_opens_on_the_remembered_palette() {
