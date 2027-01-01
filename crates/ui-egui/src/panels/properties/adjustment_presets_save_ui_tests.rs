@@ -274,3 +274,78 @@ fn click_more(h: &mut App, group: &str) {
     }
     h.run_steps(4);
 }
+
+/// A question asked before the stored presets load holds an id that loading may give to another entry: answered
+/// after, it deletes nothing and says to ask again.
+#[test]
+fn a_delete_asked_before_the_stored_presets_load_deletes_nothing_after_they_load() {
+    use photocraft_engine::preset_store::{MemBackend, PresetStoreExt as _, open};
+    let mem = MemBackend::default();
+    let mut stored = photocraft_engine::Session::new();
+    stored.attach_preset_store(open(Box::new(mem.clone())));
+    let kept = stored.execute("adjustment.presets.newGroup", json!({"name": "Stored"})).unwrap()["id"].as_str().unwrap().to_owned();
+
+    let mut h = app("rgb");
+    let early = run(&mut h, "adjustment.presets.newGroup", json!({"name": "Early"}))["id"].as_str().unwrap().to_owned();
+    assert_eq!(early, kept, "the same id as the stored group");
+    click_more(&mut h, "Early");
+    click(&mut h, Role::MenuItem, "Delete…");
+    let warnings = h.state_mut().session.attach_preset_store(open(Box::new(mem.clone())));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    h.run_steps(4);
+    click(&mut h, Role::Button, "OK");
+    let groups = top_groups(&h);
+    assert!(groups.iter().any(|(id, name)| *id == kept && name == "Stored"), "the stored group is kept: {groups:?}");
+    assert!(groups.iter().any(|(_, name)| name == "Early"), "{groups:?}");
+    assert!(h.state().ui.status_error, "the answer says why nothing was deleted");
+}
+
+/// The menu Shift+F10 asks of a tile hangs by that tile, not at the corner of the grid.
+#[test]
+fn shift_f10_opens_a_tile_menu_by_the_tile() {
+    let mut h = app("rgb");
+    h.get_by_role_and_label(Role::Tab, "Presets").focus();
+    h.run_steps(4);
+    // Past the New Group button, into the grid, onto its first tile.
+    for key in [Key::Tab, Key::Tab, Key::ArrowDown] {
+        tap(&mut h, key);
+    }
+    let tile = h.get_by_role_and_label(Role::ListItem, "Open Shadows").rect();
+    h.key_press_modifiers(Modifiers::SHIFT, Key::F10);
+    h.run_steps(4);
+    let menu = h.get_by_role_and_label(Role::MenuItem, "Rename…").rect();
+    assert!(tile.expand(60.0).contains(menu.min), "the menu row {menu:?} hangs by the tile {tile:?}");
+}
+
+/// A group the library no longer holds has no entry left in the closed-groups map, so an id made anew later starts open.
+#[test]
+fn deleting_a_group_drops_its_closed_entry() {
+    use photocraft_engine::preset_store::{MemBackend, PresetStoreExt as _, open};
+    let mut h = app("rgb");
+    let warnings = h.state_mut().session.attach_preset_store(open(Box::new(MemBackend::default())));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let id = run(&mut h, "adjustment.presets.newGroup", json!({"name": "Mine"}))["id"].as_str().unwrap().to_owned();
+    super::set_closed(&h.ctx, &id, true);
+    h.run_steps(4);
+    assert!(super::saved_value::<std::collections::BTreeMap<String, bool>>(&h.ctx, &super::CLOSED).contains_key(&id));
+    run(&mut h, "adjustment.presets.delete", json!({"id": id}));
+    assert!(!super::saved_value::<std::collections::BTreeMap<String, bool>>(&h.ctx, &super::CLOSED).contains_key(&id));
+}
+
+/// Save's refusal of the selected layers comes before the name dialog.
+#[test]
+fn plus_on_a_layer_save_would_refuse_says_so_and_asks_for_no_name() {
+    let mut h = app("rgb");
+    let id = run(&mut h, "layer.newAdjustmentLayer.brightnessContrast", json!({}))["layer"].as_u64().unwrap();
+    let doc_id = h.state().session.active().unwrap().doc.id;
+    let doc = std::sync::Arc::make_mut(h.state_mut().session.document_mut(doc_id).unwrap().doc_mut());
+    if let photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::BrightnessContrast { brightness, .. }) =
+        &mut doc.layer_mut(photocraft_doc::LayerId(id)).unwrap().content
+    {
+        *brightness = 9999.0;
+    }
+    h.run_steps(4);
+    click(&mut h, Role::Button, NEW_PRESET);
+    assert!(name_dialog(&h).is_none(), "no name is asked");
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("can't be kept"), "{}", h.state().ui.status);
+}

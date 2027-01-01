@@ -1810,7 +1810,7 @@ impl PresetStoreExt for Session {
             }
         }
         warnings.extend(type_styles::write_kept_in_memory(self));
-        adjustment_presets::attach(self, adjustment_presets);
+        warnings.extend(adjustment_presets::attach(self, adjustment_presets));
         prune_missing_action_set_preferences(self);
         self.brush_presets_changed();
         self.sync_preset_store();

@@ -6,7 +6,7 @@ use photocraft_color::BlendMode;
 use photocraft_doc::{Adjustment, Layer, LayerContent};
 use serde_json::{Value, json};
 
-use super::{APPLY, DELETE, LIST, NEW_GROUP, RENAME, SAVE, decode_picture, library};
+use super::{APPLY, DELETE, LIST, NEW_GROUP, RENAME, SAVE, decode_picture, library, save_refusal};
 use crate::preset_store::{ADJUSTMENT_PRESETS_FILE, MemBackend, PresetStoreExt, open};
 use crate::{EngineError, Session};
 
@@ -98,7 +98,7 @@ fn a_saved_preset_rebuilds_the_same_layers_in_another_document() {
 /// Every kind of adjustment layer PhotoCraft makes comes back from a saved preset as it was.
 #[test]
 fn every_adjustment_kind_survives_save_and_apply() {
-    let kinds: [(&str, Value); 21] = [
+    let kinds: [(&str, Value); 24] = [
         ("brightnessContrast", json!({"brightness": 20, "contrast": -10})),
         ("light", json!({"exposure": 0.5, "shadows": 20})),
         ("levels", json!({"inBlack": 10, "inWhite": 240, "gamma": 1.2})),
@@ -108,11 +108,15 @@ fn every_adjustment_kind_survives_save_and_apply() {
         ("hueSaturation", json!({"hue": 20, "saturation": 10})),
         ("colorBalance", json!({"midtones": [10, -5, 5]})),
         ("blackWhite", json!({"reds": 50})),
+        // Colours that are no whole bytes: the default tint, a colour and gradient stops given as numbers.
+        ("blackWhite", json!({"tint": true})),
         ("photoFilter", json!({"filter": "warming85", "density": 40})),
+        ("photoFilter", json!({"color": [0.3, 0.55, 0.9], "density": 40})),
         ("channelMixer", json!({"red": [80, 20, 0, 0]})),
         ("posterize", json!({"levels": 6})),
         ("threshold", json!({"level": 100})),
         ("gradientMap", json!({})),
+        ("gradientMap", json!({"stops": [[0, [0.1, 0.33, 0.7]], [1, [0.95, 0.9, 0.52]]]})),
         ("selectiveColor", json!({})),
         ("colorLookup", json!({"lut": "warm", "interpolation": "tetrahedral"})),
         ("colorLookup", json!({"data": "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n", "fileName": "mine.cube"})),
@@ -327,6 +331,9 @@ fn own_presets_survive_reopening_the_store() {
     assert_eq!(listed(&mut again)["groups"], before["groups"]);
     let out = again.execute(APPLY, json!({ "preset": own })).unwrap();
     assert!(matches!(adjustment(&children(&again, out["group"].as_u64().unwrap())[0]), Adjustment::Curves { .. }));
+    let picture = |s: &Session| library(s).preset(&own).and_then(|(_, preset)| preset.picture().cloned());
+    assert!(picture(&s).is_some());
+    assert_eq!(picture(&again), picture(&s), "the picture comes back as it was saved");
     // Ids are not reused after the reload.
     let next = again.execute(NEW_GROUP, json!({"name": "After"})).unwrap();
     assert_ne!(next["id"].as_str().unwrap(), mine);
@@ -512,6 +519,9 @@ fn a_failed_write_is_tried_again_at_the_next_command() {
     flaky.fail.store(true, std::sync::atomic::Ordering::SeqCst);
     s.execute(NEW_GROUP, json!({"name": "Kept"})).unwrap();
     assert!(stored(&flaky.mem).is_none(), "the write failed");
+    s.execute(LIST, json!({})).unwrap();
+    let warned = s.preset_store_mut().unwrap().take_warnings();
+    assert_eq!(warned.iter().filter(|w| w.starts_with("Couldn't save adjustment presets")).count(), 1, "warned once, not at each try: {warned:?}");
     flaky.fail.store(false, std::sync::atomic::Ordering::SeqCst);
     // Any command, not a library change.
     s.execute(LIST, json!({})).unwrap();
@@ -551,8 +561,9 @@ fn a_change_whose_entry_could_not_be_made_again_is_dropped_not_made_to_another()
     assert_eq!(early_group, "group.1", "the same id as a stored group");
     early.execute(RENAME, json!({"id": early_group, "name": "Renamed early"})).unwrap();
     let warnings = early.attach_preset_store(open(Box::new(mem.clone())));
-    assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(library(&early).group("group.1").unwrap().name, "Stored 1", "the stored group keeps its name");
+    // The two changes were accepted before, so losing them is said.
+    assert!(warnings.iter().any(|w| w.starts_with("adjustment presets: 2 of the changes")), "{warnings:?}");
 }
 
 #[test]
@@ -618,4 +629,92 @@ fn layers_named_out_of_order_are_saved_bottom_first() {
     let (_, preset) = library(&s).preset(&id).unwrap();
     let super::Body::Own { steps, .. } = &preset.body else { panic!("an own preset") };
     assert_eq!(steps.iter().map(|step| step.kind.as_str()).collect::<Vec<_>>(), ["curves", "hueSaturation"]);
+}
+
+/// An own preset may hold one kind twice: applied where no layer has that kind's name, each layer gets its own name.
+#[test]
+fn two_layers_of_one_kind_get_their_own_names() {
+    let mut s = rgb();
+    let first = add(&mut s, "curves", json!({"points": [[0, 0], [70, 100], [255, 255]]}));
+    let second = add(&mut s, "curves", json!({"points": [[0, 0], [180, 150], [255, 255]]}));
+    let made = s.execute(SAVE, json!({"name": "Two curves", "layers": [first, second]})).unwrap();
+    new_doc(&mut s, "rgb");
+    let out = s.execute(APPLY, json!({"preset": made["id"]})).unwrap();
+    let names: Vec<String> = children(&s, out["group"].as_u64().unwrap()).iter().map(|layer| layer.name.clone()).collect();
+    assert_eq!(names.len(), 2);
+    assert_ne!(names[0], names[1], "{names:?}");
+}
+
+/// A layer hidden inside a saved group is left out, as the picture shows the look without it.
+#[test]
+fn a_layer_hidden_inside_a_saved_group_is_left_out() {
+    let mut s = rgb();
+    let out = s.execute(APPLY, json!({"preset": "tone.punch"})).unwrap();
+    let hidden = out["layers"][0].as_u64().unwrap();
+    s.execute("layer.setProps", json!({"layer": hidden, "visible": false})).unwrap();
+    let made = s.execute(SAVE, json!({"name": "Shown only", "layers": [out["group"]]})).unwrap();
+    new_doc(&mut s, "rgb");
+    let applied = s.execute(APPLY, json!({"preset": made["id"]})).unwrap();
+    assert_eq!(children(&s, applied["group"].as_u64().unwrap()).len(), 1);
+}
+
+/// An untouched Curves layer sets nothing per channel, so its preset is not tied to the mode it was saved in.
+#[test]
+fn an_untouched_curves_layer_does_not_tie_a_preset_to_its_mode() {
+    let mut s = rgb();
+    let curves = add(&mut s, "curves", json!({}));
+    let made = s.execute(SAVE, json!({"name": "Plain", "layers": [curves]})).unwrap();
+    new_doc(&mut s, "cmyk");
+    let applied = s.execute(APPLY, json!({"preset": made["id"]}));
+    assert!(applied.is_ok(), "{applied:?}");
+}
+
+/// A session that attaches no preset store (the headless one) keeps its changes for the session, past the number kept
+/// for a store that is loading.
+#[test]
+fn a_session_without_a_store_takes_every_change() {
+    let mut s = crate::session();
+    super::without_preset_store(&mut s);
+    for n in 0..=super::library::MAX_PENDING {
+        s.execute(RENAME, json!({"id": "tone", "name": format!("Tone {n}")})).unwrap();
+    }
+    assert_eq!(library(&s).group("tone").unwrap().name, format!("Tone {}", super::library::MAX_PENDING));
+}
+
+/// The panel asks before it opens the name dialog: a layer whose settings would not come back the same is named then,
+/// and Save refuses it the same.
+#[test]
+fn save_refusal_names_a_layer_whose_settings_do_not_come_back_before_a_name_is_asked() {
+    let mut s = rgb();
+    let id = add(&mut s, "brightnessContrast", json!({}));
+    assert_eq!(save_refusal(&s), None);
+    let doc_id = s.active().unwrap().doc.id;
+    let doc = std::sync::Arc::make_mut(s.document_mut(doc_id).unwrap().doc_mut());
+    match &mut doc.layer_mut(photocraft_doc::LayerId(id)).unwrap().content {
+        LayerContent::Adjustment(Adjustment::BrightnessContrast { brightness, .. }) => *brightness = 9999.0,
+        other => panic!("{other:?}"),
+    }
+    let reason = save_refusal(&s).expect("the layer is refused");
+    assert!(reason.contains("can't be kept in a preset"), "{reason}");
+    assert!(matches!(s.execute(SAVE, json!({"name": "Mine"})), Err(EngineError::BadParams { .. })));
+}
+
+#[test]
+fn list_leaves_a_colour_lookup_table_out_and_says_its_size() {
+    let mut s = rgb();
+    let lut = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+    add(&mut s, "colorLookup", json!({"data": lut, "fileName": "mine.cube"}));
+    let made = s.execute(SAVE, json!({"name": "Lookup"})).unwrap();
+    let list = listed(&mut s);
+    let groups = list["groups"].as_array().unwrap();
+    let params = groups
+        .iter()
+        .flat_map(|g| g["presets"].as_array().unwrap())
+        .find(|p| p["id"] == made["id"])
+        .map(|p| p["layers"][0]["params"].clone())
+        .expect("the saved preset is listed");
+    assert!(params.get("data").is_none(), "the table is not in the list: {params}");
+    assert!(params["dataBytes"].as_u64().unwrap() > 0);
+    // Applying it still uses the table it kept.
+    s.execute(APPLY, json!({"preset": made["id"]})).unwrap();
 }

@@ -389,8 +389,8 @@ impl AdjustmentLibrary {
     }
 
     /// The library a preset store holds (`None`: none stored, or the file could not be read) with the changes made
-    /// before it was attached made again on it. Returns whether any were.
-    pub(crate) fn attach(&mut self, stored: Option<AdjustmentLibrary>) -> bool {
+    /// before it was attached made again on it. Returns whether any were, and how many could not be made again.
+    pub(crate) fn attach(&mut self, stored: Option<AdjustmentLibrary>) -> (bool, usize) {
         let pending = std::mem::take(&mut self.pending);
         let mut library = stored.unwrap_or_default();
         library.attached = true;
@@ -400,6 +400,7 @@ impl AdjustmentLibrary {
         // made again maps to nothing, and the changes to it are dropped rather than made to a stored entry that
         // happens to have the same id.
         let mut ids: HashMap<String, Option<String>> = HashMap::new();
+        let mut lost = 0;
         for (mut op, made) in pending {
             let is_group = |id: &String| matches!(locate(&library.groups, id), Some((_, None)));
             let kept = match &mut op {
@@ -419,6 +420,7 @@ impl AdjustmentLibrary {
                 },
             };
             let answer = if kept { library.make(&op).ok() } else { None };
+            lost += usize::from(answer.is_none());
             let remade = answer.as_ref().map(|(value, new)| match &op {
                 // A group a Save made is the group the preset went into now.
                 Op::Save { .. } => new.first().cloned().into_iter().chain(value.get("group").and_then(Value::as_str).map(str::to_string)).collect(),
@@ -430,8 +432,14 @@ impl AdjustmentLibrary {
         }
         let changed = library.rev != base;
         *self = library;
-        changed
+        (changed, lost)
     }
+
+    /// Whether a preset store was attached. Ids made before it may name other entries once it is ([`Self::attach`]).
+    pub fn is_attached(&self) -> bool {
+        self.attached
+    }
+
 }
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -445,6 +453,14 @@ fn unknown(cmd: &str, id: &str) -> EngineError {
 /// The session's preset library.
 pub fn library(s: &Session) -> &AdjustmentLibrary {
     s.slot_or_default::<AdjustmentLibrary>()
+}
+
+/// For a session that never attaches a preset store (the headless automation session): the library shown is the one
+/// kept, so changes wait for no store and are not refused as if one were loading. They last for the session.
+pub fn without_preset_store(s: &mut Session) {
+    let library = library_mut(s);
+    library.attached = true;
+    library.pending.clear();
 }
 
 pub(crate) fn library_mut(s: &mut Session) -> &mut AdjustmentLibrary {
@@ -480,12 +496,26 @@ fn step_of(layer: &Layer, adj: &Adjustment, mode: ColorMode) -> Result<Option<Ow
     let kind = crate::cmd::adjust_params::adjustment_kind(adj);
     let params = match adj {
         Adjustment::ColorLookup { .. } => color_lookup_params(adj),
-        _ => crate::adjust_params::to_params(adj),
+        _ => exact_colors(adj, crate::adjust_params::to_params(adj)),
     };
     match crate::adjust_params::from_params(kind, &params, None, mode) {
         Ok(back) if back == *adj => Ok(Some(OwnStep { kind: kind.into(), params, blend: layer.blend })),
         _ => Err(bad(SAVE, format!("the settings of “{}” can't be kept in a preset", layer.name))),
     }
+}
+
+/// `to_params` writes colours as "#rrggbb", rounded to bytes; a preset keeps them as they are, as [r, g, b] in 0..1,
+/// which the params take too. A Gradient Map drawn from a gradient keeps that gradient's params.
+fn exact_colors(adj: &Adjustment, mut params: Value) -> Value {
+    match adj {
+        Adjustment::BlackWhite { tint: Some(color), .. } => params["tintColor"] = json!(color),
+        Adjustment::PhotoFilter { color, .. } => params["color"] = json!(color),
+        Adjustment::GradientMap { stops, source: None, .. } => {
+            params["stops"] = json!(stops.iter().map(|(at, color)| json!([at, color])).collect::<Vec<_>>());
+        }
+        _ => {}
+    }
+    params
 }
 
 /// A Color Lookup's params with its table: `to_params` keeps only its options, so the look goes by its built-in id, or
@@ -517,9 +547,10 @@ fn color_lookup_params(adj: &Adjustment) -> Value {
     params
 }
 
-/// The steps of `layer`: an adjustment layer's, or a group's adjustment layers', bottom first.
+/// The steps of `layer`: an adjustment layer's, or a group's shown adjustment layers', bottom first. A layer hidden
+/// inside a group is left out, as the picture shows the look without it.
 fn collect(layer: &Layer, mode: ColorMode, depth: usize, seen: &mut BTreeSet<LayerId>, out: &mut Vec<OwnStep>) -> Result<()> {
-    if !seen.insert(layer.id) || depth > MAX_LAYER_DEPTH {
+    if (depth > 0 && !layer.visible) || !seen.insert(layer.id) || depth > MAX_LAYER_DEPTH {
         return Ok(());
     }
     match &layer.content {
@@ -543,12 +574,26 @@ pub fn savable(s: &Session) -> bool {
     fn holds(layer: &Layer, depth: usize) -> bool {
         match &layer.content {
             LayerContent::Adjustment(adj) => !matches!(adj, Adjustment::Unsupported { .. }),
-            LayerContent::Group(_) => depth < MAX_LAYER_DEPTH && layer.children().unwrap_or_default().iter().any(|child| holds(child, depth + 1)),
+            LayerContent::Group(_) => {
+                depth < MAX_LAYER_DEPTH && layer.children().unwrap_or_default().iter().any(|child| child.visible && holds(child, depth + 1))
+            }
             _ => false,
         }
     }
     let Some(state) = s.active() else { return false };
     state.selected_layers().iter().filter_map(|id| state.doc.layer(*id)).any(|layer| holds(layer, 0))
+}
+
+/// Why Save would refuse the selected layers before it asks for a name: an adjustment whose settings don't come back the
+/// same, or too many layers; `None` when it takes them. Save itself refuses the same.
+pub fn save_refusal(s: &Session) -> Option<String> {
+    let state = s.active()?;
+    let index = state.doc.layers.index();
+    let mut ids = state.selected_layers().to_vec();
+    ids.sort_by(|a, b| index.path(*a).cmp(&index.path(*b)));
+    ids.dedup();
+    let (mut steps, mut seen) = (Vec::new(), BTreeSet::new());
+    ids.into_iter().filter_map(|id| state.doc.layer(id)).find_map(|layer| collect(layer, state.doc.mode, 0, &mut seen, &mut steps).err()).map(|e| e.to_string())
 }
 
 /// The picture of `doc` as a PNG, at most [`PICTURE_SIDE`] a side.

@@ -8,6 +8,8 @@ use crate::cmd::adjustment_presets_cmds::{AdjustmentLibrary, decode_file, encode
 
 /// The Adjustments panel's preset library.
 pub const ADJUSTMENT_PRESETS_FILE: &str = "adjustment-presets.json";
+/// How a failed write of the library is warned.
+const WRITE_FAILED: &str = "Couldn't save adjustment presets: ";
 /// Largest library written or read (pictures included).
 pub const MAX_ADJUSTMENT_PRESETS_BYTES: u64 = 16 << 20;
 
@@ -22,16 +24,19 @@ pub(super) fn load(backend: &dyn PresetBackend) -> Result<Option<AdjustmentLibra
 }
 
 /// Puts the stored library in the session, with the changes made before the store was attached made again on it.
-/// Only those make the next sync write the file.
-pub(super) fn attach(s: &mut Session, stored: Option<AdjustmentLibrary>) {
+/// Only those make the next sync write the file. Returns the warning for changes that could not be made again.
+pub(super) fn attach(s: &mut Session, stored: Option<AdjustmentLibrary>) -> Option<String> {
     let library = crate::cmd::adjustment_presets_cmds::library_mut(s);
-    let changed = library.attach(stored);
+    let (changed, lost) = library.attach(stored);
     let rev = library.revision();
     if let Some(st) = s.preset_store_mut()
         && !changed
     {
         st.adjustment_rev = rev;
     }
+    (lost > 0).then(|| {
+        format!("adjustment presets: {lost} of the changes made while the presets were loading could not be kept: the stored presets are full, or what they changed is gone")
+    })
 }
 
 impl PresetStore {
@@ -68,9 +73,18 @@ impl PresetStore {
                 return;
             }
         };
+        // A failed write is tried again at each command, and warned once until a write succeeds.
         match self.backend.write(ADJUSTMENT_PRESETS_FILE, &bytes) {
-            Ok(()) => self.adjustment_rev = rev,
-            Err(e) => self.warnings.push(format!("Couldn't save adjustment presets: {e}")),
+            Ok(()) => {
+                self.adjustment_rev = rev;
+                self.sync_warned.retain(|warned| !warned.starts_with(WRITE_FAILED));
+            }
+            Err(e) => {
+                let message = format!("{WRITE_FAILED}{e}");
+                if self.sync_warned.insert(message.clone()) {
+                    self.warnings.push(message);
+                }
+            }
         }
     }
 

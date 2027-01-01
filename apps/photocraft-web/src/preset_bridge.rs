@@ -145,7 +145,9 @@ pub fn session(backend: Bridge) -> (Session, Vec<String>) {
     }
     // An unreadable group may reference any tip, including one shared with a good group.
     // Keep all tips until the damaged library can be recovered; unrelated edits still save.
-    backend.state().preserve_tips = !opened.warnings.is_empty();
+    // An unreadable adjustment-presets.json warns once too, and names no tip.
+    let adjustment_warning = usize::from(opened.store.adjustment_presets_load_failed());
+    backend.state().preserve_tips = opened.warnings.len() > adjustment_warning;
     let warnings = session.attach_preset_store(opened);
     (session, warnings)
 }

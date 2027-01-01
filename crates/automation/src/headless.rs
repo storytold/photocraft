@@ -19,6 +19,8 @@ const RENDER_VIDEO: &str = "file.export.renderVideo";
 fn untrusted(filesystem: Filesystem) -> Headless {
     let mut session = Session::new();
     session.authorize = Some(authorize_engine_step);
+    // No preset store is attached here: the adjustment presets wait for none.
+    photocraft_engine::cmd::adjustment_presets_cmds::without_preset_store(&mut session);
     Headless { session, writers: HashMap::new(), sources: HashMap::new(), filesystem, renderer: None, pending_diagnostics: Vec::new(), waited: HashMap::new() }
 }
 
@@ -89,8 +91,11 @@ impl Headless {
     /// not a remote automation client, supplies these host paths. Nested
     /// `actions.play` steps are not re-checked: this caller is already trusted.
     pub fn trusted_local() -> Self {
+        let mut session = Session::new();
+        // No preset store is attached here: the adjustment presets wait for none.
+        photocraft_engine::cmd::adjustment_presets_cmds::without_preset_store(&mut session);
         Self {
-            session: Session::new(),
+            session,
             writers: HashMap::new(),
             sources: HashMap::new(),
             filesystem: Filesystem::TrustedLocal,

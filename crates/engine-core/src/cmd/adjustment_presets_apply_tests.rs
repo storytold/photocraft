@@ -7,7 +7,7 @@ use photocraft_doc::{Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
-use super::{APPLY, GROUPS, LIST, PRESETS, Preset, find, thumbnail, written_for_rgb};
+use super::{APPLY, DELETE, GROUPS, LIST, NEW_GROUP, PRESETS, Preset, RENAME, SAVE, find, thumbnail, written_for_rgb};
 use crate::channel_cmds::ChannelTarget;
 use crate::{EngineError, Session};
 
@@ -426,4 +426,27 @@ fn a_hidden_or_locked_active_layer_still_takes_presets_as_new_group_does() {
     assert!(s.is_enabled("layer.new.group"));
     assert!(listed(&mut s).iter().all(|(_, available, _)| *available), "hidden");
     apply(&mut s, "tone.punch").unwrap();
+}
+
+/// Saving a preset reads the layers; a new group, a rename and a delete change the preset library, not the document
+/// (#27438). A floating piece floats on, also when Save is refused.
+#[test]
+fn managing_presets_leaves_a_floating_piece_floating() {
+    let mut s = session("rgb", 8);
+    let curves = s.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.selectBottom", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 6, "dy": 3})).unwrap();
+    let before = s.active().unwrap().clone();
+    s.execute(SAVE, json!({"name": "Mine", "layers": [curves]})).unwrap();
+    assert_still_floating(&s, &before, "a save");
+    let piece = crate::float_cmds::floating(&before).unwrap().layer;
+    assert!(matches!(s.execute(SAVE, json!({"name": "Pixels", "layers": [piece.0]})), Err(EngineError::BadParams { .. })));
+    assert_still_floating(&s, &before, "a refused save");
+    s.execute(NEW_GROUP, json!({"name": "Mine"})).unwrap();
+    assert_still_floating(&s, &before, "a new group");
+    s.execute(RENAME, json!({"id": "tone", "name": "Tones"})).unwrap();
+    assert_still_floating(&s, &before, "a rename");
+    s.execute(DELETE, json!({"id": "tone.punch"})).unwrap();
+    assert_still_floating(&s, &before, "a delete");
 }

@@ -25,7 +25,7 @@ use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::tile_grid::{CaptionPlace, GridEvent, Tile, TileGrid, TileGroup};
 use photocraft_color::ColorMode;
 use photocraft_engine::cmd::adjustment_presets_cmds::{
-    APPLY, GROUPS, LibGroup, LibPreset, NEW_GROUP, Preset, SAVE, decode_picture, layer_commands, library, savable, thumbnail, unavailable_preset,
+    APPLY, GROUPS, LibGroup, LibPreset, NEW_GROUP, Preset, SAVE, decode_picture, layer_commands, library, save_refusal, savable, thumbnail, unavailable_preset,
 };
 use serde_json::json;
 
@@ -102,7 +102,8 @@ static OLD_CLOSED: [SaveKey; 4] = [
     SaveKey::new("photocraft.adjustments.presets.closed.stylized"),
 ];
 
-/// Which groups are closed, by group id, kept across sessions. A built-in group starts open, a new one closed.
+/// Which groups are closed, by group id, kept across sessions. A group with no entry is open: a built-in one, and one
+/// made without the panel; a group made in the panel starts closed ([`take_made`]).
 const CLOSED: SaveKey = SaveKey::new("photocraft.adjustments.presets.closedGroups");
 
 /// A tile: a preset as the grid shows it.
@@ -149,7 +150,7 @@ fn is_closed(ctx: &egui::Context, closed: &BTreeMap<String, bool>, group: &LibGr
 
 impl Shown {
     fn new(app: &PhotocraftApp, ctx: &egui::Context) -> Self {
-        let closed = saved_value::<BTreeMap<String, bool>>(ctx, &CLOSED);
+        let closed = pruned_closed(app, ctx);
         let mut shown = Shown { items: Vec::new(), headers: Vec::new(), groups: Vec::new() };
         let mut runs = Vec::new();
         shown.walk(app, ctx, &closed, &library(&app.session).groups, 0, &mut runs);
@@ -249,6 +250,30 @@ fn target_group(app: &PhotocraftApp, picked: Option<&Picked>) -> Option<String> 
     }
 }
 
+/// Which groups are closed, without the entries of groups the library no longer holds: an id is made anew when the
+/// stored presets fail to load, so a leftover entry would close another group. Not pruned before the stored presets are
+/// loaded, when the library holds only what was made since.
+fn pruned_closed(app: &PhotocraftApp, ctx: &egui::Context) -> BTreeMap<String, bool> {
+    fn ids(groups: &[LibGroup], out: &mut std::collections::HashSet<String>) {
+        for group in groups {
+            out.insert(group.id.clone());
+            ids(&group.groups, out);
+        }
+    }
+    let mut closed = saved_value::<BTreeMap<String, bool>>(ctx, &CLOSED);
+    let library = library(&app.session);
+    if library.is_attached() {
+        let mut held = std::collections::HashSet::new();
+        ids(&library.groups, &mut held);
+        let before = closed.len();
+        closed.retain(|id, _| held.contains(id));
+        if closed.len() != before {
+            set_saved_value(ctx, &CLOSED, closed.clone());
+        }
+    }
+    closed
+}
+
 fn set_closed(ctx: &egui::Context, id: &str, closed: bool) {
     let mut map = saved_value::<BTreeMap<String, bool>>(ctx, &CLOSED);
     map.insert(id.to_owned(), closed);
@@ -271,9 +296,10 @@ fn first_free_name(app: &PhotocraftApp, word: &str) -> String {
 }
 
 /// The pictures, by preset id: a built-in preset's drawn from its recipe, an own preset's from the picture it keeps.
-/// Made once per preset: an id is never reused, and a preset's picture never changes.
+/// Made once per preset: a preset's picture never changes, and an id is not reused, except across the load of the stored
+/// presets ([`forget_ids_on_load`]).
 fn pictures(ctx: &egui::Context, app: &PhotocraftApp, items: &[Item]) -> HashMap<String, Option<egui::TextureHandle>> {
-    let id = egui::Id::unique("photocraft.adjustments.presets.pictures");
+    let id = pictures_id();
     let mut pictures = ctx.data(|data| data.get_temp::<HashMap<String, Option<egui::TextureHandle>>>(id)).unwrap_or_default();
     // A deleted preset's picture goes; a preset in a closed group keeps its own.
     fn ids(groups: &[LibGroup], out: &mut std::collections::HashSet<String>) {
@@ -314,26 +340,36 @@ fn pictures(ctx: &egui::Context, app: &PhotocraftApp, items: &[Item]) -> HashMap
     pictures
 }
 
+/// The ids of the groups that hold the group `id`, outermost first; `None` when no group is `id`.
+fn holders(groups: &[LibGroup], id: &str) -> Option<Vec<String>> {
+    groups.iter().find_map(|group| {
+        if group.id == id {
+            return Some(Vec::new());
+        }
+        let mut path = holders(&group.groups, id)?;
+        path.insert(0, group.id.clone());
+        Some(path)
+    })
+}
+
 /// Takes what the name dialog just made: it becomes the selection. A new group starts closed; the group a new preset
-/// or group went in opens, so it shows.
-fn take_made(ctx: &egui::Context) {
+/// or group went in opens, with the groups that hold it, so it shows.
+fn take_made(app: &PhotocraftApp, ctx: &egui::Context) {
     let Some(made) = ctx.data_mut(|data| data.remove_temp::<Option<Made>>(made_id())).flatten() else { return };
     let picked = match made.command {
-        SAVE => {
-            if let Some(group) = &made.group {
-                set_closed(ctx, group, false);
-            }
-            Picked::Preset(made.id)
-        }
+        SAVE => Picked::Preset(made.id),
         NEW_GROUP => {
             set_closed(ctx, &made.id, true);
-            if let Some(parent) = &made.group {
-                set_closed(ctx, parent, false);
-            }
             Picked::Group(made.id)
         }
         _ => return,
     };
+    if let Some(group) = &made.group {
+        let groups = &library(&app.session).groups;
+        for holder in holders(groups, group).unwrap_or_default().iter().chain(std::iter::once(group)) {
+            set_closed(ctx, holder, false);
+        }
+    }
     set_picked(ctx, Some(picked));
 }
 
@@ -349,6 +385,22 @@ fn greyed_reason(app: &PhotocraftApp, preset: &LibPreset) -> Option<String> {
     })
 }
 
+/// Ids made before the stored presets loaded are made anew when they load, and the stored presets may use them for
+/// other entries: what the panel keeps by id (the selection, the pictures) starts over then.
+fn forget_ids_on_load(app: &PhotocraftApp, ctx: &egui::Context) {
+    let id = egui::Id::unique("photocraft.adjustments.presets.attached");
+    let attached = library(&app.session).is_attached();
+    if ctx.data(|data| data.get_temp::<bool>(id)).is_some_and(|before| before != attached) {
+        set_picked(ctx, None);
+        ctx.data_mut(|data| data.remove::<HashMap<String, Option<egui::TextureHandle>>>(pictures_id()));
+    }
+    ctx.data_mut(|data| data.insert_temp(id, attached));
+}
+
+fn pictures_id() -> egui::Id {
+    egui::Id::unique("photocraft.adjustments.presets.pictures")
+}
+
 /// The three buttons above the grid: New Preset, New Group and Delete.
 fn buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui, picked: Option<&Picked>) {
     ui.horizontal(|ui| {
@@ -361,8 +413,14 @@ fn buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui, picked: Option<&Picked>) 
             IconButton::new(IconId::new("folder")).label(Label::from(tl!("Create a new preset group"))).tooltip(tl!("Create a new preset group")).show(ui);
         let delete = IconButton::new(IconId::new("trash")).label(Label::from(tl!("Delete"))).tooltip(tl!("Delete")).enabled(picked.is_some()).show(ui);
         if save.clicked() {
-            let name = first_free_name(app, tl!("Preset"));
-            ask_name(app, Naming::Preset { group: target_group(app, picked) }, name);
+            // Save's refusal of these layers is shown now, not after a name is typed.
+            if let Some(reason) = save_refusal(&app.session) {
+                app.ui.status = reason;
+                app.ui.status_error = true;
+            } else {
+                let name = first_free_name(app, tl!("Preset"));
+                ask_name(app, Naming::Preset { group: target_group(app, picked) }, name);
+            }
         }
         if group.clicked() {
             let name = first_free_name(app, tl!("Group"));
@@ -440,7 +498,8 @@ fn more_rect(header: egui::Rect) -> egui::Rect {
 /// its preset; a right click on a tile, or on a group header or its "…" button, offers Rename and Delete.
 pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
-    take_made(&ctx);
+    forget_ids_on_load(app, &ctx);
+    take_made(app, &ctx);
     let picked = picked(app, &ctx);
     buttons(app, ui, picked.as_ref());
     let shown = Shown::new(app, &ctx);
@@ -495,7 +554,11 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             GridEvent::GroupPicked { group, .. } => {
                 let Some(id) = header_of(*group) else { continue };
                 let header = out.headers.iter().find(|(at, _)| at == group).map(|(_, rect)| *rect);
-                let on_more = header.zip(ctx.input(|input| input.pointer.interact_pos())).filter(|(rect, at)| more_rect(*rect).contains(*at));
+                // Only a click reaches the "…": a pick by the keyboard toggles the group wherever the pointer rests.
+                let clicked = ctx.input(|input| input.pointer.primary_released());
+                let on_more = header
+                    .zip(ctx.input(|input| input.pointer.interact_pos()))
+                    .filter(|(rect, at)| clicked && more_rect(*rect).contains(*at));
                 if let Some((rect, _)) = on_more {
                     set_picked(&ctx, Some(Picked::Group(id.clone())));
                     ctx.data_mut(|data| data.insert_temp(group_menu_id(), Some(GroupMenu { group: id, at: more_rect(rect).left_bottom() })));

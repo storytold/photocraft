@@ -543,8 +543,13 @@ fn keeps_floating(id: &str) -> bool {
             // They read their file once, refuse what they must and then drop the piece themselves (#31490).
             | "type.characterStyle.load"
             | "type.paragraphStyle.load"
-            // Listing the Adjustments panel's presets only reads the document (#27430).
+            // Listing the Adjustments panel's presets only reads the document (#27430); saving one reads its layers, and
+            // the others change the preset library, not the document (#27438).
             | crate::cmd::adjustment_presets_cmds::LIST
+            | crate::cmd::adjustment_presets_cmds::SAVE
+            | crate::cmd::adjustment_presets_cmds::NEW_GROUP
+            | crate::cmd::adjustment_presets_cmds::RENAME
+            | crate::cmd::adjustment_presets_cmds::DELETE
     ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
 }
 
