@@ -816,6 +816,10 @@ impl FontDb {
         // The collection lists only what it could load: a file it rejects (a font without a
         // character map, an empty suitcase font) must not be listed by its catalog name.
         self.register_all_waiting();
+        self.registered_families()
+    }
+
+    fn registered_families(&mut self) -> Vec<String> {
         // Private system faces (a leading '.', e.g. macOS ".SF NS") are hidden, as in Photoshop.
         let mut v: Vec<String> = self.fcx.collection.family_names().map(str::to_string).collect();
         v.retain(|n| !is_hidden_family(n));
@@ -1365,17 +1369,27 @@ impl FontDb {
     /// has and the guessed family "Josefin Sans Roman" misses (#11527, #10265).
     fn find_exact(&mut self, ps: &str, family_guess: &str) -> Option<ResolvedFont> {
         let first_word = family_guess.split(' ').next().unwrap_or(family_guess).to_lowercase();
-        let mut candidates = self.families();
-        candidates.sort_by_key(|f| !f.to_lowercase().replace(' ', "").starts_with(&first_word));
-        for fam in &candidates {
-            for face in self.faces(fam) {
-                let Some(name) = face.postscript_name else { continue };
-                let resolved = ResolvedFont { family: face.family, weight: face.weight.round() as u16, italic: face.italic, exact: true };
-                self.ps_cache.insert(name.clone(), Some(resolved.clone()));
-                if name == ps {
-                    return Some(resolved);
+        let likely = |f: &str| f.to_lowercase().replace(' ', "").starts_with(&first_word);
+        // A PSD often names the exact face. Try the same leading families in the same
+        // order without registering unrelated collections with hundreds of faces (#9150).
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.ask_font_service();
+            if !first_word.is_empty() && !self.waiting.is_empty() {
+                for path in self.waiting.take_matching(likely) {
+                    self.register_file(path);
+                }
+                let mut first = self.registered_families();
+                first.retain(|f| likely(f));
+                if let Some(found) = self.static_postscript(ps, &first) {
+                    return Some(found);
                 }
             }
+        }
+        let mut candidates = self.families();
+        candidates.sort_by_key(|f| !likely(f));
+        if let Some(found) = self.static_postscript(ps, &candidates) {
+            return Some(found);
         }
         // A static face named exactly wins over an instance, so instances are searched after. A
         // name that matches literally in any family wins over one that matches only once
@@ -1392,6 +1406,20 @@ impl FontDb {
                 let weight = axis("wght").unwrap_or(face.weight).clamp(1.0, 1000.0).round() as u16;
                 let italic = face.italic || axis("ital").is_some_and(|v| v >= 0.5) || axis("slnt").is_some_and(|v| v != 0.0);
                 return Some(ResolvedFont { family: face.family.clone(), weight, italic, exact: true });
+            }
+        }
+        None
+    }
+
+    fn static_postscript(&mut self, ps: &str, candidates: &[String]) -> Option<ResolvedFont> {
+        for fam in candidates {
+            for face in self.faces(fam) {
+                let Some(name) = face.postscript_name else { continue };
+                let resolved = ResolvedFont { family: face.family, weight: face.weight.round() as u16, italic: face.italic, exact: true };
+                self.ps_cache.insert(name.clone(), Some(resolved.clone()));
+                if name == ps {
+                    return Some(resolved);
+                }
             }
         }
         None

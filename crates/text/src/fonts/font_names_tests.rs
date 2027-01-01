@@ -2,6 +2,34 @@
 use super::*;
 use photocraft_doc::text::CharStyle;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn exact_psd_font_leaves_unrelated_installed_files_waiting() {
+    use craft_font_catalog::{FontEnv, Os};
+    let dir = std::env::temp_dir().join(format!("photocraft-ps-lookup-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let families = [("Lazy Print", "LazyPrint-Regular"), ("Unrelated Font", "VendorAlias-Regular")];
+    for (family, ps) in families {
+        let folder = dir.join(family);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("Regular.ttf"), static_font(&JETBRAINS_MONO_REGULAR, family, family, "Regular", ps)).unwrap();
+    }
+    let catalog = Catalog::new(FontEnv { os: Os::None, font_store: Some(dir.clone()), ..FontEnv::default() }).with_font_service(false);
+    let mut db = FontDb::new();
+    db.load_installed(&catalog);
+    let waiting = db.waiting.lists("Lazy Print") && db.waiting.lists("Unrelated Font");
+    let first = db.resolve_postscript("LazyPrint-Regular");
+    let deferred = db.waiting.lists("Unrelated Font");
+    // An unrelated PostScript prefix must still get the complete search.
+    let other = db.resolve_postscript("VendorAlias-Regular");
+    drop((db, catalog));
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(waiting);
+    assert!(first.exact && first.family == "Lazy Print");
+    assert!(deferred, "an exact match needlessly registered the unrelated file");
+    assert!(other.exact && other.family == "Unrelated Font");
+}
+
 fn numeric_font(source: &[u8], style: &str, ps: &str) -> Vec<u8> {
     static_font(source, &format!("Numeric Test {style}"), "Numeric Test", style, ps)
 }

@@ -85,6 +85,16 @@ impl WaitingFonts {
         self.groups.iter_mut().flat_map(std::mem::take).collect()
     }
 
+    /// The groups that could supply a family in the first pass of a PostScript lookup.
+    /// Include legacy and localized names, keeping the same group order as `take_all`.
+    pub(super) fn take_matching(&mut self, matches: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+        let mut groups: Vec<_> = self.by_name.iter().filter_map(|(name, &group)| (self.waits(group) && matches(name)).then_some(group)).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        self.left -= groups.len();
+        groups.into_iter().flat_map(|i| std::mem::take(&mut self.groups[i])).collect()
+    }
+
     /// The files to register before looking up family `name`; none once they were taken.
     pub(super) fn take(&mut self, name: &str) -> Vec<PathBuf> {
         if self.is_empty() {
