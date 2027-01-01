@@ -220,12 +220,27 @@ fn a_drop_outside_the_canvas_or_on_an_unmeasured_target_changes_nothing() {
     // A pixel layer in a group with Lock All: the new fill layer would go into the locked group.
     let inner = corner(&mut s);
     s.execute("layer.groupLayers", json!({})).unwrap();
-    assert_ne!(active(&s), inner, "the group is active");
+    let group = active(&s);
+    assert_ne!(group, inner, "the group is active");
     s.execute("layer.lockLayers", json!({"all": true})).unwrap();
     let doc = &s.active().unwrap().doc;
     assert!(doc.effective_locks(inner).all && !doc.layer(inner).unwrap().locks.all, "locked by its group alone");
     s.execute("layer.select", json!({"layer": background.0})).unwrap();
     unchanged(&mut s, json!({"swatch": "Blue", "layer": inner.0}));
+    // A group with Lock Image Pixels only, and a pixel layer with only its own Lock Position.
+    s.execute("layer.select", json!({"layer": group.0})).unwrap();
+    s.execute("layer.lockLayers", json!({"all": false})).unwrap();
+    s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+    s.execute("layer.select", json!({"layer": background.0})).unwrap();
+    unchanged(&mut s, json!({"swatch": "Blue", "layer": inner.0}));
+    let own = corner(&mut s);
+    s.execute("layer.lockLayers", json!({"position": true})).unwrap();
+    s.execute("layer.select", json!({"layer": background.0})).unwrap();
+    unchanged(&mut s, json!({"swatch": "Blue", "layer": own.0}));
+    // No layer active and none named.
+    s.execute("select.deselectLayers", json!({})).unwrap();
+    let reply = s.execute("swatches.apply", json!({"swatch": "Blue"})).unwrap();
+    assert!(reply["layer"].is_null() && reply["reason"].is_string(), "{reply}");
 }
 
 /// A drop leaves a floating selection floating: a drop with a selection changes nothing.
@@ -253,10 +268,17 @@ fn a_layer_by_name_or_the_active_layer_takes_the_drop() {
     s.execute("layer.select", json!({"layer": pixels.0})).unwrap();
     let fill = drop_red(&mut s, json!({}), "New Color Fill Layer");
     assert!(layer(&s, fill).clipped, "above the active pixel layer, clipped to it");
-    // Multichannel's every-ink target stands for the composite.
-    let view = &mut s.active_mut().unwrap().channel_view;
-    (view.target, view.all_inks) = (crate::channel_cmds::ChannelTarget::Alpha(0), true);
-    assert_eq!(drop_red(&mut s, json!({"layer": shape.0}), "Set Shape Layer Fill"), shape);
+}
+
+/// In Multichannel the composite becomes the target of every ink; a drop there is not a channel drop.
+#[test]
+fn a_drop_in_multichannel_colours_the_layer() {
+    let mut s = session();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    assert!(s.active().unwrap().channel_view.all_inks, "every ink is targeted");
+    let background = active(&s);
+    let reply = s.execute("swatches.apply", json!({"swatch": "RGB Red", "layer": background.0})).unwrap();
+    assert!(reply["layer"].is_u64(), "{reply}");
 }
 
 #[test]
