@@ -263,6 +263,28 @@ fn documents_outside_the_specification_keep_the_remembered_choice() {
     others(&mut app, "dot-gain-20-compat", "opens on the profile picked on a measured document");
 }
 
+/// An sRGB tag with another creation date has the description and colours of the entry the dialog opens on, but other
+/// bytes: OK at once keeps the whole tag, not the listed profile's bytes, and adds one History state.
+#[test]
+fn ok_at_once_keeps_a_tag_with_the_same_colours_and_other_header_bytes() {
+    for working_is_srgb in [true, false] {
+        let mut app = app_with(None);
+        if !working_is_srgb {
+            app.run("edit.colorSettings", json!({"workingRgb": "display-p3"})).unwrap();
+        }
+        let srgb = app.session.color().resolve("srgb", None, None).unwrap().to_bytes();
+        let mut other = srgb.to_vec();
+        // The header's creation date (bytes 24 to 35): not part of the colours.
+        other[24..36].copy_from_slice(&[0x07, 0xd0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0]);
+        assert_ne!(other.as_slice(), srgb.as_slice());
+        std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).icc_profile = Some(std::sync::Arc::new(other.clone()));
+        let (id, shown) = opens_on(&mut app);
+        assert!(!matches!(shown.as_str(), "none" | "embedded"), "opens on a matching entry: {shown}");
+        confirm(&mut app, id);
+        assert_eq!(tag(&app).as_deref(), Some(&other), "working is sRGB: {working_is_srgb}: the complete tag is kept");
+    }
+}
+
 /// An embedded profile that shares its description with the working space but has other colours is
 /// not the working space: it opens on the document's own entry, so OK keeps its colours.
 #[test]

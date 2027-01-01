@@ -1159,6 +1159,31 @@ fn assign_profile_entry_is(app: &PhotocraftApp, doc: &Document, id: &str, tagged
         .is_ok_and(|p| p.color_space == photocraft_engine::color_cmds::mode_space(doc.mode) && p.description == tagged.description && p.same_colors(tagged))
 }
 
+/// OK in Assign Profile with the entry the dialog opened on still chosen, on a document that is tagged, keeps the tag
+/// byte for byte: the entry is shown as the document's profile, but a listed or working profile of the same
+/// description and colours can have other ICC bytes (another creation date, say), and assigning it would replace the
+/// tag's header data. So `embedded` is sent then. A changed choice, an untagged document, another document or a tag
+/// that changed since opening (which OK refuses anyway) keep the chosen entry.
+fn keep_assign_profile_tag(app: &PhotocraftApp, command: &str, captured: &Value, mut params: Value) -> Value {
+    if command != "edit.assignProfile" {
+        return params;
+    }
+    let opened_on = captured.get(ASSIGN_PROFILE_OPENED_ON).and_then(Value::as_str);
+    let same_document = app.session.active().is_some_and(|st| {
+        captured.get(ASSIGN_PROFILE_DOCUMENT).and_then(Value::as_u64) == Some(st.doc.id.0)
+            && captured.get(ASSIGN_PROFILE_TAG).and_then(Value::as_u64) == Some(assign_profile_tag(&st.doc))
+            && st.doc.icc_profile.is_some()
+    });
+    if same_document
+        && let Some(opened_on) = opened_on.filter(|id| !matches!(*id, "none" | "embedded"))
+        && params.get("profile").and_then(Value::as_str) == Some(opened_on)
+        && let Some(object) = params.as_object_mut()
+    {
+        object.insert("profile".into(), json!("embedded"));
+    }
+    params
+}
+
 /// The chosen source must be an open document, and an explicit source layer must be in it: a closed or invalid source
 /// or a missing layer refuses OK instead of falling back to another document or to Merged.
 fn validate_match_color_source_layer(app: &PhotocraftApp, command: &str, fields: &Map<String, Value>) -> Result<(), String> {
@@ -1555,6 +1580,7 @@ fn finish(
     result: &ParamResult,
     token: Option<u64>,
 ) -> Result<Value, String> {
+    let params = keep_assign_profile_tag(app, command, captured, params);
     let (cmd, params) = match crate::smart_ui::confirm_command(app, captured, command.to_owned(), params) {
         Ok(edit) => edit,
         Err(error) => {
