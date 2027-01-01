@@ -166,6 +166,18 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         object.remove("center");
     }
     let Some(doc) = before.doc.as_deref() else { return params };
+    // 对话框预填的下一编号只属于本次运行，录制动作时让回放重新计算名称。
+    if s.recording.target.is_some()
+        && matches!(id, "layer.new.artboard" | "layer.new.artboardFromLayers")
+        && let Some(name) = params.get("name").and_then(Value::as_str)
+    {
+        let suggested = crate::artboard_cmds::new_artboard_dialog_defaults(doc).0;
+        if name == suggested
+            && let Some(object) = params.as_object_mut()
+        {
+            object.remove("name");
+        }
+    }
     // The tab menu always names the document by its position; on the active document the step follows whichever is
     // active at replay (#27779).
     if id == crate::file_cmds::SET_CONTENT_CREDENTIALS

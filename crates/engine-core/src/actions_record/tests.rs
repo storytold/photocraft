@@ -115,6 +115,36 @@ fn another_layer_is_named() {
 }
 
 #[test]
+fn a_recorded_default_artboard_name_is_generated_again_on_each_playback() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Boards"})).unwrap();
+    s.execute("layer.new.artboard", json!({"name": "Artboard 1", "rect": [0, 0, 16, 16]})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    let action = s.execute("actions.get", json!({"action": "Boards"})).unwrap();
+    assert!(action["steps"][0][1].get("name").is_none(), "the suggested name is not part of the recorded step: {action}");
+
+    s.execute("history.undo", json!({})).unwrap();
+    s.execute("actions.play", json!({"action": "Boards"})).unwrap();
+    s.execute("actions.play", json!({"action": "Boards"})).unwrap();
+
+    let names: Vec<_> = s.active().unwrap().doc.artboards().into_iter().map(|(_, name, _)| name.to_owned()).collect();
+    assert!(names.contains(&"Artboard 1".to_owned()), "first playback keeps the generated name: {names:?}");
+    assert!(names.contains(&"Artboard 2".to_owned()), "second playback gets the next name: {names:?}");
+}
+
+#[test]
+fn a_recorded_explicit_artboard_name_is_kept() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Named board"})).unwrap();
+    s.execute("layer.new.artboard", json!({"name": "Cover", "rect": [0, 0, 16, 16]})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    let action = s.execute("actions.get", json!({"action": "Named board"})).unwrap();
+    assert_eq!(action["steps"][0][1]["name"], "Cover", "an explicitly entered name remains recorded");
+}
+
+#[test]
 fn selecting_a_layer_is_always_by_name() {
     let mut s = session();
     let shade = new_layer(&mut s, "Shade");
