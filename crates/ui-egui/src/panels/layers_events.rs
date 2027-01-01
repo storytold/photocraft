@@ -446,15 +446,17 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
         }
         LayersEvent::Menu { target, command, .. } => menu_pick(app, ctx, &target, &command, actions),
         // A swatch dropped on a shape layer's row colours that layer (#32157).
-        LayersEvent::HostDrop { payload, target, position, copy, .. } => {
-            let drop = host_drop(&doc, &view, &payload, target, position, copy);
-            if drop.is_some() {
-                super::swatches_ui::clear_refusal(app);
-            }
-            actions.extend(drop);
-        }
+        LayersEvent::HostDrop { payload, target, position, copy, .. } => take_host_drop(app, host_drop(&doc, &view, &payload, target, position, copy), actions),
         _ => {}
     }
+}
+
+/// A host drop that runs a command takes an earlier swatch refusal out of the status bar.
+fn take_host_drop(app: &mut PhotocraftApp, drop: Option<Action>, actions: &mut Vec<Action>) {
+    if drop.is_some() {
+        super::swatches_ui::clear_refusal(app);
+    }
+    actions.extend(drop);
 }
 
 /// The command a payload from outside the list runs, dropped `position` of the row of `target`.
