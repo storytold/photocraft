@@ -294,6 +294,7 @@ pub(crate) mod params {
         crate::actions::playback::FAMILY,
         crate::actions::menu_item::FAMILY,
         crate::smart_svg_ui::family(),
+        crate::svg_open_ui::family(),
         ParamFamily { check: Some(crate::workspace_ui::check_param), ..ParamFamily::new(crate::workspace_ui::owns_param, crate::workspace_ui::run_param) },
         ParamFamily {
             check: Some(filter_dialog::check),
@@ -830,6 +831,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     convert_profile_adjustment_alert::answer,
     convert_layers_filters_prompt::answer,
     convert_smart_filters_info::answer,
+    create_layer_warning::answer,
     flatten_hidden_alert::answer,
     merge_spot_prompt::answer,
     purge_prompt::answer,
@@ -912,6 +914,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     shape_dialog::take,
     guide_layout_ui::take,
     new_guide_ui::take,
+    svg_open_ui::pump,
     export_dialog::take,
     file_ui::take,
     format_prompts::take,
@@ -996,7 +999,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     find_replace_ui::show(app, ui.ctx());
     match_font_ui::show(app, ui.ctx());
     image_processor_ui::feed_source_availability(app, ui.ctx());
-    history_copy::run_host(app, ui);
+    new_doc_ui::with_unit_names(app, ui, history_copy::run_host);
     take_results(app, &ui.ctx().clone());
 }
 
@@ -1281,6 +1284,7 @@ mod calculations_layout_tests;
 mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
+pub(crate) mod create_layer_warning;
 #[cfg(test)]
 mod extrude_radio_buttons_tests;
 #[cfg(test)]
@@ -1525,6 +1529,7 @@ pub mod snapshot_dialog;
 pub(crate) mod solid_fill_ui;
 pub mod stack_dialog;
 pub mod stroke_ui;
+pub mod svg_open_ui;
 pub(crate) mod system_color_picker;
 pub mod targa_options_ui;
 #[cfg(test)]

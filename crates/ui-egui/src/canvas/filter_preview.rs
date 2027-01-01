@@ -178,7 +178,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     } else {
         k
     };
-    let params = with_round_corner_layers(app, idx, &cmd, params);
+    let mut params = with_round_corner_layers(app, idx, &cmd, params);
+    photocraft_engine::filters_ext::supply_tiles_ink_colours(&app.session, &cmd, &mut params);
     // While every ink is targeted the view's target names the first alone, but these filters run on all of them, or on
     // a layer with pixels (#27246). The one ink of a document without another channel is that target.
     let only_ink = st.doc.is_multichannel_inks_only() && !photocraft_engine::channel_cmds::uses_multichannel_shortcuts(&st.doc);

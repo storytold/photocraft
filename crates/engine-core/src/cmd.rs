@@ -50,6 +50,8 @@ pub mod brush_preset_cmds;
 pub mod channel_cmds;
 #[cfg(test)]
 mod channel_mixer_refusals_tests;
+#[cfg(test)]
+mod clip_refused_tests;
 pub mod color_cmds;
 #[cfg(test)]
 mod color_lookup_refusals_tests;
@@ -354,6 +356,9 @@ mod parse_hex_tests {
 
 #[cfg(test)]
 mod color_balance_identity_tests;
+
+#[cfg(test)]
+mod fill_path_locked_transparency_tests;
 
 #[cfg(test)]
 mod fill_path_preserve_tests;

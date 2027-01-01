@@ -69,6 +69,9 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     }
     if pointer.press.is_some() {
         app.ui.direct_selection.press_at = pointer.press;
+        // The Curvature overlay takes a press only on an anchor, which it selects, or on a segment.
+        let on_anchor = tool == Tool::CurvaturePen && mods == Mods::NONE && output.select.as_ref().is_some_and(|selection| selection.anchors.len() == 1);
+        app.ui.direct_selection.pressed_anchor = on_anchor.then_some(output.edit.response.id);
         // The press selects what it lands on, unless that is selected already: then the part under it names the path.
         let hit = output.select.as_ref().and_then(|s| s.path).or_else(|| output.hover.as_ref().map(|h| h.path()));
         app.ui.direct_selection.pressed = hit.filter(|_| !output.pressed_empty).and_then(|key| known(key, refs));
@@ -83,6 +86,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
                 app.ui.direct_selection.editing = Owner::current(app);
                 app.ui.direct_selection.editing_mods = mods;
                 app.ui.direct_selection.editing_overlay = Some(output.edit.response.id);
+                app.ui.direct_selection.pressed_anchor = None;
             }
             // A gesture runs only on the document, revision and target it began on, with the modifiers it began with.
             EditEvent::Commit { .. } => {
@@ -91,7 +95,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
                 dragged = true;
                 named_mods = std::mem::take(&mut app.ui.direct_selection.editing_mods);
             }
-            EditEvent::Cancel { .. } => app.ui.direct_selection.editing = None,
+            EditEvent::Cancel { .. } => {
+                app.ui.direct_selection.editing = None;
+                app.ui.direct_selection.pressed_anchor = None;
+            }
             EditEvent::Set { .. } => {
                 commit = true;
                 // An arrow-key nudge: the clock its run of nudges is measured by (`nudge`).
@@ -114,6 +121,9 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
         let ds = std::mem::take(&mut app.ui.direct_selection);
         app.ui.direct_selection =
             DirectSelection { editing: ds.editing, editing_mods: ds.editing_mods, editing_overlay: ds.editing_overlay, press_at: ds.press_at, ..before };
+    }
+    if pointer.released && app.ui.direct_selection.pressed_anchor.take_if(|overlay| *overlay == output.edit.response.id).is_some() && output.change.is_none() {
+        curvature_click(app, refs);
     }
     if let Some(delete) = &output.delete
         && let Some(r) = known(delete.path, refs)
@@ -214,6 +224,10 @@ fn activate_clicked(app: &mut PhotocraftApp, at: Point, off_paths: bool) {
 pub(crate) fn not_shown(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
     if app.ui.direct_selection.editing.as_ref().is_none_or(|owner| owner.document == doc) {
         app.ui.direct_selection.editing = None;
+    }
+    // Nor does a press on an anchor get its release once the active document shows no overlay.
+    if app.session.active().is_some_and(|st| st.doc.id == doc) {
+        app.ui.direct_selection.pressed_anchor = None;
     }
 }
 
@@ -567,6 +581,19 @@ fn ids(anchors: &[KnotRef]) -> Vec<[usize; 2]> {
     anchors.iter().map(|k| [k.subpath, k.knot]).collect()
 }
 
+/// The Curvature Pen's click on an anchor of the Work Path or a saved path: the reference records it as "Drag Anchor
+/// Point" though nothing moved (#12752). It goes in without `curvature`, so the curve is not solved again under a
+/// click. A layer's path was not measured and an edit would end a live shape: nothing is recorded there.
+fn curvature_click(app: &mut PhotocraftApp, refs: &[PathRef]) {
+    let ds = &app.ui.direct_selection;
+    let Some(r) = ds.target.filter(|r| refs.contains(r) && matches!(r, PathRef::Work | PathRef::Saved(_))) else { return };
+    if ds.anchors.len() != 1 {
+        return;
+    }
+    let params = json!({"anchors": ds.anchors, "move": [0.0, 0.0], "stepName": "Drag Anchor Point"});
+    command(app, r, "path.moveAnchors", params);
+}
+
 /// Did a drag move at all? A click moves nothing and commits nothing.
 fn moved(x: f64, y: f64) -> bool {
     x != 0.0 || y != 0.0
@@ -619,7 +646,7 @@ struct Release {
 
 /// Runs the command a finished edit stands for. `dragged` is whether a pointer gesture made it:
 /// an arrow-key nudge (`Set`) keeps the command's own step name, or is Direct Selection's
-/// "Nudge Path" (`nudge`), and takes no ⇧ handle lock. With ⇧ held at the gesture's end
+/// and Add Anchor Point's "Nudge Path" (`nudge`), and takes no ⇧ handle lock. With ⇧ held at the gesture's end
 /// (`release`) the Convert Point tool's drags take its handle lock (#12739); every other edit is
 /// committed as it came. On a position-locked shape the Convert Point tool's edits run no command (#33383).
 fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], tool: Tool, mods: Mods, dragged: bool, release: Release) {
@@ -667,7 +694,7 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
                 // One anchor is "Drag Anchor Point" in History, two or more the command's
                 // default "Drag Anchor Points", as in Photoshop (#13205).
                 params["stepName"] = json!("Drag Anchor Point");
-            } else if !dragged && tool == Tool::DirectSelection {
+            } else if !dragged && matches!(tool, Tool::DirectSelection | Tool::AddAnchorPoint) {
                 nudge(app, r, tool, anchors, params);
                 return;
             }
@@ -689,7 +716,12 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             }
         }
         PathEdit::MoveCurvature { anchors, by, .. } if moved(by.x, by.y) => {
-            command(app, r, "path.moveAnchors", json!({"anchors": ids(anchors), "move": [by.x, by.y], "curvature": true}));
+            let mut params = json!({"anchors": ids(anchors), "move": [by.x, by.y], "curvature": true});
+            // An arrow-key nudge was not measured and keeps the command's own name (#12752).
+            if dragged {
+                params["stepName"] = json!("Drag Anchor Point");
+            }
+            command(app, r, "path.moveAnchors", params);
         }
         PathEdit::MoveHandle { knot, side, to, alone, .. } => {
             // The Convert Point tool's own drags and its ⌥ forms (Direct Selection ⌥, the Pen's ⌥ on a finished path), which move
@@ -876,7 +908,7 @@ fn command_ask_selecting(app: &mut PhotocraftApp, r: PathRef, tool: Tool, id: &'
     command(app, r, id, params)
 }
 
-/// Direct Selection's arrow-key nudge of `anchors` (#13204): a "Nudge Path" step, and a run of
+/// Direct Selection's and Add Anchor Point's arrow-key nudge of `anchors` (#13204): a "Nudge Path" step, and a run of
 /// nudges of the same anchors is that one step, as the Move tool's nudges are (`nudge_bundle`).
 /// A pause, another anchor selection or any other edit in between starts a new step.
 fn nudge(app: &mut PhotocraftApp, r: PathRef, tool: Tool, anchors: &[KnotRef], mut params: Value) {

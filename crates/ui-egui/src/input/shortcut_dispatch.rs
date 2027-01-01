@@ -1597,7 +1597,7 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     {
         return;
     }
-    // The Lock Layers dialog's key follows the Layer menu's item, which knows the Background, an open transform and the
+    // The Lock Layers dialog's key follows the Layer menu's item, which knows an open transform and the
     // other states the panel's own row does not (#28590).
     if f.source == FireSource::Key && is_lock_layers_dialog(&f.command) {
         let item = CommandRef::new(crate::layers_panel_ui::LOCK_LAYERS);
@@ -1722,6 +1722,17 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     let id = clip_key_command(app, command);
     // A key that runs another command (Delete, the clip keys) runs it without the fired command's parameters.
     let mut command = if id == f.command.id { f.command.clone() } else { CommandRef::new(id) };
+    if f.source == FireSource::Key
+        && command.id == crate::layers_panel_ui::LOCK_LAYERS
+        && crate::layers_panel_ui::background_selected_alone(app)
+        && crate::menus::can_run(app, &command.id)
+    {
+        let why = tl!("Lock Layers is not available from this shortcut on the Background.");
+        app.ui.status = why.to_owned();
+        app.ui.status_error = true;
+        record(ctx, &command.id, Outcome::Disabled(why.to_owned()));
+        return;
+    }
     // Only when the Quick Mask row was the active one: later deletions keep the eyes as they are.
     if quick_mask && app.session.active().is_some_and(|st| st.channel_view.quick_mask_targeted(&st.doc)) {
         command.params = json!({ "targetColors": true });
@@ -1742,7 +1753,7 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         crate::fill_ui::opened_by_delete_key(ctx, || dispatch_as(app, ctx, &command, f.alt_variant));
         return;
     }
-    dispatch_as(app, ctx, &command, f.alt_variant);
+    dispatch_fired(app, ctx, &command, f.alt_variant, f.source == FireSource::Key);
 }
 
 /// Whether `f` is ⌥⌘V while it is Paste Text Attributes. The filter's menu row still opens the filter.
@@ -1834,6 +1845,10 @@ const NOTHING_TO_SAVE: &str = "the document has no unsaved changes";
 /// [`dispatch`] of a fired command, its parameters included (an Appearance or Language row's choice); with `last`, an
 /// adjustment dialog opens at its last confirmed settings and New Layer makes the layer without its dialog.
 fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool) {
+    dispatch_fired(app, ctx, command, last, false);
+}
+
+fn dispatch_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool, from_key: bool) {
     let id = command.id.as_str();
     let action =
         id.starts_with(crate::actions::SHORTCUT_PREFIX).then(|| photocraft_engine::actions_cmds::play_shortcut_row(app.session.actions().list.actions(), id));
@@ -1899,6 +1914,9 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
                     Ok(v)
                 }
             })
+        } else if from_key && id == crate::layers_panel_ui::LOCK_LAYERS {
+            let params = if command.params.is_null() { json!({}) } else { command.params.clone() };
+            crate::menus::invoke::invoke_lock_shortcut(app, ctx, params)
         } else if last && id == crate::new_layer_ui::COMMAND {
             // The plain shortcut asks with the New Layer dialog first, like the menu item; ⌥ makes the layer at once
             // (#4794).
