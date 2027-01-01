@@ -152,9 +152,10 @@ fn smart_sharpen_params(f: &Descriptor) -> Option<J> {
 
 // ---------- Oil Paint ----------
 //
-// Measured in Photoshop (#31315): Oil Paint (filterID 875): oilPaint { lightingOn bool, stylization doub,
-// cleanliness doub, brushScale doub, microBrush doub, LghD long (the light direction), specularity doub },
-// the keys the recorded step has. Every setting is read; a missing one (what it means in a PSD is not
+// Oil Paint (filterID 875): oilPaint { lightingOn bool, stylization doub, cleanliness doub, brushScale doub,
+// microBrush doub, LghD long (the light direction), specularity doub }. The keys and their types are those of the
+// step recorded in an .atn file (#31315); the filter id and this layout have not been checked against a PSD that the
+// reference application saved. Every setting is read; a missing one (what it means in a PSD is not
 // measured), another type or a value outside the dialog's range keeps the entry verbatim.
 
 pub(super) const OIL_PAINT: &str = "oilPaint";

@@ -1,4 +1,5 @@
-//! Oil Paint in PSD smart filters, in the form measured in #31315.
+//! Oil Paint in PSD smart filters, with the keys of the recorded step in #31315. Not checked against a PSD saved by the
+//! reference application.
 use super::*;
 use photocraft_doc::{Document, Layer, LayerContent, SmartSource};
 use photocraft_geom::Size;
