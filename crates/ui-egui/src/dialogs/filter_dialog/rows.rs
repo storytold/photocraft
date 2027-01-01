@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use craft::behavior::{CursorBadge, EditEvent, IconId, Mixed};
 use craft::cms::ColorSpace;
 use craft::cms::lutfile::write_cube;
-use craft::color_ui::ui::{LutChoice, LutPicker, LutPickerOutput};
+use craft::color_ui::ui::{LutChoice, LutPicker, LutPickerOutput, SampleSource};
 use craft::imaging::ui::color_range::{ColorSamples, SampleSign, SampleTool};
 use craft::keymap::Mods;
 use craft::theme::Srgba;
@@ -1075,10 +1075,15 @@ pub(crate) fn replace_color_sample(app: &mut PhotocraftApp, id: DialogId, at: [f
     }
     // The plain eyedropper also changes the foreground, independently of OK or Cancel.
     // The first Add sets the dialog swatch too, but never changes the foreground.
-    if effective == SampleTool::Sample
-        && let Err(err) = app.run("tools.setColors", json!({"foreground": rgb}))
-    {
-        crate::notices::error(app, err);
+    if effective == SampleTool::Sample {
+        let mut params = json!({"foreground": rgb});
+        // A CMYK document's own inks, as the Eyedropper tool picks them (#36106).
+        if let Some((_, inks)) = crate::canvas::sampling::native_color(app, at, app.ui.tool_options.eyedropper.size, SampleSource::All) {
+            params["foregroundCmyk"] = json!(inks);
+        }
+        if let Err(err) = app.run("tools.setColors", params) {
+            crate::notices::error(app, err);
+        }
     }
     true
 }

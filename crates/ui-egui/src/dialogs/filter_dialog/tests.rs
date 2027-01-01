@@ -2400,6 +2400,22 @@ fn replace_color_only_a_plain_sample_changes_the_foreground_even_after_cancel() 
     assert_eq!(history(&app), before);
 }
 
+/// #36106: in a CMYK document the sample keeps the inks of the pixel, so pure K black does not become a rich black.
+#[test]
+fn replace_color_sample_in_a_cmyk_document_keeps_the_inks() {
+    let pure_k = [0.0, 0.0, 0.0, 1.0];
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 16, "height": 16, "mode": "cmyk", "background": "white"})).unwrap();
+    app.run("tools.setColors", json!({"foreground": "#000000", "foregroundCmyk": pure_k})).unwrap();
+    app.run("edit.fill", json!({"contents": "foreground"})).unwrap();
+    app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
+    let id = open(&mut app, REPLACE_COLOR).unwrap();
+    passes(&mut app, 2);
+    assert!(color_eyedropper_sample(&mut app, 4.0, 4.0, egui::Modifiers::NONE));
+    cancel(&mut app, id);
+    assert_eq!(app.session.tools.picked_role_cmyk(0), Some(pure_k));
+}
+
 /// #4143: Replace Color shows the From colour (defaulting to the foreground) and its canvas
 /// eyedropper samples the merged image into the dialog.
 #[test]
