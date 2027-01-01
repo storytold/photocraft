@@ -62,13 +62,10 @@ fn has_slices(s: &Session) -> std::result::Result<(), String> {
     if s.active().is_some_and(|d| !d.doc.slices.is_empty()) { Ok(()) } else { Err("the document has no user or layer-based slices".into()) }
 }
 
-/// New Layer Based Slice stays available to explain the lock. Refuse execution before a floating
-/// selection could drop and add a History step (#30831).
-pub(crate) fn check_layer_slice_lock(s: &Session, id: &str) -> Result<()> {
-    if id == "layer.newLayerBasedSlice" {
-        unlocked(s).map_err(|why| EngineError::Disabled(id.into(), why))?;
-    }
-    Ok(())
+/// The lock refusal for New Layer Based Slice in automation listings and command execution.
+/// The menu stays available on eligible layers so it can explain how to unlock slices (#30831).
+pub(crate) fn layer_slice_lock_reason(s: &Session, id: &str) -> Option<&'static str> {
+    (id == "layer.newLayerBasedSlice" && s.slices_locked()).then_some(SLICES_LOCKED)
 }
 
 fn has_layer_for_slice(s: &Session) -> std::result::Result<(), String> {

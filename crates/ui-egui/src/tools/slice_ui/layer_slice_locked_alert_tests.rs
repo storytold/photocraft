@@ -54,3 +54,29 @@ fn locked_slice_creation_stays_available_and_refuses_before_dropping_a_selection
     app.run("view.lockSlices", json!({"on": false})).unwrap();
     assert_eq!(call(&mut app, "ui.menu.invoke", json!({"id": NEW}))["ok"], true);
 }
+
+#[test]
+fn desktop_command_list_reports_the_slice_lock() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
+    let listed_slice = |app: &mut PhotocraftApp| {
+        let reply = call(app, "engine.commands", json!({"filter": NEW}));
+        reply["result"].as_array().unwrap().iter().find(|row| row["id"] == NEW).unwrap().clone()
+    };
+    app.run("view.lockSlices", json!({"on": true})).unwrap();
+    let row = listed_slice(&mut app);
+    assert_eq!(row["enabled"], false, "{row}");
+    assert!(row["disabledReason"].as_str().unwrap().contains("Background"), "{row}");
+
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+    assert!(crate::menus::is_enabled(&app, NEW));
+    let row = listed_slice(&mut app);
+    assert_eq!(row["enabled"], false, "{row}");
+    assert_eq!(row["disabledReason"], photocraft_engine::slice_cmds::SLICES_LOCKED, "{row}");
+
+    app.run("view.lockSlices", json!({"on": false})).unwrap();
+    let row = listed_slice(&mut app);
+    assert_eq!(row["enabled"], true, "{row}");
+    assert_eq!(row["disabledReason"], Value::Null, "{row}");
+}

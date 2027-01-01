@@ -154,7 +154,10 @@ impl Session {
         if let Some(why) = crate::video_cmds::paint_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
-        crate::slice_cmds::check_layer_slice_lock(self, id)?;
+        // Refuse a locked slice edit before dropping a floating selection and adding a History step.
+        if let Some(why) = crate::slice_cmds::layer_slice_lock_reason(self, id) {
+            return Err(EngineError::Disabled(id.into(), why.into()));
+        }
         // Tree on a smart object likewise, so a refused call leaves a floating selection floating (#32299).
         if id == "filter.render.tree" {
             crate::render_cmds::smart_object_refusal(self, &run_params)?;
@@ -326,7 +329,7 @@ impl Session {
         filter_mode_refusal(self, id, params).is_some()
     }
 
-    /// Is the command currently runnable? (drives menu enablement)
+    /// Is the command currently available in the menu? Some commands explain a refusal when invoked.
     pub fn is_enabled(&self, id: &str) -> bool {
         self.is_enabled_with(id, &Value::Null)
     }
@@ -338,8 +341,8 @@ impl Session {
         commands::find(id).is_some_and(|spec| self.spec_disabled_reason(spec, id, params).is_none())
     }
 
-    /// Why the command can't run now (None = it can): a hidden target layer (#10476, #27088), its own
-    /// precondition, or a background job running on the active document.
+    /// Why the command is unavailable in the menu, if it is. This includes a hidden target layer
+    /// (#10476, #27088), a failed precondition, or a background job on the active document.
     pub fn disabled_reason(&self, id: &str) -> Option<String> {
         self.disabled_reason_with(id, &Value::Null)
     }
