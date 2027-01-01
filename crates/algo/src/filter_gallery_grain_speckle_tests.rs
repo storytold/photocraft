@@ -1,4 +1,4 @@
-//! Grain Speckle (`filter.gallery.grain`, `grainType = "speckle"`): contrast boost, flat-area cleanliness, max-channel edge lines, and tile independence (#28846).
+//! Grain Speckle (`filter.gallery.grain`, `grainType = "speckle"`): default contrast boost, clean gradients, visible max-channel edges, and tile independence (#28846).
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
@@ -49,7 +49,7 @@ fn build_test_surface(mode: ColorMode, alpha: bool) -> Surface {
                     [1.0; 3]
                 }
             } else {
-                [0.25; 3]
+                [(4 * x).min(255) as f32 / 255.0; 3]
             };
             let o = (y * SIDE + x) as usize * ch;
             if mode == ColorMode::Grayscale {
@@ -77,11 +77,13 @@ fn grain_speckle_tones_clean_flats_max_channel_edges_and_tile_independence() {
         [buf[o], buf[o + 1], buf[o + 2]]
     };
 
-    // Gray ramp at y=32 matches (2 * x - 2).clamp(0, 255) / 255.
-    for x in [0, 16, 32, 64, 96, 128, 129, 200, 255] {
-        let expected = ((2 * x - 2).clamp(0, 255)) as f32 / 255.0;
-        let got = px(&out, x, 32)[0];
-        assert!((got - expected).abs() < 0.02, "ramp x={x} expected {expected}, got {got}");
+    // Ramps stepping by one or four levels match the same tone curve without edge lines.
+    for (y, step) in [(32, 1), (224, 4)] {
+        for x in 0..SIDE {
+            let expected = (2 * (step * x).min(255) - 2).clamp(0, 255) as f32 / 255.0;
+            let got = px(&out, x, y)[0];
+            assert!((got - expected).abs() < 1.5 / 255.0, "ramp step={step}, x={x} expected {expected}, got {got}");
+        }
     }
 
     // Flat patches stay completely uniform (no scattered speckles or noise) and boost proportionally.
@@ -107,7 +109,10 @@ fn grain_speckle_tones_clean_flats_max_channel_edges_and_tile_independence() {
     // Blue (max 200) above White (max 255) draws a 2px dark line around y=127..128 (~max 70/255), clear by y=125 and y=130.
     let bw_127 = px(&out, 160, 127);
     let bw_128 = px(&out, 160, 128);
-    assert!(bw_127[2] < 0.40 && bw_128[0] < 0.40, "blue/white border must darken 2px line: {bw_127:?}, {bw_128:?}");
+    assert!(
+        (bw_127[2] - 70.0 / 255.0).abs() < 1.5 / 255.0 && (bw_128[0] - 70.0 / 255.0).abs() < 1.5 / 255.0,
+        "blue/white border must darken 2px line: {bw_127:?}, {bw_128:?}"
+    );
     assert!(px(&out, 160, 125)[2] > 0.95 && px(&out, 160, 130)[0] > 0.95, "blue/white line must stay 2px thin");
 
     // Gray 128 square (112..144, 144..176) next to White (x >= 144) has a black 2px line and bright interior.
@@ -130,6 +135,47 @@ fn grain_speckle_tones_clean_flats_max_channel_edges_and_tile_independence() {
     }
     let gray = build_test_surface(ColorMode::Grayscale, false);
     let gray_out = render(&gray, speckle_effect([0.0; 4], [1.0; 4]), 64);
-    assert!((gray_out[32 * SIDE as usize + 64] - 126.0 / 255.0).abs() < 0.02);
+    assert!((gray_out[32 * SIDE as usize + 64] - 126.0 / 255.0).abs() < 1.5 / 255.0);
     assert!(gray_out[160 * SIDE as usize + 143] < 0.05 && gray_out[160 * SIDE as usize + 144] < 0.05);
+}
+
+#[test]
+fn grain_speckle_ignores_hidden_and_clamps_highlight_edges() {
+    let bounds = Rect::new(0, 0, 6, 1);
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    let normal = [1.0, 0.25, 0.0, 1.0];
+    for hidden in [0.0, 1.0] {
+        s.write_region(
+            bounds,
+            [[hidden, hidden, hidden, 0.0], normal, normal, [1.5, 0.25, -0.5, 1.0], [f32::INFINITY, 0.25, f32::NEG_INFINITY, 1.0], normal].as_flattened(),
+        );
+        for intensity in [40.0, 0.0] {
+            let mut effect = speckle_effect([0.0; 4], [1.0; 4]);
+            effect.set("intensity", intensity);
+            let params = FilterParams::FilterGallery { effects: vec![effect] };
+            let out = apply_tiled(&s, &params, bounds, bounds, None, 16, Some(bounds)).read_region(bounds);
+            assert_eq!(out[3], 0.0);
+            for (x, p) in out.as_chunks::<4>().0.iter().enumerate().skip(1) {
+                assert!(p.iter().zip(normal).all(|(got, expected)| (got - expected).abs() < 1e-6), "hidden={hidden}, intensity={intensity}, x={x}: {p:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn grain_speckle_keeps_the_tone_boost_and_edge_at_non_default_settings() {
+    let bounds = Rect::new(0, 0, 32, 1);
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
+    let mut input = [1.0; 32];
+    input[16..].fill(200.0 / 255.0);
+    s.write_region(bounds, &input);
+    for (intensity, contrast) in [(20.0, 50.0), (40.0, 75.0)] {
+        let mut effect = speckle_effect([0.0; 4], [1.0; 4]);
+        effect.set("intensity", intensity);
+        effect.set("contrast", contrast);
+        let params = FilterParams::FilterGallery { effects: vec![effect] };
+        let out = apply_tiled(&s, &params, bounds, bounds, None, 16, Some(bounds)).read_region(bounds);
+        assert!(out[..15].iter().chain(&out[17..]).all(|&v| v > 0.99), "expected white flats at Intensity {intensity}, Contrast {contrast}");
+        assert!(out[15..17].iter().all(|&v| v < 0.8), "expected a dark edge at Intensity {intensity}, Contrast {contrast}");
+    }
 }

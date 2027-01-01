@@ -1768,18 +1768,21 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                     "vertical" => map(p, |v| v + (vnoise(x as f32, y as f32 / 25.0, 217) - 0.5) * it),
                     "speckle" => {
                         let src = speckle_src.as_deref().unwrap_or(&[]);
-                        let max_ch = |q: Px| q[0].max(q[1]).max(q[2]);
-                        let m = max_ch(p);
+                        let p = map(p, clamp01);
+                        let m = brightness(&p);
                         let (xi, yi) = (i % w, i / w);
                         let nb_diff = [(xi.saturating_sub(1), yi), ((xi + 1).min(w - 1), yi), (xi, yi.saturating_sub(1)), (xi, (yi + 1).min(h - 1))]
                             .into_iter()
-                            .map(|(nx, ny)| (max_ch(src[ny * w + nx]) - m).abs())
+                            .map(|(nx, ny)| ny * w + nx)
+                            .filter(|&j| hidden.get(j) != Some(&true))
+                            .map(|j| (clamp01(brightness(&src[j])) - m).abs())
                             .fold(0.0f32, f32::max);
-                        // Boosts max-channel tones by (2x - 2/255) at default Intensity 40 and
-                        // outlines 2px max-channel edges while preserving channel proportions.
+                        // Leave gradients of up to four levels per pixel clean. At Intensity 40 a
+                        // 55-level step (blue/white) still drops the brightest channel by 185 levels.
+                        let edge = (nb_diff - 4.0 / 255.0).max(0.0);
                         let strength = it / 0.4;
                         let boosted = clamp01(m * (1.0 + strength) - (2.0 / 255.0) * strength);
-                        let target = clamp01(boosted - 3.3636 * strength * nb_diff);
+                        let target = clamp01(boosted - (185.0 / 51.0) * strength * edge);
                         if m <= 0.0 { grey(target) } else { map(p, |v| v / m * target) }
                     }
                     _ => [p[0] + hc(0) * it, p[1] + hc(1) * it, p[2] + hc(2) * it],
