@@ -1,7 +1,7 @@
 //! #31294: Offset's Horizontal and Vertical fields accept at most twice the document's canvas size in each direction,
 //! round typed fractions with the same range alert, alert and restore on an emptied field, revert letters silently,
-//! clamp remembered values for smaller canvases, and title their alerts "Offset", while the `filter.other.offset`
-//! command keeps accepting values past those limits.
+//! clamp remembered menu values for smaller canvases, and title their alerts "Offset". Recorded action steps and
+//! smart filters keep their shifts until edited, and the `filter.other.offset` command accepts shifts past the limits.
 
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
@@ -101,6 +101,32 @@ fn limits_follow_twice_canvas_size_and_alert_titled_offset() {
 }
 
 #[test]
+fn offset_alerts_follow_the_normalized_filter_id() {
+    let mut h = harness(40, 20);
+    let spec = photocraft_engine::commands::find(COMMAND).unwrap();
+    // Use the spec opener to exercise a hosted filter-layer key without registering another command.
+    let key = format!("{}{}", photocraft_engine::filter_layer::NEW_PREFIX, COMMAND.strip_prefix("filter.").unwrap());
+    crate::filter_dialog::open_with_spec(h.state_mut(), &key, spec.label, spec.params, Map::new());
+    h.run_steps(4);
+
+    type_and_tab(&mut h, "Horizontal", "99999");
+    assert_eq!(messages(&h), ["An integer between -80 and 80 is required. Closest value inserted."]);
+    h.get_by_role_and_label(Role::AlertDialog, "Offset");
+    dismiss_alert(&mut h);
+
+    h.get_by_role_and_label(Role::SpinButton, "Vertical").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.run_steps(1);
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+
+    assert_eq!(messages(&h), ["Invalid numeric entry. An integer between -40 and 40 is required. Previous value inserted."]);
+    h.get_by_role_and_label(Role::AlertDialog, "Offset");
+}
+
+#[test]
 fn typed_fraction_rounds_with_same_offset_range_alert() {
     let mut h = harness(40, 20);
     let id = open_offset(&mut h, false);
@@ -189,6 +215,75 @@ fn remembered_values_past_smaller_canvas_open_clamped() {
     assert_eq!(fields.int("vertical"), Some(-40));
     assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Horizontal").accesskit_node().numeric_value(), Some(80.0));
     assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Vertical").accesskit_node().numeric_value(), Some(-40.0));
+}
+
+#[test]
+fn recorded_editor_confirms_the_steps_shifts_on_a_smaller_canvas() {
+    let mut h = harness(40, 20);
+    let ctx = h.ctx.clone();
+    let menu = open_offset(&mut h, false);
+    for (field, value) in [("horizontal", 12), ("vertical", 7)] {
+        h.state_mut().framework.dialogs.set_json_field(&ctx, menu, field, json!(value)).unwrap();
+    }
+    crate::dialogs::confirm(h.state_mut(), &ctx, menu).unwrap();
+
+    for (step, horizontal, vertical) in
+        [(json!({"horizontal": 501, "vertical": -303, "undefinedAreas": "wrap"}), 501_i32, -303_i32), (json!({"horizontal": 80}), 80, 0), (Value::Null, 0, 0)]
+    {
+        let start = h.state().session.journal.len();
+        let id = crate::panels::actions::open_recorded_editor(h.state_mut(), COMMAND, &step).unwrap();
+        h.run_steps(4);
+        assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Horizontal").accesskit_node().numeric_value(), Some(f64::from(horizontal.clamp(-80, 80))));
+        assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Vertical").accesskit_node().numeric_value(), Some(f64::from(vertical.clamp(-40, 40))));
+        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+        let (_, sent) = h.state().session.journal[start..].iter().find(|(cmd, _)| cmd == COMMAND).expect("command journaled");
+        assert_eq!((sent["horizontal"].as_i64(), sent["vertical"].as_i64()), (Some(i64::from(horizontal)), Some(i64::from(vertical))));
+    }
+}
+
+#[test]
+fn smart_offset_keeps_the_opening_shifts_until_that_axis_is_edited() {
+    let mut h = harness(40, 20);
+    let ctx = h.ctx.clone();
+    h.state_mut().run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let recorded = json!({"horizontal": 1010, "vertical": -47, "undefinedAreas": "wrap"});
+    h.state_mut().run(COMMAND, recorded.clone()).unwrap();
+    let layer = h.state().session.active().unwrap().active_layer.unwrap();
+    let stored_horizontal = |h: &H| crate::smart_filter_dialog::tests::smart(h.state(), layer).smart_filters[0].params["horizontal"].as_i64();
+
+    for edit in [false, true] {
+        let target = crate::smart_filter_dialog::target(h.state(), layer, 0).unwrap();
+        let id = crate::filter_dialog::open_smart_edit(h.state_mut(), COMMAND, recorded.as_object().unwrap(), target).unwrap();
+        h.run_steps(4);
+        assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Horizontal").accesskit_node().numeric_value(), Some(80.0));
+        assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Vertical").accesskit_node().numeric_value(), Some(-40.0));
+        if edit {
+            h.state_mut().framework.dialogs.set_json_field(&ctx, id, "horizontal", json!(3)).unwrap();
+            h.run_steps(2);
+            h.get_by_label("Cancel").click_modifiers(Modifiers::ALT);
+            h.run_steps(4);
+            let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields();
+            assert_eq!(fields.int("horizontal"), Some(1010), "Reset restores the stored shift");
+            type_and_tab(&mut h, "Horizontal", "80");
+        } else {
+            assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, "horizontal", json!(81)).is_err());
+            type_and_tab(&mut h, "Horizontal", "abc");
+            assert!(messages(&h).is_empty());
+            h.get_by_role_and_label(Role::SpinButton, "Vertical").click();
+            h.run_steps(2);
+            h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+            h.key_press(Key::Backspace);
+            h.run_steps(1);
+            h.key_press(Key::Tab);
+            h.run_steps(4);
+            h.get_by_role_and_label(Role::AlertDialog, "Offset");
+            dismiss_alert(&mut h);
+        }
+        assert!(messages(&h).is_empty());
+        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+        assert_eq!(stored_horizontal(&h), Some(if edit { 80 } else { 1010 }));
+        assert_eq!(crate::smart_filter_dialog::tests::smart(h.state(), layer).smart_filters[0].params["vertical"], recorded["vertical"]);
+    }
 }
 
 #[test]

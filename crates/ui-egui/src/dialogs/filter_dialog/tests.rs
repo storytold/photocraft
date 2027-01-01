@@ -49,6 +49,21 @@ fn recorded_radial_blur_dialogs_keep_the_saved_center() {
     assert_eq!(action_params["centerY"], spin["centerY"]);
 }
 
+#[test]
+fn offset_opening_discards_an_alert_left_by_the_closed_dialog() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 40, "height": 20})).unwrap();
+    for smart in [false, true] {
+        let ctx = app.ctx().clone();
+        let env = Env::of_root(&ctx);
+        let range = craft::ui::text::RangeAlert::new(999.0, 80.0, -80.0..=80.0);
+        ctx.data_mut(|data| data.insert_temp(offset_alert_id(), Some(OffsetAlert { range, invalid: false, env })));
+        let id = if smart { open_smart_edit(&mut app, OFFSET, &Map::new(), Value::Null) } else { open(&mut app, OFFSET) }.unwrap();
+        assert!(take_offset_alert(&ctx).is_none());
+        cancel(&mut app, id);
+    }
+}
+
 /// The dialog's values as the command's JSON params.
 fn params_json(fields: &DialogFields) -> Value {
     serde_json::to_value(fields).expect("fields serialize")

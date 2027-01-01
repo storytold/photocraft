@@ -570,8 +570,8 @@ pub(crate) mod params {
             {
                 range = Some(alert);
             }
-            // Offset's Horizontal and Vertical fields raise range and emptied-field alerts titled "Offset" (#31294).
-            if matches!(key.as_deref(), Some("filter.other.offset" | "layer.newFilterLayer.other.offset"))
+            // Route Offset's range and emptied-field alerts by the same filter id as its rows (#31294).
+            if key.as_deref().is_some_and(|command| filter_dialog::filter_of(command) == filter_dialog::OFFSET)
                 && let Some(alert) = filter_dialog::take_offset_alert(ctx)
             {
                 range = Some(alert);
