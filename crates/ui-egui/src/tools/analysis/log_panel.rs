@@ -195,6 +195,8 @@ struct LogView {
     menu_column: Option<&'static str>,
     /// The column under the press of a drag across the headers.
     drag_from: Option<&'static str>,
+    /// The selections before that drag, brought back when it turns out to resize a column.
+    before_drag: Option<(Vec<&'static str>, Option<&'static str>, Selection<u64>)>,
 }
 
 fn view_id() -> egui::Id {
@@ -601,8 +603,11 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
         }
     }
     if pointer.primary_pressed() {
-        let press = on_header(pointer.press_origin());
+        // A press on a column's resize grip (the table shows the resize cursor there) resizes, it selects nothing.
+        let on_grip = ctx.output(|o| o.cursor_icon) == egui::CursorIcon::ResizeHorizontal;
+        let press = on_header(pointer.press_origin()).filter(|_| !on_grip);
         view.drag_from = press.and_then(|at| column_at(&spans, at.x));
+        view.before_drag = view.drag_from.map(|_| (view.columns.clone(), view.anchor, app.ui.analysis.log_selected.clone()));
         if pointer.press_origin().is_some_and(|at| out.response.rect.contains(at) && ctx.layer_id_at(at) == Some(ui.layer_id())) {
             view.menu_column = None;
         }
@@ -618,6 +623,16 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
     }
     if !pointer.primary_down() && !pointer.primary_pressed() {
         view.drag_from = None;
+        view.before_drag = None;
+    }
+    // A drag that resizes a column after all leaves both selections as they were.
+    let resized = out.events.iter().any(|event| matches!(event, CollectionEvent::Column(ColumnEvent::Resized { .. })));
+    if resized && let Some((columns, anchor, rows)) = view.before_drag.take() {
+        view.drag_from = None;
+        view.columns = columns;
+        view.anchor = anchor;
+        app.ui.analysis.log_selected = rows;
+        picked = false;
     }
     if pointer.secondary_pressed()
         && let Some(key) = on_header(pointer.interact_pos()).and_then(|at| column_at(&spans, at.x))

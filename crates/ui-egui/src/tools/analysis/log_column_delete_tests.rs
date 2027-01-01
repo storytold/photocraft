@@ -250,3 +250,25 @@ fn remove_and_restore_columns_refuse_bad_params() {
     assert_eq!(app.run("measurementLog.restoreColumns", json!({"columns": ["area"]})).unwrap(), json!({"removed": ["height"]}));
     assert_eq!(app.run("measurementLog.restoreColumns", json!({})).unwrap(), json!({"removed": []}));
 }
+
+/// Not measured: a drag on a column's resize grip resizes it; it selects no column and keeps the selected rows.
+#[test]
+fn resizing_a_column_selects_no_column() {
+    let mut h = panel(app());
+    let rows = h.state().ui.analysis.log_selected.items.clone();
+    let edge = header(&h, "Area");
+    let from = Pos2::new(edge.max.x, edge.center().y);
+    h.hover_at(from);
+    h.run_steps(2);
+    h.drag_at(from);
+    h.run_steps(2);
+    for step in 1..=3 {
+        h.hover_at(from + vec2(20.0 * step as f32, 0.0));
+        h.run_steps(2);
+    }
+    h.drop_at(from + vec2(60.0, 0.0));
+    h.run_steps(4);
+    assert!(header(&h, "Area").width() > edge.width() + 40.0, "the drag resized the column");
+    assert!(selected_columns(&h).is_empty());
+    assert_eq!(h.state().ui.analysis.log_selected.items, rows);
+}
