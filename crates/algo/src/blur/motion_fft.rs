@@ -97,6 +97,8 @@ fn taps(angle: f32, distance: f32, clip: Option<(Rect, Rect)>) -> Option<Vec<Tap
     slots.try_reserve(capacity).ok()?;
     for i in 0..=steps {
         // Match blur::motion_offsets's f32 geometry, normalized weights and first-seen merge order.
+        // Integer distances sample -floor(d/2) ..= +ceil(d/2) whole steps along (ux, uy), so an odd
+        // distance is off-centre by half a pixel; fractional distances stay centred on the pixel.
         let (x, y) = if integral {
             let offset = (i - half) as f32 * step;
             (ux * offset, uy * offset)
