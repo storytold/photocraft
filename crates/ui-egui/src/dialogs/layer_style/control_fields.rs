@@ -110,7 +110,12 @@ fn set_effect(app: &mut PhotocraftApp, id: DialogId, page: &str, value: &Value) 
         d.set_param(fx, &key, v);
     }
     // A pattern chosen here replaces the recalled one, even when a later request names the shown pattern again.
-    super::drop_changed_recalled_patterns(&mut d.style);
+    // Only the instance whose request names a pattern: a remembered pattern that a request left alone stays as typed.
+    if values.contains_key("pattern")
+        && let Some(effect) = d.style.effects.iter_mut().find(|effect| effect.id == fx)
+    {
+        super::drop_changed_recalled_pattern(&mut effect.params, false);
+    }
     Ok(())
 }
 

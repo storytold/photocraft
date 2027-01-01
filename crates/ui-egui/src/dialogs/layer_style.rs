@@ -857,14 +857,24 @@ fn recalled_pattern_choice(params: &StyleParams) -> Option<Value> {
     (identity["shown"].as_str() == Some(shown.as_str())).then(|| identity["pattern"].take())
 }
 
-/// Drops the recalled identity of each instance whose Pattern field no longer shows what the recall showed. Choosing
-/// the shown pattern again afterwards is a choice of that pattern, not of the remembered one, which a pattern imported
-/// since could make findable.
-fn drop_changed_recalled_patterns(style: &mut LayerStyle) {
+/// Drops the recalled identity of each instance whose Pattern field no longer shows what the recall showed, unless
+/// `keep_found` is set and the recall found the remembered pattern itself: choosing the shown pattern again is then a
+/// choice of the remembered one, by its typed id or name, which a plain key would not keep apart from another
+/// pattern's name. When the recall showed a fallback for a missing pattern, choosing the shown one again is a choice of
+/// that fallback, not of the remembered pattern, which a pattern imported since could make findable. Commands that
+/// set a field name a plain key, so they drop it (`keep_found` unset).
+fn drop_changed_recalled_patterns(style: &mut LayerStyle, keep_found: bool) {
     for effect in &mut style.effects {
-        if effect.params.get(RECALLED_PATTERN).is_some() && recalled_pattern_choice(&effect.params).is_none() {
-            effect.params.0.remove(RECALLED_PATTERN);
-        }
+        drop_changed_recalled_pattern(&mut effect.params, keep_found);
+    }
+}
+
+/// [`drop_changed_recalled_patterns`] for one instance's `params`.
+fn drop_changed_recalled_pattern(params: &mut StyleParams, keep_found: bool) {
+    let Some(StyleValue::Other(identity)) = params.get(RECALLED_PATTERN) else { return };
+    let found = keep_found && serde_json::from_str::<Value>(identity).is_ok_and(|identity| identity["found"] == json!(true));
+    if !found && recalled_pattern_choice(params).is_none() {
+        params.0.remove(RECALLED_PATTERN);
     }
 }
 
@@ -891,9 +901,12 @@ fn recall_pattern(session: &Session, last: &mut Value) -> Option<Value> {
     }
     let found = photocraft_engine::pattern_cmds::recalled_overlay_pattern(session, &id, &name);
     let shown = found.map_or("", |(p, _)| if p.id.is_empty() { p.name.as_str() } else { p.id.as_str() });
+    // The found pattern is the remembered one, not the first library pattern standing in for a missing one.
+    let key = if id.is_empty() { name.as_str() } else { "" };
+    let found = found.is_some_and(|(p, _)| photocraft_doc::pattern::find(std::slice::from_ref(p), &id, key).is_some());
     let identity = if id.is_empty() { json!({"name": name}) } else { json!({"id": id}) };
     last.insert("pattern".into(), json!(shown));
-    Some(json!({"shown": shown, "pattern": identity}))
+    Some(json!({"shown": shown, "pattern": identity, "found": found}))
 }
 
 /// Effects whose new instances start from the last successful OK. Drop Shadow, Gradient Overlay,
@@ -1711,7 +1724,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let loaded = std::mem::take(&mut app.layer_style_loaded);
         let opened_name = std::mem::take(&mut app.layer_style_opened_name);
         if let DialogResult::Ok(mut answer) = result {
-            drop_changed_recalled_patterns(&mut answer.style);
+            drop_changed_recalled_patterns(&mut answer.style, true);
             let name = answer.name.as_deref().filter(|text| *text != opened_name);
             app.layer_style_pattern_edits.observe(&answer.style);
             finish(app, doc, layer, &answer.style, name, &loaded);
@@ -1796,7 +1809,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     gradient_field::answered(app, id);
     gradient_field::picked(app, id);
     if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) {
-        drop_changed_recalled_patterns(&mut dialog.draft_mut().style);
+        drop_changed_recalled_patterns(&mut dialog.draft_mut().style, true);
         app.layer_style_pattern_edits.observe(&dialog.draft().style);
     }
 }

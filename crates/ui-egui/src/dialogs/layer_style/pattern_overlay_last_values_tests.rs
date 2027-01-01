@@ -187,6 +187,33 @@ fn a_remembered_pattern_id_does_not_find_a_pattern_of_that_name() {
 }
 
 #[test]
+fn choosing_the_remembered_pattern_again_keeps_its_id_against_a_pattern_of_that_name() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    let (pattern, expected) = commit_custom_overlay(&mut app);
+    let [first, other] = [0, 1].map(|index| app.session.patterns.items[index].id.clone());
+    app.run("pattern.rename", json!({"pattern": other, "name": pattern})).unwrap();
+    // The document holds the renamed pattern as well as the library.
+    new_document(&mut app);
+    app.run("layer.layerStyle.patternOverlay", json!({"pattern": other})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let dialog = open_pattern_overlay(&mut app);
+    let fx = first_of(&app, dialog, PATTERN);
+    assert_eq!(params(&app, dialog), expected);
+
+    for choice in [&first, &pattern] {
+        edit_on_pass(&mut app, dialog, |draft| draft.set_param(fx, "pattern", StyleValue::Text(choice.clone())));
+    }
+    let (preview, _) = preview_document(&app).unwrap();
+    let (_, _, layer) = app.layer_style_target.unwrap();
+    let [Effect::PatternOverlay { id, .. }] = preview.layer(layer).unwrap().effects.items.as_slice() else { panic!("previewed Pattern Overlay") };
+    assert_eq!(id, &pattern);
+    ok(&mut app, dialog);
+    let applied = layer_effects(&app.session);
+    let [Effect::PatternOverlay { id, .. }] = applied.as_slice() else { panic!("committed Pattern Overlay") };
+    assert_eq!(id, &pattern);
+}
+
+#[test]
 fn choosing_the_shown_fallback_again_does_not_bring_back_the_missing_pattern() {
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
     let (pattern, _) = commit_custom_overlay(&mut app);
