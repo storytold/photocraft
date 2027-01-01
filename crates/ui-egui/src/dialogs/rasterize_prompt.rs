@@ -714,7 +714,14 @@ fn rasterize_then_pin_warp(app: &mut PhotocraftApp, ctx: &egui::Context, params:
     Ok(json!({ "rasterized": rasterized, "session": session }))
 }
 
-/// The filter prompt's answer: convert (`smart`) or rasterize the layer, then run the filter.
+/// The filter prompt's answer: convert (`smart`) or rasterize the layer, then run the filter. For Average, Blur, Blur More,
+/// Clouds and Difference Clouds both are one history step named after the filter, so one undo brings the type layer back
+/// (#30052, #30237). Their Rasterize is the filter's own `"rasterize": true`, as Last Filter's run without the prompt: the
+/// journal keeps both commands, a job of the filter joins the step when it lands, and one that fails or is cancelled
+/// keeps the step "Rasterize Type". Their Convert to Smart Object runs both edits under one `coalesce` key that starts
+/// as the engine's own for rasterizing and filtering ("rasterize-and-filter:"), so the step takes the filter's name when
+/// the filter lands; the filter runs inline, and the key is taken out of the journal again, so Last Filter or a recorded
+/// action never repeats it into the step. A filter that fails then leaves the Smart Object in its own step.
 fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool, filter: &str, params: Value, doc: u64, layer: u64) -> Result<Value, String> {
     if let Some(why) = stale_document(app, doc) {
         return Err(why);
@@ -730,6 +737,51 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
         return Err(reason);
     }
     let command = if smart { "layer.smartObjects.convertToSmartObject" } else { Kind::Type.command() };
+    // The engine's `filters::rasterize_then_filter` lists the same filters for `"rasterize": true`.
+    const ONE_STEP: [&str; 5] = ["filter.blur.average", "filter.blur.blur", "filter.blur.blurMore", "filter.render.clouds", "filter.render.differenceClouds"];
+    if ONE_STEP.contains(&filter) {
+        // The filter's params name no layer, so it runs on the active one: another layer selected while the question
+        // was open (a control client, say) refuses the answer instead of rasterizing a layer nobody was asked about.
+        if app.session.active().and_then(|st| st.active_layer).map(|id| id.0) != Some(layer) {
+            return Err("the layer this question was about is no longer the active layer, so nothing was rasterized".into());
+        }
+        let with = |params: Value, field: &str, value: Value| match params {
+            Value::Object(mut fields) => {
+                fields.insert(field.into(), value);
+                Value::Object(fields)
+            }
+            Value::Null => json!({ field: value }),
+            // Any other params are refused by the filter as they would be without the field.
+            other => other,
+        };
+        if !smart {
+            let filtered = app.run(filter, with(params, "rasterize", json!(true)))?;
+            return Ok(json!({ "converted": true, "filter": filter, "result": filtered }));
+        }
+        let Some(key) = app.session.active().map(|st| format!("rasterize-and-filter:prompt:{:?}:{}", st.doc.id, st.revision)) else {
+            return Err("no document is open".into());
+        };
+        let forget_key = |app: &mut PhotocraftApp, from: usize| {
+            for (_, params) in app.session.journal.iter_mut().skip(from) {
+                if let Value::Object(fields) = params
+                    && fields.get("coalesce").and_then(Value::as_str) == Some(key.as_str())
+                {
+                    fields.remove("coalesce");
+                }
+            }
+        };
+        let from = app.session.journal.len();
+        let converted = app.run(command, json!({ "layer": layer, "coalesce": key }));
+        forget_key(app, from);
+        let converted = converted?;
+        let from = app.session.journal.len();
+        let background = std::mem::replace(&mut app.background_jobs, false);
+        let filtered = crate::menus::invoke(app, ctx, filter, with(params, "coalesce", json!(key)));
+        app.background_jobs = background;
+        forget_key(app, from);
+        filtered?;
+        return Ok(json!({ "converted": converted, "filter": filter }));
+    }
     let converted = app.run(command, json!({ "layer": layer }))?;
     crate::menus::invoke(app, ctx, filter, params)?;
     Ok(json!({ "converted": converted, "filter": filter }))
@@ -782,3 +834,11 @@ mod gradient_smart_object_learn_more_tests;
 #[cfg(test)]
 #[path = "shape_rasterize_history_tests.rs"]
 mod shape_rasterize_history_tests;
+
+#[cfg(test)]
+#[path = "../filter_type_layer_history_tests.rs"]
+mod filter_type_layer_history_tests;
+
+#[cfg(test)]
+#[path = "../clouds_type_layer_history_tests.rs"]
+mod clouds_type_layer_history_tests;

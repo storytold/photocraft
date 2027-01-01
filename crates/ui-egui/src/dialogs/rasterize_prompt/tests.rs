@@ -378,7 +378,7 @@ fn convert_to_smart_object_applies_a_smart_filter() {
     assert_eq!(sm.smart_filters.iter().map(|f| f.command.as_str()).collect::<Vec<_>>(), [BLUR]);
 }
 
-/// A filter without a dialog runs straight after rasterizing.
+/// A filter without a dialog runs straight after rasterizing, as one history step (#30052).
 #[test]
 fn a_filter_without_a_dialog_runs_after_rasterizing() {
     let mut app = app_with(Kind::Type);
@@ -387,7 +387,7 @@ fn a_filter_without_a_dialog_runs_after_rasterizing() {
     let id = prompt(&app).unwrap();
     answer(&mut app, id);
     assert!(app.framework.dialogs.is_empty());
-    assert_eq!(past(&app), before + 2);
+    assert_eq!(past(&app), before + 1);
     assert_eq!(active_content(&app), "Pixel");
 }
 
