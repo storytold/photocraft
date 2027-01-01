@@ -314,10 +314,7 @@ fn enum_values_map_exactly_and_unknown_descriptors_stay_kept() {
 fn exports_materialize_native_defaults_and_reject_unrepresentable_settings() {
     for fixture in fixtures() {
         let item = export_item(fixture.id, &json!({}), "Group D").unwrap();
-        let mut expected = fixture.default.clone();
-        if fixture.code == "Msc " {
-            expected = desc("null").with("ClSz", px(10.0));
-        }
+        let expected = fixture.default.clone();
         assert_eq!(item.descriptor, Some(expected), "{}", fixture.id);
         for (key, value) in [
             ("seed", json!(1)),
