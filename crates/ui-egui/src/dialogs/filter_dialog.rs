@@ -3642,9 +3642,7 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         remember_successful_dialog_options(ctx, &cmd, result);
-        for (field, before) in held_by_exact {
-            restore_field(ctx, &cmd, &field, before);
-        }
+        restore_fields(ctx, &cmd, held_by_exact);
         // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
         if token.is_some() && command == rows::SHAPE_BLUR && captured.is_null() {
             remember_recorded_shape_blur(app, ctx, result);
@@ -3658,9 +3656,7 @@ pub(super) fn finish(
         if let Ok(reply) = &outcome
             && crate::jobs_ui::pending_job(reply).is_some()
         {
-            for (field, before) in held_settings {
-                restore_field(ctx, &cmd, &field, before);
-            }
+            restore_fields(ctx, &cmd, held_settings);
         }
         if cmd == DIFFUSE
             && let Ok(reply) = &outcome
@@ -3734,6 +3730,13 @@ pub(crate) fn batch_output_completed(reply: &Value) -> bool {
 /// Updates just the interactive Output Folder, leaving other form options alone.
 pub(crate) fn restore_batch_output(ctx: &egui::Context, before: Option<FieldValue>) {
     restore_field(ctx, BATCH_COMMAND, "output", before);
+}
+
+/// Puts back what `command`'s dialog remembered for each field of `held`.
+fn restore_fields(ctx: &egui::Context, command: &str, held: Vec<(String, Option<FieldValue>)>) {
+    for (field, before) in held {
+        restore_field(ctx, command, &field, before);
+    }
 }
 
 /// Puts back what `command`'s dialog remembered for `field`, leaving its other values alone.
