@@ -112,3 +112,51 @@ fn a_border_click_partly_replaces_the_neighbouring_colour() {
     assert!(red[0] < 75.0 && red[2] > 250.0, "red replaced fully: {red:?}");
     assert!(below[0] > 120.0 && below[0] < 199.0 && below[2] > 41.0, "block 1 partly replaced: {below:?}");
 }
+
+/// #33074: channels that move in opposite directions add up against the Tolerance. One click per
+/// row on a flat patch, sampling the background swatch.
+#[test]
+fn opposite_channel_changes_add_up_against_the_tolerance() {
+    let (gray, red) = ([120.0, 120.0, 120.0], [200.0, 40.0, 40.0]);
+    // (Tolerance, swatch, patch, the reference's result). An unchanged patch is outside the
+    // Tolerance, though none of its channels alone is.
+    let table = [
+        (30.0, gray, [170.0, 170.0, 170.0], [167.0, 167.0, 201.0]),
+        (30.0, gray, [190.0, 190.0, 190.0], [189.0, 189.0, 196.0]),
+        (30.0, gray, [170.0, 145.0, 120.0], [158.0, 142.0, 170.0]),
+        (30.0, gray, [150.0, 90.0, 120.0], [137.0, 91.0, 151.0]),
+        (30.0, gray, [156.0, 84.0, 120.0], [152.0, 85.0, 129.0]),
+        (30.0, gray, [100.0, 160.0, 100.0], [105.0, 151.0, 136.0]),
+        (30.0, gray, [145.0, 70.0, 145.0], [143.0, 70.0, 148.0]),
+        (30.0, gray, [165.0, 75.0, 120.0], [165.0, 75.0, 120.0]),
+        (30.0, gray, [180.0, 100.0, 120.0], [180.0, 100.0, 120.0]),
+        (30.0, gray, [180.0, 60.0, 120.0], [180.0, 60.0, 120.0]),
+        (30.0, gray, [120.0, 190.0, 105.0], [120.0, 190.0, 105.0]),
+        // Tolerance 100 does not take every colour either.
+        (100.0, red, [80.0, 160.0, 40.0], [82.0, 157.0, 53.0]),
+        (100.0, red, [70.0, 170.0, 40.0], [70.0, 170.0, 40.0]),
+    ];
+    let fmt = PixelFormat::RGBA8;
+    let unit = |c: [f32; 3]| [c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, 1.0];
+    for (tolerance, swatch, patch, want) in table {
+        let mut s = Surface::new(fmt);
+        s.fill_rect(Rect::new(0, 0, 60, 60), &photocraft_raster::from_rgba(&fmt, unit(patch)));
+        let stroke = Stroke {
+            brush: BrushSettings { size: 40.0, hardness: 1.0, spacing: 0.25, pressure_size: false, ..Default::default() },
+            points: vec![StrokePoint::new(30.0, 30.0, 1.0)],
+        };
+        let rs = ReplaceSettings {
+            sampling: Sampling::BackgroundSwatch,
+            tolerance: tolerance / 100.0,
+            color: [0.0, 0.0, 1.0, 1.0],
+            background: unit(swatch),
+            ..Default::default()
+        };
+        apply_color_replacement(&mut s, &stroke, &rs, None, false).expect("the stroke fits");
+        let got = s.rgba(30, 30).map(|v| (v * 255.0).round());
+        let within = if want == patch { 0.0 } else { 4.0 };
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() <= within, "tolerance {tolerance}, {patch:?} against {swatch:?}: {got:?}, expected {want:?}");
+        }
+    }
+}

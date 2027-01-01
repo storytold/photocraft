@@ -1,5 +1,6 @@
 //! #25352: Edit > Transform > Skew, Distort and Perspective refused for a locked layer among several selected ones say
-//! "Could not transform because the layer is locked."; Scale, Rotate and Free Transform keep their own text.
+//! "Could not transform because the layer is locked."; Free Transform keeps its own text, and so do Scale and Rotate
+//! unless the Background is the locked layer (`scale_rotate_locked_alert_tests`).
 
 use serde_json::{Value, json};
 
@@ -70,9 +71,8 @@ fn skew_distort_and_perspective_say_could_not_transform() {
 
 #[test]
 fn scale_rotate_and_free_transform_keep_their_text() {
-    for setup in [background_and_a as Setup, a_and_locked_b] {
-        for id in ["edit.transform.scale", "edit.transform.rotate", "edit.freeTransform"] {
-            assert_eq!(refused_with(setup, id), [FREE_TRANSFORM_LOCKED], "{id}");
-        }
+    for id in ["edit.transform.scale", "edit.transform.rotate", "edit.freeTransform"] {
+        assert_eq!(refused_with(a_and_locked_b, id), [FREE_TRANSFORM_LOCKED], "{id}");
     }
+    assert_eq!(refused_with(background_and_a, "edit.freeTransform"), [FREE_TRANSFORM_LOCKED]);
 }
