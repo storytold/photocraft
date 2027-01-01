@@ -146,6 +146,8 @@ mod pointer_color_picker_sample_tests;
 mod prefs_dialog_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_root_link_tests;
 
 pub(super) const METHODS: &[&str] = &[
     "agents.settings",
