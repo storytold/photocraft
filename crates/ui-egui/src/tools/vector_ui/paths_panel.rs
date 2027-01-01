@@ -200,7 +200,7 @@ fn is_active_symmetry(st: &photocraft_engine::DocState, key: &PathRef) -> bool {
 }
 
 /// The app's entries at the end of a row's menu, after a separator: Make Symmetry Path (greyed on the
-/// row that is already the active symmetry) and Disable Symmetry Path (greyed while no symmetry is on).
+/// row that is already the active symmetry and on a saved path called "layer") and Disable Symmetry Path (greyed while no symmetry is on).
 pub(crate) fn symmetry_entries(app: &PhotocraftApp, key: &PathRef) -> Vec<MenuRow<String>> {
     let Some(st) = app.session.active() else { return Vec::new() };
     let named = name_of(&st.doc, key).is_some();
@@ -578,21 +578,25 @@ fn targeted_subpaths(app: &PhotocraftApp, t: &Targeted) -> Option<Vec<usize>> {
     crate::canvas_tool_menu::subpaths_selected_on(app, &t.name, t.saved)
 }
 
-/// Whether Fill Path and Stroke Path can paint into the active layer: a pixel layer (a shape layer greys them, though
-/// its rendering has a surface) that is shown (it and the groups around it visible) and has neither Lock All nor Lock
-/// Image Pixels on, its own or a group's. A targeted alpha channel, Quick Mask, layer mask or filter mask is painted
-/// instead of the layer's pixels.
-fn fills_active_layer(app: &PhotocraftApp) -> bool {
-    if photocraft_engine::channel_cmds::edits_channel(&app.session) || app.layer_mask_targeted() || app.filter_mask_targeted() {
+/// Whether Fill Path (`stroke` false) or Stroke Path can paint what they paint now. A targeted alpha channel or Quick Mask
+/// is painted instead of the layer. With a layer mask targeted, Stroke Path paints the mask of a pixel or an adjustment
+/// layer (`strokes_layer_mask`), which only Lock All and a hidden layer refuse; Fill Path, and either command with a
+/// filter mask targeted, paint the layer's pixels (`path_fill` ignores the mask target): a pixel layer (a shape layer
+/// greys them, though its rendering has a surface) that is shown (it and the groups around it visible) and has neither
+/// Lock All nor Lock Image Pixels on, its own or a group's.
+fn fills_active_layer(app: &PhotocraftApp, stroke: bool) -> bool {
+    if photocraft_engine::channel_cmds::edits_channel(&app.session) {
         return true;
     }
     app.session.active().is_some_and(|st| {
         let Some(id) = st.active_layer else { return false };
         let locks = st.doc.effective_locks(id);
-        st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
-            && st.doc.path_of(id).is_some_and(|path| st.doc.shown_at(&path))
-            && !locks.all
-            && !locks.pixels
+        let shown = st.doc.path_of(id).is_some_and(|path| st.doc.shown_at(&path));
+        let Some(layer) = st.doc.layer(id) else { return false };
+        if stroke && app.layer_mask_targeted() {
+            return matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_)) && shown && !locks.all;
+        }
+        matches!(layer.content, LayerContent::Raster(_)) && shown && !locks.all && !locks.pixels
     })
 }
 
@@ -652,8 +656,8 @@ pub(crate) fn paths_menu_states(app: &PhotocraftApp) -> Vec<(CommandRef, Command
         C::NewPath => st.is_some(),
         C::DuplicatePath => path_of_kind(&[PathRow::Saved]),
         C::DeletePath | C::MakeSelection => t.is_some(),
-        C::FillPath => t.is_some() && fills_active_layer(app) && engine_runs("path.fill"),
-        C::StrokePath => t.is_some() && fills_active_layer(app) && engine_runs("path.stroke"),
+        C::FillPath => t.is_some() && fills_active_layer(app, false) && engine_runs("path.fill"),
+        C::StrokePath => t.is_some() && fills_active_layer(app, true) && engine_runs("path.stroke"),
         C::MakeWorkPath => app.session.is_enabled("select.toWorkPath"),
         // The Clipping Path dialog sets the path it opens on, and only a saved path can be one.
         C::ClippingPath => path_of_kind(&[PathRow::Saved]),

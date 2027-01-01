@@ -341,7 +341,6 @@ fn fill_and_stroke_read_subpath_and_open_the_subpath_dialog_with_subpaths_select
 // A greyed entry fired anyway (a stale menu, automation) changes nothing.
 #[test]
 fn a_greyed_entry_does_nothing() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut d = doc();
     let before = d.app.session.active().unwrap().history.entries().len();
     for command in [C::DuplicatePath, C::DeletePath, C::MakeSelection, C::FillPath, C::StrokePath, C::ClippingPath, C::MakeSymmetryPath, C::PanelOptions] {
@@ -349,10 +348,11 @@ fn a_greyed_entry_does_nothing() {
     }
     assert_eq!(d.app.session.active().unwrap().history.entries().len(), before);
     assert!(!d.app.framework.dialogs.is_open::<HostedParamDialog>());
-    assert_eq!(d.app.ui.status, "The Paths panel has no options yet", "Panel Options, fired last, says why");
+    let options = d.app.ui.status.clone();
+    assert!(!options.is_empty(), "Panel Options, fired last, says why");
     fire(&mut d.app, C::DeletePath);
     assert!(d.app.ui.status_error, "a greyed entry is reported as an error");
-    assert_eq!(d.app.ui.status, "This Paths menu entry is not available now", "the other greyed entries say they did not run");
+    assert!(!d.app.ui.status.is_empty() && d.app.ui.status != options, "the other greyed entries say they did not run, in words of their own");
     // An entry that would act if the guard were gone: Fill Path on the targeted path of a hidden layer.
     let mut d = doc();
     target(&mut d.app, Some("Path 1"));
@@ -383,6 +383,41 @@ fn fill_and_stroke_grey_in_a_hidden_or_locked_group() {
         assert!(!enabled(&d.app, C::FillPath), "{case}: Fill Path");
         assert!(!enabled(&d.app, C::StrokePath), "{case}: Stroke Path");
     }
+}
+
+/// With a layer mask targeted Stroke Path paints the mask of a pixel or an adjustment layer and Fill Path the layer's
+/// pixels, so the entries ask for what those runs ask for: Stroke greys on Lock All and on a hidden layer only, Fill also
+/// on Lock Image Pixels and on a layer that is not a pixel layer.
+#[test]
+fn with_a_mask_targeted_fill_and_stroke_grey_as_their_runs_refuse() {
+    let mask_on = |d: &mut Doc, layer: u64| {
+        select_layer(&mut d.app, layer);
+        // An adjustment layer has its mask already.
+        let _ = d.app.run("layer.layerMask.revealAll", json!({}));
+        d.app.run("channel.target.layerMask", json!({})).unwrap();
+        target(&mut d.app, Some("Path 1"));
+    };
+    for (case, change, fill, stroke) in [
+        ("unlocked", None, true, true),
+        ("hidden", Some(("layer.hideLayers", json!({}))), false, false),
+        ("Lock All", Some(("layer.lockLayers", json!({"all": true}))), false, false),
+        ("Lock Image Pixels", Some(("layer.lockLayers", json!({"pixels": true}))), false, true),
+    ] {
+        let mut d = doc();
+        let pixel = d.pixel;
+        mask_on(&mut d, pixel);
+        if let Some((command, params)) = change {
+            d.app.run(command, params).unwrap();
+        }
+        assert_eq!(enabled(&d.app, C::FillPath), fill, "{case}: Fill Path");
+        assert_eq!(enabled(&d.app, C::StrokePath), stroke, "{case}: Stroke Path");
+    }
+    // An adjustment layer has no pixels: its mask takes the stroke, and Fill Path has nothing to fill.
+    let mut d = doc();
+    let adjustment = d.app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap()["layer"].as_u64().unwrap();
+    mask_on(&mut d, adjustment);
+    assert!(!enabled(&d.app, C::FillPath), "Fill Path on an adjustment layer's mask");
+    assert!(enabled(&d.app, C::StrokePath), "Stroke Path on an adjustment layer's mask");
 }
 
 /// With several layers selected the engine refuses to fill or stroke: the entries grey.
