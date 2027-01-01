@@ -222,7 +222,9 @@ fn smart_disc_pairing(coordinates: &[i32; SMART_DISC_RANKS.len()], limit: f32) -
         let mut reach = 0;
         for (&x, &rank) in coordinates.iter().zip(pairing) {
             let y = coordinates[rank];
-            if (x * x + y * y) as f32 > limit {
+            // A pair on the centre only repeats the explicit centre sample, which then outweighs the
+            // neighbours and weakens the blur.
+            if (x * x + y * y) as f32 > limit || (x == 0 && y == 0) {
                 dropped += 1;
                 continue;
             }
