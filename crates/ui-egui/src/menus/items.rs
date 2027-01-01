@@ -532,7 +532,11 @@ fn name_layer_selection_rows(app: &PhotocraftApp, rows: &mut [Row]) {
             item.label = label.into();
         }
     };
-    if selected.len() > 1 && selected.iter().all(|id| st.doc.layer(*id).is_some_and(|layer| !layer.is_group())) {
+    // The command falls back to the active layer's slice when another selected layer can't take one.
+    if selected.len() > 1
+        && selected.iter().all(|id| st.doc.layer(*id).is_some_and(|layer| !layer.is_group()))
+        && photocraft_engine::slice_cmds::layer_based_bounds(&app.session, &json!({})).is_ok_and(|bounds| bounds.len() > 1)
+    {
         name("layer.newLayerBasedSlice", "New Layer Based Slices");
     }
     let [id] = selected else { return };

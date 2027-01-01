@@ -24,6 +24,13 @@ fn check(app: &mut PhotocraftApp, expected: &[(&str, &str)]) {
     }
 }
 
+/// Gives the active layer some pixels, so it has bounds to slice.
+fn paint_active_layer(app: &mut PhotocraftApp) {
+    app.run("select.rect", json!({"x": 5, "y": 5, "width": 20, "height": 24})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+}
+
 #[test]
 fn the_merge_label_follows_one_layer_and_the_slice_label_follows_several() {
     let mut app = app();
@@ -31,7 +38,9 @@ fn the_merge_label_follows_one_layer_and_the_slice_label_follows_several() {
     assert!(!row(&menu_rows(&app), "layer.mergeLayers").unwrap().enabled);
     let original = menu_rows(&app);
     let lower = app.run("layer.new.layer", json!({"name": "Lower"})).unwrap()["layer"].clone();
+    paint_active_layer(&mut app);
     let upper = app.run("layer.new.layer", json!({"name": "Upper"})).unwrap()["layer"].clone();
+    paint_active_layer(&mut app);
     check(&mut app, &[("layer.mergeLayers", "Merge Down")]);
     let renamed = menu_rows(&app);
     let merge = row(&renamed, "layer.mergeLayers").unwrap();
@@ -41,6 +50,25 @@ fn the_merge_label_follows_one_layer_and_the_slice_label_follows_several() {
     check(&mut app, &[("layer.hideLayers", "Show Layers"), ("layer.mergeLayers", "Merge Layers")]);
     app.run("layer.select", json!({"layers": [lower, upper]})).unwrap();
     check(&mut app, &[("layer.hideLayers", "Hide Layers"), ("layer.mergeLayers", "Merge Layers"), ("layer.newLayerBasedSlice", "New Layer Based Slices")]);
+}
+
+#[test]
+fn the_slice_label_stays_singular_when_the_command_makes_one_slice() {
+    let mut app = app();
+    let filled = app.run("layer.new.layer", json!({})).unwrap()["layer"].clone();
+    paint_active_layer(&mut app);
+    let empty = app.run("layer.new.layer", json!({})).unwrap()["layer"].clone();
+    let slice = "layer.newLayerBasedSlice";
+    // The active layer is the one the command slices; an empty one beside it can't take a slice.
+    app.run("layer.select", json!({"layers": [filled, empty]})).unwrap();
+    check(&mut app, &[(slice, "New Layer Based Slice")]);
+    let rows = menu_rows(&app);
+    assert_eq!(row(&rows, slice).unwrap().enabled, is_enabled(&app, slice));
+    // Two layers that both take a slice are plural again.
+    app.run("layer.select", json!({"layers": [empty]})).unwrap();
+    paint_active_layer(&mut app);
+    app.run("layer.select", json!({"layers": [filled, empty]})).unwrap();
+    check(&mut app, &[(slice, "New Layer Based Slices")]);
 }
 
 #[test]
