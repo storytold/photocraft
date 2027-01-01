@@ -1865,9 +1865,9 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
     let snap_neutral = p.get("snapNeutralMidtones").and_then(Value::as_bool).unwrap_or(false);
-    // Find Dark & Light Colors (#28043) and Snap Neutral Midtones (#28044) sample the surface themselves.
-    let uses_algo = kind == "darkLight" || (kind == "tone" && snap_neutral);
-    let h = if uses_algo { [[0u64; 256]; 3] } else { histograms(surf, auto_area(&d.doc)) };
+    let area = auto_area(&d.doc);
+    // Find Dark & Light Colors (#28043) computes its own histograms.
+    let h = if kind == "darkLight" { [[0u64; 256]; 3] } else { histograms(surf, area) };
     let clip = AUTO_CLIP;
     let mut per = [LevelsChannel::default(), LevelsChannel::default(), LevelsChannel::default()];
     match kind {
@@ -1886,15 +1886,7 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         }
         "darkLight" => {
             use photocraft_algo::tone::auto_levels::{Kind, analyze_with_snap};
-            let rows = analyze_with_snap(surf, auto_area(&d.doc), Kind::DarkLight, snap_neutral, &photocraft_raster::Interrupt::NONE)
-                .map_err(|e| EngineError::Other(e.to_string()))?;
-            for (p, [black, white, gamma]) in per.iter_mut().zip(rows) {
-                (p.in_black, p.in_white, p.gamma) = (black, white, gamma);
-            }
-        }
-        _ if kind == "tone" && snap_neutral => {
-            use photocraft_algo::tone::auto_levels::{Kind, analyze_with_snap};
-            let rows = analyze_with_snap(surf, auto_area(&d.doc), Kind::Tone, true, &photocraft_raster::Interrupt::NONE)
+            let rows = analyze_with_snap(surf, area, Kind::DarkLight, snap_neutral, &photocraft_raster::Interrupt::NONE)
                 .map_err(|e| EngineError::Other(e.to_string()))?;
             for (p, [black, white, gamma]) in per.iter_mut().zip(rows) {
                 (p.in_black, p.in_white, p.gamma) = (black, white, gamma);
@@ -1904,7 +1896,14 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
             for (c, p) in per.iter_mut().enumerate() {
                 (p.in_black, p.in_white) = clip_points(&h[c], clip);
             }
-            if kind == "color" {
+            if kind == "tone" && snap_neutral {
+                let ends = per.each_ref().map(|p| (p.in_black, p.in_white));
+                let gammas = photocraft_algo::tone::auto_levels::snap_neutral_midtones(surf, area, ends, &photocraft_raster::Interrupt::NONE)
+                    .map_err(|e| EngineError::Other(e.to_string()))?;
+                for (p, gamma) in per.iter_mut().zip(gammas) {
+                    p.gamma = gamma;
+                }
+            } else if kind == "color" {
                 // Neutralise midtones: move each channel's median onto the average median.
                 let meds: Vec<f32> = (0..3).map(|c| median(&h[c])).collect();
                 let target = meds.iter().sum::<f32>() / 3.0;
@@ -2539,7 +2538,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Auto Tone",
             &["Image"],
             Some("Cmd+Shift+L"),
-            r##"{"algorithm":"perChannel|darkLight"="perChannel","snapNeutralMidtones":bool=false} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral; snapNeutralMidtones sets per-channel gammas so near-gray midtones stay neutral: only on the composite, not in CMYK or in a Multichannel document made only of inks)"##,
+            r##"{"algorithm":"perChannel|darkLight"="perChannel","snapNeutralMidtones":bool=false} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral; snapNeutralMidtones adjusts only the gammas to bring near-gray midtones toward neutral: only on the composite, not in CMYK or in a Multichannel document made only of inks)"##,
             auto_layer_enabled,
             auto_tone
         ),

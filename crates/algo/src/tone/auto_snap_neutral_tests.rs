@@ -28,11 +28,12 @@ fn image(sample: SampleType, halves: &[Vec<[i32; 3]>; 2]) -> Surface {
     s
 }
 
-fn apply_rows(c: [i32; 3], rows: &[[f32; 3]; 3]) -> [i32; 3] {
+fn apply_rows(c: [i32; 3], rows: &[[f32; 3]; 3], depth: SampleType) -> [i32; 3] {
     std::array::from_fn(|i| {
         let [black, white, gamma] = rows[i];
         let t = ((c[i] as f32 / 255.0 - black) / (white - black)).clamp(0.0, 1.0);
-        (t.powf(1.0 / gamma) * 255.0).round() as i32
+        let value = if depth == SampleType::F32 { t.powf(1.0 / gamma) } else { super::super::levels_gamma(t, gamma) };
+        (value * 255.0).round() as i32
     })
 }
 
@@ -65,7 +66,7 @@ fn per_channel_with_snap_matches_measured_document_within_three_levels() {
         assert_valid_rows(&rows);
         assert!(rows[0][2] > 1.0 && rows[2][2] < 1.0, "expected red gamma > 1 and blue gamma < 1: {rows:?}");
         for (half, i, want) in measured {
-            let got = apply_rows(halves[half][i], &rows);
+            let got = apply_rows(halves[half][i], &rows, sample);
             assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 3), "{sample:?}, half {half}, strip {i}: got {got:?}, want {want:?}");
         }
     }
@@ -91,7 +92,7 @@ fn dark_light_with_snap_matches_measured_document_within_three_levels() {
         let rows = analyze_with_snap(&s, AREA, Kind::DarkLight, true, &Interrupt::NONE).unwrap();
         assert_valid_rows(&rows);
         for (half, i, want) in measured {
-            let got = apply_rows(halves[half][i], &rows);
+            let got = apply_rows(halves[half][i], &rows, sample);
             assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 3), "{sample:?}, half {half}, strip {i}: got {got:?}, want {want:?}");
         }
     }
@@ -163,7 +164,10 @@ fn one_colour_empty_saturated_and_cancelled_layers_are_safe() {
 
     // Degenerate ends and non-finite/transparent RGBA inputs stay finite.
     assert_eq!(snap_neutral_midtones(&sat, area, [(0.5, 0.5); 3], &Interrupt::NONE).unwrap(), [1.0; 3]);
-    assert_eq!(snap_neutral_midtones_rgba(&[[f32::NAN, 0.5, 0.5, 1.0], [0.5, 0.5, 0.5, 0.0], [0.5, f32::INFINITY, 0.5, 1.0]], [(0.0, 1.0); 3]), [1.0; 3]);
+    assert_eq!(
+        snap_neutral_midtones_rgba(&[[f32::NAN, 0.5, 0.5, 1.0], [0.5, 0.5, 0.5, 0.0], [0.5, f32::INFINITY, 0.5, 1.0]], [(0.0, 1.0); 3], SampleType::U8),
+        [1.0; 3]
+    );
 
     // Cancellation returns Err(Error::Cancelled).
     let s = image(SampleType::U8, &strips());
@@ -178,7 +182,7 @@ fn rgba_slice_helper_matches_surface_snap_gammas() {
     let rows = analyze_with_snap(&s, AREA, Kind::Tone, true, &Interrupt::NONE).unwrap();
     let ends = rows.map(|r| (r[0], r[1]));
     let pixels: Vec<[f32; 4]> = halves.iter().flatten().map(|c| [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0]).collect();
-    let from_slice = snap_neutral_midtones_rgba(&pixels, ends);
+    let from_slice = snap_neutral_midtones_rgba(&pixels, ends, SampleType::U8);
     for (a, b) in rows.iter().map(|r| r[2]).zip(from_slice) {
         assert!((a - b).abs() < 1e-4, "surface {a} vs slice {b}");
     }

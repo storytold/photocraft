@@ -1,5 +1,6 @@
 //! Numeric analysis for PhotoCraft's ordinary Auto Tone/Contrast/Color policy.
 //! Display-bin sampling and clipping are independent of document/layer models.
+use photocraft_color::SampleType;
 use photocraft_geom::{Rect, TILE_SIZE};
 use photocraft_raster::{Interrupt, Surface};
 
@@ -337,7 +338,7 @@ impl SnapMidtoneAccum {
         }
     }
 
-    fn finish(&self) -> [f32; 3] {
+    fn finish(&self, depth: SampleType) -> [f32; 3] {
         if self.weight_sum <= SNAP_MIN_WEIGHT {
             return [1.0; 3];
         }
@@ -347,9 +348,29 @@ impl SnapMidtoneAccum {
         if !log_target.is_finite() || log_target.abs() < 1e-9 {
             return [1.0; 3];
         }
+        const MAX_GAMMA: f32 = 9.99;
         mean_t.map(|channel| {
-            let gamma = channel.ln() / log_target;
-            if gamma.is_finite() { (gamma as f32).clamp(0.1, 9.99) } else { 1.0 }
+            let gamma = (channel.ln() / log_target) as f32;
+            if !gamma.is_finite() {
+                return 1.0;
+            }
+            let gamma = gamma.clamp(0.1, MAX_GAMMA);
+            let (channel, target) = (channel as f32, target as f32);
+            if depth == SampleType::F32 || gamma <= 1.0 || super::levels_gamma(channel, gamma) >= target - 1e-6 {
+                return gamma;
+            }
+            // The integer Levels toe softens the boost at the plain-power solution. Find the
+            // gamma on the same curve Levels uses, up to the existing maximum.
+            let (mut low, mut high) = (gamma, MAX_GAMMA);
+            for _ in 0..24 {
+                let mid = (low + high) * 0.5;
+                if super::levels_gamma(channel, mid) < target {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            (low + high) * 0.5
         })
     }
 }
@@ -359,7 +380,8 @@ impl SnapMidtoneAccum {
 ///
 /// Near-neutral midtone pixels (source chroma `max - min <= 0.15`, stretched channels inside `(0.02, 0.98)`
 /// with mean inside `[0.15, 0.85]`) are averaged with weight `exp(-(chroma / 0.05)^2) * 4 * m * (1 - m)`.
-/// Each channel's gamma maps its weighted mean `t_c` to the neutral target `(t_r + t_g + t_b) / 3`.
+/// Each channel's gamma aims to map its weighted mean `t_c` to the neutral target `(t_r + t_g + t_b) / 3`
+/// with the Levels curve for the surface depth: the shadow toe for integers and plain power for float.
 /// Returns `[1.0; 3]` when there are no near-neutral midtone pixels or any channel's range is degenerate.
 pub fn snap_neutral_midtones(surface: &Surface, area: Rect, ends: [(f32, f32); 3], ctl: &Interrupt<'_>) -> Result<[f32; 3], Error> {
     let Some(mut accum) = SnapMidtoneAccum::new(ends) else {
@@ -369,12 +391,12 @@ pub fn snap_neutral_midtones(surface: &Surface, area: Rect, ends: [(f32, f32); 3
     each_sample(surface, area, ctl, |pixel| {
         accum.push_rgb(pixel.map(|v| f64::from(v) / 255.0));
     })?;
-    Ok(accum.finish())
+    Ok(accum.finish(surface.format().sample))
 }
 
 /// Computes per-channel gammas for Snap Neutral Midtones (#28044) over rendered RGBA pixels (in 0..=1),
-/// skipping transparent or non-finite pixels, using the same rule as [`snap_neutral_midtones`].
-pub fn snap_neutral_midtones_rgba(pixels: &[[f32; 4]], ends: [(f32, f32); 3]) -> [f32; 3] {
+/// skipping transparent or non-finite pixels. `depth` selects the Levels curve for the rendered document.
+pub fn snap_neutral_midtones_rgba(pixels: &[[f32; 4]], ends: [(f32, f32); 3], depth: SampleType) -> [f32; 3] {
     let Some(mut accum) = SnapMidtoneAccum::new(ends) else {
         return [1.0; 3];
     };
@@ -384,7 +406,7 @@ pub fn snap_neutral_midtones_rgba(pixels: &[[f32; 4]], ends: [(f32, f32); 3]) ->
         }
         accum.push_rgb([f64::from(px[0].clamp(0.0, 1.0)), f64::from(px[1].clamp(0.0, 1.0)), f64::from(px[2].clamp(0.0, 1.0))]);
     }
-    accum.finish()
+    accum.finish(depth)
 }
 
 /// Returns three native Levels rows `[in_black, in_white, gamma]` in RGB order.
