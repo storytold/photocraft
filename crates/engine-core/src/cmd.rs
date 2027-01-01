@@ -182,6 +182,8 @@ mod mask_view_backslash_from_gray_tests;
 pub mod mask_view_cmds;
 pub mod migrate_cmds;
 pub mod mode_cmds;
+#[cfg(test)]
+mod mode_indexed_preserve_exact_tests;
 pub mod multichannel_cmds;
 #[cfg(test)]
 mod new_document_gray_fill_tests;

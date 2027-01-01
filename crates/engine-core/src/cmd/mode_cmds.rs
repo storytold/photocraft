@@ -653,6 +653,11 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let amount = num(p, "amount", 75.0).clamp(0.0, 100.0) / 100.0;
     let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
+    let preserve_exact = match p.get("preserveExactColors") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err(bad(CMD, "preserveExactColors must be a boolean")),
+    };
     let matte = indexed_matte(s, p)?;
     let tool_matte = matches!(p.get("matte").and_then(Value::as_str), Some("foreground" | "background"));
     let settings = &s.color().settings;
@@ -743,7 +748,14 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         let w = doc.size.width as usize;
         // The transparent entry joins the table after mapping, so no opaque pixel can take it.
         let cube_step = quantize::measured_dither_step(kind, colors, pal.len());
-        let mut indices = quantize::quantize_with_step(&mut px, w, &pal, dither, amount, transparent, cube_step);
+        // Pattern and Noise keep table colours only for 8-bit images, the only depth measured (#29045).
+        let preserve_exact_pattern_noise = doc.depth == SampleType::U8;
+        let mut indices = quantize::quantize_with_options(
+            &mut px,
+            w,
+            &pal,
+            quantize::QuantizeOptions { dither, amount, transparent, cube_step, preserve_exact, preserve_exact_pattern_noise },
+        );
         quantize::order_forced(&mut pal, &mut indices, kind, forced);
         // Uniform keeps its order where it was not measured: with clear pixels, and with too few colours for a cube.
         if kind == PaletteKind::Web || (kind == PaletteKind::Uniform && colors >= 8 && !has_clear) {
@@ -1295,7 +1307,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.indexedColor",
             "Indexed Color…",
             ["Image", "Mode"],
-            r##"{"palette":"selective|perceptual|adaptive|exact|systemMac|systemWindows|web|uniform"="selective","colors":2..256=256,"forced":"blackWhite|none|primaries|web"="blackWhite","transparency":bool=true,"matte":color,"dither":"diffusion|none|pattern|noise"="diffusion","amount":0..100=75} (flattens; matte: none|foreground|background|white|black|gray|netscapeGray|#rrggbb; gray=50% Gray (#808080), netscapeGray=Netscape Gray (#c0c0c0))"##,
+            r##"{"palette":"selective|perceptual|adaptive|exact|systemMac|systemWindows|web|uniform"="selective","colors":2..256=256,"forced":"blackWhite|none|primaries|web"="blackWhite","transparency":bool=true,"matte":color,"dither":"diffusion|none|pattern|noise"="diffusion","amount":0..100=75,"preserveExactColors":bool=false} (flattens; matte: none|foreground|background|white|black|gray|netscapeGray|#rrggbb; gray=50% Gray (#808080), netscapeGray=Netscape Gray (#c0c0c0))"##,
             |s| mode_is_not_gray16(
                 s,
                 &[ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Indexed, ColorMode::Duotone, ColorMode::Cmyk, ColorMode::Lab],
