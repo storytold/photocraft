@@ -1728,7 +1728,7 @@ mod tests {
             app.session.execute("layer.renameLayer", json!({"layer": id, "name": name})).unwrap();
         }
         app.session.prefs.edit(|p| p.plug_ins.generator_enabled = true);
-        app.session.file_menu.image_assets.push(doc);
+        app.session.execute("file.generate.imageAssets", json!({"on": true})).unwrap();
         app.session
             .execute("file.scripts.scriptEventsManager", json!({"enabled": true, "add": {"event": "saveDocument", "steps": [["file.close", {"document": 0}]]}}))
             .unwrap();

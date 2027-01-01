@@ -14,7 +14,7 @@
 
 use photocraft_algo::quantize::{self, Dither, Forced, PaletteKind};
 use photocraft_doc::slices::{self, ResolvedSlice, SliceKind};
-use photocraft_doc::{ColorMode, DocId, Document, LayerContent, LayerId, SampleType};
+use photocraft_doc::{ColorMode, Document, LayerContent, LayerId, SampleType};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -49,7 +49,7 @@ fn other(e: impl std::fmt::Display) -> EngineError {
 /// After a save: regenerate the document's image assets when Generator Plug-Ins › Image Assets is on.
 pub fn on_saved(s: &Session, index: usize) -> Option<Value> {
     let d = s.documents().get(index)?;
-    if !s.file_menu.image_assets.contains(&d.doc.id) || !s.prefs().plug_ins.generator_enabled || cfg!(target_arch = "wasm32") {
+    if !d.doc.image_assets || !s.prefs().plug_ins.generator_enabled || cfg!(target_arch = "wasm32") {
         return None;
     }
     let dir = assets_dir(d.path.as_deref()?);

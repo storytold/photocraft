@@ -535,6 +535,8 @@ fn keeps_floating(id: &str) -> bool {
             | "document.move"
             // Content Credentials change a setting of the document, no pixels, and add no History step (#27779).
             | crate::file_cmds::SET_CONTENT_CREDENTIALS
+            // Image Assets changes a setting of the document, no pixels, and adds no History step (#29959).
+            | "file.generate.imageAssets"
             // Shadows/Highlights settings files: Load… and Save… read and write a file, not a document.
             | "shadowsHighlights.presets.save"
             | "shadowsHighlights.presets.load"

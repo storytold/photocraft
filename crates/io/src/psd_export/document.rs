@@ -362,6 +362,9 @@ fn export_supported_document(
     let add_plain_paths = opts.size_limit_psb && opts.maximize_compatibility && !ex.records.is_empty();
     let preserved = crate::path_symmetry_map::with_block(doc, preserved, add_plain_paths);
     for (sig, key, data) in preserved {
+        if key == crate::psd_import::IMAGE_ASSETS_BLOCK {
+            continue;
+        }
         // With no type layers left the opened file's `Txt2` describes text that is gone (fonts and
         // layout caches, often most of the file): Photoshop drops it, and so does the save (#9563).
         if key == *b"Txt2" && (txt2.is_some() || text_layers.is_empty()) {
@@ -380,6 +383,9 @@ fn export_supported_document(
             continue;
         }
         global_blocks.push(block);
+    }
+    if doc.image_assets {
+        global_blocks.push(global_block(*b"8BIM", crate::psd_import::IMAGE_ASSETS_BLOCK, &[1]));
     }
     if let Some(txt2) = txt2 {
         let mut tb = TaggedBlock::new(*b"Txt2", txt2.clone());

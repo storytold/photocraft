@@ -225,11 +225,15 @@ pub(crate) fn layerless_file(
     // kept layer block would describe layers the document doesn't have. Their signatures follow
     // the version the file is written as, known once its size is.
     let patterns = patterns.map_or_else(|| crate::pattern_map::export_global_blocks_with_warnings(doc, warnings), <[_]>::to_vec);
-    let global_blocks: Vec<TaggedBlock> = crate::annotations_map::export_blocks(doc, patterns)?
+    let mut global_blocks: Vec<TaggedBlock> = crate::annotations_map::export_blocks(doc, patterns)?
         .into_iter()
-        .filter(|(_, key, _)| !matches!(key, b"Layr" | b"Lr16" | b"Lr32"))
+        .filter(|(_, key, _)| !matches!(key, b"Layr" | b"Lr16" | b"Lr32" | b"pcIa"))
         .map(|(sig, key, data)| crate::psd_export::global_block(sig, key, &data))
         .collect();
+    // The Image Assets setting is part of the file the size check and the signatures see.
+    if doc.image_assets {
+        global_blocks.push(crate::psd_export::global_block(*b"8BIM", crate::psd_import::IMAGE_ASSETS_BLOCK, &[1]));
+    }
     let mut file = PsdFile {
         header,
         color_mode_data,

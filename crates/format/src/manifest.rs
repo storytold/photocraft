@@ -102,6 +102,9 @@ pub struct DocM {
     /// Content Credentials on for the document (#16838); off in older files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub content_credentials: bool,
+    /// File › Automate › Generator Plug-Ins › Image Assets (#29959); off in older files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_assets: bool,
     /// Image › Analysis: measurement scale, count groups, ruler.
     #[serde(default)]
     pub measurement: photocraft_doc::Measurement,

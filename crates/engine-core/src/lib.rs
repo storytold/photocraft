@@ -396,7 +396,7 @@ pub struct Session {
     pub patterns: state::PatternLibrary,
     /// Image › Analysis: Measurement Log and Select Data Points (see `analysis_cmds`).
     pub analysis: state::AnalysisState,
-    /// File menu state: Lock Slices, Image Assets, last Print / Save for Web settings, script
+    /// File menu state: Lock Slices, last Print / Save for Web settings, script
     /// event log (see `automate_cmds`).
     pub file_menu: state::FileMenuState,
     /// Action recording and playback: the recording target, depths and step counters.
@@ -554,6 +554,8 @@ mod image_assets_extension_case_tests;
 mod image_assets_invalid_values_tests;
 #[cfg(test)]
 mod image_assets_question_mark_tests;
+#[cfg(test)]
+mod image_assets_remembered_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]

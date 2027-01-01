@@ -1,6 +1,6 @@
 use super::optimizer::{optimize, web_document};
 use super::settings::{WebFormat, WebMetadata, WebSettings};
-use super::{Dither, DocId, Document, EngineError, LayerContent, LayerId, Result, Session, Value, is_windows_device_name, join, json, other, stem, write_file};
+use super::{Dither, Document, EngineError, LayerContent, LayerId, Result, Session, Value, is_windows_device_name, join, json, other, stem, write_file};
 
 // ---------- Generate › Image Assets ----------
 
@@ -443,25 +443,73 @@ pub fn assets_dir(doc_path: &str) -> String {
 /// File › Generate › Image Assets: toggles generation for the active document (or sets it with
 /// `on`) and, when it is on and the output folder is known, writes the assets now.
 pub(super) fn image_assets(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let id: DocId = d.doc.id;
-    let was = s.file_menu.image_assets.contains(&id);
-    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!was);
-    if on {
-        if !was {
-            s.file_menu.image_assets.push(id);
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let (id, before) = (st.doc.id, st.doc.clone());
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!before.image_assets);
+    let dir = p.get("dir").and_then(Value::as_str).map(str::to_string).or_else(|| st.path.as_deref().map(assets_dir));
+    let generates = on && dir.is_some() && !cfg!(target_arch = "wasm32");
+    // A floating piece stays floating (`keeps_floating`), so the assets are made from the document as the canvas shows it,
+    // the piece in place. It is placed before anything changes: a piece that cannot be placed refuses the command
+    // instead of exporting the pixels it left.
+    // Placing reads the piece's tiles, and one that fails to read gives placeholder pixels without an error, as in an
+    // edit (`Session::edit` checks the same): a read that failed since before the placement refuses the command.
+    let shown = match crate::float_cmds::floating(st) {
+        Some(_) if generates => {
+            photocraft_compose::discard_unreadable_pixel_caches();
+            let generation = photocraft_raster::spill::read_error_generation();
+            let placed = crate::float_cmds::displayed(st, (0, 0))
+                .ok_or_else(|| EngineError::Other("the floating selection could not be placed to generate the assets".into()))?;
+            photocraft_raster::spill::check_since(generation)
+                .and_then(|()| st.doc.scratch_health())
+                .and_then(|()| placed.scratch_health())
+                .map_err(EngineError::Other)?;
+            Some(std::sync::Arc::new(placed))
         }
-    } else {
-        s.file_menu.image_assets.retain(|x| *x != id);
+        _ => None,
+    };
+    // States that share a document go on sharing it, so Undo/Redo and snapshots keep the setting.
+    let mut switched: std::collections::HashMap<*const Document, std::sync::Arc<Document>> = std::collections::HashMap::new();
+    let held = st.history.documents().chain(st.type_steps.documents()).chain(st.snapshots().iter().map(|snap| &snap.doc));
+    for doc in held.chain(crate::action_history::documents(s, id)).chain([&before]) {
+        if doc.image_assets != on {
+            switched.entry(std::sync::Arc::as_ptr(doc)).or_insert_with(|| {
+                let mut new = Document::clone(doc);
+                new.image_assets = on;
+                std::sync::Arc::new(new)
+            });
+        }
     }
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let dir = p.get("dir").and_then(Value::as_str).map(str::to_string).or_else(|| d.path.as_deref().map(assets_dir));
+    // A request for the value the document already has changes nothing, whatever older states hold (a Revert keeps
+    // the unsaved ones): `document_mut` would move the revision.
+    if before.image_assets != on && !switched.is_empty() {
+        let replacement = |doc: &std::sync::Arc<Document>| switched.get(&std::sync::Arc::as_ptr(doc)).cloned();
+        let st = s.document_mut(id).ok_or(EngineError::NoDocument)?;
+        if let Some(new) = replacement(&before) {
+            *st.doc_mut() = new;
+        }
+        st.history.replace_documents(replacement);
+        st.type_steps.replace_documents(replacement);
+        for snap in st.snapshots_mut() {
+            if let Some(new) = replacement(&snap.doc) {
+                snap.doc = new;
+            }
+        }
+        // A floating selection goes on floating: only the setting changed under it.
+        let floats = crate::float_cmds::floating(st).is_some();
+        st.bump_view_revision(false);
+        let revision = st.revision;
+        if let Some(piece) = st.floating.as_mut().filter(|_| floats) {
+            piece.revision = revision;
+        }
+        crate::action_history::replace_documents(s, id, replacement);
+    }
+    let st = s.active().ok_or(EngineError::NoDocument)?;
     if !on {
         return Ok(json!({"enabled": false}));
     }
     match dir {
         Some(dir) if !cfg!(target_arch = "wasm32") => {
-            let (files, errors) = generate_assets(&d.doc, &dir);
+            let (files, errors) = generate_assets(shown.as_deref().unwrap_or(&st.doc), &dir);
             Ok(json!({"enabled": true, "dir": dir, "files": files, "errors": errors}))
         }
         _ => Ok(json!({"enabled": true, "dir": null, "files": [], "note": "assets are written when the document is saved"})),
