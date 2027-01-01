@@ -95,8 +95,10 @@ fn the_field_shows_square_and_takes_whole_pixel_numbers() {
     type_and_tab(&mut h, "Cell Size", "12");
     assert_eq!(committed(&h, id, "cellSize"), json!(12.0));
     // The row keeps the pixel unit kind: typed pixel units are read.
-    type_and_tab(&mut h, "Cell Size", "12 px");
-    assert_eq!(committed(&h, id, "cellSize"), json!(12.0), "12 px is 12 pixels");
+    // A different number than the committed 12, so a field that refused the suffix and kept 12 fails.
+    type_and_tab(&mut h, "Cell Size", "20 px");
+    assert_eq!(committed(&h, id, "cellSize"), json!(20.0), "20 px is 20 pixels");
+    assert_eq!(alert(&h), None, "a typed pixel unit is not an input error");
     // The field still takes whole numbers only: a fraction rounds to the nearest whole one.
     type_and_tab(&mut h, "Cell Size", "12.5");
     assert_eq!(committed(&h, id, "cellSize"), json!(13.0), "a fraction rounds to a whole number");
