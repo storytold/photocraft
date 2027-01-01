@@ -145,13 +145,15 @@ impl WebTable {
         *self != before
     }
 
-    /// Makes `colors` the table of dialog `id`, in place of the generated palette, dropping the other edits.
-    pub(super) fn load(&mut self, id: DialogId, colors: Vec<[u8; 3]>) {
+    /// Makes `colors` the table of dialog `id`, in place of the generated palette, dropping the other edits. The file's
+    /// `transparent` colour, when it names one, is mapped to transparent.
+    pub(super) fn load(&mut self, id: DialogId, colors: Vec<[u8; 3]>, transparent: Option<[u8; 3]>) {
         if self.dialog != Some(id) {
             return;
         }
         let wanted = std::mem::take(&mut self.wanted);
-        *self = WebTable { dialog: self.dialog, source: self.source, loaded: Some(colors), wanted, refresh: true, ..Default::default() };
+        let transparent = transparent.into_iter().collect();
+        *self = WebTable { dialog: self.dialog, source: self.source, loaded: Some(colors), transparent, wanted, refresh: true, ..Default::default() };
     }
 
     fn shift(&mut self, from: [u8; 3], to: [u8; 3]) {
@@ -176,22 +178,56 @@ impl WebTable {
         if self.dialog == Some(id) { &self.shifted } else { &[] }
     }
 
-    /// Whether the encode's palette differs from the generated one: colours deleted, added, locked or loaded, or a
-    /// sort order.
+    /// Whether the encode's palette differs from the generated one: colours deleted, added, locked, mapped to
+    /// transparent or loaded, or a sort order. A transparent colour reshapes too, as it takes away the entry its
+    /// transparent index needs (`room`), so the preview and the file keep the same table.
     pub(super) fn reshapes(&self) -> bool {
-        !self.deleted.is_empty() || !self.added.is_empty() || !self.locked.is_empty() || self.loaded.is_some() || self.order != TableOrder::Unsorted
+        !self.deleted.is_empty()
+            || !self.added.is_empty()
+            || !self.locked.is_empty()
+            || !self.transparent.is_empty()
+            || self.loaded.is_some()
+            || self.order != TableOrder::Unsorted
     }
 
     /// The table an encode uses for the `generated` palette, whose entries `uses` pixels each: the loaded colours or
     /// `generated`, without the deleted colours, with the locked and added colours it lacks, in the table's order, at
-    /// most `room` entries.
+    /// most `room` entries. The locked, added and transparent colours keep their place when the table is full: the other
+    /// colours give way. A table never ends up empty: when every colour was deleted, the one deleted last stays.
     pub(super) fn table(&self, generated: &[[u8; 3]], uses: &[usize], room: usize) -> Vec<[u8; 3]> {
         let base = self.loaded.as_deref().unwrap_or(generated);
+        // The colours that keep a place when the table is full: the locked and added ones, and the transparent ones the
+        // base holds (a mapping the user made must not be cut away).
+        let mut pinned: Vec<[u8; 3]> = Vec::new();
+        for color in self.locked.iter().chain(&self.added).chain(self.transparent.iter().filter(|color| base.contains(color))) {
+            if !self.deleted.contains(color) && !pinned.contains(color) {
+                pinned.push(*color);
+            }
+        }
+        let mut free = room.saturating_sub(pinned.len());
         let mut table: Vec<[u8; 3]> = Vec::new();
-        for color in base.iter().chain(&self.locked).chain(&self.added) {
-            if !self.deleted.contains(color) && !table.contains(color) {
+        for color in base {
+            if self.deleted.contains(color) || table.contains(color) {
+                continue;
+            }
+            if pinned.contains(color) {
+                table.push(*color);
+            } else if free > 0 {
+                free -= 1;
                 table.push(*color);
             }
+        }
+        // The locked and added colours the base lacks follow it.
+        for color in &pinned {
+            if !table.contains(color) {
+                table.push(*color);
+            }
+        }
+        table.truncate(room);
+        if table.is_empty()
+            && let Some(last) = self.deleted.iter().rev().find(|color| base.contains(color))
+        {
+            table.push(*last);
         }
         let popularity = |color: &[u8; 3]| -> usize { generated.iter().zip(uses).filter(|(entry, _)| *entry == color).map(|(_, n)| *n).sum() };
         match self.order {
@@ -200,7 +236,6 @@ impl WebTable {
             TableOrder::Popularity => table.sort_by_key(|color| std::cmp::Reverse(popularity(color))),
             _ => {}
         }
-        table.truncate(room);
         table
     }
 
@@ -214,6 +249,30 @@ impl WebTable {
             }
         }
         edits
+    }
+
+    /// The entries of `palette` mapped to transparent, as `colorTableEdits`.
+    fn transparent_edits(&self, palette: &[[u8; 3]]) -> serde_json::Map<String, Value> {
+        self.edits(palette).into_iter().filter(|(_, value)| value.as_str() == Some("transparent")).collect()
+    }
+
+    /// `palette` as the file holds it, for Save Color Table: the shifted colours' entries replaced, as [`WebTable::edits`]
+    /// replaces them, and the indices of the entries mapped to transparent (whose colour stays).
+    fn saved(&self, palette: &[[u8; 3]]) -> (Vec<[u8; 3]>, Vec<usize>) {
+        let mut transparent = Vec::new();
+        let colors = palette
+            .iter()
+            .enumerate()
+            .map(|(at, color)| {
+                if self.transparent.contains(color) {
+                    transparent.push(at);
+                    *color
+                } else {
+                    self.shifted.iter().find(|(from, _)| from == color).map_or(*color, |(_, to)| *to)
+                }
+            })
+            .collect();
+        (colors, transparent)
     }
 
     /// The most entries a table of options `transparency` holds: one index is kept for transparency.
@@ -539,7 +598,17 @@ fn encode(ctx: &egui::Context, app: &PhotocraftApp, source: DocId, wanted: &Want
     let encoded = if options.format.indexed() && table.reshapes() {
         web_preview::optimized(ctx, key, &signature, &p, |_| serde_json::Map::new(), &source).and_then(|generated| {
             let mut fixed = p.clone();
-            fixed["colorTable"] = table_json(&table.table(&generated.palette, &generated.uses, table.room(options.transparency)));
+            // The export reshapes the palette `prepare_table` made, which keeps room for the transparent index: so does the preview.
+            let mut palette = generated.palette;
+            palette.truncate(if options.transparency { 255 } else { 256 });
+            let shaped = table.table(&palette, &generated.uses, table.room(options.transparency));
+            fixed["colorTable"] = table_json(&shaped);
+            // A transparent mapping changes the file's palette and size, so the encode itself makes it: the colour count and size
+            // shown are the file's. Colour replacements stay out of it, and reuse the cached indices.
+            let transparent = table.transparent_edits(&shaped);
+            if !transparent.is_empty() {
+                fixed["colorTableEdits"] = Value::Object(transparent);
+            }
             web_preview::optimized(ctx, key.with("table"), &signature, &fixed, |palette| table.edits(palette), &source)
         })
     } else {
@@ -680,11 +749,17 @@ fn table_file(app: &mut PhotocraftApp, id: DialogId, source: DocId, edit: &Color
         ColorTableEdit::Save => {
             let table = app.ui.web_table.clone();
             app.with_document(source, |app| {
-                let colors = shown_table(app, &current, &table, frame)?;
-                if colors.is_empty() {
+                let shown = shown_table(app, &current, &table, frame)?;
+                if shown.is_empty() {
                     return Err(tl!("The color table is empty: only GIF and PNG-8 have one.").to_string());
                 }
-                let bytes = photocraft_engine::swatch_cmds::act_bytes(&colors, None)?;
+                let (colors, transparent) = table.saved(&shown);
+                // An .act file names one transparent index.
+                if transparent.len() > 1 {
+                    return Err(tl!("An .act file holds one transparent color: unmap the others before saving the color table.").to_string());
+                }
+                let transparent = transparent.first().and_then(|at| u16::try_from(*at).ok());
+                let bytes = photocraft_engine::swatch_cmds::act_bytes(&colors, transparent)?;
                 let doc = &app.session.active().ok_or("no document")?.doc;
                 let suggested = format!("{}.act", photocraft_doc::slices::base_name(doc));
                 app.pick_export(&suggested, move |app, path| {
@@ -695,8 +770,10 @@ fn table_file(app: &mut PhotocraftApp, id: DialogId, source: DocId, edit: &Color
             })
         }
         ColorTableEdit::Load => app.pick_file_bytes_filtered(&["act"], move |app, _name, bytes| {
-            let (colors, _) = photocraft_engine::swatch_cmds::act_table(&bytes)?;
-            app.ui.web_table.load(id, colors.iter().map(String::as_str).filter_map(parse_hex).collect());
+            let (colors, transparent) = photocraft_engine::swatch_cmds::act_table(&bytes)?;
+            let colors: Vec<[u8; 3]> = colors.iter().map(String::as_str).filter_map(parse_hex).collect();
+            let transparent = transparent.and_then(|at| usize::try_from(at).ok()).and_then(|at| colors.get(at).copied());
+            app.ui.web_table.load(id, colors, transparent);
             Ok(Value::Null)
         }),
         _ => Ok(Value::Null),
@@ -706,8 +783,8 @@ fn table_file(app: &mut PhotocraftApp, id: DialogId, source: DocId, edit: &Color
     }
 }
 
-/// The table the options `current` show with the edits of `table`: the generated palette, reshaped. Empty for a
-/// format without a palette.
+/// The table the options `current` show with the edits of `table`: the generated palette, reshaped, before the shifts
+/// and transparent colours [`WebTable::saved`] applies. Empty for a format without a palette.
 pub(super) fn shown_table(app: &PhotocraftApp, current: &SaveForWebOptions, table: &WebTable, frame: usize) -> Result<Vec<[u8; 3]>, String> {
     let mut p = params_of(current, false);
     let uses = web_preview::prepare_table(app, &mut p, Some(frame))?;
@@ -772,8 +849,9 @@ fn checked_params(app: &PhotocraftApp, p: &Value, table: &WebTable) -> Result<Va
     let mut prepared = p.clone();
     let uses = web_preview::prepare_table(app, &mut prepared, None)?;
     if let Some(palette) = palette_of(&prepared).filter(|_| prepared.get("colorTableEdits").is_none()) {
+        let transparency = prepared.get("transparency").and_then(Value::as_bool).unwrap_or(true);
         let palette = if table.reshapes() {
-            let transparency = prepared.get("transparency").and_then(Value::as_bool).unwrap_or(true);
+            // A transparent colour reshapes too: the table leaves room for the transparent index, as the preview's does.
             let reshaped = table.table(&palette, &uses, table.room(transparency));
             prepared["colorTable"] = table_json(&reshaped);
             reshaped
@@ -949,9 +1027,108 @@ mod table_tests {
         let id = egui::Id::unique("save-for-web");
         let mut table = WebTable::default();
         assert!(!table.apply(id, Vec::new(), BLACK));
-        table.load(egui::Id::unique("another"), vec![WHITE]);
+        table.load(egui::Id::unique("another"), vec![WHITE], None);
         assert!(!table.reshapes(), "a file for another dialog changes nothing");
-        table.load(id, vec![WHITE, BLACK]);
+        table.load(id, vec![WHITE, BLACK], Some(BLACK));
         assert_eq!(table.table(&[RED, GREEN], &[1, 1], 256), vec![WHITE, BLACK]);
+        assert_eq!(table.marks().transparent, vec![BLACK], "the file's transparent colour is mapped to transparent");
+    }
+
+    fn ramp() -> Vec<[u8; 3]> {
+        (0..=255u8).map(|v| [v, 0, 0]).collect()
+    }
+
+    /// New Color and locked colours keep their place when the generated palette already fills the table (#26518).
+    #[test]
+    fn added_and_locked_colours_survive_a_full_palette() {
+        let id = egui::Id::unique("save-for-web");
+        let full = &ramp()[..255];
+        let mut table = WebTable::default();
+        assert!(table.apply(id, vec![event(ColorTableEdit::New, &[])], WHITE));
+        let shown = table.table(full, &[], 255);
+        assert_eq!((shown.len(), shown.contains(&WHITE)), (255, true), "New Color joins a full table");
+        assert!(table.apply(id, vec![event(ColorTableEdit::Lock, &[[7, 0, 0]])], WHITE));
+        let shown = table.table(full, &[], 255);
+        assert!(shown.contains(&WHITE) && shown.contains(&[7, 0, 0]) && shown.len() == 255, "{}", shown.len());
+        let shown = table.table(&[RED, GREEN], &[], 255);
+        assert!(shown.contains(&WHITE) && shown.contains(&[7, 0, 0]), "locked colours outlast a new palette");
+        assert_eq!(table.table(full, &[], 2), vec![[7, 0, 0], WHITE], "the locked and added colours come first at the limit");
+    }
+
+    /// A transparent mapping reshapes and leaves room for the transparent index, in the preview and the export alike,
+    /// and the mapped colour is not the one cut away (#26518).
+    #[test]
+    fn a_transparent_mapping_keeps_room_for_its_index() {
+        let id = egui::Id::unique("save-for-web");
+        let palette = ramp();
+        let mut table = WebTable::default();
+        assert!(table.apply(id, vec![event(ColorTableEdit::Transparent, &[[255, 0, 0]])], BLACK));
+        assert!(table.reshapes());
+        assert_eq!(table.room(false), 255);
+        let shown = table.table(&palette, &[], table.room(false));
+        assert_eq!(shown.len(), 255);
+        assert!(shown.contains(&[255, 0, 0]), "the mapped colour stays");
+        assert_eq!(Value::Object(table.edits(&shown)), json!({"254": "transparent"}));
+    }
+
+    /// The last colour cannot be deleted away: the table keeps one.
+    #[test]
+    fn deleting_every_colour_keeps_one() {
+        let id = egui::Id::unique("save-for-web");
+        let mut table = WebTable::default();
+        assert!(table.apply(id, vec![event(ColorTableEdit::Delete, &[RED, GREEN, BLUE])], BLACK));
+        assert_eq!(table.table(&[RED, GREEN, BLUE], &[], 256), vec![BLUE], "the colour deleted last stays");
+        assert!(table.table(&[], &[], 256).is_empty(), "a format without a palette has no table");
+    }
+
+    /// Save Color Table writes the shifts and the transparent index; Load Color Table reads them back.
+    #[test]
+    fn the_saved_table_holds_the_shifts_and_the_transparent_entry() {
+        let id = egui::Id::unique("save-for-web");
+        let mut table = WebTable::default();
+        table.apply(id, vec![event(ColorTableEdit::Shift(GREEN), &[RED]), event(ColorTableEdit::Transparent, &[BLUE])], BLACK);
+        let (colors, transparent) = table.saved(&[RED, BLUE, WHITE]);
+        assert_eq!((colors, transparent), (vec![GREEN, BLUE, WHITE], vec![1]));
+        let (bytes, at) = (photocraft_engine::swatch_cmds::act_bytes(&[GREEN, BLUE], Some(1)).unwrap(), 1);
+        let (loaded, index) = photocraft_engine::swatch_cmds::act_table(&bytes).unwrap();
+        assert_eq!(index, Some(at));
+        let loaded: Vec<[u8; 3]> = loaded.iter().map(String::as_str).filter_map(parse_hex).collect();
+        table.load(id, loaded.clone(), index.and_then(|at| loaded.get(at as usize).copied()));
+        assert_eq!(table.marks().transparent, vec![BLUE]);
+    }
+
+    /// A transparent mapping is part of the preview's encode: the colour count is the file's, and the pixel is clear.
+    #[test]
+    fn a_transparent_mapping_shows_the_files_colour_count() {
+        let ctx = egui::Context::default();
+        let key = egui::Id::unique("test-web-preview-transparent");
+        let px = vec![[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]];
+        let mut p = json!({"format": "gif", "colorTable": ["#ff0000", "#0000ff"], "dither": "none"});
+        let plain = web_preview::optimized(&ctx, key, "fixture", &p, |_| serde_json::Map::new(), |_| Ok((px.clone(), 2, 1))).unwrap();
+        let mut table = WebTable::default();
+        table.apply(egui::Id::unique("save-for-web"), vec![event(ColorTableEdit::Transparent, &[BLUE])], BLACK);
+        p["colorTableEdits"] = json!({"1": "transparent"});
+        let mapped = web_preview::optimized(&ctx, key, "fixture", &p, |palette| table.edits(palette), |_| Ok((px.clone(), 2, 1))).unwrap();
+        assert_eq!(plain.colors, Some(2));
+        assert_eq!(mapped.colors, Some(3), "the file holds the transparent entry too");
+        assert_eq!((mapped.rgba[3], mapped.rgba[7]), (255, 0), "the mapped colour's pixel is clear");
+    }
+
+    /// Without Transparency, a colour mapped to transparent still exports a full 256-colour palette (the table leaves
+    /// room for the transparent index), and the engine takes the parameters (#26518).
+    #[test]
+    fn a_transparent_mapping_exports_from_a_full_palette_without_transparency() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 2, "height": 2})).unwrap();
+        let id = egui::Id::unique("save-for-web");
+        let mut table = WebTable::default();
+        table.apply(id, vec![event(ColorTableEdit::Transparent, &[[3, 0, 0]])], BLACK);
+        let p = json!({"format": "gif", "transparency": false, "dither": "none", "colors": 256, "colorTable": table_json(&ramp())});
+        let prepared = checked_params(&app, &p, &table).unwrap();
+        assert_eq!(prepared["colorTable"].as_array().map(Vec::len), Some(255));
+        assert_eq!(prepared["colorTableEdits"], json!({"3": "transparent"}));
+        let settings = WebSettings::from_params(&prepared, WEB_COMMAND).unwrap();
+        let px = [[1.0, 0.0, 0.0, 1.0]; 4];
+        assert!(web_cmds::optimize(&px, 2, photocraft_geom::Rect::new(0, 0, 2, 2), &settings, None, None, None, 72.0, true).is_ok());
     }
 }

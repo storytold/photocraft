@@ -469,7 +469,8 @@ impl<'a> InverseMap<'a> {
                 continue;
             }
             let d: f32 = (0..3).map(|k| (center[k] - f32::from(e[k])).powi(2)).sum();
-            if d < best.0 {
+            // Equal distances go to the smaller colour, so the palette's order never changes which entry a pixel takes.
+            if d < best.0 || (d == best.0 && e < &self.pal[best.1]) {
                 best = (d, i);
             }
         }

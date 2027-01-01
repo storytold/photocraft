@@ -110,3 +110,16 @@ fn palette_edits_must_have_distinct_numeric_indices() {
     assert_eq!(saved["colorTableEdits"], json!({"0": "#ffffff", "1": "transparent"}));
     assert_eq!(WebSettings::from_params(&saved, "test").unwrap(), settings);
 }
+
+#[test]
+fn a_pixel_equally_near_two_entries_takes_the_same_colour_in_every_order() {
+    // Green and red are exactly as far from this olive pixel.
+    let px = [[128.0 / 255.0, 128.0 / 255.0, 0.0, 1.0]];
+    for format in ["gif", "png8"] {
+        let run = |table: [&str; 2]| {
+            let settings = WebSettings::from_params(&json!({"format": format, "colorTable": table, "dither": "none"}), "test").unwrap();
+            file_pixels(&optimize(&px, 1, Rect::new(0, 0, 1, 1), &settings, None, None, None, 72.0, true).unwrap())
+        };
+        assert_eq!(run(["#00ff00", "#ff0000"]), run(["#ff0000", "#00ff00"]), "{format}: a reordered table keeps the tied pixel's colour");
+    }
+}
