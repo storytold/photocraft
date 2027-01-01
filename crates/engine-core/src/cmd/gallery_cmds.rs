@@ -163,7 +163,8 @@ fn effects_of(command: &str, params: &Value) -> Vec<GalleryEffect> {
 /// resolved against the path the document keeps, as its re-renders are.
 pub(crate) fn warn_missing_textures(s: &Session, result: &mut Value) {
     let Some(doc) = result.get("document").and_then(Value::as_u64).and_then(|i| s.documents().get(usize::try_from(i).ok()?)) else { return };
-    let missing = missing_textures(&doc.doc, doc.link_path().map(std::path::Path::new), s.authorize.is_none());
+    let probe = s.authorize.is_none() && !crate::jobs::authorization_installed();
+    let missing = missing_textures(&doc.doc, doc.link_path().map(std::path::Path::new), probe);
     if missing.is_empty() {
         return;
     }
@@ -179,11 +180,16 @@ pub(crate) fn warn_missing_textures(s: &Session, result: &mut Value) {
 /// For a `filter.gallery.<key>` smart filter edit `new` (merged into `previous`): another `texture` without a
 /// `textureFile` also clears the stored file, so the texture picked is the one that renders.
 pub(crate) fn drop_replaced_texture(command: &str, previous: &Value, new: &mut Value) {
-    if !command.starts_with("filter.gallery.") || new.get(TEXTURE_FILE).is_some() || previous.get(TEXTURE_FILE).is_none() {
+    let Some(f) = command.strip_prefix("filter.gallery.").and_then(GalleryFilter::from_key) else { return };
+    if new.get(TEXTURE_FILE).is_some() || previous.get(TEXTURE_FILE).is_none() {
         return;
     }
-    if let (Some(texture), Some(map)) = (new.get("texture").cloned(), new.as_object_mut())
-        && previous.get("texture") != Some(&texture)
+    // The texture as the filter reads it, so a name sent for a stored index (or the default sent where none is stored)
+    // is the same texture.
+    let chosen = |p: &Value| effect_from_json(f, p, &Value::Null).choice("texture").to_owned();
+    if let Some(texture) = new.get("texture").cloned()
+        && chosen(&json!({"texture": texture})) != chosen(previous)
+        && let Some(map) = new.as_object_mut()
     {
         map.insert(TEXTURE_FILE.into(), json!(""));
     }

@@ -292,6 +292,12 @@ fn a_texture_smart_filter_renders_again_the_same_and_says_when_the_file_is_gone(
     let built_in = rerendered(&mut app, layer, json!({"textureFile": ""}));
     assert_ne!(first, built_in);
     app.run("edit.undo", json!({})).unwrap();
+    // The file written again with a later time: the stage cache can't answer, so the re-render reads it.
+    let bytes = std::fs::read(&stripes).unwrap();
+    let file = std::fs::File::create(&stripes).unwrap();
+    std::io::Write::write_all(&mut &file, &bytes).unwrap();
+    file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+    drop(file);
     assert_eq!(rerendered(&mut app, layer, json!({"relief": 30})), first, "rendered again, the file gives the same pixels");
     // Editing the smart filter to a file that cannot be read is refused, as the command is.
     let steps = history(&app);
@@ -558,7 +564,7 @@ fn automation_gets_a_refusal_for_a_texture_file_the_window_cannot_take() {
     pick_filter(&mut h, "texturizer");
     let ctx = h.ctx.clone();
     let before = command(&h);
-    for bad in [json!(3), json!(["a.psd"]), json!(not_psd.to_string_lossy())] {
+    for bad in [json!(3), json!(["a.psd"]), json!(not_psd.to_string_lossy()), json!("missing.psd")] {
         let reply = crate::control::dialogs::workspace_ui(h.state_mut(), &ctx, KEY, &json!({"params": {"textureFile": bad}}));
         assert!(reply.is_err(), "{bad}: {reply:?}");
         assert_eq!(command(&h), before, "{bad}");
@@ -570,6 +576,32 @@ fn automation_gets_a_refusal_for_a_texture_file_the_window_cannot_take() {
     let reply = crate::control::dialogs::workspace_ui(h.state_mut(), &ctx, KEY, &json!({"params": {"textureFile": stripes}}));
     assert!(reply.as_ref().is_err_and(|e| e.contains("outside the automation folders")), "{reply:?}");
     assert_eq!(command(&h), before);
+    // The session's own gate is asked too.
+    h.state_mut().services.automation_command = None;
+    h.state_mut().session.authorize = Some(|_, p: &Value| {
+        if p.to_string().contains("textureFile") { Err(photocraft_engine::EngineError::Other("refused by the session".into())) } else { Ok(()) }
+    });
+    let reply = crate::control::dialogs::workspace_ui(h.state_mut(), &ctx, KEY, &json!({"params": {"textureFile": stripes}}));
+    assert!(reply.as_ref().is_err_and(|e| e.contains("refused by the session")), "{reply:?}");
+    assert_eq!(command(&h), before);
+}
+
+#[test]
+fn the_last_stack_starts_without_a_file_that_can_no_longer_be_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let stripes = stripes(dir.path());
+    let (mut app, _) = app_with(Default::default(), checker);
+    app.run(KEY, json!({"effects": [{"filter": "texturizer", "params": {"textureFile": stripes, "relief": 30}}]})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    std::fs::remove_file(&stripes).unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, KEY, json!({})).unwrap();
+    let g = app.gallery.as_ref().unwrap();
+    let hosted = app.framework.dialogs.get_by_id::<Hosted>(g.id).unwrap();
+    let run = g.source.command_params(&hosted.workspace().session().effects);
+    assert_eq!(run["effects"][0]["params"]["relief"].as_f64(), Some(30.0), "the last stack is back: {run}");
+    assert!(run["effects"][0]["params"].get("textureFile").is_none(), "OK would not be refused for the gone file: {run}");
+    assert!(app.ui.status.contains("stripes.psd"), "and the user is told: {}", app.ui.status);
 }
 
 #[test]
@@ -594,6 +626,8 @@ fn a_smart_filter_edit_to_another_texture_drops_the_file() {
     let layer = app.session.active().unwrap().active_layer.unwrap();
     app.run("filter.gallery.texturizer", json!({"textureFile": stripes, "relief": 30})).unwrap();
     let with_file = pixels(&app, layer);
+    // The texture it already has, named where none is stored, keeps the file.
+    assert_eq!(rerendered(&mut app, layer, json!({"texture": "canvas"})), with_file);
     let brick = rerendered(&mut app, layer, json!({"texture": "brick"}));
     assert_ne!(brick, with_file, "the texture picked shows");
     let photocraft_doc::LayerContent::Smart(sm) = &app.session.active().unwrap().doc.layer(layer).unwrap().content else { panic!() };

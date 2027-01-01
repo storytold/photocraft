@@ -1600,8 +1600,8 @@ impl Session {
                         let res = ctx.stage(0.02, 0.95, "Decoding", |ctl| photocraft_io::import_for_open_with(&name_w, &bytes, &opts, ctl));
                         match res {
                             Ok(mut imported) => {
-                                // Filter Gallery textures a smart filter names and that can't be used (#30066); bytes
-                                // have no document path, so only absolute paths are looked at.
+                                // Filter Gallery textures a smart filter names and that can't be used (#30066). Bytes
+                                // have no document path: a relative path is reported, as the re-render can't follow it.
                                 imported.0.warnings.extend(crate::gallery_cmds::missing_textures(&imported.0.document, None, probe_textures));
                                 WorkResult::Decoded(Box::new(imported), None, Default::default(), None)
                             }

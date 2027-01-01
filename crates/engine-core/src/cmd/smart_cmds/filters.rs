@@ -377,7 +377,11 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         // The new values are checked as a new run checks them (a `textureFile` that is not a string is refused); the
         // stored ones keep decoding tolerantly.
         if f.command == crate::gallery_cmds::GALLERY || f.command.starts_with("filter.gallery.") {
-            crate::gallery_cmds::validate_params(&f.command, &new)?;
+            // Only the values the edit changes: an editor sends every stored value back, and a stored one another path wrote
+            // is left as it was.
+            let changed: serde_json::Map<String, Value> =
+                new.as_object().into_iter().flatten().filter(|(k, v)| f.params.get(k.as_str()) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+            crate::gallery_cmds::validate_params(&f.command, &Value::Object(changed))?;
             if let Some(gate) = authorize {
                 gate(&f.command, &new)?;
             }

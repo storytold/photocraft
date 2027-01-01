@@ -985,10 +985,11 @@ pub(crate) fn texture_header(path: &str) -> Result<()> {
     use std::io::Read;
     let name = file_name(path);
     let cannot = |e: std::io::Error| EngineError::Other(format!("cannot read the texture `{name}`: {e}"));
-    let file = std::fs::File::open(path).map_err(cannot)?;
-    if !file.metadata().map_err(cannot)?.is_file() {
+    // Checked before the open, which would wait on a named pipe.
+    if !std::fs::metadata(path).map_err(cannot)?.is_file() {
         return Err(EngineError::Other(format!("cannot read the texture `{name}`: not a regular file")));
     }
+    let file = std::fs::File::open(path).map_err(cannot)?;
     let mut header = [0u8; 26];
     file.take(26).read_exact(&mut header).map_err(|_| EngineError::Other(format!("the texture `{name}` is not a Photoshop (PSD) file")))?;
     let version = u16::from_be_bytes([header[4], header[5]]);

@@ -180,12 +180,10 @@ fn texture_row() -> Param {
 /// Automation sets the texture file as text, as the file dialog's answer does, and ties it to the Texture list's value
 /// the same way, so picking another texture in the list drops it.
 fn set_texture_file(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
-    // As the command takes it: a path or nothing. An absolute path is judged at once (the window has no document path
-    // to follow a relative one), so a file the preview could not show is refused here rather than at OK.
-    match &value {
-        Value::String(text) if Path::new(text).is_absolute() => photocraft_engine::gallery_cmds::check_texture(text, None)?,
-        Value::String(_) | Value::Null => {}
-        _ => return Err(format!("`{TEXTURE_FILE}` must be the path of a PSD file")),
+    // As the command takes it: a path or nothing. Whether the file can be used is judged for automation requests
+    // ([`check_texture_request`]), not here, so the workspace's own replays of the field are never refused.
+    if key == TEXTURE_FILE && !matches!(value, Value::String(_) | Value::Null) {
+        return Err(format!("`{TEXTURE_FILE}` must be the path of a PSD file"));
     }
     if key == TEXTURE_FILE {
         match (&value, fields.get("texture").cloned()) {
@@ -425,10 +423,16 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
     Some(v)
 }
 
-/// Refuses an automation request on the open gallery that names a texture file when the automation gate refuses it for
-/// the command (rule 18): the preview would otherwise read a file the command may not. The gate is asked with the
-/// file as one effect of a stack, as OK would run it.
-pub(crate) fn authorize_texture_request(app: &PhotocraftApp, request: &Value) -> Result<(), String> {
+/// Whether an automation gate watches this app: then the window looks at no texture file on its own (rule 18).
+fn automation_gated(app: &PhotocraftApp) -> bool {
+    app.automation_input || app.session.authorize.is_some() || app.services.automation_authorize.is_some() || app.services.automation_command.is_some()
+}
+
+/// Judges each texture file an automation request on the open gallery names, before the window or its preview reads
+/// it. Every automation gate is asked first, with the file as one effect of a stack as OK would run it (rule 18); a
+/// file that passes is then checked as OK would find it, from the document's path, so a file the preview could not
+/// show is refused here rather than after the window closed.
+pub(crate) fn check_texture_request(app: &PhotocraftApp, request: &Value) -> Result<(), String> {
     fn texture_files<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
         match v {
             Value::Object(map) => {
@@ -439,12 +443,18 @@ pub(crate) fn authorize_texture_request(app: &PhotocraftApp, request: &Value) ->
             _ => {}
         }
     }
-    let Some(authorize) = app.services.automation_command.as_ref() else { return Ok(()) };
     let mut files = Vec::new();
     texture_files(request, &mut files);
+    let document = app.gallery.as_ref().and_then(|g| g.source.document_path.clone());
     for file in files {
         let effects = json!({"effects": [{"filter": GalleryFilter::Texturizer.key(), TEXTURE_FILE: file}]});
-        authorize(KEY, &effects).map_err(|e| e.to_string())?;
+        if let Some(gate) = app.session.authorize.or(app.services.automation_authorize) {
+            gate(KEY, &effects).map_err(|e| e.to_string())?;
+        }
+        if let Some(judge) = app.services.automation_command.as_ref() {
+            judge(KEY, &effects).map_err(|e| e.to_string())?;
+        }
+        photocraft_engine::gallery_cmds::check_texture(file, document.as_deref())?;
     }
     Ok(())
 }
@@ -484,7 +494,13 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some((ticket, _)) = g.texture_pick.take() {
         app.framework.host().files().forget(ticket);
     }
+    // OK's run below still uses the textures the preview read; the cache is emptied after it.
+    run_result(app, &g, result);
     photocraft_engine::gallery_cmds::forget_textures();
+}
+
+/// Runs what the closed gallery's OK asked for.
+fn run_result(app: &mut PhotocraftApp, g: &GalleryApp, result: DialogResult<FilterGallerySession>) {
     let DialogResult::Ok(session) = result else { return };
     if !session.effects.iter().any(|e| e.visible) {
         return;
@@ -535,18 +551,19 @@ fn take_texture(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) {
     };
     let Some(path) = path else { return };
     let path = path.to_string_lossy().into_owned();
+    // The layer that asked may be gone or hold another filter by now: then the file has nowhere to go.
+    let Some(h) = app.framework.dialogs.get_by_id::<Hosted>(id) else { return };
+    let Some(effect) = h.workspace().session().effects.iter().find(|effect| effect.id == layer) else { return };
+    if !GalleryFilter::from_key(&effect.filter).is_some_and(photocraft_engine::gallery_cmds::has_texture_file) {
+        return;
+    }
+    let list = effect.fields.get("texture").cloned();
     // The header is judged at once; the file is decoded by the preview's job, not in this frame.
     if let Err(why) = photocraft_engine::gallery_cmds::check_texture(&path, None) {
         crate::notices::error(app, crate::i18n::fmt(tl!("Could not load the texture: {why}"), &[("why", &why)]));
         return;
     }
     let Some(h) = app.framework.dialogs.get_mut_by_id::<Hosted>(id) else { return };
-    // The layer that asked may be gone or hold another filter by now: then the file has nowhere to go.
-    let Some(effect) = h.workspace().session().effects.iter().find(|effect| effect.id == layer) else { return };
-    if !GalleryFilter::from_key(&effect.filter).is_some_and(photocraft_engine::gallery_cmds::has_texture_file) {
-        return;
-    }
-    let list = effect.fields.get("texture").cloned();
     let name = Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut entries = vec![(TEXTURE_FILE.to_owned(), FieldValue::Text(path))];
     entries.extend(list.map(|list| (TEXTURE_FOR.to_owned(), list)));
@@ -728,8 +745,8 @@ fn texture_name(filter: &str, value: &FieldValue) -> Option<String> {
         ("texture", photocraft_algo::GalleryParamKind::Choice(names)) => Some(names),
         _ => None,
     })?;
-    let i = usize::try_from(index).ok()?.min(names.len().checked_sub(1)?);
-    names.get(i).map(|name| (*name).to_owned())
+    // Past the list it is left as it is, as the engine reads it as the default.
+    names.get(usize::try_from(index).ok()?).map(|name| (*name).to_owned())
 }
 
 /// Applies `convert` to the red, green and blue of every effect's `glowColor`. The command records it as
@@ -771,7 +788,19 @@ pub fn open(app: &mut PhotocraftApp) -> Result<(), String> {
         (layer, src.clone(), target)
     };
     let last = app.session.journal.iter().rev().find(|(id, _)| id == KEY).map(|(_, p)| p.clone());
-    let effects = last.as_ref().map(|p| effects_from(p, &PcCatalog)).unwrap_or_default();
+    let mut effects = last.as_ref().map(|p| effects_from(p, &PcCatalog)).unwrap_or_default();
+    // A new run refuses a file it can't use, so the last stack starts with the list's texture in its place, as the
+    // notice below says.
+    if !automation_gated(app) {
+        let document = app.session.active().and_then(|st| st.link_path().map(PathBuf::from));
+        for effect in &mut effects {
+            let file = field_text(&effect.fields, TEXTURE_FILE).to_owned();
+            if !file.is_empty() && photocraft_engine::gallery_cmds::check_texture(&file, document.as_deref()).is_err() {
+                effect.fields.set(TEXTURE_FILE, "");
+                effect.fields.remove(TEXTURE_FOR);
+            }
+        }
+    }
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     open_on(app, layer, src, target, effects, [fg, bg], None)?;
     if let Some(p) = &last {
@@ -806,7 +835,7 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, layer: LayerId, index: usize) 
 /// built-in texture, as the layer does. Hidden effects count too, as one shown later falls back the same way; the path is
 /// followed as the re-render follows it. Under an automation gate no file is looked at.
 fn texture_notice(app: &mut PhotocraftApp, p: &Value) {
-    if app.session.authorize.is_some() {
+    if automation_gated(app) {
         return;
     }
     let document = app.session.active().and_then(|st| st.link_path().map(PathBuf::from));
