@@ -1117,10 +1117,22 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32, grain_seed: u32) 
 // ---------- Duotone ----------
 
 /// Default inks per type: black first, then warm brown, gold and slate blue (generic names;
-/// Photoshop ships Pantone presets, which we don't reproduce).
-fn default_inks(n: usize) -> Vec<DuotoneInk> {
+/// Photoshop ships Pantone presets, which we don't reproduce). The Duotone Options dialog opens a Grayscale document's
+/// rows with them, so OK there gives what the command gives without `inks`.
+pub fn default_inks(n: usize) -> Vec<DuotoneInk> {
     let all = [("Black", [0.0, 0.0, 0.0]), ("Warm Brown", [0.62, 0.38, 0.18]), ("Gold", [0.86, 0.68, 0.18]), ("Slate Blue", [0.27, 0.38, 0.58])];
     all.iter().take(n).map(|(name, c)| DuotoneInk::new(*name, *c)).collect()
+}
+
+/// The inks `image.mode.duotone` converts with when it is given `inks` and a type of `n` inks: missing ones are
+/// built-in inks, extra ones are dropped. The Duotone Options dialog shows a recorded step's inks with it.
+pub fn inks_of_params(inks: &Value, n: usize) -> Result<Vec<DuotoneInk>> {
+    let mut out = parse_inks("image.mode.duotone", inks, n)?;
+    if out.len() < n {
+        out.extend(default_inks(n).into_iter().skip(out.len()));
+    }
+    out.truncate(n);
+    Ok(out)
 }
 
 /// One to four inks, as the reference refuses more or none from a script (#29022); fewer than `type` asks for are still

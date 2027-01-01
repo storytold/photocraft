@@ -226,6 +226,14 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == "image.mode.colorTable", filter_dialog::run)
         },
+        // Duotone Options: the ink rows' swatches and curve thumbnails, and the check that every ink has a colour and a
+        // name (#29009).
+        ParamFamily {
+            check: Some(super::duotone_dialog::check),
+            footer: Some(super::duotone_dialog::footer),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == super::duotone_dialog::COMMAND, super::duotone_dialog::run)
+        },
         ParamFamily {
             check: Some(contact_sheet_ui::check),
             footer: Some(contact_sheet_ui::footer),
@@ -512,7 +520,10 @@ pub(crate) mod params {
                     let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, &result.key, params);
                     // Refuse blank Define Pattern and Brush Preset names before checking the step.
                     let named = params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields));
-                    named.and_then(|()| crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from))
+                    // Duotone Options refuses an ink without a colour or a name here too (#29009).
+                    let inked =
+                        named.and_then(|()| if result.key == super::duotone_dialog::COMMAND { super::duotone_dialog::check(app, &result) } else { Ok(()) });
+                    inked.and_then(|()| crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from))
                 } else {
                     match family_for(&result.key).and_then(|family| family.check) {
                         Some(check) => check(app, &result),
@@ -868,6 +879,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::workspace_ui::answer_reset_par,
     crate::workspace_ui::answer_delete,
     crate::workspace_ui::answer_replace,
+    duotone_presets::answer_delete,
 ];
 
 /// [`prompts_take`] over the rows `rows`.
@@ -893,6 +905,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     // First: a system colour dialog's answer confirms or cancels its picker, which the takers below then take.
     system_color_picker::pump,
     alerts::take,
+    duotone_curve_dialog::take,
     crate::mask_thumbs_ui::take_double_click_answer,
     crate::file_open::take_open_alerts,
     discard_ui::take,
@@ -959,6 +972,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_color_settings(app, ctx);
     // Artboard from Layers' Preset fills the size and follows its edits (#14575).
     crate::filter_dialog::reconcile_artboard_preset(app);
+    // Duotone Options' Preset list fills the rows and follows their edits (#29015).
+    duotone_presets::reconcile(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
     // Emboss's Angle typed past its range (#29756).
@@ -1386,6 +1401,9 @@ pub mod disk_change_prompt;
 pub mod distort_ui;
 #[cfg(test)]
 mod droplet_ok_validation_tests;
+pub(crate) mod duotone_curve_dialog;
+pub(crate) mod duotone_dialog;
+pub(crate) mod duotone_presets;
 pub mod duplicate_image_ui;
 #[cfg(test)]
 mod duplicate_layer_layout_tests;

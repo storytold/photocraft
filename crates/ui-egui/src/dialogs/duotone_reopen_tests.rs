@@ -26,11 +26,20 @@ fn open(app: &mut PhotocraftApp) -> (DialogId, String) {
     (id, fields.text("type").unwrap().to_owned())
 }
 
-/// OK, with another type chosen first when `kind` names one.
+/// OK, with another type chosen first when `kind` names one. A row that the larger type adds starts empty (#29009), so
+/// it gets a colour and a name first.
 fn ok(app: &mut PhotocraftApp, id: DialogId, kind: Option<&str>) {
     let ctx = app.ctx().clone();
     if let Some(kind) = kind {
         app.framework.dialogs.set_json_field(&ctx, id, "type", json!(kind)).unwrap();
+        passes(app);
+        let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("the hosted dialog").fields().clone();
+        for i in 1..=4 {
+            if i <= super::super::duotone_dialog::live(&fields) && super::super::duotone_dialog::row(&fields, i).color.is_none() {
+                app.framework.dialogs.set_json_field(&ctx, id, &format!("ink{i}Color"), json!("#808080")).unwrap();
+                app.framework.dialogs.set_json_field(&ctx, id, &format!("ink{i}Name"), json!(format!("Gray {i}"))).unwrap();
+            }
+        }
     }
     let _ = crate::dialogs::confirm(app, &ctx, id);
     passes(app);
@@ -72,13 +81,18 @@ fn duotone_reopens_at_the_documents_type_and_keeps_its_inks() {
     ok(&mut app, id, Some("tritone"));
     let three = duotone(&app);
     assert_eq!(three.inks.len(), 3);
-    assert_eq!(three.inks[..2], own.inks[..]);
+    // The rows send their colours as #rrggbb, so the finer orange comes back to the nearest 8-bit value.
+    for (kept, own) in three.inks[..2].iter().zip(&own.inks) {
+        assert_eq!((&kept.name, &kept.curve), (&own.name, &own.curve));
+        assert!(kept.color.iter().zip(own.color).all(|(a, b)| (a - b).abs() <= 0.5 / 255.0), "{kept:?} {own:?}");
+    }
+    assert_eq!(three.inks[2].name, "Gray 3", "the new row's ink");
     assert!(three.psd_raw.is_none(), "the PSD data describes two inks");
 
     let (id, kind) = open(&mut app);
     assert_eq!(kind, "tritone");
     ok(&mut app, id, Some("monotone"));
-    assert_eq!(duotone(&app).inks[..], own.inks[..1]);
+    assert_eq!(duotone(&app).inks[..], three.inks[..1]);
 }
 
 /// A PSD Duotone block of the given length stating `inks` inks (version 1, the rest empty).

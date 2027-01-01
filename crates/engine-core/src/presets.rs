@@ -16,6 +16,8 @@
 //!   `crate::swatch_cmds`, `.aco`/`.ase` import and export).
 //! - curve presets ([`curves`]): the Curves dialog's gear menu (`curves.presets.*`), one file per
 //!   preset in our own `.pcrv` format.
+//! - duotone presets ([`duotone`]): the Duotone Options dialog's Preset list and gear menu
+//!   (`duotone.presets.*`), one file per preset in our own `.pcduo` format.
 //! - Levels presets ([`levels`]): the Properties panel menu of a Levels layer (`levels.presets.*`,
 //!   `levels.auto`), one `.plvl` file per preset.
 //!
@@ -25,6 +27,7 @@
 
 pub mod clone_source;
 pub mod curves;
+pub mod duotone;
 pub mod gradients;
 pub mod levels;
 pub mod patterns;
@@ -35,6 +38,8 @@ pub mod tools;
 
 #[cfg(test)]
 mod curves_preset_file_tests;
+#[cfg(test)]
+mod duotone_preset_file_tests;
 #[cfg(test)]
 #[path = "presets_pattern_selection_persist_tests.rs"]
 mod pattern_selection_persist_tests;
@@ -186,6 +191,10 @@ pub struct PresetState {
     pub curves_presets: Vec<curves::CurvePreset>,
     /// The curve preset the Curves dialog has selected; `None` is the Default curve.
     pub curves_preset: Option<String>,
+    /// The duotone presets the Duotone Options dialog saved or loaded (`duotone.presets.*`, #29015).
+    pub duotone_presets: Vec<duotone::DuotonePreset>,
+    /// The duotone preset the commands last saved or loaded, for Delete without a name; session only.
+    pub duotone_preset: Option<String>,
 }
 
 impl Default for PresetState {
@@ -211,6 +220,8 @@ impl Default for PresetState {
             contours: Vec::new(),
             curves_presets: Vec::new(),
             curves_preset: None,
+            duotone_presets: Vec::new(),
+            duotone_preset: None,
         }
     }
 }
@@ -263,6 +274,9 @@ struct Persisted {
     /// leaves the session's choice alone.
     #[serde(default)]
     curves_preset: Option<Value>,
+    // Read entry by entry: a bad duotone preset must not discard the other presets.
+    #[serde(default)]
+    duotone_presets: Option<Value>,
 }
 
 /// The libraries a new session starts with, built once: [`PresetState::to_saved_json`] compares
@@ -332,6 +346,7 @@ impl PresetState {
             contours: Some(crate::contour_lib_cmds::to_json(&self.contours)),
             curves_presets: Some(curves::to_json(&self.curves_presets)),
             curves_preset: self.curves_preset.clone().map(Value::String),
+            duotone_presets: Some(duotone::to_json(&self.duotone_presets)),
         };
         serde_json::to_value(p).unwrap_or(Value::Null)
     }
@@ -414,6 +429,7 @@ impl PresetsExt for Session {
             // Read as it stands, null included: the difference between a null and no key at all is
             // the difference between "no preset is selected" and "this file says nothing".
             curves_preset: m.remove("curves_preset"),
+            duotone_presets: take(&mut m, "duotone_presets"),
         };
         if let Some(c) = p.custom_shapes {
             self.edit_state.custom_shapes = c;
@@ -502,6 +518,12 @@ impl PresetsExt for Session {
         }
         if st.curves_preset.as_ref().is_some_and(|name| !st.curves_presets.iter().any(|preset| &preset.name == name)) {
             st.curves_preset = None;
+        }
+        if let Some(d) = p.duotone_presets.filter(Value::is_array) {
+            st.duotone_presets = duotone::from_json(&d);
+        }
+        if st.duotone_preset.as_ref().is_some_and(|name| !st.duotone_presets.iter().any(|preset| &preset.name == name)) {
+            st.duotone_preset = None;
         }
     }
 }
@@ -846,6 +868,7 @@ pub fn specs() -> Vec<CommandSpec> {
     v.extend(tools::specs());
     v.extend(clone_source::specs());
     v.extend(curves::specs());
+    v.extend(duotone::specs());
     v.extend(levels::specs());
     v
 }
