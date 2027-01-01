@@ -132,6 +132,14 @@ fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
 /// does (#27243).
 pub const BOX_BLUR_EMPTY: &str = "Could not complete the Box Blur command because the selected area is empty.";
 
+pub const DISPLACE_EMPTY: &str = "Could not complete the Displace command because the selected area is empty.";
+
+/// Check the whole pixel layer before asking for or reading a map. Paint outside the selection
+/// or canvas still counts. The caller supplies the same editing target as the command.
+pub fn displace_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    no_visible_pixels_refusal(s, p, DISPLACE_EMPTY, true)
+}
+
 /// What Minimum says on a pixel layer that shows nothing, with or without a selection (#30898). Pixels the Eraser
 /// cleared keep their colour bytes and count as nothing; paint beside the canvas counts.
 pub const MINIMUM_EMPTY: &str = "Could not complete the Minimum command because the selected area is empty.";
@@ -807,6 +815,7 @@ fn filter_layer(s: &Session, p: &Value) -> Result<Option<photocraft_doc::LayerId
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     if id == "filter.distort.displace" {
         crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
+        displace_empty_refusal(s, p)?;
     }
     validate_params(id, p)?;
     smart_halftone_refusal(s, id, p)?;

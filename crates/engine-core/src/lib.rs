@@ -515,6 +515,8 @@ mod difference_clouds_lab_tests;
 #[cfg(test)]
 mod diffuse_lock_transparency_tests;
 #[cfg(test)]
+mod displace_empty_layer_tests;
+#[cfg(test)]
 mod displace_map_depth_tests;
 #[cfg(test)]
 mod displace_map_modes_tests;
