@@ -761,7 +761,26 @@ fn divide_one(doc: &mut Document, target: Target, rows: &[i32], columns: &[i32],
     Ok(ids)
 }
 
-fn divide(s: &mut Session, p: &Value) -> Result<Value> {
+/// What a Divide call will do, worked out before anything is edited.
+struct DividePlan {
+    /// Per target, in order: its row and column edges.
+    plans: Vec<(Target, Vec<i32>, Vec<i32>)>,
+    /// The ids of the layer-based slices the call skips.
+    skipped: Vec<u32>,
+    /// How many parts the call makes.
+    parts: usize,
+}
+
+/// Whether a Divide call is refused (a bad target, nothing to divide, too many parts, a slice too small).
+/// `Session::admit` asks before a floating selection drops, so a refused call leaves it floating with no History step.
+pub(crate) fn divide_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "slice.divide" {
+        return Ok(());
+    }
+    plan_divide(s, p).map(|_| ())
+}
+
+fn plan_divide(s: &Session, p: &Value) -> Result<DividePlan> {
     let cmd = "slice.divide";
     let raw_targets = divide_targets(s, p, cmd)?;
     let down = Cut::param(p, cmd, "horizontal", "horizontalSize")?;
@@ -811,7 +830,12 @@ fn divide(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let plans: Vec<(Target, Vec<i32>, Vec<i32>)> =
         planned.into_iter().map(|(t, r, _, _)| (t, down.edges(r.y0, r.height()), across.edges(r.x0, r.width()))).collect();
-    let n = total as usize;
+    Ok(DividePlan { plans, skipped, parts: total as usize })
+}
+
+fn divide(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "slice.divide";
+    let DividePlan { plans, skipped, parts: n } = plan_divide(s, p)?;
     // Auto slices are promoted inside the same step: one undo restores every divided slice.
     let ids = s.edit("Divide Slices", |doc, _| {
         let mut all_ids = Vec::with_capacity(n);

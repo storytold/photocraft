@@ -89,6 +89,37 @@ fn duplicate_targets_are_deduplicated_without_dividing_twice() {
 }
 
 #[test]
+fn a_refused_divide_leaves_a_floating_piece_floating() {
+    let mut s = doc_session(600, 400);
+    let a = s.execute("slice.new", json!({"name": "A", "rect": [100, 100, 150, 100]})).unwrap()["slice"].as_u64().unwrap() as u32;
+    let layer_id = add_layer_with_rect(&mut s, Rect::new(300, 50, 450, 150));
+    let layer_slice = s.execute("layer.newLayerBasedSlice", json!({"layer": layer_id.0})).unwrap()["slice"].as_u64().unwrap() as u32;
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let selection = s.active().unwrap().doc.selection.clone();
+    let refused = [
+        json!({"slice": layer_slice, "horizontal": 2}),
+        json!({"slices": [layer_slice], "horizontal": 2}),
+        json!({"slices": [a], "horizontal": 1000, "vertical": 1000}),
+        json!({"slices": [a]}),
+        json!({"slices": [a], "horizontalSize": 1000}),
+    ];
+    for p in refused {
+        assert!(s.execute("slice.divide", p.clone()).is_err(), "{p}");
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some(), "{p}: the selection still floats");
+        assert_eq!(st.history.past_len(), steps, "{p}");
+        assert_eq!(st.doc.selection, selection, "{p}");
+    }
+    // A mixed call still runs: it drops the piece and divides the eligible slice.
+    let r = s.execute("slice.divide", json!({"slices": [a, layer_slice], "horizontal": 2})).unwrap();
+    assert_eq!(r["skipped"], json!([layer_slice]));
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_none());
+}
+
+#[test]
 fn layer_based_slices_are_skipped_in_mixed_selection_and_refused_alone() {
     let mut s = doc_session(600, 400);
     let a = s.execute("slice.new", json!({"name": "A", "rect": [100, 100, 150, 100]})).unwrap()["slice"].as_u64().unwrap() as u32;
