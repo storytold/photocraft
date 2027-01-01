@@ -765,21 +765,29 @@ pub(crate) fn reach(effects: &[GalleryEffect]) -> i32 {
     effects.iter().map(effect_reach).fold(0, i32::saturating_add)
 }
 
+/// Whether the effect leaves every pixel as it is (Rough Pastels without Relief).
+fn changes_nothing(e: &GalleryEffect) -> bool {
+    e.filter == F::RoughPastels && e.get("relief") == 0.0
+}
+
 /// Runs a stack of effects over `out` (the source covers `out` grown by [`reach`]).
 pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     let n = src.ch;
     let r = src.rect;
     let (w, h) = (r.width() as usize, r.height() as usize);
+    // The reach that sized `src` comes from the clamped values, so the pixels must use them too.
+    // An effect that changes nothing is left out, so a stack of them returns the source as it is
+    // (`finish` would clamp the colour of a float document).
+    let effects: Vec<GalleryEffect> = effects.iter().map(GalleryEffect::clamped).filter(|e| !changes_nothing(e)).collect();
     if effects.is_empty() || w == 0 || h == 0 {
         return src.crop(out);
     }
     let mut win = Win { r, w, h, c: src.data.chunks_exact(n).map(|px| rgb(rgba(ctx, px))).collect() };
     let alpha = ctx.alpha.then_some(src);
     let hidden = hidden_mask(src, r, ctx);
-    // The reach that sized `src` comes from the clamped values, so the pixels must use them too.
-    let cover = glow_cover(effects, src, r, ctx);
-    for e in effects.iter().map(GalleryEffect::clamped) {
-        apply(&e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+    let cover = glow_cover(&effects, src, r, ctx);
+    for e in &effects {
+        apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
     }
     finish(&win, src, out, ctx)
 }

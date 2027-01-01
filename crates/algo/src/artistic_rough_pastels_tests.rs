@@ -110,3 +110,18 @@ fn detail_deepens_gradual_transitions_in_the_pastel_pixels() {
     };
     assert!(median(20.0) + 0.15 < median(4.0));
 }
+
+#[test]
+fn zero_relief_keeps_out_of_range_float_pixels_exactly() {
+    let mut s = Surface::new(PixelFormat::RGBA32F);
+    s.fill_rect(B, &[1.25, 0.25, -0.5, 1.0]);
+    s.fill_rect(Rect::new(0, 0, 48, 96), &[0.5, 0.25, 0.75, 0.5]);
+    let input = s.read_region(B);
+    let mut e = GalleryEffect::new(GalleryFilter::RoughPastels);
+    e.set("relief", 0.0);
+    assert!(render(&s, &e, 96) == input);
+    assert!(render(&s, &e, 23) == input);
+    // An effect that does something still works on the same document.
+    e.set("relief", 50.0);
+    assert!(render(&s, &e, 96) != input);
+}
