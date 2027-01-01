@@ -165,7 +165,7 @@ fn crystallize_border_blends_keep_hidden_and_low_alpha_colours() {
     assert!(bits_equal(&mixed[..3], &faint_orange[..3]), "positive alpha should keep the visible colour: {mixed:?}");
 }
 
-/// Pointillize shares the site grid and `certified_span` machinery and must stay bit-for-bit
+/// Pointillize shares the site grid and `certified_dot_span` machinery and must stay bit-for-bit
 /// identical to `pointillize_direct` at both small and large cell sizes.
 #[test]
 fn pointillize_matches_direct_for_small_and_large_cells() {

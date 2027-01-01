@@ -206,52 +206,6 @@ fn certified_dot_span(
     certified_dot_span(grid, ids, x0 + half as i32, y, right, rd, sr, srd)
 }
 
-/// Certify a whole run when one candidate's worst score beats every other's
-/// best. Ambiguous runs split down to scalar pixels. Depth is bounded by the
-/// output tile width (at most 11 splits for a 2048-pixel application tile).
-fn certified_span<const DOTS: bool>(grid: &Grid, ids: &[usize; 9], x0: i32, y: i32, owners: &mut [u32], depths: &mut [f32]) -> Option<()> {
-    let len = owners.len();
-    if len == 0 {
-        return Some(());
-    }
-    let x1 = x0.checked_add(i32::try_from(len).ok()?)?;
-    let middle = x0 + (len / 2) as i32;
-    let mut best = (if DOTS { -0.5 } else { -f32::MAX }, None);
-    for &i in ids {
-        let value = score::<DOTS>(grid.sites.get(i)?, middle, y);
-        if value > best.0 {
-            best = (value, Some(i));
-        }
-    }
-    if let Some(i) = best.1 {
-        let site = grid.sites.get(i)?;
-        let lower = score_range::<DOTS>(site, x0, x1, y).0;
-        let certified = (!DOTS || lower > -0.5)
-            && ids.iter().filter(|&&j| j != i).all(|&j| grid.sites.get(j).is_some_and(|other| lower > score_range::<DOTS>(other, x0, x1, y).1));
-        if len == 1 || certified {
-            owners.fill(i as u32);
-            if DOTS {
-                if lower >= 0.5 {
-                    depths.fill(0.5);
-                } else {
-                    for (offset, depth) in depths.iter_mut().enumerate() {
-                        *depth = score::<true>(site, x0 + offset as i32, y);
-                    }
-                }
-            }
-            return Some(());
-        }
-    } else if len == 1 || ids.iter().all(|&i| grid.sites.get(i).is_some_and(|site| score_range::<DOTS>(site, x0, x1, y).1 <= -0.5)) {
-        owners.fill(u32::MAX);
-        return Some(());
-    }
-    let half = len / 2;
-    let (left, right) = owners.split_at_mut(half);
-    let (ld, rd) = depths.split_at_mut(half);
-    certified_span::<DOTS>(grid, ids, x0, y, left, ld)?;
-    certified_span::<DOTS>(grid, ids, x0 + half as i32, y, right, rd)
-}
-
 /// Perpendicular distance from a pixel (with squared distances `d1 <= d2` to `p1` and `p2`)
 /// to the perpendicular bisector between `p1` and `p2`. Returns `f32::INFINITY` when the
 /// sites coincide or coordinates overflow so no blend happens.
@@ -839,48 +793,42 @@ mod tests {
                         let cy = key(y, ctx.bounds.y0 as f32, cell);
                         for (cx, x0, x1) in runs(out, ctx.bounds.x0 as f32, cell) {
                             let ids = grid.neighbours(cx, cy).unwrap();
-                            for dots in [false, true] {
-                                let mut owners = vec![u32::MAX; (x1 - x0) as usize];
-                                let mut depths = vec![-0.5; owners.len()];
-                                let mut second_owners = vec![u32::MAX; owners.len()];
-                                let mut second_depths = vec![-0.5; owners.len()];
-                                if dots {
-                                    certified_dot_span(&grid, &ids, x0, y, &mut owners, &mut depths, &mut second_owners, &mut second_depths).unwrap();
-                                } else {
-                                    certified_span::<false>(&grid, &ids, x0, y, &mut owners, &mut depths).unwrap();
+                            let mut owners = vec![u32::MAX; (x1 - x0) as usize];
+                            let mut depths = vec![-0.5; owners.len()];
+                            let mut second_owners = vec![u32::MAX; owners.len()];
+                            let mut second_depths = vec![-0.5; owners.len()];
+                            certified_dot_span(&grid, &ids, x0, y, &mut owners, &mut depths, &mut second_owners, &mut second_depths).unwrap();
+                            for (offset, (&owner, &depth)) in owners.iter().zip(&depths).enumerate() {
+                                let x = x0 + offset as i32;
+                                let mut best = (-0.5f32, u32::MAX);
+                                // Scalar top two, as `pointillize_direct` keeps them.
+                                let mut runner = (-0.5f32, u32::MAX);
+                                for &i in &ids {
+                                    let value = score::<true>(&grid.sites[i], x, y);
+                                    if value > best.0 {
+                                        runner = best;
+                                        best = (value, i as u32);
+                                    } else if value > runner.0 {
+                                        runner = (value, i as u32);
+                                    }
                                 }
-                                for (offset, (&owner, &depth)) in owners.iter().zip(&depths).enumerate() {
-                                    let x = x0 + offset as i32;
-                                    let mut best = (if dots { -0.5 } else { -f32::MAX }, u32::MAX);
-                                    // Scalar top two, as `pointillize_direct` keeps them.
-                                    let mut runner = (-0.5f32, u32::MAX);
-                                    for &i in &ids {
-                                        let value = if dots { score::<true>(&grid.sites[i], x, y) } else { score::<false>(&grid.sites[i], x, y) };
-                                        if value > best.0 {
-                                            runner = best;
-                                            best = (value, i as u32);
-                                        } else if dots && value > runner.0 {
-                                            runner = (value, i as u32);
-                                        }
-                                    }
-                                    assert_eq!(owner, best.1, "x={x} y={y} cell={cell} seed={seed}");
-                                    if dots && owner != u32::MAX {
-                                        assert_eq!((depth + 0.5).clamp(0.0, 1.0).to_bits(), (best.0 + 0.5).clamp(0.0, 1.0).to_bits());
-                                        // The runner-up that actually blends (owner and weight) is the scalar one.
-                                        let effective = |owner: u32, depth: f32, second_owner: u32, second_depth: f32| {
-                                            (second_owner != u32::MAX)
-                                                .then(|| dot_blend_weight(depth, second_depth))
-                                                .flatten()
-                                                .map(|w| (owner, second_owner, w.to_bits()))
-                                        };
-                                        assert_eq!(
-                                            effective(owner, depth, second_owners[offset], second_depths[offset]),
-                                            effective(best.1, best.0, runner.1, runner.0),
-                                            "runner-up x={x} y={y} cell={cell} seed={seed}"
-                                        );
-                                    } else if dots {
-                                        assert_eq!(second_owners[offset], u32::MAX, "x={x} y={y} cell={cell} seed={seed}");
-                                    }
+                                assert_eq!(owner, best.1, "x={x} y={y} cell={cell} seed={seed}");
+                                if owner != u32::MAX {
+                                    assert_eq!((depth + 0.5).clamp(0.0, 1.0).to_bits(), (best.0 + 0.5).clamp(0.0, 1.0).to_bits());
+                                    // The runner-up that actually blends (owner and weight) is the scalar one.
+                                    let effective = |owner: u32, depth: f32, second_owner: u32, second_depth: f32| {
+                                        (second_owner != u32::MAX)
+                                            .then(|| dot_blend_weight(depth, second_depth))
+                                            .flatten()
+                                            .map(|w| (owner, second_owner, w.to_bits()))
+                                    };
+                                    assert_eq!(
+                                        effective(owner, depth, second_owners[offset], second_depths[offset]),
+                                        effective(best.1, best.0, runner.1, runner.0),
+                                        "runner-up x={x} y={y} cell={cell} seed={seed}"
+                                    );
+                                } else {
+                                    assert_eq!(second_owners[offset], u32::MAX, "x={x} y={y} cell={cell} seed={seed}");
                                 }
                             }
                         }
