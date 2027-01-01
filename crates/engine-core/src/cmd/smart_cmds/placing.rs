@@ -628,7 +628,7 @@ pub(crate) fn document_of_layers(doc: &Document, name: &str, ids: &[LayerId]) ->
         layers
     };
     match cropped_contents(doc, name, layers, None, &painted_over_canvas)? {
-        Contents::Shown((contents, ..)) => Ok(contents),
+        Contents::Shown(contents, ..) => Ok(*contents),
         Contents::Empty => Err(other("there is nothing to see on the layer")),
         Contents::TooLarge => Err(other("the layers are too large to keep in a library")),
     }
@@ -636,7 +636,7 @@ pub(crate) fn document_of_layers(doc: &Document, name: &str, ids: &[LayerId]) ->
 
 /// [`layers_to_smart`], with the bounds the contents get when `layers` render nothing (`None`: an error).
 fn build_smart(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Option<Rect>) -> Result<Layer> {
-    let Contents::Shown((sub, b, buf)) = cropped_contents(doc, name, layers, empty_bounds, &|_| false)? else {
+    let Contents::Shown(sub, b, buf) = cropped_contents(doc, name, layers, empty_bounds, &|_| false)? else {
         return Err(other("the layer is empty, so there is nothing to convert"));
     };
     let fmt = doc.pixel_format();
@@ -668,7 +668,7 @@ fn build_smart(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Opt
 /// What [`cropped_contents`] makes of some layers.
 enum Contents {
     /// Their document, its bounds in the document they come from and the render these were found in.
-    Shown((Document, Rect, photocraft_compose::Buffer)),
+    Shown(Box<Document>, Rect, photocraft_compose::Buffer),
     Empty,
     /// The compositor refused to render them.
     TooLarge,
@@ -705,7 +705,7 @@ fn cropped_contents(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds
     }
     sub.layers.iter_mut().for_each(|l| shift_layer(l, -b.x0, -b.y0));
     sub.size = Size::new(b.width(), b.height());
-    Ok(Contents::Shown((sub, b, buf)))
+    Ok(Contents::Shown(Box::new(sub), b, buf))
 }
 
 /// The bounds of the pixels in `buf` (covering `region`) with any coverage.
