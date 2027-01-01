@@ -612,6 +612,61 @@ fn custom_pattern_workspace_is_preflighted() {
     assert!(custom_pattern_working_bytes(4097 * 4096).is_ok());
 }
 
+fn exact_options(dither: Dither, transparent: Option<usize>) -> QuantizeOptions {
+    QuantizeOptions { dither, amount: 1.0, transparent, cube_step: None, preserve_exact: true, preserve_exact_pattern_noise: true }
+}
+
+/// The transparent index is not a table colour: a pixel whose colour is on that entry and on a later one
+/// takes the later one, and a colour only on the transparent entry is not kept.
+#[test]
+fn exact_table_skips_the_transparent_index_inside_the_palette() {
+    let pal: Vec<Rgb8> = vec![[34, 0, 0], [34, 0, 0], [17, 0, 0], [200, 200, 200]];
+    let px8 = |rgb: [u8; 3]| [f32::from(rgb[0]) / 255.0, f32::from(rgb[1]) / 255.0, f32::from(rgb[2]) / 255.0, 1.0];
+    for dither in [Dither::Diffusion, Dither::Pattern, Dither::Noise] {
+        let mut px = vec![px8([34, 0, 0]), px8([17, 0, 0]), [0.0; 4]];
+        let idx = quantize_with_options(&mut px, 3, &pal, exact_options(dither, Some(0)));
+        assert_eq!(idx[0], 1, "{dither:?}: the colour on the transparent entry takes the later entry");
+        assert_eq!(idx[1], 2, "{dither:?}: other table colours are kept");
+        assert_eq!(idx[2], 0, "{dither:?}: the clear pixel takes the transparent entry");
+        assert_eq!(px[0][3], 1.0);
+    }
+    // Without a transparent index the first entry wins.
+    let mut px = vec![px8([34, 0, 0])];
+    let idx = quantize_with_options(&mut px, 1, &pal, exact_options(Dither::Pattern, None));
+    assert_eq!(idx[0], 0);
+}
+
+/// Pattern and Noise only keep table colours when asked to: otherwise they match `quantize_with_step`.
+#[test]
+fn pattern_and_noise_keep_table_colours_only_when_asked() {
+    // Closely spaced entries, so the full-strength shift moves pixels to other entries.
+    let pal: Vec<Rgb8> = (0..64u8).map(|i| [i * 4, i * 2, 0]).collect();
+    let (w, h) = (16usize, 16usize);
+    // Sixteen-bit-like values: near table colours but not whole multiples of 1/255.
+    let src: Vec<[f32; 4]> = (0..w * h)
+        .map(|i| {
+            let c = pal[i % pal.len()].map(|v| f32::from(v) / 255.0 + 0.001);
+            [c[0], c[1], c[2], 1.0]
+        })
+        .collect();
+    for dither in [Dither::Pattern, Dither::Noise] {
+        let mut plain = src.clone();
+        let want = quantize_with_step(&mut plain, w, &pal, dither, 1.0, None, None);
+        let mut off = src.clone();
+        let opts = QuantizeOptions { preserve_exact_pattern_noise: false, ..exact_options(dither, None) };
+        let got = quantize_with_options(&mut off, w, &pal, opts);
+        assert_eq!((got, off.clone()), (want, plain), "{dither:?}: off must match quantize_with_step");
+
+        let mut on = src.clone();
+        let kept = quantize_with_options(&mut on, w, &pal, exact_options(dither, None));
+        assert!(on != off, "{dither:?}: keeping table colours must change the output");
+        for (i, (p, k)) in on.iter().zip(&kept).enumerate() {
+            assert_eq!(rgb8(p), pal[usize::from(*k)], "{dither:?}: pixel {i} is a table colour");
+            assert_eq!(*k as usize, i % pal.len(), "{dither:?}: pixel {i} keeps its own entry");
+        }
+    }
+}
+
 /// Counts past 32 bits keep their proportions: every selected colour gets the whole weight, none a lower one.
 #[test]
 fn favoured_counts_keep_their_proportions_when_they_are_huge() {
