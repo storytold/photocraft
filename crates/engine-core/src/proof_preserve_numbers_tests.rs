@@ -228,3 +228,23 @@ fn choosing_a_plate_proof_clears_preserve_numbers() {
     // The channel view builds the transform for any proof kind; it must be the RGB-input proof, not a CMYK device read.
     assert_eq!(s.color().display_transform(&doc).unwrap().inputs(), 3);
 }
+
+#[test]
+fn preserving_numbers_on_a_linear_profile_document_decodes_the_canvas_encoding() {
+    let mut s = new_doc_with_pixel(None, Some(8));
+    s.execute("edit.assignProfile", json!({"profile": "linear-srgb"})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    assert!(s.color().canvas_display(&doc).unwrap().encode_srgb, "a linear RGB document reaches the canvas sRGB-encoded");
+    // What the canvas texture holds for the document numbers 0.2 and 0.6.
+    let texture = |linear: f32| photocraft_color::convert::linear_to_srgb(linear);
+    let samples = [[0.2f32, 0.6, 0.05].map(texture), [0.8f32, 0.3, 0.5].map(texture)];
+    let unproofed: Vec<_> = samples.iter().map(|v| eval_rgb(&s.color().display_transform(&doc).unwrap(), *v)).collect();
+
+    // The document's own profile: the numbers stay what they are, so the view does not move.
+    s.execute("view.proofSetup", json!({"profile": "linear-srgb", "preserveNumbers": true})).unwrap();
+    for (v, plain) in samples.iter().zip(&unproofed) {
+        let own = eval_rgb(&s.color().display_transform(&doc).unwrap(), *v);
+        let diff = (0..3).map(|i| (own[i] - plain[i]).abs()).fold(0.0f32, f32::max);
+        assert!(diff < 2e-3, "own-profile preserve must match the unproofed view (unproofed={plain:?}, own={own:?})");
+    }
+}

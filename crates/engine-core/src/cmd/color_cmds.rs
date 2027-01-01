@@ -874,7 +874,8 @@ impl ColorState {
 
     /// [`ColorState::display_transform`] to `display`'s monitor profile.
     pub fn display_transform_for(&self, doc: &Document, display: Option<u32>) -> Result<Arc<Transform>> {
-        let src = self.canvas_display_for(doc, display)?.source.clone();
+        let shown = self.canvas_display_for(doc, display)?;
+        let (src, encoded) = (shown.source.clone(), shown.encode_srgb);
         let dst = self.monitor_for(display);
         // Borrowed: the canvas asks per frame, and the default proof state allocates a profile.
         let pv = self.proof_ref(doc.id).filter(|pv| pv.enabled);
@@ -884,7 +885,7 @@ impl ColorState {
             return Ok(t.clone());
         }
         let t = match pv {
-            Some(pv) => proof_transform(&src, &pv.setup, preserve_active(doc, &pv.setup), &dst),
+            Some(pv) => proof_transform(&src, encoded, &pv.setup, preserve_active(doc, &pv.setup), &dst),
             None => Transform::new(&src, &dst, crate::display_color::DISPLAY_INTENT, crate::display_color::DISPLAY_BPC),
         }
         .map_err(cms_err)?;
@@ -2417,15 +2418,32 @@ pub fn preserve_active(doc: &Document, setup: &ProofSetup) -> bool {
 
 /// Display transform for an active profile proof, either converting through the device profile or, when `preserve` is
 /// set (see [`preserve_active`]), interpreting the document's numbers directly in the device profile.
-pub(crate) fn proof_transform(src: &Profile, setup: &ProofSetup, preserve: bool, dst: &Profile) -> std::result::Result<Transform, craft_cms::CmsError> {
+///
+/// `encoded` says the canvas texture holds the document's linear values sRGB-encoded (`CanvasDisplay::encode_srgb`):
+/// preserved numbers are then the decoded texture values, so the transform decodes its input first. The converting
+/// path already has that in `src`, the sRGB-curve copy of the composite profile.
+pub(crate) fn proof_transform(
+    src: &Profile,
+    encoded: bool,
+    setup: &ProofSetup,
+    preserve: bool,
+    dst: &Profile,
+) -> std::result::Result<Transform, craft_cms::CmsError> {
     if preserve {
         let (intent, bpc) = if setup.simulate_paper { (Intent::AbsoluteColorimetric, false) } else { (Intent::RelativeColorimetric, true) };
-        if setup.profile.color_space == ColorSpace::Gray {
+        let t = if setup.profile.color_space == ColorSpace::Gray {
             let as_rgb = setup.profile.gray_as_rgb().ok_or_else(|| craft_cms::CmsError::Unsupported("gray proof profile has no gray TRC".into()))?;
-            Transform::new(&as_rgb, dst, intent, bpc)
+            Transform::new(&as_rgb, dst, intent, bpc)?
         } else {
-            Transform::new(&setup.profile, dst, intent, bpc)
+            Transform::new(&setup.profile, dst, intent, bpc)?
+        };
+        if !encoded {
+            return Ok(t);
         }
+        let trc = craft_cms::curve::srgb_trc();
+        let mut stages = vec![craft_cms::pipeline::Stage::Curves(vec![trc.clone(), trc.clone(), trc])];
+        stages.extend(t.pipeline().stages().iter().cloned());
+        Transform::from_pipeline(craft_cms::pipeline::Pipeline::new(t.inputs(), stages)?, t.options())
     } else {
         Transform::proof(src, &setup.profile, dst, setup.intent, setup.bpc, setup.simulate_paper)
     }

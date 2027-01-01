@@ -3224,9 +3224,13 @@ fn proof_gray_unusable_specs(app: &PhotocraftApp, doc_kind: &str) -> Vec<String>
 
 fn proof_setup_init_fields(app: &PhotocraftApp, fields: &mut DialogFields) {
     let doc_kind = proof_doc_kind(app);
+    let mut current_unusable = false;
     let (loaded, preserve) = match app.session.active() {
         Some(st) => {
             let pv = app.session.color().proof(st.doc.id);
+            // The active proof profile may come from a file that the device list does not hold.
+            current_unusable = pv.setup.profile.color_space == craft::cms::ColorSpace::Gray
+                && photocraft_engine::color_cmds::preserve_numbers_available(st.doc.mode, st.doc.depth, &pv.setup.profile).is_none();
             let space = match pv.setup.profile.color_space {
                 craft::cms::ColorSpace::Rgb => Some("rgb"),
                 craft::cms::ColorSpace::Cmyk => Some("cmyk"),
@@ -3240,7 +3244,11 @@ fn proof_setup_init_fields(app: &PhotocraftApp, fields: &mut DialogFields) {
     };
     let profile = fields.text("profile").unwrap_or("working-cmyk").to_owned();
     fields.set(PROOF_DOC_KIND, FieldValue::Text(doc_kind.to_owned()));
-    fields.set(PROOF_GRAY_UNUSABLE, FieldValue::Text(proof_gray_unusable_specs(app, doc_kind).join(&PROOF_SPEC_SEP.to_string())));
+    let mut unusable = proof_gray_unusable_specs(app, doc_kind);
+    if doc_kind == "gray8" && current_unusable && !unusable.contains(&profile) {
+        unusable.push(profile.clone());
+    }
+    fields.set(PROOF_GRAY_UNUSABLE, FieldValue::Text(unusable.join(&PROOF_SPEC_SEP.to_string())));
     let enabled = proof_preserve_label(fields, doc_kind, &profile, loaded).is_some();
     if let Some(space) = loaded {
         fields.set(PROOF_LOADED_SPACE, FieldValue::Text(space.to_owned()));

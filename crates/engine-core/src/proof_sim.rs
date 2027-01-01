@@ -180,7 +180,7 @@ pub fn display_lut_with(c: &ColorState, doc: &Document, size: usize, include_hdr
     let base: Box<dyn Fn([f32; 3]) -> [f32; 3]> = match kind {
         ProofKind::Profile => {
             let t = if pv.enabled {
-                crate::color_cmds::proof_transform(&src, setup, crate::color_cmds::preserve_active(doc, setup), &mon)
+                crate::color_cmds::proof_transform(&src, shown.encode_srgb, setup, crate::color_cmds::preserve_active(doc, setup), &mon)
             } else {
                 Transform::new(&src, &mon, crate::display_color::DISPLAY_INTENT, crate::display_color::DISPLAY_BPC)
             }
