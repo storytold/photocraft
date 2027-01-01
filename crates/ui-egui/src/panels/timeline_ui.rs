@@ -293,7 +293,7 @@ impl<'a> ClipPictures<'a> {
             return;
         }
         painter.rect_filled(rect, 0.0, t.field);
-        if let Some(icon) = self.doc.layer(layer).and_then(|l| row_icon(&l.content)) {
+        if let Some(icon) = self.doc.layer(layer).and_then(row_icon) {
             let spec = IconSpec::svg(icon).data_color(DataColor::new(t.text));
             paint_icon(painter, &self.env.tokens, self.env.direction, rect.shrink(1.0), &spec);
         }
@@ -302,8 +302,14 @@ impl<'a> ClipPictures<'a> {
 
 /// The icon a layer without a picture has in its Layers panel row: `kind_icon` of craft's Layers panel, by the kinds the panel
 /// gives the layers.
-fn row_icon(content: &LayerContent) -> Option<IconId> {
-    let kind = match content {
+fn row_icon(layer: &photocraft_doc::Layer) -> Option<IconId> {
+    if layer.frame.is_some() {
+        return Some(IconId::new("frame_placeholder"));
+    }
+    if layer.artboard().is_some() {
+        return Some(IconId::new("artboard"));
+    }
+    let kind = match &layer.content {
         LayerContent::Raster(_) => return None,
         LayerContent::Adjustment(adjustment) => return Some(adjustment_icon(adjustment).unwrap_or(IconId::new("adjustment_layer"))),
         LayerContent::Filter(_) => "adjustment_layer",

@@ -66,6 +66,23 @@ fn a_clip_shows_the_picture_and_then_the_name() {
     assert!(picture.right() < name.left() && picture.y_range().contains(name.center().y), "{picture:?} {name:?}");
 }
 
+/// What is drawn in the row of the layer `name` as pictures: the texture and the part of it, of each.
+fn picture_kinds(h: &H, name: &str) -> Vec<(TextureId, Vec<[u32; 2]>)> {
+    let row = texts(h, name)[0].y_range();
+    painted(h)
+        .into_iter()
+        .filter(|(shape, _)| shape.texture_id() != TextureId::default())
+        .filter(|(shape, _)| row.contains(shape.visual_bounding_rect().center().y))
+        .map(|(shape, _)| {
+            let uvs = match &shape {
+                Shape::Mesh(mesh) => mesh.vertices.iter().map(|v| [v.uv.x.to_bits(), v.uv.y.to_bits()]).collect(),
+                _ => Vec::new(),
+            };
+            (shape.texture_id(), uvs)
+        })
+        .collect()
+}
+
 /// A layer without a picture shows the icon of its Layers panel row: text, a filter layer, and an imported adjustment without
 /// an icon of its own.
 #[test]
@@ -84,6 +101,10 @@ fn a_layer_without_a_picture_shows_an_icon() {
     for name in ["Hello", "Soft", "Mystery", "Sky"] {
         assert_eq!(pictures(&h, name).len(), 1, "{name}");
     }
+    // Which icon: a filter layer and an imported adjustment share the adjustment layer icon; a text layer has another.
+    let (text, filter, unknown) = (picture_kinds(&h, "Hello"), picture_kinds(&h, "Soft"), picture_kinds(&h, "Mystery"));
+    assert_eq!(filter, unknown, "the adjustment layer icon");
+    assert_ne!(text, filter, "the text icon");
 }
 
 /// Whether drawing the panel hands a new picture to the screen. The harness takes the pictures itself, so this draws without it.
