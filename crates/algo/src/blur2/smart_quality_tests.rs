@@ -115,6 +115,15 @@ fn a_low_contrast_step_gets_wider_as_low_radius_increases() {
 }
 
 #[test]
+fn sparse_low_samples_visit_the_centre_pixel_once() {
+    for radius in 5..=100 {
+        let stride = (radius + 3) / 4;
+        let visits = smart_positions(radius as f32, BlurQuality::Low, stride).into_iter().filter(|&p| p == (0, 0)).count();
+        assert_eq!(visits, 1, "radius {radius}");
+    }
+}
+
+#[test]
 fn a_lone_bright_pixel_always_contributes_to_its_own_blur() {
     let bounds = Rect::new(-100, -100, 101, 101);
     let mut src = Image::new(bounds, 1);

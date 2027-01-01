@@ -280,7 +280,8 @@ fn smart_positions(r: f32, quality: BlurQuality, stride: i32) -> Vec<(i32, i32)>
     let mut positions = vec![(0, 0)];
     for (x, y_rank) in coordinates.into_iter().zip(smart_disc_pairing(&coordinates, limit)) {
         let y = coordinates[y_rank];
-        if (x * x + y * y) as f32 <= limit {
+        // The explicit centre is the only visit of the centre pixel, as in the pairing cost.
+        if (x * x + y * y) as f32 <= limit && (x, y) != (0, 0) {
             positions.extend([(x, y), (-x, y), (x, -y), (-x, -y)]);
         }
     }
