@@ -1661,6 +1661,12 @@ impl<'a> PhotoThumbs<'a> {
         Self { app, doc, display: LayerThumbDisplay::new(app, doc), paper: ThumbPaper::of(app) }
     }
 
+    /// The thumbnails for a picture that is not a Layers row's: the transparency grid keeps the theme's cell size at the
+    /// size the picture is asked for, whatever the Layers panel's thumbnail size is.
+    pub(crate) fn without_fit_box(app: &'a PhotocraftApp, doc: &'a Document) -> Self {
+        Self { paper: ThumbPaper { fit: 0.0, ..ThumbPaper::of(app) }, ..Self::new(app, doc) }
+    }
+
     fn display_for(&self, surface: &Surface) -> Option<&LayerThumbDisplay> {
         self.display.as_ref().filter(|_| surface.format().mode == self.doc.mode)
     }

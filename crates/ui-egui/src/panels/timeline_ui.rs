@@ -271,7 +271,7 @@ impl<'a> ClipPictures<'a> {
     fn new(app: &'a PhotocraftApp, ui: &egui::Ui, doc: &'a Document) -> Self {
         Self {
             doc,
-            source: PhotoThumbs::new(app, doc),
+            source: PhotoThumbs::without_fit_box(app, doc),
             store: Thumbnails::in_context(ui.ctx(), "photocraft-timeline-clip-thumbs", ThumbnailOptions::new()),
             contents: super::layers_panel_ui::thumbnail_contents(app),
             env: Env::of(ui),
