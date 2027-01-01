@@ -106,11 +106,13 @@ fn the_field_shows_square_and_takes_whole_pixel_numbers() {
 
 #[test]
 fn the_translation_catalog_carries_square_and_other_dialogs_keep_their_units() {
-    // The word goes through the translation system: a French catalog replaces it.
+    // The word goes through the translation system: under a French catalog the Mosaic row itself,
+    // built and drawn in that scope, shows carré after the number.
     let catalog: &'static str = "\tsquare\tcarré\n";
     let language = crate::i18n::fixture_lang("fr", catalog);
-    let word = crate::i18n::with_language(language, || tl!("square").to_owned());
-    assert_eq!(word, "carré", "square is translated through tl!");
+    let text = crate::i18n::with_language(language, || shown(&dialog(mosaic), "Cell Size"));
+    assert!(text.contains("carré"), "the Mosaic row's own label is translated through tl!: {text:?}");
+    assert!(!text.contains("square"), "the English word is gone under the French catalog: {text:?}");
 
     let mut app = app();
     for (command, key, unit) in [
