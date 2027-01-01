@@ -273,8 +273,10 @@ impl Session {
             crate::layer_multi_cmds::translate_step_name(params)?;
         }
         // Copy and Cut of an area that is empty once the floating piece is placed likewise (#29664).
+        // New Layer Based Slice on an adjustment layer likewise (#30565).
         if crate::float_cmds::drops_for(self, id) {
             crate::edit_cmds::empty_area_refusal(self, id, &run_params)?;
+            crate::slice_cmds::adjustment_target_refusal(self, id, &run_params)?;
         }
         // Edit Smart Filter on a smart object with Lock All likewise (#31333). Not part of its precondition, so the
         // filter's dialog still opens.
@@ -567,6 +569,11 @@ impl Session {
         // A type convert command naming its layer is judged on that layer, not on the selection the
         // menu reads (#27881).
         if let Some(r) = crate::type_extra_cmds::named_convert_enabled(spec.id, self, params) {
+            return r;
+        }
+        // New Layer Based Slice naming its layer is judged on that layer, not on a group elsewhere in
+        // the selection (#30565).
+        if let Some(r) = crate::slice_cmds::named_layer_slice_enabled(spec.id, self, params) {
             return r;
         }
         // Isolate Layers dropping its set (`{"on": false}`) needs a document only: the Layers panel drops a snapshot it

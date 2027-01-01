@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use photocraft_doc::slices::{self, ResolvedSlice, Slice, SliceKind, SliceOrigin};
-use photocraft_doc::{Document, Layer, LayerContent};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -63,8 +63,38 @@ fn has_layer_for_slice(s: &Session) -> std::result::Result<(), String> {
     unlocked(s)?;
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
+    slice_target_refusal(s, id, false)
+}
+
+/// Layer › New Layer Based Slice naming its `"layer"` is judged on that layer, not on the groups
+/// elsewhere in the selection the menu reads: the call slices the named layer only. A named layer
+/// the document doesn't have falls back to the menu rule, so the command reports the missing id.
+pub(crate) fn named_layer_slice_enabled(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    if id != "layer.newLayerBasedSlice" {
+        return None;
+    }
+    p.get("layer").filter(|l| !l.is_null())?;
+    let target = match crate::commands::explicit_layer(s, p) {
+        Ok(Some(target)) if s.active().is_some_and(|d| d.doc.layer(target).is_some()) => target,
+        Ok(_) => return None,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    Some(unlocked(s).and_then(|()| slice_target_refusal(s, target, true)))
+}
+
+/// Why layer `id` can't get a layer-based slice. `named`: the call names `id`, so groups elsewhere
+/// in the selection don't matter.
+fn slice_target_refusal(s: &Session, id: LayerId, named: bool) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
     let l = d.doc.layer(id).ok_or("no active layer")?;
-    if matches!(l.content, LayerContent::Adjustment(_)) {
+    // Groups and artboards have no layer-based slice: refuse when one is anywhere in the selection.
+    let selected = crate::layer_multi_cmds::targets(s, &json!({})).unwrap_or_default();
+    let judged: &[LayerId] = if named { &[] } else { &selected };
+    if judged.iter().chain(std::iter::once(&id)).any(|t| d.doc.layer(*t).is_some_and(|l| matches!(l.content, LayerContent::Group(_)))) {
+        return Err("groups and artboards can't have a layer-based slice".into());
+    }
+    // One adjustment layer stays available; inside a multi-layer selection it keeps today's refusal.
+    if matches!(l.content, LayerContent::Adjustment(_)) && selected.len() > 1 && selected.contains(&id) {
         return Err("adjustment layers have no bounds to slice".into());
     }
     if d.doc.is_background(id) {
@@ -75,6 +105,22 @@ fn has_layer_for_slice(s: &Session) -> std::result::Result<(), String> {
     }
     Ok(())
 }
+
+/// An adjustment layer has no pixels to slice and a dropped floating piece can't give it any: the
+/// command is refused before dispatch drops the piece (which would add a Move step). Other commands `id` pass.
+pub(crate) fn adjustment_target_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "layer.newLayerBasedSlice" {
+        return Ok(());
+    }
+    let layer = layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    if d.doc.layer(layer).is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_))) {
+        return Err(EngineError::Other(EMPTY_LAYER.into()));
+    }
+    Ok(())
+}
+
+const EMPTY_LAYER: &str = "Could not create a layer based slice because the layer is empty";
 
 // ---------- geometry ----------
 
@@ -772,7 +818,7 @@ fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let rect = layer_bounds(l);
     if rect.is_empty() {
-        return Err(EngineError::Other("Could not create a layer based slice because the layer is empty".into()));
+        return Err(EngineError::Other(EMPTY_LAYER.into()));
     }
     // Keep the active slice first so the returned id and bounds still describe it.
     let mut bounds = vec![(layer, rect)];

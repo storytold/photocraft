@@ -156,6 +156,8 @@ pub mod layer_nav_cmds;
 mod layer_params;
 mod layer_references;
 #[cfg(test)]
+mod layer_slice_state_tests;
+#[cfg(test)]
 mod layer_style_background_enabled_tests;
 pub mod lens_cmds;
 #[cfg(test)]

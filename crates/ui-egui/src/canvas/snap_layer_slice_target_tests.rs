@@ -90,10 +90,23 @@ fn the_dragged_layers_own_slice_does_not_pull_it() {
     let mut app = test_document();
     slice_layer(&mut app, "B");
     assert_eq!(drag_b(&mut app, 246.0), 246);
-    // The slice of a group around B follows B too.
+    // The slice of a group around B follows B too. Layer > New Layer Based Slice is greyed for a group (#30565), so
+    // the group's layer-based slice is stored directly, as a PSD with one would load.
     let mut app = test_document();
-    app.run("layer.groupLayers", json!({})).unwrap();
-    app.run("layer.newLayerBasedSlice", json!({})).unwrap();
+    let group = app.run("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.session
+        .edit("group slice", |doc, _| {
+            let id = doc.slices.next_id().unwrap();
+            doc.slices.list.push(photocraft_doc::slices::Slice {
+                id,
+                origin: photocraft_doc::slices::SliceOrigin::Layer,
+                layer: Some(photocraft_doc::LayerId(group)),
+                rect: photocraft_geom::Rect::new(600, 400, 750, 520),
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
     app.run("layer.select", json!({"name": "B"})).unwrap();
     assert_eq!(drag_b(&mut app, 4.0), 4);
 }
