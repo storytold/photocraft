@@ -14,7 +14,7 @@ use crate::{EngineError, Result};
 
 /// The selection filled from its surroundings (`photocraft_algo::content_aware`), as straight
 /// RGBA over the sampling window. Only the selected pixels are used.
-pub fn content_aware(surf: &Surface, sel: &Surface, canvas: Rect, options: &FillOptions) -> Result<Source<'static>> {
+pub fn content_aware(surf: &Surface, sel: &Surface, canvas: Rect, options: &FillOptions, opaque_samples: bool) -> Result<Source<'static>> {
     let hole_bounds = sel.content_bounds().intersect(&canvas);
     if hole_bounds.is_empty() {
         return Err(EngineError::Other("the selection is outside the canvas".into()));
@@ -22,10 +22,22 @@ pub fn content_aware(surf: &Surface, sel: &Surface, canvas: Rect, options: &Fill
     let is_hole = |x: i32, y: i32| sel.sample_channel(x, y, 0) > 0.0;
     let fmt = surf.format();
     let alpha = fmt.alpha.then_some(fmt.channels() - 1);
+    let window = sampling_window(hole_bounds, canvas);
+    window_size(window)?;
+    let binary_selection = opaque_samples
+        && (hole_bounds.y0..hole_bounds.y1).all(|y| {
+            (hole_bounds.x0..hole_bounds.x1).all(|x| {
+                let coverage = sel.sample_channel(x, y, 0);
+                coverage == 0.0 || coverage == 1.0
+            })
+        });
+    let has_opaque = binary_selection
+        && alpha
+            .is_some_and(|channel| (window.y0..window.y1).any(|y| (window.x0..window.x1).any(|x| !is_hole(x, y) && surf.sample_channel(x, y, channel) >= 1.0)));
     let usable = |x: i32, y: i32| {
         alpha.is_none_or(|channel| {
             let value = surf.sample_channel(x, y, channel);
-            value > 0.0 && value.is_finite()
+            value.is_finite() && if has_opaque { value >= 1.0 } else { value > 0.0 }
         })
     };
     let mut options = options.clone();
