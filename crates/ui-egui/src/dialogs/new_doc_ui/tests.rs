@@ -88,7 +88,7 @@ fn preset_sets_size_resolution_and_create_params_drop_ui_keys() {
         assert_eq!((d.size.width, d.size.height, d.resolution_dpi), (settings.size.width, settings.size.height, settings.pixels_per_inch as f32));
         assert_eq!(d.artboards().len(), usize::from(settings.artboard));
     }
-    // The stored form adds the display units, drops the name and the artboard, and reads back as the same document.
+    // The stored form adds the display units, drops the name, keeps the artboard and the pixel aspect ratio, and reads back as the same document.
     let settings = options(|o| {
         o.size = PixelSize::new(1600, 800);
         o.pixels_per_inch = 254.0;
@@ -99,7 +99,7 @@ fn preset_sets_size_resolution_and_create_params_drop_ui_keys() {
     });
     let stored = to_settings(&settings);
     assert_eq!((&stored["unit"], &stored["resolutionUnit"]), (&json!("mm"), &json!("cm")));
-    assert!(stored.get("name").is_none() && stored.get("artboard").is_none());
+    assert!(stored.get("name").is_none() && stored["artboard"] == json!(false) && stored["pixelAspect"] == json!(SQUARE_PIXELS));
     let read: DocumentSettings = serde_json::from_value(stored).unwrap();
     assert_eq!(to_options(&read), settings);
     // A Background Color stored with its captured colour (a preset saved before the port) keeps that colour; one without follows the toolbox.
