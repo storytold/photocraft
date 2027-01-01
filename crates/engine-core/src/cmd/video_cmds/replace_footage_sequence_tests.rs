@@ -31,6 +31,12 @@ fn write_gif(path: &std::path::Path, w: u32, h: u32, frames: &[([u8; 3], u16)]) 
     std::fs::write(path, bytes).unwrap();
 }
 
+fn write_solid_webp(path: &std::path::Path, w: u32, h: u32, rgb: [u8; 3]) {
+    let img = photocraft_codecs::Image::from_u8(w, h, photocraft_codecs::ChannelLayout::Rgb, rgb.repeat((w * h) as usize)).unwrap();
+    let bytes = photocraft_codecs::encode(&img, photocraft_codecs::Format::WebP, &photocraft_codecs::EncodeOptions::default()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
 fn write_webp(path: &std::path::Path, w: u32, h: u32, frames: &[([u8; 3], u32)]) {
     use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image, encode};
     let chunk = |id: &[u8; 4], data: &[u8]| {
@@ -321,13 +327,115 @@ fn series_past_frame_limit_returns_error_and_leaves_document_unchanged() {
 fn series_files_propagates_directory_read_errors_instead_of_falling_back() {
     let dir = tempfile::tempdir().unwrap();
     let missing_dir_file = dir.path().join("no_such_dir").join("seq_001.png");
-    let err = series_files(&missing_dir_file, "seq_", "png", 10).unwrap_err().to_string();
+    let err = series_files(&missing_dir_file, "seq_", "png", "001", 10, footage_byte_limit()).unwrap_err().to_string();
     assert!(err.contains("read dir"), "{err}");
 
     // A successful directory read with no matching files still falls back to the picked file.
     let unmatched = dir.path().join("seq_001.png");
-    let files = series_files(&unmatched, "seq_", "png", 10).unwrap();
+    let files = series_files(&unmatched, "seq_", "png", "001", 10, footage_byte_limit()).unwrap();
     assert_eq!(files, vec![unmatched]);
+}
+
+#[test]
+fn replace_footage_leaves_out_multiframe_siblings_when_still_sibling_is_picked() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let gif1 = dir.path().join("anim_001.gif");
+    let gif2 = dir.path().join("anim_002.gif");
+    write_gif(&gif1, 8, 8, &[([255, 0, 0], 4), ([0, 255, 0], 4)]);
+    write_gif(&gif2, 8, 8, &[([0, 0, 255], 4)]);
+
+    let webp1 = dir.path().join("clip_001.webp");
+    let webp2 = dir.path().join("clip_002.webp");
+    write_webp(&webp1, 8, 8, &[([255, 0, 0], 50), ([0, 255, 0], 50)]);
+    write_solid_webp(&webp2, 8, 8, [0, 0, 255]);
+
+    let tif1 = dir.path().join("scan_001.tif");
+    let tif2 = dir.path().join("scan_002.tif");
+    write_multipage_tiff(&tif1, &[(8, 8, 60), (8, 8, 200)]);
+    write_multipage_tiff(&tif2, &[(8, 8, 120)]);
+
+    let (mut s, id) = video_layer_session(8, 8);
+    s.execute("layer.videoLayers.interpretFootage", json!({"fps": 12.0})).unwrap();
+    {
+        let st = s.active_mut().unwrap();
+        std::sync::Arc::make_mut(st.doc_mut()).timeline = None;
+    }
+
+    // Picking the 1-frame GIF next to a 2-frame GIF keeps only the still GIF as a single File.
+    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &gif2})).unwrap()["frames"], 1);
+    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert_eq!(video.source, photocraft_doc::VideoSource::File { path: gif2.to_string_lossy().into_owned() });
+    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [0, 0, 255]);
+
+    // Adding a second 1-frame GIF sibling expands only the still siblings, still skipping anim_001.gif.
+    let gif3 = dir.path().join("anim_003.gif");
+    write_gif(&gif3, 8, 8, &[([255, 255, 0], 4)]);
+    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &gif2})).unwrap()["frames"], 2);
+    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert_eq!(video.source, photocraft_doc::VideoSource::ImageSequence { path: gif2.to_string_lossy().into_owned() });
+    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [0, 0, 255]);
+    assert_eq!(pixel_u8(&video.frames[1], 0, 0), [255, 255, 0]);
+
+    // Same for animated WebP and multi-page TIFF siblings.
+    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &webp2})).unwrap()["frames"], 1);
+    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert_eq!(video.source, photocraft_doc::VideoSource::File { path: webp2.to_string_lossy().into_owned() });
+    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [0, 0, 255]);
+
+    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &tif2})).unwrap()["frames"], 1);
+    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert_eq!(video.source, photocraft_doc::VideoSource::File { path: tif2.to_string_lossy().into_owned() });
+    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [120, 120, 120]);
+}
+
+#[test]
+fn replace_footage_excludes_duplicate_numbers_with_different_zero_padding() {
+    let dir = tempfile::tempdir().unwrap();
+    let seq_001 = dir.path().join("seq_001.png");
+    let seq_002 = dir.path().join("seq_002.png");
+    let seq_100 = dir.path().join("seq_100.png");
+    let seq_1000 = dir.path().join("seq_1000.png");
+    let seq_1 = dir.path().join("seq_1.png");
+    let seq_2 = dir.path().join("seq_2.png");
+    let seq_01 = dir.path().join("seq_01.png");
+    let seq_0001 = dir.path().join("seq_0001.png");
+
+    write_solid_png(&seq_001, 8, 8, [10, 0, 0]);
+    write_solid_png(&seq_002, 8, 8, [20, 0, 0]);
+    write_solid_png(&seq_100, 8, 8, [100, 0, 0]);
+    write_solid_png(&seq_1000, 8, 8, [200, 0, 0]);
+    write_solid_png(&seq_1, 8, 8, [0, 10, 0]);
+    write_solid_png(&seq_2, 8, 8, [0, 20, 0]);
+    write_solid_png(&seq_01, 8, 8, [0, 0, 10]);
+    write_solid_png(&seq_0001, 8, 8, [0, 0, 20]);
+
+    let (mut s, id) = video_layer_session(8, 8);
+
+    // Picking a 3-digit zero-padded file keeps 3-digit siblings and unpadded 4-digit continuations,
+    // excluding differently padded duplicates (`seq_1`, `seq_01`, `seq_0001`).
+    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &seq_001})).unwrap()["frames"], 4);
+    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [10, 0, 0]);
+    assert_eq!(pixel_u8(&video.frames[1], 0, 0), [20, 0, 0]);
+    assert_eq!(pixel_u8(&video.frames[2], 0, 0), [100, 0, 0]);
+    assert_eq!(pixel_u8(&video.frames[3], 0, 0), [200, 0, 0]);
+
+    // Picking an unpadded file excludes zero-padded siblings (`seq_001`, `seq_002`, `seq_01`, `seq_0001`).
+    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &seq_1})).unwrap()["frames"], 4);
+    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [0, 10, 0]);
+    assert_eq!(pixel_u8(&video.frames[1], 0, 0), [0, 20, 0]);
+    assert_eq!(pixel_u8(&video.frames[2], 0, 0), [100, 0, 0]);
+    assert_eq!(pixel_u8(&video.frames[3], 0, 0), [200, 0, 0]);
+
+    // Picking a 3-digit unpadded file (`seq_100`) deduplicates frame 1 and 2 by preferring width 3.
+    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &seq_100})).unwrap()["frames"], 4);
+    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [10, 0, 0]);
+    assert_eq!(pixel_u8(&video.frames[1], 0, 0), [20, 0, 0]);
+    assert_eq!(pixel_u8(&video.frames[2], 0, 0), [100, 0, 0]);
+    assert_eq!(pixel_u8(&video.frames[3], 0, 0), [200, 0, 0]);
 }
 
 #[cfg(unix)]

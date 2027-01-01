@@ -771,36 +771,87 @@ fn is_multi_frame(name: &str, bytes: &[u8]) -> bool {
     }
 }
 
-/// Sibling files in `path`'s folder that belong to the same numbered image series (same prefix
-/// before trailing ASCII digits and same extension, ignoring ASCII case), in numerical order.
+/// Whether `path` is an animated GIF/WebP or a multi-page TIFF, probing only the file header first
+/// so ordinary still formats (PNG, JPEG, etc.) are not read in full during series discovery.
+fn is_multi_frame_file(path: &std::path::Path, max_bytes: u64) -> Result<bool> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|e| EngineError::Other(format!("read `{}`: {e}", path.display())))?;
+    let mut header = [0u8; 32];
+    let mut n = 0;
+    while n < header.len() {
+        let got = file.read(&mut header[n..]).map_err(|e| EngineError::Other(format!("read `{}`: {e}", path.display())))?;
+        if got == 0 {
+            break;
+        }
+        n += got;
+    }
+    let name = path.to_string_lossy();
+    if !matches!(
+        photocraft_formats::detect(&name, &header[..n]),
+        Some(photocraft_formats::Format::Gif | photocraft_formats::Format::WebP | photocraft_formats::Format::Tiff)
+    ) {
+        return Ok(false);
+    }
+    let bytes = crate::allocation::read_file_within(path, max_bytes).map_err(|e| EngineError::Other(format!("read `{}`: {e}", path.display())))?;
+    Ok(is_multi_frame(&name, &bytes))
+}
+
+/// Whether `cand_digits` follows the same numbering width convention as `picked_digits` so files
+/// with the same number and different zero-padding (such as `seq_1.png` beside `seq_001.png`) do
+/// not become duplicate frames (#31791).
+fn digits_match_series(picked_digits: &str, cand_digits: &str) -> bool {
+    let picked_padded = picked_digits.len() > 1 && picked_digits.starts_with('0');
+    let cand_padded = cand_digits.len() > 1 && cand_digits.starts_with('0');
+    if picked_padded {
+        cand_digits.len() == picked_digits.len() || (cand_digits.len() > picked_digits.len() && !cand_padded)
+    } else {
+        !cand_padded || cand_digits.len() == picked_digits.len()
+    }
+}
+
+/// Sibling still files in `path`'s folder that belong to the same numbered image series (same
+/// prefix before trailing ASCII digits, same extension ignoring ASCII case, compatible
+/// zero-padding, and not multi-frame), in numerical order with at most one file per number.
 /// Returns `Err` as soon as the series exceeds `max_frames`.
-fn series_files(path: &std::path::Path, prefix: &str, ext: &str, max_frames: usize) -> Result<Vec<std::path::PathBuf>> {
+fn series_files(path: &std::path::Path, prefix: &str, ext: &str, picked_digits: &str, max_frames: usize, max_bytes: u64) -> Result<Vec<std::path::PathBuf>> {
     let dir = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => std::path::Path::new("."),
     };
     let entries = std::fs::read_dir(dir).map_err(|e| EngineError::Other(format!("read dir `{}`: {e}", dir.display())))?;
-    let mut matches: Vec<(usize, String, std::path::PathBuf)> = Vec::new();
+    let mut matches: std::collections::BTreeMap<(usize, String), (bool, bool, std::path::PathBuf)> = std::collections::BTreeMap::new();
     for entry in entries {
         let entry = entry.map_err(|e| EngineError::Other(format!("read dir `{}`: {e}", dir.display())))?;
         let candidate = entry.path();
         let Some((cand_prefix, cand_ext, cand_digits)) = series_parts(&candidate) else {
             continue;
         };
-        if cand_prefix != prefix || cand_ext != ext || !candidate.is_file() {
+        if cand_prefix != prefix || cand_ext != ext || !digits_match_series(picked_digits, cand_digits) || !candidate.is_file() {
             continue;
         }
-        if matches.len() >= max_frames {
-            return Err(EngineError::Other(format!("the footage has more than {max_frames} frames")));
+        let is_picked = candidate.file_name() == path.file_name();
+        if !is_picked && is_multi_frame_file(&candidate, max_bytes)? {
+            continue;
         }
         let trimmed = cand_digits.trim_start_matches('0');
-        matches.push((trimmed.len(), trimmed.to_string(), candidate));
+        let key = (trimmed.len(), trimmed.to_string());
+        let same_width = cand_digits.len() == picked_digits.len();
+        if let Some(existing) = matches.get_mut(&key) {
+            let replace = (is_picked, same_width) > (existing.0, existing.1) || ((is_picked, same_width) == (existing.0, existing.1) && candidate < existing.2);
+            if replace {
+                *existing = (is_picked, same_width, candidate);
+            }
+        } else {
+            if matches.len() >= max_frames {
+                return Err(EngineError::Other(format!("the footage has more than {max_frames} frames")));
+            }
+            matches.insert(key, (is_picked, same_width, candidate));
+        }
     }
     if matches.is_empty() {
         return Ok(vec![path.to_path_buf()]);
     }
-    matches.sort();
-    Ok(matches.into_iter().map(|(_, _, p)| p).collect())
+    Ok(matches.into_values().map(|(_, _, p)| p).collect())
 }
 
 /// Load frames from `path`: a single image (1 frame, or every frame of an animated GIF or WebP), or a
@@ -826,11 +877,12 @@ fn load_frames_with(path: &str, fmt: photocraft_color::PixelFormat, opts: &photo
         v.sort();
         v
     } else if series_mode == SeriesMode::NumberedSeries
-        && let Some((prefix, ext, _)) = series_parts(p)
+        && let Some((prefix, ext, digits)) = series_parts(p)
     {
         let bytes = crate::allocation::read_file_within(p, max_footage_bytes).map_err(|e| EngineError::Other(format!("read `{}`: {e}", p.display())))?;
         let name = p.to_string_lossy();
-        let files = if is_multi_frame(&name, &bytes) { vec![p.to_path_buf()] } else { series_files(p, prefix, &ext, max_footage_frames)? };
+        let files =
+            if is_multi_frame(&name, &bytes) { vec![p.to_path_buf()] } else { series_files(p, prefix, &ext, digits, max_footage_frames, max_footage_bytes)? };
         picked_bytes = Some(bytes);
         files
     } else {
