@@ -58,8 +58,17 @@ fn a_step_has_a_broad_highlight_and_shadow_and_more_ripples_at_high_detail() {
     assert!(row[30] < 0.01 && row[98] > 0.99);
     assert!(row[58..62].iter().all(|&v| v > 0.8));
     assert!(row[65..69].iter().all(|&v| v < 0.5));
-    let variation = |detail| chrome(&s, detail, 7.0, 128)[45..83].windows(2).map(|p| (p[0] - p[1]).abs()).sum::<f32>();
-    assert!(variation(10.0) > 1.5 * variation(0.0));
+    let variation = |row: &[f32]| row[45..83].windows(2).map(|p| (p[0] - p[1]).abs()).sum::<f32>();
+    let high = chrome(&s, 10.0, 7.0, 128);
+    assert!(variation(&high) > 1.5 * variation(&chrome(&s, 0.0, 7.0, 128)));
+
+    let low_smooth = chrome(&s, 10.0, 0.0, 128);
+    assert!(variation(&low_smooth) > variation(&chrome(&s, 4.0, 0.0, 128)));
+    // The finer rim peaks just inside the bright side of the step.
+    for (smooth, row) in [(0.0, &low_smooth), (7.0, &high)] {
+        let edge = &row[63..67];
+        assert!(edge.windows(3).any(|p| p[0] < p[1] && p[1] > p[2]), "Smoothness {smooth}: {edge:?}");
+    }
 }
 
 #[test]

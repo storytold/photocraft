@@ -1427,11 +1427,13 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             blur1(&mut wide, w, h, 1.0 + sm * 0.4);
             box_blur_n(&mut wide, w, h, 1, 2);
             let slope = grad_mag(&wide, w, h);
-            blur1(&mut local, w, h, 0.7 + 0.03 * sm * sm);
+            let local_sigma = 0.7 + 0.03 * sm * sm;
+            blur1(&mut local, w, h, local_sigma);
             let gain = 0.8 + 0.6 * detail;
             let ripple = (detail - 4.0).max(0.0) * 0.95;
-            if ripple > 0.0 {
-                blur1(&mut fine, w, h, 1.0);
+            // Use the original tones for a finer rim when local is already a single radius-1 box.
+            if ripple > 0.0 && gauss_box_radii(local_sigma).iter().sum::<usize>() > 1 {
+                box_blur_n(&mut fine, w, h, 1, 1);
             }
             for i in 0..win.c.len() {
                 // Both differences vanish on a ramp. Curvature lights one side
