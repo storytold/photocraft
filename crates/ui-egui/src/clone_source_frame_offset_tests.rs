@@ -211,7 +211,9 @@ fn stroke_pixels(command: &str, frame_offset: i32, lock_frame: bool) -> Vec<[u8;
 fn clone_and_healing_strokes_ignore_the_frame_settings() {
     for command in ["paint.cloneStamp", "paint.healingBrush"] {
         let plain = stroke_pixels(command, 0, false);
-        assert!(plain.iter().any(|p| p[0] == 255 && p[1] == 0), "{command} cloned the red patch");
+        // The red patch is at x 10..22; the stroke paints around (44, 40). Only the stroke can change pixels from x 30.
+        let painted = plain.iter().enumerate().filter(|(i, _)| i % 64 >= 30).any(|(_, p)| p[..3] != [255, 255, 255]);
+        assert!(painted, "{command} painted the destination");
         assert_eq!(stroke_pixels(command, 12, true), plain, "{command}");
         assert_eq!(stroke_pixels(command, -999_999, false), plain, "{command}");
     }
