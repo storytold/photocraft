@@ -455,25 +455,65 @@ fn step(s: &mut Session, p: &Value, delta: i64) -> Result<Value> {
     apply(s, id, label)
 }
 
-/// The comps `"selected"` lists by id or name, in the order of the panel.
+/// The comps `"selected"` lists by id, name or `{"name", "occurrence"}`, in the order of the panel.
 fn selected_comps(doc: &Document, p: &Value, cmd: &str) -> Result<Vec<u32>> {
     let Some(selected) = p.get("selected").filter(|selected| !selected.is_null()) else { return Ok(Vec::new()) };
-    let names = |comp: &Value| comp.as_u64().is_some_and(|id| u32::try_from(id).is_ok()) || comp.is_string();
-    let list = selected.as_array().filter(|list| list.iter().all(names));
-    let list = list.ok_or_else(|| bad(cmd, "\"selected\" must be a list of comp ids or names"))?;
-    let ids = list.iter().map(|comp| comp_param(doc, &json!({ "comp": comp }), cmd)).collect::<Result<Vec<u32>>>()?;
+    let list = selected.as_array().ok_or_else(|| bad(cmd, SELECTED_SHAPE))?;
+    let ids = list.iter().map(|entry| selected_entry(doc, entry, cmd)).collect::<Result<Vec<u32>>>()?;
     Ok(doc.layer_comps.iter().map(|comp| comp.id).filter(|id| ids.contains(id)).collect())
 }
 
+const SELECTED_SHAPE: &str = "\"selected\" must be a list of comp ids, names or {\"name\", \"occurrence\"} objects";
+
+/// One entry of `"selected"`. Every refusal names `selected`, the key the caller sent.
+fn selected_entry(doc: &Document, entry: &Value, cmd: &str) -> Result<u32> {
+    match entry {
+        Value::Number(_) => {
+            let id = entry.as_u64().and_then(|id| u32::try_from(id).ok()).ok_or_else(|| bad(cmd, SELECTED_SHAPE))?;
+            doc.comp(id).map(|comp| comp.id).ok_or_else(|| bad(cmd, format!("\"selected\" has no layer comp with id {id}")))
+        }
+        Value::String(name) => doc
+            .layer_comps
+            .iter()
+            .find(|comp| comp.name == *name)
+            .map(|comp| comp.id)
+            .ok_or_else(|| bad(cmd, format!("\"selected\" has no layer comp named \"{name}\""))),
+        // The comp of that name, counted in panel order from 1: how an action tells comps of one name apart.
+        Value::Object(fields) if fields.len() == 2 => {
+            let name = fields.get("name").and_then(Value::as_str).ok_or_else(|| bad(cmd, SELECTED_SHAPE))?;
+            let occurrence = fields.get("occurrence").and_then(Value::as_u64).filter(|n| *n >= 1).ok_or_else(|| bad(cmd, SELECTED_SHAPE))?;
+            let nth = usize::try_from(occurrence - 1).ok().and_then(|n| doc.layer_comps.iter().filter(|comp| comp.name == name).nth(n));
+            nth.map(|comp| comp.id).ok_or_else(|| bad(cmd, format!("\"selected\" has no layer comp number {occurrence} named \"{name}\"")))
+        }
+        _ => Err(bad(cmd, SELECTED_SHAPE)),
+    }
+}
+
+/// The `check_params` hook: a `selected` of Next or Previous that cannot be resolved is refused before a floating
+/// selection drops, so a refused call changes nothing and adds no History step. The commands check it again when they run.
+pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
+    match (id, s.active()) {
+        ("layerComp.next" | "layerComp.previous", Some(d)) => selected_comps(&d.doc, p, id).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
 /// How an action records Next and Previous: with the selected comps by name, as [`recorded_apply`] does.
+/// A name that several comps share is recorded with the comp's place among them, so that playback
+/// finds the same comp and not the first of the name.
 pub(crate) fn recorded_step(s: &Session, p: &Value) -> Value {
     let mut p = p.clone();
     let doc = s.active().map(|d| &d.doc);
     for comp in p.get_mut("selected").and_then(Value::as_array_mut).into_iter().flatten() {
         let id = comp.as_u64().and_then(|id| u32::try_from(id).ok());
-        if let Some(known) = id.and_then(|id| doc?.comp(id)) {
-            *comp = json!(known.name);
-        }
+        let Some((doc, known)) = doc.zip(id).and_then(|(doc, id)| doc.comp(id).map(|known| (doc, known))) else { continue };
+        let same = || doc.layer_comps.iter().filter(|other| other.name == known.name);
+        *comp = if same().count() > 1 {
+            let occurrence = same().position(|other| other.id == known.id).map_or(1, |n| n + 1);
+            json!({"name": known.name, "occurrence": occurrence})
+        } else {
+            json!(known.name)
+        };
     }
     p
 }
@@ -908,7 +948,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layerComp.previous",
             "Apply Previous Layer Comp",
             &[],
-            r##"{"selected":[id|name]? (the comps selected in the panel: a single one that is not applied is applied; several, the applied one among them, are cycled; else all comps are)} → {comp, missingLayers}"##,
+            r##"{"selected":[id|name|{"name":str,"occurrence":uint}]? (the comps selected in the panel; an occurrence counts the comps of that name from 1 in panel order, as an action records comps that share a name: a single one that is not applied is applied; several, the applied one among them, are cycled; else all comps are)} → {comp, missingLayers}"##,
             has_comps,
             |s, p| step(s, p, -1)
         ),
@@ -916,7 +956,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layerComp.next",
             "Apply Next Layer Comp",
             &[],
-            r##"{"selected":[id|name]? (the comps selected in the panel: a single one that is not applied is applied; several, the applied one among them, are cycled; else all comps are)} → {comp, missingLayers}"##,
+            r##"{"selected":[id|name|{"name":str,"occurrence":uint}]? (the comps selected in the panel; an occurrence counts the comps of that name from 1 in panel order, as an action records comps that share a name: a single one that is not applied is applied; several, the applied one among them, are cycled; else all comps are)} → {comp, missingLayers}"##,
             has_comps,
             |s, p| step(s, p, 1)
         ),

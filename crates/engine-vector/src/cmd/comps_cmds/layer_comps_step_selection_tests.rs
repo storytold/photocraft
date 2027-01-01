@@ -82,9 +82,57 @@ fn a_wrong_selection_is_refused() {
     for selected in [json!("A"), json!(["Nope"]), json!([999])] {
         assert!(s.execute("layerComp.next", json!({"selected": selected})).is_err());
     }
-    // An entry that names no comp is told by the key the caller sent.
-    for selected in [json!([null]), json!([["A"]]), json!([-1]), json!([4_294_967_296_u64])] {
+    // An entry that names no comp is told by the key the caller sent, whatever is wrong with it.
+    let wrong = [
+        json!([null]),
+        json!([["A"]]),
+        json!([-1]),
+        json!([4_294_967_296_u64]),
+        json!([999]),
+        json!(["Nope"]),
+        json!([{"name": "A", "occurrence": 0}]),
+        json!([{"name": "A", "occurrence": 2}]),
+        json!([{"name": "A"}]),
+    ];
+    for selected in wrong {
         let error = s.execute("layerComp.next", json!({"selected": selected})).unwrap_err().to_string();
-        assert!(error.contains("\"selected\""), "{error}");
+        assert!(error.contains("\"selected\""), "{selected}: {error}");
+        assert!(!error.contains("\"comp\""), "{selected}: {error}");
     }
+}
+
+/// The parameter check refuses a wrong selection, so that a floating selection is not dropped for it.
+#[test]
+fn a_wrong_selection_is_refused_by_the_parameter_check() {
+    let (s, _) = session("C");
+    let error = crate::comps_cmds::check_params(&s, "layerComp.previous", &json!({"selected": [4_294_967_296_u64]}));
+    assert!(error.is_err());
+    assert!(crate::comps_cmds::check_params(&s, "layerComp.previous", &json!({"selected": ["A"]})).is_ok());
+    assert!(crate::comps_cmds::check_params(&s, "layerComp.apply", &json!({"selected": [999]})).is_ok());
+}
+
+/// Comps that share a name are told apart by their place among them, in the action and on playback.
+#[test]
+fn an_action_tells_comps_of_one_name_apart() {
+    let (mut s, [a, _, c]) = session("C");
+    s.execute("layerComp.rename", json!({"comp": a, "name": "Same"})).unwrap();
+    s.execute("layerComp.rename", json!({"comp": c, "name": "Same"})).unwrap();
+    let first = s.execute("layerComp.apply", json!({"comp": a})).unwrap()["comp"].clone();
+    assert_eq!(first, json!(a));
+    s.execute("actions.record", json!({"name": "Dup"})).unwrap();
+    s.execute("layerComp.apply", json!({"comp": "B"})).unwrap();
+    s.execute("layerComp.next", json!({"selected": [c]})).unwrap();
+    s.execute("layerComp.next", json!({"selected": [a, c]})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let steps = s.execute("actions.get", json!({"action": "Dup"})).unwrap()["steps"].clone();
+    let second = json!({"name": "Same", "occurrence": 2});
+    let both = json!({"selected": [{"name": "Same", "occurrence": 1}, second.clone()]});
+    assert_eq!(steps[1], json!(["layerComp.next", {"selected": [second]}]));
+    assert_eq!(steps[2], json!(["layerComp.next", both]));
+    // The recorded selection applies the second of the name, not the first, and keeps both when both are listed.
+    s.execute("layerComp.apply", json!({"comp": "B"})).unwrap();
+    assert_eq!(step(&mut s, "next", steps[1][1].clone()), "Same");
+    assert_eq!(s.active().unwrap().doc.last_applied_comp, Some(c));
+    assert_eq!(step(&mut s, "next", steps[2][1].clone()), "Same");
+    assert_eq!(s.active().unwrap().doc.last_applied_comp, Some(a));
 }
