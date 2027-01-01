@@ -124,8 +124,11 @@ fn selected_subpath_of_layers_vector_mask_is_filled() {
     app.ui.selected_path = None;
     app.ui.vector_mask_target = true;
     pick(&mut app, PICK_RECTANGLE, false);
+    let before = steps(&app).len();
     apply(&mut app, PathsEvent::footer(PathsFooterButton::Fill, Vec::new(), Mods::NONE));
     assert_eq!(filled(&app), [true, false, false], "{}", app.ui.status);
+    assert_eq!(steps(&app).len(), before + 1, "vector mask: one history step");
+    assert_eq!(steps(&app).last().map(String::as_str), Some("Fill Path"), "vector mask");
 }
 
 #[test]
