@@ -60,7 +60,7 @@ fn press_reset(h: &mut Harness<'static, Box<PhotocraftApp>>) {
 }
 
 fn preserve_checkbox(h: &Harness<'static, Box<PhotocraftApp>>) -> Option<Toggled> {
-    h.get_by_label("Preserve Luminosity").accesskit_node().toggled()
+    h.get_by_label("Preserve luminosity").accesskit_node().toggled()
 }
 
 #[test]
@@ -83,4 +83,18 @@ fn reset_restores_warming_85_and_25_percent_and_keeps_preserve_luminosity() {
         let shown = if preserve { Toggled::True } else { Toggled::False };
         assert_eq!(preserve_checkbox(&h), Some(shown), "the checkbox shows the kept state");
     }
+}
+
+#[test]
+fn reset_uses_the_opening_value_after_an_edit_before_the_first_frame() {
+    let mut h = harness();
+    open(h.state_mut(), PHOTO_FILTER).expect("Photo Filter opens");
+    set_cooling(h.state_mut(), false);
+    h.run_steps(3);
+    assert_eq!(params(h.state_mut())["density"].as_f64(), Some(60.0));
+    press_reset(&mut h);
+    let reset = params(h.state_mut());
+    assert_eq!(reset["color"], json!("#ec8a00"));
+    assert_eq!(reset["density"].as_f64(), Some(25.0));
+    assert_eq!(reset["preserveLuminosity"], json!(false));
 }
