@@ -26,9 +26,8 @@ fn app() -> Box<PhotocraftApp> {
     app
 }
 
-/// Opens `command`'s dialog from the menu, with every layer selected so Auto-Blend is available.
+/// Opens `command`'s dialog from the menu with the current layer selection.
 fn open(app: &mut PhotocraftApp, command: &str) -> craft::ui::dialog::DialogId {
-    app.run("select.allLayers", json!({})).unwrap();
     let ctx = app.ctx().clone();
     let reply = crate::menus::invoke(app, &ctx, command, json!({})).unwrap();
     let want = reply["dialog"].as_str().unwrap().to_owned();
@@ -45,6 +44,7 @@ fn shown(app: &mut PhotocraftApp, command: &str) -> Value {
 }
 
 fn method_and_tones(app: &mut PhotocraftApp) -> (Value, Value) {
+    app.run("select.allLayers", json!({})).unwrap();
     let f = shown(app, AUTO_BLEND);
     (f["method"].clone(), f["seamlessTones"].clone())
 }
@@ -90,6 +90,8 @@ fn a_failed_run_and_cancel_store_nothing() {
 #[test]
 fn other_commands_remembered_values_are_unchanged() {
     let mut app = app();
+    let active = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.select", json!({"layer": active.0})).unwrap();
     let before = shown(&mut app, "filter.blur.gaussianBlur");
     assert_ne!(before["radius"], json!(37.5));
     app.run("filter.blur.gaussianBlur", json!({"radius": 37.5})).unwrap();

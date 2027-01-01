@@ -581,6 +581,7 @@ fn run_on_layer(
 }
 
 fn liquify(s: &mut Session, p: &Value) -> Result<Value> {
+    crate::filters::check_liquify_target(s, p)?;
     let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
     let (strokes, cell) = liquify_params(LIQUIFY, p, canvas)?;
     let id = target(s, p)?;

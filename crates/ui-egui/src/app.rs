@@ -251,6 +251,7 @@ impl PhotocraftApp {
             placed_box_memo: None,
             point_box_memo: Default::default(),
             move_mods: Default::default(),
+            selection_inside_handoff: None,
             nudge_bundle: Default::default(),
             style_preview: None,
             text_style_preview: None,
@@ -270,6 +271,7 @@ impl PhotocraftApp {
             color_picker_live: Vec::new(),
             after_transform_commit: None,
             raw_options_check: None,
+            raw_options_last: None,
             tone_hist: None,
             tone_hist_job: None,
             doc_hist: None,
@@ -350,6 +352,8 @@ impl PhotocraftApp {
         // The dialogs' last-used values the preferences still hold move to the framework's saved
         // memory before the first frame.
         app.framework.move_memories(&mut app.session);
+        // Window › Timeline › Enable Timeline Shortcut Keys: read once here, so the per-frame panel states do not.
+        panels::timeline_ui::restore_shortcut_keys(&mut app);
         // After the saved preferences, which say whether the set was already offered.
         kys_import::offer(&mut app);
         // File › Scripts › Script Events Manager: "Start Application".
@@ -566,6 +570,9 @@ mod apply_data_set_alert_tests;
 
 #[cfg(test)]
 mod apply_data_set_missing_file_tests;
+
+#[cfg(test)]
+mod automation_open_policy_tests;
 
 #[cfg(test)]
 mod exit_hook_tests;

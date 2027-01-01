@@ -25,6 +25,8 @@ mod add_noise_strength_tests;
 pub mod art_history;
 mod artistic;
 mod artistic_fx;
+#[cfg(test)]
+mod artistic_poster_edges_tests;
 pub mod average;
 mod blur;
 mod blur2;
@@ -67,6 +69,8 @@ mod filter_gallery_glass_tests;
 mod filter_gallery_glass_textures_tests;
 #[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
+#[cfg(test)]
+mod filter_gallery_reticulation_tests;
 #[cfg(test)]
 mod filter_gallery_sketch_tone_tests;
 #[cfg(test)]
@@ -128,6 +132,8 @@ mod render2_flame_candle_tests;
 mod render2_flame_direction_tests;
 #[cfg(test)]
 mod render2_flame_strength_tests;
+#[cfg(test)]
+mod render2_flame_various_angle_tests;
 pub mod resample;
 pub mod resize_noise;
 pub mod retouch;
@@ -147,6 +153,8 @@ mod stylize2;
 pub mod tone;
 pub mod transform;
 pub mod trap;
+#[cfg(test)]
+mod tree_crown_tests;
 #[cfg(test)]
 mod tree_tilt_tests;
 pub mod vanishing;
@@ -302,6 +310,13 @@ pub enum FilterParams {
     },
     /// Amount %, radius px, threshold levels.
     UnsharpMask {
+        amount: f32,
+        radius: f32,
+        threshold: f32,
+    },
+    /// Unsharp Mask with the sampled Gaussian kernel at all radii, for Sharpen, Sharpen More,
+    /// Sharpen Edges, and Preserve Details resampling. `UnsharpMask` uses measured weights at small radii (#32356).
+    UnsharpMaskGaussian {
         amount: f32,
         radius: f32,
         threshold: f32,
@@ -703,7 +718,7 @@ impl FilterParams {
             // three pixels even when ceil(3 * radius) + 1 would be smaller.
             FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } if (0.05..1.0).contains(radius) => Halo::Radius(3),
             FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } => g(*radius),
-            FilterParams::UnsharpMask { radius, .. } => Halo::Radius(sharpen::exact::halo(*radius)),
+            FilterParams::UnsharpMask { radius, .. } | FilterParams::UnsharpMaskGaussian { radius, .. } => Halo::Radius(sharpen::exact::halo(*radius)),
             FilterParams::SmartSharpen { radius, .. } => g(*radius),
             FilterParams::BoxBlur { radius }
             | FilterParams::SurfaceBlur { radius, .. }
@@ -822,7 +837,7 @@ impl FilterParams {
             FilterParams::MotionBlur { .. } => "Motion Blur",
             FilterParams::RadialBlur { .. } => "Radial Blur",
             FilterParams::SurfaceBlur { .. } => "Surface Blur",
-            FilterParams::UnsharpMask { .. } => "Unsharp Mask",
+            FilterParams::UnsharpMask { .. } | FilterParams::UnsharpMaskGaussian { .. } => "Unsharp Mask",
             FilterParams::SmartSharpen { .. } => "Smart Sharpen",
             FilterParams::HighPass { .. } => "High Pass",
             FilterParams::AddNoise { .. } => "Add Noise",
@@ -908,7 +923,8 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::Fragment => r(4.0),
         FilterParams::Mezzotint { .. } | FilterParams::HsbHsl { .. } | FilterParams::ColorToAlpha { .. } | FilterParams::NtscColors => Halo::Radius(0),
         FilterParams::Diffuse { .. } => r(1.0),
-        FilterParams::Extrude { size, depth, .. } => r(stylize2::extrude_reach(*depth) + size.clamp(2.0, 255.0) * 3.0 + 1.0),
+        FilterParams::Extrude { kind: ExtrudeType::Blocks, .. } => Halo::Bounds,
+        FilterParams::Extrude { size, .. } => r(size.clamp(2.0, 255.0) * 3.0 + 1.0),
         FilterParams::OilPaint { stylization, cleanliness, .. } => r(oil::reach(*stylization, *cleanliness)),
         FilterParams::Tiles { .. } => Halo::Bounds,
         FilterParams::TraceContour { .. } => r(1.0),
@@ -1028,6 +1044,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         }
         FilterParams::SurfaceBlur { radius, threshold } => blur::surface(src, out, ctx, *radius, *threshold),
         FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::unsharp(src, out, ctx, *amount, *radius, *threshold),
+        FilterParams::UnsharpMaskGaussian { amount, radius, threshold } => sharpen::unsharp_gaussian(src, out, ctx, *amount, *radius, *threshold),
         FilterParams::SmartSharpen { amount, radius, reduce_noise } => sharpen::smart(src, out, ctx, *amount, *radius, *reduce_noise),
         FilterParams::HighPass { radius } => sharpen::high_pass(src, out, ctx, *radius),
         FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed, false),
@@ -1681,7 +1698,7 @@ fn apply_tiled_with_impl(
     if ctl.cancelled() {
         return None;
     }
-    if let FilterParams::UnsharpMask { amount, radius, threshold } = *params
+    if let FilterParams::UnsharpMask { amount, radius, threshold } | FilterParams::UnsharpMaskGaussian { amount, radius, threshold } = *params
         && (!sharpen::exact::valid_params(amount, radius, threshold)
             || !sharpen::exact::valid_area(area)
             || !sharpen::exact::valid_area(bounds)
@@ -1717,7 +1734,7 @@ fn apply_tiled_with_impl(
     }
     // The public tile override must not create a zero-step loop or an
     // unbounded scratch buffer for these checked filters. Automatic tiles are unchanged.
-    let checked_sharpen = matches!(params, FilterParams::UnsharpMask { .. } | FilterParams::SmartSharpen { .. });
+    let checked_sharpen = matches!(params, FilterParams::UnsharpMask { .. } | FilterParams::UnsharpMaskGaussian { .. } | FilterParams::SmartSharpen { .. });
     let tile =
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
@@ -1882,6 +1899,9 @@ fn apply_tiled_with_impl(
                     Some(noise::add(src, *t, &ctx, amount, distribution, monochromatic, seed, dither_noise))
                 }
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
+                FilterParams::UnsharpMaskGaussian { amount, radius, threshold } => {
+                    sharpen::exact::run_gaussian(src, *t, &ctx, (amount, radius, threshold), ctl)
+                }
                 // Only 8-bit Custom in an RGB document rounds in whole numbers, and a kernel is told
                 // neither the depth nor the document's mode (Indexed and Multichannel layers are RGB too).
                 FilterParams::Custom { kernel: ref weights, scale, offset } if rgb_document && fmt.sample == photocraft_color::SampleType::U8 => {
@@ -2152,7 +2172,13 @@ fn restore_unselected(data: &mut [f32], t: Rect, sel: &Surface, orig: &Image) {
 const RESULT_BUDGET: usize = 256 << 20;
 
 #[cfg(test)]
+mod artistic_plastic_wrap_tests;
+
+#[cfg(test)]
 mod wave_sine_shape_tests;
+
+#[cfg(test)]
+mod artistic_paint_daubs_tests;
 
 #[cfg(test)]
 mod tests;
@@ -2165,6 +2191,9 @@ mod wave_generator_sum_tests;
 
 #[cfg(test)]
 mod wave_wrap_seam_tests;
+
+#[cfg(test)]
+mod filter_gallery_craquelure_tests;
 
 #[cfg(test)]
 mod wave_triangle_square_tests;
@@ -2287,6 +2316,8 @@ mod extrude_grid_tests;
 #[cfg(test)]
 mod extrude_level_height_tests;
 #[cfg(test)]
+mod extrude_projection_tests;
+#[cfg(test)]
 mod extrude_pyramid_tests;
 #[cfg(test)]
 mod extrude_side_shade_tests;
@@ -2324,6 +2355,10 @@ mod filter_gallery_texturizer_relief_tests;
 mod high_pass_lab16_neutral_tests;
 #[cfg(test)]
 mod high_pass_small_radius_tests;
+#[cfg(test)]
+mod hsb_hsl_decode_tests;
+#[cfg(test)]
+mod lens_flare_prime35_tests;
 #[cfg(test)]
 mod mezzotint_lab_tests;
 #[cfg(test)]
@@ -2368,6 +2403,9 @@ mod spherize_edge_tests;
 mod tiles_grid_tests;
 
 #[cfg(test)]
+mod artistic_watercolor_tests;
+
+#[cfg(test)]
 mod clouds_cmyk_tests;
 #[cfg(test)]
 mod twirl_mapping_tests;
@@ -2376,3 +2414,5 @@ mod wind_streak_length_tests;
 
 #[cfg(test)]
 mod find_edges_transparency_tests;
+#[cfg(test)]
+mod unsharp_mask_small_radius_tests;
