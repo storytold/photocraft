@@ -2007,7 +2007,7 @@ fn app_open(app: &mut PhotocraftApp, path: &str, dds: Option<photocraft_io::DdsI
     };
     match opened.and_then(|crate::AutomationReadResult { name, bytes, save_path }| {
         let name = app.open_name(&name);
-        let warnings = app.open_automation_bytes_typed(&name, &bytes, approved, dds)?;
+        let (warnings, profile) = app.open_automation_bytes_typed(&name, &bytes, approved, dds)?;
         // Brushes/gradients go to the preset libraries: no document, no Open Recent entry.
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);
@@ -2048,7 +2048,7 @@ fn app_open(app: &mut PhotocraftApp, path: &str, dds: Option<photocraft_io::DdsI
                 app.doc_watch.opened_by_automation(doc, path, recent.as_deref(), &own, &bytes, version);
             }
         }
-        Ok(json!({"path": path, "name": name, "warnings": warnings}))
+        Ok(json!({"path": path, "name": name, "warnings": warnings, "profile": profile}))
     }) {
         Ok(result) => ok(result),
         Err(error) => control_error(error),
@@ -2071,7 +2071,9 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
     }
     let open = app.services.automation_open_pcraft.as_mut()?;
     match open(path) {
-        Ok(Some((name, doc))) => {
+        Ok(Some((name, mut doc))) => {
+            let mut warnings = Vec::new();
+            let profile = app.automation_open_policy(&mut doc, &mut warnings);
             app.session.add_document(doc, None);
             // Recent files, but no save-back target: the capability writer
             // replaces files, never directories.
@@ -2081,7 +2083,8 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
             app.sync_views();
             app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &name)]);
             app.ui.status_error = false;
-            Some(ok(json!({"path": path, "name": name, "warnings": []})))
+            crate::notices::io_warnings(app, &crate::i18n::fmt(tl!("Opened {name}"), &[("name", &name)]), &warnings);
+            Some(ok(json!({"path": path, "name": name, "warnings": warnings, "profile": profile})))
         }
         Ok(None) => None, // a regular file: the bytes path reads the zip form
         Err(error) => Some(control_error(error)),

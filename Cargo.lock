@@ -7580,6 +7580,7 @@ dependencies = [
  "photocraft-geom",
  "photocraft-raster",
  "rayon",
+ "serde_json",
  "skrifa 0.47.0",
 ]
 

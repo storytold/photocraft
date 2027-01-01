@@ -121,3 +121,168 @@ fn an_unchanged_basic_paragraph_stays_without_attributes() {
     opened.text_styles = TextStyles::default();
     assert_eq!(reopened(&opened).text_styles, TextStyles::default());
 }
+
+/// #34439: PSD stores scaled sizes cut to 5 decimals; 11 pt at 300 ppi is 45.83333, which used to
+/// read back as 10.9999992 pt, so text that only follows Basic Paragraph showed an override after
+/// reopening and a named 11 pt style drifted. Reading rounds back to 1/10000 pt.
+#[test]
+fn values_round_back_so_a_following_text_has_no_override_after_reopen() {
+    let mut styles = TextStyles::default();
+    styles.basic.char_attrs = attrs(json!({"size_pt": 11.0}));
+    styles.basic.para_attrs = attrs(json!({"space_after_pt": 6.5}));
+    styles.paragraph.push(ParagraphStyleDef { id: 1, name: "Eleven".into(), char_attrs: attrs(json!({"size_pt": 11.0})), ..Default::default() });
+    let base = styles.resolve_char(None, None, "Inter");
+    let mut t = TextLayer { text: "text".into(), runs: vec![TextRun { len: 4, style: base.clone() }], ..Default::default() };
+    t.paragraphs = vec![ParagraphRun { len: 4, style: styles.resolve_para(None) }];
+    t.sync_summary();
+    let mut doc = Document::new("t", Size::new(400, 200), ColorMode::Rgb, SampleType::U8);
+    doc.resolution_dpi = 300.0;
+    doc.text_styles = styles;
+    doc.layers.push(Layer::new("text", LayerContent::Text(t)));
+    let once = reopened(&doc);
+    let LayerContent::Text(back) = &once.layers[0].content else { panic!("a type layer") };
+    assert_eq!(back.runs[0].style.size_pt, 11.0, "the size reads back exactly 11 pt after one save");
+    assert_eq!(back.paragraphs[0].style.space_after_pt, 6.5, "the space after reads back exactly 6.5 pt");
+    // The PostScript face name is always added from the file's font list; ignore it here.
+    let mut run = back.runs[0].style.clone();
+    run.postscript_name = None;
+    let chr = once.text_styles.char_overrides(&run, None, "Inter");
+    assert!(chr.is_empty(), "no character override: {chr:?}");
+    assert!(
+        once.text_styles.para_overrides(&back.paragraphs[0].style).is_empty(),
+        "no paragraph override: {:?}",
+        once.text_styles.para_overrides(&back.paragraphs[0].style)
+    );
+    // A named 11 pt style still says 11 pt after two saves.
+    let twice = reopened(&once);
+    let eleven = twice.text_styles.paragraph.iter().find(|d| d.name == "Eleven").expect("the named style");
+    assert_eq!(eleven.char_attrs, attrs(json!({"size_pt": 11.0})), "the named style stays 11 pt: {:?}", eleven.char_attrs);
+}
+
+#[test]
+fn unscaled_keys_keep_their_stored_precision_after_reopen() {
+    let mut styles = TextStyles::default();
+    styles.basic.char_attrs = attrs(json!({"font_family": "Georgia", "size_pt": 48.0, "horizontal_scale": 0.33333, "vertical_scale": 1.23456}));
+    styles.basic.para_attrs = attrs(json!({"auto_leading": 1.23456}));
+    let once = reopened(&document(styles, None));
+    let LayerContent::Text(back) = &once.layers[0].content else { panic!("a type layer") };
+    assert_eq!(back.runs[0].style.horizontal_scale, 0.33333_f32);
+    assert_eq!(back.runs[0].style.vertical_scale, 1.23456_f32);
+    assert_eq!(back.paragraphs[0].style.auto_leading, 1.23456_f32);
+    let mut run = back.runs[0].style.clone();
+    run.postscript_name = None;
+    let chr = once.text_styles.char_overrides(&run, None, "Inter");
+    assert!(chr.is_empty(), "no character override: {chr:?}");
+    let para = once.text_styles.para_overrides(&back.paragraphs[0].style);
+    assert!(para.is_empty(), "no paragraph override: {para:?}");
+}
+
+#[test]
+fn a_four_decimal_size_at_72_ppi_keeps_its_precision_after_reopen() {
+    let mut doc = document(TextStyles::default(), None);
+    doc.resolution_dpi = 72.0;
+    doc.text_styles.basic.char_attrs = attrs(json!({"size_pt": 512.0004}));
+    let base = doc.text_styles.resolve_char(None, None, "Inter");
+    let para = doc.text_styles.resolve_para(None);
+    let LayerContent::Text(t) = &mut doc.layers[0].content else { panic!("a type layer") };
+    t.runs[0].style = base;
+    t.paragraphs[0].style = para;
+    t.sync_summary();
+    let once = reopened(&doc);
+    let LayerContent::Text(back) = &once.layers[0].content else { panic!("a type layer") };
+    assert_eq!(back.runs[0].style.size_pt, 512.0004_f32);
+    let mut run = back.runs[0].style.clone();
+    run.postscript_name = None;
+    let chr = once.text_styles.char_overrides(&run, None, "Inter");
+    assert!(chr.is_empty(), "no character override: {chr:?}");
+}
+
+#[test]
+fn a_four_decimal_size_at_300_ppi_keeps_its_precision_after_reopen() {
+    let mut doc = document(TextStyles::default(), None);
+    doc.text_styles.basic.char_attrs = attrs(json!({"size_pt": 512.0015}));
+    let base = doc.text_styles.resolve_char(None, None, "Inter");
+    let para = doc.text_styles.resolve_para(None);
+    let LayerContent::Text(t) = &mut doc.layers[0].content else { panic!("a type layer") };
+    t.runs[0].style = base;
+    t.paragraphs[0].style = para;
+    t.sync_summary();
+    let once = reopened(&doc);
+    let LayerContent::Text(back) = &once.layers[0].content else { panic!("a type layer") };
+    assert_eq!(back.runs[0].style.size_pt, 512.0015_f32);
+    let mut run = back.runs[0].style.clone();
+    run.postscript_name = None;
+    let chr = once.text_styles.char_overrides(&run, None, "Inter");
+    assert!(chr.is_empty(), "no character override: {chr:?}");
+}
+
+#[test]
+fn a_four_decimal_size_at_16_ppi_keeps_its_precision_after_reopen() {
+    let mut doc = document(TextStyles::default(), None);
+    doc.resolution_dpi = 16.0;
+    doc.text_styles.basic.char_attrs = attrs(json!({"size_pt": 512.0347}));
+    let base = doc.text_styles.resolve_char(None, None, "Inter");
+    let para = doc.text_styles.resolve_para(None);
+    let LayerContent::Text(t) = &mut doc.layers[0].content else { panic!("a type layer") };
+    t.runs[0].style = base;
+    t.paragraphs[0].style = para;
+    t.sync_summary();
+    let once = reopened(&doc);
+    let LayerContent::Text(back) = &once.layers[0].content else { panic!("a type layer") };
+    assert_eq!(back.runs[0].style.size_pt, 512.0347_f32);
+    let mut run = back.runs[0].style.clone();
+    run.postscript_name = None;
+    let chr = once.text_styles.char_overrides(&run, None, "Inter");
+    assert!(chr.is_empty(), "no character override: {chr:?}");
+}
+
+#[test]
+fn higher_precision_basic_paragraph_values_match_the_saved_run_after_reopen() {
+    let mut styles = TextStyles::default();
+    styles.basic.char_attrs = attrs(json!({"size_pt": 11.00004}));
+    styles.basic.para_attrs = attrs(json!({"space_after_pt": 6.00004}));
+    let base = styles.resolve_char(None, None, "Inter");
+    let para = styles.resolve_para(None);
+    let mut t = TextLayer { text: "text".into(), runs: vec![TextRun { len: 4, style: base }], ..Default::default() };
+    t.paragraphs = vec![ParagraphRun { len: 4, style: para }];
+    t.sync_summary();
+    let mut doc = Document::new("t", Size::new(400, 200), ColorMode::Rgb, SampleType::U8);
+    doc.resolution_dpi = 300.0;
+    doc.text_styles = styles;
+    doc.layers.push(Layer::new("text", LayerContent::Text(t)));
+    let once = reopened(&doc);
+    let LayerContent::Text(back) = &once.layers[0].content else { panic!("a type layer") };
+    assert_eq!(back.runs[0].style.size_pt, 11.0);
+    assert_eq!(back.paragraphs[0].style.space_after_pt, 6.0);
+    assert_eq!(once.text_styles.basic.char_attrs.get("size_pt"), Some(&json!(11.0)));
+    assert_eq!(once.text_styles.basic.para_attrs.get("space_after_pt"), Some(&json!(6.0)));
+    let mut run = back.runs[0].style.clone();
+    run.postscript_name = None;
+    let chr = once.text_styles.char_overrides(&run, None, "Inter");
+    assert!(chr.is_empty(), "no character override: {chr:?}");
+    let para_overrides = once.text_styles.para_overrides(&back.paragraphs[0].style);
+    assert!(para_overrides.is_empty(), "no paragraph override: {para_overrides:?}");
+}
+
+#[test]
+fn five_decimal_boundary_basic_paragraph_size_matches_the_saved_run_after_reopen() {
+    let mut styles = TextStyles::default();
+    styles.basic.char_attrs = attrs(json!({"size_pt": 512.00015}));
+    let base = styles.resolve_char(None, None, "Inter");
+    let para = styles.resolve_para(None);
+    let mut t = TextLayer { text: "text".into(), runs: vec![TextRun { len: 4, style: base }], ..Default::default() };
+    t.paragraphs = vec![ParagraphRun { len: 4, style: para }];
+    t.sync_summary();
+    let mut doc = Document::new("t", Size::new(400, 200), ColorMode::Rgb, SampleType::U8);
+    doc.resolution_dpi = 300.0;
+    doc.text_styles = styles;
+    doc.layers.push(Layer::new("text", LayerContent::Text(t)));
+    let once = reopened(&doc);
+    let LayerContent::Text(back) = &once.layers[0].content else { panic!("a type layer") };
+    assert_eq!(back.runs[0].style.size_pt, 512.0001_f32);
+    assert_eq!(once.text_styles.basic.char_attrs.get("size_pt"), Some(&json!(512.0001)));
+    let mut run = back.runs[0].style.clone();
+    run.postscript_name = None;
+    let chr = once.text_styles.char_overrides(&run, None, "Inter");
+    assert!(chr.is_empty(), "no character override: {chr:?}");
+}
