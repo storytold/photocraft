@@ -201,8 +201,9 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
 /// the filter's params (an ambient path the session may not read): the caller must surface the
 /// error rather than render unfiltered pixels.
 ///
-/// With a selection, Mosaic starts its cell grid at `canvas`'s origin; a cell cut by the selection
-/// averages only its selected part.
+/// With a selection, Mosaic starts its cell grid at `canvas`'s origin; a cell cut by the
+/// selection's bounding rectangle averages only the part inside it. The selection mask itself only
+/// limits what is written.
 pub fn apply_filter_to_surface(
     id: &str,
     params: &Value,
@@ -536,7 +537,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             // Distortions centre on the selection when there is one, else the canvas. Clouds and
             // Fibers place and size their pattern by the canvas either way; the selection masks
             // them. Mosaic starts its cells at the canvas origin but averages only within the
-            // selection (#31132).
+            // selection's bounding rectangle; the mask limits the write (#31132).
             let doc_bounds = doc.bounds();
             let bounds = if fp.sizes_by_canvas() { doc_bounds } else { sel_bounds.filter(|b| !b.is_empty()).unwrap_or(doc_bounds) };
             fp.set_grid_origin(doc_bounds.x0, doc_bounds.y0);

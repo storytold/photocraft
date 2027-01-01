@@ -1,6 +1,7 @@
 //! #31132: Mosaic anchors its cells at the document origin even with a selection: a selection
-//! limits which pixels the filter writes and averages, not where the cells start. A cell cut by
-//! the selection averages only its selected part, so unselected colours never leak into it.
+//! limits which pixels the filter writes (its mask) and averages (its bounding rectangle), not
+//! where the cells start. A cell cut by the selection's bounds averages only the part inside
+//! them, so colours outside the bounds never leak into it.
 
 use std::sync::Arc;
 

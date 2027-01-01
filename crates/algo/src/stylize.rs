@@ -59,8 +59,9 @@ pub(crate) fn desaturate(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
 
 /// Mosaic: each cell becomes its (premultiplied) average over the part of the cell inside
 /// `ctx.bounds`. The cell grid starts at `origin`, else at the top-left of those bounds. With a
-/// selection the grid starts at the canvas origin while `ctx.bounds` are the selection's, so a
-/// cell cut by the selection averages only its selected part (#31132).
+/// selection the grid starts at the canvas origin while `ctx.bounds` are the selection's bounding
+/// rectangle, so a cell cut by that rectangle averages only the part inside it. The selection mask
+/// itself only limits what is written afterwards (#31132).
 pub(crate) fn mosaic(src: &Image, out: Rect, ctx: &Ctx, cell: f32, origin: Option<(i32, i32)>) -> Vec<f32> {
     let n = src.ch;
     let width = out.width() as usize;
