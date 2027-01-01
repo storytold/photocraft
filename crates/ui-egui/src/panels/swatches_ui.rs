@@ -154,9 +154,21 @@ pub(crate) fn drop_on_canvas(app: &mut PhotocraftApp, name: &str, at: egui::Pos2
     if let Some(reply) = run(app, "swatches.apply", json!({"swatch": name, "at": pixel}))
         && reply["layer"].is_null()
     {
-        let reason = reply["reason"].as_str().unwrap_or_default();
-        app.ui.status = crate::i18n::fmt(tl!("The swatch was not applied: {reason}"), &[("reason", reason)]);
+        app.ui.status = crate::i18n::fmt(tl!("The swatch was not applied: {reason}"), &[("reason", &drop_reason(&reply["reason"]))]);
         app.ui.status_error = false;
+    }
+}
+
+/// The engine's reason a swatch drop changed nothing, in the UI's language.
+fn drop_reason(reason: &Value) -> String {
+    let text = reason.as_str().unwrap_or_default();
+    match text {
+        "a selection is active" => tl!("a selection is active").to_string(),
+        "Quick Mask, a mask or a channel is targeted" => tl!("Quick Mask, a mask or a channel is targeted").to_string(),
+        "no layer under the point" => tl!("no layer under the point").to_string(),
+        "the swatch has no colour" => tl!("the swatch has no colour").to_string(),
+        "this layer does not take a swatch (its kind or its locks)" => tl!("this layer does not take a swatch (its kind or its locks)").to_string(),
+        other => other.to_string(),
     }
 }
 
