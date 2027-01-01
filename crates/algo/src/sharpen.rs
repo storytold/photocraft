@@ -80,6 +80,31 @@ pub(crate) fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+std::thread_local! {
+    static ALPHA_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f`, a filter whose opacity the caller puts back afterwards (a layer with locked transparency, or an edit of colour
+/// channels alone). Smart Sharpen changes the opacity of an edge, and a soft selection weights a colour by its opacity, so
+/// inside `f` the old opacity is back before the selection mixes the colours: they then mix by the coverage alone, in
+/// floating point, and overshoot is not clipped to the surface's range before the mix (#32082).
+/// Read on the calling thread, which is where `apply` decides ([`alpha_kept`]).
+pub(crate) fn with_alpha_kept<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ALPHA_KEPT.with(|c| c.set(self.0));
+        }
+    }
+    let _reset = Reset(ALPHA_KEPT.with(|c| c.replace(true)));
+    f()
+}
+
+/// Whether the caller runs the filter inside [`with_alpha_kept`].
+pub(crate) fn alpha_kept() -> bool {
+    ALPHA_KEPT.with(std::cell::Cell::get)
+}
+
 /// What High Pass adds to a and b instead of 0.5, or `None` for 0.5. Lab stores neutral a and b at
 /// 128/255 at every depth, and 0.5 misses that by half a level of 8 bits. Only 16-bit Lab is
 /// corrected: 8-bit Lab keeps its old result on purpose (rounding hides the offset on flat areas),

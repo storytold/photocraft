@@ -158,3 +158,37 @@ fn a_soft_selection_mixes_the_colour_change_by_its_coverage_and_the_opacity_stay
     let middle = (start[0] + full[0]) as f32 / 2.0;
     assert!((mixed[0] as f32 - middle).abs() <= 2.0, "{mixed:?} is halfway from {start:?} to {full:?}");
 }
+
+/// An opaque grey column (x = 20) among opaque black, under a soft selection, with transparency locked or not.
+fn overshoot_session(locked: bool) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("picture", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surface.fill_rect(Rect::new(0, 0, 40, 8), &[0.0, 0.0, 0.0, 1.0]);
+        surface.fill_rect(Rect::new(20, 0, 21, 8), &[128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0]);
+        let mut half = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+        half.fill_rect(Rect::new(0, 0, 40, 8), &[128.0 / 255.0]);
+        doc.selection = Some(half);
+        Ok(())
+    })
+    .unwrap();
+    if locked {
+        s.execute("layer.setProps", json!({"locks": {"transparency": true}})).unwrap();
+    }
+    s
+}
+
+/// A colour that overshoots the range is mixed with the soft selection before it is clipped, locked or not.
+#[test]
+fn a_locked_layer_mixes_the_overshoot_of_a_colour_before_it_is_clipped() {
+    let params = json!({"amount": 500, "radius": 1, "reduceNoise": 0});
+    let mut unlocked = overshoot_session(false);
+    unlocked.execute("filter.sharpen.smartSharpen", params.clone()).unwrap();
+    let mut locked = overshoot_session(true);
+    locked.execute("filter.sharpen.smartSharpen", params).unwrap();
+    let (free, kept) = (sharpen_column(&unlocked), sharpen_column(&locked));
+    assert!(kept[0] > 200, "the overshoot reaches past the clipped halfway: {kept:?}");
+    assert_eq!(kept, free, "locking the opacity changes nothing where it stays 255");
+}

@@ -987,23 +987,27 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                         FilterParams::TraceContour { .. } => colors.len() < format.mode.color_channels(),
                         _ => false,
                     };
-                if plain_channels {
-                    let planes = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
-                    *surf = with_mode(&planes, photocraft_color::ColorMode::Lab);
-                } else if turns_rows(&fp) {
-                    let stored = stored_colors(surf, colors, ctx)?;
-                    // Lab goes by L; without L among the targets, by the targeted a or b.
-                    *surf = if lab && !colors.contains(0) {
-                        let turned = filter(&with_mode(&stored, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
-                        with_mode(&turned, photocraft_color::ColorMode::Lab)
+                let kept = alpha_kept_in(&fp, surf);
+                with_alpha_kept(kept, || -> Result<()> {
+                    if plain_channels {
+                        let planes = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
+                        *surf = with_mode(&planes, photocraft_color::ColorMode::Lab);
+                    } else if turns_rows(&fp) {
+                        let stored = stored_colors(surf, colors, ctx)?;
+                        // Lab goes by L; without L among the targets, by the targeted a or b.
+                        *surf = if lab && !colors.contains(0) {
+                            let turned = filter(&with_mode(&stored, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
+                            with_mode(&turned, photocraft_color::ColorMode::Lab)
+                        } else {
+                            filter(&stored, &fp, area, frame, within, extent)?
+                        };
                     } else {
-                        filter(&stored, &fp, area, frame, within, extent)?
-                    };
-                } else {
-                    let run = || filter(surf, kernel, area, frame, within, extent);
-                    // High Pass on a or b alone in 16-bit Lab was not measured: it keeps its 0.5 middle (#30324).
-                    *surf = if one_channel { algo::with_one_channel(run) } else { run() }?;
-                }
+                        let run = || filter(surf, kernel, area, frame, within, extent);
+                        // High Pass on a or b alone in 16-bit Lab was not measured: it keeps its 0.5 middle (#30324).
+                        *surf = if one_channel { algo::with_one_channel(run) } else { run() }?;
+                    }
+                    Ok(())
+                })?;
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 if apart.is_some() {
                     keep_alpha_through(&before, surf, apart, &|| ctx.cancelled())?;
@@ -1023,7 +1027,10 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             // pixel far off the canvas widens the frame but not what it reads. Stagger does read the
             // whole widened frame, and is priced for it.
             let apart = (before.is_some() && opacity_apart(&fp, surf)).then_some(selection.as_ref()).flatten();
-            *surf = filter(surf, kernel, area, frame, selection.as_ref().filter(|_| apart.is_none()), algo::separable::edge_extent(doc_bounds, content))?;
+            let kept = before.is_some() && alpha_kept_in(&fp, surf);
+            *surf = with_alpha_kept(kept, || {
+                filter(surf, kernel, area, frame, selection.as_ref().filter(|_| apart.is_none()), algo::separable::edge_extent(doc_bounds, content))
+            })?;
             if let Some(before) = &before {
                 keep_alpha_through(before, surf, apart, &|| ctx.cancelled())?;
             }
@@ -1153,10 +1160,21 @@ fn keep_alpha_through(old: &Surface, new: &mut Surface, selection: Option<&Surfa
 }
 
 /// Whether the old opacity has to be back before a soft selection mixes the colours. Maximum makes an edge transparent, and
-/// a colour counts as much as its opacity in the mix, so the locked edge would keep its old colour (#30771). Smart Sharpen
-/// changes the opacity of an edge too (#32082).
+/// a colour counts as much as its opacity in the mix, so the locked edge would keep its old colour (#30771).
 fn opacity_apart(filter: &FilterParams, surface: &Surface) -> bool {
-    matches!(filter, FilterParams::Minimum { .. } | FilterParams::Maximum { .. } | FilterParams::SmartSharpen { .. }) && surface.format().alpha
+    matches!(filter, FilterParams::Minimum { .. } | FilterParams::Maximum { .. }) && surface.format().alpha
+}
+
+/// Whether the filter runs inside [`algo::with_alpha_kept`]. Smart Sharpen changes the opacity of an edge too (#32082), and
+/// its colours overshoot the surface's range: the filter puts the old opacity back itself before the selection mixes them in
+/// floating point, where [`opacity_apart`] would mix after the surface has clipped them.
+fn alpha_kept_in(filter: &FilterParams, surface: &Surface) -> bool {
+    matches!(filter, FilterParams::SmartSharpen { .. }) && surface.format().alpha
+}
+
+/// Runs `f`, inside [`algo::with_alpha_kept`] when `kept`.
+fn with_alpha_kept<R>(kept: bool, f: impl FnOnce() -> R) -> R {
+    if kept { algo::with_alpha_kept(f) } else { f() }
 }
 
 macro_rules! filter_cmd {
