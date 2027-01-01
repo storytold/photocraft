@@ -522,16 +522,17 @@ pub(crate) fn owns(key: &str) -> bool {
     key == LOCK_LAYERS
 }
 
-/// Disabled boxes show ticks over the draft. Keep the draft intact for unticking Image or All,
-/// but report and commit the same locks the dialog shows.
-fn shown_locks(on: impl Fn(&str) -> bool) -> Value {
+/// Projects the drafts with the implied locks allowed for inspection or confirmation.
+fn lock_values(on: impl Fn(&str) -> bool, apply_implied: impl Fn(&str) -> bool) -> Value {
     let all = on("all");
-    let pixels = all || on("pixels");
+    let force_all = all && apply_implied("all");
+    let pixels = force_all || on("pixels");
+    let force_transparency = force_all || (!all && pixels && apply_implied("pixels"));
     json!({
-        "transparency": pixels || on("transparency"),
+        "transparency": force_transparency || on("transparency"),
         "pixels": pixels,
-        "position": all || on("position"),
-        "artboard": all || on("artboard"),
+        "position": force_all || on("position"),
+        "artboard": force_all || on("artboard"),
         "all": all,
     })
 }
@@ -540,13 +541,16 @@ pub(crate) fn describe_locks(dialogs: &mut Value) {
     let Some(list) = dialogs.as_array_mut() else { return };
     for entry in list.iter_mut().filter(|d| d["key"] == LOCK_LAYERS) {
         let fields = &mut entry["fields"];
-        *fields = shown_locks(|key| fields[key] == true);
+        *fields = lock_values(|key| fields[key] == true, |_| true);
     }
 }
 
-/// Runs the Lock Layers dialog's OK.
+/// Runs the Lock Layers dialog's OK, applying implied locks only for a newly enabled All or Image.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let params = shown_locks(|key| result.fields.bool(key).unwrap_or(false));
+    // Use this dialog's opening snapshot, even if the selection or its locks changed while it was open.
+    let mut opening = result.fields.clone();
+    opening.reset();
+    let params = lock_values(|key| result.fields.bool(key).unwrap_or(false), |key| opening.bool(key) == Some(false));
     let outcome = app.run(LOCK_LAYERS, params).map(|_| ());
     report(app, outcome);
 }

@@ -74,3 +74,30 @@ fn stored_image_and_confirmed_all_seed_the_next_opening() {
     }
     assert!(set(&mut app, id, "transparency", json!(false)).is_err());
 }
+
+#[test]
+fn confirming_a_shortcut_all_lock_keeps_all_alone() {
+    let mut app = app();
+    app.run(super::LOCK_LAYERS, json!({})).unwrap();
+    let mut h = app_harness(app);
+    super::open_lock_layers(h.state_mut());
+    h.run_steps(4);
+    h.get_by_role(Role::Dialog).get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+    assert!(h.query_by_role(Role::Dialog).is_none());
+
+    let locks = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        st.doc.layer(st.active_layer().unwrap()).unwrap().locks
+    };
+    assert_eq!(locks(h.state()), photocraft_doc::Locks { all: true, ..Default::default() });
+
+    let id = super::open_lock_layers(h.state_mut());
+    set(h.state_mut(), id, "all", json!(false)).unwrap();
+    let inspected = crate::control::inspect(h.state(), h.state().ctx());
+    for key in ["transparency", "pixels", "position", "artboard"] {
+        assert_eq!(inspected["dialogs"][0]["fields"][key], false, "{key}");
+    }
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+    assert_eq!(locks(h.state()), photocraft_doc::Locks::default());
+}
