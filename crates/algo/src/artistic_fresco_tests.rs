@@ -142,6 +142,32 @@ fn float_samples_use_saturated_brightness_for_edges() {
 }
 
 #[test]
+fn colour_hidden_under_transparency_does_not_draw_contours() {
+    let area = Rect::new(0, 0, 32, 32);
+    let params = FilterParams::FilterGallery { effects: vec![GalleryEffect::new(GalleryFilter::Fresco)] };
+    let render = |hidden: [f32; 3], tile: i32| {
+        let mut layer = Surface::new(PixelFormat::RGBA8);
+        for y in 0..32 {
+            for x in 0..32 {
+                let inside = (8..24).contains(&x) && (8..24).contains(&y);
+                let [r, g, b] = if inside { [1.0; 3] } else { hidden };
+                layer.write_pixel(x, y, &[r, g, b, if inside { 1.0 } else { 0.0 }]);
+            }
+        }
+        let out = apply_tiled(&layer, &params, area, area, None, tile, Some(area)).read_region(area);
+        // Only what shows: the pixels under transparency may hold anything.
+        out.as_chunks::<4>().0.iter().filter(|p| p[3] > 0.0).copied().collect::<Vec<_>>()
+    };
+    let white = render([1.0; 3], 32);
+    assert_eq!(white.len(), 16 * 16);
+    assert!(white.iter().all(|p| p[..3] == [1.0; 3]), "a white shape has no contour to draw");
+    for tile in [32, 8] {
+        assert_eq!(render([0.0; 3], tile), white, "black under transparency changed the shape (tile {tile})");
+        assert_eq!(render([0.2, 0.9, 0.4], tile), white, "colour under transparency changed the shape (tile {tile})");
+    }
+}
+
+#[test]
 fn defaults_add_dark_stroke_between_blue_and_orange_patches() {
     let out = fresco([2.0, 8.0, 1.0], SIDE);
     let blue_interior = luma(at(&out, 160, 96));

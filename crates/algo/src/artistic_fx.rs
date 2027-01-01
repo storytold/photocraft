@@ -870,7 +870,7 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
 /// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
 /// handles its own filters and reports whether the effect was one of them.
 fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
-    let handled = apply_artistic(e, win)
+    let handled = apply_artistic(e, win, hidden)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
         || apply_sketch(e, win, ctx)
@@ -879,7 +879,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
 }
 
 /// Artistic filters: the painterly looks of the gallery.
-fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
+fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -920,7 +920,20 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             let tex = ((g("texture").clamp(1.0, 3.0) - 1.0) * 0.5).clamp(0.0, 1.0);
             let unit = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
             let b: Vec<f32> = win.c.iter().map(|p| unit(p[0]).max(unit(p[1])).max(unit(p[2]))).collect();
-            let edge = grad_mag(&b, w, h);
+            let mut edge = grad_mag(&b, w, h);
+            // The colour stored under full transparency is not part of the picture: an edge whose
+            // Sobel window touches such a pixel is no contour, so two layers that look alike render alike.
+            if hidden.contains(&true) {
+                let touches_hidden = |i: usize| {
+                    let (x, y) = (i % w, i / w);
+                    (y.saturating_sub(1)..(y + 2).min(h)).any(|ny| (x.saturating_sub(1)..(x + 2).min(w)).any(|nx| hidden.get(ny * w + nx) == Some(&true)))
+                };
+                for (i, v) in edge.iter_mut().enumerate() {
+                    if touches_hidden(i) {
+                        *v = 0.0;
+                    }
+                }
+            }
             let thresh = 0.025 + detail * 0.004;
             let mut spread: Vec<f32> = edge.iter().map(|&v| smoothstep(thresh, thresh + 0.06, v)).collect();
             blur1(&mut spread, w, h, fresco_sigma(e));
