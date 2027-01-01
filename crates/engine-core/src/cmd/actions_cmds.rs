@@ -239,8 +239,34 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
             object.insert("layer".into(), json!(layer.0));
         }
     }
+    if id == "layer.select"
+        && let Some(index) = p.get("_createdArtboard")
+    {
+        let index = index.as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(|| bad(id, "invalid recorded artboard index"))?;
+        let layer = s
+            .recording
+            .played_unnamed_artboards
+            .get(index)
+            .copied()
+            .ok_or_else(|| bad(id, format!("recorded artboard {index} was not created during playback")))?;
+        if let Some(object) = p.as_object_mut() {
+            object.remove("_createdArtboard");
+            object.insert("layer".into(), json!(layer.0));
+        }
+    }
     crate::atn_cmds::omit_recorded_artboard_name(id, &mut p);
     Ok(p)
+}
+
+/// Records the layer id returned by an unnamed artboard creation step during playback so later
+/// `layer.select` steps referencing `_createdArtboard` target the newly generated board (#36117).
+pub fn note_played_artboard(s: &mut Session, id: &str, params: &Value, reply: &Value) {
+    if matches!(id, "layer.new.artboard" | "layer.new.artboardFromLayers")
+        && params.get("name").and_then(Value::as_str).is_none_or(str::is_empty)
+        && let Some(board) = reply.get("layer").and_then(Value::as_u64).map(photocraft_doc::LayerId)
+    {
+        s.recording.played_unnamed_artboards.push(board);
+    }
 }
 
 /// The failure for a played Save step whose document `target` (the one active when the step
@@ -953,6 +979,7 @@ fn nested_step_failure(step: usize, id: &str, error: String, result: Value) -> V
 
 /// Run enabled steps from `from`, retaining child results when nested work fails.
 fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<Value>) {
+    let previous_boards = std::mem::take(&mut s.recording.played_unnamed_artboards);
     let mut ran = 0u64;
     let mut failed = None;
     for (i, ActionStep { command: id, params }) in action.enabled_steps().skip_while(|(i, _)| *i < from) {
@@ -1005,6 +1032,7 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
                     failed = Some(nested_step_failure(i, id, error, value));
                     break;
                 }
+                note_played_artboard(s, id, params, &value);
                 ran += 1;
             }
             Err(e) => {
@@ -1017,6 +1045,7 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
             }
         }
     }
+    s.recording.played_unnamed_artboards = previous_boards;
     (ran, failed)
 }
 
@@ -1065,6 +1094,9 @@ fn begin_playback_frame(s: &mut Session, frame: crate::actions_record::PlaybackF
         s.recording.script_steps = s.recording.script_steps.saturating_add(skipped);
     }
     let recording = s.recording.target.take();
+    if s.recording.playing == 0 {
+        s.recording.played_unnamed_artboards.clear();
+    }
     s.recording.playing = s.recording.playing.saturating_add(1);
     s.recording.playback_stack.push(frame);
     Ok(recording)
@@ -1075,6 +1107,7 @@ pub fn finish_playback(s: &mut Session, recording: Option<(usize, usize)>, actio
     s.recording.playback_stack.pop();
     s.recording.playing = s.recording.playing.saturating_sub(1);
     if s.recording.playing == 0 {
+        s.recording.played_unnamed_artboards.clear();
         crate::action_history::finish_playback(s);
     }
     if let Some((_, idx)) = recording {

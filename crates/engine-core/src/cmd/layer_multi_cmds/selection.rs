@@ -86,6 +86,15 @@ pub(crate) fn reselect(s: &mut Session, ids: Vec<LayerId>, active: Option<LayerI
 /// change an earlier recorded selection. Direct, non-recording calls retain their numeric IDs.
 pub(crate) fn recorded_selection(s: &Session, mut p: Value) -> Value {
     let Some(id) = p.get("layer").and_then(Value::as_u64).map(LayerId) else { return p };
+    if let Some(index) = s.recording.unnamed_artboards.iter().position(|&created| created == id) {
+        if let Some(fields) = p.as_object_mut() {
+            fields.remove("layer");
+            fields.remove("name");
+            fields.remove("occurrence");
+            fields.insert("_createdArtboard".into(), json!(index));
+        }
+        return p;
+    }
     let Some(st) = s.active() else { return p };
     let Some(layer) = st.doc.layer(id) else { return p };
     let matches: Vec<_> = st.doc.walk().into_iter().filter(|(_, _, l)| l.name == layer.name).map(|(_, _, l)| l.id).collect();

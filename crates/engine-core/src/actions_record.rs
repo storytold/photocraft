@@ -113,6 +113,9 @@ pub struct ActionRecording {
     /// this recording: their names are generated again at playback time, so a later visibility
     /// toggle targeting one follows the active layer instead of freezing the recorded name (#36117).
     pub unnamed_artboards: Vec<LayerId>,
+    /// Layers created by unnamed `layer.new.artboard` / `layer.new.artboardFromLayers` steps during
+    /// the current action playback, indexed in creation order for `_createdArtboard` selections.
+    pub played_unnamed_artboards: Vec<LayerId>,
 }
 
 /// The active document as it was before a command ran, captured by the dispatcher.

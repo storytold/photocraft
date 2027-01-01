@@ -170,6 +170,28 @@ fn a_recorded_visibility_change_follows_the_new_artboard_on_playback() {
 }
 
 #[test]
+fn a_recorded_reselect_follows_the_new_artboard_when_its_name_changes() {
+    let mut s = session();
+    let background = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("actions.record", json!({"name": "Reselect board"})).unwrap();
+    let created = s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": background})).unwrap();
+    s.execute("layer.select", json!({"layer": created})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    // Remove the recorded board and leave only Artboard 5, so replay creates Artboard 6 instead of Artboard 1.
+    s.execute("history.undo", json!({})).unwrap();
+    s.execute("layer.new.artboard", json!({"name": "Artboard 5", "rect": [0, 0, 16, 16]})).unwrap();
+
+    let played = s.execute("actions.play", json!({"action": "Reselect board"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let st = s.active().unwrap();
+    let active = st.active_layer.unwrap();
+    let name = &st.doc.layer(active).unwrap().name;
+    assert_eq!(name, "Artboard 6", "re-selecting must target the newly generated artboard");
+}
+
+#[test]
 fn selecting_a_layer_is_always_by_name() {
     let mut s = session();
     let shade = new_layer(&mut s, "Shade");

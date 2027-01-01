@@ -585,6 +585,15 @@ fn wait_after(app: &PhotocraftApp, action: &Action, i: usize) -> Option<Duration
     playback::step_pause(app).filter(|_| action.enabled_steps().any(|(j, _)| j > i))
 }
 
+/// Executes a played engine step and tracks unnamed artboards created for later `_createdArtboard` selects.
+fn run_engine_step(session: &mut photocraft_engine::Session, id: &str, params: &Value) -> photocraft_engine::Result<Value> {
+    let result = session.execute(id, params.clone());
+    if let Ok(reply) = &result {
+        actions_cmds::note_played_artboard(session, id, params, reply);
+    }
+    result
+}
+
 /// Gives the framework's player the shell's meaning of a step: dialogs and Stop messages that
 /// pause the playback, nested actions, shell saves and views, and the engine's commands for the
 /// rest. One runner plays one action; a called action gets its own on the same budget.
@@ -833,7 +842,7 @@ impl ActionRunner for ShellRunner<'_> {
                     crate::tool_memory::persist_accepted_profiles(app, &ctx);
                 }
                 let journal_start = app.session.journal.len();
-                let r = app.session.execute(id, p.clone());
+                let r = run_engine_step(&mut app.session, id, &p);
                 // These engine steps bypass app.run's notice boundary. Report only here:
                 // dialog-confirmed steps already pass through the normal app command route.
                 if id == crate::dialogs::image_processor_ui::COMMAND
