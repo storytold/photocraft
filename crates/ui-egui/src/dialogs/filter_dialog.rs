@@ -727,7 +727,7 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
             ParamKind::Range { min, max, .. } if min <= max => v.as_f64().filter(|n| n.is_finite()).map(|n| FieldValue::Number(n.clamp(*min, *max))),
             ParamKind::Range { .. } => None,
             ParamKind::Custom(_) if command == "filter.distort.zigZag" => {
-                zigzag_bounds(&param.key).and_then(|(min, max)| v.as_f64().filter(|n| n.is_finite()).map(|n| FieldValue::Number(n.clamp(min, max))))
+                zigzag_bounds(&param.key).and_then(|(min, max)| v.as_f64().filter(|n| n.is_finite()).map(|n| FieldValue::Number(zigzag_whole(n, min, max))))
             }
             ParamKind::Choice { .. } | ParamKind::Radio { .. } => v.as_str().map(|s| FieldValue::Text(s.to_owned())),
             _ => None,
@@ -2537,7 +2537,12 @@ fn zigzag_number_row(p: Param, access: Option<char>) -> Param {
     let unit = p.unit;
     let row_key = key.clone();
     let mut param = Param::custom(key, label.clone(), move |ui, fields, cx| {
-        let value = fields.number(&row_key).filter(|v| v.is_finite()).unwrap_or(default);
+        // The row shows whole numbers within its limits, so what it holds is what it shows and what OK sends: a recorded or
+        // scripted fraction, out-of-range number or non-number is stored as the value shown.
+        let value = fields.number(&row_key).filter(|v| v.is_finite()).map_or(default, |v| zigzag_whole(v, min, max));
+        if fields.get(&row_key).is_some_and(|stored| *stored != FieldValue::Number(value)) {
+            fields.set(&row_key, value);
+        }
         let mut slider = craft::ui::form::SliderField::new(label.clone(), Bind::given(value).reset(default), min..=max)
             .id_salt(row_key.as_str())
             .field_decimals(craft::ui::form::FieldDecimals::AtMost(0))
@@ -2582,10 +2587,15 @@ fn zigzag_bounds(key: &str) -> Option<(f64, f64)> {
     ZIGZAG_BOUNDS.iter().find_map(|&(name, min, max)| (name == key).then_some((min, max)))
 }
 
+/// `value` as ZigZag's whole-number rows show it: rounded, then held to `min..=max`. `value` must be finite.
+fn zigzag_whole(value: f64, min: f64, max: f64) -> f64 {
+    value.round().clamp(min, max)
+}
+
 fn set_zigzag_number(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
     let (min, max) = zigzag_bounds(key).ok_or_else(|| format!("unknown ZigZag field {key}"))?;
     let n = value.as_f64().filter(|v| (min..=max).contains(v)).ok_or_else(|| format!("{key} takes a number from {min} to {max}"))?;
-    fields.set(key, FieldValue::Number(n));
+    fields.set(key, FieldValue::Number(zigzag_whole(n, min, max)));
     Ok(())
 }
 
@@ -2596,7 +2606,7 @@ fn remember_zigzag_numbers(ctx: &egui::Context, command: &str, fields: &DialogFi
     let mut saved = craft::ui::runtime::memory::saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
     let mut changed = false;
     for (name, min, max) in ZIGZAG_BOUNDS {
-        if let Some(value) = fields.number(name).filter(|v| (min..=max).contains(v)) {
+        if let Some(value) = fields.number(name).filter(|v| (min..=max).contains(v)).map(|v| zigzag_whole(v, min, max)) {
             saved.set(name, value);
             changed = true;
         }
@@ -2614,7 +2624,7 @@ fn restore_zigzag_numbers(ctx: &egui::Context, command: &str, fields: &mut Dialo
     let key = SaveKey::named(super::params::memory_scope(command));
     let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key) else { return };
     for (name, min, max) in ZIGZAG_BOUNDS {
-        if let Some(value) = saved.number(name).filter(|v| (min..=max).contains(v)) {
+        if let Some(value) = saved.number(name).filter(|v| (min..=max).contains(v)).map(|v| zigzag_whole(v, min, max)) {
             fields.set(name, value);
         }
     }

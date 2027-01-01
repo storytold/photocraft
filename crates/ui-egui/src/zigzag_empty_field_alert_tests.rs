@@ -41,6 +41,11 @@ fn field_value(h: &App, id: DialogId, key: &str) -> Option<f64> {
     h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("ZigZag stays open").fields().number(key)
 }
 
+/// The numbers a message names, each as a whole token, so a limit such as `0` is not found inside `20`.
+fn number_tokens(message: &str) -> Vec<&str> {
+    message.split(|c: char| !c.is_ascii_digit() && c != '-').filter(|token| token.chars().any(|c| c.is_ascii_digit())).collect()
+}
+
 fn set_field(h: &mut App, id: DialogId, key: &str, value: i32) {
     let ctx = h.ctx.clone();
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, json!(value)).unwrap();
@@ -66,9 +71,10 @@ fn clearing_amount_or_ridges_and_tabbing_alerts_and_restores_previous_value() {
         assert_eq!(open_alerts.len(), 1, "{label}: one alert opens: {open_alerts:?}");
         let (title, message) = &open_alerts[0];
         assert_eq!(title, "ZigZag", "{label}: alert title");
+        let numbers = number_tokens(message);
         assert!(
-            message.contains(low) && message.contains(high) && !message.contains('%'),
-            "{label}: alert names {low} and {high} without a unit: {message:?}"
+            numbers.contains(&low) && numbers.contains(&high) && !message.contains('%'),
+            "{label}: alert names {low} and {high} as whole numbers without a unit: {message:?}"
         );
         assert_eq!(field_value(&h, id, key), Some(previous), "{label}: previous value is restored");
 
@@ -79,6 +85,17 @@ fn clearing_amount_or_ridges_and_tabbing_alerts_and_restores_previous_value() {
     }
 
     assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "nothing was applied");
+}
+
+#[test]
+fn scripted_fractions_reach_amount_and_ridges_as_the_whole_numbers_the_rows_show() {
+    let (mut h, id, _steps) = open_zigzag();
+    let ctx = h.ctx.clone();
+    for (key, value, shown) in [("amount", json!(-12.6), -13.0), ("ridges", json!(2.4), 2.0)] {
+        h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
+        h.run_steps(3);
+        assert_eq!(field_value(&h, id, key), Some(shown), "{key}: the stored value is the one the row shows");
+    }
 }
 
 #[test]
@@ -193,5 +210,3 @@ fn cancelling_after_emptying_a_field_leaves_no_phantom_alert_on_reopen() {
     assert!(alerts(&h).is_empty(), "reopening ZigZag shows no phantom alert");
     assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "nothing was applied");
 }
-
-
