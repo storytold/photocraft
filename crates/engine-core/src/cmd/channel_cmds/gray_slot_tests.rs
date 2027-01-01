@@ -209,3 +209,29 @@ fn a_legacy_digit_past_9_has_no_slot() {
         }
     }
 }
+
+/// Record Again with empty settings keeps the numbering of the step it replaces, for a new step and an older one.
+#[test]
+fn recording_a_channel_step_again_keeps_its_numbering() {
+    for mode in MODES {
+        for (stored, slot, alpha) in [(json!({"_alphaFrom": 4}), 4, 0), (json!({}), 3, 0), (json!({}), 4, 1)] {
+            let mut s = two_alphas(mode);
+            for command in ["target", "load"] {
+                s.actions_mut().list.push(Action::new("Again", vec![ActionStep::new(format!("channel.{command}.slot{slot}"), stored.clone())])).unwrap();
+                s.execute("actions.recordAgain", json!({"action": "Again", "step": 0, "params": {}})).unwrap();
+                let step = s.actions().list.actions().last().unwrap().steps[0].clone();
+                assert_eq!(step.params.get("_alphaFrom"), stored.get("_alphaFrom"), "{mode} {command} slot {slot}");
+                s.execute("select.deselect", json!({})).ok();
+                press(&mut s, "channel.target.composite").unwrap();
+                let played = reload_and_play(&mut s);
+                assert!(played.get("failed").is_none(), "{mode}: {played}");
+                if command == "target" {
+                    assert_eq!(target(&s), ChannelTarget::Alpha(alpha), "{mode} slot {slot}");
+                } else {
+                    assert_eq!(halves(&s), if alpha == 0 { (true, false) } else { (false, true) }, "{mode} load slot {slot}");
+                }
+                s.actions_mut().list = ActionList::default();
+            }
+        }
+    }
+}

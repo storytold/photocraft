@@ -281,6 +281,7 @@ pub use targeting::edits_channel;
 pub use targeting::inject_target;
 pub(crate) use targeting::ink_fan_out;
 pub use targeting::is_channel_target;
+pub(crate) use targeting::keep_slot_numbering;
 pub(crate) use targeting::note_slot_numbering;
 pub use targeting::numbers_single_row_from_3;
 pub use targeting::remove_fills_pixels;

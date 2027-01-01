@@ -1250,8 +1250,12 @@ pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> 
 /// step recorded before the one channel took slot 3 (#27556).
 const ALPHA_FROM: &str = "_alphaFrom";
 
+fn is_slot_command(id: &str) -> bool {
+    id.starts_with("channel.target.slot") || id.starts_with("channel.load.slot")
+}
+
 fn set_alpha_from(id: &str, p: &mut Value, slot: usize) {
-    if !id.starts_with("channel.target.slot") && !id.starts_with("channel.load.slot") {
+    if !is_slot_command(id) {
         return;
     }
     if p.is_null() {
@@ -1270,6 +1274,19 @@ pub(crate) fn note_slot_numbering(id: &str, p: &mut Value) {
 /// Gives a stored channel-slot step without the mark the numbering it was recorded with.
 pub(crate) fn supply_slot_numbering(id: &str, p: &mut Value) {
     set_alpha_from(id, p, 3);
+}
+
+/// Carries the numbering mark of a stored channel-slot step `from` over to the settings `to` that replace them (Record
+/// Again), so the new step is numbered as the one it replaces. Settings that carry a mark keep theirs; a step with no
+/// mark stays unmarked and plays with the older numbering.
+pub(crate) fn keep_slot_numbering(id: &str, from: &Value, to: &mut Value) {
+    if !is_slot_command(id) {
+        return;
+    }
+    let Some(mark) = from.get(ALPHA_FROM) else { return };
+    if let Some(object) = to.as_object_mut() {
+        object.entry(ALPHA_FROM).or_insert_with(|| mark.clone());
+    }
 }
 
 /// [`slot_target`] for a command with `p`: an older action step still reaches the alpha channel it was recorded for.
