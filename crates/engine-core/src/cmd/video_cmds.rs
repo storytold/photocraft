@@ -296,6 +296,11 @@ fn restore_frame_enabled(s: &Session) -> std::result::Result<(), String> {
     if stack.painted(stack.at) { Ok(()) } else { Err("the current frame is not painted".into()) }
 }
 
+/// Whether the active video layer has paint on more than one frame.
+pub fn several_frames_painted(s: &Session) -> bool {
+    one_stack(s).is_ok_and(|stack| (0..stack.video.frames.len()).filter(|i| stack.painted(*i)).nth(1).is_some())
+}
+
 fn restore_all_enabled(s: &Session) -> std::result::Result<(), String> {
     let stack = one_stack(s)?;
     if (0..stack.video.frames.len()).any(|i| stack.painted(i)) { Ok(()) } else { Err("no frame is painted".into()) }
@@ -303,10 +308,6 @@ fn restore_all_enabled(s: &Session) -> std::result::Result<(), String> {
 
 fn reload_frame_enabled(s: &Session) -> std::result::Result<(), String> {
     if one_stack(s)?.is_footage() { Ok(()) } else { Err("this layer has no file source to reload".into()) }
-}
-
-fn has_doc(s: &Session) -> std::result::Result<(), String> {
-    s.active().map(|_| ()).ok_or_else(|| "no document".into())
 }
 
 /// Rasterize keeps the frame at the playhead, so the active video layer's clip must have started there.
@@ -449,15 +450,17 @@ fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
     let id = s.edit("Add Blank Video Layer", |doc, active| {
         store(doc);
         let fmt = doc.pixel_format();
-        if doc.timeline.is_none() {
-            doc.timeline = Some(Timeline::new(1, new_timeline_fps(doc.size.width, doc.size.height)));
-        }
-        let fps = doc.timeline.as_ref().map_or(30.0, |t| t.fps);
-        let n = doc.timeline.as_ref().map_or(1, |t| t.duration).max(1);
+        let t = doc.timeline.get_or_insert_with(|| Timeline::new(1, new_timeline_fps(doc.size.width, doc.size.height)));
+        // Use the timeline's own rate for five seconds of blank footage. A longer timeline stays intact.
+        t.clamp();
+        let fps = t.fps;
+        let five_seconds = (5.0 * f64::from(fps)).round() as usize;
+        let n = t.duration.max(five_seconds);
         // A loaded timeline's duration bypasses the validation of timeline.create / setProps.
         if n > crate::timeline_cmds::MAX_DURATION {
-            return Err(EngineError::Other(format!("the timeline is {n} frames; a video layer is limited to {} frames", crate::timeline_cmds::MAX_DURATION)));
+            return Err(EngineError::Other(format!("the new video layer would exceed the limit of {} frames", crate::timeline_cmds::MAX_DURATION)));
         }
+        grow_duration(t, n);
         let frames: Vec<Surface> = (0..n).map(|_| Surface::new(fmt)).collect();
         let name = doc.next_layer_name("Video Layer");
         let mut l = Layer::raster(name, fmt);
@@ -571,6 +574,8 @@ fn rasterize(s: &mut Session, _p: &Value) -> Result<Value> {
 /// Frames loaded from a file or an image sequence.
 struct Footage {
     frames: Vec<Surface>,
+    /// A single still file, excluding GIF and WebP which the video commands also accept as one frame.
+    standalone_still: bool,
     /// The frame rate the footage itself implies (a single animated GIF's or WebP's delays); `None` for
     /// stills and sequences, which carry none.
     fps: Option<f32>,
@@ -581,6 +586,9 @@ struct Footage {
     /// Decoder warnings that survived salvaging, e.g. a GIF or WebP truncated mid-animation
     /// (#11113): the frames are real but incomplete, and the caller must disclose that.
     warnings: Vec<String>,
+    /// The largest canvas of the files and frames read, transparent edges included: the size of the document Video
+    /// Frames to Layers opens (#26742).
+    size: photocraft_doc::Size,
 }
 
 /// The frame rate for a GIF's frame delays (milliseconds): that of the most common delay, the
@@ -712,7 +720,8 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
             Some("png" | "jpg" | "jpeg" | "tif" | "tiff" | "webp" | "bmp" | "gif" | "tga" | "exr" | "hdr" | "pcraft" | "psd")
         )
     };
-    let files: Vec<std::path::PathBuf> = if p.is_dir() {
+    let folder = p.is_dir();
+    let files: Vec<std::path::PathBuf> = if folder {
         let mut v: Vec<_> = std::fs::read_dir(p)
             .map_err(|e| EngineError::Other(format!("read dir `{path}`: {e}")))?
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -726,13 +735,15 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
     if files.is_empty() {
         return Err(EngineError::Other(format!("no images in `{path}`")));
     }
+    let mut standalone_still = false;
     let mut frames: Vec<Surface> = Vec::with_capacity(files.len());
     let mut delays = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     // Each frame stores whole tiles however little it draws, so count the tiles kept so far.
     let mut kept_bytes = 0u64;
     let max_footage_bytes = footage_byte_limit();
-    let mut keep = |frames: &mut Vec<Surface>, surface: Surface| -> std::result::Result<(), String> {
+    let mut size = photocraft_doc::Size::new(0, 0);
+    let mut keep = |frames: &mut Vec<Surface>, surface: Surface, canvas: photocraft_doc::Size| -> std::result::Result<(), String> {
         // A frame of fully transparent pixels stores no tiles, so the count needs its own limit.
         if frames.len() >= crate::timeline_cmds::MAX_DURATION {
             return Err(format!("the footage has more than {} frames", crate::timeline_cmds::MAX_DURATION));
@@ -743,13 +754,15 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
             return Err(format!("the footage needs more than {} MiB of frames", max_footage_bytes >> 20));
         }
         frames.push(surface);
+        size = photocraft_doc::Size::new(size.width.max(canvas.width), size.height.max(canvas.height));
         Ok(())
     };
     for f in &files {
         let bytes = crate::allocation::read_file_within(f, max_footage_bytes).map_err(|e| EngineError::Other(format!("read `{}`: {e}", f.display())))?;
         let name = f.to_string_lossy();
         // A GIF (a still one is its only frame) or an animated WebP brings every frame.
-        let animation = match photocraft_formats::detect(&name, &bytes) {
+        let format = photocraft_formats::detect(&name, &bytes);
+        let animation = match format {
             Some(photocraft_formats::Format::Gif) => Some(photocraft_io::import_gif_frames as ImportFrames),
             Some(photocraft_formats::Format::WebP) if photocraft_codecs::webp_is_animated(&bytes) => Some(photocraft_io::import_webp_frames as ImportFrames),
             _ => None,
@@ -757,7 +770,7 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
         if let Some(import) = animation {
             let mut over = None;
             let done = import(&name, &bytes, &mut |doc, delay_ms| {
-                if let Err(msg) = keep(&mut frames, crate::file_cmds::flattened(&doc, fmt)) {
+                if let Err(msg) = keep(&mut frames, crate::file_cmds::flattened(&doc, fmt), doc.size) {
                     over = Some(msg);
                     return Err(photocraft_io::IoError::Cancelled);
                 }
@@ -780,7 +793,7 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
         }
         // A multi-page TIFF: every full-resolution page of the main chain, in order, as the
         // GIF's frames are (#6379). Thumbnails, reduced-resolution copies and masks are left out.
-        if photocraft_formats::detect(&name, &bytes) == Some(photocraft_formats::Format::Tiff) {
+        if format == Some(photocraft_formats::Format::Tiff) {
             let (pages, complete) = tiff_pages(&bytes);
             if pages.len() > 1 {
                 // A damaged or looping page chain, or one past the 10,000-directory limit, lists
@@ -801,23 +814,56 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
                     // The page is flattened before admission of the next one, so the retained
                     // frames of every page count against the footage limit, as GIF and WebP
                     // frames do.
-                    keep(&mut frames, crate::file_cmds::flattened(&doc, fmt)).map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
+                    keep(&mut frames, crate::file_cmds::flattened(&doc, fmt), doc.size)
+                        .map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
                 }
                 continue;
             }
         }
         let mut doc = crate::file_cmds::import_with_options(&name, &bytes, opts)?;
+        // The extension can misidentify a different still as WebP. An animated PNG
+        // retains the loader's existing first-frame import.
+        standalone_still = !folder
+            && match photocraft_codecs::detect(&bytes) {
+                Some(photocraft_codecs::Format::WebP) => false,
+                Some(photocraft_codecs::Format::Png) => doc.file_encoding.source_images.is_none_or(|n| n <= 1),
+                _ => true,
+            };
         // A Targa's alpha opens as a channel (as in Photoshop); a frame's alpha is transparency.
         if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("tga")) {
             photocraft_io::tga_alpha_channel_to_transparency(&mut doc);
         }
-        keep(&mut frames, crate::file_cmds::flattened_checked(&doc, fmt, "layer.videoLayers.newVideoLayerFromFile")?)
+        keep(&mut frames, crate::file_cmds::flattened_checked(&doc, fmt, "layer.videoLayers.newVideoLayerFromFile")?, doc.size)
             .map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
     }
     // Only a lone GIF or WebP says how fast it plays; a sequence mixing files has no single rate.
     let fps = if files.len() == 1 { fps_from_delays(&delays) } else { None };
     let fps_stated = fps.is_some() && (delays.len() > 1 || delays.iter().any(|&d| d >= 20));
-    Ok(Footage { frames, fps, fps_stated, warnings })
+    Ok(Footage { frames, standalone_still, fps, fps_stated, warnings, size })
+}
+
+/// Shared with the picker so the alert can translate the same reason returned to scripts.
+pub const NOT_A_SERIES: &str = "This still image is not part of a numbered series.";
+
+fn numbered(path: &str) -> bool {
+    std::path::Path::new(path).file_stem().is_some_and(|stem| stem.as_encoded_bytes().iter().any(u8::is_ascii_digit))
+}
+
+fn new_layer_footage(s: &Session, path: &str, fmt: photocraft_color::PixelFormat) -> Result<Footage> {
+    let footage = load_frames(path, fmt, &footage_import_options(s))?;
+    if footage.standalone_still && !numbered(path) {
+        return Err(EngineError::BadParams { cmd: "layer.videoLayers.newVideoLayerFromFile".into(), msg: NOT_A_SERIES.into() });
+    }
+    Ok(footage)
+}
+
+/// Check an unnumbered file picked while an unfinished edit is open. The command
+/// still checks its own read since a file can change after the picker returns.
+pub fn check_picked_series(s: &Session, path: &str, fmt: photocraft_color::PixelFormat) -> Result<()> {
+    if !numbered(path) {
+        new_layer_footage(s, path, fmt)?;
+    }
+    Ok(())
 }
 
 fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
@@ -827,7 +873,7 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.newVideoLayerFromFile".into(), msg: "need `path`".into() })?
         .to_string();
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, fps: footage_fps, warnings, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let Footage { frames, fps: footage_fps, warnings, .. } = new_layer_footage(s, &path, fmt)?;
     // An explicit `fps` wins, then the rate the footage implies, then 30.
     let fps = crate::timeline_cmds::fps_param("layer.videoLayers.newVideoLayerFromFile", p)?.or(footage_fps).unwrap_or(30.0);
     let n = frames.len();
@@ -846,7 +892,7 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
         v.original_frames = Some(v.frames.clone());
         v.source = photocraft_doc::VideoSource::File { path: path.clone() };
         // The first frame is the layer's content before it is placed: an active artboard takes
-        // the layer only when its content is on the board, as `frames_to_layers` does.
+        // the layer only when its content is on the board.
         if let (Some(first), LayerContent::Raster(surf)) = (v.frames.first(), &mut l.content) {
             *surf = first.clone();
         }
@@ -874,7 +920,7 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.replaceFootage".into(), msg: "need `path`".into() })?
         .to_string();
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, warnings, fps, fps_stated } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let Footage { frames, warnings, fps, fps_stated, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
     // Only timing the file states replaces the layer's rate; an untimed still keeps it.
     let fps = fps.filter(|_| fps_stated);
     let mut out = edit_video(s, "Replace Footage", move |v| {
@@ -968,31 +1014,46 @@ fn tiff_pages(bytes: &[u8]) -> (Vec<usize>, bool) {
     (pages, info.complete)
 }
 
-/// Import › Video Frames to Layers: load frames from a file/sequence and add each as its own layer.
+/// Import › Video Frames to Layers: load frames from a file or sequence into a new document, one layer per frame, as
+/// the reference application does (#26742). The document takes File › New's next untitled name, the footage's size,
+/// RGB 8 bits and 72 ppi, with no Background; the frames are Layer 1 (the first, at the bottom) to Layer N, and
+/// Layer 1 is active. An open document is left alone, and none needs to be open. Footage that can't be read, holds
+/// no frames or gives a canvas past the render limit opens nothing.
 fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = p
-        .get("path")
-        .and_then(Value::as_str)
-        .ok_or_else(|| EngineError::BadParams { cmd: "file.import.videoFramesToLayers".into(), msg: "need `path`".into() })?
-        .to_string();
-    let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, warnings, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
+    const CMD: &str = "file.import.videoFramesToLayers";
+    let path = p.get("path").and_then(Value::as_str).ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "need `path`".into() })?.to_string();
+    let fmt = Document::pixel_format_for(ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let Footage { frames, warnings, size, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
+    // A file can decode without an error and still hold no frame (a GIF with no image in it).
+    if frames.is_empty() {
+        return Err(EngineError::Other(format!("`{path}` holds no frames")));
+    }
+    let name = crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
+    let mut doc = Document::new(name, photocraft_doc::Size::new(size.width.max(1), size.height.max(1)), ColorMode::Rgb, photocraft_color::SampleType::U8);
     let n = frames.len();
-    s.edit("Video Frames to Layers", |doc, active| {
-        let mut above = *active;
-        let mut place = crate::layer_place::Place::AutoEditable;
-        for (i, f) in frames.into_iter().enumerate() {
-            let mut l = Layer::raster(format!("Frame {}", i + 1), fmt);
-            if let LayerContent::Raster(surf) = &mut l.content {
-                *surf = f;
-            }
-            above = Some(crate::layer_place::insert_new(doc, above, l, place));
-            place = crate::layer_place::Place::AboveNew;
+    for (i, f) in frames.into_iter().enumerate() {
+        doc.layers.push(Layer::new(format!("Layer {}", i + 1), LayerContent::Raster(f)));
+    }
+    // The canvas is the widest and the tallest frame, so it can pass the render limit when no frame does.
+    crate::file_cmds::check_flattenable(&doc, CMD)?;
+    let first = doc.layers.first().map(|l| l.id);
+    let document = s.add_unsaved_document(doc);
+    if let Some(st) = s.active_mut() {
+        st.set_active_layer(first);
+        *st.selection_mut() = first.into_iter().collect();
+        // A range selection starts from Layer 1 too.
+        st.layer_anchor = first;
+        // The document as opened has Layer 1 active: its Open state and first snapshot bring that back, not the top
+        // layer a new document starts on. The snapshot is named "Open" like the state, as measured, not after the
+        // document.
+        let target = st.layer_target();
+        st.history.set_current_layers(target.clone());
+        for snapshot in st.snapshots_mut() {
+            snapshot.layers = target.clone();
+            snapshot.name = "Open".into();
         }
-        *active = above;
-        Ok(())
-    })?;
-    Ok(json!({"layers": n, "warnings": warnings}))
+    }
+    Ok(json!({"document": document, "layers": n, "warnings": warnings}))
 }
 
 /// The document's name without its extension, as a file name: a native document keeps whatever
@@ -1289,8 +1350,8 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         spec!("layer.videoLayers.reloadFrame", "Reload Frame", vl, reload_frame_enabled, |s, p| reload_frame(s, p)),
         CommandSpec {
-            params: r#"{"path":str (media file or image sequence folder)} → {layers,warnings}"#,
-            ..spec!("file.import.videoFramesToLayers", "Video Frames to Layers…", &["File", "Import"], has_doc, |s, p| frames_to_layers(s, p))
+            params: r#"{"path":str (media file or image sequence folder)} → {document,layers,warnings} (opens a new document)"#,
+            ..spec!("file.import.videoFramesToLayers", "Video Frames to Layers…", &["File", "Import"], |_| Ok(()), |s, p| frames_to_layers(s, p))
         },
         CommandSpec {
             params: r##"{"dir":folder,"format":"png|jpg|psd|tiff|…|gif"="png","alpha":"none|straight|premultipliedBlack|premultipliedWhite|premultipliedColor"="none" (png sequences only; none writes no alpha, transparent areas black),"matte":color=#000000 (premultipliedColor),"range":"all|workArea"="all" (or an object with start and end frames, both included)} → {frames, dir}|{frames, file}"##,
@@ -1302,15 +1363,21 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod blank_group_tests;
 #[cfg(test)]
+mod blank_length_tests;
+#[cfg(test)]
 mod blank_modes_tests;
 #[cfg(test)]
 mod blank_rate_tests;
 #[cfg(test)]
 mod enabled_states_tests;
 #[cfg(test)]
+mod frames_to_layers_new_doc_tests;
+#[cfg(test)]
 mod hide_altered_blank_tests;
 #[cfg(test)]
 mod new_from_file_name_tests;
+#[cfg(test)]
+mod new_from_file_still_tests;
 #[cfg(test)]
 mod render_video_range_tests;
 #[cfg(test)]

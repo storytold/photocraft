@@ -2,9 +2,9 @@
 //! names from the Save Options, while RAW Develop stays open.
 //!
 //! Each raw is developed as RAW Develop's Open develops it (the raw-stage settings in the develop, the rest as one
-//! Camera Raw step), then fitted to the chosen size, converted to the chosen colour space and depth, given the chosen
-//! resolution and written with PhotoCraft's writer for the format. Output Sharpening is the develop's sharpening for the
-//! medium, as Preferences › Raw Defaults applies it on open. A file is never written over: every save whose name is
+//! Camera Raw step), then fitted to the chosen size, converted to the chosen colour space, sharpened for the chosen
+//! output medium (when Output Sharpening is on), converted to the chosen depth, given the chosen resolution and written
+//! with PhotoCraft's writer for the format. A file is never written over: every save whose name is
 //! taken, whether the raw's own or one set in the Save Options, takes the next free `_1`, `_2`… name. The command runs
 //! as a background job where the session has workers; Stop Saving (a cancel) ends it after the file being written, and
 //! the reply still lists what was written.
@@ -18,7 +18,7 @@ use photocraft_io::raw::{Demosaic, RawTuning};
 
 use super::{EngineError, Result, Session, Value, json};
 use crate::jobs::JobCtx;
-use crate::prefs::{Preferences, RawDefaults, RawSharpen, RawSharpenAmount};
+use crate::prefs::{Preferences, RawSharpen, RawSharpenAmount};
 
 /// The command id.
 pub const RAW_SAVE_IMAGES: &str = "file.rawSaveImages";
@@ -171,11 +171,10 @@ fn intent_id(intent: craft::imaging::save_images::SaveIntent) -> &'static str {
     }
 }
 
-/// `settings` with Output Sharpening applied as Raw Defaults applies it: the medium's sharpening, when the raw has no
-/// Detail sharpening of its own.
-fn sharpened(prefs: &Preferences, settings: &mut CameraRaw, options: &SaveImagesOptions) {
+/// Applies Save Images' Output Sharpening after any resize, in addition to the photo's own Detail sharpening (#28746).
+fn apply_output_sharpening(scratch: &mut Session, options: &SaveImagesOptions) -> Result<()> {
     if !options.sharpen {
-        return;
+        return Ok(());
     }
     let sharpen_for = match options.sharpen_for {
         SharpenFor::MattePaper => RawSharpen::Matte,
@@ -187,7 +186,8 @@ fn sharpened(prefs: &Preferences, settings: &mut CameraRaw, options: &SaveImages
         SharpenAmount::High => RawSharpenAmount::High,
         _ => RawSharpenAmount::Standard,
     };
-    RawDefaults { sharpen_for, sharpen_amount, ..prefs.raw_defaults.clone() }.apply_output_sharpening(settings);
+    sharpen_for.apply_output_sharpening(sharpen_amount, options.resolution as f32, scratch)?;
+    Ok(())
 }
 
 /// The developed raw `input`, converted, fitted and ready to encode, in a session of its own.
@@ -215,19 +215,30 @@ fn develop(prefs: &Preferences, input: &RawSaveInput, bytes: &[u8], options: &Sa
     ctx.check()?;
     let mut scratch = Session::new();
     scratch.add_document(developed.document, None);
-    let mut rest = after_develop(s, white_balance);
-    sharpened(prefs, &mut rest, options);
+    let rest = after_develop(s, white_balance);
     let params = camera_raw_params(&rest)?;
     if !params.is_empty() {
         scratch.execute("filter.cameraRaw", Value::Object(params))?;
     }
     ctx.check()?;
     finish(&mut scratch, options)?;
+    if options.format == SaveFormat::Jpeg
+        && options.metadata == SaveMetadata::All
+        && let Some(state) = scratch.active_mut()
+    {
+        let doc = state.doc();
+        let xmp = photocraft_io::camera_raw_xmp::merge_applied(doc.metadata.xmp.as_deref(), s, crop);
+        // Keep the original packet for encoding if the merged packet would be dropped.
+        if photocraft_codecs::web::jpeg_xmp_fits(&xmp, Some(doc.resolution_dpi)) {
+            Arc::make_mut(state.doc_mut()).metadata.xmp = Some(Arc::from(xmp));
+        }
+    }
     Ok((scratch, notice))
 }
 
-/// The developed photo in `scratch` fitted to the chosen size, then converted to the chosen colour space and depth.
-/// The size comes first, so neither the colour space nor 8 bits per channel changes how pixels blend.
+/// The developed photo in `scratch` fitted to the chosen size, converted to the chosen colour space, sharpened for the
+/// chosen output medium, and converted to the chosen depth. The size comes first, so neither the colour space nor 8
+/// bits per channel changes how pixels blend, and Output Sharpening runs on the resized picture.
 fn finish(scratch: &mut Session, options: &SaveImagesOptions) -> Result<()> {
     let size = scratch.active().map(|state| state.doc.size).ok_or(EngineError::NoDocument)?;
     let (width, height) = options.fitted(size.width, size.height);
@@ -235,6 +246,7 @@ fn finish(scratch: &mut Session, options: &SaveImagesOptions) -> Result<()> {
         resize(scratch, width, height)?;
     }
     scratch.execute("edit.convertToProfile", json!({"profile": profile_id(options.space), "intent": intent_id(options.intent)}))?;
+    apply_output_sharpening(scratch, options)?;
     scratch.execute(if options.bits() == SaveDepth::Bits8 { "image.mode.bits8" } else { "image.mode.bits16" }, json!({}))?;
     if let Some(state) = scratch.active_mut() {
         Arc::make_mut(state.doc_mut()).resolution_dpi = options.resolution as f32;
@@ -269,12 +281,15 @@ fn map_photo(scratch: &mut Session, curve: impl Fn(f32) -> f32) {
 
 /// The file's bytes in the chosen format, and a note when Limit File Size could not be met (the smallest JPEG is
 /// written then).
-fn encode(scratch: &Session, options: &SaveImagesOptions, ctx: &JobCtx) -> Result<(Vec<u8>, Option<String>)> {
+fn encode(prefs: &Preferences, scratch: &Session, options: &SaveImagesOptions, ctx: &JobCtx) -> Result<(Vec<u8>, Option<String>)> {
     let doc = &scratch.active().ok_or(EngineError::NoDocument)?.doc;
     let ext = options.format.extension();
     let at = |quality: u8| -> Result<Vec<u8>> {
         let params = if options.format == SaveFormat::Jpeg { json!({"quality": quality}) } else { json!({}) };
-        let save = super::SaveOpts::from_params(scratch, &params, RAW_SAVE_IMAGES)?;
+        let mut save = super::SaveOpts::from_params(scratch, &params, RAW_SAVE_IMAGES)?;
+        // The scratch session has default preferences; a PSD follows the user's Disable Compression of PSD and PSB
+        // Files (#25917).
+        save.psd_disable_compression = prefs.file_handling.disable_psd_compression;
         super::encode(doc, ext, save).map(|(bytes, _)| bytes)
     };
     if options.format != SaveFormat::Jpeg || !options.limit_size {
@@ -401,7 +416,7 @@ fn save_one(
     let name = options.name_at(&naming, index);
     // The host's join: a folder whose name ends in a backslash on Unix stays that folder.
     let out = if folder.is_empty() { name } else { std::path::Path::new(&folder).join(&name).to_string_lossy().into_owned() };
-    let (bytes, note) = encode(&scratch, options, ctx)?;
+    let (bytes, note) = encode(prefs, &scratch, options, ctx)?;
     photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
     // Past this point the file is written whole, or not at all.
     ctx.check()?;
@@ -507,6 +522,15 @@ mod tests;
 mod resize_tests;
 
 #[cfg(test)]
+#[path = "raw_save_images_sharpen_tests.rs"]
+mod sharpen_tests;
+
+#[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "raw_save_images_taken_name_tests.rs"]
 mod taken_name_tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "raw_save_images_settings_xmp_tests.rs"]
+mod settings_xmp_tests;

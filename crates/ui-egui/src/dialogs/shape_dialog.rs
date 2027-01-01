@@ -41,16 +41,20 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: ShapeKind, at: Point) -> Optio
     if kind == ShapeKind::Rectangle {
         options = options.recalled().zero_width();
     }
-    let dialog = if kind == ShapeKind::Polygon { polygon_dialog(app, options) } else { CreateShapeDialog::new(options) };
-    // Create Ellipse's range alert carries the dialog's own title, "Create Ellipse", as the reference's does (#13230).
+    let mut dialog = if kind == ShapeKind::Polygon { polygon_dialog(app, options) } else { CreateShapeDialog::new(options) };
+    // Create Ellipse shows the tool's From Center (#13233), over a remembered one too.
+    if kind == ShapeKind::Ellipse {
+        dialog.set_json_field(app.ctx(), "fromCenter", app.ui.tool_options.ellipse_gear.from_center.into()).ok()?;
+    }
+    // Create Ellipse's size alerts carry the dialog's own title, "Create Ellipse", as the reference's do (#13230, #33982).
     // The other kinds' alerts weren't measured and keep the app's name.
     let dialog = if kind == ShapeKind::Ellipse { dialog } else { dialog.alert_title(tl!("PhotoCraft")) };
     Some(app.framework.dialogs.open(dialog))
 }
 
 /// Create Ellipse opens as Photoshop's does (#13229): with the active ellipse layer's size, or 100 × 100 with a pixel
-/// layer active or none, whatever the last OK was, and From Center unchecked (the tool has no From Center option yet).
-/// Another shape layer active wasn't measured and keeps the remembered values.
+/// layer active or none, whatever the last OK was. Its From Center is the tool's ([`open`]).
+/// Another shape layer active wasn't measured and keeps the remembered size.
 fn ellipse_prefill(app: &PhotocraftApp, mut options: CreateShapeOptions) -> CreateShapeOptions {
     use photocraft_doc::{LayerContent, LiveShape};
 
@@ -62,7 +66,6 @@ fn ellipse_prefill(app: &PhotocraftApp, mut options: CreateShapeOptions) -> Crea
         },
         _ => options.size = (100.0, 100.0),
     }
-    options.from_center = false;
     options.recalled()
 }
 
@@ -187,8 +190,8 @@ pub(crate) fn click_inside_active_ellipse(app: &PhotocraftApp, kind: ShapeKind, 
     dx.hypot(dy) <= 1.0
 }
 
-/// Opens the alert of a size typed past its range, once, then draws the shape of a Create Shape dialog that
-/// finished OK this pass.
+/// Opens the alert of a size typed past its range or of text that is no number, once, then draws the shape of a
+/// Create Shape dialog that finished OK this pass.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     if let Some(alert) = app.framework.dialogs.get_mut::<CreateShapeDialog>().and_then(CreateShapeDialog::take_range_alert) {
         let _ = super::alerts::show(app, alert);
@@ -203,6 +206,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         Ok(_) => {
             if let craft::draw::geometry::shape::ShapeGeometry::Triangle { corner_radius, .. } = shape.geometry {
                 app.ui.tool_options.triangle_corner_radius = corner_radius as f32;
+            }
+            // OK with From Center on turns the Ellipse tool's own on; the Rectangle's stays (#13233, measured).
+            if shape.kind == ShapeKind::Ellipse && shape.from_center {
+                app.ui.tool_options.ellipse_gear.from_center = true;
             }
         }
         Err(error) => {

@@ -760,12 +760,40 @@ fn walk_ids(doc: &Document) -> Vec<LayerId> {
     doc.walk().into_iter().map(|(_, _, l)| l.id).collect()
 }
 
+/// Whether the layer right above the one at `path` among its siblings is clipped.
+fn next_sibling_clipped(doc: &Document, path: &[usize]) -> bool {
+    let Some((&idx, parent)) = path.split_last() else { return false };
+    let list = if parent.is_empty() { Some(&doc.layers[..]) } else { doc.layer_at(parent).and_then(Layer::children) };
+    list.and_then(|list| list.get(idx + 1)).is_some_and(|next| next.clipped)
+}
+
 pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
     let (mut n, mut skipped) = (0, 0);
     s.edit("Flatten All Layer Effects", |doc, _| {
-        for id in walk_ids(doc) {
-            let Some(l) = doc.layer(id) else { continue };
-            if !has_live_effects(l) || matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_)) {
+        // Plain pixel layers with only hidden effects, by path: they are cleared after the walk, so
+        // the layer index that `layer_mut` discards is not rebuilt for every one of them (#30008).
+        let mut hidden: Vec<(photocraft_doc::LayerPath, LayerId)> = Vec::new();
+        let walked: Vec<(photocraft_doc::LayerPath, LayerId)> = doc.walk().into_iter().map(|(path, _, l)| (path, l.id)).collect();
+        for (path, id) in walked {
+            let Some(l) = doc.layer_at(&path) else { continue };
+            if !has_live_effects(l) {
+                // A plain pixel layer loses hidden effects without rendering them (#30008).
+                // A clipping base keeps them, even when the layers clipped to it are hidden. A clipped
+                // layer is never a base, whatever sits above it.
+                if !l.effects.items.is_empty()
+                    && matches!(l.content, LayerContent::Raster(_))
+                    && l.video.is_none()
+                    && l.generative.is_none()
+                    && l.mask.is_none()
+                    && l.vector_mask.is_none()
+                    && l.fill_opacity == 1.0
+                    && (l.clipped || !next_sibling_clipped(doc, &path))
+                {
+                    hidden.push((path, id));
+                }
+                continue;
+            }
+            if matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_)) {
                 continue;
             }
             // The baked effects would widen the shape that the layers above are clipped to (#30004).
@@ -780,10 +808,20 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
             l.content = LayerContent::Raster(px);
             // The bake holds only the shown pixels; another variation would undo it.
             l.generative = None;
-            l.effects = Default::default();
+            // The master switch stays on, as on a new layer, so a style added later shows.
+            l.effects = photocraft_doc::Effects { enabled: true, ..Default::default() };
+            // Preserved Photoshop style data would bring the baked style back on export.
+            crate::layer_style::discard_preserved_style_blocks(l);
             l.fill_opacity = 1.0;
             l.fill_cache = None;
             l.psd_blocks.retain(|(k, _)| !matches!(k, b"TySh" | b"SoLd" | b"PlLd" | b"SoLE" | b"vmsk" | b"vsms" | b"vogk" | b"vscg" | b"vstk"));
+            n += 1;
+        }
+        for (path, id) in hidden {
+            let l = doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?;
+            l.effects = photocraft_doc::Effects { enabled: true, ..Default::default() };
+            // Preserved Photoshop style data would bring the style back on export and keep Clear Layer Style busy.
+            crate::layer_style::discard_preserved_style_blocks(l);
             n += 1;
         }
         Ok(())

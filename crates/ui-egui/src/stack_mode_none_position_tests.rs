@@ -49,6 +49,7 @@ fn none_is_a_catalog_row_seen_by_parity() {
     let report = crate::menus::parity::compute();
     // The adjustment kinds of #17622 have their commands now; AI Fill waits for its command (#41), three Dynamic
     // Text layouts for the text engine (#6653), and eight Language Options entries for their settings (#12039, #31473, #6685).
+    // Rasterize › Generative, Dynamic and 3D wait until their behaviour is specified (#30599).
     assert!(crate::menus::is_live("layer.newAdjustmentLayer.grain"));
     assert!(crate::menus::is_live("layer.newAdjustmentLayer.clarityDehaze"));
     let missing: Vec<&str> = report.menus.iter().flat_map(|m| m.missing.iter().map(String::as_str)).collect();
@@ -56,6 +57,9 @@ fn none_is_a_catalog_row_seen_by_parity() {
         missing,
         [
             "AI Fill… (`edit.generativeFill`)",
+            "Rasterize › Generative (`layer.rasterize.generative`)",
+            "Rasterize › Dynamic (`layer.rasterize.dynamic`)",
+            "Rasterize › 3D (`layer.rasterize.threeD`)",
             "Convert to Dynamic Text › Circle (`type.dynamicText.circle`)",
             "Convert to Dynamic Text › Arch (`type.dynamicText.arch`)",
             "Convert to Dynamic Text › Bow (`type.dynamicText.bow`)",
