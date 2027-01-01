@@ -2934,8 +2934,11 @@ fn a_grayscale_reduce_noise_editor_keeps_the_steps_colour_amount() {
         add_action(&mut app, action);
         let paused = play(&mut app, &json!({"action": "Played"})).unwrap()["paused"]["dialog"].as_u64().unwrap();
         reset(&mut app, paused);
+        // Record Again already ran Reduce Noise above, so only what the paused confirmation adds counts.
+        let journaled = app.session.journal.len();
         answer_ok(&mut app, paused).unwrap();
-        let (_, run) = app.session.journal.iter().rfind(|(command, _)| command == COMMAND).cloned().unwrap();
+        let (_, run) =
+            app.session.journal.iter().skip(journaled).rfind(|(command, _)| command == COMMAND).cloned().expect("the paused confirmation ran Reduce Noise");
         assert_eq!(run["reduceColorNoise"].as_f64(), Some(kept), "a paused playback runs the amount of {recorded}");
     }
 }
