@@ -202,7 +202,7 @@ fn crop_method(method: Resample, q: &[[f64; 2]; 4], w: u32, h: u32, canvas: Size
 /// Whether the quad (TL, TR, BR, BL) is a rectangle, at any angle: its map is then affine, so
 /// shape and fill layers can follow it as they are. The right-angle test allows for the rounding
 /// of the corners to f64, which far from the origin is larger than the angle of a short side.
-fn is_rectangle(q: &[[f64; 2]; 4]) -> bool {
+pub(crate) fn is_rectangle(q: &[[f64; 2]; 4]) -> bool {
     let [tl, tr, br, bl] = *q;
     let (u, v) = ([tr[0] - tl[0], tr[1] - tl[1]], [bl[0] - tl[0], bl[1] - tl[1]]);
     let (lu, lv) = (u[0].hypot(u[1]).max(1e-9), v[0].hypot(v[1]).max(1e-9));
@@ -298,6 +298,23 @@ fn warp_gray(s: &Surface, h: &Homography, interp: Resample, clip: Rect, canvas: 
     Ok(out)
 }
 
+/// A pixel surface through `h` into `clip`. With `bg` (the Background's colour) the result stays
+/// opaque: the mapped pixels over the background colour.
+fn warp_pixels(surf: &Surface, h: &Homography, interp: Resample, clip: Rect, canvas: Rect, bg: Option<&[f32]>) -> Result<Surface> {
+    let bounds = surf.content_bounds();
+    let warped = warp_for_crop(surf, bounds, h, interp, clip, canvas)?;
+    Ok(match bg {
+        Some(bg) => {
+            let mut base = Surface::new(surf.format());
+            base.fill_rect(clip, bg);
+            crate::transform_cmds::composite_over(&mut base, &warped);
+            base.prune();
+            base
+        }
+        None => warped,
+    })
+}
+
 /// Maps every layer's pixels and masks through `h` into `clip`. A pixel layer or mask that lies
 /// inside (or flush with) the document's old `canvas` is warped with it, so a reduction up to a
 /// canvas edge repeats that edge instead of losing colour, opacity or mask value there (#18072,
@@ -309,22 +326,16 @@ fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Resample, clip: Rec
         let background = background_id == Some(l.id);
         match &mut l.content {
             LayerContent::Group(g) => warp_layers(&mut g.children, h, interp, clip, canvas, bg, None)?,
-            LayerContent::Raster(surf) => {
-                let bounds = surf.content_bounds();
-                let warped = warp_for_crop(surf, bounds, h, interp, clip, canvas)?;
-                *surf = if background {
-                    // The Background stays opaque: the mapped pixels over the background colour.
-                    let mut base = Surface::new(surf.format());
-                    base.fill_rect(clip, bg);
-                    crate::transform_cmds::composite_over(&mut base, &warped);
-                    base.prune();
-                    base
-                } else {
-                    warped
-                };
-            }
+            LayerContent::Raster(surf) => *surf = warp_pixels(surf, h, interp, clip, canvas, background.then_some(bg))?,
             // Adjustment layers have no pixels; the rest was rasterized before.
             _ => {}
+        }
+        // A generative layer's variations (#17243) take the same warp as the pixels it shows, so
+        // picking another one after the crop shows it cropped too.
+        if let Some(g) = l.generative.as_mut() {
+            for v in &mut std::sync::Arc::make_mut(g).variations {
+                *v = warp_pixels(v, h, interp, clip, canvas, background.then_some(bg))?;
+            }
         }
         if let Some(m) = l.mask.as_mut() {
             m.surface = warp_gray(&m.surface, h, interp, clip, canvas)?;
@@ -334,7 +345,7 @@ fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Resample, clip: Rec
     Ok(())
 }
 
-fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32), interp: Resample, bg: [f32; 4]) -> Result<()> {
+pub(crate) fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32), interp: Resample, bg: [f32; 4]) -> Result<()> {
     let (w, ht) = size;
     let clip = Rect::from_xywh(0, 0, w, ht);
     // The Background stays opaque, whatever the background colour's alpha.
@@ -343,6 +354,7 @@ fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32)
     // The document's canvas BEFORE the crop, the one a layer's edge pixels repeat up to.
     let canvas = Rect::from_xywh(0, 0, doc.size.width, doc.size.height);
     warp_layers(&mut doc.layers, h, interp, clip, canvas, &bg, background_id)?;
+    super::image_cmds::clear_psd_rects(&mut doc.layers);
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = warp_gray(&ch.surface, h, interp, clip, canvas)?;
     }
@@ -355,16 +367,26 @@ fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32)
     Ok(())
 }
 
-/// Color Sampler points (pixel indices) through `h`, as Photoshop maps them: each pixel's centre
-/// goes where the crop takes it, and the points outside the quad, now off the canvas, are dropped.
-fn map_samplers(points: &[[f64; 2]], h: &Homography, (w, ht): (u32, u32)) -> Vec<[f64; 2]> {
-    let bounds = Rect::from_xywh(0, 0, w, ht);
-    points
-        .iter()
-        .map(|p| h.apply(p[0] + 0.5, p[1] + 0.5))
-        .map(|(x, y)| [x - 0.5, y - 0.5])
-        .filter(|p| p[0].is_finite() && p[1].is_finite() && bounds.contains(p[0].floor() as i32, p[1].floor() as i32))
-        .collect()
+/// Moves a Color Sampler point (pixel indices) through `h`, as measured in the reference application: its pixel's centre
+/// goes where the crop takes it. `false` for a point outside the quad, now off the canvas, which is dropped.
+fn map_sampler(point: &mut [f64; 2], h: &Homography, (w, ht): (u32, u32)) -> bool {
+    let (x, y) = h.apply(point[0] + 0.5, point[1] + 0.5);
+    *point = [x - 0.5, y - 0.5];
+    let [x, y] = *point;
+    x.is_finite() && y.is_finite() && Rect::from_xywh(0, 0, w, ht).contains(x.floor() as i32, y.floor() as i32)
+}
+
+/// The size `image.perspectiveCrop` would give `doc` with the params `p`, or `None` where it would refuse them.
+pub fn output_size(doc: &Document, p: &Value) -> Option<(u32, u32)> {
+    let q = corners(p).ok()?;
+    let center = crop_center(p, Some(doc)).ok()?;
+    let (w, h) = out_size(p, &q, center).ok()?;
+    resolution(p, MAX_RESOLUTION).ok()?;
+    if refusal(doc).is_some() {
+        return None;
+    }
+    crate::image_cmds::check_resample_budget(CMD, doc, w, h, "").ok()?;
+    Some((w, h))
 }
 
 fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
@@ -429,7 +451,7 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
     let bg = s.tools.background;
     // The Color Sampler points follow their pixels through the homography, which the edit's
     // affine sampler map can't express: mapped here once the crop has gone through (#7760).
-    let samplers = s.active().map(|d| d.color_samplers.clone()).unwrap_or_default();
+    let (samplers, sampler_ids) = s.active_mut().map(|d| (d.color_samplers.clone(), d.sampler_ids())).unwrap_or_default();
     let removed = s.samplers_removed;
     crate::analysis_cmds::compound(s, "Perspective Crop", |s| {
         if !rasterize.is_empty() && !keeps_vectors {
@@ -441,6 +463,7 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
                 crate::extra_cmds::rasterize_one(s, id, None, &key)?;
             }
         }
+        s.set_canvas_step(crate::before_image_cmds::CanvasStep::Perspective { corners: q, map, size: Size::new(w, h), interp, resolution: res });
         s.edit("Perspective Crop", |doc, _| {
             apply(doc, &q, &map, (w, h), interp, bg)?;
             if let Some(r) = res {
@@ -449,10 +472,12 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(())
         })
     })?;
-    let kept = map_samplers(&samplers, &map, (w, h));
-    s.samplers_removed = removed + (samplers.len() - kept.len());
     if let Some(d) = s.active_mut() {
-        d.color_samplers = kept;
+        let (live, live_ids) = (d.color_samplers.clone(), d.sampler_ids());
+        d.set_samplers(samplers, sampler_ids);
+        let dropped = d.retain_samplers(|p| map_sampler(p, &map, (w, h)));
+        d.note_dropped_samplers(&live, &live_ids);
+        s.samplers_removed = removed + dropped;
     }
     let dpi = s.active().map(|d| d.doc.resolution_dpi);
     Ok(crate::image_cmds::with_rasterized(json!({"width": w, "height": h, "resolution": dpi, "corners": q}), &rasterized_strokes))

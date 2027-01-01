@@ -72,6 +72,9 @@ pub(super) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn picture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, painter: &ContentPainterCx<'_>, rect: Rect) {
     if let Some(params) = crate::canvas::navigator_gpu_view(app, idx, rect, ctx) {
         crate::gpu_canvas::GpuCanvas::paint(&painter.painter, rect, params);
+        // A box that opened this frame is not in the GPU picture yet: its moving pixels go over it too.
+        live_transform(app, ctx, idx, painter, rect);
+        drag_picture(app, ctx, idx, painter, rect);
         return;
     }
     painter.checker(rect);
@@ -80,6 +83,36 @@ fn picture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, painter: &C
     }
     if let Some(texture) = crate::canvas::navigator_texture(app, ctx, idx) {
         painter.picture(texture, rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), 0.0);
+    }
+    live_transform(app, ctx, idx, painter, rect);
+}
+
+/// An open Free Transform's moving pixels over the image of the document under its box (#17186), as the canvas shows them.
+fn live_transform(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, painter: &ContentPainterCx<'_>, rect: Rect) {
+    if app.session.active_index() != Some(idx) {
+        return;
+    }
+    // The GPU picture reads no display document, and the Navigator can draw before the canvas: bring the preview up to
+    // the document first, so no composite of a clipping group is cached from the group as it was.
+    crate::transform_tool::follow_edits(app);
+    let painter = painter.painter.with_clip_rect(rect);
+    for shape in crate::transform_tool::navigator_shapes(app, ctx, rect) {
+        painter.add(shape);
+    }
+}
+
+/// A Move drag's picture of the moving layers over the GPU canvas's texture, which has them hidden meanwhile
+/// (`move_ui::display_doc`): at the pointer, as the canvas shows it, over the preview box `rect` that shows the
+/// whole document.
+fn drag_picture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, painter: &ContentPainterCx<'_>, rect: Rect) {
+    if app.session.active_index() != Some(idx) {
+        return;
+    }
+    let size = app.session.documents()[idx].doc.size;
+    let (w, h) = (f64::from(size.width.max(1)), f64::from(size.height.max(1)));
+    let to_rect = |p: craft::behavior::kurbo::Point| pos2(rect.min.x + (p.x / w) as f32 * rect.width(), rect.min.y + (p.y / h) as f32 * rect.height());
+    if let Some(shape) = crate::move_ui::snapshot_mesh(app, ctx, idx, to_rect) {
+        painter.painter.with_clip_rect(rect).add(shape);
     }
 }
 

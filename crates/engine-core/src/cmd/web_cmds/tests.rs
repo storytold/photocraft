@@ -319,6 +319,21 @@ fn jpeg_quality_progressive_and_metadata() {
     assert!(decode(&lo).meta.xmp.is_none());
 }
 
+/// Save for Web PNG-24 writes `pHYs` only with metadata, as before #10105 made the PNG encoder
+/// write it whenever the resolution is known.
+#[test]
+fn png24_writes_the_resolution_only_with_metadata() {
+    let dir = tmp("png24_resolution");
+    let mut s = session(8);
+    s.execute("file.fileInfo", json!({"copyright": "© Example"})).unwrap();
+    for (metadata, phys) in [("none", false), ("copyright", true), ("all", true)] {
+        let path = format!("{dir}/{metadata}.png");
+        s.execute("file.export.saveForWebLegacy", json!({"format": "png24", "path": path, "metadata": metadata})).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.windows(4).any(|w| w == b"pHYs"), phys, "{metadata}");
+    }
+}
+
 /// WebP (#2415, #6391): lossy at the chosen quality or lossless, keeping translucency unless
 /// transparency is off, with the chosen metadata and an optional colour profile.
 #[test]
@@ -660,6 +675,8 @@ fn images_folder_stays_inside_export_directory_and_is_escaped_in_html() {
         json!({"rect": [0, 0, 20, 20], "name": "logo", "url": "https://example.org", "target": "x\" onclick=\"alert(1)", "alt": "x\" onerror=\"alert(1)"}),
     )
     .unwrap();
+    // With a cell that holds text the page has spacer images.
+    s.execute("slice.new", json!({"rect": [30, 0, 10, 10], "kind": "noImage", "cellText": "Hello"})).unwrap();
     for images in ["../escaped", "..\\escaped", "/absolute", "C:\\absolute", "nested/../../escaped", "/"] {
         assert!(s.execute("file.export.saveForWebLegacy", json!({"format": "gif", "dir": dir, "html": true, "imagesFolder": images})).is_err(), "{images}");
     }
@@ -930,6 +947,30 @@ fn image_assets_are_generated_now_and_on_save() {
     assert_eq!(decode(&files[0]).dimensions(), (128, 80));
 }
 
+#[test]
+fn image_assets_refuse_a_layer_name_that_asks_for_thousands_of_files() {
+    let dir = tmp("asset-flood");
+    let s = session(8);
+    let mut d = (*s.active().unwrap().doc).clone();
+    let id = d.layers[0].id;
+    d.layer_mut(id).unwrap().name = (0..5000).map(|i| format!("a{i}.png")).collect::<Vec<_>>().join(",");
+    let (files, errors) = generate_assets(&d, &dir);
+    assert!(files.is_empty(), "{files:?}");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+}
+
+#[test]
+fn image_assets_count_a_repeated_file_name_once_against_the_cap() {
+    let dir = tmp("asset-repeats");
+    let s = session(8);
+    let mut d = (*s.active().unwrap().doc).clone();
+    let id = d.layers[1].id;
+    d.layer_mut(id).unwrap().name = vec!["a.png"; 5000].join(",");
+    let (files, errors) = generate_assets(&d, &dir);
+    assert_eq!(files.len(), 1, "the distinct file is written");
+    assert!(!errors.is_empty() && errors.iter().all(|e| e.to_string().contains("already writes")), "the repeats are reported");
+}
+
 /// A Save Document script that closes an earlier clean tab (#11121): the asset generation that
 /// follows re-resolves the saved document's identity, so the shifted list neither skips A's
 /// outputs nor exports some other tab's.
@@ -1075,7 +1116,7 @@ fn image_assets_refuse_empty_artboards() {
 }
 
 /// #6614: two layers, or two default variants, naming one file never overwrite each other: the
-/// layer higher in the Layers panel keeps the file, whatever the case of its name, and the
+/// layer lower in the Layers panel keeps the file (#29971), whatever the case of its name, and the
 /// others are reported.
 #[test]
 fn image_assets_never_write_one_file_twice() {
@@ -1096,8 +1137,8 @@ fn image_assets_never_write_one_file_twice() {
     d.layer_mut(top).unwrap().name = "Logo.PNG".into();
     d.layer_mut(logo).unwrap().name = "logo.png, logo.png".into();
     let (files, errors) = generate_assets(&d, &dir);
-    assert_eq!(files.iter().map(|p| std::path::PathBuf::from(p.as_str())).collect::<Vec<_>>(), vec![std::path::Path::new(&dir).join("Logo.png")]);
-    assert_eq!(decode(&files[0]).dimensions(), (4, 4), "the top layer keeps the file");
+    assert_eq!(files.iter().map(|p| std::path::PathBuf::from(p.as_str())).collect::<Vec<_>>(), vec![std::path::Path::new(&dir).join("logo.png")]);
+    assert_ne!(decode(&files[0]).dimensions(), (4, 4), "the lower layer keeps the file");
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert!(errors.iter().all(|e| e["error"].as_str().unwrap().contains("another layer already writes this file")), "{errors:?}");
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "one file, not a second one under another case");
@@ -1306,6 +1347,9 @@ fn overlapping_slices_keep_the_later_slice_in_html() {
 
 #[path = "color_table_tests.rs"]
 mod color_table_tests;
+
+#[path = "gif_lossy_tests.rs"]
+mod gif_lossy_tests;
 
 /// A little-endian camera EXIF: IFD0 with Make, Orientation 6, 300 ppi and pointers to an Exif
 /// IFD (DateTimeOriginal) and a GPS IFD (GPSLatitudeRef); IFD0 links to an IFD1 thumbnail.
@@ -1558,6 +1602,87 @@ fn embed_color_profile_tags_an_untagged_document_srgb() {
     }
 }
 
+/// The writer API runs outside `Session::execute`: the session's gate must still reach the
+/// temporary session that resizes the document, so a linked file it refuses is not re-read.
+#[test]
+fn platform_writer_resizes_under_the_sessions_source_policy() {
+    fn deny_png_paths(_: &str, p: &Value) -> Result<()> {
+        match p.get("path").and_then(Value::as_str) {
+            Some(path) if path.ends_with("art.png") => Err(other(format!("source path refused: {path}"))),
+            _ => Ok(()),
+        }
+    }
+    let dir = tmp("writer_policy");
+    let link = format!("{dir}/art.png");
+    let mut src = crate::session();
+    src.execute("file.new", json!({"width": 64, "height": 48, "background": "#ff0000"})).unwrap();
+    crate::file_cmds::save_doc(&src.active().unwrap().doc, &link, None).unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48, "background": "#ffffff"})).unwrap();
+    s.execute("file.placeLinked", json!({"path": link})).unwrap();
+    // The file changes to blue after it was placed: a resize that re-reads it would show blue.
+    let mut blue = crate::session();
+    blue.execute("file.new", json!({"width": 64, "height": 48, "background": "#0000ff"})).unwrap();
+    crate::file_cmds::save_doc(&blue.active().unwrap().doc, &link, None).unwrap();
+    s.authorize = Some(deny_png_paths);
+    let params = json!({"format": "png24", "path": "small.png", "width": 32});
+    let mut output = Vec::new();
+    save_for_web_with_writer(&mut s, &params, &mut |_, bytes| {
+        output.extend_from_slice(bytes);
+        Ok(())
+    })
+    .unwrap();
+    let img = photocraft_codecs::decode(&output).unwrap().convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
+    let i = (12 * 32 + 16) * 4;
+    assert_ne!(&img.data()[i..i + 3], &[0, 0, 255], "the refused file must not be re-read into the export");
+}
+
+#[test]
+fn refused_oversized_html_export_leaves_the_document_and_floating_selection_alone() {
+    let mut s = session(8);
+    // A regular grid of more than 1,024 slices (as Divide Slice makes) still has few table cells
+    // and exports cleanly.
+    let grid = (0..48i32)
+        .flat_map(|y| {
+            (0..32i32).map(move |x| photocraft_doc::Slice {
+                id: (y * 32 + x) as u32 + 1,
+                rect: Rect::new(x * 2, y, x * 2 + 2, y + 1),
+                kind: SliceKind::NoImage,
+                ..Default::default()
+            })
+        })
+        .collect();
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).slices.list = grid;
+    let ok_dir = tmp("grid-html");
+    let res = s.execute("file.export.saveForWebLegacy", json!({"format": "png24", "dir": ok_dir, "html": true})).unwrap();
+    assert_eq!(res["slices"].as_u64(), Some(1536));
+
+    // 1,001 staggered 1×1 slices on a 2002×2002 canvas create 2,003 distinct x and y edges
+    // (2,002 × 2,002 = 4,008,004 table cells > MAX_HTML_TABLE_CELLS) and are refused before the
+    // floating move is committed.
+    let dir = tmp("oversized-html");
+    {
+        let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        doc.size = photocraft_geom::Size::new(2002, 2002);
+        doc.slices.list = (0..1001i32)
+            .map(|i| photocraft_doc::Slice { id: i as u32 + 1, rect: Rect::new(2 * i, 2 * i, 2 * i + 1, 2 * i + 1), ..Default::default() })
+            .collect();
+    }
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 32})).unwrap();
+    let (doc, label, revision) = {
+        let d = s.active().unwrap();
+        (d.doc.clone(), d.history.undo_label().map(str::to_string), d.revision)
+    };
+    let err = s.execute("file.export.saveForWebLegacy", json!({"format": "png24", "dir": dir, "html": true})).unwrap_err();
+    assert!(err.to_string().contains("exceeds the"), "{err}");
+    let d = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&doc, &d.doc), "the floating move was never committed");
+    assert_eq!(d.history.undo_label().map(str::to_string), label);
+    assert_eq!(d.revision, revision);
+    assert!(crate::float_cmds::floating(d).is_some(), "the piece is still floating");
+}
+
 /// Quick Export as WebP goes through the regular exporter, which embeds a document's XMP and
 /// EXIF whole: the export preferences' metadata choice must still apply to it.
 #[test]
@@ -1633,7 +1758,7 @@ fn two_slices() -> (Session, u64, u64) {
 /// writer is) leaves a floating move in place.
 fn assert_refused(s: &mut Session, dir: &str, p: Value, expect: &str) {
     s.execute("select.rect", json!({"x": 8, "y": 8, "width": 4, "height": 4})).unwrap();
-    s.execute("select.float", json!({"dx": 32})).unwrap();
+    s.execute("select.float", json!({"dx": 32, "copy": true})).unwrap();
     let mut written = Vec::new();
     let err = save_for_web_with_writer(s, &p, &mut |path, _| {
         written.push(path.to_string());
@@ -1809,7 +1934,7 @@ fn save_for_web_embeds_the_working_rgb_only_when_preserving_document_colours() {
     s.execute("edit.colorSettings", json!({"workingRgb": profile_path.to_string_lossy()})).unwrap();
     let _authorization = crate::jobs::render_authorization_scope(Some(deny_profile_path));
 
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 2, "height": 2})).unwrap();
     s.execute("select.float", json!({"dx": 2})).unwrap();
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
     let document = s.active().unwrap().doc.clone();
@@ -1872,7 +1997,7 @@ fn quick_webp_without_conversion_embeds_the_untagged_working_rgb() {
     let _authorization = crate::jobs::render_authorization_scope(Some(deny_profile_path));
 
     s.execute("file.export.exportPreferences", json!({"quickExportFormat": "png", "convertToSrgb": false, "webpLossless": true})).unwrap();
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 2, "height": 2})).unwrap();
     s.execute("select.float", json!({"dx": 2})).unwrap();
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
     let document = s.active().unwrap().doc.clone();

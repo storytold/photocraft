@@ -3,9 +3,9 @@
 #[cfg(all(test, windows))]
 use std::collections::HashSet;
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
 #[cfg(all(test, windows))]
 use std::io::Write;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 #[cfg(any(all(test, not(unix)), all(test, windows)))]
 use std::path::PathBuf;
@@ -157,6 +157,43 @@ impl ByteSource for ZipSource<'_> {
             .map_err(|_| FormatError::corrupt("bundle reader lock poisoned"))?
             .entry(path, max as u64)
             .map_err(bundle_error)?
+            .ok_or_else(|| FormatError::corrupt(format!("missing `{path}`")))
+    }
+}
+
+pub(crate) struct SeekableZipSource<R: Read + Seek> {
+    zip: std::sync::Mutex<craft_zip::SeekableArchive<R>>,
+}
+
+impl<R: Read + Seek> SeekableZipSource<R> {
+    pub(crate) fn new(mut reader: R, max_archive_bytes: u64) -> Result<Self> {
+        if reader.seek(SeekFrom::End(0))? > max_archive_bytes {
+            return Err(FormatError::LimitExceeded(format!("thumbnail archive exceeds {max_archive_bytes} bytes")));
+        }
+        reader.rewind()?;
+        let limits = craft_pcraft_bundle::Limits::default();
+        let zip = craft_zip::SeekableArchive::open(
+            reader,
+            craft_zip::SeekableLimits { max_entries: limits.max_entries, max_metadata_bytes: max_archive_bytes, max_total_bytes: limits.max_total_bytes },
+        )
+        .map_err(crate::zip::map_read_error)?;
+        if zip.has_duplicate_names() || !zip.contains(MANIFEST) {
+            return Err(bundle_error(craft_pcraft_bundle::Error::InvalidBundle("missing manifest or duplicate entry names".into())));
+        }
+        Ok(Self { zip: std::sync::Mutex::new(zip) })
+    }
+}
+
+impl<R: Read + Seek> ByteSource for SeekableZipSource<R> {
+    fn get(&self, path: &str, max: usize) -> Result<Vec<u8>> {
+        if !craft_pcraft_bundle::valid_entry_path(path) {
+            return Err(bundle_error(craft_pcraft_bundle::Error::InvalidPath(path.to_owned())));
+        }
+        self.zip
+            .lock()
+            .map_err(|_| FormatError::corrupt("bundle reader lock poisoned"))?
+            .read(path, max as u64)
+            .map_err(crate::zip::map_read_error)?
             .ok_or_else(|| FormatError::corrupt(format!("missing `{path}`")))
     }
 }
@@ -347,7 +384,20 @@ fn layers_from_json(values: Vec<serde_json::Value>) -> Result<Vec<LayerM>> {
 /// One layer without its children (kept out of line so its large locals stay off the recursion).
 #[inline(never)]
 fn layer_from_json(v: serde_json::Value, children: Vec<LayerM>) -> Result<LayerM> {
+    // A build that saved a paragraph's spacing ranges before the manifest marked them wrote them into every paragraph:
+    // such ranges are the layer's own, not missing (#29156). Only a layer whose paragraphs hold none needs them read
+    // back from its kept type data.
+    let spaced = v.pointer("/content/paragraphs").and_then(serde_json::Value::as_array).is_some_and(|runs| {
+        runs.iter().any(|run| {
+            run.get("style")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|style| ["word_spacing", "letter_spacing", "glyph_scaling"].iter().any(|key| style.contains_key(*key)))
+        })
+    });
     let mut layer: LayerM = serde_json::from_value(v)?;
+    if spaced && let ContentM::Text { paragraph_spacing, .. } = &mut layer.content {
+        *paragraph_spacing = true;
+    }
     if let ContentM::Group { children: c, .. } = &mut layer.content {
         *c = children;
     }

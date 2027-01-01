@@ -86,8 +86,13 @@ pub(super) fn conditional_mode_change(s: &mut Session, p: &Value) -> Result<Valu
     if cur == to || !(from.iter().any(|f| f == "any" || f == cur)) {
         return Ok(json!({"changed": false, "mode": cur}));
     }
-    s.execute(&format!("image.mode.{to}"), json!({}))?;
-    Ok(json!({"changed": true, "mode": to}))
+    let converted = s.execute(&format!("image.mode.{to}"), json!({}))?;
+    let mut reply = json!({"changed": true, "mode": to});
+    // To Grayscale with one channel active keeps only that channel (#29064): say so.
+    if let Some(name) = converted.get("extracted") {
+        reply["extracted"] = name.clone();
+    }
+    Ok(reply)
 }
 
 /// One `[id, params]` / `{command, params}` / `{id, params}` step of an action.
@@ -116,16 +121,24 @@ pub(super) fn parse_steps(v: &Value) -> Result<Vec<(String, Value)>> {
 /// output-name collisions appear in per-file errors.
 pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = IMAGE_PROCESSOR;
+    if s.image_processor_raw_preview.is_some_and(|id| s.documents().iter().any(|state| state.doc.id == id)) {
+        return Err(EngineError::Other("Finish the current RAW dialog before starting Image Processor.".into()));
+    }
     super::batch_run::check_batch_depth(s, cmd)?;
+    let raw = first_raw::options(p)?;
     let source = match p.get("source") {
         None | Some(Value::Null) => "folder",
         Some(Value::String(source)) if matches!(source.as_str(), "folder" | "current" | "open") => source.as_str(),
         _ => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "source must be folder, current or open".into() }),
     };
+    // Only a folder run develops RAW inputs from the chosen settings; the document sources never read them.
+    if source != "folder" && raw.selected.is_some() {
+        return Err(image_processor_param("rawSettings requires a folder source"));
+    }
     let output = str_param(p, "output", cmd)?.to_string();
     let action = processor_action(s, p)?;
     if p.get("format").is_none() && ["jpeg", "psd", "tiff"].iter().any(|key| p.get(key).is_some()) {
-        let result = image_processor_formats(s, p, source, &output, action.as_ref());
+        let result = image_processor_formats(s, p, source, &output, raw, action.as_ref());
         if let Some(action) = &action {
             action.hand_back(s);
         }
@@ -136,14 +149,38 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     if format.trim_start_matches('.').is_empty() || format.contains(['/', '\\']) || format.chars().any(char::is_control) {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: "format must be a filename extension".into() });
     }
+    // TIFF results are `.tif` files that keep their layers, the composite on white without an
+    // alpha channel (#13898), unless the call says otherwise.
+    let tiff = matches!(format.trim_start_matches('.').to_ascii_lowercase().as_str(), "tif" | "tiff");
+    let format = if tiff { "tif" } else { format };
+    let mut params = p.clone();
+    if tiff {
+        for (key, default) in [("tiffLayers", true), ("tiffTransparency", false)] {
+            // An absent key and a null one both mean "not given" (`tiff_bool_param` reads null as unset).
+            if p.get(key).is_none_or(Value::is_null) {
+                params[key] = json!(default);
+            }
+        }
+    }
+    let p = &params;
     let fit = match (size_param(p, "width"), size_param(p, "height")) {
         (None, None) => None,
         (w, h) => Some(json!({"width": w.unwrap_or(1e9), "height": h.unwrap_or(1e9), "dontEnlarge": true})),
     };
     let to_srgb = p.get("convertToSrgb").and_then(Value::as_bool).unwrap_or(false);
     let save = SaveOpts::from_params(s, p, cmd)?.or_quality(8.0);
+    let folder_inputs = if source == "folder" { Some(image_processor_folder_inputs(p, &output)?) } else { None };
     let flat_format = flattens_for(format);
-    let process = |scratch: &mut Session, _: &str| {
+    let process = |scratch: &mut Session, out: &str| {
+        // TIFF results are `.tif` now, so a `.tif` source in the output folder is a name collision: refuse it,
+        // as the multi-format path does, rather than write the result over the source.
+        if tiff
+            && let Some(inputs) = &folder_inputs
+            && super::paths::is_file(out)
+            && inputs.iter().any(|input| super::paths::same_file(&input.path, out))
+        {
+            return Err(EngineError::Other(format!("output would replace a source file: {out}")));
+        }
         run_processor_action(scratch, action.as_ref(), flat_format)?;
         if to_srgb && scratch.active().is_some_and(|d| d.doc.mode != ColorMode::Rgb) {
             scratch.execute("image.mode.rgb", json!({}))?;
@@ -153,10 +190,12 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(false)
     };
-    let r = if source == "folder" {
-        let inputs = image_processor_folder_inputs(p, &output)?;
+    let r = if let Some(inputs) = &folder_inputs {
+        if let Some(request) = first_raw::request(&raw, inputs)? {
+            return Ok(request);
+        }
         let opened = Cell::new(false);
-        let result = process_image_processor_folder(s, &inputs, &output, format, save, &opened, &process);
+        let result = process_image_processor_folder(FolderSource { session: s, raw: raw.selected.as_ref() }, inputs, &output, format, save, &opened, &process);
         if let Some(action) = &action {
             action.hand_back(s);
         }
@@ -175,6 +214,30 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
+impl Session {
+    /// Reserve the actual first-RAW preview for its owning UI continuation. Scratch sessions
+    /// start without this marker; it is view state, not a preference or document edit.
+    pub fn hold_image_processor_raw_preview(&mut self, document: photocraft_doc::DocId) {
+        self.image_processor_raw_preview = Some(document);
+    }
+
+    /// A persisted document id alone is not ownership: closing the preview releases it,
+    /// even when a saved copy with the same id is opened later.
+    pub fn owns_image_processor_raw_preview(&self, document: photocraft_doc::DocId) -> bool {
+        self.image_processor_raw_preview == Some(document) && self.documents().iter().any(|state| state.doc.id == document)
+    }
+
+    /// Take only this continuation's live ownership before destructive UI cleanup.
+    /// Always clear its marker, including when `close` already removed the document.
+    pub fn release_image_processor_raw_preview(&mut self, document: photocraft_doc::DocId) -> bool {
+        let owned = self.owns_image_processor_raw_preview(document);
+        if self.image_processor_raw_preview == Some(document) {
+            self.image_processor_raw_preview = None;
+        }
+        owned
+    }
+}
+
 const IMAGE_PROCESSOR: &str = "file.scripts.imageProcessor";
 const IMAGE_PROCESSOR_NO_FORMAT: &str = "You must save to at least one file type.";
 const IMAGE_PROCESSOR_NO_SOURCE: &str = "There were no source files that could be opened by PhotoCraft.";
@@ -191,8 +254,16 @@ fn image_processor_folder_inputs(p: &Value, output: &str) -> Result<Vec<BatchInp
 
 /// The runner calls `process` only after it opens an input. Export and processing failures
 /// still belong in the per-file report, even when none of the opened inputs could be saved.
+#[path = "image_processor_first_raw.rs"]
+mod first_raw;
+
+struct FolderSource<'a> {
+    session: &'a Session,
+    raw: Option<&'a first_raw::Settings>,
+}
+
 fn process_image_processor_folder(
-    s: &Session,
+    source: FolderSource<'_>,
     inputs: &[BatchInput],
     output: &str,
     format: &str,
@@ -200,10 +271,16 @@ fn process_image_processor_folder(
     opened: &Cell<bool>,
     process: &dyn Fn(&mut Session, &str) -> Result<bool>,
 ) -> Value {
-    process_tree(s, inputs, output, format, save, TreeNaming::Unique, &|scratch, out| {
+    let process = |scratch: &mut Session, out: &str| {
         opened.set(true);
         process(scratch, out)
-    })
+    };
+    if let Some(selected) = source.raw {
+        let prepare = |scratch: &mut Session, path: &str| first_raw::prepare(scratch, source.session, selected, path);
+        super::batch_run::process_tree_prepared(source.session, inputs, output, (format, save, TreeNaming::Unique), Some(&prepare), &process)
+    } else {
+        process_tree(source.session, inputs, output, format, save, TreeNaming::Unique, &process)
+    }
 }
 
 fn require_opened_source(opened: &Cell<bool>) -> Result<()> {
@@ -259,7 +336,8 @@ fn processor_format(s: &Session, key: &str, extension: &'static str, options: &V
         "psd" => (json!({"maximizeCompatibility": processor_bool(options, "maximizeCompatibility", true)?}), false),
         _ => {
             let compression = if processor_bool(options, "lzw", false)? { "lzw" } else { "none" };
-            (json!({"tiffLayers": true, "tiffCompression": compression}), false)
+            // The composite on white, without an alpha channel, as the reference writes it (#13898).
+            (json!({"tiffLayers": true, "tiffTransparency": false, "tiffCompression": compression}), false)
         }
     };
     let save = SaveOpts::from_params(s, &params, IMAGE_PROCESSOR)?;
@@ -282,6 +360,9 @@ struct ProcessorAction {
     script_spent: Cell<u64>,
     /// The caller's automation gate, which an action automation wrote keeps for the actions it calls.
     automation_gate: Option<fn(&str, &Value) -> Result<()>>,
+    /// The caller's package folder name ([`Session::package_folder_name`]), so a Package step names
+    /// its folder as when the action is played (#13098).
+    package_folder_name: Option<crate::PackageFolderName>,
     /// Whether the run is inside a played action, a batch or another processor: it hands its charges back.
     nested: bool,
 }
@@ -313,7 +394,7 @@ fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
     let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index})).map_err(rebrand)?;
     let nested = s.recording.playing > 0 || s.recording.batch_depth > 0;
     let mut playback_stack = s.recording.playback_stack.clone();
-    playback_stack.push(action.name.clone());
+    playback_stack.push(crate::actions_record::PlaybackFrame::of(index, &action));
     let recording = crate::ActionRecording {
         playing: s.recording.playing.saturating_add(1),
         playback_stack,
@@ -343,6 +424,7 @@ fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
         spent,
         script_spent: Cell::new(s.recording.script_steps),
         automation_gate: s.automation_gate,
+        package_folder_name: s.package_folder_name.clone(),
         nested,
     }))
 }
@@ -376,6 +458,7 @@ fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>,
     scratch.recording.script_steps = action.script_spent.get();
     // An action automation wrote, called from this one, keeps the gate the caller's session holds.
     scratch.automation_gate = action.automation_gate;
+    scratch.package_folder_name = action.package_folder_name.clone();
     // The steps, and the actions they call, run under the gate of the caller or, with none, the one the action keeps.
     let caller_gate = scratch.authorize;
     scratch.authorize = caller_gate.or(action.gate);
@@ -417,11 +500,11 @@ fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>,
 }
 
 enum ProcessorInputs<'a> {
-    Folder(Vec<BatchInput>),
+    Folder(Vec<BatchInput>, Option<&'a first_raw::Settings>),
     Documents(Vec<&'a crate::DocState>),
 }
 
-fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str, action: Option<&ProcessorAction>) -> Result<Value> {
+fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str, raw: first_raw::Options, action: Option<&ProcessorAction>) -> Result<Value> {
     // Resolve all settings and collect inputs before a format can write any files.
     let mut formats = Vec::new();
     for (key, extension) in [("jpeg", "jpg"), ("psd", "psd"), ("tiff", "tif")] {
@@ -435,7 +518,13 @@ fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str, a
         return Err(image_processor_param(IMAGE_PROCESSOR_NO_FORMAT));
     }
     let inputs = match source {
-        "folder" => ProcessorInputs::Folder(image_processor_folder_inputs(p, output)?),
+        "folder" => {
+            let inputs = image_processor_folder_inputs(p, output)?;
+            if let Some(request) = first_raw::request(&raw, &inputs)? {
+                return Ok(request);
+            }
+            ProcessorInputs::Folder(inputs, raw.selected.as_ref())
+        }
         "current" => ProcessorInputs::Documents(vec![s.active().ok_or(EngineError::NoDocument)?]),
         _ if s.documents().is_empty() => return Err(EngineError::NoDocument),
         _ => ProcessorInputs::Documents(s.documents().iter().map(|st| &**st).collect()),
@@ -457,11 +546,13 @@ fn run_processor_formats_with(
 ) -> Result<Value> {
     let mut files = Vec::new();
     let mut errors = Vec::new();
+    let mut notices = Vec::new();
+    let mut seen_notices = std::collections::HashSet::new();
     let opened = Cell::new(false);
     for format in formats {
         // The existing runners prepare fresh scratch documents for each output.
         let process = |scratch: &mut Session, out: &str| {
-            if let ProcessorInputs::Folder(inputs) = inputs
+            if let ProcessorInputs::Folder(inputs, _) = inputs
                 && super::paths::is_file(out)
                 && inputs.iter().any(|input| super::paths::same_file(&input.path, out))
             {
@@ -481,11 +572,17 @@ fn run_processor_formats_with(
             Ok(false)
         };
         let mut result = match inputs {
-            ProcessorInputs::Folder(inputs) => process_image_processor_folder(s, inputs, output, format.extension, format.save, &opened, &process),
+            ProcessorInputs::Folder(inputs, raw) => {
+                process_image_processor_folder(FolderSource { session: s, raw: *raw }, inputs, output, format.extension, format.save, &opened, &process)
+            }
             ProcessorInputs::Documents(documents) => process_document_copies(s, documents, output, format.extension, format.save, &process),
         };
         if let Some(Value::Array(written)) = result.get_mut("files").map(Value::take) {
             files.extend(written);
+        }
+        if let Some(Value::Array(opened)) = result.get_mut("notices").map(Value::take) {
+            // Each format opens the same inputs again. Keep distinct diagnostics in first-seen order.
+            notices.extend(opened.into_iter().filter(|notice| seen_notices.insert(notice.clone())));
         }
         if let Some(Value::Array(failed)) = result.get_mut("errors").map(Value::take) {
             errors.extend(failed.into_iter().map(|mut failure| {
@@ -497,10 +594,14 @@ fn run_processor_formats_with(
             }));
         }
     }
-    if matches!(inputs, ProcessorInputs::Folder(_)) {
+    if matches!(inputs, ProcessorInputs::Folder(..)) {
         require_opened_source(&opened)?;
     }
-    Ok(json!({"files": files, "errors": errors}))
+    let mut result = json!({"files": files, "errors": errors});
+    if !notices.is_empty() {
+        result["notices"] = json!(notices);
+    }
+    Ok(result)
 }
 
 /// Auto-Align's `reference` for a stack of `n` files whose first file is the layer `first`: two files leave the choice
@@ -539,6 +640,12 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
     let mut stack = Document::new(doc_name, photocraft_doc::Size::new(w, h), base.mode, depth);
     stack.resolution_dpi = base.resolution_dpi;
     stack.icc_profile = base.icc_profile.clone();
+    // Keep the bottom source's photographic metadata with its other document settings (#26330).
+    // The stack has its own layers and pixels, so PSD passthrough resources and cached composites
+    // from the source do not belong to it.
+    stack.metadata.exif = base.metadata.exif.clone();
+    stack.metadata.xmp = base.metadata.xmp.clone();
+    stack.metadata.text = base.metadata.text.clone();
     let fmt = stack.pixel_format();
     // The first file on top, the last at the bottom (layers are stored bottom first).
     let mut first = None;
@@ -562,13 +669,16 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
         let smart = crate::smart_cmds::layers_to_smart(&stack, &top_layer_name(&layers), layers)?;
         stack.layers = vec![smart].into();
     }
-    let i = s.add_document(stack, None);
+    let i = s.add_unsaved_document(stack);
     if align {
         s.execute("select.allLayers", json!({}))?;
         // Two files: the bottom layer, now the last file, is the reference (measured, #13995). Three or more
         // files are not measured and keep today's reference, the first file (it used to be the bottom layer).
         let reference = align_reference(first, n);
         s.execute("edit.autoAlignLayers", json!({"projection": "auto", "reference": reference}))?;
+        // The canvas grows to the union of the aligned layers, as the reference's does (#13999):
+        // no aligned layer is cut off, and the new area is transparent. Nothing moved, no change.
+        s.execute("image.revealAll", json!({}))?;
         if smart {
             s.edit("Convert to Smart Object", |doc, active| {
                 let layers = std::mem::take(&mut *doc.layers);
@@ -627,12 +737,45 @@ fn walk_ids(doc: &Document) -> Vec<LayerId> {
     doc.walk().into_iter().map(|(_, _, l)| l.id).collect()
 }
 
+/// Whether the layer right above the one at `path` among its siblings is clipped.
+fn next_sibling_clipped(doc: &Document, path: &[usize]) -> bool {
+    let Some((&idx, parent)) = path.split_last() else { return false };
+    let list = if parent.is_empty() { Some(&doc.layers[..]) } else { doc.layer_at(parent).and_then(Layer::children) };
+    list.and_then(|list| list.get(idx + 1)).is_some_and(|next| next.clipped)
+}
+
 pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
-    let mut n = 0;
+    let (mut n, mut skipped) = (0, 0);
     s.edit("Flatten All Layer Effects", |doc, _| {
-        for id in walk_ids(doc) {
-            let Some(l) = doc.layer(id) else { continue };
-            if !has_live_effects(l) || matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_)) {
+        // Plain pixel layers with only hidden effects, by path: they are cleared after the walk, so
+        // the layer index that `layer_mut` discards is not rebuilt for every one of them (#30008).
+        let mut hidden: Vec<(photocraft_doc::LayerPath, LayerId)> = Vec::new();
+        let walked: Vec<(photocraft_doc::LayerPath, LayerId)> = doc.walk().into_iter().map(|(path, _, l)| (path, l.id)).collect();
+        for (path, id) in walked {
+            let Some(l) = doc.layer_at(&path) else { continue };
+            if !has_live_effects(l) {
+                // A plain pixel layer loses hidden effects without rendering them (#30008).
+                // A clipping base keeps them, even when the layers clipped to it are hidden. A clipped
+                // layer is never a base, whatever sits above it.
+                if !l.effects.items.is_empty()
+                    && matches!(l.content, LayerContent::Raster(_))
+                    && l.video.is_none()
+                    && l.generative.is_none()
+                    && l.mask.is_none()
+                    && l.vector_mask.is_none()
+                    && l.fill_opacity == 1.0
+                    && (l.clipped || !next_sibling_clipped(doc, &path))
+                {
+                    hidden.push((path, id));
+                }
+                continue;
+            }
+            if matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_)) {
+                continue;
+            }
+            // The baked effects would widen the shape that the layers above are clipped to (#30004).
+            if crate::clip_group::clipped_to(doc, id).iter().any(|&clipped| doc.layer(clipped).is_some_and(|l| l.visible)) {
+                skipped += 1;
                 continue;
             }
             // The pixel and vector masks stay on the layer (baking must not destroy them), so the
@@ -640,15 +783,27 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
             let px = bake(doc, l, true, false);
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
-            l.effects = Default::default();
+            // The bake holds only the shown pixels; another variation would undo it.
+            l.generative = None;
+            // The master switch stays on, as on a new layer, so a style added later shows.
+            l.effects = photocraft_doc::Effects { enabled: true, ..Default::default() };
+            // Preserved Photoshop style data would bring the baked style back on export.
+            crate::layer_style::discard_preserved_style_blocks(l);
             l.fill_opacity = 1.0;
             l.fill_cache = None;
             l.psd_blocks.retain(|(k, _)| !matches!(k, b"TySh" | b"SoLd" | b"PlLd" | b"SoLE" | b"vmsk" | b"vsms" | b"vogk" | b"vscg" | b"vstk"));
             n += 1;
         }
+        for (path, id) in hidden {
+            let l = doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?;
+            l.effects = photocraft_doc::Effects { enabled: true, ..Default::default() };
+            // Preserved Photoshop style data would bring the style back on export and keep Clear Layer Style busy.
+            crate::layer_style::discard_preserved_style_blocks(l);
+            n += 1;
+        }
         Ok(())
     })?;
-    Ok(json!({"flattened": n}))
+    Ok(json!({"flattened": n, "skipped": skipped}))
 }
 
 pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {
@@ -669,6 +824,7 @@ pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {
             let px = bake(doc, l, false, true);
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
+            l.generative = None;
             l.mask = None;
             l.vector_mask = None;
             l.psd_blocks.retain(|(k, _)| !matches!(k, b"vmsk" | b"vsms"));
@@ -678,3 +834,7 @@ pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {
     })?;
     Ok(json!({"flattened": n, "skipped": skipped}))
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "image_processor_open_first_tests.rs"]
+mod image_processor_open_first_tests;

@@ -328,6 +328,37 @@ fn pixel_edits_refresh_cached_masks_at_every_depth() {
     }
 }
 
+/// #11351: a dab painted into a feathered mask after its combined mask was cached (in place, as a
+/// live stroke paints its own copy) gives the same soft result as building it from scratch: the
+/// cache is not what showed the stroke hard-edged. The halo is what a redraw must cover
+/// ([`pixel_feather_reach`]), and it reaches past the dab.
+#[test]
+fn a_dab_into_a_cached_feathered_mask_matches_a_fresh_build() {
+    let canvas = Rect::new(0, 0, 200, 120);
+    let mut layer = Layer::raster("dabbed mask", PixelFormat::RGBA8);
+    layer.mask = Some(LayerMask { feather: 10.0, ..LayerMask::reveal_all() });
+    let warm = combined_mask(&layer, canvas).unwrap();
+    assert!((warm.sample_channel(100, 60, 0) - 1.0).abs() < 1e-6);
+    drop(warm);
+    let dab = Rect::new(90, 50, 110, 70);
+    layer.mask.as_mut().unwrap().surface.fill_rect(dab, &[0.0]);
+    let cached = combined_mask(&layer, canvas).unwrap();
+    let fresh = build_mask(&layer, canvas);
+    assert_eq!(cached.read_region(canvas), fresh.read_region(canvas));
+    // Soft across the dab's edge, and changed past it (where the dab's own rect ends).
+    let edge = cached.sample_channel(dab.x1, 60, 0);
+    assert!(edge > 0.05 && edge < 0.95, "a soft edge at the dab's side: {edge}");
+    assert!(cached.sample_channel(dab.x1 + 8, 60, 0) < 0.99, "the feather reaches past the dab");
+    let reach = pixel_feather_reach(&layer);
+    assert_eq!(reach, photocraft_vector::feather::grow_margin(feather_sigma(10.0)));
+    assert!((cached.sample_channel(dab.x1 + reach, 60, 0) - 1.0).abs() < 1e-4, "nothing changes past the reach");
+    layer.mask.as_mut().unwrap().feather = 0.0;
+    assert_eq!(pixel_feather_reach(&layer), 0);
+    layer.mask.as_mut().unwrap().feather = 10.0;
+    layer.mask.as_mut().unwrap().enabled = false;
+    assert_eq!(pixel_feather_reach(&layer), 0);
+}
+
 #[test]
 fn cache_budget_holds_five_50mp_u8_input_u16_result_masks() {
     // Account for whole 256×256 tiles, as entry_bytes does, rather than just logical pixels.
@@ -414,4 +445,32 @@ fn feathered_mask_over_the_working_budget_keeps_its_shape() {
         let worst = dense.iter().zip(&blocks).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
         assert!(worst <= 2.0 / f32::from(u16::MAX), "blocks differ from one dense build by {worst} (vector mask: {vector})");
     }
+}
+
+/// #27052: a hit test samples one point of a large feathered mask, with the value the compositor
+/// uses there, and leaves the cache alone, so it can't evict the masks being drawn.
+#[test]
+fn a_point_of_a_feathered_mask_is_sampled_without_building_the_mask() {
+    let canvas = Rect::new(0, 0, 600, 500);
+    let mut pixel = LayerMask::hide_all();
+    pixel.surface.fill_rect(Rect::new(0, 0, 300, 500), &[1.0]);
+    pixel.feather = 6.0;
+    let mut vector = VectorMask::new(photocraft_vector::shapes::rect(100.0, 100.0, 500.0, 400.0));
+    vector.feather = 3.0;
+    for (m, v) in [(Some(pixel.clone()), None), (None, Some(vector.clone())), (Some(pixel), Some(vector))] {
+        let mut layer = Layer::raster("soft", PixelFormat::RGBA8);
+        (layer.mask, layer.vector_mask) = (m, v);
+        let whole = build_mask(&layer, canvas);
+        // Along the canvas edge, over the soft edges, and far from them.
+        for y in [0, 98, 101, 250, 399, 499] {
+            for x in [0, 97, 103, 290, 299, 305, 318, 450, 599] {
+                assert_eq!(feathered_value_at(&layer, canvas, x, y), whole.sample_channel(x, y, 0), "at {x},{y}");
+            }
+        }
+        assert!(cache().lock().unwrap().get(key(&layer, canvas)).is_none(), "the hit test cached the whole mask");
+    }
+    // Outside the mask's area too: a density just short of full rounds to no coverage at all.
+    let mut layer = Layer::raster("nearly hidden", PixelFormat::RGBA8);
+    layer.mask = Some(LayerMask { density: 0.999_999, feather: 6.0, ..LayerMask::hide_all() });
+    assert_eq!(feathered_value_at(&layer, canvas, 5, 5), build_mask(&layer, canvas).sample_channel(5, 5, 0));
 }

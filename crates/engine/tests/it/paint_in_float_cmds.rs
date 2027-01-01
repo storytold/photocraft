@@ -1,4 +1,4 @@
-//! Tests that run paint commands, moved from the engine-core `float_cmds` tests: 6 test(s).
+//! Tests that run paint commands, moved from the engine-core `float_cmds` tests: 7 test(s).
 
 use photocraft_doc::{Document, LayerId};
 use photocraft_engine::Session;
@@ -156,6 +156,53 @@ fn a_patch_refused_on_a_locked_layer_leaves_the_piece_floating() {
     assert_still_floating(&s, id, steps, "Patch on a locked layer");
 }
 
+/// A Levels preset file the command refuses (here, not a preset at all) changes nothing: the piece floating over
+/// another layer still floats, with no Move step (CodeRabbit on #27022).
+#[test]
+fn a_refused_levels_preset_load_leaves_the_piece_floating() {
+    let (mut s, id) = session();
+    s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    let levels = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    // The new layer took the selection as its mask; select the red square again.
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    let refused = s.execute("levels.presets.load", json!({"layer": levels.0, "data": photocraft_engine::paint::tile::b64_encode(b"not a preset")}));
+    assert!(refused.is_err(), "the damaged file is refused");
+    assert_still_floating(&s, id, steps, "Load Levels Preset with a damaged file");
+}
+
+/// Levels Auto's refusals (an algorithm it lacks) leave the piece floating too, as the preset load's do.
+#[test]
+fn a_refused_levels_auto_leaves_the_piece_floating() {
+    let (mut s, id) = session();
+    s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    let levels = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    let refused = s.execute("levels.auto", json!({"layer": levels.0, "algorithm": "brightnessContrast"}));
+    assert!(refused.is_err(), "an algorithm Auto lacks is refused");
+    assert_still_floating(&s, id, steps, "Levels Auto with an unknown algorithm");
+}
+
+/// Save Levels Preset only reads the layer: the piece floating over another layer still floats, with no Move step.
+#[test]
+fn saving_a_levels_preset_leaves_the_piece_floating() {
+    let (mut s, id) = session();
+    s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    let levels = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    let saved = s.execute("levels.presets.save", json!({"layer": levels.0})).unwrap();
+    assert!(saved["data"].is_string(), "the preset's bytes come back");
+    assert_still_floating(&s, id, steps, "Save Levels Preset");
+}
+
 /// The issue's own case: the Magic Eraser in an Indexed Color document answers with its alert
 /// (#12032) and leaves the moved piece floating.
 #[test]
@@ -172,4 +219,22 @@ fn a_magic_eraser_click_refused_in_indexed_color_leaves_the_piece_floating() {
     assert_eq!(floating(st).map(|f| f.offset), Some((5, 0)), "the piece still floats");
     assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(5, 5, 15, 15));
     assert_eq!(st.history.past_len(), steps, "no History step");
+}
+
+#[test]
+fn mixer_brush_loads_the_original_opacity_at_zero_float_offset() {
+    let (mut s, id) = session();
+    s.edit("soften", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 0.5]);
+        Ok(())
+    })
+    .unwrap();
+    let sample = json!({"points": [[20, 20]], "size": 8});
+    s.execute("brush.mixer.sample", sample.clone()).unwrap();
+    let original = s.tools.mixer.spatial.clone().unwrap();
+    s.execute("select.float", json!({"copy": true})).unwrap();
+    assert!(floating(s.active().unwrap()).is_some(), "the copy floats at the origin before sampling");
+    s.execute("brush.mixer.sample", sample).unwrap();
+    assert!(s.tools.mixer.spatial.as_deref() == Some(original.as_slice()), "the Mixer Brush picked up the original opacity");
+    assert!(floating(s.active().unwrap()).is_none(), "a successful Mixer Brush load drops the copy");
 }

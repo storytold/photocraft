@@ -69,12 +69,13 @@ fn a_first_use_of_the_eraser_starts_with_both_toggles_off() {
 }
 
 #[test]
-fn other_tools_reset_tool_still_clears_the_toggles() {
+fn reset_tool_keeps_pressure_for_brush_and_clears_it_for_clone_stamp() {
     for tool in [Tool::Brush, Tool::CloneStamp] {
         let mut app = app();
         pick(&mut app, tool);
         app.run("tools.setBrush", json!({"brush": {"pressureSize": true, "pressureOpacity": true}})).unwrap();
         invoke(&mut app, "tool.reset", json!({}));
-        assert_eq!(pressure(&mut app), (false, false), "{tool:?}");
+        let kept = tool == Tool::Brush;
+        assert_eq!(pressure(&mut app), (kept, kept), "{tool:?}");
     }
 }

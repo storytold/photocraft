@@ -78,6 +78,17 @@ fn always(_: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// The enabled check of `image.analysis.placeScaleMarker`: a document that is not in Bitmap or Indexed Color mode
+/// (#25880). The reference application greys the command in both; the other modes keep today's behaviour.
+fn has_scale_marker_mode(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    match s.active().map(|d| d.doc.mode) {
+        Some(ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
+        Some(ColorMode::Indexed) => Err("not available in Indexed Color mode".into()),
+        _ => Ok(()),
+    }
+}
+
 fn has_ruler(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     s.active().and_then(|d| d.doc.measurement.ruler).map(|_| ()).ok_or_else(|| "no ruler line".into())
@@ -186,8 +197,10 @@ pub struct Checkpoint {
     was_clean: bool,
     journal: usize,
     samplers: Vec<[f64; 2]>,
+    sampler_ids: Vec<u32>,
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
     last_symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    provisional_names: std::collections::HashSet<LayerId>,
 }
 
 impl Checkpoint {
@@ -204,14 +217,18 @@ impl Checkpoint {
             anchor: st.layer_anchor,
             channel_view: st.channel_view.clone(),
             coalesce: st.coalesce.clone(),
-            was_clean: !st.is_dirty(),
+            was_clean: st.at_saved_revision(),
             journal: s.journal.len(),
             // Color Sampler points are view state a step may move (crop, rotation): roll them back
             // too, so a failed second step can't leave them pinned to pixels the restored document
             // no longer has. So is the painting symmetry, which a rotation moves with the pixels.
             samplers: st.color_samplers.clone(),
+            sampler_ids: st.sampler_ids_held(),
             symmetry: st.symmetry.clone(),
             last_symmetry: st.last_symmetry.clone(),
+            // A convert or commit among the steps ends a type layer's provisional name (#12047):
+            // taken back with it, or the layer would follow its text in the middle of its first edit.
+            provisional_names: st.provisional_names.clone(),
         })
     }
 
@@ -226,9 +243,10 @@ impl Checkpoint {
         st.layer_anchor = self.anchor;
         st.channel_view = self.channel_view;
         st.coalesce = self.coalesce;
-        st.color_samplers = self.samplers;
+        st.set_samplers(self.samplers, self.sampler_ids);
         st.symmetry = self.symmetry;
         st.last_symmetry = self.last_symmetry;
+        st.provisional_names = self.provisional_names;
         st.revision += 1;
         st.record_unknown_damage();
         // A failed compound does not make an otherwise untouched document dirty.
@@ -251,7 +269,7 @@ impl Checkpoint {
 pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
     crate::actions_cmds::before_action_edit(s);
     let checkpoint = Checkpoint::of(s)?;
-    let r = f(s);
+    let r = s.with_inline_jobs(f);
     let v = match r {
         Ok(v) => v,
         Err(e) => {
@@ -259,7 +277,7 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
             return Err(e);
         }
     };
-    let Checkpoint { before, history, prior, symmetry, .. } = checkpoint;
+    let Checkpoint { before, history, prior, symmetry, samplers, sampler_ids, .. } = checkpoint;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     history.restore(st);
     let from = st.history.row_id(st.history.past_len());
@@ -270,7 +288,8 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
     st.history.add_current_visibility(&changes);
     st.trim_history();
     st.coalesce = None;
-    // The inner steps' states are gone: the one step keeps the symmetry they left.
+    // The inner steps' states are gone: the one step keeps the samplers and the symmetry they left.
+    st.note_dropped_samplers(&samplers, &sampler_ids);
     crate::symmetry_cmds::state_made(st, from, symmetry);
     Ok(v)
 }
@@ -313,6 +332,18 @@ fn iso_from_unix(secs: i64) -> String {
 
 fn round4(v: f64) -> f64 {
     (v * 10_000.0).round() / 10_000.0
+}
+
+/// An area to six significant digits, and to no fewer than `round4`'s four decimals: `area × factor²`
+/// drops its float noise (0.00027200000000000005 is 0.000272), a tiny calibrated area keeps its
+/// digits rather than rounding to zero (#16552), and a large one loses nothing (#24854).
+fn round_area(v: f64) -> f64 {
+    if !v.is_finite() || v == 0.0 {
+        return v;
+    }
+    // Decimals for six significant digits; at most 400, past the smallest subnormal's 324.
+    let decimals = (5.0 - v.abs().log10().floor()).clamp(4.0, 400.0) as usize;
+    format!("{v:.decimals$}").parse().unwrap_or(v)
 }
 
 // ------------------------------------------------------------------ scale
@@ -427,7 +458,8 @@ pub struct Feature {
     pub gray_min: f64,
     pub gray_max: f64,
     pub gray_mean: f64,
-    pub gray_median: f64,
+    /// `None` in a 32-bit RGB or Grayscale document, which has no median, as in the reference application (#30397).
+    pub gray_median: Option<f64>,
     /// One 256-level histogram per document colour channel ([`channel_levels`]), or the gray
     /// value's alone; empty when gray values were not measured.
     pub histograms: Vec<Vec<u64>>,
@@ -485,16 +517,83 @@ fn gray_range(depth: SampleType) -> f64 {
     }
 }
 
+/// Grayscale/32 highlights in the Measurement Log use the low byte of the rounded level
+/// (#16522). Reduce it before the integer cast so even very large float samples wrap.
+fn gray_histogram_bin(gray: f64, hdr_gray: bool) -> usize {
+    if hdr_gray && gray > 1.0 && gray.is_finite() {
+        return ((gray * 255.0).round() % 256.0) as usize;
+    }
+    (gray.clamp(0.0, 1.0) * 255.0).round() as usize
+}
+
+/// A 16-bit sample (`range` 32768) or an 8-bit Grayscale one rounded to its stored integer level,
+/// as a 0..1 fraction; other samples come back unchanged.
+fn quantise_gray(raw: f64, mode: ColorMode, range: f64) -> f64 {
+    match whole_gray_level(raw, mode, range) {
+        Some(level) => level / range,
+        None => raw,
+    }
+}
+
+/// A gray sample as a 0..1 fraction, with its term for the sum: the whole level for a rounded sample, else the fraction.
+fn gray_sample(raw: f64, mode: ColorMode, range: f64) -> (f64, f64) {
+    match whole_gray_level(raw, mode, range) {
+        Some(level) => (level / range, level),
+        None => (raw, raw),
+    }
+}
+
+/// What the mean of the sum terms of `gray_sample` is multiplied by: 1 for whole levels, else the gray range.
+fn gray_mean_scale(mode: ColorMode, range: f64) -> f64 {
+    if whole_gray_level(0.0, mode, range).is_some() { 1.0 } else { range }
+}
+
+/// The whole stored level of a sample that `quantise_gray` rounds; `None` for samples it leaves unchanged.
+fn whole_gray_level(raw: f64, mode: ColorMode, range: f64) -> Option<f64> {
+    let whole_levels = range == gray_range(SampleType::U16) || (mode == ColorMode::Grayscale && range == gray_range(SampleType::U8));
+    whole_levels.then(|| (raw.clamp(0.0, 1.0) * range).round())
+}
+
+/// How the median of a document's gray values is taken.
+#[derive(Clone, Copy)]
+enum MedianOf {
+    /// A 32-bit RGB or Grayscale document has none (#30397).
+    Nothing,
+    /// The other 32-bit modes were not measured: the samples themselves, which lie outside 0..1 and between the steps of a
+    /// 16-bit grid (#16517).
+    Samples,
+    /// 8 and 16 bits: the samples on this integer scale.
+    Levels(f64),
+}
+
+/// The median of a document of this gray `range` and colour `mode`.
+fn median_of(range: f64, mode: ColorMode) -> MedianOf {
+    match range {
+        1.0 if matches!(mode, ColorMode::Rgb | ColorMode::Grayscale) => MedianOf::Nothing,
+        1.0 => MedianOf::Samples,
+        32768.0 => MedianOf::Levels(32768.0),
+        _ => MedianOf::Levels(65535.0),
+    }
+}
+
 /// Split `mask` (w×h, true = selected) into 4-connected features and measure each against the
-/// gray image `gray` (0–1). Returns features in scan order of their first pixel; `origin` offsets
+/// gray image `gray` (0–1, or HDR). Returns features in scan order of their first pixel; `origin` offsets
 /// the reported bounds.
 pub fn measure_features(mask: &[bool], gray: &[f32], w: usize, h: usize, origin: (i32, i32), range: f64) -> Vec<Feature> {
-    measure_features_impl(mask, Some(gray), None, w, h, origin, range)
+    measure_features_impl(mask, Some(gray), None, (w, h), origin, ColorMode::Grayscale, range)
 }
 
 /// [`measure_features`] with gray values optional and, with `levels` (one plane of 0–255 levels per
 /// colour channel, as [`channel_levels`] gives), one histogram per channel instead of the gray one.
-fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, levels: Option<&[Vec<u8>]>, w: usize, h: usize, origin: (i32, i32), range: f64) -> Vec<Feature> {
+fn measure_features_impl(
+    mask: &[bool],
+    gray: Option<&[f32]>,
+    levels: Option<&[Vec<u8>]>,
+    (w, h): (usize, usize),
+    origin: (i32, i32),
+    mode: ColorMode,
+    range: f64,
+) -> Vec<Feature> {
     // Two-pass 4-connected components (selections touching only at a diagonal corner stay
     // separate features, matching Photoshop #16509).
     let mut label = vec![u32::MAX; w * h];
@@ -663,9 +762,11 @@ fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, levels: Option<&[V
         })
         .collect();
     let mut sums = vec![0.0f64; n];
+    let median_of = median_of(range, mode);
     let mut values: Vec<Vec<u16>> = vec![Vec::new(); n];
     let mut float_values: Vec<Vec<f32>> = vec![Vec::new(); n];
-    let exact = has_exact_median(range);
+    let hdr_gray = mode == ColorMode::Grayscale && range == gray_range(SampleType::F32);
+    let mean_scale = gray_mean_scale(mode, range);
     for y in 0..h {
         for x in 0..w {
             let l = label[y * w + x];
@@ -678,19 +779,25 @@ fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, levels: Option<&[V
             let r = Rect::new(px, py, px + 1, py + 1);
             f.bounds = if f.bounds.is_empty() { r } else { f.bounds.union(&r) };
             if let Some(gray) = gray {
-                let g = f64::from(gray[y * w + x]);
+                let raw = f64::from(gray[y * w + x]);
+                // Photoshop stores 16-bit channels as integer levels in 0..=32768 (#16518).
+                // Composited 8-bit grayscale can fall between levels, so it is rounded too.
+                let (g, summand) = gray_sample(raw, mode, range);
                 f.gray_min = f.gray_min.min(g);
                 f.gray_max = f.gray_max.max(g);
-                sums[l as usize] += g;
+                // Sum whole levels in level units, so a flat 8-bit patch totals a whole number; samples left
+                // unrounded keep the normalized sum, scaled once at the end.
+                sums[l as usize] += summand;
+                // The histogram bins the raw sample, not the quantised level.
                 if levels.is_none()
                     && let Some(hist) = f.histograms.first_mut()
                 {
-                    hist[(g.clamp(0.0, 1.0) * 255.0).round() as usize] += 1;
+                    hist[gray_histogram_bin(raw, hdr_gray)] += 1;
                 }
-                if exact {
-                    float_values[l as usize].push(gray[y * w + x]);
-                } else {
-                    values[l as usize].push((g.clamp(0.0, 1.0) * 65535.0).round() as u16);
+                match median_of {
+                    MedianOf::Nothing => {}
+                    MedianOf::Samples => float_values[l as usize].push(gray[y * w + x]),
+                    MedianOf::Levels(scale) => values[l as usize].push((g.clamp(0.0, 1.0) * scale).round() as u16),
                 }
             }
             for (hist, plane) in f.histograms.iter_mut().zip(levels.unwrap_or_default()) {
@@ -702,33 +809,30 @@ fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, levels: Option<&[V
     }
     for (i, f) in feats.iter_mut().enumerate() {
         f.perimeter = per[i];
-        f.gray_mean = sums[i] / f.area.max(1.0) * range;
+        f.gray_mean = sums[i] / f.area.max(1.0) * mean_scale;
         f.gray_min *= range;
         f.gray_max *= range;
-        f.gray_median = if exact { median_f32(&mut float_values[i]) } else { median(&mut values[i]) * range };
+        f.gray_median = match median_of {
+            MedianOf::Nothing => None,
+            MedianOf::Samples => Some(median_f32(&mut float_values[i])),
+            MedianOf::Levels(scale) => Some(median(&mut values[i], scale, range)),
+        };
     }
     feats
 }
 
-fn median(v: &mut [u16]) -> f64 {
-    if v.is_empty() {
-        return 0.0;
-    }
-    // An even selection reports the lower of the two middle gray values.
-    let (_, middle, _) = v.select_nth_unstable((v.len() - 1) / 2);
-    f64::from(*middle) / 65535.0
+/// The median of the gray values `v`, given on the integer `scale`, in the units of `range`: the lower of the two middle
+/// values for an even count. In 8 bits an odd count takes the value below the middle one, and a single pixel gives 0:
+/// as measured, the median is the smallest gray value with at least half of the pixels, rounded down, at or below it
+/// (#30395). Odd counts in 16 bits were not measured and take the middle value.
+fn median(v: &mut [u16], scale: f64, range: f64) -> f64 {
+    let rank = if range == 255.0 { v.len() / 2 } else { v.len().div_ceil(2) };
+    let Some(index) = rank.checked_sub(1) else { return 0.0 };
+    let (_, value, _) = v.select_nth_unstable(index);
+    f64::from(*value) / scale * range
 }
 
-/// Whether a document of this gray `range` takes its median from the samples themselves. A float
-/// document (`gray_range` 1.0) holds values outside 0..1 and between the steps of a 16-bit grid,
-/// so a clamped, rounded copy would report a median outside the reported minimum and maximum
-/// (#16517: a Grayscale/32 selection of 2.0 read 1.0). The integer depths keep the 16-bit grid.
-fn has_exact_median(range: f64) -> bool {
-    range == 1.0
-}
-
-/// [`median`] of unquantised samples: the same middle sample (the mean of the two middle ones for
-/// an even count), with no clamp.
+/// The median of unquantised samples: the middle one (the mean of the two middle ones for an even count), with no clamp.
 fn median_f32(v: &mut [f32]) -> f64 {
     if v.is_empty() {
         return 0.0;
@@ -740,7 +844,7 @@ fn median_f32(v: &mut [f32]) -> f64 {
 }
 
 /// Summary over features (area-weighted mean, pooled median).
-fn summary(feats: &[Feature], all_values_median: f64) -> Feature {
+fn summary(feats: &[Feature], all_values_median: Option<f64>) -> Feature {
     let area: f64 = feats.iter().map(|f| f.area).sum();
     let mut hists = feats.first().map(|f| vec![vec![0u64; 256]; f.histograms.len()]).unwrap_or_default();
     let mut b = Rect::EMPTY;
@@ -828,9 +932,9 @@ fn gray_values(d: &Document, r: Rect, n: usize, color: &ColorState) -> Result<Ve
 type GrayImage = (Vec<f32>, Option<Vec<Vec<u8>>>);
 
 /// The luminosity of the composite over `r`, and its [`channel_levels`].
-fn gray_image(d: &Document, r: Rect, n: usize, color: &ColorState) -> Result<GrayImage> {
+fn gray_image(d: &Document, r: Rect, n: usize, color: &ColorState, histogram: bool) -> Result<GrayImage> {
     let gray = gray_values(d, r, n, color)?;
-    let levels = if matches!(d.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab) {
+    let levels = if histogram && matches!(d.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab) {
         let buf = photocraft_compose::render(d, r);
         channel_levels(d, r, &buf.px)
     } else {
@@ -915,7 +1019,7 @@ fn append_gray(gray: &mut Vec<f32>, pixels: &[f32], stride: usize, transform: &T
     Ok(())
 }
 
-fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool) -> Result<Option<(Feature, Vec<Feature>)>> {
+fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool, histogram: bool) -> Result<Option<(Feature, Vec<Feature>)>> {
     let r = match &d.selection {
         Some(sel) => sel.content_bounds().intersect(&d.bounds()),
         None => d.bounds(),
@@ -936,44 +1040,51 @@ fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool) -> Result<
     };
     let (w, h) = (r.width() as usize, r.height() as usize);
     let mask = selection_mask(d, r, n);
-    let (gray, levels) = if needs_gray { gray_image(d, r, n, color)? } else { (Vec::new(), None) };
+    let (gray, levels) = if needs_gray { gray_image(d, r, n, color, histogram)? } else { (Vec::new(), None) };
     let gray = needs_gray.then_some(gray);
     let range = gray_range(d.depth);
-    let feats = measure_features_impl(&mask, gray.as_deref(), levels.as_deref(), w, h, (r.x0, r.y0), range);
+    let feats = measure_features_impl(&mask, gray.as_deref(), levels.as_deref(), (w, h), (r.x0, r.y0), d.mode, range);
     if feats.is_empty() {
         return if d.selection.is_some() { Ok(None) } else { Err(EngineError::Other("the selection is empty".into())) };
     }
     let selected = || gray.as_deref().into_iter().flat_map(|gray| mask.iter().zip(gray).filter(|(m, _)| **m).map(|(_, g)| *g));
-    let med = if has_exact_median(range) {
-        median_f32(&mut selected().collect::<Vec<f32>>())
-    } else {
-        median(&mut selected().map(|g| (g.clamp(0.0, 1.0) * 65535.0).round() as u16).collect::<Vec<u16>>()) * range
+    let med = match median_of(range, d.mode) {
+        MedianOf::Nothing => None,
+        MedianOf::Samples => Some(median_f32(&mut selected().collect::<Vec<f32>>())),
+        MedianOf::Levels(scale) => {
+            let level = |g: f32| (quantise_gray(f64::from(g), d.mode, range).clamp(0.0, 1.0) * scale).round() as u16;
+            Some(median(&mut selected().map(level).collect::<Vec<u16>>(), scale, range))
+        }
     };
     Ok(Some((summary(&feats, med), feats)))
 }
 
 // ------------------------------------------------------------------ ruler
 
+/// Unrounded pixel length and direction in radians, counter-clockwise with y up.
+fn ruler_leg(start: [f64; 2], end: [f64; 2]) -> (f64, f64) {
+    let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
+    (dx.hypot(dy), (-dy).atan2(dx))
+}
+
+fn included_angle_degrees(first: f64, second: f64) -> f64 {
+    let angle = (first - second).to_degrees().abs();
+    if angle > 180.0 { 360.0 - angle } else { angle }
+}
+
 /// Ruler readout: X/Y (start), W/H, angle A and lengths L1/L2, as in the options bar.
 pub fn ruler_info(r: &Ruler, sc: &MeasurementScale) -> Value {
     let (dx, dy) = (r.end[0] - r.start[0], r.end[1] - r.start[1]);
-    let l1 = dx.hypot(dy);
+    let (l1, a1) = ruler_leg(r.start, r.end);
     let f = sc.factor();
     match r.protractor {
         None => {
-            // Counter-clockwise from the +x axis with y up, −180…180.
-            let a = (-dy).atan2(dx).to_degrees();
+            let a = a1.to_degrees();
             json!({"x": r.start[0], "y": r.start[1], "w": dx, "h": dy, "angle": round4(a), "l1": round4(l1), "l2": Value::Null, "length": round4(l1 * f), "units": sc.units, "protractor": false})
         }
         Some(q) => {
-            let (ex, ey) = (q[0] - r.start[0], q[1] - r.start[1]);
-            let l2 = ex.hypot(ey);
-            let a1 = (-dy).atan2(dx);
-            let a2 = (-ey).atan2(ex);
-            let mut a = (a1 - a2).to_degrees().abs();
-            if a > 180.0 {
-                a = 360.0 - a;
-            }
+            let (l2, a2) = ruler_leg(r.start, q);
+            let a = included_angle_degrees(a1, a2);
             json!({"x": r.start[0], "y": r.start[1], "w": dx, "h": dy, "angle": round4(a), "l1": round4(l1), "l2": round4(l2), "length": round4(l1 * f), "units": sc.units, "protractor": true})
         }
     }
@@ -1067,7 +1178,7 @@ fn straighten(s: &mut Session, p: &Value) -> Result<Value> {
     let (w0, h0) = (f64::from(d.size.width), f64::from(d.size.height));
     compound(s, "Straighten", |s| {
         if crop {
-            // Count points turn with the image here, since the crop after it moves them too.
+            // Count points stay where they were, through the turn and the crop after it (#33353).
             // Called directly rather than through `execute`, so an untrusted session's gate is
             // asked here, as dispatch would have asked it for the nested rotation.
             let rotation = json!({"angle": rot, "direction": "cw"});
@@ -1311,11 +1422,28 @@ fn whole_size(cmd: &str, p: &Value, key: &str, lo: u32, hi: u32) -> Result<Optio
     Ok(Some(u32::try_from(n).unwrap_or(hi)))
 }
 
+/// `count.setGroup`. In a document without a group, a colour or size makes the first one, as the first marker does,
+/// unless the document keeps PSD count data that isn't loaded.
 fn count_set_group(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "count.setGroup";
     let d = doc(s)?;
-    let g = group_index(&d, p).ok_or_else(|| bad(CMD, "no such count group"))?;
-    let mut grp = d.measurement.count_groups[g].clone();
+    let given = |key: &str| p.get(key).filter(|v| !v.is_null());
+    let styled = ["color", "markerSize", "labelSize"].iter().any(|key| given(key).is_some());
+    let first = d.measurement.count_groups.is_empty() && styled && given("group").is_none_or(|v| v.as_u64() == Some(0));
+    // Saving writes that data back only while there is no group, so a style edit must not make one.
+    if first && d.metadata.psd_resources.iter().any(|(id, _, _)| *id == photocraft_io::annotations_map::COUNT_INFO) {
+        return Err(bad(
+            CMD,
+            "this document keeps PSD count data that isn't loaded, and a new group would replace it on save; place a marker to start new counts",
+        ));
+    }
+    let (g, old) = if first {
+        (0, new_group(&d, None, None, s.prefs().count_group))
+    } else {
+        let g = group_index(&d, p).ok_or_else(|| bad(CMD, "no such count group"))?;
+        (g, d.measurement.count_groups[g].clone())
+    };
+    let mut grp = old.clone();
     if let Some(n) = p.get("name").and_then(Value::as_str) {
         grp.name = n.to_string();
     }
@@ -1332,18 +1460,18 @@ fn count_set_group(s: &mut Session, p: &Value) -> Result<Value> {
         grp.visible = v;
     }
     let activate = p.get("active").and_then(Value::as_bool) == Some(true) || p.as_object().is_some_and(|o| o.len() == 1 && o.contains_key("group"));
-    let changed = grp != d.measurement.count_groups[g];
-    let switches = activate && d.measurement.active_count_group != g;
-    if changed || switches {
+    let switches = !first && activate && d.measurement.active_count_group != g;
+    if first || grp != old || switches {
         // One field changed: Photoshop's name for it (#11763). Several fields, or a switch of the
         // current group (not measured), keep "Count Group Options".
-        let old = &d.measurement.count_groups[g];
+        // A first group made with the values it would have anyway is named after the field given.
+        let as_is = first && grp == old;
         let fields = [
             (grp.name != old.name, "Set Count Group Name"),
             (grp.visible != old.visible, "Set Count Group Visibility"),
-            (grp.color != old.color, "Set Count Draw Color"),
-            (grp.marker_size != old.marker_size, "Set Count Marker Size"),
-            (grp.label_size != old.label_size, "Set Count Font Size"),
+            (grp.color != old.color || as_is && given("color").is_some(), "Set Count Draw Color"),
+            (grp.marker_size != old.marker_size || as_is && given("markerSize").is_some(), "Set Count Marker Size"),
+            (grp.label_size != old.label_size || as_is && given("labelSize").is_some(), "Set Count Font Size"),
         ];
         let mut one = fields.iter().filter(|(c, _)| *c).map(|(_, l)| *l);
         let label = match (one.next(), one.next()) {
@@ -1351,11 +1479,14 @@ fn count_set_group(s: &mut Session, p: &Value) -> Result<Value> {
             _ => "Count Group Options",
         };
         // A new colour or size is what the next new group starts with (#11767).
-        let old = &d.measurement.count_groups[g];
         let remember = (grp.color != old.color || grp.marker_size != old.marker_size || grp.label_size != old.label_size).then(|| group_defaults(&grp));
         s.edit(label, |d, _| {
-            d.measurement.count_groups[g] = grp;
-            if activate {
+            if first {
+                d.measurement.count_groups.push(grp);
+            } else {
+                d.measurement.count_groups[g] = grp;
+            }
+            if first || activate {
                 d.measurement.active_count_group = g;
             }
             Ok(())
@@ -1385,7 +1516,10 @@ fn base_row(s: &mut Session, d: &Document, source: &str, label: &str, now: &str)
     );
     m.insert("scale".into(), json!(sc.describe()));
     m.insert("scaleUnits".into(), json!(sc.units));
-    m.insert("scaleFactor".into(), json!(sc.factor()));
+    // The log uses pixels per logical unit. Even valid lengths can yield infinity or round to zero.
+    let valid_lengths = sc.pixel_length.is_finite() && sc.pixel_length > 0.0 && sc.logical_length.is_finite() && sc.logical_length > 0.0;
+    let scale_factor = valid_lengths.then(|| sc.pixel_length / sc.logical_length).filter(|factor| factor.is_finite() && *factor > 0.0);
+    m.insert("scaleFactor".into(), json!(scale_factor));
     let _ = s;
     m
 }
@@ -1394,7 +1528,7 @@ fn feature_values(m: &mut Map<String, Value>, f: &Feature, count: Option<usize>,
     if let Some(count) = count {
         m.insert("count".into(), json!(count));
     }
-    m.insert("area".into(), json!(f.area * factor * factor));
+    m.insert("area".into(), json!(round_area(f.area * factor * factor)));
     m.insert("perimeter".into(), json!(round4(f.perimeter * factor)));
     m.insert("circularity".into(), json!(round4(f.circularity())));
     m.insert("height".into(), json!(round4(f64::from(f.bounds.height()) * factor)));
@@ -1402,7 +1536,8 @@ fn feature_values(m: &mut Map<String, Value>, f: &Feature, count: Option<usize>,
     m.insert("grayMin".into(), json!(round4(f.gray_min)));
     m.insert("grayMax".into(), json!(round4(f.gray_max)));
     m.insert("grayMean".into(), json!(round4(f.gray_mean)));
-    m.insert("grayMedian".into(), json!(round4(f.gray_median)));
+    // Null where there is none, so that the column stays and its cell is empty.
+    m.insert("grayMedian".into(), json!(f.gray_median.map(round4)));
     m.insert("integratedDensity".into(), json!(round4(f.area * f.gray_mean)));
     m.insert("histogram".into(), json!(f.histograms));
 }
@@ -1452,9 +1587,13 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         other => return Err(bad(CMD, format!("unknown source `{other}` (auto|selection|ruler|count)"))),
     };
     // Numbered only once the rows exist, so a failed measurement does not use up a label.
-    // A count's row is "Count N" (#11775); the number is the shared one.
-    let word = if source == "count" { "Count" } else { "Measurement" };
-    let label = format!("{word} {}", s.analysis.next_measurement + 1);
+    // Each source uses its own prefix and independent sequence (#16513).
+    let (word, counter) = match source {
+        "ruler" => ("Ruler", s.analysis.next_ruler),
+        "count" => ("Count", s.analysis.next_count),
+        _ => ("Measurement", s.analysis.next_measurement),
+    };
+    let label = format!("{word} {}", counter + 1);
     let now = p.get("dateTime").and_then(Value::as_str).map(str::to_string).unwrap_or_else(now_iso);
     let factor = d.measurement.scale.factor();
     let mut rows: Vec<Map<String, Value>> = Vec::new();
@@ -1466,7 +1605,8 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
                 .selected
                 .iter()
                 .any(|key| matches!(key.as_str(), "grayMin" | "grayMax" | "grayMean" | "grayMedian" | "integratedDensity" | "histogram"));
-            match selection_rows(&d, s.color(), needs_gray)? {
+            let histogram = s.analysis.data_points.selected.iter().any(|key| key == "histogram");
+            match selection_rows(&d, s.color(), needs_gray, histogram)? {
                 Some((sum, feats)) => {
                     let mut m = base_row(s, &d, source, &label, &now);
                     feature_values(&mut m, &sum, Some(feats.len()), factor);
@@ -1491,15 +1631,27 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "ruler" => {
             let r = d.measurement.ruler.ok_or_else(|| EngineError::Other("no ruler line to measure".into()))?;
-            let info = ruler_info(&r, &d.measurement.scale);
-            let mut m = base_row(s, &d, source, &label, &now);
-            // The protractor needs its own summary and per-leg rows (#16511).
-            if r.protractor.is_none() {
-                m.insert("count".into(), json!(1));
+            let (l1, a1) = ruler_leg(r.start, r.end);
+            let mut row = |label: &str, count: Option<usize>, length: f64, angle: f64| {
+                let mut m = base_row(s, &d, source, label, &now);
+                if let Some(count) = count {
+                    m.insert("count".into(), json!(count));
+                }
+                m.insert("length".into(), json!(round4(length * factor)));
+                // Protractor rows report six decimal places (#16511). A single line keeps the readout's precision.
+                let angle = if r.protractor.is_some() { (angle * 1_000_000.0).round() / 1_000_000.0 } else { round4(angle) };
+                m.insert("angle".into(), json!(angle));
+                rows.push(m);
+            };
+            if let Some(end) = r.protractor {
+                let (l2, a2) = ruler_leg(r.start, end);
+                // Sum before scaling and rounding. Each leg keeps its signed direction (#16511).
+                row(&label, Some(2), l1 + l2, included_angle_degrees(a1, a2));
+                row(&format!("{label} - Feature 1"), None, l1, a1.to_degrees());
+                row(&format!("{label} - Feature 2"), None, l2, a2.to_degrees());
+            } else {
+                row(&label, Some(1), l1, a1.to_degrees());
             }
-            m.insert("length".into(), info["length"].clone());
-            m.insert("angle".into(), info["angle"].clone());
-            rows.push(m);
         }
         _ => {
             if d.measurement.count_total() == 0 {
@@ -1522,24 +1674,38 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
     if rows.iter().all(Map::is_empty) {
         return Err(EngineError::Other(no_data_points(source)));
     }
-    s.analysis.next_measurement += 1;
-    let mut ids = Vec::new();
+    match source {
+        "ruler" => s.analysis.next_ruler += 1,
+        "count" => s.analysis.next_count += 1,
+        _ => s.analysis.next_measurement += 1,
+    }
+    // The new rows are the appended suffix: a fragmented selection makes many rows, and
+    // matching each against the whole log by id was quadratic.
+    let first_new = s.analysis.log.len();
+    if first_new == 0 {
+        s.analysis.last_number = 0;
+    }
     for m in rows {
         s.analysis.next_row += 1;
-        ids.push(s.analysis.next_row);
-        s.analysis.log.push(LogRow { id: s.analysis.next_row, values: m });
+        s.analysis.last_number += 1;
+        s.analysis.log.push(LogRow { id: s.analysis.next_row, number: s.analysis.last_number, values: m });
     }
-    let new: Vec<&LogRow> = s.analysis.log.iter().filter(|r| ids.contains(&r.id)).collect();
+    let new = &s.analysis.log[first_new..];
     Ok(json!({"source": source, "rows": new}))
 }
 
 fn log_list(s: &mut Session, _p: &Value) -> Result<Value> {
-    Ok(json!({"rows": s.analysis.log, "columns": log_columns(&s.analysis.log)}))
+    Ok(json!({"rows": s.analysis.log, "columns": log_columns(&s.analysis.log, &s.analysis.data_points)}))
 }
 
-/// Columns any row has, in Photoshop's order.
-pub fn log_columns(rows: &[LogRow]) -> Vec<&'static str> {
-    COLUMNS.iter().map(|c| c.0).filter(|k| rows.iter().any(|r| r.values.contains_key(*k))).collect()
+/// The log's columns in Photoshop's order: one per data point enabled in Select Data Points, so a log with one
+/// selection row also has Length and Angle (their cells empty), plus any column a row has a value for (a data point
+/// switched off after recording keeps its column). A log with no rows has no columns.
+pub fn log_columns(rows: &[LogRow], points: &DataPoints) -> Vec<&'static str> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    COLUMNS.iter().map(|c| c.0).filter(|k| points.contains(k) || rows.iter().any(|r| r.values.contains_key(*k))).collect()
 }
 
 fn ids_param(p: &Value) -> Option<Vec<u64>> {
@@ -1584,14 +1750,16 @@ fn csv_field(v: &Value) -> String {
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
 }
 
-/// The log (or the given rows) as CSV with Photoshop's column headers.
-pub fn log_csv(rows: &[LogRow]) -> String {
-    let cols = log_columns(rows);
+/// The log (or the given rows) as CSV with Photoshop's column headers, the columns [`log_columns`] gives.
+pub fn log_csv(rows: &[LogRow], points: &DataPoints) -> String {
+    let cols = log_columns(rows, points);
     let mut out = String::new();
     out.push_str(&cols.iter().map(|k| COLUMNS.iter().find(|c| c.0 == *k).map_or(*k, |c| c.1)).collect::<Vec<_>>().join(","));
     out.push('\n');
     for r in rows {
-        out.push_str(&cols.iter().map(|k| r.values.get(*k).map(csv_field).unwrap_or_default()).collect::<Vec<_>>().join(","));
+        let row = cols.iter().map(|k| r.values.get(*k).map(csv_field).unwrap_or_default()).collect::<Vec<_>>().join(",");
+        // One empty cell alone would be a blank line, which readers skip.
+        out.push_str(if row.is_empty() && !cols.is_empty() { "\"\"" } else { &row });
         out.push('\n');
     }
     out
@@ -1602,7 +1770,7 @@ fn log_export(s: &mut Session, p: &Value) -> Result<Value> {
         Some(ids) => s.analysis.log.iter().filter(|r| ids.contains(&r.id)).cloned().collect(),
         None => s.analysis.log.clone(),
     };
-    let csv = log_csv(&rows);
+    let csv = log_csv(&rows, &s.analysis.data_points);
     match p.get("path").and_then(Value::as_str) {
         Some(path) => {
             crate::file_cmds::write_file(path, csv.as_bytes())?;
@@ -1695,9 +1863,9 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
     let bar_x = margin_x.min(w - px);
     let bar = Rect::new(bar_x.round() as i32, bar_y.round() as i32, (bar_x + px).round() as i32, (bar_y + bar_h).round() as i32);
     let label = format!("{} {}", trim_num(length), sc.units);
-    compound(s, "Place Scale Marker", |s| {
+    compound(s, "Place Measurement Scale Marker", |s| {
         let fmt = doc(s)?.pixel_format();
-        let (bar_id, removed) = s.edit("Place Scale Marker", |doc, active| {
+        let (bar_id, group_id, removed) = s.edit("Place Measurement Scale Marker", |doc, active| {
             // Outermost first: a marker nested in another goes with it, and is reported too.
             let removed: Vec<u64> = if remove_existing {
                 let markers = scale_marker_groups(doc);
@@ -1711,14 +1879,18 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
             } else {
                 Vec::new()
             };
-            let mut l = Layer::raster("Scale Bar", fmt);
+            let mut l = Layer::raster("Marker Graphic", fmt);
             if let Some(surf) = l.surface_mut() {
                 surf.fill_rect(bar, &photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], 1.0]));
             }
             let id = l.id;
-            doc.layers.push(Layer::group(SCALE_MARKER_GROUP, vec![l]));
+            let group = Layer::group(SCALE_MARKER_GROUP, vec![l]);
+            let group_id = group.id;
+            doc.layers.push(group);
             *active = Some(id);
-            Ok((id, removed))
+            // The reference drops the selection when the marker is placed, in the same step (#25873).
+            doc.selection = None;
+            Ok((id, group_id, removed))
         })?;
         let mut text_layer = Value::Null;
         if show_text {
@@ -1735,7 +1907,10 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
             }
             text_layer = s.execute("type.create", tp)?["layer"].clone();
         }
-        let group = doc(s)?.layers.last().map(|l| l.id.0);
+        // The group is the active layer once the marker is placed, with or without the text (the text layer
+        // `type.create` made active is inside it).
+        s.select_layer(group_id)?;
+        let group = Some(group_id.0);
         Ok(
             json!({"group": group, "bar": bar_id.0, "text": text_layer, "barRect": [bar.x0, bar.y0, bar.x1, bar.y1], "pixels": px, "label": label, "removed": removed}),
         )
@@ -1790,7 +1965,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.analysis.recordMeasurements",
             "Record Measurements",
             ["Image", "Analysis"],
-            r##"{"source":"auto|selection|ruler|count"="auto","dateTime":str? (defaults to current UTC time on desktop or an empty string on the web)} → appended Measurement Log rows (selection: summary + one row per feature)"##,
+            r##"{"source":"auto|selection|ruler|count"="auto","dateTime":str? (defaults to current UTC time on desktop or an empty string on the web)} → appended Measurement Log rows (protractor: summary and both legs, selection: summary + one row per feature)"##,
             has_doc,
             record,
             true
@@ -1818,7 +1993,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Scale Marker…",
             ["Image", "Analysis"],
             r##"{"length":logical units=nice ≈ width/5,"font":str?,"fontSize":pt=12,"displayText":bool=true,"textPosition":"top|bottom"="bottom","color":"black|white"="black","existing":"keep|remove"="keep"} (existing: what happens to the scale markers already in the document, kept or removed in the same step; → removed: their group ids)"##,
-            has_doc,
+            has_scale_marker_mode,
             place_scale_marker,
             true
         ),
@@ -1858,7 +2033,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "count.setGroup",
             "Count Group Options",
             [],
-            r##"{"group":index=active,"name":str?,"color":"#rrggbb"|[r,g,b]?,"markerSize":1..10?,"labelSize":8..72?,"visible":bool?,"active":bool?}"##,
+            r##"{"group":index=active,"name":str?,"color":"#rrggbb"|[r,g,b]?,"markerSize":1..10?,"labelSize":8..72?,"visible":bool?,"active":bool?} (in a document without a group, a color or size makes the first one, unless it keeps PSD count data that isn't loaded)"##,
             has_doc,
             count_set_group,
             true
@@ -1895,7 +2070,13 @@ mod analysis_straighten_selection_tests;
 mod data_points_empty_set_tests;
 
 #[cfg(test)]
+mod area_rounding_tests;
+#[cfg(test)]
 mod data_points_one_list_tests;
+#[cfg(test)]
+mod float_median_tests;
+#[cfg(test)]
+mod median_odd_count_tests;
 #[cfg(test)]
 mod record_empty_source_tests;
 #[cfg(test)]
@@ -1906,5 +2087,15 @@ mod scale_history_names_tests;
 mod scale_marker_bar_tests;
 #[cfg(test)]
 mod scale_marker_existing_tests;
+#[cfg(test)]
+mod scale_marker_names_tests;
+#[cfg(test)]
+mod scale_marker_selection_tests;
+
+#[cfg(test)]
+#[path = "analysis_cmds/grayscale_density_tests.rs"]
+mod grayscale_density_tests;
+#[cfg(test)]
+mod scale_marker_modes_tests;
 #[cfg(test)]
 mod tests;

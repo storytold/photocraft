@@ -1,7 +1,7 @@
 //! Type tool: click to add point text, drag to add paragraph text, edit inline with a caret.
 //!
 //! Every edit is an engine `type.*` command carrying the session's `coalesce` key, so a whole
-//! typing session is one "Edit Type" history step and automation sees exactly what the user does.
+//! typing session is one "Edit Type Layer" history step and automation sees exactly what the user does.
 //! Offsets in [`TextEdit`] are character indices (the engine's unit); the layout works in bytes.
 
 use std::sync::{Arc, PoisonError};
@@ -15,21 +15,30 @@ use crate::PhotocraftApp;
 use crate::state::{MaskSelectionMode, TextEdit};
 
 pub(crate) mod character_menu_ui;
+pub(crate) mod chosen_preset;
 mod controls;
 mod defaults;
+mod dynamic_text;
+pub(crate) mod edit_marks;
 pub mod edit_steps;
 mod editing;
 mod fonts;
 mod glyph_alternates;
 mod host;
-mod insertion_style;
+pub(crate) mod hyphenation_dialog;
+pub(crate) mod insertion_style;
+pub(crate) mod justification_dialog;
+mod keyboard_return;
+pub(crate) mod language_options;
 mod layout;
+pub(crate) mod missing_font_alert;
 mod options_bar;
-#[cfg(test)]
-pub(crate) use defaults::apply_defaults;
+pub(crate) use defaults::{apply_defaults, follow_anti_alias, remember_opentype_result};
 pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
+pub(crate) mod paragraph_menu_ui;
 mod pointer;
+mod spell_underline;
 pub mod task_bar;
 mod values;
 mod vertical_cursor;
@@ -39,24 +48,33 @@ pub(crate) use controls::{canvas_controls, mask_tint_of};
 pub(crate) use craft::text::ui::editor::CharToggle;
 #[cfg(test)]
 use defaults::apply;
+pub(crate) use defaults::{apply_to_target, formatting_params, formatting_targets, target, target_text};
 #[cfg(test)]
 use defaults::{default_style_params, default_styles, shown_scale};
+pub(crate) use defaults::{follow_foreground, forget_new_type_color, new_type_color, set_new_type_color};
 pub use defaults::{foreground_changed, open_color_picker};
-pub(crate) use defaults::{formatting_params, target, target_text};
+pub(crate) use editing::commit_before_locking;
+pub(crate) use editing::remember_history_step;
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
-    active_edit, commit_before_reading, commit_before_selecting, end_empty_mask_before, end_find_match, focus_editor, name_edit_history, paste_from_menu,
-    step_bare_caret_size,
+    WindowKeypadEnter, active_edit, clear_editor_keyboard, commit_before_reading, commit_before_selecting, commit_removes_layer, drop_ctrl_shift_deletes,
+    edit_is_elsewhere, end_empty_mask_before, end_find_match, end_undone_mask, focus_editor, keypad_enter_commits, mask_editing, name_edit_history,
+    note_editor_keyboard, note_mask_layer, note_text_edit_open, open_mask, paste_from_menu, run_keeping_caret_style, step_bare_caret_size, tell_edited_layer,
+    typing_mask_rows,
 };
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
+#[cfg(test)]
+pub(crate) use editing::{record_text_edit_open, text_edit_open};
 #[cfg(test)]
 pub(crate) use editing::{step_char_metric, toggle_char_style, toggle_hyphenate};
 pub(crate) use fonts::families_key;
 #[cfg(test)]
 use fonts::preview_text;
+pub(crate) use fonts::{FontSourceState, families_unless_scanning, finish_font_state, font_state, selected_style, styles_unless_scanning};
 pub use fonts::{families, style_label, styles, warm_fonts};
-pub(crate) use fonts::{finish_font_state, font_state, selected_style};
+pub(crate) use glyph_alternates::{selection_in_one_line, show_for_selection};
 pub(crate) use host::LayerHost;
+pub(crate) use keyboard_return::return_keyboard;
 pub use layout::layout;
 pub(crate) use layout::{hit_layer, offset_at, shows_own_layout};
 pub use options_bar::options_bar;
@@ -67,7 +85,9 @@ pub use panel::{character_panel, type_properties};
 #[cfg(test)]
 pub(crate) use pointer::{PathClick, PathSource, path_target};
 pub(crate) use pointer::{TypeSnapshot, TypeState, box_shape, create_layer, create_params, drain, tool};
+pub(crate) use spell_underline::{ignore_all, ignored_words, marked_words};
 pub use task_bar::show as show_task_bar;
+pub(crate) use values::box_size_key;
 pub(crate) use values::doc_unit;
 
 pub const PLACEHOLDER: &str = "Lorem Ipsum";
@@ -86,13 +106,13 @@ fn byte_of(text: &str, ci: usize) -> usize {
     photocraft_text::byte_index(text, ci)
 }
 
-fn hex(c: [f32; 4]) -> String {
-    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]))
-}
-
+/// A new session key. It also remembers which History row is current now, before any command of the session, so an
+/// emptied text can be taken back to exactly that state (`editing::emptied_steps`).
 fn session_key(app: &mut PhotocraftApp) -> String {
-    format!("type-{}", app.ui.alloc_id())
+    let key = format!("type-{}", app.ui.alloc_id());
+    let origin = app.session.active().and_then(|st| st.history.row_id(st.history.past_len()));
+    app.type_edit_origin = origin.map(|row| (key.clone(), row));
+    key
 }
 
 fn active_doc_id(app: &PhotocraftApp) -> Option<u64> {
@@ -118,6 +138,12 @@ fn byte_range(text: &str, a: usize, b: usize) -> (usize, usize) {
 }
 
 #[cfg(test)]
+mod alt_drag_all_type_tools_tests;
+
+#[cfg(test)]
+mod anti_alias_follows_layer_tests;
+
+#[cfg(test)]
 mod baseline_shift_overlay_tests;
 
 #[cfg(test)]
@@ -134,19 +160,57 @@ mod ctrl_period_cancel_tests;
 mod saved_path_tests;
 
 #[cfg(test)]
+mod character_family_style_tests;
+
+#[cfg(test)]
+mod edit_bold_italic_real_style_tests;
+#[cfg(test)]
 mod font_commit_tests;
 #[cfg(test)]
+mod font_field_escape_tests;
+#[cfg(test)]
+mod font_picker_first_style_tests;
+#[cfg(test)]
+mod font_picker_recent_tests;
+#[cfg(test)]
+mod font_picker_stack_tests;
+#[cfg(test)]
 mod font_picker_tests;
+#[cfg(test)]
+mod font_similar_view_tests;
+#[cfg(test)]
+mod hyphenate_checkbox_tests;
 #[cfg(test)]
 mod panels_toggle_tests;
 #[cfg(test)]
 mod paragraph_mixed_alignment_tests;
+#[cfg(test)]
+mod paragraph_panel_caret_scope_tests;
+#[cfg(test)]
+mod paragraph_panel_commit_key_tests;
+#[cfg(test)]
+mod paragraph_panel_field_tooltip_tests;
+#[cfg(test)]
+mod paragraph_panel_list_buttons_tests;
+#[cfg(test)]
+mod paragraph_panel_negative_space_tests;
 
 #[cfg(test)]
 mod hit_nearest_layer_tests;
 
 #[cfg(test)]
+mod layout_cache_tests;
+
+#[cfg(test)]
 mod tab_key_tests;
+
+#[cfg(test)]
+mod keyboard_return_tests;
+#[cfg(test)]
+mod keypad_enter_commit_tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod ctrl_shift_delete_keys_tests;
 
 #[cfg(test)]
 mod tests;
@@ -168,6 +232,8 @@ mod ime_tests;
 mod mask_empty_leak_tests;
 #[cfg(test)]
 mod mask_escape_tests;
+#[cfg(test)]
+mod mask_history_rows_tests;
 
 #[cfg(test)]
 mod unchanged_edit_history_tests;
@@ -217,3 +283,15 @@ pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std
     app.ui.vector_mask_target = false;
     Some((session, anchor, caret))
 }
+
+#[cfg(test)]
+mod mask_active_layer_tests;
+
+#[cfg(test)]
+mod mask_nested_query_tests;
+
+#[cfg(test)]
+mod mask_overlay_colour_tests;
+
+#[cfg(test)]
+mod traditional_points_tests;

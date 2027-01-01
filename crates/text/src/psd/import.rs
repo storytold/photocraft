@@ -1,8 +1,10 @@
 use super::build::engine_antialias;
+use super::line_sets::{self, LineSets};
 use super::{
     Affine, AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Kerning, Orientation, ParagraphRun, ParagraphStyle, Point, TextAlign,
     TextLayer, TextRun, TextShape, TextWarp, TySh, dnum, ed, engine_data, enum_value, guess_from_postscript, parse_tysh,
 };
+use photocraft_doc::text::{DynamicLayout, DynamicPosition, DynamicText};
 
 /// Parses the document's `Txt2` block (Photoshop's text engine data for all type layers).
 pub fn parse_txt2(data: &[u8]) -> Option<E> {
@@ -18,13 +20,15 @@ pub fn parse_txt2(data: &[u8]) -> Option<E> {
 /// kerning modes (EngineData writes Optical and "0" alike as `AutoKerning true`) and the
 /// OpenType settings besides (discretionary) ligatures: stylistic sets, contextual alternates,
 /// swashes and the rest ([`TXT2_FEATURES`]), which Photoshop leaves out of EngineData, and the
-/// glyph alternates single characters are set to ([`txt2_alternate`]). Only when the layer's
+/// glyph alternates single characters are set to ([`txt2_alternate`]), and the hyphenation settings
+/// ([`apply_txt2_hyphenation`]). Tsume, which EngineData has too, counts as it stands here. Only when the layer's
 /// `TextIndex` entry still holds the layer's text (an edit elsewhere leaves `Txt2` stale).
 ///
 /// Observed layout: `Txt2 /1` is the list of text objects; an object's `/0` is its text model
 /// with `/0` the text (`\r` breaks, trailing `\r`), `/6 /0` its style runs, each
 /// `<< /0 << /0 << … /6 <<style>> >> >> /1 utf16-length >>`, and `/9 /0` its glyph alternates,
-/// each `<< /0 <<alternate>> /1 utf16-length >>`; style key `/11` is the auto-kern mode of the
+/// each `<< /0 <<alternate>> /1 utf16-length >>`; `/5 /0` its paragraph runs, whose kinsoku and
+/// mojikumi win over EngineData's ([`line_sets::apply`]); style key `/11` is the auto-kern mode of the
 /// pair after each character: 0 manual, 1 metrics, 2 optical.
 pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     let Some(index) = parse_tysh(tysh).and_then(|t| match t.text.get("TextIndex") {
@@ -39,6 +43,7 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     let numbered = txt2.path(&["1", "1"]).and_then(E::as_array).and_then(|a| a.get(index)).and_then(|o| o.get("0")).and_then(|model| {
         Some((model.get("0").and_then(E::as_str)?, model.path(&["6", "0"]).and_then(E::as_array)?, model.path(&["9", "0"]).and_then(E::as_array)))
     });
+    let paragraphs = txt2.path(&["1", "1"]).and_then(E::as_array).and_then(|a| a.get(index)).and_then(|o| o.path(&["0", "5", "0"])).and_then(E::as_array);
     let legacy = || {
         let model = txt2.path(&["DocumentObjects", "TextObjects"]).and_then(E::as_array).and_then(|a| a.get(index))?.get("Model")?;
         Some((model.get("Text").and_then(E::as_str)?, model.path(&["StyleRun", "RunArray"]).and_then(E::as_array)?))
@@ -65,6 +70,11 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
             Some(2) => style.kerning = Kerning::Optical,
             _ => {}
         }
+        // Tsume counts as it stands here too.
+        let tsume = txt2_style.get(if is_numbered { TXT2_TSUME } else { "Tsume" });
+        if let Some(tsume) = tsume.and_then(E::as_f64).filter(|v| v.is_finite()) {
+            style.tsume = tsume.clamp(0.0, 1.0) as f32;
+        }
         if is_numbered {
             add_txt2_features(style, txt2_style);
         }
@@ -83,7 +93,58 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
         });
     }
     layer.runs = runs;
+    if is_numbered && let Some(paragraphs) = paragraphs {
+        apply_txt2_hyphenation(layer, text, paragraphs);
+        line_sets::apply(txt2, layer, text, paragraphs);
+    }
     layer.sync_summary();
+}
+
+/// Applies the hyphenation limits (`/10` to `/15`) of the `Txt2` paragraph runs `runs` (`/5 /0`,
+/// each `<< /0 << /0 << /0 () /5 <<properties>> >> >> /1 utf16-length >>`, #29151). EngineData
+/// lacks capitalized words (`/15`), and the reference writes "no limit" of hyphens in a row
+/// (`/13` 0) there as 8. A paragraph run they change inside is split there. The Hyphenate switch
+/// (`/9`) is not read: the layer's own type data (`AutoHyphenate`) holds it, and every release
+/// writes the user's choice there on an edit, while the block's `/9` of a file saved by an earlier
+/// release may still be the one it was opened with.
+fn apply_txt2_hyphenation(layer: &mut TextLayer, text: &str, runs: &[E]) {
+    let lens = utf16_to_byte_lengths(text, &runs.iter().map(|r| r.get("1").and_then(E::as_f64).unwrap_or(0.0)).collect::<Vec<_>>());
+    let props = runs.iter().map(|r| r.path(&["0", "0", "5"]));
+    let segs: Vec<(usize, Option<&E>)> = lens.into_iter().zip(props).filter(|s| s.0 > 0).collect();
+    let mut out: Vec<ParagraphRun> = Vec::with_capacity(layer.paragraphs.len());
+    let (mut si, mut seg_end) = (0usize, segs.first().map_or(0, |s| s.0));
+    let mut at = 0usize;
+    for r in std::mem::take(&mut layer.paragraphs) {
+        let (start, end) = (at, at + r.len);
+        loop {
+            while at >= seg_end && si + 1 < segs.len() {
+                si += 1;
+                seg_end = seg_end.saturating_add(segs.get(si).map_or(0, |s| s.0));
+            }
+            let inside = at < seg_end;
+            let piece_end = if inside { end.min(seg_end) } else { end };
+            let mut style = r.style.clone();
+            if let Some(p) = segs.get(si).and_then(|s| s.1).filter(|_| inside) {
+                let count = |key: &str, field: &mut u32| *field = p.get(key).and_then(hyphen_count).unwrap_or(*field);
+                count("10", &mut style.hyphenate_word_size);
+                count("11", &mut style.hyphenate_after_first);
+                count("12", &mut style.hyphenate_before_last);
+                count("13", &mut style.hyphenate_limit);
+                style.hyphenation_zone = p.get("14").and_then(hyphenation_zone).unwrap_or(style.hyphenation_zone);
+                style.hyphenate_capitalized = p.get("15").and_then(E::as_bool).unwrap_or(style.hyphenate_capitalized);
+            }
+            let len = piece_end - at;
+            match out.last_mut().filter(|last| last.style == style) {
+                Some(last) if at > start => last.len += len,
+                _ => out.push(ParagraphRun { len, style }),
+            }
+            at = piece_end;
+            if at >= end {
+                break;
+            }
+        }
+    }
+    layer.paragraphs = out;
 }
 
 /// `runs` split where the `Txt2` runs `segs` of `text` (UTF-16 length, value) change, each piece
@@ -241,11 +302,53 @@ pub fn apply_txt2_frame(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     if inside(origin) || !inside(to_text.apply(origin)) {
         return;
     }
-    {
-        // From the file's own transform: the frame's anchor is exact, so it replaces the
-        // ink-box estimate `legacy_point_origin` made for such point text (#1469), which put
-        // the baseline at the ink's top and the anchor at the ink's left whatever the alignment.
-        layer.transform = t.transform.mul(&to_text);
+    // From the file's own transform: the frame's anchor is exact, so it replaces the
+    // ink-box estimate `legacy_point_origin` made for such point text (#1469), which put
+    // the baseline at the ink's top and the anchor at the ink's left whatever the alignment.
+    let (to_text, shape) = unscaled_frame(&layer.shape, &to_text, matrix.determinant().abs().sqrt()).unwrap_or((to_text, None));
+    layer.transform = t.transform.mul(&to_text);
+    if let Some(shape) = shape {
+        layer.shape = shape;
+    }
+}
+
+/// `to_text` (a `Txt2` frame's placement in the `TySh` text space) without its uniform scale
+/// `scale`, and for box text the box that keeps the extent the scaled frame gave it. The frame's
+/// scale places the frame; it is no scale of the type (#1431, #8314): the reference application
+/// shows and draws the size EngineData holds. Folded into the layer transform, the scale showed
+/// the type 3% small in a frame scaled 0.97, and drew it larger in a frame scaled up, as soon as
+/// an edit redrew it.
+/// The frame's origin still lands where the whole matrix puts it. `None` when there is no scale
+/// to take out (or the shape is not point or box text, which keep the whole matrix).
+fn unscaled_frame(shape: &TextShape, to_text: &Affine, scale: f64) -> Option<(Affine, Option<TextShape>)> {
+    if !scale.is_finite() || scale <= 1e-9 || (scale - 1.0).abs() <= 1e-9 {
+        return None;
+    }
+    let [a, b, c, d, e, f] = to_text.m;
+    // Only a uniform scale (both axes of the linear part as long as `scale`, so no stretch and
+    // no skew) is the frame's placement; any other matrix keeps the whole of it.
+    let uniform = |len: f64| (len - scale).abs() <= 1e-6 * scale;
+    if !uniform(a.hypot(b)) || !uniform(c.hypot(d)) {
+        return None;
+    }
+    let (a, b, c, d) = (a / scale, b / scale, c / scale, d / scale);
+    match *shape {
+        // Point text: the anchor is the layer origin; it stays at the frame's anchor.
+        TextShape::Point => {
+            let o = to_text.apply(Point::new(0.0, 0.0));
+            let m = [a, b, c, d, o.x, o.y];
+            m.iter().all(|v| v.is_finite()).then_some((Affine { m }, None))
+        }
+        // Box text: `BoxBounds` are in the frame's space; scaled into the unscaled frame they keep
+        // the box's text-space corner and size.
+        TextShape::Box { x, y, width, height } => {
+            let s = |v: f32| (f64::from(v) * scale) as f32;
+            let (x, y, width, height) = (s(x), s(y), s(width), s(height));
+            let m = [a, b, c, d, e, f];
+            (m.iter().all(|v| v.is_finite()) && [x, y, width, height].iter().all(|v| v.is_finite()))
+                .then_some((Affine { m }, Some(TextShape::Box { x, y, width, height })))
+        }
+        TextShape::Area { .. } | TextShape::Path { .. } => None,
     }
 }
 
@@ -259,6 +362,9 @@ pub const TXT2_FEATURES: [(&str, &str); 7] = [("20", "calt"), ("23", "frac"), ("
 /// The `Txt2` style key holding the Stylistic Sets as a bit mask: bit n is set n + 1
 /// (`ss01`..`ss20`).
 pub const TXT2_STYLISTIC_SETS: &str = "85";
+
+/// The `Txt2` style key of tsume, a share of 0 to 1 as EngineData's `Tsume`.
+pub(super) const TXT2_TSUME: &str = "36";
 
 /// Sets in `style` the OpenType features a `Txt2` style dictionary turns on ([`TXT2_FEATURES`]
 /// and the Stylistic Sets mask). A feature the style already sets keeps its value. A flag that is
@@ -314,15 +420,23 @@ pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
             // Bend and distortion are percentages in -100..100 (as `type.warpText` clamps them);
             // clamping before the cast keeps a value beyond f32 from becoming inf.
             let pct = |k: &str| dnum(w.get(k)).unwrap_or(0.0).clamp(-100.0, 100.0) as f32;
+            let cylinder = style == photocraft_geom::warp::WarpStyle::Cylinder.psd_name();
             layer.warp = Some(TextWarp {
                 style,
                 value: pct("warpValue"),
                 horizontal_distortion: pct("warpPerspective"),
                 vertical_distortion: pct("warpPerspectiveOther"),
                 horizontal: enum_value(w, "warpRotate").as_deref() != Some("Vrtc"),
+                // A Cylinder's seven values (#28577), no other style's; a damaged list is none.
+                values: match w.get("warpValues").filter(|_| cylinder) {
+                    Some(D::List(l)) if l.len() == 7 => l.iter().map(|v| dnum(Some(v))).collect::<Option<_>>().unwrap_or_default(),
+                    Some(D::UnitFloats { values, .. }) if values.len() == 7 && values.iter().all(|v| v.is_finite()) => values.clone(),
+                    _ => Vec::new(),
+                },
             });
         }
     }
+    layer.dynamic = dynamic_text(&t.text);
     let k = 72.0 / if dpi.is_finite() && dpi > 0.0 { dpi } else { 72.0 };
     if let Some(e) = engine_data(&t.text) {
         // Without an `Ornt` key, the engine data's writing direction says it (2 = vertical).
@@ -330,6 +444,8 @@ pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
             layer.orientation = Orientation::Vertical;
         }
         apply_engine_data(&mut layer, &e, txt.as_deref(), k);
+        // Fractional widths is on unless the file says otherwise (#5608).
+        layer.fractional_widths = e.path(&["EngineDict", "UseFractionalGlyphWidths"]).and_then(E::as_bool) != Some(false);
     } else {
         layer.text = txt.unwrap_or_default().replace('\r', "\n");
     }
@@ -346,6 +462,97 @@ pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
     }
     layer.sync_summary();
     Some(layer)
+}
+
+/// Gives a layer that has no layout the one its saved `TySh` record stores. A `.pcraft` saved
+/// before the layout was kept has no `dynamic` on its type layers, though their record still holds
+/// the keys; rebuilding that record from the layer as it is would turn the layout off. Call it
+/// before rebuilding a record from a layer that was loaded, not when the layout is being turned
+/// off.
+pub fn restore_dynamic_text(layer: &mut TextLayer) {
+    if layer.dynamic.is_none() {
+        layer.dynamic = layer.psd_raw.as_deref().and_then(|raw| dynamic_text(&parse_tysh(raw)?.text));
+    }
+}
+
+/// The prefix of every Dynamic Text key of a type descriptor.
+pub(super) const DYNAMIC_PREFIX: &str = "textDynamic";
+/// `textDynamicConvert`'s value for each layout.
+pub(super) const DYNAMIC_LAYOUTS: [(DynamicLayout, &str); 4] = [
+    (DynamicLayout::Block, "textDynamicToBlockType"),
+    (DynamicLayout::Circle, "textDynamicToCircle"),
+    (DynamicLayout::Arch, "textDynamicToSemiCircleUp"),
+    (DynamicLayout::Bow, "textDynamicToSemiCircleDown"),
+];
+/// The prefix of `textDynamicPathAlignment`'s values.
+const DYNAMIC_ALIGNMENT: &str = "textDynamicPathAlignment";
+/// `textDynamicPathAlignment` and `textDynamicPathAlignTo` for each position.
+pub(super) const DYNAMIC_POSITIONS: [(DynamicPosition, &str, &str); 3] = [
+    (DynamicPosition::Above, "textDynamicPathAlignmentHorizontalOrCenter", "Top"),
+    (DynamicPosition::Centered, "textDynamicPathAlignmentEmboxCenter", "Center"),
+    (DynamicPosition::Below, "textDynamicPathAlignmentCapHeight", "Bottom"),
+];
+
+/// The Dynamic Text layout a type descriptor's `textDynamic*` keys store. `None` for ordinary
+/// type, for Dynamic Text turned off (`textDynamicMagicPath` false), and for keys that are
+/// malformed (a value of another type, an unknown value, a spacing out of range): such a layer
+/// opens as ordinary type, and `build_tysh` keeps its keys as they were read.
+pub(super) fn dynamic_text(text: &Descriptor) -> Option<DynamicText> {
+    let convert = dynamic_enum(text, "textDynamicConvert")??;
+    let layout = DYNAMIC_LAYOUTS.iter().find(|(_, v)| *v == convert)?.0;
+    match text.get("textDynamicMagicPath") {
+        None | Some(D::Boolean(true)) => {}
+        Some(_) => return None,
+    }
+    let d = DynamicText::new(layout);
+    if layout.is_path() {
+        return dynamic_path(text, d);
+    }
+    let word_spacing = dynamic_spacing(text, "textDynamicWordGapV2", d.word_spacing, DynamicText::WORD_SPACING_MIN, DynamicText::WORD_SPACING_MAX)?;
+    // Files with gaps down to -50 % were accepted before; such a gap opens as the smallest one.
+    let line_spacing = dynamic_spacing(text, "textDynamicLineGap", d.line_spacing, -0.5, DynamicText::LINE_SPACING_MAX)?.max(DynamicText::LINE_SPACING_MIN);
+    Some(DynamicText { word_spacing, line_spacing, ..d })
+}
+
+/// `d` (Circle, Arch or Bow) with the position and direction the path keys store; a missing key
+/// keeps `d`'s value. `None` when a key is malformed.
+fn dynamic_path(text: &Descriptor, d: DynamicText) -> Option<DynamicText> {
+    let position = match (dynamic_enum(text, "textDynamicPathAlignment")?, dynamic_enum(text, "textDynamicPathAlignTo")?) {
+        (None, None) => d.position,
+        (Some(alignment), Some(to)) => {
+            // Read the alignment with or without its prefix; it is written with it.
+            DYNAMIC_POSITIONS.iter().find(|(_, a, t)| (*a == alignment || a.strip_prefix(DYNAMIC_ALIGNMENT) == Some(alignment.as_str())) && *t == to)?.0
+        }
+        _ => return None,
+    };
+    let reverse = match dynamic_enum(text, "textDynamicPathDirection")?.as_deref() {
+        None | Some("Clockwise") => false,
+        Some("CounterClockwise") => true,
+        Some(_) => return None,
+    };
+    // The offsets are not part of the model (what they do is not known); a layer whose layout is
+    // unchanged keeps them as read. Only their type is checked.
+    let offsets_ok = ["textDynamicPathStartOffset", "textDynamicPathEndOffset"].iter().all(|k| text.get(k).is_none() || dnum(text.get(k)).is_some());
+    offsets_ok.then_some(DynamicText { position, reverse, ..d })
+}
+
+/// A Dynamic Text spacing: `default` when `key` is missing, `None` when it is not a number in
+/// `min..=max`.
+fn dynamic_spacing(text: &Descriptor, key: &str, default: f32, min: f32, max: f32) -> Option<f32> {
+    match text.get(key) {
+        None => Some(default),
+        v => dnum(v).filter(|g| (f64::from(min)..=f64::from(max)).contains(g)).map(|g| g as f32),
+    }
+}
+
+/// `Some(None)` when `key` is missing, `Some(Some(value))` for an enumerated value, `None` for a
+/// value of another type.
+fn dynamic_enum(text: &Descriptor, key: &str) -> Option<Option<String>> {
+    match text.get(key) {
+        None => Some(None),
+        Some(D::Enumerated { value, .. }) => Some(Some(String::from_utf8_lossy(value.as_bytes()).into_owned())),
+        Some(_) => None,
+    }
 }
 
 /// Refines a legacy point-text estimate after imported fonts and styles have been resolved.
@@ -530,11 +737,12 @@ fn apply_engine_data(layer: &mut TextLayer, e: &E, txt: Option<&str>, k: f32) {
             (base, char_default)
         })
         .collect();
+    let sets = LineSets::read(res);
     layer.paragraphs = psheets
         .iter()
         .zip(&para_bases)
         .zip(plens)
-        .map(|((sheet, (base, _)), len)| ParagraphRun { len, style: para_style(base, sheet.get("Properties").unwrap_or(&empty), k) })
+        .map(|((sheet, (base, _)), len)| ParagraphRun { len, style: para_style(base, sheet.get("Properties").unwrap_or(&empty), &sets, k) })
         .collect();
 
     // Character runs.
@@ -625,6 +833,7 @@ pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f32) -
         s.leading_pt = Some(v);
     }
     s.tracking = numk("Tracking", 1.0).unwrap_or(0.0);
+    s.tsume = numk("Tsume", 1.0).unwrap_or(0.0).clamp(0.0, 1.0);
     s.baseline_shift_pt = numk("BaselineShift", k).unwrap_or(0.0);
     s.horizontal_scale = numk("HorizontalScale", 1.0).unwrap_or(1.0);
     s.vertical_scale = numk("VerticalScale", 1.0).unwrap_or(1.0);
@@ -670,10 +879,24 @@ pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f32) -
     s
 }
 
-pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
+/// A hyphenation limit read from a file: a whole number from 0, held below the point where a sum
+/// with it could overflow.
+fn hyphen_count(v: &E) -> Option<u32> {
+    v.as_i64().and_then(|n| u32::try_from(n).ok()).map(|n| n.min(1000))
+}
+
+/// A hyphenation zone read from a file.
+fn hyphenation_zone(v: &E) -> Option<f32> {
+    v.as_f64().map(|z| z as f32).filter(|z| z.is_finite() && *z >= 0.0)
+}
+
+pub(crate) fn para_style(base: &[Option<&E>], d: &E, sets: &LineSets, k: f32) -> ParagraphStyle {
+    let (kinsoku, mojikumi) = sets.of(|key| lookup(d, base, key));
     let num = |key: &str| lookup(d, base, key).and_then(E::as_f64);
     let numk = |key: &str, k: f32| num(key).map(|v| v as f32 * k).filter(|v| v.is_finite());
-    ParagraphStyle {
+    let count = |key: &str| lookup(d, base, key).and_then(hyphen_count);
+    let default = ParagraphStyle::default();
+    let mut style = ParagraphStyle {
         align: match num("Justification").map(|v| v as i64) {
             Some(1) => TextAlign::Right,
             Some(2) => TextAlign::Center,
@@ -690,8 +913,19 @@ pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
         space_after_pt: numk("SpaceAfter", k).unwrap_or(0.0),
         auto_leading: numk("AutoLeading", 1.0).unwrap_or(1.2),
         hyphenate: lookup(d, base, "AutoHyphenate").and_then(E::as_bool).unwrap_or(false),
-        ..Default::default()
-    }
+        hanging_punctuation: lookup(d, base, "Hanging").and_then(E::as_bool).unwrap_or(false),
+        hyphenate_word_size: count("HyphenatedWordSize").unwrap_or(default.hyphenate_word_size),
+        hyphenate_after_first: count("PreHyphen").unwrap_or(default.hyphenate_after_first),
+        hyphenate_before_last: count("PostHyphen").unwrap_or(default.hyphenate_before_last),
+        hyphenate_limit: count("ConsecutiveHyphens").unwrap_or(default.hyphenate_limit),
+        // Not scaled with the resolution, unlike the lengths above.
+        hyphenation_zone: lookup(d, base, "Zone").and_then(hyphenation_zone).unwrap_or(default.hyphenation_zone),
+        kinsoku,
+        mojikumi,
+        ..default
+    };
+    super::spacing::read_engine(&mut style, |key| lookup(d, base, key));
+    style
 }
 
 // ---------- writing ----------

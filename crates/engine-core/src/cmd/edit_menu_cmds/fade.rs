@@ -1,6 +1,8 @@
+use photocraft_color::{ColorMode, SampleType};
+
 use super::{
-    BlendMode, Document, EngineError, FadeSource, FadeTarget, Rect, Result, Session, Surface, Value, bad, f32_or, from_rgba_into, json, parse_blend, str_or,
-    surface_of, surface_of_mut, to_rgba,
+    BlendMode, Document, EngineError, FadeSource, FadeTarget, Layer, LayerContent, Rect, Result, Session, Surface, Value, bad, f32_or, from_rgba_into, json,
+    parse_blend, str_or, surface_of, surface_of_mut, to_rgba,
 };
 
 // ------------------------------------------------------------------ Fade
@@ -18,6 +20,13 @@ pub(super) fn can_fade(s: &Session) -> std::result::Result<(), String> {
     if f.doc != st.doc.id || !available || before_state(st, f).is_none() {
         return Err("Fade is only available right after a filter, adjustment or painting step".into());
     }
+    // A filter on a Smart Object became a Smart Filter: its own opacity and blend mode do what Fade would, so Fade is
+    // not offered there (#28764).
+    if let FadeTarget::Pixels(layer) = f.target
+        && st.doc.layer(layer).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Smart(_)))
+    {
+        return Err("Fade is not available after a Smart Filter: use the filter's Blending Options in the Layers panel".into());
+    }
     if surface_of(&st.doc, f.target).is_none() {
         return Err(match f.target {
             FadeTarget::Pixels(_) | FadeTarget::Mask(_) => "the faded layer no longer exists".into(),
@@ -29,13 +38,27 @@ pub(super) fn can_fade(s: &Session) -> std::result::Result<(), String> {
 
 /// The state before the faded step, which Fade blends back towards, while the history holds it.
 pub(super) fn before_state(st: &crate::DocState, f: &FadeSource) -> Option<std::sync::Arc<Document>> {
-    let i = st.history.row_of(f.before?)?;
+    // No past row was left to name the state before the step (History States = 1): the document kept from its record.
+    let Some(before) = f.before else { return f.before_doc.clone() };
+    let i = st.history.row_of(before)?;
     if i < st.history.past_len() { st.history.state(i) } else { None }
+}
+
+/// The modes in which Fade's opacity acts as a layer's Fill does in them, not as a mix of the
+/// 100 % result with the base: Color Burn, Color Dodge, Vivid Light, Hard Mix and Difference
+/// (#13807, measured on an 8-bit RGB layer). Linear Burn, Linear Dodge and Linear Light, the
+/// rest of [`photocraft_compose::psblend::fill_is_special`], measured the same either way and
+/// keep the mix.
+fn fades_as_fill(mode: BlendMode) -> bool {
+    matches!(mode, BlendMode::ColorBurn | BlendMode::ColorDodge | BlendMode::VividLight | BlendMode::HardMix | BlendMode::Difference)
 }
 
 /// Blend `after` back towards `before` over `area`: `before + opacity × (B(before, after) − before)`
 /// with blend mode `mode` (premultiplied, so alpha changes fade too). Dissolve instead takes, per
-/// pixel, `after` or `before` whole, with `opacity` as the odds of `after`.
+/// pixel, `after` or `before` whole, with `opacity` as the odds of `after`. Below 100 % in an
+/// 8-bit RGB surface, the [`fades_as_fill`] modes blend `after` over `before` as a layer at that
+/// Fill ([`photocraft_compose::psblend::composite_fill`]): the alpha is the mix's, and a pixel
+/// transparent before or after the step comes out as the mix leaves it.
 pub fn fade_surface(before: &Surface, after: &mut Surface, area: Rect, mode: BlendMode, opacity: f32) -> Result<()> {
     fade_surface_in(before, after, area, mode, opacity, None)
 }
@@ -84,6 +107,8 @@ pub fn fade_surface_in(before: &Surface, after: &mut Surface, area: Rect, mode: 
         }
         out[m - 1] = ao;
     };
+    // 16- and 32-bit, Grayscale, Lab and CMYK weren't measured (#13807) and keep the mix.
+    let as_fill = k < 1.0 && fades_as_fill(mode) && fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8;
     let mut tmp = crate::allocation::filled(n, 0.0f32, "fading pixels")?;
     let plain = mode == BlendMode::Normal || n == 1;
     // The selection over `area` (its first channel is the coverage); only a blend mode reads it.
@@ -106,9 +131,13 @@ pub fn fade_surface_in(before: &Surface, after: &mut Surface, area: Rect, mode: 
             }
             let rb = to_rgba(&fmt, pb);
             let ra = to_rgba(&fmt, pa);
-            let blended = photocraft_color::blend::composite(mode, rb, ra, 1.0);
             let mut o = [0.0f32; 4];
-            lerp_premul(&rb, &blended, &mut o, true, k * s);
+            if as_fill {
+                o = photocraft_compose::psblend::composite_fill(mode, rb, ra, 1.0, k * s, 1.0);
+            } else {
+                let blended = photocraft_color::blend::composite(mode, rb, ra, 1.0);
+                lerp_premul(&rb, &blended, &mut o, true, k * s);
+            }
             let mut enc = [0.0f32; 8];
             from_rgba_into(&fmt, o, &mut enc);
             pa.copy_from_slice(&enc[..n]);
@@ -127,7 +156,8 @@ struct FadeJob {
     area: Rect,
     mode: BlendMode,
     opacity: f32,
-    /// The document's selection, which is the step's: changing the selection disables Fade.
+    /// The document's selection, which is the step's: changing the selection disables Fade. `None`
+    /// for a step that ignored the selection ([`FadeSource::ignored_selection`]).
     selection: Option<Surface>,
 }
 
@@ -145,6 +175,27 @@ fn fade_base(s: &Session) -> Option<std::sync::Arc<Document>> {
     st.history.recorded_before().or_else(|| st.history.state(st.history.past_len().checked_sub(1)?))
 }
 
+/// The pixels of the faded target in the state before the step. A type layer that the step rasterized (Last Filter's one
+/// step, #30213) has none of its own there: they are what rasterizing makes of it, its rendering in the document's pixel
+/// format, which is drawn afresh when the layer has no cached one.
+fn before_surface(prev: &Document, target: FadeTarget) -> Option<Surface> {
+    if let FadeTarget::Pixels(id) = target
+        && let Some(Layer { content: LayerContent::Text(text), .. }) = prev.layer(id)
+    {
+        let format = prev.pixel_format();
+        let surface = match &text.cache {
+            Some(cache) => cache.clone(),
+            None => {
+                let mut text = text.clone();
+                crate::type_cmds::refresh_at(prev.resolution_dpi, format, &mut text);
+                text.cache.take()?
+            }
+        };
+        return Some(if surface.format() == format { surface } else { surface.convert(format) });
+    }
+    surface_of(prev, target).cloned()
+}
+
 fn fade_job(s: &Session, p: &Value) -> Result<FadeJob> {
     let cmd = "edit.fade";
     let src = s.edit_state.fade.clone().ok_or_else(|| bad(cmd, "nothing to fade"))?;
@@ -152,7 +203,7 @@ fn fade_job(s: &Session, p: &Value) -> Result<FadeJob> {
     let mode = parse_blend(str_or(p, "mode", "normal")).ok_or_else(|| bad(cmd, "unknown blend mode"))?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let prev = before_state(st, &src).ok_or_else(|| bad(cmd, "no previous state"))?;
-    let before = surface_of(&prev, src.target).cloned().ok_or_else(|| EngineError::Other("the layer or channel did not exist before this step".into()))?;
+    let before = before_surface(&prev, src.target).ok_or_else(|| EngineError::Other("the layer or channel did not exist before this step".into()))?;
     let base = fade_base(s).ok_or(EngineError::NoDocument)?;
     let now = surface_of(&base, src.target).ok_or_else(|| EngineError::Other("the faded layer or channel no longer exists".into()))?;
     if now.format() != before.format() {
@@ -161,7 +212,9 @@ fn fade_job(s: &Session, p: &Value) -> Result<FadeJob> {
     // A uniform mask can change every pixel without storing a single tile. In that case
     // the content bounds are empty, but Fade must still blend across the canvas.
     let area = if before.default_pixel() != now.default_pixel() { st.doc.bounds() } else { before.content_bounds().union(&now.content_bounds()) };
-    Ok(FadeJob { target: src.target, label: src.label, before, area, mode, opacity, selection: st.doc.selection.clone() })
+    // A step that changed the whole layer whatever was selected has no selection to weigh by.
+    let selection = if src.ignored_selection { None } else { st.doc.selection.clone() };
+    Ok(FadeJob { target: src.target, label: src.label, before, area, mode, opacity, selection })
 }
 
 fn apply_fade(doc: &mut Document, j: &FadeJob) -> Result<()> {
@@ -226,3 +279,7 @@ pub fn fade_preview(s: &Session, p: &Value) -> Result<FadePreview> {
 #[cfg(test)]
 #[path = "fade_dissolve_tests.rs"]
 mod dissolve_tests;
+
+#[cfg(test)]
+#[path = "fade_special_modes_tests.rs"]
+mod special_modes_tests;

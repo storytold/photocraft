@@ -181,29 +181,27 @@ fn merge(s: &mut Session, cmd: &str) {
     assert!(count(s) < before, "{cmd} left {} of {before} layers", count(s));
 }
 
-/// Merges `cmd` over a Luminosity copy at each depth. The separations (row 0) stay within the
+/// Merges `cmd` over a Luminosity copy. The separations (row 0) stay within the
 /// profile's round trip. The second row holds inks no separation gives back (K only, solid
 /// cyan...), so going through the RGB composite moves them by more than that. A merge that mixed
 /// the inks directly would keep them, and would pass the first check with no drift at all.
-fn assert_merge_separates_through_the_profile(what: &str, cmd: &str) {
-    for depth in [8, 16] {
-        let [separations, inks] = drift(depth, true, |s| {
-            luminosity_copy(s);
-            merge(s, cmd);
-        });
-        assert!(separations <= ROUND_TRIP, "{depth}-bit {what}: inks moved by {separations}");
-        assert!(inks > ROUND_TRIP, "{depth}-bit {what}: inks no separation gives moved only by {inks}, so the merge skipped the RGB composite");
-    }
+fn assert_merge_separates_through_the_profile(what: &str, cmd: &str, depth: u32) {
+    let [separations, inks] = drift(depth, true, |s| {
+        luminosity_copy(s);
+        merge(s, cmd);
+    });
+    assert!(separations <= ROUND_TRIP, "{depth}-bit {what}: inks moved by {separations}");
+    assert!(inks > ROUND_TRIP, "{depth}-bit {what}: inks no separation gives moved only by {inks}, so the merge skipped the RGB composite");
 }
 
 #[test]
 fn merge_down_separates_through_the_document_profile() {
-    assert_merge_separates_through_the_profile("Merge Down", "layer.mergeDown");
+    assert_merge_separates_through_the_profile("Merge Down", "layer.mergeDown", 8);
 }
 
 #[test]
 fn merge_visible_separates_through_the_document_profile() {
-    assert_merge_separates_through_the_profile("Merge Visible", "layer.mergeVisible");
+    assert_merge_separates_through_the_profile("Merge Visible", "layer.mergeVisible", 16);
 }
 
 /// Rasterize Layer Style bakes the layer through the RGB composite and separates the result

@@ -16,6 +16,7 @@ fn fixture(depth: SampleType, position: StrokePosition) -> Document {
         position,
         paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)),
         overprint: false,
+        fill: Default::default(),
     }));
     doc.layers.push(layer);
     doc

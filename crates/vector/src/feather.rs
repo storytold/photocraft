@@ -30,8 +30,13 @@ const MAX_FEATHER_SIGMA: f32 = 1000.0;
 /// `r` grown by a feather of Gaussian `sigma`: how far the blur carries a mask's edge (three
 /// sigmas and two pixels, beyond which it is constant to well under a level).
 pub fn grow(r: Rect, sigma: f32) -> Rect {
-    let m = (sigma * 3.0).ceil() as i32 + 2;
+    let m = grow_margin(sigma);
     if r.is_empty() { r } else { Rect::new(r.x0.saturating_sub(m), r.y0.saturating_sub(m), r.x1.saturating_add(m), r.y1.saturating_add(m)) }
+}
+
+/// The margin [`grow`] adds on each side for a feather of Gaussian `sigma`.
+pub fn grow_margin(sigma: f32) -> i32 {
+    (sigma * 3.0).ceil() as i32 + 2
 }
 
 /// Where a feathered path mask can differ from its value far outside the path: the path's control
@@ -168,7 +173,7 @@ fn blur_padded_line(line: &mut [f32], padded: &mut [f32], scratch: &mut [f32], p
 
 /// How many workers blur `lines` lines of `len` samples.
 fn row_workers(lines: usize, len: usize) -> usize {
-    if cfg!(target_arch = "wasm32") || lines.saturating_mul(len) < 1 << 16 {
+    if !photocraft_raster::serial::parallel_allowed() || lines.saturating_mul(len) < 1 << 16 {
         1
     } else {
         std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16).min(lines.max(1))
@@ -294,6 +299,12 @@ fn gaussian_sequential(v: &mut [f32], w: usize, h: usize, pass: BoxPass, halo: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #25961: a caller that asks for its own thread gets one blur worker, whatever the size.
+    #[test]
+    fn a_serial_caller_gets_one_worker() {
+        assert_eq!(photocraft_raster::serial::on_this_thread(|| row_workers(4096, 4096)), 1);
+    }
 
     /// Three passes have the variance sigma² exactly, for whole and fractional sigmas alike (whole
     /// boxes rounded a 6 px feather to 6.48 and a 3 px one to 3.46).

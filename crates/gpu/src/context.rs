@@ -118,8 +118,36 @@ impl AbandonedInit {
     }
 }
 
+/// Initialization threads that timed-out requests left running, for
+/// [`NativeContext::wait_for_abandoned_requests`]. Finished entries are pruned as new ones arrive.
+static ABANDONED: Mutex<Vec<AbandonedInit>> = Mutex::new(Vec::new());
+
+/// Track `init` in `registry` until it finishes.
+fn track_abandoned(registry: &Mutex<Vec<AbandonedInit>>, init: &AbandonedInit) {
+    let mut list = registry.lock().unwrap_or_else(PoisonError::into_inner);
+    list.retain(|tracked| !tracked.is_finished());
+    list.push(init.clone());
+}
+
+/// Wait up to `limit` for every thread in `registry`, then prune the finished ones. Returns whether
+/// no tracked thread is still running. The lock is not held while waiting, so a timed-out request
+/// can still be tracked meanwhile; such a thread is not in the snapshot, so the registry is checked
+/// again after the prune.
+fn wait_all(registry: &Mutex<Vec<AbandonedInit>>, limit: Duration) -> bool {
+    let start = Instant::now();
+    let threads: Vec<AbandonedInit> = registry.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let mut all_finished = true;
+    for init in &threads {
+        all_finished &= init.wait_from(start, limit);
+    }
+    let mut list = registry.lock().unwrap_or_else(PoisonError::into_inner);
+    list.retain(|tracked| !tracked.is_finished());
+    all_finished && list.is_empty()
+}
+
 /// Run `work` on its own thread and wait up to `timeout` for its result. When the wait times out,
 /// the error comes back with an [`AbandonedInit`] for the thread, which drops the late result itself.
+/// The thread is also tracked process-wide until it finishes.
 fn run_with_timeout<T: Send + 'static>(
     name: &str,
     timeout: Duration,
@@ -141,7 +169,8 @@ fn run_with_timeout<T: Send + 'static>(
     match rx.recv_timeout(timeout) {
         Ok(res) => (res, None),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            let err = GpuContextError::NoAdapter(format!("timed out after {timeout:?} requesting GPU adapter/device"));
+            track_abandoned(&ABANDONED, &init);
+            let err = GpuContextError::TimedOut { timeout, pending: init.clone() };
             (Err(err), Some(init))
         }
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => (Err(GpuContextError::NoAdapter("GPU initialization thread disconnected".into())), None),
@@ -159,6 +188,11 @@ pub enum GpuContextError {
     Compositor(String),
     #[error("GPU device was lost: {0}")]
     DeviceLost(String),
+    /// Initialization did not finish within [`NativeContextOptions::timeout`]. Its thread is still
+    /// running inside wgpu and the driver. `pending` waits for it, and the process-wide
+    /// [`NativeContext::wait_for_abandoned_requests`] waits for every such thread.
+    #[error("no suitable GPU adapter found: timed out after {timeout:?} requesting GPU adapter/device")]
+    TimedOut { timeout: Duration, pending: AbandonedInit },
 }
 
 impl From<Unsupported> for GpuContextError {
@@ -185,6 +219,9 @@ pub struct NativeContextOptions {
     /// in standard Rust and continues until wgpu completes or fails. [`NativeContext::request_tracked`]
     /// returns an [`AbandonedInit`] for such a thread. Callers should avoid repeatedly requesting
     /// initialization in tight loops when timeouts occur to prevent thread and resource leaks.
+    /// Before the process exits after a timeout, wait for the thread: [`AbandonedInit::wait`] on
+    /// the one in [`GpuContextError::TimedOut`], or [`NativeContext::wait_for_abandoned_requests`]
+    /// for every such thread, including those [`NativeContext::request`] gave up on.
     pub timeout: Option<Duration>,
 }
 
@@ -286,6 +323,17 @@ impl NativeContext {
         }
     }
 
+    /// Wait up to `limit` for every initialization thread that a timed-out request left running,
+    /// including requests whose [`AbandonedInit`] nobody kept. Returns whether none is still running.
+    ///
+    /// A process that exits while such a thread is inside the driver can crash: software drivers
+    /// such as Lavapipe tear their state down under it (a SIGSEGV after every test already passed).
+    /// Call this before exiting after a timed-out request. Returns `false` when one is still running
+    /// at `limit`; the process then either waits longer or exits, accepting that risk.
+    pub fn wait_for_abandoned_requests(limit: Duration) -> bool {
+        wait_all(&ABANDONED, limit)
+    }
+
     /// Build a new [`Compositor`] wired to this context's device and health flag.
     pub fn create_compositor(&self) -> Result<Compositor, GpuContextError> {
         if !self.is_healthy() {
@@ -383,7 +431,7 @@ mod tests {
             let _ = released.recv();
             Ok(late)
         });
-        assert!(matches!(res, Err(GpuContextError::NoAdapter(ref msg)) if msg.contains("timed out")), "{:?}", res.err());
+        assert!(matches!(res, Err(GpuContextError::TimedOut { ref pending, .. }) if !pending.is_finished()), "{:?}", res.err());
         let abandoned = abandoned.expect("a timed-out request returns its thread");
         assert!(!abandoned.is_finished());
         assert!(!abandoned.wait(Duration::ZERO));
@@ -426,5 +474,71 @@ mod tests {
         let (res, abandoned) = run_with_timeout("pc_gpu_init_test", Duration::MAX, || Ok(7));
         assert_eq!(res.ok(), Some(7));
         assert!(abandoned.is_none());
+    }
+
+    #[test]
+    fn a_registry_waits_for_each_running_thread_and_prunes_finished_ones() {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let init = AbandonedInit::spawn(move |_| {
+            let _ = held.recv();
+        })
+        .unwrap();
+        let registry = Mutex::new(Vec::new());
+        track_abandoned(&registry, &init);
+
+        assert!(!wait_all(&registry, Duration::from_millis(20)), "a running thread is still running at the limit");
+        assert_eq!(registry.lock().unwrap().len(), 1, "a running thread stays tracked");
+
+        release.send(()).unwrap();
+        assert!(wait_all(&registry, Duration::from_secs(60)));
+        assert!(registry.lock().unwrap().is_empty(), "a finished thread is pruned");
+    }
+
+    #[test]
+    fn a_thread_tracked_during_a_registry_wait_keeps_the_wait_false() {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (started_tx, started) = std::sync::mpsc::channel::<()>();
+        let first = AbandonedInit::spawn(move |waiting| {
+            // Runs once the waiter has started waiting for it, so the waiter's snapshot holds only `first`.
+            let _ = waiting.recv();
+            let _ = started_tx.send(());
+            let _ = released.recv();
+        })
+        .unwrap();
+        let registry = Mutex::new(Vec::new());
+        track_abandoned(&registry, &first);
+
+        let (hold_tx, hold) = std::sync::mpsc::channel::<()>();
+        let late = AbandonedInit::spawn(move |_| {
+            let _ = hold.recv();
+        })
+        .unwrap();
+
+        std::thread::scope(|s| {
+            let waiter = s.spawn(|| wait_all(&registry, Duration::from_secs(60)));
+            started.recv().unwrap();
+            // Tracked after the snapshot, and still running when `first` finishes.
+            track_abandoned(&registry, &late);
+            release.send(()).unwrap();
+            assert!(!waiter.join().unwrap(), "a thread tracked during the wait is still running, so the wait is not complete");
+        });
+        assert_eq!(registry.lock().unwrap().len(), 1, "the still-running thread stays tracked");
+
+        hold_tx.send(()).unwrap();
+        assert!(late.wait(Duration::MAX));
+    }
+
+    #[test]
+    fn a_timed_out_request_is_waited_for_process_wide() {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (res, _) = run_with_timeout("pc_gpu_init_test", Duration::ZERO, move || {
+            let _ = released.recv();
+            Ok(())
+        });
+        assert!(matches!(res, Err(GpuContextError::TimedOut { .. })), "{:?}", res.err());
+        assert!(!NativeContext::wait_for_abandoned_requests(Duration::from_millis(20)), "the timed-out request is still running");
+
+        release.send(()).unwrap();
+        assert!(NativeContext::wait_for_abandoned_requests(Duration::from_secs(60)), "the process-wide wait never saw the request finish");
     }
 }

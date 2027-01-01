@@ -74,6 +74,7 @@ fn a_value_past_a_range_takes_the_closest_end_with_one_alert() {
     for (units, label, key, typed, kept, message) in cases {
         let (mut h, id) = opened();
         set(&mut h, id, "units", json!(units));
+        set(&mut h, id, "resolution.unit", json!("in"));
         type_in(&mut h, label, typed);
         let what = format!("{label} {typed} ({units})");
         assert_eq!(shown(&h), std::slice::from_ref(&message), "{what}");
@@ -113,6 +114,7 @@ fn values_inside_the_ranges_are_taken_as_typed_without_an_alert() {
     ] {
         let (mut h, id) = opened();
         set(&mut h, id, "units", json!(units));
+        set(&mut h, id, "resolution.unit", json!("in"));
         type_in(&mut h, label, typed);
         assert!(messages(&h).is_empty(), "{label} {typed} ({units}): {:?}", messages(&h));
         assert!(approx(&field(&h, id, key), want), "{label} {typed} ({units}): {}", field(&h, id, key));

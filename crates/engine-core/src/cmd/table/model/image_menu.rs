@@ -9,7 +9,12 @@ fn turn(s: &mut Session, label: &str, t: crate::canvas_geom::Turn) -> Result<Val
         let half = photocraft_geom::Affine::translate(0.5, 0.5);
         s.set_canvas_map(a, half.then(&a).then(&photocraft_geom::Affine::translate(-0.5, -0.5)));
     }
-    s.edit(label, |doc, _| crate::canvas_geom::keeping_count_points(doc, |doc| crate::canvas_geom::turn_canvas(doc, t)))?;
+    s.set_canvas_step(crate::before_image_cmds::CanvasStep::Turn(t));
+    s.edit(label, |doc, _| {
+        doc.selection = None;
+        crate::canvas_geom::keeping_count_points(doc, |doc| crate::canvas_geom::turn_canvas(doc, t))?;
+        Ok(())
+    })?;
     Ok(Value::Null)
 }
 
@@ -33,3 +38,7 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
     ]
 }
+
+#[cfg(test)]
+#[path = "../../image_rotation_selection_tests.rs"]
+mod image_rotation_selection_tests;

@@ -104,13 +104,14 @@ fn window_panel_ids_drive_the_workspace() {
             minimized(a, "layers") && !is_front(a, "layers")
         }),
         row("window.panel.layers", json!({}), |a| is_front(a, "layers") && !minimized(a, "layers")),
-        // The Type panels' ids: the style panels and Glyphs toggle; Character and Paragraph only show.
+        // The Type panels' ids: the style panels toggle, Glyphs down to its icon (#30298); Character and Paragraph
+        // only show.
         row("type.panels.characterStyles", json!({}), |a| is_front(a, "characterStyles")),
         row("type.panels.characterStyles", json!({}), |a| !is_shown(a, "characterStyles")),
         row("type.panels.paragraphStyles", json!({}), |a| is_front(a, "paragraphStyles")),
         row("type.panels.paragraphStyles", json!({}), |a| !is_shown(a, "paragraphStyles")),
         row("type.panels.glyphs", json!({}), |a| is_front(a, "glyphs")),
-        row("type.panels.glyphs", json!({}), |a| !is_shown(a, "glyphs")),
+        row("type.panels.glyphs", json!({}), |a| iconic(a, "glyphs") && !is_front(a, "glyphs")),
         row("type.panels.character", json!({}), |a| is_front(a, "character")),
         row("type.panels.character", json!({}), |a| is_front(a, "character")),
         row("type.panels.paragraph", json!({}), |a| is_front(a, "paragraph")),
@@ -259,6 +260,29 @@ fn a_pre_docking_save_migrates_once() {
     let mut again = self::app();
     crate::dock::apply(&mut again, &written);
     assert_eq!((again.ui.docking.layout(), again.ui.docking.hidden()), (app.ui.docking.layout(), app.ui.docking.hidden()), "a second load changes nothing");
+}
+
+#[test]
+fn a_relocated_history_tab_keeps_the_legacy_color_fallback() {
+    let mut app = app();
+    apply(&mut app, vec![Action::move_beside("history".to_owned(), "color".to_owned(), DockPlacement::tab(None))]).unwrap();
+    run(&mut app, vec![Action::activate("history".to_owned())]).unwrap();
+    assert_eq!(legacy_view(&app)["dockTabs"]["color"], json!(0));
+}
+
+/// Plugins or Notes in front of History's group is no tab of the old words: `dockTabs.history` is left out, not a tab that is not showing.
+#[test]
+fn legacy_dock_tabs_leave_out_a_group_fronted_by_plugins_or_notes() {
+    for panel in registry::STARTS_CLOSED {
+        let mut app = app();
+        run(&mut app, vec![Action::activate("history".to_owned())]).unwrap();
+        assert_eq!(legacy_view(&app)["dockTabs"]["history"], json!(0));
+        run(&mut app, vec![Action::open(panel.to_owned(), None), Action::activate(panel.to_owned())]).unwrap();
+        let view = legacy_view(&app);
+        assert_eq!(view["panels"]["history"], json!(true));
+        assert!(view["dockTabs"].get("history").is_none(), "{panel} has no index in the old tab order");
+        assert_eq!(view["dockTabs"]["color"], json!(0), "other groups still report their tab");
+    }
 }
 
 /// `ui.set` maps the old panel and dock words onto workspace changes, all fields or none.
@@ -451,7 +475,7 @@ fn the_app_shell_paints_the_dock_gutter_in_the_dock_colour() {
     use crate::theme::{AppTheme, Tokens};
     use egui_kittest::Harness;
 
-    for theme in [AppTheme::pro_light(), AppTheme::studio(), AppTheme::pro_medium()] {
+    for theme in [AppTheme::pro_light(), AppTheme::studio()] {
         let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());

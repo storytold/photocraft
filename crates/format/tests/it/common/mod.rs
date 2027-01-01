@@ -76,6 +76,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
     paint.psd_blocks.push((*b"vmsk", blob(4, 40)));
     paint.psd_blocks.push((*b"lnsr", blob(5, 4)));
     paint.psd_id = Some(42);
+    paint.psd_rect = Some(photocraft_doc::Rect::new(-3, 2, 40, 31));
 
     let mut inner = Layer::raster("Inner", pf);
     scribble(inner.surface_mut().unwrap(), 6, hdr);
@@ -105,6 +106,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
     let grad = Layer::new(
         "Gradient",
         LayerContent::Fill(Fill::Gradient {
+            aspect_ratio: 1.0,
             stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)],
             angle: 45.0,
             scale: 1.5,
@@ -142,6 +144,8 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             orientation: text::Orientation::Vertical,
             antialias: text::AntiAlias::Crisp,
             warp: Some(TextWarp { style: "warpArc".into(), value: 25.0, ..Default::default() }),
+            fractional_widths: false,
+            dynamic: Some(text::DynamicText { position: text::DynamicPosition::Centered, reverse: true, ..text::DynamicText::new(text::DynamicLayout::Arch) }),
         }),
     );
     let mut shape = Layer::new(
@@ -182,6 +186,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             vector_preview: None,
             svgz_as_vector: false,
             source: SmartSource::Embedded { file_name: "inner.png".into(), bytes: blob(11, 2000) },
+            source_size: None,
             transform: Affine::scale(0.5),
             smart_filters: vec![SmartFilter {
                 command: "filter.blur.gaussian".into(),
@@ -200,9 +205,11 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
                 density: 0.75,
                 feather: 0.0,
             }),
+            filter_mask_deleted: false,
             warp: Some(photocraft_geom::warp::Warp::custom(photocraft_geom::warp::BezierMesh::identity([0.0, 0.0, 48.0, 24.0], 2, 1), [0.0, 0.0, 48.0, 24.0])),
             stack_mode: Some(photocraft_doc::StackMode::Median),
             interpolation: Some(photocraft_geom::Interpolation::Nearest),
+            drawn_interpolation: Some(photocraft_geom::Interpolation::Bilinear),
             // Distort / Perspective placement, so the round trip covers it.
             perspective: Some([1.0, 0.1, 2.0, 0.05, 1.0, 3.0, 0.001, 0.0005, 1.0]),
         }),
@@ -214,15 +221,18 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             vector_preview: None,
             svgz_as_vector: false,
             source: SmartSource::Linked { path: "/tmp/linked.psd".into() },
+            source_size: Some(Size::new(17, 23)),
             transform: Affine::IDENTITY,
             smart_filters: vec![],
             cache: None,
             psd_raw: Some(blob(12, 8)),
             filters_enabled: true,
             filter_mask: None,
+            filter_mask_deleted: false,
             warp: None,
             stack_mode: None,
             interpolation: Default::default(),
+            drawn_interpolation: None,
             perspective: None,
         }),
     );
@@ -238,6 +248,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
     d.channels.push(AlphaChannel { spot: Some((Color::rgb(1.0, 0.0, 0.5), 0.7)), ..AlphaChannel::new("Spot", ch.clone()) });
     d.quick_mask = Some(AlphaChannel::new("Quick Mask", ch));
     d.quick_mask_unselected = true;
+    d.layout_comp = Some(3);
     d.mask_overlay = Some(photocraft_doc::MaskOverlay { color: Color::rgb(0.25, 0.5, 1.0), opacity: 0.75 });
     let mut pat = Surface::new(PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U16, true));
     scribble(&mut pat, 21, false);

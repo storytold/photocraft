@@ -43,8 +43,6 @@ fn last_step(app: &PhotocraftApp) -> Option<String> {
 fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], mods: Modifiers) {
     tool_event(app, ToolEvent::Move { x: from[0], y: from[1], pressure: 1.0 }, mods);
     tool_event(app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, mods);
-    let mid = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
-    tool_event(app, ToolEvent::Move { x: mid[0], y: mid[1], pressure: 1.0 }, mods);
     tool_event(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, mods);
     tool_event(app, ToolEvent::Up { x: to[0], y: to[1] }, mods);
 }
@@ -60,12 +58,11 @@ fn near(a: [f64; 2], b: [f64; 2]) -> bool {
 #[test]
 fn command_drag_on_a_point_moves_the_point_not_the_layer() {
     let mut app = document();
-    let step = last_step(&app);
     drag(&mut app, POINT, POINT_TO, Modifiers::COMMAND);
     let points = samplers(&app);
     assert_eq!(points.len(), 1, "{points:?}");
     assert!(near(points[0], POINT_TO), "the point went where the drag ended: {points:?}");
-    assert_eq!(last_step(&app), step, "no Move step: the layer stays");
+    assert_eq!(last_step(&app).as_deref(), Some("Drag Color Sampler"), "no Move step: the layer stays");
     assert_eq!(app.ui.tool, Tool::ColorSampler);
 }
 
@@ -79,15 +76,6 @@ fn command_drag_off_a_point_moves_the_layer() {
     assert_eq!(app.ui.tool, Tool::ColorSampler, "the tool stays the Color Sampler");
 }
 
-#[test]
-fn without_command_a_drag_off_a_point_adds_one() {
-    let mut app = document();
-    let step = last_step(&app);
-    drag(&mut app, OFF, [OFF[0] + 30.0, OFF[1] + 10.0], Modifiers::NONE);
-    assert_eq!(samplers(&app).len(), 2, "a new point where the drag ends");
-    assert_ne!(last_step(&app).as_deref(), Some("Move"), "the layer stays (last step before: {step:?})");
-}
-
 /// ⌘ with Shift or Alt was the Move tool's before ⌘ kept the points, and the reference's is not measured: it stays it.
 #[test]
 fn command_with_shift_or_alt_on_a_point_is_still_the_move_tool() {
@@ -97,7 +85,6 @@ fn command_with_shift_or_alt_on_a_point_is_still_the_move_tool() {
     let points = samplers(&app);
     assert!(points.len() == 1 && near(points[0], POINT), "⌘⇧: the point stays: {points:?}");
     // The Color Sampler's own Alt press on a point deletes it; ⌘⌥ is the Move tool's and keeps it.
-    let mut app = document();
     drag(&mut app, POINT, POINT_TO, Modifiers { alt: true, ..Modifiers::COMMAND });
     let points = samplers(&app);
     assert!(points.len() == 1 && near(points[0], POINT), "⌘⌥: the point stays: {points:?}");

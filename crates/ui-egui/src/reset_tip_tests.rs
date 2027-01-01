@@ -127,9 +127,9 @@ fn each_tool_resets_and_first_uses_its_own_tip() {
         assert_ne!(live(&a), starting(&a, tool), "{tool:?}: the scrambled tip is not its starting tip");
         invoke(&mut a, "tool.reset", json!({}));
         // The Eraser's Reset Tool keeps Pressure for Size as it was (#17700), and so do the Background
-        // Eraser's (#18058), the Pencil's (#17768) and the History Brush's (#17825).
+        // Eraser's (#18058), the Pencil's (#17768), the History Brush's (#17825) and the Brush's (#25429).
         let mut want = starting(&a, tool);
-        want.pressure_size |= matches!(tool, Tool::Eraser | Tool::BackgroundEraser | Tool::Pencil | Tool::HistoryBrush);
+        want.pressure_size |= matches!(tool, Tool::Brush | Tool::Eraser | Tool::BackgroundEraser | Tool::Pencil | Tool::HistoryBrush);
         assert_eq!(live(&a), want, "{tool:?}: Reset Tool");
 
         // Reset All Tools with the tool active, then with it picked later.
@@ -168,9 +168,9 @@ fn each_tool_resets_and_first_uses_its_own_tip() {
             FirstUse::TipOnly => Tip { smoothing: first_smoothing, pressure_size: previous.pressure_size, ..starting(&a, tool) },
             FirstUse::Current => Tip { smoothing: first_smoothing, ..previous },
         };
-        // Blur's and Sharpen's Pressure for Size and the History Brush's Angle and pressure toggles are their
-        // own bar controls: off / 0 at first use whatever the other tool had (#12648, #12947, #12848).
-        if matches!(tool, Tool::Blur | Tool::Sharpen | Tool::HistoryBrush) {
+        // Blur's, Sharpen's and Remove's Pressure for Size and the History Brush's Angle and pressure toggles are
+        // their own bar controls: off / 0 at first use whatever the other tool had (#12648, #12947, #12547, #12848).
+        if matches!(tool, Tool::Blur | Tool::Sharpen | Tool::Remove | Tool::HistoryBrush) {
             want.pressure_size = false;
         }
         if tool == Tool::HistoryBrush {

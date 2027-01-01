@@ -242,6 +242,44 @@ fn a_locked_reference_stays_and_the_background_grows_with_white() {
     assert!((old[0] - 0.5).abs() < 0.01 && (old[1] - 0.25).abs() < 0.01, "the old pixels stay: {old:?}");
 }
 
+/// An unselected generative Background grows with white in every variation, so picking another
+/// one after the canvas grew doesn't show a clear border.
+#[test]
+fn a_generative_background_grows_with_white_in_every_variation() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    let bg = s.active().unwrap().doc.background().unwrap().id;
+    paint(&mut s, bg, Rect::new(0, 0, 400, 300), |_, _| [0.5, 0.25, 0.1, 1.0]);
+    s.edit("variations", |doc, _| {
+        let l = doc.layer_mut(bg).unwrap();
+        let shown = l.surface().unwrap().clone();
+        let mut other = shown.clone();
+        other.fill_rect(Rect::new(0, 0, 400, 300), &photocraft_raster::from_rgba(&shown.format(), [0.0, 0.0, 1.0, 1.0]));
+        l.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("sky", vec![shown, other])));
+        Ok(())
+    })
+    .unwrap();
+    let shift = new_layer(&mut s, "Shift");
+    paint(&mut s, shift, Rect::new(24, 16, 424, 316), |x, y| tex(x - 24, y - 16));
+    s.edit("lock", |doc, _| {
+        doc.layer_mut(shift).unwrap().locks.set("all", true);
+        Ok(())
+    })
+    .unwrap();
+    let other = new_layer(&mut s, "Other");
+    paint(&mut s, other, Rect::new(30, 20, 430, 320), |x, y| tex(x - 30, y - 20));
+    select(&mut s, &[shift, other]);
+    s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).unwrap();
+    let (w, h) = canvas(&s);
+    assert!(w > 400 && h > 300, "the canvas grew: {w}x{h}");
+    let l = s.active().unwrap().doc.layer(bg).unwrap();
+    for (i, surf) in l.generative.as_ref().unwrap().variations.iter().enumerate() {
+        let px = |x, y| photocraft_raster::to_rgba(&surf.format(), &surf.read_region(Rect::new(x, y, x + 1, y + 1)));
+        assert_eq!(px(w as i32 - 1, 5), [1.0; 4], "variation {i}: the right border is white");
+        assert_eq!(px(5, h as i32 - 1), [1.0; 4], "variation {i}: the bottom border is white");
+    }
+}
+
 /// Layers with nothing to match: an error, and the document, canvas and history are untouched.
 #[test]
 fn degenerate_layers_fail_gracefully_and_change_nothing() {
@@ -439,4 +477,38 @@ fn placed_masks_and_video_frames_near_the_i32_limits_refuse_instead_of_overflowi
         assert_eq!(s.active().unwrap().history.past_len(), steps, "{what}: no history step");
         assert_eq!(bounds(&s, a), Rect::new(100, 75, 300, 225), "{what}: layer untouched");
     }
+}
+
+/// An unselected artboard moves with the canvas origin, and so does the point its position in Properties counts from
+/// (#31362).
+#[test]
+fn an_artboard_keeps_its_shown_position_when_the_canvas_grows() {
+    let (mut s, bg, shift, _) = wide_shift_doc(8);
+    let made = s.execute("layer.new.artboard", json!({"rect": [30, 20, 100, 80]})).unwrap();
+    let board = LayerId(made["layer"].as_u64().unwrap());
+    select(&mut s, &[bg, shift]);
+    let place = |s: &Session| {
+        let doc = &s.active().unwrap().doc;
+        let (rect, origin) = (doc.layer(board).unwrap().artboard().unwrap().rect, doc.artboard_origin);
+        ([rect.x0, rect.y0], [rect.x0 - origin[0], rect.y0 - origin[1]])
+    };
+    let (at, shown) = place(&s);
+    s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).unwrap();
+    let (moved, still_shown) = place(&s);
+    assert!(moved[0] > at[0] && moved[1] > at[1], "the canvas grew left and up: {at:?} {moved:?}");
+    assert_eq!(still_shown, shown);
+}
+
+/// Without an artboard there is no position to keep: the first board made after the growth counts from the canvas corner
+/// (#31362).
+#[test]
+fn growth_without_an_artboard_leaves_no_shift_for_the_first_one() {
+    let (mut s, bg, shift, _) = wide_shift_doc(8);
+    select(&mut s, &[bg, shift]);
+    let canvas = s.active().unwrap().doc.size;
+    s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).unwrap();
+    assert_ne!(s.active().unwrap().doc.size, canvas, "the canvas grew");
+    assert_eq!(s.active().unwrap().doc.artboard_origin, [0, 0]);
+    s.execute("layer.new.artboard", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.artboard_origin, [0, 0]);
 }

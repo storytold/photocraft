@@ -60,6 +60,7 @@ fn sample_effects() -> Vec<Effect> {
             position: StrokePosition::Inside,
             paint: FxPaint::Color(Color::rgb(0.0, 1.0, 0.0)),
             overprint: false,
+            fill: Default::default(),
         }),
         Effect::Stroke(StrokeFx {
             common: FxCommon::new(BlendMode::Multiply, 0.5),
@@ -67,6 +68,7 @@ fn sample_effects() -> Vec<Effect> {
             position: StrokePosition::Center,
             paint: FxPaint::Gradient(g.clone()),
             overprint: true,
+            fill: Default::default(),
         }),
         Effect::ColorOverlay { common: FxCommon::new(BlendMode::Overlay, 0.5), color: Color::rgb(0.0, 0.0, 1.0) },
         Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient: g, dither: true, interpolation: None },
@@ -190,6 +192,7 @@ fn stroke_overprint_is_read_and_written() {
             position: StrokePosition::Outside,
             paint: FxPaint::Color(Color::BLACK),
             overprint,
+            fill: Default::default(),
         })];
         let (_, back) = parse_lfx2(&write_lfx2(false, &fx)).unwrap();
         let [Effect::Stroke(s)] = back.as_slice() else { panic!("{back:?}") };
@@ -202,6 +205,39 @@ fn stroke_overprint_is_read_and_written() {
     let (_, back) = parse_lfx2(&data).unwrap();
     let [Effect::Stroke(s)] = back.as_slice() else { panic!("{back:?}") };
     assert!(!s.overprint);
+}
+
+/// #16766: a gradient stroke's Dither, Align with Layer and Method, and a pattern stroke's Link with Layer and phase,
+/// come back from a save; a stroke with the default settings keeps them.
+#[test]
+fn stroke_fill_settings_round_trip() {
+    let source = GradientInterpolation::new("perceptual", 100.0, vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))]);
+    let gradient = Gradient { stops: crate::gradient_bake::bake_interpolation(&source), align: false, ..Gradient::default() };
+    let stroke = |paint: FxPaint, fill: StrokeFill| {
+        Effect::Stroke(StrokeFx { common: FxCommon::new(BlendMode::Normal, 1.0), size: 3.0, position: StrokePosition::Outside, paint, overprint: false, fill })
+    };
+    let pattern = FxPaint::Pattern { name: "Bubbles".into(), id: "bubbles-id".into(), scale: 0.5 };
+    let fx = [
+        stroke(FxPaint::Gradient(gradient), StrokeFill { dither: true, interpolation: Some(source), ..StrokeFill::default() }),
+        stroke(pattern.clone(), StrokeFill { link: false, phase: (3.0, -2.0), ..StrokeFill::default() }),
+    ];
+    let (_, back) = parse_lfx2(&write_lfx2(false, &fx)).unwrap();
+    let [Effect::Stroke(g), Effect::Stroke(p)] = back.as_slice() else { panic!("{back:?}") };
+    assert!(g.fill.dither, "Dither");
+    assert!(matches!(&g.paint, FxPaint::Gradient(back) if !back.align), "Align with Layer: {:?}", g.paint);
+    assert_eq!(g.fill.interpolation.as_ref().map(|s| s.method.as_str()), Some("perceptual"), "Method");
+    assert!(!p.fill.link, "Link with Layer");
+    assert_eq!(p.fill.phase, (3.0, -2.0), "phase");
+
+    let hostile = [stroke(pattern.clone(), StrokeFill { phase: (f32::NAN, f32::INFINITY), ..StrokeFill::default() })];
+    let (_, back) = parse_lfx2(&write_lfx2(false, &hostile)).unwrap();
+    let [Effect::Stroke(p)] = back.as_slice() else { panic!("{back:?}") };
+    assert_eq!(p.fill.phase, (0.0, 0.0), "a non-finite phase is not read");
+
+    let plain = [stroke(FxPaint::Gradient(Gradient::default()), StrokeFill::default()), stroke(pattern, StrokeFill::default())];
+    let (_, back) = parse_lfx2(&write_lfx2(false, &plain)).unwrap();
+    let [Effect::Stroke(g), Effect::Stroke(p)] = back.as_slice() else { panic!("{back:?}") };
+    assert_eq!((&g.fill, &p.fill), (&StrokeFill::default(), &StrokeFill::default()), "Dither off, no recorded method, linked");
 }
 
 #[test]
@@ -543,5 +579,18 @@ fn translucent_opacity_on_an_opaque_kept_overlay_survives_a_save() {
     for t in [0.25, 0.5, 0.75] {
         let (want, got) = (opacity_at(&edited, t), opacity_at(&read.opacity_stops, t));
         assert!((want - got).abs() < 0.01, "at {t}: saved {want}, read back {got}");
+    }
+}
+
+/// Stripes has no PSD method code: a Gradient Overlay saves the stripes themselves, not a record that reads as Classic.
+#[test]
+fn gradient_overlay_keeps_stripes_on_save() {
+    let source = GradientInterpolation::new("stripes", 100.0, vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))]);
+    let gradient = Gradient { stops: crate::gradient_bake::bake_interpolation(&source), ..Gradient::default() };
+    let fx = [Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient, dither: false, interpolation: Some(source) }];
+    let (_, back) = parse_lfx2(&write_lfx2(false, &fx)).unwrap();
+    let [Effect::GradientOverlay { gradient, interpolation: None, .. }] = back.as_slice() else { panic!("{back:?}") };
+    for (t, want) in [(0.0, [1.0, 0.0, 0.0]), (0.99, [1.0, 0.0, 0.0]), (1.0, [0.0, 0.0, 1.0])] {
+        assert_eq!(photocraft_compose::effects::sample_gradient(gradient, t)[..3], want, "at {t}");
     }
 }

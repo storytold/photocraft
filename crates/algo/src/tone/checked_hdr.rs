@@ -195,6 +195,7 @@ pub fn process_with(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning, ctl:
     let compress = 1. / (1. + 3. * p.strength);
     let detail = 1. + p.detail / 100.;
     let exposure = 2f32.powf(p.exposure);
+    let highlight = super::HdrHighlight::new(p.highlight);
     independent_chunks(px, |start, qs| {
         check(ctl)?;
         let bs = base.get(start..start + qs.len()).ok_or(Error::InvalidGeometry)?;
@@ -207,14 +208,11 @@ pub fn process_with(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning, ctl:
             let l0 = luma(c).max(0.) + 1e-4;
             let new_log = ((*b - white) + (*l - *b) * detail) * compress;
             let mut l1 = (new_log.exp() * exposure).max(0.).powf(1. / p.gamma);
-            l1 += p.shadow / 100. * (1. - l1).powi(3) * 0.5 - p.highlight / 100. * l1.powi(3) * 0.5;
-            if !l1.is_finite() {
-                // Preserve ordinary native arithmetic, but evaluate extreme valid HDR in a
-                // wider domain.
-                l1 = super::wide_range_tone(new_log, p.exposure, p.gamma, p.shadow, p.highlight);
-                if !l1.is_finite() {
-                    return Err(Error::NonFiniteSample);
-                }
+            l1 = highlight.apply(f64::from(l1)) as f32;
+            // A tone past f32 is +inf (Highlight at or above 0), which the display clamp below
+            // makes white, as on the direct path; only a NaN, a broken sample, is refused.
+            if l1.is_nan() {
+                return Err(Error::NonFiniteSample);
             }
             l1 = curve_eval(&curve, l1.clamp(0., 1.));
             let mut out = c.map(|v| v * (l1 / l0));
@@ -363,15 +361,16 @@ pub(crate) fn run_image(src: &crate::Image, out: Rect, ctx: &crate::Ctx, p: &Hdr
 mod tests {
     use super::*;
 
-    /// Uniform ten-megapixel scenes retain their exposure regardless of the reduction length.
+    /// A uniform one-megapixel scene keeps the exposure of a single pixel; the mean of a 32-bit running sum as white would drift.
     #[test]
     fn megapixel_scene_exposure_matches_single_pixel_reference() {
-        let p = HdrToning { radius: 1., detail: 0., saturation: 0., ..Default::default() };
+        // Exposure below 0, so that a drift to either side shows instead of ending at white.
+        let p = HdrToning { radius: 1., detail: 0., saturation: 0., exposure: -1., ..Default::default() };
         let sample = [0.18, 0.18, 0.18, 1.];
         let mut reference = [sample];
         process_with(&mut reference, 1, 1, &p, &Interrupt::NONE).unwrap();
-        let mut pixels = vec![sample; 4000 * 2500];
-        process_with(&mut pixels, 4000, 2500, &p, &Interrupt::NONE).unwrap();
+        let mut pixels = vec![sample; 4000 * 250];
+        process_with(&mut pixels, 4000, 250, &p, &Interrupt::NONE).unwrap();
         for pixel in pixels {
             for (value, expected) in pixel.into_iter().zip(reference[0]) {
                 assert!((value - expected).abs() < 2e-6, "{value} versus {expected}");

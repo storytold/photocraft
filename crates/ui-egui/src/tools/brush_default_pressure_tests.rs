@@ -21,6 +21,10 @@ fn invoke(app: &mut PhotocraftApp, command: &str, params: Value) {
 }
 
 fn assert_defaults(brush: &BrushSettings) {
+    assert_preset(brush, false);
+}
+
+fn assert_preset(brush: &BrushSettings, overrides: bool) {
     let shape = &brush.shape_dynamics;
     assert!(shape.enabled);
     assert_eq!(shape.size, Dynamic::controlled(Control::PenPressure));
@@ -29,7 +33,7 @@ fn assert_defaults(brush: &BrushSettings) {
     assert_eq!((shape.angle.control, shape.roundness.control), (Control::Off, Control::Off));
     assert_eq!(brush.transfer, Transfer::default());
     assert_eq!(brush.pose, Pose::default());
-    assert!(!brush.pressure_size && !brush.pressure_opacity);
+    assert_eq!((brush.pressure_size, brush.pressure_opacity), (overrides, overrides));
 }
 
 /// Load the real settings-store startup path from a small synthetic TOML preferences file.
@@ -98,7 +102,7 @@ fn startup_with_brush_selected_and_no_remembered_brush_initializes_before_the_fi
 }
 
 #[test]
-fn reset_tool_and_reset_all_restore_the_measured_brush_preset_and_off_overrides() {
+fn both_resets_restore_the_brush_preset_but_only_reset_all_clears_the_overrides() {
     for command in ["tool.reset", "tool.resetAll"] {
         let mut app = app();
         invoke(&mut app, "tools.select.brush", json!({}));
@@ -111,7 +115,7 @@ fn reset_tool_and_reset_all_restore_the_measured_brush_preset_and_off_overrides(
         )
         .unwrap();
         invoke(&mut app, command, json!({"confirmed": true}));
-        assert_defaults(&app.session.tools.brush);
+        assert_preset(&app.session.tools.brush, command == "tool.reset");
         assert_eq!((app.session.tools.brush.size, app.session.tools.brush.hardness, app.session.tools.brush.spacing), (13.0, 0.0, 0.25));
     }
 }
@@ -146,7 +150,10 @@ fn the_soft_41px_tip_has_the_measured_half_full_and_mouse_w50() {
     let full = w50(Some(1.0));
     assert!((14..=16).contains(&half), "half-pressure w50={half}");
     assert!((30..=32).contains(&full), "full-pressure w50={full}");
-    assert_eq!(w50(None), full, "mouse points without pressure keep full size");
+    // The drag and the scripted stroke get different dither seeds, so the half-opaque rows may
+    // differ by one 8-bit rounding at the 50% threshold.
+    let mouse = w50(None);
+    assert!(mouse.abs_diff(full) <= 1, "mouse points without pressure keep full size: {mouse} vs {full}");
 }
 
 #[test]
@@ -197,7 +204,7 @@ fn generic_defaults_and_explicit_scripted_brushes_are_unchanged() {
 
 #[test]
 fn stable_neighboring_tool_defaults_do_not_gain_brush_dynamics() {
-    for tool in [Tool::BackgroundEraser, Tool::Healing, Tool::CloneStamp] {
+    for tool in [Tool::BackgroundEraser, Tool::SpotHealing, Tool::CloneStamp] {
         let fresh = super::fresh_brush(tool, &BrushSettings::default());
         assert_eq!(fresh.shape_dynamics, ShapeDynamics::default(), "{tool:?}");
         assert_eq!(fresh.transfer, Transfer::default(), "{tool:?}");
