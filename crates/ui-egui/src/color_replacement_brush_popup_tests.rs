@@ -325,6 +325,18 @@ fn escape_takes_back_the_tip_widgets_angle_but_not_a_typed_one() {
     }
 }
 
+/// The popup opens with the focus on the tip widget, not in the Size field, so one Escape closes it.
+#[test]
+fn one_escape_closes_the_untouched_popup() {
+    for how in [Opened::Canvas, Opened::Field] {
+        let mut h = opened(Tool::ColorReplacement, how);
+        assert!(h.get_by_label(TIP_WIDGET).is_focused(), "{how:?}: the tip widget has the focus");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_label(TIP_WIDGET).is_none(), "{how:?}: closed");
+    }
+}
+
 #[test]
 fn the_brush_tool_keeps_its_preset_picker() {
     for how in [Opened::Canvas, Opened::Field] {

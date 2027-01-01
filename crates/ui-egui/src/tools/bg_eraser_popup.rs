@@ -125,12 +125,14 @@ fn compact_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control:
     RowsOutput { key: spacing_key.or(widget_key).or(tip.key), out_of_range: spacing_alert.or(tip.out_of_range), tip_set }
 }
 
-/// The tip widget as the picker's head draws it. Returns the coalesce key of an edit and whether there was one.
+/// The tip widget as the picker's head draws it. It takes the focus when the popup opens, as it does in the head: in
+/// the Size field the first Escape would only leave the field. Returns the coalesce key of an edit and whether there
+/// was one.
 fn tip_widget_row(ui: &mut egui::Ui, brush: &mut BrushSettings) -> (Option<String>, bool) {
     let words = Env::of(ui).words::<BrushPresetWords>();
     let mut tip = TipAngle::new(f64::from(brush.angle), f64::from(brush.roundness));
     let shown = tip;
-    let out = TipEllipse::new(words.tip.clone(), Bind::bound(&mut tip)).tooltip(words.tip_tooltip.clone()).least_roundness(0.0).show(ui);
+    let out = TipEllipse::new(words.tip.clone(), Bind::bound(&mut tip)).tooltip(words.tip_tooltip.clone()).least_roundness(0.0).default_stop().show(ui);
     if tip == shown {
         return (None, false);
     }
