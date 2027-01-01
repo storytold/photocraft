@@ -92,14 +92,14 @@ fn feather_units_typed(text: &str, reader: craft::behavior::Reader) -> Option<f6
     }
 }
 
-/// The Fill Path dialog's Opacity text reader: digits, a leading minus sign and the region's
-/// decimal mark (#29246). Unlike Edit › Fill's `opacity_typed` it keeps the minus sign, so a typed
-/// -5 is held to the row's 1 with the alert instead of reading as 5; a typed fraction reads as is
+/// The Fill Path dialog's Opacity text reader: digits of any script the field's typing filter takes,
+/// a leading minus sign and the region's decimal mark (#29246). Unlike Edit › Fill's `opacity_typed`
+/// it keeps the minus sign, so a typed -5 is held to the row's 1 with the alert instead of reading as 5; a typed fraction reads as is
 /// and the row's whole-number rule rounds it with the alert.
 pub(super) fn opacity_typed_signed(text: &str, decimal: char) -> Option<f64> {
     const CUT_SHORT: f64 = 0.25;
     let negative = text.trim_start().starts_with('-');
-    let kept: String = text.chars().filter(|&c| c.is_ascii_digit() || c == decimal).collect();
+    let kept: String = text.chars().filter_map(|c| if c == decimal { Some(c) } else { craft_i18n::decimal_digit(c).map(|d| d.ascii()) }).collect();
     if !kept.chars().any(|c| c.is_ascii_digit()) {
         return None;
     }

@@ -147,6 +147,9 @@ fn opacity_reads_either_decimal_mark_explicitly() {
     assert_eq!(opacity_typed_signed("--5", ','), Some(-5.0));
     assert_eq!(opacity_typed_signed("-5", '.'), Some(-5.0));
     assert_eq!(opacity_typed_signed("abc", '.'), None);
+    assert_eq!(opacity_typed_signed("\u{661}\u{662}", '.'), Some(12.0), "Arabic-Indic digits");
+    assert_eq!(opacity_typed_signed("\u{ff11}\u{ff12}", '.'), Some(12.0), "full-width digits");
+    assert_eq!(opacity_typed_signed("-\u{665}", '.'), Some(-5.0), "a minus before a non-ASCII digit");
 }
 
 #[test]
