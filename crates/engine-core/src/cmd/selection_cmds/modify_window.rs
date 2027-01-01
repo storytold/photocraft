@@ -2,6 +2,7 @@
 
 use photocraft_doc::Document;
 use photocraft_geom::{Rect, TILE_SIZE};
+use photocraft_raster::Surface;
 
 pub(super) fn area(doc: &Document, radius: f32) -> Rect {
     let canvas = doc.bounds();
@@ -30,7 +31,7 @@ pub(super) fn area(doc: &Document, radius: f32) -> Rect {
 /// plus the expand's reach, past the canvas where the selection itself reaches past it, so the
 /// expanded part outside the canvas is kept. `None` where Expand keeps [`area`]: a nonzero
 /// default pixel (everything except some tiles), invalid tile coordinates, or a selection with
-/// no content on the canvas.
+/// no selected pixel on the canvas.
 pub(super) fn expand_area(doc: &Document, radius: f32) -> Option<Rect> {
     let canvas = doc.bounds();
     let selection = doc.selection.as_ref()?;
@@ -42,13 +43,28 @@ pub(super) fn expand_area(doc: &Document, radius: f32) -> Option<Rect> {
         return None;
     }
     let content = selection.content_bounds();
-    if content.intersect(&canvas).is_empty() {
+    if content.intersect(&canvas).is_empty() || !has_canvas_pixel(selection, canvas) {
         return None;
     }
     // Every pixel outside the content is unselected, so the window's edge rows and columns are
     // empty and the expanded selection stays inside the window.
     let halo = (radius.ceil() as i32).saturating_add(1);
     Some(content.inflate(halo))
+}
+
+fn has_canvas_pixel(selection: &Surface, canvas: Rect) -> bool {
+    let mut samples = Vec::new();
+    for (coord, _) in selection.tiles() {
+        let area = coord.rect().intersect(&canvas);
+        if area.is_empty() {
+            continue;
+        }
+        selection.read_region_into(area, &mut samples);
+        if samples.iter().any(|&v| v > 0.0) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

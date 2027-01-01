@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use photocraft_algo::selection as sel;
-use photocraft_geom::{Rect, TileCoord};
+use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
 use crate::Session;
@@ -157,11 +157,10 @@ fn a_lasso_selection_past_each_edge_grows_from_its_real_edge() {
 }
 
 #[test]
-fn an_oversized_expanded_area_falls_back_to_the_canvas_clipped_window() {
+fn a_selection_with_bounds_over_the_canvas_but_no_selected_pixel_on_it_keeps_the_clipped_behavior() {
     let mut selection = Surface::new(photocraft_color::PixelFormat::GRAY8);
     selection.write_pixel(-32_000, -32_000, &[1.0]);
     selection.write_pixel(32_000, 32_000, &[1.0]);
-    assert!(selection.tile(TileCoord::containing(-32_000, -32_000)).is_some());
     let mut s = crate::session();
     let mut doc =
         photocraft_doc::Document::new("wide", photocraft_geom::Size::new(WIDTH, HEIGHT), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
@@ -170,11 +169,11 @@ fn an_oversized_expanded_area_falls_back_to_the_canvas_clipped_window() {
     s.add_document(doc, None);
     let result = run(&mut s, "select.modify.expand", json!({"radius": 1, "applyAtCanvasBounds": true}));
     assert_eq!(result["selected"], json!(false), "no canvas pixel is selected");
-    assert_eq!(canvas_mask(&s), expected, "falls back to the canvas-clipped result");
+    assert_eq!(canvas_mask(&s), expected, "keeps the canvas-clipped result");
 }
 
 #[test]
-fn a_far_away_part_of_an_on_canvas_selection_falls_back_to_the_canvas_clipped_window() {
+fn an_oversized_expanded_area_is_refused_before_the_mask_is_read() {
     let mut selection = Surface::new(photocraft_color::PixelFormat::GRAY8);
     let area = Rect::new(100, 100, 140, 140);
     selection.write_region(area, &vec![1.0f32; area.size().area() as usize]);
@@ -182,12 +181,34 @@ fn a_far_away_part_of_an_on_canvas_selection_falls_back_to_the_canvas_clipped_wi
     let mut s = crate::session();
     let mut doc =
         photocraft_doc::Document::new("wide", photocraft_geom::Size::new(WIDTH, HEIGHT), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
-    let expected = today_expand(Some(&selection), &doc, 10.0, true);
     doc.selection = Some(selection);
     s.add_document(doc, None);
-    run(&mut s, "select.modify.expand", json!({"radius": 10, "applyAtCanvasBounds": true}));
-    assert_eq!(canvas_mask(&s), expected, "the far part folds the window back to the canvas-clipped result");
-    assert_eq!(bounds(&s), Rect::new(90, 90, 150, 150), "the result stays on the canvas");
+    let before_bounds = bounds(&s);
+    let before_canvas = canvas_mask(&s);
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute("select.modify.expand", json!({"radius": 10, "applyAtCanvasBounds": true})).unwrap_err().to_string();
+    assert!(err.contains("the selection is too large to modify"), "refused with the existing error: {err}");
+    assert_eq!(bounds(&s), before_bounds, "the document selection is unchanged");
+    assert_eq!(canvas_mask(&s), before_canvas, "no pixel changes");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no History step is added");
+}
+
+#[test]
+fn a_separate_off_canvas_component_does_not_grow_into_the_canvas() {
+    let mut selection = Surface::new(photocraft_color::PixelFormat::GRAY8);
+    let area = Rect::new(100, 100, 110, 110);
+    selection.write_region(area, &vec![1.0f32; area.size().area() as usize]);
+    let outside = Rect::new(-4, 100, -1, 110);
+    selection.write_region(outside, &vec![1.0f32; outside.size().area() as usize]);
+    let mut s = crate::session();
+    let mut doc =
+        photocraft_doc::Document::new("wide", photocraft_geom::Size::new(WIDTH, HEIGHT), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let expected = today_expand(Some(&selection), &doc, 2.0, true);
+    doc.selection = Some(selection);
+    s.add_document(doc, None);
+    run(&mut s, "select.modify.expand", json!({"radius": 2, "applyAtCanvasBounds": true}));
+    assert_eq!(coverage(&s, 0, 105), 0.0, "the separate component does not grow into canvas pixel (0,105)");
+    assert_eq!(canvas_mask(&s), expected, "canvas pixels stay as with the canvas-clipped Expand");
 }
 
 /// The reference bounds for a selection that already reaches past the canvas: a 10 px Expand only

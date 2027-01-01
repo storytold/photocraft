@@ -759,42 +759,35 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     // so the existing Apply effect at canvas bounds padding still has the same meaning.
     // Expand with "Apply effect at canvas bounds" on keeps the part it grows past the canvas
     // (#26980): its window follows the selection's own extent instead of clipping at the canvas.
-    // A selection with a far-away part can make that window too large; fold back to the
-    // canvas-clipped window (the result before #26980) instead of refusing the edit.
     let clipped = modify_window::area(doc, reach as f32);
-    let area = if op == "expand" && at_bounds {
-        modify_window::expand_area(doc, r).filter(|a| a.size().area() <= MAX_MODIFY_PIXELS as u64).unwrap_or(clipped)
-    } else {
-        clipped
-    };
+    let area = if op == "expand" && at_bounds { modify_window::expand_area(doc, r).unwrap_or(clipped) } else { clipped };
     // The size limit is checked against the larger area before the mask is read, so a
     // selection that reaches far past the canvas is refused before any dense allocation.
     if area.size().area() > MAX_MODIFY_PIXELS as u64 {
         return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
     }
+    let too_large = || EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() };
     let m = sel::mask_from_surface(doc.selection.as_ref(), area);
     let (w, h) = (area.width() as usize, area.height() as usize);
-    // A margin past the reach keeps the padded edge out of reach. A selection clear of the
-    // canvas edge needs none: both readings agree there.
-    let pad = if touches_edge(&m, w, h) { reach.saturating_add(2) } else { 0 };
-    let grown = |n: usize| pad.checked_mul(2).and_then(|p| n.checked_add(p));
-    let (Some(pw), Some(ph)) = (grown(w), grown(h)) else {
-        return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
-    };
-    if pw.checked_mul(ph).is_none_or(|n| n > MAX_MODIFY_PIXELS) {
-        return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
+    let mut out = modified_mask(m, w, h, reach, r, at_bounds, op).ok_or_else(too_large)?;
+    // A separate off-canvas component kept the canvas-clipped Expand's canvas result (#26980).
+    if op == "expand" && at_bounds && area != clipped && doc.selection.as_ref().is_some_and(|s| !canvas.contains_rect(&s.content_bounds())) {
+        let (cw, ch) = (clipped.width() as usize, clipped.height() as usize);
+        let old = sel::mask_from_surface(doc.selection.as_ref(), clipped);
+        let old = modified_mask(old, cw, ch, reach, r, at_bounds, op).ok_or_else(too_large)?;
+        let clear = area.intersect(&canvas);
+        for y in clear.y0..clear.y1 {
+            let row = ((y - area.y0) as usize) * w + (clear.x0 - area.x0) as usize;
+            out[row..row + clear.width() as usize].fill(0.0);
+        }
+        let copy = clipped.intersect(&area);
+        for y in copy.y0..copy.y1 {
+            let dst = ((y - area.y0) as usize) * w + (copy.x0 - area.x0) as usize;
+            let src = ((y - clipped.y0) as usize) * cw + (copy.x0 - clipped.x0) as usize;
+            let len = copy.width() as usize;
+            out[dst..dst + len].copy_from_slice(&old[src..src + len]);
+        }
     }
-    // Unpadded (the usual case) the mask is used as it is: two serial full-canvas copies were
-    // most of a 24 MP Feather or Smooth (#211).
-    let padded = if pad == 0 { m } else { pad_mask(&m, w, h, pad, at_bounds) };
-    let out = match op {
-        "expand" => sel::expand_octagon(&padded, pw, ph, r),
-        "contract" => sel::contract_octagon(&padded, pw, ph, r),
-        "border" => sel::border(&padded, pw, ph, r),
-        "smooth" => sel::smooth(&padded, pw, ph, r),
-        _ => sel::feather(&padded, pw, ph, r),
-    };
-    let out = if pad == 0 { out } else { crop_mask(&out, pw, pad, w, h) };
     let label = match op {
         "expand" => "Expand Selection",
         "contract" => "Contract Selection",
@@ -811,7 +804,29 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
 /// padded copy at ~4 GB of f32, beyond which the edit is refused rather than aborting on allocation).
 const MAX_MODIFY_PIXELS: usize = 1 << 30;
 
-/// Whether any pixel on the outermost rows or columns of `m` (`w`×`h`) is selected.
+fn modified_mask(m: Vec<f32>, w: usize, h: usize, reach: usize, r: f32, at_bounds: bool, op: &str) -> Option<Vec<f32>> {
+    // A margin past the reach keeps the padded edge out of reach. A selection clear of the
+    // canvas edge needs none: both readings agree there.
+    let pad = if touches_edge(&m, w, h) { reach.saturating_add(2) } else { 0 };
+    let grown = |n: usize| pad.checked_mul(2).and_then(|p| n.checked_add(p));
+    let (pw, ph) = (grown(w)?, grown(h)?);
+    if pw.checked_mul(ph).is_none_or(|n| n > MAX_MODIFY_PIXELS) {
+        return None;
+    }
+    // Unpadded (the usual case) the mask is used as it is: two serial full-canvas copies were
+    // most of a 24 MP Feather or Smooth (#211).
+    let padded = if pad == 0 { m } else { pad_mask(&m, w, h, pad, at_bounds) };
+    let out = match op {
+        "expand" => sel::expand_octagon(&padded, pw, ph, r),
+        "contract" => sel::contract_octagon(&padded, pw, ph, r),
+        "border" => sel::border(&padded, pw, ph, r),
+        "smooth" => sel::smooth(&padded, pw, ph, r),
+        _ => sel::feather(&padded, pw, ph, r),
+    };
+    Some(if pad == 0 { out } else { crop_mask(&out, pw, pad, w, h) })
+}
+
+/// Whether any pixel on the outermost rows or columns of `m` (`w`?-`h`) is selected.
 fn touches_edge(m: &[f32], w: usize, h: usize) -> bool {
     let sel = |x: usize, y: usize| m.get(y * w + x).is_some_and(|v| *v > 0.0);
     (0..w).any(|x| sel(x, 0) || sel(x, h.saturating_sub(1))) || (0..h).any(|y| sel(0, y) || sel(w.saturating_sub(1), y))
