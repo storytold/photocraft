@@ -228,3 +228,52 @@ fn cancelling_after_emptying_a_field_leaves_no_phantom_alert_on_reopen() {
     assert!(alerts(&h).is_empty(), "reopening ZigZag shows no phantom alert");
     assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "nothing was applied");
 }
+
+#[test]
+fn dialog_undo_starts_amount_and_ridges_text_afresh() {
+    for (label, key, first_digit, second_digit, typed, other_label, other_key, other_typed) in
+        [("Amount", "amount", "4", "5", 45.0, "Ridges", "ridges", "12"), ("Ridges", "ridges", "1", "2", 12.0, "Amount", "amount", "45")]
+    {
+        let (mut h, id, _steps) = open_zigzag();
+        let initial = field_value(&h, id, key).expect("initial value");
+        let other_initial = field_value(&h, id, other_key).expect("other initial value");
+
+        // Two groups in the field's own text history: a pause seals the first.
+        h.get_by_role_and_label(Role::SpinButton, label).click();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.event(Event::Text(first_digit.into()));
+        h.run_steps(150);
+        h.event(Event::Text(second_digit.into()));
+        h.run_steps(150);
+        h.key_press(Key::Tab);
+        h.run_steps(4);
+        assert_eq!(field_value(&h, id, key), Some(typed), "{label}: committed typed value");
+
+        // Change the other row, then step back with dialog Undo.
+        h.get_by_role_and_label(Role::SpinButton, other_label).click();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.event(Event::Text(other_typed.into()));
+        h.run_steps(2);
+        h.key_press(Key::Tab);
+        h.run_steps(4);
+        assert_ne!(field_value(&h, id, other_key), Some(other_initial), "{other_label}: changed");
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(4);
+        assert_eq!(
+            (field_value(&h, id, other_key), field_value(&h, id, key)),
+            (Some(other_initial), Some(typed)),
+            "{label}: dialog Undo reverted {other_label}"
+        );
+
+        // Focusing the first field and pressing Undo steps dialog history back to its opening value,
+        // rather than replaying stale text typed before the dialog Undo.
+        h.get_by_role_and_label(Role::SpinButton, label).click();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(4);
+        assert_eq!(field_value(&h, id, key), Some(initial), "{label}: dialog Undo took {label} back to opening value");
+    }
+}

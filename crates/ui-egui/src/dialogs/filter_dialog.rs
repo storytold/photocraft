@@ -2653,6 +2653,30 @@ pub(crate) fn take_zigzag_alert_of(ctx: &egui::Context, key: Option<&str>) -> Op
     key.filter(|key| is_zigzag(key)).and_then(|_| take_zigzag_alert(ctx))
 }
 
+/// The dialog's values as a ZigZag number row last left them, and how often they changed outside it.
+#[derive(Clone, Default)]
+struct ZigZagTextSession {
+    left: Option<DialogFields>,
+    outside: u64,
+}
+
+fn zigzag_session_id(key: &str) -> egui::Id {
+    egui::Id::unique("pc-zigzag-session").with(key)
+}
+
+/// The field's edit target: another one once the dialog's values changed outside the row (including dialog Undo/Redo),
+/// so the field's own Undo cannot step through text typed before that dialog step.
+fn zigzag_text_session(ui: &egui::Ui, key: &str, fields: &DialogFields) -> u64 {
+    ui.ctx().data_mut(|d| {
+        let session = d.get_temp_mut_or_default::<ZigZagTextSession>(zigzag_session_id(key));
+        if session.left.as_ref() != Some(fields) {
+            session.left = Some(fields.clone());
+            session.outside = session.outside.wrapping_add(1);
+        }
+        session.outside
+    })
+}
+
 /// ZigZag's Amount and Ridges rows (#32479): leaving an emptied field (e.g. Tab) raises an alert titled "ZigZag" with
 /// plain limits before restoring the previous value, while Enter in an empty field and `"-"` keep today's behaviour,
 /// and an out-of-range value still clamps with its own range alert.
@@ -2669,8 +2693,10 @@ fn zigzag_number_row(p: Param, access: Option<char>) -> Param {
         if fields.get(&row_key).is_some_and(|stored| *stored != FieldValue::Number(value)) {
             fields.set(&row_key, value);
         }
+        let session = zigzag_text_session(ui, &row_key, fields);
         let mut slider = craft::ui::form::SliderField::new(label.clone(), Bind::given(value).reset(default), min..=max)
             .id_salt(row_key.as_str())
+            .edit_target(session)
             .field_decimals(craft::ui::form::FieldDecimals::AtMost(0))
             .after_slider(craft::ui::form::AfterSlider::FocusNumber)
             .step(1.0)
@@ -2697,6 +2723,7 @@ fn zigzag_number_row(p: Param, access: Option<char>) -> Param {
         cx.unparsed(shown.edit.unparsed || shown.out_of_range.is_some() || emptied_alert);
         if let Some(v) = shown.edit.events.landed().copied().filter(|v| v.is_finite()) {
             fields.set(&row_key, v);
+            ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<ZigZagTextSession>(zigzag_session_id(&row_key)).left = Some(fields.clone()));
         }
         shown.edit.response
     })
