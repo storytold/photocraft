@@ -69,16 +69,26 @@ fn halftone_pattern_spacing_selection_origin_and_center_rings() {
     let p12 = period_y(&line12, 128, 40, 70);
     assert!((50..=60).contains(&p12), "Size 12 period expected ~54-56px (9x Size 1), got {p12}");
 
-    // With a selection (64..192, 64..192), dots align to the selection's top-left corner.
+    // With a selection (63..191, 61..189), dots align to its top-left corner.
     let sel = Rect::new(63, 61, 191, 189);
     let sel_out = render_with(&mid, sel, 1.0, 5.0, "dot", 256);
     let orig = render_with(&mid, Rect::new(0, 0, 128, 128), 1.0, 5.0, "dot", 256);
     let sel_diff = sel_out.iter().zip(&orig).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     assert!(sel_diff < 1e-4, "dot grid must start at selection top-left corner, max diff={sel_diff}");
 
-    // Tile independence at Size 12.
-    let t16 = render_with(&mid, BOUNDS, 12.0, 5.0, "dot", 16);
-    let t256 = render_with(&mid, BOUNDS, 12.0, 5.0, "dot", 256);
+    let selected_lines = render_with(&mid, sel, 1.0, 5.0, "line", 256);
+    for (row, y) in selected_lines.chunks_exact(sel.width() as usize * 4).zip(sel.y0..sel.y1) {
+        let image_row = (y * SIDE + sel.x0) as usize * 4;
+        assert!((row[0] - line1[image_row]).abs() < 1e-4, "line phase must follow image row {y}");
+    }
+
+    // The checker exposes blur seams if the Size 12 halo is too small.
+    let checker = rgb_surface(SIDE, SIDE, |x, y| {
+        let v = ((x / 8 + y / 8) % 2) as f32;
+        [v, v, v, 1.0]
+    });
+    let t16 = render_with(&checker, BOUNDS, 12.0, 5.0, "dot", 16);
+    let t256 = render_with(&checker, BOUNDS, 12.0, 5.0, "dot", 256);
     let worst = t16.iter().zip(&t256).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     assert!(worst < 1e-3, "Halftone Pattern must be tile-independent at Size 12, worst diff={worst}");
 }
@@ -126,6 +136,14 @@ fn halftone_pattern_tones_contrast_white_screen_alpha_and_grayscale() {
     assert!(vals(&render_with(&gray128, b64, 1.0, 50.0, "dot", 256)).iter().all(|&v| v > 0.99), "Contrast 50 gray 128 must be solid bg");
     assert!(vals(&render_with(&white, b64, 1.0, 50.0, "dot", 256)).iter().all(|&v| v > 0.99), "Contrast 50 white must be solid bg");
     assert!(vals(&render_with(&dark80, b64, 1.0, 50.0, "dot", 256)).iter().all(|&v| v < 0.01), "Contrast 50 dark must be solid fg");
+
+    for pat in ["circle", "line"] {
+        let white0 = vals(&render_with(&white, b64, 1.0, 0.0, pat, 256));
+        assert!(white0.iter().all(|&v| v > 0.99), "{pat}: Contrast 0 white stays clean paper");
+        let mid50 = vals(&render_with(&gray128, b64, 1.0, 50.0, pat, 256));
+        let (mean, lo, hi) = stats(&mid50);
+        assert!((0.4..0.6).contains(&mean) && lo < 0.01 && hi > 0.99, "{pat}: Contrast 50 mid-gray keeps both ink and paper ({mean}, {lo}..{hi})");
+    }
 
     let spread_sd = |c: f32| {
         let v = vals(&render_with(&trans, b64, 1.0, c, "dot", 256));

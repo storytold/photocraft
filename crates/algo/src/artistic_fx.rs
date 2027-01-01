@@ -595,19 +595,40 @@ fn halftone_dot_ranks() -> &'static [f32] {
         v
     })
 }
-/// Maps pixel luminance `l` and normalized screen position `spot` (`0..1`, `0` = line/dot
-/// centre, `1` = screen trough) through Contrast (`0..50`) into paper weight (`0` = foreground,
-/// `1` = background).
-fn halftone_tone(l: f32, spot: f32, contrast: f32) -> f32 {
-    let base = l * (0.735 + 0.185 * spot);
-    let con = contrast.clamp(0.0, 50.0);
-    let (gain, pivot) = if con <= 5.0 {
-        (1.0 + 0.16 * (con / 5.0), 0.0)
+/// Gain and pivot for the soft-screen tone curve at a clamped Contrast.
+fn halftone_curve(contrast: f32) -> (f32, f32) {
+    if contrast <= 5.0 {
+        (1.0 + 0.16 * (contrast / 5.0), 0.0)
     } else {
-        let t = (con - 5.0) / 45.0;
+        let t = (contrast - 5.0) / 45.0;
         (1.16 + 70.0 * t.powf(2.2), 0.354 * t.powf(0.35))
+    }
+}
+/// For each tone (0 = paper, 1 = solid ink), find the legacy threshold offset that keeps
+/// average ink equal to the tone. Circle and Line use this curve at the Contrast endpoints.
+fn halftone_offsets(gain: f32) -> Vec<f32> {
+    let half = 0.5 / gain.max(1e-3);
+    let cover = |tau: f32| {
+        let (a, z) = (tau - half, tau + half);
+        let (r0, r1) = (a.clamp(0.0, 1.0), z.clamp(0.0, 1.0));
+        let ramp = if r1 > r0 { (0.5 + tau * gain) * (r1 - r0) - 0.5 * gain * (r1 * r1 - r0 * r0) } else { 0.0 };
+        r0 + ramp
     };
-    clamp01(pivot + (base - pivot) * gain)
+    (0..256)
+        .map(|i| {
+            let target = i as f32 / 255.0;
+            let (mut lo, mut hi) = (-half - 1.0, 1.0 + half + 1.0);
+            for _ in 0..40 {
+                let mid = (lo + hi) / 2.0;
+                if cover(mid) < target { lo = mid } else { hi = mid }
+            }
+            match i {
+                0 => -half - 1.0,
+                255 => 1.0 + half + 1.0,
+                _ => (lo + hi) / 2.0,
+            }
+        })
+        .collect()
 }
 fn daubs_radius(e: &GalleryEffect) -> usize {
     let wide = matches!(e.choice("brushType"), "wideSharp" | "wideBlurry");
@@ -1456,38 +1477,48 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             }
         }
         F::HalftonePattern => {
-            // Soft screen tone modulation: Contrast 0 keeps image tones with a faint screen across
-            // paper and midtones, Contrast 5 (default) adds moderate screen modulation, and Contrast
-            // 50 drives midtones to crisp foreground/background dots, lines, or rings while keeping
-            // black solid and white clean paper.
             let cell = halftone_cell(e);
             let con = g("contrast").clamp(0.0, 50.0);
+            let (gain, pivot) = halftone_curve(con);
+            let ty = e.choice("patternType");
+            let legacy = (matches!(ty, "circle" | "line") && matches!(con, 0.0 | 50.0)).then(|| {
+                let gain = 0.5 + con * 0.6;
+                (gain, halftone_offsets(gain))
+            });
             let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             blur1(&mut l, w, h, cell * 0.15);
             let b = ctx.bounds;
             let (cx, cy) = ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
-            let ty = e.choice("patternType");
             let dots = halftone_dot_ranks();
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                let (ox, oy) = (fx - b.x0 as f32, fy - b.y0 as f32);
                 let band = |t: f32| ((t / cell).rem_euclid(1.0) - 0.5).abs() * 2.0;
                 let spot = match ty {
                     // Rings round the middle of the image/selection, repeating every `cell` px.
                     "circle" => band(((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt()),
-                    // Horizontal lines anchored to the bounds origin.
-                    "line" => band(oy),
+                    // Horizontal lines anchored to the image rows.
+                    "line" => band(fy),
                     // Round dots on a 45° rotated lattice anchored to the bounds origin, repeating
                     // every `cell` px along x and y.
                     _ => {
+                        let (ox, oy) = (fx - b.x0 as f32, fy - b.y0 as f32);
                         let (u, v) = (((ox + oy) / cell).rem_euclid(1.0), ((oy - ox) / cell).rem_euclid(1.0));
                         let f = ((2.0 * PI * u).cos() + (2.0 * PI * v).cos()) / 2.0;
                         let k = dots.partition_point(|&r| r < f);
                         k as f32 / dots.len().max(1) as f32
                     }
                 };
-                win.c[i] = mix(fg, bg, halftone_tone(l[i], spot, con));
+                win.c[i] = if let Some((gain, offsets)) = &legacy {
+                    let tone = clamp01(1.0 - l[i]) * (offsets.len() - 1) as f32;
+                    let (k, f) = (tone.floor() as usize, tone.fract());
+                    let at = |j| offsets.get(j).copied().unwrap_or(offsets[offsets.len() - 1]);
+                    let level = at(k) + (at(k + 1) - at(k)) * f;
+                    mix(bg, fg, clamp01(0.5 + (level - spot) * gain))
+                } else {
+                    let base = l[i] * (0.735 + 0.185 * spot);
+                    mix(fg, bg, clamp01(pivot + (base - pivot) * gain))
+                };
             }
         }
         F::NotePaper => {
