@@ -99,6 +99,29 @@ fn lens_blur_a_field_left_unchanged_does_not_take_the_focus_back_from_the_edited
 }
 
 #[test]
+fn lens_blur_a_slider_edit_does_not_bind_the_row_to_the_text_field_focused_before() {
+    let (mut h, id) = open_lens_blur();
+    // Radius has the keyboard; the Blade Curvature slider then edits its row.
+    h.get_by_role_and_label(Role::SpinButton, "Radius").click();
+    h.run_steps(2);
+    h.query_all_by_role(Role::Slider)
+        .find(|n| n.accesskit_node().label().as_deref().is_some_and(|l| l.trim_end_matches(':') == "Blade Curvature"))
+        .expect("the Blade Curvature slider")
+        .focus();
+    h.run_steps(2);
+    h.key_press(Key::ArrowRight);
+    h.run_steps(4);
+    type_value(&mut h, "Blade Curvature", "9999");
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+    assert_eq!(h.state().framework.dialogs.open_dialogs().len(), 2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::SpinButton, "Blade Curvature").is_focused());
+    assert_eq!(fields(h.state(), id).number("bladeCurvature"), Some(100.0));
+}
+
+#[test]
 fn lens_blur_reopening_does_not_restore_focus_from_a_cancelled_range_prompt() {
     let (mut h, id) = open_lens_blur();
     let edited = "Blade Curvature";
