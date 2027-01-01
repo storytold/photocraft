@@ -698,21 +698,27 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 }
 
 /// Runs a fired command of the Channels set; false for another set's command.
+#[cfg(test)]
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
-    let Some(command) = ChannelsCommands::from_ref(command) else { return false };
+    run_fired_result(app, ctx, command).is_owned()
+}
+
+pub(crate) fn run_fired_result(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
+    let Some(command) = ChannelsCommands::from_ref(command) else { return PanelRun::NotHandled };
     // The panel opens the rename field itself, so the command has no event: leave the request for the next pass.
     if command == ChannelsCommands::RenameChannel {
         let rows = rows(app);
         if let Some(row) = channels::targeted_row(&rows).filter(|r| r.kind.renames()) {
             ctx.data_mut(|d| d.insert_temp(rename_request(), Some(row.key)));
         }
-        return true;
+        return PanelRun::Handled;
     }
     let mods = craft::ui::runtime::pointer::mods(ctx);
     if let Some(event) = command.event(&rows(app), mods) {
         apply(app, ctx, event);
     }
-    true
+    PanelRun::Handled
 }
 
 #[cfg(test)]

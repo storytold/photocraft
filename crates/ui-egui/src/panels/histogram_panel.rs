@@ -693,8 +693,14 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 
 /// Runs a scope command the menu or a key fired: the settings change, then they persist; Uncached Refresh recounts.
 /// Returns whether the command belongs to this panel.
-pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
-    let Some(command) = ScopeCommand::from_ref(command) else { return false };
+#[cfg(test)]
+pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    run_fired_result(app, ctx, command).is_owned()
+}
+
+pub(crate) fn run_fired_result(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
+    let Some(command) = ScopeCommand::from_ref(command) else { return PanelRun::NotHandled };
     match ScopePanel::run_command(&mut app.ui.histogram, command) {
         Some(ScopeMenuAction::Refresh) => {
             app.ui.histogram.range = None;
@@ -703,7 +709,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
         Some(ScopeMenuAction::SettingsChanged) => persist_options(app),
         _ => {}
     }
-    true
+    crate::panels::registry::PanelRun::Handled
 }
 
 /// The statistics `ui.inspect` reports for `bins`, inspecting `levels`. `pixels` is the count the Pixels row reports:

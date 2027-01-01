@@ -917,9 +917,18 @@ fn run_tool(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef)
     true
 }
 
+/// Runs `command` through the first source that owns it, panels first.
+/// Returns `None` when no source owns it, `Some(Ok(()))` when handled, or `Some(Err(reason))` when refused.
+pub(crate) fn run_command_result(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> Option<Result<(), String>> {
+    if let Some(outcome) = crate::panels::registry::run_fired_result(app, ctx, command) {
+        return Some(outcome);
+    }
+    COMMAND_SOURCES.iter().any(|source| (source.run)(app, ctx, command)).then_some(Ok(()))
+}
+
 /// Runs `command` through the first source that owns it, the panels first; whether one did.
 pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
-    crate::panels::registry::run_fired(app, ctx, command) || COMMAND_SOURCES.iter().any(|source| (source.run)(app, ctx, command))
+    run_command_result(app, ctx, command).is_some()
 }
 
 impl PhotocraftApp {

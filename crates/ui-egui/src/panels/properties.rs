@@ -60,8 +60,8 @@ pub(super) fn flyout_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
 }
 
 /// Runs a fired entry of the menu; `false` for another command.
-pub(super) fn run_flyout(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
-    masks_flyout::run_fired(app, ctx, command) || adjustments::run_fired(app, ctx, command)
+pub(super) fn run_flyout(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> crate::panels::registry::PanelRun {
+    crate::panels::registry::handled(masks_flyout::run_fired(app, ctx, command) || adjustments::run_fired(app, ctx, command))
 }
 
 #[cfg(test)]

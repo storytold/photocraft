@@ -60,8 +60,9 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
 }
 
 /// Runs a fired command of the panel menu; `false` when the command is not the panel's.
-pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
-    let Some(command) = GlyphsMenuCommand::from_ref(command) else { return false };
+pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
+    let Some(command) = GlyphsMenuCommand::from_ref(command) else { return PanelRun::NotHandled };
     let panels = &mut app.ui.type_panels;
     match command {
         GlyphsMenuCommand::SortByGlyphId => panels.glyph_sort = GlyphSort::GlyphId,
@@ -69,7 +70,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
         GlyphsMenuCommand::ClearRecent => panels.glyph_settings.recent.clear(),
     }
     ctx.request_repaint();
-    true
+    PanelRun::Handled
 }
 
 /// The glyph cells of the shared text engine, in the given order. It holds no lock between calls.

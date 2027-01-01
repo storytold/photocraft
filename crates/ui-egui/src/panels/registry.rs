@@ -23,6 +23,29 @@ use crate::app::framework::{SourceStates, StatesOf, derived_states, no_states};
 use crate::tools::analysis::NOTES;
 
 /// One registered panel.
+/// Outcome of asking a panel to run one of its menu commands (#36218).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PanelRun {
+    /// The command does not belong to this panel.
+    NotHandled,
+    /// The panel handled the command.
+    Handled,
+    /// The panel owns the command but refused it, with the reason shown in the status bar.
+    Refused(String),
+}
+
+impl PanelRun {
+    /// Whether the panel owns the command (handled or refused).
+    pub(crate) fn is_owned(&self) -> bool {
+        !matches!(self, Self::NotHandled)
+    }
+}
+
+/// Converts a boolean panel-hook result into [`PanelRun`].
+pub(crate) fn handled(ran: bool) -> PanelRun {
+    if ran { PanelRun::Handled } else { PanelRun::NotHandled }
+}
+
 pub(crate) struct PanelEntry {
     /// The stable id: the dock's panel key, the `window.panel.<id>` command suffix and the saved layouts' name.
     pub id: &'static str,
@@ -43,8 +66,8 @@ pub(crate) struct PanelEntry {
     /// The state of each command the rows name, for a panel whose rows are a framework command set: a value derived
     /// under the panel's id from what the states read, so one panel's change builds only its own.
     pub states: StatesOf,
-    /// Runs a fired command of the panel's command set; `false` when the command is not the panel's.
-    pub run: fn(&mut PhotocraftApp, &egui::Context, &CommandRef) -> bool,
+    /// Runs a fired command of the panel's command set; `NotHandled` when the command is not the panel's.
+    pub run: fn(&mut PhotocraftApp, &egui::Context, &CommandRef) -> PanelRun,
     /// The dock adds only Close and Close Tab Group after the panel's own rows, none of its other rows (Float, Move
     /// Panel To, Float Tab Group, Maximize Frame …), as the reference's Character panel menu ends (#20414).
     pub closing_rows_only: bool,
@@ -78,8 +101,8 @@ fn no_rows(_: &PhotocraftApp) -> Vec<PanelRow> {
 /// The body of a panel whose group view draws it.
 fn drawn_by_group_view(_: &mut PhotocraftApp, _: &mut egui::Ui) {}
 
-fn runs_nothing(_: &mut PhotocraftApp, _: &egui::Context, _: &CommandRef) -> bool {
-    false
+fn runs_nothing(_: &mut PhotocraftApp, _: &egui::Context, _: &CommandRef) -> PanelRun {
+    PanelRun::NotHandled
 }
 
 /// A panel with no menu rows, a 220-point least width and `least` points of body height, docked by default.
@@ -140,13 +163,13 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     PanelEntry {
         rows: super::swatches_ui::panel_rows,
         states: super::swatches_ui::source_states,
-        run: super::swatches_ui::run_fired,
+        run: super::swatches_ui::run_fired_result,
         ..panel("swatches", || tl!("Swatches").to_string(), "swatch_book", LEAST, super::swatches_ui::panel)
     },
     PanelEntry {
         rows: super::preset_browser::gradient_export::panel_rows,
         states: super::preset_browser::gradient_export::source_states,
-        run: super::preset_browser::gradient_export::run_fired,
+        run: super::preset_browser::gradient_export::run_fired_result,
         ..panel("gradients", || tl!("Gradients").to_string(), "blend", LEAST, super::preset_panels::gradients_panel)
     },
     panel("patterns", || tl!("Patterns").to_string(), "grid", LEAST, super::preset_panels::patterns_panel),
@@ -193,7 +216,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     PanelEntry {
         rows: super::histogram_panel::panel_rows,
         states: super::histogram_panel::source_states,
-        run: super::histogram_panel::run_fired,
+        run: super::histogram_panel::run_fired_result,
         ..panel("histogram", || tl!("Histogram").to_string(), "chart_line", LEAST, |app, ui| scrolled(app, ui, super::histogram_panel::show))
     },
     PanelEntry {
@@ -206,13 +229,13 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         heights: Some(HISTORY_HEIGHTS),
         rows: super::history_menu_ui::panel_rows,
         states: super::history_menu_ui::source_states,
-        run: super::history_menu_ui::run_fired,
+        run: super::history_menu_ui::run_fired_result,
         ..panel("history", || tl!("History").to_string(), "clock", LEAST, super::history::history)
     },
     PanelEntry {
         rows: super::actions::menu::panel_rows,
         states: super::actions::menu::source_states,
-        run: super::actions::menu::run_fired,
+        run: super::actions::menu::run_fired_result,
         ..panel("actions", || tl!("Actions").to_string(), "play", LEAST, super::actions::panel)
     },
     // The reference's menu has only Tab Group, its manage entry and the closing rows (#30805).
@@ -231,13 +254,13 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         heights: Some(LAYERS_HEIGHTS),
         rows: super::layers_panel_ui::panel_rows,
         states: super::layers_panel_ui::source_states,
-        run: super::layers_panel_ui::run_fired,
+        run: super::layers_panel_ui::run_fired_result,
         ..panel("layers", || tl!("Layers").to_string(), "layers", 110.0, super::layers::layers)
     },
     PanelEntry {
         rows: super::channels_panel::panel_rows,
         states: super::channels_panel::source_states,
-        run: super::channels_panel::run_fired,
+        run: super::channels_panel::run_fired_result,
         ..panel("channels", || tl!("Channels").to_string(), "squares_subtract", 110.0, super::channels_panel::show)
     },
     panel("paths", || tl!("Paths").to_string(), "pen_tool", 110.0, crate::vector_ui::paths_panel),
@@ -250,7 +273,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     PanelEntry {
         rows: super::brush_panel::panel_rows,
         states: super::brush_panel::source_states,
-        run: super::brush_panel::run_fired,
+        run: super::brush_panel::run_fired_result,
         ..panel("brushSettings", || tl!("Brush Settings").to_string(), "brush_cleaning", 70.0, super::brush_settings::brush_settings)
     },
     PanelEntry {
@@ -263,7 +286,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     PanelEntry {
         rows: super::preset_browser::tool_presets_rows,
         states: super::preset_browser::tool_presets_source_states,
-        run: super::preset_browser::tool_presets_run,
+        run: super::preset_browser::tool_presets_run_result,
         ..floating("toolPresets", || tl!("Tool Presets").to_string(), "target", [TOOL_PRESETS_FLOAT_WIDTH, 380.0], super::preset_panels::tool_presets_panel)
     },
     floating("cloneSource", || tl!("Clone Source").to_string(), "stamp", [300.0, 360.0], |app, ui| scrolled(app, ui, super::preset_panels::clone_source_panel)),
@@ -333,15 +356,15 @@ fn info_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStat
     })
 }
 
-fn info_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+fn info_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> PanelRun {
     if InfoCommand::from_ref(command) != Some(InfoCommand::ColorSamplers) {
-        return false;
+        return PanelRun::NotHandled;
     }
     if has_color_samplers(app) {
         app.ui.analysis.hide_color_samplers = !app.ui.analysis.hide_color_samplers;
         ctx.request_repaint();
     }
-    true
+    PanelRun::Handled
 }
 
 /// The Color panel menu's states, from the panel's own state.
@@ -361,12 +384,12 @@ fn color_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceSta
 
 /// Runs a fired Color panel menu command; Copy Color as HTML and Copy Color's Hex Code put their text on the
 /// clipboard.
-fn color_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
-    let Some(command) = ColorPanelCommand::from_ref(command) else { return false };
+fn color_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> PanelRun {
+    let Some(command) = ColorPanelCommand::from_ref(command) else { return PanelRun::NotHandled };
     if let Some(text) = super::color::run_menu_command(app, command) {
         ctx.copy_text(text);
     }
-    true
+    PanelRun::Handled
 }
 
 /// The entry of panel `id`.
@@ -413,9 +436,23 @@ pub(crate) fn permissions(panel: &str) -> Permissions {
     }
 }
 
+/// Runs a fired panel menu command through the panel whose command set it belongs to.
+/// Returns `None` when no panel owns it, `Some(Ok(()))` when handled, or `Some(Err(reason))` when refused.
+pub(crate) fn run_fired_result(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> Option<Result<(), String>> {
+    for panel in PANELS {
+        match (panel.run)(app, ctx, command) {
+            PanelRun::NotHandled => continue,
+            PanelRun::Handled => return Some(Ok(())),
+            PanelRun::Refused(reason) => return Some(Err(reason)),
+        }
+    }
+    None
+}
+
 /// Runs a fired panel menu command through the panel whose command set it belongs to; `false` when none takes it.
+#[cfg(test)]
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
-    PANELS.iter().any(|panel| (panel.run)(app, ctx, command))
+    run_fired_result(app, ctx, command).is_some()
 }
 
 /// The groups of saved layouts written before the workspace (`panels.<group>`, `dockTabs.<group>`,
@@ -665,3 +702,30 @@ pub(crate) fn default_workspace() -> Workspace<String> {
 #[cfg(test)]
 #[path = "brush_settings_tab_order_tests.rs"]
 mod brush_settings_tab_order_tests;
+
+#[cfg(test)]
+mod panel_command_refusal_tests {
+    use serde_json::json;
+
+    #[test]
+    fn greyed_tool_preset_delete_returns_its_refusal_to_menu_invoke() {
+        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.ui.presets_ui.selected.clear();
+        let id = super::CommandRef::from(super::super::preset_browser::ToolPresetsCommand::Delete).id;
+        let ctx = app.ctx().clone();
+        let error = crate::menus::invoke(&mut app, &ctx, id.as_str(), json!({})).expect_err("greyed panel entry must return an error");
+        assert!(app.ui.status_error, "status bar should also record the refusal");
+        assert_eq!(error, app.ui.status);
+        assert!(error.contains("tool preset"), "unexpected refusal: {error}");
+    }
+
+    #[test]
+    fn brush_export_refusal_under_automation_returns_an_error() {
+        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.automation_input = true;
+        let ctx = app.ctx().clone();
+        let error = crate::menus::invoke(&mut app, &ctx, "brush.presets.exportAbr", json!({})).expect_err("automation refusal must be returned to the caller");
+        assert!(app.ui.status_error);
+        assert_eq!(error, app.ui.status);
+    }
+}

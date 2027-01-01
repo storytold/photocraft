@@ -102,14 +102,18 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
     })
 }
 
-/// Runs a fired command of the Paragraph menu; false for another set's command.
-pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
-    let Some(P::Justification) = P::from_ref(command) else { return super::hyphenation_dialog::run_fired(app, ctx, command) };
+/// Runs a fired command of the Paragraph menu; `NotHandled` for another set's command.
+pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
+    let Some(P::Justification) = P::from_ref(command) else {
+        return super::hyphenation_dialog::run_fired(app, ctx, command);
+    };
     if let Err(e) = justification_dialog::open(app) {
-        app.ui.status = e;
+        app.ui.status = e.clone();
         app.ui.status_error = true;
+        return PanelRun::Refused(e);
     }
-    true
+    PanelRun::Handled
 }
 
 #[cfg(test)]

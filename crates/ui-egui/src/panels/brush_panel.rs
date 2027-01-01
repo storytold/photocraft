@@ -340,8 +340,14 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 }
 
 /// Runs a fired menu command; false for a command this panel does not own.
-pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
-    let Some(command) = BrushSettingsCommand::from_ref(command) else { return false };
+#[cfg(test)]
+pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    run_fired_result(app, ctx, command).is_owned()
+}
+
+pub(crate) fn run_fired_result(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
+    let Some(command) = BrushSettingsCommand::from_ref(command) else { return PanelRun::NotHandled };
     match command {
         // Every way of making a preset opens the dialog, which names it and says what it captures.
         BrushSettingsCommand::NewPreset => {
@@ -368,7 +374,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
         }
         BrushSettingsCommand::CopyTexture => copy_texture_to_other_tools(app),
     }
-    true
+    crate::panels::registry::PanelRun::Handled
 }
 
 #[cfg(test)]

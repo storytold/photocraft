@@ -1037,8 +1037,9 @@ pub(crate) fn styles_source_states(app: &PhotocraftApp, name: &'static str) -> s
 }
 
 /// Runs a Styles panel menu command; `false` when `cmd` is not one of its commands.
-pub(crate) fn styles_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd: &CommandRef) -> bool {
-    let Some(command) = PresetCommands::from_ref(cmd) else { return false };
+pub(crate) fn styles_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
+    let Some(command) = PresetCommands::from_ref(cmd) else { return PanelRun::NotHandled };
     let (any, selected, view) = styles_menu_facts(app);
     let files = style_files(any, None);
     let menu = PresetPanelMenu::new(view).new_group(true).files(&files).selected(selected.as_ref());
@@ -1048,7 +1049,7 @@ pub(crate) fn styles_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd: &Com
         }),
         command => menu.run_command(command).map(|action| (action, 0)),
     };
-    let Some((action, count)) = action else { return true };
+    let Some((action, count)) = action else { return PanelRun::Handled };
     let result = match action {
         PresetMenuAction::View(view) => {
             app.ui.presets_ui.browsers.entry(STYLES.id.to_string()).or_default().view = view;
@@ -1065,10 +1066,11 @@ pub(crate) fn styles_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd: &Com
     if let Err(error) = result
         && error != "cancelled"
     {
-        app.ui.status = error;
+        app.ui.status = error.clone();
         app.ui.status_error = true;
+        return PanelRun::Refused(error);
     }
-    true
+    PanelRun::Handled
 }
 
 /// The `.asl` of the `selected` style, else of every style, through `style.presets.exportAsl`, suggested as the
@@ -1599,7 +1601,7 @@ pub(crate) fn tool_preset_row_run(app: &mut PhotocraftApp, ctx: &egui::Context, 
     }
     let is = |known: ToolPresetsCommand| CommandRef::from(known).id == command;
     if is(ToolPresetsCommand::New) {
-        let _ = tool_presets_run(app, ctx, &CommandRef::from(ToolPresetsCommand::New));
+        let _ = tool_presets_run_result(app, ctx, &CommandRef::from(ToolPresetsCommand::New));
     } else if is(ToolPresetsCommand::Rename) {
         open_tool_preset_name(app, name);
     } else if is(ToolPresetsCommand::Delete) {
@@ -2080,7 +2082,12 @@ fn tool_presets_title(command: ToolPresetsCommand) -> &'static str {
 
 /// Runs a Tool Presets menu command; `false` when `cmd` is not one of its commands.
 pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd: &CommandRef) -> bool {
-    let Some(command) = ToolPresetsCommand::from_ref(cmd) else { return false };
+    tool_presets_run_result(app, ctx, cmd).is_owned()
+}
+
+pub(crate) fn tool_presets_run_result(app: &mut PhotocraftApp, ctx: &egui::Context, cmd: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
+    let Some(command) = ToolPresetsCommand::from_ref(cmd) else { return PanelRun::NotHandled };
     let menu_command = |app: &mut PhotocraftApp, id: &str| {
         if let Err(error) = crate::menus::invoke(app, ctx, id, json!({})) {
             crate::dialogs::alerts::report_error(app, error);
@@ -2097,8 +2104,10 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd
             apply(app, ctx, TOOL_PRESETS, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]);
         }
         ToolPresetsCommand::Delete => {
-            app.ui.status = tl!("Select a tool preset shown in the list first.").to_owned();
+            let reason = tl!("Select a tool preset shown in the list first.").to_owned();
+            app.ui.status = reason.clone();
             app.ui.status_error = true;
+            return PanelRun::Refused(reason);
         }
         ToolPresetsCommand::SortByTool => {
             // Turning it on sorts the list and clears the selection (#17819); turning it off keeps the order and the
@@ -2145,7 +2154,7 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd
         },
     }
     ctx.request_repaint();
-    true
+    PanelRun::Handled
 }
 
 /// The key of the Tool Preset Name dialog.

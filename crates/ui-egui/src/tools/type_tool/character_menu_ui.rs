@@ -342,14 +342,16 @@ mod character_mixed_toggles_tests;
 #[path = "character_bottom_layer_caps_antialias_tests.rs"]
 mod character_bottom_layer_caps_antialias_tests;
 
-/// Runs a fired command of the Character menu; false for another set's command.
-pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
-    let Some(command) = C::from_ref(command) else { return false };
+/// Runs a fired command of the Character menu; `NotHandled` for another set's command.
+pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
+    let Some(command) = C::from_ref(command) else { return PanelRun::NotHandled };
     if let Err(e) = run(app, ctx, command) {
-        app.ui.status = e;
+        app.ui.status = e.clone();
         app.ui.status_error = true;
+        return PanelRun::Refused(e);
     }
-    true
+    PanelRun::Handled
 }
 
 #[cfg(test)]

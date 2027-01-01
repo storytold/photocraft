@@ -61,8 +61,8 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
 }
 
 /// The panel has no menu commands to run.
-pub(crate) fn run_fired(_app: &mut PhotocraftApp, _ctx: &egui::Context, _command: &CommandRef) -> bool {
-    false
+pub(crate) fn run_fired(_app: &mut PhotocraftApp, _ctx: &egui::Context, _command: &CommandRef) -> crate::panels::registry::PanelRun {
+    crate::panels::registry::PanelRun::NotHandled
 }
 
 fn option_key(option: CompOption) -> Option<&'static str> {

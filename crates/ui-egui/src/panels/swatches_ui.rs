@@ -314,8 +314,14 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 }
 
 /// Runs a fired command of the Swatches menu; false for another set's command.
+#[cfg(test)]
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
-    let Some(command) = SwatchesCommand::from_ref(command) else { return false };
+    run_fired_result(app, ctx, command).is_owned()
+}
+
+pub(crate) fn run_fired_result(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
+    let Some(command) = SwatchesCommand::from_ref(command) else { return PanelRun::NotHandled };
     let foreground = Srgba::from_array(app.session.tools.foreground);
     let (swatch_words, _) = words(ctx);
     let out = SwatchesMenu::run_command(&app.session.presets().swatches, &mut app.ui.swatches, command, foreground, &swatch_words);
@@ -327,8 +333,11 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
     }
     if let Some(status) = &out.status {
         show_status(app, status);
+        if status.tone == Tone::Bad {
+            return PanelRun::Refused(status.text.as_str().to_owned());
+        }
     }
-    true
+    PanelRun::Handled
 }
 
 /// The key of the Color Picker's Color Swatch Name dialog (#16745).
