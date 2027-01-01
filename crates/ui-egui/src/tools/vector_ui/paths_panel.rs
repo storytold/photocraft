@@ -206,7 +206,10 @@ pub(crate) fn symmetry_entries(app: &PhotocraftApp, key: &PathRef) -> Vec<MenuRo
     let named = name_of(&st.doc, key).is_some();
     vec![
         Entry::separator().into(),
-        Entry::new(MAKE_SYMMETRY_PATH.to_owned(), tl!("Make Symmetry Path").to_string()).enabled(named && !is_active_symmetry(st, key)).into(),
+        // A saved path called "layer" is greyed: `paint.symmetryFromPath` takes only the name and would read the layer's path.
+        Entry::new(MAKE_SYMMETRY_PATH.to_owned(), tl!("Make Symmetry Path").to_string())
+            .enabled(named && !is_active_symmetry(st, key) && !is_saved_layer(&st.doc, key))
+            .into(),
         Entry::new(DISABLE_SYMMETRY_PATH.to_owned(), tl!("Disable Symmetry Path").to_string()).enabled(st.symmetry.is_some()).into(),
     ]
 }
@@ -577,9 +580,10 @@ fn targeted_subpaths(app: &PhotocraftApp, t: &Targeted) -> Option<Vec<usize>> {
 
 /// Whether Fill Path and Stroke Path can paint into the active layer: a pixel layer (a shape layer greys them, though
 /// its rendering has a surface) that is shown (it and the groups around it visible) and has neither Lock All nor Lock
-/// Image Pixels on, its own or a group's. A targeted alpha channel or Quick Mask is painted instead of the layer.
+/// Image Pixels on, its own or a group's. A targeted alpha channel, Quick Mask, layer mask or filter mask is painted
+/// instead of the layer's pixels.
 fn fills_active_layer(app: &PhotocraftApp) -> bool {
-    if photocraft_engine::channel_cmds::edits_channel(&app.session) {
+    if photocraft_engine::channel_cmds::edits_channel(&app.session) || app.layer_mask_targeted() || app.filter_mask_targeted() {
         return true;
     }
     app.session.active().is_some_and(|st| {
@@ -641,12 +645,15 @@ pub(crate) fn paths_menu_states(app: &PhotocraftApp) -> Vec<(CommandRef, Command
     let is_symmetry = st.zip(t.as_ref()).is_some_and(|(st, t)| is_active_symmetry(st, &t.key));
     // A saved path called "layer": `paint.symmetryFromPath` takes only a name and would read the layer's own path.
     let saved_layer = t.as_ref().is_some_and(|t| t.saved);
+    // Whether the engine would run the command on the target it paints (a targeted mask filled in, as the row menu's
+    // call gets it).
+    let engine_runs = |id: &str| app.session.is_enabled_with(id, &app.with_mask_target(id, json!({})));
     let on = |command: C| match command {
         C::NewPath => st.is_some(),
         C::DuplicatePath => path_of_kind(&[PathRow::Saved]),
         C::DeletePath | C::MakeSelection => t.is_some(),
-        C::FillPath => t.is_some() && fills_active_layer(app) && app.session.is_enabled("path.fill"),
-        C::StrokePath => t.is_some() && fills_active_layer(app) && app.session.is_enabled("path.stroke"),
+        C::FillPath => t.is_some() && fills_active_layer(app) && engine_runs("path.fill"),
+        C::StrokePath => t.is_some() && fills_active_layer(app) && engine_runs("path.stroke"),
         C::MakeWorkPath => app.session.is_enabled("select.toWorkPath"),
         // The Clipping Path dialog sets the path it opens on, and only a saved path can be one.
         C::ClippingPath => path_of_kind(&[PathRow::Saved]),
@@ -744,9 +751,7 @@ pub(crate) fn paths_run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, com
 fn save_layer_path(app: &mut PhotocraftApp, path: &Path) {
     let Some(st) = app.session.active() else { return };
     let name = free_path_name(&st.doc);
-    // An inverted vector mask's outline is saved as it is drawn; the inversion belongs to the mask.
-    let path = Path { inverted: false, ..path.clone() };
-    let params = json!({"name": name, "path": photocraft_engine::vector_cmds::path_json(&path)});
+    let params = json!({"name": name, "path": photocraft_engine::vector_cmds::path_json(path)});
     if run(app, "path.set", params).is_some() {
         app.ui.selected_path_saved = false;
         app.ui.selected_path = Some(name);

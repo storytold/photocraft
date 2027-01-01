@@ -341,6 +341,7 @@ fn fill_and_stroke_read_subpath_and_open_the_subpath_dialog_with_subpaths_select
 // A greyed entry fired anyway (a stale menu, automation) changes nothing.
 #[test]
 fn a_greyed_entry_does_nothing() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut d = doc();
     let before = d.app.session.active().unwrap().history.entries().len();
     for command in [C::DuplicatePath, C::DeletePath, C::MakeSelection, C::FillPath, C::StrokePath, C::ClippingPath, C::MakeSymmetryPath, C::PanelOptions] {
@@ -348,7 +349,10 @@ fn a_greyed_entry_does_nothing() {
     }
     assert_eq!(d.app.session.active().unwrap().history.entries().len(), before);
     assert!(!d.app.framework.dialogs.is_open::<HostedParamDialog>());
-    assert!(d.app.ui.status_error && !d.app.ui.status.is_empty(), "a greyed entry says it did not run");
+    assert_eq!(d.app.ui.status, "The Paths panel has no options yet", "Panel Options, fired last, says why");
+    fire(&mut d.app, C::DeletePath);
+    assert!(d.app.ui.status_error, "a greyed entry is reported as an error");
+    assert_eq!(d.app.ui.status, "This Paths menu entry is not available now", "the other greyed entries say they did not run");
     // An entry that would act if the guard were gone: Fill Path on the targeted path of a hidden layer.
     let mut d = doc();
     target(&mut d.app, Some("Path 1"));
@@ -402,6 +406,16 @@ fn make_symmetry_greys_on_a_saved_path_called_layer() {
     d.app.ui.selected_path_saved = true;
     assert!(enabled(&d.app, C::DeletePath), "the saved path is targeted");
     assert!(!enabled(&d.app, C::MakeSymmetryPath));
+    // The row's own menu greys it too.
+    let key = crate::direct_select::PathRef::Saved(0);
+    let rows = super::paths_panel::symmetry_entries(&d.app, &key);
+    let make = rows.iter().find_map(|row| match row {
+        craft::ui::menu::MenuRow::Entry(entry) if entry.value().is_some_and(|v| v == super::paths_panel::MAKE_SYMMETRY_PATH) => {
+            Some(entry.is_enabled())
+        }
+        _ => None,
+    });
+    assert_eq!(make, Some(false), "the row menu's Make Symmetry Path");
 }
 
 /// Make Selection… with subpaths selected by Path Selection opens the dialog for those subpaths, as Fill Subpath… does.
