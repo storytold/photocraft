@@ -226,6 +226,8 @@ impl Headless {
                 let pdf_target = format.map(Into::into).or_else(extension).is_some_and(|f| photocraft_io::extension(&f) == "pdf");
                 if pdf_target && let Some(params) = photocraft_engine::file_cmds::pdf_params(&p, "doc.save").map_err(|e| bad(e.to_string()))? {
                     opts.pdf = self.pdf_options(index, &params)?;
+                    // The passwords and limits of this save (#31009), as `file.saveACopy` writes them.
+                    opts.pdf_security = params.security.clone();
                 }
                 if path.is_none()
                     && let Some(own) = self.session.documents().get(self.doc_index(index)?).and_then(|d| d.path.as_deref())

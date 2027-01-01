@@ -238,7 +238,11 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(cmd, format!("unknown event `{event}` ({})", EVENTS.map(|e| e.0).join("|"))));
         }
         let script = a.get("script").and_then(Value::as_str).map(str::to_string);
-        let steps = a.get("steps").cloned();
+        // The preferences never hold PDF passwords (#31009): a bound save runs without protection.
+        let steps = a.get("steps").cloned().map(|mut steps| {
+            crate::file_cmds::pdf_security::strip_nested(&mut steps);
+            steps
+        });
         if script.is_none() && steps.is_none() {
             return Err(bad(cmd, "add needs \"script\" (a file) or \"steps\" (an action)"));
         }

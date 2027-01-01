@@ -123,8 +123,22 @@ impl SaveOpts {
     /// `pcraftFullComposite`, or without it from the File Handling preference.
     pub fn from_params(s: &Session, p: &Value, cmd: &str) -> Result<Self> {
         let file_handling = &s.prefs().file_handling;
-        let pdf = pdf_params(p, cmd)?;
+        // Only a PDF reads the passwords (#31009): a save that names another format ignores them, as it ignores the
+        // other PDF choices. One that names no file may write back a PDF, so it reads them.
+        let named: Vec<&str> = ["path", "format", "extension"].iter().filter_map(|k| p.get(*k).and_then(Value::as_str)).collect();
+        let pdf = if named.is_empty() || named.iter().any(|name| photocraft_io::extension(name) == "pdf") {
+            pdf_params(p, cmd)?
+        } else {
+            let mut others = p.clone();
+            super::pdf_security::strip(&mut others);
+            pdf_params(&others, cmd)?
+        };
         let pdf_security = pdf.as_ref().and_then(|pdf| pdf.security.clone());
+        // Only Save a Copy protects a PDF here: Batch, the Image Processor and the other file commands refuse the
+        // passwords rather than write protected files that no recorded step can repeat.
+        if pdf_security.is_some() && cmd != "file.saveACopy" {
+            return Err(EngineError::BadParams { cmd: cmd.into(), msg: "PDF passwords are taken only by file.saveACopy and file.saveAs".into() });
+        }
         Ok(SaveOpts {
             quality: f64_param(p, "quality"),
             jpeg_format: jpeg_format_param(p, cmd)?,
@@ -367,9 +381,11 @@ impl PdfParams {
 pub fn pdf_params(p: &Value, cmd: &str) -> Result<Option<PdfParams>> {
     let bad = |msg: String| EngineError::BadParams { cmd: cmd.into(), msg };
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
-    let security = super::pdf_security::pdf_security_params(p, cmd)?;
+    // A PDF/X standard is refused with security before the security itself is checked, so a
+    // person is not sent to fix a password for a file that can't be encrypted.
+    let security = super::pdf_security::pdf_security_params(p, cmd);
     if !["pdfStandard", "pdfOutputProfile", "pdfBleedMm", "pdfConvert"].iter().any(|k| given(k)) {
-        return Ok(security.map(|security| PdfParams { security: Some(security), ..PdfParams::PLAIN }));
+        return Ok(security?.map(|security| PdfParams { security: Some(security), ..PdfParams::PLAIN }));
     }
     let standard = match p.get("pdfStandard") {
         None | Some(Value::Null) => None,
@@ -400,7 +416,7 @@ pub fn pdf_params(p: &Value, cmd: &str) -> Result<Option<PdfParams>> {
             Err(bad("`pdfOutputProfile`, `pdfBleedMm` and `pdfConvert` need a PDF/X `pdfStandard` (\"x1a2001\", \"x3-2002\" or \"x4-2008\")".into()))
         }
         // ISO 15930 forbids encryption in PDF/X files.
-        Some(s) if security.is_some() => {
+        Some(s) if !matches!(security, Ok(None)) => {
             Err(bad(format!("{} files can't be encrypted; save a plain PDF (\"pdfStandard\": \"none\") to protect it with a password", s.name())))
         }
         Some(s) if convert == Some(false) && !s.keeps_icc_colour() => {
@@ -410,7 +426,7 @@ pub fn pdf_params(p: &Value, cmd: &str) -> Result<Option<PdfParams>> {
         Some(s) if p.get("pdfSpotPlates") == Some(&Value::Bool(true)) => {
             Err(bad(format!("{} files have no spot plates; leave out `pdfSpotPlates`, or save a plain PDF to keep them", s.name())))
         }
-        None => Ok(Some(PdfParams { security, ..PdfParams::PLAIN })),
+        None => Ok(Some(PdfParams { security: security?, ..PdfParams::PLAIN })),
         Some(s) => Ok(Some(PdfParams { standard: Some(s), profile, bleed_mm, convert: convert.unwrap_or(true), security: None })),
     }
 }

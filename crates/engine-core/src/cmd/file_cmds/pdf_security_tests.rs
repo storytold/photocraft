@@ -50,11 +50,18 @@ fn empty_or_equal_passwords_are_refused_without_echoing_them() {
 #[test]
 fn limits_need_a_permissions_password() {
     for key in ["pdfPrinting", "pdfChanges", "pdfCopy", "pdfScreenReaders", "pdfPlainMetadata"] {
-        let value = if matches!(key, "pdfPrinting" | "pdfChanges") { json!("none") } else { json!(true) };
+        let value = match key {
+            "pdfPrinting" => json!("low"),
+            "pdfChanges" => json!("pages"),
+            _ => json!(true),
+        };
         let mut p = json!({"pdfOpenPassword": "a"});
         p[key] = value;
         assert!(bad(p).contains("need a `pdfPermissionsPassword`"), "{key}");
     }
+    // A limit spelled out at its documented default limits nothing.
+    let defaults = json!({"pdfOpenPassword": "a", "pdfPrinting": "none", "pdfChanges": "none", "pdfCopy": false, "pdfScreenReaders": false, "pdfPlainMetadata": false});
+    assert!(pdf_security_params(&defaults, "x").unwrap().is_some());
 }
 
 #[test]
@@ -95,6 +102,9 @@ fn security_beside_pdf_x_is_refused() {
     let p = json!({"pdfStandard": "x4-2008", "pdfOpenPassword": "hunter2"});
     let e = pdf_params(&p, "file.saveACopy").expect_err("refused").to_string();
     assert!(e.contains("can't be encrypted") && !e.contains("hunter2"), "{e}");
+    // An invalid password beside PDF/X is not asked to be fixed first: the file can't be encrypted at all.
+    let e = pdf_params(&json!({"pdfStandard": "x4-2008", "pdfOpenPassword": ""}), "file.saveACopy").expect_err("refused").to_string();
+    assert!(e.contains("can't be encrypted"), "{e}");
     let dir = tmp();
     let mut s = with_doc();
     let path = dir.path().join("x.pdf").to_string_lossy().into_owned();
@@ -117,10 +127,11 @@ fn save_a_copy_writes_a_protected_pdf_and_warns_that_nothing_is_recorded() {
     let has = |n: &[u8]| bytes.windows(n.len()).any(|w| w == n);
     assert!(has(b"/Encrypt") && has(b"/V 5/R 6"), "protected with 256-bit AES");
     assert!(!has(b"hunter2") && !has(b"swordfish"), "no password in the file");
-    // Another format ignores the PDF keys, as it ignores the other PDF choices.
+    // Another format ignores the PDF keys, as it ignores the other PDF choices, also ones a PDF would refuse.
     let png = dir.path().join("p.png").to_string_lossy().into_owned();
     let r = s.execute("file.saveACopy", json!({"path": png, "pdfOpenPassword": "hunter2"})).unwrap();
     assert!(!r["warnings"].as_array().unwrap().iter().any(|w| w == NOT_RECORDED), "{r}");
+    s.execute("file.saveACopy", json!({"path": png, "pdfEncryption": "aes256", "overwrite": true})).expect("no password asked of a PNG");
 }
 
 #[test]
@@ -153,6 +164,28 @@ fn passwords_never_reach_the_journal_or_a_recorded_step() {
     assert!(!format!("{params:?}").contains("hunter2"));
 }
 
+/// A save nested in a script's steps, an inserted action step and a Script Events binding keep their passwords out
+/// of the journal, the actions and the preferences too.
+#[test]
+fn nested_saves_keep_their_passwords_out_too() {
+    let dir = tmp();
+    let mut s = with_doc();
+    let path = dir.path().join("n.pdf").to_string_lossy().into_owned();
+    let save = json!({"path": path, "pdfOpenPassword": "hunter2", "pdfPermissionsPassword": "swordfish", "pdfPrinting": "low"});
+    s.execute("file.scripts.browse", json!({"steps": [["file.saveACopy", save]]})).unwrap();
+    assert!(std::fs::read(&path).unwrap().windows(8).any(|w| w == b"/Encrypt"), "the nested save is protected");
+    assert!(!s.journal.iter().any(|(_, p)| holds_a_secret(p)), "{:?}", s.journal);
+    s.execute("actions.record", json!({"name": "Held"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute("actions.insert", json!({"action": "Held", "id": "file.saveACopy", "params": save})).unwrap();
+    let steps = s.execute("actions.get", json!({"action": "Held"})).unwrap()["steps"].clone();
+    assert!(steps.to_string().contains("file.saveACopy") && !holds_a_secret(&steps), "{steps}");
+    s.execute("file.scripts.scriptEventsManager", json!({"add": {"event": "export", "steps": [["file.saveACopy", save]]}})).unwrap();
+    let prefs = serde_json::to_value(&s.prefs().script_events).unwrap();
+    assert!(prefs.to_string().contains("file.saveACopy") && !holds_a_secret(&prefs), "{prefs}");
+    assert!(!s.journal.iter().any(|(_, p)| holds_a_secret(p)), "{:?}", s.journal);
+}
+
 #[test]
 fn a_save_without_security_keys_is_unchanged() {
     let s = with_doc();
@@ -176,4 +209,9 @@ fn batch_and_layers_to_files_refuse_the_keys() {
     let out = dir.path().to_string_lossy().into_owned();
     let e = s.execute("file.export.layersToFiles", json!({"dir": out, "format": "pdf", "pdfOpenPassword": "hunter2"})).expect_err("refused").to_string();
     assert!(!e.contains("hunter2"), "{e}");
+    let e = s
+        .execute("file.automate.batch", json!({"source": "open", "steps": [], "destination": "folder", "output": out, "format": "pdf", "pdfOpenPassword": "hunter2"}))
+        .expect_err("refused")
+        .to_string();
+    assert!(e.contains("PDF passwords") && !e.contains("hunter2"), "{e}");
 }

@@ -72,13 +72,13 @@ pub enum PdfChanges {
     /// No changes.
     #[default]
     None,
-    /// Inserting, deleting and rotating pages.
+    /// Adding, removing and turning pages.
     Pages,
-    /// Filling in form fields and signing.
+    /// Form filling and signatures.
     FormFields,
-    /// Commenting, filling in form fields and signing.
+    /// Comments, form filling and signatures.
     Comments,
-    /// Any except extracting pages.
+    /// Every change except taking pages out.
     AnyExceptExtracting,
 }
 
@@ -152,7 +152,7 @@ impl PdfLimits {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PdfEncryption {
     /// 256-bit AES (`/V 5 /R 6`). The file declares PDF 1.7 with Adobe extension level 8, which
-    /// Acrobat X and later read.
+    /// current PDF readers open.
     #[default]
     Aes256,
     /// 128-bit RC4 (`/V 2 /R 3`, PDF 1.4). Weak: RC4 is broken (RFC 7465). Offered for readers
@@ -221,6 +221,9 @@ pub enum SecurityProblem {
     SamePasswords,
     /// Plain metadata was asked for with an encryption that always encrypts it.
     PlainMetadataNeedsAes,
+    /// 128-bit RC4 would leave out characters of a password (it keeps PDFDocEncoding only), so the file would open
+    /// with part of what was typed.
+    Rc4DropsCharacters,
 }
 
 impl SecurityProblem {
@@ -232,6 +235,7 @@ impl SecurityProblem {
             SecurityProblem::EmptyPermissionsPassword => "the permissions password can't be empty",
             SecurityProblem::SamePasswords => "the password to open the file and the permissions password must be different",
             SecurityProblem::PlainMetadataNeedsAes => "128-bit RC4 always encrypts the metadata; plain-text metadata needs 256-bit AES",
+            SecurityProblem::Rc4DropsCharacters => "128-bit RC4 can't keep every character of the password; choose 256-bit AES or another password",
         }
     }
 }
@@ -251,6 +255,15 @@ impl PdfSecurity {
         let empty = algorithm_bytes(algorithm, "");
         let open = self.open.as_ref().map(|pw| algorithm_bytes(algorithm, pw.expose()));
         let owner = self.permissions.as_ref().map(|(pw, _)| algorithm_bytes(algorithm, pw.expose()));
+        // RC4 keeps PDFDocEncoding characters only. The bytes are padded to 32, so a character the encryption leaves out
+        // is found as the one that gives the bytes of an empty password.
+        let drops = |pw: &PdfPassword| pw.expose().chars().any(|c| *algorithm_bytes(algorithm, c.encode_utf8(&mut [0; 4])) == *empty);
+        let rc4 = self.encryption == PdfEncryption::Rc4_128;
+        let open_drops = self.open.as_ref().is_some_and(drops);
+        let owner_drops = self.permissions.as_ref().is_some_and(|(pw, _)| drops(pw));
+        if rc4 && (open_drops || owner_drops) {
+            return Some(SecurityProblem::Rc4DropsCharacters);
+        }
         match (&open, &owner) {
             (None, None) => return Some(SecurityProblem::NoPassword),
             (Some(open), _) if *open == empty => return Some(SecurityProblem::EmptyOpenPassword),

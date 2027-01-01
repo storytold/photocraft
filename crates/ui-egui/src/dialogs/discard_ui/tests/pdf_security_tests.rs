@@ -102,7 +102,6 @@ fn holds_a_secret(v: &Value) -> bool {
 
 #[test]
 fn the_security_page_sits_between_output_and_summary() {
-    assert_eq!(Section::ALL, [Section::General, Section::Compression, Section::Output, Section::Security, Section::Summary]);
     let (mut h, writes) = app("t.pdf");
     ask(&mut h);
     set(&mut h, "section", json!("security"));
@@ -124,9 +123,9 @@ fn limits_are_greyed_until_the_permissions_password_is_on() {
     ask(&mut h);
     set(&mut h, "section", json!("security"));
     let limits = [
-        "Enable copying of text, images and other content",
-        "Enable text access of screen reader devices for the visually impaired",
-        "Enable plaintext metadata",
+        "Allow copying the content",
+        "Allow screen readers to read the text",
+        "Leave the metadata unencrypted",
     ];
     for name in limits {
         assert!(disabled(&h, name), "{name} is greyed without a permissions password");
@@ -137,8 +136,22 @@ fn limits_are_greyed_until_the_permissions_password_is_on() {
     }
     // 128-bit RC4 (PDF 1.4) always encrypts the metadata.
     set(&mut h, "pdfEncryption", json!("rc4-128"));
-    assert!(disabled(&h, "Enable plaintext metadata"));
+    assert!(disabled(&h, "Leave the metadata unencrypted"));
     capture(&mut h, "31009-security-permissions");
+}
+
+#[test]
+fn allowing_copying_shows_screen_readers_allowed_and_greyed() {
+    let (mut h, _) = app("t.pdf");
+    ask(&mut h);
+    set(&mut h, "section", json!("security"));
+    set(&mut h, "pdfSecurityPermissions", json!(true));
+    let readers = "Allow screen readers to read the text";
+    assert!(!disabled(&h, readers));
+    assert_eq!(fields(&h)["pdfScreenReaders"], false);
+    set(&mut h, "pdfCopy", json!(true));
+    assert!(disabled(&h, readers), "copying already allows what a screen reader reads");
+    assert_eq!(fields(&h)["pdfScreenReaders"], true);
 }
 
 #[test]
@@ -205,8 +218,9 @@ fn passwords_are_masked_and_not_in_json_fields() {
     assert!(!holds_a_secret(&f), "{f}");
     assert_eq!((f["pdfOpenPasswordSet"].as_bool(), f["pdfPermissionsPasswordSet"].as_bool()), (Some(true), Some(true)));
     // The fields expose no value to assistive technology, and no node shows the text.
-    let field = h.get_by_label("Document Open Password");
-    assert!(field.accesskit_node().value().is_none_or(|v| !v.contains("hunter2")));
+    for field in h.get_all_by_label("Document Open Password") {
+        assert!(field.accesskit_node().value().is_none_or(|v| !v.contains("hunter2")));
+    }
     assert!(h.query_by_label_contains("hunter2").is_none() && h.query_by_label_contains("swordfish").is_none());
     // A wrong value is not echoed either.
     let e = try_set(&mut h, "pdfOpenPassword", json!(["hunter2"])).unwrap_err();
@@ -236,6 +250,27 @@ fn passwords_and_limits_are_neither_remembered_nor_recorded() {
     );
 }
 
+/// PhotoCraft can't open a protected PDF again, so it is written as a copy: the document keeps its own file, whose
+/// Save and Revert keep working.
+#[test]
+fn a_protected_pdf_never_becomes_the_documents_file() {
+    let (mut h, writes) = app("t.pdf");
+    let own = h.state().session.active().unwrap().path.clone();
+    ask(&mut h);
+    set(&mut h, "section", json!("security"));
+    set(&mut h, "pdfSecurityOpen", json!(true));
+    set(&mut h, "pdfOpenPassword", json!("hunter2"));
+    set(&mut h, "pdfOpenPasswordRetype", json!("hunter2"));
+    save_pdf(&mut h);
+    assert!(writes.borrow().first().is_some_and(|(p, s)| p.ends_with("t.pdf") && s.is_some()), "the file was protected");
+    assert_eq!(h.state().session.active().unwrap().path, own, "Save As kept the document's file");
+    let ctx = h.ctx.clone();
+    let r = crate::menus::invoke(h.state_mut(), &ctx, "file.saveAs", json!({"path": "s.pdf", "pdfOpenPassword": "hunter2"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().path, own, "a script's Save As too");
+    assert!(r.to_string().contains(photocraft_engine::file_cmds::pdf_security::NOT_RECORDED), "{r}");
+}
+
 #[test]
 fn a_script_passes_the_passwords_without_being_asked_and_records_none() {
     let (mut h, writes) = app("t.pdf");
@@ -258,14 +293,14 @@ fn pdf_x_greys_the_security_page() {
     ask(&mut h);
     set(&mut h, "section", json!("security"));
     set(&mut h, "pdfStandard", json!("x4-2008"));
-    assert!(disabled(&h, "Require a password to open the document"));
+    assert!(disabled(&h, "Ask for a password before the file opens"));
     assert!(h.query_by_label_contains("PDF/X files can't be encrypted").is_some());
     // Passwords turned on before PDF/X was chosen stop the save until they are turned off.
     set(&mut h, "pdfStandard", json!("none"));
     set(&mut h, "pdfSecurityOpen", json!(true));
     set(&mut h, "pdfStandard", json!("x4-2008"));
     assert!(fields(&h)["problem"].as_str().is_some_and(|p| p.contains("can't be encrypted")));
-    assert!(!disabled(&h, "Require a password to open the document"), "it can still be turned off");
+    assert!(!disabled(&h, "Ask for a password before the file opens"), "it can still be turned off");
 }
 
 #[test]

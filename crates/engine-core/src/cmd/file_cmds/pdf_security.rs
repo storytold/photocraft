@@ -4,8 +4,9 @@
 //! `"pdfEncryption"`.
 //!
 //! Passwords are secrets: no error text here contains one, and [`journal_params`] takes all these
-//! keys out of the journal, so a recorded action, Batch or History never holds them. A recorded
-//! step saves the PDF without protection.
+//! keys out of the journal, also from the saves nested in a Batch's or a script's steps, so a
+//! recorded action, Batch or History never holds them. An inserted action step and a Script Events
+//! binding lose them too ([`strip_nested`]). A recorded step saves the PDF without protection.
 
 use photocraft_io::{PdfChanges, PdfEncryption, PdfLimits, PdfPassword, PdfPrinting, PdfSecurity};
 
@@ -67,7 +68,12 @@ pub fn pdf_security_params(p: &Value, cmd: &str) -> Result<Option<PdfSecurity>> 
     let copy = flag("pdfCopy")?;
     let screen_readers = flag("pdfScreenReaders")?;
     let plain_metadata = flag("pdfPlainMetadata")?;
-    let limited = printing.is_some() || changes.is_some() || copy.is_some() || screen_readers.is_some() || plain_metadata.is_some();
+    // A limit spelled out at its default limits nothing, so it needs no permissions password.
+    let limited = printing.is_some_and(|v| v != PdfPrinting::default())
+        || changes.is_some_and(|v| v != PdfChanges::default())
+        || copy == Some(true)
+        || screen_readers == Some(true)
+        || plain_metadata == Some(true);
     if limited && owner.is_none() {
         return Err(bad("`pdfPrinting`, `pdfChanges`, `pdfCopy`, `pdfScreenReaders` and `pdfPlainMetadata` need a `pdfPermissionsPassword`".into()));
     }
@@ -94,8 +100,24 @@ pub fn strip(p: &mut Value) {
     }
 }
 
+/// Removes every security key from `p` and from each object nested in it: the steps a Batch, a
+/// script, an action insert or a Script Events binding carries hold save params too.
+pub fn strip_nested(p: &mut Value) {
+    match p {
+        Value::Object(o) => {
+            for k in PDF_SECURITY_KEYS {
+                o.remove(k);
+            }
+            o.values_mut().for_each(strip_nested);
+        }
+        Value::Array(a) => a.iter_mut().for_each(strip_nested),
+        _ => {}
+    }
+}
+
 /// The `run_params` hook: the journal (recorded actions, Batch, History) keeps a save without its
-/// PDF passwords and limits. The saved file keeps its protection.
+/// PDF passwords and limits, also a save nested in another command's steps. The saved file keeps
+/// its protection.
 pub(crate) fn journal_params(_: &Session, _id: &str, p: &mut Value) {
-    strip(p);
+    strip_nested(p);
 }

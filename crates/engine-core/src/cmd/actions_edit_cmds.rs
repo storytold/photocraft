@@ -96,6 +96,8 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad(cmd, "`params` must be an object")),
     };
     forget_attached_indices(&id, &mut params);
+    // A stored step never holds PDF passwords (#31009): it saves the PDF without protection, as a recorded one does.
+    crate::file_cmds::pdf_security::strip_nested(&mut params);
     if id == "actions.play" {
         // Refuse the one cycle visible here; deeper ones are caught at playback.
         let target = params.get("action");

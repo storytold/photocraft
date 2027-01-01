@@ -816,8 +816,16 @@ impl PhotocraftApp {
         let copy = self.saves_copy(&path, tiff_layers)?;
         let settings = choices.apply(ExportSettings { tiff_layers: tiff_layers.unwrap_or(ExportSettings::default().tiff_layers), ..self.save_settings() });
         let settings = self.with_pdf_choice(choices, &self.session.active().ok_or("no document")?.doc, &path, settings, false)?;
-        match self.write_document(path.clone(), &settings, copy)? {
-            Some((path, warnings)) => Ok(serde_json::json!({"path": path, "warnings": warnings})),
+        // A protected PDF is a copy (PhotoCraft can't open it again, so it never becomes the document's file), and its
+        // passwords are not recorded, as `file.saveACopy` warns (#31009).
+        let protected = settings.pdf_security.is_some();
+        match self.write_document(path.clone(), &settings, copy || protected)? {
+            Some((path, mut warnings)) => {
+                if protected {
+                    warnings.push(photocraft_engine::file_cmds::pdf_security::NOT_RECORDED.to_string());
+                }
+                Ok(serde_json::json!({"path": path, "warnings": warnings}))
+            }
             None => Ok(serde_json::json!({"path": path, "warnings": [], "pending": true, "job": self.jobs.last_started.map(|j| j.0)})),
         }
     }
@@ -1430,7 +1438,11 @@ fn mockup_export_loses_editability(doc: &photocraft_engine::doc::Document, path:
 /// save writes with: a TIFF saved without its layers is charged as the flat file it is (#17243).
 pub(crate) fn ensure_memory_to_save(doc: &photocraft_engine::doc::Document, path: &str, settings: &ExportSettings) -> Result<(), String> {
     let name = file_open::display_name(path);
-    let need = photocraft_io::estimate_export_bytes_with(doc, path, settings.tiff_layers);
+    let mut need = photocraft_io::estimate_export_bytes_with(doc, path, settings.tiff_layers);
+    // Encrypting a PDF reads the finished file into a second document and writes it out again.
+    if settings.pdf_security.is_some() && path.to_ascii_lowercase().ends_with(".pdf") {
+        need = need.saturating_mul(2);
+    }
     photocraft_engine::memory_gate::ensure_for_save(&format!("save \u{201c}{name}\u{201d}"), need).map_err(|e| e.to_string())
 }
 

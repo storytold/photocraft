@@ -202,12 +202,10 @@ fn aes256_writes_v5_r6_and_declares_the_needed_version() {
 }
 
 #[test]
-fn no_security_writes_the_same_bytes_as_today() {
-    let d = doc(Vec::new());
-    let today = crate::export(&d, "a.pdf", &ExportOptions::default()).expect("plain").bytes;
-    let unset = crate::export(&d, "a.pdf", &ExportOptions { pdf_security: None, ..ExportOptions::default() }).expect("plain").bytes;
-    assert_eq!(today, unset);
-    assert!(!today.windows(8).any(|w| w == b"/Encrypt"), "a plain PDF has no /Encrypt");
+fn a_pdf_without_security_is_not_encrypted() {
+    let bytes = crate::export(&doc(Vec::new()), "a.pdf", &ExportOptions::default()).expect("plain").bytes;
+    assert!(!bytes.windows(8).any(|w| w == b"/Encrypt"), "a plain PDF has no /Encrypt");
+    assert!(open(&bytes, None).expect("opens without a password").security().is_none());
 }
 
 #[test]
@@ -269,6 +267,12 @@ fn empty_equal_and_missing_passwords_are_refused() {
     assert_eq!(same("abc", "abd", PdfEncryption::Rc4_128).problem(), None);
     let rc4_plain = limits_only("x", PdfLimits { plain_metadata: true, ..Default::default() }, PdfEncryption::Rc4_128);
     assert_eq!(rc4_plain.problem(), Some(SecurityProblem::PlainMetadataNeedsAes));
+    // RC4 keeps PDFDocEncoding only: a password it would shorten is refused, not written weaker than typed.
+    for typed in ["abc\u{43f}\u{430}\u{440}\u{43e}\u{43b}\u{44c}", "\u{43f}\u{430}\u{440}\u{43e}\u{43b}\u{44c}"] {
+        assert_eq!(open_only(typed, PdfEncryption::Rc4_128).problem(), Some(SecurityProblem::Rc4DropsCharacters), "{typed}");
+        assert_eq!(open_only(typed, PdfEncryption::Aes256).problem(), None, "{typed}");
+    }
+    assert_eq!(open_only("caf\u{e9}", PdfEncryption::Rc4_128).problem(), None, "Latin-1 letters are kept");
 }
 
 #[test]
