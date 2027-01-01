@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use photocraft_doc::{Color, ColorMode, Document, SampleType, Size};
 
-use crate::{History, LayerTarget};
+use crate::{History, LayerTarget, LegacyToggle};
 
 fn base() -> Document {
     Document::with_background("h", Size::new(32, 32), ColorMode::Rgb, SampleType::U8, Color::WHITE)
@@ -110,4 +110,217 @@ fn limits_of_two_and_more_keep_their_listed_states() {
     assert_eq!(doc.name, "2");
     assert_eq!(h.entries(), ["Step 1", "Step 2"]);
     assert_eq!(h.past_len(), 1);
+}
+
+#[test]
+fn legacy_restore_keeps_the_pinned_past_row_listed_at_limit_one() {
+    let mut h = History::new(1);
+    let mut cur = Arc::new(base());
+    let source = h.current_id();
+    assert!(h.set_brush_source(0));
+    edit(&mut h, &mut cur, "Edit", "edited");
+    assert_eq!(h.legacy_toggle(), LegacyToggle::Hold);
+    let (past, _) = h.hold_current(cur.clone()).expect("hold the listed edit");
+    assert_eq!(h.current_id(), source);
+    assert_eq!(h.legacy_toggle(), LegacyToggle::Restore);
+    let (restored, _) = h.restore_held(past).expect("restore the listed edit");
+    assert!(Arc::ptr_eq(&restored, &cur));
+    assert_eq!(h.entries(), ["Open", "Edit"]);
+    assert_eq!(h.row_id(0), Some(source));
+    assert_eq!(h.brush_source(), Some(0));
+}
+
+#[test]
+fn pinning_the_current_row_blocks_moves_that_would_hide_it() {
+    let mut h = History::new(1);
+    let mut cur = Arc::new(base());
+    edit(&mut h, &mut cur, "Edit", "edited");
+    let source = h.current_id();
+    assert!(h.set_brush_source(0));
+    assert!(!h.can_undo());
+    assert_eq!(h.legacy_toggle(), LegacyToggle::Nothing);
+    assert!(h.undo(cur.clone()).is_none());
+    assert!(h.hold_current(cur.clone()).is_none());
+    assert!(h.drop_current().is_none());
+    assert_eq!(h.current_id(), source);
+    assert_eq!(h.brush_source(), Some(0));
+
+    h.reset_brush_source();
+    let (past, _) = h.hold_current(cur.clone()).expect("hold the hidden edit after resetting the source");
+    assert!(h.set_brush_source(0));
+    assert_eq!(h.legacy_toggle(), LegacyToggle::Nothing);
+    assert!(h.restore_held(past.clone()).is_none());
+    assert_eq!(h.brush_source(), Some(0));
+    h.reset_brush_source();
+    let (cur, _) = h.restore_held(past).expect("restore the hidden edit after resetting the source");
+    assert_eq!(h.entries(), ["Edit"]);
+
+    let (past, _) = h.undo(cur).expect("undo the hidden edit");
+    assert!(h.set_brush_source(0));
+    assert!(!h.can_redo());
+    assert_eq!(h.redo_label(), None);
+    assert_eq!(h.legacy_toggle(), LegacyToggle::Nothing);
+    assert!(h.redo(past.clone()).is_none());
+    assert_eq!(h.brush_source(), Some(0));
+    h.reset_brush_source();
+    assert!(h.redo(past).is_some());
+}
+
+#[test]
+fn rollback_restores_the_prior_hidden_undo_and_its_counted_tiles() {
+    let mut h = History::new(1);
+    h.max_bytes = usize::MAX;
+    h.tiles = Some(Default::default());
+    let opened = Arc::new(base());
+    let opened_id = h.current_id();
+    let first = Arc::new(base());
+    let preview = Arc::new(base());
+    h.record("Edit", opened.clone(), LayerTarget::default());
+    let bytes = h.pixel_bytes(&first);
+    assert!(h.unique_bytes(&first) > 0);
+
+    for _ in 0..2 {
+        h.record("Preview", first.clone(), LayerTarget::default());
+        assert!(h.kept_ids().any(|id| id == opened_id));
+        assert!(h.documents().any(|doc| Arc::ptr_eq(doc, &opened)));
+        assert_eq!(h.pixel_bytes(&preview), bytes, "rollback-only tiles are outside the history budget");
+        let (restored, _) = h.rollback().expect("cancel the preview");
+        assert!(Arc::ptr_eq(&restored, &first));
+        assert!(h.can_undo());
+        assert_eq!(h.entries(), ["Edit"]);
+        assert_eq!(h.pixel_bytes(&restored), bytes);
+        assert!(h.rollback().is_none(), "the preview can only be cancelled once");
+    }
+
+    let (past, _) = h.undo(first).expect("Undo still takes the first edit back");
+    assert!(Arc::ptr_eq(&opened, &past));
+    assert!(!h.can_undo());
+    assert_eq!(h.pixel_bytes(&past), bytes);
+}
+
+#[test]
+fn failed_drop_current_preserves_hidden_redo_and_its_tiles() {
+    let mut h = History::new(1);
+    h.max_bytes = usize::MAX;
+    h.tiles = Some(Default::default());
+    let opened = Arc::new(base());
+    let cur = Arc::new(base());
+    h.record("Edit", opened, LayerTarget::default());
+    let (past, _) = h.undo(cur.clone()).expect("Undo creates hidden Redo");
+    let bytes = h.pixel_bytes(&past);
+
+    assert!(h.drop_current().is_none());
+    assert_eq!(h.redo_label(), Some("Edit"));
+    assert_eq!(h.pixel_bytes(&past), bytes);
+    let (restored, _) = h.redo(past).expect("still redoable after the failed deletion");
+    assert!(Arc::ptr_eq(&restored, &cur));
+    assert_eq!(h.pixel_bytes(&restored), bytes);
+    h.clear();
+    assert!(h.pixel_bytes(&restored) < bytes);
+}
+
+#[test]
+fn hidden_states_count_toward_memory_while_clear_history_is_undoable() {
+    for undone in [false, true] {
+        let mut h = History::new(1);
+        let mut hidden = Arc::new(base());
+        let mut cur = Arc::new(base());
+        h.record("Edit", hidden.clone(), LayerTarget::default());
+        if undone {
+            hidden = cur.clone();
+            (cur, _) = h.undo(cur).expect("create hidden Redo");
+        }
+        let pixels = h.pixel_bytes(&cur);
+        let unique = h.unique_bytes(&cur);
+        assert!(unique > 0);
+        assert!(h.clear_states());
+        assert_eq!(h.pixel_bytes(&cur), pixels);
+        assert_eq!(h.unique_bytes(&cur), unique);
+        assert_eq!(h.unique_bytes_besides(&cur, &[]), unique);
+        assert_eq!(h.extra_bytes(&cur, &[&hidden]), 0, "an extra document sharing the hidden tiles costs nothing");
+        let (restored, _) = h.undo(cur.clone()).expect("undo Clear History");
+        assert!(Arc::ptr_eq(&cur, &restored));
+        assert_eq!(h.can_undo(), !undone);
+        assert_eq!(h.can_redo(), undone);
+        assert_eq!(h.pixel_bytes(&restored), pixels);
+    }
+}
+
+#[test]
+fn rebuilding_the_tile_counter_includes_hidden_states() {
+    let mut h = History::new(3);
+    let mut cur = Arc::new(base());
+    edit(&mut h, &mut cur, "First", "first");
+    edit(&mut h, &mut cur, "Second", "second");
+    // Exercise the rebuild with listed and hidden states sharing tiles.
+    let mut hidden = h.undo[0].clone();
+    hidden.id = h.next_id;
+    h.hidden_redo = Some(hidden);
+    h.max_states = 1;
+    h.max_bytes = usize::MAX;
+
+    for cleared in [false, true] {
+        let mut h = h.clone();
+        if cleared {
+            assert!(h.clear_states());
+        }
+        let bytes = h.pixel_bytes(&cur);
+        assert_eq!(h.trim(&cur), 0);
+        assert!(h.tiles.is_some());
+        let removed = if cleared {
+            let cleared = h.cleared.as_mut().expect("clear is undoable");
+            History::take_counted_state(&mut cleared.hidden_redo, &mut h.tiles);
+            cleared.undo.pop_front()
+        } else {
+            h.clear_redo();
+            h.undo.pop_front()
+        }
+        .expect("remove one of the two listed states");
+        h.tiles.as_mut().expect("the counter is still initialized").remove(&removed.doc);
+        // The remaining listed state still owns the tile shared with the two removed states.
+        assert_eq!(h.pixel_bytes(&cur), bytes);
+        let other = base();
+        let current_only = History::new(1).pixel_bytes(&other);
+        assert_eq!(h.pixel_bytes(&other), current_only + bytes);
+    }
+}
+
+#[test]
+fn raising_the_limit_retires_hidden_history_in_every_slot() {
+    let mut h = History::new(1);
+    let mut cur = Arc::new(base());
+    edit(&mut h, &mut cur, "First", "first");
+    edit(&mut h, &mut cur, "Second", "second");
+
+    let mut redo = h.clone();
+    let (past, _) = redo.undo(cur.clone()).expect("create hidden Redo");
+    let mut held = h.clone();
+    held.hold_current(cur.clone()).expect("hold a hidden edit");
+    let mut cleared_undo = h.clone();
+    assert!(cleared_undo.clear_states());
+    let mut cleared_redo = redo.clone();
+    assert!(cleared_redo.clear_states());
+
+    for (mut history, doc) in [(h.clone(), &cur), (redo, &past), (held, &past), (cleared_undo, &cur), (cleared_redo, &past)] {
+        history.max_states = 2;
+        assert_eq!(history.can_undo(), history.is_cleared());
+        assert!(!history.can_redo());
+        assert_eq!(history.redo_label(), None);
+        assert_eq!(history.held_label(), None);
+        history.trim(doc);
+        history.max_states = 1;
+        if history.is_cleared() {
+            assert!(history.undo(doc.clone()).is_some());
+        }
+        assert_eq!(history.legacy_toggle(), LegacyToggle::Nothing);
+        assert!(history.undo(doc.clone()).is_none());
+        assert!(history.redo(doc.clone()).is_none());
+        assert!(history.restore_held(doc.clone()).is_none());
+    }
+
+    h.max_states = 2;
+    h.trim(&cur);
+    h.max_states = 1;
+    assert!(h.rollback().is_some(), "the latest record can still be cancelled");
+    assert!(!h.can_undo(), "rollback cannot bring back a retired hidden state");
 }

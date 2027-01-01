@@ -139,12 +139,13 @@ pub struct History {
     /// which the next ⌘Z brings back ([`History::restore_held`]). It is no row: any other change
     /// to the list discards it for good.
     held_undone: Option<HistoryState>,
+    /// Whether the earlier state should return to hidden undo when the held state is restored.
+    held_hidden: bool,
     /// Use Legacy Undo Shortcuts: the run of Step Backward / Step Forward moves ⌘Z treats as one
     /// state change ([`History::set_step_run`]). Any change to the list ends it.
     step_run: Option<StepRun>,
-    /// #31119: at History States = 1, the document before the current step, kept so Undo and Redo
-    /// still take that one step back and forth. It is not a listed row (the panel lists one state
-    /// and the undone step is not listed) and goes when the next step is recorded.
+    /// #31119: at History States = 1, the document before the current step, kept off the list so
+    /// Undo can take that step back. The next record replaces it and saves it for rollback.
     hidden_undo: Option<HistoryState>,
     /// #31119: at History States = 1, the document the last Undo took back, kept so Redo brings
     /// that step back. Not a listed row like [`History::hidden_undo`].
@@ -198,6 +199,8 @@ struct LastRecord {
     /// Their tiles are no longer counted; they are only held until the next change to the
     /// list, so a rollback can put them back where they were.
     evicted: Vec<EvictedState>,
+    /// The previous hidden undo state, held for rollback under the same accounting as `evicted`.
+    hidden_before: Option<HistoryState>,
     /// Original `visibility` of any state (by state id) whose `visibility` had an evicted
     /// intermediate state merged into it during this record or its trim, so [`History::rollback`]
     /// restores each touched state's exact pre-merge visibility.
@@ -276,30 +279,36 @@ impl History {
             kept_source: None,
             generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             held_undone: None,
+            held_hidden: false,
             step_run: None,
             hidden_undo: None,
             hidden_redo: None,
         }
     }
 
-    /// Drop the hidden states of History States = 1, releasing their tiles (the next step or a list
-    /// change makes them unreachable).
-    fn drop_hidden(&mut self) {
-        for state in [self.hidden_undo.take(), self.hidden_redo.take()].into_iter().flatten() {
-            if let Some(tiles) = &mut self.tiles {
-                tiles.remove(&state.doc);
-            }
+    /// Take a state off the history's active or cleared lists and release its counted tiles.
+    fn take_counted_state(slot: &mut Option<HistoryState>, tiles: &mut Option<tiles::Tiles>) -> Option<HistoryState> {
+        let state = slot.take()?;
+        if let Some(tiles) = tiles {
+            tiles.remove(&state.doc);
         }
+        Some(state)
+    }
+
+    fn can_use_hidden_history(&self) -> bool {
+        // A pinned row must stay addressable. An id whose row was already deleted is not a pin.
+        self.max_states <= 1 && !self.non_linear && self.brush_source.is_none_or(|id| self.row_of(id).is_none())
+    }
+
+    fn can_step_back(&self) -> bool {
+        !self.undo.is_empty() || (self.hidden_undo.is_some() && self.can_use_hidden_history())
     }
 
     /// Discard the state ⌘Z took off the list for good and end any run of steps: every change
     /// to the list but the legacy toggle's own does.
     fn end_legacy(&mut self) {
-        if let Some(state) = self.held_undone.take()
-            && let Some(tiles) = &mut self.tiles
-        {
-            tiles.remove(&state.doc);
-        }
+        Self::take_counted_state(&mut self.held_undone, &mut self.tiles);
+        self.held_hidden = false;
         self.step_run = None;
     }
 
@@ -337,7 +346,8 @@ impl History {
     ) {
         self.changed();
         self.end_legacy();
-        self.drop_hidden();
+        let hidden_before = Self::take_counted_state(&mut self.hidden_undo, &mut self.tiles).filter(|_| self.max_states <= 1);
+        Self::take_counted_state(&mut self.hidden_redo, &mut self.tiles);
         self.note_color_sampler_change(color_samplers.is_some());
         if self.max_bytes == 0 {
             self.tiles = None;
@@ -421,9 +431,7 @@ impl History {
         // #31119: at History States = 1 the one earlier state is kept hidden so Undo still takes
         // this step back (and Redo puts it back), while the panel still lists only the current
         // state. A pinned History Brush source or non-linear history keeps the old eviction.
-        if max_past == 0
-            && self.brush_source.is_none()
-            && !self.non_linear
+        if self.can_use_hidden_history()
             && let Some(state) = evicted.last().map(|held| held.state.clone())
         {
             if let Some(tiles) = &mut self.tiles {
@@ -436,6 +444,7 @@ impl History {
             color_samplers,
             moved,
             evicted,
+            hidden_before,
             merged_visibility_before,
             visibility_capture_before: self.visibility_capture.clone(),
             kept_source_before,
@@ -480,13 +489,16 @@ impl History {
         self.kept_source == Some(id)
     }
 
+    /// Whether an earlier state or Clear History can be undone. Hidden steps are available in
+    /// linear history at limit one while no History Brush row is pinned.
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty() || self.cleared.is_some() || self.hidden_undo.is_some()
+        self.cleared.is_some() || self.can_step_back()
     }
-    /// Whether the document can step forward to a later state. The source state a step kept
+    /// Whether the document can step forward to a later state. Hidden Redo has the same limit and
+    /// source rules as hidden Undo ([`Self::can_undo`]). The source state a step kept
     /// ([`History::discard_later_states`], #12844) is listed in that place but is not such a state.
     pub fn can_redo(&self) -> bool {
-        self.redo.iter().any(|state| Some(state.id) != self.kept_source) || self.hidden_redo.is_some()
+        self.redo.iter().any(|state| Some(state.id) != self.kept_source) || (self.hidden_redo.is_some() && self.can_use_hidden_history())
     }
     pub fn undo_label(&self) -> Option<&str> {
         if self.cleared.is_some() {
@@ -502,7 +514,7 @@ impl History {
         &self.current_label
     }
     pub fn redo_label(&self) -> Option<&str> {
-        self.redo.last().or(self.hidden_redo.as_ref()).map(|s| s.label.as_str())
+        self.redo.last().or_else(|| self.hidden_redo.as_ref().filter(|_| self.can_use_hidden_history())).map(|s| s.label.as_str())
     }
     /// Labels of the redo states, the next redo first (the History panel's greyed rows).
     pub fn redo_labels(&self) -> impl Iterator<Item = &str> {
@@ -671,8 +683,10 @@ impl History {
             let Cleared { undo, redo, hidden_undo, hidden_redo, brush_source, brush_source_snapshot, kept_source } = *cleared;
             self.undo = undo;
             self.redo = redo;
-            self.hidden_undo = hidden_undo;
-            self.hidden_redo = hidden_redo;
+            if self.max_states <= 1 {
+                self.hidden_undo = hidden_undo;
+                self.hidden_redo = hidden_redo;
+            }
             self.brush_source = brush_source;
             self.brush_source_snapshot = brush_source_snapshot;
             self.kept_source = kept_source;
@@ -685,7 +699,7 @@ impl History {
                 self.redo.push(state);
                 (doc, layers)
             }
-            None => {
+            None if self.can_use_hidden_history() => {
                 // #31119: History States = 1 keeps the one earlier state hidden instead of as a
                 // listed row. Undo takes the current step back and keeps it for Redo.
                 let prev = self.hidden_undo.take()?;
@@ -706,6 +720,7 @@ impl History {
                 self.hidden_redo = Some(HistoryState { label, doc: current, layers, visibility, color_samplers, id });
                 (prev.doc, prev.layers)
             }
+            None => return None,
         };
         self.end_legacy();
         Some((doc, layers))
@@ -718,7 +733,9 @@ impl History {
             self.end_legacy();
             return Some(self.step_to(next, current));
         }
-        self.hidden_redo.as_ref()?;
+        if !self.can_use_hidden_history() {
+            return None;
+        }
         let next = self.hidden_redo.take()?;
         self.end_legacy();
         self.last_record = None;
@@ -789,10 +806,10 @@ impl History {
     /// Use Legacy Undo Shortcuts' ⌘Z after a step: undo it, but take `current` off the list
     /// instead of keeping it as a later (dimmed) state. It is held outside the list until
     /// [`Self::restore_held`] brings it back as the same state, and any other change to the list
-    /// discards it. `None` (changing nothing) when there is no earlier state or Clear History can
-    /// still be undone.
+    /// discards it. `None` (changing nothing) when there is no available earlier state or Clear
+    /// History can still be undone.
     pub fn hold_current(&mut self, current: Arc<Document>) -> Option<(Arc<Document>, LayerTarget)> {
-        if self.cleared.is_some() || (self.undo.is_empty() && self.hidden_undo.is_none()) {
+        if self.cleared.is_some() || !self.can_step_back() {
             return None;
         }
         self.changed();
@@ -823,6 +840,7 @@ impl History {
                 let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
                 self.note_color_sampler_change(color_samplers.is_some());
                 self.held_undone = Some(HistoryState { label, doc: current, layers, visibility, color_samplers, id });
+                self.held_hidden = true;
                 (prev.doc, prev.layers)
             }
         };
@@ -830,13 +848,16 @@ impl History {
     }
 
     /// Bring back the state [`Self::hold_current`] took off the list: it is current again and
-    /// `current` the last past state. `None` when no state is held.
+    /// `current` the last past state, listed or hidden as it was before the hold. `None` when no
+    /// held state is available.
     pub fn restore_held(&mut self, current: Arc<Document>) -> Option<(Arc<Document>, LayerTarget)> {
+        if self.held_hidden && !self.can_use_hidden_history() {
+            return None;
+        }
         let next = self.held_undone.take()?;
         self.changed();
         self.step_run = None;
-        // #31119: at History States = 1 the restored state is the one past step, kept hidden.
-        if self.max_states <= 1 && self.undo.is_empty() {
+        if std::mem::take(&mut self.held_hidden) {
             self.last_record = None;
             if let Some(tiles) = &mut self.tiles {
                 tiles.remove(&next.doc);
@@ -857,9 +878,9 @@ impl History {
         Some(self.step_to(next, current))
     }
 
-    /// The label of the state [`Self::hold_current`] took off the list, while it is held.
+    /// The label of the state [`Self::hold_current`] took off the list, while it can be restored.
     pub fn held_label(&self) -> Option<&str> {
-        self.held_undone.as_ref().map(|state| state.label.as_str())
+        self.held_undone.as_ref().filter(|_| !self.held_hidden || self.can_use_hidden_history()).map(|state| state.label.as_str())
     }
 
     /// [`HistoryState::id`] of the current state.
@@ -888,7 +909,7 @@ impl History {
         if self.cleared.is_some() {
             return LegacyToggle::UndoClear;
         }
-        if self.held_undone.is_some() {
+        if self.held_label().is_some() {
             return LegacyToggle::Restore;
         }
         match self.step_run() {
@@ -898,7 +919,7 @@ impl History {
         }
         if self.can_redo() {
             LegacyToggle::Redo
-        } else if self.undo.is_empty() && self.hidden_undo.is_none() {
+        } else if !self.can_step_back() {
             LegacyToggle::Nothing
         } else {
             LegacyToggle::Hold
@@ -938,7 +959,7 @@ impl History {
     pub fn kept_ids(&self) -> impl Iterator<Item = u64> + '_ {
         let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(c.redo.iter()).chain(c.hidden_undo.iter()).chain(c.hidden_redo.iter()));
         let hidden = self.hidden_undo.iter().chain(self.hidden_redo.iter());
-        let evicted = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|held| &held.state));
+        let evicted = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|held| &held.state).chain(&r.hidden_before));
         self.row_ids().chain(cleared.chain(evicted).chain(self.held_undone.iter()).chain(hidden).map(|state| state.id))
     }
 
@@ -1028,11 +1049,7 @@ impl History {
         let Some(state) = self.undo.pop_back() else {
             // #31119: History States = 1 keeps the step before the current one hidden, so purging
             // the last undo forgets that state too.
-            self.hidden_redo = None;
-            let Some(state) = self.hidden_undo.take() else { return false };
-            if let Some(tiles) = &mut self.tiles {
-                tiles.remove(&state.doc);
-            }
+            let Some(state) = Self::take_counted_state(&mut self.hidden_undo, &mut self.tiles) else { return false };
             merge_ids(&mut self.current_visibility, &state.visibility);
             self.current_color_samplers = combine_sampler_changes(state.color_samplers, self.current_color_samplers.take());
             return true;
@@ -1107,31 +1124,16 @@ impl History {
     /// redoable: the current state is deleted while the redo states (later states in the
     /// list) stay. Returns the document to make current and the layers it targeted.
     pub fn drop_current(&mut self) -> Option<(Arc<Document>, LayerTarget)> {
-        self.changed();
         let prev = match self.undo.pop_back() {
             Some(prev) => prev,
-            None => {
-                // #31119: at History States = 1 the one earlier state is kept hidden.
-                self.hidden_redo = None;
+            None if self.can_use_hidden_history() => {
                 let prev = self.hidden_undo.take()?;
-                self.end_legacy();
-                self.last_record = None;
-                if let Some(tiles) = &mut self.tiles {
-                    tiles.remove(&prev.doc);
-                }
-                self.current_label = prev.label;
-                self.current_layers = prev.layers.clone();
-                self.current_id = prev.id;
-                let dropped = std::mem::replace(&mut self.current_visibility, prev.visibility);
-                let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
-                self.note_color_sampler_change(color_samplers.is_some());
-                if let Some(next) = self.redo.last_mut() {
-                    merge_ids(&mut next.visibility, &dropped);
-                    next.color_samplers = combine_sampler_changes(color_samplers, next.color_samplers.take());
-                }
-                return Some((prev.doc, prev.layers));
+                Self::take_counted_state(&mut self.hidden_redo, &mut self.tiles);
+                prev
             }
+            None => return None,
         };
+        self.changed();
         self.end_legacy();
         self.last_record = None;
         if let Some(tiles) = &mut self.tiles {
@@ -1155,7 +1157,8 @@ impl History {
     /// part failed: the document it replaced becomes current again, the current document is
     /// dropped (nothing to redo), and in non-linear history the states that record moved from
     /// the redo side go back there, so the list reads as before the command, with the oldest
-    /// states the state limit or the byte budget dropped for it back too. Returns `None`
+    /// states the state limit or the byte budget dropped for it back too, including the previous
+    /// hidden undo state at limit one. Returns `None`
     /// (changing nothing) when something else changed the list since that record, e.g. an undo;
     /// the caller then falls back to [`History::undo`].
     pub fn rollback(&mut self) -> Option<(Arc<Document>, LayerTarget)> {
@@ -1164,15 +1167,17 @@ impl History {
         if self.undo.len().saturating_add(held.evicted.len()) <= held.moved {
             return None;
         }
-        let LastRecord { moved, evicted, merged_visibility_before, visibility_capture_before, kept_source_before, color_samplers, .. } =
+        let LastRecord { moved, evicted, hidden_before, merged_visibility_before, visibility_capture_before, kept_source_before, color_samplers, .. } =
             self.last_record.take()?;
         self.end_legacy();
         // #31119: the hidden earlier state a limit-one record kept goes with the record; the
         // evicted state it was made from is put back below.
-        if let Some(state) = self.hidden_undo.take()
-            && let Some(tiles) = &mut self.tiles
-        {
-            tiles.remove(&state.doc);
+        Self::take_counted_state(&mut self.hidden_undo, &mut self.tiles);
+        if self.max_states <= 1 {
+            self.hidden_undo = hidden_before;
+            if let (Some(state), Some(tiles)) = (&self.hidden_undo, &mut self.tiles) {
+                tiles.add(&state.doc);
+            }
         }
         self.visibility_capture = visibility_capture_before;
         self.note_color_sampler_change(color_samplers.is_some());
@@ -1243,12 +1248,12 @@ impl History {
             self.last_record = None;
         }
         if let Some(tiles) = &mut self.tiles {
-            for state in self.redo.iter().chain(self.hidden_redo.iter()) {
+            for state in &self.redo {
                 tiles.remove(&state.doc);
             }
         }
         self.redo.clear();
-        self.hidden_redo = None;
+        Self::take_counted_state(&mut self.hidden_redo, &mut self.tiles);
         self.kept_source = None;
     }
 
@@ -1291,6 +1296,7 @@ impl History {
         self.tiles = None;
         self.cleared = None;
         self.held_undone = None;
+        self.held_hidden = false;
         self.step_run = None;
         self.hidden_undo = None;
         self.hidden_redo = None;
@@ -1310,10 +1316,12 @@ impl History {
     /// changing the document. Unlike [`Self::clear`] (Edit › Purge › Histories) it is undoable:
     /// the next [`Self::undo`] puts the states back, and the next recorded step forgets them.
     /// The History Brush's source goes back to the default until that undo, as in [`Self::clear`].
-    /// Returns false (and changes nothing) when the current state is the only one.
+    /// Returns false (and changes nothing) when there are no listed past or redo states and no
+    /// limit-one hidden Undo or Redo to clear.
     pub fn clear_states(&mut self) -> bool {
         self.changed();
-        if self.undo.is_empty() && self.redo.is_empty() && self.hidden_undo.is_none() && self.hidden_redo.is_none() {
+        let has_hidden = self.max_states <= 1 && (self.hidden_undo.is_some() || self.hidden_redo.is_some());
+        if self.undo.is_empty() && self.redo.is_empty() && !has_hidden {
             return false;
         }
         self.clear_states_including_empty();
@@ -1349,27 +1357,21 @@ impl History {
         self.cleared.is_some()
     }
 
-    /// The undo and redo states history holds: the cleared ones while Clear History can still be
-    /// undone (the list is then empty), so memory figures and the byte budget count them.
-    fn held(&self) -> (&VecDeque<HistoryState>, &Vec<HistoryState>) {
-        match &self.cleared {
-            Some(c) => (&c.undo, &c.redo),
-            None => (&self.undo, &self.redo),
-        }
-    }
-
-    /// Every state history holds, cleared ones and the one legacy ⌘Z took off the list
-    /// included (see [`Self::held`]).
+    /// Every undo, redo and legacy held state, including hidden states that Undo Clear can restore.
     fn held_states(&self) -> impl Iterator<Item = &HistoryState> {
-        let (undo, redo) = self.held();
-        undo.iter().chain(redo.iter()).chain(self.held_undone.iter()).chain(self.hidden_undo.iter()).chain(self.hidden_redo.iter())
+        let (undo, redo, hidden_undo, hidden_redo) = match &self.cleared {
+            Some(c) => (&c.undo, &c.redo, &c.hidden_undo, &c.hidden_redo),
+            None => (&self.undo, &self.redo, &self.hidden_undo, &self.hidden_redo),
+        };
+        undo.iter().chain(redo).chain(&self.held_undone).chain(hidden_undo).chain(hidden_redo)
     }
 
     /// Every document history holds, what a rollback or a taken back Clear History needs included.
     pub fn documents(&self) -> impl Iterator<Item = &Arc<Document>> {
         let listed = self.undo.iter().chain(&self.redo).chain(&self.held_undone).chain(self.hidden_undo.iter()).chain(self.hidden_redo.iter());
         let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(&c.redo).chain(c.hidden_undo.iter()).chain(c.hidden_redo.iter()));
-        let last = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|e| &e.state.doc).chain([&r.before]));
+        let last =
+            self.last_record.iter().flat_map(|r| r.evicted.iter().map(|e| &e.state.doc).chain(r.hidden_before.iter().map(|s| &s.doc)).chain([&r.before]));
         listed.chain(cleared).map(|s| &s.doc).chain(last)
     }
 
@@ -1381,7 +1383,10 @@ impl History {
             self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone).chain(self.hidden_undo.iter_mut()).chain(self.hidden_redo.iter_mut());
         let cleared =
             self.cleared.iter_mut().flat_map(|c| c.undo.iter_mut().chain(&mut c.redo).chain(c.hidden_undo.iter_mut()).chain(c.hidden_redo.iter_mut()));
-        let last = self.last_record.iter_mut().flat_map(|r| r.evicted.iter_mut().map(|e| &mut e.state.doc).chain([&mut r.before]));
+        let last = self
+            .last_record
+            .iter_mut()
+            .flat_map(|r| r.evicted.iter_mut().map(|e| &mut e.state.doc).chain(r.hidden_before.iter_mut().map(|s| &mut s.doc)).chain([&mut r.before]));
         for doc in listed.chain(cleared).map(|s| &mut s.doc).chain(last) {
             if let Some(new) = replacement(doc) {
                 *doc = new;
@@ -1438,19 +1443,42 @@ impl History {
     /// The oldest undo states that don't fit are dropped; the most recent one is always kept so
     /// the last step can be undone. The History Brush's source state ([`History::set_brush_source`])
     /// is never dropped: its unique tiles are counted first, and the newest states fill what
-    /// remains. Returns how many states were dropped.
+    /// remains. Applying a state limit above one also releases hidden limit-one states. Returns
+    /// how many states were dropped.
     pub fn trim(&mut self, current: &Document) -> usize {
         self.trim_with(current, &[])
     }
 
     /// [`History::trim`] counting the tiles (and embedded smart object contents) only `pinned`
     /// documents hold (History panel snapshots, which outlive the states) against the budget too,
-    /// so they can't take memory beyond it unseen (#4530). The most recent state is still always
-    /// kept.
+    /// so they can't take memory beyond it unseen (#4530). The byte budget keeps the most recent
+    /// undo state.
     pub fn trim_with(&mut self, current: &Document, pinned: &[&Document]) -> usize {
-        let dropped = self.drop_over_budget(current, pinned);
+        let dropped_hidden = if self.max_states > 1 { self.drop_limit_one_states() } else { 0 };
+        let dropped = self.drop_over_budget(current, pinned) + dropped_hidden;
         if dropped > 0 {
             self.changed();
+        }
+        dropped
+    }
+
+    /// Applying a higher state limit releases limit-one history, even without a byte budget.
+    fn drop_limit_one_states(&mut self) -> usize {
+        let mut dropped = 0;
+        for slot in [&mut self.hidden_undo, &mut self.hidden_redo] {
+            dropped += usize::from(Self::take_counted_state(slot, &mut self.tiles).is_some());
+        }
+        if let Some(cleared) = &mut self.cleared {
+            for slot in [&mut cleared.hidden_undo, &mut cleared.hidden_redo] {
+                dropped += usize::from(Self::take_counted_state(slot, &mut self.tiles).is_some());
+            }
+        }
+        if let Some(last) = &mut self.last_record {
+            dropped += usize::from(last.hidden_before.take().is_some());
+        }
+        if self.held_hidden {
+            dropped += usize::from(Self::take_counted_state(&mut self.held_undone, &mut self.tiles).is_some());
+            self.held_hidden = false;
         }
         dropped
     }
@@ -1459,9 +1487,9 @@ impl History {
         let is_cleared = self.cleared.is_some();
         // While Clear History can be undone, the cleared states are what history holds: the
         // oldest of them go first, as the list's would. The source set before it stays pinned.
-        let (undo, redo, brush_source) = match &mut self.cleared {
-            Some(c) => (&mut c.undo, &c.redo, c.brush_source),
-            None => (&mut self.undo, &self.redo, self.brush_source),
+        let (undo, redo, hidden_undo, hidden_redo, brush_source) = match &mut self.cleared {
+            Some(c) => (&mut c.undo, &c.redo, &c.hidden_undo, &c.hidden_redo, c.brush_source),
+            None => (&mut self.undo, &self.redo, &self.hidden_undo, &self.hidden_redo, self.brush_source),
         };
         if self.max_bytes == 0 || undo.len() <= 1 {
             return 0;
@@ -1475,10 +1503,10 @@ impl History {
             tile_bytes(current, &mut seen);
             pinned.iter().fold(0usize, |n, d| n.saturating_add(tile_bytes(d, &mut seen)))
         };
-        let held_undone = &self.held_undone;
+        let retained = || redo.iter().rev().chain(&self.held_undone).chain(hidden_undo).chain(hidden_redo);
         let tiles = self.tiles.get_or_insert_with(|| {
             let mut tiles = tiles::Tiles::default();
-            for state in undo.iter().chain(redo).chain(held_undone.iter()) {
+            for state in undo.iter().chain(retained()) {
                 tiles.add(&state.doc);
             }
             tiles
@@ -1491,7 +1519,7 @@ impl History {
         for d in pinned {
             total = total.saturating_add(tile_bytes(d, &mut seen));
         }
-        for s in redo.iter().rev().chain(held_undone.iter()) {
+        for s in retained() {
             total = total.saturating_add(tile_bytes(&s.doc, &mut seen));
         }
         // The History Brush's source is kept whatever its age, so its own tiles come first; the
