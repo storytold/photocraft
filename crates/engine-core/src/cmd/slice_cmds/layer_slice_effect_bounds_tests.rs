@@ -187,3 +187,21 @@ fn a_curve_handle_outside_the_pixels_does_not_grow_a_nonzero_spread_slice() {
     }
     assert_eq!(layer_bounds(&layer), pixels.inflate(photocraft_compose::effects::margin(&layer)));
 }
+
+#[test]
+fn a_group_shadow_reaches_the_compositor_window_around_fitted_children() {
+    // The child's shadow falls downward; the group's falls upward, beyond the child's fitted bounds.
+    let (child, pixels) = shadow_layer(100.0, 5.0);
+    let mut parent = Layer::group("Group", vec![child.clone()]);
+    parent.effects = child.effects.clone();
+    if let Effect::DropShadow(s) = &mut parent.effects.items[0] {
+        s.angle = 270.0;
+        s.distance = 400.0;
+        s.size = 250.0;
+    }
+    let window = photocraft_compose::effects::output_bounds(&child, pixels).inflate(photocraft_compose::effects::local_margin(&parent));
+    let bounds = layer_bounds(&parent);
+    // Past the 514 px a window around the fitted child alone would allow.
+    assert!(bounds.y0 < pixels.y0 - photocraft_compose::effects::local_margin(&parent));
+    assert_eq!(bounds.intersect(&window), bounds);
+}

@@ -100,8 +100,10 @@ fn fitted_shadow<'a>(l: &'a Layer, light: &photocraft_doc::GlobalLight) -> Optio
 }
 
 /// `source` (the shape the shadow is built from) plus its translated shadow, without the
-/// compositor's safety padding.
-fn fitted_bounds(l: &Layer, shadow: &photocraft_doc::Shadow, offset: photocraft_compose::effects::DropShadowOffset, source: Rect) -> Rect {
+/// compositor's safety padding. A local shadow ends at the compositor's map window: `window`
+/// (the conservative source bounds, which are wider than `source` for a group whose children
+/// were fitted) padded by the local margin.
+fn fitted_bounds(l: &Layer, shadow: &photocraft_doc::Shadow, offset: photocraft_compose::effects::DropShadowOffset, source: Rect, window: Rect) -> Rect {
     use photocraft_compose::effects::{aa_shift, bounded_distant_shadow, spread_split};
     let s = bounded_distant_shadow(shadow);
     let radius = s.size.ceil() as i32;
@@ -119,7 +121,7 @@ fn fitted_bounds(l: &Layer, shadow: &photocraft_doc::Shadow, offset: photocraft_
     }
     let mut fitted = offset.destination(bounds);
     if !photocraft_compose::effects::distant_drop_shadow(shadow) {
-        fitted = fitted.intersect(&source.inflate(photocraft_compose::effects::local_margin(l)));
+        fitted = fitted.intersect(&window.inflate(photocraft_compose::effects::local_margin(l)));
     }
     source.union(&fitted)
 }
@@ -136,10 +138,9 @@ fn slice_bounds(l: &Layer, light: &photocraft_doc::GlobalLight, reach: Reach) ->
         _ if fitted.is_some() => Reach::Fitted,
         _ => Reach::Conservative,
     };
-    let own = match &l.content {
-        LayerContent::Group(g) => match &g.artboard {
-            Some(a) => a.rect,
-            None => g.children.iter().filter(|c| c.visible).map(|c| slice_bounds(c, light, child_reach)).fold(Rect::EMPTY, |a, b| {
+    let children = |reach: Reach| match &l.content {
+        LayerContent::Group(g) if g.artboard.is_none() => {
+            g.children.iter().filter(|c| c.visible).map(|c| slice_bounds(c, light, reach)).fold(Rect::EMPTY, |a, b| {
                 if a.is_empty() {
                     b
                 } else if b.is_empty() {
@@ -147,8 +148,12 @@ fn slice_bounds(l: &Layer, light: &photocraft_doc::GlobalLight, reach: Reach) ->
                 } else {
                     a.union(&b)
                 }
-            }),
-        },
+            })
+        }
+        _ => Rect::EMPTY,
+    };
+    let own = match &l.content {
+        LayerContent::Group(g) => g.artboard.as_ref().map_or_else(|| children(child_reach), |a| a.rect),
         _ => photocraft_doc::comps::position_bounds(l),
     };
     // Where the effects take their shape from: unlike the effect layout frame, the outline's
@@ -169,13 +174,19 @@ fn slice_bounds(l: &Layer, light: &photocraft_doc::GlobalLight, reach: Reach) ->
     if source.is_empty() || !styled {
         return own;
     }
+    // The compositor builds a group's shadow over its children's conservative output bounds, also
+    // on the sides where a fitted child's own shadow does not reach.
+    let window = |source: Rect| {
+        let wide = if child_reach == Reach::Fitted { children(Reach::Conservative) } else { Rect::EMPTY };
+        if wide.is_empty() { source } else { source.union(&wide) }
+    };
     match (reach, fitted) {
         (Reach::Standalone, Some((shadow, offset))) => {
-            let fitted = fitted_bounds(l, shadow, offset, source);
+            let fitted = fitted_bounds(l, shadow, offset, source, window(source));
             if own.is_empty() { fitted } else { own.union(&fitted) }
         }
         (Reach::Standalone, None) => own.inflate(photocraft_compose::effects::margin(l)),
-        (Reach::Fitted, Some((shadow, offset))) => fitted_bounds(l, shadow, offset, source),
+        (Reach::Fitted, Some((shadow, offset))) => fitted_bounds(l, shadow, offset, source, window(source)),
         _ => photocraft_compose::effects::output_bounds(l, source),
     }
 }
