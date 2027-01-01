@@ -309,3 +309,27 @@ fn successful_edit_after_backward_click_releases_discarded_redo_and_purge_matche
     assert_eq!(freed, bytes_after_edit.saturating_sub(bytes_after_purge));
     assert!(freed > 0);
 }
+
+#[test]
+fn successful_command_releases_rollback_redo_and_moves_only_the_revision_of_a_document_that_held_it() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    for _ in 0..3 {
+        s.execute("layer.new.layer", json!({})).unwrap();
+    }
+    s.execute("history.selectState", json!({"state": 1})).unwrap();
+    let other = |s: &Session| s.documents()[0].revision;
+    let other_before = other(&s);
+
+    // A click's redo branch is held for a rollback until the command that made the step succeeds.
+    s.edit("held", |doc, _| {
+        doc.name.push('x');
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.active().unwrap().history.holds_rollback_redo());
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert!(!s.active().unwrap().history.holds_rollback_redo(), "a successful command lets go of it");
+    assert_eq!(other(&s), other_before, "a document with nothing to release keeps its revision");
+}

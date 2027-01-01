@@ -2179,9 +2179,7 @@ impl Session {
             self.vanishing_paste = None;
         }
         if self.dispatch_depth == 0 && matches!(result, Ok(Started::Done(_))) {
-            for st in &mut self.docs {
-                st.history.release_rollback_redo();
-            }
+            self.release_rollback_redo();
         }
         self.sync_mask_overlays();
         result
@@ -2528,6 +2526,17 @@ impl Session {
         Ok(())
     }
 
+    /// After a command or job succeeded: every open document lets go of the discarded redo branch its
+    /// last step kept for a rollback. Read first: a mutable borrow moves the document's `Tracked`
+    /// revision even when nothing is written, and the menu facts and panel versions follow it.
+    fn release_rollback_redo(&mut self) {
+        for st in &mut self.docs {
+            if st.history.holds_rollback_redo() {
+                st.history.release_rollback_redo();
+            }
+        }
+    }
+
     /// The one place a command's redraw area spans more than one revision. A command that moved
     /// the active document's revision more than once (Paste Into, Stroke Path, a compound, a
     /// script) reports what changed since it began, [`crate::damage::step_damage`] of the
@@ -2713,9 +2722,7 @@ impl Session {
             },
         };
         if matches!(outcome, JobOutcome::Done(_)) {
-            for st in &mut self.docs {
-                st.history.release_rollback_redo();
-            }
+            self.release_rollback_redo();
         }
         self.end_job_with_error(&job, outcome, error);
         // Its document was left out while it ran.

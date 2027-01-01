@@ -1073,7 +1073,7 @@ fn assert_counter(h: &History, current: &Document) {
     assert_eq!(counter.bytes_with(current), total as u128);
     assert_eq!(h.pixel_bytes(current), total);
     let mut seen = HashSet::new();
-    let retained: usize = h.counted_states().map(|s| tile_bytes(&s.doc, &mut seen)).sum();
+    let retained: usize = h.held_states().map(|s| tile_bytes(&s.doc, &mut seen)).sum();
     let empty = Document::new("empty", Size::new(1, 1), ColorMode::Rgb, SampleType::U8);
     assert_eq!(counter.bytes_with(&empty), retained as u128);
 }
@@ -1643,16 +1643,18 @@ fn rework_undone_keeps_a_discarded_source() {
     assert_counter(&h, &cur);
 }
 
+/// Paints pixel (1, 1) of the first layer: the edit copies a tile no other state holds.
+fn paint_edit(h: &mut History, cur: &mut Arc<Document>, label: &str, v: f32) {
+    edit(h, cur, label, |doc| {
+        let id = doc.layers[0].id;
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().write_pixel(1, 1, &[v, 0.0, 0.0, 1.0]);
+    });
+}
+
 #[test]
 fn retained_rollback_redo_tiles_are_counted_and_released() {
     let mut cur = Arc::new(base());
     let mut h = History::default();
-    let paint_edit = |h: &mut History, cur: &mut Arc<Document>, label: &str, v: f32| {
-        edit(h, cur, label, |doc| {
-            let id = doc.layers[0].id;
-            doc.layer_mut(id).unwrap().surface_mut().unwrap().write_pixel(1, 1, &[v, 0.0, 0.0, 1.0]);
-        });
-    };
     paint_edit(&mut h, &mut cur, "Fill 1", 0.1);
     paint_edit(&mut h, &mut cur, "Fill 2", 0.2);
     paint_edit(&mut h, &mut cur, "Fill 3", 0.3);
@@ -1667,16 +1669,79 @@ fn retained_rollback_redo_tiles_are_counted_and_released() {
     h.note_state_click(from, false);
     assert_counter(&h, &cur);
 
-    // Recording a linear step retains the discarded redo branch for potential rollback,
-    // and accounts for its unique tiles while held.
-    let before_docs = h.documents().count();
+    // Recording a linear step keeps the discarded redo branch for a rollback, outside the counter.
+    let held_before = h.documents().count();
     edit(&mut h, &mut cur, "New Layer", |doc| doc.name.push('!'));
     assert_counter(&h, &cur);
-    assert_eq!(h.pixel_bytes(&cur), bytes_with_all, "retained redo tiles stay counted while rollback is possible");
-    assert!(h.documents().count() >= before_docs);
+    assert!(h.pixel_bytes(&cur) < bytes_with_all, "the discarded states' tiles are not counted");
+    assert!(h.holds_rollback_redo());
+    assert!(h.documents().count() > held_before, "but the branch is still reachable for a rollback");
 
-    // Once the operation succeeds, releasing rollback redo drops the discarded branch and its tiles.
+    // A rollback puts the branch back, and its tiles are counted again.
+    let mut rolled_back = h.clone();
+    let restored = rolled_back.rollback().unwrap().0;
+    assert_counter(&rolled_back, &restored);
+    assert_eq!(rolled_back.pixel_bytes(&restored), bytes_with_all, "the restored states' tiles are counted");
+
+    // Once the operation succeeds, releasing rollback redo drops the discarded documents.
+    let counted = h.pixel_bytes(&cur);
     h.release_rollback_redo();
+    assert!(!h.holds_rollback_redo());
     assert_counter(&h, &cur);
-    assert!(h.pixel_bytes(&cur) < bytes_with_all, "releasing rollback redo frees discarded redo tiles");
+    assert_eq!(h.pixel_bytes(&cur), counted, "releasing removes no tile from the counter twice");
+    assert!(h.documents().count() <= held_before + 1, "no discarded redo document stays reachable");
+}
+
+/// Six distinct tiles under a six-tile budget: Open and five fills. Clicking back two rows and
+/// filling once leaves five tiles of states, so no undo state may go while the discarded branch waits.
+fn six_tile_history() -> (History, Arc<Document>, usize, u64) {
+    let mut cur = Arc::new(base());
+    let tile = tile_bytes(&cur, &mut HashSet::new());
+    let mut h = History::default();
+    for (i, label) in ["Fill 1", "Fill 2", "Fill 3", "Fill 4", "Fill 5"].into_iter().enumerate() {
+        paint_edit(&mut h, &mut cur, label, (i + 1) as f32 / 10.0);
+    }
+    h.max_bytes = 6 * tile;
+    assert_eq!(h.trim(&cur), 0, "six tiles fit exactly");
+    let from = h.current_id();
+    (h, cur, tile, from)
+}
+
+#[test]
+fn rollback_only_redo_does_not_cost_undo_states_their_place() {
+    let (mut h, mut cur, _, from) = six_tile_history();
+    assert_eq!(h.past_len(), 5);
+    cur = h.undo(cur).unwrap().0;
+    cur = h.undo(cur).unwrap().0;
+    h.note_state_click(from, false);
+    paint_edit(&mut h, &mut cur, "Fill 6", 0.6);
+    assert!(h.holds_rollback_redo());
+
+    // The trim the engine runs while the command is still running.
+    assert_eq!(h.trim(&cur), 0, "the discarded branch is not charged against the undo states");
+    assert_eq!(h.past_len(), 4, "Open and the three fills before the click are all still there");
+    assert_counter(&h, &cur);
+
+    h.release_rollback_redo();
+    assert_eq!(h.trim(&cur), 0);
+    assert_eq!(h.past_len(), 4);
+    assert_counter(&h, &cur);
+}
+
+#[test]
+fn rollback_counts_the_discarded_branch_again() {
+    let (mut h, mut cur, tile, from) = six_tile_history();
+    cur = h.undo(cur).unwrap().0;
+    cur = h.undo(cur).unwrap().0;
+    h.note_state_click(from, false);
+    let (redo_before, bytes_before) = (h.redo_labels().count(), h.pixel_bytes(&cur));
+    assert_eq!(bytes_before, 6 * tile);
+    paint_edit(&mut h, &mut cur, "Fill 6", 0.6);
+    assert_eq!(h.redo_labels().count(), 0);
+
+    cur = h.rollback().unwrap().0;
+    assert_eq!(h.redo_labels().count(), redo_before, "the states the click needed are back");
+    assert_eq!(h.pixel_bytes(&cur), bytes_before, "and counted again");
+    assert_counter(&h, &cur);
+    assert_eq!(h.trim(&cur), 0);
 }
