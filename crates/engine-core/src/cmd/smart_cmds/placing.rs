@@ -628,7 +628,13 @@ pub(crate) fn document_of_layers(doc: &Document, name: &str, ids: &[LayerId]) ->
     };
     let hidden = layers.iter().any(|l| !l.visible);
     let mut contents = cropped_contents(doc, name, layers.clone(), None, &painted_over_canvas)?;
-    if hidden && matches!(contents, Contents::Empty) {
+    let sees_nothing = match &contents {
+        // A layer at 0 % opacity has bounds, but it does not show.
+        Contents::Shown(_, _, render) => alpha_bounds(render, render.rect).is_empty(),
+        Contents::Empty => true,
+        Contents::TooLarge => false,
+    };
+    if hidden && sees_nothing {
         layers.iter_mut().for_each(|l| l.visible = true);
         contents = cropped_contents(doc, name, layers, None, &painted_over_canvas)?;
     }
