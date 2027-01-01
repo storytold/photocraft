@@ -1325,6 +1325,7 @@ fn video_layer_frames_survive_roundtrip() {
     let mut vd = VideoData::new(frames, 24.0);
     vd.original_frames = Some(vd.frames.clone());
     vd.source = VideoSource::File { path: "/tmp/seq".into() };
+    vd.source_series = Some("007".into());
     vd.show_altered = false;
     l.video = Some(vd);
     doc.layers.push(l);
@@ -1338,11 +1339,17 @@ fn video_layer_frames_survive_roundtrip() {
     assert_eq!(v.fps, 24.0);
     assert!(!v.show_altered);
     assert_eq!(v.source, VideoSource::File { path: "/tmp/seq".into() });
+    assert_eq!(v.source_series.as_deref(), Some("007"), "the series first number survived roundtrip");
     assert_eq!(back.timeline.as_ref().unwrap().duration, 3);
     // A middle frame's pixel survived.
     let mut px = [[0.0f32; 4]; 1];
     v.frames[2].read_rgba_into(Rect::from_xywh(1, 1, 1, 1), &mut px);
     assert!(px[0][0] > 0.9 && px[0][2] < 0.1, "frame 2 is reddish: {:?}", px[0]);
+
+    // Legacy manifests saved before `source_series` existed default to single-file (none).
+    let legacy: photocraft_format::manifest::VideoDataM =
+        serde_json::from_str(r#"{"frames":[],"source":{"File":{"path":"/tmp/clip.tif"}},"fps":24.0,"show_altered":true}"#).unwrap();
+    assert!(legacy.source_series.is_none());
 }
 
 /// Issue #1101: serde_json writes NaN and the infinities as `null`, which the manifest's float
