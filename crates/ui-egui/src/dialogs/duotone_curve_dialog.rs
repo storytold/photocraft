@@ -9,7 +9,7 @@
 //! to the Duotone Options row it came from ([`take`]); the document changes only with that dialog's OK. Load… and
 //! Save… are left out until the curve files are specified.
 
-use craft::behavior::NumberCodec;
+use craft::behavior::{Codec as _, NumberCodec};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::Text;
@@ -29,11 +29,29 @@ pub(crate) const GRAYS: [f64; 13] = [0.0, 5.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.
 /// The fields' range, in percent.
 const RANGE: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 
-/// The graph's side, in points.
-const GRAPH: f32 = 220.0;
+/// The sizes of the dialog's drawn parts, in points, from the theme's control height (`interact_size`) and spacing, so
+/// every theme and scale applies (rule 14).
+#[derive(Clone, Copy)]
+struct Metrics {
+    /// The graph's side.
+    graph: f32,
+    /// How far past the graph a dragged point goes away, and how near a press picks a point.
+    reach: f32,
+    /// The gray bar's height and its gap under the graph.
+    bar: f32,
+    gap: f32,
+    /// The width of a field's label, and the space between the graph and the fields.
+    label: f32,
+    between: f32,
+}
 
-/// How far past the graph a dragged point goes away, in points.
-const OUTSIDE: f32 = 8.0;
+impl Metrics {
+    fn of(ui: &egui::Ui) -> Self {
+        let unit = ui.spacing().interact_size.y;
+        let space = ui.spacing().item_spacing;
+        Metrics { graph: unit * 11.0, reach: unit * 0.4, bar: unit * 0.5, gap: space.y, label: unit * 1.6, between: space.x * 1.5 }
+    }
+}
 
 /// An ink curve in percent: `[gray, ink]` by increasing gray.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -103,8 +121,14 @@ pub(crate) struct DuotoneCurveDialog {
 }
 
 impl DuotoneCurveDialog {
+    /// A point between two columns is moved to the nearest column, as the fields have one per column and a click in the
+    /// graph sets one.
     pub(crate) fn new(parent: DialogId, ink: usize, points: Vec<[f64; 2]>) -> Self {
-        DuotoneCurveDialog { parent, ink, curve: Curve { points }, focus: Some(0), drag: None, alert: None }
+        let mut curve = Curve::default();
+        for [gray, amount] in points {
+            curve.set_at(GRAYS[nearest_column(gray)], Some(amount));
+        }
+        DuotoneCurveDialog { parent, ink, curve, focus: Some(0), drag: None, alert: None }
     }
 
     #[cfg(test)]
@@ -120,18 +144,34 @@ fn range_alert(env: &Env, typed: f64) -> Alert<'static> {
     Alert::range(tl!("PhotoCraft"), &bounds, env)
 }
 
-/// The graph's description for assistive technology: every point's gray and ink amount.
-fn description(curve: &Curve) -> String {
+/// The numbers as the fields show them: to a decimal, in the user's number format.
+fn number_codec(ui: &egui::Ui) -> NumberCodec {
+    NumberCodec::new(Env::of(ui).units().reader(None), 1)
+}
+
+/// The graph's description for assistive technology: every point's gray and ink amount, worded as the fields show
+/// them, and that the fields edit the same points.
+fn description(curve: &Curve, codec: &NumberCodec) -> String {
+    let shown = |v: f64| codec.format(&Some(v));
     let points: Vec<String> =
-        curve.points.iter().map(|[x, y]| crate::i18n::fmt(tl!("{gray}% gray: {ink}% ink"), &[("gray", &format!("{x}")), ("ink", &format!("{y}"))])).collect();
-    crate::i18n::fmt(tl!("Duotone curve graph. {points}"), &[("points", &points.join(", "))])
+        curve.points.iter().map(|[x, y]| crate::i18n::fmt(tl!("{gray}% gray: {ink}% ink"), &[("gray", &shown(*x)), ("ink", &shown(*y))])).collect();
+    crate::i18n::fmt(tl!("Duotone curve graph. {points}. Click or drag to set a point; the fields beside it edit the same points."), &[("points", &points.join(", "))])
+}
+
+/// The curve the ink prints with, sampled for drawing: `[gray, ink]` in percent, cut off at 0 and 100 by the ink's own
+/// density ([`DuotoneInk::density`]).
+pub(crate) fn plotted(curve: &Curve) -> Vec<[f64; 2]> {
+    let ink = curve.ink();
+    (0..=200).map(|k| f64::from(k) / 2.0).map(|x| [x, f64::from(ink.density((x / 100.0) as f32)) * 100.0]).collect()
 }
 
 /// The graph: grid, gray bar, the printed curve and its points; clicks and drags edit `curve`.
 fn graph(ui: &mut egui::Ui, curve: &mut Curve, focus: &mut Option<usize>, drag: &mut Option<(f64, bool)>) {
-    let (whole, response) = ui.allocate_exact_size(egui::vec2(GRAPH, GRAPH + 14.0), egui::Sense::CLICK | egui::Sense::DRAG);
-    let rect = egui::Rect::from_min_size(whole.min, egui::vec2(GRAPH, GRAPH));
-    let bar = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() + 4.0), egui::pos2(rect.right(), whole.bottom()));
+    let sizes = Metrics::of(ui);
+    let codec = number_codec(ui);
+    let (whole, response) = ui.allocate_exact_size(egui::vec2(sizes.graph, sizes.graph + sizes.gap + sizes.bar), egui::Sense::CLICK | egui::Sense::DRAG);
+    let rect = egui::Rect::from_min_size(whole.min, egui::vec2(sizes.graph, sizes.graph));
+    let bar = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() + sizes.gap), egui::pos2(rect.right(), whole.bottom()));
     let to_screen = |[x, y]: [f64; 2]| egui::pos2(rect.left() + (x / 100.0) as f32 * rect.width(), rect.bottom() - (y / 100.0) as f32 * rect.height());
     let gray_at = |p: egui::Pos2| f64::from(((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0)) * 100.0;
     let ink_at = |p: egui::Pos2| one_decimal(f64::from(((rect.bottom() - p.y) / rect.height()).clamp(0.0, 1.0)) * 100.0);
@@ -140,19 +180,20 @@ fn graph(ui: &mut egui::Ui, curve: &mut Curve, focus: &mut Option<usize>, drag: 
         if response.drag_started() {
             // The point under the press, not under where the drag has got to by now.
             let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
-            let near = curve.points.iter().map(|p| (p[0], to_screen(*p).distance(origin))).filter(|(_, d)| *d <= 8.0).min_by(|a, b| a.1.total_cmp(&b.1));
+            let near = curve.points.iter().map(|p| (p[0], to_screen(*p).distance(origin))).filter(|(_, d)| *d <= sizes.reach).min_by(|a, b| a.1.total_cmp(&b.1));
             *drag = near.map(|(gray, _)| (gray, false));
         }
         if let Some((gray, outside)) = drag.as_mut()
             && response.dragged()
         {
-            *outside = !rect.expand(OUTSIDE).contains(pos);
+            *outside = !rect.expand(sizes.reach).contains(pos);
             if !*outside {
                 curve.set_at(*gray, Some(ink_at(pos)));
                 *focus = GRAYS.iter().position(|g| same_gray(*g, *gray));
             }
         }
-        if response.clicked() {
+        // A click on the gray bar under the graph is no aim at a point.
+        if response.clicked() && rect.contains(pos) {
             let col = nearest_column(gray_at(pos));
             curve.set_field(col, Some(ink_at(pos)));
             *focus = Some(col);
@@ -189,36 +230,38 @@ fn graph(ui: &mut egui::Ui, curve: &mut Curve, focus: &mut Option<usize>, drag: 
     }
     painter.rect_stroke(bar, 0.0, grid, egui::StrokeKind::Inside);
     // The curve the ink prints with, cut off at 0 and 100 by the ink's own density.
-    let ink = curve.ink();
     let line = egui::Stroke::new(1.5, visuals.strong_text_color());
-    let samples: Vec<egui::Pos2> = (0..=200).map(|k| f64::from(k) / 2.0).map(|x| to_screen([x, f64::from(ink.density((x / 100.0) as f32)) * 100.0])).collect();
+    let samples: Vec<egui::Pos2> = plotted(curve).into_iter().map(|p| to_screen(p)).collect();
     painter.add(egui::Shape::line(samples, line));
-    let hidden = drag.filter(|(_, outside)| *outside).map(|(gray, _)| gray);
+    // A point dragged out of the graph goes, when released, unless it is an end: those stay.
+    let hidden = drag.filter(|(gray, outside)| *outside && !same_gray(*gray, 0.0) && !same_gray(*gray, 100.0)).map(|(gray, _)| gray);
     for p in &curve.points {
         if hidden.is_some_and(|gray| same_gray(gray, p[0])) {
             continue;
         }
         painter.rect_stroke(egui::Rect::from_center_size(to_screen(*p), egui::vec2(6.0, 6.0)), 0.0, line, egui::StrokeKind::Middle);
     }
-    let text = description(curve);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, text.clone()));
+    let text = description(curve, &codec);
+    // The graph takes clicks and drags: a button, not a picture.
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text.clone()));
 }
 
 /// The 13 fields in two columns beside the graph; an edit sets or clears its column's point.
 fn fields(ui: &mut egui::Ui, curve: &mut Curve, focus: &mut Option<usize>, alert: &mut Option<f64>) {
-    let env = Env::of(ui);
-    let codec = NumberCodec::new(env.units().reader(None), 1);
+    let sizes = Metrics::of(ui);
+    let codec = number_codec(ui);
     let column = |ui: &mut egui::Ui, cols: std::ops::Range<usize>, curve: &mut Curve, focus: &mut Option<usize>, alert: &mut Option<f64>| {
         ui.vertical(|ui| {
             for col in cols {
                 let Some(gray) = GRAYS.get(col).copied() else { continue };
                 ui.horizontal(|ui| {
                     // A fixed label column, so the fields of a column line up.
-                    let size = egui::vec2(32.0, ui.spacing().interact_size.y);
+                    let size = egui::vec2(sizes.label, ui.spacing().interact_size.y);
                     ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         Text::new(format!("{gray}:")).role(TypeRole::Label).show(ui);
                     });
-                    let name = crate::i18n::fmt(tl!("Ink at {gray}% gray"), &[("gray", &format!("{gray}"))]);
+                    // The name starts with the visible label.
+                    let name = crate::i18n::fmt(tl!("{gray}: Ink at {gray}% gray"), &[("gray", &format!("{gray}"))]);
                     let shown = NumberField::new(name, Bind::given(curve.field(col)))
                         .id_salt(("duotone-curve-field", col))
                         .range(RANGE)
@@ -256,7 +299,8 @@ impl StackDialog for DuotoneCurveDialog {
         let shown = FormDialog::new(tl!("Duotone Curve").to_string(), Bind::bound(curve)).alt_resets(false).show(ui, |ui, _, curve| {
             ui.horizontal(|ui| {
                 graph(ui, curve, focus, drag);
-                ui.add_space(12.0);
+                let between = Metrics::of(ui).between;
+                ui.add_space(between);
                 fields(ui, curve, focus, alert);
             });
             true
@@ -285,6 +329,10 @@ impl StackDialog for DuotoneCurveDialog {
     /// Sets a field, keyed by its gray, as typing would: a number past 0–100 becomes the nearest limit with the range
     /// alert, `null` clears it.
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        if field == "ink" {
+            // Read with the fields, so a read and write back of all of them works; it only names the row.
+            return if value == json!(self.ink) { Ok(()) } else { Err("`ink` names the row this curve belongs to and is read-only".into()) };
+        }
         let col = GRAYS
             .iter()
             .position(|gray| format!("{gray}") == field)
@@ -293,7 +341,8 @@ impl StackDialog for DuotoneCurveDialog {
             Value::Null => None,
             other => Some(other.as_f64().filter(|v| v.is_finite()).ok_or_else(|| format!("`{field}` is a number from 0 to 100, or null"))?),
         };
-        if let Some(typed) = value.filter(|v| !RANGE.contains(v)) {
+        // As the field takes it: to a decimal, then past 0–100 or not.
+        if let Some(typed) = value.map(one_decimal).filter(|v| !RANGE.contains(v)) {
             self.alert = Some(typed);
         }
         self.curve.set_field(col, value);
@@ -318,6 +367,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     if let Some(DialogResult::Ok((parent, ink, points))) = app.framework.dialogs.take::<DuotoneCurveDialog>()
         && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(parent)
+        // An ink the type no longer has takes no curve.
+        && ink <= super::duotone_dialog::live(dialog.fields())
     {
         dialog.set_field(curve_key(ink), FieldValue::Json(json!(points)));
     }

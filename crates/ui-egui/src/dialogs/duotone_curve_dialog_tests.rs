@@ -122,7 +122,7 @@ fn a_live_thumbnail_opens_the_curve_of_its_ink_and_a_new_ink_is_straight() {
         assert_eq!(field(&h, &format!("{gray}")), expected, "{gray}: 0 -> 0 and 100 -> 100, the rest empty");
     }
     // The 0 field is selected on opening.
-    assert!(h.get_by_label("Ink at 0% gray").is_focused());
+    assert!(h.get_by_label("0: Ink at 0% gray").is_focused());
     // Load… and Save… are left out until the curve files are specified.
     assert!(h.query_by_label("Load…").is_none() && h.query_by_label("Save…").is_none());
     crate::dialogs::cancel(h.state_mut(), &ctx, curve_id()).unwrap();
@@ -150,7 +150,7 @@ fn fields_and_graph_edit_the_same_points() {
     let set_70 = field(&h, "70").as_f64().expect("the 70 field");
     assert!((set_70 - 40.0).abs() <= 0.6, "{set_70}");
     assert_eq!(field(&h, "80"), Value::Null);
-    assert!(h.get_by_label("Ink at 70% gray").is_focused(), "the clicked column's field is selected");
+    assert!(h.get_by_label("70: Ink at 70% gray").is_focused(), "the clicked column's field is selected");
 
     // A drag that also goes sideways changes only the point's height.
     drag(&mut h, at(rect, 70.0, set_70 as f32), at(rect, 82.0, 86.6));
@@ -177,13 +177,13 @@ fn clearing_a_field_removes_its_point_and_clearing_0_puts_back_0() {
     assert_eq!(field(&h, "0"), json!(0.0));
 
     // Typed and cleared in the field itself.
-    h.get_by_label("Ink at 40% gray").click();
+    h.get_by_label("40: Ink at 40% gray").click();
     h.run_steps(2);
     h.event(egui::Event::Text("55".into()));
     h.key_press(egui::Key::Tab);
     h.run_steps(3);
     assert_eq!(field(&h, "40"), json!(55.0));
-    h.get_by_label("Ink at 40% gray").click();
+    h.get_by_label("40: Ink at 40% gray").click();
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.key_press(egui::Key::Backspace);
@@ -197,7 +197,7 @@ fn fields_take_0_to_100_with_one_decimal_and_alert_past_the_range() {
     let (mut h, _) = harness();
     open_curve(&mut h, 1);
     let type_in = |h: &mut H, gray: &str, text: &str| {
-        h.get_by_label(&format!("Ink at {gray}% gray")).click();
+        h.get_by_label(&format!("{gray}: Ink at {gray}% gray")).click();
         h.run_steps(2);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.event(egui::Event::Text(text.into()));
@@ -244,7 +244,7 @@ fn fields_read_the_users_number_format() {
     f.host(Arc::new(host)).room(egui::vec2(1400.0, 900.0)).settle();
     super::open(&mut app.borrow_mut(), id, 1, vec![[0.0, 0.0], [50.0, 12.5], [100.0, 100.0]]);
     f.settle();
-    let target = f.by_label("Ink at 50% gray").expect("the 50 field");
+    let target = f.by_label("50: Ink at 50% gray").expect("the 50 field");
     assert_eq!(f.tree().value_of(target.node), Some("12,5"), "shown with the comma");
     f.click(&target).key(egui::Key::A, egui::Modifiers::COMMAND).type_text("45,3").key(egui::Key::Tab, egui::Modifiers::NONE).settle();
     let points = app.borrow().framework.dialogs.get::<DuotoneCurveDialog>().unwrap().curve().clone();
@@ -260,6 +260,10 @@ fn the_drawn_curve_is_the_one_the_ink_prints_with() {
     for k in 0..=20 {
         let g = k as f32 / 20.0;
         assert_eq!(c.ink().density(g), ink.density(g), "{g}");
+    }
+    // The line the graph draws is that density, sampled.
+    for [gray, drawn] in super::plotted(&c) {
+        assert_eq!(drawn, f64::from(ink.density((gray / 100.0) as f32)) * 100.0, "{gray}");
     }
     // One point is no curve for the command, so none is drawn either: the straight one is.
     let lone = Curve { points: vec![[0.0, 20.0]] };
@@ -334,7 +338,7 @@ fn every_point_is_set_by_keyboard_and_named_by_its_gray() {
     let (mut h, _) = harness();
     open_curve(&mut h, 1);
     for gray in GRAYS {
-        assert!(h.query_by_label(&format!("Ink at {gray}% gray")).is_some(), "{gray}");
+        assert!(h.query_by_label(&format!("{gray}: Ink at {gray}% gray")).is_some(), "{gray}");
     }
     assert!(h.get_by_label_contains("Duotone curve graph").accesskit_node().label().unwrap_or_default().contains("100% gray: 100% ink"));
     // From the 0 field, Tab walks the fields; typing sets the point.
@@ -342,7 +346,7 @@ fn every_point_is_set_by_keyboard_and_named_by_its_gray() {
         h.key_press(egui::Key::Tab);
         h.run_steps(2);
     }
-    assert!(h.get_by_label("Ink at 20% gray").is_focused());
+    assert!(h.get_by_label("20: Ink at 20% gray").is_focused());
     h.event(egui::Event::Text("33.3".into()));
     h.key_press(egui::Key::Tab);
     h.run_steps(3);
@@ -368,4 +372,25 @@ fn a_stored_point_opens_in_its_field_and_editing_it_replaces_it() {
     assert_eq!(field(&h, "70"), json!(40.0));
     set(&mut h, "70", json!(55.0));
     assert_eq!(curve(&h).points, vec![[0.0, 0.0], [70.0, 55.0], [100.0, 100.0]], "the point is replaced, not doubled");
+}
+
+#[test]
+fn a_point_between_columns_opens_in_the_nearest_column() {
+    let d = DuotoneCurveDialog::new(curve_id(), 1, vec![[0.0, 0.0], [23.0, 60.0], [100.0, 100.0]]);
+    assert_eq!(d.curve().at(20.0), Some(60.0), "23 % is nearest the 20 column, which has a field");
+    assert_eq!(d.curve().at(23.0), None);
+}
+
+#[test]
+fn a_click_on_the_gray_bar_adds_no_point() {
+    let (mut h, _) = harness();
+    open_curve(&mut h, 1);
+    let rect = graph_rect(&h);
+    let before = curve(&h);
+    let under = egui::pos2(rect.center().x, rect.bottom() + 8.0);
+    h.event(egui::Event::PointerMoved(under));
+    h.run_steps(1);
+    press(&mut h, under, true);
+    press(&mut h, under, false);
+    assert_eq!(curve(&h), before);
 }

@@ -1190,6 +1190,26 @@ fn raw_ink_count(raw: &[u8]) -> Option<usize> {
     craft_psd::duotone::DuotoneView::parse(raw).map(|v| v.ink_count())
 }
 
+/// The Duotone Options dialog sends every row it shows: colours as `#rrggbb`, curves to a tenth of a percent. An ink
+/// that is the one the command uses without `inks` (the document's own, then the built-in ones) to that precision keeps
+/// that ink's exact colour and curve, so a change of type or of another row does not round the inks left alone.
+fn keep_unchanged(inks: &mut [DuotoneInk], own: &[DuotoneInk]) {
+    let mut base = own.to_vec();
+    base.extend(default_inks(4).into_iter().skip(base.len()));
+    let byte = |c: [f32; 3]| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let tenth = |v: f32| (f64::from(v) * 1000.0).round();
+    for (ink, kept) in inks.iter_mut().zip(&base) {
+        if byte(ink.color) == byte(kept.color) {
+            ink.color = kept.color;
+        }
+        let same = ink.curve.len() == kept.curve.len()
+            && ink.curve.iter().zip(&kept.curve).all(|(a, b)| tenth(a.input) == tenth(b.input) && tenth(a.output) == tenth(b.output));
+        if same {
+            ink.curve = kept.curve.clone();
+        }
+    }
+}
+
 fn duotone(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.mode.duotone";
     let n = match str_or(p, "type", "duotone") {
@@ -1204,7 +1224,11 @@ fn duotone(s: &mut Session, p: &Value) -> Result<Value> {
     // Without `inks`, a Duotone document keeps its own: a smaller type takes the first ones, a larger type adds built-in ones.
     let own = s.active().and_then(|st| st.doc.duotone.as_ref().filter(|_| st.doc.mode == ColorMode::Duotone));
     let (mut inks, psd_raw) = match (p.get("inks"), own) {
-        (Some(v), _) => (parse_inks(CMD, v, n)?, None),
+        (Some(v), _) => {
+            let mut inks = parse_inks(CMD, v, n)?;
+            keep_unchanged(&mut inks, own.map_or(&[][..], |d| &d.inks[..]));
+            (inks, None)
+        }
         // The data read from a PSD describes exactly these inks, so it only survives an unchanged count. The count is the
         // one the data itself states: an uninterpreted import holds a single stand-in ink next to the file's own block.
         (None, Some(d)) => (d.inks.clone(), d.psd_raw.clone().filter(|raw| d.inks.len() == n && raw_ink_count(raw) == Some(n))),
@@ -1371,3 +1395,7 @@ mod gray_to_indexed_brightness_tests;
 #[cfg(test)]
 #[path = "mode_indexed_index_layer_palettes_tests.rs"]
 mod mode_indexed_index_layer_palettes_tests;
+
+#[cfg(test)]
+#[path = "duotone_keep_inks_tests.rs"]
+mod duotone_keep_inks_tests;

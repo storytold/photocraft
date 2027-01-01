@@ -81,18 +81,15 @@ fn duotone_reopens_at_the_documents_type_and_keeps_its_inks() {
     ok(&mut app, id, Some("tritone"));
     let three = duotone(&app);
     assert_eq!(three.inks.len(), 3);
-    // The rows send their colours as #rrggbb, so the finer orange comes back to the nearest 8-bit value.
-    for (kept, own) in three.inks[..2].iter().zip(&own.inks) {
-        assert_eq!((&kept.name, &kept.curve), (&own.name, &own.curve));
-        assert!(kept.color.iter().zip(own.color).all(|(a, b)| (a - b).abs() <= 0.5 / 255.0), "{kept:?} {own:?}");
-    }
+    // The rows send their colours as #rrggbb; the inks left alone keep the exact colour the document has.
+    assert_eq!(three.inks[..2], own.inks[..]);
     assert_eq!(three.inks[2].name, "Gray 3", "the new row's ink");
     assert!(three.psd_raw.is_none(), "the PSD data describes two inks");
 
     let (id, kind) = open(&mut app);
     assert_eq!(kind, "tritone");
     ok(&mut app, id, Some("monotone"));
-    assert_eq!(duotone(&app).inks[..], three.inks[..1]);
+    assert_eq!(duotone(&app).inks[..], own.inks[..1]);
 }
 
 /// A PSD Duotone block of the given length stating `inks` inks (version 1, the rest empty).
