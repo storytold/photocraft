@@ -97,8 +97,9 @@ spooling.
 
 For a wide page the `lp` job carries `media` and `orientation-requested=4` from the resolved
 page. The PDF's wide page alone does not override a queue's portrait default, and on Linux
-(cups-filters 2) neither option turns the page without the other. Common paper uses its full CUPS
-name, which carries the size; other and custom paper uses its dimensions in points. A tall page carries neither option, so
+(cups-filters 2) neither option turns the page without the other. The paper is named by its
+size (`custom_210x297mm_210x297mm`), which CUPS matches to the queue's own paper, either way round,
+so wide label stock is not turned. A tall page carries neither option, so
 the queue's own paper choice, such as borderless, stays. A wide page prints on the plain paper.
 These are per-job options. `fit-to-page=false` keeps the image at the size PhotoCraft laid out.
 

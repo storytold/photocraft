@@ -1525,26 +1525,16 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
 /// alone does not turn the job: CUPS leaves it unturned on the queue's portrait paper, cut off at
 /// the side. On Linux, neither option turns it without the other. A tall page needs neither, and
 /// naming its paper would replace the queue's own choice, such as borderless, with the plain one.
+///
+/// The paper is a PWG 5101.1 name made of the upright sheet's size. CUPS matches it to the queue's
+/// own paper by size, either way round, so stock the driver lists wide (labels) stays unturned.
 fn cups_page_options((pw, ph): (f64, f64)) -> Vec<(String, String)> {
     if pw <= ph {
         return Vec::new();
     }
-    let (w, h) = (ph, pw);
-    let size = PAPERS.iter().find(|(_, sw, sh)| (w - sw).abs() < 0.01 && (h - sh).abs() < 0.01);
-    let media = match size.map(|(name, _, _)| *name) {
-        // Full names carry the size: a queue that doesn't list `a5` prints on its default instead.
-        Some("letter") => "na_letter_8.5x11in".to_string(),
-        Some("legal") => "na_legal_8.5x14in".to_string(),
-        Some("tabloid") => "na_ledger_11x17in".to_string(),
-        Some("a3") => "iso_a3_297x420mm".to_string(),
-        Some("a4") => "iso_a4_210x297mm".to_string(),
-        Some("a5") => "iso_a5_148x210mm".to_string(),
-        Some("4x6") => "na_index-4x6_4x6in".to_string(),
-        Some("5x7") => "na_5x7_5x7in".to_string(),
-        // Our other names are not CUPS's: its `b5` may be the ISO size, not JIS. The size says it all.
-        _ => format!("Custom.{w:.2}x{h:.2}pt"),
-    };
-    vec![("media".into(), media), ("orientation-requested".into(), "4".into())]
+    let mm = |points: f64| (points * 2540.0 / 72.0).round() / 100.0;
+    let size = format!("{}x{}mm", mm(ph), mm(pw));
+    vec![("media".into(), format!("custom_{size}_{size}")), ("orientation-requested".into(), "4".into())]
 }
 
 /// Windows prints a PDF through Windows.Data.Pdf.dll and sets its options through the Print
