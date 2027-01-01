@@ -1273,7 +1273,9 @@ fn select_subject(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
-fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
+/// The `range` and `noise` of `select.focusArea`, each `None` when omitted or null. A value that is not a finite number
+/// in its scale is refused.
+fn focus_area_params(p: &Value) -> Result<(Option<f64>, Option<f64>)> {
     let parse_opt = |key: &str, min: f64, max: f64| -> Result<Option<f64>> {
         // A null counts as missing, as for the other optional parameters.
         match p.get(key).filter(|v| !v.is_null()) {
@@ -1285,8 +1287,17 @@ fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
                 .ok_or_else(|| bad("select.focusArea", &format!("{key} must be a finite number in {min}..={max}"))),
         }
     };
-    let range_in = parse_opt("range", f64::from(focus::MIN_RANGE), f64::from(focus::MAX_RANGE))?;
-    let noise_in = parse_opt("noise", 0.002, 0.1)?;
+    Ok((parse_opt("range", f64::from(focus::MIN_RANGE), f64::from(focus::MAX_RANGE))?, parse_opt("noise", 0.002, 0.1)?))
+}
+
+/// The `check_params` hook: a `range` or `noise` outside its scale is refused before a floating selection drops, so that
+/// neither the pixels, the selection nor the history change.
+pub(crate) fn check_focus_area_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "select.focusArea" { focus_area_params(p).map(|_| ()) } else { Ok(()) }
+}
+
+fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
+    let (range_in, noise_in) = focus_area_params(p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let selected = d.doc.selection.is_some();
     let empty_layer = d.active_layer.and_then(|id| d.doc.layer(id)).and_then(Layer::surface).is_some_and(|surf| surf.content_bounds().is_empty());

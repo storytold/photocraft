@@ -178,6 +178,20 @@ fn out_of_range_and_invalid_values_return_errors_without_clamping() {
 }
 
 #[test]
+fn an_invalid_value_leaves_a_floating_selection_floating() {
+    for params in [json!({"range": -0.01}), json!({"range": 7.51}), json!({"noise": 0.0019}), json!({"noise": 0.101}), json!({"noise": "0.01"})] {
+        let mut s = test_document();
+        s.execute("select.rect", json!({"x": 220, "y": 120, "width": 40, "height": 40})).unwrap();
+        s.execute("select.float", json!({"dx": 1})).unwrap();
+        let before_steps = s.active().unwrap().history.past_len();
+        let err = s.execute("select.focusArea", params.clone()).unwrap_err();
+        assert!(matches!(err, EngineError::BadParams { .. }), "{params}: got {err:?}");
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{params}: the piece still floats");
+        assert_eq!(s.active().unwrap().history.past_len(), before_steps, "{params}: history unchanged");
+    }
+}
+
+#[test]
 fn null_range_or_noise_counts_as_omitted() {
     let mut s = test_document();
     let auto = s.execute("select.focusArea", json!({})).unwrap();
