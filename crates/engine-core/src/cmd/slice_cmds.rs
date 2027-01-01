@@ -220,8 +220,10 @@ fn slice_bounds(l: &Layer, light: &photocraft_doc::GlobalLight, reach: Reach) ->
         }
         (Reach::Standalone, None) => own.inflate(photocraft_compose::effects::margin(l)),
         (Reach::Fitted, Some((shadow, offset))) => fitted_bounds(l, shadow, offset, source, window()),
-        (Reach::Conservative, _) => photocraft_compose::effects::output_bounds_with_light(l, source, Some(light)),
-        _ => photocraft_compose::effects::output_bounds(l, source),
+        // The compositor's own window is placed without the light.
+        (Reach::Window, _) => photocraft_compose::effects::output_bounds(l, source),
+        // What is returned: a distant shadow that follows the document light reaches one side.
+        (Reach::Conservative | Reach::Fitted, _) => photocraft_compose::effects::output_bounds_with_light(l, source, Some(light)),
     }
 }
 

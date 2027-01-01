@@ -289,3 +289,24 @@ fn a_far_global_light_shadow_in_a_stroked_group_reaches_only_its_side() {
     assert!(bounds.y0 > pixels.y0 - 2 * photocraft_compose::effects::margin(&group));
     assert!(bounds.y1 > pixels.y1 + 1000);
 }
+
+#[test]
+fn a_far_global_light_shadow_in_a_group_with_a_fitted_shadow_reaches_only_its_side() {
+    // The child's nonzero spread keeps it off the fitted path, so its bounds come from the effects' reach.
+    let (mut child, pixels) = shadow_layer(1000.0, 5.0);
+    let Effect::DropShadow(shadow) = &mut child.effects.items[0] else { panic!("a drop shadow") };
+    shadow.use_global_light = true;
+    shadow.spread = 0.5;
+    let shadow = shadow.clone();
+    let mut parent = Layer::group("Group", vec![child.clone()]);
+    parent.effects = shadow_layer(10.0, 5.0).0.effects;
+    let light = photocraft_doc::GlobalLight { angle: 90.0, ..Default::default() };
+    let offset = photocraft_compose::effects::DropShadowOffset::new(&shadow, &light).unwrap();
+    let child_bounds = pixels.inflate(photocraft_compose::effects::local_margin(&child)).union(&offset.footprint(&shadow, pixels));
+    let bounds = slice_bounds(&parent, &light, Reach::Standalone);
+    assert!(bounds.contains_rect(&child_bounds));
+    // The group's own size-5 shadow adds at most its blur on the sides the child's shadow does not reach.
+    assert!(bounds.x0 >= child_bounds.x0 - 5 && bounds.x1 <= child_bounds.x1 + 5);
+    assert_eq!(bounds.y0, child_bounds.y0);
+    assert!(bounds.x0 > pixels.x0 - 600 && bounds.y0 > pixels.y0 - 600);
+}
