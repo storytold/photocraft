@@ -406,6 +406,8 @@ fn ok_without_an_edit_keeps_points_between_columns() {
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, "ink1Curve", curve.clone()).unwrap();
     h.run_steps(3);
     open_curve(&mut h, 1);
+    // The row changes under the open dialog, so what it holds after OK is what OK wrote.
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "ink1Curve", json!([[0.0, 0.0], [100.0, 0.0]])).unwrap();
     confirm_curve(&mut h);
     assert_eq!(serde_json::to_value(options(&h, id).get("ink1Curve")).unwrap(), curve, "the points are as the row had them");
 }
@@ -418,8 +420,11 @@ fn the_curve_dialog_closes_when_the_type_drops_its_row() {
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, "type", json!("tritone")).unwrap();
     h.run_steps(3);
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, "ink3Color", json!("#336699")).unwrap();
-    open_curve(&mut h, 3);
+    open_curve(&mut h, 2);
     assert!(curve_open(&h));
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "type", json!("duotone")).unwrap();
+    h.run_steps(3);
+    assert!(curve_open(&h), "ink 2 is still a row of the type");
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, "type", json!("monotone")).unwrap();
     h.run_steps(3);
     assert!(!curve_open(&h), "the row is gone");

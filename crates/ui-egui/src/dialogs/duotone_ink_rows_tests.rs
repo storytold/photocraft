@@ -446,9 +446,16 @@ fn a_value_read_from_the_fields_can_be_written_back() {
     let (mut h, id) = harness();
     let ctx = h.ctx.clone();
     let mut try_set = |key: &str, value: Value| h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value);
-    assert!(try_set("ink1Color", json!([0.1, 0.2, 0.3])).is_ok());
     assert!(try_set("ink1Color", json!([0.1, 2.0, 0.3])).is_err(), "past 1");
     assert!(try_set("ink1Curve", json!([[0, 0]])).is_ok(), "one point is a straight curve");
+    // A colour the picker wrote, read as the fields give it and written back, is the same colour.
+    set(&mut h, id, "ink1Color", json!("#336699"));
+    let held = fields(&h, id);
+    let read = serde_json::to_value(held.get("ink1Color")).unwrap();
+    set(&mut h, id, "ink1Color", json!("#ff0000"));
+    set(&mut h, id, "ink1Color", read);
+    assert_eq!(super::row(&fields(&h, id), 1).color, super::row(&held, 1).color);
+    assert!(super::row(&held, 1).color.is_some());
 }
 
 /// A refused OK gives a client that confirms the dialog the reason, as the alert shows it.

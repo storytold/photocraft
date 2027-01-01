@@ -494,7 +494,7 @@ pub(crate) fn captured_document(app: &PhotocraftApp, captured: Value) -> Value {
 }
 
 /// Sets a row's value from outside the row (automation): refused for a row past the type, a colour that is not
-/// `#rrggbb`, a name that is not text, and a curve that is not a list of `[gray, ink]` points in 0–100; `null`
+/// `#rrggbb` or `[r, g, b]` in 0–1, a name that is not text, and a curve that is not a list of `[gray, ink]` points in 0–100; `null`
 /// clears the value.
 pub(crate) fn set_ink_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
     let (i, part) = (1..=INKS)
@@ -523,7 +523,11 @@ pub(crate) fn set_ink_field(fields: &mut DialogFields, key: &str, value: Value) 
         }
         _ => {}
     }
-    fields.set(key, FieldValue::Json(value));
+    // A colour is kept as the picker keeps it, so the swatch and the picker read it without a second form.
+    match (part, color_of(&FieldValue::Json(value.clone()))) {
+        ("Color", Some(rgb)) => fields.set(key, FieldValue::Color(rgb)),
+        _ => fields.set(key, FieldValue::Json(value)),
+    }
     Ok(())
 }
 

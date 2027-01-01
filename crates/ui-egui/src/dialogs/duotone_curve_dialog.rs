@@ -59,8 +59,8 @@ impl Metrics {
             gap: space.y,
             label: unit * 1.6,
             between: space.x * 1.5,
-            marker: unit * 0.25,
-            line: unit * 0.0625,
+            marker: unit / 3.0,
+            line: unit / 12.0,
         }
     }
 }
@@ -137,8 +137,9 @@ pub(crate) struct DuotoneCurveDialog {
 }
 
 impl DuotoneCurveDialog {
-    /// A point between two columns is moved to the nearest column, as the fields have one per column and a click in the
-    /// graph sets one.
+    /// The graph and the fields show a point between two columns at the nearest column, as they have one per column.
+    /// The row's own points are kept until the curve is edited: OK on the curve as it opened hands them back, and any
+    /// other OK hands back the points as shown.
     pub(crate) fn new(parent: DialogId, ink: usize, points: Vec<[f64; 2]>) -> Self {
         let original = points.clone();
         let mut curve = Curve::default();
