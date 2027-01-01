@@ -261,8 +261,9 @@ fn veil(name: &str, color: Color, opacity: f32, mask: Option<Surface>) -> Layer 
 /// The one view opacity measured against the reference application (#31866).
 const LINEAR_VEIL_OPACITY: f32 = 0.5;
 
-/// Linear-light overlay veil for opaque 8-bit RGB backdrops (#31866), keeping translucent
-/// pixels as a translucent tint so the checkerboard stays visible behind them.
+/// Linear-light overlay veil for opaque 8-bit RGB backdrops of documents without an embedded
+/// profile (#31866), keeping translucent pixels as a translucent tint so the checkerboard stays
+/// visible behind them.
 fn linear_veil_layer(doc: &Document, color: [f32; 3], opacity: f32, kind: VeilMask, coverage: &Coverage) -> Layer {
     let bounds = doc.bounds();
     if bounds.is_empty() {
@@ -315,7 +316,10 @@ fn show(doc: &mut Document, active: Option<LayerId>, recipe: &MaskViewRecipe, co
     doc.selection = Some(coverage.surface(|v| v));
     let linear_rgb8 = matches!(recipe.mode, MaskViewMode::Overlay | MaskViewMode::OnBlack | MaskViewMode::OnWhite)
         && doc.mode == ColorMode::Rgb
-        && doc.depth == SampleType::U8;
+        && doc.depth == SampleType::U8
+        // The sRGB transfer functions are only measured for the default profile; a document with an
+        // embedded profile keeps the display-value mix.
+        && doc.icc_profile.is_none();
     for v in &recipe.veils {
         let opacity = v.opacity * v.color.a;
         // Only the measured 50 % mixes in linear light; other opacities keep the display-value mix.

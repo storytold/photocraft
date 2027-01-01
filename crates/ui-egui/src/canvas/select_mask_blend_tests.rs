@@ -135,6 +135,17 @@ fn translucent_backdrop_keeps_a_translucent_tint() {
 }
 
 #[test]
+fn a_tagged_rgb8_document_keeps_the_display_value_mix() {
+    let mut doc = test_doc();
+    doc.icc_profile = Some(std::sync::Arc::new(vec![0u8; 128]));
+    let active = doc.layers.first().map(|l| l.id);
+    let params = json!({"radius": 0});
+    let view = preview_proxy(doc, active, &params, &recipe(MaskViewMode::Overlay, 50.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
+    assert_rgb_near(flatten_u8(&view, 5, 5), [255, 128, 128], "Overlay tagged White");
+    assert_rgb_near(flatten_u8(&view, 15, 5), [192, 64, 64], "Overlay tagged Grey");
+}
+
+#[test]
 fn non_rgb8_documents_keep_the_display_value_mix() {
     let mut doc = Document::with_background("d", Size::new(40, 10), ColorMode::Rgb, SampleType::U16, Color::WHITE);
     let mut sel = Surface::new(PixelFormat::GRAY8);
