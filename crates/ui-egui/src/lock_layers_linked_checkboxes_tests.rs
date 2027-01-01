@@ -90,7 +90,13 @@ fn reticking_a_stored_image_lock_stores_transparency_as_shown() {
     for apply_all in [false, true] {
         assert_eq!(super::lock_values(drafts, apply_all)["transparency"], true);
     }
+    let runs = |app: &PhotocraftApp| app.session.journal.iter().filter(|(id, _)| id == super::LOCK_LAYERS).count();
+    let before = runs(&app);
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(runs(&app), before + 1, "OK runs Lock Layers once");
+    let (_, submitted) = app.session.journal.last().cloned().unwrap();
+    assert_eq!(submitted["transparency"], true, "OK submits the projected Transparency, not the raw draft");
+    assert_eq!(submitted["pixels"], true);
     let st = app.session.active().unwrap();
     let locks = st.doc.layer(st.active_layer().unwrap()).unwrap().locks;
     assert_eq!(locks, photocraft_doc::Locks { pixels: true, ..Default::default() });
