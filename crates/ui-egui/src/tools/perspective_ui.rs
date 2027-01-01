@@ -59,6 +59,10 @@ pub struct PerspSession {
     pub layer: LayerId,
     /// Command to commit with (`edit.perspectiveWarp` or `layer.smartObjects.perspectiveWarp`).
     command: String,
+    /// The smart filter this session edits, reopened from the Layers panel: its index on the smart object and the
+    /// filter's snapshot ([`crate::smart_filter_dialog::target`]) taken at open. Commit updates it instead of adding a
+    /// filter (#31112), and refuses if the snapshot no longer matches.
+    smart_filter: Option<(usize, Value)>,
     /// The document without the layer: what the canvas shows under the preview.
     pub preview_doc: Arc<Document>,
     /// The layer's opacity times its fill.
@@ -108,6 +112,7 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
         document,
         layer,
         command: command.to_string(),
+        smart_filter: None,
         preview_doc,
         opacity,
         bounds,
@@ -118,19 +123,126 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
     Ok(())
 }
 
-/// Commits the session: one `edit.perspectiveWarp` step. No planes, or planes that all map onto themselves, run no
-/// command.
+/// Commits the session. A new warp runs its command in one step; no planes, or planes that all map onto themselves,
+/// run no command. A reopened smart filter is updated in one `layer.smartFilter.setParams` step
+/// ([`commit_smart_filter`]), planes that map onto themselves included; with no planes it runs nothing.
 pub fn commit(app: &mut PhotocraftApp) {
-    let Some(s) = app.distort.perspective.take() else { return };
-    let Some(planes) = s.warp.result() else { return };
+    let _ = commit_checked(app);
+}
+
+/// [`commit`], with the refusal of a reopened smart filter's update returned (the control channel's commit). `Some` is
+/// the background job that update started, still running.
+fn commit_checked(app: &mut PhotocraftApp) -> Result<Option<photocraft_engine::jobs::JobId>, String> {
+    let Some(s) = app.distort.perspective.take() else { return Ok(None) };
+    if let Some((index, target)) = &s.smart_filter {
+        let planes = s.warp.planes();
+        if planes.is_empty() {
+            return Ok(None);
+        }
+        return commit_smart_filter(app, &s, *index, target, planes);
+    }
+    let Some(planes) = s.warp.result() else { return Ok(None) };
     let _ = app.run(&s.command, json!({"planes": to_algo(planes), "layer": s.layer.0}));
+    Ok(None)
+}
+
+/// Re-opens Perspective Warp smart filter `index` of smart object `layer` (#31112): in Warp mode with the filter's
+/// planes, previewing the picture below that filter so the warp is not applied twice. Commit updates that filter
+/// ([`commit_smart_filter`]); cancel changes nothing.
+pub fn open_smart_filter(app: &mut PhotocraftApp, layer: LayerId, index: usize) -> Result<(), String> {
+    use photocraft_engine::distort_cmds::{PERSPECTIVE, PERSPECTIVE_SMART, perspective_params};
+    if app.distort.active() {
+        return Err(tl!("finish the open warp first").into());
+    }
+    if app.ui.transform.is_some() {
+        return Err("finish Free Transform first".into());
+    }
+    let st = app.session.active().ok_or("no document")?;
+    let l = st.doc.layer(layer).ok_or("no layer")?;
+    let photocraft_doc::LayerContent::Smart(sm) = &l.content else {
+        return Err("the layer is not a smart object".into());
+    };
+    let filter = sm.smart_filters.get(index).ok_or("no such smart filter")?;
+    if filter.command != PERSPECTIVE && filter.command != PERSPECTIVE_SMART {
+        return Err(tl!("the smart filter is not a Perspective Warp filter").into());
+    }
+    // The checks `begin` makes for the command: its precondition and a background job on the document.
+    if let Some(why) = app.session.disabled_reason(&filter.command) {
+        return Err(why);
+    }
+    // Adding the filter is refused while there is a selection; a reopen is too (not measured: nothing opens, as before).
+    if st.doc.selection.is_some() {
+        return Err(tl!("Perspective Warp can't be used on a smart object while there is a selection: deselect first").into());
+    }
+    let target = crate::smart_filter_dialog::target(app, layer, index)?;
+    let why = |e: &dyn std::fmt::Display| crate::i18n::fmt(tl!("Could not open the Perspective Warp filter: {reason}"), &[("reason", &e.to_string())]);
+    // The planes as the filter renders them: a stored `straighten` is baked in.
+    let planes = perspective_params(&filter.command, &filter.params).map_err(|e| why(&e))?;
+    let surface = photocraft_engine::smart_cmds::render_below_filter(&st.doc, sm, index)
+        .map_err(|e| why(&e))?
+        .ok_or_else(|| why(&"the smart object's contents are unavailable (missing linked file?)"))?;
+    let bounds = surface.content_bounds();
+    if bounds.is_empty() {
+        return Err(why(&"the picture below it is empty"));
+    }
+    let opacity = l.opacity * l.fill_opacity;
+    let command = filter.command.clone();
+    let preview_doc = crate::distort_ui::without_layer(&st.doc, layer);
+    let image = crate::distort_ui::surface_image(&surface, bounds, 2048);
+    let document = st.doc.id;
+    let key = app.ui.alloc_id();
+    let textures = PreviewTextures::new(&mut app.texture_serials, format!("persp-{key}"), PreviewPixels::new(image, [1.0, 1.0]));
+    let mut warp = PerspectiveSession::new(doc_rect(bounds));
+    warp.replace(from_algo(&planes));
+    warp.apply(PerspectiveEdit::Mode(PlaneMode::Warp));
+    app.distort.perspective =
+        Some(PerspSession { key, document, layer, command, smart_filter: Some((index, target)), preview_doc, opacity, bounds, warp, textures });
+    app.ui.status = tl!("Perspective Warp: move the pins, then commit to update the smart filter").into();
+    app.ui.status_error = false;
+    Ok(())
+}
+
+/// Commit of a reopened smart filter: `layer.smartFilter.setParams` with the new planes, one History step, keeping
+/// the filter's blending and its other parameters (a PSD filter's template too). The `straighten` already baked into
+/// the planes the session opened with is dropped, so it is not applied twice. A document or filter stack changed since
+/// the session opened (`target` no longer matches) refuses with a message and runs nothing; the refusal is returned.
+/// `Some` is the background job the update runs as.
+fn commit_smart_filter(
+    app: &mut PhotocraftApp,
+    s: &PerspSession,
+    index: usize,
+    target: &Value,
+    planes: &[Plane],
+) -> Result<Option<photocraft_engine::jobs::JobId>, String> {
+    if let Err(e) = crate::smart_filter_dialog::validate_target(app, target) {
+        app.ui.status = e.clone();
+        app.ui.status_error = true;
+        return Err(e);
+    }
+    let stored = app.session.active().filter(|st| st.doc.id == s.document).and_then(|st| match st.doc.layer(s.layer).map(|l| &l.content) {
+        Some(photocraft_doc::LayerContent::Smart(sm)) => sm.smart_filters.get(index).filter(|f| f.command == s.command).map(|f| f.params.clone()),
+        _ => None,
+    });
+    let Some(Value::Object(mut params)) = stored else {
+        let e: String = tl!("Could not update the Perspective Warp filter: it is no longer there").into();
+        app.ui.status = e.clone();
+        app.ui.status_error = true;
+        return Err(e);
+    };
+    params.remove("straighten");
+    params.insert("planes".into(), json!(to_algo(planes)));
+    app.run("layer.smartFilter.setParams", json!({"layer": s.layer.0, "index": index, "params": params, "replace": true}))
+        .map(|reply| crate::jobs_ui::pending_job(&reply))
 }
 
 /// Control channel: `edit.perspectiveWarp {"ui": {...}}` while the mode is active.
 pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
     if ui.get("commit").and_then(Value::as_bool) == Some(true) {
-        commit(app);
-        return Ok(json!({"committed": true}));
+        // A filter update running as a background job is named, as a command's reply names it: it lands later.
+        return Ok(match commit_checked(app)? {
+            Some(job) => json!({"committed": true, "job": job.0, "pending": true}),
+            None => json!({"committed": true}),
+        });
     }
     if ui.get("cancel").and_then(Value::as_bool) == Some(true) {
         app.distort.perspective = None;
@@ -272,3 +384,7 @@ mod tests {
         assert_eq!(past_len(&app), past);
     }
 }
+
+#[cfg(test)]
+#[path = "../perspective_warp_smart_filter_reopen_tests.rs"]
+mod perspective_warp_smart_filter_reopen_tests;
