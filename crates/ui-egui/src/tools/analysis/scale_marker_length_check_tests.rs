@@ -3,6 +3,7 @@
 //! dialog stays open.
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
 use serde_json::{Value, json};
 
 use crate::app::framework::BuildApp;
@@ -361,4 +362,78 @@ fn text_corrected_and_committed_in_one_pass_shows_no_alert() {
             assert_eq!(marker_groups(&h), 1);
         }
     }
+}
+
+#[test]
+fn a_length_set_from_outside_while_the_field_is_being_edited_is_not_an_entry() {
+    // Type 100, then a control client sets a Length past the top under the edit: nobody typed it, so it is no
+    // alert and no closest end; the confirm refuses it as it does without the edit.
+    let mut h = open();
+    type_digits(&mut h, "100");
+    let id = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(COMMAND)).unwrap().id;
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "length", json!(500)).unwrap();
+    h.run_steps(6);
+    assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
+    assert_eq!(length(&h), Some(500.0), "the value the client set is kept");
+    assert!(confirm_marker(&mut h).is_err(), "500 does not fit");
+    assert_eq!(marker_groups(&h), 0);
+}
+
+#[test]
+fn a_negative_number_still_being_typed_is_refused_on_confirm() {
+    let mut h = open();
+    type_digits(&mut h, "-5");
+    assert!(confirm_marker(&mut h).is_err(), "the field reads -5");
+    assert!(marker_open(&h), "the dialog stays open");
+    assert_eq!(marker_groups(&h), 0);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(6);
+    assert_eq!(alerts(&h), ["A value between 0 and 400 is required. Closest value inserted."]);
+    assert_eq!(length(&h), Some(0.0));
+}
+
+#[test]
+fn a_number_just_past_the_top_is_not_rounded_into_the_range() {
+    let mut h = open();
+    type_and(&mut h, "400.00001", egui::Key::Tab);
+    assert_eq!(alerts(&h), ["A value between 0 and 400 is required. Closest value inserted."]);
+    assert_eq!(length(&h), Some(400.0));
+    // Inside the range the number ends at the decimals the field shows.
+    let mut h = open();
+    type_and(&mut h, "2.123456", egui::Key::Tab);
+    assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
+    assert_eq!(length(&h), Some(2.1235));
+}
+
+#[test]
+fn a_signed_exponent_is_no_number_so_the_field_cannot_hide_it_behind_the_top() {
+    // "400e+1" would read as 4000 on commit while the form still held the 400 before it.
+    let mut h = open();
+    type_digits(&mut h, "400");
+    for typed in ["e", "+", "1"] {
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(2);
+    }
+    assert!(confirm_marker(&mut h).is_err(), "the field reads 400e+1");
+    assert_eq!(marker_groups(&h), 0, "no 400 marker is placed");
+}
+
+#[test]
+fn the_wheel_stops_at_the_top_without_an_alert() {
+    let mut h = open();
+    type_digits(&mut h, "400");
+    let field = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Length").rect().center();
+    h.hover_at(field);
+    h.run_steps(1);
+    h.event(egui::Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 1.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    });
+    h.run_steps(10);
+    assert_eq!(length(&h), Some(400.0));
+    assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
 }

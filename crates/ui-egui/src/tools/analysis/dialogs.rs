@@ -1,8 +1,7 @@
 //! The Set Measurement Scale, Select Data Points and Place Scale Marker dialogs: parameter forms hosted on the dialog
 //! host, answered through the `ParamFamily` row of `dialogs.rs`.
 
-use craft::behavior::IconId;
-use craft::behavior::NumberCodec;
+use craft::behavior::{CancelReason, IconId, NumberCodec};
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, CanvasGesture, Props as _, Sampler as _, Scroll, Show as _, ShowContainer as _};
@@ -372,14 +371,14 @@ pub(crate) fn publish_length_top(app: &PhotocraftApp) {
     }
 }
 
-/// Why Place Scale Marker cannot be confirmed now (#25870): the form's Length (`held`) is past the top of the range, as
-/// it is while a number past it is still being typed (the form holds the number as typed until the field commits it
-/// under the alert) or after a Length set from outside the row. A confirm from outside the dialog (`ui.dialog.confirm`)
-/// is refused with this text instead of placing a marker of a length nobody asked for. The top is read from the active
-/// document now, so no pass has to run between a change and the confirm.
+/// Why Place Scale Marker cannot be confirmed now (#25870): the form's Length (`held`) is outside the range, as it is
+/// while a number outside it is still being typed (the form holds the number as typed until the field commits it under
+/// the alert) or after a Length set from outside the row that is wider than the image. A confirm from outside the
+/// dialog (`ui.dialog.confirm`) is refused with this text instead of placing a marker of a length nobody asked for. The
+/// top is read from the active document now, so no pass has to run between a change and the confirm.
 pub(crate) fn length_refusal(app: &PhotocraftApp, held: Option<f64>) -> Option<String> {
     let high = app.session.active().map_or(MAX_LENGTH, |open| length_max(&open.doc));
-    if !held.is_some_and(|length| length > high) {
+    if !held.is_some_and(|length| !(0.0..=high).contains(&length)) {
         return None;
     }
     let high = high.to_string();
@@ -390,14 +389,14 @@ fn length_alert_id() -> egui::Id {
     egui::Id::unique("pc-scale-marker-length-alert")
 }
 
-/// The most the Length field holds while text is typed into it: far past any top, so the form keeps the number as
-/// typed and the row checks it against the top (`length_row`), not the field.
+/// The most the Length field holds, either way, while text is typed into it: far past any end, so the form keeps the
+/// number as typed, unrounded, and the row checks it against the range (`length_row`), not the field.
 const MAX_TYPED_LENGTH: f64 = 1e300;
 
 /// Place Scale Marker's Length row (#25870): 0 to the top `publish_length_top` left. The form holds a number as it is
-/// typed, also past the top; when the edit ends (Tab, a click elsewhere or Enter) a number past the top takes the
+/// typed, also outside the range; when the edit ends (Tab, a click elsewhere or Enter) a number outside it takes the
 /// closest end and text that is no number puts the previous value back, each with the reference's alert, and the
-/// dialog stays open. An arrow step or the wheel never goes past the top. Length 0 passes the row; OK then gets the
+/// dialog stays open. An arrow step or the wheel never leaves the range. Length 0 passes the row; OK then gets the
 /// engine's refusal on the status line. Whether the row checks while typing was not measured: it checks when the
 /// keyboard leaves it, as today.
 fn length_row(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomContext) -> egui::Response {
@@ -408,12 +407,8 @@ fn length_row(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomConte
     let reader = env.units().reader(None);
     let decimal = reader.decimal_separator();
     let codec = NumberCodec::new(reader, 4).or_parse(move |text| other_number(text, decimal));
-    let mut field = NumberField::new(tl!("Length:"), Bind::given(Some(stored)))
-        .range(0.0..=MAX_TYPED_LENGTH)
-        .step(1.0)
-        .commit_decimals(4)
-        .codec(codec)
-        .cancel_rejected_submit();
+    let mut field =
+        NumberField::new(tl!("Length:"), Bind::given(Some(stored))).range(-MAX_TYPED_LENGTH..=MAX_TYPED_LENGTH).step(1.0).codec(codec).cancel_rejected_submit();
     if let Some(key) = cx.part_key("length") {
         field = field.automation_key(key);
     }
@@ -422,20 +417,33 @@ fn length_row(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomConte
     if let Some(next) = landed {
         fields.set("length", FieldValue::Number(next));
     }
-    // Whether the keyboard is still in the field: a number past the top is still being typed then.
+    // Whether the keyboard is still in the field: a number outside the range is still being typed then.
     let rect = shown.edit.response.rect;
     let editing = ui.ctx().memory(|memory| memory.focused()).and_then(|id| ui.ctx().read_response(id)).is_some_and(|r| rect.intersects(r.rect));
-    // The edit ended in this pass: Enter, Tab, a click elsewhere, also in the pass the text arrived.
-    let ended = shown.edit.events.ended().is_some() || shown.edit.submitted || shown.edit.text_lost_focus;
+    // The edit ended in this pass: Enter, Tab, a click elsewhere, also in the pass the text arrives. A cancel because
+    // the document moved under the edit (a Length set from outside) is no entry: the set value stays as it is.
+    let moved = shown.edit.events.cancel_reason().is_some_and(CancelReason::document_moved);
+    let ended = (shown.edit.events.ended().is_some() && !moved) || shown.edit.submitted || shown.edit.text_lost_focus;
+    // The wheel over the field steps its value; the field does not report it as a step.
+    let wheel = landed.is_some() && shown.edit.response.contains_pointer() && ui.input(|input| input.is_scrolling());
     let mut past = shown.out_of_range.is_some();
-    if fields.number("length").is_some_and(|length| length > high) {
-        if shown.stepped || (landed.is_some() && !editing && !ended) {
-            // A step or the wheel stops at the top, without an alert.
-            fields.set("length", FieldValue::Number(high));
-        } else if ended {
-            past = true;
-            fields.set("length", FieldValue::Number(high));
+    match fields.number("length") {
+        Some(number) if !(0.0..=high).contains(&number) => {
+            let closest = number.clamp(0.0, high);
+            if shown.stepped || wheel || (landed.is_some() && !editing && !ended) {
+                // A step or the wheel stops at the end, without an alert.
+                fields.set("length", FieldValue::Number(closest));
+            } else if ended {
+                past = true;
+                fields.set("length", FieldValue::Number(closest));
+            }
         }
+        // The form holds the typed number unrounded, so the range is checked on it; an entry inside it ends at the
+        // decimals the field shows.
+        Some(number) if ended && number.abs() < 1e15 && (number * 1e4).round() / 1e4 != number => {
+            fields.set("length", FieldValue::Number((number * 1e4).round() / 1e4));
+        }
+        _ => {}
     }
     let end = |n: f64| env.units().number_ungrouped(n, 0..=4);
     let (low, high_text) = (end(0.0), end(high));
@@ -447,9 +455,9 @@ fn length_row(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomConte
     } else {
         None
     };
-    // The pass that inserts a value holds OK and Enter, so the dialog stays open under the alert; so does a number past
-    // the top that is still being typed.
-    let typing_past = editing && fields.number("length").is_some_and(|length| length > high);
+    // The pass that inserts a value holds OK and Enter, so the dialog stays open under the alert; so does a number
+    // outside the range that is still being typed.
+    let typing_past = editing && fields.number("length").is_some_and(|length| !(0.0..=high).contains(&length));
     cx.unparsed(shown.edit.unparsed || message.is_some() || typing_past);
     if let Some(message) = message {
         ui.data_mut(|data| data.insert_temp(length_alert_id(), message));
@@ -459,10 +467,11 @@ fn length_row(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomConte
 
 /// What the Length row makes of typed text the region's number format does not read, as the reference application
 /// does (#25870): a number written with the other decimal mark ("2,5" where the mark is a point) or in exponent form
-/// ("1e2") is that number. Other text is no number.
+/// ("1e2") is that number. Other text is no number, a signed exponent ("1e+2") too: the field holds such text back
+/// until it commits, so it would stay in the field unread while the form holds the number from before.
 fn other_number(text: &str, decimal: char) -> Option<f64> {
     let marks = text.chars().filter(|c| matches!(c, '.' | ',')).count();
-    let plain = text.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | 'e' | 'E' | '+' | '-'));
+    let plain = text.chars().enumerate().all(|(at, c)| c.is_ascii_digit() || matches!(c, '.' | ',' | 'e' | 'E') || (at == 0 && c == '-'));
     let other = if decimal == ',' { '.' } else { ',' };
     let exponent = text.contains(['e', 'E']);
     // The region's own mark is the reader's to judge, except in exponent form, which the reader does not know.
@@ -473,7 +482,8 @@ fn other_number(text: &str, decimal: char) -> Option<f64> {
 }
 
 /// A Length set from outside the row (`ui.dialog.set`): a number below 0 takes 0, as a typed one does; a value that is
-/// no number is refused and Length stays. A length wider than the image reaches the engine, which refuses it.
+/// no number is refused and Length stays. A length wider than the image is kept, and `length_refusal` refuses the
+/// confirm that would place it.
 fn set_length(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
     let length = value.as_f64().filter(|v| v.is_finite()).ok_or_else(|| format!("{key} must be a number from 0, got {value}"))?;
     fields.set(key, FieldValue::Number(length.max(0.0)));

@@ -930,7 +930,7 @@ pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Re
         return Err(format!("no dialog {}", id.value()));
     }
     params::check_frame_dialog(app, id).map_err(|error| error.as_str().to_owned())?;
-    // Place Scale Marker's Length is past its range, typed and not yet committed by the field or set from outside (#25870).
+    // Place Scale Marker's Length is outside its range, typed and not yet committed by the field or set from outside (#25870).
     if params::is_scale_marker(app, id)
         && let Some(refusal) = crate::analysis::dialogs::length_refusal(app, params::scale_marker_length(app, id))
     {
