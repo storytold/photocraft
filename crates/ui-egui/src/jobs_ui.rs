@@ -899,7 +899,10 @@ fn start_save_typed(
         // The engine's wording for a command refused while a job runs.
         return Err(EngineError::Automation {
             code: AutomationErrorCode::CommandDisabled,
-            message: format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", j.label),
+            message: crate::i18n::fmt(
+                tl!("“{job}” is still running on this document; wait for it to finish or cancel it (Esc)"),
+                &[("job", &job_label(&j.label))],
+            ),
         });
     }
     crate::app::ensure_memory_to_save(&st.doc, &path, &settings)
@@ -1160,6 +1163,15 @@ pub fn job_in_view(app: &PhotocraftApp) -> Option<JobInfo> {
     app.session.active_job().or_else(|| app.session.jobs().pop())
 }
 
+/// A job's label for the interface: translated through the catalog, with the engine's formatted
+/// opening title (`Opening {name}`) rebuilt from the translated template so the file name survives.
+pub(crate) fn job_label(label: &str) -> String {
+    if let Some(name) = label.strip_prefix("Opening ") {
+        return crate::i18n::fmt(tl!("Opening {name}"), &[("name", name)]);
+    }
+    tl!(label).to_owned()
+}
+
 /// Cancel job `id` (the status bar's ×, the dialog's Cancel, Esc, closing an opening tab).
 pub fn cancel(app: &mut PhotocraftApp, id: JobId) -> bool {
     try_cancel(app, id).is_ok()
@@ -1167,7 +1179,7 @@ pub fn cancel(app: &mut PhotocraftApp, id: JobId) -> bool {
 
 /// [`cancel`], saying why a job was left running.
 pub fn try_cancel(app: &mut PhotocraftApp, id: JobId) -> Result<(), CancelRefused> {
-    let label = app.session.job(id).map(|j| j.label);
+    let label = app.session.job(id).map(|j| job_label(&j.label));
     let r = app.session.try_cancel_job(id);
     // A save that has started replacing the file runs to the end: cancelling it now would leave
     // the file written but the document marked unsaved.
@@ -1404,7 +1416,8 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             app.jobs.saves[i].ended = true;
             app.jobs.saves[i].clone()
         };
-        finish_save(app, ctx, save, &e.label, e.outcome);
+        let label = job_label(&e.label);
+        finish_save(app, ctx, save, &label, e.outcome);
         return;
     }
     if e.command == OPEN_JOB || app.jobs.opens.iter().any(|o| o.job == e.id) {
@@ -1445,7 +1458,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             // As for an inline copy: the clip is ours now, and goes to the OS clipboard.
             app.clip_external = false;
             app.export_os_clipboard();
-            app.ui.status = e.label;
+            app.ui.status = job_label(&e.label);
             app.ui.status_error = false;
         }
         JobOutcome::Done(v) if e.command == "brush.presets.importAbr" => {
@@ -1475,7 +1488,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             if shown && result.get("selected") == Some(&Value::Bool(true)) {
                 app.reveal_selection_edges();
             }
-            app.ui.status = e.label;
+            app.ui.status = job_label(&e.label);
             app.ui.status_error = false;
             // The warning names no document, so it is only for the one still shown.
             if shown {
@@ -1486,19 +1499,20 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             if e.command == "file.automate.batch" {
                 crate::dialogs::batch_result(app, result);
             }
-            app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
+            let label = job_label(&e.label);
+            app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &label)]);
             app.ui.status_error = false;
         }
         JobOutcome::Done(ref result) if e.command == "file.automate.batch" => {
             app.sync_views();
-            app.ui.status = e.label;
+            app.ui.status = job_label(&e.label);
             app.ui.status_error = false;
             crate::dialogs::batch_result(app, result);
         }
         JobOutcome::Done(ref result) => {
             app.sync_views();
             crate::view_cmds::dialogs::photomerge_landed(app, &e.command, result);
-            app.ui.status = e.label;
+            app.ui.status = job_label(&e.label);
             app.ui.status_error = false;
             job_warnings(app, &e.command, result);
             app.tell_side_results(&e.command, result);
@@ -1508,10 +1522,11 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
                 app.jobs.close_after_saves = false;
             }
             app.sync_views();
-            tell_failure(app, &e.label, &err, alerting_copy);
+            tell_failure(app, &job_label(&e.label), &err, alerting_copy);
         }
         JobOutcome::Cancelled => {
-            app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
+            let label = job_label(&e.label);
+            app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &label)]);
             app.ui.status_error = false;
         }
     }
@@ -1759,7 +1774,7 @@ pub(crate) fn status_job(app: &PhotocraftApp) -> Option<(JobId, crate::panels::s
     let saving = app.jobs.saves.iter().any(|s| s.job == j.id);
     let more = app.session.jobs().len().saturating_sub(1);
     // A save's percentage is the component's own.
-    let name = if saving { tl!("Saving").to_owned() } else { tl!(&j.label).to_owned() };
+    let name = if saving { tl!("Saving").to_owned() } else { job_label(&j.label) };
     let label = if more > 0 { format!("{name} (+{more})") } else { name };
     // A print has already reached the spool worker; cancellation belongs to the system queue.
     let refused = matches!(j.command.as_str(), "file.print" | "file.printOneCopy").then(|| tl!("Manage submitted jobs in the system print queue").to_owned());
@@ -1864,15 +1879,15 @@ pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // later job opens a fresh card.
     let mut open = true;
     let percent_text = percent(&j);
-    let out = BlockingOverlay::new(tl!(&j.label).to_owned()).opened(Bind::bound(&mut open)).card(true).cancel(tl!("Cancel").to_owned()).show(ui, |ui, _| {
-        Text::new(tl!(&j.label).to_owned()).role(TypeRole::BodyStrong).show(ui);
+    let out = BlockingOverlay::new(job_label(&j.label)).opened(Bind::bound(&mut open)).card(true).cancel(tl!("Cancel").to_owned()).show(ui, |ui, _| {
+        Text::new(job_label(&j.label)).role(TypeRole::BodyStrong).show(ui);
         let message = if j.message.is_empty() || j.message == j.label { tl!("Working…").to_owned() } else { j.message.clone() };
         Text::new(message).shade(Shade::Muted).show(ui);
         let bar = match shown_fraction(&j) {
             Some(fraction) => Progress::new(fraction),
             None => Progress::indeterminate(),
         };
-        bar.label(tl!(&j.label).to_owned()).sizing(Sizing::FillWidth).show(ui);
+        bar.label(job_label(&j.label)).sizing(Sizing::FillWidth).show(ui);
         Row::new().align(RowAlign::SpaceBetween).fill_width().show(ui, |ui, _| {
             Text::new(percent_text.clone()).shade(Shade::Faint).show(ui);
             Text::new(elapsed(j.elapsed_ms)).shade(Shade::Faint).show(ui);

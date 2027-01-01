@@ -248,12 +248,13 @@ pub(crate) fn on_recovery_event(app: &mut PhotocraftApp, e: &JobEvent) -> bool {
     let Some((_, key)) = app.prefs_rt.recovery_pending.take() else { return false };
     match &e.outcome {
         JobOutcome::Done(v) => finish_recovery(app, &key, v),
-        JobOutcome::Failed(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
+        JobOutcome::Failed(err) => crate::notices::error(app, format!("{}: {err}", crate::jobs_ui::job_label(&e.label))),
         JobOutcome::Cancelled => {
             // Native bundle decoding cannot stop midway. Cancel admission and the rest of the
             // batch so another large decoder isn't started while this worker finishes.
             app.prefs_rt.recovery_queue.clear();
-            app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", tl!(&e.label))]);
+            let label = crate::jobs_ui::job_label(&e.label);
+            app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &label)]);
             app.ui.status_error = false;
         }
     }
