@@ -2966,6 +2966,36 @@ fn path_blur_smart_filter_without_paths_greys_centered_blur_and_keeps_its_value(
 }
 
 #[test]
+fn path_blur_smart_filter_whose_paths_draw_nothing_greys_centered_blur() {
+    let mut app = path_blur_app();
+    let path = json!({"points": [[0.2, 0.5], [0.8, 0.5]], "speed": 30.0, "taper": 0.0});
+    for saved in [json!({"paths": [{"points": []}]}), json!({"paths": [{"points": [[0.5, 0.5]]}, {"points": []}]})] {
+        let id = open_smart_edit(&mut app, PATH_BLUR, &path_blur_recorded(saved.clone()), Value::Null).unwrap();
+        let (enabled, _) = path_blur_centered_row(&mut app, id);
+        assert!(!enabled, "{saved}");
+    }
+    // Entries the engine skips fall back to the flat path; a drawn path among empty ones is a path.
+    for saved in [json!({"paths": ["bad", 3]}), json!({"paths": [{"points": []}, path]})] {
+        let id = open_smart_edit(&mut app, PATH_BLUR, &path_blur_recorded(saved.clone()), Value::Null).unwrap();
+        let (enabled, _) = path_blur_centered_row(&mut app, id);
+        assert!(enabled, "{saved}");
+    }
+}
+
+#[test]
+fn path_blur_reset_keeps_centered_blur_greyed_without_paths() {
+    let mut h = harness(path_blur_app(), egui::vec2(1000.0, 760.0));
+    let id = open_smart_edit(h.state_mut(), PATH_BLUR, &path_blur_recorded(json!({"paths": [], "centered": false})), Value::Null).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Cancel").click_modifiers(egui::Modifiers::ALT);
+    h.run_steps(3);
+    assert!(is_open(h.state(), id), "Alt+Cancel resets and keeps the dialog open");
+    let (enabled, sent) = path_blur_centered_row(h.state_mut(), id);
+    assert!(!enabled, "Reset does not switch Centered Blur back on");
+    assert_eq!(sent["paths"], json!([]));
+}
+
+#[test]
 fn path_blur_smart_filter_with_a_path_or_flat_params_takes_centered_blur() {
     let mut app = path_blur_app();
     let path = json!({"points": [[0.2, 0.5], [0.8, 0.5]], "speed": 30.0, "taper": 0.0});

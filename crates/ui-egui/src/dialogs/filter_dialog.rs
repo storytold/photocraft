@@ -2357,6 +2357,20 @@ pub(crate) fn color_halftone_raw_angles<'a>(values: impl IntoIterator<Item = (&'
         .collect()
 }
 
+/// Whether a Path Blur recorded with `recorded` has a path that draws a streak, as the engine reads `paths`: an
+/// empty list is no path, entries that do not parse are skipped, a list with none that parses (or no list) falls
+/// back to the one straight path of the flat parameters, and a path needs two points to make a segment.
+fn path_blur_has_paths(recorded: &Map<String, Value>) -> bool {
+    let Some(list) = recorded.get("paths").and_then(Value::as_array) else {
+        return true;
+    };
+    if list.is_empty() {
+        return false;
+    }
+    let mut parsed = list.iter().filter_map(|e| serde_json::from_value::<photocraft_algo::BlurPath>(e.clone()).ok()).peekable();
+    parsed.peek().is_none() || parsed.any(|path| path.points.len() >= 2)
+}
+
 /// Opens `command`'s dialog to edit a smart filter: the schema defaults overlaid by the `recorded`
 /// parameters (a key the filter never recorded keeps its default), with the smart-filter `target`
 /// `{layer, index, guard}` as the dialog's captured value, or a recorded Shape Blur step on the step's values (see
@@ -2366,7 +2380,7 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     let mut params = params(app, command, spec.params);
     let library_shape = command == rows::SHAPE_BLUR && rows::offer_library_shape(&mut params, recorded);
     let base = fields(app, command, &params);
-    let reset = reset_values(&params, &base);
+    let mut reset = reset_values(&params, &base);
     let mut opening = base;
     // A Color Lookup filter recorded without interpolation or dither renders with the engine's defaults, not the
     // dialog's (#14419); OK replaces the params, so it opens on what it renders with.
@@ -2386,9 +2400,11 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     }
     overlay(&params, recorded, &mut opening);
     if command == PATH_BLUR {
-        // An explicit empty path list blurs nothing, so Centered Blur is greyed; the recorded value stays.
-        let no_paths = recorded.get("paths").and_then(Value::as_array).is_some_and(Vec::is_empty);
-        opening.set(PATH_BLUR_HAS_PATHS, FieldValue::Bool(!no_paths));
+        // Recorded paths that draw nothing blur nothing, so Centered Blur is greyed; the recorded value stays.
+        // Reset keeps it greyed too: `reset` would otherwise switch the flag back on.
+        let has_paths = path_blur_has_paths(recorded);
+        opening.set(PATH_BLUR_HAS_PATHS, FieldValue::Bool(has_paths));
+        reset.set(PATH_BLUR_HAS_PATHS, FieldValue::Bool(has_paths));
     }
     if command == COLOR_HALFTONE {
         // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
