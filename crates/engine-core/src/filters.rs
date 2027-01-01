@@ -1415,6 +1415,44 @@ pub(crate) fn remember_halftone_values(s: &mut Session, params: &Value) {
     s.slot_or_default_mut::<LastHalftoneValues>().0 = Some(used);
 }
 
+/// Make Work Path's tolerance (#29307): the last explicit in-range value a run of it committed, not yet taken by the
+/// app ([`Session::take_work_path_tolerance`]). Kept apart from the journal, as [`LastRun`] is: a Conditional replaces
+/// the journal entries of the steps it played by its own, so a step inside one is seen only here.
+#[derive(Default)]
+pub(crate) struct WorkPathTolerance(Option<f64>);
+
+/// Keeps the tolerance a successful Make Work Path run passed, in the order the runs finish. A run that left it out
+/// or passed one outside the command's range (the command clamps it) leaves the value as it was.
+pub(crate) fn note_work_path_run(s: &mut Session, id: &str, p: &Value) {
+    if id != WORK_PATH_ID {
+        return;
+    }
+    if let Some(tolerance) = p.get("tolerance").and_then(Value::as_f64).filter(|t| (0.5..=10.0).contains(t)) {
+        s.slot_or_default_mut::<WorkPathTolerance>().0 = Some(tolerance);
+    }
+}
+
+/// The value [`restore_work_path_tolerance`] puts back.
+pub(crate) fn peek_work_path_tolerance(s: &Session) -> Option<f64> {
+    s.slot_or_default::<WorkPathTolerance>().0
+}
+
+/// Puts the value back that a command which failed found, dropping what its steps noted.
+pub(crate) fn restore_work_path_tolerance(s: &mut Session, before: Option<f64>) {
+    s.slot_or_default_mut::<WorkPathTolerance>().0 = before;
+}
+
+/// The command [`note_work_path_run`] follows.
+pub(crate) const WORK_PATH_ID: &str = "select.toWorkPath";
+
+impl Session {
+    /// The tolerance Make Work Path last ran with, once: the app's dialog and Paths button follow it (#29307). It
+    /// includes a run inside an action or a Conditional, which leaves no journal entry of its own.
+    pub fn take_work_path_tolerance(&mut self) -> Option<f64> {
+        self.slot_or_default_mut::<WorkPathTolerance>().0.take()
+    }
+}
+
 /// The most recent filter command in the session journal, retargeted at the active layer: dialogs
 /// such as the Filter Gallery record the layer they ran on, and Last Filter applies to the
 /// current layer, as in Photoshop (#1270).

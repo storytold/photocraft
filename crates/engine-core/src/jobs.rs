@@ -2159,6 +2159,8 @@ impl Session {
         // the process alive, not the session consistent: anything else a panic left half-changed
         // stays so. It needs an unwinding build; the desktop profiles unwind, the wasm32 web build
         // aborts.
+        // A Make Work Path step a failed command ran before it failed is not a choice to remember (#29307).
+        let work_path_tolerance = crate::filters::peek_work_path_tolerance(self);
         let result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.dispatch_with_commit(id, params, background, live_commit))).unwrap_or_else(|_| {
                 self.jobs.spawn = false;
@@ -2182,6 +2184,9 @@ impl Session {
             // UI state keyed by it (Tile Bounds, type sizes, the Type convert label) would be lost.
             *self.docs[index] = state.into_inner();
             self.action_history = action_history;
+        }
+        if result.is_err() {
+            crate::filters::restore_work_path_tolerance(self, work_path_tolerance);
         }
         // The image staged for Vanishing Point's next call belongs to this one dispatch: the command takes
         // it, and a call refused before it runs (a mode or depth, a target, a job, bad params) must not
@@ -2656,6 +2661,7 @@ impl Session {
         if id == crate::filters::COLOR_HALFTONE {
             crate::filters::remember_halftone_values(self, &params);
         }
+        crate::filters::note_work_path_run(self, id, &params);
         if !journal || crate::actions_record::keeps_nothing(id, &params) {
             return;
         }

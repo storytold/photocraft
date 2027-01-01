@@ -229,13 +229,12 @@ pub(crate) fn work_path_tolerance(ctx: &egui::Context) -> f64 {
         .unwrap_or(2.0)
 }
 
-/// A command that used the default or clamped an out-of-range value leaves the dialog's choice alone.
-pub(crate) fn remember_work_path(ctx: &egui::Context, passed: &Value) {
-    if let Some(value) = passed.get("tolerance").and_then(Value::as_f64).filter(|v| (0.5..=10.0).contains(v)) {
-        let mut fields = DialogFields::new();
-        fields.set("tolerance", value);
-        set_saved_value(ctx, &work_path_memory(), Some(fields));
-    }
+/// Stores the tolerance of the last successful Make Work Path run that passed an in-range one; the session leaves out
+/// a run that used the default or had a value the command clamps, which keep the dialog's choice.
+pub(crate) fn remember_work_path(ctx: &egui::Context, tolerance: f64) {
+    let mut fields = DialogFields::new();
+    fields.set("tolerance", tolerance);
+    set_saved_value(ctx, &work_path_memory(), Some(fields));
 }
 
 /// Opens the dialog of `command` for the path `name` (the Paths panel menu, Alt-click on its Stroke

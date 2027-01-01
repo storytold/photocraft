@@ -628,7 +628,7 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 /// or the control channel, as the reference does for Auto-Blend Layers (#14209), De-Interlace (#28012), Displace (#29517),
 /// Pinch (#31643), Ripple (#31800), Spherize (#32056), Twirl (#32310), Shear (#31935), ZigZag (#32482), Fibers (#29846),
 /// Lens Flare (#30718), Wave (#32453), Wind (#32465), Extrude (#29822), Pointillize (#31661), Tiles (#32176) and
-/// Mezzotint (#30880). Make Work Path (#29307) uses the same journal for both OK and scripted runs.
+/// Mezzotint (#30880). A dialog run remembers its values itself on OK.
 const STICKY_RUNS: &[&str] = &[
     "edit.autoBlendLayers",
     "filter.video.deInterlace",
@@ -648,7 +648,6 @@ const STICKY_RUNS: &[&str] = &[
     "filter.stylize.tiles",
     "filter.pixelate.mezzotint",
     super::stroke_ui::COMMAND,
-    "select.toWorkPath",
 ];
 
 /// Commands of [`STICKY_RUNS`] whose dialog keeps its own seed after a run: only their settings follow (#32465,
@@ -660,18 +659,19 @@ const SEED_NOT_REMEMBERED: &[&str] =
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
 /// one. A failed run journals nothing, and a dialog's Cancel runs nothing, so neither stores anything. The session tells
 /// of a new run of Crystallize or of a filter in [`STICKY_RUNS`] itself, as the journal lacks one inside a Conditional
-/// (#27720, #28012); each is taken once, after the journal's runs.
+/// (#27720, #28012); each is taken once, after the journal's runs. Make Work Path's tolerance is taken the same way (#29307).
 pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
     let runs: Vec<(String, Value)> =
         app.session.journal.get(from..).unwrap_or_default().iter().filter(|(id, _)| STICKY_RUNS.contains(&id.as_str())).cloned().collect();
     let filters = std::iter::once("filter.pixelate.crystallize").chain(STICKY_RUNS.iter().copied().filter(|id| id.starts_with("filter.")));
     let taken: Vec<(String, Value)> = filters.filter_map(|id| app.session.take_filter_run(id).map(|p| (id.to_owned(), p))).collect();
     for (command, passed) in runs.into_iter().chain(taken) {
-        if command == "select.toWorkPath" {
-            crate::canvas_tool_menu::pen_dialogs::remember_work_path(app.ctx(), &passed);
-        } else {
-            remember_run(app, &command, &passed);
-        }
+        remember_run(app, &command, &passed);
+    }
+    // Make Work Path's tolerance is told by the session too: a step inside an action or a Conditional has no journal
+    // entry when the command ends, and the last run in execution order is the one it keeps (#29307).
+    if let Some(tolerance) = app.session.take_work_path_tolerance() {
+        crate::canvas_tool_menu::pen_dialogs::remember_work_path(app.ctx(), tolerance);
     }
 }
 
