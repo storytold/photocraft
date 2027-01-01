@@ -269,6 +269,10 @@ mod adjustment_row_glyph_tests;
 mod layers_footer_new_layer_tests;
 #[cfg(test)]
 mod layers_footer_refused_tests;
+#[cfg(test)]
+mod layers_new_adjustment_button_ellipsis_tests;
+#[cfg(test)]
+mod layers_new_adjustment_button_order_tests;
 
 #[cfg(test)]
 mod blend_group_glyph_tests;
