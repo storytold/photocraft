@@ -199,4 +199,16 @@ fn reticulation_edge_lines_colors_tiling_and_grayscale() {
             assert!((p16[0] - p256[0]).abs() < 1e-4, "tile mismatch near NaN at {idx}");
         }
     }
+
+    // An extreme finite sample must not leave a blur residue that depends on the tile.
+    for peak in [1e20f32, -1e20] {
+        let mut big = rgb_surface(64, 64, |_, _| [0.5, 0.5, 0.5, 1.0]);
+        big.write_pixel(10, 10, &[peak, peak, peak, 1.0]);
+        let big_16 = render_with(&big, b64, (0.0, 40.0, 5.0), ([0.0; 3], [1.0; 3]), 16);
+        let big_256 = render_with(&big, b64, (0.0, 40.0, 5.0), ([0.0; 3], [1.0; 3]), 256);
+        for (idx, (p16, p256)) in big_16.as_chunks::<4>().0.iter().zip(big_256.as_chunks::<4>().0).enumerate() {
+            assert!(p16.iter().all(|v| v.is_finite()) && p256.iter().all(|v| v.is_finite()), "non-finite output at {idx}");
+            assert!((p16[0] - p256[0]).abs() < 1e-4, "tile mismatch after extreme sample {peak} at {idx}");
+        }
+    }
 }

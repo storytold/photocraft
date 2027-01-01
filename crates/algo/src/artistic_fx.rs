@@ -1559,7 +1559,9 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
         F::Reticulation => {
             let (den, fl, bl) = (g("density") / 50.0, g("foregroundLevel") / 50.0, g("backgroundLevel") / 50.0);
             let l: Vec<f32> = win.c.iter().map(channel_mean).collect();
-            let mut l_edge: Vec<f32> = l.iter().map(|&v| if v.is_finite() { v } else { 0.0 }).collect();
+            // Non-finite samples become 0 and extreme finite ones are bounded: in the blur's running
+            // sum either would leave an error along the line that depends on where a tile starts.
+            let mut l_edge: Vec<f32> = l.iter().map(|&v| if v.is_finite() { v.clamp(-1000.0, 1000.0) } else { 0.0 }).collect();
             blur1(&mut l_edge, w, h, 1.3);
             let lo = fl * 0.45;
             let hi = 1.0 - bl * 0.60;
