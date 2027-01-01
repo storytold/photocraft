@@ -1065,7 +1065,9 @@ fn rough_pastels(e: &GalleryEffect, win: &mut Win) {
     let (lx, ly) = light_dir(e.choice("light"));
     let gain = relief * 8.0 / (50.0 - relief).max(0.001);
     let sign = if e.flag("invert") { -1.0 } else { 1.0 };
-    let mut src = Win { r: win.r, w, h, c: win.c.clone() };
+    // The stroke source has a local origin: sampling by window-relative integers keeps the
+    // colour independent of the tile position, even at huge document coordinates.
+    let mut src = Win { r: Rect { x0: 0, y0: 0, x1: w as i32, y1: h as i32 }, w, h, c: win.c.clone() };
     line_blur3(&mut src.c, w, h, (1, -1), (len * 0.5).round() as usize);
     let gradients = grad_mag(&win.lum(), w, h);
     for (i, &gradient) in gradients.iter().enumerate() {
@@ -1089,7 +1091,8 @@ fn rough_pastels(e: &GalleryEffect, win: &mut Win) {
         let mask = clamp01(slope * gain);
         // Stagger the strokes across the border even at zero length.
         let offset = (strokes(x, y, (1, -1), len + 1.0, 1.0, 51) - 0.5) * (2.0 + detail);
-        let paint = src.sample(x as f32 + 0.5 + offset, y as f32 + 0.5 - offset);
+        let (lx0, ly0) = ((x - win.r.x0) as f32, (y - win.r.y0) as f32);
+        let paint = src.sample(lx0 + 0.5 + offset, ly0 + 0.5 - offset);
         let colour = mix(win.c[i], paint, 0.44);
         // Detail deepens gradual transitions, leaving flat colours and hard steps alone.
         let shade = 0.021 * detail * gradient / (gradient + 0.001) * (1.0 - smoothstep(0.005, 0.12, gradient));
