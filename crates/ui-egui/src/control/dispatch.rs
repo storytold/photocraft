@@ -1099,6 +1099,10 @@ impl PanelSet {
         if let Some(settings) = merged_object(&app.ui.actions.panel.settings, p.get("actionsPanel"), "actionsPanel")? {
             writes.push(Box::new(move |app| app.ui.actions.panel.settings = settings));
         }
+        // The Adjustments panel menu's Add Mask by Default and Clip to Layer (#27423).
+        if let Some(options) = merged_object(&app.ui.adjustments_panel, p.get("adjustmentsPanel"), "adjustmentsPanel")? {
+            writes.push(Box::new(move |app| app.ui.adjustments_panel = options));
+        }
         writes.extend(preset_browsers_param(app, p)?);
         // The options bar's tool preset picker (#16796): true opens it under the tool icon, false closes it.
         if let Some(open) = bool_field(p, "toolPresetPicker")? {

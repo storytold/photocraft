@@ -20,6 +20,8 @@ use crate::app::framework::{SourceStates, derived_states};
 /// adjustment layer; the command brings Properties forward to edit it. The pick is the pass's own
 /// click, so a rerun pass of the frame adds no second layer.
 ///
+/// The layer gets the white mask and is clipped as the panel menu's Add Mask by Default and Clip to Layer say (#27423).
+///
 /// A kind whose command can't run now is greyed, as in the Layer menu and the Layers panel's new-adjustment
 /// menu, and says why (#26481, #27419).
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -32,7 +34,9 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .collect();
     let shown = AdjustmentsPanel::new(tl!("Adjustments")).glyphs(GlyphRole::ToolRail).disabled(&disabled).show(ui);
     let Some(kind) = shown.picked else { return };
-    let _ = app.run(&command(kind), json!({}));
+    // The panel menu's Add Mask by Default and Clip to Layer (#27423).
+    let params = crate::panels::adjustments_menu_ui::click_params(app);
+    let _ = app.run(&command(kind), params);
 }
 
 /// The command that adds an adjustment layer of `kind`.

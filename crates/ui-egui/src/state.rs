@@ -685,6 +685,9 @@ pub struct UiState {
     /// list lives on the session.
     #[serde(default)]
     pub actions: crate::actions::ActionsUi,
+    /// The Adjustments panel menu's Add Mask by Default and Clip to Layer (#27423).
+    #[serde(default)]
+    pub adjustments_panel: crate::panels::adjustments_menu_ui::AdjustmentsPanelOptions,
     /// Layer Comps panel: the selected comp (by comp id).
     #[serde(default)]
     pub layer_comp_selected: Option<u32>,
@@ -957,6 +960,7 @@ impl Default for UiState {
             document_show: Default::default(),
             view: Default::default(),
             actions: Default::default(),
+            adjustments_panel: Default::default(),
             layer_comp_selected: None,
             layer_comp_selected_doc: None,
             presets_ui: Default::default(),
