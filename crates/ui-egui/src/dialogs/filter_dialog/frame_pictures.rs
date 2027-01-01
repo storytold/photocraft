@@ -16,9 +16,10 @@ const HEIGHT: i32 = 48;
 /// The first design that is a whole frame or line box (after the sixteen ornaments) and the first after them.
 const FRAMES: std::ops::Range<usize> = 16..24;
 
-/// The Frame row with a picture before every design. The designs' names and the stored value stay as they are.
-pub(crate) fn design_row(p: Param) -> Param {
-    p.option_pictures(ThumbAspect::new(4, 3), paint)
+/// Picture Frame's Frame row with a picture before every design; any other row as it is. The designs' names and the
+/// stored value stay as they are.
+pub(crate) fn design_row(command: &str, p: Param) -> Param {
+    if command == photocraft_engine::render_cmds::PICTURE_FRAME && p.key == "frame" { p.option_pictures(ThumbAspect::new(4, 3), paint) } else { p }
 }
 
 fn paint(id: &str, cx: &ContentPainterCx, rect: Rect) {
@@ -36,6 +37,7 @@ thread_local! {
 }
 
 /// The picture of the design `id` on white paper, or none for a name that is no design.
+#[cfg(test)]
 pub(crate) fn picture(id: &str) -> Option<ColorImage> {
     FRAME_STYLES.iter().position(|name| *name == id).map(image)
 }

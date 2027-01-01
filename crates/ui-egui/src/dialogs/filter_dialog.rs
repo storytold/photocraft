@@ -864,9 +864,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 options.extend(names.iter().enumerate().map(|(i, name)| (i.to_string(), Label::from(name.clone()))));
                 return Param::new(p.key, p.label, ParamKind::choice(options, Some("-1".into()))).not_remembered();
             }
-            if command == PICTURE_FRAME && p.key == "frame" {
-                return frame_pictures::design_row(p);
-            }
+            p = frame_pictures::design_row(command, p);
             p = angle_row(command, p);
             p = oil_paint_lighting_row(command, p);
             // Convert to Frame's rows in Record Again: the menu dialog's Name text (#29647) and its
