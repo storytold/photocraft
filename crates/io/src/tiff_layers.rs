@@ -826,10 +826,21 @@ pub(crate) fn write_flat_paths(doc: &Document, bytes: &mut Option<Vec<u8>>, warn
             .iter()
             .rfind(|(id, _, data)| *id == crate::vector_map::CLIPPING_PATH && crate::psd_export::keep_imported_resource(doc, *id, data))
         {
-            let mut r = ImageResource::new(
-                crate::vector_map::CLIPPING_PATH,
-                crate::psd_export::imported_resource_data(crate::vector_map::CLIPPING_PATH, data, clipping_flatness),
-            );
+            let mut data = crate::psd_export::imported_resource_data(crate::vector_map::CLIPPING_PATH, data, clipping_flatness);
+            // A flat file has no paths block to restore the full name, so the retained Pascal name
+            // must spell the same bytes as the saved path's header. An older file may carry `?`
+            // there for characters outside ASCII. The flatness and any trailing bytes stay.
+            let spelled = craft_psd::resources::encode_resource_name(&c.name);
+            if let Some(old) = craft_psd::path::clipping_path_name(&data)
+                && old != spelled.as_slice()
+            {
+                let tail = data[1 + old.len()..].to_vec();
+                data.clear();
+                data.push(spelled.len() as u8);
+                data.extend_from_slice(&spelled);
+                data.extend_from_slice(&tail);
+            }
+            let mut r = ImageResource::new(crate::vector_map::CLIPPING_PATH, data);
             r.name = craft_psd::resources::encode_resource_name(name);
             paths.push(r);
         } else {

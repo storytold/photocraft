@@ -288,6 +288,10 @@ fn clipping_path_keeps_its_non_ascii_saved_path_in_files_without_a_paths_block()
     let mut doc = painted_doc(64, 48);
     doc.paths.push(named_path(name, rect_path(8.0, 6.0, 40.0, 30.0)));
     doc.clipping_path = Some(ClippingPath { name: name.into(), flatness: 2.0 });
+    // A lone locked Background would be written as a flat TIFF; a second layer makes the TIFF layered.
+    let mut top = Surface::new(PixelFormat::RGBA8);
+    top.write_region(Rect::from_xywh(0, 0, 16, 16), &vec![1.0; 16 * 16 * 4]);
+    doc.layers.push(Layer::new("Top", LayerContent::Raster(top)));
 
     // A PSD saved without Maximize Compatibility and a layered TIFF carry no `pths` block that could
     // restore the full name, so the 2999 name has to match the saved path's header byte for byte.
@@ -296,6 +300,7 @@ fn clipping_path_keeps_its_non_ascii_saved_path_in_files_without_a_paths_block()
     for (file, opts) in [("clip.psd", psd), ("clip.tif", tiff)] {
         let saved = crate::export(&doc, file, &opts).unwrap();
         let opened = crate::import(file, &saved.bytes).unwrap().document;
+        assert_eq!(opened.layers.len(), 2, "{file}");
         assert_eq!(opened.paths.len(), 1, "{file}");
         assert_eq!(opened.paths[0].name, name, "{file}");
         assert_eq!(opened.clipping_path.as_ref().expect("clipping path").name, name, "{file}");
@@ -536,6 +541,39 @@ fn flat_tiff_and_jpeg_round_trip_macroman_non_ascii_path_names() {
         let renamed_reopened = import_flat("macroman-renamed", &renamed_out.bytes).unwrap().document;
         assert_eq!(renamed_reopened.paths[0].name, renamed, "{format:?}");
         assert_eq!(renamed_reopened.clipping_path.as_ref().expect("renamed clipping").name, renamed, "{format:?}");
+    }
+}
+
+#[test]
+fn flat_export_respells_a_retained_clipping_name_the_way_the_saved_path_header_does() {
+    // An older file kept `?` for the character outside ASCII in 2999, and the full name only in `pths`.
+    let name = "Pf\u{f6}d";
+    let mut doc = painted_doc(64, 48);
+    doc.paths.push(named_path(name, rect_path(8.0, 6.0, 40.0, 30.0)));
+    doc.clipping_path = Some(ClippingPath { name: name.into(), flatness: 1.5 });
+    let mut file = crate::document_to_psd(&doc).unwrap();
+    let old_tail = [((1.5f32 * 65536.0) as u32).to_be_bytes().as_slice(), &[0x00, 0x01]].concat();
+    let old = [&[4u8][..], b"Pf?d", &old_tail].concat();
+    file.resources.iter_mut().find(|r| r.id == vector_map::CLIPPING_PATH).expect("clipping resource").data = old;
+    let opened = crate::import("old.psd", &file.to_bytes().unwrap()).unwrap().document;
+    assert_eq!(opened.clipping_path.as_ref().expect("clipping path").name, name);
+
+    let mac_name = craft_psd::resources::encode_resource_name(name);
+    let want = [&[mac_name.len() as u8][..], &mac_name, &old_tail].concat();
+    for format in [Format::Tiff, Format::Jpeg] {
+        let out = export_flat(&opened, format, &ExportOptions::default()).unwrap();
+        let decoded = codecs::decode(&out.bytes).unwrap();
+        let (res, _) = resources_from_bytes(decoded.meta.photoshop_resources.as_deref().unwrap()).unwrap();
+        let saved_2000 = res.iter().find(|r| r.id == 2000).expect("saved path 2000");
+        assert_eq!(saved_2000.name, mac_name, "{format:?}");
+        let clip = res.iter().find(|r| r.id == vector_map::CLIPPING_PATH).expect("clipping 2999");
+        assert_eq!(clip.data, want, "{format:?}");
+
+        let reopened = import_flat("respelled", &out.bytes).unwrap().document;
+        assert_eq!(reopened.paths[0].name, name, "{format:?}");
+        let clip = reopened.clipping_path.as_ref().expect("reopened clipping path");
+        assert_eq!(clip.name, name, "{format:?}");
+        assert!((clip.flatness - 1.5).abs() < 1e-4, "{format:?}");
     }
 }
 
