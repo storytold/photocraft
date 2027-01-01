@@ -275,7 +275,8 @@ async fn read(db: &IdbDatabase, deadline: f64) -> Result<(Bridge, Vec<String>), 
 }
 
 /// Copy the library files into the bridge after the brushes, Actions and patterns, under a deadline of its own. A file that
-/// cannot be brought in (a timeout, a failed read, no room left) and every file after it stays as an empty file: the engine
+/// cannot be brought in (a timeout, a failed read, no room left in the store or in the browser's share for libraries, asked
+/// before the file is copied) and every file after it stays as an empty file: the engine
 /// reports it as unreadable and leaves it alone, and only the libraries are affected.
 async fn load_libraries(bridge: &Bridge, records: Vec<(String, Blob)>, unreadable: Vec<String>) {
     let deadline = js_sys::Date::now() + TIMEOUT_MS;
@@ -288,7 +289,11 @@ async fn load_libraries(bridge: &Bridge, records: Vec<(String, Blob)>, unreadabl
     let mut left = 0usize;
     for (name, blob) in records {
         if failure.is_none() {
-            let loaded = before(&blob.array_buffer(), deadline).await.and_then(|buffer| bridge.load(&name, Uint8Array::new(&buffer).to_vec()));
+            // Room is asked from the blob's size first: copying a file that will be refused could run the heap out.
+            let loaded = match bridge.has_room(&name, blob.size() as u64) {
+                Ok(()) => before(&blob.array_buffer(), deadline).await.and_then(|buffer| bridge.load(&name, Uint8Array::new(&buffer).to_vec())),
+                Err(error) => Err(error),
+            };
             match loaded {
                 Ok(()) => continue,
                 Err(error) => failure = Some(error),

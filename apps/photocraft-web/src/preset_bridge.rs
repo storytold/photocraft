@@ -116,6 +116,10 @@ pub enum SaveWarning {
 /// Three sampled images per preset (tip, dual tip, texture), plus group/index/action/pattern/type style records.
 pub const MAX_RECORDS: usize = MAX_GROUPS + MAX_PRESETS_PER_GROUP * 3 + 4;
 
+/// The libraries of the browser together, below the engine's own limit (2 GB): the start-up
+/// read copies them into the WebAssembly heap, which has less room than a disk has.
+pub const MAX_BROWSER_LIBRARY_BYTES: u64 = 512 << 20;
+
 #[derive(Default)]
 struct State {
     files: BTreeMap<String, Arc<[u8]>>,
@@ -183,18 +187,35 @@ impl Bridge {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn insert(s: &mut State, name: &str, bytes: &[u8]) -> Result<(), String> {
-        if bytes.len() as u64 > record_limit(name)? {
+    /// The store's size after `name` takes `len` bytes, or the reason it has no room for them.
+    fn room(s: &State, name: &str, len: u64) -> Result<u64, String> {
+        if len > record_limit(name)? {
             return Err(format!("{name}: preset record too large"));
         }
         let old = s.files.get(name).map_or(0, |b| b.len() as u64);
-        let size = s.bytes.saturating_sub(old).saturating_add(bytes.len() as u64);
+        let size = s.bytes.saturating_sub(old).saturating_add(len);
         if size > MAX_STORE_BYTES || (!s.files.contains_key(name) && s.files.len() >= MAX_RECORDS) {
             return Err("browser preset store is full".into());
         }
+        if is_library_record(name) {
+            let held: u64 = s.files.iter().filter(|(file, _)| is_library_record(file)).map(|(_, b)| b.len() as u64).sum();
+            if held.saturating_sub(old).saturating_add(len) > MAX_BROWSER_LIBRARY_BYTES {
+                return Err(format!("the libraries in the browser take more than {} MB", MAX_BROWSER_LIBRARY_BYTES >> 20));
+            }
+        }
+        Ok(size)
+    }
+
+    fn insert(s: &mut State, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let size = Self::room(s, name, bytes.len() as u64)?;
         s.files.insert(name.to_string(), Arc::from(bytes));
         s.bytes = size;
         Ok(())
+    }
+
+    /// Whether a record of `len` bytes would be taken, asked before its bytes are copied into memory.
+    pub fn has_room(&self, name: &str, len: u64) -> Result<(), String> {
+        Self::room(&self.state(), name, len).map(|_| ())
     }
 
     pub fn load(&self, name: &str, bytes: Vec<u8>) -> Result<(), String> {
@@ -692,6 +713,22 @@ mod tests {
         assert!(problems.iter().any(|p| p.contains(library)), "{problems:?}");
         assert!(!b.unsaved());
         assert_eq!(b.read(library, 100).unwrap(), b"");
+    }
+
+    #[test]
+    fn the_libraries_of_the_browser_have_a_share_of_their_own() {
+        let b = Bridge::default();
+        let (first, second) = ("libraries/0123456789abcdef.json", "libraries/fedcba9876543210.json");
+        // Asked from the size alone, before any bytes are copied.
+        assert!(b.has_room("libraries/0123456789abcdef.fedcba9876543210.pcraft", preset_store::MAX_LIBRARY_DOCUMENT_BYTES).is_ok());
+        const { assert!(MAX_BROWSER_LIBRARY_BYTES >= preset_store::MAX_LIBRARY_DOCUMENT_BYTES, "one largest graphic fits") };
+        assert!(b.has_room("libraries/0123456789abcdef.fedcba9876543210.pcraft", (256 << 20) + 1).is_err());
+        b.load(first, vec![0; 1 << 20]).unwrap();
+        assert!(b.has_room(second, preset_store::MAX_LIBRARY_RECORD_BYTES).is_ok());
+        // A brush record is no library: the share does not hold it back.
+        assert!(b.has_room("index.json", 1).is_ok());
+        // Replacing a file counts its old size out.
+        assert!(b.has_room(first, preset_store::MAX_LIBRARY_RECORD_BYTES).is_ok());
     }
 
     #[test]
