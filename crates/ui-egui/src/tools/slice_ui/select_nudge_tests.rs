@@ -109,14 +109,14 @@ fn with_lock_slices_on_no_selected_slice_moves() {
     also_select(&mut app, &[b]);
     for tool in [Tool::SliceSelect, Tool::Slice] {
         app.ui.tool = tool;
-        app.session.file_menu.slices_locked = true;
+        app.run("view.lockSlices", json!({"on": true})).unwrap();
         testing::frame(&mut app);
         let n = steps(&app);
         for (key, mods) in [(Key::ArrowRight, Modifiers::NONE), (Key::ArrowDown, Modifiers::SHIFT)] {
             testing::key(&mut app, key, mods);
         }
         assert_eq!((rect(&app, a), rect(&app, b), steps(&app)), (A, B, n), "{tool:?}: locked slices stay, with no history step");
-        app.session.file_menu.slices_locked = false;
+        app.run("view.lockSlices", json!({"on": false})).unwrap();
     }
 }
 
@@ -223,7 +223,7 @@ fn slice_set_moves_several_slices_in_one_step_or_none_of_them() {
     assert_eq!(past(&s), before.1 + 1, "as one history step");
     let before = (rects(&s), past(&s));
 
-    s.file_menu.slices_locked = true;
+    s.execute("view.lockSlices", json!({"on": true})).unwrap();
     assert!(s.execute("slice.set", json!({"slices": [a, b], "offset": [1, 0]})).is_err(), "Lock Slices refuses the move");
     assert_eq!(rects(&s), before.0, "and nothing moves");
 }
