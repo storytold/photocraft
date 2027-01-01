@@ -301,6 +301,32 @@ fn undo_and_redo_of_slices_from_guides_drop_the_selection() {
     assert_eq!(app.ui.slices.selected, None, "redo");
 }
 
+/// Toggle Last State is a step back or forward too, and a script runs its steps on the session: neither keeps the selection
+/// when the slices it leaves are other ones.
+#[test]
+fn toggle_last_state_and_a_script_drop_the_selection_when_the_slices_change() {
+    let mut app = app();
+    app.run(COMMAND, json!({})).unwrap();
+    set_a_guide(&mut app);
+    app.run("slice.fromGuides", json!({})).unwrap();
+    let number = number_of(&app, 1).unwrap();
+    assert!(select_for_menu(&mut app, u32::try_from(number).unwrap()));
+    assert_eq!(selected(&app), Some(SliceOrigin::User));
+    app.run("edit.toggleLastState", json!({})).unwrap();
+    assert_eq!(app.ui.slices.selected, None, "Toggle Last State");
+    follow_selected(&mut app);
+    assert_eq!(app.ui.slices.selected, None, "the layer-based slice with id 1 is not the one picked");
+
+    let mut app = self::app();
+    app.run(COMMAND, json!({})).unwrap();
+    assert_eq!(selected(&app), Some(SliceOrigin::Layer));
+    set_a_guide(&mut app);
+    app.run("file.scripts.browse", json!({"steps": [["slice.fromGuides", {}]]})).unwrap();
+    assert_eq!(app.ui.slices.selected, None, "a script step");
+    follow_selected(&mut app);
+    assert_eq!(app.ui.slices.selected, None, "no guide slice takes the place of the layer-based one");
+}
+
 /// An undo that leaves the slices as they were keeps the selection.
 #[test]
 fn an_undo_that_leaves_the_slices_keeps_the_selection() {

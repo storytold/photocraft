@@ -626,10 +626,12 @@ pub(crate) struct SlicesBefore {
     list: Vec<photocraft_doc::slices::Slice>,
 }
 
-/// Commands that put another list of slices in place without naming one: a step back or forward, a history state, a revert and
-/// a played action (whose steps may be Slices From Guides).
+/// Commands that put another list of slices in place without naming one: a step back or forward (Toggle Last State too), a
+/// history state, a revert, and a played action or a script (whose steps may be Slices From Guides and run on the session,
+/// not through the command path).
 fn may_swap_slices(id: &str) -> bool {
-    matches!(id, "edit.undo" | "edit.redo" | "file.revert" | "actions.play" | "actions.conditional") || id.starts_with("history.")
+    matches!(id, "edit.undo" | "edit.redo" | "edit.toggleLastState" | "file.revert" | "actions.play" | "actions.conditional" | "file.scripts.browse")
+        || id.starts_with("history.")
 }
 
 /// After a command ran: Slices From Guides and Clear Slices replace every slice, and the ids start again, so no slice of the
