@@ -4,7 +4,7 @@
 //! headless and scriptable, so an agent can bind a template once and batch-render many files over
 //! the CLI/MCP (`file.export.dataSetsAsFiles`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use photocraft_algo::resample::{Resample, resize_surface, translate_surface};
@@ -200,6 +200,11 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("image.variables.define", format!("{why} `{name}`")));
         }
         defs.push(VariableDef { name: name.to_string(), layer, kind });
+    }
+    // The listing that answers this command names the layers of every variable. Refuse before the edit when that is
+    // more than a response can carry, so an edit never commits without its answer.
+    if listed_layer_count(&defs).is_none_or(|count| count > MAX_LISTED_LAYERS) {
+        return Err(bad("image.variables.define", format!("too many layers share variable names: a listing names at most {MAX_LISTED_LAYERS} layers in all")));
     }
     // The values of a variable held for a deleted layer go with it, so a later variable of that name does not take
     // them up (#26707).
@@ -1220,14 +1225,55 @@ fn expand_tokens(template: &str, tokens: &[(&str, &str)]) -> String {
     out
 }
 
+/// The most layer ids the `layers` of one listing name in all: a variable shared by `k` layers costs `k * k`, as each of
+/// its `k` defs names all `k` layers.
+const MAX_LISTED_LAYERS: usize = 1_000_000;
+
+/// How many layers each variable name drives.
+fn layers_per_name(defs: &[VariableDef]) -> HashMap<&str, usize> {
+    let mut sizes: HashMap<&str, usize> = HashMap::new();
+    for d in defs {
+        *sizes.entry(d.name.as_str()).or_default() += 1;
+    }
+    sizes
+}
+
+/// The layer ids a listing of `defs` names in the `layers` of its defs, or `None` when that overflows.
+fn listed_layer_count(defs: &[VariableDef]) -> Option<usize> {
+    layers_per_name(defs).values().try_fold(0usize, |total, &k| total.checked_add(k.checked_mul(k)?))
+}
+
 fn list(s: &mut Session) -> Result<Value> {
     let v = &s.active().ok_or(EngineError::NoDocument)?.doc.variables;
+    // The layers of each variable, gathered once in definition order.
+    let mut layers: HashMap<&str, Vec<u64>> = HashMap::new();
+    for d in &v.defs {
+        layers.entry(d.name.as_str()).or_default().push(d.layer.0);
+    }
+    // A document read from a file can share one name across very many layers. The variables are named in the order
+    // they were first defined while the budget lasts; a variable that does not fit lists `layerCount` instead.
+    let mut budget = MAX_LISTED_LAYERS;
+    let mut named: HashSet<&str> = HashSet::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for d in &v.defs {
+        let name = d.name.as_str();
+        if !seen.insert(name) {
+            continue;
+        }
+        let k = layers[name].len();
+        if let Some(cost) = k.checked_mul(k).filter(|cost| *cost <= budget) {
+            budget -= cost;
+            named.insert(name);
+        }
+    }
     Ok(json!({
         // One entry per layer, as `image.variables.define` takes them; `layers` names every layer the entry's
-        // variable drives, in the order they were linked (#26719).
+        // variable drives, in the order they were linked (#26719). A variable too large to name them all has
+        // `layerCount` instead.
         "defs": v.defs.iter().map(|d| {
-            let layers: Vec<u64> = v.defs_named(&d.name).map(|linked| linked.layer.0).collect();
-            merged(json!({"name": d.name, "layer": d.layer.0, "layers": layers}), kind_json(&d.kind))
+            let shared = &layers[d.name.as_str()];
+            let linked = if named.contains(d.name.as_str()) { json!({"layers": shared}) } else { json!({"layerCount": shared.len()}) };
+            merged(merged(json!({"name": d.name, "layer": d.layer.0}), linked), kind_json(&d.kind))
         }).collect::<Vec<_>>(),
         "dataSets": v.data_sets.iter().map(|ds| json!({
             "name": ds.name,
@@ -1254,7 +1300,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.variables.define",
             "Define…",
             &["Image", "Variables"],
-            "{defs:[{name, layer:id, type:visibility|textReplacement|pixelReplacement, method?:fit|fill|asIs|conform, align?, clip?}], dataSets?:[{name, values:[{variable, kind:visibility|text|pixels, value}]}]} → {defs,dataSets,active}: replaces the variables, and the data sets when given, as one history step. One variable drives several layers when defs with its name and type name different layers; each listed def has `layers`, every layer of its variable",
+            "{defs:[{name, layer:id, type:visibility|textReplacement|pixelReplacement, method?:fit|fill|asIs|conform, align?, clip?}], dataSets?:[{name, values:[{variable, kind:visibility|text|pixels, value}]}]} → {defs,dataSets,active}: replaces the variables, and the data sets when given, as one history step. One variable drives several layers when defs with its name and type name different layers; each listed def has `layers`, every layer of its variable in the order linked (`layerCount` alone for a variable of a file too large to list them); refused when the listing would name more than 1000000 layers in all",
             |s, p| define(s, p)
         ),
         spec!(
@@ -1294,7 +1340,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             journal: false,
-            params: "{} → {defs,dataSets,active}",
+            params: "{} → {defs,dataSets,active}: each def has `layers`, every layer of its variable in the order linked (`layerCount` alone for a variable too large to list them)",
             enabled: has_doc,
             run: |s, _| list(s),
         },

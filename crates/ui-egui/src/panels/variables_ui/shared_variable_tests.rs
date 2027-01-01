@@ -391,3 +391,263 @@ fn enter_after_a_new_name_presses_ok() {
     let saved: Vec<String> = doc_defs(app).into_iter().map(|(name, _)| name).collect();
     assert_eq!(saved, ["Show", "Fresh"]);
 }
+
+/// What `take_output` says was announced over the next `passes` passes.
+fn announced(h: &mut H, passes: usize) -> Vec<String> {
+    let mut spoken = Vec::new();
+    for _ in 0..passes {
+        h.step();
+        spoken.extend(craft::ui::runtime::frame::take_output(&h.ctx).announcements);
+    }
+    spoken
+}
+
+fn layers_of(state: &VariablesState) -> Vec<u64> {
+    state.defs.iter().map(|d| d.layer).collect()
+}
+
+fn values(state: &VariablesState) -> Vec<Vec<(&str, &Cell)>> {
+    state.data_sets.iter().map(|s| s.values.iter().map(|v| (v.variable.as_str(), &v.value)).collect()).collect()
+}
+
+#[test]
+fn a_pick_and_use_variable_retire_the_old_names_values_so_a_rename_keeps_the_shared_ones() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    // A = false in the first set and true in the second; B the other way round.
+    let sets = || vec![set("One", &[("A", false), ("B", true)]), set("Two", &[("A", true), ("B", false)])];
+    let expected = [[("B", &Cell::Flag(false))], [("B", &Cell::Flag(true))]];
+
+    // Picked from the list: layer 2 joins A, then the shared variable is renamed B.
+    let mut h = page(vec![def("A", 1, "visibility"), def("B", 2, "visibility")]);
+    h.state_mut().data_sets = sets();
+    open_list(&mut h, 1);
+    h.get_by_role_and_label(Role::ListBoxOption, "A").click();
+    h.run_steps(3);
+    assert_eq!(names(h.state()), ["A", "A"]);
+    assert_eq!(values(h.state()), [[("A", &Cell::Flag(false))], [("A", &Cell::Flag(true))]], "B's values went with its last definition");
+    type_name(&mut h, 0, "B");
+    assert_eq!(names(h.state()), ["B", "B"]);
+    assert_eq!(values(h.state()), expected, "the shared variable keeps the values it had");
+
+    // Answered Use Variable: the same.
+    let (mut app, _dialog, _) = app();
+    state(&mut app).data_sets = sets();
+    let prompt = ask_with(&mut app, "Show", "var2");
+    state(&mut app).data_sets = vec![set("One", &[("Show", false), ("var2", true)]), set("Two", &[("Show", true), ("var2", false)])];
+    crate::dialogs::testing::confirm(&mut app, prompt).unwrap();
+    assert_eq!(names(state(&mut app)), ["Show", "Show"]);
+    assert_eq!(values(state(&mut app)), [[("Show", &Cell::Flag(false))], [("Show", &Cell::Flag(true))]]);
+    let typed = state(&mut app);
+    typed.defs[0].name = "var2".into();
+    typed.name_committed(0, "Show", true);
+    assert_eq!(names(typed), ["var2", "var2"]);
+    assert_eq!(values(typed), [[("var2", &Cell::Flag(false))], [("var2", &Cell::Flag(true))]]);
+}
+
+#[test]
+fn a_rename_prefers_the_variables_values_to_a_value_no_definition_reads() {
+    let mut state = VariablesState {
+        defs: vec![def("B", 1, "visibility"), def("B", 2, "visibility")],
+        data_sets: vec![set("One", &[("B", false), ("A", true)]), set("Two", &[("B", true)])],
+        ..Default::default()
+    };
+    state.defs[0].name = "A".into();
+    state.name_committed(0, "B", true);
+    assert_eq!(names(&state), ["A", "A"]);
+    assert_eq!(values(&state), [[("A", &Cell::Flag(false))], [("A", &Cell::Flag(true))]], "the orphan A of the first set gave way; a set without one took B's");
+}
+
+/// Types `Show` on the second row and asks, in an app whose dialog has `second` on its second row.
+fn ask_with(app: &mut PhotocraftApp, name: &str, second: &str) -> craft::ui::dialog::DialogId {
+    let typed = state(app);
+    typed.defs[1].name = name.into();
+    typed.name_committed(1, second, true);
+    let ctx = app.ctx().clone();
+    take(app, &ctx);
+    app.framework.dialogs.get::<StandardPrompt>().expect("the question is asked in a prompt").id()
+}
+
+#[test]
+fn a_layer_that_joins_a_variable_is_listed_after_the_layers_already_on_it() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    // Photo (1) has A; Badge (2) and Inner (3) already share B. Photo joins B from the list.
+    let mut h = page(vec![def("A", 1, "visibility"), def("B", 2, "visibility"), def("B", 3, "visibility")]);
+    open_list(&mut h, 0);
+    h.get_by_role_and_label(Role::ListBoxOption, "B").click();
+    h.run_steps(3);
+    assert_eq!(names(h.state()), ["B", "B", "B"]);
+    assert_eq!(layers_of(h.state()), [2, 3, 1], "Photo joined last, in the saved order too");
+    let labels: Vec<String> = h.query_all_by_role(Role::Label).filter_map(|node| node.accesskit_node().label()).collect();
+    assert!(labels.iter().any(|text| text == "Inner, Photo"), "Badge's other layers are listed in join order: {labels:?}");
+    assert!(labels.iter().any(|text| text == "Badge, Inner"), "{labels:?}");
+    // The focus went with the row that moved.
+    assert!(name_field(&h, 2).is_focused());
+
+    // Use Variable joins last as well: both paths run the same operation.
+    let mut joined = VariablesState { defs: vec![def("A", 1, "visibility"), def("B", 2, "visibility"), def("B", 3, "visibility")], ..Default::default() };
+    joined.defs[0].name = "B".into();
+    assert_eq!(joined.link(0, "A"), 2);
+    assert_eq!(layers_of(&joined), [2, 3, 1]);
+}
+
+#[test]
+fn a_name_still_being_typed_changes_neither_the_list_nor_the_link_labels() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = page(vec![def("Show", 1, "visibility"), def("Hide", 2, "visibility"), def("var3", 3, "visibility")]);
+    name_field(&h, 2).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    name_field(&h, 2).type_text("Show");
+    h.run_steps(3);
+    assert_eq!(h.state().editing, Some((2, "var3".to_owned())), "the row is being edited from its committed name");
+    assert_eq!(h.state().committed_defs()[2].name, "var3");
+    assert_eq!(h.query_all_by_label_contains("Also controls").count(), 0, "nothing is linked before the edit ends");
+    // The other rows' lists still offer what the committed rows offer.
+    open_list(&mut h, 1);
+    assert_eq!(offered(&h).iter().filter(|name| *name == "Show").count(), 1, "{:?}", offered(&h));
+}
+
+#[test]
+fn keyboard_navigation_in_the_name_list_leaves_the_list_and_the_links_alone() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = page(vec![def("Show", 1, "visibility"), def("Hide", 2, "visibility"), def("Fade", 2, "textReplacement"), def("var4", 3, "visibility")]);
+    open_list(&mut h, 3);
+    let before = offered(&h);
+    assert_eq!(before, ["Show", "Hide"]);
+    for _ in 0..3 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+        assert_eq!(offered(&h), before, "the highlighted name stays in the list");
+        assert_eq!(h.query_all_by_label_contains("Also controls").count(), 0, "a highlighted name links nothing");
+        assert_eq!(h.state().use_existing, None);
+    }
+}
+
+#[test]
+fn a_name_still_being_typed_ends_with_the_page_change_or_ok_and_asks_its_question() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    for by_page in [true, false] {
+        let (mut app, dialog, [_, badge]) = app();
+        // As the field leaves it: the draft in the row, the committed name kept aside.
+        state(&mut app).defs[1].name = "Show".into();
+        state(&mut app).editing = Some((1, "var2".to_owned()));
+        let ctx = app.ctx().clone();
+        let listed = app.framework.dialogs.get::<VariablesDialog>().unwrap().json_fields().unwrap();
+        assert_eq!(listed["defs"][1]["name"], "var2", "the listing shows the committed name");
+        if by_page {
+            app.framework.dialogs.set_json_field(&ctx, dialog, "page", json!("dataSets")).unwrap();
+        } else {
+            assert!(app.framework.dialogs.get_mut::<VariablesDialog>().unwrap().confirm(&ctx).is_none(), "OK waits for the answer");
+        }
+        let question = state(&mut app).use_existing.clone().expect("the typed name is asked about");
+        assert_eq!((question.row, question.layer, question.name.as_str()), (1, badge, "Show"));
+        assert_eq!(names(state(&mut app)), ["Show", "var2"], "the row keeps its name until the answer");
+        assert_eq!(state(&mut app).editing, None);
+    }
+    // A new name is committed at once.
+    let (mut app, dialog, _) = app();
+    state(&mut app).defs[1].name = "Fresh".into();
+    state(&mut app).editing = Some((1, "var2".to_owned()));
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, dialog, "page", json!("dataSets")).unwrap();
+    assert_eq!(names(state(&mut app)), ["Show", "Fresh"]);
+    assert_eq!(state(&mut app).use_existing, None);
+}
+
+#[test]
+fn after_cancel_typing_replaces_the_restored_name() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = page(vec![def("Show", 1, "visibility"), def("var2", 2, "visibility")]);
+    h.state_mut().focus_name = Some(1);
+    h.run_steps(6);
+    assert!(name_field(&h, 1).is_focused());
+    name_field(&h, 1).type_text("Fresh");
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(names(h.state()), ["Show", "Fresh"], "the typed text replaced the name without Select All");
+}
+
+#[test]
+fn a_type_or_layer_change_that_the_variable_cannot_follow_gives_the_row_a_free_name() {
+    let mut state =
+        VariablesState { defs: vec![def("Show", 1, "visibility"), def("Show", 2, "visibility"), def("var3", 3, "visibility")], ..Default::default() };
+    // Another type under the name.
+    state.defs[1].ty = "textReplacement".into();
+    assert_eq!(state.leave_clashing_variable(1, false), Some("Show".to_owned()));
+    assert_eq!(names(&state), ["Show", "var4", "var3"]);
+    assert!(!(0..3).any(|at| VariablesState::clashes(&state.defs, at)));
+    // The other row's layer: a second `Show` on one layer.
+    let mut state = VariablesState { defs: vec![def("Show", 1, "visibility"), def("Show", 2, "visibility")], ..Default::default() };
+    state.defs[1].layer = 1;
+    assert_eq!(state.leave_clashing_variable(1, false), Some("Show".to_owned()));
+    // A row that did not clash before and does not now, or one that clashed already, keeps its name.
+    let mut state = VariablesState { defs: vec![def("Show", 1, "visibility"), def("Show", 2, "visibility")], ..Default::default() };
+    assert_eq!(state.leave_clashing_variable(1, false), None);
+    state.defs[1].layer = 1;
+    assert_eq!(state.leave_clashing_variable(1, true), None);
+    assert_eq!(names(&state), ["Show", "Show"]);
+}
+
+#[test]
+fn changing_the_type_of_a_linked_row_leaves_the_variable_and_ok_still_saves() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = page(vec![def("Show", 1, "visibility"), def("Show", 2, "visibility")]);
+    craft::ui::runtime::frame::take_output(&h.ctx);
+    let mut types: Vec<_> =
+        h.query_all_by_role(Role::ComboBox).filter(|node| node.accesskit_node().label().is_some_and(|text| text.trim_end_matches(':') == "Type")).collect();
+    types.sort_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    types.remove(1).click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "Text Replacement").click();
+    let spoken = announced(&mut h, 3);
+    assert_eq!(h.state().defs[1].ty, "textReplacement");
+    assert_ne!(h.state().defs[1].name, "Show", "the row left the variable: {:?}", names(h.state()));
+    assert_eq!(h.state().defs[0].name, "Show");
+    assert!(!VariablesState::clashes(&h.state().defs, 1) && !VariablesState::clashes(&h.state().defs, 0));
+    assert!(spoken.iter().any(|text| text.contains(&h.state().defs[1].name)), "the change away from the focus is announced: {spoken:?}");
+}
+
+#[test]
+fn removing_a_linked_row_says_what_the_other_layers_keep() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = page(vec![def("Show", 1, "visibility"), def("Show", 2, "visibility"), def("Show", 3, "visibility"), def("Alone", 1, "textReplacement")]);
+    let remove = |h: &mut H, row: usize| {
+        let mut buttons: Vec<_> = h.query_all_by_label("Remove Variable").collect();
+        buttons.sort_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+        buttons.remove(row).click();
+    };
+    craft::ui::runtime::frame::take_output(&h.ctx);
+    remove(&mut h, 2);
+    let spoken = announced(&mut h, 3);
+    assert_eq!(layers_of(h.state()), [1, 2, 1]);
+    let said: Vec<_> = spoken.iter().filter(|text| text.contains("Show")).collect();
+    assert_eq!(said.len(), 1, "{spoken:?}");
+    assert!(said[0].contains("Photo") && said[0].contains("Badge") && said[0].contains("still"), "{said:?}");
+
+    remove(&mut h, 1);
+    let spoken = announced(&mut h, 3);
+    assert_eq!(layers_of(h.state()), [1, 1]);
+    let said: Vec<_> = spoken.iter().filter(|text| text.contains("Show")).collect();
+    assert_eq!(said.len(), 1, "{spoken:?}");
+    assert!(said[0].contains("no longer shared") && said[0].contains("Photo"), "{said:?}");
+
+    // An unshared row changes nothing away from the focus.
+    remove(&mut h, 1);
+    let spoken = announced(&mut h, 3);
+    assert!(!spoken.iter().any(|text| text.contains("Alone")), "{spoken:?}");
+}
+
+#[test]
+fn a_name_picked_with_the_keys_after_moving_the_highlight_links_without_asking() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = page(vec![def("Show", 1, "visibility"), def("var2", 2, "visibility")]);
+    open_list(&mut h, 1);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(names(h.state()), ["Show", "Show"], "the highlighted name was picked");
+    assert_eq!(h.state().use_existing, None, "a pick is not asked about");
+}

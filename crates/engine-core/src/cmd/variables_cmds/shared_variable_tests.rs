@@ -198,3 +198,61 @@ fn todays_one_layer_form_loads_unchanged_and_a_shared_variable_survives_a_save()
     assert_ne!(layers[0], layers[1]);
     assert!(layers.iter().all(|id| back.layer(*id).is_some()), "each entry names a layer of the loaded document");
 }
+
+/// `n` empty raster layers added to the document, and their ids.
+fn many_layers(s: &mut Session, n: usize) -> Vec<LayerId> {
+    s.edit("setup", |doc, _| {
+        let fmt = doc.pixel_format();
+        let layers: Vec<Layer> = (0..n).map(|i| Layer::raster(format!("many{i}"), fmt)).collect();
+        let ids = layers.iter().map(|l| l.id).collect();
+        doc.layers.extend(layers);
+        Ok(ids)
+    })
+    .unwrap()
+}
+
+fn one_name(name: &str, ids: &[LayerId]) -> Value {
+    json!({"defs": ids.iter().map(|id| json!({"name": name, "layer": id.0, "type": "visibility"})).collect::<Vec<_>>()})
+}
+
+#[test]
+fn a_listing_of_many_distinct_names_names_each_layer_once() {
+    let (mut s, ..) = session();
+    let ids = many_layers(&mut s, 300);
+    let defs: Vec<Value> = ids.iter().enumerate().map(|(i, id)| json!({"name": format!("v{i}"), "layer": id.0, "type": "visibility"})).collect();
+    let listed = s.execute(DEFINE, json!({"defs": defs})).unwrap();
+    for (def, id) in listed["defs"].as_array().unwrap().iter().zip(&ids) {
+        assert_eq!(def["layers"], json!([id.0]));
+    }
+}
+
+#[test]
+fn a_listing_at_the_limit_names_every_layer_and_one_more_is_refused_before_the_edit() {
+    let (mut s, ..) = session();
+    let ids = many_layers(&mut s, 1001);
+    let refused = s.execute(DEFINE, one_name("Big", &ids));
+    assert!(refused.is_err(), "the listing would name {} layers: {refused:?}", 1001 * 1001);
+    assert!(doc(&s).variables.defs.is_empty(), "a refused define commits nothing");
+    let listed = s.execute(DEFINE, one_name("Big", &ids[..1000])).unwrap();
+    let defs = listed["defs"].as_array().unwrap();
+    assert_eq!(defs.len(), 1000);
+    assert!(defs.iter().all(|d| d["layers"].as_array().map(Vec::len) == Some(1000)), "exactly at the limit every def still names every layer");
+}
+
+#[test]
+fn a_file_variable_too_large_to_list_is_counted_and_the_others_are_listed() {
+    let (mut s, [left, right], _) = session();
+    s.edit("file with one huge shared variable", |doc, _| {
+        let def = |name: &str, layer: u64| VariableDef { name: name.into(), layer: LayerId(layer), kind: VarKind::Visibility };
+        doc.variables.defs = (0..1001).map(|i| def("Big", 1_000_000 + i)).collect();
+        doc.variables.defs.extend([def("Small", left.0), def("Small", right.0)]);
+        Ok(())
+    })
+    .unwrap();
+    let listed = s.execute("variables.list", json!({})).unwrap();
+    let defs = listed["defs"].as_array().unwrap();
+    let (big, small): (Vec<&Value>, Vec<&Value>) = defs.iter().partition(|d| d["name"] == "Big");
+    assert_eq!(big.len(), 1001);
+    assert!(big.iter().all(|d| d.get("layers").is_none() && d["layerCount"] == 1001), "counted, not expanded");
+    assert!(small.iter().all(|d| d["layers"] == json!([left.0, right.0])), "a variable that fits is listed in full");
+}

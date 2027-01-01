@@ -7,7 +7,7 @@
 //! The dialog's state is [`VariablesState`], serialised in the shape of the engine command params,
 //! so [`VariablesState::params`] passes it straight through.
 
-use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selection, SelectionChange};
+use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Mixed, PartKey, Selection, SelectionChange};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::Checkbox;
@@ -156,6 +156,18 @@ pub struct VariablesState {
     /// The row whose Name field takes the focus at the next pass: where Cancel of that question returns to.
     #[serde(skip)]
     focus_name: Option<usize>,
+    /// The row whose Name takes the focus again has its whole name selected after as many passes as are left, so typing
+    /// replaces the name: the field places its caret a pass after the focus arrives.
+    #[serde(skip)]
+    select_name: Option<(usize, u8)>,
+    /// The row whose Name is being typed and the name it had when the edit began. The field writes its draft into `defs`
+    /// as it is typed, but the Name lists and the link labels read this committed name until the edit ends. A page
+    /// change or OK while the edit runs ends it for the field ([`settle_editing`](Self::settle_editing)).
+    #[serde(skip)]
+    editing: Option<(usize, String)>,
+    /// Whether the keys of the open Name list moved its highlight during that edit: the name it ends on is a pick.
+    #[serde(skip)]
+    keyed: bool,
 }
 
 fn method_name(m: &photocraft_doc::PixelMethod) -> &'static str {
@@ -250,18 +262,6 @@ impl VariablesState {
         defs.get(at).is_some_and(|own| defs.iter().enumerate().any(|(i, d)| i != at && d.layer == own.layer && d.name == name))
     }
 
-    /// The names the Name list of row `at` offers: the other variables of the row's type on other layers, each once,
-    /// in the order they were defined. A name the row's own layer already has is left out.
-    fn other_variables(defs: &[VarDef], at: usize) -> Vec<String> {
-        let Some(own) = defs.get(at) else { return Vec::new() };
-        let here: std::collections::HashSet<&str> = defs.iter().filter(|d| d.layer == own.layer).map(|d| d.name.as_str()).collect();
-        let mut seen = std::collections::HashSet::new();
-        defs.iter()
-            .filter(|d| d.ty == own.ty && d.layer != own.layer && !here.contains(d.name.as_str()) && seen.insert(d.name.as_str()))
-            .map(|d| d.name.clone())
-            .collect()
-    }
-
     /// The data set value kind of a variable type.
     fn value_kind(ty: &str) -> &'static str {
         match ty {
@@ -269,6 +269,52 @@ impl VariablesState {
             "pixelReplacement" => "pixels",
             _ => "text",
         }
+    }
+
+    /// Removes the values of the variable `name` of value kind `kind` from every data set, unless a definition still
+    /// reads them: the variable's last definition has left the name.
+    fn retire_values(&mut self, name: &str, kind: &str) {
+        if self.defs.iter().any(|d| d.name == name && Self::value_kind(&d.ty) == kind) {
+            return;
+        }
+        for set in &mut self.data_sets {
+            set.values.retain(|v| !(v.variable == name && v.kind == kind));
+        }
+    }
+
+    /// Row `row` has just taken the name of a variable other layers have, and had `before`: the one operation of a
+    /// list pick and of Use Variable. The values of `before` go when no definition has the name any more, so a later
+    /// rename of the shared variable never meets them. The row joins after the variable's other layers, in `defs` too,
+    /// which is the order `variables.list` and a saved file keep. Returns the row's place now.
+    fn link(&mut self, row: usize, before: &str) -> usize {
+        let Some(own) = self.defs.get(row) else { return row };
+        self.retire_values(before, Self::value_kind(&own.ty));
+        match Self::linked(&self.defs, row).map(|(i, _)| i).max() {
+            Some(last) if last > row => {
+                let def = self.defs.remove(row);
+                self.defs.insert(last, def);
+                last
+            }
+            _ => row,
+        }
+    }
+
+    /// Whether row `at` has the name of another row that `image.variables.define` refuses with it: on its own layer,
+    /// or of another type.
+    fn clashes(defs: &[VarDef], at: usize) -> bool {
+        defs.get(at).is_some_and(|own| defs.iter().enumerate().any(|(i, d)| i != at && d.name == own.name && (d.layer == own.layer || d.ty != own.ty)))
+    }
+
+    /// Row `at`'s Layer or Type just changed (`was_clashing` says whether its name clashed before). A row whose new
+    /// layer or type no longer fits the variable of its name leaves that variable for a free name, so OK never sends
+    /// definitions that `image.variables.define` refuses. Returns the name it left.
+    fn leave_clashing_variable(&mut self, at: usize, was_clashing: bool) -> Option<String> {
+        if was_clashing || !Self::clashes(&self.defs, at) {
+            return None;
+        }
+        let free = self.default_name();
+        let def = self.defs.get_mut(at)?;
+        Some(std::mem::replace(&mut def.name, free))
     }
 
     /// Row `row`'s Name went from `before` to its present text. A name picked from the list links the row to that
@@ -283,7 +329,7 @@ impl VariablesState {
         }
         let links = Self::linked(&self.defs, row).next().is_some() && !Self::on_own_layer(&self.defs, row, &own.name);
         if !typed {
-            return if links { NameChange::Linked } else { NameChange::None };
+            return if links { NameChange::Linked(self.link(row, before)) } else { NameChange::None };
         }
         if links {
             self.use_existing = Some(UseExisting { row, layer: own.layer, name: own.name, asked: false });
@@ -292,18 +338,26 @@ impl VariablesState {
             }
             return NameChange::None;
         }
+        let kind = Self::value_kind(&own.ty);
+        // Whether a definition other than the renamed ones reads the new name: its values are the live ones.
+        let destination_live = self.defs.iter().enumerate().any(|(i, d)| i != row && d.name == own.name && Self::value_kind(&d.ty) == kind);
         let mut renamed = 0;
         for def in self.defs.iter_mut().filter(|d| d.name == before && d.ty == own.ty && d.layer != own.layer) {
             def.name.clone_from(&own.name);
             renamed += 1;
         }
-        // The values stay with the variable. A value the new name already has, or one another row still reads under
-        // the old name, is left alone.
-        let kind = Self::value_kind(&own.ty);
+        // The values stay with the variable. A value the new name already has is left alone when a definition reads it,
+        // and one another row still reads under the old name is left alone too. A value under the new name that no
+        // definition reads is obsolete: it gives way to the variable's own.
         if !self.defs.iter().any(|d| d.name == before && Self::value_kind(&d.ty) == kind) {
             for set in &mut self.data_sets {
-                if set.values.iter().any(|v| v.variable == own.name) {
+                let has_before = set.values.iter().any(|v| v.variable == before && v.kind == kind);
+                let has_destination = set.values.iter().any(|v| v.variable == own.name && v.kind == kind);
+                if has_destination && (destination_live || !has_before) {
                     continue;
+                }
+                if has_destination {
+                    set.values.retain(|v| !(v.variable == own.name && v.kind == kind));
                 }
                 for value in set.values.iter_mut().filter(|v| v.variable == before && v.kind == kind) {
                     value.variable.clone_from(&own.name);
@@ -313,12 +367,41 @@ impl VariablesState {
         if renamed > 0 { NameChange::Renamed } else { NameChange::None }
     }
 
+    /// The rows as committed: a Name still being typed has the name it had before the edit.
+    fn committed_defs(&self) -> Vec<VarDef> {
+        let mut defs = self.defs.clone();
+        if let Some((row, before)) = &self.editing
+            && let Some(def) = defs.get_mut(*row)
+        {
+            def.name.clone_from(before);
+        }
+        defs
+    }
+
+    /// Ends a Name edit still running in its field as if the field had been left (Tab, a click elsewhere, Enter): the
+    /// draft, which the row holds, is committed. Returns the row and what the commit did to the other rows.
+    fn settle_editing(&mut self) -> Option<(usize, NameChange)> {
+        let (row, before) = self.editing.take()?;
+        self.keyed = false;
+        Some((row, self.name_committed(row, &before, true)))
+    }
+
+    /// What to say after a committed Name changed row `row`'s variable: its other rows changed away from the focus.
+    fn change_text(&self, row: usize, change: NameChange, layers: &[(u64, String, bool)]) -> Option<String> {
+        match change {
+            NameChange::Renamed => {
+                self.defs.get(row).map(|def| crate::i18n::fmt(tl!("Renamed to “{name}” on every layer this variable controls."), &[("name", &def.name)]))
+            }
+            NameChange::Linked(row) => self.linked_announcement(row, layers),
+            NameChange::None => None,
+        }
+    }
+
     /// What to say after row `row` joined a variable other layers have: their rows changed away from the focus.
     fn linked_announcement(&self, row: usize, layers: &[(u64, String, bool)]) -> Option<String> {
         let def = self.defs.get(row)?;
-        let others: Vec<&str> = Self::linked(&self.defs, row)
-            .filter_map(|(_, other)| layers.iter().find(|(id, ..)| *id == other.layer).map(|(_, name, _)| name.as_str()))
-            .collect();
+        let links = Links::new(&self.defs, layers);
+        let others = links.others(&self.defs, row);
         (!others.is_empty()).then(|| {
             crate::i18n::fmt(tl!("This layer now shares the variable “{name}” with: {layers}"), &[("name", &def.name), ("layers", &others.join(", "))])
         })
@@ -360,8 +443,62 @@ enum NameChange {
     None,
     /// The variable was renamed on the other layers linked to it.
     Renamed,
-    /// The row joined a variable other layers have.
-    Linked,
+    /// The row joined a variable other layers have, and is now this row of `defs`.
+    Linked(usize),
+}
+
+/// What one pass over the Define page reads across its rows, built once: the layers' names, the rows of each variable
+/// and the names each Name list offers.
+struct Links<'a> {
+    /// A layer's name by id.
+    names: std::collections::HashMap<u64, &'a str>,
+    /// The rows of each variable (name and type), in `defs` order, which is the order the layers joined.
+    groups: std::collections::HashMap<(&'a str, &'a str), Vec<usize>>,
+    /// The names a row of this type on this layer is offered: the other variables of the type, each once, in the order
+    /// they were defined. A name the row's own layer already has is left out.
+    offered: std::collections::HashMap<(&'a str, u64), Vec<String>>,
+}
+
+impl<'a> Links<'a> {
+    fn new(rows: &'a [VarDef], layers: &'a [(u64, String, bool)]) -> Self {
+        use std::collections::{HashMap, HashSet};
+        let mut names = HashMap::with_capacity(layers.len());
+        for (id, name, _) in layers {
+            names.entry(*id).or_insert(name.as_str());
+        }
+        let mut groups: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+        let mut here: HashMap<u64, HashSet<&str>> = HashMap::new();
+        let mut by_type: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut seen: HashSet<(&str, &str)> = HashSet::new();
+        for (i, d) in rows.iter().enumerate() {
+            groups.entry((d.name.as_str(), d.ty.as_str())).or_default().push(i);
+            here.entry(d.layer).or_default().insert(d.name.as_str());
+            if seen.insert((d.ty.as_str(), d.name.as_str())) {
+                by_type.entry(d.ty.as_str()).or_default().push(d.name.as_str());
+            }
+        }
+        let mut offered: HashMap<(&str, u64), Vec<String>> = HashMap::new();
+        for d in rows {
+            offered.entry((d.ty.as_str(), d.layer)).or_insert_with(|| {
+                let own = &here[&d.layer];
+                by_type[d.ty.as_str()].iter().filter(|name| !own.contains(*name)).map(|name| (*name).to_owned()).collect()
+            });
+        }
+        Links { names, groups, offered }
+    }
+
+    /// The names of the other layers of the variable row `at` belongs to, in the order they joined.
+    fn others(&self, rows: &[VarDef], at: usize) -> Vec<&'a str> {
+        let Some(own) = rows.get(at) else { return Vec::new() };
+        let Some(group) = self.groups.get(&(own.name.as_str(), own.ty.as_str())) else { return Vec::new() };
+        group
+            .iter()
+            .filter(|i| **i != at)
+            .filter_map(|i| rows.get(*i))
+            .filter(|d| d.layer != own.layer)
+            .map(|d| self.names.get(&d.layer).copied().unwrap_or(""))
+            .collect()
+    }
 }
 
 /// What the dialog answers with at OK.
@@ -473,6 +610,51 @@ fn description(ui: &mut egui::Ui, text: &'static str, picture: Option<Vec2>) {
     }
 }
 
+/// Selects the whole text of the Name combo box `combo`, so typing replaces it. The shared control offers no call for
+/// this, so the text widget inside it is addressed as the control does: the combo box's text part, a child of its id.
+fn select_whole(ctx: &egui::Context, combo: egui::Id, chars: usize) {
+    use egui::text::{CCursor, CCursorRange};
+    let widget = craft::ui::runtime::memory::sub(combo, ("text", PartKey::new("text")));
+    let mut edit = egui::text_edit::TextEditState::load(ctx, widget).unwrap_or_default();
+    edit.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(chars))));
+    edit.store(ctx, widget);
+}
+
+/// What a pass's events on a Name field made of its edit.
+#[derive(Debug, PartialEq)]
+struct NameEdit {
+    /// The name the row had when the edit that is still running began.
+    editing: Option<String>,
+    /// The name the row had before an edit that ended, and whether it was typed (else picked).
+    ended: Option<(String, bool)>,
+}
+
+/// Reads the `events` of one pass of a Name field. `editing` is the committed name of an edit begun in an earlier
+/// pass, `keyed` says the keys of the open list moved its highlight, `left` that Enter or leaving the field ended the
+/// typing. An edit that ends with the typing (a commit, or the list taking the text that was typed) is typed, so a
+/// name another layer has is asked about; a name picked from the list with the pointer or after the keys moved the
+/// highlight, or set in one step, is a pick. The name before is the committed one, not what the field held.
+fn name_edit<'a>(events: impl Iterator<Item = &'a EditEvent<String>>, editing: Option<&str>, keyed: bool, left: bool) -> NameEdit {
+    let mut edit = NameEdit { editing: editing.map(str::to_owned), ended: None };
+    let same = |before: &Mixed<String>| match before {
+        Mixed::Same(before) => Some(before.clone()),
+        _ => None,
+    };
+    for event in events {
+        match event {
+            EditEvent::Begin { before, .. } => edit.editing = same(before).or_else(|| edit.editing.take()),
+            EditEvent::Commit { before, .. } => edit.ended = edit.editing.take().or_else(|| same(before)).map(|before| (before, true)),
+            EditEvent::Set { before, .. } => {
+                let typed = left || (edit.editing.is_some() && !keyed);
+                edit.ended = edit.editing.take().or_else(|| same(before)).map(|before| (before, typed));
+            }
+            EditEvent::Cancel { .. } => edit.editing = None,
+            _ => {}
+        }
+    }
+    edit
+}
+
 fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut VariablesState) {
     let mut help = tl!("Variables let each data set control a layer's visibility, text or replacement pixels.");
     let mut picture = None;
@@ -480,10 +662,20 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
     let type_entries = entries(TYPES);
     let method_entries = entries(METHODS);
     let mut remove = None;
-    // The rows as the pass found them: what each Name list offers and each link label names.
-    let rows = state.defs.clone();
+    // The rows as the pass found them: what each Name list offers and each link label names. They hold the committed
+    // names only: a Name being typed is a draft of its field until the edit ends.
+    let rows = state.committed_defs();
+    let links = Links::new(&rows, layers);
+    let offered: std::collections::HashMap<(&str, u64), Vec<Entry<String>>> =
+        links.offered.iter().map(|(key, names)| (*key, names.iter().map(|name| Entry::new(name.clone(), label(name))).collect())).collect();
     let mut renamed = None;
+    let mut rebound = None;
+    let mut editing = None;
+    let mut keyed = None;
+    let editing_before = state.editing.clone();
+    let keyed_before = state.keyed;
     let focus = state.focus_name.take();
+    let mut selecting = state.select_name.take();
     for (i, def) in state.defs.iter_mut().enumerate() {
         with_env(
             ui,
@@ -491,27 +683,40 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
             |ui| {
                 Row::new().show(ui, |ui, _| {
                     // The arrow lists the other variables of this type; it is greyed while there are none (#26719).
-                    let others: Vec<Entry<String>> = VariablesState::other_variables(&rows, i).into_iter().map(|name| Entry::new(name.clone(), label(&name))).collect();
-                    let name = ComboBox::new(label(tl!("Name")), Bind::bound(&mut def.name), &others).show(ui);
+                    let others: &[Entry<String>] = offered.get(&(def.ty.as_str(), def.layer)).map_or(&[], Vec::as_slice);
+                    let name = ComboBox::new(label(tl!("Name")), Bind::bound(&mut def.name), others).show(ui);
                     if focus == Some(i) {
                         name.edit.response.request_focus();
+                        selecting = Some((i, 3));
+                    } else if let Some((row, left)) = selecting.filter(|(row, _)| *row == i) {
+                        // The field places the caret a pass after the focus arrives: the whole name is selected after
+                        // that, if the focus is there.
+                        selecting = (left > 1).then_some((row, left - 1));
+                        if selecting.is_none() && craft::ui::runtime::focus::is_focused(ui.ctx(), name.edit.response.id) {
+                            select_whole(ui.ctx(), name.edit.response.id, def.name.chars().count());
+                        }
                     }
                     if name.edit.response.container_hovered() {
                         help = tl!(
                             "Type a new name, or choose an existing variable of this type to link this layer to it. The other layers a variable controls are listed to the right of its name, after the link icon."
                         );
                     }
-                    let before = name.edit.events.iter().rev().find_map(|event| match event {
-                        EditEvent::Commit { before: Mixed::Same(before), .. } | EditEvent::Set { before: Mixed::Same(before), .. } => Some(before.clone()),
-                        _ => None,
-                    });
-                    if let Some(before) = before {
-                        // Enter and leaving the field end typing; a row of the list is picked with the focus still in the field.
-                        renamed = Some((i, before, name.edit.submitted || name.edit.text_lost_focus));
+                    // Up and Down in the open list move its highlight; the name the edit ends on is then a pick.
+                    let in_field = craft::ui::runtime::focus::is_focused(ui.ctx(), name.edit.response.id);
+                    let moved = in_field && ui.input(|input| input.key_pressed(egui::Key::ArrowDown) || input.key_pressed(egui::Key::ArrowUp));
+                    let own_editing = editing_before.as_ref().filter(|(row, _)| *row == i).map(|(_, before)| before.as_str());
+                    // Enter and leaving the field end typing; a row of the list is picked with the focus still in the field.
+                    let left = name.edit.submitted || name.edit.text_lost_focus;
+                    let edit = name_edit(name.edit.events.iter(), own_editing, keyed_before || moved, left);
+                    if let Some((before, typed)) = edit.ended {
+                        renamed = Some((i, before, typed));
+                        editing = Some(None);
+                        keyed = Some(false);
+                    } else if edit.editing.is_some() || own_editing.is_some() {
+                        keyed = Some(edit.editing.is_some() && (keyed_before || moved));
+                        editing = Some(edit.editing.map(|before| (i, before)));
                     }
-                    let shared: Vec<&str> = VariablesState::linked(&rows, i)
-                        .map(|(_, other)| layers.iter().find(|(id, ..)| *id == other.layer).map_or("", |(_, name, _)| name.as_str()))
-                        .collect();
+                    let shared = links.others(&rows, i);
                     if !shared.is_empty() {
                         let names = shared.join(", ");
                         Icon::new(IconSpec::svg(IconId::new("link"))).label(crate::i18n::fmt(tl!("Also controls: {layers}"), &[("layers", &names)])).show(ui);
@@ -520,6 +725,7 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
                     let layer = Select::new(label(tl!("Layer")), Bind::given(def.layer), &layer_entries).show(ui);
                     if let Some(id) = layer.value() {
                         def.layer = *id;
+                        rebound = Some(i);
                     }
                     if layer.response.container_hovered() {
                         help = tl!("Choose the layer you're defining this variable for.");
@@ -527,6 +733,7 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
                     let ty = Select::new(label(tl!("Type")), Bind::given(def.ty.clone()), &type_entries).show(ui);
                     if let Some(value) = ty.value() {
                         def.ty.clone_from(value);
+                        rebound = Some(i);
                     }
                     if ty.response.container_hovered() {
                         help = match def.ty.as_str() {
@@ -553,23 +760,61 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
             },
         );
     }
+    state.select_name = selecting;
+    if let Some(editing) = editing {
+        state.editing = editing;
+    }
+    if let Some(keyed) = keyed {
+        state.keyed = keyed;
+    }
     if let Some((row, before, typed)) = renamed {
         // The other rows of the variable changed away from the focus.
-        let text = match state.name_committed(row, &before, typed) {
-            NameChange::Renamed => {
-                state.defs.get(row).map(|def| crate::i18n::fmt(tl!("Renamed to “{name}” on every layer this variable controls."), &[("name", &def.name)]))
-            }
-            NameChange::Linked => state.linked_announcement(row, layers),
-            NameChange::None => None,
-        };
-        if let Some(text) = text {
+        let change = state.name_committed(row, &before, typed);
+        if let NameChange::Linked(moved) = change
+            && moved != row
+        {
+            // The row joined after the variable's other layers: the focus goes with it.
+            state.focus_name = Some(moved);
+        }
+        if let Some(text) = state.change_text(row, change, layers) {
             announce(ui.ctx(), text, Politeness::Polite);
         }
     }
+    if let Some(i) = rebound
+        && let Some(old) = state.leave_clashing_variable(i, VariablesState::clashes(&rows, i))
+        && let Some(def) = state.defs.get(i)
+    {
+        // The row no longer fits the variable its name belongs to.
+        announce(
+            ui.ctx(),
+            crate::i18n::fmt(
+                tl!("This layer’s variable is now “{name}”: “{old}” cannot have this layer or type twice."),
+                &[("name", &def.name), ("old", &old)],
+            ),
+            Politeness::Polite,
+        );
+    }
     if let Some(i) = remove {
+        // Its layers away from the focus lose or keep the link: say which.
+        let linked = Links::new(&state.defs, layers);
+        let left: Vec<String> = linked.others(&state.defs, i).into_iter().map(str::to_owned).collect();
+        let name = state.defs.get(i).map(|def| def.name.clone()).unwrap_or_default();
         state.defs.remove(i);
-        // The rows moved: a question about one of them no longer names its row.
+        // The rows moved: a question about one of them no longer names its row, nor does a name being typed.
         state.use_existing = None;
+        state.editing = None;
+        state.keyed = false;
+        state.focus_name = None;
+        state.select_name = None;
+        if !left.is_empty() {
+            let layers = left.join(", ");
+            let text = if left.len() == 1 {
+                crate::i18n::fmt(tl!("The variable “{name}” is no longer shared: it now controls only {layers}."), &[("name", &name), ("layers", &layers)])
+            } else {
+                crate::i18n::fmt(tl!("A layer no longer uses the variable “{name}”. It still controls: {layers}"), &[("name", &name), ("layers", &layers)])
+            };
+            announce(ui.ctx(), text, Politeness::Polite);
+        }
     }
     if Button::new(label(tl!("Add Variable"))).show(ui).clicked() {
         let name = state.default_name();
@@ -840,7 +1085,12 @@ impl StackDialog for VariablesDialog {
                     page = key.min(1);
                 }
             }
-            state.page = if page == 0 { Page::Define } else { Page::DataSets };
+            let shown_page = if page == 0 { Page::Define } else { Page::DataSets };
+            if shown_page != state.page {
+                // The Name field is not drawn on the next page: a name still being typed ends here.
+                settle_and_announce(state, layers, ui.ctx());
+            }
+            state.page = shown_page;
             table.page_changed(previous, state.page);
             if layers.is_empty() {
                 Notice::new(Tone::Info, label(tl!("Open a document to define variables."))).layout(NoticeLayout::Centred).show(ui);
@@ -872,16 +1122,19 @@ impl StackDialog for VariablesDialog {
         }
     }
 
-    fn confirm(&mut self, _ctx: &egui::Context) -> Option<VariablesAnswer> {
-        // OK waits for the answer to a typed name another layer's variable has, as in `show`.
+    fn confirm(&mut self, ctx: &egui::Context) -> Option<VariablesAnswer> {
+        // A name still being typed ends with OK, so it may raise the question. OK waits for the answer to a typed name
+        // another layer's variable has, as in `show`.
+        settle_and_announce(&mut self.state, &self.layers, ctx);
         self.state.use_existing.is_none().then(|| VariablesAnswer { state: self.state.clone() })
     }
 
     fn json_fields(&self) -> Option<Value> {
-        serde_json::to_value(&self.state).ok()
+        // A name still being typed shows as it was before the edit.
+        serde_json::to_value(VariablesState { defs: self.state.committed_defs(), ..self.state.clone() }).ok()
     }
 
-    fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
         let bad = |e: serde_json::Error| format!("`{field}` is not valid: {e}");
         match field {
             "defs" => {
@@ -890,6 +1143,9 @@ impl StackDialog for VariablesDialog {
                     self.state.defs = defs;
                     self.state.use_existing = None;
                     self.state.focus_name = None;
+                    self.state.select_name = None;
+                    self.state.editing = None;
+                    self.state.keyed = false;
                 }
             }
             "dataSets" => self.state.data_sets = serde_json::from_value(value).map_err(bad)?,
@@ -898,6 +1154,8 @@ impl StackDialog for VariablesDialog {
                 if self.state.page == page {
                     return Ok(());
                 }
+                // The Name field is not drawn on the other page: a name still being typed ends here.
+                settle_and_announce(&mut self.state, &self.layers, ctx);
                 self.table.page_changed(self.state.page, page);
                 self.state.page = page;
             }
@@ -907,6 +1165,16 @@ impl StackDialog for VariablesDialog {
         self.state.clamp();
         self.table.editing = None;
         Ok(())
+    }
+}
+
+/// Ends a Name edit still pending in its field (see [`VariablesState::settle_editing`]) and announces what it did to the
+/// variable's other rows.
+fn settle_and_announce(state: &mut VariablesState, layers: &[(u64, String, bool)], ctx: &egui::Context) {
+    if let Some((row, change)) = state.settle_editing()
+        && let Some(text) = state.change_text(row, change, layers)
+    {
+        announce(ctx, text, Politeness::Polite);
     }
 }
 
@@ -986,15 +1254,20 @@ pub(crate) fn answer_use_existing(app: &mut PhotocraftApp, ctx: &egui::Context, 
         return true;
     }
     state.use_existing = None;
-    match state.defs.get_mut(question.row).filter(|def| def.layer == question.layer) {
-        Some(def) if answer.choice == PromptChoice::Proceed => {
-            def.name = question.name;
-            // The variable's other rows changed away from the focus.
-            if let Some(text) = state.linked_announcement(question.row, layers) {
-                announce(ctx, text, Politeness::Polite);
-            }
+    let fits = state.defs.get(question.row).is_some_and(|def| def.layer == question.layer);
+    if fits && answer.choice == PromptChoice::Proceed {
+        let before = std::mem::replace(&mut state.defs[question.row].name, question.name);
+        let row = state.link(question.row, &before);
+        if row != question.row {
+            // The row joined after the variable's other layers: the focus goes with it.
+            state.focus_name = Some(row);
         }
-        _ => state.focus_name = Some(question.row),
+        // The variable's other rows changed away from the focus.
+        if let Some(text) = state.linked_announcement(row, layers) {
+            announce(ctx, text, Politeness::Polite);
+        }
+    } else {
+        state.focus_name = Some(question.row);
     }
     true
 }
