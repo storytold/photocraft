@@ -26,6 +26,7 @@ fn the_rows_have_the_measured_names() {
         ("edge", "Edge"),
         ("distortion", "Remove Distortion"),
         ("redCyan", "Fix Red/Cyan Fringe"),
+        ("greenMagenta", "Fix Green/Magenta Fringe"),
         ("blueYellow", "Fix Blue/Yellow Fringe"),
         ("vignetteAmount", "Vignette Amount"),
         ("vignetteMidpoint", "Vignette Midpoint"),

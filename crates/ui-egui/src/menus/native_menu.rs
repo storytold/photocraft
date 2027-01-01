@@ -42,10 +42,15 @@ fn greyed_but_runnable(app: &PhotocraftApp) -> bool {
     crate::menus::can_run(app, PIXEL_ASPECT) && !crate::menus::is_enabled(app, PIXEL_ASPECT)
 }
 
+/// Cut, Copy and Paste, whose keys a focused options-bar field still needs while an open pin warp greys their rows
+/// (#31220): the canvas refuses them at dispatch.
+const PIN_WARP_CLIPBOARD: [&str; 3] = ["edit.cut", "edit.copy", "edit.paste"];
+
 /// The rows laid out without a key equivalent, so their press reaches egui: Pixel Aspect Ratio Correction
 /// ([`greyed_but_runnable`]), the filter whose key is Paste Text Attributes while type is being edited (#28244), and
 /// Layer › Layer Mask while it is greyed as a whole, where the commands may still run (#30512), and the Image rows
-/// greyed while type is being edited, whose shortcuts still run (#30411).
+/// greyed while type is being edited, whose shortcuts still run (#30411), and Cut, Copy and Paste while a pin warp is
+/// open ([`PIN_WARP_CLIPBOARD`]).
 fn keyless_rows(app: &PhotocraftApp) -> Vec<&'static str> {
     use crate::shortcuts::{TEXT_ATTRIBUTES_KEY_OWNER, text_attributes_key};
     let rows = [
@@ -57,6 +62,7 @@ fn keyless_rows(app: &PhotocraftApp) -> Vec<&'static str> {
     if crate::enable_rules::editing_here(app) {
         keyless.extend(crate::menu_catalog::CATALOG.iter().map(|row| row.3).filter(|id| crate::menus::image_menu_greyed_by_type_edit(app, id)));
     }
+    keyless.extend(PIN_WARP_CLIPBOARD.into_iter().filter(|id| crate::enable_rules::pin_warp_blocks_edit(app, id)));
     keyless
 }
 

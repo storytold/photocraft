@@ -72,9 +72,13 @@ fn footer_menu_keeps_adjustments_and_fills_grouped_with_their_icons() {
         .filter(|key| *key != "rawDevelop")
         .collect();
     assert_eq!(commands.len(), AdjustmentKind::ALL.len() + 3, "shared adjustment kinds plus Light, Clarity and Dehaze and Grain");
-    let (adjustments, rest) = footer.adjustment_menu.split_at(commands.len());
+    let divider = footer.adjustment_menu.iter().position(|e| e.is_emphasized_separator()).expect("divider before the fills");
+    let (adjustments, rest) = footer.adjustment_menu.split_at(divider);
+    assert_eq!(adjustments.iter().filter(|e| !e.is_separator()).count(), commands.len());
     let (separator, fills) = rest.split_first().expect("divider before the fills");
-    for (entry, key) in adjustments.iter().zip(commands) {
+    for key in commands {
+        let id = format!("layer.newAdjustmentLayer.{key}");
+        let entry = adjustments.iter().find(|e| e.value() == Some(&id)).unwrap_or_else(|| panic!("missing {id}"));
         let icon = match (AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key), key) {
             (Some(kind), _) => kind.icon(),
             (None, "light") => IconId::new(super::layers_tree::LIGHT_ICON),
@@ -82,7 +86,6 @@ fn footer_menu_keeps_adjustments_and_fills_grouped_with_their_icons() {
             (None, "grain") => IconId::new("grip"),
             (None, other) => panic!("{other} has no catalog kind"),
         };
-        assert_eq!(entry.value().unwrap(), &format!("layer.newAdjustmentLayer.{key}"));
         assert_eq!(entry.icon_spec(), Some(&IconSpec::svg(icon)));
     }
     assert!(separator.is_separator());
