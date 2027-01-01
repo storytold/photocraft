@@ -717,9 +717,10 @@ pub fn import_with_svg_group_depth_and_interrupt(
 }
 
 /// [`import_with`] for a smart object's contents: an SVG keeps one pixel to each unit
-/// ([`ImportOptions::svg_unit_pixels`]), the size smart objects measure and render it at.
+/// ([`ImportOptions::svg_unit_pixels`]), the size smart objects measure and render it at, and a PDF page
+/// renders at [`ImportOptions::pdf_dpi`] whoever saved it ([`ImportOptions::pdf_own_flat`] is off).
 pub(crate) fn import_contents(name: &str, bytes: &[u8], ctl: &photocraft_raster::Interrupt) -> Result<ImportResult, IoError> {
-    import_with_options_and_interrupt(name, bytes, &ImportOptions { svg_unit_pixels: true, ..Default::default() }, ctl)
+    import_with_options_and_interrupt(name, bytes, &ImportOptions { svg_unit_pixels: true, pdf_own_flat: false, ..Default::default() }, ctl)
 }
 
 /// The user's settings that shape an import.
@@ -768,6 +769,11 @@ pub struct ImportOptions {
     /// physical unit, which otherwise opens at 72 pixels to the inch. A smart object measures its SVG source so,
     /// and placing one keeps that size.
     pub svg_unit_pixels: bool,
+    /// Open a one-page flat PDF that PhotoCraft saved at its saved pixel size, resolution and colour mode
+    /// instead of rendering the page at [`Self::pdf_dpi`]. Off for a file that becomes the contents of a
+    /// smart object or is placed into another document: those measure a PDF by its page at the import
+    /// resolution, as for a PDF from any other program. On by default (File › Open, Revert).
+    pub pdf_own_flat: bool,
 }
 
 impl Default for ImportOptions {
@@ -786,6 +792,7 @@ impl Default for ImportOptions {
             psd_approved_estimate: None,
             ignore_rotation: false,
             svg_unit_pixels: false,
+            pdf_own_flat: true,
         }
     }
 }

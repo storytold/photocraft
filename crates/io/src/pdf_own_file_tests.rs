@@ -422,3 +422,49 @@ fn over_budget_own_flat_pdf_falls_back_to_page_rendering() -> Result<(), String>
     assert!(matches!(&doc.layers[0].content, LayerContent::Group(g) if g.artboard.is_some()));
     Ok(())
 }
+
+/// With `pdf_own_flat` off (a placed file, a smart object's contents) a PhotoCraft flat PDF renders at the import
+/// resolution like any other page, whatever resolution it was saved at.
+#[test]
+fn own_flat_pdf_renders_at_import_resolution_when_not_opened() -> Result<(), String> {
+    let src = flat_doc(120, 80, 72.0, ColorMode::Rgb, &[0.2, 0.6, 0.8, 1.0], &[0.9, 0.1, 0.3, 1.0]);
+    let saved = export(&src, "saved.pdf", &ExportOptions::default()).map_err(|e| format!("save PDF: {e}"))?;
+    let opts = ImportOptions { pdf_own_flat: false, ..Default::default() };
+    let opened = import_with_options_and_interrupt("saved.pdf", &saved.bytes, &opts, &Interrupt::NONE).map_err(|e| format!("reopen saved PDF: {e}"))?;
+    let doc = &opened.document;
+    assert_eq!(doc.size, Size::new(500, 333));
+    assert!((doc.resolution_dpi - 300.0).abs() < 0.01);
+    assert_eq!(doc.layers[0].name, "Page 1");
+    Ok(())
+}
+
+/// An image in an optional-content group may be hidden by the page's default state, which only page rendering
+/// honours, so an `/OC` entry on `/Im0` keeps the page-rendering path.
+#[test]
+fn own_flat_pdf_with_optional_content_image_keeps_page_rendering() -> Result<(), String> {
+    let src = flat_doc(120, 80, 72.0, ColorMode::Rgb, &[0.2, 0.6, 0.8, 1.0], &[0.9, 0.1, 0.3, 1.0]);
+    let saved = export(&src, "oc.pdf", &ExportOptions::default()).map_err(|e| format!("save PDF: {e}"))?;
+    let mut pdf = PdfDocument::load_mem(&saved.bytes).map_err(|e| format!("load saved PDF: {e}"))?;
+    let group = pdf.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal("Hidden") });
+    let page_id = *pdf.get_pages().values().next().ok_or("saved PDF has no page")?;
+    let xobjects = pdf
+        .get_object(page_id)
+        .and_then(Object::as_dict)
+        .and_then(|page| page.get(b"Resources"))
+        .and_then(Object::as_dict)
+        .and_then(|resources| resources.get(b"XObject"))
+        .and_then(Object::as_dict)
+        .map_err(|e| format!("page XObjects: {e}"))?;
+    let image_id = xobjects.get(b"Im0").and_then(Object::as_reference).map_err(|e| format!("Im0: {e}"))?;
+    let image = pdf.get_object_mut(image_id).and_then(Object::as_stream_mut).map_err(|e| format!("Im0 stream: {e}"))?;
+    image.dict.set("OC", group);
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes).map_err(|e| format!("save PDF with /OC: {e}"))?;
+
+    let opened =
+        import_with_options_and_interrupt("oc.pdf", &bytes, &ImportOptions::default(), &Interrupt::NONE).map_err(|e| format!("open PDF with /OC: {e}"))?;
+    let doc = &opened.document;
+    assert_eq!(doc.layers[0].name, "Page 1", "an /OC image is rendered by the page, not imported as pixels");
+    assert_eq!(doc.size, Size::new(500, 333));
+    Ok(())
+}

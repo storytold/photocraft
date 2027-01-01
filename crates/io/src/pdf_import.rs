@@ -106,7 +106,9 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
 
     // A one-page flat plain PDF saved by PhotoCraft carries its original pixels and colour mode.
     // Recover its resolution from the image geometry and open it as a Background layer (#30991).
+    // Not for contents placed into another document (`pdf_own_flat` off): those keep the page's size at `pdf_dpi`.
     if total == 1
+        && opts.pdf_own_flat
         && !opts.pdf_editable
         && let Some(result) = try_import_own_flat(name, &pdf, opts, DEFAULT_MAX_PIXEL_BYTES, ctl)?
     {
@@ -344,6 +346,7 @@ fn try_import_own_flat(
         || dict.contains_key(b"SMask")
         || dict.contains_key(b"Mask")
         || dict.contains_key(b"Decode")
+        || dict.contains_key(b"OC")
     {
         return Ok(None);
     }
