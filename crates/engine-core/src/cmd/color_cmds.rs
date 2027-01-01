@@ -1958,7 +1958,8 @@ pub(crate) fn mode_step_label(mode: ColorMode) -> &'static str {
 
 /// Out-of-gamut mask of the document composite: one byte per canvas pixel (255 = out of gamut,
 /// transparent pixels never are), plus the count. The check uses
-/// [`DichromatGamut`](crate::proof_sim::DichromatGamut) for colour blindness setups and `setup`'s profile for other setups.
+/// [`DichromatGamut`](crate::proof_sim::DichromatGamut) for Protanopia proofs and `setup`'s
+/// profile for other setups (including Deuteranopia until measured).
 /// The source is the mode's [`composite_profile`]. A session uses [`ColorState::composite_profile`],
 /// the space the canvas shows ([`ColorState::gamut_mask`], #14224).
 pub fn gamut_mask(doc: &Document, setup: &ProofSetup, threshold: f32) -> Result<(Vec<u8>, usize)> {
@@ -1970,11 +1971,10 @@ pub fn gamut_mask(doc: &Document, setup: &ProofSetup, threshold: f32) -> Result<
 
 /// Whether `setup` proofs a CMYK document in the document's own profile: every ink it holds is one the proof prints, so
 /// the gamut warning flags nothing, whatever the RGB composite on the display looks like (#30836).
-/// Always false for colour blindness proofs.
+/// Always false for [`ProofKind::Protanopia`](crate::proof_sim::ProofKind::Protanopia), which is
+/// judged by [`DichromatGamut`](crate::proof_sim::DichromatGamut) rather than `setup.profile`.
 fn proofs_own_inks(doc: &Document, own: &Profile, setup: &ProofSetup) -> bool {
-    !matches!(setup.kind, crate::proof_sim::ProofKind::Protanopia | crate::proof_sim::ProofKind::Deuteranopia)
-        && doc.mode == ColorMode::Cmyk
-        && crate::file_cmds::same_profile(own, &setup.profile)
+    setup.kind != crate::proof_sim::ProofKind::Protanopia && doc.mode == ColorMode::Cmyk && crate::file_cmds::same_profile(own, &setup.profile)
 }
 
 /// [`gamut_mask`] for a document with no pixel out of gamut. Empty past [`photocraft_compose::MAX_RENDER_PIXELS`], where
@@ -2448,7 +2448,7 @@ fn gamut_warning(s: &mut Session, p: &Value) -> Result<Value> {
     // 64 bits: a document may hold more pixels than a 32-bit `usize` (wasm) counts.
     let total = u64::from(doc.size.width) * u64::from(doc.size.height);
     let (key, target) = match setup.kind {
-        ProofKind::Protanopia | ProofKind::Deuteranopia => ("kind", setup.kind.id()),
+        ProofKind::Protanopia => ("kind", setup.kind.id()),
         _ => ("profile", setup.profile.description.as_str()),
     };
     Ok(json!({ "on": on, (key): target, "threshold": threshold, "outOfGamut": count, "fraction": count as f64 / total.max(1) as f64 }))

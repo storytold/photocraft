@@ -1,5 +1,6 @@
-//! #30840: Gamut Warning under Color Blindness proof views flags colours the dichromat view
-//! cannot represent rather than colours a CMYK press cannot print.
+//! #30840: Gamut Warning under Protanopia-type proof view flags colours the dichromat view
+//! cannot represent rather than colours a CMYK press cannot print. Deuteranopia-type was not
+//! measured in #30840 and retains its existing profile-based gamut warning behavior.
 
 use craft_cms::Builtin;
 use serde_json::json;
@@ -109,70 +110,70 @@ fn protanopia_flags_measured_out_of_gamut_colours_and_keeps_neutrals_and_yellows
 }
 
 #[test]
-fn deuteranopia_uses_its_own_dichromat_simulation() {
+fn deuteranopia_keeps_existing_profile_based_gamut_warning() {
     const CMD: &str = "view.proofSetup.colorBlindnessDeuteranopia";
 
-    for (name, rgb) in [
-        ("yellow", [255, 255, 0]),
-        ("yellow tint 50%", hsv_u8(60.0, 0.50, 1.0)),
-        ("black", [0, 0, 0]),
-        ("white", [255, 255, 255]),
-        ("gray 128", [128, 128, 128]),
-    ] {
-        assert!(!is_flagged(rgb, CMD), "deuteranopia should NOT flag {name} ({rgb:?})");
-    }
+    assert!(DichromatGamut::for_kind(Builtin::Srgb.profile(), ProofKind::Deuteranopia, craft_cms::gamut::DEFAULT_THRESHOLD).unwrap().is_none());
 
-    for (name, rgb) in [
-        ("red", [255, 0, 0]),
-        ("green", [0, 255, 0]),
-        ("blue", [0, 0, 255]),
-        ("magenta", [255, 0, 255]),
-        ("cyan", [0, 255, 255]),
-        ("orange", [230, 120, 30]),
-        ("skin", [224, 172, 140]),
-        ("teal", [0, 128, 128]),
-    ] {
-        assert!(is_flagged(rgb, CMD), "deuteranopia SHOULD flag {name} ({rgb:?})");
-    }
+    // Under Coated FOGRA39, Deuteranopia-type (unmeasured in #30840) retains the existing
+    // profile-based warning: saturated yellow is flagged, skin is not, and the reply reports the
+    // judged profile rather than a dichromat kind.
+    let mut s_yellow = flat_doc([255, 255, 0], 1.0);
+    s_yellow.execute("view.proofSetup", json!({"profile": "coated-fogra39"})).unwrap();
+    let profile_yellow = s_yellow.execute("view.gamutWarning", json!({"on": true})).unwrap();
+    s_yellow.execute(CMD, json!({})).unwrap();
+    let deutan_yellow = s_yellow.execute("view.gamutWarning", json!({"on": true})).unwrap();
+    assert_eq!(deutan_yellow["outOfGamut"].as_u64(), Some(16), "deuteranopia should keep flagging yellow under FOGRA39");
+    assert_eq!(deutan_yellow["profile"], profile_yellow["profile"]);
+    assert!(deutan_yellow.get("kind").is_none());
+
+    let mut s_skin = flat_doc([224, 172, 140], 1.0);
+    s_skin.execute("view.proofSetup", json!({"profile": "coated-fogra39"})).unwrap();
+    let profile_skin = s_skin.execute("view.gamutWarning", json!({"on": true})).unwrap();
+    s_skin.execute(CMD, json!({})).unwrap();
+    let deutan_skin = s_skin.execute("view.gamutWarning", json!({"on": true})).unwrap();
+    assert_eq!(deutan_skin["outOfGamut"].as_u64(), Some(0), "deuteranopia should keep leaving skin unflagged under FOGRA39");
+    assert_eq!(deutan_skin["profile"], profile_skin["profile"]);
+    assert!(deutan_skin.get("kind").is_none());
 }
 
 #[test]
 fn flags_are_identical_with_proof_colors_on_or_off_and_independent_of_prior_cmyk_profile() {
-    for cmd in ["view.proofSetup.colorBlindnessProtanopia", "view.proofSetup.colorBlindnessDeuteranopia"] {
-        let mut s_fogra = flat_doc([224, 172, 140], 1.0);
-        s_fogra.execute("view.proofSetup", json!({"profile": "coated-fogra39"})).unwrap();
-        let profile_warning = s_fogra.execute("view.gamutWarning", json!({"on": true})).unwrap();
-        assert!(profile_warning.get("profile").is_some());
-        assert!(profile_warning.get("kind").is_none());
-        s_fogra.execute(cmd, json!({})).unwrap();
-        let on_fogra = s_fogra.execute("view.gamutWarning", json!({"on": true})).unwrap();
-        let lut_on_fogra = lut_flags(&s_fogra, 9);
+    const CMD: &str = "view.proofSetup.colorBlindnessProtanopia";
 
-        // Turning Proof Colors off keeps the exact same gamut warning flags on both count and canvas LUT.
-        s_fogra.execute("view.proofColors", json!({"on": false})).unwrap();
-        let off_fogra = s_fogra.execute("view.gamutWarning", json!({"on": true})).unwrap();
-        let lut_off_fogra = lut_flags(&s_fogra, 9);
-        assert_eq!(on_fogra["outOfGamut"], off_fogra["outOfGamut"], "{cmd}: count differs with Proof Colors off");
-        assert_eq!(lut_on_fogra, lut_off_fogra, "{cmd}: canvas LUT flags differ with Proof Colors off");
+    let mut s_fogra = flat_doc([224, 172, 140], 1.0);
+    s_fogra.execute("view.proofSetup", json!({"profile": "coated-fogra39"})).unwrap();
+    let profile_warning = s_fogra.execute("view.gamutWarning", json!({"on": true})).unwrap();
+    assert!(profile_warning.get("profile").is_some());
+    assert!(profile_warning.get("kind").is_none());
+    s_fogra.execute(CMD, json!({})).unwrap();
+    let on_fogra = s_fogra.execute("view.gamutWarning", json!({"on": true})).unwrap();
+    let lut_on_fogra = lut_flags(&s_fogra, 9);
 
-        // Starting from a different CMYK profile produces the exact same gamut flags.
-        let mut s_coated = flat_doc([224, 172, 140], 1.0);
-        s_coated.execute("view.proofSetup", json!({"profile": "coated-cmyk"})).unwrap();
-        s_coated.execute(cmd, json!({})).unwrap();
-        let on_coated = s_coated.execute("view.gamutWarning", json!({"on": true})).unwrap();
-        let lut_on_coated = lut_flags(&s_coated, 9);
-        assert_eq!(on_fogra["outOfGamut"], on_coated["outOfGamut"], "{cmd}: count depends on prior CMYK profile");
-        assert_eq!(lut_on_fogra, lut_on_coated, "{cmd}: canvas LUT flags depend on prior CMYK profile");
+    // Turning Proof Colors off keeps the exact same gamut warning flags on both count and canvas LUT.
+    s_fogra.execute("view.proofColors", json!({"on": false})).unwrap();
+    let off_fogra = s_fogra.execute("view.gamutWarning", json!({"on": true})).unwrap();
+    let lut_off_fogra = lut_flags(&s_fogra, 9);
+    assert_eq!(on_fogra["outOfGamut"], off_fogra["outOfGamut"], "{CMD}: count differs with Proof Colors off");
+    assert_eq!(lut_on_fogra, lut_off_fogra, "{CMD}: canvas LUT flags differ with Proof Colors off");
 
-        let kind = cmd.strip_prefix("view.proofSetup.").unwrap();
-        for reply in [&on_fogra, &off_fogra, &on_coated] {
-            assert_eq!(reply["kind"], kind);
-            assert!(reply.get("profile").is_none());
-        }
-        let overridden = s_coated.execute("view.gamutWarning", json!({"on": true, "profile": "coated-fogra39"})).unwrap();
-        assert_eq!(overridden, profile_warning);
-        assert_eq!(s_coated.execute("view.gamutWarning", json!({"on": true})).unwrap(), on_coated);
+    // Starting from a different CMYK profile produces the exact same gamut flags.
+    let mut s_coated = flat_doc([224, 172, 140], 1.0);
+    s_coated.execute("view.proofSetup", json!({"profile": "coated-cmyk"})).unwrap();
+    s_coated.execute(CMD, json!({})).unwrap();
+    let on_coated = s_coated.execute("view.gamutWarning", json!({"on": true})).unwrap();
+    let lut_on_coated = lut_flags(&s_coated, 9);
+    assert_eq!(on_fogra["outOfGamut"], on_coated["outOfGamut"], "{CMD}: count depends on prior CMYK profile");
+    assert_eq!(lut_on_fogra, lut_on_coated, "{CMD}: canvas LUT flags depend on prior CMYK profile");
+
+    let kind = CMD.strip_prefix("view.proofSetup.").unwrap();
+    for reply in [&on_fogra, &off_fogra, &on_coated] {
+        assert_eq!(reply["kind"], kind);
+        assert!(reply.get("profile").is_none());
     }
+    let overridden = s_coated.execute("view.gamutWarning", json!({"on": true, "profile": "coated-fogra39"})).unwrap();
+    assert_eq!(overridden, profile_warning);
+    assert_eq!(s_coated.execute("view.gamutWarning", json!({"on": true})).unwrap(), on_coated);
 }
 
 #[test]
@@ -180,15 +181,15 @@ fn dichromat_mask_matches_per_pixel_check_across_parallel_threshold() {
     const LIMIT: usize = 16 * 1024;
     let samples = [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0], [1.0, 1.0, 0.0, 0.5], [0.0, 0.0, 1.0, 1.0], [0.5, 0.5, 0.5, 1.0]];
     let pixels: Vec<_> = samples.into_iter().cycle().take(LIMIT + 3).collect();
-    for (source, kind) in [(Builtin::Srgb, ProofKind::Protanopia), (Builtin::DisplayP3, ProofKind::Deuteranopia)] {
-        let check = DichromatGamut::for_kind(source.profile(), kind, craft_cms::gamut::DEFAULT_THRESHOLD).unwrap().unwrap();
+    for source in [Builtin::Srgb, Builtin::DisplayP3] {
+        let check = DichromatGamut::for_kind(source.profile(), ProofKind::Protanopia, craft_cms::gamut::DEFAULT_THRESHOLD).unwrap().unwrap();
         let flags = samples.map(|[r, g, b, a]| if a > 0.0 && check.out_of_gamut(&[r, g, b]) { 255 } else { 0 });
         let expected: Vec<_> = flags.into_iter().cycle().take(pixels.len()).collect();
         for (src_len, mask_len) in [(0, 3), (3, 0), (LIMIT - 1, LIMIT - 1), (LIMIT, LIMIT), (LIMIT + 1, LIMIT + 3), (LIMIT + 3, LIMIT + 2)] {
             let mut mask = vec![7; mask_len];
             let n = src_len.min(mask_len);
             let count = check.mask_rgba(&pixels[..src_len], &mut mask);
-            assert_eq!(mask[..n], expected[..n], "{kind:?}, {src_len} pixels and {mask_len} mask bytes");
+            assert_eq!(mask[..n], expected[..n], "{source:?}, {src_len} pixels and {mask_len} mask bytes");
             assert!(mask[n..].iter().all(|&byte| byte == 7));
             assert_eq!(count, expected[..n].iter().filter(|&&byte| byte == 255).count());
         }
@@ -255,17 +256,20 @@ fn cmyk_proofs_and_plates_keep_cmyk_gamut_warning() {
 }
 
 #[test]
-fn cmyk_document_with_prior_own_profile_still_flags_dichromat_gamut() {
+fn cmyk_document_with_prior_own_profile_flags_protanopia_and_keeps_deuteranopia() {
     let mut s = flat_doc([255, 0, 0], 1.0);
     s.execute("edit.convertToProfile", json!({"profile": "coated-fogra39", "dither": false})).unwrap();
     s.execute("view.proofSetup", json!({"profile": "coated-fogra39"})).unwrap();
     let own = s.execute("view.gamutWarning", json!({"on": true})).unwrap();
     assert_eq!(own["outOfGamut"].as_u64(), Some(0), "own CMYK profile flags nothing");
 
-    for cmd in ["view.proofSetup.colorBlindnessProtanopia", "view.proofSetup.colorBlindnessDeuteranopia"] {
-        s.execute(cmd, json!({})).unwrap();
-        let r = s.execute("view.gamutWarning", json!({"on": true})).unwrap();
-        assert_eq!(r["outOfGamut"].as_u64(), Some(16), "{cmd} should still flag red on a CMYK document");
-        assert!(lut_flags(&s, 6).contains(&255), "{cmd} canvas LUT should mark out-of-gamut entries");
-    }
+    s.execute("view.proofSetup.colorBlindnessProtanopia", json!({})).unwrap();
+    let protan = s.execute("view.gamutWarning", json!({"on": true})).unwrap();
+    assert_eq!(protan["outOfGamut"].as_u64(), Some(16), "protanopia should still flag red on a CMYK document");
+    assert!(lut_flags(&s, 6).contains(&255), "protanopia canvas LUT should mark out-of-gamut entries");
+
+    s.execute("view.proofSetup.colorBlindnessDeuteranopia", json!({})).unwrap();
+    let deutan = s.execute("view.gamutWarning", json!({"on": true})).unwrap();
+    assert_eq!(deutan["outOfGamut"].as_u64(), Some(0), "deuteranopia should keep own-profile behavior on a CMYK document");
+    assert!(!lut_flags(&s, 6).contains(&255), "deuteranopia canvas LUT should keep own-profile behavior");
 }

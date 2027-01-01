@@ -147,7 +147,7 @@ pub fn dichromat(rgb_lin: [f32; 3], protan: bool) -> [f32; 3] {
     mul(&LMS_RGB, lms).map(|c| c.clamp(0.0, 1.0))
 }
 
-/// Brettel, Viénot & Mollon (1997) linear-sRGB projection matrices for dichromacy: two half-planes
+/// Brettel, Viénot & Mollon (1997) linear-sRGB projection matrices for protanopia: two half-planes
 /// hinged at the white point (yellow ~575 nm and sky blue ~475 nm), so neutrals and yellows stay
 /// on-plane while saturated sRGB blues shift onto the dichromat's blue axis.
 const BRETTEL_PROTAN: ([[f32; 3]; 3], [[f32; 3]; 3], [f32; 3]) = (
@@ -156,41 +156,34 @@ const BRETTEL_PROTAN: ([[f32; 3]; 3], [[f32; 3]; 3], [f32; 3]) = (
     [0.00048, 0.00416, -0.00464],
 );
 
-const BRETTEL_DEUTAN: ([[f32; 3]; 3], [[f32; 3]; 3], [f32; 3]) = (
-    [[0.36198, 0.86755, -0.22953], [0.26099, 0.64512, 0.09389], [-0.01975, 0.02686, 0.99289]],
-    [[0.37009, 0.88540, -0.25549], [0.25767, 0.63782, 0.10451], [-0.01950, 0.02741, 0.99209]],
-    [-0.00293, -0.00645, 0.00938],
-);
-
 /// ΔE76 limit at [`craft_cms::gamut::DEFAULT_THRESHOLD`] above which a colour counts as outside
 /// a dichromat's gamut (#30840).
 const DICHROMAT_GAMUT_DELTA_E: f32 = 12.0;
 
-fn brettel_dichromat(rgb_lin: [f32; 3], protan: bool) -> [f32; 3] {
-    let (a, b, sep) = if protan { &BRETTEL_PROTAN } else { &BRETTEL_DEUTAN };
+fn brettel_protan(rgb_lin: [f32; 3]) -> [f32; 3] {
+    let (a, b, sep) = &BRETTEL_PROTAN;
     let dot = rgb_lin[0] * sep[0] + rgb_lin[1] * sep[1] + rgb_lin[2] * sep[2];
     let m = if dot >= 0.0 { a } else { b };
     mul(m, rgb_lin).map(|c| c.clamp(0.0, 1.0))
 }
 
-/// Out-of-gamut test for colour blindness proofs ([`ProofKind::Protanopia`] and
-/// [`ProofKind::Deuteranopia`]): flags colours whose dichromat simulation (Brettel et al. 1997)
-/// moves away from the original colour in CIE L*a*b* (ΔE76) by more than the gamut limit,
-/// independent of any CMYK proof profile (#30840).
+/// Out-of-gamut test for [`ProofKind::Protanopia`]: flags colours whose protanopia simulation
+/// (Brettel et al. 1997) moves away from the original colour in CIE L*a*b* (ΔE76) by more than the
+/// gamut limit, independent of any CMYK proof profile (#30840).
+///
+/// [`ProofKind::Deuteranopia`] is not measured in #30840 and keeps the existing profile-based
+/// gamut check until measured.
 pub struct DichromatGamut {
     to_srgb: Option<Transform>,
-    protan: bool,
     limit: f32,
 }
 
 impl DichromatGamut {
-    /// Builds a dichromat gamut check when `kind` is a colour blindness proof, else `Ok(None)`.
+    /// Builds a dichromat gamut check for [`ProofKind::Protanopia`], else `Ok(None)`.
     pub fn for_kind(source: &Profile, kind: ProofKind, threshold: f32) -> Result<Option<Self>> {
-        let protan = match kind {
-            ProofKind::Protanopia => true,
-            ProofKind::Deuteranopia => false,
-            _ => return Ok(None),
-        };
+        if kind != ProofKind::Protanopia {
+            return Ok(None);
+        }
         let srgb = Builtin::Srgb.profile();
         let to_srgb = if source.content_hash() == srgb.content_hash() {
             None
@@ -198,7 +191,7 @@ impl DichromatGamut {
             Some(Transform::new(source, srgb, Intent::RelativeColorimetric, true).map_err(|e| EngineError::Other(format!("colour management: {e}")))?)
         };
         let limit = threshold.max(0.0) * (DICHROMAT_GAMUT_DELTA_E / craft_cms::gamut::DEFAULT_THRESHOLD);
-        Ok(Some(Self { to_srgb, protan, limit }))
+        Ok(Some(Self { to_srgb, limit }))
     }
 
     /// `true` when `rgb` (in the source profile) is outside the dichromat's gamut.
@@ -208,7 +201,7 @@ impl DichromatGamut {
             Some(t) => eval3(t, &clamped).map(|c| c.clamp(0.0, 1.0)),
             None => clamped,
         };
-        let sim = brettel_dichromat(srgb.map(srgb_to_linear), self.protan).map(srgb_encode);
+        let sim = brettel_protan(srgb.map(srgb_to_linear)).map(srgb_encode);
         let a = srgb_to_lab(srgb);
         let b = srgb_to_lab(sim);
         let de = (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2]);
