@@ -199,6 +199,30 @@ fn a_cancelled_trap_leaves_a_floating_selection_floating() {
     assert_eq!(st.history.past_len(), steps, "no Move step was added");
 }
 
+#[test]
+fn a_zero_width_trap_leaves_a_floating_selection_floating() {
+    let float = || {
+        let mut s = new_doc();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        paint_halves(&mut s);
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+        s.execute("select.float", json!({"dx": 1})).unwrap();
+        s
+    };
+    let mut s = float();
+    let st = s.active().unwrap();
+    let (before, steps) = (st.doc.clone(), st.history.past_len());
+    let error = s.execute("image.trap", json!({"width": 0.4, "flatten": true})).unwrap_err();
+    assert!(matches!(error, crate::EngineError::BadParams { .. }), "{error}");
+    let st = s.active().unwrap();
+    assert!(st.floating.is_some(), "the piece still floats");
+    assert_eq!(*st.doc, *before, "the document is as it was");
+    assert_eq!(st.history.past_len(), steps, "no Move step was added");
+
+    // 0.5 rounds to 1 px: that is a valid width.
+    float().execute("image.trap", json!({"width": 0.5, "flatten": true})).unwrap();
+}
+
 /// A hidden empty layer whose mask came from a selection, with the Background selected.
 fn hidden_layer_with_mask() -> crate::Session {
     let mut s = new_doc();

@@ -87,11 +87,28 @@ pub fn cancels(s: &Session, p: &Value) -> bool {
     })
 }
 
-/// The `admit` hook: a Trap that needs `flatten: true` and lacks it is refused before a floating
-/// selection drops (which would commit the moved pixels in a history step), so the cancelled call
-/// changes nothing.
+/// The spread in pixels that `p` asks for (default 1), rounded as Trap applies it.
+fn width_of(p: &Value) -> usize {
+    p.get("width").and_then(Value::as_f64).unwrap_or(1.0).round().max(0.0) as usize
+}
+
+/// The refusal of a width that rounds to zero: nothing would spread, and a flatten would still
+/// replace transparency with paper.
+fn zero_width() -> EngineError {
+    EngineError::BadParams { cmd: "image.trap".into(), msg: "Trap needs a width of at least 1 px".into() }
+}
+
+/// The `admit` hook: a Trap with a width that rounds to zero, or one that needs `flatten: true`
+/// and lacks it, is refused before a floating selection drops (which would commit the moved
+/// pixels in a history step), so the refused call changes nothing.
 pub(crate) fn admit(s: &Session, id: &str, p: &Value) -> Result<()> {
-    if id == "image.trap" && cancels(s, p) { Err(cancelled()) } else { Ok(()) }
+    if id != "image.trap" {
+        return Ok(());
+    }
+    if s.active().is_some_and(|st| trappable(st).is_ok()) && width_of(p) == 0 {
+        return Err(zero_width());
+    }
+    if cancels(s, p) { Err(cancelled()) } else { Ok(()) }
 }
 
 /// Whether Trap flattens the active document first, so the active layer and its locks don't matter.
@@ -189,12 +206,12 @@ fn trap_inks(s: &mut Session, width: usize) -> Result<()> {
 
 fn trap(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "image.trap";
-    let width = p.get("width").and_then(Value::as_f64).unwrap_or(1.0).round().max(0.0) as usize;
+    let width = width_of(p);
     let st = s.active().ok_or(EngineError::NoDocument)?;
     trappable(st).map_err(|msg| EngineError::BadParams { cmd: cmd.into(), msg })?;
-    // Nothing would spread, and a flatten would still replace transparency with paper.
+    // The `admit` hook refuses it before a floating selection drops; this covers a caller that skips it.
     if width == 0 {
-        return Err(EngineError::BadParams { cmd: cmd.into(), msg: "Trap needs a width of at least 1 px".into() });
+        return Err(zero_width());
     }
     if st.doc.mode == ColorMode::Multichannel {
         trap_inks(s, width)?;
