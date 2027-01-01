@@ -412,7 +412,7 @@ pub(super) fn answered(app: &mut PhotocraftApp, parent: DialogId) {
         if let Some(DialogResult::Ok(new_name)) = app.framework.dialogs.take_by_id::<RenameGradientDialog>(id) {
             let new_name = new_name.trim();
             if !new_name.is_empty() && new_name != name {
-                match app.run("gradient.presets.edit", json!({"action": "rename", "preset": name, "presetPath": [name], "group": group, "name": new_name})) {
+                match app.run("gradient.presets.edit", json!({"action": "rename", "preset": name, "group": group, "name": new_name})) {
                     Ok(_) => {
                         app.ui.status_error = false;
                         app.ui.status = crate::i18n::fmt(tl!("Renamed gradient to {name}"), &[("name", new_name)]);

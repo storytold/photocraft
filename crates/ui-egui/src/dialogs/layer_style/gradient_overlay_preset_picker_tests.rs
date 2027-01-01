@@ -832,6 +832,35 @@ fn rename_gradient_in_the_gear_menu_renames_the_selected_preset_and_updates_the_
     assert!(h.state().layer_style_child.is_none(), "no rename dialog opens for a non-preset");
 }
 
+/// #25642: when two groups contain presets with the same name (e.g. after Append Default Gradients), renaming the
+/// preset in the second group renames only that group's preset and leaves the first group untouched.
+#[test]
+fn rename_gradient_in_second_group_leaves_first_group_untouched() {
+    use super::gradient_field::RenameGradientDialog;
+
+    let mut app = app_with_layer(32);
+    app.session.presets_mut().gradients = vec![
+        Group::new("Basics", vec![GradientPreset::new("Black, White", &["#000000", "#ffffff"])]),
+        Group::new("Basics 1", vec![GradientPreset::new("Black, White", &["#000000", "#ffffff"])]),
+    ];
+    let _ = open(&mut app, Some(EffectKind::GradientOverlay.key())).unwrap();
+    let mut h = harness(app);
+
+    // Group 0 is the factory gradient, group 1 is "Basics", group 2 is "Basics 1".
+    preset_action(h.state_mut(), GradientAction::Rename(GradientKey::preset(2, 0)));
+    let child = rename_child(h.state());
+    let ctx = h.state().ctx().clone();
+    {
+        let dialog = h.state_mut().framework.dialogs.get_mut_by_id::<RenameGradientDialog>(child).expect("rename dialog");
+        dialog.set_json_field(&ctx, "name", json!("Second Copy")).unwrap();
+    }
+    ok(h.state_mut(), child);
+    h.run_steps(4);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    assert_eq!(h.state().session.presets().gradients[0].items[0].name, "Black, White", "first group stays untouched");
+    assert_eq!(h.state().session.presets().gradients[1].items[0].name, "Second Copy", "second group's preset is renamed");
+}
+
 /// #25642: Export Selected Gradients… in the popup's gear menu runs `gradient.presets.exportGrd` and writes the
 /// selected preset to a `.grd` file chosen in the save dialog.
 #[test]
