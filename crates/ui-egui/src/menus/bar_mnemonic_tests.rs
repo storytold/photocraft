@@ -81,14 +81,19 @@ fn adjustments_rows_take_photoshop_s_letters() {
     assert_eq!(access_key(&h, "Shadows/Highlights…").as_deref(), Some("A"), "Sh_adows/Highlights…");
 }
 
-/// The rows of the menu that is open: each one's label and access key.
-fn open_rows(h: &AppHarness) -> Vec<(String, Option<String>)> {
+/// The rows of the open menu that contains `anchor`: each one's label and access key.
+fn open_rows_with_anchor(h: &AppHarness, anchor: &str) -> Vec<(String, Option<String>)> {
     let roles = [Role::MenuItem, Role::MenuItemCheckBox, Role::MenuItemRadio];
-    let left = h.get_by(|node| node.role() == Role::MenuItem && node.label().as_deref() == Some("Transform")).rect().left();
+    let left = h.get_by(|node| node.role() == Role::MenuItem && node.label().as_deref() == Some(anchor)).rect().left();
     h.query_all_by(|node| roles.contains(&node.role()))
         .filter(|row| (row.rect().left() - left).abs() < 1.0)
         .map(|row| (row.accesskit_node().label().unwrap_or_default(), row.accesskit_node().data().access_key().map(str::to_owned)))
         .collect()
+}
+
+/// The rows of the Edit menu that is open: each one's label and access key.
+fn open_rows(h: &AppHarness) -> Vec<(String, Option<String>)> {
+    open_rows_with_anchor(h, "Transform")
 }
 
 /// Presses and releases the plain letter `key` with the text it types.
@@ -233,4 +238,55 @@ fn every_preferred_row_is_in_the_menu() {
         let first = starts_a_word.next().unwrap_or_else(|| panic!("{label} has no {letter}"));
         assert!(first || !starts_a_word.any(|start| start), "{letter} starts a later word of {label}");
     }
+}
+
+/// #36194: Layer › Video Layers has an underlined letter and pressing it opens the submenu.
+#[test]
+fn video_layers_has_a_letter_and_opens_its_submenu() {
+    let _english = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = two_layers();
+    // Tall enough for the whole Layer menu: the submenu of a row scrolled out of view closes again.
+    h.set_size(egui::vec2(1440.0, 1600.0));
+    h.run_steps(3);
+    alt(&mut h, Key::L);
+    assert_eq!(access_key(&h, "Video Layers").as_deref(), Some("A"), "Video L_ayers");
+    assert!(h.query_by_label("New Blank Video Layer").is_none(), "the submenu is closed");
+    letter(&mut h, Key::A, "a");
+    assert!(h.query_by_label("New Blank Video Layer").is_some(), "A opens Layer › Video Layers");
+}
+
+/// #36194: no two rows of the Layer menu share a letter, Export As… keeps a letter (X), and every Layer submenu that
+/// had a letter before still has one alongside Video Layers.
+#[test]
+fn no_two_layer_rows_share_a_letter_and_submenus_keep_theirs() {
+    let _english = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = two_layers();
+    // Tall enough for the whole Layer menu: rows scrolled out of view have no place on screen.
+    h.set_size(egui::vec2(1440.0, 1600.0));
+    h.run_steps(3);
+    alt(&mut h, Key::L);
+    let rows = open_rows_with_anchor(&h, "Video Layers");
+    assert!(rows.len() > 30, "the whole Layer menu: {rows:?}");
+    let mut letters: Vec<&str> = rows.iter().filter_map(|(_, key)| key.as_deref()).collect();
+    let held = letters.len();
+    letters.sort_unstable();
+    letters.dedup();
+    assert_eq!(letters.len(), held, "duplicate Layer access keys: {rows:?}");
+    for submenu in [
+        "New",
+        "Delete",
+        "Layer Style",
+        "Smart Filter",
+        "New Fill Layer",
+        "New Adjustment Layer",
+        "New Filter Layer",
+        "Layer Mask",
+        "Vector Mask",
+        "Smart Objects",
+        "Video Layers",
+        "Rasterize",
+    ] {
+        assert!(rows.iter().any(|(label, key)| label == submenu && key.is_some()), "Layer › {submenu} has no letter: {rows:?}");
+    }
+    assert_eq!(access_key(&h, "Export As…").as_deref(), Some("X"), "E_xport As…");
 }
