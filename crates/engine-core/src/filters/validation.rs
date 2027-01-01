@@ -57,7 +57,7 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     ("filter.other.minimum", "radius"),
     // A scripted Maximum past the dialog's range runs with the closest allowed value (#30774).
     ("filter.other.maximum", "radius"),
-    // A recorded Picture Frame step with margin 0 still plays, clamped to 1 (#31599).
+    // Any out-of-range Picture Frame margin (including recorded margin 0) runs with the closest allowed value in 1..=100 (#31599).
     ("filter.render.pictureFrame", "margin"),
 ];
 

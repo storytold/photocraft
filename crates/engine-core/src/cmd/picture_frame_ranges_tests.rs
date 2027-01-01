@@ -176,8 +176,25 @@ fn every_design_draws_on_all_four_sides_with_the_new_defaults() {
 #[test]
 fn recorded_margin_zero_plays_using_closest_allowed_value() {
     let (_, m0) = run_frame(200, 150, json!({"margin": 0}));
+    let (_, m_neg) = run_frame(200, 150, json!({"margin": -5}));
     let (_, m1) = run_frame(200, 150, json!({"margin": 1}));
     assert_eq!(m0, m1, "margin 0 plays with the closest allowed value (1)");
+    assert_eq!(m_neg, m1, "margin -5 plays with the closest allowed value (1)");
+
+    let (_, m500) = run_frame(200, 150, json!({"margin": 500}));
+    let (_, m100) = run_frame(200, 150, json!({"margin": 100}));
+    assert_eq!(m500, m100, "margin 500 plays with the closest allowed value (100)");
+}
+
+#[test]
+fn low_thickness_values_produce_distinct_strokes_on_small_and_medium_canvases() {
+    for (w, h) in [(200u32, 150u32), (400, 300)] {
+        let (_, t1) = run_frame(w, h, json!({"frame": "doubleLine", "thickness": 1}));
+        let (_, t5) = run_frame(w, h, json!({"frame": "doubleLine", "thickness": 5}));
+        let (_, t10) = run_frame(w, h, json!({"frame": "doubleLine", "thickness": 10}));
+        assert_ne!(t1, t5, "{w}x{h}: thickness 1 and 5 should differ");
+        assert_ne!(t5, t10, "{w}x{h}: thickness 5 and 10 should differ");
+    }
 }
 
 #[test]
