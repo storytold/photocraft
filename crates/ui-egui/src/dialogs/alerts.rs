@@ -79,9 +79,10 @@ fn alert_once_under(app: &mut PhotocraftApp, title: &str, message: impl Into<Str
     let prompt = StandardPrompt::custom(message.into())
         .title(title.to_owned())
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
-        .escape(PromptChoice::Proceed)
         .dont_show_again()
         .tag(AlertOnce { pref });
+    // Escape answers OK to the message that announces a transform box (#31596). The other messages close as before.
+    let prompt = if pref == crate::symmetry_ui::UNSUPPORTED_PATH_PREF { prompt.escape(PromptChoice::Proceed) } else { prompt };
     open_prompt_under(app, prompt, parent).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
 }
 

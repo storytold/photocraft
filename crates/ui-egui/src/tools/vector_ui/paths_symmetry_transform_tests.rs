@@ -149,6 +149,18 @@ fn escape_answers_the_message_like_ok() {
     assert!(crate::dialogs::alerts::dismissed(&app, crate::symmetry_ui::UNSUPPORTED_PATH_PREF));
 }
 
+/// The other messages with "Don't show again" keep their Escape, which drops a ticked box.
+#[test]
+fn escape_on_another_message_keeps_no_tick() {
+    const OTHER: &str = "test.anotherMessage";
+    let mut app = app(Tool::Move);
+    let ctx = app.ctx().clone();
+    let id = crate::dialogs::alerts::alert_once(&mut app, "No pixels are selected.", OTHER).unwrap();
+    app.framework.dialogs.set_json_field(&ctx, id, "skip", json!(true)).unwrap();
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+    assert!(!crate::dialogs::alerts::dismissed(&app, OTHER));
+}
+
 /// A layer in the transform box leaves no room for the path's, so the message that announces it stays away.
 #[test]
 fn no_message_where_no_box_can_open() {
