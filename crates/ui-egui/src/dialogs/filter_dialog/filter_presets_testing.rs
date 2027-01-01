@@ -1,5 +1,7 @@
-//! What the Preset menu's tests share (#30308 Flame, #31602 Picture Frame, #32284 Tree): one function per "Done when"
-//! line, run by each filter's test file with its own command and values.
+//! What the Preset menu's tests share (#30308 Flame, #31602 Picture Frame, #32284 Tree, #32025 Smart Sharpen): one
+//! function per "Done when" line, run by each filter's test file with its own command and values. The functions whose
+//! entries or Delete Preset… differ between the two menu styles are for the render filters' style; Smart Sharpen's
+//! test file has its own for those.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -15,7 +17,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use photocraft_engine::actions_cmds::ActionsExt as _;
 use serde_json::{Map, Value, json};
 
-use super::{APPLIED, Ask, BASE, CUSTOM, DEFAULT, EXT, KEY, MAX_FILE, MAX_PRESETS, Saved, USER, saved};
+use super::{APPLIED, Ask, BASE, CUSTOM, DEFAULT, EXT, KEY, MAX_FILE, MAX_PRESETS, Saved, Style, USER, saved, style};
 use crate::PhotocraftApp;
 use crate::control::{ControlRequest, Reply, handle};
 use crate::dialogs::alerts;
@@ -78,7 +80,7 @@ pub(crate) fn fields(h: &H, id: DialogId) -> Map<String, Value> {
 }
 
 /// The dialog's values without the menu's own keys.
-fn settings(h: &H, id: DialogId) -> Map<String, Value> {
+pub(crate) fn settings(h: &H, id: DialogId) -> Map<String, Value> {
     fields(h, id).into_iter().filter(|(key, _)| !key.starts_with("__")).collect()
 }
 
@@ -87,7 +89,7 @@ pub(crate) fn menu(h: &H, id: DialogId) -> String {
     fields(h, id).get(KEY).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
-fn control(h: &mut H, method: &str, params: Value) -> Value {
+pub(crate) fn control(h: &mut H, method: &str, params: Value) -> Value {
     let ctx = h.ctx.clone();
     let (request, _reply) = ControlRequest::new(method, params);
     let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("{method} should reply immediately") };
@@ -102,14 +104,14 @@ pub(crate) fn set(h: &mut H, id: DialogId, field: &str, value: Value) {
 }
 
 /// Answers the pending picker with `path` and lets the app take the answer.
-fn answer(o: &mut Open, path: &std::path::Path) {
+pub(crate) fn answer(o: &mut Open, path: &std::path::Path) {
     o.files.answer(Picked::Paths(vec![path.to_path_buf()])).unwrap();
     o.h.state_mut().poll_file_dialog();
     o.h.run_steps(3);
 }
 
 /// Picks Save Preset… and answers its picker with `<name>.pcpreset` in the test's folder.
-fn save_as(o: &mut Open, name: &str) -> std::path::PathBuf {
+pub(crate) fn save_as(o: &mut Open, name: &str) -> std::path::PathBuf {
     set(&mut o.h, o.id, KEY, json!("save"));
     let request = o.files.requests().pop().expect("Save Preset… asks where to write");
     assert_eq!(request.kind, PickKind::Save);
@@ -121,7 +123,7 @@ fn save_as(o: &mut Open, name: &str) -> std::path::PathBuf {
 }
 
 /// Picks Load Preset… and answers its picker with `path`.
-fn load(o: &mut Open, path: &std::path::Path) {
+pub(crate) fn load(o: &mut Open, path: &std::path::Path) {
     set(&mut o.h, o.id, KEY, json!("load"));
     let request = o.files.requests().pop().expect("Load Preset… asks for a file");
     assert_eq!(request.kind, PickKind::Open);
@@ -129,16 +131,16 @@ fn load(o: &mut Open, path: &std::path::Path) {
     answer(o, path);
 }
 
-fn names(h: &H, case: &Case) -> Vec<String> {
+pub(crate) fn names(h: &H, case: &Case) -> Vec<String> {
     saved(&h.ctx, case.command).into_iter().map(|preset| preset.name).collect()
 }
 
 /// The open question of the menu, if one is open.
-fn question(h: &H) -> Option<DialogId> {
+pub(crate) fn question(h: &H) -> Option<DialogId> {
     alerts::prompt_tagged::<Ask>(h.state())
 }
 
-fn answer_question(h: &mut H, yes: bool) {
+pub(crate) fn answer_question(h: &mut H, yes: bool) {
     let id = question(h).expect("a question is open");
     let ctx = h.ctx.clone();
     if yes {
@@ -151,7 +153,7 @@ fn answer_question(h: &mut H, yes: bool) {
 }
 
 /// The open alert's message, closing the alert; `None` when there is none.
-fn take_alert(h: &mut H) -> Option<String> {
+pub(crate) fn take_alert(h: &mut H) -> Option<String> {
     let (id, message) = {
         let alert = h.state().framework.dialogs.get::<HostedAlert>()?;
         (alert.id(), alert.json_fields().and_then(|f| f.get("message").and_then(Value::as_str).map(str::to_owned)).unwrap_or_default())
@@ -162,7 +164,7 @@ fn take_alert(h: &mut H) -> Option<String> {
     Some(message)
 }
 
-fn near(a: &Value, b: &Value) -> bool {
+pub(crate) fn near(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| near(x, y)),
         _ => match (a.as_f64(), b.as_f64()) {
@@ -172,7 +174,7 @@ fn near(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn assert_same_settings(got: &Map<String, Value>, want: &Map<String, Value>, why: &str) {
+pub(crate) fn assert_same_settings(got: &Map<String, Value>, want: &Map<String, Value>, why: &str) {
     assert_eq!(got.keys().collect::<Vec<_>>(), want.keys().collect::<Vec<_>>(), "{why}");
     for (key, want) in want {
         assert!(near(&got[key], want), "{why}: {key} is {} for {want}", got[key]);
@@ -180,18 +182,18 @@ fn assert_same_settings(got: &Map<String, Value>, want: &Map<String, Value>, why
 }
 
 /// The labels of the open menu's entries, top to bottom.
-fn entry_labels(h: &H) -> Vec<String> {
+pub(crate) fn entry_labels(h: &H) -> Vec<String> {
     let mut options: Vec<_> = h.query_all_by_role(Role::ListBoxOption).map(|n| (n.rect().top(), n.accesskit_node().label().unwrap_or_default())).collect();
     options.sort_by(|a, b| a.0.total_cmp(&b.0));
     options.into_iter().map(|(_, label)| label).collect()
 }
 
-fn open_menu(h: &mut H) {
+pub(crate) fn open_menu(h: &mut H) {
     h.get_by_role_and_label(Role::ComboBox, "Preset").click();
     h.run_steps(4);
 }
 
-fn close_menu(h: &mut H) {
+pub(crate) fn close_menu(h: &mut H) {
     h.key_press(Key::Escape);
     h.run_steps(4);
 }
@@ -231,7 +233,11 @@ pub(crate) fn default_restores_every_field_and_an_edit_shows_custom(case: &Case)
         assert!(!near(&defaults[*key], value), "{key}: the test's value is not the default");
         set(&mut o.h, o.id, key, value.clone());
     }
-    set(&mut o.h, o.id, "newLayer", json!(true));
+    // Only the render filters have the layer choice.
+    let layer = opened.contains_key("newLayer");
+    if layer {
+        set(&mut o.h, o.id, "newLayer", json!(true));
+    }
     assert_eq!(menu(&o.h, o.id), CUSTOM);
     set(&mut o.h, o.id, KEY, json!(DEFAULT));
     let now = settings(&o.h, o.id);
@@ -247,8 +253,10 @@ pub(crate) fn default_restores_every_field_and_an_edit_shows_custom(case: &Case)
     assert_eq!(menu(&o.h, o.id), DEFAULT, "and keeps showing it");
     assert_eq!(o.h.get_by_role_and_label(Role::ComboBox, "Preset").accesskit_node().value().as_deref(), Some("Default"));
     // The document's own rows are no part of a preset: changing one is no edit of it.
-    set(&mut o.h, o.id, "newLayer", json!(false));
-    assert_eq!(menu(&o.h, o.id), DEFAULT);
+    if layer {
+        set(&mut o.h, o.id, "newLayer", json!(false));
+        assert_eq!(menu(&o.h, o.id), DEFAULT);
+    }
     let (key, value) = &case.edits[1];
     set(&mut o.h, o.id, key, value.clone());
     assert_eq!(menu(&o.h, o.id), CUSTOM, "a changed field shows Custom");
@@ -287,7 +295,11 @@ pub(crate) fn a_saved_preset_is_listed_and_gives_back_its_values(case: &Case) {
     assert_eq!(names(&o.h, case), ["Warm"], "the saved preset is listed");
     assert_eq!(menu(&o.h, o.id), format!("{USER}Warm"), "and is the current one");
     open_menu(&mut o.h);
-    assert_eq!(entry_labels(&o.h), ["Warm", "Default", "Warm", "Load Preset…", "Save Preset…", "Delete Preset…", "Custom"]);
+    let entries: &[&str] = match style(case.command) {
+        Style::Render => &["Warm", "Default", "Warm", "Load Preset…", "Save Preset…", "Delete Preset…", "Custom"],
+        Style::Chooser => &["Default", "Warm", "Load Preset…", "Save Preset…", "Delete Preset…", "Custom"],
+    };
+    assert_eq!(entry_labels(&o.h), entries);
     close_menu(&mut o.h);
     let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(
@@ -345,7 +357,7 @@ pub(crate) fn a_saved_preset_is_listed_and_gives_back_its_values(case: &Case) {
 }
 
 /// Whether the open menu's Delete Preset… takes a pick.
-fn delete_enabled(h: &mut H) -> bool {
+pub(crate) fn delete_enabled(h: &mut H) -> bool {
     open_menu(h);
     let enabled = !h.get_by_role_and_label(Role::ListBoxOption, "Delete Preset…").accesskit_node().is_disabled();
     close_menu(h);
@@ -489,7 +501,7 @@ pub(crate) fn a_damaged_or_foreign_file_says_why_and_changes_nothing(case: &Case
 }
 
 /// Tabs until the Preset dropdown has the focus.
-fn focus_menu(h: &mut H) {
+pub(crate) fn focus_menu(h: &mut H) {
     for _ in 0..200 {
         if h.get_by_role_and_label(Role::ComboBox, "Preset").is_focused() {
             return;
@@ -635,18 +647,38 @@ pub(crate) fn an_answer_for_a_closed_dialog_changes_nothing(case: &Case) {
     let before = fields(&o.h, o.id);
     answer(&mut o, &path);
     assert_eq!(fields(&o.h, o.id), before, "the reopened dialog keeps its fields");
-    // A question closes with its dialog.
+    // A question, and Smart Sharpen's chooser, close with their dialog.
     set(&mut o.h, o.id, KEY, json!(format!("{USER}Late")));
     set(&mut o.h, o.id, KEY, json!("delete"));
-    assert!(question(&o.h).is_some());
+    assert!(question(&o.h).is_some() || chooser(&o.h).is_some());
     crate::dialogs::cancel(o.h.state_mut(), &ctx, o.id).unwrap();
     o.h.run_steps(3);
-    assert!(question(&o.h).is_none(), "the question closed with the dialog");
+    assert!(question(&o.h).is_none() && chooser(&o.h).is_none(), "the question closed with the dialog");
     assert_eq!(names(&o.h, case), ["Late"]);
+    if style(case.command) == Style::Chooser {
+        // A Yes/No question the chooser asked closes with the filter dialog too, and deletes nothing.
+        let id = crate::dialogs::filter_dialog::open(o.h.state_mut(), case.command).unwrap();
+        o.h.run_steps(3);
+        set(&mut o.h, id, KEY, json!("delete"));
+        let chooser_id = chooser(&o.h).expect("the chooser");
+        crate::dialogs::confirm(o.h.state_mut(), &ctx, chooser_id).unwrap();
+        o.h.run_steps(3);
+        assert!(question(&o.h).is_some(), "the chooser asks");
+        crate::dialogs::cancel(o.h.state_mut(), &ctx, id).unwrap();
+        o.h.run_steps(3);
+        assert!(question(&o.h).is_none());
+        assert_eq!(names(&o.h, case), ["Late"]);
+    }
+}
+
+/// The open chooser of Smart Sharpen's Delete Preset…, if one is open.
+pub(crate) fn chooser(h: &H) -> Option<DialogId> {
+    let id = craft::ui::dialog::dialog_id(super::CHOOSE_KEY);
+    h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|_| id)
 }
 
 /// The open name dialog of Save Preset…, if one is open.
-fn name_dialog(h: &H) -> Option<DialogId> {
+pub(crate) fn name_dialog(h: &H) -> Option<DialogId> {
     let id = craft::ui::dialog::dialog_id(super::NAME_KEY);
     h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|_| id)
 }

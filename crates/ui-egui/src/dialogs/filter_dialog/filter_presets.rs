@@ -1,5 +1,8 @@
 //! The Preset menu of Filter › Render › Flame (#30308), Picture Frame (#31602) and Tree (#32284): one dropdown above the
-//! other rows with the current entry, Default, the saved presets, Load Preset…, Save Preset…, Delete Preset… and Custom.
+//! other rows with the current entry, Default, the saved presets, Load Preset…, Save Preset…, Delete Preset… and
+//! Custom. Filter › Sharpen › Smart Sharpen (#32025) has the menu as its reference application lays it out
+//! ([`Style::Chooser`]): no current entry, the saved presets between separators, Delete Preset… greyed only while no
+//! preset is saved, and a dialog that chooses the preset to delete.
 //!
 //! The menu is a custom row ([`row`]); [`reconcile`] does the rest after each pass of the dialog host and after each
 //! `ui.dialog.set`: Default and a saved preset load their values, any later change of a field shows Custom, and the
@@ -26,11 +29,29 @@ use crate::PhotocraftApp;
 
 const FLAME: &str = "filter.render.flame";
 const TREE: &str = "filter.render.tree";
+pub(crate) const SMART_SHARPEN: &str = "filter.sharpen.smartSharpen";
 /// The filter dialogs with a Preset menu.
-const COMMANDS: [&str; 3] = [FLAME, PICTURE_FRAME, TREE];
+const COMMANDS: [&str; 4] = [FLAME, PICTURE_FRAME, TREE, SMART_SHARPEN];
 static FLAME_LIST: SaveKey = SaveKey::new("photocraft.filterPresets.flame");
 static PICTURE_FRAME_LIST: SaveKey = SaveKey::new("photocraft.filterPresets.pictureFrame");
 static TREE_LIST: SaveKey = SaveKey::new("photocraft.filterPresets.tree");
+static SMART_SHARPEN_LIST: SaveKey = SaveKey::new("photocraft.filterPresets.smartSharpen");
+
+/// How a filter's menu is laid out and what its Delete Preset… does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Style {
+    /// The render filters': the current entry first, Delete Preset… for the current saved preset, whose values stay.
+    Render,
+    /// Smart Sharpen's: the closed menu shows the current entry and the list has no copy of it; the saved presets stand
+    /// between separators; Delete Preset… chooses one of them in a dialog, asks Yes or No, and the fields go back to
+    /// Default.
+    Chooser,
+}
+
+/// The menu style of `command`'s dialog.
+pub(crate) fn style(command: &str) -> Style {
+    if command == SMART_SHARPEN { Style::Chooser } else { Style::Render }
+}
 
 /// The menu's row: its value is the entry the menu shows.
 pub(crate) const KEY: &str = "__preset";
@@ -91,6 +112,7 @@ pub(crate) fn list_key(command: &str) -> Option<&'static SaveKey> {
         FLAME => Some(&FLAME_LIST),
         PICTURE_FRAME => Some(&PICTURE_FRAME_LIST),
         TREE => Some(&TREE_LIST),
+        SMART_SHARPEN => Some(&SMART_SHARPEN_LIST),
         _ => None,
     }
 }
@@ -142,7 +164,7 @@ fn name_refusal(name: &str) -> Option<String> {
 /// The Preset row, which stands above the dialog's other rows.
 pub(crate) fn row(command: &str) -> Param {
     let label = Label::from(tl!("Preset").to_string());
-    let (name, command) = (label.clone(), command.to_owned());
+    let (name, command, style) = (label.clone(), command.to_owned(), style(command));
     Param::custom(KEY, label, move |ui, fields, _| {
         let presets = saved(ui.ctx(), &command);
         let shown = fields.text(KEY).filter(|entry| is_state(entry, &presets)).unwrap_or(CUSTOM).to_owned();
@@ -154,17 +176,34 @@ pub(crate) fn row(command: &str) -> Param {
         // Every entry is an action on the fields: only a pick in the open list runs one, never an arrow or the wheel
         // over the closed menu.
         let entry = |value: &str, label: Label| Entry::new(value.to_owned(), label).stepped(false);
-        let mut entries = vec![entry(CURRENT, label_of(&shown)).key(CURRENT), entry(DEFAULT, label_of(DEFAULT))];
-        entries.extend(presets.iter().map(|preset| entry(&format!("{USER}{}", preset.name), Label::from(preset.name.clone()))));
-        entries.push(Entry::separator());
+        let listed = presets.iter().map(|preset| entry(&format!("{USER}{}", preset.name), Label::from(preset.name.clone())));
+        let (mut entries, bound, deletable) = match style {
+            Style::Render => {
+                let mut entries = vec![entry(CURRENT, label_of(&shown)).key(CURRENT), entry(DEFAULT, label_of(DEFAULT))];
+                entries.extend(listed);
+                (entries, CURRENT.to_owned(), shown.starts_with(USER))
+            }
+            Style::Chooser => {
+                let mut entries = vec![entry(DEFAULT, label_of(DEFAULT)), Entry::separator()];
+                if !presets.is_empty() {
+                    entries.extend(listed);
+                    entries.push(Entry::separator());
+                }
+                (entries, shown.clone(), !presets.is_empty())
+            }
+        };
+        if style == Style::Render {
+            entries.push(Entry::separator());
+        }
         entries.push(entry(LOAD, Label::from(tl!("Load Preset…").to_string())));
         entries.push(entry(SAVE, Label::from(tl!("Save Preset…").to_string())));
-        entries.push(entry(DELETE, Label::from(tl!("Delete Preset…").to_string())).enabled(shown.starts_with(USER)));
+        entries.push(entry(DELETE, Label::from(tl!("Delete Preset…").to_string())).enabled(deletable));
         entries.push(Entry::separator());
         entries.push(entry(CUSTOM, label_of(CUSTOM)));
-        let out = Select::new(name.clone(), Bind::given(CURRENT.to_owned()), &entries).show(ui);
-        // The entries the keys pass in the open list are proposals; only the pick counts.
-        if let Some(picked) = out.events.committed().filter(|picked| picked.as_str() != CURRENT) {
+        let out = Select::new(name.clone(), Bind::given(bound.clone()), &entries).show(ui);
+        // The entries the keys pass in the open list are proposals; only the pick counts, and picking the entry shown
+        // changes nothing.
+        if let Some(picked) = out.events.committed().filter(|picked| **picked != bound) {
             fields.set(KEY, FieldValue::Text(picked.clone()));
         }
         out.response
@@ -392,11 +431,11 @@ enum AskKind {
     },
 }
 
-fn ask(app: &mut PhotocraftApp, id: DialogId, message: String, proceed: &str, ask: Ask) -> Result<Value, String> {
+fn ask(app: &mut PhotocraftApp, id: DialogId, message: String, (proceed, cancel): (&str, &str), ask: Ask) -> Result<Value, String> {
     let prompt = StandardPrompt::custom(message)
         .title(filter_name(&ask.command))
         .button(PromptChoice::Proceed, proceed.to_owned())
-        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .button(PromptChoice::Cancel, cancel.to_owned())
         .tag(ask);
     match crate::dialogs::alerts::open_prompt_under(app, prompt, Some(id)) {
         Ok(_) => Ok(Value::Null),
@@ -426,7 +465,7 @@ fn load(app: &mut PhotocraftApp, id: DialogId, command: &str) -> Result<Value, S
         if held.as_ref().is_some_and(|held| held.values != preset.values) {
             let message = replace_question(&preset.name);
             let kind = AskKind::Replace { preset, write: None, values: Some(values) };
-            return ask(app, id, message, tl!("Replace"), Ask { command, dialog: id, serial, kind });
+            return ask(app, id, message, (tl!("Replace"), tl!("Cancel")), Ask { command, dialog: id, serial, kind });
         }
         // A preset already listed with the same values keeps the name it is listed under.
         let preset = held.unwrap_or(preset);
@@ -501,28 +540,65 @@ fn ask_name(app: &mut PhotocraftApp, id: DialogId, serial: u64, command: &str, a
     app.framework.dialogs.open_child(dialog, id);
 }
 
-/// Whether the parameter dialog `key` is the name dialog (its `ParamFamily` row).
-pub(crate) fn owns_name(key: &str) -> bool {
-    key == NAME_KEY
+/// The dialog that chooses the preset Smart Sharpen's Delete Preset… deletes.
+pub(crate) const CHOOSE_KEY: &str = "filter.presets.delete";
+/// Its one row.
+const CHOSEN: &str = "preset";
+
+/// Opens the chooser over the filter dialog `id`, the first saved preset chosen. Without a saved preset the entry is
+/// greyed, and a script that picks it anyway opens nothing.
+fn choose_delete(app: &mut PhotocraftApp, id: DialogId, command: &str) {
+    let presets = saved(app.ctx(), command);
+    let Some(first) = presets.first().map(|preset| preset.name.clone()) else { return };
+    let Some(serial) = app.framework.dialogs.open_serial(id) else { return };
+    let names: Vec<(String, Label)> = presets.into_iter().map(|preset| (preset.name.clone(), Label::from(preset.name))).collect();
+    let title = tl!("Delete Preset").to_string();
+    let fields = DialogFields::from_pairs([(CHOSEN, first.clone())]);
+    let dialog = HostedParamDialog::new(app.ctx(), CHOOSE_KEY, fields, move |fields| {
+        let row = Param::new(CHOSEN, tl!("Preset"), ParamKind::choice(names.clone(), Some(first.clone())));
+        ParamDialog::new(CHOOSE_KEY, title.clone(), vec![row]).ok_label(Label::from(tl!("Delete").to_string())).values(Bind::bound(fields))
+    })
+    .held_ok();
+    app.framework.captured.insert(CHOOSE_KEY.to_owned(), json!({"command": command, "serial": serial}));
+    app.framework.dialogs.open_child(dialog, id);
+}
+
+/// Whether the parameter dialog `key` is one this module opens over a filter dialog: the name dialog or the chooser
+/// (their `ParamFamily` row).
+pub(crate) fn owns_dialog(key: &str) -> bool {
+    key == NAME_KEY || key == CHOOSE_KEY
 }
 
 /// Holds the name dialog's OK on a name no preset can have, with the reason under the row.
-pub(crate) fn check_name(_app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+pub(crate) fn check_dialog(_app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    if result.key != NAME_KEY {
+        return Ok(());
+    }
     name_refusal(result.fields.text(NAME).unwrap_or_default()).map_or(Ok(()), |why| Err(Label::from(why)))
 }
 
-/// The name dialog's OK: writes the preset under the name, as a file dialog's answer would. Nothing happens when its
-/// filter dialog closed meanwhile.
-pub(crate) fn run_name(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let captured = crate::dialogs::params::captured(app, NAME_KEY);
+/// The OK of a dialog of [`owns_dialog`]. The name dialog writes the preset under the name, as a file dialog's answer
+/// would; the chooser asks before the chosen preset leaves the list. Nothing happens when the filter dialog closed
+/// meanwhile, or when the chosen preset is no longer listed.
+pub(crate) fn run_dialog(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+    let captured = crate::dialogs::params::captured(app, &result.key);
     let Some(command) = captured.get("command").and_then(Value::as_str).filter(|command| offers(command)).map(str::to_owned) else { return };
     let Some(serial) = captured.get("serial").and_then(Value::as_u64) else { return };
     let id = dialog_id(command.as_str());
     if !still_open(app, id, serial, &command) {
         return;
     }
-    let name = result.fields.text(NAME).unwrap_or_default().trim().to_owned();
-    if let Err(error) = save_named(app, id, serial, &command, &name)
+    let outcome = if result.key == NAME_KEY {
+        let name = result.fields.text(NAME).unwrap_or_default().trim().to_owned();
+        save_named(app, id, serial, &command, &name)
+    } else {
+        let chosen = result.fields.text(CHOSEN).unwrap_or_default();
+        let Some(name) = saved(app.ctx(), &command).into_iter().map(|preset| preset.name).find(|name| name == chosen) else { return };
+        let message = crate::i18n::fmt(tl!("Delete the preset “{name}”?"), &[("name", &name)]);
+        let kind = AskKind::Delete { name };
+        ask(app, id, message, (tl!("Yes"), tl!("No")), Ask { command: command.clone(), dialog: id, serial, kind })
+    };
+    if let Err(error) = outcome
         && error != crate::file_dialog::CANCELLED
     {
         tell(app, id, &command, error);
@@ -543,7 +619,7 @@ fn write_preset(app: &mut PhotocraftApp, id: DialogId, command: &str, path: &str
     if saved(app.ctx(), command).iter().any(|held| same_name(&held.name, &preset.name)) {
         let message = replace_question(&preset.name);
         let kind = AskKind::Replace { preset, write: Some((path.to_owned(), bytes)), values: None };
-        return ask(app, id, message, tl!("Replace"), Ask { command: command.to_owned(), dialog: id, serial, kind });
+        return ask(app, id, message, (tl!("Replace"), tl!("Cancel")), Ask { command: command.to_owned(), dialog: id, serial, kind });
     }
     finish_replace(app, id, command, preset, Some((path.to_owned(), bytes)), None)
 }
@@ -576,14 +652,19 @@ fn finish_replace(
     })
 }
 
-/// Delete Preset…: asks before the current saved preset leaves the list. Its file, if it has one, stays.
+/// Delete Preset…: asks before the current saved preset leaves the list. Its file, if it has one, stays. Smart
+/// Sharpen's menu first chooses the preset in [`choose_delete`].
 fn ask_delete(app: &mut PhotocraftApp, id: DialogId, command: &str, applied: &str) -> Result<Value, String> {
+    if style(command) == Style::Chooser {
+        choose_delete(app, id, command);
+        return Ok(Value::Null);
+    }
     // Greyed for Custom and Default: a script that sets it anyway deletes nothing.
     let Some(name) = applied.strip_prefix(USER) else { return Ok(Value::Null) };
     let Some(serial) = app.framework.dialogs.open_serial(id) else { return Ok(Value::Null) };
     let message = crate::i18n::fmt(tl!("Delete the preset “{name}”? This cannot be undone."), &[("name", name)]);
     let kind = AskKind::Delete { name: name.to_owned() };
-    ask(app, id, message, tl!("Delete"), Ask { command: command.to_owned(), dialog: id, serial, kind })
+    ask(app, id, message, (tl!("Delete"), tl!("Cancel")), Ask { command: command.to_owned(), dialog: id, serial, kind })
 }
 
 /// The `PROMPTS` row of the replace and delete questions. `false` for another family's answer.
@@ -604,9 +685,15 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
                 list.retain(|preset| preset.name != name);
                 set_saved_value(app.ctx(), key, list);
             }
-            // The values stay; they are no longer a preset's.
-            set_hidden(app, dialog, KEY, json!(CUSTOM));
-            set_hidden(app, dialog, APPLIED, json!(CUSTOM));
+            match style(&command) {
+                // The values stay; they are no longer a preset's.
+                Style::Render => {
+                    set_hidden(app, dialog, KEY, json!(CUSTOM));
+                    set_hidden(app, dialog, APPLIED, json!(CUSTOM));
+                }
+                // As measured: the menu shows Default and the fields take the defaults.
+                Style::Chooser => apply_default(app, dialog, command.as_str()),
+            }
         }
     }
     true
@@ -655,3 +742,7 @@ mod picture_frame_presets_tests;
 #[cfg(test)]
 #[path = "../tree_presets_tests.rs"]
 mod tree_presets_tests;
+
+#[cfg(test)]
+#[path = "../../smart_sharpen_presets_tests.rs"]
+mod smart_sharpen_presets_tests;
