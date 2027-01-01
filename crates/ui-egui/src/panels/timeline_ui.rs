@@ -3,17 +3,19 @@
 
 use craft::behavior::IconId;
 use craft::theme::variant::Tone;
-use craft::timeline::PlaybackClock;
 use craft::timeline::time::{FrameRate, Tick, TimeRange};
 #[cfg(test)]
 use craft::timeline::ui::TransportWords;
 use craft::timeline::ui::{TransportBar, TransportButton};
+use craft::timeline::{PlaybackClock, PlaybackState};
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _, clicked};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, PopupKind, Props as _, Scroll, Show as _, ShowContainer as _, clicked};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::{Notice, NoticeLayout};
+use craft::ui::popover::Popover;
 use craft::ui::runtime::frame::request_repaint_after;
 use craft::ui::style::TypeRole;
 use craft::ui::value_drag::Slider;
@@ -22,9 +24,16 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
-/// Timeline panel view state: the playback clock. Whether the panel is open is the workspace's.
+/// Timeline panel view state: the playback clock and the playback options. Whether the panel is open is the workspace's.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TimelineUi {
+    /// Loop Playback in the transport's playback options: at the timeline's end playback starts again from its first
+    /// frame. Off (the default), it stops on the last frame. An app setting, not the document's: no history step.
+    #[serde(default)]
+    pub loop_playback: bool,
+    /// Whether the playback options popover is open.
+    #[serde(skip)]
+    options_open: bool,
     /// Drives playback; the playhead follows its position while it runs.
     #[serde(skip)]
     clock: PlaybackClock,
@@ -35,10 +44,10 @@ pub struct TimelineUi {
     doc: Option<u64>,
 }
 
-/// `PlaybackClock` has no equality; two states are equal when both play or both are stopped.
+/// `PlaybackClock` has no equality; two states are equal when both play or both are stopped, with the same options.
 impl PartialEq for TimelineUi {
     fn eq(&self, other: &Self) -> bool {
-        self.playing() == other.playing()
+        self.playing() == other.playing() && self.loop_playback == other.loop_playback && self.options_open == other.options_open
     }
 }
 
@@ -132,9 +141,16 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // prompt that asked about the document as it was refuses its answer the same way. Playback waits for both on the
     // playhead's frame.
     let held = app.session.active_job().is_some() || app.dialog_open();
+    let looping = app.ui.timeline.loop_playback;
+    let last = duration.max(1) - 1;
     let clock = &mut app.ui.timeline.clock;
-    if created {
-        clock.set_loop(Some(TimeRange::new(Tick(0), rate.tick_of(duration.max(1)))));
+    if created && looping {
+        clock.set_loop(Some(TimeRange::new(Tick(0), rate.tick_of(last + 1))));
+        clock.set_stop_at(None);
+    } else if created {
+        // Without Loop Playback, playback stops on the last frame.
+        clock.set_loop(None);
+        clock.set_stop_at(Some(rate.tick_of(last)));
     } else {
         clock.stop(now);
     }
@@ -142,6 +158,10 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // Playback: the playhead follows the clock; the next pass is asked for at the next frame boundary.
     let mut frame_from_clock = None;
     if clock.is_playing() {
+        if !looping && matches!(clock.state(), PlaybackState::Prerolling { .. }) && current >= last {
+            // Play on the last frame plays from the first, as it did when playback always looped.
+            clock.seek(now, Tick(0));
+        }
         // Play starts the clock waiting for its first frames. PhotoCraft has none to wait for, so the step ends the wait.
         let _ = clock.step(now, true);
         if held {
@@ -191,6 +211,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // Neither painted nor in the accessibility tree; the space stays.
                 ui.set_invisible();
             }
+            playback_options(ui, &mut app.ui.timeline);
             let shown =
                 crate::i18n::fmt(crate::i18n::t("Frame {current} / {total}"), &[("current", &(current + 1).to_string()), ("total", &tl.duration.to_string())]);
             Text::new(shown).role(TypeRole::Mono).show(ui);
@@ -254,6 +275,24 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "timeline_empty_state_tests.rs"]
 mod timeline_empty_state_tests;
+
+/// The transport's gear button and its popover with Loop Playback. The reference's Resolution list is left out: the
+/// canvas has no reduced-size playback picture yet, so the list would have no effect.
+fn playback_options(ui: &mut egui::Ui, state: &mut TimelineUi) {
+    let name = tl!("Playback Options");
+    let button = IconButton::new(IconId::new("settings")).label(name).tooltip(name).popup(PopupKind::Dialog).expanded(state.options_open).show(ui).response;
+    if clicked(&button) {
+        state.options_open = !state.options_open;
+    }
+    let TimelineUi { options_open, loop_playback, .. } = state;
+    let _ = Popover::new(name, Bind::bound(options_open)).opened_by(&button).show(ui, |ui, _| {
+        let _ = Checkbox::new(Bind::bound(loop_playback)).label(tl!("Loop Playback").to_string()).show(ui);
+    });
+}
+
+#[cfg(test)]
+#[path = "timeline_playback_options_tests.rs"]
+mod timeline_playback_options_tests;
 
 /// Height of a track row, in points.
 const TRACK_HEIGHT: f32 = 22.0;
@@ -377,6 +416,8 @@ mod tests {
         let first = "Go to first frame";
         let order = [first, words.step_back.as_str(), words.play_stop.as_str(), words.step_forward.as_str(), "Stop"];
         assert!(order.map(|label| h.get_by_label(label).rect().center().x).is_sorted());
+        // Not the last frame: Play there starts over from the first (#32235).
+        h.state_mut().run("timeline.setFrame", json!({"frame": 5})).unwrap();
         let steps = h.state().session.active().unwrap().history.entries().len();
         play(&mut h);
         h.get_by_label(first).focus();
@@ -424,12 +465,13 @@ mod tests {
         assert!(seen.windows(2).all(|pair| pair[1] == pair[0] || pair[1] == pair[0] + 1), "one frame at a time while the passes keep up: {seen:?}");
     }
 
-    /// A pass that comes late skips the frames it missed instead of slowing playback down, and at the timeline's end
-    /// the playhead goes back to its start.
+    /// A pass that comes late skips the frames it missed instead of slowing playback down, and with Loop Playback
+    /// (#32235) the playhead goes back to its start at the timeline's end.
     #[test]
     fn late_passes_skip_frames_and_playback_wraps_at_the_end() {
         // Three frames per pass.
         let mut h = playing_panel(0.3);
+        h.state_mut().ui.timeline.loop_playback = true;
         let seen = watch(&mut h, 6);
         assert!(seen.windows(2).all(|pair| pair[1] > pair[0] + 1), "frames are skipped: {seen:?}");
         // Longer than the timeline.
