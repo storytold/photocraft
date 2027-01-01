@@ -17,7 +17,6 @@ use craft::imaging::ui::{PreviewMap, PreviewQuality, TransformPreview};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Bind, Politeness, Props as _, Show as _};
 use craft::ui::notices::{Notice, NoticeLayout};
-use craft::ui::runtime::access::announce;
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::runtime::measure;
@@ -30,6 +29,10 @@ use crate::PhotocraftApp;
 
 /// Dialog preference key remembering that the user closed the Warp step hint.
 const WARP_HINT_PREF: &str = "perspectiveWarp.warpHint";
+/// Minimum inner canvas width and height needed to display the on-canvas step hint without pushing the card or its
+/// Dismiss button outside the canvas.
+const MIN_HINT_WIDTH: f32 = 200.0;
+const MIN_HINT_HEIGHT: f32 = 120.0;
 
 /// The three on-canvas step hints shown one at a time during Perspective Warp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,8 +130,6 @@ pub struct PerspSession {
     dismissed_layout_start: bool,
     dismissed_layout_ready: bool,
     dismissed_warp_start: bool,
-    /// Which hint was last announced via the live region, so it announces once per appearance.
-    announced_hint: Option<HintKind>,
     /// True for one pass after a hint closes so `PerspectiveWarp` takes keyboard focus back.
     refocus_warp: bool,
 }
@@ -211,7 +212,6 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
         dismissed_layout_start: false,
         dismissed_layout_ready: false,
         dismissed_warp_start: false,
-        announced_hint: None,
         refocus_warp: false,
     });
     app.ui.status = status_for_mode(PlaneMode::Layout).into();
@@ -219,10 +219,24 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
     Ok(())
 }
 
+fn clear_mode_status(app: &mut PhotocraftApp) {
+    if !app.ui.status_error && (app.ui.status == status_for_mode(PlaneMode::Layout) || app.ui.status == status_for_mode(PlaneMode::Warp)) {
+        app.ui.status.clear();
+    }
+}
+
+/// Drops an open Perspective Warp session and clears its mode status line.
+pub(crate) fn cancel(app: &mut PhotocraftApp) {
+    if app.distort.perspective.take().is_some() {
+        clear_mode_status(app);
+    }
+}
+
 /// Commits the session: one `edit.perspectiveWarp` step. No planes, or planes that all map onto themselves, run no
 /// command.
 pub fn commit(app: &mut PhotocraftApp) {
     let Some(s) = app.distort.perspective.take() else { return };
+    clear_mode_status(app);
     let Some(planes) = s.warp.result() else { return };
     let _ = app.run(&s.command, json!({"planes": to_algo(planes), "layer": s.layer.0}));
 }
@@ -234,7 +248,7 @@ pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
         return Ok(json!({"committed": true}));
     }
     if ui.get("cancel").and_then(Value::as_bool) == Some(true) {
-        app.distort.perspective = None;
+        cancel(app);
         return Ok(json!({"cancelled": true}));
     }
     let s = app.distort.perspective.as_mut().ok_or(tl!("Perspective Warp is not active"))?;
@@ -270,34 +284,31 @@ fn return_canvas_focus(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// Shows the active on-canvas step hint in a foreground area over `at` so clicks and drags on the box do not reach
-/// pins underneath while drags beside it remain unobstructed.
+/// pins underneath while drags beside it remain unobstructed. Suppresses the card when the canvas is too narrow or
+/// short to contain it and its Dismiss button.
 fn show_hint(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
-    let Some(hint) = active_hint(app) else {
-        if let Some(s) = app.distort.perspective.as_mut() {
-            s.announced_hint = None;
-        }
-        return;
-    };
+    let Some(hint) = active_hint(app) else { return };
     let Some(key) = app.distort.perspective.as_ref().map(|s| s.key) else { return };
-    let (title, body) = hint.copy();
-    if !measure::active(ui.ctx())
-        && let Some(s) = app.distort.perspective.as_mut()
-        && s.announced_hint != Some(hint)
-    {
-        s.announced_hint = Some(hint);
-        announce(ui.ctx(), format!("{title}. {body}"), Politeness::Polite);
-    }
     let inset = {
         let env = Env::of(ui);
         env.tokens.tokens().space.pad.regular
     };
+    let available_w = at.width() - 2.0 * inset;
+    let available_h = at.height() - 2.0 * inset;
+    if available_w < MIN_HINT_WIDTH || available_h < MIN_HINT_HEIGHT {
+        return;
+    }
+    let (title, body) = hint.copy();
     let origin = at.min + egui::vec2(inset, inset);
-    let max_width = (at.width() - 2.0 * inset).max(120.0);
     let mut dismissed = false;
     egui::Area::new(egui::Id::unique(("perspective-warp-hint", key))).order(egui::Order::Foreground).fixed_pos(origin).constrain_to(at).show(ui.ctx(), |ui| {
-        ui.set_max_width(max_width);
-        let out = Notice::new(Tone::Info, body).title(title).layout(NoticeLayout::Card).dismiss().announce(Politeness::Polite).id_salt(hint.salt()).show(ui);
-        dismissed = out.dismissed;
+        ui.set_max_width(available_w);
+        ui.set_max_height(available_h);
+        egui::ScrollArea::vertical().id_salt(("perspective-warp-hint-scroll", key)).max_height(available_h).auto_shrink([true, true]).show(ui, |ui| {
+            let out =
+                Notice::new(Tone::Info, body).title(title).layout(NoticeLayout::Card).dismiss().announce(Politeness::Polite).id_salt(hint.salt()).show(ui);
+            dismissed = out.dismissed;
+        });
     });
     if dismissed {
         if let Some(s) = app.distort.perspective.as_mut() {
@@ -306,7 +317,6 @@ fn show_hint(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
                 HintKind::LayoutReady => s.dismissed_layout_ready = true,
                 HintKind::WarpStart => s.dismissed_warp_start = true,
             }
-            s.announced_hint = None;
         }
         if hint == HintKind::WarpStart {
             crate::dialogs::alerts::remember_skip(app, WARP_HINT_PREF);
@@ -318,7 +328,7 @@ fn show_hint(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
 /// The warped pixels and the planes, in the canvas body at `at`. Each pass applies only the edits its own pointer and
 /// key input produced, so a second pass in one frame applies nothing the first did; Enter commits and Escape with no
 /// drag cancels.
-pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
+pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect, primary: bool) {
     let Some(size) = app.session.active().map(|st| [st.doc.size.width, st.doc.size.height]) else { return };
     sync_mode_status(app);
     let Some(s) = app.distort.perspective.as_ref() else { return };
@@ -338,11 +348,12 @@ pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
         .clip(size)
         .show_at(ui, at);
     let mut warp = PerspectiveWarp::new("Planes", Bind::given(s.warp.planes().to_vec()), s.warp.mode(), s.warp.generation());
-    if s.refocus_warp && !s.warp.planes().is_empty() {
+    if primary && s.refocus_warp && !s.warp.planes().is_empty() {
         warp = warp.request_focus(FocusRequest::Take);
     }
     let output = warp.show_at(ui, at);
-    if !measure::active(ui.ctx())
+    if primary
+        && !measure::active(ui.ctx())
         && let Some(s) = app.distort.perspective.as_mut()
     {
         s.refocus_warp = false;
@@ -357,11 +368,13 @@ pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
         return;
     }
     if output.discard {
-        app.distort.perspective = None;
+        cancel(app);
         return;
     }
     sync_mode_status(app);
-    show_hint(app, ui, at);
+    if primary {
+        show_hint(app, ui, at);
+    }
 }
 
 /// What the options bar shows of the open session: the mode and the plane count. A plane drawn on the canvas changes
@@ -381,7 +394,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if output.apply {
         commit(app);
     } else if output.discard {
-        app.distort.perspective = None;
+        cancel(app);
     } else {
         sync_mode_status(app);
     }

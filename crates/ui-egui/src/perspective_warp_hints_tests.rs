@@ -16,7 +16,7 @@ const LAYOUT_START_TITLE: &str = "Step 1 of 2: Define Planes";
 const LAYOUT_READY_TITLE: &str = "Ready to Warp";
 const WARP_START_TITLE: &str = "Step 2 of 2: Adjust Perspective";
 
-fn harness() -> H {
+fn new_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -27,10 +27,18 @@ fn harness() -> H {
         })
         .unwrap();
     app.sync_views();
+    app
+}
+
+fn harness_with_app(app: Box<PhotocraftApp>) -> H {
     let ctx = app.ctx().clone();
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_context(ctx).with_max_steps(64).build_eframe(move |_cc| app);
     h.run_steps(4);
     h
+}
+
+fn harness() -> H {
+    harness_with_app(new_app())
 }
 
 fn ui_call(h: &mut H, params: Value) {
@@ -109,33 +117,39 @@ fn corner_screen_pos(h: &H, plane: usize, corner: usize) -> Pos2 {
 fn three_step_hints_appear_one_at_a_time_with_accessible_role_name_and_announcements() {
     let mut h = harness();
 
-    // 1. Opening the session in Layout shows Step 1 and announces it once.
-    let said = open_session(&mut h);
-    let shown = hint_nodes(&h);
-    assert_eq!(shown.len(), 1, "exactly one hint on session open: {shown:?}");
-    assert!(shown[0].0.starts_with(LAYOUT_START_TITLE), "step 1 title: {}", shown[0].0);
-    assert_eq!(shown[0].2, egui::accesskit::Live::Polite, "hint is a polite live region");
-    assert!(said.iter().any(|text| text.contains(LAYOUT_START_TITLE)), "step 1 announced: {said:?}");
-    assert!(collect_announcements(&mut h, 3).is_empty(), "step 1 does not re-announce every frame");
-
-    // 2. Once a plane exists in Layout, the hint transitions to Ready to Warp and announces it.
+    // 1. Opening the session in Layout shows Step 1 as a polite live region on the first frame, without a duplicate
+    // explicit frame announcement.
     let _ = take_output(&h.ctx);
     let ctx = h.ctx.clone();
+    crate::distort_ui::menu(h.state_mut(), &ctx, "edit.perspectiveWarp", &json!({})).unwrap().unwrap();
+    h.step();
+    let first_frame_said = take_output(&h.ctx).announcements;
+    assert!(first_frame_said.is_empty(), "Notice live region handles announcement without duplicate explicit announce: {first_frame_said:?}");
+    let shown = hint_nodes(&h);
+    assert_eq!(shown.len(), 1, "exactly one hint on first appearance frame: {shown:?}");
+    assert!(shown[0].0.starts_with(LAYOUT_START_TITLE), "step 1 title: {}", shown[0].0);
+    assert_eq!(shown[0].2, egui::accesskit::Live::Polite, "hint is a polite live region");
+    assert!(collect_announcements(&mut h, 3).is_empty(), "step 1 emits no duplicate explicit announcements");
+
+    // 2. Once a plane exists in Layout, the hint transitions to Ready to Warp as a polite live region.
+    let _ = take_output(&h.ctx);
     crate::distort_ui::menu(h.state_mut(), &ctx, "edit.perspectiveWarp", &json!({"ui": {"planes": one_plane()}})).unwrap().unwrap();
-    let said = collect_announcements(&mut h, 3);
+    h.step();
+    assert!(take_output(&h.ctx).announcements.is_empty(), "ready hint relies on Notice live region only");
     let shown = hint_nodes(&h);
     assert_eq!(shown.len(), 1, "exactly one hint after first plane: {shown:?}");
     assert!(shown[0].0.starts_with(LAYOUT_READY_TITLE), "ready hint title: {}", shown[0].0);
-    assert!(said.iter().any(|text| text.contains(LAYOUT_READY_TITLE)), "ready hint announced: {said:?}");
+    assert_eq!(shown[0].2, egui::accesskit::Live::Polite, "ready hint is a polite live region");
 
-    // 3. First visit to Warp shows Step 2 and announces it.
+    // 3. First visit to Warp shows Step 2 as a polite live region.
     let _ = take_output(&h.ctx);
     crate::distort_ui::menu(h.state_mut(), &ctx, "edit.perspectiveWarp", &json!({"ui": {"mode": "warp"}})).unwrap().unwrap();
-    let said = collect_announcements(&mut h, 3);
+    h.step();
+    assert!(take_output(&h.ctx).announcements.is_empty(), "step 2 hint relies on Notice live region only");
     let shown = hint_nodes(&h);
     assert_eq!(shown.len(), 1, "exactly one hint in Warp: {shown:?}");
     assert!(shown[0].0.starts_with(WARP_START_TITLE), "step 2 title: {}", shown[0].0);
-    assert!(said.iter().any(|text| text.contains(WARP_START_TITLE)), "step 2 announced: {said:?}");
+    assert_eq!(shown[0].2, egui::accesskit::Live::Polite, "step 2 hint is a polite live region");
 }
 
 #[test]
@@ -186,6 +200,11 @@ fn hints_close_by_mouse_and_keyboard_without_ending_session_and_canvas_stays_key
 
 #[test]
 fn warp_hint_stays_dismissed_in_later_sessions_while_layout_hint_returns() {
+    assert!(
+        photocraft_engine::prefs::WARNING_DIALOG_KEYS.contains(&"perspectiveWarp.warpHint"),
+        "warp hint preference key must be registered in WARNING_DIALOG_KEYS"
+    );
+
     let mut h = harness();
     open_session(&mut h);
     ui_call(&mut h, json!({"ui": {"planes": one_plane()}}));
@@ -202,8 +221,10 @@ fn warp_hint_stays_dismissed_in_later_sessions_while_layout_hint_returns() {
     h.event(Event::PointerButton { pos: center, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(3);
     assert!(hint_nodes(&h).is_empty());
+    let saved_dialogs = h.state().session.prefs().dialogs.clone();
+    assert_eq!(saved_dialogs.get("perspectiveWarp.warpHint"), Some(&json!({"skip": true})));
 
-    // End session and start a new one.
+    // End session and start a new one in the same app run.
     ui_call(&mut h, json!({"ui": {"cancel": true}}));
     open_session(&mut h);
 
@@ -216,6 +237,33 @@ fn warp_hint_stays_dismissed_in_later_sessions_while_layout_hint_returns() {
     ui_call(&mut h, json!({"ui": {"planes": one_plane()}}));
     ui_call(&mut h, json!({"ui": {"mode": "warp"}}));
     assert!(hint_nodes(&h).is_empty(), "dismissed warp hint stays away in later sessions");
+
+    // Simulate an app restart: copy preferences into a fresh app and run startup `move_memories`.
+    let mut restarted = new_app();
+    restarted.session.edit_prefs(|p| {
+        p.dialogs = saved_dialogs.clone();
+    });
+    restarted.framework.move_memories(&mut restarted.session);
+    assert_eq!(
+        restarted.session.prefs().dialogs.get("perspectiveWarp.warpHint"),
+        Some(&json!({"skip": true})),
+        "startup move_memories keeps perspectiveWarp.warpHint in Preferences.dialogs"
+    );
+    let mut h_restarted = harness_with_app(restarted);
+    open_session(&mut h_restarted);
+    ui_call(&mut h_restarted, json!({"ui": {"planes": one_plane()}}));
+    ui_call(&mut h_restarted, json!({"ui": {"mode": "warp"}}));
+    assert!(hint_nodes(&h_restarted).is_empty(), "dismissed warp hint survives app restart");
+
+    // Preferences > General > Reset All Warning Dialogs restores the Warp hint.
+    ui_call(&mut h_restarted, json!({"ui": {"cancel": true}}));
+    h_restarted.state_mut().run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    open_session(&mut h_restarted);
+    ui_call(&mut h_restarted, json!({"ui": {"planes": one_plane()}}));
+    ui_call(&mut h_restarted, json!({"ui": {"mode": "warp"}}));
+    let shown = hint_nodes(&h_restarted);
+    assert_eq!(shown.len(), 1, "Reset All Warning Dialogs restores the Warp hint: {shown:?}");
+    assert!(shown[0].0.starts_with(WARP_START_TITLE));
 }
 
 #[test]
@@ -300,21 +348,24 @@ fn status_bar_matches_mode_after_every_switch() {
 }
 
 #[test]
-fn no_hint_remains_after_commit_or_cancel() {
+fn no_hint_or_stale_status_remains_after_commit_cancel_or_discard() {
     let mut h = harness();
     open_session(&mut h);
     assert_eq!(hint_nodes(&h).len(), 1);
+    assert!(!h.state().ui.status.is_empty());
 
-    // Cancel clears the hint.
+    // Cancel via control channel clears both the hint and the status line.
     ui_call(&mut h, json!({"ui": {"cancel": true}}));
     assert!(h.state().distort.perspective.is_none());
     assert!(hint_nodes(&h).is_empty(), "no hint after cancel");
+    assert!(h.state().ui.status.is_empty(), "status cleared after control cancel: {:?}", h.state().ui.status);
 
-    // Commit clears the hint (even with a non-identity warp).
+    // Commit clears both the hint and the Warp status line (even with a non-identity warp).
     open_session(&mut h);
     ui_call(&mut h, json!({"ui": {"planes": one_plane()}}));
     ui_call(&mut h, json!({"ui": {"mode": "warp"}}));
     assert_eq!(hint_nodes(&h).len(), 1);
+    assert!(h.state().ui.status.contains("press Enter to commit"));
     let s = h.state_mut().distort.perspective.as_mut().unwrap();
     let before = s.warp.planes().to_vec();
     let mut after = before.clone();
@@ -324,4 +375,67 @@ fn no_hint_remains_after_commit_or_cancel() {
     ui_call(&mut h, json!({"ui": {"commit": true}}));
     assert!(h.state().distort.perspective.is_none());
     assert!(hint_nodes(&h).is_empty(), "no hint after commit");
+    assert!(h.state().ui.status.is_empty(), "status cleared after commit: {:?}", h.state().ui.status);
+
+    // Discard via options bar Cancel button clears both the hint and the status line.
+    open_session(&mut h);
+    ui_call(&mut h, json!({"ui": {"planes": one_plane()}}));
+    ui_call(&mut h, json!({"ui": {"mode": "warp"}}));
+    assert!(h.state().ui.status.contains("press Enter to commit"));
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel Perspective Warp").click();
+    h.run_steps(3);
+    assert!(h.state().distort.perspective.is_none());
+    assert!(hint_nodes(&h).is_empty(), "no hint after options bar cancel");
+    assert!(h.state().ui.status.is_empty(), "status cleared after options bar cancel: {:?}", h.state().ui.status);
+}
+
+#[test]
+fn multi_view_shows_hint_only_in_primary_canvas() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.tile", json!({})).unwrap();
+    h.run_steps(4);
+
+    open_session(&mut h);
+    let shown = hint_nodes(&h);
+    assert_eq!(shown.len(), 1, "only the primary canvas shows the hint when two views of the document are open: {shown:?}");
+    assert!(dismiss_button_rect(&h).is_some(), "single Dismiss button on primary view");
+}
+
+#[test]
+fn hint_stays_inside_tight_canvas_and_hides_when_canvas_is_too_small() {
+    // 1. Too narrow (100x200) or too short (360x80): hint is suppressed instead of overflowing the canvas.
+    for canvas_rect in [EguiRect::from_min_size(Pos2::new(20.0, 20.0), vec2(100.0, 200.0)), EguiRect::from_min_size(Pos2::new(20.0, 20.0), vec2(360.0, 80.0))] {
+        let mut app = new_app();
+        let ctx = app.ctx().clone();
+        crate::distort_ui::menu(&mut app, &ctx, "edit.perspectiveWarp", &json!({})).unwrap().unwrap();
+        let mut h = Harness::builder().with_size(vec2(500.0, 400.0)).with_context(ctx).build_ui_state(
+            move |ui, app: &mut Box<PhotocraftApp>| {
+                crate::perspective_ui::canvas(app, ui, canvas_rect, true);
+            },
+            app,
+        );
+        h.run_steps(3);
+        assert!(hint_nodes(&h).is_empty(), "hint suppressed on too-small canvas {canvas_rect:?}");
+    }
+
+    // 2. Tight-but-valid canvas (260x160): both the hint card and its Dismiss button remain inside the canvas.
+    let tight = EguiRect::from_min_size(Pos2::new(20.0, 20.0), vec2(260.0, 160.0));
+    let mut app = new_app();
+    let ctx = app.ctx().clone();
+    crate::distort_ui::menu(&mut app, &ctx, "edit.perspectiveWarp", &json!({})).unwrap().unwrap();
+    let mut h = Harness::builder().with_size(vec2(500.0, 400.0)).with_context(ctx).build_ui_state(
+        move |ui, app: &mut Box<PhotocraftApp>| {
+            crate::perspective_ui::canvas(app, ui, tight, true);
+        },
+        app,
+    );
+    h.run_steps(3);
+    let shown = hint_nodes(&h);
+    assert_eq!(shown.len(), 1, "hint shown on tight-but-valid canvas");
+    let card_rect = shown[0].1;
+    let dismiss_rect = dismiss_button_rect(&h).expect("dismiss button on tight canvas");
+    assert!(tight.contains_rect(card_rect), "hint card {card_rect:?} stays inside canvas {tight:?}");
+    assert!(tight.contains_rect(dismiss_rect), "dismiss button {dismiss_rect:?} stays inside canvas {tight:?}");
 }

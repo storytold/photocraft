@@ -1199,7 +1199,7 @@ fn canvas_controls(
     let pointer = ui.input(|i| i.pointer.hover_pos());
     let now = ui.input(|i| i.time);
     let primary = host.is_primary(app);
-    crate::distort_ui::show_in_canvas(app, ui, rect);
+    crate::distort_ui::show_in_canvas(app, ui, rect, primary && app.session.active_index() == Some(host.idx));
     if primary && app.session.active_index() == Some(host.idx) {
         crate::blur_pins::overlay(app, ui, rect);
     }
