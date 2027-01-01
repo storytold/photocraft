@@ -215,3 +215,31 @@ fn master_as_a_background_job_sets_the_previous_table_when_it_lands() {
     assert!(blue_and_green(&t), "{t:?}");
     assert_eq!(s.edit_state.previous_palette.as_ref(), Some(&t));
 }
+
+#[test]
+fn grayscale_documents_count_in_the_same_rgb_as_the_active_one() {
+    // The active Grayscale document's samples are converted to working RGB before its palette is built; another
+    // Grayscale document's are too, so the same image open twice gives the table Local gives from one.
+    let gray = |x: i32, y: i32| {
+        let v = (x * 8 + y) as f32 / 255.0;
+        [v, v, v, 1.0]
+    };
+    for depth in [8, 16] {
+        let mut s = crate::session();
+        // The other document at `depth`; the active one 8-bit (Indexed Color refuses Grayscale 16-bit).
+        new_doc(&mut s, "grayscale", depth, 16, 16, gray);
+        new_doc(&mut s, "grayscale", 8, 16, 16, gray);
+        s.execute(CMD, json!({"palette": "masterAdaptive", "colors": 8, "forced": "none", "dither": "none"})).unwrap();
+        let mut local = crate::session();
+        new_doc(&mut local, "grayscale", 8, 16, 16, gray);
+        local.execute(CMD, json!({"palette": "adaptive", "colors": 8, "forced": "none", "dither": "none"})).unwrap();
+        assert_eq!(table(&s), table(&local), "{depth}-bit");
+    }
+}
+
+#[test]
+fn forced_colours_that_fill_the_table_read_no_other_document() {
+    let mut s = two_docs("rgb", 8, blue_green);
+    s.execute(CMD, json!({"palette": "masterAdaptive", "colors": 2, "forced": "blackWhite"})).unwrap();
+    assert_eq!(table(&s).colors, vec![[0, 0, 0], [255, 255, 255]]);
+}

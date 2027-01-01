@@ -651,6 +651,38 @@ fn palette_source(s: &Session, p: &Value) -> Result<PaletteSource> {
     }
 }
 
+/// For a Grayscale document in the default gray, whose flatten `px` repeats the stored gray sample: converts `px` (and
+/// `color`, a tool swatch resolved in the document's gray) to the working RGB Indexed Color builds its palette in, and
+/// gives that RGB profile's bytes. Any other document is left as it is (`None`).
+fn gray_samples_to_rgb(
+    doc: &Document,
+    px: &mut [[f32; 4]],
+    color: Option<&mut [f32; 3]>,
+    default_gray: bool,
+    options: TransformOptions,
+) -> Result<Option<std::sync::Arc<Vec<u8>>>> {
+    const CMD: &str = "image.mode.indexedColor";
+    if doc.mode != ColorMode::Grayscale || !default_gray {
+        return Ok(None);
+    }
+    let source = crate::color_cmds::document_profile(doc);
+    if !source.same_colors(craft_cms::Builtin::DotGain20Compat.profile()) {
+        return Ok(None);
+    }
+    let destination = crate::color_cmds::working_profile(ColorMode::Rgb);
+    let transform = craft_cms::cached(&source, &destination, options).map_err(|e| bad(CMD, e.to_string()))?;
+    let mut rgb = [0.0; 16];
+    if let Some(color) = color {
+        transform.eval(&color[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
+        color.copy_from_slice(&rgb[..3]);
+    }
+    for pixel in px {
+        transform.eval(&pixel[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
+        pixel[..3].copy_from_slice(&rgb[..3]);
+    }
+    Ok(Some(destination.to_bytes()))
+}
+
 /// Blends every pixel under full alpha over `matte`: a clear one too when `transparency` is off.
 fn blend_matte(px: &mut [[f32; 4]], matte: [f32; 3], transparency: bool) {
     for pixel in px {
@@ -715,25 +747,12 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
         // The composite repeats the stored gray sample. Convert it to the RGB space
         // used by Indexed Color before building the palette or blending a matte.
-        if doc.mode == ColorMode::Grayscale && default_gray {
-            let source = crate::color_cmds::document_profile(doc);
-            if source.same_colors(craft_cms::Builtin::DotGain20Compat.profile()) {
-                let destination = crate::color_cmds::working_profile(ColorMode::Rgb);
-                let transform = craft_cms::cached(&source, &destination, options).map_err(|e| bad(CMD, e.to_string()))?;
-                let mut rgb = [0.0; 16];
-                // Tool swatches were resolved in the document's gray profile.
-                if tool_matte && let Some(color) = matte.as_mut() {
-                    transform.eval(&color[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
-                    color.copy_from_slice(&rgb[..3]);
-                }
-                for pixel in &mut px {
-                    transform.eval(&pixel[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
-                    pixel[..3].copy_from_slice(&rgb[..3]);
-                }
-                if doc.icc_profile.is_some() {
-                    doc.icc_profile = Some(destination.to_bytes());
-                }
-            }
+        // Tool swatches were resolved in the document's gray profile.
+        let tool_color = if tool_matte { matte.as_mut() } else { None };
+        if let Some(destination) = gray_samples_to_rgb(doc, &mut px, tool_color, default_gray, options)?
+            && doc.icc_profile.is_some()
+        {
+            doc.icc_profile = Some(destination);
         }
         if let Some(matte) = matte {
             blend_matte(&mut px, matte, transparency);
@@ -755,14 +774,20 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
                 (table, None, indices, None)
             }
             PaletteSource::Built(kind) | PaletteSource::Master(kind) => {
-                let mut pal = if others.is_empty() {
+                // Forced colours that fill the table leave no room for any image's colours: no document is read.
+                let mut pal = if others.is_empty() || !quantize::palette_reads_histogram(kind, room, forced) {
                     quantize::build_palette(&px, kind, room, forced)
                 } else {
                     // Every pixel of every open document counts once. Each other document is flattened, counted and
                     // dropped before the next, so no more than one other flatten is held beside this one.
                     let mut hist = quantize::histogram(&px);
                     for other in &others {
+                        // Its flatten and sorted colour keys, beside this document's flatten and the colours so far.
+                        let held = (px.len() as u64).saturating_mul(16).saturating_add((hist.len() as u64).saturating_mul(8));
+                        crate::allocation::check_dense_with(other.bounds(), 16 + 4, held, "Indexed Color")?;
                         let mut theirs = composite(other, !transparency && matte.is_none(), CMD)?;
+                        // A default-gray document's samples are converted as this one's are (the matte was already).
+                        gray_samples_to_rgb(other, &mut theirs, None, default_gray, options)?;
                         if let Some(matte) = matte {
                             blend_matte(&mut theirs, matte, transparency);
                         }
