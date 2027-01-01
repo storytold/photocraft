@@ -195,7 +195,7 @@ fn quarter_turns_are_exact_and_come_back() {
     }
 }
 
-/// Four right turns of a layer with one odd side bring it back to its place, and none moves it more than a pixel away.
+/// Four right turns of a layer with one odd side bring it back to its place, and none moves its centre more than half a pixel away.
 #[test]
 fn repeated_quarter_turns_do_not_creep() {
     let mut h = harness();
@@ -205,11 +205,14 @@ fn repeated_quarter_turns_do_not_creep() {
     app.run("select.deselect", json!({})).unwrap();
     h.run_steps(3);
     let start = bounds(&h);
+    // Twice the centre, so that half a pixel is a whole number: it may move by one, and must not drift further.
+    let doubled = |b: [i32; 4]| [b[0] + b[2], b[1] + b[3]];
+    let centre = doubled(start);
     for angle in ["90", "-90"] {
         for _ in 0..4 {
             enter(&mut h, angle, Key::Tab);
-            let now = bounds(&h);
-            assert!((now[0] - start[0]).abs() <= 75 && (now[1] - start[1]).abs() <= 75, "{angle}: {now:?}");
+            let now = doubled(bounds(&h));
+            assert!((now[0] - centre[0]).abs() <= 1 && (now[1] - centre[1]).abs() <= 1, "{angle}: {now:?} against {centre:?}");
         }
         assert_eq!(bounds(&h), start, "four turns by {angle}");
     }
