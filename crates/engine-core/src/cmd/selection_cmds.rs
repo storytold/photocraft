@@ -1184,7 +1184,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.modify.feather",
             "Feather…",
             ["Select", "Modify"],
-            r##"{"radius":0.1..1000=1,"applyAtCanvasBounds":bool=false}"##,
+            r##"{"radius":0.1..1000=1,"applyAtCanvasBounds":bool=false} (the result has noPixelsAbove50Percent: true when the feathered selection is not empty but has no pixel more than half selected; the selection and the history step stay, and nothing opens)"##,
             has_selection,
             |s, p| modify(s, p, "feather")
         ),
@@ -1198,7 +1198,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.lasso",
             "Lasso",
             [],
-            r##"{"points":[[x,y],…],"mode":"replace|add|subtract|intersect"="replace","antiAlias":bool=true,"feather":px=0,"polygonal":bool=false,"clipToCanvas":bool=false (true drops the part past the canvas edge, as the Lasso tool does; with a feather it is always dropped),"historyName"?:text (1..64 characters with a visible one, no control, line-break or hidden format characters, invisible padding at the ends (spaces, joiners, fillers, blank Braille and other default-ignorable blanks, and selectors cut off by them) trimmed; the History step name when a tool other than the Lasso draws it, e.g. "Patch Tool"; default "Lasso")}"##,
+            r##"{"points":[[x,y],…],"mode":"replace|add|subtract|intersect"="replace","antiAlias":bool=true,"feather":px=0,"polygonal":bool=false,"clipToCanvas":bool=false (true drops the part past the canvas edge, as the Lasso tool does; with a feather it is always dropped),"historyName"?:text (1..64 characters with a visible one, no control, line-break or hidden format characters, invisible padding at the ends (spaces, joiners, fillers, blank Braille and other default-ignorable blanks, and selectors cut off by them) trimmed; the History step name when a tool other than the Lasso draws it, e.g. "Patch Tool"; default "Lasso")} (the result has noPixelsAbove50Percent: true when the selection is not empty but has no pixel more than half selected)"##,
             has_doc,
             lasso
         ),
