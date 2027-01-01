@@ -49,7 +49,7 @@ fn returning_to_a_cached_layer_picks_up_the_transform_disclosure() {
         |ui, app: &mut Box<PhotocraftApp>| {
             let state = app.session.active().unwrap();
             let layer = state.doc.layer(state.active_layer.unwrap()).unwrap().clone();
-            ui.push_id(layer.id.0, |ui| super::transform_section(app, ui, &layer, [0., 0., 20., 20.], false));
+            ui.push_id(layer.id.0, |ui| super::transform_section(app, ui, &layer, [0., 0., 20., 20.], false, false));
         },
         app,
     );

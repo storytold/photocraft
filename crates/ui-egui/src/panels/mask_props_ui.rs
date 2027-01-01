@@ -38,6 +38,9 @@ struct MaskSection {
     refine: Refine,
     /// Whether Density and Feather carry a tooltip; a shape layer's path keeps none (#31398).
     tooltips: bool,
+    /// Whether a live shape's Lock All greys Density and Feather: on the shape's own page, not while Path Selection
+    /// shows selected path components instead (#31449).
+    shape_lock_greys: bool,
 }
 
 /// Which Refine row a mask section draws (#20900).
@@ -54,7 +57,14 @@ enum Refine {
 /// properties ride on the mask and are applied by the compositor.
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(mask) = &layer.mask else { return };
-    let section = MaskSection { key: "pixel-mask", title: tl!("Layer Mask"), command: "layer.layerMask.edit", refine: Refine::Live, tooltips: true };
+    let section = MaskSection {
+        key: "pixel-mask",
+        title: tl!("Layer Mask"),
+        command: "layer.layerMask.edit",
+        refine: Refine::Live,
+        tooltips: true,
+        shape_lock_greys: false,
+    };
     mask_section(app, ui, layer, &section, mask.density, mask.feather);
 }
 
@@ -62,18 +72,33 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
 /// as in the pixel-mask section, but its controls are greyed: none of them acts on a vector mask.
 pub fn vector_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(vm) = &layer.vector_mask else { return };
-    let section = MaskSection { key: "vector-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed, tooltips: true };
+    let section = MaskSection {
+        key: "vector-mask",
+        title: tl!("Vector Mask"),
+        command: "layer.vectorMask.edit",
+        refine: Refine::Greyed,
+        tooltips: true,
+        shape_lock_greys: false,
+    };
     mask_section(app, ui, layer, &section, vm.density, vm.feather);
 }
 
 /// A shape layer's path is its vector mask (Photoshop's Properties › Masks): its Density and
-/// Feather soften the fill through `layer.vectorMask.edit`, the shape staying editable.
-pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
+/// Feather soften the fill through `layer.vectorMask.edit`, the shape staying editable. `components`: Path Selection's
+/// selected path components are shown in place of the layer's Transform, and a Lock All leaves these rows usable.
+pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool) {
     let LayerContent::Shape(sh) = &layer.content else { return };
     if layer.vector_mask.is_some() {
         return;
     }
-    let section = MaskSection { key: "shape-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed, tooltips: false };
+    let section = MaskSection {
+        key: "shape-mask",
+        title: tl!("Vector Mask"),
+        command: "layer.vectorMask.edit",
+        refine: Refine::Greyed,
+        tooltips: false,
+        shape_lock_greys: !components,
+    };
     mask_section(app, ui, layer, &section, sh.density, sh.feather);
 }
 
@@ -95,70 +120,85 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
     let Some(document) = app.session.active().map(|s| s.doc.id.0) else { return };
     let layer_id = layer.id.0;
     let mut edits: Vec<Value> = Vec::new();
+    // A live shape under Lock All greys its path's Density and Feather, as the reference does (#31449).
+    // The section's header stays usable, as Transform's does: only the rows are greyed.
+    let shape_locked = section.shape_lock_greys && layer.locks.all && crate::layer_props_ui::live_shape(layer);
     let mut alerts: Vec<(RangeAlert, bool)> = Vec::new();
     with_env(
         ui,
-        |set| set.id_salt = Some(egui::Id::unique((document, layer.id, section.key))),
+        |set| {
+            set.id_salt = Some(egui::Id::unique((document, layer.id, section.key)));
+        },
         |ui| {
             Section::new(section.title).show(ui, |ui, _| {
-                // Feather's track is curved like Photoshop's, so a few px can be dragged to (#6545).
-                let rows = [
-                    (
-                        "density",
-                        tl!("Density"),
-                        tl!("Set the density of the mask"),
-                        f64::from(density) * 100.0,
-                        100.0,
-                        100.0,
-                        UnitKind::Percent,
-                        SliderScale::Linear,
-                    ),
-                    (
-                        "feather",
-                        tl!("Feather"),
-                        tl!("Set the feather of the mask"),
-                        f64::from(feather),
-                        1000.0,
-                        0.0,
-                        UnitKind::Pixels,
-                        feather_scale(section.key),
-                    ),
-                ];
-                for (field, label, tip, value, max, reset, unit, scale) in rows {
-                    let mut slider = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).invalid_entries();
-                    if section.tooltips {
-                        slider = slider.controls_tooltip(tip);
-                    }
-                    let out = slider.show(ui);
-                    // A typed value past the range was clamped to its closest end and still lands below; text that is no
-                    // number is cancelled, and the cancel's edit below writes the value from before typing back. Each says so
-                    // once (#31690).
-                    if let Some(alert) = out.out_of_range.clone() {
-                        alerts.push((alert, false));
-                    }
-                    if let Some(alert) = out.invalid_entry.clone() {
-                        alerts.push((alert, true));
-                    }
-                    for event in &out.events {
-                        // A cancel lands on the value from before the drag, written into the same undo step.
-                        let Some(value) = event.landed() else { continue };
-                        // The pixel mask's command refuses a stale dialog by its document; the
-                        // vector mask's takes no `document`.
-                        let mut params = json!({"layer": layer_id});
-                        if section.command != "layer.vectorMask.edit" {
-                            params["document"] = json!(document);
+                with_env(
+                    ui,
+                    |set| {
+                        if shape_locked {
+                            set.enabled = Some(false);
                         }
-                        if let Some(gesture) = event.id() {
-                            params["coalesce"] = json!(format!("{}:{document}:{layer_id}:{field}:{}", section.key, gesture.0));
+                    },
+                    |ui| {
+                        // Feather's track is curved like Photoshop's, so a few px can be dragged to (#6545).
+                        let rows = [
+                            (
+                                "density",
+                                tl!("Density"),
+                                tl!("Set the density of the mask"),
+                                f64::from(density) * 100.0,
+                                100.0,
+                                100.0,
+                                UnitKind::Percent,
+                                SliderScale::Linear,
+                            ),
+                            (
+                                "feather",
+                                tl!("Feather"),
+                                tl!("Set the feather of the mask"),
+                                f64::from(feather),
+                                1000.0,
+                                0.0,
+                                UnitKind::Pixels,
+                                feather_scale(section.key),
+                            ),
+                        ];
+                        for (field, label, tip, value, max, reset, unit, scale) in rows {
+                            let mut slider = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).invalid_entries();
+                            if section.tooltips {
+                                slider = slider.controls_tooltip(tip);
+                            }
+                            let out = slider.show(ui);
+                            // A typed value past the range was clamped to its closest end and still lands below; text that is no
+                            // number is cancelled, and the cancel's edit below writes the value from before typing back. Each says so
+                            // once (#31690).
+                            if let Some(alert) = out.out_of_range.clone() {
+                                alerts.push((alert, false));
+                            }
+                            if let Some(alert) = out.invalid_entry.clone() {
+                                alerts.push((alert, true));
+                            }
+                            for event in &out.events {
+                                // A cancel lands on the value from before the drag, written into the same undo step.
+                                let Some(value) = event.landed() else { continue };
+                                // The pixel mask's command refuses a stale dialog by its document; the
+                                // vector mask's takes no `document`.
+                                let mut params = json!({"layer": layer_id});
+                                if section.command != "layer.vectorMask.edit" {
+                                    params["document"] = json!(document);
+                                }
+                                if let Some(gesture) = event.id() {
+                                    params["coalesce"] = json!(format!("{}:{document}:{layer_id}:{field}:{}", section.key, gesture.0));
+                                }
+                                params[field] = json!(value);
+                                edits.push(params);
+                            }
                         }
-                        params[field] = json!(value);
-                        edits.push(params);
-                    }
-                }
-                match section.refine {
-                    Refine::Live => refine_row(ui, false),
-                    Refine::Greyed => refine_row(ui, true),
-                }
+                        match section.refine {
+                            Refine::Live => refine_row(ui, false),
+                            Refine::Greyed => refine_row(ui, true),
+                        }
+                    },
+                );
             });
         },
     );
