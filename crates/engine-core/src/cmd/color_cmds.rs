@@ -64,6 +64,41 @@ pub struct ProofSetup {
     /// What is simulated: the profile itself, one or more of its plates, an RGB display or a
     /// colour vision deficiency (see `proof_sim`).
     pub kind: crate::proof_sim::ProofKind,
+    /// Fixed RGB preset chosen from the `View › Proof Setup` menu (`internetStandardRgb` or
+    /// `monitorRgb`); `None` for Working CMYK, Custom…, and simulation kinds.
+    pub preset: Option<crate::proof_sim::ProofPreset>,
+}
+
+impl ProofSetup {
+    /// Menu item id for the default proof setup (Working CMYK).
+    pub const DEFAULT_MENU_ITEM: &'static str = "view.proofSetup.workingCmyk";
+
+    /// The `View › Proof Setup` menu item id that matches this setup.
+    pub fn menu_item(&self) -> &'static str {
+        use crate::proof_sim::{ProofKind, ProofPreset};
+        match self.kind {
+            ProofKind::Plate(0) => "view.proofSetup.workingCyanPlate",
+            ProofKind::Plate(1) => "view.proofSetup.workingMagentaPlate",
+            ProofKind::Plate(2) => "view.proofSetup.workingYellowPlate",
+            ProofKind::Plate(_) => "view.proofSetup.workingBlackPlate",
+            ProofKind::CmyPlate => "view.proofSetup.workingCmyPlate",
+            ProofKind::LegacyMacintoshRgb => "view.proofSetup.legacyMacintoshRgb",
+            ProofKind::Protanopia => "view.proofSetup.colorBlindnessProtanopia",
+            ProofKind::Deuteranopia => "view.proofSetup.colorBlindnessDeuteranopia",
+            ProofKind::Profile => {
+                if self.intent != Intent::RelativeColorimetric || !self.bpc || self.simulate_paper {
+                    return "view.proofSetup.custom";
+                }
+                match self.preset {
+                    Some(ProofPreset::InternetStandardRgb) if self.name == "srgb" => "view.proofSetup.internetStandardRgb",
+                    Some(ProofPreset::MonitorRgb) if self.name == "srgb" => "view.proofSetup.monitorRgb",
+                    // `proof_setup` resolves `working` and `default` in CMYK mode, so they name the working CMYK too.
+                    None if matches!(self.name.as_str(), "working-cmyk" | "workingCmyk" | "working" | "default") => Self::DEFAULT_MENU_ITEM,
+                    _ => "view.proofSetup.custom",
+                }
+            }
+        }
+    }
 }
 
 impl Default for ProofSetup {
@@ -78,6 +113,7 @@ impl Default for ProofSetup {
             bpc: true,
             simulate_paper: false,
             kind: crate::proof_sim::ProofKind::Profile,
+            preset: None,
         }
     }
 }
@@ -2884,7 +2920,9 @@ fn proof_profile(s: &Session, spec: &str, doc: &Document) -> Result<Arc<Profile>
 fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, doc) = (st.doc.id, st.doc.clone());
-    let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
+    let raw = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk");
+    let preset = crate::proof_sim::ProofPreset::from_id(raw);
+    let name = if preset.is_some() { "srgb" } else { raw }.to_string();
     // The setup's own profile stays when it names a file that is gone, so OK in the dialog keeps
     // it as it is (#27936); another profile that cannot be read is refused.
     let profile = match proof_profile(s, &name, &doc) {
@@ -2906,6 +2944,7 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
         bpc: bool_param(p, "bpc", true),
         simulate_paper: bool_param(p, "simulatePaper", false),
         kind: crate::proof_sim::ProofKind::Profile,
+        preset,
     };
     let pv = s.color_mut().proof_mut_replacing(id);
     pv.setup = setup.clone();

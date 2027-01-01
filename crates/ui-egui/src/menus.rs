@@ -589,4 +589,7 @@ mod file_menu_close_save_block_tests;
 mod new_video_layer_panel_tests;
 
 #[cfg(test)]
+mod proof_setup_checks_tests;
+
+#[cfg(test)]
 pub(crate) mod restore_all_frames_confirm_tests;
