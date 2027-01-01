@@ -218,6 +218,37 @@ fn add_beside_and_duplicate_in_same_doc_use_the_same_step_rule() {
 }
 
 #[test]
+fn duplicating_left_keeps_pixels_the_canvas_shift_brings_back_in_range() {
+    // A board child with a pixel 48 px above the coordinate limit. The copy goes 900 px left, which
+    // alone would cut the pixel; the fit's shift of +1600 first puts it in range, as before #30863.
+    let mut s = doc_session(800, 600);
+    let id = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 800, 600]})).unwrap()["layer"].as_u64().unwrap());
+    let low = i32::MIN + 48;
+    let child = s
+        .edit("add far pixel", |doc, _| {
+            let fmt = doc.pixel_format();
+            let mut l = Layer::raster("Far", fmt);
+            l.surface_mut().unwrap().fill_rect(Rect::new(low, 10, low + 1, 11), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+            let cid = l.id;
+            doc.layer_mut(id).unwrap().children_mut().unwrap().push(l);
+            Ok(cid)
+        })
+        .unwrap();
+    let r = s.execute("layer.artboard.addBeside", json!({"layer": id.0, "side": "left", "duplicate": true})).unwrap();
+    let copy = LayerId(r["layer"].as_u64().unwrap());
+    assert_eq!(size(&s), (2400, 600));
+    assert_eq!(board_rect(&s, copy), Rect::new(700, 0, 1500, 600));
+    assert_eq!(board_rect(&s, id), Rect::new(1600, 0, 2400, 600));
+    // The original's pixel moved with the document; the copy's is 900 px left of it.
+    assert_eq!(raster_bounds(&s, child), Rect::new(low + 1600, 10, low + 1601, 11));
+    let copied = {
+        let doc = &s.active().unwrap().doc;
+        doc.layer(copy).unwrap().children().unwrap().iter().find(|c| c.name.starts_with("Far")).unwrap().surface().unwrap().content_bounds()
+    };
+    assert_eq!(copied, Rect::new(low + 700, 10, low + 701, 11));
+}
+
+#[test]
 fn growth_past_max_canvas_keeps_exact_fallback() {
     // 299,500 x 100 = 29,950,000 px > 1,048,576 -> S=1024.
     // Stepping by 1024 would reach 300,524 > MAX_DIMENSION (300,000), so fallback grows exactly to 299,600.

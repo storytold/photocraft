@@ -1059,19 +1059,36 @@ fn add_beside(s: &mut Session, p: &Value) -> Result<Value> {
     let add_copy = crate::commands::layer_panel_option(s, "addCopyToCopiedLayersAndGroups", true);
     let (nid, rect, shift) = s.edit(label, |doc, active| {
         let nid = if duplicate {
-            let copy = crate::commands::layer_copy(doc, id, add_copy)?;
-            let nid = doc.insert_above(Some(id), copy);
-            let snapshot = doc.clone();
-            let l = doc.layer_mut(nid).ok_or(EngineError::NoLayer(nid))?;
-            crate::commands::translate_layer(&snapshot, l, dx, dy);
-            crate::vector_cmds::translate_vectors(&snapshot, l, f64::from(dx), f64::from(dy));
-            nid
+            let mut copy = crate::commands::layer_copy(doc, id, add_copy)?;
+            // Only the copy's board is at its place for now: the canvas fit below sees where it goes,
+            // and shifts the copy's contents with the rest of the document before they move, so a
+            // left or top copy near the coordinate limit keeps the pixels a shift would bring back in range.
+            if let LayerContent::Group(g) = &mut copy.content
+                && let Some(a) = &mut g.artboard
+            {
+                a.rect = rect;
+            }
+            doc.insert_above(Some(id), copy)
         } else {
             let mut g = Layer::group(next_artboard_name(doc), vec![]);
             set_artboard(&mut g, Artboard { rect, background: src.background, preset: src.preset.clone() });
             doc.insert_above(Some(id), g)
         };
         let shift = fit_canvas_by_steps(doc);
+        if duplicate {
+            // The copy's contents still sit where the original's do (shifted with it); move them now,
+            // with the board back where the original is, so the board ends on its place.
+            let from = doc.layer(id).and_then(Layer::artboard).map(|a| a.rect).ok_or(EngineError::NoLayer(id))?;
+            let snapshot = doc.clone();
+            let l = doc.layer_mut(nid).ok_or(EngineError::NoLayer(nid))?;
+            if let LayerContent::Group(g) = &mut l.content
+                && let Some(a) = &mut g.artboard
+            {
+                a.rect = from;
+            }
+            crate::commands::translate_layer(&snapshot, l, dx, dy);
+            crate::vector_cmds::translate_vectors(&snapshot, l, f64::from(dx), f64::from(dy));
+        }
         let rect = doc.layer(nid).and_then(Layer::artboard).map_or(rect, |a| a.rect);
         *active = Some(nid);
         Ok((nid, rect, shift))
