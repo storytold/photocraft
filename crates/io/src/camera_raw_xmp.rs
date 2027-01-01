@@ -337,7 +337,39 @@ fn apply_filter_setting(report: &mut LoadReport, name: &str, val: &Value) -> boo
             }
             true
         }
+        _ => filter_scalar_out_of_range(report, name, val),
+    }
+}
+
+/// A slider whose recorded number lies outside its range: the sidecar loader clamps it, but the
+/// filter would then play a different look than the file records, so it is named and not applied
+/// (exactly at a limit is in range). A value that is not a number is named by [`apply_text`].
+fn filter_scalar_out_of_range(report: &mut LoadReport, name: &str, val: &Value) -> bool {
+    let Some((_, _, lo, hi)) = SCALARS.iter().find(|(n, ..)| *n == name) else {
+        return false;
+    };
+    match val {
+        Value::Text(t) if number(t).is_some_and(|v| !(*lo..=*hi).contains(&v)) => {
+            report.ignored.push(name.to_string());
+            true
+        }
         _ => false,
+    }
+}
+
+/// The three parametric curve splits are one setting and must be strictly increasing, as the
+/// recorded-step adapter and the PSD exporter require. When the loaded splits are not, the split
+/// keys the file holds are named.
+fn check_filter_splits(report: &mut LoadReport, settings: &Settings, params: &CameraRaw) {
+    const SPLITS: [&str; 3] = ["ParametricShadowSplit", "ParametricMidtoneSplit", "ParametricHighlightSplit"];
+    let [a, b, c] = params.curve_splits;
+    if a < b && b < c {
+        return;
+    }
+    for name in SPLITS {
+        if settings.entries.iter().any(|(n, _)| n == name) && !report.ignored.iter().any(|i| i == name) {
+            report.ignored.push(name.to_string());
+        }
     }
 }
 
@@ -361,8 +393,9 @@ pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> 
 
 /// [`load`] for a RAW Develop Filter step: validates well-formed XML (no DOCTYPE), requires at
 /// least one `crs:` entry, skips raw-file crop fields, and reports unverified `ProcessVersion`,
-/// active unsupported `WhiteBalance`, non-default `CameraProfile`, and active non-default
-/// `GrainSeed` values.
+/// active unsupported `WhiteBalance`, non-default `CameraProfile`, active non-default
+/// `GrainSeed`, sliders outside their range (which [`load`] clamps) and curve splits that are
+/// not strictly increasing.
 pub fn load_filter(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> {
     load_inner(params, bytes, false)
 }
@@ -416,6 +449,7 @@ fn load_inner(params: &mut CameraRaw, bytes: &[u8], include_crop: bool) -> Resul
     drop_idle_parts(&mut report, &settings, &next);
     if !include_crop {
         drop_idle_filter_parts(&mut report, &settings, &next);
+        check_filter_splits(&mut report, &settings, &next);
     }
     report.marks = Marks { rating: settings.rating.and_then(|r| u8::try_from(r).ok()).unwrap_or(0), label: settings.label.clone() };
     if include_crop {
@@ -847,6 +881,43 @@ mod tests {
         let sidecar =
             report(r#"crs:ProcessVersion="6.7" crs:WhiteBalance="Auto" crs:CameraProfile="Adobe Monochrome" crs:GrainAmount="15" crs:GrainSeed="2834497962""#);
         assert!(sidecar.ignored.is_empty(), "{:?}", sidecar.ignored);
+    }
+
+    #[test]
+    fn load_filter_names_out_of_range_sliders_and_unordered_splits_while_sidecar_load_clamps() {
+        let filter_report = |attrs: &str| load_filter(&mut CameraRaw::default(), with(attrs).as_bytes()).unwrap();
+        // Exactly at a limit, and the default splits, are in range.
+        for ok in [
+            r#"crs:Exposure2012="+5.00" crs:Contrast2012="-100""#,
+            r#"crs:SplitToningShadowHue="360" crs:SharpenRadius="0.5""#,
+            r#"crs:ParametricShadowSplit="10" crs:ParametricMidtoneSplit="50" crs:ParametricHighlightSplit="90""#,
+            r#"crs:ParametricShadowSplit="25""#,
+        ] {
+            let r = filter_report(ok);
+            assert!(r.ignored.is_empty(), "{ok}: {:?}", r.ignored);
+        }
+        for (attrs, expected) in [
+            (r#"crs:Exposure2012="99""#, vec!["Exposure2012"]),
+            (r#"crs:Exposure2012="+6.00" crs:Contrast2012="5""#, vec!["Exposure2012"]),
+            (r#"crs:Contrast2012="-100.5""#, vec!["Contrast2012"]),
+            (r#"crs:SharpenRadius="0.4""#, vec!["SharpenRadius"]),
+            (r#"crs:SplitToningShadowHue="361""#, vec!["SplitToningShadowHue"]),
+            (r#"crs:ParametricShadowSplit="101""#, vec!["ParametricShadowSplit"]),
+            (
+                r#"crs:ParametricShadowSplit="80" crs:ParametricMidtoneSplit="50" crs:ParametricHighlightSplit="20""#,
+                vec!["ParametricShadowSplit", "ParametricMidtoneSplit", "ParametricHighlightSplit"],
+            ),
+            (r#"crs:ParametricShadowSplit="80""#, vec!["ParametricShadowSplit"]),
+            (r#"crs:ParametricMidtoneSplit="50" crs:ParametricHighlightSplit="50""#, vec!["ParametricMidtoneSplit", "ParametricHighlightSplit"]),
+        ] {
+            let r = filter_report(attrs);
+            assert_eq!(r.ignored, expected, "{attrs}: {r:?}");
+        }
+        // The sidecar loader keeps clamping and accepting unordered splits.
+        let mut p = CameraRaw::default();
+        let r = load(&mut p, with(r#"crs:Exposure2012="99" crs:ParametricShadowSplit="80" crs:ParametricMidtoneSplit="50""#).as_bytes()).unwrap();
+        assert!(r.ignored.is_empty(), "{:?}", r.ignored);
+        assert_eq!(p.exposure, 5.0);
     }
 }
 

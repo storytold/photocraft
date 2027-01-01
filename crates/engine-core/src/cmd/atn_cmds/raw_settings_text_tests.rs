@@ -259,6 +259,12 @@ fn xmpp_processing_modes_camera_profile_and_grain_seed_are_checked_in_filter_mod
         (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:CameraProfile="Adobe Monochrome""#), "CameraProfile"),
         (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:CameraProfile="Adobe Vivid""#), "CameraProfile"),
         (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:CameraProfile="""#), "CameraProfile"),
+        (&xmp_attrs(r#"crs:Exposure2012="99""#), "Exposure2012"),
+        (&xmp_attrs(r#"crs:Exposure2012="+6.00" crs:Contrast2012="10""#), "Exposure2012"),
+        (
+            &xmp_attrs(r#"crs:Exposure2012="+1.00" crs:ParametricShadowSplit="80" crs:ParametricMidtoneSplit="50" crs:ParametricHighlightSplit="20""#),
+            "ParametricShadowSplit",
+        ),
         (&xmp_attrs(r#"crs:GrainAmount="25" crs:GrainSeed="2834497962""#), "GrainSeed"),
         (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:GrainAmount="0" crs:GrainSeed="abc""#), "GrainSeed"),
     ];
@@ -280,6 +286,7 @@ fn xmpp_processing_modes_camera_profile_and_grain_seed_are_checked_in_filter_mod
         &xmp_attrs(r#"crs:ProcessVersion="15.4" crs:WhiteBalance="Custom" crs:CameraProfile="Embedded" crs:Exposure2012="+1.00""#),
         &xmp_attrs(r#"crs:Exposure2012="+1.00" crs:GrainAmount="0" crs:GrainSeed="2834497962""#),
         &xmp_attrs(r#"crs:Exposure2012="+1.00" crs:GrainAmount="25" crs:GrainSeed="0""#),
+        &xmp_attrs(r#"crs:Exposure2012="+5.00" crs:ParametricShadowSplit="10" crs:ParametricMidtoneSplit="50" crs:ParametricHighlightSplit="90""#),
     ];
     for xmp in allowed_cases {
         let mut s = test_session();
