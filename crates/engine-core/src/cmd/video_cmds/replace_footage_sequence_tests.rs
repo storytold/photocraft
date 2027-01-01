@@ -515,6 +515,55 @@ fn reload_frame_on_shortened_animated_gif_errors_instead_of_loading_sibling() {
 }
 
 #[test]
+fn reload_frame_errors_instead_of_taking_frames_of_the_first_file_when_it_becomes_an_animation() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [dir.path().join("anim_001.gif"), dir.path().join("anim_002.gif"), dir.path().join("anim_003.gif")];
+    for (p, c) in files.iter().zip([[255, 0, 0], [0, 255, 0], [0, 0, 255]]) {
+        write_gif(p, 8, 8, &[(c, 4)]);
+    }
+    let (mut s, id) = video_layer_session(8, 8);
+    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &files[0]})).unwrap()["frames"], 3);
+
+    // The picked file becomes a 3-frame animation: frame 2 never takes one of its frames.
+    write_gif(&files[0], 8, 8, &[([1, 2, 3], 4), ([4, 5, 6], 4), ([7, 8, 9], 4)]);
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    let err = s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap_err().to_string();
+    assert!(err.contains("numbered series changed"), "{err}");
+    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert_eq!(pixel_u8(&video.frames[1], 0, 0), [0, 255, 0]);
+    assert_eq!(pixel_u8(&video.original_frames.as_ref().unwrap()[1], 0, 0), [0, 255, 0]);
+
+    // The first frame still comes from the recorded first file.
+    s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert_eq!(video.frames.len(), 3);
+    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [1, 2, 3]);
+}
+
+#[test]
+fn replace_footage_does_not_open_siblings_outside_a_valid_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let seq1 = dir.path().join("seq_001.gif");
+    let seq3 = dir.path().join("seq_003.gif");
+    write_gif(&seq1, 8, 8, &[([80, 0, 0], 4)]);
+    write_gif(&seq3, 8, 8, &[([160, 0, 0], 4)]);
+    // A byte limit below the size of a GIF makes reading a sibling in full fail, as a read error
+    // would; the picked file itself is never probed.
+    let max_bytes = 40;
+    assert!(std::fs::metadata(&seq3).unwrap().len() > max_bytes);
+
+    // The gap makes the pick a single file, so the sibling beyond it is never read.
+    let files = series_files(&seq1, "seq_", "gif", "001", 10, max_bytes).unwrap();
+    assert_eq!(files, vec![seq1.clone()]);
+
+    // In a valid run its read error stays visible.
+    write_gif(&dir.path().join("seq_002.gif"), 8, 8, &[([120, 0, 0], 4)]);
+    let err = series_files(&seq1, "seq_", "gif", "001", 10, max_bytes).unwrap_err().to_string();
+    assert!(err.contains("read"), "{err}");
+}
+
+#[test]
 fn reload_frame_errors_instead_of_loading_another_file_when_the_series_changes() {
     let dir = tempfile::tempdir().unwrap();
     let files = [dir.path().join("anim_001.gif"), dir.path().join("anim_002.gif"), dir.path().join("anim_003.gif")];

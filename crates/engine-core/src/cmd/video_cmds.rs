@@ -854,20 +854,25 @@ fn series_files(path: &std::path::Path, prefix: &str, ext: &str, picked_digits: 
         if !digits_match_series(picked_digits, cand_digits) {
             continue;
         }
-        let is_picked = candidate.file_name() == path.file_name();
-        if !is_picked && is_multi_frame_file(&candidate, max_bytes)? {
-            return Ok(single());
-        }
         if members.len() >= max_frames {
             return Err(EngineError::Other(format!("the footage has more than {max_frames} frames")));
         }
         members.insert(number, candidate);
     }
-    let starts_at_path = members.first_key_value().is_some_and(|(number, first)| *number == picked_number && first.file_name() == path.file_name());
-    let numbers: Vec<u128> = members.keys().copied().collect();
-    let contiguous = numbers.windows(2).all(|pair| pair[0].checked_add(1) == Some(pair[1]));
+    // The picked file is the member with its number: duplicate numbers are already refused, so the
+    // number names it whatever the spelling of its file name (a case-insensitive filesystem lists
+    // `seq_001.png` for a pick of `seq_001.PNG`).
+    let starts_at_path = members.first_key_value().is_some_and(|(number, _)| *number == picked_number);
+    let contiguous = members.keys().zip(members.keys().skip(1)).all(|(a, b)| a.checked_add(1) == Some(*b));
     if members.len() < 2 || !starts_at_path || !contiguous {
         return Ok(single());
+    }
+    // Only a run that could be a series has its siblings opened, so an unreadable file outside the
+    // run is never probed, while a read error inside the run stays visible.
+    for (number, member) in &members {
+        if *number != picked_number && is_multi_frame_file(member, max_bytes)? {
+            return Ok(single());
+        }
     }
     Ok(members.into_values().collect())
 }
@@ -1160,12 +1165,21 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     };
     // The footage path is stored in the document.
     let file = crate::doc_path::resolve(&path).map_err(|why| crate::doc_path::refusal("the footage", &path, why))?;
-    let Footage { mut frames, warnings, .. } = load_frames_with(&file.to_string_lossy(), fmt, &footage_import_options(s), series_mode)?;
+    let Footage { mut frames, warnings, series, .. } = load_frames_with(&file.to_string_lossy(), fmt, &footage_import_options(s), series_mode)?;
     let mut out = edit_frame(s, "Reload Frame", move |v, at| {
         if at >= frames.len() {
             return Err(EngineError::BadParams {
                 cmd: "layer.videoLayers.reloadFrame".into(),
                 msg: format!("the footage now has {} frames, so it has no frame {} to reload", frames.len(), at + 1),
+            });
+        }
+        // A numbered series that no longer loads as one frame per file (the picked file became an
+        // animation or a multi-page TIFF, or the run broke) holds only the picked file's frames:
+        // they are the recorded content of the first frame alone, never of a later one.
+        if series_mode == SeriesMode::NumberedSeries && !series && at > 0 {
+            return Err(EngineError::BadParams {
+                cmd: "layer.videoLayers.reloadFrame".into(),
+                msg: format!("the numbered series changed on disk and no longer has one file for frame {}", at + 1),
             });
         }
         // A layer saved before footage frames were stored has no footage stack, and what it shows
