@@ -174,6 +174,21 @@ fn a_typed_value_equal_to_the_shown_one_brings_an_older_scale_into_the_range() {
     }
 }
 
+/// With the link on and a ratio that the range keeps, such as 1:8, the 400 typed over the shown H of an older slot brings
+/// it into the range with W as it was: the typed H is not lost to the link.
+#[test]
+fn a_typed_value_equal_to_the_shown_one_keeps_the_other_field_of_a_linked_slot() {
+    for (name, kept) in [("H", [100.0, 400.0]), ("W", [100.0, 400.0])] {
+        let mut h = panel(true);
+        h.state_mut().session.presets_mut().clone.slots[0].scale = [100.0, 800.0];
+        h.run_steps(4);
+        assert_eq!((shown(&h, "W"), shown(&h, "H")), ("100.0".into(), "400.0".into()));
+        type_in(&mut h, name, if name == "H" { "400" } else { "100" });
+        assert_eq!(stored(&h), kept, "the shown value typed in {name}");
+        assert!(h.state().session.presets().clone.active().linked, "the link that can be kept stays on");
+    }
+}
+
 /// The link of such a ratio can be turned on, whether the slot was stored with it on (and it shows off) or off: the values
 /// come into the range with it.
 #[test]
