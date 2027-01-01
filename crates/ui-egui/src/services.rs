@@ -786,6 +786,10 @@ pub struct Services {
     pub shader_compiler: Option<String>,
     /// Photoshop's live keyboard shortcut set, imported once at first launch (`kys_import`).
     pub photoshop_shortcuts: Option<PhotoshopShortcutsFn>,
+    /// Generative Fill's link to the Craft suite's shared AI layer (desktop; see
+    /// `photocraft_engine::genai`). Installed on the session at startup; `None` (the web build,
+    /// tests) keeps Generative Fill unavailable and nothing is ever sent.
+    pub genai: Option<photocraft_engine::genai::SharedAi>,
     /// Whether Ctrl+Alt was held as the window was created, which opens Scratch Disk Preferences (#25984); `None`
     /// where the held keys can't be read.
     pub scratch_disk_keys_held: Option<bool>,

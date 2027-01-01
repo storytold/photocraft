@@ -1006,6 +1006,19 @@ fn migrate_presets_is_allowed_only_without_parameters() {
 }
 
 #[test]
+fn generative_fill_commands_fail_closed_for_automation() {
+    let fill = authorize_desktop_engine_command("edit.generativeFill", &serde_json::json!({"prompt": "x"})).unwrap_err().to_string();
+    assert!(fill.contains("AI service"), "{fill}");
+    for id in ["edit.generativeFill", "layer.generative.more", "layer.generative.retry", "layer.generative.agree"] {
+        assert!(authorize_engine_step(id, &serde_json::json!({"fill": 1, "term": "until_revoked"})).is_err(), "{id}");
+    }
+    // Looking at fills, flipping variations and discarding send nothing.
+    for id in ["layer.generative.fills", "layer.generative.selectVariation", "layer.generative.discard"] {
+        assert!(authorize_engine_step(id, &serde_json::json!({})).is_ok(), "{id}");
+    }
+}
+
+#[test]
 fn desktop_mode_changes_are_refused_only_where_they_could_read_a_profile_file() {
     let desktop = |id: &str, params: serde_json::Value| authorize_desktop_engine_command(id, &params);
     // No profile involved.
@@ -2080,6 +2093,16 @@ fn absolute_paths_are_checked_against_the_authority_s_own_root() {
     assert!(workspace.read(&target.to_string_lossy()).is_err(), "not under the read root");
     let none = AuthorizedWorkspace::default();
     assert!(none.read(&target.to_string_lossy()).is_err());
+}
+
+#[test]
+fn save_fill_diagnostics_is_the_persons_alone() {
+    // It writes the pictures a fill sent and got back to disk: automation can't copy pixels out.
+    for params in [serde_json::json!({}), serde_json::json!({"folder": "/tmp", "layer": 3})] {
+        let e = authorize_desktop_engine_command("layer.generative.saveDiagnostics", &params).unwrap_err().to_string();
+        assert!(e.contains("diagnostics"), "{e}");
+        assert!(authorize_engine_step("layer.generative.saveDiagnostics", &params).is_err());
+    }
 }
 
 #[test]

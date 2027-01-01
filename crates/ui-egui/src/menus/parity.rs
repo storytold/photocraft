@@ -35,7 +35,6 @@ pub const HEADLESS: &[(&str, &str, &str, &str)] = &[
     ("type.languageOptions.rightToLeftCharacterDirection", "no", "engine-gap", "no character direction setting yet; the row is greyed (#12039)"),
     ("edit.transform.toggleWarpGuides", "no", "window", "switches the guide lines the open Warp grid draws"),
     ("plugin.manage", "no", "window", "lists the installed plug-ins in a window; plugin.list and plugin.remove do the same without it"),
-    ("edit.generativeFill", "no", "engine-gap", "no AI Fill command yet; the rows are greyed (#41)"),
 ];
 
 /// Why a non-engine id needs a desktop window, when the desktop serves it as a panel, a workspace

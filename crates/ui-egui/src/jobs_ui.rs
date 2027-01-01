@@ -1157,7 +1157,8 @@ pub fn job_in_view(app: &PhotocraftApp) -> Option<JobInfo> {
     if let Some(j) = app.jobs.focus.and_then(|j| app.session.job(j)) {
         return Some(j);
     }
-    app.session.active_job().or_else(|| app.session.jobs().pop())
+    // Generative Fills show their own progress (`genai_ui::status_fills`); Esc doesn't stop them.
+    app.session.active_job().or_else(|| app.session.jobs().into_iter().rfind(|j| !crate::genai_ui::is_generative(&j.command)))
 }
 
 /// Cancel job `id` (the status bar's ×, the dialog's Cancel, Esc, closing an opening tab).
@@ -1331,6 +1332,23 @@ fn job_warnings(app: &mut PhotocraftApp, command: &str, result: &Value) {
     }
 }
 
+/// Answers the control requests waiting on this job; a cancelled batch reports the files it finished.
+#[cfg(not(target_arch = "wasm32"))]
+fn reply_waiting(app: &mut PhotocraftApp, e: &JobEvent, cancelled_batch: bool) {
+    use craft::automation::control::result_reply;
+    use photocraft_engine::error::AutomationErrorCode;
+    let mut reply = match &e.outcome {
+        JobOutcome::Done(v) if cancelled_batch => json!({"ok": false, "error": "cancelled", "errorCode": AutomationErrorCode::Cancelled, "result": v}),
+        JobOutcome::Done(v) => result_reply(Ok(v.clone())),
+        JobOutcome::Failed(err) => json!({"ok": false, "error": err, "errorCode": AutomationErrorCode::InternalError}),
+        JobOutcome::Cancelled => json!({"ok": false, "error": "cancelled", "errorCode": AutomationErrorCode::Cancelled}),
+    };
+    if let Some(error) = &e.error {
+        error.insert_automation_fields(&mut reply);
+    }
+    app.reply_job(e.id, &reply);
+}
+
 /// Handles one finished job: optional completion beep, waiting control replies, and the
 /// command-specific open, save, transform and recovery paths.
 fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
@@ -1349,22 +1367,8 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     let skip = app.jobs.skip_when_done.iter().position(|(id, _)| *id == e.id).map(|index| app.jobs.skip_when_done.remove(index).1);
     let skip = skip.filter(|_| matches!(e.outcome, JobOutcome::Done(_)));
     beep_when_done(app, &e, cancelled_batch);
-    // Control requests waiting on this job; a cancelled batch reports the files it finished.
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        use craft::automation::control::result_reply;
-        use photocraft_engine::error::AutomationErrorCode;
-        let mut reply = match &e.outcome {
-            JobOutcome::Done(v) if cancelled_batch => json!({"ok": false, "error": "cancelled", "errorCode": AutomationErrorCode::Cancelled, "result": v}),
-            JobOutcome::Done(v) => result_reply(Ok(v.clone())),
-            JobOutcome::Failed(err) => json!({"ok": false, "error": err, "errorCode": AutomationErrorCode::InternalError}),
-            JobOutcome::Cancelled => json!({"ok": false, "error": "cancelled", "errorCode": AutomationErrorCode::Cancelled}),
-        };
-        if let Some(error) = &e.error {
-            error.insert_automation_fields(&mut reply);
-        }
-        app.reply_job(e.id, &reply);
-    }
+    reply_waiting(app, &e, cancelled_batch);
     if let JobOutcome::Done(reply) = &e.outcome
         && e.document == app.session.active().map(|st| st.doc.id)
     {
@@ -1380,6 +1384,9 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     crate::paste_vector_ui::on_job_event(app, ctx, &e);
     crate::filter_dialog::on_diffuse_job_event(app, &e);
     crate::liquify_ui::on_job_event(app, &e);
+    if crate::genai_ui::on_job_event(app, ctx, &e) {
+        return;
+    }
     healing_ended(app, &e);
     if ended_elsewhere(app, &e) {
         return;

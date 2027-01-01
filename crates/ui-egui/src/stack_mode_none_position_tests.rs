@@ -47,8 +47,8 @@ fn none_is_a_catalog_row_seen_by_parity() {
         assert_eq!((got.1, got.2, got.3), (*label, None, *id));
     }
     let report = crate::menus::parity::compute();
-    // The adjustment kinds of #17622 have their commands now; AI Fill waits for its command (#41), three Dynamic
-    // Text layouts for the text engine (#6653), and eight Language Options entries for their settings (#12039, #31473, #6685).
+    // The adjustment kinds of #17622 and AI Fill (#41) have their commands now; three Dynamic Text layouts wait for
+    // the text engine (#6653), and eight Language Options entries for their settings (#12039, #31473, #6685).
     // Rasterize › Generative, Dynamic and 3D wait until their behaviour is specified (#30599).
     assert!(crate::menus::is_live("layer.newAdjustmentLayer.grain"));
     assert!(crate::menus::is_live("layer.newAdjustmentLayer.clarityDehaze"));
@@ -56,7 +56,6 @@ fn none_is_a_catalog_row_seen_by_parity() {
     assert_eq!(
         missing,
         [
-            "AI Fill… (`edit.generativeFill`)",
             "Rasterize › Generative (`layer.rasterize.generative`)",
             "Rasterize › Dynamic (`layer.rasterize.dynamic`)",
             "Rasterize › 3D (`layer.rasterize.threeD`)",

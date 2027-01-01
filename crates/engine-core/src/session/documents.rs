@@ -627,6 +627,7 @@ impl Session {
         self.open_serials.remove(&d.doc.id);
         self.documents_generation = self.documents_generation.wrapping_add(1);
         self.open_document_order.retain(|&id| id != d.doc.id);
+        crate::genai_cmds::forget_gone(self);
         self.used_order.retain(|&id| id != d.doc.id);
         let neighbour = self.neighbour_close_documents.contains(&d.doc.id);
         let stop_gap = neighbour && self.active == Some(index);

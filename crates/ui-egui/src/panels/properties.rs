@@ -445,6 +445,8 @@ fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
 /// of selected path components is already shown, in place of the layer's. `several`: [`several_layers_box`].
 /// `invert_page`: where the header's tabs keep an Invert layer's page.
 fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>, invert_page: egui::Id) {
+    // A generative layer's variations, above its own sections.
+    crate::genai_ui::variations_section(app, ui);
     if let LayerContent::Adjustment(adj) = &layer.content {
         if matches!(adj, photocraft_doc::Adjustment::Invert) {
             invert_properties(app, ui, layer, adj, invert_page);

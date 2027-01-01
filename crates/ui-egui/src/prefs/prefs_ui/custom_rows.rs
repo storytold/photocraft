@@ -339,6 +339,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
                 Notice::new(Tone::Bad, Label::from(why.clone())).layout(NoticeLayout::Inline).show(ui);
             }
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
+            generative_fill_rows(ui, draft);
         }
         false
     }
@@ -504,6 +505,22 @@ fn rich_tooltips_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     if !quiet && on != saved {
         draft.set(RICH_TOOLTIPS, &on);
     }
+}
+
+/// Integrations › Generative AI: the opt-in for the options bar's Generative Fill… button
+/// (`genai_ui::options_bar_button`). The models and connections are set up in Edit › Generative
+/// Fill's Set Up Generative AI…, since they are the Craft suite's, not PhotoCraft's preferences.
+#[cfg(not(target_arch = "wasm32"))]
+fn generative_fill_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    const KEY: &str = "integrations.alwaysShowGenerativeFillButton";
+    let mut on: bool = draft.get(KEY).unwrap_or(false);
+    ui.add_space(8.0);
+    GroupBox::new(tl!("Generative AI"), None).show(ui, |ui, _| {
+        if Checkbox::new(Bind::bound(&mut on)).label(tl!("Always show the Generative Fill… button in the options bar")).show(ui).events.committed().is_some()
+        {
+            draft.set(KEY, &on);
+        }
+    });
 }
 
 pub(super) fn reset_warning_dialogs_id() -> egui::Id {

@@ -296,6 +296,9 @@ fn a_generative_layer_follows_its_box_with_a_selection() {
             .unwrap();
         app.run("select.rect", json!({"x": 120, "y": 370, "width": 50, "height": 50})).unwrap();
     });
+    // its variations stand above Transform, so the fields need a taller window to be in view
+    h.set_size(vec2(1400.0, 1300.0));
+    h.run_steps(5);
     assert_eq!(values(&h), [100.0, 100.0, 100.0, 350.0]);
     open(&mut h);
     edit(&mut h, |b| *b = b.scaled_about_pivot(2.0, 2.0));
