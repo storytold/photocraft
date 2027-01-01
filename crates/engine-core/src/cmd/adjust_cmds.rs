@@ -1421,12 +1421,16 @@ pub(crate) fn adjust_as_filter(
     } else if kind == "equalize" {
         // A smart object's placed surface is in the document's pixel format, so its depth is the document's.
         let depth = surf.format().sample;
-        process_surface(&mut out, None, &mut |px, area| {
-            let width = area.width() as usize;
-            let cover =
-                (0..px.len()).map(|i| histogram_mask.map_or(1.0, |m| m.value(area.x0 + (i % width) as i32, area.y0 + (i / width) as i32))).collect::<Vec<_>>();
-            crate::extra_cmds::equalize_pixels(px, &cover, depth);
-        })?;
+        let cover = |area: Rect| -> Vec<f32> {
+            (area.y0..area.y1).flat_map(|y| (area.x0..area.x1).map(move |x| histogram_mask.map_or(1.0, |m| m.value(x, y)))).collect()
+        };
+        let area = out.content_bounds();
+        if crate::extra_cmds::equalized_stored_channels(&out.format()).is_some() {
+            crate::allocation::check_dense(area, (out.format().channels() as u64).saturating_mul(8).saturating_add(4), "this adjustment")?;
+            crate::extra_cmds::equalize_stored(&mut out, area, &cover(area), None);
+        } else {
+            process_surface_in(&mut out, area, None, &mut |px, area| crate::extra_cmds::equalize_pixels(px, &cover(area), depth))?;
+        }
     } else if kind == "shadowsHighlights" {
         let sh = shadows_highlights_params(p);
         process_surface(&mut out, None, &mut |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))?;
