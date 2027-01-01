@@ -498,8 +498,8 @@ fn report_delete(app: &mut PhotocraftApp, result: Result<(), photocraft_engine::
 
 impl DeletePaths {
     fn delete(self, app: &mut PhotocraftApp) -> Result<(), photocraft_engine::EngineError> {
-        if let Some(reason) = self.refusal(app) {
-            return Err(photocraft_engine::EngineError::Other(reason));
+        if let Some(error) = self.refusal(app) {
+            return Err(error);
         }
         let mut deleted = false;
         let result = self.commands.into_iter().try_for_each(|(cmd, params)| {
@@ -519,18 +519,20 @@ impl DeletePaths {
         })
     }
 
-    fn refusal(&self, app: &PhotocraftApp) -> Option<String> {
-        let changed = || tl!("The document changed before the path could be deleted.").to_string();
+    /// Why the deletion cannot run now. A background job is `Disabled`, as the engine reports it for a direct command.
+    fn refusal(&self, app: &PhotocraftApp) -> Option<photocraft_engine::EngineError> {
+        use photocraft_engine::EngineError;
+        let changed = || EngineError::Other(tl!("The document changed before the path could be deleted.").to_string());
         let Some(st) = self.current(app) else { return Some(changed()) };
         for (cmd, params) in &self.commands {
             if let Some(reason) = app.session.job_conflict_reason(cmd) {
-                return Some(reason);
+                return Some(EngineError::Disabled((*cmd).to_string(), reason));
             }
             if *cmd == "layer.vectorMask.delete" {
                 let layer = params["layer"].as_u64().and_then(|id| st.doc.layer(LayerId(id))).filter(|layer| layer.vector_mask.is_some());
                 let Some(layer) = layer else { return Some(changed()) };
                 if layer.locks.all {
-                    return Some(format!("layer \"{}\" is locked", layer.name));
+                    return Some(EngineError::Other(format!("layer \"{}\" is locked", layer.name)));
                 }
             }
         }
@@ -542,8 +544,8 @@ impl DeletePaths {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn authorize_delete(app: &PhotocraftApp, id: craft::ui::dialog::DialogId) -> Result<(), photocraft_engine::EngineError> {
     let Some(asked) = alerts::prompt_tag::<DeletePaths>(app).filter(|_| alerts::prompt_tagged::<DeletePaths>(app) == Some(id)) else { return Ok(()) };
-    if let Some(reason) = asked.refusal(app) {
-        return Err(photocraft_engine::EngineError::Other(reason));
+    if let Some(error) = asked.refusal(app) {
+        return Err(error);
     }
     if let Some(authorize) = &app.services.automation_command {
         for (command, params) in &asked.commands {
