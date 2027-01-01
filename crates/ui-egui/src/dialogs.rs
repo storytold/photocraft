@@ -655,15 +655,7 @@ pub(crate) mod params {
             } else if let Some(alert) = range.take() {
                 range = cell_size_alert(app, ctx, id, key.as_deref(), alert);
             }
-            // Defringe has only Width. The form has already clamped it, so no alert needs dismissing (#30574).
-            if let Some(alert) = range.filter(|_| key.as_deref() != Some("layer.matting.defringe")) {
-                let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
-                if key.as_deref() == Some("filter.stylize.tiles") {
-                    tiles_range_alert(app, ctx, id, alert);
-                } else {
-                    let _ = alerts::show(app, alert);
-                }
-            }
+            show_range_alert(app, ctx, id, key.as_deref(), range);
             if let Some(request) = colour {
                 color_picker_ui::open_for_request(app, id, request);
             }
@@ -700,6 +692,18 @@ pub(crate) mod params {
             if key.as_deref() == Some(image_processor_ui::COMMAND) {
                 image_processor_ui::take_settings_action(app, ctx, id);
             }
+        }
+    }
+
+    /// Shows the range alert the dialog raised, Tiles through its themed prompt.
+    fn show_range_alert(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, key: Option<&str>, range: Option<craft::ui::dialog::Alert<'static>>) {
+        // Defringe has only Width. The form has already clamped it, so no alert needs dismissing (#30574).
+        let Some(alert) = range.filter(|_| key != Some("layer.matting.defringe")) else { return };
+        let alert = filter_dialog::reworded_range_alert(ctx, key.unwrap_or_default(), alert);
+        if key == Some("filter.stylize.tiles") {
+            tiles_range_alert(app, ctx, id, alert);
+        } else {
+            let _ = alerts::show(app, alert);
         }
     }
 
