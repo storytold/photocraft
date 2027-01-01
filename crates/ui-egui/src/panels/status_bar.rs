@@ -250,10 +250,13 @@ fn readout_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, readout: &Readout, sc
         let group = Bar::new("", BarKind::Status).trailing(&mut widest).measure_in(ui, Proposal::Ideal, |_, _| {}).x;
         let ideal = Bar::new("", BarKind::Status).trailing(&mut widest).measure_in(ui, Proposal::Ideal, &mut body).x;
         let most = (room.width() - 8.0 * step).max(group);
-        let width = if group + step > room.width() { room.width() } else { ideal.max(22.0 * step).min(most) };
+        // Where the group and one bar do not fit side by side, the status part takes the whole room and the canvas
+        // keeps its own scroll bars (an exact end: no sliver of room is left over by float rounding).
+        let whole = group + step > room.width();
+        let width = if whole { room.width() } else { ideal.max(22.0 * step).min(most) };
         let mut controls = *room;
         controls.set_width(width);
-        room.min.x = controls.right();
+        room.min.x = if whole { room.max.x } else { controls.right() };
         bar.trailing(trailing).show_at(ui, controls, body);
     } else {
         bar.trailing(trailing).show(ui, body);
