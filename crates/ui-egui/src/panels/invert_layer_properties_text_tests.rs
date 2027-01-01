@@ -60,3 +60,104 @@ fn the_mask_tab_shows_the_vector_editor_for_vector_only_invert() {
     assert!(h.query_all_by_label("Density").next().is_some(), "Invert vector-only Mask tab shows vector controls");
     assert!(h.query_all_by_label("Feather").next().is_some(), "Invert vector-only Mask tab retains feather control");
 }
+
+/// The Adjustment or Mask tab of the Invert Properties.
+fn invert_tab<'a>(h: &'a egui_kittest::Harness<'_, Box<crate::PhotocraftApp>>, name: &str) -> egui_kittest::Node<'a> {
+    h.query_all_by_role(egui::accesskit::Role::Tab)
+        .find(|tab| tab.accesskit_node().label().as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("the {name} tab of the Invert Properties"))
+}
+
+/// The bounds of the title's painted text in the header's title `row`: the row's node spans the whole row, so only
+/// the painted glyphs say where the title ends.
+fn painted_title(h: &egui_kittest::Harness<'_, Box<crate::PhotocraftApp>>, title: &str, row: egui::Rect) -> Option<egui::Rect> {
+    fn walk(shape: &egui::Shape, title: &str, row: egui::Rect, out: &mut Option<egui::Rect>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                // The title may be cut with an ellipsis on a narrow row.
+                let shown = text.galley.text().trim_end_matches('…');
+                let bounds = text.visual_bounding_rect();
+                if !shown.is_empty() && title.starts_with(shown) && row.contains(bounds.center()) {
+                    *out = Some(out.map_or(bounds, |seen| seen.union(bounds)));
+                }
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, title, row, out)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| walk(&clipped.shape, title, row, out)),
+            _ => {}
+        }
+    }
+    let mut out = None;
+    h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, title, row, &mut out));
+    out
+}
+
+/// #25754: the two tabs stand in the header row beside the title, as icons, over the note and the bottom buttons.
+#[test]
+fn the_invert_tabs_are_icon_tabs_in_the_header_row_beside_the_title() {
+    let h = app_harness("invert", "rgb", 8);
+    // The header's title row, named by its title: the title's text starts it.
+    let title = label_rect(&h, "Invert").expect("the header's title row");
+    let text = painted_title(&h, "Invert", title).expect("the title's painted text");
+    let note = label_rect(&h, "No options for Invert").expect("the note");
+    let (adjustment, mask) = (invert_tab(&h, "Adjustment").rect(), invert_tab(&h, "Mask").rect());
+    for (name, tab) in [("Adjustment", adjustment), ("Mask", mask)] {
+        assert!(tab.top() < title.bottom() && title.top() < tab.bottom(), "the {name} tab {tab:?} stands in the title's row {title:?}");
+        assert!((tab.center().y - title.center().y).abs() <= 0.5, "the {name} tab {tab:?} is centred in the title's row {title:?}");
+        assert!(title.left() < tab.left() && tab.right() <= title.right(), "the {name} tab {tab:?} stands in the title row {title:?}, after its start");
+        assert!(text.right() <= tab.left(), "the {name} tab {tab:?} stands after the title's text {text:?}, not over it");
+        assert!(tab.bottom() <= note.top(), "the {name} tab {tab:?} stands over the body's note {note:?}");
+        // An icon tab is a face, not a label's width: no wider than twice its height.
+        assert!(tab.width() <= tab.height() * 2.0, "the {name} tab {tab:?} is an icon's face");
+    }
+    assert!(adjustment.right() <= mask.left() + 0.5, "Adjustment {adjustment:?} comes before Mask {mask:?}");
+    assert!(invert_tab(&h, "Adjustment").accesskit_node().is_selected() == Some(true), "the adjustment tab is selected after creation");
+    assert!(invert_tab(&h, "Mask").accesskit_node().is_selected() != Some(true), "the mask tab is not");
+    for action in ["Clip to layer below", "View previous state", "Reset to defaults", "Layer visibility", "Delete layer"] {
+        let button = h.query_all_by_label(action).next().unwrap_or_else(|| panic!("the bottom button {action}")).rect();
+        assert!(button.top() >= note.bottom(), "{action} {button:?} stays under the note {note:?}");
+    }
+}
+
+/// #25754: the header's tabs take keyboard focus, and the keyboard changes the page from there.
+#[test]
+fn the_invert_header_tabs_take_keyboard_focus_and_change_the_page() {
+    let mut h = app_harness("invert", "rgb", 8);
+    invert_tab(&h, "Adjustment").focus();
+    h.run_steps(2);
+    assert!(invert_tab(&h, "Adjustment").accesskit_node().is_focused(), "the adjustment tab holds the keyboard focus");
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    assert!(invert_tab(&h, "Mask").accesskit_node().is_focused(), "the arrow key moves the focus to the mask tab");
+    // The strip's arrows move the keyboard alone; Enter shows the tab the keyboard is on.
+    assert!(invert_tab(&h, "Adjustment").accesskit_node().is_selected() == Some(true), "the arrow key leaves Adjustment selected");
+    assert!(h.query_all_by_label("No options for Invert").next().is_some(), "the Adjustment page still shows after the arrow key");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(invert_tab(&h, "Mask").accesskit_node().is_focused(), "the mask tab keeps the keyboard focus");
+    assert!(invert_tab(&h, "Mask").accesskit_node().is_selected() == Some(true), "the mask tab is selected from the keyboard");
+    assert!(h.query_all_by_label("Density").next().is_some(), "the Mask page shows");
+    assert_eq!(h.query_all_by_label("No options for Invert").count(), 0, "the note belongs to the Adjustment page");
+}
+
+/// #25754: the page belongs to the inspector's target, as the body's state does. The same layer shown under another
+/// target opens on Adjustment, as it did while the tabs stood in the body.
+#[test]
+fn the_invert_page_starts_on_adjustment_under_another_inspector_target() {
+    let mut h = app_harness("invert", "rgb", 8);
+    let id = layer(&h).0;
+    // A new Invert layer made with a vector mask: the mask is targeted and Properties stays on the layer's settings.
+    h.state_mut().run("layer.vectorMask.revealAll", json!({"layer": id.0})).unwrap();
+    h.state_mut().ui.properties_layer = Some(id.0);
+    h.state_mut().ui.vector_mask_target = true;
+    h.run_steps(2);
+    invert_tab(&h, "Mask").click();
+    h.run_steps(2);
+    assert!(invert_tab(&h, "Mask").accesskit_node().is_selected() == Some(true), "the mask tab is picked");
+    // The layer itself targeted, no mask of it: another target of the same layer.
+    h.state_mut().run("channel.target.composite", json!({})).unwrap();
+    h.state_mut().ui.mask_target = false;
+    h.state_mut().ui.vector_mask_target = false;
+    h.run_steps(2);
+    assert!(invert_tab(&h, "Adjustment").accesskit_node().is_selected() == Some(true), "another target opens on Adjustment");
+    assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "and shows the Adjustment page");
+}

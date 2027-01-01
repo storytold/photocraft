@@ -14,7 +14,7 @@ use crate::{EngineError, Result, Session};
 /// The paste commands' `"target"` param (for `concat!` into their params docs).
 macro_rules! paste_target {
     () => {
-        r#""target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (not pixels: the luminosity pasted into that mask or channel)"#
+        r#""target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (not pixels: the luminosity pasted into that mask or channel; Paste and Paste in Place add layers copied whole as layers unless the mask is shown or named here)"#
     };
 }
 pub(crate) use paste_target;
@@ -156,6 +156,11 @@ fn multi_copy_ids(d: &crate::DocState) -> Vec<LayerId> {
         return Vec::new();
     }
     crate::layer_multi_cmds::top_level(&d.doc, selected)
+}
+
+/// Whether Copy takes layers whole, one ([`takes_whole`]) or several ([`multi_copy_ids`]), not selected pixels.
+pub(crate) fn copies_whole_layers(d: &crate::DocState) -> bool {
+    !multi_copy_ids(d).is_empty() || d.active_layer.is_some_and(|id| takes_whole(d, id))
 }
 
 /// Every selected layer, whole ([`multi_copy_ids`]), in a scratch document: Paste recreates them
@@ -1016,7 +1021,21 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
     if pasted.len() > 1 {
         crate::layer_multi_cmds::reselect(s, pasted.into_iter().map(|(id, _)| id).collect(), Some(id));
     }
+    leave_mask_target(s);
     Ok(json!({"layer": id.0, "offset": [dx, dy]}))
+}
+
+/// Pasted layers take the edit target off a mask: it belonged to the layer that was active before. A pasted layer
+/// with a mask of its own would keep the Channels panel on it, and the next edit would write into that mask (#22344).
+fn leave_mask_target(s: &mut Session) {
+    use crate::channel_cmds::ChannelTarget;
+    if !s.active().is_some_and(|d| matches!(d.channel_view.target, ChannelTarget::LayerMask | ChannelTarget::VectorMask)) {
+        return;
+    }
+    if let Some(d) = s.active_mut() {
+        d.channel_view.target = ChannelTarget::Composite;
+    }
+    s.sync_tools_mask_target();
 }
 
 /// [`paste_offset`] for a paste into a channel, a mask or the Quick Mask of `doc`: the painted
@@ -1355,26 +1374,28 @@ fn new_from_clipboard(s: &mut Session) -> Result<Value> {
     Ok(json!({"document": i, "width": w, "height": h}))
 }
 
-/// `pixels` asks a copy with a selection to lift the selected pixels from a shape layer too.
+/// `pixels` asks for the active layer's selected pixels, as used by Free Transform on a copy.
 fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id = active_id(s)?;
     let has_sel = d.doc.selection.is_some();
-    let several = !cut && crate::layer_multi_cmds::multi(s, &Value::Null);
+    let several = !cut && d.selected_layers().len() > 1;
+    let group = d.doc.layer(id).is_some_and(|l| l.is_group() && l.artboard().is_none() && l.frame.is_none());
     let label = if cut {
         "Layer Via Cut"
-    } else if several || d.doc.layer(id).is_some_and(|l| l.is_group() && l.artboard().is_none() && l.frame.is_none()) {
+    } else if several || group {
         "Duplicate Layer"
     } else {
         "Layer Via Copy"
     };
-    if !has_sel && several {
-        // No selection, several layers selected: copy every one of them (Photoshop, #2777).
+    // Keep the previous pixel path for mixed group selections, frames and artboards (#30549).
+    let same_kind = |&key| d.doc.layer(key).is_some_and(|l| l.is_group() == group && l.artboard().is_none() && l.frame.is_none());
+    if several && (!has_sel || (!pixels && d.selected_layers().iter().all(same_kind))) {
         return crate::layer_multi_cmds::duplicate_selected(s, true, label);
     }
     // One shape layer with a selection: the whole shape is copied, still editable, and the selection stays.
     let whole_shape = has_sel && !cut && !several && !pixels && d.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
-    if !cut && (!has_sel || whole_shape) {
+    if !cut && (!has_sel || whole_shape || (group && !several && !pixels)) {
         let label = if whole_shape { "Shape Layer Via Copy" } else { label };
         let nid = s.edit(label, |doc, active| {
             let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
@@ -2431,7 +2452,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Copy",
             &["Edit"],
             Some("Cmd+C"),
-            r##"{"target":"mask|filterMask"|{"color":i}|{"colors":[i,…]}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask, colour or alpha channel copies that channel as grayscale; a colour set copies its selected components)"##,
+            r##"{"target":"mask|filterMask"|{"color":i}|{"colors":[i,…]}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask, colour or alpha channel copies that channel as grayscale, but without a selection a layer mask that is targeted and not shown copies the whole layer; a colour set copies its selected components)"##,
             can_copy,
             |s, p| {
                 if crate::commands::is_mask_target(p) {
@@ -2666,3 +2687,7 @@ mod layer_via_appearance_tests;
 #[cfg(test)]
 #[path = "layer_via_cut_multi_tests.rs"]
 mod layer_via_cut_multi_tests;
+
+#[cfg(test)]
+#[path = "layer_via_copy_multi_selection_tests.rs"]
+mod layer_via_copy_multi_selection_tests;

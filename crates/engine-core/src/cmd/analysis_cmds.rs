@@ -1682,9 +1682,13 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
     // The new rows are the appended suffix: a fragmented selection makes many rows, and
     // matching each against the whole log by id was quadratic.
     let first_new = s.analysis.log.len();
+    if first_new == 0 {
+        s.analysis.last_number = 0;
+    }
     for m in rows {
         s.analysis.next_row += 1;
-        s.analysis.log.push(LogRow { id: s.analysis.next_row, values: m });
+        s.analysis.last_number += 1;
+        s.analysis.log.push(LogRow { id: s.analysis.next_row, number: s.analysis.last_number, values: m });
     }
     let new = &s.analysis.log[first_new..];
     Ok(json!({"source": source, "rows": new}))
