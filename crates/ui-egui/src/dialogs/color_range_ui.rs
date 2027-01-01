@@ -209,7 +209,8 @@ fn query_key(app: &PhotocraftApp, params: &Value) -> u64 {
     proof.is_some().hash(&mut key);
     if let Some(proof) = proof {
         let setup = &proof.setup;
-        (setup.profile.content_hash(), setup.preserve_numbers, setup.intent, setup.bpc, setup.simulate_paper, setup.kind).hash(&mut key);
+        let preserve = app.session.active().is_some_and(|st| photocraft_engine::color_cmds::preserve_active(&st.doc, setup));
+        (setup.profile.content_hash(), preserve, setup.intent, setup.bpc, setup.simulate_paper, setup.kind).hash(&mut key);
         (proof.enabled, proof.gamut_warning, proof.gamut_threshold.to_bits()).hash(&mut key);
     }
     // Both fast paths judge colour in the space the session shows the document in (#14224): the

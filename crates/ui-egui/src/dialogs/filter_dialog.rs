@@ -59,6 +59,10 @@ const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
 const PROOF_DOC_KIND: &str = "__proofDocKind";
 const PROOF_PRESERVE_ENABLED: &str = "__proofPreserveEnabled";
 const PROOF_LOADED_SPACE: &str = "__proofLoadedSpace";
+/// Gray profile specs (separated by [`PROOF_SPEC_SEP`]) that cannot be read as gray numbers in RGB, so the engine
+/// refuses Preserve Numbers on them (#27938). Filled for Grayscale documents when the dialog opens and a profile is loaded.
+const PROOF_GRAY_UNUSABLE: &str = "__proofGrayUnusable";
+const PROOF_SPEC_SEP: char = '\u{1f}';
 #[cfg(test)]
 pub(crate) const MATCH_COLOR_DESTINATION: &str = "__matchColorDestination";
 /// The key of the document id Lens Blur captures at open (see [`validate_lens_blur_document`]).
@@ -1019,7 +1023,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     let doc_kind = fields.text(PROOF_DOC_KIND).unwrap_or("");
                     let profile = fields.text("profile").unwrap_or("working-cmyk");
                     let loaded = fields.text(PROOF_LOADED_SPACE);
-                    let label_key = proof_preserve_label_for(doc_kind, proof_profile_space(profile, loaded));
+                    let label_key = proof_preserve_label(fields, doc_kind, profile, loaded);
                     let enabled = label_key.is_some();
                     let label = match label_key {
                         Some("Preserve RGB Numbers") => tl!("Preserve RGB Numbers"),
@@ -1997,6 +2001,7 @@ fn finish_profile_load(app: &mut PhotocraftApp, id: DialogId, cmd: &str, importe
     let class = imported.get("class").and_then(Value::as_str).unwrap_or("");
     let description = imported.get("description").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(path);
     let doc_kind = if cmd == "view.proofSetup" { proof_doc_kind(app) } else { "" };
+    let unusable = cmd == "view.proofSetup" && proof_gray_unusable_spec(app, path, space);
     let selected = if let Some(key) = imported_profile_field(cmd, space, class)
         && !path.is_empty()
         && (key != "workingRgb" || usable_working_rgb(app, id, path))
@@ -2005,7 +2010,19 @@ fn finish_profile_load(app: &mut PhotocraftApp, id: DialogId, cmd: &str, importe
         dialog.set_field(key, FieldValue::Text(path.to_owned()));
         if cmd == "view.proofSetup" && key == "profile" {
             let was_on = dialog.fields().bool("preserveNumbers") == Some(true);
-            let enabled = proof_preserve_label_for(doc_kind, proof_profile_space(path, Some(space))).is_some();
+            let mut specs: Vec<String> = dialog
+                .fields()
+                .text(PROOF_GRAY_UNUSABLE)
+                .unwrap_or("")
+                .split(PROOF_SPEC_SEP)
+                .filter(|s| !s.is_empty() && *s != path)
+                .map(str::to_owned)
+                .collect();
+            if unusable {
+                specs.push(path.to_owned());
+            }
+            dialog.set_field(PROOF_GRAY_UNUSABLE, FieldValue::Text(specs.join(&PROOF_SPEC_SEP.to_string())));
+            let enabled = proof_preserve_label(dialog.fields(), doc_kind, path, Some(space)).is_some();
             if space.is_empty() {
                 dialog.clear_field(PROOF_LOADED_SPACE);
             } else {
@@ -3109,7 +3126,7 @@ fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     let Some(st) = app.session.active() else { return };
     let pv = app.session.color().proof(st.doc.id);
     fields.insert("profile".into(), json!(pv.setup.name));
-    fields.insert("preserveNumbers".into(), json!(pv.setup.preserve_numbers));
+    fields.insert("preserveNumbers".into(), json!(photocraft_engine::color_cmds::preserve_active(&st.doc, &pv.setup)));
     fields.insert("intent".into(), json!(pv.setup.intent.id()));
     fields.insert("bpc".into(), json!(pv.setup.bpc));
     fields.insert("simulatePaper".into(), json!(pv.setup.simulate_paper));
@@ -3122,6 +3139,7 @@ fn apply_proof_setup_params(command: &str, fields: &DialogFields, map: &mut Map<
     map.remove(PROOF_DOC_KIND);
     map.remove(PROOF_PRESERVE_ENABLED);
     map.remove(PROOF_LOADED_SPACE);
+    map.remove(PROOF_GRAY_UNUSABLE);
     if fields.bool(PROOF_PRESERVE_ENABLED) == Some(false) {
         // A greyed Preserve Numbers checkbox is never sent as on (#27938).
         map.insert("preserveNumbers".into(), json!(false));
@@ -3170,6 +3188,40 @@ fn proof_preserve_label_for(doc_kind: &str, space: Option<craft::cms::ColorSpace
     photocraft_engine::color_cmds::preserve_numbers_label(mode, SampleType::U8, space?)
 }
 
+/// [`proof_preserve_label_for`] for `profile` in the dialog: the device's colour space, and for a gray device that the
+/// engine can read it as gray numbers in RGB.
+fn proof_preserve_label(fields: &DialogFields, doc_kind: &str, profile: &str, loaded_space: Option<&str>) -> Option<&'static str> {
+    let space = proof_profile_space(profile, loaded_space);
+    if space == Some(craft::cms::ColorSpace::Gray) && fields.text(PROOF_GRAY_UNUSABLE).is_some_and(|specs| specs.split(PROOF_SPEC_SEP).any(|s| s == profile)) {
+        return None;
+    }
+    proof_preserve_label_for(doc_kind, space)
+}
+
+/// Whether `spec`, a gray profile, is one the engine refuses Preserve Numbers on for the active document.
+fn proof_gray_unusable_spec(app: &PhotocraftApp, spec: &str, space: &str) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    if space != "gray" {
+        return false;
+    }
+    let Ok(profile) = app.session.color().resolve(spec, Some(&st.doc), Some(photocraft_color::ColorMode::Cmyk)) else { return false };
+    profile.color_space == craft::cms::ColorSpace::Gray
+        && photocraft_engine::color_cmds::preserve_numbers_available(st.doc.mode, st.doc.depth, &profile).is_none()
+}
+
+/// The gray profiles the Proof Setup device list offers (built in, installed, and the working gray) that the engine
+/// refuses Preserve Numbers on. Only a Grayscale document pairs Preserve Numbers with a gray device.
+fn proof_gray_unusable_specs(app: &PhotocraftApp, doc_kind: &str) -> Vec<String> {
+    if doc_kind != "gray8" {
+        return Vec::new();
+    }
+    let mut candidates: Vec<String> = ["working-gray", "workingGray"].map(str::to_owned).into();
+    candidates.extend(craft::cms::Builtin::ALL.iter().filter(|b| b.profile().color_space == craft::cms::ColorSpace::Gray).map(|b| b.id().to_owned()));
+    candidates.extend(photocraft_engine::installed_profiles::installed().into_iter().filter(|p| p.color_space == craft::cms::ColorSpace::Gray).map(|p| p.path));
+    candidates.retain(|spec| proof_gray_unusable_spec(app, spec, "gray"));
+    candidates
+}
+
 fn proof_setup_init_fields(app: &PhotocraftApp, fields: &mut DialogFields) {
     let doc_kind = proof_doc_kind(app);
     let (loaded, preserve) = match app.session.active() {
@@ -3182,13 +3234,14 @@ fn proof_setup_init_fields(app: &PhotocraftApp, fields: &mut DialogFields) {
                 craft::cms::ColorSpace::Lab => Some("lab"),
                 _ => None,
             };
-            (space, pv.setup.preserve_numbers)
+            (space, photocraft_engine::color_cmds::preserve_active(&st.doc, &pv.setup))
         }
         None => (None, false),
     };
-    let profile = fields.text("profile").unwrap_or("working-cmyk");
-    let enabled = proof_preserve_label_for(doc_kind, proof_profile_space(profile, loaded)).is_some();
+    let profile = fields.text("profile").unwrap_or("working-cmyk").to_owned();
     fields.set(PROOF_DOC_KIND, FieldValue::Text(doc_kind.to_owned()));
+    fields.set(PROOF_GRAY_UNUSABLE, FieldValue::Text(proof_gray_unusable_specs(app, doc_kind).join(&PROOF_SPEC_SEP.to_string())));
+    let enabled = proof_preserve_label(fields, doc_kind, &profile, loaded).is_some();
     if let Some(space) = loaded {
         fields.set(PROOF_LOADED_SPACE, FieldValue::Text(space.to_owned()));
     }
@@ -3201,7 +3254,7 @@ fn proof_setup_profile_changed(fields: &mut DialogFields) {
     fields.remove(PROOF_LOADED_SPACE);
     let doc_kind = fields.text(PROOF_DOC_KIND).unwrap_or("");
     let profile = fields.text("profile").unwrap_or("working-cmyk");
-    let enabled = proof_preserve_label_for(doc_kind, proof_profile_space(profile, None)).is_some();
+    let enabled = proof_preserve_label(fields, doc_kind, profile, None).is_some();
     fields.set(PROOF_PRESERVE_ENABLED, FieldValue::Bool(enabled));
     if !enabled && fields.bool("preserveNumbers") == Some(true) {
         fields.set("preserveNumbers", FieldValue::Bool(false));

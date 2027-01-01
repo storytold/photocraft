@@ -5,7 +5,7 @@ use photocraft_color::{ColorMode, SampleType};
 use serde_json::json;
 
 use crate::Session;
-use crate::color_cmds::{ColorExt, preserve_numbers_label};
+use crate::color_cmds::{ColorExt, preserve_active, preserve_numbers_label};
 
 fn eval_rgb(t: &craft_cms::Transform, rgb: [f32; 3]) -> [f32; 3] {
     let mut out = [0.0f32; 16];
@@ -117,7 +117,7 @@ fn rgb_preserve_numbers_changes_display_on_other_profile_and_matches_unproofed_o
     let unproofed = eval_rgb(&unproofed_t, sample);
 
     // Proofed on Display P3 with preserveNumbers: false vs true.
-    s.execute("view.proofSetup", json!({"profile": "display-p3", "preserveNumbers": false})).unwrap();
+    s.execute("view.proofSetup", json!({"profile": "display-p3", "preserveNumbers": false, "bpc": false})).unwrap();
     let sig_off = s.color().display_signature(&doc);
     let normal = eval_rgb(&s.color().display_transform(&doc).unwrap(), sample);
 
@@ -129,8 +129,9 @@ fn rgb_preserve_numbers_changes_display_on_other_profile_and_matches_unproofed_o
     let diff = (0..3).map(|i| (preserved[i] - normal[i]).abs()).fold(0.0f32, f32::max);
     assert!(diff > 0.02, "preserveNumbers on a different RGB profile must change screen colours (normal={normal:?}, preserved={preserved:?})");
 
-    // Toggle back off: signature and transform must update back immediately.
-    s.execute("view.proofSetup", json!({"profile": "display-p3", "preserveNumbers": false})).unwrap();
+    // Toggle back off: signature and transform must update back immediately. BPC stays as Preserve Numbers set it, so
+    // only the flag differs between the requests.
+    s.execute("view.proofSetup", json!({"profile": "display-p3", "preserveNumbers": false, "bpc": false})).unwrap();
     let sig_back = s.color().display_signature(&doc);
     let back = eval_rgb(&s.color().display_transform(&doc).unwrap(), sample);
     assert_ne!(sig_on, sig_back, "toggling preserveNumbers off must invalidate display_signature");
@@ -177,4 +178,53 @@ fn grayscale_preserve_numbers_works_for_gray_and_rgb_devices() {
     assert_eq!(res["preserveNumbers"], json!(true));
     let preserved_rgb = eval_rgb(&s.color().display_transform(&doc).unwrap(), mid_gray);
     assert!(preserved_rgb.iter().all(|c| c.is_finite()));
+}
+
+fn max_diff(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0f32, f32::max)
+}
+
+#[test]
+fn converting_the_document_turns_preserve_numbers_off_on_the_canvas() {
+    let sample = [0.8f32, 0.2, 0.2];
+    for convert in ["image.mode.bits16", "image.mode.cmyk"] {
+        let mut s = new_doc_with_pixel(None, Some(8));
+        let doc_id = s.active().unwrap().doc.id;
+        let doc = s.active().unwrap().doc.clone();
+        s.execute("view.proofSetup", json!({"profile": "display-p3", "preserveNumbers": true})).unwrap();
+        let preserved = eval_rgb(&s.color().display_transform(&doc).unwrap(), sample);
+        assert!(preserve_active(&doc, &s.color().proof(doc_id).setup));
+        let sig_preserved = s.color().display_signature(&doc);
+
+        s.execute(convert, json!({})).unwrap();
+        let doc = s.active().unwrap().doc.clone();
+        let setup = s.color().proof(doc_id).setup;
+        assert!(!preserve_active(&doc, &setup), "{convert}: a pair Preserve Numbers refuses must not keep it active");
+        assert_ne!(sig_preserved, s.color().display_signature(&doc), "{convert}: the conversion must invalidate the cached display");
+
+        // The canvas shows what the same proof without Preserve Numbers shows for this document.
+        let shown = eval_rgb(&s.color().display_transform(&doc).unwrap(), sample);
+        let composite = s.color().canvas_display(&doc).unwrap().source.clone();
+        let normal = eval_rgb(
+            &craft_cms::Transform::proof(&composite, &setup.profile, s.color().monitor_for(None).as_ref(), setup.intent, setup.bpc, setup.simulate_paper)
+                .unwrap(),
+            sample,
+        );
+        assert!(max_diff(shown, normal) < 1e-4, "{convert}: expected the normal proof (normal={normal:?}, shown={shown:?}, preserved={preserved:?})");
+    }
+}
+
+#[test]
+fn choosing_a_plate_proof_clears_preserve_numbers() {
+    let mut s = new_doc_with_pixel(None, Some(8));
+    let doc_id = s.active().unwrap().doc.id;
+    s.execute("view.proofSetup", json!({"profile": "display-p3", "preserveNumbers": true})).unwrap();
+    s.execute("view.proofSetup.workingCyanPlate", json!({})).unwrap();
+    let setup = s.color().proof(doc_id).setup;
+    assert_eq!(setup.profile.color_space, ColorSpace::Cmyk);
+    assert!(!setup.preserve_numbers, "a CMYK proof profile never carries Preserve Numbers");
+    let doc = s.active().unwrap().doc.clone();
+    assert!(!preserve_active(&doc, &setup));
+    // The channel view builds the transform for any proof kind; it must be the RGB-input proof, not a CMYK device read.
+    assert_eq!(s.color().display_transform(&doc).unwrap().inputs(), 3);
 }

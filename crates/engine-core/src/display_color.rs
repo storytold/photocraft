@@ -582,7 +582,7 @@ impl ColorState {
                 pv.enabled,
                 pv.gamut_warning,
                 s.profile.content_hash(),
-                s.preserve_numbers,
+                crate::color_cmds::preserve_active(doc, s),
                 s.intent,
                 s.bpc,
                 s.simulate_paper,

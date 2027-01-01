@@ -878,13 +878,13 @@ impl ColorState {
         let dst = self.monitor_for(display);
         // Borrowed: the canvas asks per frame, and the default proof state allocates a profile.
         let pv = self.proof_ref(doc.id).filter(|pv| pv.enabled);
-        let proof = pv.map(|pv| (pv.setup.profile.content_hash(), pv.setup.preserve_numbers, pv.setup.intent, pv.setup.bpc, pv.setup.simulate_paper));
+        let proof = pv.map(|pv| (pv.setup.profile.content_hash(), preserve_active(doc, &pv.setup), pv.setup.intent, pv.setup.bpc, pv.setup.simulate_paper));
         let key = (src.content_hash(), dst.content_hash(), proof);
         if let Some(t) = self.display_cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return Ok(t.clone());
         }
         let t = match pv {
-            Some(pv) => proof_transform(&src, &pv.setup, &dst),
+            Some(pv) => proof_transform(&src, &pv.setup, preserve_active(doc, &pv.setup), &dst),
             None => Transform::new(&src, &dst, crate::display_color::DISPLAY_INTENT, crate::display_color::DISPLAY_BPC),
         }
         .map_err(cms_err)?;
@@ -2396,10 +2396,29 @@ pub fn preserve_numbers_label(mode: ColorMode, depth: SampleType, device: ColorS
     }
 }
 
-/// Display transform for an active profile proof, either converting through the device profile or
-/// interpreting the document's numbers directly in the device profile when `preserve_numbers` is set.
-pub(crate) fn proof_transform(src: &Profile, setup: &ProofSetup, dst: &Profile) -> std::result::Result<Transform, craft_cms::CmsError> {
-    if setup.preserve_numbers {
+/// [`preserve_numbers_label`] for a resolved device `profile`: also requires what the display transform needs, so a
+/// gray profile must convert to an RGB view (a gray TRC and an XYZ PCS). `None` when Preserve Numbers is unavailable.
+pub fn preserve_numbers_available(mode: ColorMode, depth: SampleType, profile: &Profile) -> Option<&'static str> {
+    let label = preserve_numbers_label(mode, depth, profile.color_space)?;
+    if profile.color_space == ColorSpace::Gray && profile.gray_as_rgb().is_none() {
+        return None;
+    }
+    Some(label)
+}
+
+/// Whether the stored Preserve Numbers flag applies to `doc` now: the setup is a profile proof, and the document's
+/// mode and depth are still a pair the option allows for the profile. A conversion after the proof was set up turns it
+/// off again without touching the stored flag.
+pub fn preserve_active(doc: &Document, setup: &ProofSetup) -> bool {
+    setup.preserve_numbers
+        && setup.kind == crate::proof_sim::ProofKind::Profile
+        && preserve_numbers_label(doc.mode, doc.depth, setup.profile.color_space).is_some()
+}
+
+/// Display transform for an active profile proof, either converting through the device profile or, when `preserve` is
+/// set (see [`preserve_active`]), interpreting the document's numbers directly in the device profile.
+pub(crate) fn proof_transform(src: &Profile, setup: &ProofSetup, preserve: bool, dst: &Profile) -> std::result::Result<Transform, craft_cms::CmsError> {
+    if preserve {
         let (intent, bpc) = if setup.simulate_paper { (Intent::AbsoluteColorimetric, false) } else { (Intent::RelativeColorimetric, true) };
         if setup.profile.color_space == ColorSpace::Gray {
             let as_rgb = setup.profile.gray_as_rgb().ok_or_else(|| craft_cms::CmsError::Unsupported("gray proof profile has no gray TRC".into()))?;
@@ -2426,7 +2445,7 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
         if preserve_numbers_label(doc.mode, doc.depth, profile.color_space).is_none() {
             return Err(EngineError::Other("Preserve Numbers is not available for this document and proof profile".into()));
         }
-        if profile.color_space == ColorSpace::Gray && profile.gray_as_rgb().is_none() {
+        if preserve_numbers_available(doc.mode, doc.depth, &profile).is_none() {
             return Err(EngineError::Other("Preserve Numbers requires a gray profile with a gray TRC".into()));
         }
     }
