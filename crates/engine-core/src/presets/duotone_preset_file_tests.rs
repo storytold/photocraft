@@ -245,3 +245,112 @@ fn a_clipped_name_keeps_no_trailing_space_and_can_be_deleted_by_name() {
     s.execute("duotone.presets.delete", json!({"name": name})).unwrap();
     assert!(s.presets().duotone_presets.is_empty());
 }
+
+/// A preset that would write a file `from_bytes` refuses is refused, a preview included, and no file is written.
+#[test]
+fn a_preset_too_large_to_load_is_refused_before_anything_is_written() {
+    let path = dir("too-large").join("big.pcduo");
+    let long = "x".repeat(MAX_FILE_BYTES as usize + 1);
+    let inks = json!([{"name": long, "color": "#000000", "curve": [[0, 0], [100, 100]]}]);
+    let mut s = crate::session();
+    for record in [true, false] {
+        let p = json!({"type": "monotone", "inks": inks, "path": path.to_string_lossy(), "record": record});
+        assert!(s.execute("duotone.presets.save", p).is_err(), "record {record}");
+        assert!(s.execute("duotone.presets.save", json!({"type": "monotone", "inks": inks, "record": record})).is_err(), "record {record}, no path");
+    }
+    assert!(!path.exists(), "no file written");
+    assert!(s.presets().duotone_presets.is_empty());
+}
+
+/// A unique name stays within the limit, so it reads the same after the list is read back; Default and Custom are the
+/// list's own entries, and a user preset of that name is numbered.
+#[test]
+fn a_made_unique_name_fits_the_limit_and_survives_a_restart() {
+    let long = "a".repeat(255);
+    let mut s = crate::session();
+    for name in [long.as_str(), long.as_str(), "Default", "Custom"] {
+        s.execute("duotone.presets.save", json!({"type": "tritone", "inks": tritone_inks(), "name": name})).unwrap();
+    }
+    let names: Vec<String> = s.presets().duotone_presets.iter().map(|p| p.name.clone()).collect();
+    assert!(names.iter().all(|n| n.chars().count() <= 255), "{names:?}");
+    assert_eq!((names[2].as_str(), names[3].as_str()), ("Default 2", "Custom 2"));
+    let mut t = crate::session();
+    t.load_saved_presets_json(s.presets().to_saved_json(&s));
+    let again: Vec<String> = t.presets().duotone_presets.iter().map(|p| p.name.clone()).collect();
+    assert_eq!(again, names, "the names are the same after a restart");
+}
+
+/// The file holds the name it was asked for; only the list entry is numbered.
+#[test]
+fn a_file_saved_under_a_listed_name_keeps_that_name() {
+    let path = dir("listed-name").join("Warm.pcduo");
+    let mut s = crate::session();
+    s.execute("duotone.presets.save", json!({"type": "tritone", "inks": tritone_inks(), "name": "Warm"})).unwrap();
+    let out = s.execute("duotone.presets.save", json!({"type": "tritone", "inks": tritone_inks(), "path": path.to_string_lossy()})).unwrap();
+    assert_eq!(out["name"], "Warm 2", "the list entry is numbered");
+    assert_eq!(from_bytes(&std::fs::read(&path).unwrap()).unwrap().name, "Warm", "the file says what the user named it");
+}
+
+/// A host that sends a file's bytes as `data` names a preset that has no name after the file.
+#[test]
+fn a_nameless_file_sent_as_data_takes_the_name_given() {
+    let nameless = file_with(json!({"name": null}));
+    let mut s = crate::session();
+    let loaded = s.execute("duotone.presets.load", json!({"data": b64(&nameless), "name": "Sepia"})).unwrap();
+    assert_eq!(loaded["name"], "Sepia");
+    let other = s.execute("duotone.presets.load", json!({"data": b64(&file_with(json!({"name": "Own"}))), "name": "Sepia"})).unwrap();
+    assert_eq!(other["name"], "Own", "a name in the file wins");
+}
+
+/// A damaged file is reported as a file problem, not as a parameter error of a command.
+#[test]
+fn a_damaged_file_is_worded_as_a_file_problem() {
+    for bytes in [Vec::new(), b"not a preset".to_vec(), file_with(json!({"photoCraftDuotonePreset": 99})), file_with(json!({"type": "duotone"}))] {
+        let message = from_bytes(&bytes).unwrap_err().to_string();
+        assert!(message.contains("not a duotone preset file"), "{message}");
+        assert!(!message.contains("invalid parameters"), "{message}");
+    }
+}
+
+/// Entries that are skipped do not use up places of the cap.
+#[test]
+fn bad_entries_do_not_count_against_the_cap() {
+    let good = json!({"name": "Good", "type": "tritone", "inks": tritone_inks()});
+    let mut saved: Vec<Value> = (0..duotone::MAX_PRESETS).map(|_| json!("junk")).collect();
+    saved.push(good);
+    let list = duotone::from_json(&Value::Array(saved));
+    assert_eq!(list.len(), 1);
+}
+
+/// A preview keeps nothing: no step in the action being recorded. The real save does.
+#[test]
+fn a_preview_is_not_a_step_of_the_recorded_action() {
+    use crate::actions_cmds::ActionsExt;
+    let mut s = crate::session();
+    s.execute("actions.record", json!({"name": "Tone"})).unwrap();
+    s.execute("duotone.presets.save", json!({"type": "tritone", "inks": tritone_inks(), "name": "Preview", "record": false})).unwrap();
+    s.execute("duotone.presets.save", json!({"type": "tritone", "inks": tritone_inks(), "name": "Real"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let list = &s.actions().list;
+    let tone = (0..64).find_map(|i| list.action(i).filter(|a| a.name == "Tone")).expect("recorded");
+    let names: Vec<&str> = tone.steps.iter().filter_map(|step| step.params.get("name").and_then(Value::as_str)).collect();
+    assert_eq!(names, ["Real"], "only the save that changed the list");
+}
+
+/// The preset commands touch no document: a floating piece stays floating, with no History step.
+#[test]
+fn the_preset_commands_leave_a_floating_piece_floating() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("duotone.presets.list", json!({})).unwrap();
+    s.execute("duotone.presets.save", json!({"type": "tritone", "inks": tritone_inks(), "name": "A"})).unwrap();
+    assert!(s.execute("duotone.presets.save", json!({"type": "duotone", "inks": tritone_inks()})).is_err(), "a refused save");
+    s.execute("duotone.presets.load", json!({"data": b64(&to_bytes(&tritone()).unwrap())})).unwrap();
+    s.execute("duotone.presets.delete", json!({"name": "A"})).unwrap();
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert_eq!(st.history.past_len(), steps, "no History step");
+}

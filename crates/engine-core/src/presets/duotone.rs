@@ -147,24 +147,33 @@ pub fn normalized(cmd: &str, kind: &Value, inks: &Value) -> Result<(String, Valu
 /// The preset as file bytes.
 pub fn to_bytes(preset: &DuotonePreset) -> Result<Vec<u8>> {
     let file = File { version: VERSION, name: Some(preset.name.clone()), kind: json!(preset.kind), inks: preset.inks.clone() };
-    serde_json::to_vec_pretty(&file).map_err(|e| EngineError::Other(format!("cannot write the duotone preset: {e}")))
+    let bytes = serde_json::to_vec_pretty(&file).map_err(|e| EngineError::Other(format!("cannot write the duotone preset: {e}")))?;
+    // A file `from_bytes` would refuse is never written, a preview included (ink names are only limited to not blank).
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(EngineError::Other(format!("the duotone preset is larger than {MAX_FILE_BYTES} bytes once written; shorten the ink names")));
+    }
+    Ok(bytes)
 }
 
 /// The preset in `bytes`, or why the file is not one. A file naming no preset comes back with an empty name, which
 /// the caller fills in from the file's name.
 pub fn from_bytes(bytes: &[u8]) -> Result<DuotonePreset> {
-    let cmd = "duotone preset file";
+    // A file problem, worded as one (not as a parameter error of a command).
+    let not_a_preset = |why: String| EngineError::Other(format!("not a duotone preset file: {why}"));
     if bytes.is_empty() {
-        return Err(bad(cmd, "the file is empty"));
+        return Err(not_a_preset("the file is empty".into()));
     }
     if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(bad(cmd, format!("the file is larger than {MAX_FILE_BYTES} bytes")));
+        return Err(not_a_preset(format!("the file is larger than {MAX_FILE_BYTES} bytes")));
     }
-    let file: File = serde_json::from_slice(bytes).map_err(|e| bad(cmd, format!("not a duotone preset file: {e}")))?;
+    let file: File = serde_json::from_slice(bytes).map_err(|e| not_a_preset(e.to_string()))?;
     if file.version != VERSION {
-        return Err(bad(cmd, format!("duotone preset format version {} is not supported", file.version)));
+        return Err(not_a_preset(format!("format version {} is not supported", file.version)));
     }
-    let (kind, inks) = normalized(cmd, &file.kind, &file.inks)?;
+    let (kind, inks) = normalized("duotone preset file", &file.kind, &file.inks).map_err(|e| match e {
+        EngineError::BadParams { msg, .. } => not_a_preset(msg),
+        other => other,
+    })?;
     Ok(DuotonePreset { name: clip(file.name.unwrap_or_default().trim()), kind, inks })
 }
 
@@ -177,7 +186,11 @@ pub fn to_json(list: &[DuotonePreset]) -> Value {
 /// [`MAX_PRESETS`].
 pub fn from_json(saved: &Value) -> Vec<DuotonePreset> {
     let mut list: Vec<DuotonePreset> = Vec::new();
-    for entry in saved.as_array().into_iter().flatten().take(MAX_PRESETS) {
+    for entry in saved.as_array().into_iter().flatten() {
+        // Counted on the entries kept: a bad one does not use up a place.
+        if list.len() >= MAX_PRESETS {
+            break;
+        }
         let Ok(preset) = serde_json::from_value::<DuotonePreset>(entry.clone()) else { continue };
         let Ok((kind, inks)) = normalized("duotone presets", &json!(preset.kind), &preset.inks) else { continue };
         let name = preset.name.trim();
@@ -189,9 +202,23 @@ pub fn from_json(saved: &Value) -> Vec<DuotonePreset> {
     list
 }
 
-/// A preset name unique in `list`: `base`, `base 2`, `base 3`… (the dialog and agents address presets by name).
+/// A preset name unique in `list`: `base`, `base 2`, `base 3`… (the dialog and agents address presets by name). "Default"
+/// and "Custom" count as taken: they are the list's own entries, and a user preset with the same label could not be told
+/// from them. The suffix fits inside [`MAX_NAME`], so the name reads the same after the list is read back from the
+/// preferences.
 fn unique(list: &[DuotonePreset], base: &str) -> String {
-    super::unique_name_by(base, |n| list.iter().any(|p| p.name == n))
+    let taken = |n: &str| ["Default", "Custom"].contains(&n) || list.iter().any(|p| p.name == n);
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..)
+        .find_map(|i| {
+            let suffix = format!(" {i}");
+            let room = MAX_NAME.saturating_sub(suffix.chars().count());
+            let name = format!("{}{suffix}", base.chars().take(room).collect::<String>().trim_end());
+            (!taken(&name)).then_some(name)
+        })
+        .unwrap_or_else(|| base.to_string())
 }
 
 /// `name` cut to [`MAX_NAME`] characters, without the spaces a cut can leave at its end (a delete by name trims them).
@@ -263,9 +290,12 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, format!("the duotone preset list is full ({MAX_PRESETS} presets)")));
     }
     let base = name.unwrap_or_else(|| format!("Duotone {}", s.presets().duotone_presets.len() + 1));
-    let name = unique(&s.presets().duotone_presets, &clip(base.trim()));
+    let wanted = clip(base.trim());
+    let name = unique(&s.presets().duotone_presets, &wanted);
+    // The file holds the name that was asked for; only the list entry is made unique (saving to Warm.pcduo while a
+    // "Warm" is listed writes "Warm", and loading it elsewhere gives it back).
+    let bytes = to_bytes(&DuotonePreset { name: wanted, kind: kind.clone(), inks: inks.clone() })?;
     let preset = DuotonePreset { name: name.clone(), kind, inks };
-    let bytes = to_bytes(&preset)?;
     // The file first: a path that cannot be written leaves the user list alone. A preview (`record: false`) writes no
     // file, even with a path: it only answers with the bytes.
     let path = path.filter(|_| record);
@@ -290,8 +320,9 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "duotone.presets.load";
     let (bytes, file_stem) = crate::preset_import_cmds::file_bytes_limited(p, CMD, &format!(".{EXT} file"), MAX_FILE_BYTES)?;
     let mut preset = from_bytes(&bytes)?;
+    // A file that names no preset is named after the file; a host that sends the bytes as `data` (the web) names it.
     if preset.name.is_empty() {
-        preset.name = clip(file_stem.trim());
+        preset.name = clip(name_param(CMD, p)?.as_deref().unwrap_or(file_stem.trim()).trim());
     }
     if preset.name.is_empty() {
         preset.name = format!("Duotone {}", s.presets().duotone_presets.len() + 1);
@@ -349,7 +380,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Save Duotone Preset…",
             menu: &[],
             shortcut: None,
-            params: r##"{"type":"monotone"|"duotone"|"tritone"|"quadtone","inks":[{"name":str,"color":"#rrggbb","curve":[[gray 0..100,ink 0..100],…] (2 or more points)}] (exactly one per ink of the type),"name":str? (default: `path`'s file name),"path":".pcduo file"?,"record":bool (default true; false only answers with the bytes and writes no file, for a host that writes the file itself)} → {name (made unique), count, path | data (base64 when no path)} (Duotone Options › gear › Save Preset…)"##,
+            params: r##"{"type":"monotone"|"duotone"|"tritone"|"quadtone","inks":[{"name":str,"color":"#rrggbb","curve":[[gray 0..100,ink 0..100],…] (2 or more points)}] (exactly one per ink of the type),"name":str? (default: `path`'s file name),"path":".pcduo file"?,"record":bool (default true; false only answers with the bytes and writes no file, for a host that writes the file itself)} → {name (made unique), count, current (when recorded), path | data (base64 when no path)} (Duotone Options › gear › Save Preset…)"##,
             enabled: always,
             run: save,
             journal: true,
@@ -359,7 +390,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Load Duotone Preset…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".pcduo file"?,"data":base64 bytes?} → {name, type, inks (params for image.mode.duotone), count, current} (Duotone Options › gear › Load Preset…)"##,
+            params: r##"{"path":".pcduo file"?,"data":base64 bytes?,"name":str? (for a file that names no preset; default: the file's name)} → {name, type, inks (params for image.mode.duotone), count, current} (Duotone Options › gear › Load Preset…)"##,
             enabled: always,
             run: load,
             journal: true,
@@ -369,7 +400,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete Current Duotone Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str? (default: the current preset)} → {deleted, count, current|null} (Duotone Options › gear › Delete Current Preset; the preset's file on disk is left alone)"##,
+            params: r##"{"name":str? (default: the preset last saved or loaded by a command; Duotone Options always names the one it shows)} → {deleted, count, current|null} (Duotone Options › gear › Delete Current Preset; the preset's file on disk is left alone)"##,
             enabled: always,
             run: delete,
             journal: true,

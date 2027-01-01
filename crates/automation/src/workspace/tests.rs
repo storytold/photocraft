@@ -2314,3 +2314,31 @@ fn lens_profile_file_paths_are_ambient_reads() {
     assert!(authorize_engine_command("filter.lensCorrection", &serde_json::json!({"profilePath": ""})).is_ok());
     assert!(authorize_engine_command("filter.lensCorrection", &serde_json::json!({"profileXml": "<CameraProfiles/>"})).is_ok());
 }
+
+/// Duotone Options' Save Preset… and Load Preset… (#29015) read or write the file `path` names: automation may not
+/// name one. Bytes in (`data`) and out (no path, or a `record: false` preview) stay allowed, as for Curves.
+#[test]
+fn automation_refuses_duotone_preset_files_and_allows_their_bytes() {
+    let inks = serde_json::json!([{"name": "Black", "color": "#000000", "curve": [[0, 0], [100, 100]]}]);
+    for (id, params) in [
+        ("duotone.presets.load", serde_json::json!({"path": "/outside/Warm.pcduo"})),
+        ("duotone.presets.save", serde_json::json!({"path": "/outside/Warm.pcduo", "type": "monotone", "inks": inks})),
+        ("duotone.presets.save", serde_json::json!({"path": "/outside/Warm.pcduo", "type": "monotone", "inks": inks, "record": true})),
+        ("duotone.presets.save", serde_json::json!({"path": "/outside/Warm.pcduo", "type": "monotone", "inks": inks, "record": "no"})),
+    ] {
+        assert!(authorize_engine_command(id, &params).is_err(), "{id}: {params}");
+        assert!(authorize_desktop_engine_command(id, &params).is_err(), "{id}: {params}");
+    }
+    for (id, params) in [
+        ("duotone.presets.load", serde_json::json!({"data": "QUJD"})),
+        // `data` wins over `path` in the load: no file is read.
+        ("duotone.presets.load", serde_json::json!({"data": "QUJD", "path": "/outside/Warm.pcduo"})),
+        ("duotone.presets.save", serde_json::json!({"type": "monotone", "inks": inks})),
+        ("duotone.presets.save", serde_json::json!({"path": null, "type": "monotone", "inks": inks})),
+        ("duotone.presets.save", serde_json::json!({"path": "/outside/Warm.pcduo", "type": "monotone", "inks": inks, "record": false})),
+        ("duotone.presets.list", serde_json::json!({})),
+        ("duotone.presets.delete", serde_json::json!({"name": "Warm"})),
+    ] {
+        assert!(authorize_engine_command(id, &params).is_ok(), "{id}: {params}");
+    }
+}

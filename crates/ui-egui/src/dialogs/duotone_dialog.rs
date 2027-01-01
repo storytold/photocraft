@@ -379,8 +379,12 @@ fn rows_unchanged(fields: &DialogFields, opened: &[DuotoneInk]) -> bool {
 }
 
 /// Whether every live row holds the ink OK would leave unchanged, so the command can keep its own. Rows filled from a
-/// recorded step's `inks` never do: the step's inks are sent as they are.
+/// recorded step's `inks` or from a preset never do: their inks are sent as they are.
 fn keeps_opening_inks(app: &PhotocraftApp, fields: &DialogFields) -> bool {
+    // Rows a preset filled are sent as they are, though they read the same as the document's own inks (#29015).
+    if fields.bool(super::duotone_presets::PICKED) == Some(true) {
+        return false;
+    }
     recorded_inks(fields).is_none() && rows_unchanged(fields, &opening_inks(app))
 }
 

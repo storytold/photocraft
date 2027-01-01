@@ -1067,6 +1067,7 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "style.presets.importAsl"
         | "layer.layerStyle.contours.load"
         | "curves.presets.load"
+        | "duotone.presets.load"
         | "levels.presets.load"
         | "shadowsHighlights.presets.load"
         | "tool.presets.load"
@@ -1085,6 +1086,9 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "tool.presets.save" => params.get("path").is_some(),
         // ABR, GRD and SHH treat a null path as a request for data, just like an omitted path.
         "brush.presets.exportAbr" | "gradient.presets.exportGrd" | "shadowsHighlights.presets.save" => params.get("path").is_some_and(|path| !path.is_null()),
+        // Duotone presets (#29015) treat a null path as none, and a preview (`record: false`) writes no file even with
+        // a path. Any other `record` value is refused with the path (the engine rejects it before writing anyway).
+        "duotone.presets.save" => params.get("path").is_some_and(|path| !path.is_null()) && params.get("record") != Some(&Value::Bool(false)),
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.
         "edit.keyboardShortcuts" => {
             params.get("path").is_some() || ["importKys", "exportKys", "summarize"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some())

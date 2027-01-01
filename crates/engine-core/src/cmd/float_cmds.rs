@@ -548,6 +548,12 @@ fn keeps_floating(id: &str) -> bool {
             // Save Levels Preset only reads a Levels layer's settings: the piece neither is touched nor needs
             // settling for it, and a failed write afterwards must not leave a History step behind.
             | "levels.presets.save"
+            // Duotone Options' preset list and gear menu read and write preset files and the user's list, never a
+            // document (#29015).
+            | "duotone.presets.list"
+            | "duotone.presets.save"
+            | "duotone.presets.load"
+            | "duotone.presets.delete"
             // They read their file once, refuse what they must and then drop the piece themselves (#31490).
             | "type.characterStyle.load"
             | "type.paragraphStyle.load"

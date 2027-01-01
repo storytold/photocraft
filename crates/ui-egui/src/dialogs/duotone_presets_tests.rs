@@ -290,7 +290,8 @@ fn a_damaged_or_foreign_file_changes_neither_dialog_nor_list() {
         gear(&mut h, id, "preset:load");
         answer(&mut h, &files, Picked::Paths(vec![path.clone()]));
         let text = alert_text(&h).unwrap_or_default();
-        assert!(!text.is_empty(), "{path:?} gives a message");
+        assert!(text.contains("not a duotone preset file"), "{path:?} gives a message that names the file problem: {text}");
+        assert!(!text.contains("invalid parameters"), "{path:?}: worded as a file problem, not a parameter error: {text}");
         let ctx = h.ctx.clone();
         let alert = h.state().framework.dialogs.get::<HostedAlert>().map(craft::ui::dialog::StackDialog::id).unwrap();
         let _ = crate::dialogs::confirm(h.state_mut(), &ctx, alert);
@@ -298,6 +299,29 @@ fn a_damaged_or_foreign_file_changes_neither_dialog_nor_list() {
         assert_eq!(user_presets(&h), ["Kept"], "{path:?}: the list stays");
         assert_eq!(fields(&h, id), before, "{path:?}: the dialog stays");
     }
+}
+
+/// A file larger than a preset can be is refused by the picker before it is read, with a message naming the file:
+/// the engine's `duotone.presets.load` is never asked, and neither the dialog nor the list changes.
+#[test]
+fn a_file_over_the_preset_limit_is_refused_before_it_is_read() {
+    let d = dir("oversized");
+    let big = d.join("big.pcduo");
+    let over = usize::try_from(photocraft_engine::presets::duotone::MAX_FILE_BYTES).unwrap() + 1;
+    std::fs::write(&big, vec![b' '; over]).unwrap();
+
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = app(files.clone(), true);
+    save_tritone(&mut app, "Kept");
+    let (mut h, id) = open_in(app);
+    let before = fields(&h, id);
+    gear(&mut h, id, "preset:load");
+    answer(&mut h, &files, Picked::Paths(vec![big.clone()]));
+    let text = alert_text(&h).unwrap_or_default();
+    assert!(text.contains("big.pcduo"), "the message names the file: {text}");
+    assert!(!text.contains("duotone.presets.load"), "the picker refused it, not the engine after a full read: {text}");
+    assert_eq!(user_presets(&h), ["Kept"], "the list stays");
+    assert_eq!(fields(&h, id), before, "the dialog stays");
 }
 
 #[test]
@@ -405,6 +429,14 @@ fn the_preset_keys_stay_out_of_the_recorded_step_and_a_reopened_dialog_reads_cus
     set(&mut h, id, PRESET, json!(user_entry("Warm")));
     let params = crate::filter_dialog::command_params(CMD, &fields(&h, id));
     assert!(params.as_object().unwrap().keys().all(|k| !k.starts_with("__duotonePreset")), "{params}");
+    // The dialog's own step removes them itself, whatever the generic step does with `__` keys.
+    let mut map = serde_json::Map::new();
+    for (key, value) in [(PRESET, json!("custom")), (super::PICKED, json!(true)), ("type", json!("tritone"))] {
+        map.insert(key.to_string(), value);
+    }
+    crate::dialogs::duotone_dialog::command_params(CMD, &fields(&h, id), &mut map);
+    assert!(map.keys().all(|k| !k.starts_with("__duotonePreset")), "{map:?}");
+    assert_eq!(map["type"], "tritone");
     ok(&mut h, id);
     assert!(!is_open(&h, id));
     h.state_mut().run("actions.stop", json!({})).unwrap();
@@ -433,23 +465,32 @@ fn the_preset_commands_run_without_the_dialog() {
     assert_eq!(app.run("duotone.presets.list", json!({})).unwrap()["count"], 0);
 }
 
+/// Presses Tab until the focused control has the role and name, at most `tries` times.
+fn tab_to(h: &mut H, role: Role, label: &str, tries: usize) -> bool {
+    for _ in 0..tries {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        if h.query_by_role_and_label(role, label).is_some_and(|node| node.accesskit_node().is_focused()) {
+            return true;
+        }
+    }
+    false
+}
+
 #[test]
 fn the_preset_list_and_gear_are_keyboard_reachable_and_named() {
     let mut app = app(Arc::new(ScriptedFiles::held()), true);
     save_tritone(&mut app, "Warm");
     let (mut h, id) = open_in(app);
-    let combo = h.get_by_role_and_label(Role::ComboBox, "Preset");
-    combo.focus();
-    h.run_steps(2);
+    // From the dialog's first focus, Tab alone reaches the list and then the gear.
+    assert!(tab_to(&mut h, Role::ComboBox, "Preset", 12), "Tab reaches the Preset list");
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert!(h.query_by_role_and_label(Role::ListBoxOption, "Warm").is_some(), "Enter opens the list");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
 
-    let button = h.get_by_role_and_label(Role::Button, GEAR);
-    button.focus();
-    h.run_steps(2);
+    assert!(tab_to(&mut h, Role::Button, GEAR, 4), "Tab goes on to the gear");
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     for name in ["Save Preset…", "Load Preset…", "Delete Current Preset"] {
@@ -478,4 +519,127 @@ fn a_scripted_pick_then_ok_converts_with_the_preset() {
     let doc = &h.state().session.active().unwrap().doc;
     let inks: Vec<(&str, [f32; 3])> = doc.duotone.as_ref().expect("converted").inks.iter().map(|ink| (ink.name.as_str(), ink.color)).collect();
     assert_eq!(inks, [("Black", [0.0, 0.0, 0.0])], "Default's one black ink");
+}
+
+/// A Duotone document whose one ink's curve ends at 99.96: the rows round it to 100, so they read like Default.
+fn app_on_a_near_default_duotone() -> Box<PhotocraftApp> {
+    let mut app = app(Arc::new(ScriptedFiles::held()), true);
+    app.run(CMD, json!({"type": "monotone", "inks": [{"name": "Black", "color": "#000000"}]})).unwrap();
+    // The command keeps a built-in curve for an entry that equals it to a tenth of a percent, so the document's own
+    // near-default curve is set on the document.
+    app.session
+        .edit("near default", |doc, _| {
+            doc.duotone.as_mut().expect("a Duotone document").inks[0].curve.last_mut().expect("a point").output = 0.9996;
+            Ok(())
+        })
+        .unwrap();
+    app
+}
+
+/// Picking Default puts Default's straight curve into the document even where the rows already read the same as the
+/// document's own ink: OK must not keep the document's 99.96.
+#[test]
+fn picking_default_applies_it_though_the_rows_read_the_same() {
+    let (mut h, id) = open_in(app_on_a_near_default_duotone());
+    assert_eq!(inks(&h, id), inks_of_default(), "the rows read like Default");
+    set(&mut h, id, PRESET, json!(DEFAULT));
+    // What OK would send: Default's inks, not "keep the document's own" (the command itself keeps an ink that equals
+    // the document's to a byte and a tenth of a percent, so the document's 99.96 is the same ink to it).
+    let params = run_params(&h, id);
+    assert!(params.contains_key("inks"), "the pick sends the preset's inks: {params:?}");
+}
+
+/// OK on a dialog nothing was picked in still keeps the document's own ink.
+#[test]
+fn ok_without_a_pick_keeps_the_documents_own_ink() {
+    let (mut h, id) = open_in(app_on_a_near_default_duotone());
+    assert!(!run_params(&h, id).contains_key("inks"), "OK sends no inks, so the command keeps the document's own");
+    ok(&mut h, id);
+    let doc = &h.state().session.active().unwrap().doc;
+    let end = doc.duotone.as_ref().expect("a Duotone document").inks[0].curve.iter().last().expect("a point").output;
+    assert!((end - 0.9996).abs() < 1e-4, "{end}");
+}
+
+/// The params OK of the open dialog would run the command with.
+fn run_params(h: &H, id: DialogId) -> serde_json::Map<String, Value> {
+    let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+    let fields = crate::dialogs::duotone_dialog::fields_as_run(h.state(), &fields);
+    let mut params = serde_json::Map::new();
+    crate::dialogs::duotone_dialog::command_params(CMD, &fields, &mut params);
+    params
+}
+
+fn inks_of_default() -> Vec<(String, Option<String>, Vec<[f64; 2]>)> {
+    vec![("Black".into(), Some("#000000".into()), vec![[0.0, 0.0], [100.0, 100.0]])]
+}
+
+/// The rows changed while the file dialog was open are not the preset that was saved: the list shows Custom.
+#[test]
+fn an_edit_while_the_save_dialog_is_open_shows_custom() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, id) = open_in(app(files.clone(), true));
+    set(&mut h, id, "ink1Color", json!("#000000"));
+    gear(&mut h, id, "preset:save");
+    set(&mut h, id, "ink1Color", json!("#ff0000"));
+    answer(&mut h, &files, Picked::Paths(vec![dir("edit-while-saving").join("Black.pcduo")]));
+    assert_eq!(user_presets(&h), ["Black"], "the file's preset is listed");
+    assert_eq!(shown(&h, id), CUSTOM, "the rows no longer match it");
+    let saved = &h.state().session.presets().duotone_presets[0];
+    assert_eq!(saved.inks[0]["color"], "#000000", "the preset holds what was there when Save was chosen");
+}
+
+/// The list follows the session: a preset a command saves meanwhile can be picked, a deleted one falls back to Custom,
+/// and a name the list does not have is refused instead of answered as a success.
+#[test]
+fn the_list_follows_presets_saved_or_deleted_meanwhile_and_refuses_unknown_names() {
+    let (mut h, id) = open_in(app(Arc::new(ScriptedFiles::held()), true));
+    let ctx = h.ctx.clone();
+    h.state_mut().run("duotone.presets.save", json!({"type": "tritone", "inks": tritone_inks(), "name": "Late"})).unwrap();
+    crate::dialogs::duotone_presets::sync_list(h.state_mut());
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, PRESET, json!(user_entry("Late"))).unwrap();
+    crate::dialogs::take_results(h.state_mut(), &ctx);
+    h.run_steps(3);
+    assert_eq!(shown(&h, id), user_entry("Late"));
+    assert_eq!(fields(&h, id).text("type"), Some("tritone"));
+
+    for bad in [json!("Default"), json!("user:Wram"), json!(3), json!(null)] {
+        assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, PRESET, bad.clone()).is_err(), "{bad} is refused");
+    }
+    assert_eq!(shown(&h, id), user_entry("Late"), "a refused set changes nothing");
+
+    h.state_mut().run("duotone.presets.delete", json!({"name": "Late"})).unwrap();
+    crate::dialogs::take_results(h.state_mut(), &ctx);
+    h.run_steps(3);
+    assert_eq!(shown(&h, id), CUSTOM, "a preset deleted meanwhile is no longer shown");
+}
+
+/// Picking the entry already shown fills the rows again, so a name edit is undone.
+#[test]
+fn picking_the_shown_preset_again_undoes_a_name_edit() {
+    let mut app = app(Arc::new(ScriptedFiles::held()), true);
+    save_tritone(&mut app, "Warm");
+    let (mut h, id) = open_in(app);
+    set(&mut h, id, PRESET, json!(user_entry("Warm")));
+    set(&mut h, id, "ink2Name", json!("Copper"));
+    assert_eq!(inks(&h, id)[1].0, "Copper");
+    set(&mut h, id, PRESET, json!(user_entry("Warm")));
+    assert_eq!(inks(&h, id)[1].0, "Rust", "the preset's names are back");
+}
+
+/// A picker answered after Duotone Options was cancelled leaves no preset and shows no error.
+#[test]
+fn a_file_picked_after_the_dialog_was_cancelled_is_dropped_quietly() {
+    let d = dir("late-load");
+    let path = d.join("Warm.pcduo");
+    let mut writer = photocraft_engine::Session::new();
+    writer.execute("duotone.presets.save", json!({"type": "tritone", "inks": tritone_inks(), "path": path.to_string_lossy()})).unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, id) = open_in(app(files.clone(), true));
+    gear(&mut h, id, "preset:load");
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    answer(&mut h, &files, Picked::Paths(vec![path]));
+    assert!(user_presets(&h).is_empty(), "no preset was added");
+    assert!(alert_text(&h).is_none(), "{:?}", alert_text(&h));
 }

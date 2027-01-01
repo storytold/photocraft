@@ -17,7 +17,7 @@ use craft::ui::dialog::{Alert, DialogId, PromptAnswer, PromptChoice, StandardPro
 use craft::ui::menu::Menu;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param};
 use craft::ui::pickers::Select;
-use craft::ui::runtime::access::PopupKind;
+use craft::ui::runtime::access::{Politeness, PopupKind, announce};
 use photocraft_engine::presets::PresetsExt;
 use photocraft_engine::presets::duotone::{self, DuotonePreset};
 use serde_json::{Value, json};
@@ -32,8 +32,12 @@ pub(crate) const PRESET: &str = "__duotonePreset";
 const APPLIED: &str = "__duotonePresetApplied";
 /// The type and the live rows' colours and curves at that moment: a change makes them differ.
 const BASE: &str = "__duotonePresetBase";
-/// The names of the user's presets, as the list shows them: refreshed on opening and after each save, load and delete.
+/// The names of the user's presets, as the list shows them: read again from the session on opening and on every pass and
+/// set, so a preset a script saves, loads or deletes meanwhile is listed (or gone) too.
 const LIST: &str = "__duotonePresetList";
+/// Set once a preset was put into the rows: OK then sends the rows' inks, though they read the same as the document's
+/// own (which the rows round to 8-bit colours and tenths). Absent until then; reset when the dialog opens.
+pub(crate) const PICKED: &str = "__duotonePresetPicked";
 
 /// The Default entry.
 pub(crate) const DEFAULT: &str = "default";
@@ -96,6 +100,8 @@ pub(crate) fn row() -> Param {
             let out = Select::new(tl!("Preset").to_string(), Bind::given(current.clone()), &list).show(ui);
             if let Some(picked) = out.value().cloned() {
                 fields.set(PRESET, FieldValue::Text(picked));
+                // A pick fills the rows again, also when it names the entry already shown: that undoes name edits.
+                fields.remove(APPLIED);
             }
             let label = tl!("Preset options").to_string();
             let button = IconButton::new(IconId::new("settings")).label(label.clone()).popup(PopupKind::Menu).show(ui);
@@ -112,6 +118,24 @@ pub(crate) fn row() -> Param {
         })
         .inner
     })
+    .on_set(set_entry)
+}
+
+/// `ui.dialog.set` on the list: one of its entries (`default`, `custom`, `shipped:<name>`, `user:<name>`), else a refusal
+/// instead of a success that leaves Custom shown.
+fn set_entry(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let entry = value.as_str().ok_or_else(|| tl!("The preset must be the text of one of the list's entries.").to_string())?;
+    let known = entry == DEFAULT
+        || entry == CUSTOM
+        || entry.strip_prefix("user:").is_some_and(|name| user_names(fields).iter().any(|n| n == name))
+        || entry.strip_prefix("shipped:").is_some_and(|name| duotone::shipped().iter().any(|p| p.name == name));
+    if !known {
+        return Err(crate::i18n::fmt(tl!("There is no preset \"{entry}\". Use default, custom, user:<name> or shipped:<name>."), &[("entry", entry)]));
+    }
+    fields.set(key, FieldValue::Text(entry.to_owned()));
+    // As a pick in the list: the rows are filled again from the entry.
+    fields.remove(APPLIED);
+    Ok(())
 }
 
 /// On opening: Custom, with the user's presets listed.
@@ -119,6 +143,7 @@ pub(crate) fn open_values(app: &PhotocraftApp, fields: &mut DialogFields) {
     fields.set(PRESET, FieldValue::Text(CUSTOM.into()));
     fields.remove(APPLIED);
     fields.remove(BASE);
+    fields.remove(PICKED);
     fields.set(LIST, FieldValue::Json(list_of(app)));
 }
 
@@ -197,14 +222,22 @@ fn apply(app: &mut PhotocraftApp, id: DialogId, preset: &DuotonePreset, entry: &
     form.set_field(PRESET, FieldValue::Text(entry.to_owned()));
     form.set_field(APPLIED, FieldValue::Text(entry.to_owned()));
     form.set_field(BASE, FieldValue::Json(snapshot(&fields)));
+    form.set_field(PICKED, FieldValue::Bool(true));
     true
 }
 
 /// Shows `entry` as picked without changing the rows: after a save, the rows are the preset.
 fn select(app: &mut PhotocraftApp, id: DialogId, entry: &str) {
+    let base = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| snapshot(d.fields()));
+    select_with(app, id, entry, base);
+}
+
+/// [`select`] with the values the entry stands for: rows that differ from `base` show Custom at the next pass. A save
+/// passes what it wrote, so an edit made while the file dialog was open does not stay under the new preset's name.
+fn select_with(app: &mut PhotocraftApp, id: DialogId, entry: &str, base: Option<Value>) {
     let list = list_of(app);
     let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return };
-    let base = snapshot(form.fields());
+    let base = base.unwrap_or_else(|| snapshot(form.fields()));
     form.set_field(LIST, FieldValue::Json(list));
     form.set_field(PRESET, FieldValue::Text(entry.to_owned()));
     form.set_field(APPLIED, FieldValue::Text(entry.to_owned()));
@@ -217,16 +250,34 @@ fn show_custom(app: &mut PhotocraftApp, id: DialogId) {
     set_hidden(app, id, APPLIED, FieldValue::Text(CUSTOM.into()));
 }
 
+/// Puts the session's preset names into the open dialog's list: a preset that a command saved, loaded or deleted since the
+/// last pass is picked up (also by a `ui.dialog.set` that names it, which is checked against this list).
+pub(crate) fn sync_list(app: &mut PhotocraftApp) {
+    let Some(id) = open_id(app) else { return };
+    let names = list_of(app);
+    let stale = app
+        .framework
+        .dialogs
+        .get_by_id::<HostedParamDialog>(id)
+        .is_some_and(|d| d.fields().get(LIST).and_then(|v| serde_json::to_value(v).ok()) != Some(names.clone()));
+    if stale {
+        set_hidden(app, id, LIST, FieldValue::Json(names));
+    }
+}
+
 /// After a pass or a set: loads a newly picked entry (from the list or `ui.dialog.set`), or shows Custom once the
 /// type, a colour or a curve differs from what the shown entry gave.
 pub(crate) fn reconcile(app: &mut PhotocraftApp) {
     let Some(id) = open_id(app) else { return };
+    sync_list(app);
     let Some(fields) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| d.fields().clone()) else { return };
     let shown = shown(&fields);
     let applied = fields.text(APPLIED).map(str::to_owned);
     if applied.as_deref() == Some(shown.as_str()) {
         if shown != CUSTOM && fields.get(BASE).and_then(|v| serde_json::to_value(v).ok()) != Some(snapshot(&fields)) {
             show_custom(app, id);
+            // The list changed by an edit elsewhere: said aloud, as the focus is not on the list (rule 21).
+            announce_entry(app, &tl!("Custom").to_string());
         }
         return;
     }
@@ -238,6 +289,12 @@ pub(crate) fn reconcile(app: &mut PhotocraftApp) {
         Some(preset) if apply(app, id, &preset, &shown) => {}
         _ => show_custom(app, id),
     }
+}
+
+/// Says which entry the list now shows, for a change that did not come from the list itself.
+fn announce_entry(app: &PhotocraftApp, label: &str) {
+    let text = crate::i18n::fmt(tl!("Preset: {name}"), &[("name", label)]);
+    announce(app.ctx(), text, Politeness::Polite);
 }
 
 /// The gear menu's rows, from the footer: Save Preset…, Load Preset… and Delete Current Preset. `false` for another
@@ -267,8 +324,9 @@ fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {
 
 /// What the dialog shows, as `duotone.presets.save` takes it: the type and the live rows' inks.
 fn preset_params(app: &PhotocraftApp, id: DialogId) -> Result<Value, String> {
-    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| d.fields().clone()).ok_or("Duotone Options closed")?;
-    if let Some(missing) = rows::missing(&fields) {
+    let fields =
+        app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| d.fields().clone()).ok_or_else(|| tl!("Duotone Options closed").to_string())?;
+    if let Some(missing) = rows::missing(&fields, &[]) {
         return Err(missing);
     }
     let kind = fields.text("type").unwrap_or("duotone").to_owned();
@@ -281,16 +339,19 @@ fn preset_params(app: &PhotocraftApp, id: DialogId) -> Result<Value, String> {
 /// file that can't be written leaves no preset behind. The saved preset is then the one the list shows.
 fn save(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
     let params = preset_params(app, id)?;
+    // What the file will hold, as the list compares rows: the rows may change while the file dialog is open.
+    let saved = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| snapshot(d.fields()));
     let suggested = format!("{}.{}", tl!("Untitled"), duotone::EXT);
     app.pick_save(&suggested, move |app, path| {
-        let r = write_preset(app, id, params, &path);
+        let r = write_preset(app, id, params, saved, &path);
         report(app, r.clone());
         r
     })
 }
 
-/// Save Preset…'s answer: the preset's bytes at `path`, then the preset in the list.
-fn write_preset(app: &mut PhotocraftApp, id: DialogId, params: Value, path: &str) -> Result<Value, String> {
+/// Save Preset…'s answer: the preset's bytes at `path`, then the preset in the list. A path picked after Duotone Options
+/// closed is still written and listed: the user chose it.
+fn write_preset(app: &mut PhotocraftApp, id: DialogId, params: Value, base: Option<Value>, path: &str) -> Result<Value, String> {
     let name = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().trim().to_string()).filter(|s| !s.is_empty());
     let mut asked = params.clone();
     asked["record"] = json!(false);
@@ -298,8 +359,11 @@ fn write_preset(app: &mut PhotocraftApp, id: DialogId, params: Value, path: &str
         asked["name"] = json!(name);
     }
     let preview = app.run("duotone.presets.save", asked)?;
-    let bytes = preview["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("the preset command returned no bytes")?;
-    let write = app.services.write.as_mut().ok_or("no writer configured")?;
+    let bytes = preview["data"]
+        .as_str()
+        .and_then(photocraft_engine::paint::tile::b64_decode)
+        .ok_or_else(|| tl!("The preset command returned no bytes.").to_string())?;
+    let write = app.services.write.as_mut().ok_or_else(|| tl!("No writer is configured for files.").to_string())?;
     write(path, &bytes)?;
     let mut recorded = params;
     if let Some(name) = preview["name"].as_str() {
@@ -307,15 +371,17 @@ fn write_preset(app: &mut PhotocraftApp, id: DialogId, params: Value, path: &str
     }
     let saved = app.run("duotone.presets.save", recorded)?;
     let name = saved["name"].as_str().unwrap_or_default().to_owned();
-    select(app, id, &user_entry(&name));
+    select_with(app, id, &user_entry(&name), base);
+    announce_entry(app, &name);
     Ok(json!({"path": path, "name": name}))
 }
 
 /// Load Preset…: asks for a `.pcduo` file, runs `duotone.presets.load` for it and puts its values into the rows. A
-/// file that is not a duotone preset gives a message and changes neither the rows nor the list.
+/// file that is not a duotone preset gives a message and changes neither the rows nor the list. The picker reads no
+/// more than a preset can hold: a larger file is refused with the same message before it is read.
 fn load(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
-    app.pick_file_bytes_filtered(&[duotone::EXT], move |app, name, bytes| {
-        let r = read_preset(app, id, &name, &bytes);
+    app.pick_file_bytes_limited(&[duotone::EXT], duotone::MAX_FILE_BYTES, move |app, picked| {
+        let r = picked.and_then(|(name, bytes)| read_preset(app, id, &name, &bytes));
         report(app, r.clone());
         r
     })
@@ -323,15 +389,22 @@ fn load(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
 
 /// Load Preset…'s answer: the file's preset in the list and in the rows.
 fn read_preset(app: &mut PhotocraftApp, id: DialogId, name: &str, bytes: &[u8]) -> Result<Value, String> {
-    // Checked before the command runs: a picker answered after the dialog closed leaves no preset in the list.
+    // Checked before the command runs: a picker answered after the dialog was closed on purpose leaves no preset in the
+    // list, and says nothing.
     if open_id(app) != Some(id) {
-        return Err("Duotone Options closed".into());
+        return Ok(Value::Null);
     }
-    let loaded = app.run("duotone.presets.load", crate::swatches_ui::source(name, bytes))?;
+    let mut source = crate::swatches_ui::source(name, bytes);
+    // On the web the file comes as `data` and its name is lost: a file that names no preset is named after it.
+    if let Some(stem) = std::path::Path::new(name).file_stem().map(|s| s.to_string_lossy().trim().to_string()).filter(|s| !s.is_empty()) {
+        source["name"] = json!(stem);
+    }
+    let loaded = app.run("duotone.presets.load", source)?;
     let preset: DuotonePreset = serde_json::from_value(loaded.clone()).map_err(|e| e.to_string())?;
     let entry = user_entry(&preset.name);
     select(app, id, &entry);
     apply(app, id, &preset, &entry);
+    announce_entry(app, &preset.name);
     Ok(loaded)
 }
 
@@ -366,6 +439,7 @@ pub(crate) fn answer_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answe
             let list = list_of(app);
             set_hidden(app, dialog, LIST, FieldValue::Json(list));
             show_custom(app, dialog);
+            announce_entry(app, &tl!("Custom").to_string());
         }
         report(app, r);
     }

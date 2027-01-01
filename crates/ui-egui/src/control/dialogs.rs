@@ -632,6 +632,8 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) ->
     {
         return err(e);
     }
+    // Duotone Options' Preset list reads the session's presets, so a preset a command saved a moment ago can be picked.
+    crate::dialogs::duotone_presets::sync_list(app);
     for (field, value) in map_request(app, id, field, value) {
         if let Err(e) = app.framework.dialogs.set_json_field(ctx, id, &field, value) {
             return err(e);
