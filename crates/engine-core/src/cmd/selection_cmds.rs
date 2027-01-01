@@ -807,7 +807,12 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
 
 /// The largest padded mask Modify works on (a 300000 × 300000 canvas is 9e10 pixels; this caps a
 /// padded copy at ~4 GB of f32, beyond which the edit is refused rather than aborting on allocation).
-const MAX_MODIFY_PIXELS: usize = 1 << 30;
+/// A `Vec<f32>` cannot hold more than `isize::MAX` bytes, so on a 32-bit target (wasm32) the cap is
+/// that many pixels instead: a window of ~2 GB or more would abort in `mask_from_surface`.
+const MAX_MODIFY_PIXELS: usize = {
+    let vec_limit = isize::MAX as usize / std::mem::size_of::<f32>();
+    if vec_limit < 1 << 30 { vec_limit } else { 1 << 30 }
+};
 
 fn modified_mask(m: Vec<f32>, w: usize, h: usize, reach: usize, r: f32, at_bounds: bool, op: &str) -> Option<Vec<f32>> {
     // A margin past the reach keeps the padded edge out of reach. A selection clear of the
