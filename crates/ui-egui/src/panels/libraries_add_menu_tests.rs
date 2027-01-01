@@ -144,9 +144,11 @@ fn the_stroke_color_is_that_of_a_visible_stroke() {
 fn add_all_adds_everything_or_nothing() {
     let mut h = library(true);
     run(&mut h, "layer.new.group", json!({"name": "Empty"}));
-    let refused = h.state_mut().run("library.add", json!({"library": "Mine", "type": "all"}));
-    assert!(refused.is_err());
-    assert_eq!(names(&mut h), Vec::<String>::new());
+    // An empty group has no graphic, and a layer that is not there has nothing.
+    for request in [json!({"library": "Mine", "type": "all"}), json!({"library": "Mine", "type": "all", "layer": "Box", "layers": [999_999]})] {
+        assert!(h.state_mut().run("library.add", request).is_err());
+        assert_eq!(names(&mut h), Vec::<String>::new());
+    }
 }
 
 #[test]

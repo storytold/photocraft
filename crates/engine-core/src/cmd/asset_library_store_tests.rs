@@ -666,6 +666,11 @@ fn hidden_layers_are_in_a_graphic() {
     let graphic = graphic_document(&s, &library, &item).unwrap();
     assert_eq!(graphic.layers.iter().map(|l| (l.name.as_str(), l.visible)).collect::<Vec<_>>(), [("Box", false), ("Hello", true)]);
     assert!(graphic.size == size(&mut s, &both[1..]) && graphic.size != sizes[0], "it is cropped to what shows");
+
+    // A layer at 0 % does not show.
+    run(&mut s, "layer.setProps", json!({"layer": both[1], "opacity": 0.0}));
+    let item = add(&mut s, &library, json!({"type": "graphic", "layers": both}));
+    assert!(graphic_document(&s, &library, &item).unwrap().layers.iter().all(|l| l.visible));
 }
 
 /// A Color Overlay the layer has already takes the color, and is blended as before.
