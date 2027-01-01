@@ -512,12 +512,15 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(b) = p.get("flipV").and_then(Value::as_bool) {
         slot.flip_v = b;
     }
-    if let Some(frames) = num("frameOffset") {
-        // Whole frames, half away from zero (2.5 is 3), stopping at the ends (#27614).
-        slot.frame_offset = frame_offset(frames);
+    // A wrong type is refused rather than ignored, so a reply never reports a value that was not stored (#27614).
+    match p.get("frameOffset").filter(|v| !v.is_null()) {
+        None => {}
+        // Whole frames, half away from zero (2.5 is 3), stopping at the ends.
+        Some(v) => slot.frame_offset = frame_offset(v.as_f64().ok_or_else(|| bad(CMD, "frameOffset must be a number"))?),
     }
-    if let Some(b) = p.get("lockFrame").and_then(Value::as_bool) {
-        slot.lock_frame = b;
+    match p.get("lockFrame").filter(|v| !v.is_null()) {
+        None => {}
+        Some(v) => slot.lock_frame = v.as_bool().ok_or_else(|| bad(CMD, "lockFrame must be true or false"))?,
     }
     if p.get("clear").and_then(Value::as_bool) == Some(true) {
         slot = CloneSource::default();
