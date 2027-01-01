@@ -532,11 +532,13 @@ impl ColorRangeSamples {
 
     /// The samples' box as an action keeps it (#26964): Lab colours with two decimals. In an 8-bit document they name the same
     /// colours of its Lab grid, elsewhere the box is rounded outwards, so that it still holds every sample. A subtracted
-    /// sample can leave the box between two steps of the grid: that box is kept as it is, and [`names_grid_steps`] tells. A
-    /// bound of it that happens to have two decimals, such as L 88, gets more in a place the command does not read.
+    /// sample can leave the box between two steps of the grid, however close to one: that box is kept as it is, and
+    /// [`names_grid_steps`] tells. A bound of it that happens to have two decimals, such as L 88, gets more in a place the
+    /// command does not read.
     pub(crate) fn recorded_box(&self) -> [[f64; 3]; 2] {
         let steps = [self.range.lo, self.range.hi];
-        let on_grid = steps.iter().all(|c| c.iter().zip(sel::quantize_lab8(*c)).all(|(v, step)| (v - step).abs() < 1e-3));
+        // Samples are steps of the grid exactly, so any other value is an edge that a subtracted one moved.
+        let on_grid = steps.iter().all(|c| sel::quantize_lab8(*c) == *c);
         if self.grid && !on_grid {
             let [mut lo, mut hi] = steps.map(|c| c.map(f64::from));
             if names_grid_steps(&lo) && names_grid_steps(&hi) {

@@ -158,14 +158,17 @@ fn recorded_clicks_keep_their_colours_and_not_their_places() {
 /// A subtracted click leaves the box between two steps of the Lab grid, and the step selects the same at any fuzziness.
 #[test]
 fn a_subtracted_click_replays_as_it_was() {
-    // The last one ends at L 88, between two steps of the grid but with no more than two decimals.
-    for (fuzziness, points, subtracted) in [(1, [90, 140], 90), (40, [90, 140], 90), (51, [0, 226], 255)] {
+    // At 0.001 the edge moves less than a thousandth off its step. The last one ends at L 88, between two steps of the grid
+    // but with no more than two decimals.
+    for (fuzziness, points, subtracted) in [(0.001, [90, 140], 90), (1.0, [90, 140], 90), (40.0, [90, 140], 90), (51.0, [0, 226], 255)] {
         let points = points.map(|x| [x, 1]);
         let (picked, kept) = recorded(json!({"fuzziness": fuzziness, "points": points, "subtractPoints": [[subtracted, 1]]}));
         assert_eq!(selected(kept.clone()), picked, "{kept}");
-        // Also after a way through an action file.
-        let Some(Mapped::Steps(steps)) = color_range_to(CMD, &kept).map(|d| color_range_from(&d)) else { panic!("{kept}") };
-        assert_eq!(selected(steps[0].1.clone()), picked, "{steps:?}");
+        // Also after a way through an action file, which holds whole fuzziness only.
+        if f64::fract(fuzziness) == 0.0 {
+            let Some(Mapped::Steps(steps)) = color_range_to(CMD, &kept).map(|d| color_range_from(&d)) else { panic!("{kept}") };
+            assert_eq!(selected(steps[0].1.clone()), picked, "{steps:?}");
+        }
     }
 }
 
