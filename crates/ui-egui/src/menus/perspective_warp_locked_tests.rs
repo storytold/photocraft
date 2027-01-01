@@ -147,6 +147,16 @@ fn lock_position_stays_enabled_with_one_colour_channel_targeted() {
 }
 
 #[test]
+fn an_explicit_colour_target_in_the_call_decides_the_position_lock_refusal() {
+    let (app, _) = app_with_lock(Some(json!({"position": true})));
+    assert!(super::refusal(&app, ID, &json!({})).is_some(), "composite: Lock position refuses a new session");
+    assert!(super::refusal(&app, ID, &json!({"target": {"color": 0}})).is_none(), "the engine allows Lock position for a colour target in the call");
+
+    let (app, _) = app_with_lock(Some(json!({"all": true})));
+    assert!(super::refusal(&app, ID, &json!({"target": {"color": 0}})).is_some(), "Lock all refuses with a colour target in the call");
+}
+
+#[test]
 fn a_failed_background_commit_restores_the_session() {
     let (mut app, _) = app_with_lock(Some(json!({"pixels": true})));
     app.background_jobs = true;

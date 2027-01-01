@@ -336,15 +336,18 @@ fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value)
 
 /// Perspective Warp's measured lock rule (#31110): a pixel layer whose own Lock all or Lock position
 /// is on is greyed, with no selection. Lock transparent pixels and Lock image pixels keep the entry;
-/// on a smart object, a lock held by a group or with a selection today's state stays.
-fn perspective_warp_locks_grey(app: &crate::PhotocraftApp, named: Option<photocraft_doc::LayerId>) -> bool {
+/// on a smart object, a lock held by a group or with a selection today's state stays. The engine
+/// skips the position lock when a colour channel is targeted, so Lock position greys only without
+/// one: the call's own `target` when it has one, else the Channels panel's selection (`params` is
+/// `Null` for the menu's state). Lock all greys in every case.
+fn perspective_warp_locks_grey(app: &crate::PhotocraftApp, named: Option<photocraft_doc::LayerId>, params: &serde_json::Value) -> bool {
     let Some(st) = app.session.active() else { return false };
     if st.doc.selection.is_some() {
         return false;
     }
     named.or(st.active_layer).and_then(|id| st.doc.layer(id)).is_some_and(|l| {
         matches!(l.content, LayerContent::Raster(_))
-            && (l.locks.all || (l.locks.position && !matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Color(_))))
+            && (l.locks.all || (l.locks.position && photocraft_engine::color_channels::target(&app.session, params).ok().flatten().is_none()))
     })
 }
 
@@ -385,7 +388,7 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     }
     if id == "edit.perspectiveWarp" && app.distort.perspective.is_none() {
         let named = photocraft_engine::cmd::explicit_layer(&app.session, params).ok().flatten();
-        if perspective_warp_locks_grey(app, named) {
+        if perspective_warp_locks_grey(app, named, params) {
             return Some(tl!("This command is unavailable because the layer is locked.").into());
         }
     }
@@ -447,7 +450,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // the commit refuses those locks, so the session would open and only fail at Commit. Lock
     // transparent pixels and Lock image pixels keep the entry enabled, and so does an open
     // session, so it can still be committed or cancelled.
-    if id == "edit.perspectiveWarp" && app.distort.perspective.is_none() && perspective_warp_locks_grey(app, None) {
+    if id == "edit.perspectiveWarp" && app.distort.perspective.is_none() && perspective_warp_locks_grey(app, None, &serde_json::Value::Null) {
         return true;
     }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
