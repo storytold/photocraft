@@ -108,3 +108,37 @@ fn fixed_proof_entries_with_open_document_work_as_before_and_keep_default() {
     // The no-document default was not overwritten by per-document changes.
     assert_eq!(s.color().default_proof().kind, ProofKind::Protanopia);
 }
+
+#[test]
+fn a_setup_naming_the_working_cmyk_follows_color_settings_until_a_document_opens() {
+    let fogra = craft_cms::Builtin::CoatedFogra39.profile().description.clone();
+    let coated = craft_cms::Builtin::CoatedCmyk.profile().description.clone();
+    assert_ne!(fogra, coated);
+
+    for (cmd, params) in [("view.proofSetup.workingCyanPlate", json!({})), ("view.proofSetup", json!({"profile": "working-cmyk"}))] {
+        let mut s = crate::session();
+        s.execute(cmd, params).unwrap();
+        assert_eq!(s.color().default_proof().profile.description, coated, "{cmd}");
+
+        // Color Settings change after the choice: a document opened later is proofed with the new working CMYK.
+        s.execute("edit.colorSettings", json!({"workingCmyk": "coated-fogra39"})).unwrap();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let id = s.active().unwrap().doc.id;
+        let setup = s.color().proof(id).setup;
+        assert_eq!(setup.profile.description, fogra, "{cmd}");
+        assert_eq!(setup.name, "working-cmyk");
+
+        // The open document keeps its profile when the setting changes again, and a new one follows it back.
+        s.execute("edit.colorSettings", json!({"workingCmyk": "coated-cmyk"})).unwrap();
+        assert_eq!(s.color().proof(id).setup.profile.description, fogra, "{cmd}");
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let id = s.active().unwrap().doc.id;
+        assert_eq!(s.color().proof(id).setup.profile.description, coated, "{cmd}");
+    }
+
+    // A setup that names another profile keeps it.
+    let mut s = crate::session();
+    s.execute("view.proofSetup", json!({"profile": "coated-fogra39"})).unwrap();
+    s.execute("edit.colorSettings", json!({"workingCmyk": "coated-cmyk"})).unwrap();
+    assert_eq!(s.color().default_proof().profile.description, fogra);
+}

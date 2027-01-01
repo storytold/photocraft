@@ -289,8 +289,8 @@ pub fn set_kind(s: &mut Session, kind: ProofKind) -> Result<Value> {
         return Ok(json!({"proof": kind.id(), "profile": pv.setup.profile.description, "proofColors": true}));
     }
     // No document: the setup new documents start with. Automation can't read a working CMYK profile file, so the built-in
-    // setup stands in for the one Color Settings names, unless a setup was chosen already.
-    let mut setup = if s.authorize.is_some() && !s.color().has_chosen_default_proof() && s.color().working_reads_file(None, cmyk) {
+    // setup stands in for the one Color Settings names, unless a setup that names another profile was chosen already.
+    let mut setup = if s.authorize.is_some() && s.color().default_proof_follows_working_cmyk() && s.color().working_reads_file(None, cmyk) {
         crate::color_cmds::ProofSetup::default()
     } else {
         s.color().default_proof()
