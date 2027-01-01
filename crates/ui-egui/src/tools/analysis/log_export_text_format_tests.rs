@@ -11,11 +11,13 @@ use crate::{PhotocraftApp, Services};
 /// An app with three measurements of a 100 x 50 px red selection, of an RGB, a Grayscale and a Lab document,
 /// whose Export is answered with `path`.
 fn app(path: PathBuf) -> Box<PhotocraftApp> {
-    let services = Services {
-        files: Some(Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![path])]))),
-        write: Some(Box::new(|path, bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()))),
-        ..Default::default()
-    };
+    app_with(Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![path])])))
+}
+
+/// [`app`] with the file dialogs of `files`.
+fn app_with(files: Arc<craft::host::ScriptedFiles>) -> Box<PhotocraftApp> {
+    let services =
+        Services { files: Some(files), write: Some(Box::new(|path, bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()))), ..Default::default() };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     for mode in ["rgb", "grayscale", "lab"] {
         app.run("file.new", json!({"width": 120, "height": 60, "mode": mode, "name": format!("a \"{mode}\"")})).unwrap();
@@ -80,4 +82,22 @@ fn a_histogram_file_that_cannot_be_written_is_told() {
     let error = export(&mut app).unwrap();
     assert!(error.contains("histogram files"), "{error}");
     assert!(path.exists());
+}
+
+/// The folder of the active document wins over the one the last export went to.
+#[test]
+fn an_export_starts_in_the_folder_of_the_active_document() {
+    let [first, second] = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let files = Arc::new(craft::host::ScriptedFiles::held());
+    let mut app = app_with(files.clone());
+    export_log(&mut app, None).unwrap();
+    files.answer(craft::host::Picked::Paths(vec![first.path().join("Stones.txt")])).expect("a dialog is open");
+    app.poll_file_dialog();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+
+    app.session.set_active(0);
+    let document = app.session.active().unwrap().doc.id;
+    app.save_dirs.insert(document, second.path().to_path_buf());
+    export_log(&mut app, None).unwrap();
+    assert_eq!(files.requests().pop().expect("a request").directory.as_deref(), Some(second.path()));
 }

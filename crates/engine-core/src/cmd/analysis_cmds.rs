@@ -1818,7 +1818,9 @@ pub fn log_text(rows: &[LogRow], points: &DataPoints, decimal: char) -> LogText 
             };
             quoted(&value)
         });
-        text.push_str(&cells.collect::<Vec<_>>().join("\t"));
+        let line = cells.collect::<Vec<_>>().join("\t");
+        // One empty cell alone would be a blank line, which readers skip.
+        text.push_str(if line.is_empty() && !cols.is_empty() { "\"\"" } else { &line });
         text.push_str("\r\n");
     }
     LogText { text, histograms }

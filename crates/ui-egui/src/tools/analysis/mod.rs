@@ -505,7 +505,7 @@ pub(crate) fn export_log(app: &mut PhotocraftApp, rows: Option<Vec<u64>>) -> Res
     }
     let log = app.run("measurementLog.export", p)?;
     let mut request =
-        craft::host::PickRequest::save("measurementLog").file_name("Untitled.txt").filter(tl!("TXT (Tab delimited)"), &["txt"]).suggested_extension("txt");
+        craft::host::PickRequest::save("measurementLog").file_name(tl!("Untitled.txt")).filter(tl!("TXT (Tab delimited)"), &["txt"]).suggested_extension("txt");
     // Starts where the active document was last saved, else beside it, as the other saves do.
     let document = app.session.active().map(|document| document.doc.id);
     let folder = app.session.active().and_then(|document| {
@@ -513,7 +513,7 @@ pub(crate) fn export_log(app: &mut PhotocraftApp, rows: Option<Vec<u64>>) -> Res
         saved.or_else(|| std::path::Path::new(document.path.as_deref()?).parent().map(std::path::Path::to_path_buf))
     });
     if let Some(folder) = folder.filter(|folder| !folder.as_os_str().is_empty()) {
-        request = request.default_directory(folder);
+        request = request.directory(folder);
     }
     app.ask_file(request, move |app, picked| {
         let path = crate::file_dialog::path_strings(&picked).into_iter().next().ok_or("no file chosen")?;
