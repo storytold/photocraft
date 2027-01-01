@@ -125,7 +125,7 @@ fn data_set_arrows_wrap_around_in_document_order() {
 #[test]
 fn variable_arrows_wrap_around_in_alphabetical_order() {
     let (mut h, _files, id) = page(&["One"]);
-    assert!(h.query_by_label("Visible").is_some(), "the page opens on Badge, the first name alphabetically");
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Visible").is_some(), "the page opens on Badge, the first name alphabetically");
     let mut seen = Vec::new();
     for _ in 0..3 {
         click(&mut h, "Next Variable");
@@ -140,14 +140,17 @@ fn variable_arrows_wrap_around_in_alphabetical_order() {
 #[test]
 fn the_value_editor_follows_the_type_of_the_chosen_variable() {
     let (mut h, _files, id) = page(&["One"]);
-    assert!(h.query_by_label("Visible").is_some() && h.query_by_label("Invisible").is_some(), "Visibility: two radio buttons");
+    assert!(
+        h.query_by_role_and_label(Role::RadioButton, "Visible").is_some() && h.query_by_role_and_label(Role::RadioButton, "Invisible").is_some(),
+        "Visibility: two radio buttons"
+    );
     assert!(h.query_by_label("Do Not Replace").is_none());
     click(&mut h, "Invisible");
     assert_eq!(value(&mut h, &id, "Badge"), json!(false));
 
     set(&mut h, &id, "variable", json!("Photo"));
     assert!(h.query_by_label("Select File…").is_some() && h.query_by_label("Do Not Replace").is_some(), "Pixel Replacement: file or Do Not Replace");
-    assert!(h.query_by_label("Visible").is_none());
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Visible").is_none());
 
     set(&mut h, &id, "variable", json!("Title"));
     assert!(h.query_by_role_and_label(Role::MultilineTextInput, "Title").is_some(), "Text Replacement: a multi-line text box");
@@ -626,7 +629,7 @@ fn alt_with_the_page_letters_reaches_its_controls() {
     assert!(h.get_by_label("Data Set").is_focused(), "Alt+D focuses the Data Set field");
     h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::M);
     h.run_steps(3);
-    assert!(h.get_by_label("Name").is_focused(), "Alt+M focuses the Name list");
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Name").is_focused(), "Alt+M focuses the Name list");
     assert!(!h.state().file_dialog_open());
     h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::S);
     h.run_steps(3);

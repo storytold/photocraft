@@ -120,6 +120,10 @@ pub struct FadeSource {
     /// The Fade applied to this step: its history id and the document revision right after it.
     /// Fading again right after it replaces it (#13804).
     pub faded: Option<(u64, u64)>,
+    /// The step changed the whole layer whatever was selected (Lens Correction and Adaptive Wide
+    /// Angle on a pixel layer, with no set of colour channels targeted): Fade then blends without
+    /// the selection's weight, which the step never had.
+    pub ignored_selection: bool,
 }
 
 /// What the faded command changed, and so what Fade blends back.
@@ -174,6 +178,11 @@ pub struct FindSelection {
 #[derive(Clone, Debug, Default)]
 pub struct EditState {
     pub fade: Option<FadeSource>,
+    /// Per document, whether its latest Lens Correction or Adaptive Wide Angle run was started with no set of colour
+    /// channels targeted, as it was when it started: a background job commits later, the Channels view may have changed
+    /// meanwhile, and another document can run the same commands in between. Each entry is read once, by Fade's
+    /// bookkeeping of that document ([`FadeSource::ignored_selection`]).
+    pub(crate) whole_layer_hints: Vec<(DocId, bool)>,
     /// Last Preserve Luminosity edit on a Photo Filter layer, for new layers in this session.
     pub photo_filter_preserve_luminosity: Option<bool>,
     /// Custom shape library (the vector tools read it).
@@ -256,7 +265,11 @@ impl DataPoints {
 /// One Measurement Log row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LogRow {
+    /// Unique in the session: a number in the first column can come again, an id does not.
     pub id: u64,
+    /// The row number the log shows (#30792). It stays with the row and starts at 1 again once the log is empty.
+    #[serde(default)]
+    pub number: u64,
     /// Data point values by key (see [`COLUMNS`](crate::analysis_cmds::COLUMNS)).
     pub values: Map<String, Value>,
 }
@@ -266,6 +279,8 @@ pub struct LogRow {
 pub struct AnalysisState {
     pub log: Vec<LogRow>,
     pub(crate) next_row: u64,
+    /// The number of the last row recorded since the log was empty.
+    pub(crate) last_number: u64,
     /// Independent per-source counters for "Measurement N", "Ruler N", and "Count N" labels.
     pub(crate) next_measurement: u64,
     pub(crate) next_ruler: u64,
@@ -279,8 +294,8 @@ pub struct AnalysisState {
 /// Session state of the File-menu commands (not saved, not history).
 #[derive(Clone, Debug, Default)]
 pub struct FileMenuState {
-    /// View › Lock Slices.
-    pub slices_locked: bool,
+    /// Documents with View › Lock Slices on; [`Session::slices_locked`](crate::Session::slices_locked) reads the active one.
+    pub(crate) slices_locked: craft_tracked::Tracked<Vec<DocId>>,
     /// Documents with File › Generate › Image Assets on.
     pub image_assets: craft_tracked::Tracked<Vec<DocId>>,
     /// File › Print settings used last (Print One Copy repeats them).

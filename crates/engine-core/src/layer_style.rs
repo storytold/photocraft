@@ -130,11 +130,19 @@ fn gradient(p: &Value) -> Gradient {
     }
 }
 
-/// `Err` when `stops` or `opacityStops` are present but malformed, so a command refuses them
-/// instead of silently keeping the old gradient.
+/// `Err` when `stops`, `opacityStops` or `midpoints` are present but malformed, so a command
+/// refuses them instead of silently keeping the old gradient. `midpoints` given with `stops` must
+/// hold one entry per segment between them.
 pub fn check_gradient_params(p: &Value, cmd: &str) -> Result<()> {
-    stops_param(p, cmd)?;
+    let stops = stops_param(p, cmd)?;
     opacity_stops_param(p, cmd)?;
+    midpoints_param(p, cmd)?;
+    let given = p.get("midpoints").and_then(Value::as_array).map(Vec::len);
+    if let (Some(stops), Some(given)) = (stops, given)
+        && given != stops.len() - 1
+    {
+        return Err(bad(cmd, format!("\"midpoints\" must hold {} numbers, one per segment between the stops", stops.len() - 1)));
+    }
     Ok(())
 }
 
@@ -195,6 +203,67 @@ fn opacity_stops_param(p: &Value, cmd: &str) -> Result<Option<Vec<(f32, f32)>>> 
     }
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
     Ok(Some(stops))
+}
+
+/// The range of a colour midpoint, as a share of its segment (#14911).
+const MIDPOINT_RANGE: std::ops::RangeInclusive<f64> = 0.05..=0.95;
+
+/// Colour midpoints (#14911): `"midpoints": [0.05..0.95, …]`, one per segment between the colour
+/// stops in location order, each where that segment's half-and-half colour sits (0.5 is halfway).
+/// All halfway reads as an empty list, which is what a gradient without midpoints holds. `None`
+/// without the key.
+fn midpoints_param(p: &Value, cmd: &str) -> Result<Option<Vec<f32>>> {
+    let Some(v) = p.get("midpoints") else { return Ok(None) };
+    let bad = |msg: String| EngineError::BadParams { cmd: cmd.into(), msg };
+    // No cap of its own: a recorded gradient can hold more stops than a command takes, and the count is checked
+    // against the stops the midpoints divide ([`check_midpoints`]).
+    let a = v.as_array().ok_or_else(|| bad("\"midpoints\" must be an array of numbers in 0.05..0.95".into()))?;
+    let mut midpoints = Vec::with_capacity(a.len());
+    for (i, m) in a.iter().enumerate() {
+        let m = m
+            .as_f64()
+            .filter(|m| m.is_finite() && MIDPOINT_RANGE.contains(m))
+            .ok_or_else(|| bad(format!("\"midpoints\"[{i}] must be a number in 0.05..0.95")))?;
+        midpoints.push(m as f32);
+    }
+    if midpoints.iter().all(|m| (m - 0.5).abs() < 1e-6) {
+        midpoints.clear();
+    }
+    Ok(Some(midpoints))
+}
+
+/// `Err` when the `midpoints` of `p` are malformed ([`midpoints_param`]) or do not hold one entry per segment between
+/// the stops of the gradient `fx` (a Gradient Overlay or a gradient Stroke) holds after the edit: its recorded source's
+/// stops, the given ones or those already there. A gradient without a recorded method uses its stops as they are and
+/// keeps no midpoints, so any but halfway ones are refused there instead of being dropped. So are they on a Stroke
+/// whose params do not name the Gradient Fill Type, which alone applies them.
+pub(crate) fn check_midpoints(fx: &Effect, p: &Value, cmd: &str) -> Result<()> {
+    let Some(given) = p.get("midpoints").and_then(Value::as_array) else { return Ok(()) };
+    let (gradient, interpolation) = match fx {
+        Effect::GradientOverlay { gradient, interpolation, .. } => (gradient, interpolation),
+        Effect::Stroke(StrokeFx { paint: FxPaint::Gradient(gradient), fill, .. }) => (gradient, &fill.interpolation),
+        _ => return Ok(()),
+    };
+    let midpoints = midpoints_param(p, cmd)?;
+    let off_halfway = midpoints.is_some_and(|m| !m.is_empty());
+    if off_halfway && matches!(fx, Effect::Stroke(_)) && p.get("fillType").and_then(Value::as_str) != Some("gradient") {
+        return Err(bad(cmd, "\"midpoints\" on a stroke need \"fillType\": \"gradient\""));
+    }
+    let stops = match interpolation {
+        Some(source) => &source.stops,
+        None => {
+            if off_halfway {
+                return Err(bad(cmd, "\"midpoints\" need a \"method\" other than custom: a gradient without one uses its stops as they are"));
+            }
+            // Halfway ones are taken there, as many as the segments between the stops it uses.
+            &gradient.stops
+        }
+    };
+    let segments = stops.len().saturating_sub(1);
+    if given.len() != segments {
+        return Err(bad(cmd, format!("\"midpoints\" must hold {segments} numbers, one per segment between the stops")));
+    }
+    Ok(())
 }
 
 /// Factory defaults for each effect kind, in the command's parameter units
@@ -1205,7 +1274,7 @@ pub(crate) fn instance_limit(items: &[Effect], e: &Effect) -> Option<String> {
 }
 
 /// A user style edit supersedes preserved Photoshop style payloads. Keep unrelated layer blocks.
-fn discard_preserved_style_blocks(layer: &mut photocraft_doc::Layer) {
+pub(crate) fn discard_preserved_style_blocks(layer: &mut photocraft_doc::Layer) {
     let is_group = layer.is_group();
     if !is_group {
         layer.effects.psd_raw = None;
@@ -1250,7 +1319,10 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 if let Effect::GradientOverlay { gradient, interpolation, .. } = &fx {
                     let stops = interpolation.as_ref().map_or(&gradient.stops, |s| &s.stops);
+                    // Midpoints go with the stops they divide: a first method choice must not put them on a
+                    // rebuild from the end colours (#14911). A recorded source keeps its stops, so there they can go.
                     if exact_stops(&params).as_ref() == Some(stops)
+                        && (params.get("midpoints").is_none() || interpolation.is_some())
                         && let Some(o) = params.as_object_mut()
                     {
                         o.remove("stops");
@@ -1270,6 +1342,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let opening = if let Effect::Satin(satin) = &fx { Some([satin.angle, satin.distance, satin.size]) } else { None };
                 overlay_effect(&mut fx, &params);
+                check_midpoints(&fx, &params, CMD)?;
                 clamp_satin_edit(&mut fx, opening);
                 quantize_stroke_edit(&mut fx, &params);
                 fx
@@ -1281,6 +1354,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                     check_stroke_style(&params, CMD)?;
                 }
                 let mut fx = effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?;
+                check_midpoints(&fx, &params, CMD)?;
                 clamp_satin_edit(&mut fx, None);
                 quantize_stroke_edit(&mut fx, &params);
                 fx
@@ -1375,6 +1449,8 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
+    let id = crate::commands::layer_param(s, p)?;
+    crate::commands::check_layer_style_target(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     crate::commands::check_f32_values(&format!("layer.layerStyle.{kind}"), p)?;
     check_gradient_params(p, &format!("layer.layerStyle.{kind}"))?;
     check_glow_opacity_stops(kind, p, false, &format!("layer.layerStyle.{kind}"))?;
@@ -1382,6 +1458,7 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         check_stroke_style(p, &format!("layer.layerStyle.{kind}"))?;
     }
     let mut fx = effect_from_params(kind, p).ok_or_else(|| EngineError::Other(format!("unknown effect {kind}")))?;
+    check_midpoints(&fx, p, &format!("layer.layerStyle.{kind}"))?;
     clamp_satin_edit(&mut fx, None);
     quantize_stroke_edit(&mut fx, p);
     let (fx, pattern) = crate::pattern_cmds::resolve_effect(s, fx)?;
@@ -1389,7 +1466,6 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let pattern = pattern.or(stroke_pattern);
     let label = format!("Layer Style: {}", fx.label());
     let add = b(p, "add", false);
-    let id = crate::commands::layer_param(s, p)?;
     check_not_lock_all(s, id)?;
     s.edit(&label, |doc, _| {
         if let Some(pat) = &pattern {
@@ -1397,7 +1473,6 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         }
         // Colours in the document's mode, as Image › Mode keeps them.
         let fx = fx.in_mode(doc.mode);
-        crate::extra_cmds::background_to_layer(doc, id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         // Adding or replacing one effect leaves the list's master switch alone (#3648); a fresh
         // effects list already has the default `enabled: true`, so a first effect still shows.
@@ -1496,7 +1571,10 @@ macro_rules! style_cmd {
             menu: &["Layer", "Layer Style"],
             shortcut: None,
             params: $params,
-            enabled: has_unlocked_layer,
+            enabled: |s| {
+                crate::commands::layer_style_allowed_with(s, &Value::Null)?;
+                has_unlocked_layer(s)
+            },
             run: |s, p| set_effect(s, p, $kind),
             journal: true,
         }
@@ -1529,7 +1607,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "stroke",
             "Stroke…",
-            r##"{"layer":id|name|reference? (default: active layer),"size":1..250=1 (px, truncated),"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"size":1..250=1 (px, truncated),"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"midpoints":[0.05..0.95,.]? (one per segment between the colour stops; 0.5 is halfway; others need fillType gradient and a method other than custom),"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
         ),
         style_cmd!(
             "colorOverlay",
@@ -1539,7 +1617,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "gradientOverlay",
             "Gradient Overlay…",
-            r##"{"from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]? (2..256 source stops),"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"? (Photoshop's interpolation; omitted on new effects: straight stops; edits retain the recorded method; custom uses straight stops),"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond","angle":deg=90,"scale":10..150=100,"offset":[x,y]? (fractions of the layer bounds; [0,0] is centered),"reverse":bool,"dither":bool,"opacity":0..100,"blend":str,"add":bool,"enabled":bool=true,"layer":id|name|{"name":str}|{"background":true}|{"index":index}|{"ordinal":str}?}"##
+            r##"{"from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]? (2..256 source stops),"opacityStops":[[0..1,0..100],.]?,"midpoints":[0.05..0.95,.]? (one per segment between the colour stops; 0.5 is halfway; refused without a method),"method":"classic|perceptual|linear|smooth|custom"? (Photoshop's interpolation; omitted on new effects: straight stops; edits retain the recorded method; custom uses straight stops),"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond","angle":deg=90,"scale":10..150=100,"offset":[x,y]? (fractions of the layer bounds; [0,0] is centered),"reverse":bool,"dither":bool,"opacity":0..100,"blend":str,"add":bool,"enabled":bool=true,"layer":id|name|{"name":str}|{"background":true}|{"index":index}|{"ordinal":str}?}"##
         ),
         style_cmd!(
             "patternOverlay",

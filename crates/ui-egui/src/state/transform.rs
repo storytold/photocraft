@@ -271,13 +271,20 @@ pub struct FreeTransform {
     /// The box part the canvas's open press holds and what its drag does; `None` between presses
     /// ([`note_press`](Self::note_press)).
     pub(crate) drag: Option<(BoxPart, Option<BoxDrag>)>,
+
+    /// The part of the Content-Aware Scale box the open press holds, else the one a press at the pointer would take,
+    /// as the canvas last reported it: the box's Info hint follows it (#30956). `None` off the box and its handles,
+    /// and for every other box. The pass that ends a press is the exception ([`note_pointed`](Self::note_pointed)).
+    pub(crate) pointed: Option<BoxPart>,
 }
 
 /// What the Info panel's hint says about an open box ([`FreeTransform::hint_state`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TransformHint {
-    /// No drag runs on the box.
+    /// No drag runs on the box; for Content-Aware Scale, also the pointer is off the box and its handles.
     Idle,
+    /// Content-Aware Scale with the pointer where a drag moves the box.
+    Move,
     /// A corner or an edge is dragged in Skew, Distort or Perspective mode.
     Skew,
     /// A corner is dragged to scale the box.
@@ -300,13 +307,39 @@ impl FreeTransform {
         self.drag = held.map(|part| (part, self.session.box_rules(settings).drag_kind(part, mods)));
     }
 
-    /// What the Info panel's hint describes (#25382). `None` for what was not measured in the reference application,
-    /// which leaves the line to the active tool: Warp, Content-Aware Scale and the other drags (an edge scale, a
-    /// move, the reference point, a corner or edge that Ctrl or Command distorts or skews in Free mode). Where the box
-    /// refuses to distort (editable type) those keys do nothing and the corner drag is a plain scale, so it is named so.
+    /// Keeps the part of the Content-Aware Scale box this canvas pass reported ([`pointed`](Self::pointed)). The pass
+    /// that ends a press (a release, or Escape) reports none although the pointer may be on one, so the hint keeps its
+    /// line, and `true` asks for another pass to read the hover. `was_dragging` is from before this pass's edits.
+    /// Call before [`note_press`](Self::note_press).
+    pub(crate) fn note_pointed(&mut self, pointed: Option<BoxPart>, was_dragging: bool) -> bool {
+        let hover_unread = self.content_aware.is_some() && self.drag.is_some() && pointed.is_none();
+        if !hover_unread {
+            self.pointed = pointed;
+        } else if was_dragging {
+            // A drag's line was the tool's, as on the reference point; the pointer may have left the part it held.
+            self.pointed = Some(BoxPart::Pivot);
+        }
+        hover_unread
+    }
+
+    /// What the Info panel's hint describes (#25382, #30956). `None` for what was not measured in the reference
+    /// application, which leaves the line to the active tool: Warp, Content-Aware Scale during a drag or with the
+    /// pointer on a handle or the reference point, and the other drags (an edge scale, a move, the reference point, a
+    /// corner or edge that Ctrl or Command distorts or skews in Free mode). Where the box refuses to distort
+    /// (editable type) those keys do nothing and the corner drag is a plain scale, so it is named so.
     pub(crate) fn hint_state(&self) -> Option<TransformHint> {
-        if self.session.phase() == TransformPhase::Warp || self.content_aware.is_some() {
+        if self.session.phase() == TransformPhase::Warp {
             return None;
+        }
+        if self.content_aware.is_some() {
+            if self.session.dragging() {
+                return None;
+            }
+            return match self.pointed {
+                Some(BoxPart::Inside) => Some(TransformHint::Move),
+                Some(BoxPart::Corner(_) | BoxPart::Edge(_) | BoxPart::Pivot) => None,
+                _ => Some(TransformHint::Idle),
+            };
         }
         // A press that has not moved is not a drag yet, and a field's scrub holds no part of the box.
         let Some((part, kind)) = self.drag.filter(|_| self.session.dragging()) else { return Some(TransformHint::Idle) };
@@ -483,6 +516,18 @@ pub struct ContentAwareOptions {
 
 fn linked() -> bool {
     true
+}
+
+impl ContentAwareOptions {
+    /// What a new session opens with: the options the last session left, the link on. The Protect channel is matched by
+    /// name in this document's `channels`; without such a channel the session shows None and runs without protection,
+    /// while the remembered name stays for a document that has it.
+    pub fn remembered(stored: &super::ToolOptions, channels: &[String]) -> Self {
+        let amount = stored.content_aware_amount;
+        let amount = if amount.is_finite() { amount.clamp(0.0, 100.0).round() } else { 100.0 };
+        let protect = stored.content_aware_protect.clone().filter(|name| channels.contains(name));
+        Self { amount, protect, protect_skin_tones: stored.content_aware_skin_tones, ..Self::default() }
+    }
 }
 
 impl Default for ContentAwareOptions {

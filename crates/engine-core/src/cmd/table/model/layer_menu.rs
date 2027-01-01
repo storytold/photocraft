@@ -6,6 +6,7 @@ use crate::cmd::{
     merge_group, move_mask, parse_blend, set_clipped, set_mask, set_mask_and_deselect,
 };
 use photocraft_color::BlendMode;
+use photocraft_doc::Document;
 
 mod replace_adjustment;
 mod reset_adjustment;
@@ -348,8 +349,8 @@ fn order_and_clipping() -> Vec<CommandSpec> {
             "Create Clipping Mask",
             ["Layer"],
             Some("Cmd+Alt+G"),
-            r##"{"layer":id?} (no layer: every selected layer but the lowest clips to the layer below it)"##,
-            has_layer,
+            r##"{"layer":id?} (named layer: clips just that layer. Missing or null layer: clips the selection, with the lowest selected layer as the base when several layers are selected)"##,
+            can_create_clipping_mask,
             |s, p| set_clipped(s, p, true)
         ),
         cmd!(
@@ -362,6 +363,68 @@ fn order_and_clipping() -> Vec<CommandSpec> {
             |s, p| set_clipped(s, p, false)
         ),
     ]
+}
+
+/// The menu checks the selection, as it passes no params.
+fn can_create_clipping_mask(s: &Session) -> std::result::Result<(), String> {
+    create_clip_refusal(s, &Value::Null)
+}
+
+/// Create Clipping Mask checks the named layer when supplied, or the selection otherwise (#30561).
+/// A single target cannot be the Background, a group or artboard without a frame, or the bottom
+/// layer inside a group. Multiple selected layers must be adjacent siblings. Adjacent selections
+/// with a group among them were not measured and keep today's behaviour.
+pub(crate) fn create_clip_refusal(s: &Session, p: &Value) -> std::result::Result<(), String> {
+    let st = s.active().ok_or("no document open")?;
+    let named;
+    let targets = if p.get("layer").is_some_and(|layer| !layer.is_null()) {
+        named = layer_param(s, p).map_err(|e| e.to_string())?;
+        std::slice::from_ref(&named)
+    } else {
+        has_layer(s)?;
+        st.selected_layers()
+    };
+    match targets {
+        [] => Err("no active layer".into()),
+        [id] => {
+            let Some(layer) = st.doc.layer(*id) else { return Err(format!("no layer {}", id.0)) };
+            if st.doc.is_background(*id) {
+                return Err("the Background cannot be clipped".into());
+            }
+            if matches!(layer.content, LayerContent::Group(_)) && layer.frame.is_none() {
+                return Err("a group cannot be clipped".into());
+            }
+            let Some(path) = st.doc.path_of(*id) else { return Err("no active layer".into()) };
+            if path.len() > 1 && path.last() == Some(&0) {
+                return Err("nothing lies below this layer in its group".into());
+            }
+            Ok(())
+        }
+        many => {
+            if !are_adjacent_siblings(&st.doc, many) {
+                return Err("selected layers must be adjacent to create a clipping mask".into());
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Whether `selected` (ordered depth-first, bottom-to-top) are consecutive siblings in the same
+/// parent list.
+fn are_adjacent_siblings(doc: &Document, selected: &[LayerId]) -> bool {
+    let mut paths = selected.iter().map(|&id| doc.path_of(id));
+    let Some(Some(first)) = paths.next() else { return false };
+    let Some((&first_idx, parent)) = first.split_last() else { return false };
+    let mut prev_idx = first_idx;
+    for path in paths {
+        let Some(path) = path else { return false };
+        let Some((&idx, p)) = path.split_last() else { return false };
+        if p != parent || idx != prev_idx.saturating_add(1) {
+            return false;
+        }
+        prev_idx = idx;
+    }
+    true
 }
 
 /// Layer mask commands.
@@ -434,7 +497,7 @@ fn merging() -> Vec<CommandSpec> {
             merge_group(s, id)
         }),
         cmd!("layer.flattenImage", "Flatten Image", ["Layer"], None, "{}", has_doc, |s, _| {
-            s.edit("Flatten Image", |doc, active| {
+            let edit = |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
                 let fmt = doc.pixel_format();
                 // The composite is a layer the size of the canvas: one past the budget can't be held.
                 crate::allocation::check_layer(doc.bounds(), fmt.bytes_per_pixel() as u64, "Flatten Image")?;
@@ -449,8 +512,8 @@ fn merging() -> Vec<CommandSpec> {
                 crate::cmd::slice_cmds::keep_layer_slices(doc);
                 doc.layers = vec![bg].into();
                 Ok(())
-            })?;
-            Ok(Value::Null)
+            };
+            crate::jobs::edit_job(s, "Flatten Image", edit, |()| Value::Null)
         }),
     ]
 }
@@ -635,7 +698,9 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (opacity, fill) = (unit_prop(p, "opacity")?, unit_prop(p, "fill")?);
     clipping_refusal(s, p)?;
-    let label = props_label(p);
+    // Dispatch asks this before a floating selection drops; a direct call of the command refuses too.
+    crate::extra_cmds::admit_hiding_index_layer(s, "layer.setProps", p)?;
+    let label = props_label(p, ids.len());
     // The eye: a history state only with History Options › Make Layer Visibility
     // Changes Undoable.
     let record = label != "Layer Visibility" || s.visibility_undoable();
@@ -650,9 +715,6 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         let background = doc.background().map(|layer| layer.id);
         let index_layer = doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
         for (id, path) in targets {
-            if index_layer && background == Some(id) && p.get("visible").and_then(Value::as_bool) == Some(false) {
-                return Err(bad("layer.setProps", "the Index layer cannot be hidden"));
-            }
             let l = doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?;
             if background == Some(id) && (num("opacity") || num("fill") || blends) {
                 crate::extra_cmds::unlock_background(l);
@@ -675,7 +737,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Several layers at once (the Layers panel with several selected, as in Photoshop),
 /// else the given or active one.
-fn prop_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+pub(crate) fn prop_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
     match p.get("layers") {
         None | Some(Value::Null) => Ok(vec![layer_param(s, p)?]),
         Some(Value::String(target)) if target == "selectedNonBackground" => {
@@ -718,7 +780,10 @@ fn unit_prop(p: &Value, key: &str) -> Result<Option<f32>> {
 }
 
 /// Photoshop's History names for a single kind of change; a mix is "Layer Properties".
-fn props_label(p: &Value) -> &'static str {
+/// #31122: a single layer's lock button names its state "Lock Layer" when it turns a lock on and
+/// "Unlock Layer" when it turns Lock All off. A single partial lock turned off, several locks in one
+/// call, several layers, or locks mixed with other properties keep "Layer Properties".
+fn props_label(p: &Value, targets: usize) -> &'static str {
     let changed: Vec<&str> =
         p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "layers" | "coalesce")).collect()).unwrap_or_default();
     match changed.as_slice() {
@@ -727,6 +792,16 @@ fn props_label(p: &Value) -> &'static str {
         ["fill"] => "Fill Opacity Change",
         ["blend"] => "Blending Change",
         ["name"] => "Rename Layer",
+        ["locks"] if targets == 1 => match p.get("locks").and_then(Value::as_object) {
+            Some(m) if m.len() == 1 => match m.iter().next() {
+                Some((key, Value::Bool(true))) if matches!(key.as_str(), "all" | "transparency" | "pixels" | "position" | "artboard") => "Lock Layer",
+                Some((key, Value::Bool(false))) if key == "all" => "Unlock Layer",
+                _ => "Layer Properties",
+            },
+            // A click on the lock at the right of a layer row, several selected layers or a mix
+            // with other properties keep today's name (the issue leaves them not measured).
+            _ => "Layer Properties",
+        },
         _ => "Layer Properties",
     }
 }
@@ -808,6 +883,10 @@ fn set_locks(l: &mut Layer, m: &serde_json::Map<String, Value>) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "lock_history_name_tests.rs"]
+mod lock_history_name_tests;
 
 #[cfg(test)]
 #[path = "delete_group_only_clip_tests.rs"]

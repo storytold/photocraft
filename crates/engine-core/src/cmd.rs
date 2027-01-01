@@ -43,6 +43,8 @@ pub mod automate_cmds;
 pub mod background_cmds;
 pub mod before_image_cmds;
 #[cfg(test)]
+mod bitmap_to_gray_ratio_tests;
+#[cfg(test)]
 mod black_white_refusals_tests;
 #[cfg(test)]
 mod brightness_contrast_refusals_tests;
@@ -50,6 +52,8 @@ pub mod brush_preset_cmds;
 pub mod channel_cmds;
 #[cfg(test)]
 mod channel_mixer_refusals_tests;
+#[cfg(test)]
+mod clip_refused_tests;
 pub mod color_cmds;
 #[cfg(test)]
 mod color_lookup_refusals_tests;
@@ -105,6 +109,8 @@ mod history_brush_future_source_tests;
 pub mod history_cmds;
 pub mod history_menu_cmds;
 pub mod history_options_cmds;
+#[cfg(test)]
+mod history_select_channel_view_tests;
 pub mod history_select_cmds;
 pub mod history_source_cmds;
 #[cfg(test)]
@@ -149,6 +155,8 @@ pub mod layer_multi_cmds;
 pub mod layer_nav_cmds;
 mod layer_params;
 mod layer_references;
+#[cfg(test)]
+mod layer_style_background_enabled_tests;
 pub mod lens_cmds;
 #[cfg(test)]
 mod lock_layers_group_and_layer_tests;
@@ -161,6 +169,8 @@ pub mod mask_view_cmds;
 pub mod migrate_cmds;
 pub mod mode_cmds;
 pub mod multichannel_cmds;
+#[cfg(test)]
+mod new_document_gray_fill_tests;
 #[cfg(test)]
 mod new_document_history_name_tests;
 #[cfg(test)]
@@ -281,12 +291,13 @@ pub use enabled::needs_selection;
 pub(crate) use enabled::needs_selection_refusal;
 pub use enabled::paint_surface;
 use enabled::{can_redo, can_undo, has_doc, has_layer, has_selection};
+pub(crate) use enabled::{check_layer_style_target, layer_style_allowed_with, layer_style_background_refusal, layer_style_rejects_background};
 pub use layer_params::explicit_layer;
 pub use layer_params::layer_param;
 pub use layer_params::mask_at_depth;
 pub use layer_params::selection_mask;
 pub(crate) use layer_params::{NEW_LAYER_PATH, layer_listing, layer_panel_option, mask_new_layer};
-pub(crate) use layer_references::{recorded_drop, recorded_layer};
+pub(crate) use layer_references::{recorded_drop, recorded_layer, recorded_layer_in};
 pub use ops::translate_layer;
 use ops::{arrange, merge_down, merge_group, move_mask, set_mask, set_mask_and_deselect};
 pub(crate) use ops::{layer_copy, translate_layer_wrapped};
@@ -347,6 +358,9 @@ mod parse_hex_tests {
 
 #[cfg(test)]
 mod color_balance_identity_tests;
+
+#[cfg(test)]
+mod fill_path_locked_transparency_tests;
 
 #[cfg(test)]
 mod fill_path_preserve_tests;

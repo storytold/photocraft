@@ -43,23 +43,16 @@ const GRADIENT_FILL: &str = "layer.newFillLayer.gradient";
 /// The fill layers the footer's new-adjustment menu lists under its adjustments.
 const FOOTER_FILLS: [&str; 3] = [SOLID_COLOR, GRADIENT_FILL, "layer.newFillLayer.pattern"];
 
-/// The adjustment layers the footer's new-adjustment menu lists, each as its command id, label and icon: the
-/// Adjustments panel's kinds, Clarity and Dehaze and Grain. A RAW Develop layer is made by command only until the RAW
-/// Develop window edits it (#1755).
-fn footer_adjustments() -> impl Iterator<Item = (&'static str, &'static str, IconId)> {
-    const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
-    photocraft_engine::command_specs().iter().filter_map(|c| {
-        let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
-        let icon = adjustment_key_icon(key)?;
-        Some((c.id, c.label, icon))
-    })
+/// Keep the footer's adjustment groups and labels in step with Layer > New Adjustment Layer (#25585).
+fn footer_adjustments() -> impl Iterator<Item = (&'static str, &'static str)> {
+    crate::menu_catalog::CATALOG.iter().filter(|row| row.0 == ["Layer", "New Adjustment Layer"]).map(|&(_, label, _, id)| (id, label))
 }
 
 /// The footer's new-adjustment menu commands the active document refuses, which the menu greys, each with why
 /// (#26481).
 fn footer_refused(app: &PhotocraftApp) -> Vec<(&'static str, String)> {
     footer_adjustments()
-        .map(|(id, ..)| id)
+        .filter_map(|(id, _)| (id != "---").then_some(id))
         .chain(FOOTER_FILLS)
         .filter(|id| !crate::menus::is_enabled(app, id))
         .map(|id| (id, crate::shortcut_dispatch::disabled_reason(app, id)))
@@ -830,7 +823,15 @@ impl LayerTree for PhotoLayers {
         static MENUS: crate::i18n::LangCache<(), FooterMenus> = crate::i18n::LangCache::new();
         let (adjustments, styles) = MENUS.get_or_build((), || {
             let mut adjustments: Vec<Entry<String>> = footer_adjustments()
-                .map(|(id, label, icon)| Entry::new(id.to_string(), tl!(label).trim_end_matches('…').to_string()).icon(IconSpec::svg(icon)))
+                .filter_map(|(id, label)| {
+                    if id == "---" {
+                        return Some(Entry::separator());
+                    }
+                    let icon = adjustment_key_icon(id.strip_prefix("layer.newAdjustmentLayer.")?)?;
+                    // Invert alone has no ellipsis on the footer menu (#25891).
+                    let caption = if id == "layer.newAdjustmentLayer.invert" { tl!("Invert") } else { tl!(label) };
+                    Some(Entry::new(id.to_string(), caption.to_string()).icon(IconSpec::svg(icon)))
+                })
                 .collect();
             // The rule between the adjustments and the fills is drawn at the theme's non-text contrast minimum, so
             // the two groups stay apart on the menu surface (#18699).
@@ -856,12 +857,14 @@ impl LayerTree for PhotoLayers {
         // The ten effect entries are check items, ticked when the active layer already has that effect, like the
         // fx-badge menu on the layer's own row.
         let has = |kind: &str| active.is_some_and(|l| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind));
+        let style_enabled = active.is_some_and(|layer| !self.doc().is_background(layer.id));
         footer.style_menu = styles
             .into_iter()
             .map(|entry| match entry.value().filter(|k| crate::layer_style::KINDS.iter().any(|(c, _)| c == *k)).map(|k| has(k)) {
                 Some(on) => entry.checked(on),
                 None => entry,
             })
+            .map(|entry| entry.enabled(style_enabled))
             .collect();
         footer
     }
@@ -895,6 +898,11 @@ impl LayerTree for PhotoLayers {
             && from != to
             && !self.doc().is_background(*to)
             && self.layer(to).is_some_and(|l| l.mask.is_none() || crate::dialogs::replace_layer_mask_prompt::asks_before_replacing(l))
+    }
+
+    /// Smart Filters also land on a layer Convert to Smart Object takes, which the drop converts (#12991).
+    fn takes_smart_filters(&self, to: &LayerId) -> bool {
+        photocraft_engine::smart_cmds::takes_smart_filters(self.doc(), *to)
     }
 
     fn label_colors_in_menu(&self, target: &MenuTarget<LayerId>) -> bool {
@@ -1322,7 +1330,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             let Some(l) = tree.layer(&id) else { return Vec::new() };
             // The ten effects are check items, ticked when the layer has that effect.
             let has = |kind: &str| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind);
-            commands(crate::layer_menu_ui::effects_entries(l.effects.enabled), false, None)
+            commands(crate::layer_menu_ui::effects_entries(l.effects.enabled, tree.doc().effects_hidden), false, None)
                 .into_iter()
                 .map(|entry| {
                     let kind =

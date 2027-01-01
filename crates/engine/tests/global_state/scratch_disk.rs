@@ -238,3 +238,59 @@ fn a_live_stroke_on_an_ink_channel_refuses_unreadable_scratch_tiles() {
     assert!(failed && after, "the failed step {failed} and the one after it {after} are refused");
     assert!(!offered, "a failed live stroke is not offered to the commit");
 }
+
+/// Auto Tone and Auto Contrast measure the inks of a Multichannel image before they edit. Unreadable scratch pixels read
+/// as blank ones, which look flat, so without their own check the commands report success and change nothing.
+#[test]
+fn auto_commands_refuse_unreadable_inks() {
+    spill::use_test_volume_space();
+    let _scratch = crate::lock(&crate::PROCESS);
+    let dir = std::env::temp_dir().join(format!("photocraft-engine-auto-inks-scratch-{}", std::process::id()));
+    spill::configure_for_tests(&dir, 1).unwrap();
+    let mut session = Session::new();
+    session.edit_prefs(|p| {
+        p.scratch_disks.disks = vec![photocraft_engine::prefs::ScratchDisk { path: dir.to_string_lossy().into(), enabled: true }];
+        p.performance.memory_usage_mb = 1;
+    });
+    session.execute("file.new", serde_json::json!({"width": 512, "height": 512})).unwrap();
+    session.execute("image.mode.multichannel", serde_json::json!({})).unwrap();
+    // Flat inks that are stored: a white image's inks hold no tile to fail.
+    session
+        .edit("setup", |d, _| {
+            for channel in &mut d.channels {
+                channel.surface.fill_rect(Rect::from_xywh(0, 0, 512, 512), &[0.5]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    let before = session.active().unwrap().doc.clone();
+    let steps = session.active().unwrap().history.past_len();
+    spill::settle();
+    spill::evict_all_for_tests();
+    assert_eq!(spill::stats().resident_bytes, 0);
+    let mut file = spill::scratch_handle_for_tests().unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut good = Vec::new();
+    file.read_to_end(&mut good).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&vec![0; good.len()]).unwrap();
+    file.sync_all().unwrap();
+
+    // The first command meets the failing read; the second finds the tiles already unreadable.
+    for command in ["image.autoTone", "image.autoContrast"] {
+        assert!(session.execute(command, serde_json::json!({})).is_err(), "{command}");
+        assert_eq!(session.active().unwrap().history.past_len(), steps, "{command}");
+    }
+
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&good).unwrap();
+    file.sync_all().unwrap();
+    for channel in &before.channels {
+        for (_, tile) in channel.surface.tiles() {
+            tile.try_bytes().unwrap();
+        }
+    }
+    drop((session, before, file));
+    spill::configure(None, 0).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

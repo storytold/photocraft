@@ -539,12 +539,39 @@ fn uses_colours(id: &str) -> bool {
         || crate::gallery_cmds::uses_colours(id)
 }
 
+/// Tiles fills the gaps on each ink as if that ink were selected alone (#32178), with the swatches that ink is shown
+/// with: the pair put aside while several inks are targeted (the visible all-inks swatches are a separate pair), or the
+/// live pair while one ink is (a lone ink of a converted Grayscale document counts every ink as targeted). The preview's
+/// temporary session doesn't have the user's swatches, and its own targeting of the composite switches to its defaults,
+/// so the pair is given as explicit parameters. Parameters the caller gave stay.
+pub fn supply_tiles_ink_colours(s: &Session, id: &str, params: &mut Value) {
+    if id != "filter.stylize.tiles" {
+        return;
+    }
+    let Some(st) = s.active() else { return };
+    let on_inks = crate::channel_cmds::is_multichannel_ink(&st.doc, params)
+        || params.get("target").is_none_or(Value::is_null) && crate::channel_cmds::filters_every_ink(s, id, params);
+    let tools = &s.tools;
+    let [fg, bg] = if tools.several_on {
+        tools.other_colors
+    } else if tools.alpha_swatches {
+        [tools.foreground, tools.background]
+    } else {
+        return;
+    };
+    if on_inks && let Value::Object(m) = params {
+        m.entry("foreground").or_insert_with(|| json!(fg));
+        m.entry("background").or_insert_with(|| json!(bg));
+    }
+}
+
 /// Fills in session state a filter reads (the current colours) as explicit params, so the
 /// recorded params (journal, smart filters) reproduce the result.
 pub(crate) fn prepare(s: &Session, id: &str, p: &Value) -> Value {
     let mut out = if p.is_object() { p.clone() } else { json!({}) };
     let _ = resolve_shape_path(s, id, &mut out);
-    supply_cell_size(s, id, &mut out);
+    supply_last_values(s, id, &mut out);
+    supply_tiles_ink_colours(s, id, &mut out);
     if uses_colours(id)
         && let Value::Object(m) = &mut out
     {
@@ -599,19 +626,78 @@ pub(crate) fn resolve_shape_path(s: &Session, id: &str, p: &mut Value) -> Result
     Ok(())
 }
 
-/// Crystallize without a `cellSize` runs with the size of its last run, as in the reference application (#27720), or
-/// with the schema's 10 when there was none. A played step without one keeps running at 10. Also a `run_params` hook,
-/// so the journal and a recorded step hold the size that ran.
-pub(crate) fn supply_cell_size(s: &Session, id: &str, p: &mut Value) {
-    if id != "filter.pixelate.crystallize" || p.get("cellSize").is_some() {
+/// A value a filter takes from its own last run when a call leaves it out, or the schema's default before any run.
+#[derive(Clone, Copy)]
+enum Remembered {
+    Int(i64),
+    Text(&'static str),
+    Flag(bool),
+}
+
+impl Remembered {
+    fn value(self) -> Value {
+        match self {
+            Remembered::Int(n) => json!(n),
+            Remembered::Text(t) => json!(t),
+            Remembered::Flag(b) => json!(b),
+        }
+    }
+}
+
+/// The values a filter run without them takes from that filter's last run, as in the reference application. A seed or
+/// a colour is never among them.
+const REMEMBERED: &[(&str, &[(&str, Remembered)])] = &[
+    // #27720
+    ("filter.pixelate.crystallize", &[("cellSize", Remembered::Int(10))]),
+    // #32465
+    ("filter.stylize.wind", &[("method", Remembered::Text("wind")), ("direction", Remembered::Text("fromRight"))]),
+    // #29822
+    (
+        "filter.stylize.extrude",
+        &[
+            ("type", Remembered::Text("blocks")),
+            ("size", Remembered::Int(30)),
+            ("depth", Remembered::Int(30)),
+            ("depthMode", Remembered::Text("random")),
+            ("solidFrontFaces", Remembered::Flag(false)),
+            ("maskIncompleteBlocks", Remembered::Flag(false)),
+        ],
+    ),
+    // #31661
+    ("filter.pixelate.pointillize", &[("cellSize", Remembered::Int(5))]),
+    // #32176: not the colours, which come from the current ones.
+    ("filter.stylize.tiles", &[("count", Remembered::Int(10)), ("maxOffset", Remembered::Int(10)), ("fill", Remembered::Text("background"))]),
+    // #30880
+    ("filter.pixelate.mezzotint", &[("type", Remembered::Text("fineDots"))]),
+];
+
+/// Fills in the values of [`REMEMBERED`] a call of filter `id` leaves out: each from the filter's last run, or the
+/// schema's default when there was none. A played step without them keeps running with the defaults. Also a
+/// `run_params` hook, so the journal and a recorded step hold the values that ran.
+pub(crate) fn supply_last_values(s: &Session, id: &str, p: &mut Value) {
+    // This path prepares both a new run and its recorded values. Rounding in params_for would
+    // also change how a saved ZigZag smart filter renders before it is edited (#32476).
+    if id == "filter.distort.zigZag" {
+        for key in ["amount", "ridges"] {
+            if let Some(value) = p.get_mut(key)
+                && let Some(n) = value.as_f64().filter(|n| n.fract() != 0.0)
+            {
+                *value = json!(n.round());
+            }
+        }
         return;
     }
-    let last = if s.recording.playing > 0 { None } else { crate::filters::last_param(s, id, "cellSize") };
+    let Some((_, keys)) = REMEMBERED.iter().find(|(filter, _)| *filter == id) else { return };
     if p.is_null() {
         *p = json!({});
     }
-    if let Value::Object(m) = p {
-        m.insert("cellSize".into(), last.unwrap_or_else(|| json!(10)));
+    let Value::Object(m) = p else { return };
+    for (key, default) in keys.iter() {
+        if m.contains_key(*key) {
+            continue;
+        }
+        let last = if s.recording.playing > 0 { None } else { crate::filters::last_param(s, id, key) };
+        m.insert((*key).into(), last.unwrap_or_else(|| default.value()));
     }
 }
 

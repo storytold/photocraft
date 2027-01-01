@@ -369,19 +369,39 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
         .collect();
     for single_state in [true, false] {
         for (depth, mode) in [(8, "rgb"), (16, "rgb"), (32, "rgb"), (8, "gray"), (8, "cmyk"), (16, "lab")] {
+            // #32466: Wind is refused in 16-bit and 32-bit RGB documents.
+            let wind_refused = mode == "rgb" && depth != 8;
             let mut imported = load_items(items.clone());
             imported.execute("actions.setHistory", json!({"singleState": single_state})).unwrap();
             imported.actions_mut().list.set_step(0, 10, false).unwrap();
+            if wind_refused {
+                imported.actions_mut().list.set_step(0, 2, false).unwrap();
+            }
             // Solarize is refused in Lab, as in the reference (#30264): that playback leaves its step out.
             let solarize = fixtures().len() + 1; // after the fixtures and Find Edges
             if mode == "lab" {
                 imported.actions_mut().list.set_step(0, solarize, false).unwrap();
             }
+            // Find Edges and Solarize are refused in RGB 32-bit documents (#30263): that playback leaves both steps out.
+            let find_edges = solarize - 1;
+            let rgb_32 = depth == 32 && mode == "rgb";
+            if rgb_32 {
+                imported.actions_mut().list.set_step(0, find_edges, false).unwrap();
+                imported.actions_mut().list.set_step(0, solarize, false).unwrap();
+            }
             imported.actions_mut().list.set_dialog(0, 0, true).unwrap();
             let steps = imported.actions().list.actions()[0].steps.clone();
-            // Extrude is refused in these documents (#29824).
-            let refused = steps.iter().position(|step| step.command == "filter.stylize.extrude" && (depth > 8 || mode == "lab"));
-            if let Some(index) = refused {
+            // Extrude is refused in these documents (#29824), Tiles in RGB 16 and 32 bit (#32177).
+            let refused: Vec<usize> = steps
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| {
+                    (step.command == "filter.stylize.extrude" && (depth > 8 || mode == "lab"))
+                        || (step.command == "filter.stylize.tiles" && mode == "rgb" && depth > 8)
+                })
+                .map(|(index, _)| index)
+                .collect();
+            for &index in &refused {
                 imported.actions_mut().list.set_step(0, index, false).unwrap();
             }
             let mut direct = crate::session();
@@ -393,9 +413,14 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             let history = imported.active().unwrap().history.past_len();
             let result = imported.execute("actions.play", json!({"action":"A"})).unwrap();
             assert!(result.get("failed").is_none(), "{depth}/{mode}: {result}");
-            assert_eq!(result["ran"], 11 - usize::from(mode == "lab") - usize::from(refused.is_some()));
+            assert_eq!(result["ran"], 11 - usize::from(mode == "lab") - 2 * usize::from(rgb_32) - refused.len() - usize::from(wind_refused));
             for (index, ActionStep { command: id, params }) in steps.into_iter().enumerate() {
-                if index != 10 && !(mode == "lab" && index == solarize) && Some(index) != refused {
+                if index != 10
+                    && !(mode == "lab" && index == solarize)
+                    && !(rgb_32 && (index == find_edges || index == solarize))
+                    && !refused.contains(&index)
+                    && !(wind_refused && index == 2)
+                {
                     direct.execute(&id, params).unwrap();
                 }
             }

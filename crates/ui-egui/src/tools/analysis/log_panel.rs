@@ -14,9 +14,13 @@ use serde_json::{Value, json};
 use super::export_log;
 use crate::PhotocraftApp;
 
-/// One log row as the table shows it: the row id and the text of each column.
+/// The first column, which holds the row numbers (#30792). Its header has no text and no tooltip, as measured.
+const NUMBER: &str = "rowNumber";
+
+/// One log row as the table shows it: the row id, the row number and the text of each data point column.
 struct Row {
     id: u64,
+    number: String,
     cells: Vec<(ColumnKey, String)>,
 }
 
@@ -92,11 +96,17 @@ pub(super) fn column_tip(key: &str) -> Option<String> {
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let log = &app.session.analysis.log;
     // The column keys are the static ones of `COLUMNS`, which the engine's own column list names.
-    let columns: Vec<(&'static str, &'static str)> =
-        analysis_cmds::log_columns(log).into_iter().filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1))).collect();
+    let columns: Vec<(&'static str, &'static str)> = analysis_cmds::log_columns(log, &app.session.analysis.data_points)
+        .into_iter()
+        .filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1)))
+        .collect();
     let rows: Vec<Row> = log
         .iter()
-        .map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(key, r.values.get(*key)))).collect() })
+        .map(|r| Row {
+            id: r.id,
+            number: format!("{:04}", r.number),
+            cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(key, r.values.get(*key)))).collect(),
+        })
         .collect();
     let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
 
@@ -129,16 +139,16 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     });
 
-    let specs: Vec<ColumnSpec> = columns
-        .iter()
-        .map(|(key, name)| {
-            let spec = ColumnSpec::new(ColumnKey::new(key), tl!(name), ColumnWidth::Content).resizable();
-            match column_tip(key) {
-                Some(tip) => spec.tip(tip),
-                None => spec,
-            }
-        })
-        .collect();
+    let data_points = columns.iter().map(|(key, name)| {
+        let spec = ColumnSpec::new(ColumnKey::new(key), tl!(name), ColumnWidth::Content).resizable();
+        match column_tip(key) {
+            Some(tip) => spec.tip(tip),
+            None => spec,
+        }
+    });
+    let mut number = ColumnSpec::new(ColumnKey::new(NUMBER), "", ColumnWidth::Content);
+    number.tabular = true;
+    let specs: Vec<ColumnSpec> = std::iter::once(number).chain(data_points).collect();
     // PLAN: assumed `AnalysisUi::log_selected` is a `Selection<u64>`.
     let out = Table::<u64>::new("Measurement Log", specs)
         .striped(true)
@@ -147,6 +157,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .show_items(ui, &Rows(&rows), &mut |key, icx| {
             let mut row = ListRow::new(String::new()).cells(icx.cells()).striped(icx.row.striped);
             if let Some(r) = rows.iter().find(|r| r.id == *key) {
+                row = row.cell(ColumnKey::new(NUMBER), r.number.clone());
                 for (column, text) in &r.cells {
                     row = row.cell(column.clone(), text.clone());
                     // By column too: another cell can read the same, e.g. a document named "✓".
