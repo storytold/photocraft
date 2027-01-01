@@ -224,3 +224,24 @@ fn the_list_stops_at_its_cap() {
     assert!(s.execute("duotone.presets.load", json!({"data": b64(&to_bytes(&preset).unwrap())})).is_err());
     assert_eq!(s.presets().duotone_presets.len(), duotone::MAX_PRESETS);
 }
+
+#[test]
+fn a_preview_with_a_path_writes_no_file() {
+    let path = dir("preview").join("x.pcduo");
+    let mut s = crate::session();
+    let out = s.execute("duotone.presets.save", json!({"type": "tritone", "inks": tritone_inks(), "path": path.to_string_lossy(), "record": false})).unwrap();
+    assert!(out["data"].as_str().is_some(), "answers with the bytes: {out}");
+    assert!(!path.exists(), "no file written");
+    assert!(s.presets().duotone_presets.is_empty());
+}
+
+#[test]
+fn a_clipped_name_keeps_no_trailing_space_and_can_be_deleted_by_name() {
+    let long = format!("{} b", "a".repeat(254));
+    let mut s = crate::session();
+    let out = s.execute("duotone.presets.save", json!({"type": "tritone", "inks": tritone_inks(), "name": long})).unwrap();
+    let name = out["name"].as_str().unwrap().to_string();
+    assert_eq!(name, "a".repeat(254));
+    s.execute("duotone.presets.delete", json!({"name": name})).unwrap();
+    assert!(s.presets().duotone_presets.is_empty());
+}

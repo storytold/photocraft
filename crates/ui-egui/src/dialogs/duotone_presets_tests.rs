@@ -459,3 +459,23 @@ fn the_preset_list_and_gear_are_keyboard_reachable_and_named() {
     h.run_steps(3);
     assert!(is_open(&h, id));
 }
+
+/// A script that picks a preset and presses OK in one go, without a frame between, converts with the preset.
+#[test]
+fn a_scripted_pick_then_ok_converts_with_the_preset() {
+    let (mut h, id) = open_in(app(Arc::new(ScriptedFiles::held()), true));
+    let ctx = h.ctx.clone();
+    let dialog = json!(id);
+    for (method, params) in [("ui.dialog.set", json!({"dialog": dialog, "field": PRESET, "value": DEFAULT})), ("ui.dialog.confirm", json!({"dialog": dialog}))]
+    {
+        let (request, _reply) = crate::control::ControlRequest::new(method, params);
+        match crate::control::handle(h.state_mut(), &ctx, &request) {
+            crate::control::Reply::Done(reply) => assert_ne!(reply["ok"], false, "{method}: {reply}"),
+            _ => panic!("{method} answers at once"),
+        }
+    }
+    h.run_steps(4);
+    let doc = &h.state().session.active().unwrap().doc;
+    let inks: Vec<(&str, [f32; 3])> = doc.duotone.as_ref().expect("converted").inks.iter().map(|ink| (ink.name.as_str(), ink.color)).collect();
+    assert_eq!(inks, [("Black", [0.0, 0.0, 0.0])], "Default's one black ink");
+}

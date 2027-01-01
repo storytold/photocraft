@@ -194,9 +194,9 @@ fn unique(list: &[DuotonePreset], base: &str) -> String {
     super::unique_name_by(base, |n| list.iter().any(|p| p.name == n))
 }
 
-/// `name` cut to [`MAX_NAME`] characters.
+/// `name` cut to [`MAX_NAME`] characters, without the spaces a cut can leave at its end (a delete by name trims them).
 fn clip(name: &str) -> String {
-    name.chars().take(MAX_NAME).collect()
+    name.chars().take(MAX_NAME).collect::<String>().trim_end().to_string()
 }
 
 /// The preset list, with `preset` appended and made the current one.
@@ -266,7 +266,9 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let name = unique(&s.presets().duotone_presets, &clip(base.trim()));
     let preset = DuotonePreset { name: name.clone(), kind, inks };
     let bytes = to_bytes(&preset)?;
-    // The file first: a path that cannot be written leaves the user list alone.
+    // The file first: a path that cannot be written leaves the user list alone. A preview (`record: false`) writes no
+    // file, even with a path: it only answers with the bytes.
+    let path = path.filter(|_| record);
     if let Some(path) = &path {
         crate::file_cmds::write_file(path, &bytes)?;
     }
@@ -347,7 +349,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Save Duotone Preset…",
             menu: &[],
             shortcut: None,
-            params: r##"{"type":"monotone"|"duotone"|"tritone"|"quadtone","inks":[{"name":str,"color":"#rrggbb","curve":[[gray 0..100,ink 0..100],…] (2 or more points)}] (exactly one per ink of the type),"name":str? (default: `path`'s file name),"path":".pcduo file"?,"record":bool (default true; false only answers with the bytes, for a host that writes the file itself)} → {name (made unique), count, path | data (base64 when no path)} (Duotone Options › gear › Save Preset…)"##,
+            params: r##"{"type":"monotone"|"duotone"|"tritone"|"quadtone","inks":[{"name":str,"color":"#rrggbb","curve":[[gray 0..100,ink 0..100],…] (2 or more points)}] (exactly one per ink of the type),"name":str? (default: `path`'s file name),"path":".pcduo file"?,"record":bool (default true; false only answers with the bytes and writes no file, for a host that writes the file itself)} → {name (made unique), count, path | data (base64 when no path)} (Duotone Options › gear › Save Preset…)"##,
             enabled: always,
             run: save,
             journal: true,
