@@ -153,3 +153,64 @@ fn other_dialogs_keep_their_plain_sign_and_units() {
     assert_eq!(spin_value(&h, &label), "7 px");
     assert_eq!(field_number(&h, id, "radius"), 7.0);
 }
+
+/// Half-pixel values are stored, shown and executed as the engine rounds them (half away from zero), whether they
+/// are typed, set through automation or loaded from a recorded step.
+#[test]
+fn half_pixel_offsets_display_store_and_execute_alike() {
+    for (typed, whole) in [("2.5", 3_i64), ("-2.5", -3)] {
+        let (mut h, id) = harness(OFFSET);
+        type_in_spin(&mut h, H_LABEL, typed);
+        type_in_spin(&mut h, V_LABEL, typed);
+        let shown = if whole > 0 { format!("+{whole}") } else { whole.to_string() };
+        assert_eq!(spin_value(&h, H_LABEL), format!("{shown} pixels right"));
+        assert_eq!(spin_value(&h, V_LABEL), format!("{shown} pixels down"));
+        assert_eq!(field_number(&h, id, "horizontal"), whole as f64);
+        assert_eq!(field_number(&h, id, "vertical"), whole as f64);
+        let ctx = h.ctx.clone();
+        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+        h.run_steps(2);
+        let ran = h.state().session.journal.iter().rfind(|(cmd, _)| cmd == OFFSET).map(|(_, p)| p.clone()).unwrap();
+        assert_eq!((ran["horizontal"].as_i64(), ran["vertical"].as_i64()), (Some(whole), Some(whole)));
+    }
+}
+
+#[test]
+fn automation_and_recorded_half_pixel_offsets_are_whole() {
+    let (mut h, id) = harness(OFFSET);
+    let ctx = h.ctx.clone();
+    for (value, whole) in [(2.5, 3.0), (-2.5, -3.0)] {
+        h.state_mut().framework.dialogs.set_json_field(&ctx, id, "horizontal", json!(value)).unwrap();
+        h.state_mut().framework.dialogs.set_json_field(&ctx, id, "vertical", json!(value)).unwrap();
+        h.run_steps(2);
+        assert_eq!(field_number(&h, id, "horizontal"), whole);
+        assert_eq!(field_number(&h, id, "vertical"), whole);
+        let shown = if whole > 0.0 { format!("+{whole}") } else { whole.to_string() };
+        assert_eq!(spin_value(&h, H_LABEL), format!("{shown} pixels right"));
+        assert_eq!(spin_value(&h, V_LABEL), format!("{shown} pixels down"));
+    }
+    assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, "horizontal", json!("wide")).is_err());
+
+    let recorded = json!({"horizontal": 2.5, "vertical": -2.5});
+    let opened = crate::dialogs::filter_dialog::open_smart_edit(h.state_mut(), OFFSET, recorded.as_object().unwrap(), serde_json::Value::Null).unwrap();
+    h.run_steps(4);
+    assert_eq!((field_number(&h, opened, "horizontal"), field_number(&h, opened, "vertical")), (3.0, -3.0));
+}
+
+/// The accessible names start with the visible caption and carry the pixel direction, with or without a value.
+#[test]
+fn offset_accessible_names_carry_direction_without_a_value() {
+    let (mut h, _) = harness(OFFSET);
+    for label in [H_LABEL, V_LABEL] {
+        h.get_by_role_and_label(Role::SpinButton, label).click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.key_press(egui::Key::Backspace);
+        h.run_steps(2);
+        let node = h.get_by_role_and_label(Role::SpinButton, label);
+        assert!(node.accesskit_node().label().is_some_and(|l| l == label), "{label}");
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+    }
+    assert!(H_LABEL.starts_with("Horizontal") && V_LABEL.starts_with("Vertical"));
+}
