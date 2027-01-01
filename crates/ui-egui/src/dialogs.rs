@@ -572,8 +572,12 @@ pub(crate) mod params {
         }
 
         settle_picks(app, ctx);
+        let mut has_ripple = false;
         for id in hosted(app) {
             let key = key_of(app, id);
+            if key.as_deref().is_some_and(filter_dialog::is_ripple) {
+                has_ripple = true;
+            }
             let Some(dialog) = dialog_mut(app, id) else { continue };
             let (colour, path, dropper, listing, footer, mut range) = (
                 dialog.take_color_request(),
@@ -661,6 +665,12 @@ pub(crate) mod params {
             } else if let Some(alert) = range.take() {
                 range = cell_size_alert(app, ctx, id, key.as_deref(), alert);
             }
+            // Ripple's Amount row raises its own range and empty-field alerts (#31806, #31807).
+            if key.as_deref().is_some_and(filter_dialog::is_ripple)
+                && let Some(alert) = filter_dialog::take_ripple_alert(ctx)
+            {
+                range = Some(alert);
+            }
             // Defringe has only Width. The form has already clamped it, so no alert needs dismissing (#30574).
             if let Some(alert) = range.filter(|_| key.as_deref() != Some("layer.matting.defringe")) {
                 let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
@@ -702,6 +712,10 @@ pub(crate) mod params {
             if key.as_deref() == Some(image_processor_ui::COMMAND) {
                 image_processor_ui::take_settings_action(app, ctx, id);
             }
+        }
+        // Discard any pending Ripple alert once no Ripple dialog is open (e.g. Cancel or close over an emptied Amount field).
+        if !has_ripple {
+            filter_dialog::discard_ripple_alert(ctx);
         }
     }
 
