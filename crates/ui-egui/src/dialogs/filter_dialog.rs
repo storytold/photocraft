@@ -1250,9 +1250,10 @@ pub(crate) fn overlay(params: &[Param], values: &Map<String, Value>, fields: &mu
 
 /// The values Alt+Cancel restores: the schema defaults, then the command's own defaults, never the
 /// last-used values.
-fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
+pub(super) fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
     let mut reset = DialogFields::new();
-    for p in params {
+    // The greyed rows that stand in for Indexed Color's Amount stay empty.
+    for p in params.iter().filter(|p| !rows::INDEXED_AMOUNT_OFF.contains(&p.key.as_str())) {
         if let Some(value) = p.kind.default_value() {
             reset.set(p.key.clone(), value);
         }
@@ -2628,6 +2629,10 @@ fn indexed_color_params(map: &mut Map<String, Value>) {
     }
     if palette == "exact" {
         map.insert("dither".into(), json!("none"));
+    }
+    // Amount is greyed for every dither but Diffusion, and the command scales Pattern and Noise by it too.
+    if map.get("dither").and_then(Value::as_str).is_some_and(|dither| dither != "diffusion") {
+        map.insert("amount".into(), json!(75));
     }
 }
 

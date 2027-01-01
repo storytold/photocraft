@@ -85,7 +85,7 @@ fn each_palette_greys_the_controls_it_ignores() {
     let id = open_indexed(&mut h);
     // palette, Colors text, Forced greyed, Transparency greyed, Dither greyed
     let table: [(&str, Option<&str>, bool, bool, bool); 8] = [
-        ("exact", Some("4"), false, false, true),
+        ("exact", Some("5"), false, false, true),
         ("systemMac", Some("256"), true, true, false),
         ("systemWindows", Some("256"), true, true, false),
         ("web", Some("216"), true, false, false),
@@ -114,6 +114,7 @@ fn exact_and_web_count_the_clear_entry() {
     pixels.push([0.0; 4]);
     let mut h = harness(&pixels);
     let id = open_indexed(&mut h);
+    set(&mut h, id, "forced", json!("none"));
     set(&mut h, id, "palette", json!("exact"));
     assert_eq!(colors_text(&h).as_deref(), Some("6"), "five colours and the clear entry");
     set(&mut h, id, "transparency", json!(false));
@@ -140,6 +141,59 @@ fn amount_is_live_only_with_diffusion() {
     assert_eq!(control(&h, Role::SpinButton, "Amount"), (String::new(), true), "Exact's Dither is greyed, and so is Amount");
     set(&mut h, id, "palette", json!("selective"));
     assert_eq!(control(&h, Role::SpinButton, "Amount"), ("75 %".to_owned(), false), "back to Diffusion, the amount is back");
+
+    // Reset leaves the greyed Amount empty: the defaults hold no value for it.
+    let spec = photocraft_engine::commands::find(CMD).unwrap();
+    let rows = super::filter_dialog::params(h.state_mut(), CMD, spec.params);
+    let reset = super::filter_dialog::reset_values(&rows, &DialogFields::new());
+    assert!(super::filter_dialog::rows::INDEXED_AMOUNT_OFF.iter().all(|key| !reset.contains(key)) && reset.contains("amount"));
+}
+
+/// The amount typed for Diffusion is hidden for the other dithers and does not reach them.
+#[test]
+fn a_hidden_amount_does_not_reach_pattern_and_noise() {
+    let mut h = harness(&FOUR);
+    let id = open_indexed(&mut h);
+    set(&mut h, id, "palette", json!("uniform"));
+    let sent = |h: &mut H, amount: u32, dither: &str| {
+        set(h, id, "dither", json!("diffusion"));
+        set(h, id, "amount", json!(amount));
+        set(h, id, "dither", json!(dither));
+        command_params(CMD, &fields(h, id))
+    };
+    for dither in ["none", "pattern", "noise"] {
+        assert_eq!(sent(&mut h, 20, dither), sent(&mut h, 90, dither), "{dither}");
+    }
+    assert_ne!(sent(&mut h, 20, "diffusion"), sent(&mut h, 90, "diffusion"));
+}
+
+/// The forced colours are entries too: the text is what the conversion writes.
+#[test]
+fn exact_counts_the_forced_colours() {
+    let mut h = harness(&FOUR);
+    let id = open_indexed(&mut h);
+    set(&mut h, id, "palette", json!("exact"));
+    for forced in ["none", "blackWhite", "primaries", "web"] {
+        set(&mut h, id, "forced", json!(forced));
+        let shown = colors_text(&h).expect("a text").parse::<usize>().unwrap();
+        let params = command_params(CMD, &fields(&h, id));
+        let app = h.state_mut();
+        app.session.execute(CMD, params).unwrap();
+        let written = app.session.active().unwrap().doc.color_table.clone().unwrap().colors.len();
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(shown, written, "{forced}");
+    }
+}
+
+/// A Grayscale document is not counted: the conversion can change its grays.
+#[test]
+fn a_grayscale_document_keeps_the_field_for_exact() {
+    let mut h = harness(&FOUR);
+    h.state_mut().run("image.mode.bits8", json!({})).unwrap();
+    h.state_mut().run("image.mode.grayscale", json!({})).unwrap();
+    let id = open_indexed(&mut h);
+    set(&mut h, id, "palette", json!("exact"));
+    assert_eq!(colors_text(&h), None);
 }
 
 #[test]
@@ -197,6 +251,7 @@ fn the_clear_entry_follows_the_matte() {
     // A matte fills a pixel below half alpha that is not wholly clear: Web then has no clear entry.
     let mut h = harness(&[[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.25]]);
     let id = open_indexed(&mut h);
+    set(&mut h, id, "forced", json!("none"));
     set(&mut h, id, "palette", json!("web"));
     assert_eq!(colors_text(&h).as_deref(), Some("217"), "no matte: the faint pixel is clear");
     set(&mut h, id, "matte", json!("white"));
@@ -209,6 +264,7 @@ fn the_clear_entry_follows_the_matte() {
     // A wholly clear pixel keeps its entry under a matte.
     let mut h = harness(&[[1.0, 0.0, 0.0, 1.0], [0.0; 4]]);
     let id = open_indexed(&mut h);
+    set(&mut h, id, "forced", json!("none"));
     set(&mut h, id, "palette", json!("web"));
     set(&mut h, id, "matte", json!("white"));
     assert_eq!(colors_text(&h).as_deref(), Some("217"));
@@ -235,12 +291,14 @@ fn a_greyed_matte_sends_none() {
 fn a_wholly_clear_image_counts_its_white() {
     let mut h = harness(&[[0.0; 4]]);
     let id = open_indexed(&mut h);
+    set(&mut h, id, "forced", json!("none"));
     set(&mut h, id, "palette", json!("exact"));
     set(&mut h, id, "transparency", json!(false));
     assert_eq!(colors_text(&h).as_deref(), Some("1"), "without Transparency the clear pixel is white, the only colour");
     // An opaque colour and a clear pixel: the colour and white.
     let mut h = harness(&[[1.0, 0.0, 0.0, 1.0], [0.0; 4]]);
     let id = open_indexed(&mut h);
+    set(&mut h, id, "forced", json!("none"));
     set(&mut h, id, "palette", json!("exact"));
     set(&mut h, id, "transparency", json!(false));
     assert_eq!(colors_text(&h).as_deref(), Some("2"));
