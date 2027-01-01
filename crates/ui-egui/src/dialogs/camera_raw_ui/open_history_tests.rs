@@ -729,3 +729,55 @@ fn non_undoable_visibility_edit_after_background_filter_leaves_document_modified
     let st = app.session.active().unwrap();
     assert!(st.is_dirty(), "the script's content change must leave the document modified");
 }
+
+#[test]
+fn timeline_created_after_background_filter_leaves_document_modified() {
+    let (mut app, dng) = default_raw_app();
+    let ctx = app.ctx().clone();
+    app.open_bytes("IMG_0074.dng", &dng).unwrap();
+    let raw = take_queued(&mut app).expect("raw open queues dialog");
+    open_raw(&mut app, &ctx, raw).unwrap();
+    app.background_jobs = true;
+
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 30}, "commit": true}})).unwrap().unwrap();
+    let filter_job = photocraft_engine::jobs::JobId(reply["filter"]["job"].as_u64().expect("background filter job"));
+    let doc_id = app.session.active().unwrap().doc.id;
+
+    let result = app.session.wait_job(filter_job).unwrap();
+    // A same-poll callback creates a timeline: persisted document data, but no history state.
+    let past = app.session.active().unwrap().history.entries().len();
+    app.session.execute("timeline.create", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().history.entries().len(), past, "timeline creation adds no history state");
+
+    let event = photocraft_engine::jobs::JobEvent {
+        id: filter_job,
+        command: "filter.cameraRaw".into(),
+        label: "RAW Develop Filter".into(),
+        document: Some(doc_id),
+        outcome: photocraft_engine::jobs::JobOutcome::Done(result),
+        error: None,
+    };
+    on_redevelop_event(&mut app, &event);
+
+    let st = app.session.active().unwrap();
+    assert!(st.doc.timeline.is_some());
+    assert!(st.is_dirty(), "the timeline must leave the document modified");
+}
+
+#[test]
+fn edit_while_raw_awaits_dialog_keeps_undo_when_dialog_commits_unchanged() {
+    let (mut app, dng) = default_raw_app();
+    let ctx = app.ctx().clone();
+    app.open_bytes("IMG_0075.dng", &dng).unwrap();
+    let raw = take_queued(&mut app).expect("raw open queues dialog");
+    open_raw(&mut app, &ctx, raw).unwrap();
+    // Another open's Open Document script rotates the RAW while its dialog is still up.
+    app.session.execute("image.imageRotation.90cw", json!({})).unwrap();
+
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+
+    let st = app.session.active().unwrap();
+    assert!(st.history.entries().iter().any(|label| label.contains("Rotate")), "the rotation stays in history: {:?}", st.history.entries());
+    assert!(st.history.can_undo(), "the edit must stay undoable");
+    assert!(st.is_dirty(), "the edit must leave the document modified");
+}

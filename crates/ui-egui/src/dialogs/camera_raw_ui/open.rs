@@ -499,10 +499,12 @@ fn finish_open_raw(
     app.sync_views();
     let pre_history_id = app.session.documents().get(index).map_or(0, |st| st.history.current_id());
     let pre_unrecorded_edits = app.session.documents().get(index).map_or(0, |st| st.unrecorded_edits);
-    // A freshly replaced RAW starts at its initial history state with no past/redo/cleared
-    // states; any recorded edit (e.g. a script fired during `poll_jobs`) must keep its Undo
-    // history and dirty flag, while view-only or selection-only revision bumps do not count.
-    let untouched = redeveloped != Some(true) || app.session.documents().get(index).is_some_and(|st| st.history.past_len() == 0 && history_untouched(st, 0, 0));
+    // A freshly opened or replaced RAW starts at its initial history state with no past/redo/cleared
+    // states and no unrecorded edits, whether or not the dialog changed its develop settings. Any
+    // edit made before the open completes (e.g. a script fired during `poll_jobs` that activated
+    // the RAW while it waited for its dialog) must keep its Undo history and dirty flag, while
+    // view-only or selection-only revision bumps do not count.
+    let untouched = app.session.documents().get(index).is_some_and(|st| st.history.past_len() == 0 && history_untouched(st, 0, 0));
     let mut result = json!({"document": index, "redeveloped": redeveloped.unwrap_or(false)});
     let mut applied = output_sharpening(d, &mut rest);
     applied.extend(raw_conversions(d));
