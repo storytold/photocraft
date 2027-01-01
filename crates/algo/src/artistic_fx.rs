@@ -901,6 +901,49 @@ fn daubs_smooth(win: &mut Win, hidden: &[bool], ty: &str, sharp: f32) {
     }
 }
 
+/// Paint Daubs' spread of each colour over its neighbours, and the rough texture of the fringe.
+fn paint_daubs(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) {
+    let ty = e.choice("brushType");
+    let r = daubs_radius(e);
+    if r == 0 {
+        return;
+    }
+    // Spread each colour independently. A red and a green mark overlap in yellow.
+    let rect = Rect::new(0, 0, win.w as i32, win.h as i32);
+    let mut src = Image::new(rect, 3);
+    src.data.copy_from_slice(win.c.as_flattened());
+    // The colour stored under a transparent pixel is no part of the picture: it must never win.
+    let is_hidden = |i: usize| hidden.get(i) == Some(&true);
+    for (i, p) in src.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        if is_hidden(i) {
+            *p = [f32::MIN; 3];
+        }
+    }
+    let daubs = crate::other::min_max_round(&src, rect, r as f32, true);
+    for (i, &paint) in daubs.as_chunks::<3>().0.iter().enumerate() {
+        let original = win.c[i];
+        if is_hidden(i) {
+            // Nothing shows here, so it keeps its colour and takes no texture.
+            continue;
+        }
+        win.c[i] = paint;
+        if matches!(ty, "lightRough" | "darkRough" | "sparkle") {
+            // Only texture the fringe. Let flat colours and shallow ramps through.
+            let change = (0..3).map(|k| paint[k] - original[k]).fold(0.0, f32::max);
+            let edge = smoothstep(0.07, 0.3, change);
+            if edge > 0.0 {
+                let (x, y) = win.xy(i);
+                let grain = fbm(x as f32 / 2.0, y as f32 / 2.0, 41);
+                win.c[i] = match ty {
+                    "lightRough" => mix(paint, original, edge * (grain - 0.55).max(0.0)),
+                    "darkRough" => map(paint, |v| v * (1.0 - edge * grain * 0.32)),
+                    _ => mix(paint, [1.0; 3], edge * (0.25 + 0.7 * grain)),
+                };
+            }
+        }
+    }
+}
+
 /// Artistic filters: the painterly looks of the gallery.
 fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
     let g = |k: &str| e.get(k);
@@ -966,45 +1009,8 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
             }
         }
         F::PaintDaubs => {
-            let ty = e.choice("brushType");
-            let r = daubs_radius(e);
-            if r > 0 {
-                // Spread each colour independently. A red and a green mark overlap in yellow.
-                let rect = Rect::new(0, 0, w as i32, h as i32);
-                let mut src = Image::new(rect, 3);
-                src.data.copy_from_slice(win.c.as_flattened());
-                // The colour stored under a transparent pixel is no part of the picture: it must never win.
-                let is_hidden = |i: usize| hidden.get(i) == Some(&true);
-                for (i, p) in src.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-                    if is_hidden(i) {
-                        *p = [f32::MIN; 3];
-                    }
-                }
-                let daubs = crate::other::min_max_round(&src, rect, r as f32, true);
-                for (i, &paint) in daubs.as_chunks::<3>().0.iter().enumerate() {
-                    let original = win.c[i];
-                    if is_hidden(i) {
-                        // Nothing shows here, so it keeps its colour and takes no texture.
-                        continue;
-                    }
-                    win.c[i] = paint;
-                    if matches!(ty, "lightRough" | "darkRough" | "sparkle") {
-                        // Only texture the fringe. Let flat colours and shallow ramps through.
-                        let change = (0..3).map(|k| paint[k] - original[k]).fold(0.0, f32::max);
-                        let edge = smoothstep(0.07, 0.3, change);
-                        if edge > 0.0 {
-                            let (x, y) = win.xy(i);
-                            let grain = fbm(x as f32 / 2.0, y as f32 / 2.0, 41);
-                            win.c[i] = match ty {
-                                "lightRough" => mix(paint, original, edge * (grain - 0.55).max(0.0)),
-                                "darkRough" => map(paint, |v| v * (1.0 - edge * grain * 0.32)),
-                                _ => mix(paint, [1.0; 3], edge * (0.25 + 0.7 * grain)),
-                            };
-                        }
-                    }
-                }
-            }
-            daubs_smooth(win, hidden, ty, g("sharpness") / 40.0);
+            paint_daubs(e, win, hidden);
+            daubs_smooth(win, hidden, e.choice("brushType"), g("sharpness") / 40.0);
         }
         F::PaletteKnife => {
             kuwahara(win, (g("strokeSize") / 3.0).max(1.0) as usize);
