@@ -960,6 +960,8 @@ fn coarse_smart_object_reach_keeps_a_thin_edge_outside_the_visible_area() {
         let textures = PreviewTextures::new(&mut Default::default(), "thin edge", PreviewPixels::new(image, [1.0, 1.0]));
         let place = Place::Quad(corners([0.0, 0.0, 2048.0, height as f64]).map(|[x, y]| Point::new(x, y)));
         let moved = moved_pixels(&textures, &place, Nearest::ZoomedIn, None, 1.0, within, true);
-        assert!(moved.content_bounds().x0 < within.x0, "the reach scan missed the thin edge of a 2048 × {height} source");
+        let bounds = moved.content_bounds();
+        assert!(!bounds.is_empty(), "the reach scan produced no pixels for a 2048 × {height} source");
+        assert!(bounds.x0 < within.x0, "the reach scan missed the thin edge of a 2048 × {height} source");
     }
 }
