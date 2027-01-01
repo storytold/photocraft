@@ -207,6 +207,10 @@ pub struct VideoDataM {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_frames: Option<Vec<SurfaceM>>,
     pub source: photocraft_doc::VideoSource,
+    /// Set when `source` is a numbered image sequence, which is then written as `File` so older
+    /// versions, which know only `Blank` and `File`, still open the document. Written only when on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_sequence: bool,
     pub fps: f32,
     #[serde(default)]
     pub show_altered: bool,

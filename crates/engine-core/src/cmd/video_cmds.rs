@@ -763,12 +763,9 @@ fn is_multi_frame(name: &str, bytes: &[u8]) -> bool {
         Some(photocraft_formats::Format::WebP) => photocraft_codecs::webp_is_animated(bytes),
         Some(photocraft_formats::Format::Tiff) => tiff_pages(bytes).0.len() > 1,
         Some(photocraft_formats::Format::Gif) => {
-            let mut count = 0usize;
-            let _ = photocraft_io::import_gif_frames(name, bytes, &mut |_, _| {
-                count += 1;
-                if count > 1 { Err(photocraft_io::IoError::Cancelled) } else { Ok(()) }
-            });
-            count > 1
+            // A walk of the GIF's blocks, with no pixel decoded; a GIF it cannot walk keeps
+            // loading as its own file, which reports what is wrong with it.
+            photocraft_codecs::has_unretained_source_data(bytes).unwrap_or(true)
         }
         _ => false,
     }

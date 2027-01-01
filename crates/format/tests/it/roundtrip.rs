@@ -1345,6 +1345,31 @@ fn video_layer_frames_survive_roundtrip() {
     assert!(px[0][0] > 0.9 && px[0][2] < 0.1, "frame 2 is reddish: {:?}", px[0]);
 }
 
+/// A numbered image sequence (#31791) is saved as a `File` source plus a flag, so versions that know
+/// only `Blank` and `File` still open the document; a manifest without the flag reads as `File`.
+#[test]
+fn an_image_sequence_source_survives_roundtrip_and_is_saved_as_a_file_source() {
+    use photocraft_doc::{VideoData, VideoSource};
+    let mut doc = Document::new("Vid", photocraft_geom::Size { width: 4, height: 4 }, ColorMode::Rgb, SampleType::U8);
+    let fmt = doc.pixel_format();
+    let mut l = Layer::raster("Clip", fmt);
+    let mut vd = VideoData::new(vec![photocraft_raster::Surface::new(fmt)], 30.0);
+    vd.source = VideoSource::ImageSequence { path: "/tmp/seq_001.png".into() };
+    l.video = Some(vd);
+    doc.layers.push(l);
+
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let back = load_from_bytes(&bytes).unwrap();
+    assert_eq!(back.layers.last().unwrap().video.as_ref().unwrap().source, VideoSource::ImageSequence { path: "/tmp/seq_001.png".into() });
+
+    let legacy = serde_json::json!({ "frames": [], "source": { "File": { "path": "/tmp/seq_001.png" } }, "fps": 30.0 });
+    let m: photocraft_format::manifest::VideoDataM = serde_json::from_value(legacy).unwrap();
+    assert_eq!(m.source, VideoSource::File { path: "/tmp/seq_001.png".into() });
+    assert!(!m.image_sequence);
+    let written = serde_json::to_value(&m).unwrap();
+    assert!(written.get("image_sequence").is_none(), "the flag is written only when on");
+}
+
 /// Issue #1101: serde_json writes NaN and the infinities as `null`, which the manifest's float
 /// fields refuse on load, so such a document saved "successfully" and never opened again. The
 /// save is refused instead, naming the value; finite documents are unaffected.
