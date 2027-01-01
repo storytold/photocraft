@@ -89,6 +89,22 @@ fn the_name_list_offers_the_other_variables_of_the_type_and_a_pick_links_without
 }
 
 #[test]
+fn a_pointer_pick_after_typing_links_without_asking() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = page(vec![def("Show", 1, "visibility"), def("var2", 2, "visibility")]);
+    name_field(&h, 1).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    name_field(&h, 1).type_text("Sh");
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "Show").click();
+    h.run_steps(3);
+    assert_eq!(names(h.state()), ["Show", "Show"], "the pick links the row's layer to the variable");
+    assert_eq!(h.state().use_existing, None, "a pick is not asked about, typed before or not");
+}
+
+#[test]
 fn the_name_list_has_nothing_to_open_without_another_variable_of_the_type() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     // The only other visibility variable is on the row's own layer, and the text variable is another type.
@@ -226,6 +242,69 @@ fn the_name_field_cancel_returns_to_is_focused() {
 fn set(name: &str, values: &[(&str, bool)]) -> DataSetRow {
     let values = values.iter().map(|(variable, on)| SetValue { variable: (*variable).into(), kind: "visibility".into(), value: Cell::Flag(*on) }).collect();
     DataSetRow { name: name.into(), values }
+}
+
+/// A data set that holds a value of the name `A` of a visibility variable no definition has any more, beside the
+/// text `Hello` of the shared text variable `A` that took the name.
+fn stale_then_live() -> DataSetRow {
+    DataSetRow {
+        name: "One".into(),
+        values: vec![
+            SetValue { variable: "A".into(), kind: "visibility".into(), value: Cell::Flag(false) },
+            SetValue { variable: "A".into(), kind: "text".into(), value: Cell::Text("Hello".into()) },
+        ],
+    }
+}
+
+#[test]
+fn a_value_of_another_kind_under_the_name_is_not_the_variables_value() {
+    let defs = vec![def("A", 1, "textReplacement"), def("A", 2, "textReplacement")];
+
+    // A set with only the obsolete cell gets the variable's own beside it.
+    let mut state = VariablesState { defs: defs.clone(), data_sets: vec![set("One", &[("A", false)])], ..Default::default() };
+    state.fill_values();
+    let kinds: Vec<&str> = state.data_sets[0].values.iter().map(|v| v.kind.as_str()).collect();
+    assert_eq!(kinds, ["visibility", "text"]);
+
+    // The Data Sets table shows and edits the cell the engine reads, whichever comes first.
+    let layers = [(1, "Photo".to_owned(), false), (2, "Badge".to_owned(), false)];
+    let state = VariablesState { defs, data_sets: vec![stale_then_live()], page: Page::DataSets, ..Default::default() };
+    let ctx = egui::Context::default();
+    PhotocraftApp::setup_context(&ctx, Default::default());
+    let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(1200.0, 600.0)).build_ui_state(
+        move |ui, (state, table): &mut (VariablesState, ValueTable)| {
+            let _ = data_sets_page(ui, state, &layers, table);
+        },
+        (state, ValueTable::default()),
+    );
+    h.run_steps(4);
+    assert!(h.query_all_by_role(Role::Cell).any(|n| n.accesskit_node().label().as_deref() == Some("Hello")), "the text value is the row's");
+    assert!(h.query_by_role(Role::CheckBox).is_none(), "the obsolete visibility cell is not editable");
+    let field = h.get_by_role_and_label(Role::TextInput, "A");
+    assert_eq!(field.accesskit_node().value().as_deref(), Some("Hello"));
+    assert_eq!(h.state().0.data_sets[0].values.len(), 2, "the obsolete cell is kept as it was");
+}
+
+#[test]
+fn clicking_elsewhere_after_typing_a_name_another_layer_has_asks() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = page(vec![def("Show", 1, "visibility"), def("var2", 2, "visibility")]);
+    name_field(&h, 1).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    name_field(&h, 1).type_text("Show");
+    h.run_steps(3);
+    // An empty spot of the page, away from the list.
+    let pos = egui::pos2(1500.0, 550.0);
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    }
+    assert_eq!(names(h.state())[..2], ["Show", "var2"], "the row keeps its name until the answer");
+    assert!(h.state().use_existing.is_some(), "a click away from the field is a typed commit");
 }
 
 #[test]

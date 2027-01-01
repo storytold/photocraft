@@ -425,10 +425,12 @@ impl VariablesState {
     fn fill_values(&mut self) {
         for set in &mut self.data_sets {
             for def in &self.defs {
-                if set.values.iter().any(|v| v.variable == def.name) {
+                let kind = Self::value_kind(&def.ty);
+                // A value of the name with another kind is one no definition reads (the engine pairs a value with its
+                // definition by name and kind), so the variable still needs its own.
+                if set.values.iter().any(|v| v.variable == def.name && v.kind == kind) {
                     continue;
                 }
-                let kind = Self::value_kind(&def.ty);
                 let value = if kind == "visibility" { Cell::Flag(true) } else { Cell::Text(String::new()) };
                 set.values.push(SetValue { variable: def.name.clone(), kind: kind.into(), value });
             }
@@ -630,10 +632,10 @@ struct NameEdit {
 }
 
 /// Reads the `events` of one pass of a Name field. `editing` is the committed name of an edit begun in an earlier
-/// pass, `keyed` says the keys of the open list moved its highlight, `left` that Enter or leaving the field ended the
-/// typing. An edit that ends with the typing (a commit, or the list taking the text that was typed) is typed, so a
-/// name another layer has is asked about; a name picked from the list with the pointer or after the keys moved the
-/// highlight, or set in one step, is a pick. The name before is the committed one, not what the field held.
+/// pass, `keyed` says the list took the name: its keys moved the highlight or the pointer clicked a row, `left` that
+/// Enter or leaving the field ended the typing. An edit that ends with the typing (a commit, or the list taking the
+/// text that was typed) is typed, so a name another layer has is asked about; a name picked from the list with the
+/// pointer or after the keys moved the highlight, or set in one step, is a pick. The name before is the committed one, not what the field held.
 fn name_edit<'a>(events: impl Iterator<Item = &'a EditEvent<String>>, editing: Option<&str>, keyed: bool, left: bool) -> NameEdit {
     let mut edit = NameEdit { editing: editing.map(str::to_owned), ended: None };
     let same = |before: &Mixed<String>| match before {
@@ -668,6 +670,10 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
     let links = Links::new(&rows, layers);
     let offered: std::collections::HashMap<(&str, u64), Vec<Entry<String>>> =
         links.offered.iter().map(|(key, names)| (*key, names.iter().map(|name| Entry::new(name.clone(), label(name))).collect())).collect();
+    // A click on the open list (a layer above the page) picks a row of it, typed before or not; a click elsewhere
+    // leaves the field, which is a typed commit.
+    let click_at = ui.input(|input| (input.pointer.primary_pressed() || input.pointer.primary_released()).then(|| input.pointer.interact_pos()).flatten());
+    let over_list = click_at.is_some_and(|pos| ui.ctx().layer_id_at(pos).is_some_and(|layer| layer != ui.layer_id()));
     let mut renamed = None;
     let mut rebound = None;
     let mut editing = None;
@@ -707,7 +713,7 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
                     let own_editing = editing_before.as_ref().filter(|(row, _)| *row == i).map(|(_, before)| before.as_str());
                     // Enter and leaving the field end typing; a row of the list is picked with the focus still in the field.
                     let left = name.edit.submitted || name.edit.text_lost_focus;
-                    let edit = name_edit(name.edit.events.iter(), own_editing, keyed_before || moved, left);
+                    let edit = name_edit(name.edit.events.iter(), own_editing, keyed_before || moved || over_list, left);
                     if let Some((before, typed)) = edit.ended {
                         renamed = Some((i, before, typed));
                         editing = Some(None);
@@ -916,7 +922,9 @@ impl ValueTable {
             if defs[..index].iter().any(|d| d.name == def.name) {
                 continue;
             }
-            let Some(cell) = set.values.iter().find(|v| v.variable == def.name) else { continue };
+            // The cell the engine reads: the name and the kind of the definition.
+            let kind = VariablesState::value_kind(&def.ty);
+            let Some(cell) = set.values.iter().find(|v| v.variable == def.name && v.kind == kind) else { continue };
             let layer = layers.iter().find(|l| l.0 == def.layer).map_or("", |l| l.1.as_str());
             let preview = self.editing.as_ref().filter(|_| previous == Some(index));
             let value = preview.cloned().unwrap_or_else(|| value_summary(&cell.value, &def.ty));
@@ -981,7 +989,8 @@ impl ValueTable {
         if previous != Some(selected) {
             self.selected = Some(row.def.name.clone());
         }
-        let Some(cell) = set.values.iter_mut().find(|v| v.variable == row.def.name) else { return };
+        let kind = VariablesState::value_kind(&row.def.ty);
+        let Some(cell) = set.values.iter_mut().find(|v| v.variable == row.def.name && v.kind == kind) else { return };
         let mut editing = false;
         with_env(
             ui,
