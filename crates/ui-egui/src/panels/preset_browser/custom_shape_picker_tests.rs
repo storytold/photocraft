@@ -89,6 +89,24 @@ fn popup(h: &H) -> Result<Rect, String> {
 }
 
 #[test]
+fn search_finds_a_shape_in_a_closed_folder_at_either_entrypoint() -> Result<(), String> {
+    for canvas in [false, true] {
+        let (mut h, _, _, _) = picker(canvas)?;
+        assert!(h.query_all_by_label("Lighthouse").next().is_none());
+        h.event(Event::Text("lighth".into()));
+        h.run_steps(4);
+        assert!(h.query_all_by_label("Tent").next().is_none());
+        click(&mut h, "Lighthouse", PointerButton::Primary);
+        assert_eq!(h.state().ui.presets_ui.shape(), "Lighthouse");
+        escape(&mut h);
+        open(&mut h, canvas);
+        assert!(h.query_all_by_label("Lighthouse").next().is_none());
+        assert_eq!(h.state().ui.presets_ui.shape(), "Lighthouse");
+    }
+    Ok(())
+}
+
+#[test]
 fn groups_start_closed_and_expansion_survives_escape_and_reopen() -> Result<(), String> {
     let (mut h, group, first, _) = picker(false)?;
     assert!(h.query_all_by_label(first.as_str()).next().is_none(), "first open hides the folder's thumbnails");

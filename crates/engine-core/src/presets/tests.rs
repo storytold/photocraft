@@ -377,15 +377,16 @@ fn shape_path_language_parses() {
     assert!(super::shapes::parse("").is_err());
     assert!(super::shapes::parse("L 1 1").is_err());
     // Every built-in parsed and has an area.
+    let mut names = std::collections::HashSet::new();
     for g in super::shapes::builtin() {
         assert!(!g.items.is_empty(), "{}", g.name);
         for sh in g.items {
+            assert!(names.insert(sh.name.clone()), "duplicate built-in shape {}", sh.name);
             let cov = super::shapes::thumbnail(&sh.path, 32);
             assert!(cov.iter().sum::<f32>() > 20.0, "{} is empty", sh.name);
         }
     }
-    let n: usize = super::shapes::builtin().iter().map(|g| g.items.len()).sum();
-    assert!(n >= 30, "{n}");
+    assert!(names.len() >= 94, "only {} built-in shapes parsed", names.len());
 }
 
 #[test]
