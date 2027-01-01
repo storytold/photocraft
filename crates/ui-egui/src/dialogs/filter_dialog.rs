@@ -1380,6 +1380,16 @@ fn remember_custom_kernel(ctx: &egui::Context, fields: &DialogFields) {
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
+/// Remembers a successful dialog's choices. A custom row is omitted when the form replaces the saved fields, so a
+/// Grayscale OK keeps the colour document's Reduce Color Noise value without discarding changes to the other rows.
+fn remember_keeping_color_noise(app: &PhotocraftApp, ctx: &egui::Context, cmd: &str, result: &ParamResult) {
+    let held_color_noise = color_noise_disabled(app, cmd).then(|| saved_field(ctx, cmd, COLOR_NOISE));
+    remember_successful_dialog_options(ctx, cmd, result);
+    if let Some(before) = held_color_noise {
+        restore_field(ctx, cmd, COLOR_NOISE, before);
+    }
+}
+
 /// Remembers successful dialog choices in the same order as the generic form and Fade-specific memories.
 fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result: &ParamResult) {
     if command == "image.applyImage" {
@@ -3329,13 +3339,7 @@ pub(super) fn finish(
             // Block ignores the sampled tip. Brush mode uses it and starts a fresh stroke sequence.
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
-        // A custom row is omitted when the form replaces the saved fields. Keep the colour
-        // document's value across a Grayscale OK, without discarding changes to the other rows.
-        let held_color_noise = color_noise_disabled(app, &cmd).then(|| saved_field(ctx, &cmd, COLOR_NOISE));
-        remember_successful_dialog_options(ctx, &cmd, result);
-        if let Some(before) = held_color_noise {
-            restore_field(ctx, &cmd, COLOR_NOISE, before);
-        }
+        remember_keeping_color_noise(app, ctx, &cmd, result);
         // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
         if token.is_some() && command == rows::SHAPE_BLUR && captured.is_null() {
             remember_recorded_shape_blur(app, ctx, result);
