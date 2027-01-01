@@ -41,10 +41,7 @@ fn alerts(h: &App) -> Vec<(String, String)> {
 }
 
 fn clear_spin_button(h: &mut App, label: &str) {
-    h.get_all_by_role(Role::SpinButton)
-        .find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == label))
-        .unwrap()
-        .click();
+    h.get_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == label)).unwrap().click();
     h.run_steps(1);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.key_press(Key::Backspace);
@@ -67,7 +64,7 @@ fn clearing_twirl_angle_and_pressing_tab_alerts_and_restores_previous_value() {
     assert_eq!(shown.len(), 1, "one alert opens: {shown:?}");
     let (title, message) = &shown[0];
     assert_eq!(title, "Twirl");
-    assert!(message.contains("-999") && message.contains("999"), "message names limits: {message}");
+    assert_eq!(message, "Invalid numeric entry. A value between -999 and 999 is required. Previous value inserted.");
     assert!(!message.contains('°'), "limits carry no degree unit: {message}");
     assert_eq!(value(&h, id, "angle"), Some(75.0), "previous value is restored");
     assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "nothing was applied");
@@ -85,7 +82,7 @@ fn clicking_ok_over_emptied_twirl_angle_alerts_without_applying() {
     let shown = alerts(&h);
     assert_eq!(shown.len(), 1, "one alert opens: {shown:?}");
     assert_eq!(shown[0].0, "Twirl");
-    assert!(shown[0].1.contains("-999") && shown[0].1.contains("999"), "message names limits: {}", shown[0].1);
+    assert_eq!(shown[0].1, "Invalid numeric entry. A value between -999 and 999 is required. Previous value inserted.");
     assert!(!shown[0].1.contains('°'), "limits carry no degree unit: {}", shown[0].1);
     assert_eq!(value(&h, id, "angle"), Some(50.0), "previous value is restored and Twirl stays open");
     assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "nothing was applied");
@@ -109,10 +106,7 @@ fn cancelling_twirl_after_emptying_angle_leaves_no_phantom_alert_on_reopen() {
 fn out_of_range_twirl_angle_still_clamps_with_range_alert() {
     let (mut h, id) = open(TWIRL);
 
-    h.get_all_by_role(Role::SpinButton)
-        .find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Angle"))
-        .unwrap()
-        .click();
+    h.get_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Angle")).unwrap().click();
     h.run_steps(1);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.event(egui::Event::Text("1500".into()));
@@ -120,10 +114,7 @@ fn out_of_range_twirl_angle_still_clamps_with_range_alert() {
     h.key_press(Key::Tab);
     h.run_steps(3);
 
-    assert_eq!(
-        alerts(&h),
-        [("Twirl".to_string(), "A value between -999 and 999 is required. Closest value inserted.".to_string())]
-    );
+    assert_eq!(alerts(&h), [("Twirl".to_string(), "A value between -999 and 999 is required. Closest value inserted.".to_string())]);
     assert_eq!(value(&h, id, "angle"), Some(999.0));
 }
 
@@ -142,7 +133,7 @@ fn other_shared_form_dialogs_keep_restoring_emptied_fields_silently_on_tab() {
 
 #[test]
 fn twirl_empty_angle_alert_title_is_translated() {
-    let catalog = "\tTwirl\tTourbillon\n";
+    let catalog = "\tTwirl…\tTourbillon…\n";
     crate::i18n::with_language(crate::i18n::fixture_lang("fr", catalog), || {
         let (mut h, _) = open(TWIRL);
         clear_spin_button(&mut h, "Angle");
