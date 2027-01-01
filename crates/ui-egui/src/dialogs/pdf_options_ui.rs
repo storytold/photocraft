@@ -781,7 +781,7 @@ fn security_problem(work: &Work) -> Option<String> {
 
 /// One password with its Re-type field, both masked.
 /// `retype_name` names the Re-type field after its password, so the two Re-type fields differ.
-fn password_rows(ui: &mut Ui, id: &'static str, name: &str, retype_name: &str, enabled: bool, password: &mut String, retype: &mut String, refused: bool) {
+fn password_rows(ui: &mut Ui, id: &'static str, (name, retype_name): (&str, &str), enabled: bool, password: &mut String, retype: &mut String, refused: bool) {
     let field = label(name);
     Field::new(field.clone()).id_salt(id).enabled(enabled).show(ui, |ui, _| {
         TextField::new(field.clone(), Bind::bound(password)).masked().enabled(enabled).id_salt((id, "password")).show(ui);
@@ -823,7 +823,7 @@ fn security(ui: &mut Ui, work: &mut Work, refused: bool) {
     group(ui, "document-open", tl!("Opening the File"), |ui| {
         check(ui, "open-on", tl!("Ask for a password before the file opens"), plain || sec.open_on, &mut sec.open_on);
         let on = plain && sec.open_on;
-        password_rows(ui, "open-password", tl!("Password to Open"), tl!("Re-type Password to Open"), on, &mut sec.open, &mut sec.open_retype, refused);
+        password_rows(ui, "open-password", (tl!("Password to Open"), tl!("Re-type Password to Open")), on, &mut sec.open, &mut sec.open_retype, refused);
     });
     group(ui, "permissions", tl!("Permissions"), |ui| {
         check(
@@ -837,8 +837,7 @@ fn security(ui: &mut Ui, work: &mut Work, refused: bool) {
         password_rows(
             ui,
             "permissions-password",
-            tl!("Password for Limits"),
-            tl!("Re-type Password for Limits"),
+            (tl!("Password for Limits"), tl!("Re-type Password for Limits")),
             on,
             &mut sec.permissions,
             &mut sec.permissions_retype,

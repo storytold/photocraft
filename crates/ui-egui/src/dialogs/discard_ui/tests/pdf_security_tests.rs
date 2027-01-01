@@ -1,7 +1,7 @@
 //! #31009: the Security section of Save as PDF: a password to open the file and a permissions
 //! password with its limits, each typed twice, masked, never remembered or recorded.
 use super::*;
-use crate::pdf_options_ui::{PdfOptionsDialog, Section};
+use crate::pdf_options_ui::PdfOptionsDialog;
 use craft::host::{Picked, ScriptedFiles};
 use craft::ui::dialog::StackDialog as _;
 use egui_kittest::kittest::{NodeT, Queryable};
