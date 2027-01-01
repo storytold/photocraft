@@ -2463,6 +2463,9 @@ impl Session {
         let key =
             params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
         let mut last = Value::Null;
+        // The OK of a dialog counts once for the whole run, as the caller gave it: not for the first plate alone, which a later
+        // plate's failure rolls back, and without the key and target the plates were given.
+        let confirmed = crate::filters::take_dialog_run(self, id);
         // Each plate is a single-channel target while its command runs, so it isn't fanned out again.
         if let Some(st) = self.active_mut() {
             st.channel_view.all_inks = false;
@@ -2470,6 +2473,9 @@ impl Session {
         let result = self.run_on_inks(id, &params, inks, &key, &mut last);
         match result {
             Ok(()) => {
+                if let Some(number) = confirmed {
+                    crate::filters::note_confirmed(self, id, &params, number);
+                }
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
                     st.channel_view.all_inks = true;
                 }

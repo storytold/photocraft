@@ -170,3 +170,79 @@ fn record_again_counts_as_a_dialog() {
     s.end_dialog_run();
     assert_eq!(repeats(&s), Some(7));
 }
+
+/// An uneven picture converted to Multichannel: three inks, all of them the target.
+fn inks() -> Session {
+    let mut s = crate::session();
+    picture(&mut s);
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    assert!(s.active().unwrap().channel_view.all_inks, "the conversion targets every ink");
+    s
+}
+
+/// OK in the dialog of Median with every ink of a Multichannel document targeted.
+fn confirm_on_inks(s: &mut Session, radius: i64) -> crate::Result<Value> {
+    s.begin_dialog_run(MEDIAN);
+    let result = s.execute(MEDIAN, json!({"radius": radius}));
+    s.end_dialog_run();
+    result
+}
+
+/// What the plates were given to share one history step is no setting of the dialog: Last Filter adds a step of its own each time.
+#[test]
+fn the_plates_key_is_not_a_value_of_the_dialog() {
+    let mut s = inks();
+    confirm_on_inks(&mut s, 3).unwrap();
+    let (_, params) = crate::filters::last_filter(&s).unwrap();
+    assert_eq!(params["radius"], 3);
+    assert!(params.get("coalesce").is_none() && params.get("target").is_none(), "{params}");
+    let steps = s.active().unwrap().history.past_len();
+    s.execute(LAST, json!({})).unwrap();
+    s.execute(LAST, json!({})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 2);
+}
+
+/// A plate that is refused after the first one ran rolls the whole run back, and the OK with it.
+#[test]
+fn an_all_inks_run_that_rolls_back_is_no_confirmation() {
+    let mut s = inks();
+    confirm_on_inks(&mut s, 3).unwrap();
+    s.authorize = Some(|_, params| match params["target"]["channel"].as_u64() {
+        Some(1) => Err(crate::EngineError::Other("refused".into())),
+        _ => Ok(()),
+    });
+    confirm_on_inks(&mut s, 7).unwrap_err();
+    s.authorize = None;
+    assert_eq!(repeats(&s), Some(3));
+    // A later run that does succeed counts as usual.
+    confirm_on_inks(&mut s, 5).unwrap();
+    assert_eq!(repeats(&s), Some(5));
+}
+
+/// The jobs of two documents that end in one poll: whatever runs after the poll, a script of a finished save say, finds the values
+/// of the OK whose job was applied in it, although another job's event comes first.
+#[test]
+fn a_poll_that_applies_two_jobs_already_holds_the_confirmed_values() {
+    let mut s = crate::session();
+    let first = confirm_job(&mut s, 3);
+    s.wait_job(first).unwrap();
+    picture(&mut s);
+    let crate::jobs::Started::Job(other) = s.start(MEDIAN, json!({"radius": 5})).unwrap() else { panic!("a job") };
+    let confirmed = confirm_job(&mut s, 7);
+    // Both jobs have ended by the time the first poll looks.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let mut events = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while events.len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "the jobs end");
+        events.extend(s.poll_jobs());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let position = |id| events.iter().position(|e| e.id == id).unwrap();
+    assert!(position(other) < position(confirmed), "the other document's job is reported first");
+    assert_eq!(repeats(&s), Some(7));
+    // What a script run after the poll does.
+    s.execute(LAST, json!({})).unwrap();
+    let ran = s.journal.iter().rev().find(|(id, _)| id == MEDIAN).map(|(_, p)| p["radius"].clone());
+    assert_eq!(ran, Some(json!(7)));
+}

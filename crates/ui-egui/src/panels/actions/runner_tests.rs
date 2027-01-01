@@ -1910,6 +1910,52 @@ fn last_filter_after_a_step_dialog_repeats_what_the_dialog_confirmed() {
     }
 }
 
+/// #30820: OK in Record Again's editor counts like OK in the dialog, so Last Filter repeats the values it confirmed, not those the
+/// dialog confirmed before; a cancelled edit counts for nothing.
+#[test]
+fn last_filter_after_record_again_repeats_what_its_editor_confirmed() {
+    const MEDIAN: &str = "filter.noise.median";
+    // Two-pixel stripes: a small radius keeps them, a large one does not.
+    let striped = || {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 24, "height": 24, "background": "#ffffff"})).unwrap();
+        for x in (0..24).step_by(6) {
+            app.run("select.rect", json!({"x": x, "y": 0, "width": 2, "height": 24})).unwrap();
+            app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+        }
+        app.run("select.deselect", json!({})).unwrap();
+        app
+    };
+    let pixels = |app: &PhotocraftApp| photocraft_compose::flatten(&app.session.active().unwrap().doc).into_px();
+    // Median with 1, then 8, undone: the picture Last Filter runs on, with the radius it repeats.
+    let scripted = |last: u32| {
+        let mut app = striped();
+        app.run(MEDIAN, json!({"radius": 1})).unwrap();
+        app.run(MEDIAN, json!({"radius": 8})).unwrap();
+        app.run("edit.undo", json!({})).unwrap();
+        app.run(MEDIAN, json!({"radius": last})).unwrap();
+        pixels(&app)
+    };
+    let (repeated, earlier) = (scripted(8), scripted(1));
+    assert_ne!(repeated, earlier);
+
+    let mut app = striped();
+    add_action(&mut app, new_action("Median", vec![(MEDIAN.into(), json!({"radius": 4}))]));
+    let dialog = crate::filter_dialog::open(&mut app, MEDIAN).unwrap().value();
+    set_field(&mut app, dialog, "radius", json!(1)).unwrap();
+    answer_ok(&mut app, dialog).unwrap();
+    let edited = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    set_field(&mut app, edited, "radius", json!(8)).unwrap();
+    answer_ok(&mut app, edited).unwrap();
+    app.session.execute("edit.undo", json!({})).unwrap();
+    let cancelled = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    set_field(&mut app, cancelled, "radius", json!(2)).unwrap();
+    answer_cancel(&mut app, cancelled).unwrap();
+    app.session.execute("filter.lastFilter", json!({})).unwrap();
+    assert!(pixels(&app) == repeated);
+}
+
 /// Build a two-tone raster whose blur changes pixels, with a real action step configured to open its dialog.
 fn gated_blur_fixture(single: bool, background: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
