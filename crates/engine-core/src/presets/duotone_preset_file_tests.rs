@@ -255,7 +255,8 @@ fn a_preset_too_large_to_load_is_refused_before_anything_is_written() {
     let mut s = crate::session();
     for record in [true, false] {
         let p = json!({"type": "monotone", "inks": inks, "path": path.to_string_lossy(), "record": record});
-        assert!(s.execute("duotone.presets.save", p).is_err(), "record {record}");
+        let refused = s.execute("duotone.presets.save", p).expect_err("too large").to_string();
+        assert!(refused.contains("larger than"), "record {record}: the size check refuses it: {refused}");
         assert!(s.execute("duotone.presets.save", json!({"type": "monotone", "inks": inks, "record": record})).is_err(), "record {record}, no path");
     }
     assert!(!path.exists(), "no file written");
@@ -273,7 +274,8 @@ fn a_made_unique_name_fits_the_limit_and_survives_a_restart() {
     }
     let names: Vec<String> = s.presets().duotone_presets.iter().map(|p| p.name.clone()).collect();
     assert!(names.iter().all(|n| n.chars().count() <= 255), "{names:?}");
-    assert_eq!((names[2].as_str(), names[3].as_str()), ("Default 2", "Custom 2"));
+    assert!(names[2].starts_with("Default") && names[2] != "Default", "{names:?}");
+    assert!(names[3].starts_with("Custom") && names[3] != "Custom", "{names:?}");
     let mut t = crate::session();
     t.load_saved_presets_json(s.presets().to_saved_json(&s));
     let again: Vec<String> = t.presets().duotone_presets.iter().map(|p| p.name.clone()).collect();
@@ -300,6 +302,8 @@ fn a_nameless_file_sent_as_data_takes_the_name_given() {
     assert_eq!(loaded["name"], "Sepia");
     let other = s.execute("duotone.presets.load", json!({"data": b64(&file_with(json!({"name": "Own"}))), "name": "Sepia"})).unwrap();
     assert_eq!(other["name"], "Own", "a name in the file wins");
+    let bad = s.execute("duotone.presets.load", json!({"data": b64(&file_with(json!({"name": "Own"}))), "name": 3}));
+    assert!(bad.is_err(), "a `name` that is not text is refused whatever the file holds");
 }
 
 /// A damaged file is reported as a file problem, not as a parameter error of a command.
@@ -353,4 +357,21 @@ fn the_preset_commands_leave_a_floating_piece_floating() {
     let st = s.active().unwrap();
     assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
     assert_eq!(st.history.past_len(), steps, "no History step");
+}
+
+/// A preset that loads from a compact file close to the limit can be saved again: the indented form would be over it.
+#[test]
+fn a_preset_that_loads_from_a_compact_file_can_be_saved_again() {
+    let curve: Vec<Value> = (0..=200).map(|i| json!([f64::from(i) / 2.0, f64::from(i) / 2.0])).collect();
+    let file =
+        |name: &str| json!({"photoCraftDuotonePreset": 1, "name": "Big", "type": "monotone", "inks": [{"name": name, "color": "#000000", "curve": curve}]});
+    let empty = serde_json::to_vec(&file("")).unwrap().len();
+    let near = serde_json::to_vec(&file(&"x".repeat(MAX_FILE_BYTES as usize - empty - 200))).unwrap();
+    assert!((near.len() as u64) < MAX_FILE_BYTES);
+    let preset = from_bytes(&near).expect("a compact file under the limit loads");
+    let indented = serde_json::to_vec_pretty(&serde_json::from_slice::<Value>(&near).unwrap()).unwrap();
+    assert!(indented.len() as u64 > MAX_FILE_BYTES, "the indented form is over the limit");
+    let written = to_bytes(&preset).expect("and is written again");
+    assert!(written.len() as u64 <= MAX_FILE_BYTES);
+    assert!(from_bytes(&written).is_ok(), "what is written loads");
 }

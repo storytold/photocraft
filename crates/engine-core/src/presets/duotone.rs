@@ -147,7 +147,12 @@ pub fn normalized(cmd: &str, kind: &Value, inks: &Value) -> Result<(String, Valu
 /// The preset as file bytes.
 pub fn to_bytes(preset: &DuotonePreset) -> Result<Vec<u8>> {
     let file = File { version: VERSION, name: Some(preset.name.clone()), kind: json!(preset.kind), inks: preset.inks.clone() };
-    let bytes = serde_json::to_vec_pretty(&file).map_err(|e| EngineError::Other(format!("cannot write the duotone preset: {e}")))?;
+    let write_error = |e: serde_json::Error| EngineError::Other(format!("cannot write the duotone preset: {e}"));
+    let mut bytes = serde_json::to_vec_pretty(&file).map_err(write_error)?;
+    // A preset that loaded in its compact form is written compact when the indented form is over the limit.
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        bytes = serde_json::to_vec(&file).map_err(write_error)?;
+    }
     // A file `from_bytes` would refuse is never written, a preview included (ink names are only limited to not blank).
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(EngineError::Other(format!("the duotone preset is larger than {MAX_FILE_BYTES} bytes once written; shorten the ink names")));
@@ -156,7 +161,7 @@ pub fn to_bytes(preset: &DuotonePreset) -> Result<Vec<u8>> {
 }
 
 /// The preset in `bytes`, or why the file is not one. A file naming no preset comes back with an empty name, which
-/// the caller fills in from the file's name.
+/// the caller fills in from the `name` parameter or the file's name.
 pub fn from_bytes(bytes: &[u8]) -> Result<DuotonePreset> {
     // A file problem, worded as one (not as a parameter error of a command).
     let not_a_preset = |why: String| EngineError::Other(format!("not a duotone preset file: {why}"));
@@ -203,8 +208,8 @@ pub fn from_json(saved: &Value) -> Vec<DuotonePreset> {
 }
 
 /// A preset name unique in `list`: `base`, `base 2`, `base 3`… (the dialog and agents address presets by name). "Default"
-/// and "Custom" count as taken: they are the list's own entries, and a user preset with the same label could not be told
-/// from them. The suffix fits inside [`MAX_NAME`], so the name reads the same after the list is read back from the
+/// and "Custom" count as taken: they are the list's own entries, and a user preset with the same English label could not
+/// be told from them (the labels of a translated list are not compared). The suffix fits inside [`MAX_NAME`], so the name reads the same after the list is read back from the
 /// preferences.
 fn unique(list: &[DuotonePreset], base: &str) -> String {
     let taken = |n: &str| ["Default", "Custom"].contains(&n) || list.iter().any(|p| p.name == n);
@@ -321,8 +326,10 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
     let (bytes, file_stem) = crate::preset_import_cmds::file_bytes_limited(p, CMD, &format!(".{EXT} file"), MAX_FILE_BYTES)?;
     let mut preset = from_bytes(&bytes)?;
     // A file that names no preset is named after the file; a host that sends the bytes as `data` (the web) names it.
+    // A `name` that is not text is refused whatever the file holds.
+    let given = name_param(CMD, p)?;
     if preset.name.is_empty() {
-        preset.name = clip(name_param(CMD, p)?.as_deref().unwrap_or(file_stem.trim()).trim());
+        preset.name = clip(given.as_deref().unwrap_or(file_stem.trim()).trim());
     }
     if preset.name.is_empty() {
         preset.name = format!("Duotone {}", s.presets().duotone_presets.len() + 1);

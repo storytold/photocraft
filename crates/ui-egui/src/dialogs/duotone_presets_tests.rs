@@ -536,8 +536,8 @@ fn app_on_a_near_default_duotone() -> Box<PhotocraftApp> {
     app
 }
 
-/// Picking Default puts Default's straight curve into the document even where the rows already read the same as the
-/// document's own ink: OK must not keep the document's 99.96.
+/// Picking Default makes OK send Default's inks even where the rows already read the same as the document's own ink (the
+/// rows are rounded, so "unchanged" would keep the document's own inks and nothing of the pick).
 #[test]
 fn picking_default_applies_it_though_the_rows_read_the_same() {
     let (mut h, id) = open_in(app_on_a_near_default_duotone());
@@ -595,9 +595,12 @@ fn the_list_follows_presets_saved_or_deleted_meanwhile_and_refuses_unknown_names
     let (mut h, id) = open_in(app(Arc::new(ScriptedFiles::held()), true));
     let ctx = h.ctx.clone();
     h.state_mut().run("duotone.presets.save", json!({"type": "tritone", "inks": tritone_inks(), "name": "Late"})).unwrap();
-    crate::dialogs::duotone_presets::sync_list(h.state_mut());
-    h.state_mut().framework.dialogs.set_json_field(&ctx, id, PRESET, json!(user_entry("Late"))).unwrap();
-    crate::dialogs::take_results(h.state_mut(), &ctx);
+    // Through the control handler, which reads the session's list before the set: no frame has run since the save.
+    let (request, _reply) = crate::control::ControlRequest::new("ui.dialog.set", json!({"dialog": json!(id), "field": PRESET, "value": user_entry("Late")}));
+    match crate::control::handle(h.state_mut(), &ctx, &request) {
+        crate::control::Reply::Done(reply) => assert_ne!(reply["ok"], false, "{reply}"),
+        _ => panic!("ui.dialog.set answers at once"),
+    }
     h.run_steps(3);
     assert_eq!(shown(&h, id), user_entry("Late"));
     assert_eq!(fields(&h, id).text("type"), Some("tritone"));
@@ -642,4 +645,77 @@ fn a_file_picked_after_the_dialog_was_cancelled_is_dropped_quietly() {
     answer(&mut h, &files, Picked::Paths(vec![path]));
     assert!(user_presets(&h).is_empty(), "no preset was added");
     assert!(alert_text(&h).is_none(), "{:?}", alert_text(&h));
+}
+
+/// Reset gives back the rows the dialog opened with, and OK after it keeps the document's own inks again: the mark a
+/// pick leaves does not outlive Reset.
+#[test]
+fn ok_after_a_pick_and_reset_keeps_the_documents_own_ink() {
+    let (mut h, id) = open_in(app_on_a_near_default_duotone());
+    set(&mut h, id, PRESET, json!(DEFAULT));
+    assert!(run_params(&h, id).contains_key("inks"));
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    let at = h.get_by_role_and_label(Role::Button, "Reset").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::ALT });
+        h.run_steps(1);
+    }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(4);
+    assert!(is_open(&h, id), "Reset keeps the dialog open");
+    assert!(!run_params(&h, id).contains_key("inks"), "after Reset OK sends no inks: {:?}", run_params(&h, id));
+}
+
+/// A file the picker refuses (too large) after Duotone Options was closed is dropped without a message, like a good one.
+#[test]
+fn a_file_the_picker_refuses_after_the_dialog_was_cancelled_shows_no_alert() {
+    let d = dir("late-big");
+    let path = d.join("big.pcduo");
+    std::fs::write(&path, " ".repeat(photocraft_engine::presets::duotone::MAX_FILE_BYTES as usize + 1)).unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, id) = open_in(app(files.clone(), true));
+    gear(&mut h, id, "preset:load");
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    answer(&mut h, &files, Picked::Paths(vec![path]));
+    assert!(alert_text(&h).is_none(), "{:?}", alert_text(&h));
+}
+
+/// A file dialog answered after Duotone Options was closed and opened again belongs to the old opening: nothing is
+/// added to the list or put into the new dialog.
+#[test]
+fn a_file_picked_for_an_earlier_opening_is_dropped_by_the_new_dialog() {
+    let d = dir("late-reopened");
+    let path = d.join("Warm.pcduo");
+    let mut writer = photocraft_engine::Session::new();
+    writer.execute("duotone.presets.save", json!({"type": "tritone", "inks": tritone_inks(), "path": path.to_string_lossy()})).unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, id) = open_in(app(files.clone(), true));
+    gear(&mut h, id, "preset:load");
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    let again = open(&mut h);
+    answer(&mut h, &files, Picked::Paths(vec![path]));
+    assert!(user_presets(&h).is_empty(), "no preset was added");
+    assert_ne!(fields(&h, again).text("type"), Some("tritone"), "the preset's type did not reach the new dialog");
+}
+
+/// Picking the entry already shown in the list itself (not through a script) fills the rows again.
+#[test]
+fn picking_the_shown_entry_in_the_list_undoes_a_name_edit() {
+    let mut app = app(Arc::new(ScriptedFiles::held()), true);
+    save_tritone(&mut app, "Warm");
+    let (mut h, id) = open_in(app);
+    set(&mut h, id, PRESET, json!(user_entry("Warm")));
+    set(&mut h, id, "ink2Name", json!("Copper"));
+    assert_eq!(inks(&h, id)[1].0, "Copper");
+    h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+    h.run_steps(4);
+    h.get_by_label("Warm").click();
+    h.run_steps(4);
+    assert_eq!(inks(&h, id)[1].0, "Rust", "the rows are the preset's again");
 }

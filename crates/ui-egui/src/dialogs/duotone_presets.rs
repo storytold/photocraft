@@ -38,6 +38,9 @@ const LIST: &str = "__duotonePresetList";
 /// Set once a preset was put into the rows: OK then sends the rows' inks, though they read the same as the document's
 /// own (which the rows round to 8-bit colours and tenths). Absent until then; reset when the dialog opens.
 pub(crate) const PICKED: &str = "__duotonePresetPicked";
+/// Which opening of the dialog this is (the pass it opened in): a file dialog answered after the dialog was closed and
+/// opened again belongs to the old opening and is dropped, though the new dialog has the same id.
+const OPENING: &str = "__duotonePresetOpening";
 
 /// The Default entry.
 pub(crate) const DEFAULT: &str = "default";
@@ -144,7 +147,14 @@ pub(crate) fn open_values(app: &PhotocraftApp, fields: &mut DialogFields) {
     fields.remove(APPLIED);
     fields.remove(BASE);
     fields.remove(PICKED);
+    fields.set(OPENING, FieldValue::Int(i64::try_from(app.ctx().cumulative_pass_nr()).unwrap_or(i64::MAX)));
     fields.set(LIST, FieldValue::Json(list_of(app)));
+}
+
+/// The opening of dialog `id` ([`OPENING`]), if it is open.
+fn opening_of(app: &PhotocraftApp, id: DialogId) -> Option<i64> {
+    let value = app.framework.dialogs.get_by_id::<HostedParamDialog>(id)?.fields().get(OPENING).and_then(|v| serde_json::to_value(v).ok())?;
+    value.as_i64()
 }
 
 /// The user's preset names, as [`LIST`] holds them.
@@ -226,7 +236,7 @@ fn apply(app: &mut PhotocraftApp, id: DialogId, preset: &DuotonePreset, entry: &
     true
 }
 
-/// Shows `entry` as picked without changing the rows: after a save, the rows are the preset.
+/// Shows `entry` as picked without changing the rows: after a load, the rows are the preset.
 fn select(app: &mut PhotocraftApp, id: DialogId, entry: &str) {
     let base = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| snapshot(d.fields()));
     select_with(app, id, entry, base);
@@ -283,6 +293,10 @@ pub(crate) fn reconcile(app: &mut PhotocraftApp) {
     }
     if shown == CUSTOM {
         show_custom(app, id);
+        // A preset deleted from elsewhere turned the list to Custom: said aloud, as the focus is not on the list.
+        if applied.as_deref().is_some_and(|applied| applied != CUSTOM) {
+            announce_entry(app, &tl!("Custom").to_string());
+        }
         return;
     }
     match preset_of(app, &shown) {
@@ -341,17 +355,20 @@ fn save(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
     let params = preset_params(app, id)?;
     // What the file will hold, as the list compares rows: the rows may change while the file dialog is open.
     let saved = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| snapshot(d.fields()));
+    let opening = opening_of(app, id);
     let suggested = format!("{}.{}", tl!("Untitled"), duotone::EXT);
     app.pick_save(&suggested, move |app, path| {
-        let r = write_preset(app, id, params, saved, &path);
+        let shown = opening.is_some() && opening_of(app, id) == opening;
+        let r = write_preset(app, id, params, saved, &path, shown);
         report(app, r.clone());
         r
     })
 }
 
 /// Save Preset…'s answer: the preset's bytes at `path`, then the preset in the list. A path picked after Duotone Options
-/// closed is still written and listed: the user chose it.
-fn write_preset(app: &mut PhotocraftApp, id: DialogId, params: Value, base: Option<Value>, path: &str) -> Result<Value, String> {
+/// closed is still written and listed: the user chose it. The dialog it came from shows and announces it only while that
+/// same opening is still open (`shown`).
+fn write_preset(app: &mut PhotocraftApp, id: DialogId, params: Value, base: Option<Value>, path: &str, shown: bool) -> Result<Value, String> {
     let name = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().trim().to_string()).filter(|s| !s.is_empty());
     let mut asked = params.clone();
     asked["record"] = json!(false);
@@ -371,16 +388,24 @@ fn write_preset(app: &mut PhotocraftApp, id: DialogId, params: Value, base: Opti
     }
     let saved = app.run("duotone.presets.save", recorded)?;
     let name = saved["name"].as_str().unwrap_or_default().to_owned();
-    select_with(app, id, &user_entry(&name), base);
-    announce_entry(app, &name);
+    if shown {
+        select_with(app, id, &user_entry(&name), base);
+        announce_entry(app, &name);
+    }
     Ok(json!({"path": path, "name": name}))
 }
 
 /// Load Preset…: asks for a `.pcduo` file, runs `duotone.presets.load` for it and puts its values into the rows. A
 /// file that is not a duotone preset gives a message and changes neither the rows nor the list. The picker reads no
-/// more than a preset can hold: a larger file is refused with the same message before it is read.
+/// more than a preset can hold: on the desktop a larger file is refused before it is read, with a message that names the
+/// file (the web hands over the bytes first and the size is checked then). A file picked after the dialog was closed is
+/// dropped without a message, whatever the file is.
 fn load(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
+    let opening = opening_of(app, id);
     app.pick_file_bytes_limited(&[duotone::EXT], duotone::MAX_FILE_BYTES, move |app, picked| {
+        if opening.is_none() || opening_of(app, id) != opening {
+            return Ok(Value::Null);
+        }
         let r = picked.and_then(|(name, bytes)| read_preset(app, id, &name, &bytes));
         report(app, r.clone());
         r
