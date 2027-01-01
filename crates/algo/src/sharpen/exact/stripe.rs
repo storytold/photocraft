@@ -8,15 +8,19 @@ use photocraft_raster::Surface;
 pub(crate) const WIDTH: i32 = 128;
 
 pub(crate) struct Plan {
-    kernel: Vec<f32>,
+    pub(in crate::sharpen) kernel: Vec<f32>,
     extent: Rect,
     horizontal_one: f32,
     vertical_one: f32,
 }
 
 impl Plan {
+    pub(in crate::sharpen) fn supports(radius: f32, area: Rect, extent: Rect) -> bool {
+        (16.0..=1000.0).contains(&radius) && super::valid_area(extent) && extent.contains_rect(&area) && area.width().min(area.height()) >= 1024
+    }
+
     pub(crate) fn new(radius: f32, area: Rect, extent: Rect) -> Option<Self> {
-        if !(16.0..=64.0).contains(&radius) || !super::valid_area(extent) || !extent.contains_rect(&area) || area.width().min(area.height()) < 1024 {
+        if !Self::supports(radius, area, extent) {
             return None;
         }
         let kernel = crate::blur::gaussian_kernel(radius);
