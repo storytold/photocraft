@@ -1478,7 +1478,13 @@ fn assign_profile(s: &mut Session, p: &Value) -> Result<Value> {
         if prof.color_space != mode_space(doc.mode) {
             return Err(EngineError::Other(format!("profile `{}` is {:?}; the document is {:?}", prof.description, prof.color_space, doc.mode)));
         }
-        Some(prof.to_bytes())
+        // A profile with the tag's description and colours is the tag: its own bytes are kept, so assigning it again does
+        // not replace the tag's other header data (another creation date, say). The command still names the chosen profile,
+        // so a recorded step stays the same on any document.
+        match embedded_profile(doc) {
+            Some(tag) if tag.description == prof.description && tag.same_colors(&prof) => doc.icc_profile.clone(),
+            _ => Some(prof.to_bytes()),
+        }
     };
     let desc = match &bytes {
         Some(b) => profile_from_bytes(b).map(|p| p.description.clone()).unwrap_or_default(),

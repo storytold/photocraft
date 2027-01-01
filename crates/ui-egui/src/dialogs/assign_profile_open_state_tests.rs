@@ -4,6 +4,7 @@
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use serde_json::{Value, json};
 
+use photocraft_engine::actions_cmds::ActionsExt as _;
 use photocraft_engine::color_cmds::ColorExt as _;
 
 use super::filter_dialog::open;
@@ -283,6 +284,34 @@ fn ok_at_once_keeps_a_tag_with_the_same_colours_and_other_header_bytes() {
         confirm(&mut app, id);
         assert_eq!(tag(&app).as_deref(), Some(&other), "working is sRGB: {working_is_srgb}: the complete tag is kept");
     }
+}
+
+/// OK at once while an action is recorded keeps the tag's own bytes, and the recorded step names the listed profile the
+/// dialog showed, not `embedded`: played on another document it assigns that profile instead of failing on an untagged
+/// one or keeping another document's tag.
+#[test]
+fn ok_at_once_records_the_listed_profile() {
+    let mut app = app_with(None);
+    app.run("edit.assignProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
+    app.run("actions.record", json!({"name": "Assign"})).unwrap();
+    let before = tag(&app);
+    let (id, shown) = opens_on(&mut app);
+    assert!(!matches!(shown.as_str(), "none" | "embedded"), "opens on a matching entry: {shown}");
+    confirm(&mut app, id);
+    app.run("actions.stop", json!({})).unwrap();
+    assert_eq!(tag(&app), before, "the tag's bytes are kept");
+    let steps = app.session.actions().list.action(0).unwrap().steps.clone();
+    assert_eq!(steps.len(), 1, "{steps:?}");
+    assert_eq!(steps[0].command, "edit.assignProfile");
+    assert_eq!(steps[0].params["profile"], json!(shown), "the step names the profile the dialog showed");
+    // Played on an untagged document, the step assigns that profile.
+    new_document(&mut app, None);
+    app.run("edit.assignProfile", json!({"profile": "none"})).unwrap();
+    let played = app.run("actions.play", json!({"action": 0})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let assigned = photocraft_engine::color_cmds::profile_from_bytes(tag(&app).as_ref().expect("tagged")).unwrap();
+    let wanted = app.session.color().resolve("adobe-rgb-compat", None, None).unwrap();
+    assert_eq!(assigned.description, wanted.description);
 }
 
 /// An embedded profile that shares its description with the working space but has other colours is
