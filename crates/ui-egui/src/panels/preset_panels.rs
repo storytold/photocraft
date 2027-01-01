@@ -53,6 +53,10 @@ pub struct PresetUi {
     pub(crate) gradient_selection: Option<craft::behavior::Selection<super::preset_browser::PresetKey>>,
     /// Custom Shape tool: the shape it draws.
     pub custom_shape: String,
+    /// Custom Shape tool: its shape after a delete took that shape out of the library (#30934). Read it with
+    /// [`Self::deleted_shape`]. Never restored into another session.
+    #[serde(skip)]
+    pub(crate) deleted_custom_shape: Option<photocraft_engine::presets::shapes::ShapePreset>,
     /// Custom Shape tool: the layer its last drag placed, in that document; with that tool active the
     /// canvas box and its eight handles go on that layer alone (#13472). Never restored into another session.
     #[serde(skip)]
@@ -134,6 +138,11 @@ impl PresetUi {
     /// The Custom Shape tool's shape name.
     pub fn shape(&self) -> &str {
         if self.custom_shape.is_empty() { tl!("Heart") } else { &self.custom_shape }
+    }
+
+    /// The Custom Shape tool's shape when it was deleted from the library: the tool keeps it until another is picked.
+    pub(crate) fn deleted_shape(&self) -> Option<&photocraft_engine::presets::shapes::ShapePreset> {
+        self.deleted_custom_shape.as_ref().filter(|_| self.custom_shape.is_empty())
     }
 
     /// Display order of the folders for `panel`, as library indices: the stored order first

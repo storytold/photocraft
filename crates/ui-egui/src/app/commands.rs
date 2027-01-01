@@ -371,6 +371,7 @@ impl PhotocraftApp {
         // A rename keeps its preset: its caller moves the selection to the new name. That is the panel's own rename
         // and the Preset Manager's.
         let renames = matches!(id, "tool.presets.edit" | "edit.presets.presetManager") && params.get("action").and_then(Value::as_str) == Some("rename");
+        let shape_before_delete = crate::panels::preset_browser::shape_before_delete(self, id, &params);
         let may_remove_tool_preset = !renames && crate::preset_panels::tool_presets::selected_exists(self);
         let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
@@ -411,6 +412,11 @@ impl PhotocraftApp {
             if picked_another || tools.brush.tip.revision() != tip {
                 self.clear_tool_preset_highlight();
             }
+        }
+        if r.is_ok()
+            && let Some(shape) = shape_before_delete
+        {
+            crate::panels::preset_browser::keep_deleted_shape(self, shape);
         }
         // Only a selection still there with its preset gone counts: a tool switch inside the command (a pick of a
         // preset of another tool) drops the selection itself, and the pick stores the new one after the command.
