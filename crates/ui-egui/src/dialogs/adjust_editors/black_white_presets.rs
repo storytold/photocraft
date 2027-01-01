@@ -55,15 +55,41 @@ fn manual_id(ui: &Ui) -> egui::Id {
     ui.make_persistent_id("black-white-manual-value")
 }
 
+fn active_manual_id() -> egui::Id {
+    egui::Id::unique("black-white-active-manual-id")
+}
+
 pub(crate) fn clear_custom(ui: &Ui) {
-    ui.data_mut(|d| d.remove::<ManualValue>(manual_id(ui)));
+    let id = manual_id(ui);
+    ui.data_mut(|d| {
+        d.remove::<ManualValue>(id);
+        if d.get_temp::<egui::Id>(active_manual_id()) == Some(id) {
+            d.remove::<egui::Id>(active_manual_id());
+        }
+    });
     ui.ctx().request_repaint();
+}
+
+/// Clears the active Properties editor's Custom preset mark when Reset runs from outside the inspector's `Ui` (the
+/// Properties panel menu's Reset Black & White, #25564).
+pub(crate) fn clear_custom_ctx(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        if let Some(id) = d.get_temp::<egui::Id>(active_manual_id()) {
+            d.remove::<ManualValue>(id);
+            d.remove::<egui::Id>(active_manual_id());
+        }
+    });
+    ctx.request_repaint();
 }
 
 /// The Properties host applies accepted Color Picker colors and Auto outside the editor's pass.
 pub(super) fn mark_custom(ui: &Ui, value: &AdjustValue) {
     if let AdjustValue::BlackWhite { value } = value {
-        ui.data_mut(|d| d.insert_temp(manual_id(ui), ManualValue::from(*value)));
+        let id = manual_id(ui);
+        ui.data_mut(|d| {
+            d.insert_temp(id, ManualValue::from(*value));
+            d.insert_temp(active_manual_id(), id);
+        });
     }
 }
 
@@ -92,11 +118,14 @@ pub(super) fn show(ui: &mut Ui, value: &mut BlackWhite, context: AdjustContext) 
         let reset = matches!(out.edit.events.ended(), Some(EditEvent::Set { label, .. }) if label.as_ref() == words.default_button.as_str());
         manual = (!reset).then(|| (*after).into());
     }
-    ui.data_mut(|d| match manual {
-        Some(value) => {
-            d.insert_temp(id, value);
+    ui.data_mut(|d| {
+        d.insert_temp(active_manual_id(), id);
+        match manual {
+            Some(value) => {
+                d.insert_temp(id, value);
+            }
+            None => d.remove::<ManualValue>(id),
         }
-        None => d.remove::<ManualValue>(id),
     });
 
     let ask = if out.auto { Some(AdjustAsk::Auto) } else { out.pick_color.map(AdjustAsk::PickColor) };
