@@ -75,11 +75,24 @@ fn layer_bounds_with(layer: &Layer, canvas: Rect, surface_bounds: fn(&photocraft
 /// when it has one ([`effect_outline`]) and an effect is on: the effects draw along a filled
 /// shape's path also where its fill is transparent or rounds to zero opacity.
 pub fn with_effect_outline(layer: &Layer, painted: Rect) -> Rect {
-    match effect_outline(layer).and_then(|_| paint_bounds(layer)).filter(|_| effects::has_effects(layer)) {
+    match effect_outline(layer).and_then(|_| effect_outline_bounds(layer)).filter(|_| effects::has_effects(layer)) {
         Some(p) if !painted.is_empty() => painted.union(&p),
         Some(p) => p,
         None => painted,
     }
+}
+
+/// The bounds of the outline the effects of `layer` follow: [`paint_bounds`], or, where that is
+/// empty because the path is narrower than one pixel (its edges truncate to the same pixel), the
+/// path's control bounds rounded outwards. The effects still draw along such a path
+/// ([`effect_shape`] builds the shape from the path's coverage), so the bounds must not be empty.
+fn effect_outline_bounds(layer: &Layer) -> Option<Rect> {
+    paint_bounds(layer).or_else(|| {
+        let LayerContent::Shape(sh) = &layer.content else { return None };
+        let (x0, y0, x1, y1) = sh.path.control_bounds()?;
+        let r = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32);
+        (!r.is_empty()).then_some(r)
+    })
 }
 
 /// Where a Photoshop Frame's stroke ([`shape_split::frame_shape`]) draws, within `canvas`; empty
@@ -802,7 +815,7 @@ pub(crate) fn shapeless_stroke_bounds(layer: &Layer) -> Option<Rect> {
             let b = layer.surface().map_or(Rect::EMPTY, bounds::content_bounds);
             // A filled shape's effects follow its outline, also where its fill is transparent (as
             // in `layer_bounds`).
-            Some(match effect_outline(layer).and_then(|_| paint_bounds(layer)) {
+            Some(match effect_outline(layer).and_then(|_| effect_outline_bounds(layer)) {
                 Some(p) if !b.is_empty() => b.union(&p),
                 Some(p) => p,
                 None => b,

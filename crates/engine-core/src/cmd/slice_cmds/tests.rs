@@ -584,6 +584,33 @@ mod shape_effect_outline {
     }
 
     #[test]
+    fn layer_based_slice_keeps_a_clear_filled_shape_narrower_than_one_pixel() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 600, "height": 400})).unwrap();
+        let id = s
+            .edit("paint", |doc, active| {
+                let mut l = Layer::new(
+                    "thin",
+                    LayerContent::Shape(ShapeLayer {
+                        path: Path::new(vec![Subpath::polygon(&[(50.2, 60.0), (50.8, 60.0), (50.8, 140.0), (50.2, 140.0)])]),
+                        fill: Some(Fill::Solid(Color::rgba(1.0, 0.0, 0.0, 0.001))),
+                        cache: Some(Surface::new(PixelFormat::RGBA8)),
+                        ..Default::default()
+                    }),
+                );
+                l.effects.items = vec![stroke_fx()];
+                let id = doc.insert_above(None, l);
+                *active = Some(id);
+                Ok(id)
+            })
+            .unwrap();
+        let margin = photocraft_compose::effects::margin(s.active().unwrap().doc.layer(id).unwrap());
+        let want = Rect::new(50, 60, 51, 140).inflate(margin);
+        let created = s.execute("layer.newLayerBasedSlice", json!({"layer": id.0})).unwrap();
+        assert_eq!(created["rect"], json!([want.x0, want.y0, want.width(), want.height()]));
+    }
+
+    #[test]
     fn clear_filled_shape_without_an_effect_has_no_slice() {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 600, "height": 400})).unwrap();
