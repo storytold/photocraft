@@ -551,6 +551,8 @@ fn keeps_floating(id: &str) -> bool {
             // They read their file once, refuse what they must and then drop the piece themselves (#31490).
             | "type.characterStyle.load"
             | "type.paragraphStyle.load"
+            // Copies a library pattern: no document changes and no History step (#25819).
+            | crate::pattern_cmds::DUPLICATE
     ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
 }
 

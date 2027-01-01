@@ -1535,6 +1535,12 @@ impl PresetStore {
         }
     }
 
+    /// Whether the pattern index as last loaded or written lists `id`: a pattern whose file could not be read is
+    /// listed, though the library lacks it. An index that could not be read lists nothing of what was saved.
+    pub fn lists_pattern(&self, id: &str) -> bool {
+        self.patterns.index.iter().any(|e| e.id == id)
+    }
+
     /// The full pixels of a stored pattern the library holds as a preview: the last one read is
     /// kept, so only switching patterns reads a file.
     pub fn load_pattern(&self, id: &str) -> Result<photocraft_doc::Pattern, String> {

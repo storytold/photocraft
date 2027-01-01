@@ -9,7 +9,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use craft::draw::ui::pattern::{PatternFillDialog, PatternFillOptions, PatternSwatch};
-use craft::ui::dialog::{DialogId, DialogResult};
+use craft::ui::dialog::{DialogId, DialogResult, dialog_id};
 use photocraft_doc::{DocId, Document, Fill, LayerContent, LayerId};
 use photocraft_engine::pattern_fill_cmds as cmds;
 use serde_json::{Value, json};
@@ -113,7 +113,7 @@ fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, o
         .zip(&swatch_textures)
         .map(|(p, texture)| PatternSwatch::new(p.id.clone(), crate::pattern_names::pattern_label(p)).with_picture(texture.id()))
         .collect();
-    let dialog = PatternFillDialog::new(options.clone(), swatches).canvas(CanvasHost::primary(app, idx).canvas_id());
+    let dialog = PatternFillDialog::new(options.clone(), swatches).new_preset().canvas(CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(dialog);
     app.pattern_fill.session = Some(Session {
         serial,
@@ -333,8 +333,10 @@ pub(crate) fn release(app: &mut PhotocraftApp, mut gesture: PhaseDrag, at: [f64;
     drag(app, &mut gesture, at);
 }
 
-/// The host's result of the Pattern Fill dialog: Cancel drops the session, OK commits it.
+/// The host's result of the Pattern Fill dialog: Cancel drops the session, OK commits it. Before that, each press of
+/// "Create a new preset from this pattern" adds a copy of its pattern to the end of the library.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    add_new_presets(app);
     let Some(result) = app.framework.dialogs.take::<PatternFillDialog>() else {
         refresh_listed(app);
         return;
@@ -346,6 +348,19 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     {
         app.ui.status = why;
         app.ui.status_error = true;
+    }
+}
+
+/// One `pattern.duplicate` per press of "Create a new preset from this pattern", oldest first. The copies are library
+/// presets, not part of the dialog's edit: the dialog keeps its values, and Cancel keeps the copies.
+fn add_new_presets(app: &mut PhotocraftApp) {
+    // The dialog raises each press as a `{"newPreset": <pattern id>}` action, which the host keeps past its close.
+    for action in app.framework.dialogs.take_actions(dialog_id("patternFill")) {
+        let Some(pattern) = action["newPreset"].as_str() else { continue };
+        if let Err(why) = app.run(photocraft_engine::pattern_cmds::DUPLICATE, json!({"pattern": pattern})) {
+            app.ui.status = why;
+            app.ui.status_error = true;
+        }
     }
 }
 

@@ -1480,6 +1480,8 @@ pub mod paste_vector_ui;
 mod paths_export_default_tests;
 #[cfg(test)]
 mod paths_export_document_bounds_tests;
+#[cfg(test)]
+mod pattern_fill_new_preset_tests;
 pub(crate) mod pattern_fill_ui;
 #[cfg(test)]
 mod picture_frame_swatches_tests;
