@@ -1517,8 +1517,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
 }
 
-/// A recorded Shape Blur or Tree step opens through [`open_smart_edit`], on its own values and with no remember key, so
-/// that Reset gives those values back (#31918). Its OK is a use of the dialog all the same: the menu dialog opens on it
+/// A recorded Shape Blur or Tree step opens through [`open_smart_edit`], on its own values and with no remember key. Shape
+/// Blur's Reset gives those values back (#31918); Tree's goes to the defaults, except that a `leavesType` the step left
+/// out stays out. Its OK is a use of the dialog all the same: the menu dialog opens on it
 /// next, as it does after any other recorded step. The values are saved as the dialog would, through the rows of the
 /// menu dialog: the library shape's entry has no row there and is not kept, and a Tree `leavesType` the step left out
 /// (so absent from the result) keeps the row's default.
@@ -2532,7 +2533,11 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     let mut params = params(app, layer_rows.as_deref().unwrap_or(command), spec.params);
     let library_shape = command == rows::SHAPE_BLUR && rows::offer_library_shape(&mut params, recorded);
     let base = fields(app, command, &params);
-    let reset = reset_values(command, &params, &base);
+    let mut reset = reset_values(command, &params, &base);
+    // A Tree step that left `leavesType` out keeps it out on Reset as well: no shape is chosen until the user picks one (#32279).
+    if filter_of(command) == TREE_FILTER && recorded.get("leavesType").is_none_or(Value::is_null) {
+        reset.remove("leavesType");
+    }
     let mut opening = base;
     // A Color Lookup filter recorded without interpolation or dither renders with the engine's defaults, not the
     // dialog's (#14419); OK replaces the params, so it opens on what it renders with.

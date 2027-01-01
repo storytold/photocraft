@@ -494,6 +494,56 @@ fn record_again_tree_preserves_omitted_and_numeric_leaves_type() {
     assert_eq!(step.params["leavesType"], json!("4"), "confirming keeps the shape the step draws");
 }
 
+/// Paused playback opens a step the schema would refuse (Record Again refuses it) on the shape the command draws: the
+/// renderer clamps `leavesType` to 1..=16 and the command reads a whole-number string as a number.
+#[test]
+fn a_recorded_tree_step_beyond_the_last_shape_opens_on_the_shape_it_draws() {
+    let tree = crate::filter_dialog::TREE_FILTER;
+    for (recorded, shape) in [(json!(20), "16"), (json!("20"), "16"), (json!(" 7 "), "7"), (json!(0), "1"), (json!("0"), "1"), (json!(4_000_000_000u64), "16")]
+    {
+        let mut h = harness(tree, json!({}));
+        let app = h.state_mut();
+        let editor = super::open_recorded_editor(app, tree, &json!({"defaultLeaves": false, "leavesType": recorded})).unwrap();
+        crate::dialogs::testing::show(app);
+        let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(editor).expect("the dialog is open");
+        let sent = crate::filter_dialog::command_params(tree, dialog.fields());
+        assert_eq!(sent["leavesType"], json!(shape), "recorded {recorded} opens as shape {shape}");
+    }
+
+    // A negative value or one past u32::MAX is refused by the command, so it is left as it is.
+    for recorded in [json!(-3), json!(5_000_000_000u64), json!("-3")] {
+        let mut h = harness(tree, json!({}));
+        let app = h.state_mut();
+        let editor = super::open_recorded_editor(app, tree, &json!({"defaultLeaves": false, "leavesType": recorded})).unwrap();
+        crate::dialogs::testing::show(app);
+        let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(editor).expect("the dialog is open");
+        let sent = crate::filter_dialog::command_params(tree, dialog.fields());
+        assert_eq!(sent["leavesType"], json!("1"), "recorded {recorded} is not read as a shape");
+    }
+}
+
+/// Alt+Reset on a recorded Tree step that left `leavesType` out keeps it out; OK records none until a shape is chosen.
+#[test]
+fn record_again_tree_reset_keeps_omitted_leaves_type_omitted() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(crate::filter_dialog::TREE_FILTER, json!({"baseTreeType": 2, "defaultLeaves": false}));
+    let id = open(&mut h);
+    h.get_by_label("Cancel").click_modifiers(egui::Modifiers::ALT);
+    h.run_steps(5);
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert!(step.params.get("leavesType").is_none(), "Reset must not write a leavesType: {}", step.params);
+
+    // A shape the user chose before Reset goes with the other values: Reset leaves it out again.
+    let id = open(&mut h);
+    assert_eq!(set_field(&mut h, id, "leavesType", json!("5"))["ok"], true);
+    h.get_by_label("Cancel").click_modifiers(egui::Modifiers::ALT);
+    h.run_steps(5);
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert!(step.params.get("leavesType").is_none(), "Reset after choosing a shape goes back to none: {}", step.params);
+}
+
 /// A Tree step recorded with no parameters at all leaves `leavesType` out as well, as one with other parameters does.
 #[test]
 fn record_again_empty_tree_step_keeps_leaves_type_omitted() {

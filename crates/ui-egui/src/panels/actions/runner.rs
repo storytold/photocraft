@@ -304,10 +304,18 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if id == crate::filter_dialog::TREE_FILTER
         && let Some(object) = values.as_object_mut()
         && let Some(n) = object.get("leavesType").and_then(|value| {
-            // As the command reads it: a fraction rounds to the shape it draws (3.5 is shape 4).
-            value
-                .as_i64()
-                .or_else(|| value.as_f64().filter(|n| n.is_finite() && (i64::MIN as f64..i64::MAX as f64).contains(&n.round())).map(|n| n.round() as i64))
+            // As the command reads it: a whole-number string reads as that number, a fraction rounds to the shape it
+            // draws (3.5 is shape 4), and the renderer clamps the shape to 1..=LEAF_TYPES. A negative value or one past
+            // u32::MAX is refused by the command, so it is left as it is.
+            let n = value.as_str().map_or_else(
+                || {
+                    value.as_i64().or_else(|| {
+                        value.as_f64().filter(|n| n.is_finite() && (i64::MIN as f64..i64::MAX as f64).contains(&n.round())).map(|n| n.round() as i64)
+                    })
+                },
+                |text| text.trim().parse::<u32>().ok().map(i64::from),
+            )?;
+            u32::try_from(n).ok().map(|n| n.clamp(1, photocraft_algo::render2::LEAF_TYPES))
         })
     {
         object.insert("leavesType".into(), Value::String(n.to_string()));
