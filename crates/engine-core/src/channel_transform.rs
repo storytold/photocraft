@@ -86,6 +86,11 @@ pub(crate) fn refusal(s: &Session, id: &str, params: &Value, journal: bool) -> O
     if !locked(s) {
         return None;
     }
+    // Video Frames to Layers opens a separate document (#26742). A worker commits by
+    // document ID, but an interactive transform still needs its canvas to stay active.
+    if id == "file.import.videoFramesToLayers" && s.active().is_some_and(|st| st.channel_transform.is_none()) {
+        return None;
+    }
     if (id == "layer.layerMask.enabled" || crate::edit_menu_cmds::layer_visibility_only(id, params)) && follows_visibility(s) {
         return None;
     }

@@ -170,7 +170,7 @@ impl Session {
         }
         // Refuse Flame and Tree before dispatch drops a floating selection (#30316, #32299).
         crate::render_cmds::smart_object_refusal(self, id, &run_params)?;
-        // An empty Box Blur / Minimum target is refused before dispatch drops a floating selection (#27243, #30898).
+        // Box Blur, Minimum and Offset refuse empty targets before dispatch drops a floating selection (#27243, #30898, #31300).
         crate::filters::pre_drop_empty_refusal(self, id, &run_params)?;
         // An empty Black & White target stays enabled, but must refuse before dispatch drops a
         // floating selection: dropping it would move the selection and add a History step.
@@ -208,6 +208,10 @@ impl Session {
         // Crop and Straighten Photos with several layers selected likewise (#29953).
         if id == "file.automate.cropAndStraightenPhotos" && crate::float_cmds::drops_for(self, id) {
             crate::photo_cmds::several_layers_refusal(self)?;
+        }
+        // Refuse Vibrance on empty pixels before placing a floating selection (#26733).
+        if id == crate::adjust_cmds::VIBRANCE_ID && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_cmds::vibrance_empty_refusal(self, &run_params)?;
         }
         // Threshold on an empty pixel layer likewise (#26665).
         if id == crate::adjust_cmds::THRESHOLD_ID && crate::float_cmds::drops_for(self, id) {

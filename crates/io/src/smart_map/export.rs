@@ -1,8 +1,8 @@
 use super::import::{
     AUTO_COMMANDS, CHANNELS, CUSTOM_CELL, CUSTOM_OFFSET, CUSTOM_SCALE, DIFFUSE_MODES, EXTRUDE_DEPTH, EXTRUDE_DEPTHS, EXTRUDE_SIZE, EXTRUDE_TYPES,
-    GALLERY_COMMAND, Known, LENSES, MEZZOTINT_TYPES, NO_OPTIONS, OFFSET_FILL, POLAR_MODE, RADIAL_METHOD, RADIAL_QUALITY, RIPPLE_SIZE, SMART_BLUR_MODE,
-    SMART_BLUR_QUALITY, SMART_SHARPEN, SPHERIZE_MODE, TILE_COUNT, TILE_FILLS, TILE_OFFSET, TRACE_EDGES, UNDEFINED_AREAS, WAVE_TYPE, WIND_DIRECTIONS,
-    WIND_METHODS, ZIGZAG_STYLE, colour_rgbc, enum_param, from_hex, gallery_item, known_by_command, pf_range, pi_range, seed_param,
+    GALLERY_COMMAND, Known, LENSES, MEZZOTINT_TYPES, NO_OPTIONS, OFFSET_FILL, POLAR_MODE, RADIAL_METHOD, RADIAL_QUALITY, REDUCE_NOISE, RIPPLE_SIZE,
+    SMART_BLUR_MODE, SMART_BLUR_QUALITY, SMART_SHARPEN, SPHERIZE_MODE, TILE_COUNT, TILE_FILLS, TILE_OFFSET, TRACE_EDGES, UNDEFINED_AREAS, WAVE_TYPE,
+    WIND_DIRECTIONS, WIND_METHODS, ZIGZAG_STYLE, colour_rgbc, enum_param, from_hex, gallery_item, known_by_command, pf_range, pi_range, seed_param,
 };
 use super::placed::enumv;
 use super::{
@@ -175,11 +175,16 @@ fn shear_grid(p: &J) -> Option<Vec<Value>> {
 fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
     let d = Descriptor::new(k.class);
     Ok(Some(match k.class {
-        "GsnB" | "boxblur" | "Mdn " | "HghP" | "Mxm " | "Mnm " => {
+        "GsnB" | "boxblur" | "Mdn " | "HghP" => {
             if p.get("preserve").and_then(J::as_str).is_some_and(|s| s == "roundness") {
                 return Err("“preserve roundness” has no PSD equivalent".into());
             }
             d.with("Rds ", unit(b"#Pxl", pf(p, "radius", 1.0)))
+        }
+        // Roundness is `preserveShape`; Squareness, the default, is written without it as before (#30885).
+        "Mxm " | "Mnm " => {
+            let d = d.with("Rds ", unit(b"#Pxl", pf(p, "radius", 1.0)));
+            if p.get("preserve").and_then(J::as_str) == Some("roundness") { d.with("preserveShape", enumv("preserveShape", "roundness")) } else { d }
         }
         "MtnB" => d.with("Angl", pi(p, "angle", 0.0)).with("Dstn", unit(b"#Pxl", pf(p, "distance", 10.0))),
         "UnsM" => d.with("Amnt", unit(b"#Prc", pf(p, "amount", 50.0))).with("Rds ", unit(b"#Pxl", pf(p, "radius", 1.0))).with("Thsh", pi(p, "threshold", 0.0)),
@@ -237,6 +242,21 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
                 .with("Rds ", unit(b"#Pxl", pf(p, "radius", 1.0).clamp(0.1, 64.0)))
                 .with("noiseReduction", unit(b"#Prc", pf(p, "reduceNoise", 10.0).clamp(0.0, 100.0)))
                 .with("blur", enumv("blurType", "GsnB"))
+        }
+        // Strength and Preserve Details are whole numbers in Photoshop, in one `composite` entry whose
+        // Preserve Details is left out at Strength 0 (#31788).
+        REDUCE_NOISE => {
+            let whole = |key: &str, default: f64, hi: f64| pf(p, key, default).round().clamp(0.0, hi) as i32;
+            let strength = whole("strength", 6.0, 10.0);
+            let mut composite = Descriptor::new("channelDenoiseParams").with("Chnl", channel_ref(b"Cmps")).with("Amnt", Value::Integer(strength));
+            if strength > 0 {
+                composite = composite.with("EdgF", Value::Integer(whole("preserveDetails", 60.0, 100.0)));
+            }
+            d.with("channelDenoise", Value::List(vec![Value::Descriptor(composite)]))
+                .with("ClNs", unit(b"#Prc", pf(p, "reduceColorNoise", 45.0).clamp(0.0, 100.0)))
+                .with("Shrp", unit(b"#Prc", pf(p, "sharpenDetails", 25.0).clamp(0.0, 100.0)))
+                .with("removeJPEGArtifact", Value::Boolean(p.get("removeJpegArtifact").and_then(J::as_bool).unwrap_or(false)))
+                .with("preset", Value::Text(UnicodeString::new_nul("Default")))
         }
         // Photoshop stores whole pixels and levels.
         "DstS" => {

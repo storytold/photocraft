@@ -1464,13 +1464,24 @@ fn geometric_filters_on_colour_sets_preserve_background_identity_and_linked_mask
 }
 
 #[test]
+fn vibrance_refuses_lab_even_on_a_channel_subset() {
+    for indices in [vec![0], vec![0, 2]] {
+        let mut s = setup("lab", 32);
+        s.execute("channel.target", json!({"colors":indices})).unwrap();
+        let before = surface(&s);
+        assert!(s.execute("image.adjustments.vibrance", json!({"vibrance":40})).is_err());
+        assert!(surface(&s) == before);
+    }
+}
+
+#[test]
 fn colour_adjustments_keep_the_original_cross_component_inputs() {
     // One mode and depth per command; Color Balance runs twice so RGB also sees a second depth. Both
     // index sets run in every case.
     let cases = [
         ("rgb", 8, "image.adjustments.channelMixer", json!({"red":[0,100,0,0]})),
         ("cmyk", 16, "image.adjustments.hueSaturation", json!({"saturation":-30})),
-        ("lab", 32, "image.adjustments.vibrance", json!({"vibrance":40})),
+        ("rgb", 16, "image.adjustments.vibrance", json!({"vibrance":40})),
         ("cmyk", 32, "image.adjustments.colorBalance", json!({"midtones":[20,-10,30]})),
         ("lab", 8, "image.adjustments.photoFilter", json!({"color":"#ff0000","density":70})),
         ("rgb", 16, "image.adjustments.colorBalance", json!({"midtones":[20,-10,30]})),

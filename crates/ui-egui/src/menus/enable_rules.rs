@@ -155,6 +155,9 @@ fn adds_mask_to_background(doc: &Document, background: &Layer, id: &str) -> bool
 /// Commands Photoshop greys while the Background layer is the active layer. [`adds_vector_mask_to_background`] has the
 /// exception for two of the Vector Mask entries.
 fn background_blocks(doc: &Document, background: &Layer, id: &str) -> bool {
+    if id == "layer.maskAllObjects" {
+        return doc.mode != ColorMode::Rgb;
+    }
     if id.starts_with("layer.layerMask.") {
         return !adds_mask_to_background(doc, background, id);
     }
@@ -189,7 +192,6 @@ fn background_blocks(doc: &Document, background: &Layer, id: &str) -> bool {
             | "layer.mergeDown"
             // The Background can't go into a group (#12866, measured on the canvas menu).
             | "layer.new.groupFromLayers"
-            | "layer.maskAllObjects"
             | "edit.perspectiveWarp"
     )
 }
@@ -1515,6 +1517,10 @@ mod layer_style_blending_only_tests;
 #[cfg(test)]
 #[path = "rename_background_tests.rs"]
 mod rename_background_tests;
+
+#[cfg(test)]
+#[path = "mask_all_objects_state_tests.rs"]
+mod mask_all_objects_state_tests;
 
 #[cfg(test)]
 #[path = "layer_delete_enabled_tests.rs"]
