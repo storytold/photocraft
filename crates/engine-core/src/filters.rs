@@ -1453,6 +1453,22 @@ const INDEXED_COLOR: &str = "image.mode.indexedColor";
 /// one job that fold into each other count once.
 const INDEXED_RUNS_KEPT: usize = 64;
 
+/// Whether a matte is a hex colour (`#rrggbb`, the `#` optional), as the dialog reads one: it sets the picker's colour
+/// and the matte choice becomes Custom.
+fn is_hex_matte(matte: &Value) -> bool {
+    matte.as_str().is_some_and(|s| {
+        let digits = s.trim().trim_start_matches('#');
+        digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+/// Whether folding the run with values `next` into the entry `last` would lose the picker colour of a hex matte: only
+/// a hex matte sets it, and a later matte that is not hex would replace the hex one in the folded entry. A named matte
+/// followed by any matte, or a hex matte followed by another hex one, folds to the same result as the two runs.
+fn matte_would_lose_a_color(last: &serde_json::Map<String, Value>, next: &serde_json::Map<String, Value>) -> bool {
+    last.get("matte").is_some_and(is_hex_matte) && next.get("matte").is_some_and(|m| !is_hex_matte(m))
+}
+
 /// Keeps the values command `id` ran with if it is a filter or Indexed Color. A value the run did not have stays as it was.
 /// Each Indexed Color run is kept in order with the job that ran it, and its values are merged one run after another when
 /// they are taken, as palette names only mean something to the run that passed them. Neighbouring runs of one job are
@@ -1466,7 +1482,7 @@ pub(crate) fn note_run(s: &mut Session, id: &str, p: &Value) {
         // value it passed in a short queue.
         if let Some((last_job, Value::Object(last))) = s.indexed_runs.last_mut()
             && *last_job == job
-            && values.get("matte").is_none_or(|m| last.get("matte").is_none_or(|l| l == m))
+            && !matte_would_lose_a_color(last, &values)
         {
             let mut values = values;
             // An Exact palette changes nothing: it leaves the palette an earlier run set.
@@ -1476,7 +1492,8 @@ pub(crate) fn note_run(s: &mut Session, id: &str, p: &Value) {
             last.extend(values);
             return;
         }
-        // Only when runs that cannot fold pile up with nobody taking them are the oldest dropped.
+        // Only when runs that cannot fold (a hex matte followed by a named one, or runs of different jobs) pile up with
+        // nobody taking them are the oldest dropped.
         if s.indexed_runs.len() >= INDEXED_RUNS_KEPT {
             s.indexed_runs.remove(0);
         }
