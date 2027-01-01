@@ -261,23 +261,34 @@ fn a_long_import_name_does_not_take_a_short_names_place() {
     assert_eq!(stored[2], stored[3], "a repeat within the file stays");
 }
 
-/// A file's name alike in its start to one of the document's (appended) is not kept whole: it gets a number of its
-/// own, and the long name still finds the document's set, as before the import.
+/// An appended name longer than a set keeps, whose first 255 characters are a name the document has, is refused with
+/// nothing imported: stored under another name, its selector would apply the document's set. So no long name is ever
+/// stored under another name than its own start, and one the document holds whole stays as it was.
 #[test]
 fn an_appended_long_name_is_kept_whole_beside_the_document_s_start_of_it() {
     let mut s = titled_document();
     let prefix = "b".repeat(255);
     s.execute("image.variables.dataSets", sets(&[&prefix, "Data Set 3"])).unwrap();
     let long = format!("{prefix}x");
-    super::import_data_sets_text(&mut s, &format!("Title\n{long}\n{long}\n"), &json!({"useFirstColumnForNames": true, "replace": false})).unwrap();
-    let stored = names(&s);
-    assert_eq!(stored.len(), 4);
-    assert!(stored.iter().all(|name| name.chars().count() <= 255), "{stored:?}");
-    let distinct: std::collections::HashSet<&String> = stored.iter().collect();
-    assert_eq!(distinct.len(), 4, "{stored:?}");
-    // Neither the appended names nor the numbers they got take the long name's selector from the first set.
-    let first = s.execute("image.applyDataSet", json!({"name": long})).unwrap();
-    assert_eq!(first["index"], 0, "{first}");
+    let params = json!({"useFirstColumnForNames": true, "replace": false});
+    let steps = s.active().unwrap().history.past_len();
+    let text = format!("Title\nfine\n{long}\n");
+    let error = super::import_data_sets_text(&mut s, &text, &params).unwrap_err().to_string();
+    assert!(error.contains("first 255 characters"), "{error}");
+    assert_eq!(super::data_sets_problem(&s, &text, &params), Some(super::ImportProblem::NamesAlike(2)));
+    assert_eq!(names(&s), [prefix.as_str(), "Data Set 3"]);
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "a refused file adds no step");
+    // The document's own name of exactly 255 characters appended again is a repeat and keeps its set.
+    super::import_data_sets_text(&mut s, &format!("Title\n{prefix}\n"), &params).unwrap();
+    assert_eq!(names(&s).len(), 3);
+    // Replacing the document's sets leaves nothing for the long name to be alike to.
+    super::import_data_sets_text(&mut s, &text, &json!({"useFirstColumnForNames": true})).unwrap();
+    assert_eq!(names(&s), ["fine", prefix.as_str()]);
+    // Appended to a set stored under a long name as before names were cut, a different long name is refused as well.
+    let (mut s, _, long) = only_the_long_name();
+    let other = format!("{}y", super::data_set_name(&long));
+    assert!(super::import_data_sets_text(&mut s, &format!("Title\n{other}\n"), &params).is_err());
+    assert_eq!(names(&s), [long]);
 }
 
 /// The number a set gets for its place is no name the file or the document has.
@@ -304,7 +315,7 @@ fn an_appended_import_does_not_fall_back_to_a_name_the_document_has() {
     // The appended row is the third set, and the document has a "Data Set 3".
     s.execute("image.variables.dataSets", sets(&[&prefix, "Data Set 3"])).unwrap();
     let params = json!({"useFirstColumnForNames": true, "replace": false});
-    super::import_data_sets_text(&mut s, &format!("Title\n{prefix}x\nData Set 3\n"), &params).unwrap();
+    super::import_data_sets_text(&mut s, &format!("Title\n{prefix}\nData Set 3\n"), &params).unwrap();
     let stored = names(&s);
     assert_eq!(stored.len(), 4);
     let distinct: std::collections::HashSet<&String> = stored.iter().collect();

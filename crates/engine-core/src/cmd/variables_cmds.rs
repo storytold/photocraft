@@ -648,7 +648,8 @@ pub fn decode_data_sets(bytes: &[u8], p: &Value) -> Result<String> {
 /// (default false) names each set after its first column, which still feeds its variable; a name
 /// the document already has falls back to "Data Set N" (#13928), and so does a "Data Set N" that
 /// would repeat a set's name. A name keeps its first 255 characters; a file whose names differ only
-/// after them is refused, as it would store one name twice for different sets.
+/// after them is refused, as it would store one name twice for different sets; so is an appended name longer than that
+/// whose first 255 characters are a name the document has.
 pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<Value> {
     let replace = bool_param(p, "replace", true)?;
     let vars = s.active().ok_or(EngineError::NoDocument)?.doc.variables.clone();
@@ -791,6 +792,16 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
         {
             return Err(ImportProblem::NamesAlike(row + 1).into());
         }
+        // The same against the document's sets: a name longer than a set stores would select, by its first 255 characters,
+        // a set the document already has under that start, so the file is refused. A document set of the same whole
+        // name stays a repeat, found by its exact name first.
+        if let Some(given) = given
+            && data_set_name(given) != *given
+            && kept.iter().all(|d| d.name != *given)
+            && kept.iter().any(|d| data_set_name(&d.name) == data_set_name(given))
+        {
+            return Err(ImportProblem::NamesAlike(row + 1).into());
+        }
     }
     let in_file: std::collections::HashSet<&str> = given_names.iter().flatten().copied().map(data_set_name).collect();
     // Past every "Data Set N" a row of this import can be given for its place.
@@ -841,8 +852,8 @@ pub enum ImportProblem {
     MissingValue(usize),
     /// A data set (data row) has more values than the first line has names.
     ExtraValues(usize),
-    /// The name of a data set (data row) differs from an earlier row's name only after its first 255 characters, which
-    /// are all a name keeps.
+    /// The name of a data set (data row) differs from an earlier row's name, or from a name the document's sets have
+    /// (when appending), only after its first 255 characters, which are all a name keeps.
     NamesAlike(usize),
 }
 
@@ -1397,7 +1408,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.import.variableDataSets",
             "Variable Data Sets…",
             &["File", "Import"],
-            "{path, delimiter?, encoding?:auto|latin1|macRoman|utf8|utf16|cjk=auto, replace?:true, useFirstColumnForNames?:false} → {imported}: auto reads valid UTF-8 as UTF-8, a file with a UTF-16 little-endian byte order mark as UTF-16 and anything else as ISO Latin 1; utf8 and utf16 (little-endian) skip a byte order mark and refuse invalid text; cjk is not supported yet. CSV or tab-separated header = variable names, each row a data set; delimiter defaults to a tab if the header has one, else a comma; replace false appends after the existing sets; sets are named \"Data Set N\" by position, or after the first column when useFirstColumnForNames (a name already in use falls back to \"Data Set N\"; a name keeps its first 255 characters, and a file whose names differ only after them is refused)",
+            "{path, delimiter?, encoding?:auto|latin1|macRoman|utf8|utf16|cjk=auto, replace?:true, useFirstColumnForNames?:false} → {imported}: auto reads valid UTF-8 as UTF-8, a file with a UTF-16 little-endian byte order mark as UTF-16 and anything else as ISO Latin 1; utf8 and utf16 (little-endian) skip a byte order mark and refuse invalid text; cjk is not supported yet. CSV or tab-separated header = variable names, each row a data set; delimiter defaults to a tab if the header has one, else a comma; replace false appends after the existing sets; sets are named \"Data Set N\" by position, or after the first column when useFirstColumnForNames (a name already in use falls back to \"Data Set N\"; a name keeps its first 255 characters, and a file whose names differ only after them, or an appended name longer than that whose start is a name the document has, is refused)",
             has_variables,
             |s, p| import_data_sets(s, p)
         ),
