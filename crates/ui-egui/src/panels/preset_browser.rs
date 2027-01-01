@@ -2150,7 +2150,12 @@ pub(crate) fn tool_presets_run_result(app: &mut PhotocraftApp, ctx: &egui::Conte
         ToolPresetsCommand::TypeSet => tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Bundled(photocraft_engine::presets::tools::TYPE_SET)),
         ToolPresetsCommand::SavedSet => match cmd.params.get("path").and_then(Value::as_str) {
             Some(path) => tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Saved(path.to_owned())),
-            None => crate::dialogs::alerts::report_error(app, tl!("Choose a saved tool preset set from the Tool Presets panel menu.")),
+            None => {
+                let reason = tl!("Choose a saved tool preset set from the Tool Presets panel menu.").to_string();
+                crate::dialogs::alerts::report_error(app, &reason);
+                ctx.request_repaint();
+                return PanelRun::Refused(reason);
+            }
         },
     }
     ctx.request_repaint();

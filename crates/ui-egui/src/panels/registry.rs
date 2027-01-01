@@ -720,12 +720,27 @@ mod panel_command_refusal_tests {
     }
 
     #[test]
+    fn saved_tool_preset_set_without_path_returns_refusal_to_menu_invoke() {
+        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let id = super::CommandRef::from(super::super::preset_browser::ToolPresetsCommand::SavedSet).id;
+        let ctx = app.ctx().clone();
+        let error = crate::menus::invoke(&mut app, &ctx, id.as_str(), json!({})).expect_err("missing path must return a refusal");
+        assert!(app.ui.status_error, "status bar should also record the refusal");
+        assert_eq!(error, app.ui.status);
+        assert!(error.contains("saved tool preset set"), "unexpected refusal: {error}");
+    }
+
+    #[test]
     fn brush_export_refusal_under_automation_returns_an_error() {
         let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.automation_input = true;
         let ctx = app.ctx().clone();
-        let error = crate::menus::invoke(&mut app, &ctx, "brush.presets.exportAbr", json!({})).expect_err("automation refusal must be returned to the caller");
+        let command = super::CommandRef::new("brush.presets.exportAbr");
+        let error = crate::app::framework::run_command_result(&mut app, &ctx, &command)
+            .expect("brush export panel command should be owned")
+            .expect_err("automation refusal must be returned to the caller");
         assert!(app.ui.status_error);
         assert_eq!(error, app.ui.status);
+        assert!(error.contains("automation workspace destination"), "unexpected refusal: {error}");
     }
 }
