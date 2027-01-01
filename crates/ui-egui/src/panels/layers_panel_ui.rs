@@ -243,7 +243,10 @@ fn rows_for(app: &PhotocraftApp, all: bool) -> Vec<PanelRow> {
     if !all
         && app.session.active().is_some_and(|st| {
             st.doc.mode == photocraft_doc::ColorMode::Indexed
-                && st.active_layer.is_some_and(|id| !crate::layer_menu_ui::menu_background(&st.doc, id) && st.doc.layer(id).is_some_and(|l| !l.is_group()))
+                && st.active_layer.is_some_and(|id| {
+                    !crate::layer_menu_ui::menu_background(&st.doc, id, app.doc_queries.transparent_index(&app.session, st))
+                        && st.doc.layer(id).is_some_and(|l| !l.is_group())
+                })
                 && st.selected_layers().len() == 1
         })
     {
@@ -277,8 +280,10 @@ fn rows_for(app: &PhotocraftApp, all: bool) -> Vec<PanelRow> {
     if !all
         && let Some(st) = st
         && st.selected_layers().len() == 1
-        && let Some(entries) =
-            st.active_layer.and_then(|id| crate::layer_menu_ui::simplified_entries(app.session.prefs().interface.simplified_layer_menus, &st.doc, id))
+        && let Some(entries) = st.active_layer.and_then(|id| {
+            let index_layer = app.doc_queries.transparent_index(&app.session, st);
+            crate::layer_menu_ui::simplified_entries(app.session.prefs().interface.simplified_layer_menus, &st.doc, id, index_layer)
+        })
     {
         let mut rows: Vec<PanelRow> = entries
             .into_iter()

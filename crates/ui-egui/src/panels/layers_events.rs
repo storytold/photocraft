@@ -141,10 +141,8 @@ fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, 
     for row in &toggle.rows {
         match (toggle.column, row) {
             (LayerColumn::Visibility, LayerRowKey::Layer(id)) => {
-                if doc.mode == photocraft_color::ColorMode::Indexed
-                    && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
-                    && doc.is_background(*id)
-                {
+                // The Index layer (the engine's own test) can't be hidden.
+                if doc.is_background(*id) && photocraft_engine::extra_cmds::is_transparent_index(doc) {
                     continue;
                 }
                 if layer(id).is_some_and(|l| l.visible != on) {
@@ -627,7 +625,7 @@ fn activate(
         LayerRowKey::Layer(id) => {
             let Some(l) = doc.layer(id) else { return };
             if doc.is_background(id) {
-                if doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some()) {
+                if photocraft_engine::extra_cmds::is_transparent_index(doc) {
                     return;
                 }
                 // A plain double-click asks with the New Layer dialog, as the menu entry does (null params); ⌥ converts

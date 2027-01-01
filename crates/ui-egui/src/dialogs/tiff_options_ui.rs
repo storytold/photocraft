@@ -144,9 +144,9 @@ pub fn park_dialog(app: &mut PhotocraftApp, path: String, copy: bool, record: &'
     let doc = app.active_doc_id()?;
     let st = app.session.active().ok_or("no document")?;
     let layered = photocraft_engine::file_cmds::tiff_would_write_layers(&st.doc);
-    // The Index layer of a transparent Indexed Color document is its Background but holds clear pixels.
-    let has_transparency = st.doc.background().is_none()
-        || (st.doc.mode == photocraft_color::ColorMode::Indexed && st.doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some()));
+    // The Index layer of a transparent Indexed Color document is its Background but holds clear pixels: an opaque
+    // Background with an unused transparent entry is not one (the engine's own test).
+    let has_transparency = st.doc.background().is_none() || photocraft_engine::extra_cmds::is_transparent_index(&st.doc);
     // Starts where an unset Save Transparency writes: kept unless there are alpha or spot channels.
     let transparency = st.doc.channels.is_empty() && st.doc.quick_mask.is_none();
     let layer_note = layered && app.session.prefs().file_handling.ask_before_saving_layered_tiff;

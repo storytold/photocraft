@@ -281,6 +281,9 @@ pub(crate) struct PhotoLayers {
     missing_fonts: HashSet<LayerId>,
     /// Preferences › Interface › Show Simplified Right Click And Flyout Menus.
     simplified_menus: bool,
+    /// The document is a transparent Indexed one with an Index layer (`DocQueries::transparent_index`, read once per
+    /// document revision: for an opaque Background it is a pixel scan).
+    index_layer: bool,
     /// A layer drag from another document (a transfer) is under way: rows take no drop.
     foreign_drag: bool,
     /// The Smart Filter row selected on its own, as stored ([`crate::smart_ui::selected`]).
@@ -378,6 +381,7 @@ impl PhotoLayers {
             psd_library,
             missing_fonts,
             simplified_menus: app.session.prefs().interface.simplified_layer_menus,
+            index_layer: app.doc_queries.transparent_index(&app.session, st),
             foreign_drag,
             picked,
             no_thumbnails: no_thumbnails(app),
@@ -394,6 +398,11 @@ impl PhotoLayers {
     /// The document the rows list: the active one, or its preview with a new Pattern Fill layer (#25825).
     pub(crate) fn doc(&self) -> &Document {
         &self.doc
+    }
+
+    /// Whether `id` counts as a Background for the menus ([`crate::layer_menu_ui::menu_background`]).
+    pub(crate) fn menu_background(&self, id: LayerId) -> bool {
+        crate::layer_menu_ui::menu_background(&self.doc, id, self.index_layer)
     }
 
     fn layer(&self, id: &LayerId) -> Option<&Layer> {
@@ -908,7 +917,7 @@ impl LayerTree for PhotoLayers {
     fn label_colors_in_menu(&self, target: &MenuTarget<LayerId>) -> bool {
         match menu_kind(self, target) {
             MenuKind::Layer(id) => {
-                let background = crate::layer_menu_ui::menu_background(self.doc(), id);
+                let background = self.menu_background(id);
                 // A Background's name menu has no colour rows (#18482); its thumbnail and selection menus keep them.
                 !crate::layer_menu_ui::short_background_menu(
                     self.doc().mode,
@@ -995,7 +1004,11 @@ fn selection_has_group(tree: &PhotoLayers) -> bool {
 
 /// The short menu of a right-click on the name of the single layer `id` ([`crate::layer_menu_ui::simplified_entries`]).
 fn simplified_row(tree: &PhotoLayers, target: &MenuTarget<LayerId>, id: LayerId) -> Option<Vec<crate::layer_menu_ui::Entry>> {
-    if target.part.is_some() || target.on_selection { None } else { crate::layer_menu_ui::simplified_entries(tree.simplified_menus, tree.doc(), id) }
+    if target.part.is_some() || target.on_selection {
+        None
+    } else {
+        crate::layer_menu_ui::simplified_entries(tree.simplified_menus, tree.doc(), id, tree.index_layer)
+    }
 }
 
 /// Which menu a right-click at a target opens.
@@ -1171,12 +1184,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
     let has_selection = tree.doc().selection.is_some();
     let short_menu = |id: LayerId| {
         let doc = tree.doc();
-        crate::layer_menu_ui::short_background_menu(
-            doc.mode,
-            crate::layer_menu_ui::menu_background(doc, id),
-            target.on_selection,
-            doc.layer(id).is_some_and(Layer::is_group),
-        )
+        crate::layer_menu_ui::short_background_menu(doc.mode, tree.menu_background(id), target.on_selection, doc.layer(id).is_some_and(Layer::is_group))
     };
     let short_background = matches!(menu_kind(tree, target), MenuKind::Layer(id) if short_menu(id));
     let commands = |entries: Vec<crate::layer_menu_ui::Entry>, on_set: bool, name_layer: Option<&Layer>| -> Vec<Entry<String>> {
@@ -1344,7 +1352,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
         }
         MenuKind::Layer(id) => {
             let Some(l) = tree.layer(&id) else { return Vec::new() };
-            let background = crate::layer_menu_ui::menu_background(tree.doc(), id);
+            let background = tree.menu_background(id);
             let clip_base = photocraft_engine::layer_multi_cmds::merges_clipping_mask(tree.doc(), id);
             let with_group = selection_has_group(tree);
             let mode = tree.doc().mode;
