@@ -1530,10 +1530,10 @@ pub(crate) fn merged_to_keep(
 /// character outside ASCII, and so does a byte outside ASCII, whose meaning depends on the writer's
 /// code page; read as Latin-1 it only tells several such names apart. Such a byte may also be half
 /// of a two-byte character, so it does not stand for a character when the bytes may spell another
-/// name that way. With no such name, or several, the bytes are read as UTF-8.
+/// name that way. With no such name, or several, the bytes are read as MacRoman.
 pub(crate) fn clipping_path_name(data: &[u8], doc: &Document) -> String {
     let raw = craft_psd::path::clipping_path_name(data).unwrap_or_default();
-    let read = String::from_utf8_lossy(raw).into_owned();
+    let read = decode_resource_name(raw);
     let opened = crate::path_symmetry_map::opened_names(&doc.metadata.psd_global_blocks);
     if opened.contains(&read) {
         return read;
@@ -1597,7 +1597,7 @@ fn import_path_resource(resource: &craft_psd::ImageResource, w: u32, h: u32, doc
         id if crate::vector_map::SAVED_PATHS.contains(&id) => match crate::vector_map::path_from_resource(&resource.data, w, h) {
             Some(path) => {
                 doc.paths.push(photocraft_doc::NamedPath {
-                    name: String::from_utf8_lossy(&resource.name).into_owned(),
+                    name: decode_resource_name(&resource.name),
                     path,
                     psd_raw: Some(Arc::new(resource.data.clone())),
                     symmetry: None,
@@ -1618,7 +1618,7 @@ fn import_path_resource(resource: &craft_psd::ImageResource, w: u32, h: u32, doc
         crate::vector_map::CLIPPING_PATH => {
             let raw_name = craft_psd::path::clipping_path_name(&resource.data);
             if raw_name.is_some() || keep_undecodable_clipping {
-                let name = String::from_utf8_lossy(raw_name.unwrap_or_default()).into_owned();
+                let name = decode_resource_name(raw_name.unwrap_or_default());
                 doc.clipping_path = Some(photocraft_doc::ClippingPath { name, flatness: crate::vector_map::clipping_flatness(&resource.data) });
             }
             doc.metadata.psd_resources.push((resource.id, decode_resource_name(&resource.name), Arc::new(resource.data.clone())));

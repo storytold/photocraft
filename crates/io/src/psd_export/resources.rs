@@ -56,7 +56,7 @@ pub(crate) fn path_resources(doc: &Document, warnings: &mut Vec<String>) -> Vec<
             _ => path_to_records(&p.path, w, h).to_bytes(),
         };
         let mut r = ImageResource::new(crate::vector_map::SAVED_PATHS.start() + i as u16, data);
-        r.name = legacy_name(&p.name);
+        r.name = craft_psd::resources::encode_resource_name(&p.name);
         out.push(r);
     }
     if let Some(wp) = &doc.work_path {

@@ -1289,19 +1289,135 @@ fn jpeg_turned_by_exif(bytes: &[u8], keep_orientation: bool) -> bool {
     (2..=8).contains(&orientation)
 }
 
+/// Converts untranscoded little-endian 26-byte path records to big-endian.
+///
+/// `craft_psd::tiff::resources_from_bytes` converts saved paths (`2000..=2997`) from `MIB8`/`46B8`
+/// blocks but leaves Work Path (`1025`) in little-endian. Leaves already big-endian payloads
+/// untouched so this becomes a no-op once `craft-psd` handles `1025`.
+fn transcode_little_endian_path_records(data: &[u8]) -> Option<Vec<u8>> {
+    let (records, rem) = data.as_chunks::<26>();
+    if records.is_empty() || !rem.is_empty() {
+        return None;
+    }
+    let mut saw_le = false;
+    let mut saw_be = false;
+    for rec in records {
+        let (b0, b1) = (rec[0], rec[1]);
+        if b1 == 0 && (1..=8).contains(&b0) {
+            saw_le = true;
+        } else if b0 == 0 && (1..=8).contains(&b1) {
+            saw_be = true;
+        }
+    }
+    if !saw_le || saw_be {
+        return None;
+    }
+    let mut out = Vec::with_capacity(data.len());
+    for rec in records {
+        let selector = u16::from_le_bytes([rec[0], rec[1]]);
+        out.extend_from_slice(&selector.to_be_bytes());
+        match selector {
+            1 | 2 | 4 | 5 => {
+                for word in rec[2..26].as_chunks::<4>().0 {
+                    out.extend_from_slice(&i32::from_le_bytes(*word).to_be_bytes());
+                }
+            }
+            0 | 3 => {
+                for half in rec[2..26].as_chunks::<2>().0 {
+                    out.extend_from_slice(&u16::from_le_bytes(*half).to_be_bytes());
+                }
+            }
+            7 => {
+                for word in rec[2..22].as_chunks::<4>().0 {
+                    out.extend_from_slice(&i32::from_le_bytes(*word).to_be_bytes());
+                }
+                out.extend_from_slice(&rec[22..26]);
+            }
+            8 => {
+                out.extend_from_slice(&u16::from_le_bytes([rec[2], rec[3]]).to_be_bytes());
+                out.extend_from_slice(&rec[4..26]);
+            }
+            _ => out.extend_from_slice(&rec[2..26]),
+        }
+    }
+    Some(out)
+}
+
+/// Extracts the raw payloads of resource `target_id` from a little-endian (`MIB8`) image resource
+/// block, in order, so a clipping path (`2999`) whose payload is >= 26 bytes can be recovered if
+/// `craft-psd`'s TIFF transcoder passed it through 26-byte path-record byte swapping.
+fn raw_little_endian_resources(raw: &[u8], target_id: u16) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rest) = raw.get(pos..) {
+        if rest.len() < 12 || rest.get(..4) != Some(b"MIB8") {
+            break;
+        }
+        let Some(id_bytes) = rest.get(4..6).and_then(|b| <[u8; 2]>::try_from(b).ok()) else {
+            break;
+        };
+        let Some(&name_len) = rest.get(6) else {
+            break;
+        };
+        let name_padded = (1usize + usize::from(name_len) + 1) & !1;
+        let size_at = 6 + name_padded;
+        let Some(size_bytes) = rest.get(size_at..size_at + 4).and_then(|b| <[u8; 4]>::try_from(b).ok()) else {
+            break;
+        };
+        let data_len = u32::from_le_bytes(size_bytes) as usize;
+        let data_at = size_at + 4;
+        let Some(data_end) = data_at.checked_add(data_len) else {
+            break;
+        };
+        let Some(data) = rest.get(data_at..data_end) else {
+            break;
+        };
+        if u16::from_le_bytes(id_bytes) == target_id {
+            out.push(data);
+        }
+        let Some(padded_len) = data_len.checked_add(1).map(|n| n & !1) else {
+            break;
+        };
+        let Some(next) = pos.checked_add(data_at).and_then(|n| n.checked_add(padded_len)) else {
+            break;
+        };
+        pos = next;
+    }
+    out
+}
+
 /// Guides (1032) and paths (2000–2997, 1025, 2999) from the Photoshop image resources a JPEG
 /// (APP13) or flat TIFF (tag 34377) carries. Damaged or cut-off resource blocks are ignored so
 /// the image still opens. Path records are fractions of the image as stored, so when
 /// `import_paths` is false (the decoder turned the pixels upright by an orientation tag 2–8) the
 /// paths are left unimported, and a warning says so when the file had any.
 fn apply_photoshop_resources(doc: &mut Document, raw: Option<&[u8]>, import_paths: bool, warnings: &mut Vec<String>) {
-    let Some((res, _)) = raw.filter(|r| !r.is_empty()).and_then(|r| craft_psd::tiff::resources_from_bytes(r).ok()) else {
+    let Some(raw) = raw.filter(|r| !r.is_empty()) else {
+        return;
+    };
+    let Ok((mut res, _)) = craft_psd::tiff::resources_from_bytes(raw) else {
         return;
     };
     if let Some(g) = res.iter().find(|r| r.id == 1032) {
         crate::psd_import::parse_guides(&g.data, doc);
     }
     if import_paths {
+        if matches!(raw.get(..4), Some(b"MIB8" | b"46B8")) {
+            let mut raw_clips = raw_little_endian_resources(raw, crate::vector_map::CLIPPING_PATH).into_iter();
+            for r in &mut res {
+                if r.id == crate::vector_map::WORK_PATH
+                    && let Some(be) = transcode_little_endian_path_records(&r.data)
+                {
+                    r.data = be;
+                } else if r.id == crate::vector_map::CLIPPING_PATH
+                    && let Some(raw_clip) = raw_clips.next()
+                    && craft_psd::path::clipping_path_name(raw_clip).is_some()
+                    && craft_psd::path::clipping_path_name(&r.data) != craft_psd::path::clipping_path_name(raw_clip)
+                {
+                    r.data = raw_clip.to_vec();
+                }
+            }
+        }
         crate::psd_import::import_path_resources(&res, doc.size.width, doc.size.height, doc);
     } else if res
         .iter()

@@ -449,3 +449,146 @@ fn psd_undecodable_clipping_path_resource_survives_resave() {
     let preserved = parsed.resources.iter().find(|r| r.id == vector_map::CLIPPING_PATH).expect("undecodable 2999 preserved on PSD re-save");
     assert_eq!(preserved.data, payload);
 }
+
+#[test]
+fn flat_tiff_and_jpeg_round_trip_macroman_non_ascii_path_names() {
+    let (w, h) = (64, 48);
+    let path = rect_path(8.0, 6.0, 40.0, 30.0);
+    let name = "Caf\u{e9} Pf\u{e4}d";
+    let mac_name = craft_psd::resources::encode_resource_name(name);
+    assert!(!mac_name.contains(&b'?'), "expected MacRoman encoding, got {mac_name:?}");
+
+    let mut r_saved = ImageResource::new(2000, vector_map::path_to_records(&path, w, h).to_bytes());
+    r_saved.name = mac_name.clone();
+
+    let mut clip_payload = Vec::with_capacity(1 + mac_name.len() + 6);
+    clip_payload.push(mac_name.len() as u8);
+    clip_payload.extend_from_slice(&mac_name);
+    clip_payload.extend_from_slice(&((1.5f32 * 65536.0) as u32).to_be_bytes());
+    clip_payload.extend_from_slice(&[0x00, 0x01]);
+    let r_clip = ImageResource::new(vector_map::CLIPPING_PATH, clip_payload.clone());
+
+    let raw = resources_to_bytes(&[r_saved, r_clip]).unwrap();
+
+    for format in [Format::Tiff, Format::Jpeg] {
+        let bytes = encode_with_resources(format, w, h, raw.clone());
+        let opened = import_flat("macroman", &bytes).unwrap().document;
+        assert_eq!(opened.paths.len(), 1, "{format:?}");
+        assert_eq!(opened.paths[0].name, name, "{format:?}");
+        let clip = opened.clipping_path.as_ref().expect("clipping path");
+        assert_eq!(clip.name, name, "{format:?}");
+        assert!((clip.flatness - 1.5).abs() < 1e-4, "{format:?}");
+
+        // Unedited re-save preserves both the MacRoman saved-path name and the 2999 bytes verbatim.
+        let resaved = export_flat(&opened, format, &ExportOptions::default()).unwrap();
+        let decoded = codecs::decode(&resaved.bytes).unwrap();
+        let (res, _) = resources_from_bytes(decoded.meta.photoshop_resources.as_deref().unwrap()).unwrap();
+        let saved_2000 = res.iter().find(|r| r.id == 2000).expect("saved path 2000");
+        assert_eq!(saved_2000.name, mac_name, "{format:?}");
+        let saved_2999 = res.iter().find(|r| r.id == vector_map::CLIPPING_PATH).expect("clipping 2999");
+        assert_eq!(saved_2999.data, clip_payload, "{format:?}");
+
+        let reopened = import_flat("macroman-reopened", &resaved.bytes).unwrap().document;
+        assert_eq!(reopened.paths[0].name, name, "{format:?}");
+        assert_eq!(reopened.clipping_path.as_ref().expect("reopened clipping").name, name, "{format:?}");
+
+        // Newly created and renamed clipping paths also encode 2999 in MacRoman so saved path and
+        // clipping path names stay matched on flat TIFF/JPEG round-trip.
+        let mut created = painted_doc(w, h);
+        created.paths.push(named_path(name, path.clone()));
+        created.clipping_path = Some(ClippingPath { name: name.into(), flatness: 2.0 });
+        let created_out = export_flat(&created, format, &ExportOptions::default()).unwrap();
+        let mut created_reopened = import_flat("macroman-created", &created_out.bytes).unwrap().document;
+        assert_eq!(created_reopened.paths[0].name, name, "{format:?}");
+        assert_eq!(created_reopened.clipping_path.as_ref().expect("created clipping").name, name, "{format:?}");
+
+        let renamed = "Pf\u{f6}d";
+        created_reopened.paths[0].name = renamed.into();
+        created_reopened.clipping_path.as_mut().unwrap().name = renamed.into();
+        let renamed_out = export_flat(&created_reopened, format, &ExportOptions::default()).unwrap();
+        let renamed_reopened = import_flat("macroman-renamed", &renamed_out.bytes).unwrap().document;
+        assert_eq!(renamed_reopened.paths[0].name, renamed, "{format:?}");
+        assert_eq!(renamed_reopened.clipping_path.as_ref().expect("renamed clipping").name, renamed, "{format:?}");
+    }
+}
+
+/// Serializes big-endian 26-byte path records into little-endian byte order, matching a `MIB8` block.
+fn path_records_be_to_le(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    for rec in data.as_chunks::<26>().0 {
+        let selector = u16::from_be_bytes([rec[0], rec[1]]);
+        out.extend_from_slice(&selector.to_le_bytes());
+        match selector {
+            1 | 2 | 4 | 5 => {
+                for word in rec[2..26].as_chunks::<4>().0 {
+                    out.extend_from_slice(&i32::from_be_bytes(*word).to_le_bytes());
+                }
+            }
+            0 | 3 => {
+                for half in rec[2..26].as_chunks::<2>().0 {
+                    out.extend_from_slice(&u16::from_be_bytes(*half).to_le_bytes());
+                }
+            }
+            7 => {
+                for word in rec[2..22].as_chunks::<4>().0 {
+                    out.extend_from_slice(&i32::from_be_bytes(*word).to_le_bytes());
+                }
+                out.extend_from_slice(&rec[22..26]);
+            }
+            8 => {
+                out.extend_from_slice(&u16::from_be_bytes([rec[2], rec[3]]).to_le_bytes());
+                out.extend_from_slice(&rec[4..26]);
+            }
+            _ => out.extend_from_slice(&rec[2..26]),
+        }
+    }
+    out
+}
+
+/// Writes one little-endian (`MIB8`) image resource into `out`.
+fn push_le_resource(out: &mut Vec<u8>, id: u16, name: &[u8], data: &[u8]) {
+    out.extend_from_slice(b"MIB8");
+    out.extend_from_slice(&id.to_le_bytes());
+    out.push(name.len() as u8);
+    out.extend_from_slice(name);
+    if (1 + name.len()) % 2 == 1 {
+        out.push(0);
+    }
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(data);
+    if data.len() % 2 == 1 {
+        out.push(0);
+    }
+}
+
+#[test]
+fn little_endian_tiff_imports_work_path_and_saved_path() {
+    let (w, h) = (64, 48);
+    let saved = rect_path(8.0, 6.0, 40.0, 30.0);
+    let work = rect_path(4.0, 4.0, 24.0, 20.0);
+    // 24-char clipping-path name => 29-byte 2999 payload (>= 26 bytes), which craft-psd's
+    // path-record transcoder would otherwise corrupt by byte-swapping the Pascal length.
+    let long_name = "abcdefghijklmnopqrstuvwx";
+    let clip_payload = craft_psd::path::clipping_path_resource(long_name, 1.5);
+    assert!(clip_payload.len() >= 26);
+
+    let mut mib8 = Vec::new();
+    push_le_resource(&mut mib8, 2000, long_name.as_bytes(), &path_records_be_to_le(&vector_map::path_to_records(&saved, w, h).to_bytes()));
+    push_le_resource(&mut mib8, vector_map::WORK_PATH, b"", &path_records_be_to_le(&vector_map::path_to_records(&work, w, h).to_bytes()));
+    push_le_resource(&mut mib8, vector_map::CLIPPING_PATH, b"", &clip_payload);
+
+    let tiff = gray_tiff(w, h, 1, &mib8, false);
+    let opened = import_flat_result("le_work_path.tif", &tiff).document;
+    assert_eq!(opened.paths.len(), 1);
+    assert_eq!(opened.paths[0].name, long_name);
+    assert_paths_close(&opened.paths[0].path, &saved);
+    assert_paths_close(opened.work_path.as_ref().expect("little-endian TIFF Work Path"), &work);
+    let clip = opened.clipping_path.as_ref().expect("little-endian TIFF long clipping path");
+    assert_eq!(clip.name, long_name);
+
+    // Re-saving produces a valid big-endian TIFF whose Work Path and clipping path re-open identically.
+    let resaved = export_flat(&opened, Format::Tiff, &ExportOptions::default()).unwrap();
+    let reopened = import_flat("le_work_path_resaved.tif", &resaved.bytes).unwrap().document;
+    assert_paths_close(reopened.work_path.as_ref().expect("reopened Work Path"), &work);
+    assert_eq!(reopened.clipping_path.as_ref().expect("reopened clipping path").name, long_name);
+}
