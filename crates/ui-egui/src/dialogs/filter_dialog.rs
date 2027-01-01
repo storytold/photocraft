@@ -2432,8 +2432,9 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     if command == "filter.blur.smartBlur" && !recorded.contains_key("quality") {
         opening.set("quality", FieldValue::Text("high".into()));
     }
-    // A Mosaic filter recorded without a cell size renders at 2 px, not the dialog's 10 (#31136); `reset` stays 10.
-    if command == "filter.pixelate.mosaic" && !recorded.contains_key("cellSize") {
+    // A Mosaic filter recorded without a cell size, or with one that is not a number, renders at 2 px, not the dialog's
+    // 10 (#31136); `reset` stays 10.
+    if command == "filter.pixelate.mosaic" && !recorded.get("cellSize").is_some_and(Value::is_number) {
         opening.set("cellSize", FieldValue::Number(2.0));
     }
     overlay(&params, recorded, &mut opening);
