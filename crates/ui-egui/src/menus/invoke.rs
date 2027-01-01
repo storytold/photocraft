@@ -1249,8 +1249,14 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         // An id no arm took and the engine does not know belongs to a framework command set (panel commands,
         // workspace commands, `actionsPanel.*`).
         _ => {
-            if photocraft_engine::commands::find(id).is_none() && crate::app::framework::run_command(app, ctx, &CommandRef::with_params(id, params.clone())) {
-                return Ok(Value::Null);
+            if photocraft_engine::commands::find(id).is_none() {
+                let command = CommandRef::with_params(id, params.clone());
+                if let Some(message) = crate::panels::registry::refused_panel_command(app, &command) {
+                    return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
+                }
+                if crate::app::framework::run_command(app, ctx, &command) {
+                    return Ok(Value::Null);
+                }
             }
             app.run_typed(id, params)
         }

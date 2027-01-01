@@ -218,24 +218,45 @@ fn escape_on_a_k_edit_keeps_the_stored_colour() {
     h.run_steps(1);
     h.event(egui::Event::Text("30".into()));
     h.run_steps(1);
+    let field = h.query_all_by_role(Role::SpinButton).next().expect("the K field");
+    assert!(
+        field.accesskit_node().value().is_some_and(|v| v.contains("30")) || field.accesskit_node().numeric_value() == Some(30.0),
+        "the typed 30 is in the field"
+    );
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     let [r, g, _, _] = h.state().session.tools.foreground;
     assert!(r - g > 0.5, "the field: still red, no grey");
 }
 
-/// Not measured, so as today: Quick Mask in a Grayscale or a CMYK document, a 32-bit Grayscale document and a CMYK
-/// document under another working gray read the weighted sum.
+/// Not measured, so as today: Quick Mask (its row active) in a Grayscale or a CMYK document, a targeted layer mask, a
+/// 32-bit Grayscale document and a CMYK document under another working gray read the weighted sum.
 #[test]
 fn unmeasured_cases_keep_the_weighted_sum() {
     for (what, doc) in [("Quick Mask, Grayscale", gray_doc("dot-gain-20-compat")), ("Quick Mask, CMYK", Some(json!({"mode": "cmyk"})))] {
         let mut app = app("dot-gain-20-compat", doc);
-        app.session.tools.quick_mask_on = true;
+        app.run(crate::panels::toolbar::QUICK_MASK, json!({})).unwrap();
+        assert!(app.session.tools.quick_mask_on, "{what}: Quick Mask is on");
         let mut h = color_tab(app);
         assert_k(&mut h, [255, 0, 0], 70.0, what);
     }
+    let mut masked = app("dot-gain-20-compat", gray_doc("dot-gain-20-compat"));
+    masked.run("layer.new.layer", json!({})).unwrap();
+    masked.run("layer.layerMask.revealAll", json!({})).unwrap();
+    masked.ui.mask_target = true;
+    assert!(masked.layer_mask_targeted());
+    assert_k(&mut color_tab(masked), [255, 0, 0], 70.0, "layer mask, Grayscale");
     let mut h = color_tab(app("dot-gain-20-compat", Some(json!({"mode": "grayscale", "profile": "dot-gain-20-compat", "depth": 32}))));
     assert_k(&mut h, [255, 0, 0], 70.0, "32-bit Grayscale");
     let mut h = color_tab(app("gray-gamma-2.2", Some(json!({"mode": "cmyk"}))));
     assert_k(&mut h, [255, 0, 0], 70.0, "CMYK under Gray Gamma 2.2");
+}
+
+/// With Quick Mask on but the composite clicked, the image is what paints: the measured K.
+#[test]
+fn quick_mask_on_with_the_composite_targeted_reads_the_documents_k() {
+    let mut app = app("dot-gain-20-compat", gray_doc("dot-gain-20-compat"));
+    app.run(crate::panels::toolbar::QUICK_MASK, json!({})).unwrap();
+    app.session.active_mut().unwrap().channel_view.quick_mask_inactive = true;
+    assert_k(&mut color_tab(app), [255, 0, 0], 58.0, "Quick Mask on, composite targeted");
 }

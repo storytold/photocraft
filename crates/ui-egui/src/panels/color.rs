@@ -27,7 +27,9 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let alpha = k_slider_view(app);
     let gray_doc = gray_document(app);
     let state = app.ui.color_panel.shown_in(alpha, gray_doc);
-    announce_forced_view(ui.ctx(), !alpha && state.mode != app.ui.color_panel.panel.mode);
+    if !alpha {
+        announce_gray_view(ui.ctx(), gray_doc);
+    }
     let converter = panel_converter(app, state);
     let (wells, k) = gray_view(app);
     let mut sent = Vec::new();
@@ -61,20 +63,17 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Says through the live region when a Grayscale document starts or stops forcing Grayscale Slider over the stored
-/// slider view: the view changes with the active document, away from the panel's focus (#27642).
-fn announce_forced_view(ctx: &egui::Context, forced: bool) {
-    let key = egui::Id::new("color-panel-forced-grayscale-slider");
+/// Says through the live region when the active document starts or stops drawing the panel in grey (a Grayscale document
+/// without a mask target): the view and the wells change with the active document, away from the panel's focus
+/// (#27642). Said while the panel is drawn, which is when the view exists; a pick in the panel menu does not change it.
+fn announce_gray_view(ctx: &egui::Context, gray: bool) {
+    let key = egui::Id::new("color-panel-gray-view");
     let before = ctx.data_mut(|data| data.get_temp::<bool>(key).unwrap_or(false));
-    if before == forced {
+    if before == gray {
         return;
     }
-    ctx.data_mut(|data| data.insert_temp(key, forced));
-    let message = if forced {
-        tl!("The Color panel shows Grayscale Slider for this Grayscale document.")
-    } else {
-        tl!("The Color panel shows its own slider view again.")
-    };
+    ctx.data_mut(|data| data.insert_temp(key, gray));
+    let message = if gray { tl!("The Color panel shows this Grayscale document in greys.") } else { tl!("The Color panel shows colours again.") };
     craft::ui::contract::announce(ctx, message.to_string(), craft::ui::contract::Politeness::Polite);
 }
 
@@ -202,17 +201,18 @@ pub(crate) fn panel_key(app: &PhotocraftApp) -> u128 {
     MemoKey::of(&(state, inks, cmyk_profile, wells, k))
 }
 
-/// Whether a Grayscale document is active (every bit depth): the panel shows its slider views as Grayscale Slider and
-/// draws its wells in grey (#27642). The K slider view (an alpha channel, Quick Mask) wins, as today.
+/// Whether a Grayscale document is active (every bit depth) and no mask is the target: the panel shows its slider views
+/// as Grayscale Slider and draws its wells in grey (#27642). The K slider view (an alpha channel, Quick Mask in RGB)
+/// wins, as today, and so does a mask target, which was not measured.
 pub(crate) fn gray_document(app: &PhotocraftApp) -> bool {
-    app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale)
+    app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale) && !mask_target(app)
 }
 
 /// The gray space the wells draw their greys in, in a Grayscale document outside the K slider view: the gray its colours
 /// are in (its own gray profile, or for a document widened to 32 bits the one it had before), or the Gray working space
 /// when it has none (#27642).
 fn well_space(app: &PhotocraftApp) -> Option<GraySpace> {
-    if k_slider_view(app) || mask_target(app) || !gray_document(app) {
+    if k_slider_view(app) || !gray_document(app) {
         return None;
     }
     let doc = &app.session.active()?.doc;
@@ -235,10 +235,18 @@ fn k_space(app: &PhotocraftApp) -> Option<GraySpace> {
     }
 }
 
-/// Whether a mask is what a colour paints: Quick Mask, a layer mask or a filter mask. Not measured for the gray views,
-/// so the wells and the K keep today's values there.
+/// Whether a mask is what a colour paints: the Quick Mask row is active, or a layer mask (an adjustment layer's mask
+/// included) or a filter mask is the target. Not measured for the gray views, so the panel keeps today's view, wells and K.
 fn mask_target(app: &PhotocraftApp) -> bool {
-    app.session.tools.quick_mask_on || app.layer_mask_targeted() || app.filter_mask_targeted()
+    quick_mask_row_active(app) || app.layer_mask_targeted() || app.filter_mask_targeted()
+}
+
+/// Quick Mask is on and its row, not the composite, is what paints.
+fn quick_mask_row_active(app: &PhotocraftApp) -> bool {
+    app.session.tools.quick_mask_on
+        && app.session.active().is_some_and(|st| {
+            st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite && st.channel_view.quick_mask_takes_composite(&st.doc)
+        })
 }
 
 /// The wells' greys and the K of the foreground and background, as [`well_space`] and [`k_space`] give them.
@@ -288,13 +296,7 @@ pub(crate) fn k_slider_view(app: &PhotocraftApp) -> bool {
 }
 
 fn quick_mask_target(app: &PhotocraftApp) -> bool {
-    app.session.tools.quick_mask_on
-        && app.session.active().is_some_and(|st| {
-            st.doc.mode == ColorMode::Rgb
-                && st.doc.depth == SampleType::U8
-                && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite
-                && st.channel_view.quick_mask_takes_composite(&st.doc)
-        })
+    quick_mask_row_active(app) && app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::U8)
 }
 
 fn target_name(target: PanelTarget) -> &'static str {

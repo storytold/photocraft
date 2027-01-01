@@ -384,17 +384,25 @@ pub(crate) fn color_source_states(app: &PhotocraftApp, name: &'static str) -> Ar
 /// Runs a fired Color panel menu command; Copy Color as HTML and Copy Color's Hex Code put their text on the
 /// clipboard.
 fn color_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
-    let Some(command) = ColorPanelCommand::from_ref(command) else { return false };
-    // A greyed slider view run by its id is refused, not stored while the panel keeps showing Grayscale Slider.
-    if color_gray_menu(app) && slider_view(command) {
-        app.ui.status = tl!("Not available while a Grayscale document is active.").to_string();
+    // A greyed slider view run by its id is refused (`refused_panel_command` tells the callers that answer a client),
+    // not stored while the panel keeps showing Grayscale Slider.
+    if let Some(reason) = refused_panel_command(app, command) {
+        app.ui.status = reason;
         app.ui.status_error = true;
         return true;
     }
+    let Some(command) = ColorPanelCommand::from_ref(command) else { return false };
     if let Some(text) = super::color::run_menu_command(app, command) {
         ctx.copy_text(text);
     }
     true
+}
+
+/// Why a Color panel command is refused now: a slider view while a Grayscale document is active, which the menu greys.
+/// `None` for every other command.
+pub(crate) fn refused_panel_command(app: &PhotocraftApp, command: &CommandRef) -> Option<String> {
+    let command = ColorPanelCommand::from_ref(command)?;
+    (color_gray_menu(app) && slider_view(command)).then(|| tl!("Not available while a Grayscale document is active.").to_string())
 }
 
 /// The entry of panel `id`.

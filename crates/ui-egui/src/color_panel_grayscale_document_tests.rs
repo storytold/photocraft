@@ -229,22 +229,54 @@ fn heard(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
     craft::ui::runtime::frame::take_output(&h.ctx).announcements.iter().map(ToString::to_string).collect()
 }
 
-/// The view follows the active document away from the panel's focus, so a change is said once through the live region,
-/// and a switch that changes nothing (RGB to RGB) says nothing.
+/// The view follows the active document away from the panel's focus, so a change is said once through the live region;
+/// an RGB to RGB switch and a pick in the panel's own menu say nothing, and neither does an alpha channel taking over.
 #[test]
-fn a_view_forced_or_given_back_by_the_active_document_is_announced_once() {
+fn a_view_drawn_in_grey_or_given_back_by_the_active_document_is_announced_once() {
     let mut h = color_tab(app(&[("rgb", 8), ("rgb", 8), ("grayscale", 8)]));
     let first = heard(&h);
-    assert_eq!(first.iter().filter(|m| m.contains("Grayscale Slider")).count(), 1, "the Grayscale document is active at the start: {first:?}");
+    assert_eq!(first.iter().filter(|m| m.contains("Grayscale document")).count(), 1, "the Grayscale document is active at the start: {first:?}");
     h.run_steps(3);
     assert!(heard(&h).is_empty(), "nothing more while it stays");
+    let _ = crate::panels::color::run_menu_command(h.state_mut(), ColorPanelCommand::HueCube);
+    h.run_steps(3);
+    assert!(heard(&h).is_empty(), "a pick in the panel menu says nothing");
     h.state_mut().session.set_active(0);
     h.run_steps(3);
     let back = heard(&h);
-    assert_eq!(back.len(), 1, "the RGB document gives the view back: {back:?}");
+    assert_eq!(back.len(), 1, "the RGB document gives the colours back: {back:?}");
     h.state_mut().session.set_active(1);
     h.run_steps(3);
     assert!(heard(&h).is_empty(), "RGB to RGB changes nothing");
+}
+
+/// A mask target was not measured: the panel keeps today's view, menu and wells, and the greyed views stay runnable.
+#[test]
+fn a_mask_target_in_a_grayscale_document_keeps_todays_panel() {
+    let mut app = app(&[("grayscale", 16)]);
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.ui.mask_target = true;
+    assert!(app.layer_mask_targeted());
+    app.run("tools.setColors", json!({"foreground": "#ff0000"})).unwrap();
+    let mut h = color_tab(app);
+    assert_eq!(letters(&h), ["Red", "Green", "Blue"], "the stored RGB Sliders");
+    assert_eq!(foreground_well(&h), [255, 0, 0], "the coloured well");
+    assert!(menu_state(h.state(), ColorPanelCommand::HsbSliders).0, "HSB Sliders is not greyed");
+    assert!(heard(&h).is_empty(), "no grey view to announce");
+}
+
+/// A greyed slider view run by its id is refused with an error to a control-channel client, and the stored view stays.
+#[test]
+fn a_greyed_view_run_by_its_id_is_an_error_not_a_stored_view() {
+    let mut app = app(&[("grayscale", 8)]);
+    let id = craft::keymap::CommandRef::from(ColorPanelCommand::HsbSliders).id;
+    let ctx = app.ctx().clone();
+    let result = crate::menus::invoke::invoke_typed(&mut app, &ctx, &id, json!({}));
+    assert!(result.is_err(), "refused: {result:?}");
+    assert_eq!(app.ui.color_panel.panel.mode, ColorPanelMode::RgbSliders, "the stored view is unchanged");
+    let ok = crate::menus::invoke::invoke_typed(&mut app, &ctx, &craft::keymap::CommandRef::from(ColorPanelCommand::HueCube).id, json!({}));
+    assert!(ok.is_ok(), "an enabled view still runs: {ok:?}");
 }
 
 /// A Grayscale document widened to 32 bits keeps the gray its colours are in: the wells draw in that gray, not in the
@@ -276,4 +308,14 @@ fn a_dot_gain_20_copy_with_other_bytes_counts_as_dot_gain_20() {
     std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).icc_profile = Some(std::sync::Arc::new(bytes));
     app.run("tools.setColors", json!({"foreground": "#ff0000", "background": "#ffffff"})).unwrap();
     assert_eq!(foreground_well(&color_tab(app)), red_well_in("dot-gain-20-compat"));
+}
+
+/// Only the Dot Gain 20 % colours count as Dot Gain 20 %: the neighbouring dot gains and Gray Gamma 2.2 do not.
+#[test]
+fn only_dot_gain_20_counts_as_dot_gain_20() {
+    use craft::cms::Builtin;
+    assert!(crate::panels::toolbar::is_dot_gain_20(Builtin::DotGain20Compat.profile()));
+    for other in [Builtin::DotGain15Approx, Builtin::DotGain25Approx, Builtin::GrayGamma22] {
+        assert!(!crate::panels::toolbar::is_dot_gain_20(other.profile()), "{other:?}");
+    }
 }
