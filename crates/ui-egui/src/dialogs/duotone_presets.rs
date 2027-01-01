@@ -290,7 +290,7 @@ pub(crate) fn reconcile(app: &mut PhotocraftApp) {
         if shown != CUSTOM && fields.get(BASE).and_then(|v| serde_json::to_value(v).ok()) != Some(snapshot(&fields)) {
             show_custom(app, id);
             // The list changed by an edit elsewhere: said aloud, as the focus is not on the list (rule 21).
-            announce_entry(app, &tl!("Custom").to_string());
+            announce_entry(app, tl!("Custom"));
         }
         return;
     }
@@ -298,7 +298,7 @@ pub(crate) fn reconcile(app: &mut PhotocraftApp) {
         show_custom(app, id);
         // A preset deleted from elsewhere turned the list to Custom: said aloud, as the focus is not on the list.
         if applied.as_deref().is_some_and(|applied| applied != CUSTOM) {
-            announce_entry(app, &tl!("Custom").to_string());
+            announce_entry(app, tl!("Custom"));
         }
         return;
     }
@@ -467,7 +467,7 @@ pub(crate) fn answer_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answe
             let list = list_of(app);
             set_hidden(app, dialog, LIST, FieldValue::Json(list));
             show_custom(app, dialog);
-            announce_entry(app, &tl!("Custom").to_string());
+            announce_entry(app, tl!("Custom"));
         }
         report(app, r);
     }
