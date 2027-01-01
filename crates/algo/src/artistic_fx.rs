@@ -869,7 +869,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
     let handled = apply_artistic(e, win)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
-        || apply_sketch(e, win, ctx)
+        || apply_sketch(e, win, hidden, ctx)
         || apply_stylize_texture(e, win, hidden, ctx, alpha);
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
@@ -1381,7 +1381,7 @@ fn photocopy_tone(p: &Px) -> f32 {
 }
 
 /// Sketch filters (foreground is ink, background is paper).
-fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
+fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -1517,13 +1517,15 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
         F::NotePaper => {
             let (bal, gr, rel) = (g("imageBalance"), g("graininess") / 20.0, g("relief") / 25.0);
             let thr = if bal <= 0.0 {
-                -0.01
+                // Earlier effects can leave negative channel values in the working window.
+                f32::NEG_INFINITY
             } else if bal <= 25.0 {
                 (126.0 / 255.0) * (bal / 25.0)
             } else {
                 (126.0 + (253.0 - 126.0) * ((bal - 25.0) / 25.0)) / 255.0
             };
             let dark_mask: Vec<bool> = win.c.iter().map(|p| channel_mean(p) < thr).collect();
+            let is_visible_light = |i: usize| !dark_mask[i] && hidden.get(i) != Some(&true);
             let fg_darker = match lum(&fg).total_cmp(&lum(&bg)) {
                 std::cmp::Ordering::Less => true,
                 std::cmp::Ordering::Greater => false,
@@ -1550,11 +1552,10 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             for i in 0..win.c.len() {
                 let is_dark = dark_mask[i];
                 let yi = i / w;
-                let xi = i % w;
                 let edge_shade = if is_dark && rel > 0.0 {
-                    if yi >= 1 && !dark_mask[(yi - 1) * w + xi] {
+                    if yi >= 1 && is_visible_light(i - w) {
                         1.0 - 0.85 * rel
-                    } else if yi >= 2 && !dark_mask[(yi - 2) * w + xi] {
+                    } else if yi >= 2 && is_visible_light(i - 2 * w) {
                         1.0 - 0.50 * rel
                     } else {
                         1.0
@@ -1563,10 +1564,17 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                     1.0
                 };
                 let (x, y) = win.xy(i);
-                let fy = y as f32;
-                let fx = x as f32 / 3.5;
+                // Keep the lattice coordinates distinct even far from the document origin.
+                let fx = f64::from(x) / 3.5;
+                let ix = fx.floor() as i32;
+                let sx = smoothstep(0.0, 1.0, (fx - f64::from(ix)) as f32);
+                let row_noise = |row| {
+                    let left = hash01(ix, row, 0, 162);
+                    let right = hash01(ix + 1, row, 0, 162);
+                    left + (right - left) * sx
+                };
                 let fine = (hash01(x, y, 0, 161) - 0.5) * 3.464;
-                let emboss = (vnoise(fx, fy, 162) - vnoise(fx, fy - 1.0, 162)) * 3.0;
+                let emboss = (row_noise(y) - row_noise(y.wrapping_sub(1))) * 3.0;
                 let delta = gr * (-0.035 + 0.060 * fine + 1.15 * rel * rel * emboss);
                 let base = if is_dark { dark_paper } else { lighter };
                 win.c[i] = map(base, |v| ((v + delta) * edge_shade).clamp(0.0, 1.0));

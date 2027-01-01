@@ -156,6 +156,53 @@ fn note_paper_embossed_grain_scales_with_relief_and_graininess() {
 }
 
 #[test]
+fn note_paper_ignores_hidden_colors_in_both_shadow_rows() {
+    let tile = 16;
+    let bounds = Rect::new(0, 0, tile * 2, tile * 2);
+    let render = |hidden_rgb| {
+        let surface = rgb_surface(tile * 2, tile * 2, |_, y| if y == tile - 1 { [hidden_rgb, hidden_rgb, hidden_rgb, 0.0] } else { [0.0, 0.0, 0.0, 1.0] });
+        render_with(&surface, bounds, (25.0, 0.0, 11.0), ([0.0; 3], [1.0; 3]), tile)
+    };
+    let black = render(0.0);
+    let white = render(1.0);
+    for (i, (a, b)) in black.as_chunks::<4>().0.iter().zip(white.as_chunks::<4>().0).enumerate() {
+        let y = i / bounds.width() as usize;
+        if y != (tile - 1) as usize {
+            assert_eq!(a, b, "hidden color changed visible pixels on row {y}");
+            assert_eq!(b, &white[..4], "transparent row cast a shadow on row {y}");
+        }
+    }
+}
+
+#[test]
+fn note_paper_balance_zero_keeps_light_tone_after_water_paper() {
+    let bounds = Rect::new(0, 0, 32, 32);
+    let surface = rgb_surface(32, 32, |_, _| [0.0, 0.0, 0.0, 1.0]);
+    let mut note_paper = GalleryEffect::new(GalleryFilter::NotePaper);
+    note_paper.set("imageBalance", 0.0);
+    note_paper.set("graininess", 0.0);
+    let effects = vec![GalleryEffect::new(GalleryFilter::WaterPaper), note_paper];
+    let out = apply_tiled(&surface, &FilterParams::FilterGallery { effects }, bounds, bounds, None, 16, Some(bounds));
+    assert!(out.read_region(bounds).as_chunks::<4>().0.iter().all(|p| p[0] > 0.95), "balance 0 must select light paper throughout the stack");
+}
+
+#[test]
+fn note_paper_relief_changes_grain_at_large_offsets() {
+    let size = 16;
+    let patch = rgb_surface(size, size, |_, _| [0.0, 0.0, 0.0, 1.0]);
+    let patch_bounds = Rect::new(0, 0, size, size);
+    for origin in [67_108_864, -67_108_864] {
+        let bounds = patch_bounds.translate(origin, origin);
+        let surface = patch.translated(origin, origin, patch_bounds);
+        let colors = ([0.0; 3], [1.0; 3]);
+        let fine = render_with(&surface, bounds, (25.0, 10.0, 0.0), colors, size);
+        let embossed = render_with(&surface, bounds, (25.0, 10.0, 25.0), colors, size);
+        let interior_start = (2 * size * 4) as usize;
+        assert!(fine[interior_start..].iter().zip(&embossed[interior_start..]).any(|(a, b)| (a - b).abs() > 0.01), "relief must emboss grain at {origin}");
+    }
+}
+
+#[test]
 fn note_paper_crisp_outlines_checker_balance_and_grayscale() {
     let w = 128;
     let h = 128;
