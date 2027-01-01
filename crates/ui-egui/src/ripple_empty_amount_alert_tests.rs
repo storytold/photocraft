@@ -69,11 +69,9 @@ fn ripple_clearing_amount_and_pressing_tab_alerts_and_restores_previous_value() 
         assert_eq!(shown.len(), 1, "smart={smart}: expected one alert, got {shown:?}");
         assert_eq!(shown[0].0, "Ripple", "smart={smart}: alert title");
         let message = &shown[0].1;
-        assert!(
-            message.contains("A value between -999 and 999 is required"),
-            "smart={smart}: expected plain-limit value wording, got {message:?}"
-        );
+        assert!(message.contains("A value between -999 and 999 is required"), "smart={smart}: expected plain-limit value wording, got {message:?}");
         assert!(!message.contains('%'), "smart={smart}: limits must not include a unit: {message:?}");
+        assert!(!message.contains("Closest value inserted"), "smart={smart}: the empty-field alert must not use the range wording: {message:?}");
 
         assert_eq!(amount_value(&h, id), Some(42.0), "smart={smart}: previous value restored");
         assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Amount").accesskit_node().numeric_value(), Some(42.0));
@@ -96,6 +94,7 @@ fn ripple_clicking_ok_over_emptied_amount_alerts_without_applying() {
     assert_eq!(shown.len(), 1, "expected one alert on OK over emptied field: {shown:?}");
     assert_eq!(shown[0].0, "Ripple");
     assert!(shown[0].1.contains("A value between -999 and 999 is required") && !shown[0].1.contains('%'));
+    assert!(!shown[0].1.contains("Closest value inserted"), "the empty-field alert must not use the range wording: {:?}", shown[0].1);
     assert_eq!(amount_value(&h, id), Some(-35.0));
     assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "nothing applied");
 }
@@ -132,6 +131,26 @@ fn ripple_out_of_range_amount_still_clamps_with_range_alert() {
         assert_eq!(shown, [("Ripple".to_owned(), "A value between -999 and 999 is required. Closest value inserted.".to_owned())]);
         assert_eq!(amount_value(&h, id), Some(limit));
     }
+}
+
+#[test]
+fn ripple_recorded_fractional_amount_opens_whole_and_refusals_keep_shared_wording() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.use_en_us_number_region_in_raw_ui();
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let values = Map::from_iter([("amount".to_owned(), json!(81.4))]);
+    let id = filter_dialog::open_smart_edit(&mut app, RIPPLE, &values, Value::Null).unwrap();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1200.0, 900.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    assert_eq!(amount_value(&h, id), Some(81.0), "what the row shows is what OK applies");
+
+    let ctx = h.ctx.clone();
+    let refused = h.state_mut().framework.dialogs.set_json_field(&ctx, id, "amount", json!(1500)).unwrap_err();
+    assert!(refused.contains("can't take"), "the shared refusal wording: {refused:?}");
 }
 
 #[test]

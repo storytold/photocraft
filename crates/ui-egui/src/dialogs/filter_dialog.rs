@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use craft::behavior::{IconId, NumberCodec};
 use craft::host::{PickRequest, Picked};
 use craft::ui::contract::{Bind, Show as _};
-use craft::ui::dialog::{Alert, DialogId, HostedAlert, StackDialog, dialog_id};
+use craft::ui::dialog::{Alert, DialogId, FieldRefusal, HostedAlert, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::memory::{MemoryStage, SaveKey};
@@ -1167,10 +1167,18 @@ fn ripple_amount_row(command: &str, p: Param) -> Param {
     let label = p.label;
     Param::custom(RIPPLE_AMOUNT, label.clone(), move |ui, fields, cx| {
         use craft::ui::contract::Props as _;
-        let value = fields.number(RIPPLE_AMOUNT).filter(|v| v.is_finite()).unwrap_or(default).round().clamp(min, max);
+        let stored = fields.number(RIPPLE_AMOUNT).filter(|v| v.is_finite());
+        let value = stored.unwrap_or(default).round().clamp(min, max);
+        // A remembered, recorded or Smart Filter amount can hold a fraction or lie outside the range: the row shows it
+        // whole and held, so the fields take what is shown and OK applies it.
+        if stored.is_some_and(|stored| stored != value) {
+            fields.set(RIPPLE_AMOUNT, value);
+        }
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
         let pointer_down = ui.input(|i| i.pointer.any_down());
-        let mut slider = craft::ui::form::SliderField::new(label.clone(), Bind::given(value).reset(default), min..=max)
+        // Sizing runs only read the alert slot: the real run alone raises, readies and holds alerts.
+        let measuring = craft::ui::runtime::measure::active(ui.ctx());
+        let mut slider = craft::ui::form::SliderField::new(label.clone(), Bind::given(value), min..=max)
             .layout(craft::ui::form::SliderFieldLayout::Stacked)
             .after_slider(craft::ui::form::AfterSlider::FocusNumber)
             .unit_kind(UnitKind::Percent)
@@ -1180,18 +1188,20 @@ fn ripple_amount_row(command: &str, p: Param) -> Param {
         if let Some(key) = cx.part_key(RIPPLE_AMOUNT) {
             slider = slider.automation_key(key);
         }
+        // An emptied-field alert promises the previous value came back, so the slider's new value waits until it is shown.
+        let emptied_pending = ui.ctx().data(|d| d.get_temp::<Option<RippleAlert>>(ripple_alert_id()).flatten().is_some_and(|pending| pending.emptied));
         let shown = slider.show(ui);
         cx.gesture(&shown.edit.events);
         let emptied_alert = !enter && shown.emptied.is_some();
         let mut held_alert = false;
-        if let Some(range) = shown.out_of_range.clone() {
+        if measuring {
+            held_alert = ui.ctx().data(|d| d.get_temp::<Option<RippleAlert>>(ripple_alert_id()).flatten().is_some());
+        } else if let Some(range) = shown.out_of_range.clone() {
             ui.ctx().data_mut(|d| {
                 d.insert_temp(ripple_alert_id(), Some(RippleAlert { range, env: Env::of(ui), emptied: false, ready: !pointer_down }));
             });
             held_alert = true;
-        } else if emptied_alert
-            && let Some(range) = shown.emptied.clone()
-        {
+        } else if emptied_alert && let Some(range) = shown.emptied.clone() {
             ui.ctx().data_mut(|d| {
                 d.insert_temp(ripple_alert_id(), Some(RippleAlert { range, env: Env::of(ui), emptied: true, ready: !pointer_down }));
             });
@@ -1209,7 +1219,11 @@ fn ripple_amount_row(command: &str, p: Param) -> Param {
             held_alert = true;
         }
         cx.unparsed(shown.edit.unparsed || held_alert);
-        if let Some(v) = shown.edit.value().copied().filter(|v| v.is_finite()) {
+        // The value the gesture lands on: an Escape during a drag puts the value from before it back.
+        if !emptied_pending
+            && !emptied_alert
+            && let Some(v) = shown.edit.events.landed().copied().filter(|v| v.is_finite())
+        {
             fields.set(RIPPLE_AMOUNT, v.round().clamp(min, max));
         }
         shown.edit.response
@@ -1224,7 +1238,7 @@ fn set_ripple_amount(fields: &mut DialogFields, key: &str, value: Value) -> Resu
     let amount = value
         .as_f64()
         .filter(|v| v.is_finite() && (RIPPLE_AMOUNT_MIN..=RIPPLE_AMOUNT_MAX).contains(v))
-        .ok_or_else(|| format!("{key} takes a number from {RIPPLE_AMOUNT_MIN} to {RIPPLE_AMOUNT_MAX}"))?;
+        .ok_or_else(|| FieldRefusal::Rejects(&value).message(key))?;
     fields.set(key, FieldValue::Number(amount.round()));
     Ok(())
 }
@@ -1238,7 +1252,7 @@ fn remember_ripple_amount(ctx: &egui::Context, command: &str, fields: &DialogFie
     let Some(amount) = fields.number(RIPPLE_AMOUNT).filter(|v| v.is_finite()) else { return };
     let key = SaveKey::named(super::params::memory_scope(command));
     let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
-    saved.set(RIPPLE_AMOUNT, amount.clamp(RIPPLE_AMOUNT_MIN, RIPPLE_AMOUNT_MAX));
+    saved.set(RIPPLE_AMOUNT, amount.round().clamp(RIPPLE_AMOUNT_MIN, RIPPLE_AMOUNT_MAX));
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
@@ -1252,7 +1266,7 @@ fn restore_ripple_amount(ctx: &egui::Context, command: &str, fields: &mut Dialog
         .and_then(|saved| saved.number(RIPPLE_AMOUNT))
         .filter(|v| (RIPPLE_AMOUNT_MIN..=RIPPLE_AMOUNT_MAX).contains(v))
     {
-        fields.set(RIPPLE_AMOUNT, amount);
+        fields.set(RIPPLE_AMOUNT, amount.round());
     }
 }
 
