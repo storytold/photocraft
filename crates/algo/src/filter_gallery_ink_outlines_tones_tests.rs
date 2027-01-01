@@ -496,3 +496,14 @@ fn trailing_effects_read_the_processed_halo_at_the_layer_border() {
     let corner = whole.read_region(Rect::new(0, 0, 1, 1));
     assert!(corner[0] > 0.05, "Glowing Edges at the layer corner saw a cut-off neighbourhood: {corner:?}");
 }
+
+#[test]
+fn whole_layer_source_check_has_no_area_cap_but_the_memory_budget() {
+    let fp = FilterParams::FilterGallery { effects: vec![GalleryEffect::new(GalleryFilter::InkOutlines)] };
+    // An ordinary layer is never refused by the check, whatever its area.
+    let layer = Rect::new(0, 0, 2048, 2048);
+    assert!(crate::gallery_global_source_fits(&fp, layer, layer, Some(layer), false, 4));
+    // A window no memory budget could hold (or one that overflows) is refused before it is read.
+    let giant = Rect::new(0, 0, 400_000, 400_000);
+    assert!(!crate::gallery_global_source_fits(&fp, giant, giant, Some(giant), false, 4));
+}
