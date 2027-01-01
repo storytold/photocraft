@@ -297,7 +297,8 @@ pub fn dds_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DdsOption
 /// can answer, or an `.icc`/`.icm` path; unset, a CMYK document's own profile, or the built-in default when it is untagged, else the
 /// working CMYK), `"pdfBleedMm"` (0–50, the bleed already inside the document) and
 /// `"pdfConvert"` (PDF/X-3 and PDF/X-4: `true` converts the colour to the output profile,
-/// `false` keeps it in the document's profile; unset, `false`), and the output intent's
+/// `false` keeps it in the document's profile; unset, `false`, but `true` with the older id
+/// `"x4-2008"`), and the output intent's
 /// `"pdfOutputCondition"`, `"pdfOutputConditionIdentifier"` and `"pdfRegistryName"` (unset, the
 /// profile's description, `Custom` and none). Shared by every save that takes
 /// it (the engine's commands, the app's Save As and recorded actions).
@@ -399,6 +400,8 @@ pub fn pdf_params(p: &Value, cmd: &str) -> Result<Option<PdfParams>> {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_bool().ok_or_else(|| bad(format!("`pdfConvert` must be true or false, got {v}")))?),
     };
+    // Steps recorded with the 2008 id left `pdfConvert` out when they converted; they still do.
+    let old_x4 = p.get("pdfStandard").and_then(Value::as_str).is_some_and(|id| ["x4-2008", "x42008"].iter().any(|old| id.eq_ignore_ascii_case(old)));
     let text = |key: &str| match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => match v.as_str().map(str::trim) {
@@ -427,7 +430,7 @@ pub fn pdf_params(p: &Value, cmd: &str) -> Result<Option<PdfParams>> {
             Err(bad(format!("{} files have no spot plates; leave out `pdfSpotPlates`, or save a plain PDF to keep them", s.name())))
         }
         None => Ok(Some(PdfParams::PLAIN)),
-        Some(s) => Ok(Some(PdfParams { standard: Some(s), profile, bleed_mm, convert: convert.unwrap_or(!s.keeps_icc_colour()), condition })),
+        Some(s) => Ok(Some(PdfParams { standard: Some(s), profile, bleed_mm, convert: convert.unwrap_or(old_x4 || !s.keeps_icc_colour()), condition })),
     }
 }
 

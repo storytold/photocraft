@@ -5812,6 +5812,23 @@ fn pdf_x_starts_without_a_conversion_where_the_standard_allows_it() {
     }
 }
 
+/// #31999: a PDF/X-4 step recorded while an unset `pdfConvert` meant a conversion still converts when it is played.
+#[test]
+fn a_step_recorded_with_the_2008_id_still_converts() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let mut s = session(8, 8, 8);
+    for (id, convert, converted) in [("x4-2008", None, true), ("x4-2008", Some(false), false), ("x4-2010", None, false)] {
+        let mut step = json!({"path": join(&dir, "x.pdf"), "pdfStandard": id, "pdfOutputProfile": "coated-cmyk"});
+        if let Some(convert) = convert {
+            step["pdfConvert"] = json!(convert);
+        }
+        s.execute("file.saveACopy", step.clone()).unwrap();
+        let pdf = std::fs::read(join(&dir, "x.pdf")).unwrap();
+        assert_eq!(pdf.windows(9).any(|w| w == b"/ICCBased"), !converted, "{step}");
+    }
+}
+
 /// #31999: the output condition's names are written by a save, recorded, and refused where they
 /// would say something false.
 #[test]
