@@ -299,6 +299,15 @@ fn exact_palette_counts_forced_colours_without_dropping_image_colours() {
 }
 
 #[test]
+fn computed_palettes_do_not_count_forced_image_colours_twice() {
+    let px = [[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0], [1.0, 0.0, 0.0, 1.0]];
+    for kind in [PaletteKind::Adaptive, PaletteKind::Perceptual, PaletteKind::Selective] {
+        let pal = build_palette(&px, kind, 3, Forced::BlackWhite).unwrap();
+        assert_eq!(pal, [[0, 0, 0], [255, 255, 255], [255, 0, 0]], "{kind:?}");
+    }
+}
+
+#[test]
 fn adaptive_and_perceptual_respect_count_and_forced() {
     let px = gradient(40, 40);
     for kind in [PaletteKind::Adaptive, PaletteKind::Perceptual, PaletteKind::Selective] {
