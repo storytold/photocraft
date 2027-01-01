@@ -81,6 +81,17 @@ fn even_narrow_strokes_turn_checks_into_stripes_running_up_to_the_right() {
 }
 
 #[test]
+fn tiles_match_the_whole_layer_across_a_transparent_gap_between_regions() {
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(B, &[0.0, 0.0, 0.0, 0.0]);
+    s.fill_rect(Rect::new(0, 0, 39, 96), &[0.5, 0.5, 0.5, 1.0]);
+    s.fill_rect(Rect::new(57, 0, 96, 96), &[1.0, 1.0, 1.0, 1.0]);
+    for (width, pressure) in [(3.0, 0.0), (10.0, 2.0), (15.0, 2.0)] {
+        assert!(ink(&s, width, pressure, 96) == ink(&s, width, pressure, 13), "width {width} pressure {pressure}");
+    }
+}
+
+#[test]
 fn colour_stored_under_transparency_draws_no_rim() {
     let layer = |hidden: f32| {
         let mut s = Surface::new(PixelFormat::RGBA8);
@@ -97,6 +108,15 @@ fn colour_stored_under_transparency_draws_no_rim() {
                 assert_eq!(a[k..k + 4], b[k..k + 4], "hidden colour shows at pixel {i}");
             }
         }
+    }
+    // Hidden pixels between colours of equal peak brightness show no dip either.
+    let mut gap = Surface::new(PixelFormat::RGBA8);
+    gap.fill_rect(B, &[0.0, 0.0, 0.0, 0.0]);
+    gap.fill_rect(Rect::new(0, 0, 40, 96), &[1.0, 0.0, 0.0, 1.0]);
+    gap.fill_rect(Rect::new(41, 0, 96, 96), &[0.0, 1.0, 0.0, 1.0]);
+    let (plain, rimmed) = (ink(&gap, 10.0, 0.0, 96), ink(&gap, 10.0, 15.0, 96));
+    for i in (0..96 * 96).filter(|i| i % 96 != 40) {
+        assert_eq!(plain[i * 4..i * 4 + 4], rimmed[i * 4..i * 4 + 4], "dip beside the gap at pixel {i}");
     }
     // Opaque grey beside nothing is no contrast edge: Pressure leaves it as it is.
     let (plain, rimmed) = (ink(&white, 10.0, 0.0, 96), ink(&white, 10.0, 15.0, 96));

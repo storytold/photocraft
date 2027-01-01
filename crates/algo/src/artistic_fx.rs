@@ -471,7 +471,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::InkOutlines => (g("strokeLength") / 2.0) as i32 + 3,
         F::Spatter => (g("sprayRadius") * 1.5).ceil() as i32 + 2,
         F::SprayedStrokes => g("sprayRadius").ceil() as i32 + (g("strokeLength") / 2.0) as i32 + 3,
-        F::SumiE => sumi_e_reach(g("strokeWidth")),
+        // Twice: the strokes read hidden pixels that took their colour from up to one reach further.
+        F::SumiE => 2 * sumi_e_reach(g("strokeWidth")),
         F::Glass => glass_limit(e).ceil() as i32 + 2,
         F::OceanRipple => {
             let (amplitude, drift) = ocean_ripple_shift(g("rippleMagnitude"));
@@ -503,7 +504,8 @@ fn glowing_edges_spread(e: &GalleryEffect) -> i32 {
     gs(0.3 + e.get("smoothness") * 0.25) + (e.get("edgeWidth") / 2.0).ceil() as i32 + 2
 }
 
-/// Pixels Sumi-e reads: the diagonal stroke and the wider average Width sets, which reads the stroke averages.
+/// Pixels Sumi-e's blurs read: the diagonal stroke and the wider average Width sets, which reads the stroke averages.
+/// It is also the ring count of the bleed into hidden pixels, which the blurs then read.
 fn sumi_e_reach(width: f32) -> i32 {
     5 + gs(0.36 * width)
 }
@@ -1176,10 +1178,14 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> boo
             let pressure = g("strokePressure");
             let con = g("contrast") / 40.0;
             // The colour stored under fully transparent pixels is no edge: they take their neighbours' colour.
+            // The peaks bleed as their own plane: the mix of two equally bright colours
+            // can have a lower peak, which would read as a dip between them.
+            let mut peaks: Vec<Px> = win.c.iter().map(|p| [brightness(p); 3]).collect();
+            bleed_into_hidden(&mut peaks, hidden, w, h, sumi_e_reach(width));
             bleed_into_hidden(&mut win.c, hidden, w, h, sumi_e_reach(width));
             // Average the peaks separately: mixing two equally bright colours
             // can lower the peak of the mix, but should not draw a rim.
-            let mut tone: Vec<_> = win.c.iter().map(brightness).collect();
+            let mut tone: Vec<_> = peaks.iter().map(|p| p[0]).collect();
             line_blur(&mut tone, 1, w, h, (1, -1), 5);
             line_blur3(&mut win.c, w, h, (1, -1), 5);
             // Width spreads the ink alone. Pressure deepens it without
