@@ -169,6 +169,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(convert_layers_filters_prompt::PREF)
     } else if prompt.tag_as::<super::convert_smart_filters_info::ConvertInfo>().is_some() {
         Some(super::convert_smart_filters_info::PREF)
+    } else if prompt.tag_as::<super::create_layer_warning::CreateLayer>().is_some() {
+        Some(super::create_layer_warning::PREF)
     } else if prompt.tag_as::<super::flatten_hidden_alert::FlattenHidden>().is_some() {
         Some(super::flatten_hidden_alert::PREF)
     } else if prompt.tag_as::<super::purge_prompt::PurgeAsk>().is_some() {

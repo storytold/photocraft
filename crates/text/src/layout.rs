@@ -38,6 +38,9 @@ mod paragraphs;
 mod shaping;
 mod spacing;
 mod style;
+mod tsume;
+#[cfg(test)]
+mod tsume_tests;
 mod type_box;
 mod vertical;
 

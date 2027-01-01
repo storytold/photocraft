@@ -148,12 +148,18 @@ pub fn path_to_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value
     let name = active_path_name(app)
         .ok_or_else(|| tl!("No path to make a selection from: draw one with the Pen tool or select one in the Paths panel.").to_string())?;
     let mut p = params.as_object().cloned().unwrap_or_default();
+    // Without values of its own this is the shortcut: feather 0, and the remembered values stay.
+    if !p.contains_key("feather") && !p.contains_key("antiAlias") {
+        p.entry("remember").or_insert(json!(false));
+    }
     p.insert("name".into(), json!(name));
     if active_path_is_saved(app) {
         p.insert("saved".into(), json!(true));
     }
     let whole_path = p.get("subpaths").is_none_or(Value::is_null);
+    let revision = app.session.active().map(|st| st.revision);
     let r = app.run("path.toSelection", Value::Object(p))?;
+    crate::canvas_tool_menu::pen_dialogs::name_make_selection_step(app, revision);
     if whole_path {
         deselect_loaded_path(app, &name);
     }
@@ -786,15 +792,24 @@ pub fn pick_shape_at(doc: &Document, at: [f64; 2], tol: f64) -> Option<photocraf
     pick_shape_among(doc, at, tol, |_| true)
 }
 
-/// The shape Path Selection picks at `at`: with Select: All Layers any shape ([`pick_shape_at`]), with Active Layers
-/// only a shape of a selected layer (#13272).
+/// The shape Path Selection picks at `at`: with Select: All Layers any shape ([`path_selection_shape_at`]), with Active
+/// Layers only a shape of a selected layer (#13272).
 pub(crate) fn path_selection_pick(app: &PhotocraftApp, at: [f64; 2], tol: f64) -> Option<photocraft_doc::LayerId> {
-    let st = app.session.active()?;
     if app.ui.tool_options.path_select_all_layers {
-        return pick_shape_at(&st.doc, at, tol);
+        return path_selection_shape_at(app, at, tol);
     }
+    let st = app.session.active()?;
     let selected = st.selected_layers();
     pick_shape_among(&st.doc, at, tol, |id| selected.contains(&id))
+}
+
+/// The shape under a Path Selection press, whatever the selected layers. With Select: All Layers the tool passes over a
+/// layer with Lock All like a hidden one: a click on it is a click on empty canvas (#13271). Active Layers with a
+/// locked shape, and the other tools that pick shapes, were not measured and still find it.
+pub(crate) fn path_selection_shape_at(app: &PhotocraftApp, at: [f64; 2], tol: f64) -> Option<photocraft_doc::LayerId> {
+    let doc = &app.session.active()?.doc;
+    let skip_locked = app.ui.tool == crate::state::Tool::PathSelection && app.ui.tool_options.path_select_all_layers;
+    pick_shape_among(doc, at, tol, |id| !(skip_locked && doc.layer(id).is_some_and(|l| l.locks.all)))
 }
 
 /// [`pick_shape_at`] among the layers `keep` accepts.
