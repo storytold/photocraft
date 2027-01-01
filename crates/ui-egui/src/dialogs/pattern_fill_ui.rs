@@ -50,6 +50,12 @@ pub(crate) struct Session {
     /// Properties left out of `creation_params` rely on it, so a change of it before OK refuses the creation.
     reuse_baseline: Option<Value>,
     opened: PatternFillOptions,
+    /// The ids of the patterns the picker and the swatches offered when the dialog opened: the only ones the dialog
+    /// accepts, so the ones it can move to when the pattern it holds is deleted.
+    offered: Vec<String>,
+    /// The ids of the library patterns deleted from this dialog's gear. The open picker still lists them, so one picked
+    /// again moves the dialog off it ([`leave_missing`]).
+    deleted: Vec<String>,
     preview: Option<Preview>,
     /// The new layer as the Layers and Properties panels list it while a creation dialog is open (#25825).
     listed: Option<Listed>,
@@ -78,6 +84,8 @@ pub(crate) struct Preview {
     revision: u64,
     serial: u64,
     params: Value,
+    /// The pattern library it was built with ([`library_key`]): a pattern replaced since previews again.
+    library: u64,
     shown: Arc<Document>,
     key: u64,
 }
@@ -109,6 +117,7 @@ fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, o
     // The patterns the Layer Style dialog's Pattern field offers (the document's, then the library's), so the swatches
     // and the picker's rows list the same patterns (#25822).
     let shown = layer_style::picker_patterns(app);
+    let offered: Vec<String> = shown.iter().map(|p| p.id.clone()).collect();
     let swatch_textures: Vec<egui::TextureHandle> = shown.iter().map(|p| crate::panels::preset_browser::pattern_texture_handle(&ctx, p)).collect();
     let swatches: Vec<PatternSwatch> = shown
         .iter()
@@ -118,7 +127,7 @@ fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, o
     // The picker shows the library's folders, closed, then the loose patterns, with the gear menu of the Layer Style
     // dialog's Pattern field and edge grips that resize it.
     let rows = PresetSource::new(layer_style::pattern_presets(app, &ctx), PresetFns::new(layer_style::pattern_rows));
-    let settings = pattern_field::settings_for(&ctx, gear_pick_id());
+    let settings = pattern_field::settings_for(&ctx, gear_pick_id(), look_id());
     let dialog = PatternFillDialog::new(options.clone(), swatches)
         .patterns(rows)
         .pattern_picker(move |picker| settings(picker).resizable(SaveKey::new("photocraft.patternFill.pickerSize")))
@@ -131,6 +140,8 @@ fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, o
         creation_params: json!({}),
         reuse_baseline: None,
         opened: options,
+        offered,
+        deleted: Vec::new(),
         preview: None,
         listed: None,
         unlisted: None,
@@ -347,20 +358,65 @@ fn gear_pick_id() -> egui::Id {
     egui::Id::unique("photocraft.patternFill.patternGear")
 }
 
-/// The gear row picked in the picker, run with the Patterns panel's commands on the dialog's pattern. Deleting a
-/// pattern the document does not hold moves the dialog to the first pattern still in the library, so OK does not
-/// fail on it. A library changed here shows in the picker at the next opening, as the dialog takes its patterns when
-/// it opens.
+/// Where the picker's gear keeps the view it picked for the next opening: its own, apart from the Layer Style dialog's.
+fn look_id() -> egui::Id {
+    egui::Id::unique("photocraft.patternFill.patternLook")
+}
+
+/// The id of the open Pattern Fill dialog.
+fn open_id(app: &PhotocraftApp) -> Option<DialogId> {
+    app.framework.dialogs.open_dialogs().into_iter().find(|open| open.key.as_deref() == Some("patternFill")).map(|open| open.id)
+}
+
+/// The gear row picked in the picker, run with the Patterns panel's commands on the dialog's pattern. Delete asks
+/// first, and [`deleted`] then moves the dialog off the pattern. A library changed here shows in the picker at the next
+/// opening, as the dialog takes its patterns when it opens.
 fn answer_gear(app: &mut PhotocraftApp, ctx: &egui::Context, picked: PatternGear) {
     let Some(dialog) = app.framework.dialogs.get::<PatternFillDialog>() else { return };
     let held = Some(dialog.current().pattern.clone()).filter(|pattern| !pattern.is_empty());
-    let Some(deleted) = pattern_field::answer_field(app, ctx, picked, held) else { return };
-    let in_document = app.session.active().is_some_and(|st| st.doc.patterns.iter().any(|kept| kept.id == deleted));
-    let next = app.session.patterns.items.first().map(|pattern| pattern.id.clone());
-    let id = app.framework.dialogs.open_dialogs().into_iter().find(|open| open.key.as_deref() == Some("patternFill")).map(|open| open.id);
-    if let (false, Some(next), Some(id)) = (in_document, next, id)
-        && let Err(error) = app.framework.dialogs.set_json_field(ctx, id, "pattern", json!(next))
-    {
+    let Some(id) = open_id(app) else { return };
+    pattern_field::answer_field(app, ctx, picked, held, id, look_id());
+}
+
+/// The library's `pattern` was deleted on OK of the question the dialog `dialog` asked: when the dialog still holds it,
+/// it moves to another pattern ([`leave_missing`]), so OK does not fail on it. One the dialog was given since, or one
+/// the document still holds, stays.
+pub(crate) fn deleted(app: &mut PhotocraftApp, ctx: &egui::Context, dialog: DialogId, pattern: &photocraft_doc::Pattern) {
+    if open_id(app) != Some(dialog) {
+        return;
+    }
+    if let Some(session) = app.pattern_fill.session.as_mut() {
+        session.deleted.push(pattern.id.clone());
+    }
+    if app.framework.dialogs.get::<PatternFillDialog>().is_some_and(|open| open.current().pattern == pattern.id) {
+        leave_missing(app, ctx, dialog, true);
+    }
+}
+
+/// The first pattern the dialog offered when it opened that the Pattern field still lists, the document's and the
+/// library's (`layer_style::picker_patterns`).
+fn replacement(app: &PhotocraftApp) -> Option<String> {
+    let offered = &app.pattern_fill.session.as_ref()?.offered;
+    layer_style::picker_patterns(app).into_iter().find(|pattern| offered.contains(&pattern.id)).map(|pattern| pattern.id.clone())
+}
+
+/// When the pattern the open dialog `dialog` holds was deleted from its gear and is in neither the document nor the
+/// library now, the dialog moves to [`replacement`]; with none left, `announce` tells so in the status bar. Any other
+/// pattern is left as it is, a missing one of an edited layer too.
+fn leave_missing(app: &mut PhotocraftApp, ctx: &egui::Context, dialog: DialogId, announce: bool) {
+    let Some(held) = app.framework.dialogs.get::<PatternFillDialog>().map(|open| open.current().pattern.clone()) else { return };
+    let gone = app.pattern_fill.session.as_ref().is_some_and(|session| session.deleted.contains(&held));
+    if !gone || layer_style::picker_patterns(app).iter().any(|pattern| pattern.id == held) {
+        return;
+    }
+    let Some(next) = replacement(app) else {
+        if announce {
+            app.ui.status = tl!("No pattern is left to fill with.").to_string();
+            app.ui.status_error = true;
+        }
+        return;
+    };
+    if let Err(error) = app.framework.dialogs.set_json_field(ctx, dialog, "pattern", json!(next)) {
         app.ui.status = error;
         app.ui.status_error = true;
     }
@@ -373,6 +429,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         answer_gear(app, ctx, picked);
     }
     let Some(result) = app.framework.dialogs.take::<PatternFillDialog>() else {
+        // The open picker still lists a pattern deleted since it opened: picking it again moves the dialog off it.
+        if let Some(dialog) = open_id(app) {
+            leave_missing(app, ctx, dialog, false);
+        }
         refresh_listed(app);
         return;
     };
@@ -471,14 +531,15 @@ pub(crate) fn panel_key(app: &PhotocraftApp) -> Option<(u64, String, u64, u64)> 
 }
 
 /// What the canvas shows of the preview, for its version (`region_versions::canvas`): the command OK would run, while
-/// it previews. The dialog's fields change with no command and no input to the canvas.
-pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(u64, String)> {
+/// it previews, and the pattern library it reads ([`library_key`]). The dialog's fields change with no command and no
+/// input to the canvas, and an import that replaces a pattern's pixels changes neither the document nor the params.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(u64, String, u64)> {
     let options = app.framework.dialogs.get::<PatternFillDialog>()?.current();
     let session = app.pattern_fill.session.as_ref()?;
     if !context_ok(app, session) || unchanged(session, options) {
         return None;
     }
-    command(app, session, options).map(|(_, params)| (session.serial, params.to_string()))
+    command(app, session, options).map(|(_, params)| (session.serial, params.to_string(), library_key(app)))
 }
 
 /// The canvas preview while the dialog is open: the document as OK would leave it.
@@ -490,12 +551,13 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         return None;
     }
     let (cmd, params) = command(app, session, &options)?;
-    let (document, revision, serial) = (st.doc.id, st.revision, session.serial);
+    let (document, revision, serial, library) = (st.doc.id, st.revision, session.serial, library_key(app));
     if let Some(p) = &session.preview
         && p.document == document
         && p.revision == revision
         && p.serial == serial
         && p.params == params
+        && p.library == library
     {
         return Some((p.shown.clone(), p.key));
     }
@@ -503,10 +565,10 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     let doc = cmds::preview(&app.session, cmd, &params).ok()?;
     // The serial keeps a reopened dialog at the same revision from reusing an old preview's pixels in the canvas caches.
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    (document.0, revision, serial, params.to_string()).hash(&mut hash);
+    (document.0, revision, serial, library, params.to_string()).hash(&mut hash);
     let key = (1 << 47) | (hash.finish() & ((1 << 36) - 1));
     let shown = Arc::new(photocraft_engine::mode_cmds::display_document(&doc).unwrap_or(doc));
-    app.pattern_fill.session.as_mut()?.preview = Some(Preview { document, revision, serial, params, shown: shown.clone(), key });
+    app.pattern_fill.session.as_mut()?.preview = Some(Preview { document, revision, serial, params, library, shown: shown.clone(), key });
     Some((shown, key))
 }
 

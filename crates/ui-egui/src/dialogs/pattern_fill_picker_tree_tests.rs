@@ -1,14 +1,16 @@
 //! #25822: the Pattern Fill dialog's pattern picker shows the library's folders, closed when it opens, then the
 //! patterns in no folder, and its toolbar has the gear menu of the pattern library's rows, which run the Patterns
 //! panel's commands. Driven through the dialog on the dialog host, with clicks.
+use craft::ui::dialog::{StackDialog, StandardPrompt};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, Node};
 use photocraft_engine::presets::{Group, PresetsExt};
 use serde_json::json;
 
-use super::{PatternFillDialog, open_new, take};
+use super::{PatternFillDialog, canvas_key, display_doc, open_new, take};
 use crate::PhotocraftApp;
+use crate::dialogs::layer_style::pattern_field::{PatternLook, remembered_look};
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -158,8 +160,39 @@ fn new_pattern_adds_a_pattern_to_the_library() {
     assert!(before.iter().all(|id| after.contains(id)), "and keeps the ones it had");
 }
 
-/// Delete Pattern… removes the dialog's pattern from the library, leaves the others, and moves the dialog to a pattern
-/// still there, so OK can still make the layer.
+/// The id of the open question, when a `StandardPrompt` is open.
+fn question(h: &H) -> Option<craft::ui::dialog::DialogId> {
+    h.state().framework.dialogs.get::<StandardPrompt>().map(StackDialog::id)
+}
+
+/// Answers the open question with OK.
+fn confirm(h: &mut H) {
+    let id = question(h).expect("a question is open");
+    crate::dialogs::testing::confirm(h.state_mut(), id).expect("the question closes");
+    h.run_steps(4);
+}
+
+/// Delete Pattern… asks "Delete the pattern "<name>"?" first: until OK the library and the dialog's pattern are as they
+/// were, and Cancel keeps them so.
+#[test]
+fn delete_pattern_asks_and_cancel_leaves_the_library_and_the_dialog_unchanged() {
+    let mut h = opened();
+    let pattern = held(&h);
+    let before = library(&h);
+    gear_row(&mut h, "Delete Pattern…");
+    let name = h.state().session.patterns.items.iter().find(|p| p.id == pattern).expect("in the library").display_name().to_string();
+    assert!(h.query_all_by_label(&format!("Delete the pattern \"{name}\"?")).next().is_some(), "the question names the pattern");
+    assert_eq!(library(&h), before, "nothing is deleted before OK");
+    let id = question(&h).expect("the question is open");
+    crate::dialogs::testing::cancel(h.state_mut(), id).expect("the question closes");
+    h.run_steps(4);
+    assert!(question(&h).is_none(), "the question closed");
+    assert_eq!(library(&h), before, "Cancel leaves the library");
+    assert_eq!(held(&h), pattern, "and the dialog's pattern");
+}
+
+/// OK on the question removes the dialog's pattern from the library, leaves the others, and moves the dialog to a
+/// pattern still there, so OK of the dialog can still make the layer.
 #[test]
 fn delete_pattern_removes_the_dialogs_pattern_and_moves_off_it() {
     let mut h = opened();
@@ -167,9 +200,73 @@ fn delete_pattern_removes_the_dialogs_pattern_and_moves_off_it() {
     let before = library(&h);
     assert!(before.contains(&pattern), "the dialog's pattern is a library pattern");
     gear_row(&mut h, "Delete Pattern…");
+    confirm(&mut h);
     let after = library(&h);
     assert!(!after.contains(&pattern), "the dialog's pattern left the library: {after:?}");
     assert!(before.iter().filter(|id| **id != pattern).all(|id| after.contains(id)), "the other patterns stay");
     let now = held(&h);
     assert!(after.contains(&now), "the dialog holds a library pattern: {now:?} in {after:?}");
+}
+
+/// A pattern deleted from the gear is still in the open picker; picking it again moves the dialog off it.
+#[test]
+fn a_deleted_pattern_picked_again_from_the_open_picker_is_left() {
+    let mut h = opened();
+    let pattern = held(&h);
+    gear_row(&mut h, "Delete Pattern…");
+    confirm(&mut h);
+    let ctx = h.ctx.clone();
+    let id = super::open_id(h.state()).expect("the dialog is open");
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "pattern", json!(pattern)).expect("the open picker still offers it");
+    h.run_steps(4);
+    assert!(library(&h).contains(&held(&h)), "the dialog holds a library pattern, not the deleted one: {:?}", held(&h));
+}
+
+/// With a single library pattern, a pattern added after the dialog opened is not one the dialog accepts: Delete leaves
+/// the dialog where it is and says no pattern is left, rather than moving to a pattern it refuses.
+#[test]
+fn deleting_the_only_offered_pattern_says_no_pattern_is_left() {
+    let mut h = opened();
+    // Reopen on a library of one pattern.
+    let ctx = h.ctx.clone();
+    let open = super::open_id(h.state()).expect("the dialog is open");
+    crate::dialogs::cancel(h.state_mut(), &ctx, open).expect("the dialog closes");
+    h.run_steps(4);
+    h.state_mut().session.presets_mut().pattern_groups.clear();
+    h.state_mut().session.patterns.items.truncate(1);
+    open_new(h.state_mut()).expect("the Pattern Fill dialog opens again");
+    h.run_steps(6);
+    let pattern = held(&h);
+    gear_row(&mut h, "New Pattern…");
+    assert_eq!(library(&h).len(), 2, "the new pattern is in the library");
+    gear_row(&mut h, "Delete Pattern…");
+    confirm(&mut h);
+    assert!(!library(&h).contains(&pattern), "the pattern left the library");
+    assert!(h.state().ui.status_error, "the status bar says nothing is left to fill with");
+    assert!(h.state().ui.status.contains("No pattern is left"), "{}", h.state().ui.status);
+}
+
+/// The view picked in the gear is kept apart from the Layer Style dialog's, which opens as it did.
+#[test]
+fn a_view_picked_in_the_gear_is_not_the_layer_style_pickers_view() {
+    let mut h = opened();
+    gear_row(&mut h, "Large List");
+    let kept = h.ctx.data(|data| data.get_temp::<PatternLook>(super::look_id()));
+    assert_eq!(kept, Some(PatternLook::LargeList), "the dialog remembers its own view");
+    assert_eq!(remembered_look(&h.ctx), PatternLook::SmallThumbnail, "the Layer Style dialog's view is unchanged");
+}
+
+/// Importing a pattern over the dialog's own id replaces its pixels: the canvas preview is built again.
+#[test]
+fn the_canvas_preview_follows_a_library_pattern_replaced_while_the_dialog_is_open() {
+    let mut h = opened();
+    let pattern = held(&h);
+    let app = h.state_mut();
+    let (_, preview_before) = display_doc(app, 0).expect("the canvas previews the new fill");
+    let key_before = canvas_key(app).expect("the canvas has a key");
+    let replaced = app.session.patterns.items.iter().find(|p| p.id == pattern).expect("in the library").clone();
+    app.session.patterns.upsert(replaced);
+    let (_, preview_after) = display_doc(app, 0).expect("the canvas previews the new fill");
+    assert_ne!(preview_before, preview_after, "the preview is built again");
+    assert_ne!(canvas_key(app), Some(key_before), "the canvas draws again");
 }
