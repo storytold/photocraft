@@ -230,7 +230,9 @@ fn smart_sharpen_matches_the_reference_convolution_for_colour_and_coverage() {
                 if format.alpha && pixel[channels - 1] <= 0.0 {
                     continue;
                 }
-                for (original, blurred) in pixel.iter_mut().zip(blurred) {
+                for (i, (original, blurred)) in pixel.iter_mut().zip(blurred).enumerate() {
+                    // Coverage above 1 is only rounding of the weights' sum.
+                    let blurred = if format.alpha && i == channels - 1 { blurred.min(1.0) } else { *blurred };
                     let delta = *original - blurred;
                     let keep = 1.0 - reduce_noise / 100.0 * (-(delta.abs() * 40.0)).exp();
                     *original += 5.0 * delta * keep;

@@ -129,7 +129,7 @@ fn render(src: &Image, out: Rect, alpha: bool, scale: i32, ctl: &Interrupt, comb
                 *original = combine(*original, low);
             }
             if alpha {
-                pixel[colors] = combine(pixel[colors], coverage).clamp(0.0, 1.0);
+                pixel[colors] = combine(pixel[colors], coverage.min(1.0)).clamp(0.0, 1.0);
             }
         }
     }

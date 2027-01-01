@@ -33,3 +33,19 @@ fn smart_sharpen_changes_soft_edges_but_unsharp_mask_preserves_coverage() {
         assert!(unsharp.iter().skip(3).step_by(4).eq(original.iter().skip(3).step_by(4)));
     }
 }
+
+/// Float layers keep what they get: rounding of the blurred coverage must not take an opaque pixel below 1.
+#[test]
+fn an_opaque_flat_float_layer_keeps_an_alpha_of_exactly_one() {
+    let area = Rect::new(0, 0, 160, 64);
+    let mut layer = Surface::new(PixelFormat::RGBA32F);
+    layer.fill_rect(area, &[0.4, 0.5, 0.6, 1.0]);
+    for radius in [0.3, 1.0, 2.5, 7.0, 16.0, 40.0] {
+        let params = FilterParams::SmartSharpen { amount: 500.0, radius, reduce_noise: 0.0 };
+        let exact = try_apply_in_with(&layer, &params, area, area, None, area, &Interrupt::NONE).unwrap();
+        let preview = try_apply_preview_in_with(&layer, &params, area, area, None, area, &Interrupt::NONE).unwrap();
+        for pixels in [exact.read_region(area), preview.read_region(area)] {
+            assert!(pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 1.0), "alpha at radius {radius}");
+        }
+    }
+}

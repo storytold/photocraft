@@ -113,3 +113,48 @@ fn the_edges_keep_their_colour_and_the_opacity_stays() {
         }
     }
 }
+
+/// A locked layer with a one pixel wide, mostly transparent column (x = 20) between opaque pixels of another grey.
+fn sharpen_session(selected: bool) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("picture", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surface.fill_rect(Rect::new(0, 0, 40, 8), &[0.45, 0.45, 0.45, 1.0]);
+        surface.fill_rect(Rect::new(20, 0, 21, 8), &[0.5, 0.5, 0.5, 0.2]);
+        if selected {
+            let mut half = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+            half.fill_rect(Rect::new(0, 0, 40, 8), &[128.0 / 255.0]);
+            doc.selection = Some(half);
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.setProps", json!({"locks": {"transparency": true}})).unwrap();
+    s
+}
+
+fn sharpen_column(s: &Session) -> [i32; 4] {
+    let st = s.active().unwrap();
+    let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    surface.rgba(20, 4).map(|v| (v * 255.0).round() as i32)
+}
+
+/// #32082: Smart Sharpen changes the opacity of an edge. Locked, the opacity stays and a soft selection still mixes the
+/// colour change by its coverage.
+#[test]
+fn a_soft_selection_mixes_the_colour_change_by_its_coverage_and_the_opacity_stays() {
+    let params = json!({"amount": 150, "radius": 1, "reduceNoise": 10});
+    let mut whole = sharpen_session(false);
+    let start = sharpen_column(&whole);
+    whole.execute("filter.sharpen.smartSharpen", params.clone()).unwrap();
+    let full = sharpen_column(&whole);
+    let mut half = sharpen_session(true);
+    half.execute("filter.sharpen.smartSharpen", params).unwrap();
+    let mixed = sharpen_column(&half);
+    assert!(full[0] > start[0] + 8, "the colour is sharpened: {start:?} to {full:?}");
+    assert_eq!((full[3], mixed[3]), (start[3], start[3]), "the opacity stays");
+    let middle = (start[0] + full[0]) as f32 / 2.0;
+    assert!((mixed[0] as f32 - middle).abs() <= 2.0, "{mixed:?} is halfway from {start:?} to {full:?}");
+}

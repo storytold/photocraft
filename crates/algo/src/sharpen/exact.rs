@@ -193,7 +193,9 @@ impl Pass<'_> {
         Some(())
     }
 
-    /// Divide by the blurred coverage before sharpening the coverage itself.
+    /// Divides the colours by the blurred coverage, then sharpens them. The coverage is sharpened too only when `sharpen_alpha`
+    /// is set (Smart Sharpen), and is copied from the source otherwise (Unsharp Mask). The blurred coverage is capped at 1,
+    /// as a sum above it is only rounding and would leave a fully opaque pixel just under 1.
     fn sharpen_row(&self, blurred_row: &mut [f32], originals: &[f32], combine: impl Fn(f32, f32) -> f32) -> Option<()> {
         let (n, alpha) = (self.n, self.ctx.alpha);
         let cc = n - usize::from(alpha);
@@ -210,7 +212,7 @@ impl Pass<'_> {
             }
             if alpha {
                 let opacity = *original.last()?;
-                *blurred.last_mut()? = if self.sharpen_alpha { combine(opacity, a).clamp(0.0, 1.0) } else { opacity };
+                *blurred.last_mut()? = if self.sharpen_alpha { combine(opacity, a.min(1.0)).clamp(0.0, 1.0) } else { opacity };
             }
         }
         Some(())

@@ -1153,9 +1153,10 @@ fn keep_alpha_through(old: &Surface, new: &mut Surface, selection: Option<&Surfa
 }
 
 /// Whether the old opacity has to be back before a soft selection mixes the colours. Maximum makes an edge transparent, and
-/// a colour counts as much as its opacity in the mix, so the locked edge would keep its old colour (#30771).
+/// a colour counts as much as its opacity in the mix, so the locked edge would keep its old colour (#30771). Smart Sharpen
+/// changes the opacity of an edge too (#32082).
 fn opacity_apart(filter: &FilterParams, surface: &Surface) -> bool {
-    matches!(filter, FilterParams::Minimum { .. } | FilterParams::Maximum { .. }) && surface.format().alpha
+    matches!(filter, FilterParams::Minimum { .. } | FilterParams::Maximum { .. } | FilterParams::SmartSharpen { .. }) && surface.format().alpha
 }
 
 macro_rules! filter_cmd {
