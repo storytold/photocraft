@@ -190,13 +190,31 @@ pub fn order_forced(pal: &mut [Rgb8], indices: &mut [u8], kind: PaletteKind, for
     }
 }
 
+/// A pixel count of the palette build. The histogram counts in `u32`, which holds the pixels of any picture; only the
+/// weighted path of a selection counts in `u64`, so that 256 times a colour's pixels never wraps.
+trait Count: Copy + Send + Sync {
+    fn get(self) -> u64;
+}
+
+impl Count for u32 {
+    fn get(self) -> u64 {
+        u64::from(self)
+    }
+}
+
+impl Count for u64 {
+    fn get(self) -> u64 {
+        self
+    }
+}
+
 /// Unique 8-bit colours with counts (opaque pixels only), sorted by colour.
-fn histogram(px: &[[f32; 4]]) -> Vec<(Rgb8, u64)> {
+fn histogram(px: &[[f32; 4]]) -> Vec<(Rgb8, u32)> {
     histogram_of(px, |_| true)
 }
 
 /// [`histogram`] of the pixels whose index `counts` takes.
-fn histogram_of(px: &[[f32; 4]], counts: impl Fn(usize) -> bool + Sync) -> Vec<(Rgb8, u64)> {
+fn histogram_of(px: &[[f32; 4]], counts: impl Fn(usize) -> bool + Sync) -> Vec<(Rgb8, u32)> {
     // Pack each opaque pixel into one u32 (r, g, b from the top, so the numeric order is the
     // `[u8; 3]` order), sort the plain integers and count the runs. This replaces a SipHash
     // `HashMap` insert per pixel: counts are integers, so any order of work gives the same
@@ -219,7 +237,7 @@ fn histogram_of(px: &[[f32; 4]], counts: impl Fn(usize) -> bool + Sync) -> Vec<(
         keys.sort_unstable();
         keys
     };
-    let mut out: Vec<(Rgb8, u64)> = Vec::new();
+    let mut out: Vec<(Rgb8, u32)> = Vec::new();
     for k in keys {
         let c = [(k >> 16) as u8, (k >> 8) as u8, k as u8];
         match out.last_mut() {
@@ -232,7 +250,7 @@ fn histogram_of(px: &[[f32; 4]], counts: impl Fn(usize) -> bool + Sync) -> Vec<(
 
 /// Widest axis of `b` and its split score (weighted extent), or `None` for a box that cannot
 /// be split. Every score is bit for bit what the old per-iteration scan gave.
-fn split_score(b: &[([f32; 3], u64)]) -> Option<(usize, f32)> {
+fn split_score<C: Count>(b: &[([f32; 3], C)]) -> Option<(usize, f32)> {
     if b.len() <= 1 {
         return None;
     }
@@ -245,7 +263,7 @@ fn split_score(b: &[([f32; 3], u64)]) -> Option<(usize, f32)> {
             best = (a, hi - lo);
         }
     }
-    let w: f32 = b.iter().map(|p| p.1 as f32).sum();
+    let w: f32 = b.iter().map(|p| p.1.get() as f32).sum();
     Some((best.0, best.1 * w.sqrt()))
 }
 
@@ -259,7 +277,7 @@ fn total_order_key(v: f32) -> u32 {
 /// Stable LSD radix sort of `b` along `axis`, in the order of `f32::total_cmp`. Stable like
 /// `sort_by`, so ties keep their original order and the result is element for element the same;
 /// it is several times faster than a comparison sort on millions of points.
-fn radix_sort_along(b: &mut Vec<([f32; 3], u64)>, axis: usize) {
+fn radix_sort_along<C: Count>(b: &mut Vec<([f32; 3], C)>, axis: usize) {
     let n = b.len();
     let Some(&fill) = b.first() else { return };
     if n < 2 {
@@ -299,7 +317,7 @@ fn radix_sort_along(b: &mut Vec<([f32; 3], u64)>, axis: usize) {
 
 /// Stable sort of `b` along `axis`. Boxes this small are quicker with `sort_by` than with the
 /// radix sort's fixed counting cost.
-fn sort_along(b: &mut Vec<([f32; 3], u64)>, axis: usize) {
+fn sort_along<C: Count>(b: &mut Vec<([f32; 3], C)>, axis: usize) {
     if b.len() >= 256 {
         radix_sort_along(b, axis);
     } else {
@@ -308,11 +326,11 @@ fn sort_along(b: &mut Vec<([f32; 3], u64)>, axis: usize) {
 }
 
 /// Median cut over `pts` (feature vectors + weights) into at most `n` boxes; returns box means.
-fn median_cut(pts: &[([f32; 3], u64)], n: usize) -> Vec<[f32; 3]> {
+fn median_cut<C: Count>(pts: &[([f32; 3], C)], n: usize) -> Vec<[f32; 3]> {
     if pts.is_empty() || n == 0 {
         return Vec::new();
     }
-    let mut boxes: Vec<Vec<([f32; 3], u64)>> = vec![pts.to_vec()];
+    let mut boxes: Vec<Vec<([f32; 3], C)>> = vec![pts.to_vec()];
     // Each box's (axis, score), kept in lockstep with `boxes` (same swap_remove and pushes).
     // Only the two boxes made by a split change, so only those are scanned again; rescanning
     // every box on every iteration was most of the time here.
@@ -330,11 +348,11 @@ fn median_cut(pts: &[([f32; 3], u64)], n: usize) -> Vec<[f32; 3]> {
         let mut b = boxes.swap_remove(bi);
         scores.swap_remove(bi);
         sort_along(&mut b, axis);
-        let total: u64 = b.iter().map(|p| p.1).sum();
+        let total: u64 = b.iter().map(|p| p.1.get()).sum();
         let mut acc = 0u64;
         let mut cut = 1;
         for (i, p) in b.iter().enumerate() {
-            acc += p.1;
+            acc += p.1.get();
             if acc * 2 >= total {
                 cut = (i + 1).clamp(1, b.len() - 1);
                 break;
@@ -349,14 +367,14 @@ fn median_cut(pts: &[([f32; 3], u64)], n: usize) -> Vec<[f32; 3]> {
     boxes
         .iter()
         .map(|b| {
-            let w: f64 = b.iter().map(|p| p.1 as f64).sum();
-            std::array::from_fn(|a| (b.iter().map(|p| f64::from(p.0[a]) * p.1 as f64).sum::<f64>() / w) as f32)
+            let w: f64 = b.iter().map(|p| p.1.get() as f64).sum();
+            std::array::from_fn(|a| (b.iter().map(|p| f64::from(p.0[a]) * p.1.get() as f64).sum::<f64>() / w) as f32)
         })
         .collect()
 }
 
 /// Lloyd refinement of `centers` over weighted points.
-fn kmeans(pts: &[([f32; 3], u64)], centers: &mut [[f32; 3]], iters: usize) {
+fn kmeans<C: Count>(pts: &[([f32; 3], C)], centers: &mut [[f32; 3]], iters: usize) {
     if centers.is_empty() {
         // No room left (the forced colours fill the palette): nothing to refine.
         return;
@@ -378,9 +396,9 @@ fn kmeans(pts: &[([f32; 3], u64)], centers: &mut [[f32; 3]], iters: usize) {
         for ((p, w), &i) in pts.iter().zip(&nearest) {
             let i = i as usize;
             for a in 0..3 {
-                sum[i][a] += f64::from(p[a]) * *w as f64;
+                sum[i][a] += f64::from(p[a]) * (*w).get() as f64;
             }
-            cnt[i] += *w as f64;
+            cnt[i] += (*w).get() as f64;
         }
         for (i, c) in centers.iter_mut().enumerate() {
             if cnt[i] > 0.0 {
@@ -397,8 +415,8 @@ fn lab_to_rgb8(lab: [f32; 3]) -> Rgb8 {
 /// Histogram colours as CIE Lab points with their counts. Each point depends only on its own
 /// colour and `collect` keeps the order, so the parallel map gives the same list; the log/pow
 /// in `srgb_to_lab` made this a visible serial cost with millions of unique colours.
-fn lab_points(hist: &[(Rgb8, u64)]) -> Vec<([f32; 3], u64)> {
-    let lab = |(c, n): &(Rgb8, u64)| (srgb_to_lab(c.map(|v| f32::from(v) / 255.0)), *n);
+fn lab_points<C: Count>(hist: &[(Rgb8, C)]) -> Vec<([f32; 3], C)> {
+    let lab = |(c, n): &(Rgb8, C)| (srgb_to_lab(c.map(|v| f32::from(v) / 255.0)), *n);
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
@@ -412,6 +430,11 @@ fn lab_points(hist: &[(Rgb8, u64)]) -> Vec<([f32; 3], u64)> {
 /// from a selection of a sixteenth of it; this gives as many there.
 const SELECTED_WEIGHT: u64 = 256;
 
+/// `hist` with every colour counted 64-bit, so the weight of [`favour`] holds for any picture.
+fn widen(hist: Vec<(Rgb8, u32)>) -> Vec<(Rgb8, u64)> {
+    hist.into_iter().map(|(color, count)| (color, u64::from(count))).collect()
+}
+
 /// Counts the pixels of `px` that `selected` marks, which are in `hist` already, as often as [`SELECTED_WEIGHT`] says. The
 /// counts are 64-bit, so the weight holds for any picture: a colour has fewer pixels than 2^32 and 256 times that fits.
 fn favour(hist: &mut [(Rgb8, u64)], px: &[[f32; 4]], selected: &[bool]) {
@@ -420,9 +443,25 @@ fn favour(hist: &mut [(Rgb8, u64)], px: &[[f32; 4]], selected: &[bool]) {
         if let Ok(at) = hist.binary_search_by_key(color, |(color, _)| *color)
             && let Some((_, total)) = hist.get_mut(at)
         {
-            *total += count * (SELECTED_WEIGHT - 1);
+            *total += u64::from(*count) * (SELECTED_WEIGHT - 1);
         }
     }
+}
+
+/// The colours of an Adaptive palette of `room` entries out of the more colours `hist` holds.
+fn adaptive_colors<C: Count>(hist: &[(Rgb8, C)], room: usize) -> Vec<Rgb8> {
+    let pts: Vec<([f32; 3], C)> = hist.iter().map(|(c, n)| (c.map(f32::from), *n)).collect();
+    let mut centers = median_cut(&pts, room);
+    kmeans(&pts, &mut centers, 2);
+    centers.iter().map(|c| c.map(|v| v.round().clamp(0.0, 255.0) as u8)).collect()
+}
+
+/// The colours of a Perceptual palette of `room` entries out of the more colours `hist` holds.
+fn perceptual_colors<C: Count>(hist: &[(Rgb8, C)], room: usize) -> Vec<Rgb8> {
+    let pts = lab_points(hist);
+    let mut centers = median_cut(&pts, room);
+    kmeans(&pts, &mut centers, 4);
+    centers.iter().map(|c| lab_to_rgb8(*c)).collect()
 }
 
 /// Builds the palette for `px`. `colors` is the requested count (2..=256) for the computed
@@ -445,10 +484,16 @@ pub fn build_palette_favouring(px: &[[f32; 4]], selected: &[bool], kind: Palette
     } else {
         Vec::new()
     };
-    // Weights matter only where colours have to be left out.
-    if kind != PaletteKind::Exact && !selected.is_empty() && hist.len() > room {
-        favour(&mut hist, px, selected);
-    }
+    // Weights matter only where colours have to be left out. Only then do the counts widen to 64 bits: without a
+    // selection they stay 32-bit, as the colour list of a picture with millions of colours is big.
+    let unique = hist.len();
+    let weighted = if kind != PaletteKind::Exact && !selected.is_empty() && unique > room {
+        let mut wide = widen(std::mem::take(&mut hist));
+        favour(&mut wide, px, selected);
+        Some(wide)
+    } else {
+        None
+    };
     let computed: Vec<Rgb8> = match kind {
         PaletteKind::Exact => {
             if hist.len() > 256 {
@@ -476,23 +521,22 @@ pub fn build_palette_favouring(px: &[[f32; 4]], selected: &[bool], kind: Palette
         // Not measured, so the forced colours stay first and count: clear pixels.
         PaletteKind::Uniform => uniform_palette(room.max(8)),
         PaletteKind::Adaptive => {
-            if hist.len() <= room {
+            if unique <= room {
                 hist.iter().map(|h| h.0).collect()
+            } else if let Some(wide) = &weighted {
+                adaptive_colors(wide, room)
             } else {
-                let pts: Vec<([f32; 3], u64)> = hist.iter().map(|(c, n)| (c.map(f32::from), *n)).collect();
-                let mut centers = median_cut(&pts, room);
-                kmeans(&pts, &mut centers, 2);
-                centers.iter().map(|c| c.map(|v| v.round().clamp(0.0, 255.0) as u8)).collect()
+                adaptive_colors(&hist, room)
             }
         }
         PaletteKind::Perceptual | PaletteKind::Selective => {
-            if hist.len() <= room {
+            if unique <= room {
                 hist.iter().map(|h| h.0).collect()
             } else {
-                let pts = lab_points(&hist);
-                let mut centers = median_cut(&pts, room);
-                kmeans(&pts, &mut centers, 4);
-                let mut v: Vec<Rgb8> = centers.iter().map(|c| lab_to_rgb8(*c)).collect();
+                let mut v = match &weighted {
+                    Some(wide) => perceptual_colors(wide, room),
+                    None => perceptual_colors(&hist, room),
+                };
                 if kind == PaletteKind::Selective {
                     // Favour web-safe colours: snap entries within ~10 levels of one.
                     for c in &mut v {
