@@ -5,8 +5,9 @@
 //! keeps its overhang, a character without ink (a space) keeps its width, and tracking, kerning, proportional CJK
 //! widths and horizontal scale apply to what is left. Roman text turned along a column tightens as in a row. Heavier ink
 //! leaves less blank: faux bold takes half of what it widens the character by from the two sides together, and twice
-//! that from a character standing upright in a column, which it does not widen. A weight the renderer makes up is drawn
-//! as faux bold is and counts the same.
+//! that from a character standing upright in a column, which it does not widen. Slanted ink is measured as it is drawn,
+//! so faux italic leaves less blank after most characters. A weight or slant the renderer makes up is drawn as faux bold
+//! or faux italic is and counts the same.
 //!
 //! The first shaping of a paragraph is measured. A different letter spacing would start a new shaping run and lose the
 //! font's kerning, ligatures and joining there, so each word is shaped again with one spacing that makes it as wide as
@@ -24,9 +25,10 @@ use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 
 use super::shaping::{Para, upright_roman};
-use super::style::{FAUX_BOLD_EM, faux_bold_spacing_em, letter_spacing, synthetic_bold};
+use super::style::{FAUX_BOLD_EM, effective_horizontal_scale, faux_bold_spacing_em, letter_spacing, synthetic_bold};
 use super::vertical::VMetrics;
-use super::{RunBrush, VClass};
+use super::{CharStyle, RunBrush, VClass};
+use crate::render::FAUX_ITALIC_DEG;
 
 /// A character of a shaping run with tsume, as it is placed (shaped px, before horizontal scale). One whose own style
 /// has none is here too, with nothing cut: shaped apart from its neighbours, it would lose its kerning with them.
@@ -45,6 +47,9 @@ pub(super) struct Tightened {
     starts_word: bool,
 }
 
+/// The bounds of a glyph's ink, as `optical::ink_bounds` has them; `None` without ink.
+type Ink = Option<[f32; 4]>;
+
 /// The face of a shaping run, read for its glyphs' side bearings.
 struct Bearings<'a> {
     font: skrifa::FontRef<'a>,
@@ -54,8 +59,8 @@ struct Bearings<'a> {
     scale: f32,
     /// Vertical type.
     column: Option<VMetrics<'a>>,
-    /// The ink of the glyphs met so far (px).
-    ink: RefCell<HashMap<u32, Option<[f32; 4]>>>,
+    /// The ink of the glyphs met so far (px), by glyph and the bits of its slant.
+    ink: RefCell<HashMap<(u32, u32), Ink>>,
 }
 
 impl<'a> Bearings<'a> {
@@ -74,10 +79,10 @@ impl<'a> Bearings<'a> {
     }
 
     /// The blank before and after the ink of glyph `id` along the line. `upright` is the cell of a glyph standing
-    /// upright in a column.
-    fn of_glyph(&self, id: u32, upright: Option<f32>) -> Option<(f32, f32)> {
-        let read = || crate::optical::ink_bounds(&self.font, &self.coords, id).map(|ink| ink.map(|v| v * self.scale));
-        let ink = (*self.ink.borrow_mut().entry(id).or_insert_with(read))?;
+    /// upright in a column. `slant` is how far the ink leans along the line per unit of height.
+    fn of_glyph(&self, id: u32, upright: Option<f32>, slant: f32) -> Option<(f32, f32)> {
+        let read = || crate::optical::ink_bounds(&self.font, &self.coords, id, slant).map(|ink| ink.map(|v| v * self.scale));
+        let ink = (*self.ink.borrow_mut().entry((id, slant.to_bits())).or_insert_with(read))?;
         Some(match (&self.column, upright) {
             (Some(column), Some(cell)) => {
                 let origin = column.origin(id);
@@ -89,12 +94,12 @@ impl<'a> Bearings<'a> {
 
     /// The blank before and after the ink of `cluster`, whose text is `text`: that of its first and its last glyph with
     /// a width (a mark on a letter has none). A side the ink reaches past has no blank. `roman_cell` is the cell of a
-    /// roman character standing upright in a column.
-    fn of(&self, cluster: &Cluster<'_, RunBrush>, text: &str, roman_cell: f32) -> (f32, f32) {
+    /// roman character standing upright in a column, and `slant` as in [`Self::of_glyph`].
+    fn of(&self, cluster: &Cluster<'_, RunBrush>, text: &str, roman_cell: f32, slant: f32) -> (f32, f32) {
         let ids: Vec<u32> = cluster.glyphs().map(|g| g.id).filter(|&id| self.width(id) > 0.0).collect();
         let (Some(&first), Some(&last)) = (ids.first(), ids.last()) else { return (0.0, 0.0) };
         let roman = text.chars().next().is_some_and(upright_roman);
-        let side = |id: u32| self.of_glyph(id, self.stands_upright(cluster, id, text).then(|| if roman { roman_cell } else { self.width(id) }));
+        let side = |id: u32| self.of_glyph(id, self.stands_upright(cluster, id, text).then(|| if roman { roman_cell } else { self.width(id) }), slant);
         let blank = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
         (side(first).map_or(0.0, |s| blank(s.0)), side(last).map_or(0.0, |s| blank(s.1)))
     }
@@ -117,6 +122,14 @@ fn each_run(layout: &Layout<RunBrush>, mut f: impl FnMut(&Run<'_, RunBrush>)) {
             }
         }
     }
+}
+
+/// How far the glyphs of `st` lean per unit of height (shaped px, before horizontal scale), as the renderer slants them.
+/// `made_up` is the slant (degrees) it gives a face that has none of its own.
+fn slant(st: &CharStyle, made_up: f32) -> f32 {
+    let degrees = if st.faux_italic { FAUX_ITALIC_DEG } else { 0.0 } + made_up;
+    let (across, up) = (effective_horizontal_scale(st), if st.vertical_scale > 0.0 { st.vertical_scale } else { 1.0 });
+    if across > 0.0 { degrees.to_radians().tan() * up / across } else { 0.0 }
 }
 
 /// `tsume` as layout takes it: 0 to 1, and 0 for a value that is no number.
@@ -213,7 +226,7 @@ impl Para<'_> {
             }
             let Some(st) = style(first) else { continue };
             let em = st.size_pt * env.k;
-            let (before, after) = if share(st.tsume) > 0.0 { face.of(first, text, em) } else { (0.0, 0.0) };
+            let (before, after) = if share(st.tsume) > 0.0 { face.of(first, text, em, slant(st, run.synthesis().skew().unwrap_or(0.0))) } else { (0.0, 0.0) };
             let made_up = synthetic_bold(run.synthesis().embolden(), st.weight, run.font_attrs().weight.value());
             let widened = if made_up && !st.faux_bold { FAUX_BOLD_EM * run.font_size() } else { faux_bold_spacing_em(st) * em };
             let upright = first.glyphs().next().is_some_and(|g| face.stands_upright(first, g.id, text));
