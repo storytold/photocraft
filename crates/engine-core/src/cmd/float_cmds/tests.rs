@@ -891,24 +891,24 @@ fn a_cut_is_charged_for_the_destination_tiles_a_drag_can_touch() {
     // Eight two-pixel strips 256 pixels apart, each 490 tile rows tall: 3920 source tiles that a shift by 128 pixels
     // spreads over 4410 destination tiles.
     let area = Rect::new(127, 0, 127 + 256 * 7 + 2, 490 * 256);
-    let float = cut_memory_bytes(area, 3920, &rgba16, &gray8, false, CutUse::Float);
+    let float = cut_memory_bytes(area, 3920, &rgba16, &gray8, false, CutUse::Float { shared: 0 });
     assert!(float > MAX_DENSE_BYTES, "{float} bytes of a drag fit");
     // The same cut counted the old way (four surfaces of the source tiles) was admitted.
     let source_only = photocraft_raster::stored_tiles_bytes(3920 * 4, &rgba16) + photocraft_raster::stored_tiles_bytes(3920, &gray8);
     assert!(source_only <= MAX_DENSE_BYTES);
     // A copy leaves the layer's tiles alone.
-    assert!(cut_memory_bytes(area, 3920, &rgba16, &gray8, true, CutUse::Float) < float);
+    assert!(cut_memory_bytes(area, 3920, &rgba16, &gray8, true, CutUse::Float { shared: 0 }) < float);
     // A sparse pair of tiles does not pay for the rectangle between them.
-    let two = cut_memory_bytes(Rect::new(10, 10, 16381, 16381), 2, &rgba16, &gray8, true, CutUse::Float);
+    let two = cut_memory_bytes(Rect::new(10, 10, 16381, 16381), 2, &rgba16, &gray8, true, CutUse::Float { shared: 0 });
     assert!(two < MAX_DENSE_BYTES / 100, "{two}");
     // Just over the limit is refused, the limit itself is admitted.
     let tile = photocraft_raster::stored_tiles_bytes(1, &rgba16);
     let tiles = MAX_DENSE_BYTES / tile;
     let one_tile = Rect::new(0, 0, 1, 1);
-    assert!(check_cut_memory(one_tile, tiles, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 }).is_err());
+    assert!(refuse_over_limit(one_tile, cut_memory_bytes(one_tile, tiles, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 })).is_err());
     let fit = (MAX_DENSE_BYTES / (tile + photocraft_raster::stored_tiles_bytes(1, &gray8))).min(tiles);
-    assert!(check_cut_memory(one_tile, fit, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 }).is_ok());
-    assert!(check_cut_memory(one_tile, fit + 1, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 }).is_err());
+    assert!(refuse_over_limit(one_tile, cut_memory_bytes(one_tile, fit, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 })).is_ok());
+    assert!(refuse_over_limit(one_tile, cut_memory_bytes(one_tile, fit + 1, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 })).is_err());
 }
 
 #[test]
@@ -919,7 +919,7 @@ fn a_transfer_is_not_charged_for_a_drag_preview() {
     // 23040 px a side: 90 × 90 tiles, fully selected.
     let area = Rect::new(0, 0, 23040, 23040);
     let tiles = area.tile_count();
-    assert!(cut_memory_bytes(area, tiles, &rgba8, &gray8, false, CutUse::Float) > MAX_DENSE_BYTES);
+    assert!(cut_memory_bytes(area, tiles, &rgba8, &gray8, false, CutUse::Float { shared: 0 }) > MAX_DENSE_BYTES);
     assert!(cut_memory_bytes(area, tiles, &rgba8, &gray8, true, CutUse::Transfer { shared: 0 }) <= MAX_DENSE_BYTES);
     // A transfer is still refused when its own buffers don't fit.
     let huge = Rect::new(0, 0, 49152, 49152);
@@ -1025,4 +1025,93 @@ fn a_destination_tile_that_cannot_be_allocated_fails_the_drop_and_leaves_the_pie
     assert!(*st.doc.layer(id).unwrap().surface().unwrap() == before);
     s.execute("select.drop", json!({})).unwrap();
     assert!(floating(s.active().unwrap()).is_none());
+}
+
+#[test]
+fn two_distant_painted_pixels_under_a_tileless_half_selection_move_without_scanning_between_them() {
+    // The rectangle between the pixels is some 1.3 million tiles, and half coverage leaves no whole tile to skip: lifting
+    // the coverage over it would take minutes, so the test passes by finishing.
+    let green = [0.0, 1.0, 0.0, 1.0];
+    let (mut s, id, _) = red_default_session(300_000, 8, |sel| *sel = Surface::with_default(sel.format(), &[0.5]));
+    s.edit("paint", |doc, _| {
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        *surface = Surface::new(surface.format());
+        surface.write_pixel(10, 10, &green);
+        surface.write_pixel(299_990, 299_990, &green);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    s.execute("select.drop", json!({})).unwrap();
+    let surface = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+    for (x, y) in [(10, 10), (299_990, 299_990)] {
+        let left = surface.rgba(x, y)[3];
+        assert!(left > 0.0 && left < 1.0, "half of ({x}, {y}) stays: {left}");
+        let moved = surface.rgba(x + 3, y)[3];
+        assert!(moved > 0.0 && moved < 1.0, "half of ({x}, {y}) moved: {moved}");
+    }
+}
+
+#[test]
+fn an_oversized_mask_cut_under_a_half_selection_is_refused_before_cutting() {
+    let (mut s, id) = session();
+    s.edit("large mask", |doc, _| {
+        doc.size = photocraft_geom::Size::new(57344, 57344);
+        doc.layer_mut(id).unwrap().mask = Some(photocraft_doc::LayerMask::reveal_all());
+        doc.selection = Some(Surface::with_default(doc.selection.as_ref().unwrap().format(), &[0.5]));
+        Ok(())
+    })
+    .unwrap();
+    s.tools.background = [0.0, 0.0, 0.0, 1.0];
+    let before = s.active().unwrap().doc.clone();
+    let (steps, revision) = (s.active().unwrap().history.past_len(), s.active().unwrap().revision);
+    for copy in [false, true] {
+        let err = s.execute("select.float", json!({"dx": 1, "copy": copy, "target": "mask"})).unwrap_err();
+        assert!(err.to_string().contains("working memory"), "copy {copy}: {err}");
+        let st = s.active().unwrap();
+        assert!(floating(st).is_none(), "copy {copy}");
+        assert_eq!((st.history.past_len(), st.revision), (steps, revision), "copy {copy}");
+        assert!(st.doc.layer(id).unwrap().mask == before.layer(id).unwrap().mask, "copy {copy}");
+        assert!(st.doc.selection == before.selection, "copy {copy}");
+    }
+}
+
+#[test]
+fn a_mask_cut_under_a_whole_selection_is_charged_for_the_tiles_that_differ() {
+    use crate::allocation::MAX_DENSE_BYTES;
+    // A selection that is whole by default: the background colour that fills the hole is one shared tile, so only the
+    // piece and the drag's buffers count. Under half coverage every tile of the remainder is its own.
+    let gray8 = PixelFormat::GRAY8;
+    let gray_alpha = PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, true);
+    let area = Rect::new(0, 0, 57344, 57344);
+    let tiles = area.tile_count();
+    let moved = 225 * 225;
+    let with = |remainder| cut_storage_bytes(area, tiles, remainder, &gray_alpha, &gray8, None, CutUse::Float { shared: 0 });
+    assert!(with(tiles) > MAX_DENSE_BYTES);
+    assert_eq!(with(0) + photocraft_raster::stored_tiles_bytes(tiles, &gray8), with(tiles));
+    assert_eq!(with(0), photocraft_raster::stored_tiles_bytes(tiles + moved, &gray_alpha) + photocraft_raster::stored_tiles_bytes(moved, &gray8));
+}
+
+#[test]
+fn a_fully_stored_fully_selected_layer_floats_a_duplicate_that_shares_its_tiles() {
+    use crate::allocation::MAX_DENSE_BYTES;
+    let rgba32 = PixelFormat::new(ColorMode::Rgb, photocraft_color::SampleType::F32, true);
+    let gray8 = PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, false);
+    // 54 × 54 tiles of 1 MiB: charging the piece as a copy too is over the limit, sharing it is not.
+    let size = 13824;
+    let area = Rect::new(0, 0, size, size);
+    let tiles = area.tile_count();
+    assert!(cut_memory_bytes(area, tiles, &rgba32, &gray8, true, CutUse::Float { shared: 0 }) > MAX_DENSE_BYTES);
+    assert!(cut_memory_bytes(area, tiles, &rgba32, &gray8, true, CutUse::Float { shared: tiles }) <= MAX_DENSE_BYTES);
+    let (mut s, id, _) = red_default_session(size as u32, 32, |sel| sel.fill_rect(area, &[1.0]));
+    s.edit("fill", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(area, &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let doc = &s.active().unwrap().doc;
+    let copy = CutParts::new(doc, id, true, [1.0; 4], false).unwrap();
+    assert_eq!(copy.selected_pixels().tile_count() as u64, tiles);
+    // A cut edits those tiles, and is still charged for each.
+    assert!(CutParts::new(doc, id, false, [1.0; 4], false).unwrap_err().to_string().contains("working memory"));
 }

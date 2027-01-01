@@ -66,7 +66,7 @@ impl CutParts {
     /// selection or pixels. With `mask` the layer's mask is split instead of its pixels; the hole it
     /// leaves takes the background colour (as on the Background layer).
     pub fn new(doc: &Document, layer: LayerId, copy: bool, background: [f32; 4], mask: bool) -> Result<Self> {
-        Self::cut(doc, layer, copy, background, mask, CutUse::Float)
+        Self::cut(doc, layer, copy, background, mask, CutUse::Float { shared: 0 })
     }
 
     /// The selected pixels of `layer` as a copy for another document ([`CutParts::selected_pixels`]): nothing is moved
@@ -113,16 +113,35 @@ impl CutParts {
         // A visible default continues past the canvas: pixels the selection holds there are the layer's too, even
         // where they equal the default and so are no stored content (a piece dropped beyond the canvas, then moved back).
         let b = if visible_default { selected } else { selected.intersect(&layer_extent) };
-        if visible_default && !b.is_empty() {
+        // A layer's visible default, and a mask under a selection that covers pixels by default, make the cut take in the
+        // whole area, which stores a tile for each of its coordinates: its buffers are checked before anything is cut.
+        if (visible_default || (mask && !sel_clear)) && !b.is_empty() {
             let src_tiles = if sel_clear { sel.tiles().filter(|(c, _)| !c.rect().intersect(&b).is_empty()).count() as u64 } else { b.tile_count() };
-            let use_ = match use_ {
-                // Counting the shared tiles reads the selection, so it is left to a cut that would be refused without it.
-                CutUse::Transfer { .. } if cut_memory_bytes(b, src_tiles, &with_alpha, &sel.format(), copy, use_) > crate::allocation::MAX_DENSE_BYTES => {
-                    CutUse::Transfer { shared: shared_tile_count(&base, sel, b)? }
+            let sel_format = sel.format();
+            let bytes = |use_: CutUse| {
+                if !mask {
+                    return cut_memory_bytes(b, src_tiles, &with_alpha, &sel_format, copy, use_);
                 }
-                other => other,
+                // A mask has no outline and keeps its own format. The background colour that takes the cut's place is one
+                // solid tile where the selection is whole by default (and not 32-bit): only its stored tiles differ.
+                let solid_rest = !selection_default_clear(sel)
+                    && sel.default_pixel().first().is_some_and(|v| *v >= 1.0)
+                    && sel_format.sample != photocraft_color::SampleType::F32;
+                let remainder_tiles = match () {
+                    () if copy => 0,
+                    () if solid_rest => sel.tiles().filter(|(c, _)| !c.rect().intersect(&b).is_empty()).count() as u64,
+                    () => src_tiles,
+                };
+                cut_storage_bytes(b, src_tiles, remainder_tiles, &with_alpha, &base.format(), None, use_)
             };
-            check_cut_memory(b, src_tiles, &with_alpha, &sel.format(), copy, use_)?;
+            let mut use_ = use_;
+            // Counting the shared tiles reads the selection, so it is left to a cut that would be refused without it. A
+            // copy leaves the layer's tiles as they are, so the fully selected ones are the piece's too; a cut edits
+            // them, and stays charged for each. A mask piece is converted, so it shares none.
+            if !mask && copy && bytes(use_) > crate::allocation::MAX_DENSE_BYTES {
+                use_ = use_.sharing(shared_tile_count(&base, sel, b)?);
+            }
+            refuse_over_limit(b, bytes(use_))?;
         }
         if !b.is_empty() {
             piece = cut_piece(&base, sel, b, with_alpha)?;
@@ -192,14 +211,25 @@ impl CutParts {
     }
 }
 
-/// What a cut is for: it decides which buffers [`check_cut_memory`] charges.
+/// What a cut is for: it decides which buffers [`cut_storage_bytes`] charges.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CutUse {
-    /// A floating piece: cut-out layer, outline, and the shifted and composited pixels of every drag preview.
-    Float,
+    /// A floating piece: cut-out layer, outline, and the shifted and composited pixels of every drag preview. `shared`
+    /// of the piece's tiles are the layer's own, fully selected tiles, which the piece shares instead of copying.
+    Float { shared: u64 },
     /// Only the selected pixels, copied into another document. `shared` of the tiles are the layer's own, fully
     /// selected tiles, which the piece shares instead of copying.
     Transfer { shared: u64 },
+}
+
+impl CutUse {
+    /// The same use, with `shared` of the piece's tiles shared with the layer.
+    fn sharing(self, shared: u64) -> Self {
+        match self {
+            Self::Float { .. } => Self::Float { shared },
+            Self::Transfer { .. } => Self::Transfer { shared },
+        }
+    }
 }
 
 /// Whether the selection's default leaves pixels it does not hold unselected.
@@ -207,9 +237,8 @@ pub(crate) fn selection_default_clear(sel: &Surface) -> bool {
     sel.default_pixel().first().is_none_or(|v| *v <= 0.0)
 }
 
-/// Bytes of tile storage a cut over `src_tiles` tiles of an `area` can hold at once. A drag moves tiles by any offset,
-/// so each lands on up to four tiles (both axes cross a tile edge), and the moved piece cannot touch more tiles than
-/// its bounds shifted by a part of a tile do: one more column and row than `area` spans.
+/// Bytes of tile storage a layer cut over `src_tiles` tiles of an `area` can hold at once: [`cut_storage_bytes`] with
+/// the cut-out layer's edited tiles unless the pixels stay (`copy`), all in the `pixels` format.
 fn cut_memory_bytes(
     area: photocraft_geom::Rect,
     src_tiles: u64,
@@ -218,20 +247,41 @@ fn cut_memory_bytes(
     copy: bool,
     use_: CutUse,
 ) -> u64 {
+    cut_storage_bytes(area, src_tiles, if copy { 0 } else { src_tiles }, pixels, pixels, Some(outline), use_)
+}
+
+/// Bytes of tile storage a cut over `src_tiles` tiles of an `area` can hold at once: the piece in the `piece` format,
+/// `remainder_tiles` tiles of the cut-out layer (or mask) in the `layer` format, the `outline` if there is one, and for
+/// a float the shifted piece and the composited layer. A drag moves tiles by any offset, so each lands on up to four
+/// tiles (both axes cross a tile edge), and the moved piece cannot touch more tiles than its bounds shifted by a part
+/// of a tile do: one more column and row than `area` spans.
+fn cut_storage_bytes(
+    area: photocraft_geom::Rect,
+    src_tiles: u64,
+    remainder_tiles: u64,
+    piece: &PixelFormat,
+    layer: &PixelFormat,
+    outline: Option<&PixelFormat>,
+    use_: CutUse,
+) -> u64 {
     use photocraft_geom::TileCoord;
-    let outline_bytes = photocraft_raster::stored_tiles_bytes(src_tiles, outline);
+    use photocraft_raster::stored_tiles_bytes as bytes;
+    let outline_bytes = outline.map_or(0, |o| bytes(src_tiles, o));
     if area.is_empty() {
         return 0;
     }
     let (a, z) = (TileCoord::containing(area.x0, area.y0), TileCoord::containing(area.x1 - 1, area.y1 - 1));
     let (cols, rows) = ((i64::from(z.tx) - i64::from(a.tx) + 1) as u64, (i64::from(z.ty) - i64::from(a.ty) + 1) as u64);
     let moved = src_tiles.saturating_mul(4).min(cols.saturating_add(1).saturating_mul(rows.saturating_add(1)));
-    let tiles = match use_ {
-        CutUse::Transfer { shared } => src_tiles.saturating_sub(shared),
-        // The piece; the cut-out layer's edited tiles unless the pixels stay; the shifted piece and the composited layer tiles.
-        CutUse::Float => src_tiles.saturating_add(if copy { 0 } else { src_tiles }).saturating_add(moved.saturating_mul(2)),
+    let pieces = |shared: u64| bytes(src_tiles.saturating_sub(shared), piece);
+    let buffers = match use_ {
+        CutUse::Transfer { shared } => pieces(shared),
+        // The piece; the cut-out layer's edited tiles; the shifted piece and the composited layer tiles.
+        CutUse::Float { shared } => {
+            pieces(shared).saturating_add(bytes(remainder_tiles, layer)).saturating_add(bytes(moved, piece)).saturating_add(bytes(moved, layer))
+        }
     };
-    photocraft_raster::stored_tiles_bytes(tiles, pixels).saturating_add(outline_bytes)
+    buffers.saturating_add(outline_bytes)
 }
 
 /// How many stored tiles of `base` [`cut_piece`] shares with its piece: those inside `b` that the selection covers
@@ -243,9 +293,8 @@ fn shared_tile_count(base: &Surface, sel: &Surface, b: photocraft_geom::Rect) ->
     Ok(coords.into_par_iter().filter(|c| crate::pixel_fill::Mask::of(sel, *c).full(c.rect())).count() as u64)
 }
 
-/// Refuses, before anything is cut, a piece whose tile storage past the working-memory limit.
-fn check_cut_memory(area: photocraft_geom::Rect, src_tiles: u64, pixels: &PixelFormat, outline: &PixelFormat, copy: bool, use_: CutUse) -> Result<()> {
-    let bytes = cut_memory_bytes(area, src_tiles, pixels, outline, copy, use_);
+/// Refuses a cut of `area` that needs `bytes` of tile storage, if that is past the working-memory limit.
+fn refuse_over_limit(area: photocraft_geom::Rect, bytes: u64) -> Result<()> {
     if bytes <= crate::allocation::MAX_DENSE_BYTES {
         return Ok(());
     }
