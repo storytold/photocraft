@@ -176,6 +176,14 @@ fn preset_uses_the_orientation_of_the_lowest_selected_board_for_all() {
     assert_eq!((board(&h, low).rect.width(), board(&h, low).rect.height()), (1334, 750));
     assert_eq!((board(&h, high).rect.width(), board(&h, high).rect.height()), (1334, 750));
     assert_eq!(last_history(&h).as_deref(), Some("Edit Artboards"));
+
+    // Square lowest (400x400) has no orientation to keep -> keeps preset's own landscape 1920 x 1080 size.
+    let square = Rect::new(100, 200, 500, 600);
+    let (mut h, low, high) = two_boards(square, LOW_RECT, false);
+    pick_combo(&mut h, "Size", "Web 1920");
+    assert_eq!((board(&h, low).rect.width(), board(&h, low).rect.height()), (1920, 1080));
+    assert_eq!((board(&h, high).rect.width(), board(&h, high).rect.height()), (1920, 1080));
+    assert_eq!(last_history(&h).as_deref(), Some("Edit Artboards"));
 }
 
 #[test]
@@ -259,5 +267,24 @@ fn locked_board_above_lowest_keeps_single_board_behaviour() {
     type_into(&mut h, "Width", "450");
     assert_eq!(board(&h, low).rect, Rect::new(100, 200, 550, 800));
     assert_eq!(board(&h, high).rect, HIGH_RECT, "locked higher board must stay unchanged");
+    assert_eq!(last_history(&h).as_deref(), Some("Edit Artboard"));
+
+    // Likewise, when the lowest board is position-locked and an unlocked board above it is active,
+    // Properties falls back to single-board editing and leaves the locked lowest board unchanged.
+    let (mut h, low, high) = two_boards(LOW_RECT, HIGH_RECT, false);
+    h.state_mut().run("layer.select", json!({"layer": low.0})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": high.0, "mode": "add"})).unwrap();
+    assert_eq!(h.state().session.active().unwrap().active_layer, Some(high));
+    h.state_mut()
+        .session
+        .edit("lock-low", |doc, _| {
+            doc.layer_mut(low).unwrap().locks.position = true;
+            Ok(())
+        })
+        .unwrap();
+    h.run_steps(3);
+    type_into(&mut h, "X", "300");
+    assert_eq!(board(&h, high).rect, Rect::new(300, 250, 700, 550));
+    assert_eq!(board(&h, low).rect, LOW_RECT, "locked lowest board must stay unchanged");
     assert_eq!(last_history(&h).as_deref(), Some("Edit Artboard"));
 }

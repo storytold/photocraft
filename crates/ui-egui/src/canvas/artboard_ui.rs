@@ -298,8 +298,8 @@ fn selected_artboards(app: &PhotocraftApp, layer: &Layer) -> Option<Vec<Layer>> 
         return None;
     }
     let boards: Vec<Layer> = st.doc.layers.iter().filter(|l| l.artboard().is_some() && sel.contains(&l.id)).cloned().collect();
-    // Selections where a board above the lowest selected board is locked keep single-board behaviour (#31354).
-    if boards.iter().skip(1).any(|l| l.locks.all || l.locks.position || l.locks.artboard) {
+    // Selections where any selected artboard is locked keep single-board behaviour so multi-board edits never bypass locks (#31354).
+    if boards.iter().any(|l| l.locks.all || l.locks.position || l.locks.artboard) {
         return None;
     }
     (boards.len() > 1).then_some(boards)

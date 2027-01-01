@@ -1025,7 +1025,11 @@ fn resolve_several_preset_dims(doc: &Document, ids: &[LayerId], preset: Option<&
     let (pw, ph) = preset_size(name).ok_or_else(|| bad(cmd, format!("unknown preset `{name}`")))?;
     let lowest = doc.layers.iter().find_map(|l| ids.contains(&l.id).then(|| l.artboard()).flatten()).ok_or_else(|| bad(cmd, "no artboard selected"))?;
     let (short, long) = (i64::from(pw.min(ph)), i64::from(pw.max(ph)));
-    Ok(Some(if lowest.rect.width() > lowest.rect.height() { (long, short) } else { (short, long) }))
+    Ok(Some(match lowest.rect.width().cmp(&lowest.rect.height()) {
+        std::cmp::Ordering::Greater => (long, short),
+        std::cmp::Ordering::Less => (short, long),
+        std::cmp::Ordering::Equal => (i64::from(pw), i64::from(ph)),
+    }))
 }
 
 fn check_translated_rect(rect: Rect, dx: i32, dy: i32, cmd: &str) -> Result<()> {
