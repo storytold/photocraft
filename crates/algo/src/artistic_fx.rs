@@ -1670,7 +1670,8 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
             let floor_light = light.sqrt();
             let bend = (spacing * 0.6).clamp(5.0, 14.0);
             let coverage = (depth * 2.0).min(1.0);
-            let tones: Vec<_> = win.c.iter().map(brightness).collect();
+            // Values above white shade like white, so a highlight cannot turn the rim into a shadow.
+            let tones: Vec<_> = win.c.iter().map(|p| brightness(p).min(1.0)).collect();
             // At spacing two even the centre of a cell lies on the crack floor.
             let mut cracks = vec![1.0; win.c.len()];
             if depth > 0.0 && spacing > 2.0 {
@@ -1693,6 +1694,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                     let i = y * w + x;
                     let above = y.saturating_sub(2) * w + x;
                     let m = tones[i];
+                    let above_white = brightness(p) > 1.0;
                     let base = floor_light * (0.4 + 0.6 * m);
                     let floor = m * (1.0 - coverage * cracks[i] * (1.0 - base));
                     // Entering a groove casts a shadow and leaving it catches
@@ -1700,7 +1702,10 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                     let rim = (cracks[above] - cracks[i]) * depth * 3.4 * m * (1.0 - light * m);
                     // The colour stored under a fully transparent pixel is no picture edge.
                     let edge = if hidden.get(above) == Some(&true) { 0.0 } else { m - tones[above] };
-                    *p = with_brightness(*p, clamp01(floor + edge + rim));
+                    let shaded = clamp01(floor + edge + rim);
+                    // Above white, the channels keep their values where nothing shades and scale with the shading elsewhere.
+                    let to = if above_white { brightness(p) * shaded } else { shaded };
+                    *p = with_brightness(*p, to);
                 }
             });
         }

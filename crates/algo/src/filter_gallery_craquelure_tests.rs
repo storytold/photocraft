@@ -99,3 +99,19 @@ fn at_minimum_spacing_the_floor_has_one_darker_shade_of_the_input_colour() {
     assert_eq!(a, s.read_region(B)[3]);
     assert!(out.as_chunks::<4>().0.iter().all(|p| *p == [r, g, b, a]));
 }
+
+#[test]
+fn values_above_white_keep_their_channels_at_zero_depth_and_cast_no_shadow_rim() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
+    s.fill_rect(B, &[2.0, 0.5, 0.25]);
+    let flat = cracks(&s, 15.0, 0.0, 9.0, 128);
+    assert!(flat.as_chunks::<3>().0.iter().all(|p| *p == [1.0, 0.5, 0.25]));
+    let darkest = |level: f32, depth: f32| {
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
+        s.fill_rect(B, &[level; 3]);
+        cracks(&s, 15.0, depth, 9.0, 128).into_iter().fold(f32::INFINITY, f32::min)
+    };
+    // A highlight above white must not turn the lower rim into a shadow darker than the grooves.
+    assert!(darkest(2.0, 6.0) >= darkest(1.0, 6.0));
+    assert!(darkest(2.0, 10.0) >= darkest(1.0, 10.0));
+}
