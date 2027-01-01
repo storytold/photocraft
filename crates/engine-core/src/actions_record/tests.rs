@@ -350,6 +350,22 @@ fn batch_step_list_preserves_artboard_map_across_nested_play() {
 }
 
 #[test]
+fn duplicating_a_recorded_artboard_step_advances_the_recording_key() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Dup while recording"})).unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap();
+    s.execute("actions.duplicate", json!({"action": "Dup while recording", "step": 0})).unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [24, 0, 16, 16]})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    let action = s.execute("actions.get", json!({"action": "Dup while recording"})).unwrap();
+    let k0 = action["steps"][0][1]["_artboardKey"].as_u64().unwrap();
+    let k1 = action["steps"][1][1]["_artboardKey"].as_u64().unwrap();
+    let k2 = action["steps"][2][1]["_artboardKey"].as_u64().unwrap();
+    assert_eq!((k0, k1, k2), (0, 1, 2), "keys must remain distinct: {action}");
+}
+
+#[test]
 fn selecting_a_layer_is_always_by_name() {
     let mut s = session();
     let shade = new_layer(&mut s, "Shade");

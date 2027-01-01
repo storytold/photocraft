@@ -156,6 +156,9 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
             let mut params = copied.params;
             params[crate::actions_cmds::ARTBOARD_KEY] = json!(next_key);
             s.actions_mut().list.replace_step(idx, step + 1, ActionStep::new(copied.command, params)).map_err(|e| list_error(cmd, e))?;
+            if s.recording.target.is_some_and(|(_, i)| i == idx) {
+                s.recording.next_artboard_key = s.recording.next_artboard_key.max(next_key.saturating_add(1));
+            }
         }
         note_automation_edit(s, idx);
         let mut result = step_result(s, idx, step + 1);
