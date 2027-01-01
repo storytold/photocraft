@@ -1698,7 +1698,8 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                     // Entering a groove casts a shadow and leaving it catches
                     // light. Picture edges contribute even at zero Crack Depth.
                     let rim = (cracks[above] - cracks[i]) * depth * 3.4 * m * (1.0 - light * m);
-                    let edge = m - tones[above];
+                    // The colour stored under a fully transparent pixel is no picture edge.
+                    let edge = if hidden.get(above) == Some(&true) { 0.0 } else { m - tones[above] };
                     *p = with_brightness(*p, clamp01(floor + edge + rim));
                 }
             });

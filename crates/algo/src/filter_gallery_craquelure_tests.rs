@@ -45,6 +45,7 @@ fn zero_depth_still_embosses_horizontal_edges_but_leaves_vertical_edges_alone() 
     s.fill_rect(Rect::new(64, 0, 128, 32), &[0.0]);
     let out = cracks(&s, 15.0, 0.0, 9.0, 128);
     assert!(out == cracks(&s, 15.0, 0.0, 9.0, 17));
+    assert!(cracks(&s, 15.0, 6.0, 9.0, 128) == cracks(&s, 15.0, 6.0, 9.0, 17));
     let input = s.read_region(B);
     for (y, row) in out.as_chunks::<128>().0.iter().enumerate() {
         if (32..34).contains(&y) {
@@ -68,6 +69,24 @@ fn crack_brightness_changes_only_the_grooves_on_white_and_keeps_black_black() {
     edge.fill_rect(Rect::new(0, 0, 128, 64), &[0.5]);
     let deep = cracks(&edge, 15.0, 10.0, 0.0, 128);
     assert!(deep[64 * 128..].iter().all(|&v| v == 0.0));
+}
+
+#[test]
+fn colour_stored_under_transparency_casts_no_edge_onto_the_visible_rows_below() {
+    let band = |stored: f32| {
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+        s.fill_rect(B, &[0.5, 0.5, 0.5, 1.0]);
+        s.fill_rect(Rect::new(0, 0, 128, 32), &[stored, stored, stored, 0.0]);
+        s
+    };
+    for depth in [0.0, 6.0] {
+        let (black, white) = (band(0.0), band(1.0));
+        let (a, b) = (cracks(&black, 15.0, depth, 9.0, 128), cracks(&white, 15.0, depth, 9.0, 128));
+        assert!(a[32 * 128 * 4..] == b[32 * 128 * 4..], "depth {depth}");
+        if depth == 0.0 {
+            assert!(a[32 * 128 * 4..] == black.read_region(B)[32 * 128 * 4..]);
+        }
+    }
 }
 
 #[test]
