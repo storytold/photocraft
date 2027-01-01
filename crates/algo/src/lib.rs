@@ -784,11 +784,15 @@ impl FilterParams {
     }
 
     /// Whether the filter places and sizes its pattern by the canvas even with a selection
-    /// (Clouds, Fibers), moves the whole canvas under it (Offset, #31289), limits its working
+    /// (Clouds, Fibers; a gallery stack with Plaster takes the canvas for its light ramp and still positions by the selection, see
+    /// [`Self::gallery_bounds`]), moves the whole canvas under it (Offset, #31289), limits its working
     /// area to the canvas (Average), or compares a pixel with neighbours past the selection's edge
     /// (Trace Contour, #32265). The output area is still clipped to the selection; Average also
     /// weights its mean by that coverage.
     pub fn sizes_by_canvas(&self) -> bool {
+        if let FilterParams::FilterGallery { effects } = self {
+            return effects.iter().any(|e| e.filter == GalleryFilter::Plaster);
+        }
         matches!(
             self,
             FilterParams::Clouds { .. }
@@ -807,6 +811,20 @@ impl FilterParams {
                 | FilterParams::Offset { .. }
                 | FilterParams::TraceContour { .. }
         )
+    }
+
+    /// The rectangle a Filter Gallery stack with Plaster positions its effects by, given the `canvas` that
+    /// the engine passes for it (Plaster needs the canvas for the slope of its light ramp): the selection's
+    /// content bounds as they are, even where they reach past the canvas, else the canvas. The whole-image
+    /// read of a stack with Cutout, its output area ([`output_area`]) and its memory admission
+    /// ([`working_bytes`]) take this same rectangle, so they cover what the run reads. Every other filter
+    /// keeps `canvas`.
+    pub fn gallery_bounds(&self, canvas: Rect, selection_bounds: Option<Rect>) -> Rect {
+        if matches!(self, FilterParams::FilterGallery { .. }) && self.sizes_by_canvas() {
+            selection_bounds.filter(|b| !b.is_empty()).unwrap_or(canvas)
+        } else {
+            canvas
+        }
     }
 
     /// Human-readable name.
@@ -1235,10 +1253,12 @@ pub const TILE: i32 = 256;
 /// The area a filter writes for a layer whose pixels cover `content`:
 /// global filters and renders that ignore the layer's pixels (Fibers) write the reference
 /// bounds; others the content grown by the halo (blurs spread into transparent areas).
-/// Clipped to the selection's bounds when there is one.
+/// Clipped to the selection's bounds when there is one. A Filter Gallery stack with Plaster and a
+/// Cutout writes the selection's rectangle, as [`FilterParams::gallery_bounds`] frames it, even where it
+/// reaches past `bounds` (the canvas).
 pub fn output_area(params: &FilterParams, content: Rect, bounds: Rect, selection_bounds: Option<Rect>) -> Rect {
     let mut area = match params.halo_for(bounds) {
-        Halo::Bounds => bounds,
+        Halo::Bounds => params.gallery_bounds(bounds, selection_bounds),
         Halo::Radius(_) if params.renders_from_nothing() => bounds,
         Halo::Radius(r) => {
             if content.is_empty() {
@@ -1415,7 +1435,9 @@ fn auto_tile(params: &FilterParams, bounds: Rect) -> i32 {
 
 /// [`working_bytes`] for a run through [`apply_in`] / [`apply_in_with`]: they clip `area` to
 /// `extent` before tiling, so admission counts only the tiles (and workers) the run really
-/// processes, not the halo-inflated [`output_area`] around the canvas (#11493).
+/// processes, not the halo-inflated [`output_area`] around the canvas (#11493). `bounds` is the frame the
+/// run reads: for a Filter Gallery stack with Plaster and a Cutout, pass [`FilterParams::gallery_bounds`]
+/// (the selection's rectangle), not the canvas.
 pub fn working_bytes_in(params: &FilterParams, area: Rect, bounds: Rect, channels: usize, extent: Rect) -> u64 {
     working_bytes(params, area.intersect(&extent), bounds, channels)
 }
@@ -1709,6 +1731,8 @@ fn apply_tiled_with_impl(
     let tile =
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
+    let canvas = bounds;
+    let bounds = params.gallery_bounds(canvas, selection.map(Surface::content_bounds));
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.
@@ -1751,7 +1775,7 @@ fn apply_tiled_with_impl(
     let shared = (halo == Halo::Bounds).then(|| global_source(surface, params, area, bounds));
     // A Filter Gallery stack with a Cutout traces the whole image once; tiles only fill it in.
     let gallery = match (params, &shared) {
-        (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx),
+        (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx, canvas),
         _ => None,
     };
     if ctl.cancelled() {
@@ -1892,6 +1916,7 @@ fn apply_tiled_with_impl(
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
+                FilterParams::FilterGallery { ref effects } => Some(artistic_fx::run_in(effects, src, *t, &ctx, canvas)),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {
@@ -2347,6 +2372,10 @@ mod tiles_grid_tests;
 
 #[cfg(test)]
 mod clouds_cmyk_tests;
+
+#[cfg(test)]
+mod filter_gallery_plaster_tests;
+
 #[cfg(test)]
 mod twirl_mapping_tests;
 #[cfg(test)]
