@@ -2377,4 +2377,7 @@ mod twirl_mapping_tests;
 mod wind_streak_length_tests;
 
 #[cfg(test)]
+mod filter_gallery_spatter_radius_tests;
+
+#[cfg(test)]
 mod find_edges_transparency_tests;

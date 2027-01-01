@@ -1182,6 +1182,15 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
     true
 }
 
+/// Spatter's nominal spray reach in pixels for a radius and a feature width. The multiplier
+/// keeps the short throw (1.2) through radius 10, then eases up to 2.75 at radius 25 to make up
+/// for the full feature width at Smoothness 5. Smoother sprays still travel less far, and the
+/// per-axis displacement stays within 1.5 times the radius.
+pub(crate) fn spatter_reach(rad: f32, feature: f32) -> f32 {
+    let scale = 1.2 + (2.75 - 1.2) * smoothstep(10.0, 25.0, rad);
+    (rad * scale / feature).min(rad)
+}
+
 /// Brush Strokes filters.
 fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
     let g = |k: &str| e.get(k);
@@ -1281,13 +1290,8 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
             }
         }
         F::Spatter => {
-            // Smoothness smooths the random displacement: a larger feature size and, as with any
-            // averaged noise, a smaller reach. Low smoothness sprays specks out to the full
-            // radius; high smoothness leaves a torn but attached, hard edge (what Photoshop
-            // shows at Smoothness 15).
-            let rad = g("sprayRadius");
             let feature = 1.0 + g("smoothness") * 0.35;
-            let reach = (rad * 1.2 / feature).min(rad);
+            let reach = spatter_reach(g("sprayRadius"), feature);
             let src = Win { r: win.r, w, h, c: win.c.clone() };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
