@@ -120,6 +120,29 @@ fn opaque_paper_past_the_canvas_stays() {
     }
 }
 
+/// On a layer that is paper by default nothing is stored for it, here between the canvas and a tile of solid ink.
+#[test]
+fn untouched_paper_past_the_canvas_stays() {
+    for id in [TONE, CONTRAST] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 256, "height": 256, "mode": "cmyk", "background": "white"})).unwrap();
+        s.edit("inks", |doc, _| {
+            let layer = doc.layers[0].surface_mut().unwrap();
+            *layer = photocraft_raster::Surface::with_default(layer.format(), &[0.0, 0.0, 0.0, 0.0, 1.0]);
+            for (x, ink) in [(0..128, 0.2), (128..256, 0.6), (512..768, 1.0)] {
+                layer.fill_rect(Rect::new(x.start, 0, x.end, 256), &[ink, ink, ink, ink, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute(id, json!({})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        let pixel = |x: i32| doc.layers[0].surface().unwrap().read_region(Rect::new(x, 100, x + 1, 101));
+        assert!(pixel(384)[..3].iter().all(|ink| *ink == 0.0), "{id}: {:?}", pixel(384));
+        assert!(pixel(640)[..3].iter().all(|ink| *ink == 1.0), "{id}: {:?}", pixel(640));
+    }
+}
+
 /// Not measured, so the stretch of the RGB values stays: 16 bits, a selection and a layer with transparency, also with soft
 /// pixels past the canvas only. It makes the black ink anew.
 #[test]

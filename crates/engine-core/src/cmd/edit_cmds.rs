@@ -1690,6 +1690,15 @@ const INK_CONTRAST_ENDS: (f32, f32) = (0.008, 1.0);
 /// The histograms of the four inks on the canvas, and of the opaque content past it.
 type InkHistograms = ([[u64; 256]; 4], [[u64; 256]; 4]);
 
+/// Counts `times` pixels of the inks `px` in the histograms `inks`, as tone.
+fn count_inks(inks: &mut [[u64; 256]; 4], px: &[f32], times: u64) {
+    for (tones, ink) in inks.iter_mut().zip(px) {
+        if let Some(count) = tones.get_mut(((1.0 - ink.clamp(0.0, 1.0)) * 255.0).round() as usize) {
+            *count += times;
+        }
+    }
+}
+
 /// The histogram, as tone, of each stored ink of layer `id` on the canvas, where Auto Tone and Auto Contrast stretch the inks
 /// themselves (#30434): on a pixel layer in an 8-bit CMYK document without a selection, opaque all over the canvas and with
 /// no half transparent pixel past it. `None` for the other cases: they were not measured and keep the stretch of the RGB values.
@@ -1710,17 +1719,20 @@ fn measured_inks(doc: &Document, id: LayerId) -> Result<Option<InkHistograms>> {
             if opacity(px) < 1.0 {
                 return Ok(None);
             }
-            for (tones, ink) in inks.iter_mut().zip(px) {
-                if let Some(count) = tones.get_mut(((1.0 - ink.clamp(0.0, 1.0)) * 255.0).round() as usize) {
-                    *count += 1;
-                }
-            }
+            count_inks(&mut inks, px, 1);
         }
     }
     // The adjustment covers the canvas and the layer's content, so an opaque pixel of the content past the canvas gets
     // the same stretch and shows when it is revealed: its tones bound the ends the stretch may take.
     let extent = canvas.union(&surf.content_bounds());
     let mut beyond = [[0u64; 256]; 4];
+    // Where no tile is stored the pixels are the default one, which can be paper, as on the background of an imported file.
+    let past_canvas = |area: Rect| area.intersect(&extent).size().area() - area.intersect(&canvas).size().area();
+    let untiled = past_canvas(extent) - surf.tiles().map(|(tile, _)| past_canvas(tile.rect())).sum::<u64>();
+    let paper = surf.default_pixel();
+    if untiled > 0 && opacity(&paper) >= 1.0 {
+        count_inks(&mut beyond, &paper, untiled);
+    }
     for tile in surf.tiles().map(|(tile, _)| tile.rect()).filter(|area| !canvas.contains_rect(area)) {
         if read(tile)?.chunks_exact(format.channels()).any(|px| opacity(px) > 0.0 && opacity(px) < 1.0) {
             return Ok(None);
@@ -1735,11 +1747,7 @@ fn measured_inks(doc: &Document, id: LayerId) -> Result<Option<InkHistograms>> {
             if canvas.contains(x, y) || opacity(px) < 1.0 {
                 continue;
             }
-            for (tones, ink) in beyond.iter_mut().zip(px) {
-                if let Some(count) = tones.get_mut(((1.0 - ink.clamp(0.0, 1.0)) * 255.0).round() as usize) {
-                    *count += 1;
-                }
-            }
+            count_inks(&mut beyond, px, 1);
         }
     }
     Ok(Some((inks, beyond)))
