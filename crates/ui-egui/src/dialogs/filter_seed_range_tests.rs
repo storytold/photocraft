@@ -81,13 +81,33 @@ fn typed_and_pasted_seeds_are_kept_in_range_before_ok() {
     }
 }
 
+/// Add Noise and Diffuse store their seed as a signed 32-bit long: a Random seed must still save to an action file.
+#[test]
+fn random_seeds_of_add_noise_and_diffuse_save_to_an_action_file() {
+    for command in crate::filter_dialog::SIGNED_LONG_SEED_FILTERS {
+        let (mut h, id) = open(command);
+        h.state_mut().run("actions.record", json!({"name": "Noisy"})).unwrap();
+        for _ in 0..12 {
+            h.get_by_label("Random").click();
+            h.run_steps(3);
+            assert!(i32::try_from(seed(&h, id)).is_ok(), "{command}");
+        }
+        apply(&mut h);
+        h.state_mut().run("actions.stop", json!({})).unwrap();
+        let saved = h.state_mut().run("actions.save", json!({"action": "Noisy"})).unwrap_or_else(|e| panic!("{command}: {e}"));
+        assert_eq!(saved["skipped"], json!([]), "{command}");
+    }
+}
+
 #[test]
 fn unsigned_filter_seeds_have_both_limits_and_fibers_keeps_negative_seeds() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     for c in photocraft_engine::command_specs().iter().filter(|c| c.id.starts_with("filter.") && c.params.contains(r#""seed":u32="#)) {
         let rows = crate::filter_dialog::params(&mut app, c.id, c.params);
         let row = rows.iter().find(|p| p.key == "seed").unwrap_or_else(|| panic!("{}", c.id));
-        assert!(matches!(row.kind, ParamKind::Int { min: Some(0), max: Some(m), .. } if m == i64::from(u32::MAX)), "{}", c.id);
+        // Add Noise and Diffuse save the seed as a signed 32-bit long in an action file.
+        let top = if crate::filter_dialog::SIGNED_LONG_SEED_FILTERS.contains(&c.id) { i64::from(i32::MAX) } else { i64::from(u32::MAX) };
+        assert!(matches!(row.kind, ParamKind::Int { min: Some(0), max: Some(m), .. } if m == top), "{}", c.id);
     }
     let (mut h, id) = open("filter.render.fibers");
     focus_seed(&mut h);

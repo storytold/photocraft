@@ -162,6 +162,9 @@ fn color_halftone_angle_range(command: &str, p: &mut Param) {
 /// straightening angle reaches the dialog as 33.69 and not 33.7 (#12035).
 const ARBITRARY_ANGLE_DECIMALS: u32 = 2;
 
+/// The filters whose `seed` an action file stores as a signed 32-bit long (the Add Noise and Diffuse events).
+pub(crate) const SIGNED_LONG_SEED_FILTERS: [&str; 2] = ["filter.noise.addNoise", "filter.stylize.diffuse"];
+
 /// The decimals of Gaussian Blur's Radius: its smallest radius is 0.1 px.
 const GAUSSIAN_BLUR_RADIUS_DECIMALS: u32 = 1;
 
@@ -929,7 +932,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     && matches!(seed.kinds.as_slice(), [Kind::Type { ty: Ty::U32, .. }])
                 {
                     *min = Some(0);
-                    *max = Some(i64::from(u32::MAX));
+                    // Actions save these two seeds as a signed 32-bit long, so Random stays within it.
+                    *max = Some(if SIGNED_LONG_SEED_FILTERS.contains(&command) { i64::from(i32::MAX) } else { i64::from(u32::MAX) });
                 }
                 p = p.randomize();
             }
