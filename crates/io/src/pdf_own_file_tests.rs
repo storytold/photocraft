@@ -53,6 +53,8 @@ fn flat_rgb_grayscale_and_cmyk_pdfs_reopen_at_saved_size_resolution_and_mode() -
     let cases = [
         (120, 80, 72.0_f32, ColorMode::Rgb, vec![0.2, 0.6, 0.8, 1.0], vec![0.9, 0.1, 0.3, 1.0], craft_cms::Builtin::DisplayP3),
         (10, 2, 350.0_f32, ColorMode::Rgb, vec![0.2, 0.6, 0.8, 1.0], vec![0.9, 0.1, 0.3, 1.0], craft_cms::Builtin::DisplayP3),
+        (100, 50, 350.0_f32, ColorMode::Rgb, vec![0.2, 0.6, 0.8, 1.0], vec![0.9, 0.1, 0.3, 1.0], craft_cms::Builtin::DisplayP3),
+        (2, 1, 501.0_f32, ColorMode::Grayscale, vec![0.4, 1.0], vec![0.8, 1.0], craft_cms::Builtin::SGray),
         (2, 10, 350.0_f32, ColorMode::Grayscale, vec![0.4, 1.0], vec![0.8, 1.0], craft_cms::Builtin::SGray),
         (10, 5, 112.5_f32, ColorMode::Grayscale, vec![0.4, 1.0], vec![0.8, 1.0], craft_cms::Builtin::SGray),
         (90, 60, 150.0_f32, ColorMode::Grayscale, vec![0.4, 1.0], vec![0.8, 1.0], craft_cms::Builtin::SGray),

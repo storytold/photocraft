@@ -361,13 +361,21 @@ fn try_import_own_flat(
     if !dpi_x.is_finite() || !dpi_y.is_finite() || dpi_x <= 0.0 || dpi_y <= 0.0 {
         return Ok(None);
     }
-    // The plain PDF writer rounds each image scale to 0.001 pt. Prefer the nearest whole DPI
-    // when it could have produced both scales, using the longer axis for the initial estimate.
+    // The plain PDF writer rounds each image scale to 0.001 pt, so a whole DPI could have produced
+    // both scales when it lies in the DPI range allowed by each axis. Prefer the whole DPI nearest
+    // the longer axis' estimate within the intersection of those ranges.
     let dpi = if width >= height { dpi_x } else { dpi_y };
-    let whole_dpi = dpi.round();
-    let matches_scale = |pixels, points| (points - 0.0005..=points + 0.0005).contains(&(f64::from(pixels) * 72.0 / whole_dpi));
-    let dpi = if whole_dpi > 0.0 && matches_scale(width, img_w_pt) && matches_scale(height, img_h_pt) {
-        whole_dpi
+    let (mut lo, mut hi) = (0.0_f64, f64::INFINITY);
+    for (pixels, points) in [(width, img_w_pt), (height, img_h_pt)] {
+        let px_pt = f64::from(pixels) * 72.0;
+        lo = lo.max(px_pt / (points + 0.0005));
+        if points > 0.0005 {
+            hi = hi.min(px_pt / (points - 0.0005));
+        }
+    }
+    let (first, last) = ((lo - 1e-9).ceil().max(1.0), (hi + 1e-9).floor());
+    let dpi = if first <= last {
+        dpi.round().clamp(first, last)
     } else if (dpi_x - dpi_y).abs() <= dpi_x.max(dpi_y) * 0.01 + 0.5 {
         dpi
     } else {
