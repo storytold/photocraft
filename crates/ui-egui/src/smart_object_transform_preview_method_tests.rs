@@ -456,13 +456,30 @@ fn the_composite_of_a_smart_object_under_a_blending_layer_is_hard_from_100_perce
     use TextureFilter::{Linear, Nearest};
     // At 1.7 pixels per point the framework's own zoom of a 200 % view falls just short of 2.
     for ppp in [1.0, 1.7] {
-        for (k, zoom, filter) in [(1.0, 0.5, Linear), (1.0, 1.0, Nearest), (1.0, 1.5, Linear), (1.0, 2.0, Nearest), (0.25, 1.0, Nearest), (0.25, 1.5, Linear)] {
+        for (k, zoom, filter) in
+            [(1.0, 0.5, Linear), (1.0, 1.0, Nearest), (1.0, 1.5, Linear), (1.0, 2.0, Nearest), (0.25, 1.0, Nearest), (0.25, 1.5, Linear), (2.0, 1.0, Linear)]
+        {
             let mut h = under_multiply(ppp, Some(Interpolation::Bilinear));
             h.state_mut().ui.transform.as_mut().expect("an open box").edit_box(|b| *b = b.scaled_about_pivot(k, k));
             // The view's zoom is in screen pixels per document pixel, whatever the display's scale.
             set_zoom(&mut h, zoom);
             let shown = composite_filters(&h);
             assert!(!shown.is_empty() && shown.iter().all(|(_, f)| *f == filter), "{ppp} ppp, {k} size, {zoom}x: {shown:?}");
+        }
+    }
+}
+
+#[test]
+fn an_enlarged_smart_object_keeps_linear_preview_at_100_and_200_percent() {
+    for command in ["edit.freeTransform", "edit.transform.skew", "edit.transform.distort", "edit.transform.perspective"] {
+        for scale in [2.0, 3.0] {
+            for zoom in [1.0, 2.0] {
+                let mut h = turned_in(command, Moving::Smart, None, Pref::BicubicAutomatic);
+                h.state_mut().ui.transform.as_mut().expect("an open box").edit_box(|b| *b = b.scaled_about_pivot(scale, scale));
+                set_zoom(&mut h, zoom);
+                assert_eq!(on_canvas_at(&h, zoom).1, TextureFilter::Linear, "{command}: canvas scaled {scale}x at {zoom}x");
+                assert_eq!(in_navigator(&h).1, TextureFilter::Linear, "{command}: Navigator scaled {scale}x at {zoom}x");
+            }
         }
     }
 }

@@ -351,7 +351,8 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     let nearest = preview_nearest(app, t, zoom);
     // A smart object's hard-edged composite is drawn here: the framework files a composite under the linear filter
     // below 200 %, by a zoom of its own that can fall just short of 200 % at a fractional display scale.
-    let painted = nearest == Nearest::ZoomedIn;
+    let box_scale = PreviewMap::quad(texture_quad(t, pv)).source_scale(pv.textures.size());
+    let painted = nearest == Nearest::ZoomedIn && box_scale <= PreviewQuality::CRISP_SCALE;
     // Content that shows only in its place in the stack (#17296): the area it changes is composited.
     if let Some(source) = InPlaceSource::new(app, zoom) {
         if let Some(area) = source.quad().filter(|_| painted) {
@@ -443,7 +444,7 @@ impl Nearest {
         match self {
             Self::Never => false,
             Self::Always => true,
-            Self::ZoomedIn => drawn as f32 * source_scale >= PreviewQuality::MIP_BELOW,
+            Self::ZoomedIn => source_scale <= PreviewQuality::CRISP_SCALE && drawn as f32 * source_scale >= PreviewQuality::MIP_BELOW,
         }
     }
 }
