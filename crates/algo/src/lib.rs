@@ -148,6 +148,8 @@ pub mod tone;
 pub mod transform;
 pub mod trap;
 #[cfg(test)]
+mod tree_crown_tests;
+#[cfg(test)]
 mod tree_tilt_tests;
 pub mod vanishing;
 pub mod vectorscope;
