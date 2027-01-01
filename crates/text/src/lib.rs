@@ -27,6 +27,11 @@ mod digits;
 #[cfg(test)]
 mod digits_tests;
 mod embolden;
+
+/// Whether the first strong character gives a paragraph a right-to-left base direction.
+pub fn starts_rtl(text: &str) -> bool {
+    digits::starts_rtl(text)
+}
 #[cfg(test)]
 mod first_baseline_tests;
 // The EngineData syntax of type layers is PSD format code: it lives in craft-psd.

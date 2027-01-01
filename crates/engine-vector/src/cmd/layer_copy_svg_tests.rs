@@ -496,3 +496,20 @@ fn list_items_keep_their_markers_in_copied_svg() {
         assert_well_formed(&empty);
     }
 }
+
+#[test]
+fn copied_rtl_list_markers_use_an_rtl_embedding() {
+    let mut s = document();
+    s.execute("type.create", json!({"x": 20, "y": 60, "text": "שלום", "size": 18, "direction": "rtl", "list": "numbered"})).unwrap();
+    let svg = copy(&mut s);
+    assert!(svg.contains("\u{202B}1.&#32;שלום\u{202C}"), "RTL marker line: {svg}");
+}
+
+#[test]
+fn empty_layout_box_text_keeps_each_paragraph_marker() {
+    let mut s = document();
+    s.execute("type.create", json!({"box": [20, 20, 1, 1], "text": "first\nsecond", "size": 18, "list": "numbered"})).unwrap();
+    let svg = copy(&mut s);
+    assert!(svg.contains("1.&#32;first"), "first paragraph marker: {svg}");
+    assert!(svg.contains("2.&#32;second"), "second paragraph marker: {svg}");
+}
