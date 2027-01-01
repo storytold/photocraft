@@ -787,7 +787,6 @@ fn plan_divide(s: &Session, p: &Value) -> Result<DividePlan> {
     let across = Cut::param(p, cmd, "vertical", "verticalSize")?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let mut skipped = Vec::new();
-    let mut total: i64 = 0;
     let mut planned = Vec::with_capacity(raw_targets.len());
     for t in raw_targets {
         let r = match t {
@@ -805,18 +804,19 @@ fn plan_divide(s: &Session, p: &Value) -> Result<DividePlan> {
             return Err(bad(cmd, "the slice is too small to divide that many times"));
         }
         let (down_parts, across_parts) = (down.parts(r.height()), across.parts(r.width()));
-        total = total.saturating_add(down_parts.saturating_mul(across_parts));
         planned.push((t, r, down_parts, across_parts));
     }
     if planned.is_empty() {
         return Err(bad(cmd, "layer-based slices can't be divided"));
     }
-    if planned.iter().all(|&(_, _, down_parts, across_parts)| down_parts == 1 && across_parts == 1) {
+    planned.retain(|&(_, _, down_parts, across_parts)| down_parts > 1 || across_parts > 1);
+    if planned.is_empty() {
         return Err(bad(
             cmd,
             "give \"horizontal\" or \"horizontalSize\" (slices down) and/or \"vertical\" or \"verticalSize\" (slices across) that make more than one part",
         ));
     }
+    let total: i64 = planned.iter().fold(0i64, |acc, &(_, _, down_parts, across_parts)| acc.saturating_add(down_parts.saturating_mul(across_parts)));
     if total > i64::from(MAX_DIVIDE_PARTS) {
         if let &[(_, _, down_parts, across_parts)] = planned.as_slice() {
             return Err(bad(cmd, format!("{down_parts} x {across_parts} = {total} parts is more than one division makes ({MAX_DIVIDE_PARTS})")));
@@ -1007,7 +1007,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "slice.divide",
             "Divide Slice…",
             &[],
-            r##"{"slice":id? or "number":n? (positive resolved slice number) or "slices":[id…]? or "numbers":[n…]? (positive resolved slice numbers, rounded like "number"),"horizontal":n?=1 (slices down, clamped to 1–1000) or "horizontalSize":n? (height in pixels, at least 1),"vertical":n?=1 (slices across, clamped to 1–1000) or "verticalSize":n? (width in pixels, at least 1)} (give one or more slice IDs or numbers; layer-based slices are skipped in a mixed selection and refused when they are the only targets; any empty user or auto slice prevents division of all targets; use either count or size per axis; the last sized part takes the rest; at most 10000 parts total) → {slices,count,skipped?} ("skipped" lists the IDs of layer-based slices when any were skipped)"##,
+            r##"{"slice":id? or "number":n? (positive resolved slice number) or "slices":[id…]? or "numbers":[n…]? (positive resolved slice numbers, rounded like "number"),"horizontal":n?=1 (slices down, clamped to 1–1000) or "horizontalSize":n? (height in pixels, at least 1),"vertical":n?=1 (slices across, clamped to 1–1000) or "verticalSize":n? (width in pixels, at least 1)} (give one or more slice IDs or numbers; layer-based slices are skipped in a mixed selection and refused when they are the only targets; targets that make only one part are left unchanged; any empty user or auto slice prevents division of all targets; use either count or size per axis; the last sized part takes the rest; at most 10000 parts total) → {slices,count,skipped?} ("skipped" lists the IDs of layer-based slices when any were skipped)"##,
             unlocked,
             divide
         ),

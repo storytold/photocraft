@@ -287,3 +287,39 @@ fn single_slice_id_and_number_calls_keep_existing_behavior() {
     assert!(s.undo());
     assert_eq!(s.active().unwrap().doc.slices.list.len(), 1);
 }
+
+#[test]
+fn one_part_targets_are_left_unchanged_and_not_counted_or_promoted() {
+    let mut s = doc_session(600, 400);
+    // Placing `big` at y = 30 creates a 30px-tall auto slice along the top edge.
+    let big = s.execute("slice.new", json!({"name": "Big", "rect": [0, 30, 150, 100]})).unwrap()["slice"].as_u64().unwrap() as u32;
+    let small = s.execute("slice.new", json!({"name": "Small", "rect": [300, 30, 40, 30]})).unwrap()["slice"].as_u64().unwrap() as u32;
+    let small_auto_num =
+        slices::resolve(&s.active().unwrap().doc).into_iter().find(|r| r.id.is_none() && r.rect.height() == 30).expect("expected 30px-tall auto slice").number;
+
+    let before = s.active().unwrap().doc.slices.clone();
+    let past = s.active().unwrap().history.past_len();
+
+    // Only 1x1 targets (user + auto) are still refused with no promotion or history step.
+    assert!(s.execute("slice.divide", json!({"slices": [small], "numbers": [small_auto_num], "horizontalSize": 50})).is_err());
+    assert_eq!(s.active().unwrap().doc.slices, before);
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+
+    // Mixed with a larger slice: only `big` splits (into 2 parts); `small` stays untouched, `small_auto` stays auto.
+    let r = s.execute("slice.divide", json!({"slices": [big, small], "numbers": [small_auto_num], "horizontalSize": 50})).unwrap();
+    assert_eq!(r["count"], 2);
+    let returned_ids: Vec<u32> = r["slices"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
+    assert_eq!(returned_ids.len(), 2);
+    assert!(!returned_ids.contains(&small));
+
+    let list = &s.active().unwrap().doc.slices.list;
+    // 2 parts from `big` + 1 untouched `small`; `small_auto` was NOT promoted to a stored user slice.
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[0].rect, Rect::new(0, 30, 150, 80));
+    assert_eq!(list[1].rect, Rect::new(0, 80, 150, 130));
+    assert_eq!(list[2].id, small);
+    assert_eq!(list[2].rect, Rect::new(300, 30, 340, 60));
+
+    assert!(s.undo());
+    assert_eq!(s.active().unwrap().doc.slices, before);
+}
