@@ -568,7 +568,7 @@ fn selected_anchors_stay_selected_when_the_saved_line_is_written() {
 fn steps_run_by_automation_write_nothing_to_the_metadata() {
     let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
     let doc = app.session.active().map(|st| st.doc.id);
-    app.session.journal.push_as(("edit.fill".into(), json!({})), doc, false);
+    app.session.journal.push_as(("edit.fill".into(), json!({})), doc, None, false);
     history_log(&mut app);
     assert_eq!(history(&app), "");
     step(&mut app, "image.adjustments.invert", json!({}));
@@ -737,4 +737,108 @@ fn a_cancelled_job_writes_no_line_and_the_log_goes_on_after_it() {
     }
     history_log(&mut app);
     assert_eq!(history(&app), "Fill\n");
+}
+
+/// The steps a script runs, and the Browse call itself, are no steps the user made (as for the
+/// reference application, whose scripts write nothing to the History).
+#[test]
+fn steps_run_by_a_script_write_nothing_to_the_metadata() {
+    for detail in [prefs::LogDetail::Concise, prefs::LogDetail::Detailed] {
+        let (mut app, _) = app(prefs::LogDestination::Metadata, detail);
+        app.run("file.scripts.browse", json!({"steps": [["edit.fill", {"color": "#ff0000"}], ["image.adjustments.invert", {}]]})).unwrap();
+        history_log(&mut app);
+        assert_eq!(history(&app), "", "{detail:?}: {:?}", app.session.journal.info());
+        app.run("file.scripts.browse", json!({"script": "edit.fill {\"color\": \"#00ff00\"}"})).unwrap();
+        history_log(&mut app);
+        assert_eq!(history(&app), "", "{detail:?}");
+        assert!(app.session.journal.unlogged().is_empty(), "they are dealt with, not kept for every pass");
+        // The user's own step after it is a line.
+        step(&mut app, "image.adjustments.invert", json!({}));
+        assert!(history(&app).starts_with("Invert\n"), "{detail:?}: {:?}", history(&app));
+    }
+}
+
+/// A line held back for a document belongs to its opening: the same file closed and opened again
+/// under its id is given none of it.
+#[test]
+fn held_lines_go_to_their_own_opening_of_a_document_id() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    let mut file = (*app.session.active().unwrap().doc).clone();
+    file.id = photocraft_doc::DocId::fresh();
+    let bytes = photocraft_io::export(&file, "pcraft", &Default::default()).unwrap().bytes;
+    app.open_bytes_from("con1.pcraft", &bytes, Some("/work/folder/con1.pcraft")).unwrap();
+    let id = app.session.active().unwrap().doc.id;
+    history_log(&mut app);
+    let opening = (id, app.session.instance_of(id));
+    app.prefs_rt.log_pending.push((opening, "Held by the first opening\n".into()));
+    app.run("file.close", json!({})).unwrap();
+    app.open_bytes_from("con1.pcraft", &bytes, Some("/work/folder/con1.pcraft")).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.id, id, "the file keeps its id");
+    assert_ne!(app.session.instance_of(id), opening.1, "and is another opening");
+    history_log(&mut app);
+    assert!(!history(&app).contains("Held"), "{:?}", history(&app));
+    assert!(app.prefs_rt.log_pending.is_empty(), "the closed session's lines are dropped, not kept for ever");
+    // The opening they were made for gets them.
+    let opening = (id, app.session.instance_of(id));
+    app.prefs_rt.log_pending.push((opening, "Held by this opening\n".into()));
+    history_log(&mut app);
+    assert!(history(&app).contains("Held by this opening\n"), "{:?}", history(&app));
+}
+
+/// Starts a background blur on the active document after a fill, and leaves the fill's step in the
+/// journal, which the log keeps while the job locks the document.
+fn blur_running_after_a_fill(app: &mut PhotocraftApp) -> photocraft_doc::DocId {
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    let doc = app.session.active().unwrap().doc.id;
+    let started = app.session.start("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    assert!(matches!(started, photocraft_engine::jobs::Started::Job(_)), "the blur runs in the background");
+    history_log(app);
+    assert_eq!(history(app), "", "the log waits for the job");
+    doc
+}
+
+/// Lets the blur end and its result be applied.
+fn finish_the_job(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
+    let begun = std::time::Instant::now();
+    while app.session.document_in_use(doc) {
+        assert!(begun.elapsed() < std::time::Duration::from_secs(60), "the job did not end");
+        let events = app.session.poll_jobs();
+        assert!(events.iter().all(|e| !matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Failed(_))), "the result was discarded: {events:?}");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// A save written while the log holds steps back for the document writes them before its saved
+/// line, and the document reads as its file does once the job is through.
+#[test]
+fn a_save_during_a_job_writes_the_held_steps_before_its_saved_line() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    let doc = blur_running_after_a_fill(&mut app);
+    let revision = app.session.active().unwrap().revision;
+    let written = app.document_to_save(SAVED_PATH, None, false, false).unwrap();
+    let file = file_history(written.metadata.xmp.as_deref());
+    let lines: Vec<&str> = file.split('\n').collect();
+    assert_eq!(lines[0], "Fill", "{file:?}");
+    assert_session_line(lines[1], SAVED_PATH, "saved");
+    // The save finishes once the job has applied its result: the document it wrote was the one
+    // the job's snapshot was taken of.
+    finish_the_job(&mut app, doc);
+    app.saved(doc, revision, SAVED_PATH, &[], false);
+    history_log(&mut app);
+    let text = history(&app);
+    assert!(text.starts_with(&file), "the document keeps the order its file has: {text:?} after {file:?}");
+    assert!(text.ends_with("Gaussian Blur\n"), "{text:?}");
+    assert_eq!(text.matches("Fill").count(), 1, "no step twice: {text:?}");
+}
+
+/// A save that fails gives the lines it took back: they are logged, in order, and no saved line.
+#[test]
+fn a_failed_save_during_a_job_gives_the_held_steps_back() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    let doc = blur_running_after_a_fill(&mut app);
+    app.document_to_save(SAVED_PATH, None, false, false).unwrap();
+    history_log_save_ended(&mut app, doc);
+    finish_the_job(&mut app, doc);
+    history_log(&mut app);
+    assert_eq!(history(&app), "Fill\nGaussian Blur\n");
 }

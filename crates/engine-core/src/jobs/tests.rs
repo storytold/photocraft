@@ -2461,7 +2461,7 @@ fn the_journal_info_stays_level_with_the_entries_through_every_change() {
     let entry = |id: &str| (id.to_string(), json!({}));
     let mut journal = Journal::default();
     journal.push(entry("a"));
-    journal.push_as(entry("b"), Some(DocId(7)), false);
+    journal.push_as(entry("b"), Some(DocId(7)), None, false);
     journal.push(entry("c"));
     journal.mark_logged(0);
     assert_eq!(journal.unlogged(), vec![1, 2]);
@@ -2472,7 +2472,7 @@ fn the_journal_info_stays_level_with_the_entries_through_every_change() {
     assert_eq!(journal.remove(0).0, "a");
     assert_eq!(journal[0].0, "b");
     assert_eq!(journal.info()[0].doc, Some(DocId(7)));
-    journal.insert(0, entry("a"), None);
+    journal.insert(0, entry("a"), None, None);
     assert!(!journal.info()[0].logged, "an entry put back is new to the log");
     assert_eq!(journal.unlogged(), vec![0, 1, 2]);
     assert_eq!(journal.pop().map(|e| e.0), Some("c".to_string()));

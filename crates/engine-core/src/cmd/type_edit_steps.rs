@@ -397,8 +397,8 @@ fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
     // The first change's entry was taken out last: it goes back first, to where it was.
     for (at, entry) in redone.into_iter().rev() {
         let at = at.min(s.journal.len());
-        let doc = s.active().map(|st| st.doc.id);
-        s.journal.insert(at, entry, doc);
+        let (doc, opening) = s.active_opening();
+        s.journal.insert(at, entry, doc, opening);
         shift_marks(s, at, true);
     }
     for edited in &crate::registry::hooks().pixels_edited {

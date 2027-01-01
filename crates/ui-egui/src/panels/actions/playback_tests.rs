@@ -434,5 +434,9 @@ fn a_paced_playback_goes_on_when_the_history_log_runs_between_a_view_step_and_th
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert_idle(&app);
     crate::prefs_ui::history_log(&mut app);
-    assert!(written(&app).contains("Zoom In"), "{:?}", written(&app));
+    assert_eq!(written(&app), "", "the steps of a played action are no steps the user made: {:?}", app.session.journal.info());
+    // The log is not stuck: a step of the user's own is written once the playback is through.
+    app.run("image.adjustments.invert", json!({})).unwrap();
+    crate::prefs_ui::history_log(&mut app);
+    assert_eq!(written(&app), "Invert\n");
 }

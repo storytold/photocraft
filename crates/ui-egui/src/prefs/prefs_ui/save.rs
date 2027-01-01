@@ -351,6 +351,19 @@ pub(crate) fn history_log(app: &mut PhotocraftApp) {
     }
 }
 
+/// One opening of an open document: its id and [`photocraft_engine::Session::instance_of`]. The
+/// History Log keeps its lines and steps by opening and not by id alone: a `.pcraft` file keeps its
+/// id when it is closed and opened again, and what the closed session logged is not the new one's.
+pub(super) type Opening = (photocraft_doc::DocId, Option<photocraft_engine::DocInstance>);
+
+/// What a save encoded into its document's XMP History besides the text already there: the lines
+/// that were held back for the document then (`held`) and the saved line. The document gets both
+/// when the save finishes; a save that does not finish gives `held` back.
+pub(super) struct SaveLines {
+    held: String,
+    saved: String,
+}
+
 /// The metadata half of [`history_log`]: each journal entry is dealt with once, by the entry's
 /// own mark, so a step taken out or put back anywhere in the journal (Undo Typing) neither hides
 /// the next one nor is logged twice. A save brings the documents up to date before it encodes
@@ -377,77 +390,153 @@ fn session_line(detail: prefs::LogDetail, what: &str, event: &str) -> String {
     if detail == prefs::LogDetail::Detailed { format!("{stamp}\t{what}\n{event}\t\n") } else { format!("{stamp}\t{what}\n") }
 }
 
+/// The opening of the open document `doc` now.
+fn opening_of(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> Opening {
+    (doc, app.session.instance_of(doc))
+}
+
 /// The active document as a save to `path` writes it when the History Log goes to the metadata:
-/// with the steps not logged yet and the saved line of this save in its XMP History, so the file
-/// holds its own saved line as the reference application's does (#25931). The open document gets
-/// that line when the save has finished ([`history_log_saved`]); a failed or cancelled save
-/// leaves none. `None`: the log writes no metadata (or the packet cannot take the line), so the
-/// document is written as it is, and the save is recorded as prepared without a line: the log
-/// settings changed while it runs do not give it one.
+/// with the lines and steps the log still holds back for it and the saved line of this save in its
+/// XMP History, so the file holds its own saved line as the reference application's does, after
+/// everything logged before it (#25931). A document a job or a suspended action waits on keeps its
+/// lines aside, so a save takes them here: they are the file's, and the open document gets them
+/// with the saved line when the save has finished ([`history_log_saved`]); a failed or cancelled
+/// save leaves no saved line and gives them back. `None`: the log writes no metadata (or the packet
+/// cannot take the lines), so the document is written as it is, and the save is recorded as
+/// prepared without a line: the log settings changed while it runs do not give it one.
 pub(crate) fn history_log_for_save(app: &mut PhotocraftApp, path: &str) -> Option<std::sync::Arc<photocraft_engine::doc::Document>> {
     history_log_documents(app);
-    let doc = app.session.active()?.doc.id;
+    let opening = opening_of(app, app.session.active()?.doc.id);
     let hl = &app.session.prefs().history_log;
-    let prepared = (hl.enabled && hl.destination != prefs::LogDestination::TextFile)
-        .then(|| session_line(hl.detail, &format!("File {path} saved"), "Save"))
-        .and_then(|line| {
-            let xmp = app.session.active()?.logged_history_with(&line)?;
-            let mut written = photocraft_engine::doc::Document::clone(&app.session.active()?.doc);
+    let (writes, detail) = (hl.enabled && hl.destination != prefs::LogDestination::TextFile, hl.detail);
+    let held = if writes { take_held(app, opening, detail) } else { String::new() };
+    let saved = session_line(detail, &format!("File {path} saved"), "Save");
+    let written = writes
+        .then(|| {
+            let st = app.session.active()?;
+            let xmp = st.logged_history_with(&format!("{held}{saved}"))?;
+            let mut written = photocraft_engine::doc::Document::clone(&st.doc);
             written.metadata.xmp = Some(xmp.into());
-            Some((line, std::sync::Arc::new(written)))
-        });
-    match prepared {
-        Some((line, written)) => {
-            history_log_save_prepared(app, doc, path, Some(line));
+            Some(std::sync::Arc::new(written))
+        })
+        .flatten();
+    match written {
+        Some(written) => {
+            app.prefs_rt.log_saving.push((opening, path.to_string(), Some(SaveLines { held, saved })));
             Some(written)
         }
         None => {
-            history_log_save_prepared(app, doc, path, None);
+            hold_back(app, opening, held);
+            app.prefs_rt.log_saving.push((opening, path.to_string(), None));
             None
         }
     }
 }
 
-/// Records what the save of the open document `doc` to `path` encoded: its saved `line`, or none.
-/// [`history_log_saved`] applies exactly that (#25931).
-pub(crate) fn history_log_save_prepared(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, path: &str, line: Option<String>) {
-    app.prefs_rt.log_saving.push((doc, path.to_string(), line));
+/// Records that the save of the open document `doc` to `path` encoded no saved line
+/// ([`history_log_saved`] then gives the document none).
+pub(crate) fn history_log_save_prepared(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, path: &str) {
+    let opening = opening_of(app, doc);
+    app.prefs_rt.log_saving.push((opening, path.to_string(), None));
+}
+
+/// Holds `text` for the open `opening`, after what is held for it, or before it with `first`. One
+/// entry per opening, so the lines keep their order. Nothing is held for an opening that is gone.
+fn hold(app: &mut PhotocraftApp, opening: Opening, text: &str, first: bool) {
+    if text.is_empty() || opening.1.is_none() || app.session.instance_of(opening.0) != opening.1 {
+        return;
+    }
+    match app.prefs_rt.log_pending.iter_mut().find(|(to, _)| *to == opening) {
+        Some((_, all)) if first => all.insert_str(0, text),
+        Some((_, all)) => all.push_str(text),
+        None => app.prefs_rt.log_pending.push((opening, text.to_string())),
+    }
+}
+
+/// Puts `held` lines, taken for a save, back in front of what is held for `opening`.
+fn hold_back(app: &mut PhotocraftApp, opening: Opening, held: String) {
+    hold(app, opening, &held, true);
+}
+
+/// Takes the lines the log holds back for `opening`, for a save to write: the settled ones, then the
+/// steps of the document's still in the journal (which wait while a job or a suspended action uses
+/// the document), each dealt with as the pass would. A step of another opening of the id is
+/// dropped. The lines are the save's now ([`SaveLines`]).
+fn take_held(app: &mut PhotocraftApp, opening: Opening, detail: prefs::LogDetail) -> String {
+    let mut text = String::new();
+    if let Some(at) = app.prefs_rt.log_pending.iter().position(|(to, _)| *to == opening) {
+        text = app.prefs_rt.log_pending.remove(at).1;
+    }
+    let active = app.session.active().map(|st| st.doc.id);
+    for at in app.session.journal.unlogged() {
+        let Some(info) = app.session.journal.info().get(at).copied() else { continue };
+        if info.doc.or(active) != Some(opening.0) {
+            continue;
+        }
+        app.session.journal.mark_logged(at);
+        let (id, params) = &app.session.journal[at];
+        if info.opening.is_none_or(|was| Some(was) == opening.1)
+            && info.interactive
+            && let Some(step) = step_text(id, params, detail)
+        {
+            text.push_str(&step);
+        }
+    }
+    text
 }
 
 /// A save of the open document `doc` starts: the record of an earlier save of it that never
-/// finished is dropped, so no later save finds it, whatever the log is set to by then (#25931).
-/// Records of documents closed since go too.
+/// finished is dropped, so no later save finds it, whatever the log is set to by then (#25931); the
+/// lines that save took are held for the document again. Records of documents closed since go too.
 pub(crate) fn history_log_save_starts(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
     if app.prefs_rt.log_saving.is_empty() {
         return;
     }
-    let open = app.session.document_opening_order();
-    app.prefs_rt.log_saving.retain(|(saving, _, _)| *saving != doc && open.contains(saving));
+    let open = app.session.document_opening_order().to_vec();
+    for (opening, path, lines) in std::mem::take(&mut app.prefs_rt.log_saving) {
+        // A record of another document that is open stays, whatever its opening is by now: its
+        // own save's completion tells it apart.
+        if opening.0 != doc && open.contains(&opening.0) {
+            app.prefs_rt.log_saving.push((opening, path, lines));
+        } else if let Some(lines) = lines.filter(|_| opening.0 == doc) {
+            hold_back(app, opening, lines.held);
+        }
+    }
 }
 
 /// A save of the open document `doc` failed or was cancelled: nothing was written, so its record
-/// goes and the document gets no saved line (#25931).
+/// goes, the document gets no saved line and the lines the save took are held for it again
+/// (#25931).
 pub(crate) fn history_log_save_ended(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
-    app.prefs_rt.log_saving.retain(|(saving, _, _)| *saving != doc);
+    for (opening, path, lines) in std::mem::take(&mut app.prefs_rt.log_saving) {
+        match lines {
+            Some(lines) if opening.0 == doc => hold_back(app, opening, lines.held),
+            _ if opening.0 == doc => {}
+            lines => app.prefs_rt.log_saving.push((opening, path, lines)),
+        }
+    }
 }
 
-/// A finished save of the open document `doc` made `path` its file: the document gets the saved
-/// line the file was written with ([`history_log_for_save`]), and none when the save was
-/// prepared without one, whatever the log is set to now (#25931). Only a completion that has no
-/// record at all, for a save nothing prepared, gets a new line. Told by the save itself, when the
-/// bytes are written: the journal has the step from the save's start, when a Save As has not
-/// renamed the document yet.
+/// A finished save of the open document `doc` made `path` its file: the document gets the lines
+/// the file was written with ([`history_log_for_save`]), and none when the save was prepared
+/// without a saved line, whatever the log is set to now (#25931). Only a completion that has no
+/// record at all, for a save nothing prepared, gets a new line. A record of another opening of the
+/// id, a document closed and opened again meanwhile, is dropped and gives the new one nothing.
+/// Told by the save itself, when the bytes are written: the journal has the step from the save's
+/// start, when a Save As has not renamed the document yet.
 pub(crate) fn history_log_saved(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, path: &str) {
-    let record = app.prefs_rt.log_saving.iter().position(|(saving, to, _)| *saving == doc && to == path).map(|i| app.prefs_rt.log_saving.swap_remove(i).2);
-    app.prefs_rt.log_saving.retain(|(saving, _, _)| *saving != doc);
+    let opening = opening_of(app, doc);
+    let record = app.prefs_rt.log_saving.iter().position(|(saving, to, _)| saving.0 == doc && to == path).map(|i| app.prefs_rt.log_saving.swap_remove(i));
+    app.prefs_rt.log_saving.retain(|(saving, _, _)| saving.0 != doc);
     let hl = &app.session.prefs().history_log;
-    let line = match record {
-        Some(line) => line,
+    let lines = match record {
+        Some((saving, _, _)) if saving != opening => return,
+        Some((_, _, lines)) => lines.map(|lines| format!("{}{}", lines.held, lines.saved)),
         None if hl.enabled && hl.destination != prefs::LogDestination::TextFile => Some(session_line(hl.detail, &format!("File {path} saved"), "Save")),
         None => None,
     };
-    if let Some(line) = line {
-        app.prefs_rt.log_pending.push((doc, line));
+    if let Some(lines) = lines {
+        hold(app, opening, &lines, false);
         history_log_documents(app);
     }
 }
@@ -478,7 +567,7 @@ fn append_logged(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, lines: &st
 /// line shows: the file name, or a new document's name. Read from the open documents and not from
 /// the journal, so every way of opening reaches the log. The view is kept whether or not the log
 /// writes: turning the log on writes no old event.
-fn opened_documents(app: &mut PhotocraftApp) -> Vec<(photocraft_doc::DocId, String)> {
+fn opened_documents(app: &mut PhotocraftApp) -> Vec<(Opening, String)> {
     let docs = app.session.documents();
     let seen = &app.prefs_rt.log_docs;
     // A document closed and opened again between two passes keeps a persisted id: its opening tells them apart.
@@ -490,7 +579,7 @@ fn opened_documents(app: &mut PhotocraftApp) -> Vec<(photocraft_doc::DocId, Stri
     let opened = docs
         .iter()
         .filter(|d| !seen.contains(&opening(d)))
-        .map(|d| (d.doc.id, d.path.as_deref().map_or_else(|| d.doc.name.clone(), |path| path.rsplit(['/', '\\']).next().unwrap_or(path).to_string())))
+        .map(|d| (opening(d), d.path.as_deref().map_or_else(|| d.doc.name.clone(), |path| path.rsplit(['/', '\\']).next().unwrap_or(path).to_string())))
         .collect();
     app.prefs_rt.log_docs = docs.iter().map(|d| opening(d)).collect();
     opened
@@ -500,25 +589,27 @@ fn opened_documents(app: &mut PhotocraftApp) -> Vec<(photocraft_doc::DocId, Stri
 /// first logged event (#25931). An opened document is `<local time with offset><TAB>File <name>
 /// opened` in its own document, at Detailed followed by `Open<TAB>`. A step (the journal entries
 /// `steps`) is its name (Detailed: the name, then the name, a tab and its parameters) in the
-/// document it ran in; only a step the user made counts, not one an automation request or a
-/// played action ran. Sessions Only keeps only the session lines and the saved line, which the
-/// save writes ([`history_log_for_save`]). The commands behind the session lines, New, Close,
-/// Save a Copy and every Export write no step. No document is edited: no History state, and none
-/// becomes dirty. A packet that cannot take the text is left as it is.
+/// document it ran in; only a step the user made counts, not one an automation request, a script,
+/// a played action or a batch ran. Sessions Only keeps only the session lines and the saved line,
+/// which the save writes ([`history_log_for_save`]). The commands behind the session lines, New,
+/// Close, Save a Copy and every Export write no step. No document is edited: no History state, and
+/// none becomes dirty. A packet that cannot take the text is left as it is.
 ///
 /// A document a background job or a suspended action waits on keeps its lines aside, and its
 /// steps stay in the journal, until the job's result or rollback and the action are through: the
-/// write leaves the document another allocation, which those refuse. `writes` is whether the log
-/// goes to the metadata now.
-fn history_log_metadata(app: &mut PhotocraftApp, writes: bool, detail: prefs::LogDetail, opened: &[(photocraft_doc::DocId, String)], steps: &[usize]) {
-    let mut lines: Vec<(photocraft_doc::DocId, String)> = std::mem::take(&mut app.prefs_rt.log_pending);
-    let mut add = |doc: photocraft_doc::DocId, text: String| match lines.iter_mut().find(|(to, _)| *to == doc) {
+/// write leaves the document another allocation, which those refuse. What is held is kept for the
+/// opening of the document it was logged in: a document closed and opened again under its id gets
+/// none of it. A save of the document takes what is held ([`history_log_for_save`]). `writes` is
+/// whether the log goes to the metadata now.
+fn history_log_metadata(app: &mut PhotocraftApp, writes: bool, detail: prefs::LogDetail, opened: &[(Opening, String)], steps: &[usize]) {
+    let mut lines: Vec<(Opening, String)> = std::mem::take(&mut app.prefs_rt.log_pending);
+    let mut add = |opening: Opening, text: String| match lines.iter_mut().find(|(to, _)| *to == opening) {
         Some((_, all)) => all.push_str(&text),
-        None => lines.push((doc, text)),
+        None => lines.push((opening, text)),
     };
     if writes {
-        for (doc, name) in opened {
-            add(*doc, session_line(detail, &format!("File {name} opened"), "Open"));
+        for (opening, name) in opened {
+            add(*opening, session_line(detail, &format!("File {name} opened"), "Open"));
         }
     }
     let active = app.session.active().map(|st| st.doc.id);
@@ -532,32 +623,51 @@ fn history_log_metadata(app: &mut PhotocraftApp, writes: bool, detail: prefs::Lo
             continue;
         }
         app.session.journal.mark_logged(at);
-        let (id, params) = &app.session.journal[at];
-        if !writes || !info.interactive || detail == prefs::LogDetail::SessionsOnly || not_a_step(id) {
+        // A step of a document that was closed since, or of another opening of its id, is no step
+        // of the document that has the id now.
+        let opening = (doc, app.session.instance_of(doc));
+        if info.opening.is_some_and(|was| Some(was) != opening.1) || !writes || !info.interactive {
             continue;
         }
-        // A command the registry and the shell's own list do not name has no words to write.
-        let Some(name) = command_label(id) else { continue };
-        let mut text = format!("{name}\n");
-        if detail == prefs::LogDetail::Detailed {
-            let fields = parameter_lines(id, params).join(", ");
-            text.push_str(&format!("{name}\t{}\n", one_line(&fields)));
+        let (id, params) = &app.session.journal[at];
+        if let Some(text) = step_text(id, params, detail) {
+            add(opening, text);
         }
-        add(doc, text);
     }
-    for (doc, text) in lines {
-        if app.session.document_in_use(doc) {
-            app.prefs_rt.log_pending.push((doc, text));
+    for (opening, text) in lines {
+        if opening.1.is_none() || app.session.instance_of(opening.0) != opening.1 {
+            // Closed since, or another opening of the id: these lines are the closed session's.
+            continue;
+        }
+        if app.session.document_in_use(opening.0) {
+            app.prefs_rt.log_pending.push((opening, text));
         } else {
-            append_logged(app, doc, &text);
+            append_logged(app, opening.0, &text);
         }
     }
 }
 
+/// The History lines of a journal step `id` with `params`: its name, and at Detailed the name, a tab
+/// and its parameters. `None` for what writes no step: Sessions Only, the commands that are session
+/// lines ([`not_a_step`]), and one the registry and the shell's own list do not name.
+fn step_text(id: &str, params: &Value, detail: prefs::LogDetail) -> Option<String> {
+    if detail == prefs::LogDetail::SessionsOnly || not_a_step(id) {
+        return None;
+    }
+    let name = command_label(id)?;
+    let mut text = format!("{name}\n");
+    if detail == prefs::LogDetail::Detailed {
+        let fields = parameter_lines(id, params).join(", ");
+        text.push_str(&format!("{name}\t{}\n", one_line(&fields)));
+    }
+    Some(text)
+}
+
 /// The commands that are session lines, or leave the document, not steps: opening, closing, the
-/// saves and every export, which write nothing to the metadata.
+/// saves and every export, which write nothing to the metadata; nor does Browse, the call that
+/// runs a script (the steps the script runs are no user's steps either).
 fn not_a_step(id: &str) -> bool {
-    matches!(id, "file.new" | "file.open" | "file.openAs")
+    matches!(id, "file.new" | "file.open" | "file.openAs" | "file.scripts.browse")
         || id.starts_with("file.close")
         || id.starts_with("file.export.")
         || photocraft_engine::actions_cmds::shell_save_command(id)

@@ -865,7 +865,7 @@ impl PhotocraftApp {
         // An automation save becomes the document's file only when layered (`saved_inner`): one
         // that does not is written, and recorded, without a saved line.
         if automation && !photocraft_engine::file_cmds::holds_at(&doc, file) {
-            crate::prefs_ui::history_log_save_prepared(self, doc.id, file, None);
+            crate::prefs_ui::history_log_save_prepared(self, doc.id, file);
             return Some(doc);
         }
         Some(crate::prefs_ui::history_log_for_save(self, file).unwrap_or(doc))

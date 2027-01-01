@@ -1078,7 +1078,9 @@ pub fn restore_recording(s: &mut Session, idx: usize, action: &Action, from: usi
     if from > 0 {
         params["from"] = json!(from);
     }
-    s.journal.push(("actions.play".into(), params));
+    // The call a played action made is no step the user made: the History Log leaves it out.
+    let (doc, opening) = s.active_opening();
+    s.journal.push_as(("actions.play".into(), params), doc, opening, false);
 }
 
 /// The message of a nesting or playback-limit stop reported by `value`, the result of a step: an

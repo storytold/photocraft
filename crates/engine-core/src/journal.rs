@@ -1,6 +1,7 @@
 //! The session's journal of executed commands, and what the History Log needs to know about
 //! each entry (#25931).
 
+use crate::DocInstance;
 use photocraft_doc::DocId;
 use serde_json::Value;
 
@@ -10,8 +11,12 @@ pub struct EntryInfo {
     /// The document the step ran in; `None` when the pusher did not say (the active document
     /// when the log reads it).
     pub doc: Option<DocId>,
-    /// `false` for a step an automation request or a played action ran: only steps the user
-    /// made reach the documents' XMP History.
+    /// The opening of `doc` the step ran in ([`crate::Session::instance_of`]): an id that closed
+    /// and opened again is another opening, and the step does not belong to it. `None` when the
+    /// pusher did not say.
+    pub opening: Option<DocInstance>,
+    /// `false` for a step an automation request, a script, a played action or a batch ran: only
+    /// steps the user made reach the documents' XMP History.
     pub interactive: bool,
     /// Whether the History Log has dealt with the entry already.
     pub logged: bool,
@@ -19,7 +24,7 @@ pub struct EntryInfo {
 
 impl Default for EntryInfo {
     fn default() -> Self {
-        Self { doc: None, interactive: true, logged: false }
+        Self { doc: None, opening: None, interactive: true, logged: false }
     }
 }
 
@@ -74,21 +79,21 @@ impl<'a> IntoIterator for &'a Journal {
 impl Journal {
     /// Adds an entry no one attributed: the document active when it is read has it.
     pub fn push(&mut self, entry: (String, Value)) {
-        self.push_as(entry, None, true);
+        self.push_as(entry, None, None, true);
     }
 
-    /// Adds an entry that ran in `doc`; `interactive` is `false` for a step automation or a
-    /// played action ran.
-    pub fn push_as(&mut self, entry: (String, Value), doc: Option<DocId>, interactive: bool) {
+    /// Adds an entry that ran in `doc`, in its opening `opening`; `interactive` is `false` for a
+    /// step automation, a script, a played action or a batch ran.
+    pub fn push_as(&mut self, entry: (String, Value), doc: Option<DocId>, opening: Option<DocInstance>, interactive: bool) {
         self.entries.push(entry);
-        self.info.push(EntryInfo { doc, interactive, logged: false });
+        self.info.push(EntryInfo { doc, opening, interactive, logged: false });
     }
 
     /// Puts an entry back at `at` (or at the end, when that is past it).
-    pub fn insert(&mut self, at: usize, entry: (String, Value), doc: Option<DocId>) {
+    pub fn insert(&mut self, at: usize, entry: (String, Value), doc: Option<DocId>, opening: Option<DocInstance>) {
         let at = at.min(self.entries.len());
         self.entries.insert(at, entry);
-        self.info.insert(at, EntryInfo { doc, ..EntryInfo::default() });
+        self.info.insert(at, EntryInfo { doc, opening, ..EntryInfo::default() });
         self.from = self.from.min(at);
     }
 

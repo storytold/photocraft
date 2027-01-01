@@ -661,6 +661,9 @@ struct Running {
     /// by `dispatch`). Applied, its step marks the recording that owns it as automation's,
     /// whoever polls the job then (`actions_cmds::note_step_origin`).
     automation: bool,
+    /// The request ran inside a script, a played action or a batch ([`Session::unattended`]): its
+    /// step is no step the user made, whoever polls the job when it is applied.
+    unattended: bool,
     pre_selected: Option<Vec<LayerId>>,
     before: crate::actions_record::Before,
     doc: Option<DocId>,
@@ -1052,6 +1055,7 @@ fn new_job<T: Send + 'static>(
         started_in_take: None,
         recorded_by: None,
         automation: false,
+        unattended: false,
         pre_selected: None,
         before: crate::actions_record::Before::capture(s),
         doc,
@@ -2026,8 +2030,21 @@ impl Session {
     /// Adds a step to the journal that the app ran itself (a save, an export, a view command),
     /// attributed to the active document as it is now.
     pub fn journal_step(&mut self, id: &str, params: Value) {
+        let (doc, opening) = self.active_opening();
+        let by_user = self.authorize.is_none() && !self.unattended();
+        self.journal.push_as((id.to_string(), params), doc, opening, by_user);
+    }
+
+    /// The active document and its opening, as a journal entry records where its step ran.
+    pub(crate) fn active_opening(&self) -> (Option<DocId>, Option<crate::DocInstance>) {
         let doc = self.active().map(|st| st.doc.id);
-        self.journal.push_as((id.to_string(), params), doc, true);
+        (doc, doc.and_then(|id| self.instance_of(id)))
+    }
+
+    /// Whether the command that runs now runs inside a script, a played action or a batch, and so
+    /// is no step the user made (#25931).
+    pub fn unattended(&self) -> bool {
+        self.recording.playing > 0 || self.recording.script_depth > 0 || self.recording.batch_depth > 0
     }
 
     /// Whether the History Log may not change document `doc` now: a background job that locks it
@@ -2227,6 +2244,7 @@ impl Session {
         // Whether this request runs under automation's gate: its step, journaled now or when its
         // job is applied, marks the recording that owns it as automation's.
         let automation = self.authorize.is_some();
+        let unattended = self.unattended();
         let _authorization = AuthorizationScope::enter(self.authorize);
         let _document = crate::doc_path::scope(self.active().and_then(|d| d.link_path()).map(std::path::Path::new));
         if let Some(started) = crate::filters::rasterize_then_filter(self, id, &params, background) {
@@ -2408,6 +2426,7 @@ impl Session {
                 job.started_in_take = self.recording.target.map(|_| self.recording.take);
                 job.recorded_by = job.started_in_take.filter(|_| self.recording.record_tools || !crate::actions_record::tool_stroke(id));
                 job.automation = automation;
+                job.unattended = unattended;
                 job.pre_selected = pre_selected.clone();
                 job.before = std::mem::take(&mut record_before);
                 let jid = job.id;
@@ -2435,7 +2454,7 @@ impl Session {
                     }
                 }));
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.after_command(id, params, spec.journal, automation, Some(nested_from), pre_selected.as_deref(), &record_before)
+                    self.after_command(id, params, spec.journal, automation, unattended, Some(nested_from), pre_selected.as_deref(), &record_before)
                 }));
                 Ok(Started::Done(v))
             }
@@ -2521,7 +2540,7 @@ impl Session {
             }
         }
         self.journal.truncate(mark);
-        self.journal.push_as((id, params), last.doc, last.interactive);
+        self.journal.push_as((id, params), last.doc, last.opening, last.interactive);
     }
 
     fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
@@ -2613,7 +2632,9 @@ impl Session {
     /// dropped, so a recorded action replays the command once, not its steps as well (#3067).
     /// Edit › Transform › Again (and Again on a Copy) is not replayable and keeps the concrete
     /// steps it ran instead. `automation` says the step is automation's (its request ran under an
-    /// automation gate), which marks the action being recorded.
+    /// automation gate), which marks the action being recorded. `unattended` says it ran inside a
+    /// script, a played action or a batch ([`Self::unattended`]): with `automation` it is no step
+    /// the user made, and the History Log leaves it out of the documents' metadata.
     #[allow(clippy::too_many_arguments)]
     fn after_command(
         &mut self,
@@ -2621,6 +2642,7 @@ impl Session {
         params: Value,
         journal: bool,
         automation: bool,
+        unattended: bool,
         nested_from: Option<usize>,
         pre_selected: Option<&[LayerId]>,
         before: &crate::actions_record::Before,
@@ -2678,16 +2700,16 @@ impl Session {
                 crate::actions_record::Keystroke::Folded => {}
                 crate::actions_record::Keystroke::None => {
                     if !hooks.coalesce_journal.iter().any(|f| f(self, id, &params)) {
-                        let doc = self.active().map(|st| st.doc.id);
-                        self.journal.push_as((id.to_string(), params), doc, !automation);
+                        let (doc, opening) = self.active_opening();
+                        self.journal.push_as((id.to_string(), params), doc, opening, !(automation || unattended));
                     }
                 }
             }
             self.typed_layer = typed;
         }));
         if journaled.is_err() && self.journal.len() == journaled_from {
-            let doc = self.active().map(|st| st.doc.id);
-            self.journal.push_as((id.to_string(), ran_with), doc, !automation);
+            let (doc, opening) = self.active_opening();
+            self.journal.push_as((id.to_string(), ran_with), doc, opening, !(automation || unattended));
         }
     }
 
@@ -2744,6 +2766,7 @@ impl Session {
             journal,
             recorded_by,
             automation,
+            unattended,
             pre_selected,
             before,
             ..
@@ -2820,7 +2843,9 @@ impl Session {
             // The step is automation's when the job's own request was gated, not the caller
             // polling it now, and only for the recording that owns it: a foreign recording does
             // not get the step.
-            self.after_command(command, params.clone(), *journal, *automation && !foreign, Some(nested_from), pre_selected.as_deref(), before);
+            // Whoever polls the job, its step is no user's when its request was gated or ran unattended.
+            let unattended = *automation || *unattended || self.unattended();
+            self.after_command(command, params.clone(), *journal, *automation && !foreign, unattended, Some(nested_from), pre_selected.as_deref(), before);
             if foreign && let Some((start, _)) = self.recording.target.as_mut() {
                 *start = self.journal.len();
             }

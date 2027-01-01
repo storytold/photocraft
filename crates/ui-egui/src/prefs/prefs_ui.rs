@@ -28,14 +28,15 @@ pub struct Runtime {
     log_len: usize,
     /// The open documents as the History Log last saw them, each with its opening, for its opened
     /// lines (#25931).
-    log_docs: Vec<(photocraft_doc::DocId, Option<photocraft_engine::DocInstance>)>,
-    /// Saves started whose saved line has not been written to the open document yet: the document,
-    /// the path and what the save encoded for it, `None` for a save prepared without a line
-    /// (#25931).
-    log_saving: Vec<(photocraft_doc::DocId, String, Option<String>)>,
+    log_docs: Vec<save::Opening>,
+    /// Saves started whose saved line has not been written to the open document yet: the document
+    /// (an id and its opening), the path and what the save encoded for it, `None` for a save
+    /// prepared without a line (#25931).
+    log_saving: Vec<(save::Opening, String, Option<save::SaveLines>)>,
     /// Lines for a document the History Log may not change yet (a background job's result or a
-    /// suspended action waits on its allocation): written when it may (#25931).
-    log_pending: Vec<(photocraft_doc::DocId, String)>,
+    /// suspended action waits on its allocation): written when it may, to the opening they were
+    /// made for and to no other that has its id by then (#25931).
+    log_pending: Vec<(save::Opening, String)>,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
     #[cfg(target_arch = "wasm32")]
