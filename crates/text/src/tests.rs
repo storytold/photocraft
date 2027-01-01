@@ -6498,3 +6498,134 @@ fn the_copies_of_split_runs_share_one_allowance() {
     assert!(runs.len() > RUNS && runs.len() < RUNS * 2, "some runs were split and some were not: {} runs", runs.len());
     assert_eq!(split, 2 * (runs.len() - RUNS), "a run is split in two or left whole, holding no spacing");
 }
+
+/// #32519: Kana (`hkna`) and Roman Italics (`ital`) round-trip through EngineData (`Kana` and
+/// `Italics`), turning them off drops the template keys, and `needs_txt2` enables `Txt2` only when
+/// they are on.
+#[test]
+fn psd_round_trip_preserves_kana_and_roman_italics() {
+    use crate::engine_data::Value as E;
+    let feat = |tags: &[&str]| CharStyle {
+        font_family: "Inter".into(),
+        features: tags.iter().map(|&t| FontFeature { tag: t.into(), value: 1 }).collect(),
+        ..Default::default()
+    };
+    let layer = runs_of("abcd", &[(1, feat(&["hkna"])), (1, feat(&["ital"])), (1, feat(&["hkna", "ital"])), (1, feat(&[]))]);
+    let tysh = crate::psd::build_tysh(&layer, 72.0, None).unwrap();
+    let back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    let tags: Vec<Vec<String>> = back.char_runs().iter().map(|r| r.style.features.iter().map(|f| f.tag.clone()).collect()).collect();
+    assert_eq!(tags, vec![vec!["hkna"], vec!["ital"], vec!["hkna", "ital"], Vec::<&str>::new()]);
+
+    // Turning Kana and Roman Italics off on a layer rebuilt from a template drops their keys.
+    let mut off = back;
+    off.psd_raw = Some(std::sync::Arc::new(tysh));
+    off.runs = vec![TextRun { len: 4, style: feat(&[]) }];
+    let ed = rebuilt_engine_data(&off);
+    let runs = ed.path(&["EngineDict", "StyleRun", "RunArray"]).and_then(E::as_array).unwrap();
+    for r in runs {
+        let d = r.path(&["StyleSheet", "StyleSheetData"]).unwrap();
+        assert_ne!(d.get("Kana").and_then(E::as_bool), Some(true), "Kana was turned off");
+        assert_ne!(d.get("Italics").and_then(E::as_bool), Some(true), "Italics was turned off");
+    }
+
+    // `needs_txt2` is true when `hkna` or `ital` is on, and false when off or absent.
+    let with_val = |tag: &str, value: u16| runs_of("ab", &[(2, CharStyle { features: vec![FontFeature { tag: tag.into(), value }], ..Default::default() })]);
+    assert!(crate::psd::needs_txt2(&[(0, &with_val("hkna", 1))]));
+    assert!(crate::psd::needs_txt2(&[(0, &with_val("ital", 1))]));
+    assert!(!crate::psd::needs_txt2(&[(0, &with_val("hkna", 0))]));
+    assert!(!crate::psd::needs_txt2(&[(0, &with_val("ital", 0))]));
+}
+
+/// #32519: numbered `Txt2` carries Kana (`/32`) and Roman Italics (`/33`) on read and write,
+/// preserves an unedited block byte for byte when both are absent/default, and rewrites runs when
+/// either flag changes.
+#[test]
+fn txt2_round_trip_and_agreement_for_kana_and_roman_italics() {
+    use crate::engine_data::Value as E;
+    let feats = |l: &TextLayer| l.char_runs().iter().map(|r| r.style.features.iter().map(|f| (f.tag.clone(), f.value)).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let plain = styled("ab", CharStyle { font_family: "Inter".into(), ..Default::default() });
+    let tysh = with_text_index(&crate::psd::build_tysh(&plain, 72.0, None).unwrap(), 0);
+
+    // Import from Txt2 when EngineData doesn't carry Kana / Italics.
+    let prev = txt2_with_styles("ab", &[(1, "/11 1 /32 true /33 false".into()), (2, "/11 1 /32 false /33 true".into())]);
+    let mut opened = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut opened, &tysh, &crate::psd::parse_txt2(&prev).unwrap());
+    assert_eq!(feats(&opened), vec![vec![("hkna".into(), 1)], vec![("ital".into(), 1)]]);
+
+    // Fresh Txt2 write + full reopen does not duplicate tags and preserves both flags.
+    let fresh_tysh = with_text_index(&crate::psd::build_tysh(&opened, 72.0, None).unwrap(), 0);
+    let fresh_txt2 = crate::psd::build_txt2(&[(0, &opened)], None);
+    let mut reopened = crate::psd::text_layer_from_tysh(&fresh_tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut reopened, &fresh_tysh, &crate::psd::parse_txt2(&fresh_txt2).unwrap());
+    let kana_ital = |l: &TextLayer| {
+        l.char_runs()
+            .iter()
+            .map(|r| r.style.features.iter().filter(|f| matches!(f.tag.as_str(), "hkna" | "ital")).map(|f| (f.tag.clone(), f.value)).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kana_ital(&reopened), vec![vec![("hkna".into(), 1)], vec![("ital".into(), 1)]]);
+
+    // Unedited Txt2 stays byte-for-byte identical both when /32 and /33 match and when omitted/default.
+    assert_eq!(crate::psd::build_txt2(&[(0, &opened)], Some(&fresh_txt2)), fresh_txt2);
+    let omitted = txt2_with_styles("ab", &[(3, "/11 1".into())]);
+    assert_eq!(crate::psd::build_txt2(&[(0, &plain)], Some(&omitted)), omitted);
+
+    // Toggling both off against a non-stub block that had /32 true and /33 true rewrites the runs.
+    let rewritten = crate::psd::build_txt2(&[(0, &plain)], Some(&fresh_txt2));
+    assert_ne!(rewritten, fresh_txt2);
+    let parsed = crate::psd::parse_txt2(&rewritten).unwrap();
+    let style_runs = parsed.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "6", "0"]).and_then(E::as_array).unwrap();
+    for r in style_runs {
+        let s = r.path(&["0", "0", "6"]).unwrap();
+        assert_eq!(s.get("32").and_then(E::as_bool), Some(false));
+        assert_eq!(s.get("33").and_then(E::as_bool), Some(false));
+    }
+}
+
+/// #32519: legacy `/DocumentObjects /TextObjects` style agreement and restyling cover `Kana` and
+/// `Italics` while keeping an unedited block byte-for-byte identical when absent/default.
+#[test]
+fn legacy_document_objects_restyle_for_kana_and_roman_italics() {
+    use crate::engine_data::Value as E;
+    let base_style = CharStyle { font_family: "Inter".into(), postscript_name: Some("Inter-Regular".into()), size_pt: 16.0, ..Default::default() };
+    let plain = styled("ab", base_style.clone());
+    let omitted = styled_era_txt2("ab", "Inter-Regular", 16.0, 1);
+    assert_eq!(crate::psd::build_txt2(&[(0, &plain)], Some(&omitted)), omitted, "unedited legacy block stays byte-for-byte identical");
+
+    // Seed explicit false flags so disagreement triggers legacy restyle when enabled.
+    let mut with_false = crate::psd::parse_txt2(&omitted).unwrap();
+    let set_flags = |block: &mut E, kana: bool, italics: bool| {
+        let runs = ["DocumentObjects", "TextObjects"].into_iter().try_fold(block, |v, k| v.get_mut(k));
+        let Some(E::Array(objects)) = runs else { panic!("objects") };
+        let runs = ["Model", "StyleRun", "RunArray"].into_iter().try_fold(&mut objects[0], |v, k| v.get_mut(k));
+        let Some(E::Array(runs)) = runs else { panic!("runs") };
+        let features = ["RunData", "StyleSheet", "Features"].into_iter().try_fold(&mut runs[0], |v, k| v.get_mut(k)).unwrap();
+        features.set("Kana", E::Bool(kana));
+        features.set("Italics", E::Bool(italics));
+    };
+    set_flags(&mut with_false, false, false);
+    let E::Dict(items) = with_false else { panic!("dict") };
+    let prev = crate::engine_data::write_bare(&items);
+
+    let edited = runs_of(
+        "ab",
+        &[
+            (1, CharStyle { features: vec![FontFeature { tag: "hkna".into(), value: 1 }], ..base_style.clone() }),
+            (1, CharStyle { features: vec![FontFeature { tag: "ital".into(), value: 1 }], ..base_style }),
+        ],
+    );
+    let out = crate::psd::build_txt2(&[(0, &edited)], Some(&prev));
+    assert_ne!(out, prev);
+    let runs = era_runs(&crate::psd::parse_txt2(&out).unwrap());
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].1.get("Kana").and_then(E::as_bool), Some(true));
+    assert_eq!(runs[0].1.get("Italics").and_then(E::as_bool), Some(false));
+    assert_eq!(runs[1].1.get("Kana").and_then(E::as_bool), Some(false));
+    assert_eq!(runs[1].1.get("Italics").and_then(E::as_bool), Some(true));
+
+    // Turning both back off restyles the legacy block back to false.
+    let reset = crate::psd::build_txt2(&[(0, &plain)], Some(&out));
+    assert_ne!(reset, out);
+    let reset_runs = era_runs(&crate::psd::parse_txt2(&reset).unwrap());
+    assert!(reset_runs.iter().all(|(_, f)| f.get("Kana").and_then(E::as_bool) == Some(false) && f.get("Italics").and_then(E::as_bool) == Some(false)));
+}

@@ -238,8 +238,8 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
     // back would keep the file's old style runs, so the edit would not reach the saved file.
     let compacted;
     // Each run can gain up to TXT2_ADDED_KEYS keys the template may lack (size, leading, features...).
-    const TXT2_ADDED_KEYS: usize = 19;
-    const TXT2_ADDED_KEY_BYTES: usize = 32;
+    const TXT2_ADDED_KEYS: usize = 21;
+    const TXT2_ADDED_KEY_BYTES: usize = 36;
     let base = if copies_fit_plus(base, spans.len(), TXT2_ADDED_KEYS, TXT2_ADDED_KEY_BYTES) {
         base
     } else {
@@ -446,7 +446,7 @@ fn baseline_code(s: &CharStyle) -> i64 {
 
 /// The OpenType flags of a legacy style (`Features`), by key, and the feature each turns on: the
 /// named keys of [`TXT2_FEATURES`].
-const TD_FEATURES: [(&str, &str); 7] = [
+const TD_FEATURES: [(&str, &str); 9] = [
     ("ContextualLigatures", "calt"),
     ("Fractions", "frac"),
     ("Ordinals", "ordn"),
@@ -454,6 +454,8 @@ const TD_FEATURES: [(&str, &str); 7] = [
     ("Titling", "titl"),
     ("StylisticAlternates", "salt"),
     ("Ornaments", "ornm"),
+    ("Kana", "hkna"),
+    ("Italics", "ital"),
 ];
 
 /// The legacy key of the Stylistic Sets bit mask, as [`TXT2_STYLISTIC_SETS`] is for `Txt2`'s own.
@@ -582,7 +584,7 @@ fn td_restyled(entry: &E, layer: &TextLayer, fonts: &mut Vec<E>, dpi: f32) -> Op
     // As in `txt2_style_runs`: compact a template too large to copy per run, so the edit still
     // reaches this copy instead of the entry keeping its old style.
     let compacted;
-    // Each run can gain the `Features` keys set below (18 + 7 option flags + the style-set mask), the run
+    // Each run can gain the `Features` keys set below (18 + 9 option flags + the style-set mask), the run
     // `Length`, and the paint `Type`/`Values`; a bound on their nodes and key bytes (longest key 21 bytes).
     const TD_ADDED_KEYS: usize = 40;
     const TD_ADDED_KEY_BYTES: usize = 1024;
@@ -1649,7 +1651,10 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         let fontset = font_set(&fonts, rd.get("FontSet"));
         rd.set("FontSet", fontset);
         if rd.get("StyleSheetSet").is_none() {
-            let base = runs.first().map(|r| r.style.clone()).unwrap_or_default();
+            let mut base = runs.first().map(|r| r.style.clone()).unwrap_or_default();
+            // OpenType keys are omitted when off, so keeping run 0's features on the normal sheet
+            // would leak them onto every other run that omits them.
+            base.features.clear();
             rd.set(
                 "StyleSheetSet",
                 E::Array(vec![E::Dict(vec![("Name".into(), E::String("Normal RGB".into())), ("StyleSheetData".into(), style_sheet_data(&base, 0, k))])]),
