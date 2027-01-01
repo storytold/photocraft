@@ -774,7 +774,11 @@ impl ActionRunner for ShellRunner<'_> {
                     crate::tool_memory::persist_accepted_profiles(app, &ctx);
                 }
                 let journal_start = app.session.journal.len();
+                // A step can replace the slices (Slices From Guides, an undo) without `run_typed_with_target`, so the
+                // slice selection is kept or dropped here as it is there (#30829).
+                let slices_before = crate::tools::slice_ui::before_command(app, id);
                 let r = app.session.execute(id, p.clone());
+                crate::tools::slice_ui::after_command(app, id, r.is_ok(), slices_before);
                 if r.is_ok() {
                     app.after_clipboard_purge(id);
                 }

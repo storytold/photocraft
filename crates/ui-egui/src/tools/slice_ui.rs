@@ -608,14 +608,40 @@ fn selected_now(app: &PhotocraftApp) -> Option<usize> {
 
 /// Before any command runs: drops a selection whose stored slice is gone, so that a slice made later with the same id (ids
 /// count from the highest one left) is not taken for it.
-pub(crate) fn before_command(app: &mut PhotocraftApp) {
+///
+/// For a command that can bring back or replace slices without saying so (undo, redo, the history, a played action), it also
+/// returns the document's slices as they are, for [`after_command`].
+pub(crate) fn before_command(app: &mut PhotocraftApp, id: &str) -> Option<SlicesBefore> {
     follow_selected(app);
+    if app.selected_slice.is_none() || !may_swap_slices(id) {
+        return None;
+    }
+    let st = app.session.active()?;
+    Some(SlicesBefore { document: st.doc.id, list: st.doc.slices.list.clone() })
+}
+
+/// The slices of the active document before a command that may swap them, and which document that was.
+pub(crate) struct SlicesBefore {
+    document: photocraft_doc::DocId,
+    list: Vec<photocraft_doc::slices::Slice>,
+}
+
+/// Commands that put another list of slices in place without naming one: a step back or forward, a history state, a revert and
+/// a played action (whose steps may be Slices From Guides).
+fn may_swap_slices(id: &str) -> bool {
+    matches!(id, "edit.undo" | "edit.redo" | "file.revert" | "actions.play" | "actions.conditional") || id.starts_with("history.")
 }
 
 /// After a command ran: Slices From Guides and Clear Slices replace every slice, and the ids start again, so no slice of the
-/// document is the one that was selected (#30829).
-pub(crate) fn after_command(app: &mut PhotocraftApp, id: &str, ok: bool) {
-    if ok && matches!(id, "slice.fromGuides" | "view.clearSlices") {
+/// document is the one that was selected (#30829). So does any other command that left the document with other slices than
+/// `before` (undo, redo, a played action): the ids name the slices they named before only while nothing replaced them.
+pub(crate) fn after_command(app: &mut PhotocraftApp, id: &str, ok: bool, before: Option<SlicesBefore>) {
+    if !ok {
+        return;
+    }
+    let replaced = matches!(id, "slice.fromGuides" | "view.clearSlices")
+        || before.is_some_and(|before| app.session.active().is_some_and(|st| st.doc.id == before.document && st.doc.slices.list != before.list));
+    if replaced {
         select(app, None);
     }
 }

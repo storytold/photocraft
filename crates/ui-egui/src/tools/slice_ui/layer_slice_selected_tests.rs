@@ -251,6 +251,68 @@ fn slices_from_guides_and_clear_slices_drop_the_selection() {
     }
 }
 
+/// Puts a vertical guide in the document, so that Slices From Guides has something to cut.
+fn set_a_guide(app: &mut PhotocraftApp) {
+    app.session
+        .edit("guides", |doc, _| {
+            doc.guides.vertical = vec![40.0];
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// A played action that makes the slices from guides gives the ids again, also when the step runs outside `run`.
+#[test]
+fn slices_from_guides_in_a_played_action_drop_the_selection() {
+    use craft::automation::actions::ActionStep;
+    use photocraft_engine::actions_cmds::{Action as RecordedAction, ActionsExt};
+    let mut app = app();
+    app.run(COMMAND, json!({})).unwrap();
+    assert_eq!(selected(&app), Some(SliceOrigin::Layer));
+    set_a_guide(&mut app);
+    let step = ActionStep::new("slice.fromGuides", json!({}));
+    app.session.actions_mut().list.push(RecordedAction::new("Guides", vec![step])).unwrap();
+    let played = app.run("actions.play", json!({"action": "Guides"})).unwrap();
+    assert_eq!(played["ran"], 1, "{played}");
+    assert_eq!(app.ui.slices.selected, None);
+    follow_selected(&mut app);
+    assert_eq!(app.ui.slices.selected, None, "no guide slice takes the place of the layer-based one");
+}
+
+/// Undo brings the old slices back with their old ids: a guide slice that was picked is not the layer-based slice of that id.
+#[test]
+fn undo_and_redo_of_slices_from_guides_drop_the_selection() {
+    let mut app = app();
+    app.run(COMMAND, json!({})).unwrap();
+    set_a_guide(&mut app);
+    app.run("slice.fromGuides", json!({})).unwrap();
+    let guide = app.session.active().unwrap().doc.slices.list.iter().find(|slice| slice.id == 1).map(|slice| slice.origin);
+    assert_eq!(guide, Some(SliceOrigin::User));
+    let number = number_of(&app, 1).unwrap();
+    assert!(select_for_menu(&mut app, u32::try_from(number).unwrap()));
+    assert_eq!(selected(&app), Some(SliceOrigin::User));
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.ui.slices.selected, None, "undo");
+    follow_selected(&mut app);
+    assert_eq!(app.ui.slices.selected, None, "the layer-based slice with id 1 is not the one picked");
+    let number = number_of(&app, 1).unwrap();
+    assert!(select_for_menu(&mut app, u32::try_from(number).unwrap()));
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(app.ui.slices.selected, None, "redo");
+}
+
+/// An undo that leaves the slices as they were keeps the selection.
+#[test]
+fn an_undo_that_leaves_the_slices_keeps_the_selection() {
+    let mut app = app();
+    app.run(COMMAND, json!({})).unwrap();
+    let number = app.ui.slices.selected;
+    assert!(number.is_some());
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.ui.slices.selected, number);
+}
+
 /// A selected slice that another command removed is dropped before the next command, so a new slice with the same id is not it.
 #[test]
 fn a_slice_made_after_the_selected_one_went_is_not_selected() {
