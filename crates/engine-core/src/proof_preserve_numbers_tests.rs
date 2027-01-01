@@ -129,8 +129,8 @@ fn rgb_preserve_numbers_changes_display_on_other_profile_and_matches_unproofed_o
     let diff = (0..3).map(|i| (preserved[i] - normal[i]).abs()).fold(0.0f32, f32::max);
     assert!(diff > 0.02, "preserveNumbers on a different RGB profile must change screen colours (normal={normal:?}, preserved={preserved:?})");
 
-    // Toggle back off: signature and transform must update back immediately. BPC stays as Preserve Numbers set it, so
-    // only the flag differs between the requests.
+    // Toggle back off: signature and transform must update back immediately. Both requests send the same `bpc`, so only the
+    // flag differs between them.
     s.execute("view.proofSetup", json!({"profile": "display-p3", "preserveNumbers": false, "bpc": false})).unwrap();
     let sig_back = s.color().display_signature(&doc);
     let back = eval_rgb(&s.color().display_transform(&doc).unwrap(), sample);
@@ -247,4 +247,24 @@ fn preserving_numbers_on_a_linear_profile_document_decodes_the_canvas_encoding()
         let diff = (0..3).map(|i| (own[i] - plain[i]).abs()).fold(0.0f32, f32::max);
         assert!(diff < 2e-3, "own-profile preserve must match the unproofed view (unproofed={plain:?}, own={own:?})");
     }
+}
+
+#[test]
+fn preserve_numbers_stores_and_reports_the_condition_the_view_applies() {
+    let mut s = new_doc_with_pixel(None, Some(8));
+    let doc_id = s.active().unwrap().doc.id;
+    let doc = s.active().unwrap().doc.clone();
+    let sample = [0.8f32, 0.2, 0.2];
+    let reply = s.execute("view.proofSetup", json!({"profile": "display-p3", "preserveNumbers": true, "bpc": false, "intent": "perceptual"})).unwrap();
+    let setup = s.color().proof(doc_id).setup;
+    assert_eq!(reply["bpc"], json!(setup.bpc));
+    assert_eq!(reply["intent"], json!(setup.intent.id()));
+    // The view applies exactly the stored condition.
+    let monitor = s.color().monitor_for(None);
+    let stored = craft_cms::Transform::new(&setup.profile, monitor.as_ref(), setup.intent, setup.bpc).unwrap();
+    let shown = eval_rgb(&s.color().display_transform(&doc).unwrap(), sample);
+    assert!(max_diff(shown, eval_rgb(&stored, sample)) < 1e-4, "the canvas must apply the stored intent and BPC");
+    // Turning it off afterwards proofs with the default BPC, not a value nobody chose.
+    s.execute("view.proofSetup", json!({"profile": "display-p3"})).unwrap();
+    assert!(s.color().proof(doc_id).setup.bpc);
 }

@@ -96,7 +96,7 @@ pub struct ProofView {
     pub gamut_threshold: f32,
 }
 
-type DisplayKey = (u64, u64, Option<(u64, bool, Intent, bool, bool)>);
+type DisplayKey = (u64, u64, Option<(u64, bool, bool, Intent, bool, bool)>);
 
 /// Colour management policy for documents whose embedded profile differs from the working
 /// space (Edit › Color Settings).
@@ -954,7 +954,11 @@ impl ColorState {
         let dst = self.monitor_for(display);
         // Borrowed: the canvas asks per frame, and the default proof state allocates a profile.
         let pv = self.proof_ref(doc.id).filter(|pv| pv.enabled);
-        let proof = pv.map(|pv| (pv.setup.profile.content_hash(), preserve_active(doc, &pv.setup), pv.setup.intent, pv.setup.bpc, pv.setup.simulate_paper));
+        // A preserved view decodes an sRGB-encoded canvas first, which `src` alone need not tell apart from a plain one.
+        let proof = pv.map(|pv| {
+            let preserve = preserve_active(doc, &pv.setup);
+            (pv.setup.profile.content_hash(), preserve, preserve && encoded, pv.setup.intent, pv.setup.bpc, pv.setup.simulate_paper)
+        });
         let key = (src.content_hash(), dst.content_hash(), proof);
         if let Some(t) = self.display_cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return Ok(t.clone());
@@ -2653,7 +2657,9 @@ pub(crate) fn proof_transform(
     dst: &Profile,
 ) -> std::result::Result<Transform, craft_cms::CmsError> {
     if preserve {
-        let (intent, bpc) = if setup.simulate_paper { (Intent::AbsoluteColorimetric, false) } else { (Intent::RelativeColorimetric, true) };
+        // The setup holds what the view applies (`proof_setup` stores Relative Colorimetric with BPC on for Preserve
+        // Numbers), so the stored, reported and shown conditions agree. Simulate Paper is absolute colorimetric.
+        let (intent, bpc) = if setup.simulate_paper { (Intent::AbsoluteColorimetric, false) } else { (setup.intent, setup.bpc) };
         let t = if setup.profile.color_space == ColorSpace::Gray {
             let as_rgb = setup.profile.gray_as_rgb().ok_or_else(|| craft_cms::CmsError::Unsupported("gray proof profile has no gray TRC".into()))?;
             Transform::new(&as_rgb, dst, intent, bpc)?
@@ -2697,7 +2703,7 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
         profile,
         preserve_numbers,
         intent: if preserve_numbers { Intent::RelativeColorimetric } else { intent },
-        bpc: if preserve_numbers { false } else { bpc },
+        bpc: if preserve_numbers { true } else { bpc },
         simulate_paper: bool_param(p, "simulatePaper", false),
         kind: crate::proof_sim::ProofKind::Profile,
     };
@@ -3065,7 +3071,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "view.proofSetup",
             "Proof Setup…",
             [],
-            r##"{"profile":"working-cmyk|srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk" (or a path to an .icc file, including one imported with edit.importProfile)="working-cmyk","preserveNumbers":bool=false,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"simulatePaper":bool=false}"##,
+            r##"{"profile":"working-cmyk|srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk" (or a path to an .icc file, including one imported with edit.importProfile)="working-cmyk","preserveNumbers":bool=false,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"simulatePaper":bool=false} (preserveNumbers shows the document's numbers as the profile's own; it is refused where unavailable, and while on the setup is relative colorimetric with Black Point Compensation on whatever `intent` and `bpc` say, as the reply shows)"##,
             has_doc,
             proof_setup,
             false
