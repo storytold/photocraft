@@ -3057,7 +3057,7 @@ fn info_brief_prints_size_mode_and_one_line_per_layer() {
         assert!(trimmed.contains("visible=true") || trimmed.contains("visible=false"), "missing visible: {line}");
     }
     assert!(layer_lines.iter().any(|l| l.starts_with("  #") && l.contains(r#"Type "Title""#) && l.contains("visible=true")), "{brief}");
-    assert!(layer_lines.iter().any(|l| l.contains(r#"Group "Card""#) && l.contains("bounds=none")), "{brief}");
+    assert!(layer_lines.iter().any(|l| l.contains(r#"Group "Card""#) && !l.contains("bounds=none") && l.contains("visible=true")), "{brief}");
     assert!(layer_lines.iter().any(|l| l.contains(r#"Pixel "Empty""#) && l.contains("bounds=none") && l.contains("visible=false")), "{brief}");
     assert!(layer_lines.iter().any(|l| l.contains(r#"Pixel "Background""#) && l.contains("bounds=[0,0,640,360]") && l.contains("visible=true")), "{brief}");
 

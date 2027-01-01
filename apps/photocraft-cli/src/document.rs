@@ -126,6 +126,22 @@ fn write_brief_info(out: &mut dyn Write, doc: &Value) -> Result {
     Ok(())
 }
 
+/// `[x, y, width, height]` of a layer for `info --brief`: its own bounds, or for a group (which
+/// has no pixels of its own) the union of its children's, hidden ones included, as `layer.list`
+/// measures it. Fill and adjustment layers, and empty groups, have none.
+fn brief_bounds(layer: &Value) -> Option<[i64; 4]> {
+    if let Some(arr) = layer["bounds"].as_array() {
+        let n: Vec<i64> = arr.iter().filter_map(Value::as_i64).collect();
+        return <[i64; 4]>::try_from(n).ok();
+    }
+    let children = layer["children"].as_array()?;
+    children.iter().filter_map(brief_bounds).reduce(|a, b| {
+        let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
+        let (x1, y1) = ((a[0] + a[2]).max(b[0] + b[2]), (a[1] + a[3]).max(b[1] + b[3]));
+        [x0, y0, x1 - x0, y1 - y0]
+    })
+}
+
 fn write_brief_layers(out: &mut dyn Write, layers: &[Value], depth: usize) -> Result {
     let indent = "  ".repeat(depth);
     for layer in layers {
@@ -134,11 +150,9 @@ fn write_brief_layers(out: &mut dyn Write, layers: &[Value], depth: usize) -> Re
         let name = layer["name"].as_str().unwrap_or("");
         let quoted_name = serde_json::to_string(name).unwrap_or_else(|_| format!("{name:?}"));
         let visible = layer["visible"].as_bool().unwrap_or(false);
-        let bounds = match layer["bounds"].as_array() {
-            Some(arr) if arr.len() == 4 => {
-                format!("[{},{},{},{}]", arr[0].as_i64().unwrap_or(0), arr[1].as_i64().unwrap_or(0), arr[2].as_i64().unwrap_or(0), arr[3].as_i64().unwrap_or(0),)
-            }
-            _ => "none".to_owned(),
+        let bounds = match brief_bounds(layer) {
+            Some([x, y, w, h]) => format!("[{x},{y},{w},{h}]"),
+            None => "none".to_owned(),
         };
         writeln!(out, "{indent}#{id} {kind} {quoted_name} bounds={bounds} visible={visible}")?;
         if let Some(children) = layer["children"].as_array() {
