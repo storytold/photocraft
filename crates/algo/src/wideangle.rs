@@ -44,10 +44,21 @@ pub struct Camera {
 
 impl Camera {
     /// Resolves `Auto` and the focal length: 35 mm-equivalent `focal_mm × crop` over a 36 mm
-    /// long side; `0` picks a default (fisheye 8 mm-ish, perspective 24 mm).
+    /// long side. A missing focal length (`0`) is a physical default for an explicitly chosen
+    /// `Fisheye` (12 mm) or `Perspective` (24 mm), so Crop Factor still scales it; for `Auto` and
+    /// `FullSpherical` it picks a fixed 24 mm equivalent that Crop Factor does not change.
     pub fn new(p: &WideAngle, frame: Rect) -> Camera {
         let (w, h) = (frame.width().max(1) as f64, frame.height().max(1) as f64);
-        let f35 = p.focal_length * p.crop_factor.max(0.1);
+        let focal_mm = if p.focal_length > 0.0 {
+            p.focal_length
+        } else {
+            match p.model {
+                WideModel::Fisheye => 12.0,
+                WideModel::Perspective => 24.0,
+                _ => 0.0,
+            }
+        };
+        let f35 = focal_mm * p.crop_factor.max(0.1);
         let model = match p.model {
             WideModel::Auto => {
                 if (w / h - 2.0).abs() < 0.01 {
@@ -60,13 +71,7 @@ impl Camera {
             }
             m => m,
         };
-        let f35 = if f35 > 0.0 {
-            f35
-        } else if model == WideModel::Fisheye {
-            12.0
-        } else {
-            24.0
-        };
+        let f35 = if f35 > 0.0 { f35 } else { 24.0 };
         Camera { model, f: f35 / 36.0 * w.max(h), c: [(frame.x0 + frame.x1) as f64 / 2.0, (frame.y0 + frame.y1) as f64 / 2.0], size: [w, h] }
     }
 
@@ -213,21 +218,33 @@ impl WideMesh {
         t
     }
 
-    /// Output position of source point `p` (bilinear in its grid cell).
+    /// Output position of source point `p`, interpolated the way the renderer does: linearly in
+    /// the cell's triangle ([`WideMesh::triangles`] splits every cell along its `a → a + w1 + 1`
+    /// diagonal).
     pub fn map(&self, frame: Rect, p: [f64; 2]) -> [f64; 2] {
         let (cw, ch) = (frame.width() as f64 / self.nx as f64, frame.height() as f64 / self.ny as f64);
-        let gx = ((p[0] - frame.x0 as f64) / cw).clamp(0.0, self.nx as f64 - 1e-9);
-        let gy = ((p[1] - frame.y0 as f64) / ch).clamp(0.0, self.ny as f64 - 1e-9);
-        let (i, j) = (gx.floor() as usize, gy.floor() as usize);
-        let (tx, ty) = (gx - i as f64, gy - j as f64);
         let w1 = self.nx + 1;
-        let v = |ii: usize, jj: usize| self.verts[jj * w1 + ii].0;
-        let (a, b, c, d) = (v(i, j), v(i + 1, j), v(i, j + 1), v(i + 1, j + 1));
-        [
-            (a[0] * (1.0 - tx) + b[0] * tx) * (1.0 - ty) + (c[0] * (1.0 - tx) + d[0] * tx) * ty,
-            (a[1] * (1.0 - tx) + b[1] * tx) * (1.0 - ty) + (c[1] * (1.0 - tx) + d[1] * tx) * ty,
-        ]
+        let w = cell_weights([(p[0] - frame.x0 as f64) / cw, (p[1] - frame.y0 as f64) / ch], self.nx, self.ny, w1);
+        w.iter().fold([0.0, 0.0], |acc, &(k, wk)| {
+            let o = self.verts[k].0;
+            [acc[0] + wk * o[0], acc[1] + wk * o[1]]
+        })
     }
+}
+
+/// The vertices and weights that interpolate a point at grid coordinates `g` (in cells) the way
+/// the renderer does: linearly inside the triangle of [`WideMesh::triangles`] that holds it
+/// (`[a, a + 1, a + w1 + 1]` above the cell's diagonal, `[a, a + w1 + 1, a + w1]` below it). The
+/// point is clamped to the grid. Returns the four cell corners with their weights; the corner
+/// the triangle leaves out has weight 0.
+fn cell_weights(g: [f64; 2], nx: usize, ny: usize, w1: usize) -> [(usize, f64); 4] {
+    let gx = g[0].clamp(0.0, nx as f64 - 1e-9);
+    let gy = g[1].clamp(0.0, ny as f64 - 1e-9);
+    let (i, j) = (gx.floor() as usize, gy.floor() as usize);
+    let (tx, ty) = (gx - i as f64, gy - j as f64);
+    let a = j * w1 + i;
+    let w = if tx >= ty { [1.0 - tx, tx - ty, 0.0, ty] } else { [1.0 - ty, 0.0, ty - tx, tx] };
+    [(a, w[0]), (a + 1, w[1]), (a + w1, w[2]), (a + w1 + 1, w[3])]
 }
 
 /// Weight of the line rows (applied squared in the normal equations).
@@ -272,14 +289,10 @@ impl Grid {
         Grid { frame, nx, ny, cw, ch, w1, nv, src, rest }
     }
 
-    /// Bilinear weights of a source point in the grid.
+    /// Weights of a source point in the grid, interpolated as the renderer does (see
+    /// [`cell_weights`]), so the line rows constrain the mesh that is drawn.
     fn weights(&self, q: [f64; 2]) -> [(usize, f64); 4] {
-        let gx = ((q[0] - self.frame.x0 as f64) / self.cw).clamp(0.0, self.nx as f64 - 1e-9);
-        let gy = ((q[1] - self.frame.y0 as f64) / self.ch).clamp(0.0, self.ny as f64 - 1e-9);
-        let (i, j) = (gx.floor() as usize, gy.floor() as usize);
-        let (tx, ty) = (gx - i as f64, gy - j as f64);
-        let a = j * self.w1 + i;
-        [(a, (1.0 - tx) * (1.0 - ty)), (a + 1, tx * (1.0 - ty)), (a + self.w1, (1.0 - tx) * ty), (a + self.w1 + 1, tx * ty)]
+        cell_weights([(q[0] - self.frame.x0 as f64) / self.cw, (q[1] - self.frame.y0 as f64) / self.ch], self.nx, self.ny, self.w1)
     }
 
     /// The anchoring right-hand side `ANCHOR_WEIGHT² · rest`, interleaved.

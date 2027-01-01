@@ -147,6 +147,64 @@ fn focal_length_and_crop_factor_change_unconstrained_projection() {
     }
 }
 
+/// With no focal length (no EXIF, the command's default `0`) an explicit Fisheye or Perspective
+/// still scales its physical default by Crop Factor; `Auto` keeps its fixed projection.
+#[test]
+fn crop_factor_changes_projection_without_a_focal_length() {
+    let frame = Rect::new(0, 0, 800, 600);
+    let probe = [300.0, 200.0];
+    for model in [WideModel::Fisheye, WideModel::Perspective] {
+        let base = solve(&params(model, 0.0, 1.0, vec![]), frame).map(frame, probe);
+        let cropped = solve(&params(model, 0.0, 1.6, vec![]), frame).map(frame, probe);
+        let d_crop = (base[0] - cropped[0]).hypot(base[1] - cropped[1]);
+        assert!(d_crop > 2.0, "{model:?}: changing crop factor should change projection, delta={d_crop:.3}");
+        let (cam_a, cam_b) = (Camera::new(&params(model, 0.0, 1.0, vec![]), frame), Camera::new(&params(model, 0.0, 1.6, vec![]), frame));
+        assert!(cam_b.f > cam_a.f, "{model:?}: {} vs {}", cam_a.f, cam_b.f);
+    }
+    let auto_a = Camera::new(&params(WideModel::Auto, 0.0, 1.0, vec![]), frame);
+    let auto_b = Camera::new(&params(WideModel::Auto, 0.0, 1.6, vec![]), frame);
+    assert_eq!(auto_a.f, auto_b.f);
+}
+
+/// The output position of source point `p` by the renderer's own rule: linear in the mesh triangle
+/// whose source corners hold it.
+fn rendered_position(mesh: &WideMesh, p: [f64; 2]) -> [f64; 2] {
+    for t in mesh.triangles() {
+        let [(o0, s0), (o1, s1), (o2, s2)] = t.map(|k| mesh.verts[k]);
+        let det = (s1[0] - s0[0]) * (s2[1] - s0[1]) - (s2[0] - s0[0]) * (s1[1] - s0[1]);
+        let l1 = ((p[0] - s0[0]) * (s2[1] - s0[1]) - (s2[0] - s0[0]) * (p[1] - s0[1])) / det;
+        let l2 = ((s1[0] - s0[0]) * (p[1] - s0[1]) - (p[0] - s0[0]) * (s1[1] - s0[1])) / det;
+        let l0 = 1.0 - l1 - l2;
+        if l0.min(l1).min(l2) >= -1e-9 {
+            return [l0 * o0[0] + l1 * o1[0] + l2 * o2[0], l0 * o0[1] + l1 * o1[1] + l2 * o2[1]];
+        }
+    }
+    panic!("{p:?} is outside the mesh");
+}
+
+/// A level constraint that sits halfway between two vertex rows of an odd-row grid stays level in
+/// the triangles that are drawn, and the solver's own mapping is those triangles.
+#[test]
+fn level_constraint_between_grid_rows_stays_level_in_the_rendered_mesh() {
+    let frame = Rect::new(0, 0, 12000, 7750);
+    let mut p = params(WideModel::Perspective, 6.0, 1.0, vec![Constraint::new([7500.0, 3875.0], [7750.0, 3875.0], Orientation::Horizontal)]);
+    p.scale = 100.0;
+    let mesh = solve(&p, frame);
+    assert_eq!(mesh.ny % 2, 1, "the test wants the centre line between two vertex rows");
+    // The drawn curve's deviation from the chord of its drawn ends is what the solver reports.
+    let pts: Vec<[f64; 2]> = mesh.curves[0].iter().map(|q| rendered_position(&mesh, *q)).collect();
+    let (a, b) = (pts[0], pts[pts.len() - 1]);
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let l = d[0].hypot(d[1]);
+    let bend = pts.iter().map(|q| ((q[0] - a[0]) * d[1] - (q[1] - a[1]) * d[0]).abs() / l).fold(0.0, f64::max);
+    assert!(bend <= mesh.residual + 0.01, "the rendered centre line bends by {bend:.3} px, the solver reports {:.3}", mesh.residual);
+    assert!(bend < 2.5, "the rendered centre line bends by {bend:.3} px");
+    for q in [[7625.0, 3875.0], [7510.0, 3800.0], [7740.0, 3950.0]] {
+        let (a, b) = (mesh.map(frame, q), rendered_position(&mesh, q));
+        assert!((a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6, "map {a:?} vs rendered {b:?} at {q:?}");
+    }
+}
+
 #[test]
 fn proxy_preview_matches_full_document_correction() {
     let full = Rect::new(0, 0, 800, 600);
