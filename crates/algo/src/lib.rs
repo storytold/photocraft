@@ -2153,7 +2153,7 @@ mod wind_stagger_tests;
 #[cfg(test)]
 mod fragment_result_tests;
 
-/// The current upstream sampler through the identical source/selection/tile pipeline.
+/// The direct Radial Blur sampler through the identical source/selection/tile pipeline.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn apply_radial_reference(

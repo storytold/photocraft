@@ -1,7 +1,9 @@
 //! Direct Radial Blur, with immutable sampling tables shared by every output tile.
 //!
-//! Pixel positions and the quality-dependent interval ceilings match the upstream
-//! sampler. The hot loop keeps channels together, reads each bilinear tap once,
+//! Sample positions match `blur::radial` for every quality. Best keeps dense uniform
+//! sampling with a ceiling of 4096 intervals. Draft and Good use 4 and 16 stratified
+//! samples per pixel, respectively, with jitter hashed from the pixel position and stratum.
+//! The hot loop keeps channels together, reads each bilinear tap once,
 //! and preserves the upstream alpha arithmetic for every sample.
 
 use photocraft_geom::Rect;

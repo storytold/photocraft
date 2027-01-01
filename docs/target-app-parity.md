@@ -381,7 +381,8 @@ settings out of 135; see the regenerated scorecard.
 2026-10-09: Output-preserving Radial Blur direct sampling measured on a local
 i7-9750H, 12 workers, 24 MP RGBA8, Good quality, amount 1: Spin 66.10 → 16.43 s
 (4.02×), Zoom 19.19 → 5.35 s (3.59×), one paired run each, exact output equality.
-These are local measurements at amount 1; see [method and limits](radial-blur-performance.md).
+These local measurements predate stratified sampling in Draft and Good.
+See [method and limits](radial-blur-performance.md).
 
 2026-10-27: Smooth and Feather command reads and replacement also use selection bounds
 plus blur reach and a zero margin. A 50×50 selection at radius 5 supplies 62×62 and

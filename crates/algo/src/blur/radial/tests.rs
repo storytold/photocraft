@@ -52,7 +52,7 @@ fn direct_matches_legacy_depth_models_edges_centers_and_hdr() {
                 for (amount, center) in [(0.0, (0.5, 0.5)), (1.0, (0.5, 0.5)), (20.0, (0.53, -0.17)), (100.0, (0.0, 1.0))] {
                     let direct = Plan::new(bounds, amount, method, center).filter(&src, out, &ctx, &Interrupt::NONE).expect("valid input");
                     let legacy = reference(&src, out, &ctx, amount, method, center);
-                    assert_eq!(direct, legacy, "preserve finite upstream samples exactly");
+                    assert_eq!(direct, legacy, "match finite direct sampler output exactly");
                     let error = premultiplied_max_error(direct, legacy, src.ch, alpha);
                     worst = worst.max(error);
                     assert!(error <= 2e-5, "{format:?}, {method:?}, amount {amount}, center {center:?}: {error}");
@@ -85,7 +85,7 @@ fn direct_generic_channels_and_unusual_float_alpha_match_legacy() {
                     } else if b.is_infinite() {
                         assert_eq!(a, b, "match legacy infinity sign");
                     } else {
-                        assert_eq!(a, b, "finite upstream output is preserved exactly");
+                        assert_eq!(a, b, "match finite direct sampler output exactly");
                     }
                 }
                 let error = fast.iter().zip(&slow).map(|(a, b)| (a - b).abs() / b.abs().max(1.0)).fold(0.0f32, f32::max);
@@ -258,8 +258,8 @@ fn all_qualities_preserve_samples_at_large_radii_across_models_and_depths() {
 fn unavailable_optional_plan_uses_upstream_instead_of_cancellation() {
     let rect = Rect::new(0, 0, 7, 5);
     let source = fixture(PixelFormat::RGBA8, rect, false);
-    // Nonfinite centers decline preparation. The unchanged upstream sampler is
-    // still used; a declined optimization must not look like engine cancellation.
+    // Nonfinite centers decline preparation. The direct sampler is still used.
+    // A declined optimization must not look like engine cancellation.
     let params =
         crate::FilterParams::RadialBlur { amount: 20.0, method: RadialMethod::Spin, quality: crate::RadialQuality::Good, center_x: f32::NAN, center_y: 0.5 };
     let actual = crate::apply_in_with(&source, &params, rect, rect, None, rect, &Interrupt::NONE).unwrap();
