@@ -76,6 +76,7 @@ fn a_preserve_shape_photocraft_does_not_know_keeps_the_entry_verbatim() {
             radius().with("preserveShape", shape("triangularity")),
             radius().with("preserveShape", enumv("Shp ", "roundness")),
             radius().with("preserveShape", Value::Boolean(true)),
+            radius().with("preserveShape", shape("roundness")).with("preserveShape", shape("squareness")),
         ] {
             let original = item(command, fltr.clone());
             let opened = filter_from_item(&original);

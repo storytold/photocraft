@@ -558,6 +558,10 @@ fn distort_filter_params(class: &str, f: &Descriptor) -> Option<J> {
 /// Photoshop leaves out for Squareness (#30885). Another value keeps the entry unsupported.
 fn min_max_params(f: &Descriptor) -> Option<J> {
     let mut p = json!({"radius": px(f, "Rds ")?});
+    // A repeated one would lose its second value at the next save.
+    if f.items.iter().filter(|(key, _)| key.is("preserveShape")).count() > 1 {
+        return None;
+    }
     match f.get("preserveShape") {
         None => {}
         Some(Value::Enumerated { type_id, value }) if type_id.is("preserveShape") => {
