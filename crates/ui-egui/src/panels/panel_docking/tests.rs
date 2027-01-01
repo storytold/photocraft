@@ -319,6 +319,17 @@ fn ui_set_dock_fields_map_onto_the_workspace_atomically() {
     assert!(!is_shown(&app, "libraries"), "also when it is the last tab there");
     assert!(ok(&mut app, json!({"panels": {"properties": true}})));
 
+    // Not when the user moved it, also when the group is closed already.
+    let window = egui::Rect::from_min_size(egui::pos2(400.0, 140.0), egui::vec2(300.0, 400.0));
+    for place in [Action::move_beside("libraries".to_owned(), "layers".to_owned(), DockPlacement::tab(None)), Action::float("libraries".to_owned(), window)] {
+        run(&mut app, vec![place]).unwrap();
+        for _ in 0..2 {
+            assert!(ok(&mut app, json!({"panels": {"properties": false}})));
+            assert!(!is_shown(&app, "properties") && is_shown(&app, "libraries"));
+        }
+        assert!(ok(&mut app, json!({"panels": {"properties": true}})));
+    }
+
     // The end dock's total after a `dockWidth` request.
     assert!(ok(&mut app, json!({"dockWidth": 400.0})));
     let sizes = DockSizes::of(&ctx);

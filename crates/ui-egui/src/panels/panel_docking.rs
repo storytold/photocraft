@@ -1867,7 +1867,7 @@ fn migrated(saved: &Value, default: &Workspace) -> Workspace {
     if let Some(picks) = tabs.as_mut().and_then(Value::as_object_mut) {
         picks.retain(|key, _| panels.and_then(|panels| panels.get(key)).and_then(Value::as_bool) != Some(false));
     }
-    let Ok(mut actions) = legacy_on(default.layout(), panels, tabs.as_ref(), dock.as_ref()) else { return default.clone() };
+    let Ok(mut actions) = legacy_on(default, panels, tabs.as_ref(), dock.as_ref()) else { return default.clone() };
     if saved.get("timelineOpen").and_then(Value::as_bool) == Some(true) {
         actions.push(Action::open("timeline".to_owned(), None));
     }
@@ -1937,11 +1937,24 @@ pub(crate) fn legacy_actions(
     if dock.is_some_and(|dock| dock.get("order").is_some() || dock.get("heights").is_some()) {
         return Err("dock order/heights cannot replace a customized layout; use window.panel.layout".into());
     }
-    legacy_on(app.ui.docking.layout(), panels, dock_tabs, dock)
+    legacy_on(&app.ui.docking, panels, dock_tabs, dock)
 }
 
-/// [`legacy_actions`] on `layout`, without the order and heights refusal.
-fn legacy_on(layout: &Layout<String>, panels: Option<&Value>, dock_tabs: Option<&Value>, dock: Option<&Value>) -> Result<Vec<Action<String>>, String> {
+/// Whether `panel` is in the group of `members`, the panels of one old group. When all of them are closed, whether the first would
+/// open beside it.
+fn stands_with(workspace: &Workspace, members: &[&str], panel: &String) -> bool {
+    if let Some(shown) = shown_member(workspace.layout(), members) {
+        return group_members(workspace.layout(), &shown).contains(panel);
+    }
+    let Some(first) = members.first().map(|first| (*first).to_owned()) else { return false };
+    let mut opened = workspace.clone();
+    opened.apply(Action::open(first.clone(), None), false, |panel: &String| permissions(panel)).is_ok()
+        && group_members(opened.layout(), &first).contains(panel)
+}
+
+/// [`legacy_actions`] on `workspace`, without the order and heights refusal.
+fn legacy_on(workspace: &Workspace, panels: Option<&Value>, dock_tabs: Option<&Value>, dock: Option<&Value>) -> Result<Vec<Action<String>>, String> {
+    let layout = workspace.layout();
     let mut actions = Vec::new();
     // Each group's panels as they will be after the request's opens and closes, for the collapse step.
     let mut shown: Vec<(&str, Option<String>)> = LEGACY_GROUPS.iter().map(|(key, members)| (*key, shown_member(layout, members))).collect();
@@ -1957,10 +1970,9 @@ fn legacy_on(layout: &Layout<String>, panels: Option<&Value>, dock_tabs: Option<
                 *first = members.first().map(|panel| (*panel).to_owned());
             }
             Some(false) => {
+                // Libraries not when the user put it elsewhere.
+                let beside = unindexed_member(key).filter(|panel| layout.contains(panel) && stands_with(workspace, members, panel));
                 let members = members.iter().map(|panel| (*panel).to_owned()).filter(|panel| layout.contains(panel));
-                // Not when it stands elsewhere, which only the others can tell.
-                let there = |panel: &String| members.clone().next().is_none() || members.clone().any(|member| group_members(layout, &member).contains(panel));
-                let beside = unindexed_member(key).filter(|panel| layout.contains(panel) && there(panel));
                 actions.extend(members.chain(beside).map(Action::close));
                 *first = None;
             }
