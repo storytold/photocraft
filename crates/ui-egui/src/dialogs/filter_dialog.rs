@@ -2420,6 +2420,9 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     } else if command == photocraft_engine::lens_cmds::LENS {
         as_rendered = lens_scale_as_rendered(&mut params, recorded);
         &as_rendered
+    } else if is_zigzag(command) {
+        as_rendered = zigzag_as_shown(recorded);
+        &as_rendered
     } else {
         recorded
     };
@@ -2590,6 +2593,19 @@ fn zigzag_bounds(key: &str) -> Option<(f64, f64)> {
 /// `value` as ZigZag's whole-number rows show it: rounded, then held to `min..=max`. `value` must be finite.
 fn zigzag_whole(value: f64, min: f64, max: f64) -> f64 {
     value.round().clamp(min, max)
+}
+
+/// The `recorded` parameters of a ZigZag Smart Filter or filter layer with Amount and Ridges as their rows show them, so
+/// an OK given before the rows are first drawn sends that too. A value that is not a number is left out: the dialog opens
+/// on the default.
+fn zigzag_as_shown(recorded: &Map<String, Value>) -> Map<String, Value> {
+    let mut recorded = recorded.clone();
+    for (name, min, max) in ZIGZAG_BOUNDS {
+        if let Some(value) = recorded.remove(name).and_then(|v| v.as_f64()) {
+            recorded.insert(name.into(), json!(zigzag_whole(value, min, max)));
+        }
+    }
+    recorded
 }
 
 fn set_zigzag_number(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {

@@ -99,6 +99,24 @@ fn scripted_fractions_reach_amount_and_ridges_as_the_whole_numbers_the_rows_show
 }
 
 #[test]
+fn recorded_values_are_normalized_before_the_rows_are_first_drawn() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48, "background": "#808080"})).unwrap();
+    let ctx = app.ctx().clone();
+    for (recorded, amount, ridges) in [
+        (json!({"amount": 150, "ridges": 2.5}), 100.0, 3.0),
+        (json!({"amount": -12.6, "ridges": -4}), -13.0, 0.0),
+        (json!({"amount": "abc", "ridges": null}), 10.0, 5.0),
+    ] {
+        let id = crate::filter_dialog::open_smart_edit(&mut app, COMMAND, recorded.as_object().unwrap(), serde_json::Value::Null).unwrap();
+        let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("ZigZag opens").fields();
+        let sent = crate::filter_dialog::command_params(COMMAND, fields);
+        assert_eq!((sent["amount"].as_f64(), sent["ridges"].as_f64()), (Some(amount), Some(ridges)), "{recorded}");
+        crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+    }
+}
+
+#[test]
 fn out_of_range_amount_or_ridges_still_clamps_with_range_alert() {
     let (mut h, id, steps) = open_zigzag();
 
