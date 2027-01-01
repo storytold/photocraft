@@ -894,16 +894,18 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
                 win.c.fill(paper);
                 return true;
             }
-            // Compare each colour with the area under the pencil. A straight
-            // gradient averages to its centre and equal-luma colours can still differ.
-            let mut average = win.c.clone();
+            // Compare each colour with the area under the pencil so even equal-luma colours can differ.
+            // Bound the samples and replace non-finite ones before they reach the blur's running sums.
+            let bound = |v: f32| v.clamp(-1e3, 1e3);
+            let mut average: Vec<Px> = win.c.iter().map(|p| map(*p, |v| if v.is_finite() { bound(v) } else { 0.0 })).collect();
             box_blur_n(average.as_flattened_mut(), w, h, 3, pencil_radius(e));
             let ink = pressure * (width / 4.0).min(1.0).powi(3);
             let length = 5.0 + width.sqrt() * 6.0;
             let weight = 0.5 + width.sqrt() * 0.5;
             for (i, near) in average.into_iter().enumerate() {
                 let colour = win.c[i];
-                let delta = (0..3).map(|k| (colour[k] - near[k]).abs()).fold(0.0, f32::max);
+                // Compare in the same range so capping the average leaves flat HDR areas flat.
+                let delta = (0..3).map(|k| (bound(colour[k]) - near[k]).abs()).fold(0.0, f32::max);
                 let edge = smoothstep(0.008, 0.12, delta);
                 if edge == 0.0 {
                     win.c[i] = paper;

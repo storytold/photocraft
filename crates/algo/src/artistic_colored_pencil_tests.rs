@@ -70,3 +70,37 @@ fn a_wide_pencil_keeps_more_tone_and_crosses_tiles_in_grayscale() {
     let (thin, normal, wide) = (tone(1.0), tone(4.0), tone(24.0));
     assert!(thin < normal && normal < 0.05 && wide > normal + 0.07, "{thin} {normal} {wide}");
 }
+
+#[test]
+fn float_colour_outliers_leave_distant_strokes_and_paper_unchanged() {
+    let mut s = Surface::new(PixelFormat::RGBA32F);
+    s.fill_rect(B, &[0.25, 0.25, 0.25, 1.0]);
+    s.fill_rect(Rect::new(88, 0, 184, 64), &[0.75, 0.75, 0.75, 1.0]);
+    let e = GalleryEffect::new(GalleryFilter::ColoredPencil);
+    let clean = draw(&s, &e, 96);
+    let row_len = B.width() as usize * 4;
+    // Compare from x = 16 onward, including the edge and both flat areas.
+    let start = (16 - B.x0) as usize * 4;
+    for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e20, -1e20] {
+        s.write_pixel(0, 8, &[value, value, value, 1.0]);
+        for tile in [96, 16] {
+            let out = draw(&s, &e, tile);
+            for (y, (actual, expected)) in out.chunks_exact(row_len).zip(clean.chunks_exact(row_len)).enumerate() {
+                assert!(actual[start..] == expected[start..], "{value} affected row {y} with tile size {tile}");
+            }
+        }
+    }
+}
+
+#[test]
+fn flat_float_colours_at_and_beyond_the_edge_sample_cap_show_only_paper() {
+    let mut s = Surface::new(PixelFormat::RGBA32F);
+    let mut e = GalleryEffect::new(GalleryFilter::ColoredPencil);
+    e.set("strokePressure", 15.0);
+    let mut paper = e.clone();
+    paper.set("strokePressure", 0.0);
+    for value in [-1e20, -1e3, 1e3, 1e20] {
+        s.fill_rect(B, &[value, value, value, 1.0]);
+        assert!(draw(&s, &e, 96) == draw(&s, &paper, 96), "flat {value} picked up ink");
+    }
+}
