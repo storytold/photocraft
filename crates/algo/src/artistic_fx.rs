@@ -425,9 +425,10 @@ fn brightness(p: &Px) -> f32 {
 }
 
 /// `p` with `to` as its strongest channel and the proportions between the channels kept. Black has none and turns gray.
+/// A `to` of 0 is black: a negative channel far below a tiny strongest one overflows the division, and times 0 is NaN.
 fn with_brightness(p: Px, to: f32) -> Px {
     let from = brightness(&p);
-    if from > 0.0 { map(p, |v| v / from * to) } else { grey(to) }
+    if from > 0.0 && to != 0.0 { map(p, |v| v / from * to) } else { grey(to) }
 }
 
 /// Lifts the light tones of `p`. `before` is its brightness without Film Grain's grain or the darker tones of Smudge Stick.
@@ -1634,6 +1635,9 @@ fn grain_streaks(e: &GalleryEffect) -> bool {
 /// Approximate the patch tones and correlations in #28849. Only the hue comes from
 /// the blurred image, so even small black and white checks keep their sharp edges.
 fn streak_grain(p: Px, tint: Px, x: i32, y: i32, vertical: bool, intensity: f32) -> Px {
+    // Infinite and invalid 32-bit channels would turn the tone or the blend below into NaN.
+    let finite = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(-f32::MAX, f32::MAX) };
+    let (p, tint) = (map(p, finite), map(tint, finite));
     let (along, across, seed) = if vertical { (y, x, 217) } else { (x, y, 216) };
     // A common value along each line plus a two-pixel average for fine grain.
     // Share some of each with adjacent lines to give the streaks their width.

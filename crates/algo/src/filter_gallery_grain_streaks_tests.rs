@@ -140,3 +140,24 @@ fn near_maximum_colours_with_mixed_visibility_stay_finite() {
         assert!(out.iter().all(|v| v.is_finite()), "{kind}: a channel is not finite");
     }
 }
+
+#[test]
+fn signed_and_non_finite_colours_stay_finite() {
+    let area = Rect::new(0, 0, 32, 32);
+    let pixels = [[-1e30, 1e-10, 0.0], [f32::INFINITY, 0.5, 0.5], [f32::NEG_INFINITY, 0.5, 0.5], [f32::NAN, 0.5, 0.5]];
+    for pixel in pixels {
+        let mut source = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
+        source.fill_rect(area, &pixel);
+        for kind in ["horizontal", "vertical"] {
+            // Below the default the effect blends with the source; from it on, it replaces it.
+            for intensity in [20.0, 40.0] {
+                let mut effect = GalleryEffect::new(GalleryFilter::Grain);
+                assert!(effect.set_choice("grainType", kind));
+                effect.set("intensity", intensity);
+                let params = FilterParams::FilterGallery { effects: vec![effect] };
+                let out = apply_tiled(&source, &params, area, area, None, 32, Some(area)).read_region(area);
+                assert!(out.iter().all(|v| v.is_finite()), "{kind} {intensity} {pixel:?}: a channel is not finite");
+            }
+        }
+    }
+}
