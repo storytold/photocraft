@@ -353,18 +353,20 @@ fn color_states(app: &PhotocraftApp) -> SourceStates {
     // Photoshop's layout: the views follow the state's mode, and the foreground and background always hold a colour.
     ColorPanelMenu::states(ColorPanelLayout::ForegroundBackground, &state, &ColorPanelShown::Mode(state.mode), true)
         .into_iter()
-        .map(|(command, state)| {
-            let slider = matches!(
-                command,
-                ColorPanelCommand::RgbSliders
-                    | ColorPanelCommand::HsbSliders
-                    | ColorPanelCommand::CmykSliders
-                    | ColorPanelCommand::LabSliders
-                    | ColorPanelCommand::WebColorSliders
-            );
-            (command.into(), if gray && slider { state.enabled(false) } else { state })
-        })
+        .map(|(command, state)| (command.into(), if gray && slider_view(command) { state.enabled(false) } else { state }))
         .collect()
+}
+
+/// The slider views a Grayscale document greys: RGB, HSB, CMYK, Lab and Web Color Sliders.
+fn slider_view(command: ColorPanelCommand) -> bool {
+    matches!(
+        command,
+        ColorPanelCommand::RgbSliders
+            | ColorPanelCommand::HsbSliders
+            | ColorPanelCommand::CmykSliders
+            | ColorPanelCommand::LabSliders
+            | ColorPanelCommand::WebColorSliders
+    )
 }
 
 /// Whether the Color panel menu follows a Grayscale document (#27642): one is active and no alpha channel or Quick
@@ -383,6 +385,12 @@ pub(crate) fn color_source_states(app: &PhotocraftApp, name: &'static str) -> Ar
 /// clipboard.
 fn color_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
     let Some(command) = ColorPanelCommand::from_ref(command) else { return false };
+    // A greyed slider view run by its id is refused, not stored while the panel keeps showing Grayscale Slider.
+    if color_gray_menu(app) && slider_view(command) {
+        app.ui.status = tl!("Not available while a Grayscale document is active.").to_string();
+        app.ui.status_error = true;
+        return true;
+    }
     if let Some(text) = super::color::run_menu_command(app, command) {
         ctx.copy_text(text);
     }

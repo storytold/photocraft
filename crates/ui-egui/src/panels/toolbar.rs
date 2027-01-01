@@ -845,17 +845,30 @@ pub(crate) fn chip_gray(session: &photocraft_engine::Session) -> (std::sync::Arc
 }
 
 /// A gray profile as the space [`chip_gray`] and the Color panel convert through: Dot Gain 20 % by its definition
-/// (see [`chip_gray`]), any other profile as it is. A document's embedded copy of Dot Gain 20 % counts by its content.
+/// (see [`chip_gray`]), any other profile as it is. A document's embedded copy of Dot Gain 20 % counts by its colours.
 pub(crate) fn gray_space(profile: std::sync::Arc<craft::cms::Profile>) -> (std::sync::Arc<craft::cms::Profile>, f64) {
-    let dot_gain = craft::cms::Builtin::DotGain20Compat.profile();
-    if *profile == *dot_gain || profile.content_hash() == dot_gain.content_hash() {
-        (std::sync::Arc::new(craft::cms::builtin::linear_gray().clone()), 0.3f64.ln() / 0.5f64.ln())
-    } else {
-        (profile, 1.0)
-    }
+    if is_dot_gain_20(&profile) { (std::sync::Arc::new(craft::cms::builtin::linear_gray().clone()), 0.3f64.ln() / 0.5f64.ln()) } else { (profile, 1.0) }
 }
 
-/// An 8-bit grey level (0..=255) of the Gray working space (as [`chip_gray`] gives it) in the sRGB the chips draw in.
+/// Whether the Gray working space is Dot Gain 20 %.
+pub(crate) fn working_gray_is_dot_gain_20(session: &photocraft_engine::Session) -> bool {
+    is_dot_gain_20(&session.color().working(ColorMode::Grayscale))
+}
+
+/// Whether `profile` is Dot Gain 20 %: the built-in, or a copy that describes the same colours (`same_colors`, so the
+/// profile another application embeds counts too). The colour comparison runs once per profile content.
+pub(crate) fn is_dot_gain_20(profile: &craft::cms::Profile) -> bool {
+    static SAME: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, bool>>> = std::sync::OnceLock::new();
+    let dot_gain = craft::cms::Builtin::DotGain20Compat.profile();
+    if *profile == *dot_gain {
+        return true;
+    }
+    let key = profile.content_hash();
+    let mut seen = SAME.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    *seen.entry(key).or_insert_with(|| profile.same_colors(dot_gain))
+}
+
+/// An 8-bit grey level (0..=255) of a gray space (as [`gray_space`] gives it) in the sRGB the chips draw in.
 pub(crate) fn draw_grey_level((gray, gamma): &(std::sync::Arc<craft::cms::Profile>, f64), level: f64, alpha: f32) -> Option<[f32; 4]> {
     let value = (level / 255.0).clamp(0.0, 1.0).powf(*gamma) as f32;
     let srgb = std::sync::Arc::new(craft::cms::Builtin::Srgb.profile().clone());

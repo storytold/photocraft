@@ -202,3 +202,40 @@ fn a_typed_k_stays_and_gives_the_documents_grey() {
         }
     }
 }
+
+/// Pins behaviour the change must keep: a K edit given up with Escape in the field leaves a stored colour that is no grey
+/// as it was. (A slider drag has no Escape.)
+#[test]
+fn escape_on_a_k_edit_keeps_the_stored_colour() {
+    let red = [0.9, 0.1, 0.1, 1.0];
+    let mut h = color_tab(app("dot-gain-20-compat", gray_doc("dot-gain-20-compat")));
+    h.state_mut().session.tools.foreground = red;
+    h.run_steps(3);
+
+    h.query_all_by_role(Role::SpinButton).next().expect("the K field").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("30".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let [r, g, _, _] = h.state().session.tools.foreground;
+    assert!(r - g > 0.5, "the field: still red, no grey");
+}
+
+/// Not measured, so as today: Quick Mask in a Grayscale or a CMYK document, a 32-bit Grayscale document and a CMYK
+/// document under another working gray read the weighted sum.
+#[test]
+fn unmeasured_cases_keep_the_weighted_sum() {
+    for (what, doc) in [("Quick Mask, Grayscale", gray_doc("dot-gain-20-compat")), ("Quick Mask, CMYK", Some(json!({"mode": "cmyk"})))] {
+        let mut app = app("dot-gain-20-compat", doc);
+        app.session.tools.quick_mask_on = true;
+        let mut h = color_tab(app);
+        assert_k(&mut h, [255, 0, 0], 70.0, what);
+    }
+    let mut h = color_tab(app("dot-gain-20-compat", Some(json!({"mode": "grayscale", "profile": "dot-gain-20-compat", "depth": 32}))));
+    assert_k(&mut h, [255, 0, 0], 70.0, "32-bit Grayscale");
+    let mut h = color_tab(app("gray-gamma-2.2", Some(json!({"mode": "cmyk"}))));
+    assert_k(&mut h, [255, 0, 0], 70.0, "CMYK under Gray Gamma 2.2");
+}

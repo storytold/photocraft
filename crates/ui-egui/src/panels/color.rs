@@ -11,10 +11,10 @@ use craft::ui::contract::{Bind, MemoKey, MemoProps, MemoView, Outbox};
 use photocraft_color::{ColorMode, SampleType};
 use serde_json::json;
 
-use photocraft_engine::color_cmds::embedded_profile;
+use photocraft_engine::color_cmds::{colours_gray_profile, embedded_profile};
 
 use super::PhotocraftApp;
-use super::toolbar::{chip_gray, draw_grey_level, gray_level, gray_space, grey_equivalent_in};
+use super::toolbar::{chip_gray, draw_grey_level, gray_level, gray_space, grey_equivalent_in, working_gray_is_dot_gain_20};
 use crate::color_picker_ui::{PickTarget, converter, inks_of, remember_converter, same_inks};
 
 /// A gray profile and the gamma from a level to its value, as `toolbar::gray_space` gives it.
@@ -27,6 +27,7 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let alpha = k_slider_view(app);
     let gray_doc = gray_document(app);
     let state = app.ui.color_panel.shown_in(alpha, gray_doc);
+    announce_forced_view(ui.ctx(), !alpha && state.mode != app.ui.color_panel.panel.mode);
     let converter = panel_converter(app, state);
     let (wells, k) = gray_view(app);
     let mut sent = Vec::new();
@@ -58,6 +59,23 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
     }
+}
+
+/// Says through the live region when a Grayscale document starts or stops forcing Grayscale Slider over the stored
+/// slider view: the view changes with the active document, away from the panel's focus (#27642).
+fn announce_forced_view(ctx: &egui::Context, forced: bool) {
+    let key = egui::Id::new("color-panel-forced-grayscale-slider");
+    let before = ctx.data_mut(|data| data.get_temp::<bool>(key).unwrap_or(false));
+    if before == forced {
+        return;
+    }
+    ctx.data_mut(|data| data.insert_temp(key, forced));
+    let message = if forced {
+        tl!("The Color panel shows Grayscale Slider for this Grayscale document.")
+    } else {
+        tl!("The Color panel shows its own slider view again.")
+    };
+    craft::ui::contract::announce(ctx, message.to_string(), craft::ui::contract::Politeness::Polite);
 }
 
 /// Every input of the Color tab's view: the tool colours, the slider option and the panel's settings.
@@ -173,7 +191,8 @@ fn set_color(app: &mut PhotocraftApp, target: PanelTarget, event: &EditEvent<Pic
 }
 
 /// What the Color tab shows of the app besides the preferences and the colours: whether an alpha channel is targeted
-/// and the panel's settings in that view, which its panel menu and the control channel change without running it.
+/// and the panel's settings in that view, which its panel menu and the control channel change without running it. The
+/// greys of the wells and the K follow the Grayscale document's gray and the Gray working space (#27642, #27648).
 pub(crate) fn panel_key(app: &PhotocraftApp) -> u128 {
     let inks: [Option<[f32; 4]>; 2] = std::array::from_fn(|role| app.session.tools.picked_role_cmyk(role));
     let state = app.ui.color_panel.shown_in(k_slider_view(app), gray_document(app));
@@ -189,29 +208,37 @@ pub(crate) fn gray_document(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale)
 }
 
-/// The gray space the wells draw their greys in, in a Grayscale document outside the K slider view: the document's
-/// own gray profile, or the Gray working space when it has none (#27642).
+/// The gray space the wells draw their greys in, in a Grayscale document outside the K slider view: the gray its colours
+/// are in (its own gray profile, or for a document widened to 32 bits the one it had before), or the Gray working space
+/// when it has none (#27642).
 fn well_space(app: &PhotocraftApp) -> Option<GraySpace> {
-    if k_slider_view(app) || !gray_document(app) {
+    if k_slider_view(app) || mask_target(app) || !gray_document(app) {
         return None;
     }
     let doc = &app.session.active()?.doc;
-    Some(embedded_profile(doc).map_or_else(|| chip_gray(&app.session), gray_space))
+    Some(colours_gray_profile(doc).map_or_else(|| chip_gray(&app.session), gray_space))
 }
 
-/// The gray space the K row reads through (#27648): a Grayscale document's own profile; with no document, and in a
-/// CMYK or Lab document, the Gray working space. `None` keeps the panel's weighted sum: an RGB document, an untagged
-/// Grayscale document and the other modes (not measured), and the K slider view of an alpha channel or Quick Mask.
+/// The gray space the K row reads through (#27648): an 8 or 16-bit Grayscale document's own profile; with no document,
+/// and in a CMYK or Lab document while the Gray working space is Dot Gain 20 %, that working space. `None` keeps the
+/// panel's weighted sum where #27648 measured nothing: an RGB document, an untagged or 32-bit Grayscale document, CMYK
+/// and Lab with another working gray, the other modes, a mask or Quick Mask target, and the K slider view.
 fn k_space(app: &PhotocraftApp) -> Option<GraySpace> {
-    if k_slider_view(app) {
+    if k_slider_view(app) || mask_target(app) {
         return None;
     }
     let Some(st) = app.session.active() else { return Some(chip_gray(&app.session)) };
     match st.doc.mode {
-        ColorMode::Grayscale => embedded_profile(&st.doc).map(gray_space),
-        ColorMode::Cmyk | ColorMode::Lab => Some(chip_gray(&app.session)),
+        ColorMode::Grayscale if st.doc.depth != SampleType::F32 => embedded_profile(&st.doc).map(gray_space),
+        ColorMode::Cmyk | ColorMode::Lab => working_gray_is_dot_gain_20(&app.session).then(|| chip_gray(&app.session)),
         _ => None,
     }
+}
+
+/// Whether a mask is what a colour paints: Quick Mask, a layer mask or a filter mask. Not measured for the gray views,
+/// so the wells and the K keep today's values there.
+fn mask_target(app: &PhotocraftApp) -> bool {
+    app.session.tools.quick_mask_on || app.layer_mask_targeted() || app.filter_mask_targeted()
 }
 
 /// The wells' greys and the K of the foreground and background, as [`well_space`] and [`k_space`] give them.
@@ -229,7 +256,7 @@ fn gray_typed(app: &PhotocraftApp, picked: &PickedColor) -> Option<Srgba> {
     let values = picked.model.as_ref().filter(|values| values.model == "gray")?;
     let k = values.values.first().copied().filter(|k| k.is_finite())?;
     let space = k_space(app)?;
-    let level = ((1.0 - f64::from(k.clamp(0.0, 100.0)) / 100.0) * 255.0).round();
+    let level = ((1.0 - f64::from(k.clamp(0.0, 100.0)) / 100.0) * 255.0).round_ties_even();
     draw_grey_level(&space, level, picked.color.a).map(srgba)
 }
 

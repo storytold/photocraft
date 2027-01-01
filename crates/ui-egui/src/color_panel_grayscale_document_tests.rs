@@ -205,3 +205,75 @@ fn other_modes_no_document_and_an_alpha_target_keep_todays_panel() {
     assert!(menu_state(h.state(), ColorPanelCommand::RgbSliders).0, "the alpha target's menu stays as today");
     assert_eq!(h.state().ui.color_panel.panel.mode, ColorPanelMode::RgbSliders);
 }
+
+/// The foreground well for red in a Grayscale document tagged `profile`, under the default working gray.
+fn red_well_in(profile: &str) -> [u8; 3] {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 30, "mode": "grayscale", "profile": profile, "background": "white"})).unwrap();
+    app.run("tools.setColors", json!({"foreground": "#ff0000", "background": "#ffffff"})).unwrap();
+    foreground_well(&color_tab(app))
+}
+
+/// A Grayscale document tagged with its own copy of Dot Gain 20 % draws red as the reference does, 129,129,129: the copy
+/// counts as Dot Gain 20 % (the profile's own fitted curve draws 130). A document tagged Gray Gamma 2.2 draws its own
+/// grey, not the working gray's.
+#[test]
+fn the_wells_follow_the_documents_own_profile() {
+    let dot_gain = red_well_in("dot-gain-20-compat");
+    assert_eq!(dot_gain, [129; 3], "Dot Gain 20 %");
+    assert_ne!(red_well_in("gray-gamma-2.2"), dot_gain, "Gray Gamma 2.2 under working Dot Gain 20 %");
+}
+
+/// What the live region said since the last call.
+fn heard(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
+    craft::ui::runtime::frame::take_output(&h.ctx).announcements.iter().map(ToString::to_string).collect()
+}
+
+/// The view follows the active document away from the panel's focus, so a change is said once through the live region,
+/// and a switch that changes nothing (RGB to RGB) says nothing.
+#[test]
+fn a_view_forced_or_given_back_by_the_active_document_is_announced_once() {
+    let mut h = color_tab(app(&[("rgb", 8), ("rgb", 8), ("grayscale", 8)]));
+    let first = heard(&h);
+    assert_eq!(first.iter().filter(|m| m.contains("Grayscale Slider")).count(), 1, "the Grayscale document is active at the start: {first:?}");
+    h.run_steps(3);
+    assert!(heard(&h).is_empty(), "nothing more while it stays");
+    h.state_mut().session.set_active(0);
+    h.run_steps(3);
+    let back = heard(&h);
+    assert_eq!(back.len(), 1, "the RGB document gives the view back: {back:?}");
+    h.state_mut().session.set_active(1);
+    h.run_steps(3);
+    assert!(heard(&h).is_empty(), "RGB to RGB changes nothing");
+}
+
+/// A Grayscale document widened to 32 bits keeps the gray its colours are in: the wells draw in that gray, not in the
+/// linear tag widening wrote.
+#[test]
+fn a_widened_document_draws_its_wells_in_the_gray_it_had() {
+    let well = |profile: &str, widen: bool| {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 40, "height": 30, "mode": "grayscale", "profile": profile, "background": "white"})).unwrap();
+        if widen {
+            app.run("image.mode.bits32", json!({})).unwrap();
+        }
+        app.run("tools.setColors", json!({"foreground": "#ff0000", "background": "#ffffff"})).unwrap();
+        foreground_well(&color_tab(app))
+    };
+    for profile in ["gray-gamma-2.2", "dot-gain-20-compat"] {
+        assert_eq!(well(profile, true), well(profile, false), "the same grey as the 8-bit document tagged {profile}");
+    }
+}
+
+/// A Dot Gain 20 % profile with other bytes (another application's copy: here the creator signature differs) draws the
+/// same grey as the built-in one, and a different gray still draws its own.
+#[test]
+fn a_dot_gain_20_copy_with_other_bytes_counts_as_dot_gain_20() {
+    let mut bytes = (*craft::cms::Builtin::DotGain20Compat.profile().to_bytes()).clone();
+    bytes[80..84].copy_from_slice(b"TEST");
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 30, "mode": "grayscale", "profile": "dot-gain-20-compat", "background": "white"})).unwrap();
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).icc_profile = Some(std::sync::Arc::new(bytes));
+    app.run("tools.setColors", json!({"foreground": "#ff0000", "background": "#ffffff"})).unwrap();
+    assert_eq!(foreground_well(&color_tab(app)), red_well_in("dot-gain-20-compat"));
+}
