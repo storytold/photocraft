@@ -260,8 +260,8 @@ fn tapered_spacing(spacing: f32, pressure: f32) -> f32 {
     (spacing * pressure.clamp(0.0, 1.0)).max(spacing.min(1.0))
 }
 
-/// How far, 0 to 1, a tapered path's spacing goes back to the full one so that a long path's dabs
-/// stay within [`MAX_DABS`]: 0 when they fit as they are, 1 when even the full spacing does not.
+/// Estimate how far, from 0 to 1, to widen a tapered path's spacing for the dab budget.
+/// Placement can emit extra dabs when a shorter step consumes distance carried from a longer one.
 fn taper_relief(points: &[[f32; 3]], spacing: f32) -> f32 {
     let (mut full, mut tapered) = (0.0f64, 0.0f64);
     for (a, b) in points.iter().zip(points.iter().skip(1)) {
@@ -365,11 +365,11 @@ fn place_dabs_from_points(
         ty = dy;
         let mut consumed = 0.0f32;
         let step = match taper {
-            Some(relief) => {
+            Some(relief) if relief < 1.0 => {
                 let near = tapered_spacing(spacing, b[2]);
                 near + (spacing - near) * relief
             }
-            None => spacing,
+            _ => spacing,
         };
         while carry + (len - consumed) >= step {
             // A tapered step can be shorter than what was carried: the dab is then due at once.
@@ -658,8 +658,9 @@ pub fn generate_strokes(
 /// the strokes, they also start closer together along the path and scatter less, so the narrow
 /// parts stay as dense as the full ones. The burst's Area circle is no wider than the tip and
 /// shrinks with the first point's pressure; on a flat source the burst's strokes run along the
-/// path. A path too long for that within [`MAX_DABS`] starts them farther apart, up to the full
-/// distance. Without `scales.size` this is [`generate_strokes`].
+/// path. Placement widens the spacing as needed for the [`MAX_DABS`] limit and retries up to the
+/// full spacing if pressure changes emit more dabs than estimated. Without `scales.size` this is
+/// [`generate_strokes`].
 pub fn generate_tapered_strokes(
     points: &[[f32; 3]],
     tip: Tip,
@@ -684,7 +685,20 @@ fn generate(
     let size = tip.size;
     let relief = (taper && scales.size).then(|| taper_relief(points, spacing_px(size, area, style).unwrap_or(1.0)));
     // Posed with the raw pressure as opacity: [`Tracer::trace`] applies `scales` itself.
-    let anchors = place_dabs_from_points(points.iter().copied(), size, area, style, seed, PressureFor { size: false, opacity: true }, relief)?;
+    let place = |relief| place_dabs_from_points(points.iter().copied(), size, area, style, seed, PressureFor { size: false, opacity: true }, relief);
+    let mut anchors = place(relief);
+    if let Some(relief) = relief
+        && relief < 1.0
+        && matches!(anchors, Err(StampError::TooLarge))
+    {
+        // Retry with wider spacing, retaining the taper in size and scatter even at full spacing.
+        let wider = relief.midpoint(1.0);
+        anchors = place(Some(wider));
+        if wider < 1.0 && matches!(anchors, Err(StampError::TooLarge)) {
+            anchors = place(Some(1.0));
+        }
+    }
+    let anchors = anchors?;
     let first = *points.first().ok_or(StampError::Empty)?;
     // The burst's heading: the side every stroke of the click runs to along the level lines.
     let heading_angle = std::f32::consts::PI * signed01(seed, 0, 7);

@@ -1482,9 +1482,9 @@ const ART_HISTORY_PRESSURE_SAMPLES: usize = 256;
 const ART_HISTORY_END_PRESSURE: f32 = 0.25;
 
 /// [`stroke_points`] for the Art History Brush (#29342), within its point cap: a path with more
-/// points is simplified, keeping its corners. With `simulate` the pressure falls to
-/// [`ART_HISTORY_END_PRESSURE`] at the ends instead of 0, or as much higher as a `size` px tip
-/// needs to stay 1 px wide.
+/// points is simplified by keeping its ends and selecting corners along it. With `simulate` the
+/// pressure falls to [`ART_HISTORY_END_PRESSURE`] at the ends instead of 0, or as much higher as
+/// a `size` px tip needs to stay 1 px wide.
 fn art_history_points(pts: &[(f64, f64)], closed: bool, simulate: bool, size: f64) -> Vec<photocraft_paint::StrokePoint> {
     let mut line = pts.to_vec();
     if closed && let Some(&first) = pts.first() {
@@ -1503,10 +1503,9 @@ fn art_history_points(pts: &[(f64, f64)], closed: bool, simulate: bool, size: f6
     out
 }
 
-/// `line` cut to at most `max` (2 or more) of its points, in their order, keeping its shape: from
-/// the two ends on, the point farthest from the line through those kept so far is kept next
-/// (Ramer–Douglas–Peucker with a point budget), so distant corners and a closed line's turn come
-/// first.
+/// `line` cut to at most `max` (2 or more) of its points, in order. Keep the ends of spans with
+/// a bounded point count first, then the farthest points within them (Ramer–Douglas–Peucker with
+/// a point budget).
 fn simplify(line: Vec<(f64, f64)>, max: usize) -> Vec<(f64, f64)> {
     if line.len() <= max {
         return line;
@@ -1525,9 +1524,12 @@ fn simplify(line: Vec<(f64, f64)>, max: usize) -> Vec<(f64, f64)> {
         let (i, d) = inner.iter().map(distance).enumerate().max_by(|a, b| a.1.total_cmp(&b.1))?;
         (d > 0.0).then_some((d.to_bits(), lo + 1 + i, lo, hi))
     };
-    let last = line.len().saturating_sub(1);
-    let mut keep = std::collections::BTreeSet::from([0, last]);
-    let mut next: std::collections::BinaryHeap<_> = farthest(0, last).into_iter().collect();
+    // Spend about half the point budget on span endpoints. Each subsequent scan covers at most
+    // one span, so even unbalanced splits do linear total distance work.
+    let last = line.len() - 1;
+    let span = last.div_ceil(max / 2);
+    let mut keep: std::collections::BTreeSet<_> = (0..last).step_by(span).chain(std::iter::once(last)).collect();
+    let mut next: std::collections::BinaryHeap<_> = keep.iter().zip(keep.iter().skip(1)).filter_map(|(&lo, &hi)| farthest(lo, hi)).collect();
     while keep.len() < max {
         let Some((_, i, lo, hi)) = next.pop() else { break };
         keep.insert(i);
