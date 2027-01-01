@@ -851,6 +851,9 @@ fn artboard_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
 /// Changing X/Y moves the board with its contents; changing W/H resizes it from the top left.
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "layer.artboard.set";
+    if p.get("layers").is_some_and(|v| !v.is_null()) && ["dx", "dy"].iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null())) {
+        return move_several(s, p);
+    }
     let move_contents = p.get("moveContents").and_then(Value::as_bool).unwrap_or(true);
     // The Artboard tool's drag and a position edit in Properties share this command (#25455).
     let step = match p.get("historyName") {
@@ -919,6 +922,76 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
 }
 
+/// The distinct artboards a `layers` array of `layer.artboard.set` lists (ids, names, or names with an occurrence), in
+/// order; a bad-params error for an entry that is no artboard, or for an empty list.
+fn listed_boards(doc: &Document, p: &Value, cmd: &str) -> Result<Vec<LayerId>> {
+    let mut ids: Vec<LayerId> = Vec::new();
+    let not_a_list = || bad(cmd, "`layers` must be an array of layer ids, names or {\"name\", \"occurrence\"}");
+    for v in p.get("layers").and_then(Value::as_array).ok_or_else(not_a_list)? {
+        let id = match v {
+            Value::String(name) => artboard_named(doc, name).ok_or_else(|| bad(cmd, format!("no artboard named \"{name}\"")))?,
+            Value::Object(o) if o.len() == 2 => {
+                let (name, nth) = o.get("name").and_then(Value::as_str).zip(o.get("occurrence").and_then(Value::as_u64)).ok_or_else(not_a_list)?;
+                let mut same = doc.walk().into_iter().map(|(_, _, l)| l).filter(|l| l.artboard().is_some() && l.name == name);
+                same.nth(usize::try_from(nth).unwrap_or(usize::MAX))
+                    .map(|l| l.id)
+                    .ok_or_else(|| bad(cmd, format!("no artboard named \"{name}\" with occurrence {nth}")))?
+            }
+            _ => LayerId(v.as_u64().ok_or_else(not_a_list)?),
+        };
+        doc.layer(id).and_then(Layer::artboard).ok_or_else(|| bad(cmd, format!("layer {} is not an artboard", id.0)))?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return Err(bad(cmd, "`layers` is empty"));
+    }
+    Ok(ids)
+}
+
+/// `layer.artboard.set` with `layers` and a `dx`/`dy`: every listed board moves with its contents by the same offset in
+/// one "Move" step, as `set_props` moves one board, and the canvas is fitted once afterwards by whole steps of the canvas
+/// the move started on (#30863). Like a single board's move it checks no Lock Position, and it redraws no smart object.
+/// All boards are checked before any moves, so a board that would leave the 32-bit range refuses the whole move.
+fn move_several(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "layer.artboard.set";
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let ids = listed_boards(&d.doc, p, cmd)?;
+    if let Some(key) = ["layer", "x", "y", "rect", "width", "height", "preset", "background", "color", "name", "resizeLayers"]
+        .iter()
+        .find(|key| p.get(**key).is_some_and(|v| !v.is_null()))
+    {
+        return Err(bad(cmd, format!("`{key}` does not apply to a move of `layers` by `dx`/`dy`")));
+    }
+    if p.get("moveContents").and_then(Value::as_bool) == Some(false) {
+        return Err(bad(cmd, "a move of `layers` by `dx`/`dy` moves the contents: `moveContents` must not be false"));
+    }
+    if !matches!(p.get("historyName"), None | Some(Value::Null)) && p.get("historyName") != Some(&Value::String("Move".into())) {
+        return Err(bad(cmd, "`historyName` must be \"Move\" or null"));
+    }
+    let (dx, dy) = (int_i32(cmd, p, "dx")?.unwrap_or(0), int_i32(cmd, p, "dy")?.unwrap_or(0));
+    let mut rects = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let [x, y, w, h] = xywh(d.doc.layer(*id).and_then(Layer::artboard).ok_or(EngineError::NoLayer(*id))?.rect);
+        rects.push(board_rect(cmd, [x + i64::from(dx), y + i64::from(dy), w, h])?);
+    }
+    let shift = s.edit("Move", |doc, _| {
+        for (id, rect) in ids.iter().zip(&rects) {
+            if (dx, dy) != (0, 0) {
+                let snapshot = doc.clone();
+                let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
+                crate::commands::translate_layer(&snapshot, l, dx, dy);
+                crate::vector_cmds::translate_vectors(&snapshot, l, f64::from(dx), f64::from(dy));
+            }
+            doc.layer_mut(*id).and_then(Layer::artboard_mut).ok_or(EngineError::NoLayer(*id))?.rect = *rect;
+        }
+        Ok(fit_canvas_by_steps(doc))
+    })?;
+    follow_shift(s, shift);
+    Ok(json!({"layers": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
+}
+
 /// `layer.artboard.set` with a `layers` array: the size and background of every listed board in one
 /// undo step, "Edit Artboard" for one board and "Edit Artboards" for several (the options bar with
 /// boards selected). Only `width`, `height`, `background` and `color` apply to several boards; each
@@ -929,28 +1002,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
 fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "layer.artboard.set";
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let mut ids: Vec<LayerId> = Vec::new();
-    let not_a_list = || bad(cmd, "`layers` must be an array of layer ids, names or {\"name\", \"occurrence\"}");
-    for v in p.get("layers").and_then(Value::as_array).ok_or_else(not_a_list)? {
-        let id = match v {
-            Value::String(name) => artboard_named(&d.doc, name).ok_or_else(|| bad(cmd, format!("no artboard named \"{name}\"")))?,
-            Value::Object(o) if o.len() == 2 => {
-                let (name, nth) = o.get("name").and_then(Value::as_str).zip(o.get("occurrence").and_then(Value::as_u64)).ok_or_else(not_a_list)?;
-                let mut same = d.doc.walk().into_iter().map(|(_, _, l)| l).filter(|l| l.artboard().is_some() && l.name == name);
-                same.nth(usize::try_from(nth).unwrap_or(usize::MAX))
-                    .map(|l| l.id)
-                    .ok_or_else(|| bad(cmd, format!("no artboard named \"{name}\" with occurrence {nth}")))?
-            }
-            _ => LayerId(v.as_u64().ok_or_else(not_a_list)?),
-        };
-        d.doc.layer(id).and_then(Layer::artboard).ok_or_else(|| bad(cmd, format!("layer {} is not an artboard", id.0)))?;
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    if ids.is_empty() {
-        return Err(bad(cmd, "`layers` is empty"));
-    }
+    let ids = listed_boards(&d.doc, p, cmd)?;
     if let Some(key) = ["layer", "x", "y", "rect", "preset", "name"].iter().find(|key| p.get(**key).is_some_and(|v| !v.is_null())) {
         return Err(bad(cmd, format!("`{key}` does not apply to `layers`")));
     }
@@ -2365,7 +2417,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.artboard.set",
             "Edit Artboard",
             &[],
-            r##"{"layer":id? (default: the active artboard),"layers":[id|name|{"name":str,"occurrence":int},…]? (set width, height and background on all listed artboards; layer, x, y, rect, preset and name are refused),"resizeLayers":bool? (must be true with a width or height for layers),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
+            r##"{"layer":id? (default: the active artboard),"layers":[id|name|{"name":str,"occurrence":int},…]? (set width, height and background on all listed artboards; layer, x, y, rect, preset and name are refused),"dx":px?,"dy":px? (with layers: move every listed board with its contents by this offset in one Move step and fit the canvas once; no Lock Position is checked, and it takes no other edit),"resizeLayers":bool? (must be true with a width or height for layers),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
             has_active_artboard,
             set_props
         ),

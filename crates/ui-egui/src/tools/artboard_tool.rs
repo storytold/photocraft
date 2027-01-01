@@ -450,16 +450,18 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 }
                 // Several boards move as one engine change, so the canvas grows once, by whole steps of the canvas the
                 // drag started on (#30863): a separate edit per board would take the next step from the canvas the
-                // one before had grown. `layer.translate` moves the selected layers and fits the canvas in a single pass.
+                // one before had grown. `layer.artboard.set` with `layers` moves them all with their contents and fits the
+                // canvas in a single pass, and checks no Lock Position, as a single board's move does.
                 let moved: Vec<LayerId> = indices.iter().filter(|&&i| boards.items.get(i).is_some()).filter_map(|&i| id_of(i)).collect();
                 if moved.len() > 1 {
                     if (dx, dy) == (0, 0) {
                         continue;
                     }
                     let clamp = |d: i64| i32::try_from(d).unwrap_or(if d < 0 { i32::MIN } else { i32::MAX });
-                    let result = app
-                        .run("layer.select", json!({"layers": moved.iter().map(|id| id.0).collect::<Vec<_>>()}))
-                        .and_then(|_| app.run("layer.translate", json!({"dx": clamp(dx), "dy": clamp(dy)})));
+                    let result = app.run(
+                        "layer.artboard.set",
+                        json!({"layers": moved.iter().map(|id| id.0).collect::<Vec<_>>(), "dx": clamp(dx), "dy": clamp(dy), "historyName": "Move"}),
+                    );
                     report(app, result);
                     continue;
                 }

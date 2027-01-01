@@ -265,6 +265,32 @@ fn moving_several_selected_boards_grows_the_canvas_once_in_one_step() {
 }
 
 #[test]
+fn moving_several_boards_by_artboard_set_ignores_lock_position_and_fits_once() {
+    // As above, but through `layer.artboard.set` (the Artboard tool): a board with Lock Position still moves, as a
+    // single board does, and the move is one undoable step that fits the canvas once.
+    let mut s = doc_session(800, 600);
+    let a = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 100, 600]})).unwrap()["layer"].as_u64().unwrap());
+    let b = LayerId(s.execute("layer.new.artboard", json!({"rect": [700, 0, 100, 600]})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("layer.select", json!({"layer": a.0})).unwrap();
+    s.execute("layer.lockLayers", json!({"position": true})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let moved = s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "dx": 900, "dy": 0, "historyName": "Move"})).unwrap();
+    assert_eq!(moved, json!({"layers": [a.0, b.0]}));
+    assert_eq!(size(&s), (2400, 600));
+    assert_eq!((board_rect(&s, a).x0, board_rect(&s, b).x0), (900, 1600));
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    assert!(s.undo());
+    assert_eq!(size(&s), (800, 600));
+    assert_eq!((board_rect(&s, a).x0, board_rect(&s, b).x0), (0, 700));
+    // A board that would leave the 32-bit range refuses the whole move: none moves.
+    let err = s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "dx": i32::MAX - 100, "dy": 0}));
+    assert!(err.is_err());
+    assert_eq!((board_rect(&s, a).x0, board_rect(&s, b).x0), (0, 700));
+    // Other edits do not combine with a move.
+    assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "dx": 5, "width": 60, "resizeLayers": true})).is_err());
+}
+
+#[test]
 fn a_left_copy_keeps_its_width_when_the_fit_clamps_far_boards() {
     // An imported board far out right, and another one a pixel above the canvas. The fit's exact fallback shifts the
     // document down by one pixel, which clamps the far board's edges; the copy, placed left of it, is not clamped.
