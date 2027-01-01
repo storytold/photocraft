@@ -441,12 +441,19 @@ pub fn validate_settings(c: &ColorSettings) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Per-document proofing state and the default setup new documents start with (#32410).
+#[derive(Default, craft_ui_macros::PlainData)]
+struct ProofState {
+    by_doc: HashMap<DocId, ProofView>,
+    default: ProofSetup,
+}
+
 /// Session-wide colour settings and caches ([`ColorExt::color`]).
 #[derive(Default)]
 pub struct ColorState {
     /// Edit › Color Settings (persisted with the preferences).
     pub settings: ColorSettings,
-    proofs: craft_tracked::Tracked<HashMap<DocId, ProofView>>,
+    proofs: craft_tracked::Tracked<ProofState>,
     /// The displays and their ICC profiles as read by the platform, primary (menu-bar) display
     /// first (used when Color Settings › Monitor Profile is `auto`; none = sRGB display).
     pub displays: Vec<crate::display_color::Display>,
@@ -842,9 +849,23 @@ impl ColorState {
         }
     }
 
-    /// Proofing state of a document (defaults: coated CMYK, relative colorimetric + BPC, off).
+    /// The proof setup a new document starts with (View › Proof Setup chosen with no document open, #32410).
+    pub fn default_proof(&self) -> &ProofSetup {
+        &self.proofs.default
+    }
+
+    pub(crate) fn set_default_proof(&mut self, setup: ProofSetup) {
+        self.proofs.default = setup;
+    }
+
+    /// Proofing state of a document (defaults to [`Self::default_proof`], with Proof Colors off).
     pub fn proof(&self, doc: DocId) -> ProofView {
-        self.proofs.get(&doc).cloned().unwrap_or_else(|| ProofView { gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() })
+        self.proofs.by_doc.get(&doc).cloned().unwrap_or_else(|| ProofView {
+            setup: self.proofs.default.clone(),
+            enabled: false,
+            gamut_warning: false,
+            gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD,
+        })
     }
 
     /// The revision of every document's proofing state: it moves with each change to one.
@@ -855,11 +876,17 @@ impl ColorState {
     /// Borrow the document's proofing state without cloning its profile or allocating defaults.
     /// `None` means the unchanged defaults documented by [`Self::proof`].
     pub fn proof_ref(&self, doc: DocId) -> Option<&ProofView> {
-        self.proofs.get(&doc)
+        self.proofs.by_doc.get(&doc)
     }
 
     pub(crate) fn proof_mut(&mut self, doc: DocId) -> &mut ProofView {
-        self.proofs.entry(doc).or_insert_with(|| ProofView { gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() })
+        let state = &mut *self.proofs;
+        state.by_doc.entry(doc).or_insert_with(|| ProofView {
+            setup: state.default.clone(),
+            enabled: false,
+            gamut_warning: false,
+            gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD,
+        })
     }
 
     /// Transform from the canvas texture values (the composite, `CanvasDisplay::source`) to
@@ -2365,7 +2392,7 @@ fn profile_info(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The proof profile `spec` names for `doc`, the `working…` specs read from Color Settings.
-fn proof_profile(s: &Session, spec: &str, doc: &Document) -> Result<Arc<Profile>> {
+fn proof_profile(s: &Session, spec: &str, doc: Option<&Document>) -> Result<Arc<Profile>> {
     // An automation gate means the caller only holds directory capabilities, which do not cover a
     // working space stored as a profile file (as in `convert_mode`).
     if s.authorize.is_some() && s.color().working_reads_file(Some(spec), ColorMode::Cmyk) {
@@ -2374,14 +2401,13 @@ fn proof_profile(s: &Session, spec: &str, doc: &Document) -> Result<Arc<Profile>
             Builtin::CoatedCmyk.id()
         )));
     }
-    s.color().resolve(spec, Some(doc), Some(ColorMode::Cmyk))
+    s.color().resolve(spec, doc, Some(ColorMode::Cmyk))
 }
 
 fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
-    let st = s.active().ok_or(EngineError::NoDocument)?;
-    let (id, doc) = (st.doc.id, st.doc.clone());
+    let active = s.active().map(|st| (st.doc.id, st.doc.clone()));
     let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
-    let profile = proof_profile(s, &name, &doc)?;
+    let profile = proof_profile(s, &name, active.as_ref().map(|(_, doc)| doc.as_ref()))?;
     let intent = intent_param(p)?;
     let setup = ProofSetup {
         name,
@@ -2391,13 +2417,24 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
         simulate_paper: bool_param(p, "simulatePaper", false),
         kind: crate::proof_sim::ProofKind::Profile,
     };
-    let pv = s.color_mut().proof_mut(id);
-    pv.setup = setup.clone();
-    // Choosing a proof condition shows it, as the fixed presets do.
-    pv.enabled = true;
-    Ok(
-        json!({ "profile": setup.profile.description, "intent": setup.intent.id(), "bpc": setup.bpc, "simulatePaper": setup.simulate_paper, "proofColors": pv.enabled }),
-    )
+    if let Some((id, _)) = active {
+        let pv = s.color_mut().proof_mut(id);
+        pv.setup = setup.clone();
+        // Choosing a proof condition shows it, as the fixed presets do.
+        pv.enabled = true;
+        return Ok(
+            json!({ "profile": setup.profile.description, "intent": setup.intent.id(), "bpc": setup.bpc, "simulatePaper": setup.simulate_paper, "proofColors": pv.enabled }),
+        );
+    }
+    s.color_mut().set_default_proof(setup.clone());
+    Ok(json!({
+        "profile": setup.profile.description,
+        "intent": setup.intent.id(),
+        "bpc": setup.bpc,
+        "simulatePaper": setup.simulate_paper,
+        "proofColors": false,
+        "forNewDocuments": true,
+    }))
 }
 
 fn proof_colors(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2411,7 +2448,7 @@ fn gamut_warning(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
     // Resolved before anything changes, so a refused or unreadable override leaves the warning as it was.
-    let other = p.get("profile").and_then(Value::as_str).map(|spec| proof_profile(s, spec, &doc)).transpose()?;
+    let other = p.get("profile").and_then(Value::as_str).map(|spec| proof_profile(s, spec, Some(&doc))).transpose()?;
     let pv = s.color_mut().proof_mut(doc.id);
     pv.gamut_warning = p.get("on").and_then(Value::as_bool).unwrap_or(!pv.gamut_warning);
     if let Some(t) = p.get("threshold").and_then(Value::as_f64) {
@@ -2705,7 +2742,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Proof Setup…",
             [],
             r##"{"profile":"working-cmyk|srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk" (or a path to an .icc file, including one imported with edit.importProfile)="working-cmyk","intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"simulatePaper":bool=false}"##,
-            has_doc,
+            always,
             proof_setup,
             false
         ),

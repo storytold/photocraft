@@ -551,8 +551,9 @@ fn invoke_shell_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         return Some(r);
     }
     if let Some(profile) = proof_preset(id) {
-        // View › Proof Setup presets: set the proof profile and turn Proof Colors on.
-        return Some(app.run("view.proofSetup", json!({"profile": profile})).and_then(|_| app.run("view.proofColors", json!({"on": true}))));
+        // View › Proof Setup presets: set the proof profile, and turn Proof Colors on when a document is open (#32410).
+        let r = app.run("view.proofSetup", json!({"profile": profile}));
+        return Some(if app.session.active().is_some() { r.and_then(|_| app.run("view.proofColors", json!({"on": true}))) } else { r });
     }
     if let Some(alias) = panel_alias(id) {
         return Some(invoke(app, ctx, alias, params.clone()));

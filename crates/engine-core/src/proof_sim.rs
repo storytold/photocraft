@@ -247,8 +247,8 @@ fn eval3(t: &Transform, v: &[f32]) -> [f32; 3] {
 
 // ------------------------------------------------------------------ commands
 
-fn has_doc(s: &Session) -> std::result::Result<(), String> {
-    s.active().map(|_| ()).ok_or_else(|| "no document open".into())
+fn always(_: &Session) -> std::result::Result<(), String> {
+    Ok(())
 }
 
 fn is_32(s: &Session) -> std::result::Result<(), String> {
@@ -256,20 +256,32 @@ fn is_32(s: &Session) -> std::result::Result<(), String> {
     if d.doc.depth == SampleType::F32 { Ok(()) } else { Err("32-bit Preview Options apply to 32-bit documents".into()) }
 }
 
-/// Select a simulated proof (`kind`) and turn Proof Colors on. Plates use the working CMYK.
+/// Select a simulated proof (`kind`) and turn Proof Colors on. With no document open, sets the
+/// proof setup new documents start with (#32410). Plates use the working CMYK.
 pub fn set_kind(s: &mut Session, kind: ProofKind) -> Result<Value> {
-    let st = s.active().ok_or(EngineError::NoDocument)?;
-    let (id, doc) = (st.doc.id, st.doc.clone());
     let plates = matches!(kind, ProofKind::Plate(_) | ProofKind::CmyPlate);
-    let working = if plates { Some(s.color().resolve("working-cmyk", Some(&doc), Some(photocraft_color::ColorMode::Cmyk))?) } else { None };
-    let pv = s.color_mut().proof_mut(id);
-    if let Some(w) = working {
-        pv.setup.profile = w;
-        pv.setup.name = "working-cmyk".into();
+    if let Some(st) = s.active() {
+        let (id, doc) = (st.doc.id, st.doc.clone());
+        let working = if plates { Some(s.color().resolve("working-cmyk", Some(&doc), Some(photocraft_color::ColorMode::Cmyk))?) } else { None };
+        let pv = s.color_mut().proof_mut(id);
+        if let Some(w) = working {
+            pv.setup.profile = w;
+            pv.setup.name = "working-cmyk".into();
+        }
+        pv.setup.kind = kind;
+        pv.enabled = true;
+        return Ok(json!({"proof": kind.id(), "profile": pv.setup.profile.description, "proofColors": true}));
     }
-    pv.setup.kind = kind;
-    pv.enabled = true;
-    Ok(json!({"proof": kind.id(), "profile": pv.setup.profile.description, "proofColors": true}))
+    let working = if plates { Some(s.color().resolve("working-cmyk", None, Some(photocraft_color::ColorMode::Cmyk))?) } else { None };
+    let mut setup = s.color().default_proof().clone();
+    if let Some(w) = working {
+        setup.profile = w;
+        setup.name = "working-cmyk".into();
+    }
+    setup.kind = kind;
+    let profile = setup.profile.description.clone();
+    s.color_mut().set_default_proof(setup);
+    Ok(json!({"proof": kind.id(), "profile": profile, "proofColors": false, "forNewDocuments": true}))
 }
 
 fn run_kind(s: &mut Session, id: &str) -> Result<Value> {
@@ -307,7 +319,7 @@ macro_rules! kind_spec {
             menu: &["View", "Proof Setup"],
             shortcut: None,
             params: "{} (sets the proof and turns Proof Colors on)",
-            enabled: has_doc,
+            enabled: always,
             run: |s, _| run_kind(s, $id),
             journal: false,
         }

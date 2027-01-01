@@ -676,4 +676,7 @@ mod vector_mask_load_empty_tests;
 mod median_lock_transparency_tests;
 
 #[cfg(test)]
+mod proof_new_document_tests;
+
+#[cfg(test)]
 mod wind_modes_tests;
