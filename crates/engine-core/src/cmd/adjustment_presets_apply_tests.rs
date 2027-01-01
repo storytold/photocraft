@@ -385,17 +385,33 @@ fn listing_leaves_a_floating_piece_floating() {
     assert_still_floating(&s, &before, "the list");
 }
 
-#[test]
-fn a_layer_at_the_depth_limit_takes_no_preset_and_the_list_says_so() {
+/// A document whose only leaf sits inside `groups` nested groups, the leaf active.
+fn nested_in(groups: usize) -> Session {
     let mut s = rgb();
     let leaf = Layer::raster("Leaf", s.active().unwrap().doc.pixel_format());
     let leaf_id = leaf.id;
-    let nested = (0..photocraft_doc::MAX_GROUP_DEPTH).fold(leaf, |l, _| Layer::group("N", vec![l]));
+    let nested = (0..groups).fold(leaf, |l, _| Layer::group("N", vec![l]));
     let id = s.active().unwrap().doc.id;
     std::sync::Arc::make_mut(s.document_mut(id).unwrap().doc_mut()).layers.push(nested);
     s.execute("layer.select", json!({"layer": leaf_id.0})).unwrap();
+    s
+}
+
+#[test]
+fn a_layer_at_the_depth_limit_takes_no_preset_and_the_list_and_enabled_state_say_so() {
+    let mut s = nested_in(photocraft_doc::MAX_GROUP_DEPTH);
     let before = history(&s);
-    assert!(refused(&mut s, "tone.punch"), "a preset is refused before it changes anything");
+    let Err(EngineError::Disabled(_, reason)) = apply(&mut s, "tone.punch") else { panic!("Apply is refused as disabled") };
+    assert!(reason.contains("nested"), "the reason names the nesting: {reason}");
     assert_eq!(history(&s), before);
     assert!(listed(&mut s).iter().all(|(_, available, reason)| !available && reason.is_some()), "every tile is unavailable with a reason");
+    assert!(!s.is_enabled(APPLY), "the command is not reported enabled while every call is refused");
+}
+
+#[test]
+fn one_level_short_of_the_depth_limit_a_preset_still_applies() {
+    let mut s = nested_in(photocraft_doc::MAX_GROUP_DEPTH - 1);
+    assert!(s.is_enabled(APPLY));
+    assert!(listed(&mut s).iter().all(|(_, available, _)| *available));
+    apply(&mut s, "tone.punch").unwrap();
 }

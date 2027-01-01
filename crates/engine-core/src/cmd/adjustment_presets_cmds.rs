@@ -186,7 +186,7 @@ fn written_for_rgb(step: &Step) -> bool {
 
 /// Why the active document does not take `preset`; `None` when it does.
 pub fn unavailable(s: &Session, preset: &Preset) -> Option<String> {
-    if let Err(reason) = apply_enabled(s) {
+    if let Err(reason) = takes_presets(s) {
         return Some(reason);
     }
     let Some(state) = s.active() else { return Some("no document open".into()) };
@@ -210,8 +210,8 @@ pub fn unavailable(s: &Session, preset: &Preset) -> Option<String> {
     None
 }
 
-/// Whether Apply can run at all: with a document that is not Bitmap or Indexed Color, which take no preset.
-fn apply_enabled(s: &Session) -> std::result::Result<(), String> {
+/// Whether the document takes presets at all: not Bitmap or Indexed Color, which take none.
+fn takes_presets(s: &Session) -> std::result::Result<(), String> {
     let state = s.active().ok_or_else(|| "no document open".to_string())?;
     match state.doc.mode {
         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
@@ -220,13 +220,27 @@ fn apply_enabled(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
+/// Whether Apply can run at all: the document takes presets and at least one of them is available, so the command is
+/// never reported enabled while every call is refused (the depth limit, Multichannel).
+fn apply_enabled(s: &Session) -> std::result::Result<(), String> {
+    takes_presets(s)?;
+    let mut first = None;
+    for preset in PRESETS {
+        match unavailable(s, preset) {
+            None => return Ok(()),
+            Some(reason) => first = first.or(Some(reason)),
+        }
+    }
+    Err(first.unwrap_or_else(|| "no preset is available".into()))
+}
+
 /// A step's adjustment for a document of `mode`.
 fn adjustment(step: &Step, mode: ColorMode) -> Result<Adjustment> {
     crate::adjust_params::from_command_params(step.kind, &params(step), None, mode)
 }
 
 /// The name of a step's kind, as its layer is named.
-fn kind_label(step: &Step, mode: ColorMode) -> String {
+pub fn kind_label(step: &Step, mode: ColorMode) -> String {
     adjustment(step, mode).map_or_else(|_| step.kind.to_string(), |adj| adj.layer_label().to_string())
 }
 

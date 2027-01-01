@@ -16,7 +16,8 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::tile_grid::{CaptionPlace, GridEvent, Tile, TileGrid, TileGroup};
-use photocraft_engine::cmd::adjustment_presets_cmds::{APPLY, GROUPS, PRESETS, Preset, unavailable};
+use photocraft_engine::cmd::adjustment_presets_cmds::{APPLY, GROUPS, PRESETS, Preset, kind_label, unavailable};
+use photocraft_color::ColorMode;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -156,13 +157,14 @@ fn pictures(ctx: &egui::Context) -> Arc<Vec<Option<egui::TextureHandle>>> {
 /// Why the tile of `preset` is greyed: the document does not take it, or the app greys one of its adjustments, as the
 /// single adjustments page does (an open transform box greys the Layer menu, for one).
 fn greyed_reason(app: &PhotocraftApp, preset: &Preset) -> Option<String> {
+    let mode = app.session.active().map_or(ColorMode::Rgb, |state| state.doc.mode);
     unavailable(&app.session, preset).or_else(|| {
         preset
             .steps
             .iter()
-            .map(|step| format!("layer.newAdjustmentLayer.{}", step.kind))
-            .find(|id| !crate::menus::is_enabled(app, id))
-            .map(|id| crate::shortcut_dispatch::disabled_reason(app, &id))
+            .map(|step| (step, format!("layer.newAdjustmentLayer.{}", step.kind)))
+            .find(|(_, id)| !crate::menus::is_enabled(app, id))
+            .map(|(step, id)| format!("{}: {}", kind_label(step, mode), crate::shortcut_dispatch::disabled_reason(app, &id)))
     })
 }
 
@@ -232,7 +234,13 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         match app.run(APPLY, json!({"preset": preset.id})) {
             // The group lands in the Layers panel, away from the focus: a screen reader hears it.
-            Ok(_) => announce(&ctx, crate::i18n::fmt(tl!("Preset {name} applied."), &[("name", &tile_name(preset))]), Politeness::Polite),
+            Ok(_) => {
+                let done = crate::i18n::fmt(tl!("Preset {name} applied."), &[("name", &tile_name(preset))]);
+                announce(&ctx, done.clone(), Politeness::Polite);
+                // An earlier refusal no longer stands in the status bar.
+                app.ui.status = done;
+                app.ui.status_error = false;
+            }
             Err(err) => {
                 app.ui.status = err;
                 app.ui.status_error = true;
