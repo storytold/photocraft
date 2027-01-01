@@ -860,6 +860,30 @@ fn marquee_drag_after_hiding_extras_shows_only_the_selection() {
     assert!(!ants(&h), "painting an existing selection must preserve the user's hide choice");
 }
 
+/// #3726: a platform adapter reports every physical key down with `repeat: false`; a duplicate
+/// down before the release is recognized from the still-held physical key instead.
+#[test]
+fn unmarked_duplicate_undo_downs_without_a_release_count_once() {
+    let mut h = harness();
+    h.state_mut().session.execute("layer.new.layer", json!({})).unwrap();
+    h.state_mut().session.execute("layer.new.layer", json!({})).unwrap();
+    let past = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().session.active().unwrap().history.past_len();
+    let n = past(&h);
+    let mods = Modifiers { command: true, ctrl: !cfg!(target_os = "macos"), mac_cmd: cfg!(target_os = "macos"), ..Default::default() };
+    let z = |pressed: bool| egui::Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed, repeat: false, modifiers: mods };
+    h.event(egui::Event::ModifiersChanged(mods));
+    h.event(z(true));
+    h.run_steps(2);
+    assert_eq!(past(&h), n - 1, "the press undoes once");
+    h.event(z(true));
+    h.run_steps(2);
+    assert_eq!(past(&h), n - 1, "an unmarked duplicate down while Z is held does not undo again");
+    h.event(z(false));
+    h.event(z(true));
+    h.run_steps(2);
+    assert_eq!(past(&h), n - 2, "after the release, a fresh press undoes once more");
+}
+
 /// #3726: a driver's shortcut release can go missing (an XP-Pen remote over Xwayland): the key
 /// stays held, so every later press arrives flagged a repeat. The framework only runs a command
 /// again on a repeat when the command asks for it — Undo and Redo do not — so a stuck key can't
