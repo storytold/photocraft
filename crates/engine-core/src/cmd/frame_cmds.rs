@@ -470,8 +470,7 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({"layer":id.0,"frame":[frame_bounds.x0,frame_bounds.y0,frame_bounds.width(),frame_bounds.height()]}))
         }
         Err(e) => {
-            // The group couldn't be framed: take the grouping back, leaving nothing to redo and
-            // no grouping step to record.
+            // The group couldn't be framed: take the grouping back and discard its step.
             s.rollback();
             s.journal.truncate(journal);
             Err(e)

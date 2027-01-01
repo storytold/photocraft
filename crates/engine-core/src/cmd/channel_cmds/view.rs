@@ -729,7 +729,8 @@ pub(crate) fn keep_step_view(st: &mut DocState, mut from: u64, view: Option<Chan
     let history = &st.history;
     // While an action plays that makes one state, its steps that fell off the list stay for that.
     let acting = history.captured_visibility().is_some();
-    st.undo_channel_views.retain(|(_, kept_to, ..)| *kept_to != to && (acting || history.row_of(*kept_to).is_some()));
+    let kept: std::collections::HashSet<_> = history.kept_ids().collect();
+    st.undo_channel_views.retain(|(_, kept_to, ..)| *kept_to != to && (acting || kept.contains(kept_to)));
     st.undo_channel_views.push((from, to, view, redo.into_iter().collect()));
 }
 

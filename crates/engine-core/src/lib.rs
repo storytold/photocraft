@@ -690,3 +690,6 @@ mod median_lock_transparency_tests;
 
 #[cfg(test)]
 mod wind_modes_tests;
+
+#[cfg(test)]
+mod history_state_change_undo_tests;

@@ -1,6 +1,6 @@
 //! The contextual task bar after Remove Background (#19674), through the real canvas, its widgets and the commands
-//! they run: shown for the layer Remove Background has just masked (also after undoing back to that step), its fill
-//! background button, mask brushes, Settings popover and ⋯ menu.
+//! they run: shown for the layer Remove Background has just masked (also after returning to that History row), its
+//! fill background button, mask brushes, Settings popover and ⋯ menu.
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -208,6 +208,24 @@ fn bar_shows_after_remove_background_and_after_undoing_back_to_it() {
     assert!(!shown(&h), "another layer, no bar");
     run(&mut h, "layer.select", json!({"layer": id.0}));
     assert!(!shown(&h), "back on the masked layer: not measured, so no bar");
+}
+
+#[test]
+fn clicking_remove_background_in_history_brings_the_bar_back() {
+    use craft::ui::patterns::panels::{HistoryEvent, HistoryKey};
+
+    let (mut h, _) = harness();
+    let removed = h.state().session.active().unwrap().history.current_id();
+    assert!(shown(&h));
+    run(&mut h, "layer.layerMask.delete", json!({}));
+    assert!(!shown(&h));
+    assert!(!matches!(h.state().ui.task_bar_track.context, crate::state::TaskBarContext::Cutout { .. }));
+
+    crate::panels::history::apply(h.state_mut(), HistoryEvent::Select(HistoryKey::State(removed)));
+    assert_eq!(undo_label(&h).as_deref(), Some("State Change"));
+    assert!(super::eligible(h.state()));
+    h.run_steps(4);
+    assert!(shown(&h));
 }
 
 #[test]

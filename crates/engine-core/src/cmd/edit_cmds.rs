@@ -2030,7 +2030,7 @@ fn transform_again_copy(s: &mut Session) -> Result<Value> {
         }
         Err(e) => {
             // The copy (e.g. of a layer whose position is locked) couldn't be transformed: take
-            // it back, leaving nothing to redo and no Duplicate step to record.
+            // it back and discard the Duplicate step.
             s.rollback();
             s.journal.truncate(journal);
             Err(e)

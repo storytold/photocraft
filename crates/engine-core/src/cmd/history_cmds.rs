@@ -75,7 +75,7 @@ fn delete_state(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         // Step back to the state before `i`; the steps from `i` on are then redo states.
         for _ in i..=current {
-            if !s.undo() {
+            if !s.step_back() {
                 return Err(EngineError::Other("the history can't step back right now".into()));
             }
         }
