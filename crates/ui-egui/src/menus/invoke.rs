@@ -137,11 +137,12 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
     }
     // A held Type box handle applies its box before any command that may read or edit the
     // document runs; a command that edits it first would make the drag's box stale and lose it.
-    // Flatten Image's, Purge's and Trap's questions come first, so that their Cancel leaves the box alone.
+    // Flatten Image's, Purge's and Trap's questions come first, so that their Cancel leaves the box alone; a Trap the engine cancels changes nothing.
     if !keeps_box_drag(id)
         && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params)
         && crate::dialogs::purge_prompt::asks(app, id, &params).is_none()
         && !crate::dialogs::trap_ui::asks(app, id, &params)
+        && !crate::dialogs::trap_ui::cancels(app, id, &params)
     {
         crate::type_box_preview::end_drag(app);
     }

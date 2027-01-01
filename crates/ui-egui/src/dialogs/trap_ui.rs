@@ -150,6 +150,12 @@ pub(crate) fn asks(app: &PhotocraftApp, id: &str, params: &Value) -> bool {
     id == COMMAND && params.as_object().is_none_or(|object| object.is_empty()) && target(app).is_ok_and(|target| target.flatten)
 }
 
+/// Whether the engine cancels this call of Trap for want of `flatten: true`: it changes nothing, so a
+/// held Type box must not be applied before it.
+pub(crate) fn cancels(app: &PhotocraftApp, id: &str, params: &Value) -> bool {
+    id == COMMAND && photocraft_engine::trap_cmds::cancels(&app.session, params)
+}
+
 /// Asks "Flatten layers?" about `target`; the id of the same question when it is open already.
 /// Another open question is not Trap's to answer: that is refused.
 fn ask_to_flatten(app: &mut PhotocraftApp, target: Target) -> Result<DialogId, String> {

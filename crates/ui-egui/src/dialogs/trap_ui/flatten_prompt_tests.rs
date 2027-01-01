@@ -180,10 +180,10 @@ fn another_open_question_is_not_answered_for_trap() {
     assert_eq!(menu(&mut app), first);
 }
 
-#[test]
-fn a_held_type_box_is_applied_by_ok_and_not_by_cancel() {
+/// Two plain pixel layers show, so Trap asks; the paragraph text being edited is hidden, and its
+/// box drag is held.
+fn app_holding_a_type_box() -> Box<PhotocraftApp> {
     use crate::canvas::{ToolEvent, tool_event};
-    // Two plain pixel layers show, so Trap asks; the paragraph text being edited is hidden.
     let mut doc = Document::new("Press", Size::new(1600, 900), ColorMode::Cmyk, SampleType::U8);
     for name in ["Inks", "More"] {
         doc.layers.push(Layer::raster(name, doc.pixel_format()));
@@ -204,6 +204,12 @@ fn a_held_type_box_is_applied_by_ok_and_not_by_cancel() {
     tool_event(&mut app, ToolEvent::Move { x: 420.0, y: 560.0, pressure: 1.0 }, egui::Modifiers::NONE);
     assert!(crate::type_box_preview::holds_drag(&app), "the drag is held");
 
+    app
+}
+
+#[test]
+fn a_held_type_box_is_applied_by_ok_and_not_by_cancel() {
+    let mut app = app_holding_a_type_box();
     let before = state(&app);
     menu(&mut app);
     answer(&mut app, "cancel");
@@ -214,4 +220,18 @@ fn a_held_type_box_is_applied_by_ok_and_not_by_cancel() {
     assert!(!crate::type_box_preview::holds_drag(&app), "OK applies the box");
     assert_eq!(state(&app), (before.0, before.1 + 1), "the box is one step");
     assert!(width_dialog(&app).is_some(), "and the Trap dialog opens on the document after it");
+}
+
+#[test]
+fn a_trap_the_engine_cancels_leaves_a_held_type_box_alone() {
+    let mut app = app_holding_a_type_box();
+    let before = state(&app);
+    let ctx = app.ctx().clone();
+    // A scripted Trap without `flatten` is cancelled: the box is not applied for it.
+    assert!(cancels(&app, COMMAND, &json!({"width": 2})));
+    assert!(crate::menus::invoke(&mut app, &ctx, COMMAND, json!({"width": 2})).is_err());
+    assert_eq!(state(&app), before, "the cancelled call adds no step");
+    assert!(crate::type_box_preview::holds_drag(&app), "the box is still held");
+    // With consent the call can proceed, so it applies the box as any command does.
+    assert!(!cancels(&app, COMMAND, &json!({"width": 2, "flatten": true})));
 }

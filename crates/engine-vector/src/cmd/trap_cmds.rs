@@ -31,7 +31,8 @@ fn plain(layer: &Layer) -> bool {
 /// How `image.trap` treats the layers of `doc`. Not measured, so trapped in place as before: a
 /// shown layer that is not a plain pixel layer (adjustment, type, shape or smart object layers,
 /// masks, other blend modes, also on a group around it), and a hidden layer with content next to
-/// a single shown one.
+/// a single shown one (a mask of a hidden layer or group counts as content: flattening would
+/// delete it).
 pub fn layers(doc: &Document) -> Layers {
     let walk = doc.walk();
     let (mut shown, mut hidden_content) = (0usize, false);
@@ -42,13 +43,15 @@ pub fn layers(doc: &Document) -> Layers {
             if is_shown && merges && !children.is_empty() {
                 return Layers::InPlace;
             }
+            // A mask on a hidden group, or on an empty one, is not painted but is kept by Trap in place.
+            hidden_content |= layer.mask.is_some() || layer.vector_mask.is_some();
         } else if is_shown {
             if !plain(layer) {
                 return Layers::InPlace;
             }
             shown += 1;
         } else {
-            hidden_content |= layer.surface().is_none_or(|surface| surface.has_content());
+            hidden_content |= layer.mask.is_some() || layer.vector_mask.is_some() || layer.surface().is_none_or(|surface| surface.has_content());
         }
     }
     match shown {
@@ -63,6 +66,32 @@ pub fn layers(doc: &Document) -> Layers {
 /// with "Flatten layers?" before it opens the Trap dialog.
 pub fn asks_to_flatten(s: &Session) -> bool {
     s.active().is_some_and(|st| st.doc.mode == ColorMode::Cmyk && layers(&st.doc) == Layers::AskFlatten)
+}
+
+/// The refusal of a Trap that would flatten several visible layers without the caller's consent.
+fn cancelled() -> EngineError {
+    // A script has nobody to ask: as in Photoshop the question is answered with Cancel.
+    EngineError::Automation {
+        code: AutomationErrorCode::Cancelled,
+        message: "Trap was cancelled: it flattens the layers first; pass `flatten: true` to allow that".into(),
+    }
+}
+
+/// Whether `image.trap` with params `p` would be cancelled for want of `flatten: true`.
+pub fn cancels(s: &Session, p: &Value) -> bool {
+    s.active().is_some_and(|st| {
+        trappable(st).is_ok()
+            && st.doc.mode == ColorMode::Cmyk
+            && layers(&st.doc) == Layers::AskFlatten
+            && p.get("flatten").and_then(Value::as_bool) != Some(true)
+    })
+}
+
+/// The `admit` hook: a Trap that needs `flatten: true` and lacks it is refused before a floating
+/// selection drops (which would commit the moved pixels in a history step), so the cancelled call
+/// changes nothing.
+pub(crate) fn admit(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "image.trap" && cancels(s, p) { Err(cancelled()) } else { Ok(()) }
 }
 
 /// Whether Trap flattens the active document first, so the active layer and its locks don't matter.
@@ -163,6 +192,10 @@ fn trap(s: &mut Session, p: &Value) -> Result<Value> {
     let width = p.get("width").and_then(Value::as_f64).unwrap_or(1.0).round().max(0.0) as usize;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     trappable(st).map_err(|msg| EngineError::BadParams { cmd: cmd.into(), msg })?;
+    // Nothing would spread, and a flatten would still replace transparency with paper.
+    if width == 0 {
+        return Err(EngineError::BadParams { cmd: cmd.into(), msg: "Trap needs a width of at least 1 px".into() });
+    }
     if st.doc.mode == ColorMode::Multichannel {
         trap_inks(s, width)?;
         return Ok(json!({"trapped": true, "width": width, "flattened": false}));
@@ -170,13 +203,8 @@ fn trap(s: &mut Session, p: &Value) -> Result<Value> {
     let flattening = match layers(&st.doc) {
         Layers::InPlace => false,
         Layers::Flatten => true,
-        // A script has nobody to ask: as in Photoshop the question is answered with Cancel.
-        Layers::AskFlatten if p.get("flatten").and_then(Value::as_bool) != Some(true) => {
-            return Err(EngineError::Automation {
-                code: AutomationErrorCode::Cancelled,
-                message: "Trap was cancelled: it flattens the layers first; pass `flatten: true` to allow that".into(),
-            });
-        }
+        // The `admit` hook refuses it before a floating selection drops; this covers a caller that skips it.
+        Layers::AskFlatten if cancels(s, p) => return Err(cancelled()),
         Layers::AskFlatten => true,
     };
     s.edit("Trap", |doc, active| {
@@ -215,7 +243,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Trap…",
         menu: &["Image"],
         shortcut: None,
-        params: r#"{width:px>=1=1,flatten:bool=false} → {trapped,width,flattened}: spread inks at colour edges (8-bit CMYK, or Multichannel made from CMYK). A CMYK document of plain pixel layers is flattened first (flattened:true); with several visible layers that needs flatten:true, else the command fails as cancelled. Other layer stacks and Multichannel are trapped as they are"#,
+        params: r#"{width:px>=1=1,flatten:bool=false} → {trapped,width,flattened}: spread inks at colour edges (8-bit CMYK, or Multichannel made from CMYK). A CMYK document of plain pixel layers is flattened first (flattened:true); with several visible layers that needs flatten:true, else the command fails as cancelled, before anything changes. A width under 0.5 is refused. Other layer stacks and Multichannel are trapped as they are"#,
         enabled,
         journal: true,
         run: |s, p| trap(s, p),

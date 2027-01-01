@@ -39,6 +39,8 @@ pub fn register(install: &mut Install) {
     let hooks = &mut install.hooks;
     // Unusable style attributes are refused before a floating selection drops.
     hooks.check_params.push(crate::type_styles_cmds::check_params);
+    // A Trap that would be cancelled is refused before a floating selection drops.
+    hooks.admit.push(crate::trap_cmds::admit);
     hooks.recorded_steps.push(("layerComp.apply", |s, _, p, _| Some(crate::comps_cmds::recorded_apply(s, p.clone()))));
     hooks.recorded_steps.push(("file.export.layerCompsToFiles", |_, _, p, _| crate::comps_cmds::recorded_export(p)));
 }

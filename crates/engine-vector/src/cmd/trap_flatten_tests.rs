@@ -180,3 +180,80 @@ fn unmeasured_stacks_are_trapped_in_place_as_before() {
     assert_eq!(masked.active().unwrap().doc.layers.len(), 1);
     assert!(masked.active().unwrap().doc.background().is_none());
 }
+
+#[test]
+fn a_cancelled_trap_leaves_a_floating_selection_floating() {
+    let mut s = new_doc();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint_halves(&mut s);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    assert_eq!(layers(&s.active().unwrap().doc), Layers::AskFlatten);
+    let st = s.active().unwrap();
+    let (before, steps) = (st.doc.clone(), st.history.past_len());
+    let error = s.execute("image.trap", json!({"width": 2})).unwrap_err();
+    assert_eq!(error.automation_code(), AutomationErrorCode::Cancelled, "{error}");
+    let st = s.active().unwrap();
+    assert!(st.floating.is_some(), "the piece still floats");
+    assert_eq!(*st.doc, *before, "the document is as it was");
+    assert_eq!(st.history.past_len(), steps, "no Move step was added");
+}
+
+/// A hidden empty layer whose mask came from a selection, with the Background selected.
+fn hidden_layer_with_mask() -> crate::Session {
+    let mut s = new_doc();
+    paint_halves(&mut s);
+    let background = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let top = s.active().unwrap().active_layer.unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 2})).unwrap();
+    s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+    s.execute("layer.hideLayers", json!({"layer": top.0})).unwrap();
+    s.execute("layer.select", json!({"layer": background.0})).unwrap();
+    s
+}
+
+#[test]
+fn a_mask_on_a_hidden_empty_layer_keeps_the_stack_in_place() {
+    let mut s = hidden_layer_with_mask();
+    assert!(s.active().unwrap().doc.layers.iter().any(|l| l.mask.is_some() && !l.visible));
+    assert_eq!(layers(&s.active().unwrap().doc), Layers::InPlace);
+    let reply = s.execute("image.trap", json!({"width": 2})).unwrap();
+    assert_eq!(reply["flattened"], false);
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layers.len(), 2, "the hidden layer and its mask are kept");
+    assert!(st.doc.layers.iter().any(|l| l.mask.is_some()));
+}
+
+#[test]
+fn a_mask_on_a_hidden_empty_group_keeps_the_stack_in_place() {
+    let mut s = new_doc();
+    paint_halves(&mut s);
+    let background = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.group", json!({})).unwrap();
+    let group = s.active().unwrap().active_layer.unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 2})).unwrap();
+    s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+    s.execute("layer.hideLayers", json!({"layer": group.0})).unwrap();
+    s.execute("layer.select", json!({"layer": background.0})).unwrap();
+    assert!(s.active().unwrap().doc.layer(group).unwrap().mask.is_some());
+    assert_eq!(layers(&s.active().unwrap().doc), Layers::InPlace);
+}
+
+#[test]
+fn a_width_that_rounds_to_zero_changes_nothing() {
+    for (build, params) in [
+        (lone_layer as fn() -> crate::Session, json!({"width": 0.4})),
+        (two_visible_layers, json!({"width": 0.4, "flatten": true})),
+        (new_doc, json!({"width": 0})),
+    ] {
+        let mut s = build();
+        let st = s.active().unwrap();
+        let (before, steps) = (st.doc.clone(), st.history.past_len());
+        let error = s.execute("image.trap", params.clone()).unwrap_err();
+        assert!(!matches!(error, crate::EngineError::Automation { .. }), "{params}: refused for its width, not cancelled: {error}");
+        let st = s.active().unwrap();
+        assert_eq!(*st.doc, *before, "{params}: layers and pixels are as they were");
+        assert_eq!(st.history.past_len(), steps, "{params}: no history step");
+    }
+}
