@@ -1783,7 +1783,27 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                         let strength = it / 0.4;
                         let boosted = clamp01(m * (1.0 + strength) - (2.0 / 255.0) * strength);
                         let target = clamp01(boosted - (185.0 / 51.0) * strength * edge);
-                        if m <= 0.0 { grey(target) } else { map(p, |v| v / m * target) }
+                        if m <= 0.0 {
+                            grey(target)
+                        } else {
+                            // The weaker channels follow the strongest one in proportion. Measured, three
+                            // of them rise a little more: the red of a green-led colour, the green of a
+                            // blue- or red-led one. Each takes a share of how far the strongest rose,
+                            // weighted by how far below it the channel lies.
+                            let lead = (0..3).find(|&k| p[k] >= m).unwrap_or(0);
+                            let rise = (target - m).max(0.0);
+                            let mut q = map(p, |v| v / m * target);
+                            for (k, v) in q.iter_mut().enumerate() {
+                                let share = match (lead, k) {
+                                    (0, 1) => 0.03,
+                                    (1, 0) => 0.08,
+                                    (2, 1) => 0.2,
+                                    _ => 0.0,
+                                };
+                                *v += share * rise * (1.0 - p[k] / m);
+                            }
+                            q
+                        }
                     }
                     _ => [p[0] + hc(0) * it, p[1] + hc(1) * it, p[2] + hc(2) * it],
                 };

@@ -92,6 +92,11 @@ fn grain_speckle_tones_clean_flats_max_channel_edges_and_tile_independence() {
             let p = px(&out, x, y);
             assert!((p[0] - 1.0).abs() < 1e-4 && (p[1] - 63.75 / 255.0).abs() < 0.02 && (p[2] - 63.75 / 255.0).abs() < 0.02, "red patch ({x},{y})={p:?}");
         }
+        // The weaker channels are not all scaled alike: blue's green and green's red rise more.
+        for (x, want) in [(100, [67.0, 255.0, 63.0]), (160, [63.0, 72.0, 255.0])] {
+            let p = px(&out, x, y);
+            assert!(p.iter().zip(want).all(|(got, w)| (got * 255.0 - w).abs() < 1.5), "patch x={x} y={y}: {p:?}");
+        }
         for x in 204..244 {
             let p = px(&out, x, y);
             assert!((p[0] - 1.0).abs() < 1e-4 && (p[1] - 128.0 / 255.0).abs() < 0.02 && p[2].abs() < 1e-4, "orange patch ({x},{y})={p:?}");
