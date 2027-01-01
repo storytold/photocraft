@@ -131,6 +131,8 @@ fn a_linked_pattern_fill_drag_moves_in_document_space_at_any_view() {
     }
 }
 
+/// OK on an unchanged fill (a drag back, a press alone) records one "Modify Pattern Fill Layer" step that leaves the
+/// document as it was; Cancel records none.
 #[test]
 fn a_pattern_drag_back_or_a_press_alone_is_no_history_step_and_cancel_discards() {
     let (mut app, dialog, _) = pattern_drag_app(8, false);
@@ -147,7 +149,8 @@ fn a_pattern_drag_back_or_a_press_alone_is_no_history_step_and_cancel_discards()
     release(&mut app, start, NONE);
     assert_phase(phase(&mut app), [2.5, -3.25], "a drag back restores the phase");
     confirm(&mut app, dialog);
-    assert_eq!(app.session.active().unwrap().history.entries().len(), count, "dragging back is no History step");
+    assert_eq!(app.session.active().unwrap().history.entries().len(), count + 1, "OK after dragging back records an unchanged edit");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Modify Pattern Fill Layer"));
     assert_eq!(*app.session.active().unwrap().doc, *before);
     // A press alone changes nothing.
     let dialog = crate::pattern_fill_ui::open(&mut app).unwrap();
@@ -157,7 +160,8 @@ fn a_pattern_drag_back_or_a_press_alone_is_no_history_step_and_cancel_discards()
     release(&mut app, start, NONE);
     assert_phase(phase(&mut app), [2.5, -3.25], "a click moves nothing");
     confirm(&mut app, dialog);
-    assert_eq!(app.session.active().unwrap().history.entries().len(), count);
+    assert_eq!(app.session.active().unwrap().history.entries().len(), count + 2, "OK after a press alone records an unchanged edit");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Modify Pattern Fill Layer"));
     assert_eq!(*app.session.active().unwrap().doc, *before);
     // Cancel after a drag discards the preview.
     let dialog = crate::pattern_fill_ui::open(&mut app).unwrap();
@@ -165,7 +169,7 @@ fn a_pattern_drag_back_or_a_press_alone_is_no_history_step_and_cancel_discards()
     drag(&mut app, start, delta);
     assert!(crate::pattern_fill_ui::display_doc(&mut app, 0).is_some());
     cancel(&mut app, dialog);
-    assert_eq!(app.session.active().unwrap().history.entries().len(), count);
+    assert_eq!(app.session.active().unwrap().history.entries().len(), count + 2);
     assert_eq!(*app.session.active().unwrap().doc, *before);
     assert!(crate::pattern_fill_ui::display_doc(&mut app, 0).is_none());
 }
