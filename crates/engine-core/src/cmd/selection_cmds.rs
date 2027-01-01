@@ -880,6 +880,9 @@ fn group_active(s: &Session) -> bool {
 }
 
 fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
+    // Gray mask views have no measured soft edge. Never derive one from the hidden image; the
+    // result says so instead of presenting a hard edge as the smoothing that was asked for.
+    let gray_shown = b(p, "antiAlias", false) && shown_gray_surface(s).is_some();
     // Grow with a group active selects the whole canvas, wherever it starts (#31857).
     if contiguous && !b(p, "sampleAllLayers", false) && group_active(s) {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
@@ -887,15 +890,14 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
         let (area, mask) = current_mask(doc);
         if mask.iter().any(|v| *v >= 0.5) {
             let whole = crate::allocation::filled(mask.len(), 1.0f32, "growing a selection")?;
-            return set_selection(s, "Grow", area, whole, SelectionMode::Replace);
+            let result = set_selection(s, "Grow", area, whole, SelectionMode::Replace)?;
+            let warnings = if gray_shown { vec![GRAY_VIEW_ANTI_ALIAS_WARNING.to_string()] } else { Vec::new() };
+            return Ok(crate::adjust_params::with_warnings(result, warnings));
         }
     }
     let tolerance = f(p, "tolerance", 32.0);
     let tol = tolerance / 255.0;
     let all_layers = b(p, "sampleAllLayers", false);
-    // Gray mask views have no measured soft edge. Never derive one from the hidden image; the
-    // result says so instead of presenting a hard edge as the smoothing that was asked for.
-    let gray_shown = b(p, "antiAlias", false) && shown_gray_surface(s).is_some();
     let anti_alias = b(p, "antiAlias", false) && !gray_shown;
     let (area, mut px) = sample_pixels(s, all_layers, None)?;
     // A hidden RGB channel must not stop the region before the visible edge. The default
@@ -915,6 +917,9 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
     let distance = wand_distance(s);
     let any_opacity = !all_layers && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).is_some());
     let native = if anti_alias { wand_native_surface(s, all_layers) } else { None };
+    // An anti-aliased RGB selection on a layer measures opacity as the wand does whatever the
+    // number of seed colours, so another seed colour never removes pixels a single one selected.
+    let matcher = if anti_alias && any_opacity && native.is_none() { matcher.ignoring_opacity() } else { matcher };
     let colors = selected_wand_colors(s);
     let bound = if native.is_some() { sel::WandBound::Below } else { sel::WandBound::AtMost };
     let sample = |i: usize| {

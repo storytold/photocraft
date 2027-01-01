@@ -1805,6 +1805,10 @@ pub struct ColorMatcher {
     tol: f32,
     /// Whether an opaque and a fully transparent pixel never match, whatever the tolerance.
     apart: bool,
+    /// Whether opacity plays no part in a match, as for the wand on a layer: a visible pixel
+    /// matches a visible colour by its colour alone, and only a transparent pixel matches a
+    /// transparent one.
+    any_opacity: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1876,17 +1880,18 @@ impl ColorBvh {
     }
 
     /// Points with an alpha of `skip`, 0 or 1, don't count.
-    fn matches_node(&self, index: usize, q: &[f32; 4], tol: f32, skip: Option<f32>) -> bool {
+    /// Only the first `dims` components are compared: 4 with opacity, 3 without.
+    fn matches_node(&self, index: usize, q: &[f32; 4], tol: f32, skip: Option<f32>, dims: usize) -> bool {
         match self.nodes.get(index) {
             Some(ColorNode::Leaf { start, end }) => {
-                let near = |p: &[f32; 4]| (0..4).all(|c| (q[c] - p[c]).abs() <= tol + 1e-6) && skip != Some(p[3].clamp(0.0, 1.0));
+                let near = |p: &[f32; 4]| (0..dims).all(|c| (q[c] - p[c]).abs() <= tol + 1e-6) && skip != Some(p[3].clamp(0.0, 1.0));
                 self.points.get(*start..*end).is_some_and(|pts| pts.iter().any(near))
             }
             Some(ColorNode::Branch { min, max, left, right }) => {
                 if skip.is_some_and(|alpha| min[3].clamp(0.0, 1.0) == alpha && max[3].clamp(0.0, 1.0) == alpha) {
                     return false;
                 }
-                for c in 0..4 {
+                for c in 0..dims {
                     let d = if q[c] < min[c] {
                         min[c] - q[c]
                     } else if q[c] > max[c] {
@@ -1898,14 +1903,14 @@ impl ColorBvh {
                         return false;
                     }
                 }
-                self.matches_node(*left, q, tol, skip) || self.matches_node(*right, q, tol, skip)
+                self.matches_node(*left, q, tol, skip, dims) || self.matches_node(*right, q, tol, skip, dims)
             }
             None => false,
         }
     }
 
-    fn matches(&self, q: &[f32; 4], tol: f32, skip: Option<f32>) -> bool {
-        self.nodes.len().checked_sub(1).is_some_and(|root| self.matches_node(root, q, tol, skip))
+    fn matches(&self, q: &[f32; 4], tol: f32, skip: Option<f32>, dims: usize) -> bool {
+        self.nodes.len().checked_sub(1).is_some_and(|root| self.matches_node(root, q, tol, skip, dims))
     }
 }
 
@@ -2049,7 +2054,15 @@ impl ColorMatcher {
         // The tree keeps this list; give back the slack its doubling left.
         opaque_or_semi.shrink_to_fit();
 
-        Ok(Self { has_transparent, tree: ColorBvh::build(opaque_or_semi)?, tol: tol.max(0.0), apart: false })
+        Ok(Self { has_transparent, tree: ColorBvh::build(opaque_or_semi)?, tol: tol.max(0.0), apart: false, any_opacity: false })
+    }
+
+    /// The matcher for the wand's opacity rule on a layer: a visible pixel is compared with the
+    /// visible colours by colour alone, so the result is the union of what each single colour
+    /// would select. A fully transparent pixel matches only a transparent colour.
+    pub fn ignoring_opacity(mut self) -> Self {
+        self.any_opacity = true;
+        self
     }
 
     /// The matcher for Grow: an opaque and a fully transparent pixel never match, whatever the tolerance (#31855).
@@ -2070,12 +2083,16 @@ impl ColorMatcher {
         if q[3] == 0.0 && self.has_transparent {
             return true;
         }
+        if self.any_opacity {
+            // A visible pixel never matches a transparent colour.
+            return q[3] > 0.0 && self.tree.matches(&q, self.tol, Some(0.0), 3);
+        }
         let skip = match q[3].clamp(0.0, 1.0) {
             0.0 if self.apart => Some(1.0),
             1.0 if self.apart => Some(0.0),
             _ => None,
         };
-        self.tree.matches(&q, self.tol, skip)
+        self.tree.matches(&q, self.tol, skip, 4)
     }
 }
 

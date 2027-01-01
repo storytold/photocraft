@@ -134,6 +134,40 @@ fn a_fully_transparent_seed_gives_no_fringe_onto_an_opaque_pixel() {
 }
 
 #[test]
+fn another_seed_colour_never_removes_pixels_a_single_colour_selected() {
+    let (red, half_red, blue) = ([1.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.5], [0.0, 0.0, 1.0, 1.0]);
+    let mut s = strip_rgba(8, &[red, half_red, half_red, [0.0; 4], blue]);
+    for cmd in ["select.grow", "select.similar"] {
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+        s.execute(cmd, json!({"tolerance": 0, "antiAlias": true})).unwrap();
+        let single = super::current_mask(&s.active().unwrap().doc).1;
+        assert_eq!(&single[..3], &[1.0; 3], "{cmd}");
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+        s.execute("select.rect", json!({"x": 4, "y": 0, "width": 1, "height": 1, "mode": "add"})).unwrap();
+        s.execute(cmd, json!({"tolerance": 0, "antiAlias": true})).unwrap();
+        let both = super::current_mask(&s.active().unwrap().doc).1;
+        assert_eq!(&both[..3], &[1.0; 3], "{cmd}");
+        assert_eq!(both[4], 1.0, "{cmd}");
+        assert_eq!(both[3], 0.0, "{cmd}");
+    }
+}
+
+#[test]
+fn a_group_with_a_shown_gray_mask_still_reports_the_unapplied_smoothing() {
+    let mut s = strip(8, &[[0.0; 3], [0.5; 3]]);
+    let rect = json!({"x":0,"y":0,"width":1,"height":1});
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    assert!(super::group_active(&s));
+    s.execute("select.rect", rect.clone()).unwrap();
+    s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+    s.execute("view.layerMask", json!({"mode":"gray"})).unwrap();
+    assert!(super::shown_gray(&s).is_some());
+    s.execute("select.rect", rect).unwrap();
+    let result = s.execute("select.grow", json!({"tolerance":0,"antiAlias":true})).unwrap();
+    assert_eq!(result["warnings"].as_array().map(Vec::len), Some(1), "{result}");
+}
+
+#[test]
 fn one_seed_colour_at_two_opacities_stays_the_reference() {
     let gray = |v: f32, a: f32| [v / 255.0, v / 255.0, v / 255.0, a];
     let mut s = strip_rgba(8, &[gray(100.0, 128.0 / 255.0), gray(100.0, 1.0), gray(110.0, 1.0), gray(120.0, 1.0)]);
