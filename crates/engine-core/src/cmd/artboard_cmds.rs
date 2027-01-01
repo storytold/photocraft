@@ -892,8 +892,8 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         // Moving the board's origin without its contents: the board's tracked Layer Comps position
         // follows its origin, and the contents, which stay where they are, keep theirs.
         if !move_contents && let Some((x, y)) = l.comp_position {
-            let clamp = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-            l.comp_position = Some((x.saturating_add(clamp(wide_dx)), y.saturating_add(clamp(wide_dy))));
+            let to = |v: i32, wide: i64| (i64::from(v) + wide).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            l.comp_position = Some((to(x, wide_dx), to(y, wide_dy)));
         }
         let a = l.artboard_mut().ok_or(EngineError::NoLayer(id))?;
         a.rect = rect;

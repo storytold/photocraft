@@ -2095,11 +2095,15 @@ fn moves_as_pixels(l: &Layer) -> bool {
 }
 
 /// Moves the Layer Comps position of `l` and of every layer inside it by `(dx, dy)`, as
-/// `translate_layer` does for a whole-pixel move. An explicit stack: documents can nest deeply.
+/// `translate_layer` does for a whole-pixel move. A group's own position stays: a transform moves
+/// what is inside an artboard and leaves its board where it is. An explicit stack: documents can
+/// nest deeply.
 fn shift_comp_positions(l: &mut Layer, dx: i32, dy: i32) {
     let mut stack = vec![l];
     while let Some(l) = stack.pop() {
-        if let Some((x, y)) = l.comp_position {
+        if let Some((x, y)) = l.comp_position
+            && !l.is_group()
+        {
             l.comp_position = Some((x.saturating_add(dx), y.saturating_add(dy)));
         }
         stack.extend(l.children_mut().into_iter().flatten());
@@ -2190,6 +2194,10 @@ fn transform_doc(
             check_budget(area, h, &format!("layer \"{}\"", l.name), surf.format())?;
         }
     }
+    // A map that only moves is a layer move to Layer Comps whatever the layers are: type, shapes and
+    // smart objects, which `box_move` leaves at their exact offset, move by the offset rounded as
+    // pixels are, and so does a raster layer beside them.
+    let layer_shift = whole_pixel_move(h, affine).map(|(_, a)| (a.m[4] as i32, a.m[5] as i32));
     let mut taken = Vec::new();
     for &id in ids {
         let group = group_locks(doc, id);
@@ -2215,8 +2223,8 @@ fn transform_doc(
         apply_transform(doc_sel.map(|sel| Lift { sel, fill }), group, l, h, affine, LayerInterpolation { opaque, ..sampling }, ctl)?;
         // A plain move of the whole layer (and what is inside it) is a layer move to Layer Comps,
         // as `layer.translate` is; a selected part lifted off the layer is not.
-        if let Some((_, a)) = moved.as_ref().filter(|_| moves_layer) {
-            shift_comp_positions(l, a.m[4] as i32, a.m[5] as i32);
+        if let Some((dx, dy)) = layer_shift.filter(|_| moves_layer) {
+            shift_comp_positions(l, dx, dy);
         }
     }
     if !h.is_identity() {
