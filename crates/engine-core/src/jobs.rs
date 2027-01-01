@@ -2140,7 +2140,7 @@ impl Session {
         // (unreadable scratch tiles), and a delete that fails leaves the piece floating (#30344).
         // And the video frame commands that check pixels: the dropped piece can put the
         // frame back to its footage, which Duplicate and Restore then refuse, and Reload Frame refuses a file it can't read.
-        // New Video Layer from File too: it refuses an unnumbered still after the drop (#30185).
+        // New Video Layer from File and Replace Footage too: they can refuse a file or sequence after the drop (#30185, #31791).
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
@@ -2161,7 +2161,7 @@ impl Session {
             || id == "filter.distort.displace"
             || (id == "history.deleteSnapshot" && params.get("selected").and_then(Value::as_bool) == Some(true))
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
-            || id == "layer.videoLayers.newVideoLayerFromFile"
+            || matches!(id, "layer.videoLayers.newVideoLayerFromFile" | "layer.videoLayers.replaceFootage")
             // A Levels preset load or Levels Auto refuses a damaged preset file, an unknown algorithm or a canvas
             // too large to analyse.
             || id == "levels.presets.load"

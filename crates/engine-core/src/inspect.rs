@@ -240,7 +240,7 @@ fn layer_sel(
     if let Some(vid) = &l.video {
         let source = match &vid.source {
             photocraft_doc::VideoSource::Blank => Value::String("blank".into()),
-            photocraft_doc::VideoSource::File { path } => json!({ "file": path }),
+            photocraft_doc::VideoSource::File { path } | photocraft_doc::VideoSource::ImageSequence { path } => json!({ "file": path }),
         };
         v["video"] = json!({"frames": vid.frames.len(), "fps": vid.fps, "showAltered": vid.show_altered, "source": source});
     }

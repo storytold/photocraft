@@ -140,7 +140,12 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
     crate::manifest::VideoDataM {
         frames: v.frames.iter().map(|f| surface_m(f, sink)).collect(),
         original_frames: v.original_frames.as_ref().map(|frames| frames.iter().map(|f| surface_m(f, sink)).collect()),
-        source: v.source.clone(),
+        // Older versions cannot read `ImageSequence`, so they get the path as a file.
+        source: match &v.source {
+            photocraft_doc::VideoSource::ImageSequence { path } => photocraft_doc::VideoSource::File { path: path.clone() },
+            other => other.clone(),
+        },
+        image_sequence: matches!(v.source, photocraft_doc::VideoSource::ImageSequence { .. }),
         fps: v.fps,
         show_altered: v.show_altered,
         start: v.start,
@@ -454,7 +459,11 @@ impl Loader<'_> {
             return Err(FormatError::corrupt("video original frame count differs from edited frame count"));
         }
         let original_frames = m.original_frames.as_ref().map(|source| source.iter().map(|f| self.surface(f)).collect::<Result<Vec<_>>>()).transpose()?;
-        Ok(photocraft_doc::VideoData { frames, original_frames, source: m.source.clone(), fps: m.fps, show_altered: m.show_altered, start: m.start })
+        let source = match (&m.source, m.image_sequence) {
+            (photocraft_doc::VideoSource::File { path }, true) => photocraft_doc::VideoSource::ImageSequence { path: path.clone() },
+            (source, _) => source.clone(),
+        };
+        Ok(photocraft_doc::VideoData { frames, original_frames, source, fps: m.fps, show_altered: m.show_altered, start: m.start })
     }
 
     fn generative(&mut self, m: &crate::manifest::GenerativeM) -> Result<Arc<photocraft_doc::Generative>> {
