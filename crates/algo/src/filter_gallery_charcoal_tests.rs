@@ -1,4 +1,4 @@
-//! Charcoal on flat paper, a step and an 8 px checker (#28781).
+//! Charcoal on flat paper, steps, thin stripes and an 8 px checker (#28781).
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
@@ -51,6 +51,45 @@ fn a_thick_outline_is_on_the_dark_side_and_ignores_hue_and_alpha() {
     s.fill_rect(B, &[0.8, 0.2, 0.2, 1.0]);
     s.fill_rect(Rect::new(48, 0, 96, 96), &[0.2, 0.8, 0.2, 1.0]);
     assert!(charcoal(&s, 7.0, 5.0, 50.0, false, 96).iter().all(|&v| v == 1.0));
+}
+
+#[test]
+fn thick_outlines_touch_narrow_bright_stripes() {
+    for stripe in [Rect::new(50, 0, 53, 96), Rect::new(0, 50, 96, 53)] {
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+        s.fill_rect(stripe, &[1.0]);
+        for (thickness, radius) in [(2.0, 3), (7.0, 11)] {
+            let out = charcoal(&s, thickness, 5.0, 50.0, false, 96);
+            assert_eq!(out, charcoal(&s, thickness, 5.0, 50.0, false, 17));
+            for (i, &v) in out.iter().enumerate() {
+                let coord = if stripe.width() == 3 { i % 96 } else { i / 96 };
+                if (50 - radius..50).contains(&coord) || (53..53 + radius).contains(&coord) {
+                    assert!(v < 1.0, "outline missing at {coord} with Thickness {thickness}");
+                } else if !(50..53).contains(&coord) {
+                    assert_eq!(v, 1.0, "ink beyond the outline at {coord} with Thickness {thickness}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn permuted_float_channels_of_equal_average_leave_paper_clear() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
+    for (a, b) in [([1.0 / 255.0, 127.0 / 255.0, 1.0], [1.0, 127.0 / 255.0, 1.0 / 255.0]), ([f32::MAX, 0.5, -f32::MAX], [f32::MAX, -f32::MAX, 0.5])] {
+        s.fill_rect(B, &a);
+        s.fill_rect(Rect::new(48, 0, 96, 96), &b);
+        assert!(charcoal(&s, 7.0, 5.0, 50.0, false, 17).iter().all(|&v| v == 1.0));
+    }
+}
+
+#[test]
+fn flat_finite_hdr_tones_leave_paper_clear() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
+    for v in [-2.0e38, 2.0e38] {
+        s.fill_rect(B, &[v; 3]);
+        assert!(charcoal(&s, 7.0, 5.0, 50.0, false, 17).iter().all(|&v| v == 1.0));
+    }
 }
 
 #[test]

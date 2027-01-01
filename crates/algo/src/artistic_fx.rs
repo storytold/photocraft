@@ -1422,7 +1422,18 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let threshold = 0.77 - 0.08 * amount;
             let strength = (1.0 - thick) * 0.84 / (1.0 - threshold);
             let pressure = 0.5 + g("lightDarkBalance") / 100.0;
-            let tone: Vec<_> = win.c.iter().map(photocopy_tone).collect();
+            let tone: Vec<_> = win
+                .c
+                .iter()
+                .map(|&p| {
+                    // Sum in a fixed order in f64 so channel swaps and finite HDR values cannot create false edges.
+                    let mut channels = p;
+                    channels.sort_unstable_by(f32::total_cmp);
+                    let [low, middle, high] = channels.map(f64::from);
+                    // Add the extremes first so large opposite values can cancel before adding the middle.
+                    ((low + high + middle) / 3.0) as f32
+                })
+                .collect();
             for i in 0..win.c.len() {
                 let (x, y) = (i % w, i / w);
                 let pairs = |r: usize| {
@@ -1432,7 +1443,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                     ]
                 };
                 // A light or dark feature has contrasting neighbours on both sides.
-                // A flat, a ramp and an isolated step have none, so the paper stays bare.
+                // Flats, ramps and isolated steps have no such fine detail.
                 let mut detail = 0.0_f32;
                 for r in [1, 2, 4, CHARCOAL_DETAIL] {
                     for (a, b) in pairs(r) {
@@ -1446,11 +1457,13 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                     let grain = strokes(x, y, (1, -1), 8.0, 1.0 + thick, 131);
                     ink = fine * (grain - threshold).max(0.0) * strength;
                 }
-                // The broad stick also catches single edges on the darker side.
+                // Sample every distance so the outline touches the dark side of even a narrow highlight.
                 if thick > 0.0 {
                     let mut light = tone[i];
-                    for (a, b) in pairs(radius) {
-                        light = light.max(a).max(b);
+                    for r in 1..=radius {
+                        for (a, b) in pairs(r) {
+                            light = light.max(a).max(b);
+                        }
                     }
                     ink += thick * (light - tone[i] + fine * 0.05 * amount);
                 }
