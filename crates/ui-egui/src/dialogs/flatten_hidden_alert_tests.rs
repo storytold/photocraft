@@ -138,6 +138,13 @@ fn a_held_type_box_is_applied_by_ok_and_not_by_cancel() {
     assert!(app.type_box_preview.is_some(), "the box is still held");
     menu(&mut app);
     answer(&mut app, "proceed", false);
+    // Flatten Image runs as a background job: let it land.
+    let ctx = app.ctx().clone();
+    let start = std::time::Instant::now();
+    while app.session.active_job().is_some() && start.elapsed() < std::time::Duration::from_secs(10) {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     assert!(app.type_box_preview.is_none());
     assert_eq!((layers(&app), steps(&app)), (1, before + 2), "the box, then Flatten Image");
 }

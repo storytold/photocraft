@@ -185,7 +185,7 @@ fn planned_tool(app: &PhotocraftApp) -> Option<Tool> {
 /// its angle on the screen (#28481). Only the Brush and the Eraser in Brush mode were measured, and only in views that
 /// are not flipped: everything else keeps the document's angle.
 pub(crate) fn tip_view_angle(app: &PhotocraftApp, tool: Tool, rotation: f64) -> f64 {
-    let measured = matches!(tool, Tool::Brush | Tool::Eraser) && aliased(app, tool).is_none() && !app.ui.view.flip_horizontal;
+    let measured = matches!(tool, Tool::Brush | Tool::Eraser) && aliased(app, tool).is_none() && !crate::view_cmds::flip_checked(app);
     if measured && rotation.is_finite() { rotation } else { 0.0 }
 }
 

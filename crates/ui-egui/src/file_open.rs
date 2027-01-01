@@ -6,13 +6,14 @@
 //! file, remembers its path (File › Save writes back to it) and adds it to Open Recent. Failures
 //! are shown as modal alerts and in the status bar; import warnings as a notice.
 
+use crate::svg_open_ui::DropSlot;
 use crate::{PhotocraftApp, notices};
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, HostedAlert, StackDialog};
 use craft::ui::runtime::drag::OsFile;
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use photocraft_doc::DocId;
 use photocraft_engine::EngineError;
-use photocraft_engine::file_cmds::{is_template, untitled_name};
+use photocraft_engine::file_cmds::{is_template, selection_centre, untitled_name};
 
 /// A request from the operating system, delivered by the platform shell through
 /// [`Services::os_events`](crate::Services::os_events).
@@ -111,14 +112,27 @@ pub enum CanvasDropTarget {
     /// Place on this artboard, the active one when the files were dropped, centred on it. As in the
     /// reference application, the board under the pointer and the drop point don't matter (#22469).
     Artboard(photocraft_doc::LayerId),
+    /// Centre one file on the eligible selection present at drop time (#30958).
+    Selection { generation: u64, centre: (f64, f64) },
 }
 
 impl CanvasDropTarget {
-    fn place_params(self) -> serde_json::Value {
+    fn place_params(self, app: &PhotocraftApp, browser_drop: bool) -> serde_json::Value {
         match self {
             Self::Canvas => serde_json::json!({"frame": false}),
             Self::Frame(id) => serde_json::json!({"frame": id.0}),
             Self::Artboard(id) => serde_json::json!({"frame": false, "artboard": id.0}),
+            // The browser lets Place Embedded resolve an active frame when the file arrives.
+            Self::Selection { .. } if browser_drop && app.drop_frame_active() => serde_json::json!({}),
+            Self::Selection { generation, centre } => {
+                let unchanged = app.session.active().and_then(|st| st.doc.selection.as_ref()).is_some_and(|sel| sel.generation() == generation);
+                if unchanged {
+                    serde_json::json!({"frame": false, "centerOnSelection": true})
+                } else {
+                    // A queued file keeps its centre even if an earlier placement consumed the selection.
+                    serde_json::json!({"frame": false, "center": centre})
+                }
+            }
         }
     }
 }
@@ -265,6 +279,9 @@ fn unrecognized_footage_reason(reason: &str) -> bool {
 /// for another reason, such as a document that takes no video layer.
 fn footage_read_reason(path: &str, error: &EngineError) -> Option<String> {
     if let EngineError::BadParams { msg, .. } = error {
+        if msg == photocraft_engine::video_cmds::NOT_A_SERIES {
+            return Some(tl!("This still image is not part of a numbered series.").to_string());
+        }
         return Some(msg.clone());
     }
     let text = error.to_string();
@@ -403,6 +420,18 @@ impl PhotocraftApp {
         untitled_name(tl!("Untitled"), |n| self.session.documents().iter().any(|d| d.doc.name == n) || self.jobs.opens.iter().any(|o| o.name == n))
     }
 
+    /// Open the SVG at `path` drawn at `scale` × its own size (the Open SVG dialog's answer and
+    /// `file.open`'s `svgScale`, #8910), its tab at `slot`.
+    pub fn open_svg_scaled(&mut self, path: &str, scale: f32, slot: Option<DropSlot>) -> Result<Vec<String>, String> {
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(format!("{scale} is not a size an SVG can open at"));
+        }
+        self.session.svg_open_scale = Some(scale);
+        let r = self.open_path_placed(path, None, slot);
+        self.session.svg_open_scale = None;
+        r
+    }
+
     /// Read and open the file at `path` (see [`open_file`](Self::open_file)).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_path(&mut self, path: &str) -> Result<Vec<String>, String> {
@@ -412,7 +441,7 @@ impl PhotocraftApp {
     /// [`Self::open_path`] for a file dropped on a tab slot or opened as one of a set: the slot
     /// and order survive an inline memory/profile prompt and the document's final placement.
     #[cfg(not(target_arch = "wasm32"))]
-    fn open_path_placed(&mut self, path: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<Vec<String>, String> {
+    pub(crate) fn open_path_placed(&mut self, path: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<Vec<String>, String> {
         if self.show_if_open(path) {
             return Ok(Vec::new());
         }
@@ -439,6 +468,13 @@ impl PhotocraftApp {
             return Ok(Vec::new());
         }
         let bytes = photocraft_format::read_file(std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
+        // The Open SVG dialog opens only the version it measured (#8910), checked after the read
+        // here and by the worker's own open above.
+        if let Some(expected) = self.session.svg_open_source.take()
+            && !expected.matches_source(&photocraft_engine::jobs::OpenSource::Path(path.to_string()))
+        {
+            return Err(photocraft_engine::EngineError::SourceChanged { name: display_name(path) }.to_string());
+        }
         self.open_file_placed(path, &bytes, slot, order)
     }
 
@@ -449,7 +485,7 @@ impl PhotocraftApp {
 
     /// The web has no filesystem paths: a drop read by the shell arrives as bytes.
     #[cfg(target_arch = "wasm32")]
-    fn open_path_placed(&mut self, path: &str, _slot: Option<usize>, _order: Option<crate::jobs_ui::OpenOrder>) -> Result<Vec<String>, String> {
+    pub(crate) fn open_path_placed(&mut self, path: &str, _slot: Option<usize>, _order: Option<crate::jobs_ui::OpenOrder>) -> Result<Vec<String>, String> {
         Err(format!("cannot open paths on the web: {path}"))
     }
 
@@ -655,7 +691,8 @@ impl PhotocraftApp {
         // The log tells a drop that never reached the app (the operating system, or an elevated
         // process, refused it) from one the app routed (#10492). File names stay out of it.
         log::info!("{} file(s) dropped on the window: {to:?}", files.len());
-        let target = self.canvas_drop_target(to);
+        let single_placement = matches!(files.as_slice(), [(name, _)] if to.route(name) == DropRoute::Place);
+        let target = self.canvas_drop_target(to, single_placement);
         let mut slot = match to {
             DropTo::Slot(slot) => Some(slot),
             DropTo::Canvas { .. } | DropTo::Window => None,
@@ -673,7 +710,18 @@ impl PhotocraftApp {
         // Away from the tab strip the files are a set opened together, like File › Open's: a
         // file that opens sooner than one before it still gets its tab after it. On the strip
         // each file carries its own slot instead.
-        let batch = slot.is_none().then(|| crate::jobs_ui::begin_batch(self));
+        // A waiting SVG has no tab yet, so a set dropped on the tab strip with one in it places each member as
+        // it opens, by its order in the set and the tabs still open then (#8910).
+        let batch = match slot {
+            None => Some(crate::jobs_ui::begin_batch(self)),
+            Some(at)
+                if files.iter().any(|(_, f)| f.path.as_deref().filter(|p| p.is_absolute()).and_then(|p| p.to_str()).is_some_and(crate::svg_open_ui::asks)) =>
+            {
+                slot = None;
+                Some(crate::jobs_ui::begin_drop_batch(self, at))
+            }
+            Some(_) => None,
+        };
         for (seq, (name, f)) in files.into_iter().enumerate() {
             let source = f.path.as_deref().filter(|path| path.is_absolute()).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
             let route = to.route(&name);
@@ -736,18 +784,27 @@ impl PhotocraftApp {
             crate::transform_tool::end_if_left(self);
             to = self.drop_to(ctx, at);
         }
-        let target = self.canvas_drop_target(to);
-        // `Canvas` stays `None`: bytes tagged with it come from the Place dialog and are not split into pages.
-        let destination = (target != CanvasDropTarget::Canvas).then_some(target);
         let canvas = matches!(to, DropTo::Canvas { .. });
         let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
+        let destination = match self.canvas_drop_target(to, matches!(places.as_slice(), [true])) {
+            // Bytes tagged Canvas come from the Place dialog and are not split into pages.
+            CanvasDropTarget::Canvas => None,
+            CanvasDropTarget::Selection { .. } if self.drop_frame_active() => None,
+            target => Some(target),
+        };
         if places.contains(&true) && self.ui.transform.is_some() && !self.place_refused() {
             crate::transform_tool::commit(self);
         }
         (places, destination)
     }
 
-    fn canvas_drop_target(&self, to: DropTo) -> CanvasDropTarget {
+    /// Whether the active layer is a frame or belongs to one, for browser drops with implicit frame routing.
+    fn drop_frame_active(&self) -> bool {
+        self.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| photocraft_engine::frame_cmds::frame_of(&st.doc, id).is_some()))
+    }
+
+    /// Where the placed files in a drop go. Selection placement requires one file in the whole drop.
+    fn canvas_drop_target(&self, to: DropTo, single_placement: bool) -> CanvasDropTarget {
         let DropTo::Canvas { at } = to else { return CanvasDropTarget::Canvas };
         if let Some(id) = at.and_then(|p| crate::frame_tool::frame_at(self, p)) {
             return CanvasDropTarget::Frame(id);
@@ -756,7 +813,19 @@ impl PhotocraftApp {
             let id = st.doc.artboard_of(st.active_layer?)?;
             st.doc.layer(id).filter(|board| board.visible).map(|_| id)
         });
-        board.map_or(CanvasDropTarget::Canvas, CanvasDropTarget::Artboard)
+        if let Some(id) = board {
+            return CanvasDropTarget::Artboard(id);
+        }
+        // Several files at once and documents with artboards weren't measured with a selection.
+        if single_placement
+            && let Some(st) = self.session.active()
+            && let Some(sel) = st.doc.selection.as_ref()
+            && st.doc.artboards().is_empty()
+            && let Some(centre) = selection_centre(&st.doc)
+        {
+            return CanvasDropTarget::Selection { generation: sel.generation(), centre };
+        }
+        CanvasDropTarget::Canvas
     }
 
     /// Whether a drop at the pointer ([`cursor_pos`](Self::cursor_pos)) lands on the document tab strip, as of the last
@@ -809,13 +878,20 @@ impl PhotocraftApp {
     /// Open one dropped file; with `slot`, its tab goes there (at once, or when a held prompt is
     /// answered), otherwise to its place (`order`) among the files dropped with it. True when it
     /// took the slot.
-    fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<bool, String> {
+    fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<DropSlot>) -> Result<bool, String> {
         let (docs, opens) = (self.session.documents().len(), self.jobs.opens.len());
         let held = self.held_opens.len() + self.held_memory_prompts.len();
+        let _drop_scope = PresetDropScope::enter(true);
         // The slot travels with the open through the inline document, a background tab and a
         // memory/profile prompt, so no separate move here can land on another document.
         if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
-            self.open_path_placed(&path_text(path, false)?, slot, order)?;
+            let path = path_text(path, false)?;
+            // A dropped SVG asks for its size first (#8910), carrying its order to the open.
+            if crate::svg_open_ui::asks(&path) {
+                crate::svg_open_ui::ask(self, &path, order)?;
+                return Ok(false);
+            }
+            self.open_path_placed(&path, slot, order)?;
         } else if let Some(bytes) = &f.bytes {
             self.open_bytes_placed(name, bytes, None, slot, order)?;
         } else {
@@ -865,22 +941,29 @@ impl PhotocraftApp {
             let Some((_, next)) = self.drop_places.iter().position(|(doc, _)| *doc == active).and_then(|i| self.drop_places.remove(i)) else {
                 return;
             };
-            let (next, target) = match next {
+            let (next, mut target) = match next {
                 DropPlace::At { source, target } => (*source, Some(target)),
                 next => (next, None),
             };
-            let params = target.map_or_else(|| serde_json::json!({}), CanvasDropTarget::place_params);
+            let browser_drop = matches!(&next, DropPlace::Bytes(..));
             // Split PDF drops into pages, keeping every page on the same artboard.
             // A frame takes a single image. Bytes tagged Canvas came from the Place dialog.
             let canvas_drop = match &next {
                 DropPlace::File(_) => !matches!(target, Some(CanvasDropTarget::Frame(_))),
-                DropPlace::Bytes(..) => matches!(target, None | Some(CanvasDropTarget::Artboard(_))),
+                DropPlace::Bytes(..) => matches!(target, None | Some(CanvasDropTarget::Artboard(_) | CanvasDropTarget::Selection { .. })),
                 _ => false,
             };
             let next = match canvas_drop.then(|| self.dropped_pdf_pages(&next)).flatten() {
-                Some(pages) => DropPlace::Pages { source: Box::new(next), pages },
+                Some(pages) => {
+                    // Several pages on a selection weren't measured: each is placed as without one.
+                    if pages.len() > 1 && matches!(target, Some(CanvasDropTarget::Selection { .. })) {
+                        target = Some(CanvasDropTarget::Canvas);
+                    }
+                    DropPlace::Pages { source: Box::new(next), pages }
+                }
                 None => next,
             };
+            let params = target.map_or_else(|| serde_json::json!({}), |target| target.place_params(self, browser_drop));
             let (name, placed) = match next {
                 DropPlace::At { .. } => {
                     self.failed(tl!("Invalid nested file drop").into());
@@ -1115,7 +1198,13 @@ impl PhotocraftApp {
 
     /// [`PhotocraftApp::place_bytes`] with the command's `params` (a frame to fill): a job where
     /// places run in the background, else synchronously.
-    fn place_bytes_with(&mut self, name: &str, bytes: Vec<u8>, linked: Option<String>, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+    pub(crate) fn place_bytes_with(
+        &mut self,
+        name: &str,
+        bytes: Vec<u8>,
+        linked: Option<String>,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
         let r = if crate::jobs_ui::place_in_background(self) {
             crate::jobs_ui::start_place_bytes(self, name, bytes, linked, params)
         } else {
@@ -1240,11 +1329,59 @@ fn same_file(p: &str, path: &str, canon: Option<&std::path::Path>) -> bool {
     p == path || canon.is_some_and(|c| std::path::Path::new(p) == c || canonical(p).is_some_and(|q| q == c))
 }
 
+thread_local! {
+    static IN_PRESET_DROP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// True while handling a dropped preset file so panel-showing calls leave open panels and front tabs unchanged.
+pub(crate) fn in_preset_drop() -> bool {
+    IN_PRESET_DROP.with(std::cell::Cell::get)
+}
+
+/// Marks the code run while it lives as handling (`true`) or not handling (`false`) a file drop; the
+/// previous mark returns when it is dropped.
+pub(crate) struct PresetDropScope(bool);
+
+impl PresetDropScope {
+    pub(crate) fn enter(dropped: bool) -> Self {
+        Self(IN_PRESET_DROP.with(|flag| flag.replace(dropped)))
+    }
+}
+
+impl Drop for PresetDropScope {
+    fn drop(&mut self) {
+        IN_PRESET_DROP.with(|flag| flag.set(self.0));
+    }
+}
+
+impl PhotocraftApp {
+    /// Open a file the browser read after it was dropped (the web shell's inbox): presets import as
+    /// for [`Self::open_dropped`], without opening or focusing their panels.
+    pub(crate) fn open_dropped_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
+        let _drop_scope = PresetDropScope::enter(true);
+        self.open_bytes(name, bytes)
+    }
+
+    /// Open the files the web shell read after they were dropped outside the tab strip.
+    pub(crate) fn drain_inbox(&mut self) {
+        let arrived: Vec<(String, Vec<u8>)> =
+            self.services.inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
+        for (name, bytes) in arrived {
+            if let Err(e) = self.open_dropped_bytes(&name, &bytes) {
+                self.open_failed(&name, &e);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod auto_update_tests;
 #[cfg(test)]
 mod dialog_order_tests;
+#[cfg(test)]
+#[path = "file_drop_selection_tests.rs"]
+mod file_drop_selection_tests;
 #[cfg(test)]
 #[path = "place_multiple_files_tests.rs"]
 mod place_multiple_files_tests;
@@ -1253,5 +1390,8 @@ mod tests;
 #[cfg(test)]
 mod web_drop_pane_tests;
 
+#[cfg(test)]
+#[path = "file_drop_preset_panels_tests.rs"]
+mod file_drop_preset_panels_tests;
 #[cfg(test)]
 mod unreadable_alert_tests;
