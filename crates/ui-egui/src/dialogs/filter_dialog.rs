@@ -978,10 +978,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
         }
     }
-    // Path Blur: Centered Blur has no effect without a path, so it is greyed (its value is kept) (#31520).
+    // Path Blur: Centered Blur keeps its full label and is greyed without a path (its value is kept) (#31520).
     if command == PATH_BLUR {
         for param in &mut list {
             if param.key == "centered" {
+                param.label = Label::from(tl!("Centered Blur"));
                 *param = param.clone().enabled_when(PATH_BLUR_HAS_PATHS, true);
             }
         }

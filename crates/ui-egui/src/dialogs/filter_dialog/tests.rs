@@ -2975,3 +2975,23 @@ fn path_blur_smart_filter_with_a_path_or_flat_params_takes_centered_blur() {
         assert!(enabled, "{saved}");
     }
 }
+
+#[test]
+fn path_blur_centered_checkbox_shows_centered_blur_label_with_centered_key() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = path_blur_app();
+    let spec = photocraft_engine::commands::find(PATH_BLUR).unwrap();
+    let row = params(&mut app, PATH_BLUR, spec.params).into_iter().find(|p| p.key == "centered").expect("the Centered Blur row");
+    assert_eq!(row.label.as_str(), "Centered Blur");
+
+    let id = open(&mut app, PATH_BLUR).unwrap();
+    let mut h = harness(app, egui::vec2(1000.0, 760.0));
+    h.run_steps(4);
+    let checkbox = h.query_all_by_role(Role::CheckBox).find(|node| node.accesskit_node().label().as_deref() == Some("Centered Blur"));
+    assert!(checkbox.is_some(), "Path Blur dialog should render a 'Centered Blur' checkbox");
+
+    let sent = command_params(PATH_BLUR, &fields_of(h.state(), id));
+    assert_eq!(sent["centered"], json!(true), "the parameter key remains 'centered'");
+}
