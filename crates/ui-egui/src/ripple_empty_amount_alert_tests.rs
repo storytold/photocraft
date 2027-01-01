@@ -69,7 +69,10 @@ fn ripple_clearing_amount_and_pressing_tab_alerts_and_restores_previous_value() 
         assert_eq!(shown.len(), 1, "smart={smart}: expected one alert, got {shown:?}");
         assert_eq!(shown[0].0, "Ripple", "smart={smart}: alert title");
         let message = &shown[0].1;
-        assert!(message.contains("-999") && message.contains("999"), "smart={smart}: limits missing in {message:?}");
+        assert!(
+            message.contains("A value between -999 and 999 is required"),
+            "smart={smart}: expected plain-limit value wording, got {message:?}"
+        );
         assert!(!message.contains('%'), "smart={smart}: limits must not include a unit: {message:?}");
 
         assert_eq!(amount_value(&h, id), Some(42.0), "smart={smart}: previous value restored");
@@ -92,7 +95,7 @@ fn ripple_clicking_ok_over_emptied_amount_alerts_without_applying() {
     let shown = alerts(&h);
     assert_eq!(shown.len(), 1, "expected one alert on OK over emptied field: {shown:?}");
     assert_eq!(shown[0].0, "Ripple");
-    assert!(shown[0].1.contains("-999") && shown[0].1.contains("999") && !shown[0].1.contains('%'));
+    assert!(shown[0].1.contains("A value between -999 and 999 is required") && !shown[0].1.contains('%'));
     assert_eq!(amount_value(&h, id), Some(-35.0));
     assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "nothing applied");
 }

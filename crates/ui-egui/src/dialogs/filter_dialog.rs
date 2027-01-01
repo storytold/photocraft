@@ -1142,20 +1142,13 @@ pub(super) fn take_ripple_alert(ctx: &egui::Context) -> Option<Alert<'static>> {
         let slot = d.get_temp_mut_or_default::<Option<RippleAlert>>(ripple_alert_id());
         if slot.as_ref().is_some_and(|pending| pending.ready) { slot.take() } else { None }
     })?;
-    let RippleAlert { mut range, env, emptied, .. } = taken;
-    if emptied {
-        range.whole = true;
-        range.unit = None;
-        range.unit_kind = None;
-        range.decimals = 0..=0;
-        Some(Alert::invalid_entry(tl!("Ripple"), &range, &env))
-    } else {
-        let words = env.words::<craft::ui::text::TextWords>();
-        let low = env.units().number_ungrouped(*range.range.start(), 0..=0);
-        let high = env.units().number_ungrouped(*range.range.end(), 0..=0);
-        let message = words.range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
-        Some(Alert::new(tl!("Ripple"), message))
-    }
+    let RippleAlert { range, env, emptied, .. } = taken;
+    let words = env.words::<craft::ui::text::TextWords>();
+    let sentence = if emptied { &words.invalid_value } else { &words.range_value };
+    let low = env.units().number_ungrouped(*range.range.start(), 0..=0);
+    let high = env.units().number_ungrouped(*range.range.end(), 0..=0);
+    let message = sentence.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+    Some(Alert::new(tl!("Ripple"), message))
 }
 
 /// Discards any pending Ripple alert once no Ripple dialog is open (for example after Cancel or close).
