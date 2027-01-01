@@ -759,10 +759,13 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     // so the existing Apply effect at canvas bounds padding still has the same meaning.
     // Expand with "Apply effect at canvas bounds" on keeps the part it grows past the canvas
     // (#26980): its window follows the selection's own extent instead of clipping at the canvas.
+    // A selection with a far-away part can make that window too large; fold back to the
+    // canvas-clipped window (the result before #26980) instead of refusing the edit.
+    let clipped = modify_window::area(doc, reach as f32);
     let area = if op == "expand" && at_bounds {
-        modify_window::expand_area(doc, r).unwrap_or_else(|| modify_window::area(doc, reach as f32))
+        modify_window::expand_area(doc, r).filter(|a| a.size().area() <= MAX_MODIFY_PIXELS as u64).unwrap_or(clipped)
     } else {
-        modify_window::area(doc, reach as f32)
+        clipped
     };
     // The size limit is checked against the larger area before the mask is read, so a
     // selection that reaches far past the canvas is refused before any dense allocation.
