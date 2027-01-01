@@ -9,8 +9,8 @@
 //! the fields itself.
 //!
 //! Not measured, so not offered: what Swap and Guess do, and what the reader refuses (shown greyed
-//! out): a Count other than 1, with Interleaved and Last Channel is Transparency, 16 and 32 bits with
-//! their Byte Order, and Retain When Saving.
+//! out): 16 and 32 bits with their Byte Order, and Retain When Saving. Interleaved and Last Channel
+//! is Transparency are greyed and unticked while Count is 1.
 //!
 //! Only a camera raw check can need more than the file's first bytes: a TIFF-structured file longer
 //! than [`HEAD`] is read off the UI thread ([`Check`]) and the dialog opens when that is done.
@@ -19,7 +19,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
-use photocraft_io::photoshop_raw::{ByteOrder, MAX_SIDE, RawLayout};
+use photocraft_io::photoshop_raw::{ByteOrder, MAX_CHANNELS, MAX_SIDE, RawLayout};
 use serde_json::{Value, json};
 
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -42,12 +42,13 @@ pub fn describe(name: &str, len: u64) -> String {
 
 /// The form's values for `layout`.
 pub(crate) fn fields_of(layout: &RawLayout) -> DialogFields {
+    let multi = layout.channels >= 2;
     DialogFields::from_pairs([
         ("width", FieldValue::Int(i64::from(layout.width))),
         ("height", FieldValue::Int(i64::from(layout.height))),
         ("channels", FieldValue::Int(i64::from(layout.channels))),
-        ("interleaved", FieldValue::Bool(layout.interleaved)),
-        ("transparency", FieldValue::Bool(false)),
+        ("interleaved", FieldValue::Bool(multi && layout.interleaved)),
+        ("transparency", FieldValue::Bool(multi && layout.transparency)),
         ("depth", FieldValue::Text(layout.depth.to_string())),
         ("byteOrder", FieldValue::Text(if layout.byte_order == ByteOrder::IbmPc { "ibm" } else { "mac" }.into())),
         ("header", FieldValue::Int(i64::try_from(layout.header).unwrap_or(i64::MAX))),
@@ -66,6 +67,7 @@ pub fn answer(asked: &Value, fields: &DialogFields) -> Value {
         o.insert("depth".into(), fields.text("depth").and_then(|d| d.parse::<u32>().ok()).unwrap_or(8).into());
         o.insert("byteOrder".into(), json!(if fields.text("byteOrder") == Some("ibm") { "ibm" } else { "mac" }));
         o.insert("interleaved".into(), fields.get("interleaved").is_none_or(|v| *v == FieldValue::Bool(true)).into());
+        o.insert("transparency".into(), (fields.get("transparency") == Some(&FieldValue::Bool(true))).into());
         o.insert("header".into(), int("header", 0).into());
     }
     p
@@ -171,30 +173,45 @@ pub(crate) fn open(app: &mut PhotocraftApp, asked: Value, name: &str, len: u64) 
         let kept: Vec<_> = start.iter().filter_map(|(key, _)| Some((key.to_owned(), last.get(key)?.clone()))).collect();
         kept.into_iter().for_each(|(key, value)| start.set(key, value));
     }
+    let prev_channels = std::sync::atomic::AtomicI64::new(start.int("channels").unwrap_or(1));
     params::open_param_unsaved(app, KIND, start, captured, move |fields: &mut DialogFields| {
-        ParamDialog::command(KIND, tl!("Raw Options"), rows(&describe, &layout, len)).values(Bind::bound(fields))
+        let count = fields.int("channels").unwrap_or(1);
+        let prev = prev_channels.swap(count, std::sync::atomic::Ordering::Relaxed);
+        if count >= 2 && prev < 2 {
+            fields.set("interleaved", FieldValue::Bool(true));
+        } else if count < 2 && prev >= 2 {
+            fields.set("interleaved", FieldValue::Bool(false));
+            fields.set("transparency", FieldValue::Bool(false));
+        }
+        ParamDialog::command(KIND, tl!("Raw Options"), rows(&describe, &layout, len, count)).values(Bind::bound(fields))
     })
 }
 
-/// The form's rows. Width, Height and Header Size stop at what a file of `len` bytes can hold.
-/// What [`RawLayout::check`] refuses in every file is greyed: the reader takes one
-/// channel at 8 bits, where the reference application greys Interleaved, Last Channel is Transparency,
-/// Byte Order and Retain When Saving as well.
-fn rows(describe: &str, layout: &RawLayout, len: u64) -> Vec<Param> {
+/// The form's rows. Width, Height, Count and Header Size stop at what a file of `len` bytes can hold.
+/// Interleaved and Last Channel is Transparency are enabled while Count is at least 2; 16/32 bits,
+/// Byte Order and Retain When Saving stay greyed out.
+fn rows(describe: &str, layout: &RawLayout, len: u64, channels: i64) -> Vec<Param> {
     let size = i64::try_from(len).unwrap_or(i64::MAX);
     // An empty file fits no size: its rows keep the open ranges, as a range with no value in it can't be held to.
     let (least, side) = if size > 0 { (1, size.min(i64::from(MAX_SIDE))) } else { (0, i64::from(MAX_SIDE)) };
+    let max_channels = size.clamp(1, i64::from(MAX_CHANNELS));
     let last_header = (size > 0).then(|| size - 1);
     let options = |pairs: &[(&str, &str)]| pairs.iter().map(|(id, label)| ((*id).to_owned(), Label::from((*label).to_owned()))).collect::<Vec<_>>();
+    let mut interleaved = Param::new("interleaved", tl!("Interleaved"), ParamKind::bool(false));
+    let mut transparency = Param::new("transparency", tl!("Last Channel is Transparency"), ParamKind::bool(false));
+    if channels < 2 {
+        interleaved = interleaved.disabled();
+        transparency = transparency.disabled();
+    }
     vec![
         Param::read_only_text("describe", Label::Empty, describe.to_owned()).full_width(),
         Param::section(tl!("Dimensions")),
         Param::new("width", tl!("Width (pixels)"), ParamKind::int(Some(least), Some(side), i64::from(layout.width))),
         Param::new("height", tl!("Height (pixels)"), ParamKind::int(Some(least), Some(side), i64::from(layout.height))),
         Param::section(tl!("Channels")),
-        Param::new("channels", tl!("Count"), ParamKind::int(Some(1), Some(1), i64::from(layout.channels))).disabled(),
-        Param::new("interleaved", tl!("Interleaved"), ParamKind::bool(layout.interleaved)).disabled(),
-        Param::new("transparency", tl!("Last Channel is Transparency"), ParamKind::bool(false)).disabled(),
+        Param::new("channels", tl!("Count"), ParamKind::int(Some(1), Some(max_channels), i64::from(layout.channels))),
+        interleaved,
+        transparency,
         Param::section(tl!("Depth")),
         Param::new("depth", tl!("Depth"), ParamKind::radio(options(&[("8", tl!("8 Bits")), ("16", tl!("16 Bits")), ("32", tl!("32 Bits"))]), Some("8".into())))
             .options_in_row()

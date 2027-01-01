@@ -85,11 +85,11 @@ fn open_as_raw_asks_with_the_measured_defaults_and_ok_opens_the_bytes() {
     assert_eq!(h.state().session.documents().len(), 0, "nothing opens before OK");
     let f = fields(&h);
     assert_eq!(
-        [&f["width"], &f["height"], &f["channels"], &f["depth"], &f["byteOrder"], &f["interleaved"], &f["header"]],
-        [&json!(4), &json!(4), &json!(1), &json!("8"), &json!("mac"), &json!(true), &json!(0)]
+        [&f["width"], &f["height"], &f["channels"], &f["depth"], &f["byteOrder"], &f["interleaved"], &f["transparency"], &f["header"]],
+        [&json!(4), &json!(4), &json!(1), &json!("8"), &json!("mac"), &json!(false), &json!(false), &json!(0)]
     );
     assert!(h.query_by_label_contains("Describe \"notes.txt\": (16 bytes)").is_some(), "the title line names the file and its size");
-    // The reader takes one channel at 8 bits: everything else is greyed out.
+    // At Count = 1 and 8 bits: Interleaved, Last Channel is Transparency, Byte Order, 16/32 Bits and Retain are greyed out.
     for (label, off) in [
         ("Interleaved", true),
         ("Last Channel is Transparency", true),
@@ -114,18 +114,53 @@ fn open_as_raw_asks_with_the_measured_defaults_and_ok_opens_the_bytes() {
 
 #[test]
 fn byte_order_and_interleaved_open_up_with_their_depth_and_channels() {
-    // The reader takes one channel at 8 bits only, so Depth and Count offer nothing else, and Byte Order
-    // and Interleaved, which depend on them, stay closed.
     let path = notes_file("enable", NOTES);
     let mut h = harness();
     open_as_raw(&mut h, &path).unwrap();
     let (id, ctx) = (dialog(&h).expect("Raw Options is open"), h.ctx.clone());
-    for (key, value) in [("channels", json!(2)), ("depth", json!("16")), ("depth", json!("32")), ("byteOrder", json!("ibm")), ("interleaved", json!(false))] {
+    // Depth 16/32, Byte Order, and Interleaved/Transparency at Count = 1 take no input.
+    for (key, value) in
+        [("depth", json!("16")), ("depth", json!("32")), ("byteOrder", json!("ibm")), ("interleaved", json!(true)), ("transparency", json!(true))]
+    {
         assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value.clone()).is_err(), "{key} {value} takes no input");
     }
     h.run_steps(3);
     let f = fields(&h);
-    assert_eq!([&f["channels"], &f["depth"], &f["byteOrder"], &f["interleaved"]], [&json!(1), &json!("8"), &json!("mac"), &json!(true)]);
+    assert_eq!(
+        [&f["channels"], &f["depth"], &f["byteOrder"], &f["interleaved"], &f["transparency"]],
+        [&json!(1), &json!("8"), &json!("mac"), &json!(false), &json!(false)]
+    );
+
+    // Raising Count above 1 enables both boxes and ticks Interleaved.
+    set(&mut h, "channels", json!(4));
+    assert!(!greyed(&h, "Interleaved"));
+    assert!(!greyed(&h, "Last Channel is Transparency"));
+    let f = fields(&h);
+    assert_eq!([&f["channels"], &f["interleaved"], &f["transparency"]], [&json!(4), &json!(true), &json!(false)]);
+
+    // Both boxes can be toggled while Count >= 2.
+    set(&mut h, "interleaved", json!(false));
+    set(&mut h, "transparency", json!(true));
+    let f = fields(&h);
+    assert_eq!([&f["interleaved"], &f["transparency"]], [&json!(false), &json!(true)]);
+
+    // Going back to 1 greys and unticks both boxes.
+    set(&mut h, "channels", json!(1));
+    assert!(greyed(&h, "Interleaved"));
+    assert!(greyed(&h, "Last Channel is Transparency"));
+    let f = fields(&h);
+    assert_eq!([&f["channels"], &f["interleaved"], &f["transparency"]], [&json!(1), &json!(false), &json!(false)]);
+
+    // OK with Count = 4 and Last Channel is Transparency passes transparency to file.openAs and opens RGB Layer 0.
+    set(&mut h, "width", json!(2));
+    set(&mut h, "height", json!(2));
+    set(&mut h, "channels", json!(4));
+    set(&mut h, "transparency", json!(true));
+    confirm(&mut h);
+    assert!(dialog(&h).is_none());
+    let doc = &h.state().session.active().unwrap().doc;
+    assert_eq!(doc.mode, photocraft_color::ColorMode::Rgb);
+    assert_eq!(doc.layers[0].name, "Layer 0");
 }
 
 /// A TIFF structure longer than the bytes read up front is checked off the UI thread: nothing is open when
@@ -206,7 +241,7 @@ fn the_answer_carries_every_field_and_the_params_that_asked() {
     assert_eq!(
         p,
         json!({"path": "/x/notes.txt", "as": "raw", "approveHighMemory": true, "width": 4, "height": 4, "channels": 1, "depth": 8,
-            "byteOrder": "ibm", "interleaved": true, "header": 2})
+            "byteOrder": "ibm", "interleaved": false, "transparency": false, "header": 2})
     );
     assert_eq!(describe("notes.txt", 16), "Describe \"notes.txt\": (16 bytes)");
     // The answer is a complete request: it is never asked again.
