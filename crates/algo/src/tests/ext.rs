@@ -666,10 +666,9 @@ fn shaped_blurs_spread_a_point_into_the_shape() {
             depth_map: None,
         },
     );
-    // A triangle iris pointing up: the bokeh reaches farther below the point than above it... and specular boost brightens.
     let sum: f32 = lb.read_region(R).as_chunks::<4>().0.iter().map(|p| p[0]).sum();
     assert!(sum > 1.5, "highlight bloomed: {sum}");
-    assert!(lb.pixel(20, 15 + 5)[0] != lb.pixel(20, 15 - 5)[0], "triangular, not circular");
+    assert!(lb.pixel(20 - 5, 15)[0] > lb.pixel(20 + 5, 15)[0], "the triangular highlight extends farther left");
 }
 
 #[test]

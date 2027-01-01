@@ -289,6 +289,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::convert_profile_smart_alert::ConvertSmartAsk, &[("rasterize", "proceed"), ("dontRasterize", "alternate"), CANCEL]),
     prompt!(crate::dialogs::warp_grid_prompt::WarpGridAsk, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::warp_text_faux_bold_prompt::WarpFauxBold, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_filters_prompt::ConvertLayersFilters, &[("yes", "proceed"), ("no", "alternate")]),
     prompt!(crate::dialogs::convert_smart_filters_info::ConvertInfo, &[("ok", "proceed")]),
     prompt!(crate::dialogs::flatten_hidden_alert::FlattenHidden, &[("ok", "proceed"), CANCEL]),
@@ -453,6 +454,10 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
         return Some(command);
     }
     let key = key_of(app, id)?;
+    // Open SVG's OK opens the file the dialog was opened for: it is judged as `file.open` of it.
+    if key == crate::dialogs::svg_open_ui::KEY {
+        return crate::dialogs::svg_open_ui::command(app);
+    }
     // Merge to HDR Pro's source dialog is no command, but its OK reads the files it lists (#14013): it is judged as
     // the merge it collects the sources for, with those files as `paths`.
     if key == crate::dialogs::hdr_sources_dialog::KEY {
