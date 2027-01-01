@@ -15,6 +15,7 @@ pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, extent: Rect, max_radi
         return res;
     }
     // Samples clamp to the bounds within the layer extent: beyond it the source only repeats edges.
+    // The caller passes the extent `halftone_extent` finds, which invisible pixels cannot widen.
     let clip = b.intersect(&src.rect).intersect(&extent);
     // Channel value at a point averaged over five taps.
     let value = |x: f32, y: f32, rel: (f32, f32), c: usize| -> f32 {

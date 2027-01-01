@@ -200,3 +200,30 @@ fn opaque_layers_keep_their_edge_dots_when_the_bounds_reach_past_the_canvas() {
         }
     }
 }
+
+#[test]
+fn invisible_pixels_off_the_canvas_do_not_move_where_samples_clamp() {
+    // The bounds reach past the canvas. An invisible white pixel far to the left widens the extent,
+    // which must not change the dot near (-3, 5.7) that covers the white pixel.
+    let canvas = Rect::new(0, 0, 40, 30);
+    let bounds = Rect::new(-20, 0, 40, 30);
+    let params = FilterParams::ColorHalftone { max_radius: 8.0, angles: [0.0; 4] };
+    let visible = [Rect::new(0, 5, 1, 6), Rect::new(0, 8, 1, 9)];
+    let run = |hidden: Option<(i32, i32)>, tile: i32| {
+        let mut layer = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+        layer.write_interleaved(visible[0], &[255; 4]);
+        layer.write_interleaved(visible[1], &[0, 0, 0, 255]);
+        if let Some((x, y)) = hidden {
+            layer.write_interleaved(Rect::new(x, y, x + 1, y + 1), &[255, 255, 255, 0]);
+        }
+        let extent = canvas.union(&layer.content_bounds());
+        let out = apply_tiled(&layer, &params, canvas, bounds, None, tile, Some(extent));
+        visible.map(|r| out.read_region(r))
+    };
+    for tile in [16, 256] {
+        let plain = run(None, tile);
+        for hidden in [(-20, 20), (-20, 0), (60, 50)] {
+            assert_eq!(run(Some(hidden), tile), plain, "hidden {hidden:?}, tile {tile}");
+        }
+    }
+}

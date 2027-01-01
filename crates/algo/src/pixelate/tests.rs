@@ -137,7 +137,8 @@ fn tiled_filters_match_scalar_at_all_depths_with_soft_selection() {
                         let mut expected_data = match params {
                             FilterParams::Facet => reference::facet(&image, bounds, &ctx),
                             FilterParams::ColorHalftone { max_radius, angles } => {
-                                reference::halftone(&image, bounds, &ctx, extent.unwrap_or(image.rect), max_radius, angles)
+                                let seen = extent.map_or(image.rect, |e| halftone_extent(&surface, e));
+                                reference::halftone(&image, bounds, &ctx, seen, max_radius, angles)
                             }
                             _ => Vec::new(),
                         };

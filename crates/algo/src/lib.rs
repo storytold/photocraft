@@ -1230,7 +1230,9 @@ pub fn apply(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect,
 /// [`apply`] for a layer in a document: neighbourhood filters repeat the edge pixels of `extent`
 /// (the canvas plus any off-canvas pixels the layer has) instead of reading transparency beyond
 /// it, and the output is clipped to `extent`, as Photoshop does at the canvas edge.
-/// Color Halftone, on a layer with alpha, reads only pixels within `extent` to size its dots.
+/// Color Halftone, on a layer with alpha, reads only pixels within `extent` to size its dots, and
+/// clamps its samples to the bounds of the layer's visible pixels, so invisible pixels that widen
+/// `extent` never change the result.
 pub fn apply_in(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect, selection: Option<&Surface>, extent: Rect) -> Surface {
     apply_tiled(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent))
 }
@@ -1678,6 +1680,8 @@ fn apply_tiled_with_impl(
     let fmt = surface.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
+    // Color Halftone's view of the layer, found once so every tile clamps to the same rectangle.
+    let halftone_extent = pixelate::halftone_extent_for(params, surface, extent);
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
     // Prepare the immutable sample transforms once for all output tiles. If the
@@ -1846,7 +1850,7 @@ fn apply_tiled_with_impl(
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
                 FilterParams::ColorHalftone { max_radius, angles } => {
-                    Some(pixelate::color_halftone(src, *t, &ctx, extent.unwrap_or(src.rect), max_radius, angles))
+                    Some(pixelate::color_halftone(src, *t, &ctx, halftone_extent.unwrap_or(src.rect), max_radius, angles))
                 }
                 _ => Some(kernel(params, src, *t, &ctx)),
             },

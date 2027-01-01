@@ -22,13 +22,32 @@ use crate::image::Image;
 use crate::noise::hash01;
 use crate::{Ctx, MezzotintType};
 
+/// The part of a layer's `extent` that Color Halftone reads and clamps to. On a layer whose
+/// untouched pixels are clear, that is the bounds of the pixels that are not clear: `extent` also
+/// covers pixels that are invisible but differ from the default (the engine builds it from the
+/// layer's content bounds), and those must not move where samples clamp. Any other layer keeps
+/// `extent`.
+pub(crate) fn halftone_extent(surface: &photocraft_raster::Surface, extent: Rect) -> Rect {
+    if surface.default_is_clear() { extent.intersect(&surface.covered_bounds()) } else { extent }
+}
+
+/// [`halftone_extent`] for a Color Halftone run over a layer with an `extent`; `None` for any other
+/// filter, which has no use for it, so they never pay for the scan.
+pub(crate) fn halftone_extent_for(params: &crate::FilterParams, surface: &photocraft_raster::Surface, extent: Option<Rect>) -> Option<Rect> {
+    match params {
+        crate::FilterParams::ColorHalftone { .. } => extent.map(|e| halftone_extent(surface, e)),
+        _ => None,
+    }
+}
+
 /// Colour Halftone: each channel is screened at its own angle into dots
 /// whose area follows the channel's ink (1 − value in additive models, and in Lab, whose L, a and
 /// b are screened as they are: #27350).
 /// A dot that can cover a canvas pixel takes its five samples from the canvas (within the layer
 /// `extent`, whose edge pixels stand in for bounds beyond it); one wholly off it takes them where
 /// it is. With alpha, the samples and the fallback read only real source pixels
-/// within `extent`, including off-canvas pixels.
+/// within `extent`, including off-canvas pixels. The engine passes [`halftone_extent`], so where
+/// samples clamp never depends on the colours of invisible pixels.
 pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, extent: Rect, max_radius: f32, angles: [f32; 4]) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
@@ -47,6 +66,7 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, extent: Rect, ma
     let layer = src.rect.intersect(&extent);
     // Where clamped samples land: the bounds can reach past the extent (a selection past the
     // canvas), and clamping to the extent's edge reads the same value as the repeated edge pixel.
+    // A layer with alpha gets an extent that invisible pixels cannot widen (`halftone_extent`).
     // Empty when the source tile misses the canvas: it can still hold off-canvas layer pixels.
     let clip = b.intersect(&layer);
     // Channel value at a point averaged over five taps.
