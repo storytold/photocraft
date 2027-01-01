@@ -110,6 +110,8 @@ fn small_and_huge_numbers_keep_their_digits_in_the_regions_format() {
     assert_eq!(cell("en-US", "area", json!(0.00123457)), "0.00123457");
     assert_eq!(cell("de-DE", "area", json!(5e-9)), "0,000000005");
     assert_eq!(cell("de-DE", "length", json!(1e22)), "10000000000000000000000");
+    assert_eq!(cell("de-DE", "scaleFactor", json!(1e23)), "100000000000000000000000");
+    assert_eq!(cell("en-US", "length", json!(-1e23)), "-100000000000000000000000");
     assert_eq!(cell("de-DE", "length", json!(1e15 + 0.5)), "1000000000000000,5");
 }
 

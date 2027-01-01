@@ -102,17 +102,17 @@ impl Cells {
         }
     }
 
-    /// Six decimals without digit grouping. A value below 0.1, where six decimals hold fewer than six digits of it, and a
-    /// value of 1e15 or more, which is not measured, keep all the decimals they were recorded with (at least six for the
-    /// small ones). The decimals are those of the number's plain text, which never has an exponent.
+    /// Six decimals without digit grouping. A value below 0.1, where six decimals hold fewer than six digits of it, keeps
+    /// all the decimals it was recorded with (at least six). A value of 1e15 or more, which is not measured, is the
+    /// number's plain text as recorded, which never has an exponent, with only the decimal separator swapped.
     fn number_text(&self, v: f64) -> String {
-        let written = format!("{v}").split_once('.').map_or(0, |(_, decimals)| decimals.len());
-        let decimals = match v.abs() {
-            a if a < 0.1 => written.max(6),
-            a if a < 1e15 => 6,
-            _ => written,
-        };
-        self.numbers.number_ungrouped(v, decimals)
+        let plain = format!("{v}");
+        let written = plain.split_once('.').map_or(0, |(_, decimals)| decimals.len());
+        match v.abs() {
+            a if a < 0.1 => self.numbers.number_ungrouped(v, written.max(6)),
+            a if a < 1e15 => self.numbers.number_ungrouped(v, 6),
+            _ => self.as_recorded(&plain),
+        }
     }
 
     /// A length too large to write with all its digits, as it was recorded but for the decimal separator.
