@@ -237,14 +237,23 @@ fn new_path_dialog_supports_saved_layer_name_and_rejects_empty_or_duplicate() {
     assert_eq!(app.ui.selected_path.as_deref(), Some("layer"));
     assert!(app.ui.selected_path_saved, "saved path named 'layer' is marked saved");
 
-    // Empty name and duplicate name are refused without changing the document.
-    for bad in ["", "   ", "work", "Work Path", "layer"] {
+    // Empty name and duplicate name are refused without changing the document; the reserved Work Path names get
+    // their own refusal, not the one that asks for a name.
+    for bad in ["", "   ", "work", "WORK", "Work Path", "layer"] {
         let before = app.session.active().unwrap().history.past_len();
         apply(&mut app, PathsEvent::footer(PathsFooterButton::New, vec![], Mods::ALT));
         testing::show(&mut app);
         let id = open_dialog(&app).expect("New Path dialog is open");
         set(&mut app, id, "name", json!(bad)).unwrap();
-        assert!(testing::confirm(&mut app, id).is_err(), "{bad:?} must be refused");
+        let refusal = testing::confirm(&mut app, id).expect_err(&format!("{bad:?} must be refused"));
+        match bad {
+            "" | "   " => assert!(refusal.contains("Enter a name"), "{bad:?}: {refusal}"),
+            "work" | "WORK" | "Work Path" => {
+                assert!(refusal.contains("reserved for the Work Path"), "{bad:?}: {refusal}");
+                assert!(!refusal.contains("Enter a name for the new path."), "{bad:?}: {refusal}");
+            }
+            _ => assert!(refusal.contains("already exists"), "{bad:?}: {refusal}"),
+        }
         assert_eq!(app.session.active().unwrap().history.past_len(), before);
         testing::cancel(&mut app, id).unwrap();
     }
@@ -265,4 +274,64 @@ fn row_menu_make_selection_on_saved_layer_does_not_collide_with_active_shape_lay
     let id = open_dialog(&app).expect("Make Selection dialog is open");
     testing::confirm(&mut app, id).unwrap();
     assert_eq!(selection_x_bounds(&app), Some((28, 56)), "used saved path 'layer', not the shape layer's path");
+}
+
+/// A saved path called "layer" and the active shape layer's own path (x 4..20), with the panel selecting `selected`.
+fn app_with_shape_and_saved_layer() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.session.execute("shape.create", json!({"kind": "rectangle", "rect": [4, 8, 16, 48]})).unwrap();
+    let saved_path = json!({"subpaths": [{"closed": true, "knots": [[28, 8], [56, 8], [56, 56], [28, 56]]}]});
+    app.session.execute("path.set", json!({"name": "layer", "saved": true, "path": saved_path})).unwrap();
+    let work_path = json!({"subpaths": [{"closed": true, "knots": [[4, 8], [20, 8], [20, 56], [4, 56]]}]});
+    app.session.execute("path.set", json!({"name": "work", "path": work_path})).unwrap();
+    app.sync_views();
+    app
+}
+
+#[test]
+fn row_menu_make_selection_on_an_unselected_saved_layer_row_deselects_the_panel_target() {
+    let mut app = app_with_shape_and_saved_layer();
+    // The Work Path is the panel's selection; the menu opens on the saved "layer" row.
+    app.ui.selected_path = Some("work".into());
+    app.ui.selected_path_saved = false;
+
+    apply(&mut app, PathsEvent::command(PathsCommands::MakeSelection, Some(PathRef::Saved(0))));
+    testing::show(&mut app);
+    let id = open_dialog(&app).expect("Make Selection dialog is open");
+    testing::confirm(&mut app, id).unwrap();
+    assert_eq!(selection_x_bounds(&app), Some((28, 56)));
+    assert_eq!(app.ui.selected_path, None, "a saved path was loaded: nothing is the target path afterwards");
+    assert!(!app.ui.selected_path_saved);
+    assert!(app.ui.hidden_work_path.is_some(), "the Work Path is hidden, as for any saved path");
+}
+
+#[test]
+fn row_menu_make_selection_on_the_shape_layer_row_keeps_the_panel_target_with_a_saved_layer_selected() {
+    let mut app = app_with_shape_and_saved_layer();
+    // The saved "layer" row is the panel's selection; the menu opens on the shape layer's own row.
+    app.ui.selected_path = Some("layer".into());
+    app.ui.selected_path_saved = true;
+    let layer = app.session.active().unwrap().active_layer.unwrap().0;
+
+    apply(&mut app, PathsEvent::command(PathsCommands::MakeSelection, Some(PathRef::Layer(layer))));
+    testing::show(&mut app);
+    let id = open_dialog(&app).expect("Make Selection dialog is open");
+    testing::confirm(&mut app, id).unwrap();
+    assert_eq!(selection_x_bounds(&app), Some((4, 20)), "used the shape layer's own path");
+    assert_eq!(app.ui.selected_path.as_deref(), Some("layer"), "the layer's own path stays the active path");
+    assert!(app.ui.selected_path_saved, "the panel's selection was not touched");
+}
+
+#[test]
+fn row_menu_command_after_make_work_path_resolves_the_work_path_despite_a_stale_saved_flag() {
+    let mut app = app_with_shape_and_saved_layer();
+    // A saved "layer" was selected, then Make Work Path selected the Work Path without clearing the flag.
+    app.ui.selected_path = Some("work".into());
+    app.ui.selected_path_saved = true;
+
+    apply(&mut app, PathsEvent::command(PathsCommands::MakeSelection, None));
+    testing::show(&mut app);
+    let id = open_dialog(&app).expect("Make Selection dialog opens for the Work Path");
+    assert_eq!(dialog_text(&app, id, "name").as_deref(), Some("work"));
 }

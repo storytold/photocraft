@@ -227,7 +227,14 @@ pub fn shape_source_path(app: &PhotocraftApp) -> Option<String> {
 /// path is the target path afterwards. A shape layer's path or vector mask (`"layer"`) stays the active
 /// path, so layer targeting is unchanged.
 pub(crate) fn deselect_loaded_path(app: &mut PhotocraftApp, name: &str) {
-    if name == "layer" && !active_path_is_saved(app) {
+    let saved = active_path_is_saved(app);
+    deselect_loaded_target(app, name, saved);
+}
+
+/// [`deselect_loaded_path`] for a caller that knows whether a path called "layer" is the saved one (a confirmed
+/// dialog's `"saved"` field) and not the panel's current selection.
+pub(crate) fn deselect_loaded_target(app: &mut PhotocraftApp, name: &str, saved: bool) {
+    if name == "layer" && !saved {
         return;
     }
     app.ui.selected_path = None;

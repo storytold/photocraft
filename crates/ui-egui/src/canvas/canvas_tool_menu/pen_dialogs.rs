@@ -326,7 +326,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
     match result.key.as_str() {
         "path.toSelection" if result.fields.text(SUBPATHS).is_none() => {
             let name = result.fields.text("name").unwrap_or_default().to_string();
-            crate::vector_ui::deselect_loaded_path(app, &name);
+            // The dialog's own target decides what "layer" means, not the panel's current selection.
+            let saved = result.fields.bool("saved") == Some(true);
+            crate::vector_ui::deselect_loaded_target(app, &name, saved);
         }
         "path.fill" => remember_fill(app, ctx, &result),
         "path.stroke" => result.remember(ctx),
@@ -361,8 +363,11 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     }
     if result.key == "path.set" {
         let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
-        if name.is_empty() || name.eq_ignore_ascii_case("work") || name == "Work Path" {
+        if name.is_empty() {
             return Err(Label::from(tl!("Enter a name for the new path.")));
+        }
+        if name.eq_ignore_ascii_case("work") || name == "Work Path" {
+            return Err(Label::from(tl!("That name is reserved for the Work Path. Enter another name for the new path.")));
         }
         if app.session.active().is_some_and(|st| st.doc.paths.iter().any(|p| p.name == name)) {
             return Err(Label::from(tl!("A path with that name already exists.")));

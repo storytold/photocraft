@@ -324,7 +324,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
         PathsEvent::Command { command, key, .. } => {
             let target = key.or_else(|| {
                 app.ui.selected_path.as_deref().and_then(|n| {
-                    if app.ui.selected_path_saved { doc.paths.iter().position(|p| p.name == n).map(PathRef::Saved) } else { key_of_name(&doc, n, active) }
+                    if super::active_path_is_saved(app) { doc.paths.iter().position(|p| p.name == n).map(PathRef::Saved) } else { key_of_name(&doc, n, active) }
                 })
             });
             let Some(target) = target else { return };
@@ -376,7 +376,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                 .cloned()
                 .or_else(|| {
                     app.ui.selected_path.as_deref().and_then(|n| {
-                        if app.ui.selected_path_saved { doc.paths.iter().position(|p| p.name == n).map(PathRef::Saved) } else { key_of_name(&doc, n, active) }
+                        if super::active_path_is_saved(app) {
+                            doc.paths.iter().position(|p| p.name == n).map(PathRef::Saved)
+                        } else {
+                            key_of_name(&doc, n, active)
+                        }
                     })
                 })
                 .unwrap_or(PathRef::Work);
