@@ -93,6 +93,23 @@ fn mosaic_tiles_keeps_grout_hue_darkens_black_and_varies_tile_widths() {
 }
 
 #[test]
+fn mosaic_tiles_relief_keeps_saturated_orange_proportions() {
+    // Flat orange: bright rims and darker grout scale all channels together, so no channel clips alone.
+    let orange = rgb_surface(SIDE, SIDE, |_, _| [1.0, 0.8, 0.0, 1.0]);
+    let out = render_with(&orange, BOUNDS, 12.0, 3.0, 6.0, 256);
+    let (mut min_r, mut max_r) = (f32::MAX, f32::MIN);
+    for (idx, p) in out.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = (idx % SIDE as usize, idx / SIDE as usize);
+        assert!((p[1] - p[0] * 0.8).abs() < 1e-3, "orange hue shifted at ({x},{y}): {p:?}");
+        assert!(p[2].abs() < 1e-4, "blue appeared at ({x},{y}): {p:?}");
+        min_r = min_r.min(p[0]);
+        max_r = max_r.max(p[0]);
+    }
+    assert!(min_r < 0.8, "grout must be darker than the patch: min_r={min_r}");
+    assert!(max_r <= 1.0 + 1e-6, "rims must not pass white: max_r={max_r}");
+}
+
+#[test]
 fn mosaic_tiles_relief_edge_emboss_grayscale_and_tiling() {
     // On flat gray 128, relief goes clearly darker and clearly brighter than 128, with bright rim below dark groove.
     let gray128 = rgb_surface(SIDE, SIDE, |_, _| [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0]);

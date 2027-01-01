@@ -1798,8 +1798,15 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                 let v = brightness(&col);
                 let k_grout = clamp01(lg * (0.35 + 0.72 * v));
                 let relief_k = clamp01((1.0 - k_grout) * 3.0);
-                let mul_t = (1.0 + dy_t * 1.15 * relief_k).max(0.0);
-                let mut out = map(col, |c| clamp01(c * (1.0 - grout * (1.0 - k_grout)) * mul_t));
+                let base = 1.0 - grout * (1.0 - k_grout);
+                let mut mul_t = (1.0 + dy_t * 1.15 * relief_k).max(0.0);
+                // A bright rim lifts all channels by one gain, capped so the strongest channel stops at
+                // white: clipping channels one by one would shift the hue of saturated colours.
+                let top = col[0].max(col[1]).max(col[2]) * base;
+                if mul_t > 1.0 && top > 0.0 {
+                    mul_t = mul_t.min((1.0 / top).max(1.0));
+                }
+                let mut out = map(col, |c| clamp01(c * base * mul_t));
 
                 // Emboss horizontal picture boundaries lit from above (#28850), ignoring RGB under zero alpha.
                 let xi = (x - win.r.x0) as usize;
