@@ -579,6 +579,43 @@ fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
     targets == [id] && photocraft_engine::transform_cmds::box_targets(&st.doc, &targets) == [id]
 }
 
+/// Why [`pin_warp_blocks_edit`] refuses a command (English; shown translated).
+pub(crate) const PIN_WARP_FIRST: &str = "Apply or cancel the pin warp first.";
+
+/// Edits that would compete with an open pin warp for its layer or the canvas (#31220).
+/// Undo and Redo keep following the session's own history.
+pub(crate) fn pin_warp_blocks_edit(app: &crate::PhotocraftApp, id: &str) -> bool {
+    app.distort.puppet.is_some()
+        && (id.starts_with("edit.transform.")
+            || id.starts_with("edit.pasteSpecial.")
+            || matches!(
+                id,
+                "edit.fade"
+                    | "edit.cut"
+                    | "edit.copy"
+                    | "edit.copyMerged"
+                    | "edit.paste"
+                    | "type.pasteTextAttributes"
+                    | "edit.clear"
+                    | "edit.checkSpelling"
+                    | "edit.findAndReplaceText"
+                    | "edit.fill"
+                    | "edit.fillForeground"
+                    | "edit.fillBackground"
+                    | "edit.fillForegroundPreserve"
+                    | "edit.fillBackgroundPreserve"
+                    | "edit.fillHistory"
+                    | "edit.stroke"
+                    | "edit.contentAwareFill"
+                    | "edit.generativeFill"
+                    | "edit.contentAwareScale"
+                    | "edit.puppetWarp"
+                    | "edit.perspectiveWarp"
+                    | "edit.freeTransform"
+                    | "edit.freeTransformCopy"
+            ))
+}
+
 /// Why a menu item that [`disabled`] greys for the layer selection is refused when it is invoked
 /// anyway (a shortcut, the control channel's `ui.menu.invoke`), before any session opens. A
 /// control call (`{"ui": …}`) for a Puppet Warp or Perspective Warp already open is not refused: it
@@ -618,6 +655,9 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     };
     if open && params.get("ui").is_some() {
         return None;
+    }
+    if pin_warp_blocks_edit(app, id) {
+        return Some(tl!(PIN_WARP_FIRST).into());
     }
     let st = app.session.active()?;
     // The two fit rows take no params, so a request that passes some is refused as the bare one is (#32389).
@@ -1379,6 +1419,10 @@ mod fill_several_layers_greyed_tests;
 #[cfg(test)]
 #[path = "hidden_layer_edits_greyed_tests.rs"]
 mod hidden_layer_edits_greyed_tests;
+
+#[cfg(test)]
+#[path = "pin_warp_session_greying_tests.rs"]
+mod pin_warp_session_greying_tests;
 
 #[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
