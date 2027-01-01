@@ -114,11 +114,11 @@ fn palettes_match_the_recorded_originals() {
 }
 
 /// The pre-speed-up median cut and k-means, kept as the oracle for the faster ones.
-fn median_cut_reference(pts: &[([f32; 3], u32)], n: usize) -> Vec<[f32; 3]> {
+fn median_cut_reference(pts: &[([f32; 3], u64)], n: usize) -> Vec<[f32; 3]> {
     if pts.is_empty() || n == 0 {
         return Vec::new();
     }
-    let mut boxes: Vec<Vec<([f32; 3], u32)>> = vec![pts.to_vec()];
+    let mut boxes: Vec<Vec<([f32; 3], u64)>> = vec![pts.to_vec()];
     while boxes.len() < n {
         let (bi, axis, score) = boxes
             .iter()
@@ -141,11 +141,11 @@ fn median_cut_reference(pts: &[([f32; 3], u32)], n: usize) -> Vec<[f32; 3]> {
         }
         let mut b = boxes.swap_remove(bi);
         b.sort_by(|p, q| p.0[axis].total_cmp(&q.0[axis]));
-        let total: u64 = b.iter().map(|p| u64::from(p.1)).sum();
+        let total: u64 = b.iter().map(|p| p.1).sum();
         let mut acc = 0u64;
         let mut cut = 1;
         for (i, p) in b.iter().enumerate() {
-            acc += u64::from(p.1);
+            acc += p.1;
             if acc * 2 >= total {
                 cut = (i + 1).clamp(1, b.len() - 1);
                 break;
@@ -158,13 +158,13 @@ fn median_cut_reference(pts: &[([f32; 3], u32)], n: usize) -> Vec<[f32; 3]> {
     boxes
         .iter()
         .map(|b| {
-            let w: f64 = b.iter().map(|p| f64::from(p.1)).sum();
-            std::array::from_fn(|a| (b.iter().map(|p| f64::from(p.0[a]) * f64::from(p.1)).sum::<f64>() / w) as f32)
+            let w: f64 = b.iter().map(|p| p.1 as f64).sum();
+            std::array::from_fn(|a| (b.iter().map(|p| f64::from(p.0[a]) * p.1 as f64).sum::<f64>() / w) as f32)
         })
         .collect()
 }
 
-fn kmeans_reference(pts: &[([f32; 3], u32)], centers: &mut [[f32; 3]], iters: usize) {
+fn kmeans_reference(pts: &[([f32; 3], u64)], centers: &mut [[f32; 3]], iters: usize) {
     for _ in 0..iters {
         let lookup = Nearest::new(centers.iter().copied());
         let mut sum = vec![[0.0f64; 3]; centers.len()];
@@ -172,9 +172,9 @@ fn kmeans_reference(pts: &[([f32; 3], u32)], centers: &mut [[f32; 3]], iters: us
         for (p, w) in pts {
             let i = lookup.find(*p);
             for a in 0..3 {
-                sum[i][a] += f64::from(p[a]) * f64::from(*w);
+                sum[i][a] += f64::from(p[a]) * *w as f64;
             }
-            cnt[i] += f64::from(*w);
+            cnt[i] += *w as f64;
         }
         for (i, c) in centers.iter_mut().enumerate() {
             if cnt[i] > 0.0 {
@@ -186,7 +186,7 @@ fn kmeans_reference(pts: &[([f32; 3], u32)], centers: &mut [[f32; 3]], iters: us
 
 /// Points with many repeated coordinates (ties), negative values, -0.0 and weights up to
 /// a few thousand, so the stable-sort and float-order rules are all exercised.
-fn tie_heavy_points(n: usize, seed: u64) -> Vec<([f32; 3], u32)> {
+fn tie_heavy_points(n: usize, seed: u64) -> Vec<([f32; 3], u64)> {
     let mut s = seed;
     let mut next = move || {
         s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
@@ -199,7 +199,7 @@ fn tie_heavy_points(n: usize, seed: u64) -> Vec<([f32; 3], u32)> {
                 1 => 0.0,
                 _ => (next() % range) as f32 * 0.5 - (range / 4) as f32,
             };
-            ([c(24), c(300), c(150)], 1 + next() % 3000)
+            ([c(24), c(300), c(150)], 1 + u64::from(next() % 3000))
         })
         .collect()
 }
@@ -230,7 +230,7 @@ fn radix_sort_is_the_stable_total_cmp_sort() {
         let mut pts = tie_heavy_points(5_000, 9 + axis as u64);
         // The weight field doubles as an id: equal keys must keep their input order.
         for (i, p) in pts.iter_mut().enumerate() {
-            p.1 = i as u32;
+            p.1 = i as u64;
         }
         pts[10].0[axis] = f32::NAN;
         pts[11].0[axis] = -f32::NAN;
@@ -239,7 +239,7 @@ fn radix_sort_is_the_stable_total_cmp_sort() {
         let mut expected = pts.clone();
         expected.sort_by(|p, q| p.0[axis].total_cmp(&q.0[axis]));
         radix_sort_along(&mut pts, axis);
-        let bits = |v: &[([f32; 3], u32)]| v.iter().map(|p| (p.0.map(f32::to_bits), p.1)).collect::<Vec<_>>();
+        let bits = |v: &[([f32; 3], u64)]| v.iter().map(|p| (p.0.map(f32::to_bits), p.1)).collect::<Vec<_>>();
         assert_eq!(bits(&pts), bits(&expected), "axis {axis}");
     }
 }
@@ -603,16 +603,16 @@ fn custom_pattern_workspace_is_preflighted() {
     assert!(custom_pattern_working_bytes(4097 * 4096).is_ok());
 }
 
-/// Counts too large for the weight keep their proportions: the weight is lower then, for all alike.
+/// Counts past 32 bits keep their proportions: every selected colour gets the whole weight, none a lower one.
 #[test]
 fn favoured_counts_keep_their_proportions_when_they_are_huge() {
     let px = [[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]];
-    let counts = |first: u32| {
+    let counts = |first: u64| {
         let mut hist = vec![([0, 0, 0], first), ([255, 255, 255], 1)];
         favour(&mut hist, &px, &[true, true]);
         [hist[0].1, hist[1].1]
     };
     assert_eq!(counts(1), [SELECTED_WEIGHT; 2]);
-    let [black, white] = counts(u32::MAX - 100);
-    assert_eq!((black, white), (u32::MAX, 101));
+    let big = u64::from(u32::MAX) - 100;
+    assert_eq!(counts(big), [big + SELECTED_WEIGHT - 1, SELECTED_WEIGHT]);
 }
