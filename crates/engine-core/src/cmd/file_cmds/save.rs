@@ -731,15 +731,6 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
         Some(path) => path.to_string(),
         None => copy_path_in_folder(d, p)?,
     };
-    // A copy over the document's own file replaces it, and a flat or lossy format can't be
-    // undone, so it takes an explicit `overwrite` (#7437). The desktop dialog writes through the
-    // shell, after the OS has confirmed the replace.
-    if d.path.as_deref().is_some_and(|own| same_file(&path, own)) && p.get("overwrite").and_then(Value::as_bool) != Some(true) {
-        return Err(EngineError::BadParams {
-            cmd: "file.saveACopy".into(),
-            msg: "`path` is the document's own file, so the copy would replace it: choose another path, or pass \"overwrite\": true".into(),
-        });
-    }
     // A protected PDF can't be opened again, so it may not replace the document's own file (Revert would fail on it).
     if d.path.as_deref().is_some_and(|own| same_file(&path, own))
         && photocraft_io::extension(&path) == "pdf"
@@ -748,6 +739,15 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::BadParams {
             cmd: "file.saveACopy".into(),
             msg: "a password-protected PDF can't replace the document's own file: choose another path".into(),
+        });
+    }
+    // A copy over the document's own file replaces it, and a flat or lossy format can't be
+    // undone, so it takes an explicit `overwrite` (#7437). The desktop dialog writes through the
+    // shell, after the OS has confirmed the replace.
+    if d.path.as_deref().is_some_and(|own| same_file(&path, own)) && p.get("overwrite").and_then(Value::as_bool) != Some(true) {
+        return Err(EngineError::BadParams {
+            cmd: "file.saveACopy".into(),
+            msg: "`path` is the document's own file, so the copy would replace it: choose another path, or pass \"overwrite\": true".into(),
         });
     }
     // The copy keeps the Layer Mask Display Options the document shows, also inherited ones.

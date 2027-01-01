@@ -78,14 +78,14 @@ fn the_params_build_the_security() {
         "pdfPrinting": "low",
         "pdfChanges": "comments",
         "pdfCopy": true,
-        "pdfScreenReaders": false,
+        "pdfScreenReaders": true,
         "pdfEncryption": "rc4-128",
     });
     let security = pdf_security_params(&p, "file.saveACopy").unwrap().expect("security");
     assert_eq!(security.open.as_ref().map(|pw| pw.expose()), Some("a"));
     let (owner, limits) = security.permissions.as_ref().expect("permissions");
     assert_eq!(owner.expose(), "b");
-    assert_eq!((limits.printing, limits.changes, limits.copy, limits.screen_readers), (PdfPrinting::LowResolution, PdfChanges::Comments, true, false));
+    assert_eq!((limits.printing, limits.changes, limits.copy, limits.screen_readers), (PdfPrinting::LowResolution, PdfChanges::Comments, true, true));
     assert_eq!(security.encryption, PdfEncryption::Rc4_128);
     assert_eq!(pdf_security_params(&json!({"pdfOpenPassword": "a"}), "x").unwrap().unwrap().encryption, PdfEncryption::Aes256, "AES-256 by default");
     assert!(pdf_security_params(&json!({"pdfStandard": "none"}), "x").unwrap().is_none());
@@ -116,6 +116,27 @@ fn a_protected_copy_can_not_replace_the_documents_own_pdf() {
 }
 
 #[test]
+fn copying_and_screen_readers_cannot_disagree_and_an_aes_password_has_a_length() {
+    let e = bad(json!({"pdfPermissionsPassword": "p", "pdfCopy": true, "pdfScreenReaders": false}));
+    assert!(e.contains("pdfScreenReaders") && !e.contains("\"p\""), "{e}");
+    let long = "x".repeat(128);
+    let e = bad(json!({"pdfOpenPassword": long}));
+    assert!(e.contains("127") && !e.contains(&long), "{e}");
+    assert!(pdf_security_params(&json!({"pdfOpenPassword": "x".repeat(127)}), "x").unwrap().is_some());
+}
+
+#[test]
+fn a_protected_copy_over_the_own_file_is_refused_before_it_asks_for_overwrite() {
+    let dir = tmp();
+    let mut s = with_doc();
+    let path = dir.path().join("own.pdf").to_string_lossy().into_owned();
+    s.execute("file.saveACopy", json!({"path": path})).unwrap();
+    s.execute("file.openAs", json!({"path": path})).unwrap();
+    let e = s.execute("file.saveACopy", json!({"path": path, "pdfOpenPassword": "hunter2"})).expect_err("refused").to_string();
+    assert!(e.contains("can't replace") && !e.contains("overwrite"), "{e}");
+}
+
+#[test]
 fn a_stored_step_says_when_it_lost_its_passwords() {
     let mut s = with_doc();
     use crate::actions_cmds::{Action, ActionsExt};
@@ -123,6 +144,9 @@ fn a_stored_step_says_when_it_lost_its_passwords() {
     let step = json!({"action": "A", "id": "file.saveACopy", "params": {"path": "p.pdf", "pdfOpenPassword": "hunter2"}});
     let r = s.execute("actions.insert", step).unwrap();
     assert_eq!(r["warnings"], json!([NOT_RECORDED]), "{r}");
+    // A limit at its default is no password: nothing was lost.
+    let step = json!({"action": "A", "id": "file.saveACopy", "params": {"path": "p.pdf", "pdfCopy": false}});
+    assert!(s.execute("actions.insert", step).unwrap().get("warnings").is_none());
     let stored: Vec<Value> = s.actions().list.actions()[0].steps.iter().map(|st| st.params.clone()).collect();
     assert!(!holds_a_secret(&json!(stored)), "{stored:?}");
 }

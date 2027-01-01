@@ -224,6 +224,8 @@ pub enum SecurityProblem {
     /// 128-bit RC4 would leave out characters of a password (it keeps PDFDocEncoding only), so the file would open
     /// with part of what was typed.
     Rc4DropsCharacters,
+    /// 256-bit AES keeps 127 bytes of a password at most.
+    PasswordTooLong,
 }
 
 impl SecurityProblem {
@@ -235,6 +237,7 @@ impl SecurityProblem {
             SecurityProblem::EmptyPermissionsPassword => "the permissions password can't be empty",
             SecurityProblem::SamePasswords => "the password to open the file and the permissions password must be different",
             SecurityProblem::PlainMetadataNeedsAes => "128-bit RC4 always encrypts the metadata; plain-text metadata needs 256-bit AES",
+            SecurityProblem::PasswordTooLong => "256-bit AES keeps at most 127 bytes of a password; choose a shorter one",
             SecurityProblem::Rc4DropsCharacters => "128-bit RC4 keeps at most 32 characters, all from PDFDocEncoding; choose 256-bit AES or another password",
         }
     }
@@ -262,6 +265,10 @@ impl PdfSecurity {
             pw.expose().chars().count() > 32 || pw.expose().chars().any(|c| *algorithm_bytes(algorithm, c.encode_utf8(&mut [0; 4])) == *empty)
         };
         let rc4 = self.encryption == PdfEncryption::Rc4_128;
+        let too_long = |pw: &PdfPassword| pw.expose().len() > 127;
+        if !rc4 && (self.open.as_ref().is_some_and(too_long) || self.permissions.as_ref().is_some_and(|(pw, _)| too_long(pw))) {
+            return Some(SecurityProblem::PasswordTooLong);
+        }
         let open_drops = self.open.as_ref().is_some_and(drops);
         let owner_drops = self.permissions.as_ref().is_some_and(|(pw, _)| drops(pw));
         if rc4 && (open_drops || owner_drops) {
@@ -312,7 +319,7 @@ pub fn protect_with_entropy(bytes: Vec<u8>, security: &PdfSecurity, entropy: &En
     // The encryption reads the file into a second document and writes it out again.
     let need = (bytes.len() as u64).saturating_mul(3);
     if photocraft_raster::headroom::ensure(need).is_err() {
-        return Err(IoError::Unsupported("not enough memory to encrypt the PDF; nothing was written".into()));
+        return Err(IoError::OutOfMemory("not enough memory to encrypt the PDF; nothing was written".into()));
     }
     let failed = |e: craft_pdf::cos::CosError| IoError::Unsupported(format!("the PDF could not be encrypted ({e}); nothing was written"));
     let mut doc = craft_pdf::cos::Document::open(Arc::new(bytes)).map_err(failed)?;

@@ -74,6 +74,10 @@ pub fn pdf_security_params(p: &Value, cmd: &str) -> Result<Option<PdfSecurity>> 
         || copy == Some(true)
         || screen_readers == Some(true)
         || plain_metadata == Some(true);
+    // Copying allows what a screen reader reads, so the two can't disagree.
+    if copy == Some(true) && screen_readers == Some(false) {
+        return Err(bad("`pdfScreenReaders` can't be false while `pdfCopy` is true: copying allows what a screen reader reads".into()));
+    }
     // Nothing but defaults and no password: the save is not protected, as the dialog with nothing on.
     if open.is_none() && owner.is_none() && !limited && encryption == PdfEncryption::default() {
         return Ok(None);
@@ -106,13 +110,15 @@ pub fn strip(p: &mut Value) {
 
 /// Removes every security key from `p` and from each object nested in it: the steps a Batch, a
 /// script, an action insert or a Script Events binding carries hold save params too.
-/// Whether it removed any.
+/// Whether it removed a password.
 pub fn strip_nested(p: &mut Value) -> bool {
     match p {
         Value::Object(o) => {
             let mut removed = false;
             for k in PDF_SECURITY_KEYS {
-                removed |= o.remove(k).is_some();
+                let had = o.remove(k).is_some();
+                // Only a password is worth a warning: a limit alone protects nothing.
+                removed |= had && matches!(k, "pdfOpenPassword" | "pdfPermissionsPassword");
             }
             // Every nested object is visited, so no `any` that stops at the first.
             for v in o.values_mut() {

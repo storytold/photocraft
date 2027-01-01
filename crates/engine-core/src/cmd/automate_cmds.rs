@@ -402,7 +402,12 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     check_known(&commands, cmd)?;
     // Play Action steps need their actions when the droplet runs on its own (#2794). Not under
     // `actions`: the CLI reads that key as an action set.
-    let called = crate::actions_cmds::called_actions(s.actions().list.actions(), &mut steps);
+    let mut called = crate::actions_cmds::called_actions(s.actions().list.actions(), &mut steps);
+    // An action loaded from a file may hold passwords in its steps; the droplet keeps none.
+    let dropped_passwords = called
+        .iter_mut()
+        .flat_map(|a| a.steps.iter_mut())
+        .fold(dropped_passwords, |dropped, st| crate::file_cmds::pdf_security::strip_nested(&mut st.params) | dropped);
     // The extension is taken as it is spelled: Browse can pick an existing `Photo.PCDROPLET`.
     let lower = path.to_ascii_lowercase();
     let path = if lower.ends_with(".pcdroplet") || lower.ends_with(".json") { path.to_string() } else { format!("{path}.pcdroplet") };

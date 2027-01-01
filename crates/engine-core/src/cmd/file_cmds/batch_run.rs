@@ -1584,6 +1584,14 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                         // A recorded Save is a step too: Batch writes the output for it.
                         charge_script_step(scratch)?;
                         if batch_save_point(id) {
+                            // Batch writes its outputs with its own options, never with a step's PDF passwords.
+                            if crate::file_cmds::pdf_security::strip_nested(&mut params.clone()) {
+                                return Err(EngineError::BadParams {
+                                    cmd: "file.automate.batch".into(),
+                                    msg: "a save step's PDF passwords are not used: Batch writes its outputs without protection".into(),
+                                }
+                                .into());
+                            }
                             // The scratch session never executes a save point, so the gate would not see it.
                             if let Some(gate) = scratch.authorize {
                                 gate(id, params)?;
