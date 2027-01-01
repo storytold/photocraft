@@ -689,8 +689,14 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         let w = doc.size.width as usize;
         // The transparent entry joins the table after mapping, so no opaque pixel can take it.
         let cube_step = quantize::measured_dither_step(kind, colors, pal.len());
-        let mut indices =
-            quantize::quantize_with_options(&mut px, w, &pal, quantize::QuantizeOptions { dither, amount, transparent, cube_step, preserve_exact });
+        // Pattern and Noise keep table colours only for 8-bit images, the only depth measured (#29045).
+        let preserve_exact_pattern_noise = doc.depth == SampleType::U8;
+        let mut indices = quantize::quantize_with_options(
+            &mut px,
+            w,
+            &pal,
+            quantize::QuantizeOptions { dither, amount, transparent, cube_step, preserve_exact, preserve_exact_pattern_noise },
+        );
         quantize::order_forced(&mut pal, &mut indices, kind, forced);
         // Uniform keeps its order where it was not measured: with clear pixels, and with too few colours for a cube.
         if kind == PaletteKind::Web || (kind == PaletteKind::Uniform && colors >= 8 && !has_clear) {

@@ -580,7 +580,8 @@ impl ExactTable {
 /// Maps every opaque pixel to its palette entry (in place) with the chosen dither; returns the
 /// index per pixel. Pixels with alpha < ½ become index `transparent` (and alpha 0) when given;
 /// otherwise alpha is kept. `amount` (0..=1) scales diffusion strength (Pattern and Noise always
-/// dither at full strength).
+/// dither at full strength). Every opaque pixel is dithered, whatever the table holds: this entry
+/// point never keeps table colours (see [`QuantizeOptions`] and [`quantize_with_options`] for that).
 pub fn quantize(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], dither: Dither, amount: f32, transparent: Option<usize>) -> Vec<u8> {
     quantize_with_step(px, w, pal, dither, amount, transparent, None)
 }
@@ -593,8 +594,13 @@ pub struct QuantizeOptions {
     pub transparent: Option<usize>,
     pub cube_step: Option<f32>,
     /// Keep opaque pixels whose 8-bit colour is already in the table unchanged under Diffusion.
-    /// Pattern and Noise always keep those pixels unchanged.
+    /// The error they would have produced still spreads to their neighbours, so every other pixel
+    /// comes out as it does with this off.
     pub preserve_exact: bool,
+    /// Keep opaque pixels whose 8-bit colour is already in the table unchanged under Pattern and
+    /// Noise, whatever `preserve_exact` says. Only measured for 8-bit images (#29045), so callers
+    /// set it for those alone; when `false`, Pattern and Noise dither every opaque pixel.
+    pub preserve_exact_pattern_noise: bool,
 }
 
 /// Like [`quantize`], with an explicit `cube_step` (e.g. from [`measured_dither_step`]) for
@@ -608,7 +614,7 @@ pub fn quantize_with_step(
     transparent: Option<usize>,
     cube_step: Option<f32>,
 ) -> Vec<u8> {
-    quantize_with_options(px, w, pal, QuantizeOptions { dither, amount, transparent, cube_step, preserve_exact: false })
+    quantize_with_options(px, w, pal, QuantizeOptions { dither, amount, transparent, cube_step, preserve_exact: false, preserve_exact_pattern_noise: false })
 }
 
 /// Like [`quantize_with_step`], taking explicit [`QuantizeOptions`] (including `preserve_exact`).
@@ -627,12 +633,12 @@ fn quantize_with(
     transparent: Option<usize>,
     nearest: impl Fn([f32; 3]) -> usize + Sync,
 ) -> Vec<u8> {
-    let opts = QuantizeOptions { dither, amount, transparent, cube_step: None, preserve_exact: false };
+    let opts = QuantizeOptions { dither, amount, transparent, cube_step: None, preserve_exact: false, preserve_exact_pattern_noise: false };
     quantize_with_cube(px, w, pal, opts, nearest)
 }
 
 fn quantize_with_cube(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], opts: QuantizeOptions, nearest: impl Fn([f32; 3]) -> usize + Sync) -> Vec<u8> {
-    let QuantizeOptions { dither, amount, transparent, cube_step, preserve_exact } = opts;
+    let QuantizeOptions { dither, amount, transparent, cube_step, preserve_exact, preserve_exact_pattern_noise } = opts;
     let h = px.len().checked_div(w).unwrap_or(0);
     let mut idx = vec![0u8; px.len()];
     // Measured cubes (Web: step 1/5; Uniform 8: step 1) dither across one full channel step.
@@ -660,8 +666,8 @@ fn quantize_with_cube(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], opts: Quantiz
     // None / Pattern / Noise dither have no cross-pixel dependency: map every pixel in parallel.
     // (Diffusion propagates error between pixels, so it stays serial below.)
     if dither != Dither::Diffusion {
-        // Pattern and Noise always keep opaque pixels whose colour is in the table unchanged (#29045).
-        let exact = matches!(dither, Dither::Pattern | Dither::Noise).then(|| ExactTable::new(pal, transparent));
+        // Pattern and Noise keep opaque pixels whose colour is in the table unchanged when asked to (#29045).
+        let exact = (preserve_exact_pattern_noise && matches!(dither, Dither::Pattern | Dither::Noise)).then(|| ExactTable::new(pal, transparent));
         crate::photo_util::par_rows2(&mut idx, px, w, |y, idxrow, pxrow| {
             for (x, (ip, p)) in idxrow.iter_mut().zip(pxrow.iter_mut()).enumerate() {
                 let pv = *p;
@@ -724,12 +730,8 @@ fn quantize_with_cube(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], opts: Quantiz
                     continue;
                 }
             }
-            if let Some(k) = exact.as_ref().and_then(|table| table.find(rgb8(&p))) {
-                idx[i] = k as u8;
-                let e = pal[k].map(|v| f32::from(v) / 255.0);
-                px[i] = [e[0], e[1], e[2], if transparent.is_some() { 1.0 } else { p[3] }];
-                continue;
-            }
+            // A table colour is held as it is, but the error still spreads from it as it does today.
+            let held = exact.as_ref().and_then(|table| table.find(rgb8(&p)));
             let mut c = [p[0], p[1], p[2]];
             match dither {
                 Dither::None => {}
@@ -749,7 +751,6 @@ fn quantize_with_cube(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], opts: Quantiz
             }
             let c = c.map(|v| v.clamp(0.0, 1.0));
             let k = nearest(c);
-            idx[i] = k as u8;
             let e = pal[k].map(|v| f32::from(v) / 255.0);
             if dither == Dither::Diffusion {
                 let a = amount.clamp(0.0, 1.0);
@@ -762,6 +763,11 @@ fn quantize_with_cube(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], opts: Quantiz
                     next[x + 2][q] += d[q] / 16.0;
                 }
             }
+            let (k, e) = match held {
+                Some(held) => (held, pal[held].map(|v| f32::from(v) / 255.0)),
+                None => (k, e),
+            };
+            idx[i] = k as u8;
             px[i] = [e[0], e[1], e[2], if transparent.is_some() { 1.0 } else { p[3] }];
         }
     }

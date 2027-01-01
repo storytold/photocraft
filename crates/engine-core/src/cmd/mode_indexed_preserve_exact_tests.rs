@@ -1,9 +1,12 @@
 //! Indexed Color Preserve Exact Colors (#29045):
 //! - Diffusion leaves opaque pixels whose colour is in the table unchanged when `preserveExactColors`
-//!   is true (at any Amount), and matches today when false or omitted.
-//! - Pattern and Noise always leave those pixels unchanged, whatever `preserveExactColors` says,
-//!   while dithering all other pixels as before.
-//! - The transparent entry added for clear pixels is not a colour of the table for this check.
+//!   is true (at any Amount) while every other pixel comes out as with it off, and matches today
+//!   when false or omitted.
+//! - Pattern and Noise on 8-bit documents always leave those pixels unchanged, whatever
+//!   `preserveExactColors` says, while dithering all other pixels as before; 16-bit documents keep
+//!   today's dithering of every pixel.
+//! - Opaque pixels never take the transparent entry added for clear pixels (the exclusion of a
+//!   transparent index inside a table is covered in `photocraft-algo`'s quantize tests).
 
 use crate::Session;
 use photocraft_geom::Rect;
@@ -102,6 +105,17 @@ fn indexed_diffusion_preserve_exact_keeps_table_pixels_unchanged_at_any_amount()
                 assert_eq!(on_px[i], src[i], "amount {amount}: exact pixel ({x}, {y}) changed");
             }
         }
+        // The error a held pixel would have passed on still reaches its neighbours: every other
+        // pixel comes out as it does with the option off.
+        let mut off_at = doc_from_rgba8(w, h, &src);
+        off_at.execute("image.mode.indexedColor", json!({"palette": "systemMac", "forced": "none", "dither": "diffusion", "amount": amount})).unwrap();
+        let off_at_px = read_rgba8(&off_at);
+        for y in 0..h as usize {
+            for x in (0..w as usize).filter(|x| x % 2 == 0) {
+                let i = y * w as usize + x;
+                assert_eq!(on_px[i], off_at_px[i], "amount {amount}: neighbour ({x}, {y}) differs from the option off");
+            }
+        }
     }
 }
 
@@ -152,10 +166,35 @@ fn indexed_pattern_and_noise_always_preserve_exact_colors_whatever_param_says() 
 }
 
 #[test]
+fn indexed_pattern_and_noise_do_not_keep_table_colors_on_16_bit_documents() {
+    // Same image as above, widened to 16 bits: the exact pass was only measured on 8-bit images, so
+    // Pattern and Noise still dither every pixel there, table colours included.
+    let (w, h) = (32u32, 16u32);
+    let exacts: &[[u8; 3]] = &[[17, 0, 0], [34, 0, 0], [17, 17, 17], [51, 102, 153], [204, 204, 204]];
+    let src: Vec<[u8; 4]> = (0..w * h)
+        .map(|i| {
+            let c = exacts[((i / w) as usize) % exacts.len()];
+            [c[0], c[1], c[2], 255]
+        })
+        .collect();
+    for dither in ["pattern", "noise"] {
+        let mut s8 = doc_from_rgba8(w, h, &src);
+        s8.execute("image.mode.indexedColor", json!({"palette": "systemMac", "forced": "none", "dither": dither, "amount": 100})).unwrap();
+        assert_eq!(read_rgba8(&s8), src, "{dither}: 8-bit table colours stay");
+
+        let mut s16 = doc_from_rgba8(w, h, &src);
+        s16.execute("image.mode.bits16", json!({})).unwrap();
+        s16.execute("image.mode.indexedColor", json!({"palette": "systemMac", "forced": "none", "dither": dither, "amount": 100, "preserveExactColors": true}))
+            .unwrap();
+        assert_ne!(read_rgba8(&s16), src, "{dither}: 16-bit table colours are dithered as before");
+    }
+}
+
+#[test]
 fn indexed_transparent_entry_is_not_treated_as_a_table_color() {
     // Matte `#123456` is NOT in the Uniform-8 cube; it only appears in the appended transparent
-    // entry. An opaque `#123456` pixel must still be quantised to the opaque cube, never kept as
-    // `#123456` or mapped to the transparent entry.
+    // entry, which joins the table after quantising. An opaque `#123456` pixel must still be
+    // quantised to the opaque cube, never kept as `#123456` or mapped to the transparent entry.
     let (w, h) = (8u32, 4u32);
     let matte_rgb = [0x12u8, 0x34, 0x56];
     let mut src = vec![[matte_rgb[0], matte_rgb[1], matte_rgb[2], 255]; (w * h) as usize];
