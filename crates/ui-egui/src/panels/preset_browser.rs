@@ -2489,8 +2489,6 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
         "gradients" => Act::Run("gradient.presets.apply".into(), gradient_ref(json!({"at": canvas_pixel(app, at?)?}), key)),
         // Shift or Ctrl/Cmd changes the Shapes selection only: a click, and the second click of a double click or Enter,
         // pick and place nothing.
-        // Shift or Ctrl/Cmd changes the Shapes selection only: a click, and the second click of a double click or Enter,
-        // pick and place nothing.
         "shapes" if multi_mod => return None,
         "shapes" if select => Act::CustomShapeTool,
         "shapes" => {
