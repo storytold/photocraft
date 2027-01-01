@@ -29,24 +29,178 @@ pub(super) fn place_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(d.with("Lnkd", D::Boolean(id == "file.placeLinked")).with("Antl", D::Boolean(true)))
 }
 
-/// `open`: File › Open of a recorded path. Photoshop CS6 gives the descriptor the event's class
-/// (`Opn `) and a localised name (#17196); neither carries a setting.
+const RSL: [u8; 4] = *b"#Rsl";
+
+const SVG_OPEN_MODES: &[(&str, &str)] =
+    &[("RGBC", "rgb"), ("Grys", "grayscale"), ("CMYC", "cmyk"), ("LbCl", "lab"), ("RGBM", "rgb"), ("Grsc", "grayscale"), ("CMYM", "cmyk"), ("LbCM", "lab")];
+
+/// `open`: File › Open of a recorded path, optionally with `As: svgFormat` settings (#31733).
+/// Photoshop CS6 gives the descriptor the event's class (`Opn `) and a localised name (#17196);
+/// neither carries a setting.
 pub(super) fn open_from(d: &Descriptor) -> Mapped {
-    if d.items.len() != 1 || !(d.class_id.is("null") || d.class_id.is("Opn ")) {
-        return Mapped::Unsupported { harmless: false };
+    let unsupported = Mapped::Unsupported { harmless: false };
+    if !(d.class_id.is("null") || d.class_id.is("Opn ")) {
+        return unsupported;
     }
-    match d.get("null").and_then(path_text) {
-        Some(path) => step("file.openAs", json!({"path": path})),
-        None => Mapped::Unsupported { harmless: false },
+    let Some(path) = d.get("null").and_then(path_text) else {
+        return unsupported;
+    };
+    if d.items.len() == 1 {
+        return step("file.openAs", json!({"path": path}));
     }
+    if d.items.len() != 2 {
+        return unsupported;
+    }
+    let Some(fmt) = get_obj(d, "As  ").filter(|o| trimmed(&o.class_id) == "svgFormat") else {
+        return unsupported;
+    };
+    let mut p = Map::new();
+    p.insert("path".into(), json!(path));
+    p.insert("as".into(), json!("svg"));
+    let mut dim_unit: Option<[u8; 4]> = None;
+    let mut has_size_or_resolution = false;
+    for (key, value) in &fmt.items {
+        let k = key.as_bytes();
+        match k {
+            b"Wdth" | b"Hght" => {
+                let param = if k == b"Wdth" { "width" } else { "height" };
+                if p.contains_key(param) {
+                    return unsupported;
+                }
+                let D::UnitFloat { unit, value } = value else { return unsupported };
+                if !(*unit == PX || *unit == PT || *unit == PCT) || !value.is_finite() || *value <= 0.0 {
+                    return unsupported;
+                }
+                if dim_unit.is_some_and(|prev| prev != *unit) {
+                    return unsupported;
+                }
+                dim_unit = Some(*unit);
+                has_size_or_resolution = true;
+                p.insert(param.into(), json!(value));
+            }
+            b"Rslt" => {
+                if p.contains_key("resolution") {
+                    return unsupported;
+                }
+                let D::UnitFloat { unit, value } = value else { return unsupported };
+                if *unit != RSL || !value.is_finite() || *value <= 0.0 {
+                    return unsupported;
+                }
+                has_size_or_resolution = true;
+                p.insert("resolution".into(), json!(value));
+            }
+            b"Md  " => {
+                if p.contains_key("mode") {
+                    return unsupported;
+                }
+                let code = match value {
+                    D::Enumerated { type_id, value } if type_id.is("ClrS") || type_id.is("Md  ") => trimmed(value),
+                    D::Class(c) => trimmed(&c.class_id),
+                    _ => return unsupported,
+                };
+                let Some(mode) = lookup(SVG_OPEN_MODES, &code) else { return unsupported };
+                p.insert("mode".into(), json!(mode));
+            }
+            b"AntA" => {
+                if p.contains_key("antiAlias") {
+                    return unsupported;
+                }
+                let D::Boolean(b) = value else { return unsupported };
+                p.insert("antiAlias".into(), json!(b));
+            }
+            b"CnsP" => {
+                if p.contains_key("constrainProportions") {
+                    return unsupported;
+                }
+                let D::Boolean(b) = value else { return unsupported };
+                p.insert("constrainProportions".into(), json!(b));
+            }
+            _ => return unsupported,
+        }
+    }
+    if (p.contains_key("mode") || p.contains_key("antiAlias")) && !has_size_or_resolution {
+        return unsupported;
+    }
+    match dim_unit {
+        Some(PT) => {
+            p.insert("units".into(), json!("pt"));
+        }
+        Some(PCT) => {
+            p.insert("units".into(), json!("percent"));
+        }
+        _ => {}
+    }
+    step("file.openAs", Value::Object(p))
 }
 
-/// Export the represented Open path; refuse settings without a supported wire mapping.
+/// Export the represented Open path and optional `svgFormat` settings; refuse settings without a
+/// supported wire mapping.
 pub(super) fn open_to(_: &str, p: &Value) -> Option<Descriptor> {
-    if p.as_object()?.len() != 1 {
+    let obj = p.as_object()?;
+    let path = jstr(p, "path").filter(|path| !path.is_empty())?;
+    if obj.len() == 1 {
+        return Some(desc("null").with("null", path_value(path)));
+    }
+    const SVG_KEYS: &[&str] = &["path", "as", "width", "height", "units", "resolution", "mode", "antiAlias", "constrainProportions"];
+    if obj.keys().any(|k| !SVG_KEYS.contains(&k.as_str())) {
         return None;
     }
-    Some(desc("null").with("null", path_value(jstr(p, "path").filter(|path| !path.is_empty())?)))
+    // ATN `As: svgFormat` forces the SVG importer on reload (`open_from` inserts `"as": "svg"`),
+    // so only steps with an explicit SVG/SVGZ selector can export it faithfully; steps relying
+    // on automatic format detection must not be rewritten into a forced SVG import.
+    let has_as_svg = p.get("as").and_then(Value::as_str).is_some_and(|ext| {
+        let ext = ext.trim_start_matches('.');
+        ext.eq_ignore_ascii_case("svg") || ext.eq_ignore_ascii_case("svgz")
+    });
+    if !has_as_svg {
+        return None;
+    }
+    let units_given = p.get("units").filter(|v| !v.is_null());
+    let unit = match units_given {
+        None => PX,
+        Some(v) => match v.as_str()? {
+            "px" => PX,
+            "pt" => PT,
+            "percent" => PCT,
+            _ => return None,
+        },
+    };
+    let mut svg = desc("svgFormat");
+    let mut has_dim = false;
+    for (param, key) in [("width", "Wdth"), ("height", "Hght")] {
+        if let Some(v) = p.get(param).filter(|v| !v.is_null()) {
+            let n = v.as_f64().filter(|n| n.is_finite() && *n > 0.0)?;
+            svg = svg.with(key, D::UnitFloat { unit, value: n });
+            has_dim = true;
+        }
+    }
+    if units_given.is_some() && !has_dim {
+        return None;
+    }
+    let mut has_resolution = false;
+    if let Some(v) = p.get("resolution").filter(|v| !v.is_null()) {
+        let r = v.as_f64().filter(|n| n.is_finite() && *n > 0.0)?;
+        svg = svg.with("Rslt", D::UnitFloat { unit: RSL, value: r });
+        has_resolution = true;
+    }
+    // `open_from` reads a descriptor with a mode or anti-alias setting but no size or resolution as a kept
+    // Photoshop step, so one written for it would not play after a reload.
+    let has_mode_or_anti_alias = ["mode", "antiAlias"].iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null()));
+    if has_mode_or_anti_alias && !has_dim && !has_resolution {
+        return None;
+    }
+    if let Some(v) = p.get("mode").filter(|v| !v.is_null()) {
+        let m = v.as_str()?.to_ascii_lowercase();
+        let code = lookup_back(SVG_OPEN_MODES, &m)?;
+        svg = svg.with("Md  ", enm("ClrS", code));
+    }
+    if let Some(v) = p.get("antiAlias").filter(|v| !v.is_null()) {
+        svg = svg.with("AntA", D::Boolean(v.as_bool()?));
+    }
+    if let Some(v) = p.get("constrainProportions").filter(|v| !v.is_null()) {
+        svg = svg.with("CnsP", D::Boolean(v.as_bool()?));
+    }
+    Some(desc("null").with("null", path_value(path)).with("As  ", D::Descriptor(svg)))
 }
 
 fn path_extension(path: &str) -> Option<String> {

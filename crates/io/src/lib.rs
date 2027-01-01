@@ -774,6 +774,8 @@ pub struct ImportOptions {
     /// physical unit, which otherwise opens at 72 pixels to the inch. A smart object measures its SVG source so,
     /// and placing one keeps that size.
     pub svg_unit_pixels: bool,
+    /// Explicit SVG open settings (target width, height, resolution, mode, anti-aliasing and aspect constraint).
+    pub svg_open: Option<svg::SvgOpenOptions>,
 }
 
 impl Default for ImportOptions {
@@ -793,6 +795,7 @@ impl Default for ImportOptions {
             svg_scale: 1.0,
             ignore_rotation: false,
             svg_unit_pixels: false,
+            svg_open: None,
         }
     }
 }
@@ -1284,10 +1287,10 @@ fn import_stages(
         let ext = ext.trim_start_matches('.').to_ascii_lowercase();
         // An `.ai` saved without PDF compatibility is PostScript: it takes the EPS importer.
         if ext == "eps" || (ext == "ai" && !bytes.starts_with(b"%PDF-")) {
-            return eps_import::import(name, bytes, opts, ctl);
+            return ignoring_svg_open(name, opts, |opts| eps_import::import(name, bytes, opts, ctl));
         }
         if matches!(ext.as_str(), "pdf" | "ai") {
-            return pdf_import::import(name, bytes, opts, ctl);
+            return ignoring_svg_open(name, opts, |opts| pdf_import::import(name, bytes, opts, ctl));
         }
         route_forced(&ext)
     } else {
@@ -1301,13 +1304,50 @@ fn import_stages(
         // raster signature wins over a misleading `.pdf` suffix. [`imports_as_pdf`] makes the same
         // choice; keep the two in step.
         match photocraft_formats::detect(name, bytes) {
-            Some(photocraft_formats::Format::Illustrator) if bytes.starts_with(b"%PDF-") => return pdf_import::import(name, bytes, opts, ctl),
-            Some(photocraft_formats::Format::Pdf) => return pdf_import::import(name, bytes, opts, ctl),
-            Some(photocraft_formats::Format::Eps | photocraft_formats::Format::Illustrator) => return eps_import::import(name, bytes, opts, ctl),
+            Some(photocraft_formats::Format::Illustrator) if bytes.starts_with(b"%PDF-") => {
+                return ignoring_svg_open(name, opts, |opts| pdf_import::import(name, bytes, opts, ctl));
+            }
+            Some(photocraft_formats::Format::Pdf) => return ignoring_svg_open(name, opts, |opts| pdf_import::import(name, bytes, opts, ctl)),
+            Some(photocraft_formats::Format::Eps | photocraft_formats::Format::Illustrator) => {
+                return ignoring_svg_open(name, opts, |opts| eps_import::import(name, bytes, opts, ctl));
+            }
             _ => {}
         }
         route(name, bytes)
     };
+    if opts.svg_open.is_some() && !matches!(selected, Route::Svg) {
+        return ignoring_svg_open(name, opts, |opts| import_selected(name, bytes, selected, ctl, opts, damaged));
+    }
+    import_selected(name, bytes, selected, ctl, opts, damaged)
+}
+
+/// The warning for SVG open settings given with a file that is not an SVG: they change nothing.
+pub fn svg_open_ignored_warning(name: &str) -> String {
+    let file = name.rsplit(['/', '\\']).next().filter(|file| !file.is_empty()).unwrap_or(name);
+    format!("SVG open settings were ignored: {file} is not an SVG file")
+}
+
+/// Imports with `opts` as they are, or without their SVG open settings (the file is not an SVG) and with [`svg_open_ignored_warning`]
+/// when `opts` carries them.
+fn ignoring_svg_open(name: &str, opts: &ImportOptions, import: impl FnOnce(&ImportOptions) -> Result<ImportResult, IoError>) -> Result<ImportResult, IoError> {
+    if opts.svg_open.is_none() {
+        return import(opts);
+    }
+    let plain = ImportOptions { svg_open: None, ..opts.clone() };
+    let mut imported = import(&plain)?;
+    imported.warnings.push(svg_open_ignored_warning(name));
+    Ok(imported)
+}
+
+/// The importer of a route [`import_stages`] has chosen.
+fn import_selected(
+    name: &str,
+    bytes: &[u8],
+    selected: Route,
+    ctl: &photocraft_raster::Interrupt,
+    opts: &ImportOptions,
+    damaged: &mut bool,
+) -> Result<ImportResult, IoError> {
     match selected {
         Route::Pcraft => {
             let mut document = photocraft_format::load_from_bytes(bytes)?;
