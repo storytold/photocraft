@@ -22,7 +22,7 @@ use photocraft_doc::vector::{FillRule, Knot, LineCap, LineJoin, Path, PathOp, Sh
 use photocraft_doc::{Document, Fill, Group, Layer, LayerContent, MAX_GROUP_DEPTH};
 use photocraft_geom::{Point, Rect, Size};
 use photocraft_raster::Surface;
-use photocraft_vector::Paint;
+use photocraft_vector::{CompiledShape, Paint};
 
 use crate::{ImportOptions, ImportResult, IoError};
 
@@ -1538,17 +1538,29 @@ fn tile_row_bytes(width: u32) -> u64 {
     u64::from(width) * photocraft_geom::TILE_SIZE as u64 * SHAPE_WORK_BYTES
 }
 
+/// The part of `canvas` that `shape` draws on, with the whole reach of its stroke's joins.
+fn drawn_area(shape: &CompiledShape, canvas: Rect) -> Rect {
+    shape.bounds().map_or(Rect::EMPTY, |bounds| bounds.intersect(&canvas))
+}
+
+/// The pixels of the whole tiles over `area`.
+fn whole_tile_pixels(area: Rect) -> u64 {
+    area.tile_count() * (photocraft_geom::TILE_SIZE as u64).pow(2)
+}
+
 /// What `shape` draws on `canvas`, rendered in strips of whole tiles so that the working memory stays within `strip_bytes`.
-fn shape_pixels(shape: &ShapeLayer, fmt: PixelFormat, canvas: Rect, strip_bytes: u64) -> Surface {
-    let compiled = photocraft_vector::CompiledShape::new(shape, photocraft_vector::DEFAULT_TOLERANCE, canvas);
+fn shape_pixels(shape: &CompiledShape, fmt: PixelFormat, canvas: Rect, strip_bytes: u64) -> Surface {
     let mut out = Surface::new(fmt);
-    let Some(area) = compiled.bounds().map(|b| b.intersect(&canvas)).filter(|a| !a.is_empty()) else { return out };
+    let area = drawn_area(shape, canvas);
+    if area.is_empty() {
+        return out;
+    }
     let tile = photocraft_geom::TILE_SIZE;
     let rows = i32::try_from(strip_bytes / tile_row_bytes(area.width())).unwrap_or(i32::MAX).clamp(1, area.y1 / tile + 1);
     let mut top = area.y0.div_euclid(tile) * tile;
     while top < area.y1 {
         let bottom = top + rows * tile;
-        let strip = compiled.render(fmt, Rect::new(area.x0, top.max(area.y0), area.x1, bottom.min(area.y1)));
+        let strip = shape.render(fmt, Rect::new(area.x0, top.max(area.y0), area.x1, bottom.min(area.y1)));
         out.put_tiles(strip.tiles().map(|(at, tile)| (*at, tile.clone())));
         top = bottom;
     }
@@ -2007,10 +2019,10 @@ impl Conv {
         // The pixels are charged like any other retained raster and left out once the budget is spent: compact
         // geometry can cover the whole canvas in every one of thousands of shapes. The import then opens the drawing
         // smaller or as one pixel layer.
-        let pixels = self.cache_pixels(data.bounds(), sh.stroke.as_ref().map_or(0.0, |s| s.width));
-        if self.can_retain_shape(pixels) {
-            let cache = shape_pixels(&sh, self.fmt, self.canvas, strip_bytes(self.canvas.width()));
-            // The preflight above assumed every tile of the box; the cache keeps the ones it drew.
+        let boxed = self.cache_pixels(data.bounds(), sh.stroke.as_ref().map_or(0.0, |s| s.width));
+        if let Some(compiled) = self.compile_retained(&sh, boxed) {
+            let cache = shape_pixels(&compiled, self.fmt, self.canvas, strip_bytes(self.canvas.width()));
+            // The preflight assumed every tile of the box; the cache keeps the ones it drew.
             let bytes = photocraft_raster::stored_tiles_bytes(cache.tile_count() as u64, &self.fmt);
             sh.cache = Some(cache);
             self.pixel_budget = self.pixel_budget.saturating_sub(bytes);
@@ -2019,6 +2031,24 @@ impl Conv {
         }
         let name = name.unwrap_or_else(|| self.name(p.id(), 0));
         Some(Layer::new(name, LayerContent::Shape(sh)))
+    }
+
+    /// `shape` ready to be drawn, or `None` where its pixels don't fit. `boxed` are those of the box around its path; a long
+    /// miter join reaches past that box, so a shape that draws more is checked again with what it draws.
+    fn compile_retained(&mut self, shape: &ShapeLayer, boxed: u64) -> Option<CompiledShape> {
+        let scanned = self.scanned_shape_pixels;
+        if !self.can_retain_shape(boxed) {
+            return None;
+        }
+        let compiled = CompiledShape::new(shape, photocraft_vector::DEFAULT_TOLERANCE, self.canvas);
+        let drawn = whole_tile_pixels(drawn_area(&compiled, self.canvas));
+        if drawn > boxed {
+            self.scanned_shape_pixels = scanned;
+            if !self.can_retain_shape(drawn) {
+                return None;
+            }
+        }
+        Some(compiled)
     }
 
     /// The whole-tile pixels a shape's optional cache would keep: its path `bounds` widened by the
@@ -2031,7 +2061,7 @@ impl Conv {
             (b.bottom() + reach).ceil() as i32,
         )
         .intersect(&self.canvas);
-        area.tile_count() * (photocraft_geom::TILE_SIZE as u64).pow(2)
+        whole_tile_pixels(area)
     }
 
     /// Whether the shape model can show the linear gradients of `p`, whose outline on the canvas

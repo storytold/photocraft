@@ -217,10 +217,50 @@ fn many_large_shapes_stay_within_the_budget() {
     let rects = r##"<rect width="100" height="60" fill="rgb(30,30,200)"/>"##.repeat(300);
     let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="16000" height="9600" viewBox="0 0 100 60">{rects}</svg>"##);
     let opened = open(&svg, 64 << 20);
-    let kept: u64 =
-        opened.document.layers.iter().filter_map(Layer::surface).map(|s| photocraft_raster::stored_tiles_bytes(s.tile_count() as u64, &s.format())).sum();
+    let kept = kept_bytes(&opened);
     assert!(kept <= 64 << 20, "{kept} bytes at {:?}", opened.document.size);
     assert_eq!(colour_at(&opened, 50.0, 30.0), BLUE, "{:?}", opened.warnings);
+}
+
+/// The bytes of the tiles the layers keep.
+fn kept_bytes(opened: &ImportResult) -> u64 {
+    let stored = |s: &Surface| photocraft_raster::stored_tiles_bytes(s.tile_count() as u64, &s.format());
+    opened.document.layers.iter().filter_map(Layer::surface).map(stored).sum()
+}
+
+/// A miter join between two nearly parallel lines ends far outside the box of its path. Its pixels are counted before they
+/// are drawn; the same path with bevel joins stays small (#31735).
+#[test]
+fn long_miter_joins_stay_within_the_budget() {
+    let d: Vec<String> = (0..360)
+        .map(|angle| {
+            let (sin, cos) = f64::from(angle).to_radians().sin_cos();
+            let at = |x: f64, y: f64| format!("{:.4} {:.4}", 2_000.0 + x * cos - y * sin, 2_000.0 + x * sin + y * cos);
+            format!("M{} L{} L{}", at(250.0, -1.0), at(0.0, 0.0), at(250.0, 1.0))
+        })
+        .collect();
+    let d = d.join(" ");
+    let svg = |join: &str| {
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="4000"><path d="{d}" fill="none" stroke="rgb(200,30,30)"
+              stroke-width="16" stroke-miterlimit="500" stroke-linejoin="{join}"/></svg>"##
+        )
+    };
+    let budget = 20 << 20;
+    let bevel = open(&svg("bevel"), budget);
+    assert_eq!((shapes(&bevel), bevel.document.size), (1, Size::new(4_000, 4_000)));
+    assert!(kept_bytes(&bevel) <= 4 << 20);
+    let fixed_size = Policy { resizable: false, ..Policy::WARN };
+    let miter = svg("miter");
+    let placed = import_parsed_with_limits("large.svg", parse(miter.as_bytes()).unwrap(), MAX_GROUP_DEPTH, None, false, budget, fixed_size).unwrap();
+    for opened in [open(&miter, budget), placed] {
+        assert!(kept_bytes(&opened) <= budget, "{} bytes: {:?}", kept_bytes(&opened), opened.warnings);
+        assert!(!opened.warnings.is_empty());
+    }
+    // With room for it, the join is drawn to its tip.
+    let whole = open(&miter, MAX_PIXEL_BYTES);
+    assert_eq!(shapes(&whole), 1);
+    assert!(kept_bytes(&whole) > budget, "{} bytes", kept_bytes(&whole));
 }
 
 /// A shape drawn a strip at a time is the shape drawn at once, across tile rows, with a stroke and a gradient that
@@ -235,7 +275,8 @@ fn strips_draw_the_same_pixels() {
     let [Layer { content: LayerContent::Shape(shape), .. }] = opened.document.layers.as_slice() else { panic!("one shape") };
     let whole = photocraft_vector::render_shape(shape, document.pixel_format(), document.bounds());
     // One row of tiles at a time.
-    let drawn = shape_pixels(shape, document.pixel_format(), document.bounds(), 1);
+    let compiled = CompiledShape::new(shape, photocraft_vector::DEFAULT_TOLERANCE, document.bounds());
+    let drawn = shape_pixels(&compiled, document.pixel_format(), document.bounds(), 1);
     assert_eq!(drawn.tile_count(), whole.tile_count());
     assert_eq!(drawn.read_region(document.bounds()), whole.read_region(document.bounds()));
 }
