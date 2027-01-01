@@ -260,6 +260,14 @@ fn is_32(s: &Session) -> std::result::Result<(), String> {
 /// proof setup new documents start with (#32410). Plates use the working CMYK.
 pub fn set_kind(s: &mut Session, kind: ProofKind) -> Result<Value> {
     let plates = matches!(kind, ProofKind::Plate(_) | ProofKind::CmyPlate);
+    // As `view.proofSetup` does: an automation gate only holds directory capabilities, which do not
+    // cover a working CMYK stored as a profile file.
+    if plates && s.authorize.is_some() && s.color().working_reads_file(Some("working-cmyk"), photocraft_color::ColorMode::Cmyk) {
+        return Err(EngineError::Other(format!(
+            "the working space in Color Settings is a profile file, which automation can't read; plate proofs need a built-in CMYK working space (for example `{}`)",
+            Builtin::CoatedCmyk.id()
+        )));
+    }
     if let Some(st) = s.active() {
         let (id, doc) = (st.doc.id, st.doc.clone());
         let working = if plates { Some(s.color().resolve("working-cmyk", Some(&doc), Some(photocraft_color::ColorMode::Cmyk))?) } else { None };
@@ -318,7 +326,7 @@ macro_rules! kind_spec {
             label: $label,
             menu: &["View", "Proof Setup"],
             shortcut: None,
-            params: "{} (sets the proof and turns Proof Colors on)",
+            params: "{} (sets the proof and turns Proof Colors on; with no document open, sets the proof new documents start with)",
             enabled: always,
             run: |s, _| run_kind(s, $id),
             journal: false,

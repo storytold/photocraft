@@ -45,3 +45,35 @@ fn proof_setup_runs_under_automation_but_never_reads_a_profile_file() {
         assert_eq!(setup_name(&session), "working-cmyk");
     }
 }
+
+#[test]
+fn plate_proofs_never_read_a_working_cmyk_profile_file_under_automation() {
+    let outside = tempfile::Builder::new().prefix("photocraft-proof-plate-").tempdir().unwrap();
+    let path = outside.path().join("cmyk.icc");
+    std::fs::write(&path, craft_cms::Builtin::CoatedCmyk.profile().to_bytes().as_slice()).unwrap();
+    let path = path.to_string_lossy().into_owned();
+
+    for gate in [authorize_engine_step, authorize_desktop_engine_step] {
+        for with_document in [false, true] {
+            let mut session = photocraft_engine::Session::new();
+            if with_document {
+                session.execute("file.new", serde_json::json!({"width": 16, "height": 16, "profile": "srgb"})).unwrap();
+            }
+            session.authorize = Some(gate);
+            // A built-in working CMYK reads no file.
+            session.execute("view.proofSetup.workingCyanPlate", serde_json::json!({})).unwrap();
+
+            session.color_mut().settings.working_cmyk = path.clone();
+            for id in ["view.proofSetup.workingCyanPlate", "view.proofSetup.workingBlackPlate", "view.proofSetup.workingCmyPlate"] {
+                let error = session.execute(id, serde_json::json!({})).unwrap_err().to_string();
+                assert!(error.contains("profile file"), "{id}: {error}");
+            }
+            // Kinds that need no working CMYK still run.
+            session.execute("view.proofSetup.legacyMacintoshRgb", serde_json::json!({})).unwrap();
+
+            // Without automation the working space file is still used.
+            session.authorize = None;
+            session.execute("view.proofSetup.workingCyanPlate", serde_json::json!({})).unwrap();
+        }
+    }
+}
