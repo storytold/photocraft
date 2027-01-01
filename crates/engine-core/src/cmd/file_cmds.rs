@@ -47,11 +47,11 @@ pub use batch_run::{list_images_tree_filtered, validate_flat_outputs};
 pub(crate) use export::bare_format;
 pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
 use export::{color_lookup_tables, layers_to_files, push_unique};
-use info::file_info;
 pub use info::{
     CAMERA_FIELDS, camera_data, checked_file_info_preview, copyright_marked, file_history, file_info_preview, normalize_media_date, read_file_info,
     starting_xmp, with_history, write_file_info,
 };
+use info::{file_info, history_text};
 
 /// Whether a document created now starts with Content Credentials on: Preferences › History & Content Credentials ›
 /// Document Settings is "Enable for new and saved documents" (#16838).
@@ -228,17 +228,25 @@ impl crate::DocState {
             Arc::make_mut(restored).file_encoding.source_images = source_images;
         }
         // The History Log writes the XMP History text outside history too (#25931): a step back
-        // keeps the lines logged since, and a selection step undone leaves a clean document clean.
-        if let Some(xmp) = logged_history_carried(self.doc.metadata.xmp.as_deref(), restored.metadata.xmp.as_deref()) {
+        // keeps the lines this session logged, and a selection step undone leaves a clean
+        // document clean. A restored document's own History is its own: nothing is carried
+        // when the log wrote nothing.
+        if let Some(xmp) = logged_history_carried(&self.logged_history, restored.metadata.xmp.as_deref()) {
             Arc::make_mut(restored).metadata.xmp = Some(xmp.into());
         }
+    }
+
+    /// The lines the History Log wrote into this document's XMP History in this session, as it
+    /// wrote them (#25931). What was in the file when it was opened is not part of it.
+    pub fn logged_history(&self) -> &str {
+        &self.logged_history
     }
 
     /// Appends `lines` (each ending in LF) to the History text in the document's XMP, for the
     /// History Log (#25931). Not an edit: no History state, and the saved state is unchanged. A
     /// snapshot that showed the document still does, so the next save adds no second snapshot of
     /// an unchanged document. `false` when the stored packet cannot take the text
-    /// ([`with_history`]); it is left as it is.
+    /// ([`with_history`]); it is left as it is, and the lines are not kept as logged.
     pub fn append_logged_history(&mut self, lines: &str) -> bool {
         if lines.is_empty() {
             return true;
@@ -246,6 +254,7 @@ impl crate::DocState {
         let Some(xmp) = self.logged_history_with(lines) else { return false };
         let before = Arc::as_ptr(&self.doc);
         Arc::make_mut(self.doc_mut()).metadata.xmp = Some(xmp.into());
+        self.logged_history.push_str(&history_text(lines));
         if Arc::as_ptr(&self.doc) != before && self.snapshots().iter().any(|snap| Arc::as_ptr(&snap.doc) == before) {
             let doc = self.doc.clone();
             for snap in self.snapshots_mut().iter_mut().filter(|snap| Arc::as_ptr(&snap.doc) == before) {
@@ -267,18 +276,32 @@ impl crate::DocState {
     }
 }
 
-/// The packet `restored`, of a document brought back from history or a snapshot, with the History
-/// text of the `live` packet the History Log wrote since (#25931). `None` when it already reads
-/// the same, nothing is logged, or the packet cannot take the text.
-pub(crate) fn logged_history_carried(live: Option<&str>, restored: Option<&str>) -> Option<String> {
-    if live == restored {
+/// The packet `restored`, of a document brought back from history, a snapshot or a typing step,
+/// with the History text the History Log wrote in this session (`logged`, see
+/// [`crate::DocState::logged_history`]): the restored text keeps what it held before those lines
+/// and takes all of them, whichever of them it already ends with (#25931). `None` when nothing is
+/// logged, it already reads so, or the packet cannot take the text.
+pub(crate) fn logged_history_carried(logged: &str, restored: Option<&str>) -> Option<String> {
+    if logged.is_empty() {
         return None;
     }
-    let logged = file_history(live);
-    if logged.is_empty() || logged == file_history(restored) {
+    let theirs = file_history(restored);
+    // The longest start of the logged lines (whole lines) that the restored text ends with was
+    // logged before the state was taken; what comes before it is the restored file's own.
+    let mut cuts: Vec<usize> = logged.match_indices('\n').map(|(at, _)| at + 1).collect();
+    if !logged.ends_with('\n') {
+        cuts.push(logged.len());
+    }
+    let carried = cuts.iter().rev().chain([&0]).find(|&&cut| theirs.ends_with(&logged[..cut])).map_or(0, |&cut| cut);
+    let mut text = theirs[..theirs.len() - carried].to_string();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(logged);
+    if text == theirs {
         return None;
     }
-    with_history(restored, &logged)
+    with_history(restored, &text)
 }
 
 pub fn str_param<'a>(p: &'a Value, key: &str, cmd: &str) -> Result<&'a str> {

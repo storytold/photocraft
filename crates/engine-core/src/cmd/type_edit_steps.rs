@@ -282,7 +282,7 @@ pub fn drop_discarded(s: &mut Session, key: &str, layer: LayerId, mark: usize) {
             photocraft_doc::LayerContent::Text(t) => Some(t.text.clone()),
             _ => None,
         });
-        if let (Some(text), Some(fields)) = (text, s.journal[at].1.as_object_mut()) {
+        if let (Some(text), Some(fields)) = (text, s.journal.get_mut(at).and_then(|entry| entry.1.as_object_mut())) {
             fields.insert("text".into(), Value::String(text));
         }
     }
@@ -377,6 +377,11 @@ fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
     if target.name != current.name {
         Arc::make_mut(&mut target).name.clone_from(&current.name);
     }
+    // The History Log's lines are kept outside history too (#25931): a step back keeps what was
+    // logged since, and Redo does not bring back a packet without it.
+    if let Some(xmp) = crate::file_cmds::logged_history_carried(st.logged_history(), target.metadata.xmp.as_deref()) {
+        Arc::make_mut(&mut target).metadata.xmp = Some(xmp.into());
+    }
     *st.doc_mut() = target;
     st.bump_revision(false);
     st.last_damage = damage;
@@ -392,7 +397,8 @@ fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
     // The first change's entry was taken out last: it goes back first, to where it was.
     for (at, entry) in redone.into_iter().rev() {
         let at = at.min(s.journal.len());
-        s.journal.insert(at, entry);
+        let doc = s.active().map(|st| st.doc.id);
+        s.journal.insert(at, entry, doc);
         shift_marks(s, at, true);
     }
     for edited in &crate::registry::hooks().pixels_edited {

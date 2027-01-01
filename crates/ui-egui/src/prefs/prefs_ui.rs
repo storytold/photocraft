@@ -26,14 +26,16 @@ pub struct Runtime {
     /// Files to open once Scratch Disk Preferences closes, a list per request (see `scratch_launch`).
     pub(crate) held_launch_files: Vec<Vec<String>>,
     log_len: usize,
-    /// The journal entries the History Log has written to the documents' metadata (#25931).
-    log_meta_len: usize,
     /// The open documents as the History Log last saw them, each with its opening, for its opened
     /// lines (#25931).
     log_docs: Vec<(photocraft_doc::DocId, Option<photocraft_engine::DocInstance>)>,
-    /// Saves written with their History Log saved line that have not finished: the document, the
-    /// path and the line (#25931).
-    log_saving: Vec<(photocraft_doc::DocId, String, String)>,
+    /// Saves started whose saved line has not been written to the open document yet: the document,
+    /// the path and what the save encoded for it, `None` for a save prepared without a line
+    /// (#25931).
+    log_saving: Vec<(photocraft_doc::DocId, String, Option<String>)>,
+    /// Lines for a document the History Log may not change yet (a background job's result or a
+    /// suspended action waits on its allocation): written when it may (#25931).
+    log_pending: Vec<(photocraft_doc::DocId, String)>,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
     #[cfg(target_arch = "wasm32")]
@@ -106,9 +108,9 @@ pub(crate) use dialogs::{check_values, feed, large_tabs, overlay_preview, overla
 pub(crate) use dialogs::{preference_pages, set_draft};
 pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
 #[cfg(test)]
-pub(crate) use save::SAVE_FAILED_TITLE;
+pub(crate) use save::{SAVE_FAILED_TITLE, history_log};
 pub use save::{autosave_now, tick};
-pub(crate) use save::{history_log_for_save, history_log_save_starts, history_log_saved};
+pub(crate) use save::{history_log_for_save, history_log_save_ended, history_log_save_prepared, history_log_save_starts, history_log_saved};
 pub(crate) use save::{save_preferences, write_preferences};
 pub(crate) use scratch_launch::{command_of as scratch_launch_command, take as take_scratch_launch, waiting as scratch_launch_waiting};
 pub use shortcuts::{open as open_shortcuts, recording, shortcuts_open, show as show_shortcuts};

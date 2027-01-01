@@ -407,3 +407,32 @@ fn a_paced_playback_goes_on_after_the_remove_strokes_are_applied() {
         assert!(added.iter().enumerate().all(|(i, label)| i == 1 || label.starts_with("Action:") == single), "{case}: {added:?}");
     }
 }
+
+/// The History Log writes to the XMP of a document, which gives it another allocation: not while a paced playback waits
+/// on it. The step after a view step still runs, and the log goes on once the playback is through (#25931).
+#[test]
+fn a_paced_playback_goes_on_when_the_history_log_runs_between_a_view_step_and_the_next() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 8, "height": 6})).unwrap();
+    crate::prefs_ui::history_log(&mut app);
+    app.session.edit_prefs(|p| {
+        p.history_log.enabled = true;
+        p.history_log.destination = photocraft_engine::prefs::LogDestination::Metadata;
+        p.history_log.detail = photocraft_engine::prefs::LogDetail::Concise;
+    });
+    app.run("actions.setPlayback", json!({"performance": "step", "seconds": 1, "singleState": true})).unwrap();
+    let steps = vec![ActionStep::new("view.zoomIn", json!({})), ActionStep::new("layer.new.layer", json!({"name": "A"}))];
+    app.session.actions_mut().list.push(Action::new("ViewThenLayer", steps)).unwrap();
+    let ctx = app.ctx().clone();
+    app.run("actions.play", json!({"action": "ViewThenLayer"})).unwrap();
+    assert!(playback::pending(&app), "the playback waits after the view step");
+    crate::prefs_ui::history_log(&mut app);
+    let written = |app: &PhotocraftApp| photocraft_engine::file_cmds::file_history(app.session.active().unwrap().doc.metadata.xmp.as_deref());
+    assert_eq!(written(&app), "", "the log leaves the document alone while the playback waits");
+    next_step(&mut app, &ctx);
+    assert_eq!(names(&app), ["A"], "the step after the view step ran: {}", app.ui.status);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_idle(&app);
+    crate::prefs_ui::history_log(&mut app);
+    assert!(written(&app).contains("Zoom In"), "{:?}", written(&app));
+}

@@ -203,11 +203,12 @@ fn select_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("the document is busy with a background job".into()));
     }
     let snap = s.active().and_then(|st| st.snapshots().get(i).cloned()).ok_or(EngineError::NoDocument)?;
+    let logged = s.active().map(|st| st.logged_history().to_string()).unwrap_or_default();
     s.edit(&snap.name, |doc, active| {
         // Keep the identity (colour state, views and caches are keyed by it) and the tab name.
         let (id, name) = (doc.id, doc.name.clone());
         // The History Log's text is kept outside history, as Undo keeps it (#25931).
-        let logged = crate::file_cmds::logged_history_carried(doc.metadata.xmp.as_deref(), snap.doc.metadata.xmp.as_deref());
+        let logged = crate::file_cmds::logged_history_carried(&logged, snap.doc.metadata.xmp.as_deref());
         *doc = (*snap.doc).clone();
         doc.id = id;
         doc.name = name;

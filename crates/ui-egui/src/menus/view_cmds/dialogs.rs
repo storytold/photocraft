@@ -2648,7 +2648,7 @@ pub(crate) fn keep_prompt_params_out_of_the_journal(app: &mut PhotocraftApp, fro
     };
     if resumed.is_some() {
         journal.remove(at);
-    } else if let Some(map) = journal[at].1.as_object_mut() {
+    } else if let Some(map) = journal.get_mut(at).and_then(|entry| entry.1.as_object_mut()) {
         map.remove("missingImage");
     }
 }
@@ -3095,7 +3095,7 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
         let mut step = json!({"path": path});
         app.record_copy_overwrite(doc.id, &path, &mut step);
         photocraft_engine::actions_cmds::note_automation_step(&mut app.session, "file.saveACopy", &step);
-        app.session.journal.push(("file.saveACopy".into(), step));
+        app.session.journal_step("file.saveACopy", step);
         Ok(r)
     })
 }

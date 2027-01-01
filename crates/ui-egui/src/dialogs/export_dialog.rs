@@ -1691,7 +1691,7 @@ fn record_step(app: &mut PhotocraftApp, f: &Map<String, Value>, path: &str, artb
     }
     let step = Value::Object(step);
     photocraft_engine::actions_cmds::note_automation_step(&mut app.session, COMMAND, &step);
-    app.session.journal.push((COMMAND.into(), step));
+    app.session.journal_step(COMMAND, step);
 }
 
 /// Asks where to save, then [`export_to`]s: Quick Export as PNG's way of exporting without the dialog.

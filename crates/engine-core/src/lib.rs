@@ -34,6 +34,7 @@ pub mod hooks;
 pub mod inspect;
 pub mod installed_profiles;
 pub mod jobs;
+pub mod journal;
 pub mod keymap_defs;
 pub mod layer_place;
 pub mod layer_style;
@@ -283,7 +284,7 @@ pub struct Session {
     /// keeps loaded tile resources out of JSON command parameters.
     pub(crate) staged_tool_preset_brush_base: Option<(String, photocraft_paint::BrushSettings)>,
     /// Log of executed commands (for action recording and debugging).
-    pub journal: Vec<(String, Value)>,
+    pub journal: journal::Journal,
     /// What each filter last ran with, by command id (#27720).
     pub(crate) last_runs: std::collections::HashMap<String, filters::LastRun>,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.

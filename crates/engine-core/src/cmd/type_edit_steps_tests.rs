@@ -406,3 +406,45 @@ fn joined_changes_are_one_step() {
     append(&mut s, id, "type-2", "!");
     assert_eq!(step(&mut s, "type-2", "join")["joined"], false, "the change before it is not in the recording");
 }
+
+fn history(s: &Session) -> String {
+    crate::file_cmds::file_history(s.active().unwrap().doc.metadata.xmp.as_deref())
+}
+
+/// The History Log's lines are kept outside history, also through a typing session's steps: a
+/// step back and a step forward leave what was logged, and the entry that replaces a taken one
+/// is still to be logged, though the journal is as long as before.
+#[test]
+fn typing_steps_keep_the_logged_lines_and_the_log_sees_the_next_edit() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi", "size": 20})).unwrap()["layer"].as_u64().unwrap();
+    // Another step in between: the keystrokes have entries of their own.
+    s.execute("select.all", json!({})).unwrap();
+    append(&mut s, id, "type-2", "a");
+    append(&mut s, id, "type-2", "b");
+    let written = s.journal.len();
+    for at in s.journal.unlogged() {
+        s.journal.mark_logged(at);
+    }
+    assert!(s.journal.unlogged().is_empty());
+    assert!(s.active_mut().unwrap().append_logged_history("Typed\n"));
+    assert_eq!(history(&s), "Typed\n");
+
+    assert_eq!(step(&mut s, "type-2", "back")["stepped"], true);
+    assert_eq!(text(&s, id), "Hia");
+    assert_eq!(history(&s), "Typed\n", "a step back does not drop the logged line");
+    assert_eq!(s.journal.len(), written - 1, "the step back took its entry out of the journal");
+    // Before any log pass: the edit's entry replaces the taken one, and the journal is as long as it was.
+    append(&mut s, id, "type-2", "c");
+    assert_eq!(text(&s, id), "Hiac");
+    assert_eq!(s.journal.len(), written);
+    assert_eq!(s.journal.unlogged().len(), 1, "the new entry is still to be logged");
+    assert_eq!(history(&s), "Typed\n");
+
+    // A step back and forward restore the documents of the steps, with the lines logged since.
+    assert_eq!(step(&mut s, "type-2", "back")["stepped"], true);
+    assert_eq!(step(&mut s, "type-2", "forward")["stepped"], true);
+    assert_eq!(text(&s, id), "Hiac");
+    assert_eq!(history(&s), "Typed\n");
+    assert_eq!(s.journal.unlogged().len(), 1, "the entry put back is to be logged, once");
+}

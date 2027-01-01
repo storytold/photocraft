@@ -78,7 +78,7 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
     if let Some(recording) = recording {
         app.session.journal.truncate(steps);
         if failed.is_none() {
-            app.session.journal.push((id.to_string(), json!({})));
+            app.session.journal_step(id, json!({}));
         }
         app.session.recording.target = Some(recording);
     }

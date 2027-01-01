@@ -130,7 +130,7 @@ fn detailed_history_keeps_integer_values_and_puts_multiline_text_on_one_line() {
     history_log(&mut app);
     let text = history(&app);
     assert_eq!(text.lines().count(), 2);
-    assert!(text.contains("Spring Photo Notes") && text.contains("9007199254740993"), "{text:?}");
+    assert!(text.contains(r"Spring\nPhoto\tNotes") && text.contains("9007199254740993"), "{text:?}");
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn an_opened_file_names_only_the_file_and_the_earlier_history_is_extended() {
     assert_session_line(lines[1], "con1.psd", "opened");
     assert_eq!(lines[2..], ["Fill", ""]);
     let xmp = app.session.active().unwrap().doc.metadata.xmp.clone().unwrap();
-    assert_eq!(xmp.matches("History").count(), 2, "one History property (open and close tag): {xmp}");
+    assert_eq!(xmp.matches("History").count(), 1, "one History property, the attribute, rewritten where it is: {xmp}");
     let other = app.session.documents().iter().find(|d| d.doc.id == untitled).unwrap();
     assert_eq!(file_history(other.doc.metadata.xmp.as_deref()), "", "only the opened document gets the line");
 }
@@ -561,4 +561,180 @@ fn selected_anchors_stay_selected_when_the_saved_line_is_written() {
     assert!(history(&app).len() > before.len(), "the saved line was written");
     app.sync_views();
     assert_eq!(app.ui.direct_selection.anchors, selected);
+}
+
+/// A step the user makes, and only that, is a line: what an automation request ran is not.
+#[test]
+fn steps_run_by_automation_write_nothing_to_the_metadata() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    let doc = app.session.active().map(|st| st.doc.id);
+    app.session.journal.push_as(("edit.fill".into(), json!({})), doc, false);
+    history_log(&mut app);
+    assert_eq!(history(&app), "");
+    step(&mut app, "image.adjustments.invert", json!({}));
+    assert_eq!(history(&app), "Invert\n");
+    // Run under an automation request's gate, the engine journals it as not interactive.
+    app.session.authorize = Some(|_, _| Ok(()));
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.session.authorize = None;
+    history_log(&mut app);
+    assert_eq!(history(&app), "Invert\n", "{:?}", app.session.journal.info());
+}
+
+/// Each step goes to the document it ran in, also when another document is opened or activated
+/// before the log reads the journal.
+#[test]
+fn a_step_is_written_to_the_document_it_ran_in() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    let first = app.session.active().unwrap().doc.id;
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("file.new", json!({"width": 2, "height": 2})).unwrap();
+    let second = app.session.active().unwrap().doc.id;
+    assert_ne!(first, second);
+    history_log(&mut app);
+    let of = |app: &PhotocraftApp, id| file_history(app.session.documents().iter().find(|d| d.doc.id == id).unwrap().doc.metadata.xmp.as_deref());
+    assert_eq!(of(&app, first), "Fill\n");
+    assert!(!of(&app, second).contains("Fill"), "{:?}", of(&app, second));
+}
+
+/// A session line and a parameter value with a line end or a tab stays on its own line and field.
+#[test]
+fn line_ends_and_tabs_in_names_and_values_are_written_as_text() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Detailed);
+    app.session.journal.push(("file.fileInfo".into(), json!({"title": "A\r\nB\tC", "keywords": ["x\ny", "z"]})));
+    history_log(&mut app);
+    let text = history(&app);
+    assert_eq!(text, "File Info\nFile Info\tKeywords: x\\ny, z, Title: A\\nB\\tC\n");
+}
+
+/// A command the engine and the shell give no label has no words: no internal id in the History.
+#[test]
+fn a_command_without_a_label_writes_no_id() {
+    for detail in [prefs::LogDetail::Concise, prefs::LogDetail::Detailed] {
+        let (mut app, _) = app(prefs::LogDestination::Metadata, detail);
+        app.session.journal.push(("view.noSuchCommand".into(), json!({"amount": 2})));
+        history_log(&mut app);
+        assert_eq!(history(&app), "", "{detail:?}");
+        assert!(app.session.journal.unlogged().is_empty(), "it is dealt with, not kept for every pass");
+    }
+}
+
+/// Every registered export, not only Export As, is no step of its document.
+#[test]
+fn every_registered_export_writes_no_step() {
+    let ids: Vec<&str> = photocraft_engine::command_specs().iter().map(|c| c.id).filter(|id| id.starts_with("file.export.")).collect();
+    assert!(ids.len() > 3, "{ids:?}");
+    for detail in [prefs::LogDetail::Concise, prefs::LogDetail::Detailed] {
+        let (mut app, _) = app(prefs::LogDestination::Metadata, detail);
+        for id in &ids {
+            app.session.journal.push(((*id).into(), json!({"path": "/work/out"})));
+        }
+        history_log(&mut app);
+        assert_eq!(history(&app), "", "{detail:?}");
+    }
+}
+
+/// A file closed without saving and opened again starts from the History in its file, not from
+/// the lines of the session it discarded.
+#[test]
+fn a_reopened_pcraft_file_does_not_inherit_the_lines_of_a_discarded_session() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    let mut file = (*app.session.active().unwrap().doc).clone();
+    file.id = photocraft_doc::DocId::fresh();
+    let bytes = photocraft_io::export(&file, "pcraft", &Default::default()).unwrap().bytes;
+    app.open_bytes_from("con1.pcraft", &bytes, Some("/work/folder/con1.pcraft")).unwrap();
+    let id = app.session.active().unwrap().doc.id;
+    history_log(&mut app);
+    step(&mut app, "edit.fill", json!({"color": "#ff0000"}));
+    assert!(history(&app).contains("Fill"));
+    app.run("file.close", json!({})).unwrap();
+    history_log(&mut app);
+    app.open_bytes_from("con1.pcraft", &bytes, Some("/work/folder/con1.pcraft")).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.id, id);
+    history_log(&mut app);
+    let text = history(&app);
+    assert!(!text.contains("Fill"), "{text:?}");
+    assert_eq!(text.matches("opened").count(), 1, "{text:?}");
+}
+
+/// A save is written with the decision it was prepared with: the log turned on, or off, while it
+/// runs neither invents its line nor drops it.
+#[test]
+fn a_save_applies_only_the_line_it_was_written_with() {
+    for (on_at_start, expected) in [(false, 0), (true, 1)] {
+        let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+        app.session.edit_prefs(|p| p.history_log.enabled = on_at_start);
+        let (doc, revision) = {
+            let d = app.session.active().unwrap();
+            (d.doc.id, d.revision)
+        };
+        let written = app.document_to_save(SAVED_PATH, None, false, false).unwrap();
+        assert_eq!(file_history(written.metadata.xmp.as_deref()).matches("saved").count(), expected);
+        app.session.edit_prefs(|p| p.history_log.enabled = !on_at_start);
+        app.saved(doc, revision, SAVED_PATH, &[], false);
+        history_log(&mut app);
+        assert_eq!(history(&app).matches("saved").count(), expected, "log on at the start: {on_at_start}");
+    }
+}
+
+/// A save that failed or was cancelled leaves no record for a later completion of the same file.
+#[test]
+fn a_failed_save_clears_its_record() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    let (doc, revision) = {
+        let d = app.session.active().unwrap();
+        (d.doc.id, d.revision)
+    };
+    app.document_to_save(SAVED_PATH, None, false, false).unwrap();
+    history_log_save_ended(&mut app, doc);
+    app.session.edit_prefs(|p| p.history_log.enabled = false);
+    app.saved(doc, revision, SAVED_PATH, &[], false);
+    history_log(&mut app);
+    assert_eq!(history(&app), "");
+}
+
+/// The document a background job will apply its result to is not changed by the log: the result
+/// is applied, and the steps (the job's own too) are logged after it.
+#[test]
+fn a_document_with_a_running_job_is_logged_after_the_job_is_applied() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    let doc = app.session.active().unwrap().doc.id;
+    let started = app.session.start("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    assert!(matches!(started, photocraft_engine::jobs::Started::Job(_)), "the blur runs in the background");
+    history_log(&mut app);
+    assert_eq!(history(&app), "", "the log waits for the job");
+    assert!(!app.session.journal.unlogged().is_empty());
+    let begun = std::time::Instant::now();
+    while app.session.document_in_use(doc) {
+        assert!(begun.elapsed() < std::time::Duration::from_secs(60), "the job did not end");
+        let events = app.session.poll_jobs();
+        assert!(events.iter().all(|e| !matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Failed(_))), "the result was discarded: {events:?}");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    history_log(&mut app);
+    assert_eq!(history(&app), "Fill\nGaussian Blur\n");
+}
+
+/// A job that is cancelled leaves its document as it was and no line of its own; the steps before
+/// it are logged once it has ended.
+#[test]
+fn a_cancelled_job_writes_no_line_and_the_log_goes_on_after_it() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    let doc = app.session.active().unwrap().doc.id;
+    let photocraft_engine::jobs::Started::Job(job) = app.session.start("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap() else {
+        panic!("the blur runs in the background");
+    };
+    history_log(&mut app);
+    assert_eq!(history(&app), "", "the log waits for the job");
+    assert!(app.session.cancel_job(job));
+    let begun = std::time::Instant::now();
+    while app.session.document_in_use(doc) {
+        assert!(begun.elapsed() < std::time::Duration::from_secs(60), "the job did not end");
+        app.session.poll_jobs();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    history_log(&mut app);
+    assert_eq!(history(&app), "Fill\n");
 }

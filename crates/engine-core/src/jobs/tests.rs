@@ -2434,3 +2434,50 @@ fn a_cancelled_puppet_warp_leaves_the_document_unchanged() {
     assert!(Arc::ptr_eq(&st.doc, &doc_before), "the document snapshot was not replaced");
     assert_eq!(st.history.past_len(), steps);
 }
+
+/// The History Log may not write to a document a background job or a suspended action waits on:
+/// both need its allocation as they left it.
+#[test]
+fn a_document_is_in_use_while_a_job_or_a_suspended_action_holds_it() {
+    let mut s = session(16, 16);
+    let doc = s.active().unwrap().doc.id;
+    assert!(!s.document_in_use(doc));
+    let id = job(s.start("filter.blur.gaussianBlur", json!({"radius": 60})).unwrap());
+    assert!(s.document_in_use(doc), "a job that locks it is running");
+    wait_event(&mut s, id);
+    assert!(!s.document_in_use(doc), "its result is applied");
+    let lease = Arc::new(());
+    s.paused_action_history.push(Arc::downgrade(&lease));
+    assert!(s.document_in_use(doc), "a continuation of a paused action is alive");
+    drop(lease);
+    assert!(!s.document_in_use(doc), "it was abandoned");
+}
+
+/// The journal's marks stay level with its entries through every change, and an entry taken out
+/// before the log's place does not hide the next one (#25931).
+#[test]
+fn the_journal_info_stays_level_with_the_entries_through_every_change() {
+    use crate::journal::Journal;
+    let entry = |id: &str| (id.to_string(), json!({}));
+    let mut journal = Journal::default();
+    journal.push(entry("a"));
+    journal.push_as(entry("b"), Some(DocId(7)), false);
+    journal.push(entry("c"));
+    journal.mark_logged(0);
+    assert_eq!(journal.unlogged(), vec![1, 2]);
+    assert_eq!(journal.info().len(), journal.len());
+    assert!(journal.info()[0].logged && !journal.info()[2].logged);
+    assert_eq!((journal.info()[1].doc, journal.info()[1].interactive), (Some(DocId(7)), false));
+
+    assert_eq!(journal.remove(0).0, "a");
+    assert_eq!(journal[0].0, "b");
+    assert_eq!(journal.info()[0].doc, Some(DocId(7)));
+    journal.insert(0, entry("a"), None);
+    assert!(!journal.info()[0].logged, "an entry put back is new to the log");
+    assert_eq!(journal.unlogged(), vec![0, 1, 2]);
+    assert_eq!(journal.pop().map(|e| e.0), Some("c".to_string()));
+    journal.truncate(1);
+    assert_eq!((journal.len(), journal.info().len()), (1, 1));
+    journal.clear();
+    assert_eq!((journal.len(), journal.info().len()), (0, 0));
+}

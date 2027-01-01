@@ -2023,6 +2023,21 @@ impl Session {
         self.jobs().into_iter().chain(self.jobs.recent.iter().cloned()).collect()
     }
 
+    /// Adds a step to the journal that the app ran itself (a save, an export, a view command),
+    /// attributed to the active document as it is now.
+    pub fn journal_step(&mut self, id: &str, params: Value) {
+        let doc = self.active().map(|st| st.doc.id);
+        self.journal.push_as((id.to_string(), params), doc, true);
+    }
+
+    /// Whether the History Log may not change document `doc` now: a background job that locks it
+    /// is to apply its result to this very allocation of the document, and a suspended action's
+    /// continuation resumes only on it. The log waits, and the journal keeps what it has not
+    /// written, until the job's result (or its rollback) and the action are through (#25931).
+    pub fn document_in_use(&self, doc: DocId) -> bool {
+        self.job_locks(doc) || self.action_history.is_some() || self.paused_action_history.iter().any(|lease| lease.strong_count() != 0)
+    }
+
     /// The running job that locks document `doc`, if any.
     pub fn job_on(&self, doc: DocId) -> Option<JobInfo> {
         self.jobs.running.iter().find(|r| r.doc == Some(doc)).map(Running::info)
@@ -2497,6 +2512,7 @@ impl Session {
         if self.journal.len() <= mark {
             return;
         }
+        let Some(&last) = self.journal.info().last() else { return };
         let Some((id, mut params)) = self.journal.pop() else { return };
         if let Some(object) = params.as_object_mut() {
             object.remove("target");
@@ -2505,7 +2521,7 @@ impl Session {
             }
         }
         self.journal.truncate(mark);
-        self.journal.push((id, params));
+        self.journal.push_as((id, params), last.doc, last.interactive);
     }
 
     fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
@@ -2662,14 +2678,16 @@ impl Session {
                 crate::actions_record::Keystroke::Folded => {}
                 crate::actions_record::Keystroke::None => {
                     if !hooks.coalesce_journal.iter().any(|f| f(self, id, &params)) {
-                        self.journal.push((id.to_string(), params));
+                        let doc = self.active().map(|st| st.doc.id);
+                        self.journal.push_as((id.to_string(), params), doc, !automation);
                     }
                 }
             }
             self.typed_layer = typed;
         }));
         if journaled.is_err() && self.journal.len() == journaled_from {
-            self.journal.push((id.to_string(), ran_with));
+            let doc = self.active().map(|st| st.doc.id);
+            self.journal.push_as((id.to_string(), ran_with), doc, !automation);
         }
     }
 

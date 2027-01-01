@@ -752,7 +752,7 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
         match written {
             Ok(_) => {
                 photocraft_engine::actions_cmds::note_automation_step(&mut app.session, record, &step);
-                app.session.journal.push((record.into(), step));
+                app.session.journal_step(record, step);
             }
             Err(error) => return failed(app, &error),
         }

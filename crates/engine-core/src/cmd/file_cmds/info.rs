@@ -248,7 +248,7 @@ pub fn read_file_info(xmp: Option<&str>) -> Value {
 pub fn file_history(xmp: Option<&str>) -> String {
     const HISTORY: &str = "photoshop:History";
     let Some(xmp) = xmp.filter(|xmp| xmp.contains("History")) else { return String::new() };
-    let canonical = craft_xml::Canonical::new(&[("rdf", RDF_NS), ("photoshop", "http://ns.adobe.com/photoshop/1.0/"), ("x", "adobe:ns:meta/")]);
+    let canonical = craft_xml::Canonical::new(&[("rdf", RDF_NS), ("photoshop", PHOTOSHOP_NS), ("x", "adobe:ns:meta/")]);
     let Ok(root) = craft_xml::Options::canonical(&canonical).parse(xmp.trim_start_matches('\u{feff}').as_bytes()) else { return String::new() };
     let rdf = match root.name.as_str() {
         "rdf:RDF" => Some(&root),
@@ -267,12 +267,149 @@ pub fn file_history(xmp: Option<&str>) -> String {
         .map_or_else(String::new, std::borrow::Cow::into_owned)
 }
 
+/// Where [`file_history`] finds the document's History text in a packet.
+enum HistorySpot {
+    /// An element: its start tag, and its end tag unless it is closed on the spot.
+    Element { open: std::ops::Range<usize>, close: Option<std::ops::Range<usize>> },
+    /// An attribute of the description: its value, without the quotes.
+    Attribute(std::ops::Range<usize>),
+}
+
+/// The property [`file_history`] reads, found the way it finds it: by expanded name (whatever
+/// prefix the packet binds, or the default namespace), in a description that is a direct child of
+/// the packet's RDF element. Foreign elements of another namespace, descriptions nested in a
+/// property and text in comments are not it. `None` when the packet has none, or its attribute
+/// cannot be placed.
+fn history_spot(x: &str) -> Option<HistorySpot> {
+    use craft_xml::Event;
+    use std::ops::Range;
+    const HISTORY: &str = "photoshop:History";
+    // What one description holds of it, as the reader sees it.
+    #[derive(Default)]
+    struct Found {
+        attribute: Option<Range<usize>>,
+        element: Option<(Range<usize>, Option<Range<usize>>)>,
+        nested: bool,
+    }
+    let skip = x.len() - x.trim_start_matches('\u{feff}').len();
+    let canonical = craft_xml::Canonical::new(&[("rdf", RDF_NS), ("photoshop", PHOTOSHOP_NS), ("x", "adobe:ns:meta/")]);
+    let mut events = craft_xml::Options::canonical(&canonical).events(&x.as_bytes()[skip..]);
+    let mut open: Vec<String> = Vec::new();
+    let (mut rdf, mut rdf_seen) = (None::<usize>, false);
+    let mut found: Option<Found> = None;
+    let mut history_open = false;
+    while let Ok(Some(event)) = events.next() {
+        let span = events.span();
+        let span = span.start + skip..span.end + skip;
+        match event {
+            Event::Start { name, attrs } => {
+                let depth = open.len();
+                if depth == 0 {
+                    rdf = (name == "rdf:RDF").then_some(0);
+                } else if depth == 1 && matches!(open[0].as_str(), "x:xmpmeta" | "x:xapmeta") && name == "rdf:RDF" && !rdf_seen {
+                    (rdf, rdf_seen) = (Some(1), true);
+                } else if rdf.is_some_and(|at| depth == at + 1) && name == "rdf:Description" {
+                    let mut description = Found::default();
+                    if let Some(k) = attrs.iter().position(|(attr, _)| attr == HISTORY) {
+                        description.attribute = tag_attr_values(&x[span.clone()]).get(k).map(|r| r.start + span.start..r.end + span.start);
+                    }
+                    found = Some(description);
+                } else if rdf.is_some_and(|at| depth == at + 2)
+                    && name == HISTORY
+                    && let Some(description) = found.as_mut().filter(|d| d.element.is_none())
+                {
+                    description.element = Some((span, None));
+                    history_open = true;
+                } else if history_open
+                    && rdf.is_some_and(|at| depth == at + 3)
+                    && let Some(description) = found.as_mut()
+                {
+                    description.nested = true;
+                }
+                open.push(name);
+            }
+            Event::End { .. } => {
+                open.pop();
+                let depth = open.len();
+                if history_open && rdf.is_some_and(|at| depth == at + 2) {
+                    history_open = false;
+                    if let Some((start, close)) = found.as_mut().and_then(|d| d.element.as_mut()) {
+                        // An element closed on the spot has its whole self for both events.
+                        *close = (*start != span).then_some(span.clone());
+                    }
+                } else if rdf.is_some_and(|at| depth == at + 1)
+                    && let Some(description) = found.take()
+                {
+                    match description {
+                        Found { element: Some((open, close)), nested: false, .. } => return Some(HistorySpot::Element { open, close }),
+                        Found { attribute: Some(value), .. } => return Some(HistorySpot::Attribute(value)),
+                        _ => {}
+                    }
+                }
+                if rdf == Some(depth) {
+                    rdf = None;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The value ranges (without the quotes) of the attributes of a start tag, in order, leaving out
+/// namespace declarations, as the reader lists attributes.
+fn tag_attr_values(tag: &str) -> Vec<std::ops::Range<usize>> {
+    let b = tag.as_bytes();
+    let mut i = 1;
+    while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'/' | b'>') {
+        i += 1;
+    }
+    let mut out = Vec::new();
+    loop {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() || matches!(b[i], b'/' | b'>') {
+            return out;
+        }
+        let name = i;
+        while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'=' | b'/' | b'>') {
+            i += 1;
+        }
+        let declaration = &tag[name..i] == "xmlns" || tag[name..i].starts_with("xmlns:");
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if b.get(i) != Some(&b'=') {
+            return out;
+        }
+        i += 1;
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let Some(&quote) = b.get(i).filter(|q| matches!(q, b'"' | b'\'')) else { return out };
+        let Some(len) = tag[i + 1..].find(quote as char) else { return out };
+        if !declaration {
+            out.push(i + 1..i + 1 + len);
+        }
+        i += len + 2;
+    }
+}
+
+/// `text` as the History property can hold it: XML 1.0 has no form for the control characters
+/// other than tab and line ends, escaped or not, nor for U+FFFE and U+FFFF.
+pub(crate) fn history_text(text: &str) -> String {
+    text.chars().filter(|c| matches!(c, '\t' | '\n' | '\r') || (*c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))).collect()
+}
+
 /// The packet with `text` as its `photoshop:History` property, creating the property (and a
 /// packet) when there is none (#25931). Line ends are written as `&#xA;`, as the reference
-/// application writes them; characters XML has no form for are left out. Every other property
-/// stays verbatim: a History element is rewritten where it is, under the prefix the packet binds
-/// to the namespace, and a missing one (or one held as an attribute) becomes a description of its
-/// own at the end of the RDF element.
+/// application writes them; characters XML has no form for are left out. Only the property's own
+/// text changes: the property is found as [`file_history`] finds it (by namespace, whatever prefix
+/// or declaration the packet gives it, in a description of the RDF element) and is rewritten
+/// where it is, with its start tag, declarations and attributes as they were. An attribute holds
+/// the new value; when the packet has none, a description of its own is added at the end of the
+/// RDF element. Every other property, foreign elements and nested descriptions stay verbatim.
 ///
 /// `None` when the stored packet cannot take it: one without an RDF element, which only File
 /// Info's OK replaces, or one where [`file_history`] would not read the text back. The caller
@@ -288,54 +425,31 @@ pub fn with_history(xmp: Option<&str>, text: &str) -> Option<String> {
         },
         _ => EMPTY_PACKET.to_string(),
     };
-    // XML 1.0 has no form for the other control characters, escaped or not.
-    let text: String = text.chars().filter(|c| matches!(c, '\t' | '\n' | '\r') || (*c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))).collect();
+    let text = history_text(text);
     let escaped = xml_escape(&text).replace('\r', "&#xD;").replace('\n', "&#xA;");
-    let mut tags = vec![HISTORY.to_string()];
-    for prefix in prefixes_of(&x, PHOTOSHOP_NS) {
-        let tag = format!("{prefix}:History");
-        if !tags.contains(&tag) {
-            tags.push(tag);
+    match history_spot(&x) {
+        Some(HistorySpot::Element { open, close: Some(close) }) => x.replace_range(open.end..close.start, &escaped),
+        Some(HistorySpot::Element { open, close: None }) => {
+            let head = x[open.clone()].strip_suffix("/>")?.trim_end();
+            let name = head[1..].split(|c: char| c.is_ascii_whitespace()).next().unwrap_or_default();
+            let element = format!("{head}>{escaped}</{name}>");
+            x.replace_range(open, &element);
         }
-    }
-    let mut written = false;
-    for tag in &tags {
-        while let Some((a, b, _)) = find_attr(&x, tag) {
-            x.replace_range(a..b, "");
+        Some(HistorySpot::Attribute(value)) => x.replace_range(value, &escaped.replace('\'', "&apos;").replace('\t', "&#x9;")),
+        None => {
+            let (at, bound) = rdf_end_scan(&x).map_or((x.len(), false), |(a, _, bound)| (a, bound));
+            // As in [`write_file_info`]: the description binds `rdf:` unless the open elements already do.
+            let bind = if bound { String::new() } else { format!(" xmlns:rdf=\"{RDF_NS}\"") };
+            let desc = format!(
+                "  <rdf:Description rdf:about=\"\"{bind} xmlns:photoshop=\"{PHOTOSHOP_NS}\">\n   <{HISTORY}>{escaped}</{HISTORY}>\n  </rdf:Description>\n "
+            );
+            x.insert_str(at, &desc);
         }
-        if !written && let Some((a, b, _)) = find_element(&x, tag) {
-            x.replace_range(a..b, &format!("<{tag}>{escaped}</{tag}>"));
-            written = true;
-        }
-    }
-    if !written {
-        let (at, bound) = rdf_end_scan(&x).map_or((x.len(), false), |(a, _, bound)| (a, bound));
-        // As in [`write_file_info`]: the description binds `rdf:` unless the open elements already do.
-        let bind = if bound { String::new() } else { format!(" xmlns:rdf=\"{RDF_NS}\"") };
-        let desc = format!(
-            "  <rdf:Description rdf:about=\"\"{bind} xmlns:photoshop=\"{PHOTOSHOP_NS}\">\n   <{HISTORY}>{escaped}</{HISTORY}>\n  </rdf:Description>\n "
-        );
-        x.insert_str(at, &desc);
     }
     (file_history(Some(&x)) == text).then_some(x)
 }
 
 const PHOTOSHOP_NS: &str = "http://ns.adobe.com/photoshop/1.0/";
-
-/// The prefixes `x` declares for the namespace `ns` (`xmlns:prefix="ns"`), in document order.
-fn prefixes_of(x: &str, ns: &str) -> Vec<String> {
-    x.match_indices(ns)
-        .filter_map(|(at, _)| {
-            let quote = x[..at].chars().next_back().filter(|c| matches!(c, '"' | '\''))?;
-            if !x[at + ns.len()..].starts_with(quote) {
-                return None;
-            }
-            let declared = x[..at - 1].trim_end().strip_suffix('=')?.trim_end();
-            let (_, prefix) = declared.rsplit_once("xmlns:")?;
-            (!prefix.is_empty() && prefix.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))).then(|| prefix.to_string())
-        })
-        .collect()
-}
 
 /// File Info's read-only Camera Data, as (result key, English label) in display order.
 pub const CAMERA_FIELDS: [(&str, &str); 14] = [

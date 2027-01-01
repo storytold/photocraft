@@ -677,6 +677,9 @@ fn start_save_typed(
         },
         move |_, warnings: Vec<String>| Ok(json!({"path": result_path, "warnings": warnings})),
     );
+    if started.is_err() {
+        crate::prefs_ui::history_log_save_ended(app, doc);
+    }
     match started? {
         Started::Done(v) => {
             let warnings = warnings_of(&v);
@@ -756,11 +759,14 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
         JobOutcome::Failed(err) => {
             // Don't close the window over the error.
             app.jobs.close_after_saves = false;
+            // Nothing was written: the History Log has no saved line to apply (#25931).
+            crate::prefs_ui::history_log_save_ended(app, save.doc);
             crate::dialogs::save_all::failed(app, save.doc, &err);
             notices::error(app, crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &err)]));
         }
         JobOutcome::Cancelled => {
             app.jobs.close_after_saves = false;
+            crate::prefs_ui::history_log_save_ended(app, save.doc);
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", label)]);
             app.ui.status_error = false;
         }

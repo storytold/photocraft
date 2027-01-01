@@ -468,7 +468,7 @@ impl PhotocraftApp {
         let mut step = jpeg_options_ui::plain_save_step(choices.jpeg);
         FormatChoices { jpeg: None, ..choices }.record(&mut step);
         photocraft_engine::actions_cmds::note_automation_step(&mut self.session, "file.save", &step);
-        self.session.journal.push(("file.save".into(), step));
+        self.session.journal_step("file.save", step);
         Ok(r)
     }
 
@@ -515,7 +515,7 @@ impl PhotocraftApp {
         }
         choices.record(&mut step);
         photocraft_engine::actions_cmds::note_automation_step(&mut self.session, "file.saveAs", &step);
-        self.session.journal.push(("file.saveAs".into(), step));
+        self.session.journal_step("file.saveAs", step);
         Ok(r)
     }
 
@@ -821,13 +821,25 @@ impl PhotocraftApp {
         let snapshot = self.document_to_save(&path, None, copy, false).ok_or("no document")?;
         let st = self.session.active().ok_or("no document")?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
-        let export = self.services.export.as_ref().ok_or("no exporter configured")?;
-        let (bytes, warnings) = export(&snapshot, &path, settings)?;
-        let write = self.services.write.as_mut().ok_or("no writer configured")?;
-        write(&path, &bytes)?;
+        let exported = self.services.export.as_ref().ok_or_else(|| "no exporter configured".to_string()).and_then(|export| export(&snapshot, &path, settings));
+        let (bytes, warnings) = self.unless_save_failed(doc, exported)?;
+        let written_to = match self.services.write.as_mut() {
+            Some(write) => write(&path, &bytes),
+            None => Err("no writer configured".to_string()),
+        };
+        self.unless_save_failed(doc, written_to)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
         self.saved(doc, revision, &path, &warnings, copy);
         Ok(Some((path, warnings)))
+    }
+
+    /// `result` of a step of a save of `doc` that is not finished; a failure ends the save, which
+    /// leaves the History Log no saved line to apply (#25931).
+    fn unless_save_failed<T, E>(&mut self, doc: DocId, result: std::result::Result<T, E>) -> std::result::Result<T, E> {
+        if result.is_err() {
+            crate::prefs_ui::history_log_save_ended(self, doc);
+        }
+        result
     }
 
     /// The active document as a save to `path` encodes it: with the History Log's saved line in its
@@ -850,8 +862,10 @@ impl PhotocraftApp {
             None if self.services.automation_write_location.is_none() => path,
             None => return Some(doc),
         };
-        // An automation save becomes the document's file only when layered (`saved_inner`).
+        // An automation save becomes the document's file only when layered (`saved_inner`): one
+        // that does not is written, and recorded, without a saved line.
         if automation && !photocraft_engine::file_cmds::holds_at(&doc, file) {
+            crate::prefs_ui::history_log_save_prepared(self, doc.id, file, None);
             return Some(doc);
         }
         Some(crate::prefs_ui::history_log_for_save(self, file).unwrap_or(doc))
@@ -1197,7 +1211,7 @@ impl PhotocraftApp {
         });
         if written.is_ok() {
             photocraft_engine::actions_cmds::note_automation_step(&mut self.session, record, &step);
-            self.session.journal.push((record.into(), step));
+            self.session.journal_step(record, step);
         }
         match written {
             Err(e) => {
@@ -1323,13 +1337,20 @@ impl PhotocraftApp {
         let snapshot = self.document_to_save(&target, location.as_deref(), copy, true).ok_or_else(no_document)?;
         let state = self.session.active().ok_or_else(no_document)?;
         let (doc, revision) = (state.doc.id, state.revision);
-        let export = self.services.export.as_ref().ok_or_else(|| EngineError::Other("no exporter configured".into()))?;
-        let (bytes, warnings) = export(&snapshot, &target, &settings).map_err(EngineError::Other)?;
-        let write = self.services.automation_write.as_mut().ok_or_else(|| EngineError::Automation {
-            code: AutomationErrorCode::PathNotAuthorized,
-            message: "automation write authority is not configured".into(),
-        })?;
-        write(&target, &bytes)?;
+        let exported = self
+            .services
+            .export
+            .as_ref()
+            .ok_or_else(|| EngineError::Other("no exporter configured".into()))
+            .and_then(|export| export(&snapshot, &target, &settings).map_err(EngineError::Other));
+        let (bytes, warnings) = self.unless_save_failed(doc, exported)?;
+        let written_to = match self.services.automation_write.as_mut() {
+            Some(write) => write(&target, &bytes),
+            None => {
+                Err(EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message: "automation write authority is not configured".into() })
+            }
+        };
+        self.unless_save_failed(doc, written_to)?;
         self.saved_automation(doc, revision, &target, location.as_deref(), &warnings, copy);
         Ok(reply(&target, &warnings))
     }
