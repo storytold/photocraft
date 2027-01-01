@@ -180,6 +180,10 @@ fn unrepresentable_params_stay_native_library_events_and_round_trip() {
         ActionStep::new("channel.options", json!({"channel": "mask", "opacity": 40})),
         ActionStep::new("channel.options", json!({"indicates": "spot", "solidity": 50})),
         ActionStep::new("channel.options", json!({"opacity": 33.5})),
+        // A null `color` plays as red and a name is trimmed, which the standard form cannot record.
+        ActionStep::new("channel.options", json!({"color": null, "opacity": 30})),
+        ActionStep::new("channel.options", json!({"name": " Key "})),
+        ActionStep::new("channel.options", json!({"name": "   "})),
     ];
 
     let (file, skipped) = export_steps(cases.clone(), false);
@@ -232,6 +236,14 @@ fn unknown_keys_and_unsupported_values_stay_kept_steps() {
     let set_unknown_key = channel_options_desc(desc("Chnl").with("Nm  ", text("Spot")).with("spotChannel", D::Boolean(true)));
     let set_empty = channel_options_desc(desc("Chnl"));
     let set_bad_opacity = channel_options_desc(desc("Chnl").with("Opct", D::Integer(150)));
+    // `channel.options` trims names, so these would play as another name or none.
+    let set_padded_name = channel_options_desc(desc("Chnl").with("Nm  ", text(" Key ")));
+    let set_blank_name = channel_options_desc(desc("Chnl").with("Nm  ", text("   ")));
+    let rgb = |r: f64, g: f64, b: f64| desc("RGBC").with("Rd  ", D::Double(r)).with("Grn ", D::Double(g)).with("Bl  ", D::Double(b));
+    let set_clamped_color = channel_options_desc(desc("Chnl").with("Clr ", D::Descriptor(rgb(300.0, 0.0, 0.0))));
+    let set_fractional_color = channel_options_desc(desc("Chnl").with("Clr ", D::Descriptor(rgb(12.5, 0.0, 0.0))));
+    let set_other_class_color = channel_options_desc(desc("Chnl").with("Clr ", D::Descriptor(desc("Grsc").with("Gry ", D::Double(50.0)))));
+    let set_extra_color_key = channel_options_desc(desc("Chnl").with("Clr ", D::Descriptor(rgb(1.0, 2.0, 3.0).with("Xtra", D::Double(0.0)))));
     let set_qualified_ref = desc("null")
         .with(
             "null",
@@ -250,6 +262,12 @@ fn unknown_keys_and_unsupported_values_stay_kept_steps() {
         code_item("setd", "Set", set_empty),
         code_item("setd", "Set", set_bad_opacity),
         code_item("setd", "Set", set_qualified_ref),
+        code_item("setd", "Set", set_padded_name),
+        code_item("setd", "Set", set_blank_name),
+        code_item("setd", "Set", set_clamped_color),
+        code_item("setd", "Set", set_fractional_color),
+        code_item("setd", "Set", set_other_class_color),
+        code_item("setd", "Set", set_extra_color_key),
     ];
 
     let imported = import_items(cases.clone());

@@ -626,6 +626,14 @@ The Vibrance event and adjustment-opacity handling incorporate [@bommerts' contr
 - Paste preserves `As ` path or shape using the original bounded SVG source. Unsupported
   geometry fails instead of silently rasterizing. `As Pxel` plays as an ordinary Paste (or Paste
   in Place), as does omission.
+- New Channel and Channel Options map only the `Chnl` keys `Nm  `, `ClrI`, `Clr ` (an `RGBC` colour
+  with whole 0..255 components) and `Opct` (0..100). A step with another key, a repeated key,
+  a value that does not read back unchanged (or, for Channel Options, a name with leading or trailing
+  whitespace, which the command trims) remains a kept step and stops playback. A native step with
+  a parameter the standard form has no key for (`fill`, an explicit `channel`, `indicates: "spot"`,
+  `solidity`, a fractional `opacity`, or a null Channel Options `color`, which the command plays as red)
+  saves as a `photocraftCommand` native library event instead of a standard event. Channel Options
+  without `channel` acts on the targeted alpha channel.
 
 Generated fixtures verify these native options and their load/save/playback behavior. Conversion order,
 SVG rasterization and placement were not compared with the reference application.

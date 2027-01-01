@@ -1,7 +1,7 @@
 //! Photoshop's channel and colour steps (#10609): Split Channels, Merge Spot Channel, Trap and
 //! Match Color, with the keys Photoshop records.
 
-use super::descriptors::{PCT, PX, boolean, color_desc, color_hex, desc, enm, get_obj, px, target_ref, text, trimmed};
+use super::descriptors::{PCT, PX, boolean, color_desc, desc, enm, get_obj, num, px, target_ref, text, trimmed};
 use super::events::pixel_target;
 use super::fields::{Mapped, step};
 use super::{D, Descriptor, Map, ReferenceItem, UnicodeString, Value, json};
@@ -211,11 +211,15 @@ fn channel_indicates_to(v: &Value) -> Option<&'static str> {
     }
 }
 
+/// An `RGBC` colour holding exactly one whole 0..255 value per component: the form the step saves
+/// back unchanged. Other colour classes, repeated or extra keys and out-of-range values stay kept steps.
 fn channel_color_from(v: &D) -> Option<String> {
-    match v {
-        D::Descriptor(c) | D::GlobalObject(c) => color_hex(c),
-        _ => None,
+    let (D::Descriptor(c) | D::GlobalObject(c)) = v else { return None };
+    if !c.class_id.is("RGBC") || !only_keys(c, &["Rd", "Grn", "Bl"]) {
+        return None;
     }
+    let component = |key: &str| setting(c, key, |v| num(v).filter(|n| n.fract() == 0.0 && (0.0..=255.0).contains(n)).map(Some), None)?;
+    Some(format!("#{:02x}{:02x}{:02x}", component("Rd")? as u8, component("Grn")? as u8, component("Bl")? as u8))
 }
 
 fn channel_opacity_from(v: &D) -> Option<Value> {
@@ -315,7 +319,11 @@ pub(super) fn channel_options_from(d: &Descriptor) -> Mapped {
             d,
             "T",
             |v| match v {
-                D::Descriptor(o) | D::GlobalObject(o) => channel_attrs_from(o).map(Some),
+                // `channel.options` trims a name (and drops one left empty), so only a name that is
+                // its own trim plays as the name the step records.
+                D::Descriptor(o) | D::GlobalObject(o) => {
+                    channel_attrs_from(o).filter(|p| p.get("name").and_then(Value::as_str).is_none_or(|n| n == n.trim())).map(Some)
+                }
                 _ => None,
             },
             None,
@@ -333,12 +341,14 @@ pub(super) fn channel_options_from(d: &Descriptor) -> Mapped {
 /// `"mask"`), convert to a spot channel, or set parameters the standard form has no key for return
 /// `None` so they stay native library events.
 pub(super) fn channel_options_to(p: &Value) -> Option<Descriptor> {
-    if !p.is_object() || !sets_only(p, &["name", "indicates", "color", "opacity"]) {
+    // A null `color` plays as red (`channel.options` resets it), which no absent key can record.
+    if !p.is_object() || !sets_only(p, &["name", "indicates", "color", "opacity"]) || p.get("color").is_some_and(Value::is_null) {
         return None;
     }
     let mut ch = desc("Chnl");
     if let Some(v) = p.get("name").filter(|v| !v.is_null()) {
-        let name = v.as_str().filter(|s| !s.is_empty())?;
+        // The command trims the name, so one with surrounding whitespace would save as another name.
+        let name = v.as_str().filter(|s| !s.is_empty() && *s == s.trim())?;
         ch = ch.with("Nm  ", text(name));
     }
     if let Some(v) = p.get("indicates").filter(|v| !v.is_null()) {
