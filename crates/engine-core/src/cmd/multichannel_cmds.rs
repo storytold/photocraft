@@ -158,6 +158,7 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
         let mut background = Layer::raster("Background", doc.pixel_format());
         background.locks.transparency = true;
         background.locks.position = true;
+        background.background = true;
         *active = Some(background.id);
         doc.layers = vec![background].into();
         doc.quick_mask = None;
@@ -290,6 +291,7 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, flatten: Option<&st
         let mut bg = Layer::new("Background", LayerContent::Raster(surf));
         bg.locks.transparency = true;
         bg.locks.position = true;
+        bg.background = true;
         *active = Some(bg.id);
         doc.layers = vec![bg].into();
         doc.channels = others;

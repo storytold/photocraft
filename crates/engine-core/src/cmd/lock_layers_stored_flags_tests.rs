@@ -56,21 +56,50 @@ fn a_saved_psd_has_the_measured_locks() {
     }
 }
 
-/// The bottom layer with the transparency and position locks is the Background, so an ordinary one does not get both unless both
-/// are ticked, and Ctrl+/ unlocks it.
+/// Only the Background's own mark makes a layer the Background, so an ordinary bottom layer keeps every lock the dialog asks for,
+/// Ctrl+/ unlocks it, and a saved PSD holds these locks.
 #[test]
 fn an_ordinary_bottom_layer_does_not_become_the_background() {
-    for (ticked, stored) in [(&["all"][..], &["all"][..]), (&["pixels", "position"], &["pixels", "position"]), (&["pixels"], &["transparency", "pixels"])] {
+    for (ticked, stored) in
+        [(&["all"][..], &NAMES[..]), (&["pixels", "position"], &["transparency", "pixels", "position"]), (&["pixels"], &["transparency", "pixels"])]
+    {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
         ok(&mut s, ticked);
         let layer = s.active().unwrap().doc.layers[0].clone();
         assert_eq!(names(layer.locks), stored, "{ticked:?}");
         assert!(s.active().unwrap().doc.background().is_none(), "{ticked:?}");
-        if ticked == ["all"] {
-            s.execute("layer.lockLayers", json!({})).unwrap();
-            assert!(names(s.active().unwrap().doc.layers[0].locks).is_empty());
-        }
+        let bytes = photocraft_io::export(&s.active().unwrap().doc, "locks.psd", &Default::default()).unwrap().bytes;
+        let doc = photocraft_io::import("locks.psd", &bytes).unwrap().document;
+        assert_eq!(names(doc.layers[0].locks), stored, "{ticked:?} saved");
+        assert!(doc.background().is_none(), "{ticked:?} saved");
+        s.execute("layer.lockLayers", json!({})).unwrap();
+        assert_eq!(names(s.active().unwrap().doc.layers[0].locks), if ticked == ["all"] { vec![] } else { vec!["all"] }, "{ticked:?}");
+    }
+}
+
+/// A layer locked in the dialog above the Background is an ordinary layer when the Background goes and it becomes the bottom one:
+/// Ctrl+/ unlocks it and a saved PSD does not write it as a Background.
+#[test]
+fn a_locked_layer_does_not_become_the_background_when_it_is_the_bottom_one() {
+    for ticked in [&["all"][..], &["pixels", "position"]] {
+        let (mut s, id) = session();
+        ok(&mut s, ticked);
+        assert!(s.active().unwrap().doc.background().is_some_and(|background| background.id != id), "{ticked:?}");
+        s.edit("Remove the Background", |doc, _| {
+            let background = doc.background().unwrap().id;
+            doc.remove(background);
+            Ok(())
+        })
+        .unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert_eq!(doc.layers[0].id, id);
+        assert!(doc.background().is_none() && !doc.is_background(id), "{ticked:?}");
+        let bytes = photocraft_io::export(doc, "locks.psd", &Default::default()).unwrap().bytes;
+        let saved = photocraft_io::import("locks.psd", &bytes).unwrap().document;
+        assert!(saved.background().is_none(), "{ticked:?} saved");
+        s.execute("layer.lockLayers", json!({})).unwrap();
+        assert_eq!(names(s.active().unwrap().doc.layer(id).unwrap().locks), if ticked == ["all"] { vec![] } else { vec!["all"] }, "{ticked:?}");
     }
 }
 

@@ -754,6 +754,7 @@ fn extending_the_canvas_keeps_the_backgrounds_hidden_pixels() {
                 l.name = "Background".into();
                 l.locks.transparency = true;
                 l.locks.position = true;
+                l.background = true;
                 Ok(())
             })
             .unwrap();

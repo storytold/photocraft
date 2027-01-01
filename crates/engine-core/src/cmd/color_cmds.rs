@@ -2166,6 +2166,7 @@ pub(crate) fn flatten_for_conversion(doc: &mut Document, active: &mut Option<pho
     let mut background = Layer::raster("Background", format);
     background.locks.transparency = true;
     background.locks.position = true;
+    background.background = true;
     *crate::pixels_mut(&mut background)? = surface;
     *active = Some(background.id);
     doc.layers = vec![background].into();

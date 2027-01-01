@@ -1290,6 +1290,7 @@ fn flat_background(s: Surface) -> Layer {
     let mut l = Layer::new("Background", LayerContent::Raster(s));
     l.locks.transparency = opaque;
     l.locks.position = opaque;
+    l.background = opaque;
     l
 }
 
@@ -1304,6 +1305,7 @@ fn mark_background(file: &PsdFile, layers: &mut [Layer]) {
     if opaque_record && matches!(bottom.content, LayerContent::Raster(_)) && !bottom.clipped {
         bottom.locks.transparency = true;
         bottom.locks.position = true;
+        bottom.background = true;
     }
 }
 
@@ -1984,6 +1986,7 @@ fn import_layered(import: DecodedImport<'_>, doc: &mut Document, cx: &mut Ctx<'_
     if alpha_idx.is_none() {
         bg.locks.transparency = true;
         bg.locks.position = true;
+        bg.background = true;
     }
     doc.layers.push(bg);
 }

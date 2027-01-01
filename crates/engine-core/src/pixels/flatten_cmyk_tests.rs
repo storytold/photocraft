@@ -40,6 +40,7 @@ fn cmyk_doc() -> Document {
     let mut layer = Layer::new("Background", LayerContent::Raster(bg));
     layer.locks.transparency = true;
     layer.locks.position = true;
+    layer.background = true;
     d.layers.push(layer);
     d
 }

@@ -893,14 +893,21 @@ pub struct Layer {
     /// showing being the selected one's (None for any other layer). Shared, so a document
     /// snapshot doesn't copy the variations; an edit detaches it (`Arc::make_mut`).
     pub generative: Option<Arc<Generative>>,
+    /// The Background's own mark: set when File › New, a flattened or flat file, Layer from
+    /// Background's inverse or a PSD import makes the layer the Background. A layer that only has
+    /// the same locks (Lock Layers with All, or Image with Position) does not carry it. It goes
+    /// when the Background becomes a normal layer. Whether the layer is the Background still
+    /// depends on [`Layer::has_background_traits`].
+    pub background: bool,
 }
 
 impl Layer {
-    /// Whether the layer has the Background's own properties: an unclipped pixel layer with
-    /// transparency and position locked. Only the bottom layer of a document with them is the
-    /// Background: use [`Document::background`] / [`Document::is_background`] to identify it.
+    /// Whether the layer has the Background's own properties: the Background mark on an unclipped
+    /// pixel layer with transparency and position locked. Only the bottom layer of a document
+    /// with them is the Background: use [`Document::background`] / [`Document::is_background`] to
+    /// identify it.
     pub fn has_background_traits(&self) -> bool {
-        self.locks.transparency && self.locks.position && !self.clipped && matches!(self.content, LayerContent::Raster(_))
+        self.background && self.locks.transparency && self.locks.position && !self.clipped && matches!(self.content, LayerContent::Raster(_))
     }
 
     pub fn new(name: impl Into<String>, content: LayerContent) -> Self {
@@ -930,6 +937,7 @@ impl Layer {
             video: None,
             xmp: None,
             generative: None,
+            background: false,
         }
     }
     pub fn raster(name: impl Into<String>, format: PixelFormat) -> Self {
@@ -1391,6 +1399,7 @@ impl Document {
         let mut bg = Layer::raster("Background", d.pixel_format());
         bg.locks.transparency = true;
         bg.locks.position = true;
+        bg.background = true;
         if let Some(s) = bg.surface_mut() {
             let rgba = fill.to_rgb();
             let px = photocraft_raster::from_rgba(&s.format(), [rgba[0], rgba[1], rgba[2], fill.alpha]);
@@ -1548,9 +1557,10 @@ impl Document {
 
     /// The Background layer, identified structurally as Photoshop does, never by its name (a file
     /// from a German or Japanese Photoshop names it "Hintergrund" or "背景"): the bottom layer of
-    /// the stack, a pixel layer that is not clipped, with transparency and position locked (a PSD
-    /// stores it without a transparency channel and transparency-protected; File › New and opaque
-    /// flat files create it the same way).
+    /// the stack, a pixel layer that is not clipped, carrying the Background mark
+    /// ([`Layer::background`]) with transparency and position locked (a PSD stores it without a
+    /// transparency channel and transparency-protected; File › New and opaque flat files create
+    /// it the same way). Locks alone do not make a Background.
     pub fn background(&self) -> Option<&Layer> {
         self.layers.first().filter(|l| Layer::has_background_traits(l))
     }
@@ -1887,6 +1897,16 @@ mod tests {
         assert!(d.background().is_none());
         d.layers[0].locks.position = true;
         d.layers[0].clipped = true;
+        assert!(d.background_mut().is_none());
+    }
+
+    /// The locks alone do not make the bottom layer the Background: it needs the mark.
+    #[test]
+    fn locks_without_the_mark_are_not_the_background() {
+        let mut d = doc();
+        d.layers[0].background = false;
+        assert!(d.background().is_none());
+        assert!(!d.is_background(d.layers[0].id));
         assert!(d.background_mut().is_none());
     }
 

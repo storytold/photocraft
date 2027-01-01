@@ -255,6 +255,11 @@ fn content_aware_crop_waits_for_rasterize_on_a_generative_background() {
     let id = add_generative(&mut s, "a red ball");
     s.execute("layer.delete", json!({"layer": first.0})).unwrap();
     s.execute("layer.setProps", json!({"layer": id.0, "locks": {"transparency": true, "position": true}})).unwrap();
+    s.edit("Mark the Background", |doc, _| {
+        doc.layer_mut(id).unwrap().background = true;
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(s.active().unwrap().doc.background().map(|l| l.id), Some(id), "the generative layer is the Background");
     let steps = s.active().unwrap().history.past_len();
     let refused = s.execute("image.crop", grow.clone()).unwrap_err().to_string();
@@ -293,6 +298,11 @@ fn generative_background() -> (Session, LayerId) {
     let id = add_generative(&mut s, "a red ball");
     s.execute("layer.delete", json!({"layer": first.0})).unwrap();
     s.execute("layer.setProps", json!({"layer": id.0, "locks": {"transparency": true, "position": true}})).unwrap();
+    s.edit("Mark the Background", |doc, _| {
+        doc.layer_mut(id).unwrap().background = true;
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(s.active().unwrap().doc.background().map(|l| l.id), Some(id), "the generative layer is the Background");
     (s, id)
 }

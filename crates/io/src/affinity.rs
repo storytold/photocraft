@@ -81,6 +81,7 @@ fn preview(name: &str, bytes: &[u8], native: &craft_affinity::Error) -> Result<I
     if let Some(layer) = r.document.layers.first_mut() {
         layer.name = "Affinity preview".into();
         layer.locks = Default::default();
+        layer.background = false;
     }
     r.source_read_only = true;
     r.preview_only = true;
@@ -199,6 +200,7 @@ impl Builder<'_> {
             let mut l = Layer::new("Background", LayerContent::Raster(bg));
             l.locks.transparency = true;
             l.locks.position = true;
+            l.background = true;
             layers.insert(0, l);
         }
         self.doc.layers = layers.into();

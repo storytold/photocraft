@@ -660,6 +660,7 @@ fn plain_documents_lose_nothing() {
         // A Background (every new document's bottom layer) loses nothing for its position lock.
         d.layers[0].locks.all = false;
         d.layers[0].locks.position = true;
+        d.layers[0].background = true;
         assert!(d.background().is_some());
         assert_eq!(losses(&d), Vec::<String>::new(), "{depth:?} Background");
     }

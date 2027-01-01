@@ -269,6 +269,7 @@ pub(super) fn gray_document(name: &str, like: &Document, plane: &[f32]) -> Docum
     let mut bg = Layer::raster("Background", fmt);
     bg.locks.transparency = true;
     bg.locks.position = true;
+    bg.background = true;
     if let Some(s) = bg.surface_mut() {
         let data: Vec<f32> = plane.iter().flat_map(|v| [v.clamp(0.0, 1.0), 1.0]).collect();
         s.write_region(like.bounds(), &data);

@@ -220,6 +220,7 @@ fn clearing_solid_ink_plates_counts_toward_the_limit() {
         let mut background = photocraft_doc::Layer::raster("Background", doc.pixel_format());
         background.locks.transparency = true;
         background.locks.position = true;
+        background.background = true;
         let id = background.id;
         doc.layers = vec![background].into();
         let plate = photocraft_raster::Surface::with_default(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), &[density]);

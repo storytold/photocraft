@@ -105,7 +105,7 @@ pub fn shapeless(layer: &Layer) -> bool {
     !layer.advanced.transparency_shapes && (layer.advanced.knockout != Knockout::None || effects::has_effects(layer))
 }
 
-/// Whether `l`, the bottom layer of a stack, is the Background: identified by its locks and kind,
+/// Whether `l`, the bottom layer of a stack, is the Background: identified by its mark, locks and kind,
 /// never by its (localized) name ([`photocraft_doc::Document::background`]).
 pub fn is_background(l: &Layer) -> bool {
     l.has_background_traits()

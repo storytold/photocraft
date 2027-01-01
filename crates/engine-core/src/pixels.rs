@@ -676,6 +676,7 @@ pub fn merge_down(doc: &Document, lower: &Layer, upper: &Layer) -> crate::Result
     // Merge Down replaces the lower layer, so keep its editing restrictions.
     // In particular, a merged Background must remain opaque and position-locked.
     merged.locks = lower.locks;
+    merged.background = lower.background;
     // And its place: two layers clipped in one chain merge into a layer still clipped to the base,
     // with the lower layer's colour label and link.
     merged.clipped = lower.clipped && upper.clipped;

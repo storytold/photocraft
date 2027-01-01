@@ -111,6 +111,7 @@ pub(crate) fn import<R: Read + Seek>(source: R, ctl: &Interrupt<'_>) -> Result<O
     if !info.has_alpha {
         layer.locks.transparency = true;
         layer.locks.position = true;
+        layer.background = true;
     }
     document.layers.push(layer);
     document.icc_profile = Some(craft_cms::Builtin::LinearSrgb.profile().to_bytes());

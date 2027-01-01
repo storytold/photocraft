@@ -399,7 +399,7 @@ under `crates/engine-core/src/`.
   editing the layer. **A layer that has a mask is not thereby a pixel layer**: `has_pixel_layer` exists three times:
   `engine-paint/src/cmd/retouch_cmds.rs` accepts "pixels or a mask" (groups, text, shapes with a mask pass),
   `eraser_cmds.rs` and `cmd/enabled.rs` only Raster.
-- Background = `Document::background()` (first layer with `has_background_traits`), never by name.
+- Background = `Document::background()` (the first layer, when it has the Background mark and `has_background_traits`: the locks alone do not make one), never by name.
 - Groups: `Layer::group()` blends PassThrough; `Group { children, expanded, artboard, frame_stroke }`; `MAX_GROUP_DEPTH =
   100` (`.pcraft` save and load, PSD, ORA and KRA import enforce it).
 - **Locks and visibility are inherited**: `Document::locks_at` / `effective_locks`, `shown_at`. Reading `layer.locks` or

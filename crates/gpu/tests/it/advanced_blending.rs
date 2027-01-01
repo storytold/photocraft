@@ -25,6 +25,7 @@ fn doc(depth: SampleType, background: bool) -> Document {
         let mut bg = noise_layer("Background", d.pixel_format(), d.bounds(), 1, 1.0);
         bg.locks.transparency = true;
         bg.locks.position = true;
+        bg.background = true;
         d.layers.push(bg);
     }
     d
@@ -779,6 +780,7 @@ fn hard_mix_shapeless_near_opaque_matches_the_cpu() {
                 let mut bg = Layer::raster("Background", d.pixel_format());
                 bg.locks.transparency = true;
                 bg.locks.position = true;
+                bg.background = true;
                 let under: Vec<f32> = pixels().flat_map(|(x, y)| [level(x, y, 0), level(x, y, 1), level(x, y, 2), 255].map(|v| v as f32 / 255.0)).collect();
                 bg.surface_mut().unwrap().write_region(r, &under);
                 d.layers.push(bg);

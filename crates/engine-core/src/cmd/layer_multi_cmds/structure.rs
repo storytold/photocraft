@@ -101,11 +101,8 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
             Some(Toggle::Replace { lock, .. }) => ["transparency", "pixels", "position", "artboard", "all"].map(|key| (key, lock && key == "all")).to_vec(),
             None => given.clone(),
         };
-        // The Background is known by its Transparency and Position locks: Ctrl+/ switches only its
-        // All lock, so its other locks are put back after the loop.
+        // Ctrl+/ switches only the Background's All lock, so its other locks are put back after the loop.
         let background = toggle.and(crate::background_cmds::background_id(doc)).and_then(|id| Some((id, doc.layer(id)?.locks)));
-        // An ordinary bottom layer, which these two locks would turn into the Background.
-        let bottom = doc.layers.first().filter(|l| dialog && sel.contains(&l.id) && !l.has_background_traits()).map(|l| (l.id, l.locks));
         // The locks taken off go first: an Image lock still on would refuse Transparency (#30766).
         given.sort_by_key(|(_, on)| *on);
         // With a group and a layer selected, Position goes to the layer only (#30764); taking it
@@ -125,20 +122,9 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
                     let _ = if dialog { l.locks.store(k, *v) } else { l.locks.set(k, *v) };
                 }
             }
-            // The Background is known by its transparency lock, which taking its pixel lock off leaves on.
+            // The Background keeps its transparency lock when taking its pixel lock off.
             if pixels_off_only && background_layer == Some(*id) {
                 l.locks.transparency = transparency;
-            }
-        }
-        // It stays an ordinary layer: only the locks that were ticked are stored.
-        if let Some((id, mut locks)) = bottom.filter(|(id, _)| doc.is_background(*id)) {
-            let mut ticked: Vec<(&str, bool)> = keys.iter().filter_map(|k| Some((*k, asked(k)?))).collect();
-            ticked.sort_by_key(|(_, on)| *on);
-            for (k, v) in ticked {
-                locks.set(k, v);
-            }
-            if let Some(l) = doc.layer_mut(id) {
-                l.locks = locks;
             }
         }
         if let Some((id, before)) = background
@@ -527,6 +513,7 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
                     let base = doc.layer(lowest_id).ok_or(EngineError::NoLayer(lowest_id))?.clone();
                     let mut merged = Layer::raster(base.name.clone(), doc.pixel_format());
                     merged.locks = base.locks;
+                    merged.background = base.background;
                     merged.label = base.label;
                     merged.id = lowest_id;
                     merged.blend = base.blend;
@@ -543,6 +530,7 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
                     let fmt = doc.pixel_format();
                     let mut merged = Layer::raster(top.name.clone(), PixelFormat::new(fmt.mode, fmt.sample, true));
                     merged.locks = top.locks;
+                    merged.background = top.background;
                     merged.label = top.label;
                     // Clipped layers of one chain merge into a layer still clipped to their base. Clipped
                     // layers of different chains don't: the result, at the top one's slot, would clip the
@@ -658,6 +646,7 @@ fn merge_clipping_mask(s: &mut Session, base_id: LayerId) -> Result<Value> {
         merged.fill_opacity = base.fill_opacity;
         merged.effects = base.effects;
         merged.locks = base.locks;
+        merged.background = base.background;
         merged.label = base.label;
         merged.link_group = base.link_group;
         for id in &clipped {

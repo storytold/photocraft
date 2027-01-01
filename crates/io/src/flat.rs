@@ -683,6 +683,7 @@ fn opaque_gif_to_background(doc: &mut Document) {
         layer.name = "Background".into();
         layer.locks.transparency = true;
         layer.locks.position = true;
+        layer.background = true;
     }
 }
 
@@ -716,6 +717,7 @@ fn tga_alpha_to_channel(doc: &mut Document) -> Result<(), IoError> {
     layer.name = "Background".into();
     layer.locks.transparency = true;
     layer.locks.position = true;
+    layer.background = true;
     doc.channels.push(photocraft_doc::AlphaChannel::new("Alpha 1", alpha));
     Ok(())
 }
@@ -749,6 +751,7 @@ pub fn tga_alpha_channel_to_transparency(doc: &mut Document) {
     layer.name = "Layer 0".into();
     layer.locks.transparency = false;
     layer.locks.position = false;
+    layer.background = false;
     doc.channels.clear();
 }
 
@@ -1229,6 +1232,7 @@ fn flat_document(
         let mut bg = Layer::new("Background", LayerContent::Raster(s));
         bg.locks.transparency = true;
         bg.locks.position = true;
+        bg.background = true;
         bg
     };
     doc.layers.push(layer);
@@ -1538,6 +1542,7 @@ fn single_layer_document(
         let mut bg = Layer::new("Background", LayerContent::Raster(s));
         bg.locks.transparency = true;
         bg.locks.position = true;
+        bg.background = true;
         bg
     };
     doc.layers.push(layer);

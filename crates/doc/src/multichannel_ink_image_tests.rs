@@ -5,6 +5,7 @@ fn document(depth: SampleType) -> Document {
     let mut background = Layer::raster("背景", doc.pixel_format());
     background.locks.transparency = true;
     background.locks.position = true;
+    background.background = true;
     doc.layers.push(background);
     doc
 }

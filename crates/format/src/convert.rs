@@ -276,6 +276,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             variations: g.variations.iter().map(|v| surface_m(v, sink)).collect(),
             selected: g.selected,
         }),
+        background: (l.background || l.locks.transparency && l.locks.position).then_some(l.background),
     }
 }
 
@@ -762,6 +763,7 @@ impl Loader<'_> {
             video: m.video.as_ref().map(|v| self.video(v)).transpose()?,
             xmp: m.xmp.as_deref().map(Arc::from),
             generative: m.generative.as_ref().map(|g| self.generative(g)).transpose()?,
+            background: m.background.unwrap_or(false),
         })
     }
 
@@ -789,7 +791,14 @@ impl Loader<'_> {
             max_ids(&m.layers, 0, &mut max)?;
             self.preserve_ids = reserve_ids_through(max);
         }
-        let layers = m.layers.iter().map(|l| self.layer(l, 0)).collect::<Result<Vec<_>>>()?;
+        let mut layers = m.layers.iter().map(|l| self.layer(l, 0)).collect::<Result<Vec<_>>>()?;
+        // A file from before the mark has none: its bottom layer with the Background's locks is the Background.
+        if let (Some(bottom), Some(stored)) = (layers.first_mut(), m.layers.first())
+            && stored.background.is_none()
+        {
+            bottom.background = true;
+            bottom.background = bottom.has_background_traits();
+        }
         let mut channels = Vec::with_capacity(m.channels.len());
         for c in &m.channels {
             let mut ch = self.channel(c)?;

@@ -32,6 +32,16 @@ pub(super) fn paint(s: &mut Session, rect: Rect, rgba: [f32; 4]) {
     .unwrap();
 }
 
+/// The bottom layer locked as a Background is: transparency and position, and its own mark.
+fn lock_as_background(s: &mut Session) {
+    s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
+    s.edit("Mark the Background", |doc, _| {
+        doc.layers[0].background = true;
+        Ok(())
+    })
+    .unwrap();
+}
+
 fn size(s: &Session) -> (u32, u32) {
     let d = &s.active().unwrap().doc;
     (d.size.width, d.size.height)
@@ -118,8 +128,8 @@ fn a_locked_bottom_layer_with_clear_margins_still_trims() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
     paint(&mut s, Rect::new(50, 40, 150, 120), [1.0, 0.0, 0.0, 1.0]);
-    s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
-    assert!(s.active().unwrap().doc.background().is_some(), "the locks give it a Background's traits");
+    lock_as_background(&mut s);
+    assert!(s.active().unwrap().doc.background().is_some(), "the mark and the locks give it a Background's traits");
     s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
     assert_eq!(size(&s), (100, 80));
 }
@@ -134,8 +144,8 @@ fn a_locked_bottom_layer_is_judged_by_the_pixels_inside_the_canvas() {
     for outside in [Rect::new(-10, -10, -9, -9), Rect::new(400, 300, 401, 301)] {
         paint(&mut s, outside, [0.0, 0.0, 1.0, 1.0]);
     }
-    s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
-    assert!(s.active().unwrap().doc.background().is_some(), "the locks give it a Background's traits");
+    lock_as_background(&mut s);
+    assert!(s.active().unwrap().doc.background().is_some(), "the mark and the locks give it a Background's traits");
     assert!(!super::trim_transparent_refused(&s.active().unwrap().doc), "pixels outside the canvas");
     s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
     assert_eq!(size(&s), (100, 80));
@@ -145,7 +155,7 @@ fn a_locked_bottom_layer_is_judged_by_the_pixels_inside_the_canvas() {
     for rect in [Rect::new(50, 40, 150, 120), Rect::new(0, 0, 1, 1), Rect::new(399, 299, 400, 300)] {
         paint(&mut s, rect, [1.0, 0.0, 0.0, 1.0]);
     }
-    s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
+    lock_as_background(&mut s);
     assert!(!super::trim_transparent_refused(&s.active().unwrap().doc), "pixels at two corners");
 }
 
@@ -170,7 +180,7 @@ fn a_trim_refused_after_the_drop_restores_the_floating_selection() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
     paint(&mut s, Rect::new(0, 0, 200, 300), [1.0, 0.0, 0.0, 1.0]);
-    s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
+    lock_as_background(&mut s);
     assert!(!super::trim_transparent_refused(&s.active().unwrap().doc), "the left half only");
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 300})).unwrap();
     // A step undone, so there is a state to redo: the drop would discard it.
@@ -198,8 +208,8 @@ fn a_locked_bottom_layer_with_a_mask_still_trims() {
     paint(&mut s, Rect::new(0, 0, 400, 300), [1.0, 0.0, 0.0, 1.0]);
     s.execute("select.rect", json!({"x": 50, "y": 40, "width": 100, "height": 80})).unwrap();
     s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
-    s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
-    assert!(s.active().unwrap().doc.background().is_some(), "the locks give it a Background's traits");
+    lock_as_background(&mut s);
+    assert!(s.active().unwrap().doc.background().is_some(), "the mark and the locks give it a Background's traits");
     assert!(!super::trim_transparent_refused(&s.active().unwrap().doc));
     s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
     assert_eq!(size(&s), (100, 80));
@@ -218,10 +228,10 @@ fn a_locked_bottom_layer_that_does_not_show_still_trims() {
         s.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
         paint(&mut s, Rect::new(0, 0, 400, 300), [1.0, 0.0, 0.0, 1.0]);
         s.execute(command, params.clone()).unwrap();
-        s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
+        lock_as_background(&mut s);
         s.execute("layer.new.layer", json!({})).unwrap();
         paint(&mut s, Rect::new(50, 40, 150, 120), [0.0, 1.0, 0.0, 1.0]);
-        assert!(s.active().unwrap().doc.background().is_some(), "{params}: the locks give it a Background's traits");
+        assert!(s.active().unwrap().doc.background().is_some(), "{params}: the mark and the locks give it a Background's traits");
         assert!(!super::trim_transparent_refused(&s.active().unwrap().doc), "{params}");
         s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
         assert_eq!(size(&s), (100, 80), "{params}");

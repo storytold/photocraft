@@ -497,6 +497,7 @@ fn smart_contents_layer(l: &Layer, background: bool, fold_presentation: bool) ->
     }
     inner.clipped = false;
     inner.locks = Default::default();
+    inner.background = false;
     if background {
         inner.name = "Layer 0".into();
     }

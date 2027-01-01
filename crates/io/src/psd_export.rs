@@ -205,19 +205,20 @@ struct Ex<'c> {
     stage: Option<std::sync::Arc<stage::Stage>>,
 }
 
-/// The layer Photoshop should open as its Background: the bottom top-level layer when it is a
-/// locked (transparency and position), unclipped, unmasked raster that is opaque over the whole
-/// canvas at full opacity and Normal, as a Background always is. Photoshop recognises a
+/// The layer Photoshop should open as its Background: the bottom top-level layer when it is
+/// the document's Background (the marked layer with transparency and position locked), an
+/// unclipped, unmasked raster that is opaque over the whole canvas at full opacity and Normal, as a
+/// Background always is. A layer that only has the same locks is not one. Photoshop recognises a
 /// Background by the bottom layer having no transparency channel (measured on Photoshop 27.11:
 /// with the `-1` channel written, 317 of 427 re-exported corpus files reopened with the
 /// Background as an ordinary layer).
 fn psd_background(doc: &Document) -> Option<photocraft_doc::LayerId> {
     let l = doc.layers.first()?;
     let LayerContent::Raster(s) = &l.content else { return None };
-    let locked = l.locks.transparency && l.locks.position;
+    let marked = l.has_background_traits();
     let plain = !l.clipped && l.mask.is_none() && l.vector_mask.is_none() && l.opacity >= 1.0 && l.fill_opacity >= 1.0;
     let normal = l.blend == photocraft_doc::BlendMode::Normal;
-    if !(locked && plain && normal) {
+    if !(marked && plain && normal) {
         return None;
     }
     let canvas = doc.bounds();

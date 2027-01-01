@@ -479,6 +479,7 @@ fn single_layer_surface(doc: &mut Document, active: &mut Option<LayerId>, mode: 
     if background {
         l.locks.transparency = true;
         l.locks.position = true;
+        l.background = true;
     }
     // A new raster layer always has pixels.
     if let Some(surf) = l.surface_mut() {

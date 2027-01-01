@@ -1756,6 +1756,7 @@ fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
     let mut bg = Layer::new("Background", LayerContent::Raster(surf));
     bg.locks.transparency = true;
     bg.locks.position = true;
+    bg.background = true;
     doc.layers.push(bg);
     let idx = s.add_unsaved_document(doc);
     let ev0 = exposures[order[0]];
@@ -1920,6 +1921,7 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
         let mut bg = Layer::new("Background", LayerContent::Raster(px));
         bg.locks.transparency = true;
         bg.locks.position = true;
+        bg.background = true;
         nd.layers.push(bg);
         copies.push((nd, pw, ph, f));
     }

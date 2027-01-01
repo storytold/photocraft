@@ -15,6 +15,7 @@ fn new_layer_uses_the_top_selected_child_across_two_groups() {
     let mut background = pixels("Background");
     background.locks.transparency = true;
     background.locks.position = true;
+    background.background = true;
     let background_id = background.id;
     let mut s = setup(vec![background, lower, upper]);
 

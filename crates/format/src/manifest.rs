@@ -294,6 +294,11 @@ pub struct LayerM {
     /// versions read the layer as the pixel layer it shows).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generative: Option<GenerativeM>,
+    /// The Background's own mark. Written for the Background and for a layer that only has its
+    /// locks; missing (older files, and layers without both locks) = the bottom layer with the
+    /// Background's locks is the Background, as before the mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

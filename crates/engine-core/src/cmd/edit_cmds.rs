@@ -107,6 +107,7 @@ fn whole_layer(d: &crate::DocState, id: LayerId) -> Option<Box<Document>> {
     let mut l = copied_layer(&d.doc, id, &[id]).filter(|_| takes_whole(d, id))?;
     if d.doc.is_background(id) {
         l.locks = Default::default();
+        l.background = false;
     }
     let mut copies = scratch_doc(&d.doc);
     copies.layers.push(l);
@@ -147,6 +148,7 @@ fn whole_layers(d: &crate::DocState, ids: &[LayerId]) -> Option<Box<Document>> {
         if d.doc.is_background(*id) {
             l.name = "Layer 0".into();
             l.locks = Default::default();
+            l.background = false;
         }
         copies.layers.push(l);
     }
@@ -1351,6 +1353,7 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
             let mut dup = src.duplicate();
             dup.name = doc.copy_name(&src.name);
             dup.locks = Default::default();
+            dup.background = false;
             let nid = doc.insert_above(Some(id), dup);
             // A lone copy joins its original's link group, as in the reference application (#11217).
             crate::layer_multi_cmds::relink_copies(doc, &[nid])?;
@@ -1434,6 +1437,7 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let fmt = if is_background { fmt } else { PixelFormat::new(fmt.mode, fmt.sample, true) };
         let mut merged = Layer::raster(name, fmt);
         merged.locks = base.locks;
+        merged.background = base.background;
         // When the visible stack becomes a single Background, its history source is the original Background.
         if is_background && visible.len() == doc.layers.len() {
             merged.id = base.id;

@@ -174,6 +174,8 @@ fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
         xmp: _,
         // A generative layer draws the pixels of the variation it shows, compared as its content.
         generative: _,
+        // Whether the layer is the Background does not change what it draws.
+        background: _,
     } = a;
     *id == b.id
         && *visible == b.visible

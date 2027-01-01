@@ -174,6 +174,7 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         out.visible = visible;
         out.locks.transparency = true;
         out.locks.position = true;
+        out.background = true;
         *crate::pixels_mut(&mut out)? = pixels;
         doc.remove(id).ok_or(EngineError::NoLayer(id))?;
         doc.layers.insert(0, out);

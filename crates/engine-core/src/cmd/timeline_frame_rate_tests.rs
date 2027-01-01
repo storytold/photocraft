@@ -41,7 +41,7 @@ fn a_new_frame_rate_keeps_the_length_in_seconds() {
 fn a_locked_bottom_video_layer_keeps_the_frame_count() {
     let mut s = five_seconds();
     s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
-    // Moved to the bottom with transparency and position locked, the layer has the Background's
+    // Moved to the bottom with transparency and position locked and the Background's mark, the layer has the Background's
     // traits, so the track list leaves it out; its frames must still stay in reach.
     let st = s.active_mut().unwrap();
     let mut doc = (*st.doc).clone();
@@ -49,6 +49,7 @@ fn a_locked_bottom_video_layer_keeps_the_frame_count() {
     let mut video = doc.layers.remove(at);
     video.locks.transparency = true;
     video.locks.position = true;
+    video.background = true;
     doc.layers.insert(0, video);
     *st.doc_mut() = std::sync::Arc::new(doc);
     assert!(s.active().unwrap().doc.background().is_some_and(|b| b.video.is_some()), "the video layer is taken for the Background");

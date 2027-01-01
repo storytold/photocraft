@@ -58,6 +58,7 @@ pub(super) fn run(s: &mut Session, source: Source, untagged: &Profile, dst: &Arc
         let mut background = Layer::raster("Background", doc.pixel_format());
         background.locks.transparency = true;
         background.locks.position = true;
+        background.background = true;
         *active = Some(background.id);
         doc.layers = vec![background].into();
         doc.channels.clear();

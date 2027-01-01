@@ -20,6 +20,7 @@ fn background_identity_uses_italics_with_its_own_name_or_index() {
         let mut background = Layer::raster("Localized background", document.pixel_format());
         background.locks.transparency = true;
         background.locks.position = true;
+        background.background = true;
         let id = background.id;
         document.layers.push(background);
         assert!(document.is_background(id));

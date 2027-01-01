@@ -38,6 +38,31 @@ fn older_bundles_without_text_metadata_still_load() {
     assert_eq!(load_from_bytes(&old).unwrap(), doc);
 }
 
+/// The Background's mark is saved: a bottom layer that only has the Background's locks stays an ordinary layer, and a file from
+/// before the mark, which has none, takes its bottom layer with those locks for the Background.
+#[test]
+fn the_background_mark_is_saved_and_older_bundles_infer_it_from_the_locks() {
+    let size = photocraft_geom::Size::new(8, 6);
+    let background = photocraft_doc::Document::with_background("Marked", size, ColorMode::Rgb, SampleType::U8, photocraft_doc::Color::WHITE);
+    let mut locked_only = background.clone();
+    locked_only.layers[0].background = false;
+    for (doc, marked) in [(&background, true), (&locked_only, false)] {
+        let bytes = save_to_bytes(doc, &SaveOptions::default()).unwrap();
+        let reopened = load_from_bytes(&bytes).unwrap();
+        assert_eq!(reopened.layers[0].background, marked);
+        assert_eq!(reopened.background().is_some(), marked);
+        let old = rebuild(&bytes, |name, data| {
+            if name != "manifest.json" {
+                return Some(data);
+            }
+            let mut manifest: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            manifest["document"]["layers"][0].as_object_mut().unwrap().remove("background");
+            Some(serde_json::to_vec(&manifest).unwrap())
+        });
+        assert!(load_from_bytes(&old).unwrap().background().is_some(), "without the field, the locks decide");
+    }
+}
+
 #[test]
 fn older_selected_areas_channels_keep_the_selection_they_loaded() {
     // #17641: a Selected Areas alpha used to store selection strength; it now stores the gray it shows.

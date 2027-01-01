@@ -827,12 +827,12 @@ fn png_contents(parent: &Document, contents_id: SmartContentsId, child: &Documen
 
 /// Whether a PNG holds all of `doc`: one plain pixel layer inside the canvas (clear beyond it), in RGB or Grayscale at 8 or 16 bits, and
 /// nothing else set in the layer or the document. Comparing with a bare layer and a bare document covers every other
-/// property, a later one too. Not counted as lost: the layer's name and locks, the selection, the unsaved
+/// property, a later one too. Not counted as lost: the layer's name, locks and Background mark, the selection, the unsaved
 /// [`Document::first_ids`], and a stereo PNG's `sTER` mark, which the export writes again.
 fn fits_png(doc: &Document) -> bool {
     let [layer] = &doc.layers[..] else { return false };
     let LayerContent::Raster(pixels) = &layer.content else { return false };
-    let bare_layer = Layer { id: layer.id, locks: layer.locks, ..Layer::new(layer.name.clone(), layer.content.clone()) };
+    let bare_layer = Layer { id: layer.id, locks: layer.locks, background: layer.background, ..Layer::new(layer.name.clone(), layer.content.clone()) };
     let bare = Document {
         id: doc.id,
         resolution_dpi: doc.resolution_dpi,

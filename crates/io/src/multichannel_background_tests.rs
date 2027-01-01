@@ -8,6 +8,7 @@ fn document() -> Document {
     let mut background = Layer::raster("Background", doc.pixel_format());
     background.locks.transparency = true;
     background.locks.position = true;
+    background.background = true;
     doc.layers.push(background);
     doc
 }

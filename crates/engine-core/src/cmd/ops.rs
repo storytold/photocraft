@@ -511,6 +511,7 @@ pub(crate) fn layer_copy(doc: &Document, id: LayerId, add_copy: bool) -> Result<
     }
     if from_background {
         dup.locks = Default::default();
+        dup.background = false;
     }
     Ok(dup)
 }

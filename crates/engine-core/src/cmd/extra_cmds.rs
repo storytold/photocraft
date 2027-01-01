@@ -961,6 +961,7 @@ pub(crate) fn unlock_background(l: &mut Layer) {
     l.name = "Layer 0".into();
     l.locks.transparency = false;
     l.locks.position = false;
+    l.background = false;
 }
 
 /// A transparent Exact Index document: its layer's Prevent Auto-Nesting lock is an Indexed-only

@@ -978,6 +978,7 @@ fn tga_rgb_doc() -> (photocraft_doc::Document, Vec<u8>) {
     let mut bg = photocraft_doc::Layer::new("Background", photocraft_doc::LayerContent::Raster(s));
     bg.locks.transparency = true;
     bg.locks.position = true;
+    bg.background = true;
     d.layers.push(bg);
     (d, rgb)
 }

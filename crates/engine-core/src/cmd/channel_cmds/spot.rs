@@ -48,6 +48,7 @@ pub(super) fn merge_spot(s: &mut Session, p: &Value) -> Result<Value> {
         let mut bg = Layer::raster("Background", fmt);
         bg.locks.transparency = true;
         bg.locks.position = true;
+        bg.background = true;
         if let Some(sf) = bg.surface_mut() {
             sf.write_region(area, &data);
             sf.prune();
@@ -218,6 +219,7 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     let mut bg = Layer::raster("Background", fmt);
     bg.locks.transparency = true;
     bg.locks.position = true;
+    bg.background = true;
     if let Some(sf) = bg.surface_mut() {
         sf.write_region(out.bounds(), &data);
         sf.prune();

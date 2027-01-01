@@ -131,6 +131,7 @@ fn stamp_down(s: &mut Session, p: &Value) -> Result<Value> {
         merged.blend = lower.blend;
         merged.visible = lower.visible;
         merged.locks = lower.locks;
+        merged.background = lower.background;
         merged.clipped = lower.clipped;
         merged.label = lower.label;
         merged.link_group = lower.link_group;

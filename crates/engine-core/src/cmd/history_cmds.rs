@@ -173,6 +173,7 @@ fn new_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
                 merged.name = "Background".into();
                 merged.locks.transparency = true;
                 merged.locks.position = true;
+                merged.background = true;
             }
             one_layer(&st.doc, merged)
         }

@@ -136,6 +136,7 @@ fn non_background_rows_and_multi_selections_keep_their_menus() {
                 let mut row = Layer::raster("Background", doc.pixel_format());
                 row.locks.transparency = true;
                 row.locks.position = true;
+                row.background = true;
                 let id = row.id;
                 doc.layers.push(row);
                 *active = Some(id);

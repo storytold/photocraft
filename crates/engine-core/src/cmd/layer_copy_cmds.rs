@@ -1004,6 +1004,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
                 l.name = ddoc.next_layer_name("Layer");
             }
             l.locks = Default::default();
+            l.background = false;
         }
         copies.layers.push(l);
     }

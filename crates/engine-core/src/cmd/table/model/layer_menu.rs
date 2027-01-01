@@ -442,6 +442,7 @@ fn merging() -> Vec<CommandSpec> {
                 let mut bg = Layer::raster("Background", fmt);
                 bg.locks.transparency = true;
                 bg.locks.position = true;
+                bg.background = true;
                 if let Some(background) = doc.background().filter(|layer| layer.visible) {
                     bg.id = background.id;
                 }

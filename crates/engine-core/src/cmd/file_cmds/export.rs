@@ -579,10 +579,11 @@ fn bake_cube_stack(size: usize, title: &str, doc: &Document) -> Result<String> {
         let lattice = Layer::new("Lattice", LayerContent::Raster(surf));
         match grid.layers.iter().position(|l| Some(l.id) == doc.background().map(|b| b.id)) {
             Some(i) => {
-                // The lattice takes the Background's place and its identity (locked transparency and position), so a
+                // The lattice takes the Background's place and its identity (the mark, and locked transparency and position), so a
                 // deep-knockout layer above it still knocks out to the lattice.
                 let mut lattice = lattice;
                 lattice.locks = grid.layers[i].locks;
+                lattice.background = grid.layers[i].background;
                 grid.layers[i] = lattice;
             }
             None => grid.layers.insert(0, lattice),

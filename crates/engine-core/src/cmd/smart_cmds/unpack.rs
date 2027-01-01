@@ -60,6 +60,7 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
         if Some(l.id) == background_id {
             l.name = "Layer 0".into();
             l.locks = Default::default();
+            l.background = false;
         }
         embed_nested(&src.metadata, l);
     }

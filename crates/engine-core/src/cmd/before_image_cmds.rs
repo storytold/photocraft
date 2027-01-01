@@ -628,6 +628,7 @@ fn lock_background(doc: &mut Document, background: Option<LayerId>, locked: bool
     if let Some(l) = doc.layers.first_mut().filter(|l| Some(l.id) == background) {
         l.locks.transparency = locked;
         l.locks.position = locked;
+        l.background = locked;
     }
 }
 

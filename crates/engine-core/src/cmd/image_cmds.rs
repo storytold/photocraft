@@ -2002,6 +2002,7 @@ fn merge_for_float(doc: &Document, layers: &mut Vec<Layer>, active: &mut Option<
                 merged.id = bottom.id;
                 merged.name.clone_from(&bottom.name);
                 merged.locks = bottom.locks;
+                merged.background = bottom.background;
                 merged.label = bottom.label;
                 merged.link_group = bottom.link_group;
                 merged.psd_id = bottom.psd_id;
@@ -2427,6 +2428,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         let mut merged = Layer::new(if has_background { "Background" } else { "Layer 1" }, LayerContent::Raster(surf));
         merged.locks.transparency = has_background;
         merged.locks.position = has_background;
+        merged.background = has_background;
         doc.layers = vec![merged].into();
         // A merged-only copy has no original layers for saved comps to restore.
         // Don't carry dangling comp state into a single-layer flattened document.

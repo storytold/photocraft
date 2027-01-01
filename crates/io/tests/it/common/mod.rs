@@ -82,6 +82,7 @@ pub fn gen_doc(mode: ColorMode, depth: SampleType, f: Features) -> Document {
     let mut bg = raster("Background", fmt, d.bounds(), 1, false);
     bg.locks.transparency = true;
     bg.locks.position = true;
+    bg.background = true;
     d.layers.push(bg);
 
     let mut neg = raster("Negative \u{1F600}", fmt, Rect::new(-5, -3, 7, 6), 2, true);
