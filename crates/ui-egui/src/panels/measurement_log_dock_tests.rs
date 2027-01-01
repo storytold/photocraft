@@ -34,6 +34,7 @@ fn it_opens_below_the_canvas_when_the_timeline_is_closed() {
     let mut app = app();
     assert!(!is_shown(&app, LOG) && !is_shown(&app, TIMELINE));
     show(&mut app, LOG, true);
+    assert!(!is_shown(&app, TIMELINE), "only the panel asked for opens");
     assert!(!floats(&app) && at_the_timelines_place(&app));
     // The Timeline comes back before it.
     show(&mut app, TIMELINE, true);
@@ -44,6 +45,7 @@ fn it_opens_below_the_canvas_when_the_timeline_is_closed() {
 fn it_opens_in_front_as_the_tab_after_the_timeline() {
     let mut app = app();
     show(&mut app, TIMELINE, true);
+    assert!(!is_shown(&app, LOG), "only the panel asked for opens");
     show(&mut app, LOG, true);
     assert_eq!(probe::group_of(&app, LOG), [TIMELINE, LOG]);
     assert!(is_front(&app, LOG) && !floats(&app));

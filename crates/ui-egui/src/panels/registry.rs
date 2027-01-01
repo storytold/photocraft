@@ -572,11 +572,12 @@ fn build_preset(name: &str) -> Workspace<String> {
     // Glyphs and the Measurement Log are docked in the default workspace; in the others they float at first (#30298,
     // #30814).
     let default = name == DEFAULT_PRESET;
-    let closes = PANELS.iter().map(|panel| panel.id).filter(|id| !STARTS_CLOSED.contains(id) && !shown.contains(id)).map(|id| Action::close(id.to_owned()));
+    // Panels of one group that close together come back together. Plugins and Notes close on their own, so that restoring a
+    // preset's History group leaves them closed until requested, and so does the Measurement Log beside the Timeline.
+    let apart: Vec<&str> = STARTS_CLOSED.into_iter().chain(default.then_some("measurementLog")).collect();
+    let closes = PANELS.iter().map(|panel| panel.id).filter(|id| !apart.contains(id) && !shown.contains(id)).map(|id| Action::close(id.to_owned()));
     let mut workspace = Workspace::new(full_layout(default));
-    // Close Plugins and Notes separately so restoring a preset's History group leaves them closed until requested.
-    let separate =
-        STARTS_CLOSED.iter().try_for_each(|id| workspace.apply(Action::close((*id).to_owned()), false, |panel: &String| permissions(panel)).map(drop));
+    let separate = apart.iter().try_for_each(|id| workspace.apply(Action::close((*id).to_owned()), false, |panel: &String| permissions(panel)).map(drop));
     // The built-in layout holds every registered panel once and each of them may close, so a refusal does not arise; the
     // full layout with every panel shown is the fallback.
     if separate.and_then(|_| workspace.apply_all(closes, false, |panel: &String| permissions(panel))).is_err() {
