@@ -1697,7 +1697,9 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             s.recording.script_steps = script_steps;
             let mut result = result;
             mark_script_limit(s, &mut result);
-            if let (Some(notices), Some(imports)) = (&mut s.batch_open_notices, result.get("notices").and_then(Value::as_array)) {
+            if s.batch_applies_opening_policy
+                && let (Some(notices), Some(imports)) = (&mut s.batch_open_notices, result.get("notices").and_then(Value::as_array))
+            {
                 notices.extend(imports.iter().cloned().map(|mut notice| {
                     // A nested Folder droplet retains the source in its own result only.
                     if export_notice_sources && let Some(fields) = notice.as_object_mut() {

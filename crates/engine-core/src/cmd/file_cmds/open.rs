@@ -36,12 +36,10 @@ pub(crate) fn batch_open_notice(s: &mut Session, name: &str, warnings: &[String]
             notice["unsupportedRawSettings"] = json!(warning);
         }
         notices.push(notice);
-    } else if let Some(warning) = unsupported_raw_settings {
-        if let Some(binding) = &mut s.batch_open {
-            binding.notices.push(batch_raw_settings_notice(name, warning));
-        } else if let Some(notices) = &mut s.batch_open_notices {
-            notices.push(batch_raw_settings_notice(name, warning));
-        }
+    } else if let Some(warning) = unsupported_raw_settings
+        && let Some(binding) = &mut s.batch_open
+    {
+        binding.notices.push(batch_raw_settings_notice(name, warning));
     }
 }
 
@@ -344,7 +342,7 @@ pub fn open_bytes_as_with_options(
     } else {
         super::raw_open::apply_raw_opening_preset_with_notice(s, &decode_name, bytes, &mut doc, &mut warnings)?
     };
-    let notice_path = if s.batch_open_notices.is_some() || s.batch_open.is_some() { path.clone() } else { None };
+    let notice_path = if s.batch_applies_opening_policy || s.batch_open.is_some() { path.clone() } else { None };
     let path = match template_name(s, name) {
         Some(untitled) => {
             doc.name = untitled;

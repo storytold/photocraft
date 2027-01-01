@@ -336,27 +336,51 @@ fn batch_and_image_processor_folder_paths_apply_dng_stored_settings() {
     assert_eq!(exp_size, (W as u32, H as u32), "explicit rawSettings with no crop overrides embedded DNG crop");
     assert!(exp_red < plain_red, "explicit rawSettings (-1 EV) overrides embedded DNG exposure (+1 EV)");
 
-    // 5. A notice from the folder input leaves later action Opens on the ordinary opening policy.
+    // 5. A notice from the folder input leaves later action Opens on the ordinary opening policy:
+    //    a subsequent recorded file.openAs behaves identically with and without an unsupported key
+    //    on the initial input (neither reading an adjacent sidecar nor leaking notices).
     let action_input = temp.path().join("action-input.dng");
     let primary = dng_with_xmp(Some(&xmp_with_crs(r#"crs:VignetteAmount="-20" crs:HasSettings="True""#)));
     std::fs::write(&action_input, &primary).unwrap();
-    std::fs::write(stored_path.with_extension("xmp"), b"invalid XMP").unwrap();
+    let second_dng = temp.path().join("second-unsupported.dng");
+    let second_xmp = xmp_with_crs(
+        r#"crs:Exposure2012="+1.00" crs:VignetteAmount="-20" crs:HasSettings="True" crs:HasCrop="True" crs:CropTop="0.25" crs:CropLeft="0.25" crs:CropBottom="0.75" crs:CropRight="0.75""#,
+    );
+    std::fs::write(&second_dng, dng_with_xmp(Some(&second_xmp))).unwrap();
+    std::fs::write(second_dng.with_extension("xmp"), b"invalid XMP").unwrap();
     let mut s = crate::session();
-    s.actions_mut().list.push(Action::new("Open RAW", vec![ActionStep::new("file.openAs", json!({"path": stored_path}))])).unwrap();
+    s.actions_mut().list.push(Action::new("Open RAW", vec![ActionStep::new("file.openAs", json!({"path": second_dng}))])).unwrap();
     for (command, label) in [("file.automate.batch", "batch"), ("file.scripts.imageProcessor", "processor")] {
         for (ignore, size) in [(false, stored_size), (true, plain_size)] {
             s.prefs.edit(|prefs| prefs.raw_defaults.ignore_xmp_sidecars = ignore);
-            let result = s
-                .execute(
+            let mut run = |input: &std::path::Path, tag: &str| {
+                s.execute(
                     command,
                     json!({
-                        "input": [action_input], "output": temp.path().join(format!("out-{label}-{ignore}")), "format": "png", "action": "Open RAW",
+                        "input": [input], "output": temp.path().join(format!("out-{label}-{tag}-{ignore}")), "format": "png", "action": "Open RAW",
                     }),
                 )
-                .unwrap();
-            assert_eq!(result["errors"], json!([]), "{result}");
-            let file = result["files"][0].as_str().expect("folder action output file");
-            assert_eq!(open_output(std::path::Path::new(file)).0, size, "{label}: ignoreXmpSidecars={ignore}");
+                .unwrap()
+            };
+            let with_notice = run(&action_input, "notice");
+            let without_notice = run(&plain_path, "plain");
+            assert_eq!(with_notice["errors"], json!([]), "{label} with notice: {with_notice}");
+            assert_eq!(without_notice["errors"], json!([]), "{label} without notice: {without_notice}");
+            let with_file = with_notice["files"][0].as_str().expect("folder action output file (with notice)");
+            let without_file = without_notice["files"][0].as_str().expect("folder action output file (without notice)");
+            let with_out = open_output(std::path::Path::new(with_file));
+            let without_out = open_output(std::path::Path::new(without_file));
+            assert_eq!(with_out.0, size, "{label}: ignoreXmpSidecars={ignore}");
+            assert_eq!(with_out.0, without_out.0, "{label}: output size must match with and without initial notice");
+            assert!((with_out.1 - without_out.1).abs() < 1e-5, "{label}: output pixels must match with and without initial notice");
+            assert!(without_notice.get("notices").is_none(), "{label}: plain input must not emit notices for recorded Open: {without_notice}");
+            if ignore {
+                assert!(with_notice.get("notices").is_none(), "{label}: ignoreXmpSidecars skips initial notice: {with_notice}");
+            } else {
+                let notices = with_notice["notices"].as_array().expect("initial input notice");
+                assert_eq!(notices.len(), 1, "{label}: recorded Open must not append notices only because initial input had one: {notices:?}");
+                assert_eq!(notices[0]["file"], json!(action_input), "{label}: notice must belong only to initial input: {notices:?}");
+            }
         }
     }
 }
