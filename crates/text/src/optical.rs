@@ -125,13 +125,14 @@ pub fn profile(font: &skrifa::FontRef<'_>, coords: &[NormalizedCoord], gid: u32)
     Some(Profile { left, right, advance })
 }
 
-/// The bounds of the ink of glyph `gid` (font units, y up: left, bottom, right, top); `None` for a glyph without ink.
-pub(crate) fn ink_bounds(font: &skrifa::FontRef<'_>, coords: &[NormalizedCoord], gid: u32) -> Option<[f32; 4]> {
+/// The bounds of the ink of glyph `gid` (font units, y up: left, bottom, right, top), each point moved right by `slant`
+/// times its height; `None` for a glyph without ink.
+pub(crate) fn ink_bounds(font: &skrifa::FontRef<'_>, coords: &[NormalizedCoord], gid: u32, slant: f32) -> Option<[f32; 4]> {
     let mut pen = Flatten::default();
     font.outline_glyphs().get(GlyphId::new(gid))?.draw(DrawSettings::unhinted(Size::unscaled(), LocationRef::new(coords)), &mut pen).ok()?;
     pen.segs
         .iter()
-        .flat_map(|&[x0, y0, x1, y1]| [(x0, y0), (x1, y1)])
+        .flat_map(|&[x0, y0, x1, y1]| [(x0 + slant * y0, y0), (x1 + slant * y1, y1)])
         .fold(None, |b: Option<[f32; 4]>, (x, y)| Some(b.map_or([x, y, x, y], |b| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)])))
 }
 
