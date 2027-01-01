@@ -274,6 +274,50 @@ fn slices_round_trip_through_psd_and_pcraft() {
 }
 
 #[test]
+fn copy_capacity_includes_the_last_visible_slot() {
+    let limit = slices::MAX_RESOLVED_SLICES;
+    assert!(check_copy_capacity(limit - 1).is_ok());
+    assert!(check_copy_capacity(limit).is_err());
+    assert!(check_copy_capacity(limit + 1).is_err());
+}
+
+#[test]
+fn refused_copy_keeps_the_floating_pixels_and_history() {
+    let mut s = session(8);
+    let id = s.execute("slice.new", json!({"rect": [2, 2, 8, 8]})).unwrap()["slice"].as_u64().unwrap();
+    let auto = slices::resolve(doc(&s)).into_iter().find(|r| r.id.is_none()).unwrap().number;
+    add_square(&mut s, Rect::new(2, 2, 8, 8));
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let st = s.active().unwrap();
+    let (before, past) = (st.doc.clone(), st.history.past_len());
+    assert!(s.is_enabled("slice.copy"));
+    for p in [
+        Value::Null,
+        json!({}),
+        json!({"slice": id}),
+        json!({"number": auto, "rect": [0, 0, 2, 2]}),
+        json!({"slice": id + 1, "rect": [0, 0, 2, 2]}),
+        json!({"slice": id, "rect": [120, 90, 2, 2]}),
+    ] {
+        if !p.is_null() {
+            assert!(!s.is_enabled_with("slice.copy", &p));
+        }
+        assert!(s.precheck("slice.copy", &p).is_err());
+        assert!(s.execute("slice.copy", p).is_err());
+        let st = s.active().unwrap();
+        assert_eq!(crate::float_cmds::floating(st).map(|f| f.offset), Some((1, 0)));
+        assert!(Arc::ptr_eq(&st.doc, &before));
+        assert_eq!(st.history.past_len(), past);
+    }
+    let valid = json!({"slice": id, "rect": [-1, 0, 2, 2]});
+    assert!(s.is_enabled_with("slice.copy", &valid));
+    assert!(s.execute("slice.copy", valid).unwrap()["number"].is_u64());
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_none());
+    assert_eq!(s.active().unwrap().history.past_len(), past + 2);
+}
+
+#[test]
 fn exhausted_slice_ids_fail_without_mutating_document_or_history() {
     let mut s = session(8);
     s.edit("loaded max slice", |doc, _| {
@@ -287,6 +331,7 @@ fn exhausted_slice_ids_fail_without_mutating_document_or_history() {
 
     for (command, params) in [
         ("slice.new", json!({"rect": [30, 30, 10, 10]})),
+        ("slice.copy", json!({"slice": 1, "rect": [30, 30, 10, 10]})),
         ("slice.divide", json!({"slice": 1, "horizontal": 1, "vertical": 2})),
         ("slice.promote", json!({"number": 1})),
     ] {

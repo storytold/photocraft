@@ -139,6 +139,9 @@ impl Session {
         if let Some(why) = self.job_conflict(id, spec.journal) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
+        if id == "slice.copy" {
+            crate::slice_cmds::copy_params(self, &run_params)?;
+        }
         // The last channel of a Multichannel document stays: refused here, before dispatch drops a floating selection.
         channel_cmds::refuse_last_channel_call(self, id, &run_params)?;
         // Checked here and not in the precondition, which menus ask while they draw.
@@ -364,6 +367,9 @@ impl Session {
                     .map(String::from)
             })
             .or_else(|| self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err())
+            .or_else(|| {
+                if id == "slice.copy" && !params.is_null() { crate::slice_cmds::copy_params(self, params).err().map(|e| e.to_string()) } else { None }
+            })
             .or_else(|| self.job_conflict(id, spec.journal))
     }
 
