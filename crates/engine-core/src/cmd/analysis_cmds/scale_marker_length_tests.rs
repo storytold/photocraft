@@ -66,12 +66,22 @@ fn near_integer_bar_widths_have_only_opaque_columns() {
 }
 
 #[test]
+fn a_null_length_means_the_default_length() {
+    let mut s = document();
+    let omitted = s.execute(PLACE, json!({})).unwrap();
+    let null = s.execute(PLACE, json!({"length": null})).unwrap();
+    assert_eq!(null["barRect"], omitted["barRect"]);
+    assert_eq!(null["label"], omitted["label"]);
+}
+
+#[test]
 fn invalid_multipliers_never_place_a_marker() {
     let mut s = document();
+    s.execute("image.analysis.setMeasurementScale", json!({"pixelLength": 50, "logicalLength": 1e-10, "units": "mm"})).unwrap();
     let before = s.active().unwrap().history.past_len();
-    for length in [0.0, -1.0, f64::INFINITY, f64::NAN] {
-        assert!(s.execute(PLACE, json!({"length":length})).is_err());
+    // Not a positive number, a pixel length that overflows and a logical length that underflows to zero.
+    for length in [json!(0.0), json!(-1.0), json!(1e308), json!(1e-320), json!("3")] {
+        assert!(s.execute(PLACE, json!({"length": length})).is_err(), "{length}");
     }
-    assert!(s.execute(PLACE, json!({"length": null})).is_err());
     assert_eq!(s.active().unwrap().history.past_len(), before);
 }

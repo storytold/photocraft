@@ -1815,8 +1815,8 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let sc = d.measurement.scale.clone();
     let length = match p.get("length") {
+        None | Some(Value::Null) => nice_length(&d),
         Some(value) => value.as_f64().ok_or_else(|| bad(CMD, "length must be a number"))?,
-        None => nice_length(&d),
     };
     let px = length * sc.pixel_length;
     let logical = length * sc.logical_length;
