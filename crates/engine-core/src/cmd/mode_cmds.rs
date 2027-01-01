@@ -683,7 +683,8 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         let transparent = (has_clear && pal.len() < 256).then_some(pal.len());
         let w = doc.size.width as usize;
         // The transparent entry joins the table after mapping, so no opaque pixel can take it.
-        let mut indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
+        let cube_step = quantize::measured_dither_step(kind, colors, pal.len());
+        let mut indices = quantize::quantize_with_step(&mut px, w, &pal, dither, amount, transparent, cube_step);
         quantize::order_forced(&mut pal, &mut indices, kind, forced);
         // Uniform keeps its order where it was not measured: with clear pixels, and with too few colours for a cube.
         if kind == PaletteKind::Web || (kind == PaletteKind::Uniform && colors >= 8 && !has_clear) {

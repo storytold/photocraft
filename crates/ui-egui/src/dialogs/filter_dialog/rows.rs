@@ -44,6 +44,7 @@ pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 pub(crate) const RADIAL_BLUR: &str = "filter.blur.radialBlur";
 const MEZZOTINT: &str = "filter.pixelate.mezzotint";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
+pub(crate) const HSB_HSL: &str = "filter.other.hsbHsl";
 const DIFFUSE: &str = "filter.stylize.diffuse";
 const EXTRUDE: &str = "filter.stylize.extrude";
 const TRACE_CONTOUR: &str = "filter.stylize.traceContour";
@@ -77,11 +78,13 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
+        HSB_HSL => hsb_hsl(params),
         DIFFUSE => diffuse(params),
         EXTRUDE => extrude(params),
         DE_INTERLACE => de_interlace(params),
         TRACE_CONTOUR => trace_contour(params),
         "filter.stylize.tiles" => tiles(params),
+        "filter.distort.twirl" => twirl(params),
         super::COLOR_HALFTONE => color_halftone(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
@@ -145,6 +148,7 @@ fn lens_correction(params: &mut [Param]) {
             "edge" => tl!("Edge"),
             "distortion" => tl!("Remove Distortion"),
             "redCyan" => tl!("Fix Red/Cyan Fringe"),
+            "greenMagenta" => tl!("Fix Green/Magenta Fringe"),
             "blueYellow" => tl!("Fix Blue/Yellow Fringe"),
             "vignetteAmount" => tl!("Vignette Amount"),
             "vignetteMidpoint" => tl!("Vignette Midpoint"),
@@ -213,6 +217,17 @@ fn trace_contour(params: &mut [Param]) {
     };
     let options = vec![("lower".to_owned(), Label::from(tl!("Lower"))), ("upper".to_owned(), Label::from(tl!("Upper")))];
     *p = Param::new("edge", Label::from(tl!("Edge")), ParamKind::radio(options, default));
+}
+
+/// Both groups show RGB first, but the initial output order is HSB (#30241).
+fn hsb_hsl(params: &mut [Param]) {
+    for (key, label, default) in [("inputMode", tl!("Input mode"), "rgb"), ("rowOrder", tl!("Row order"), "hsb")] {
+        if let Some(p) = row(params, key) {
+            let options =
+                vec![("rgb".to_owned(), Label::from(tl!("RGB"))), ("hsb".to_owned(), Label::from(tl!("HSB"))), ("hsl".to_owned(), Label::from(tl!("HSL")))];
+            *p = Param::new(key, Label::from(label), ParamKind::radio(options, Some(default.to_owned())));
+        }
+    }
 }
 
 // --- Diffuse ---------------------------------------------------------------------------------------------------
@@ -440,6 +455,16 @@ fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
             *default = Some("none".into());
         }
         *depth_map = depth_map.clone().not_remembered();
+    }
+    if let Some(depth_map) = row(params, "depthMap")
+        && let ParamKind::Choice { options, .. } = &depth_map.kind
+    {
+        let sources: Vec<_> = options.iter().filter(|(id, _)| id != "none").map(|(id, _)| id.clone()).collect();
+        for key in ["focalDistance", "invert"] {
+            if let Some(field) = row(params, key) {
+                *field = field.clone().enabled_when_in("depthMap", sources.iter().cloned());
+            }
+        }
     }
 }
 
@@ -1088,9 +1113,24 @@ fn hdr_toning(params: &mut Vec<Param>) {
 
 // --- Radial Blur -----------------------------------------------------------------------------------------------
 
-/// Radial Blur's centre is one point row, shown for both methods (Spin and Zoom). `centerX` and `centerY` stay the
-/// command's keys; the family splits the point back into them.
+/// Radial Blur's Method and Quality are two titled groups of radio buttons, "Blur Method" over "Quality", so all five
+/// choices show and each is one click away (#30134). The `method` and `quality` values stay, and each group opens on
+/// the default of the choice row it replaces, so actions, smart filters and `ui.dialog.set` read as before.
+///
+/// The centre is one point row, shown for both methods (Spin and Zoom). `centerX` and `centerY` stay the command's
+/// keys; the family splits the point back into them.
 fn radial_blur(params: &mut Vec<Param>) {
+    let option = |id: &str, label: &'static str| (id.to_owned(), Label::from(label));
+    let methods = vec![option("spin", tl!("Spin")), option("zoom", tl!("Zoom"))];
+    let qualities = vec![option("draft", tl!("Draft")), option("good", tl!("Good")), option("best", tl!("Best"))];
+    for (key, title, options) in [("method", tl!("Blur Method"), methods), ("quality", tl!("Quality"), qualities)] {
+        let Some(p) = row(params, key) else { continue };
+        let default = match &p.kind {
+            ParamKind::Choice { default, .. } => default.clone(),
+            _ => None,
+        };
+        *p = Param::new(key, Label::from(title), ParamKind::radio(options, default));
+    }
     let at = params.iter().position(|p| p.key == "centerX").unwrap_or(params.len());
     params.retain(|p| !matches!(p.key.as_str(), "centerX" | "centerY"));
     // Point rows store percentages. The command uses fractions, with the same midpoint.
@@ -1110,10 +1150,44 @@ fn mezzotint(params: &mut [Param]) {
     let Some(p) = row(params, "type") else { return };
     let ParamKind::Choice { options, .. } = &p.kind else { return };
     let starts: Vec<usize> = options.iter().enumerate().filter(|(_, (id, _))| MEZZOTINT_GROUP_STARTS.contains(&id.as_str())).map(|(i, _)| i).collect();
+    // Type has initial focus. Enter on the closed list still applies the dialog (#30874).
+    *p = p.clone().choice_submits_on_enter(true);
     for index in starts {
         *p = p.clone().separated_at(index);
     }
 }
+
+#[path = "distort_grid.rs"]
+mod distort_grid;
+
+/// Twirl's cross of grid lines (#32297), drawn and described using the dialog's current Angle.
+fn twirl(params: &mut Vec<Param>) {
+    params.push(distort_grid::row("__twirlGrid", Label::from(tl!("Twirl preview")), 2, |env, fields| {
+        let angle = fields.number("angle").unwrap_or(50.0) as f32;
+        let angle = if angle.is_finite() { angle } else { 0.0 };
+        let template = if angle > 0.0 {
+            tl!("Cross twisted {angle}° clockwise")
+        } else if angle < 0.0 {
+            tl!("Cross twisted {angle}° counterclockwise")
+        } else {
+            tl!("Straight cross at {angle}°")
+        };
+        let magnitude = f64::from(angle.abs());
+        let units = env.units();
+        // A stored fractional angle can be too small to express at this precision.
+        let degrees = if magnitude > 0.0 && magnitude < 0.005 {
+            crate::i18n::fmt(tl!("less than {angle}"), &[("angle", &units.number_ungrouped(0.01, 2..=2))])
+        } else {
+            units.number_ungrouped(magnitude, 0..=2)
+        };
+        let description = crate::i18n::fmt(template, &[("angle", &degrees)]);
+        (description, move |u, v| photocraft_algo::twirl_point(u, v, angle))
+    }));
+}
+
+#[cfg(test)]
+#[path = "../../radial_blur_radio_groups_tests.rs"]
+mod radial_blur_radio_groups_tests;
 
 #[cfg(test)]
 #[path = "replace_color_swatch_tests.rs"]
