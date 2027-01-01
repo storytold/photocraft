@@ -162,6 +162,23 @@ fn a_scripted_exact_after_web_in_one_action_keeps_web() {
     assert_eq!(fields(&app, id).text("palette"), Some("web"));
 }
 
+/// More conversions than the engine queues separately: the first one's colour count is still remembered.
+#[test]
+fn a_long_action_keeps_a_value_only_its_first_conversion_passed() {
+    let mut app = app();
+    let mut steps = vec![ActionStep::new(INDEXED_COLOR, json!({"palette": "web", "colors": 32}))];
+    for _ in 0..70 {
+        steps.push(ActionStep::new("image.mode.rgb", json!({})));
+        steps.push(ActionStep::new(INDEXED_COLOR, json!({"palette": "uniform"})));
+    }
+    app.session.actions_mut().list.push(Action::new("Convert", steps)).unwrap();
+    app.run("actions.conditional", json!({"if": "always", "then": "Convert"})).unwrap();
+    document(&mut app);
+    let id = opened(&mut app, true);
+    assert_eq!(fields(&app, id).text("palette"), Some("uniform"));
+    assert_eq!(command_params(INDEXED_COLOR, fields(&app, id))["colors"], json!(32));
+}
+
 /// A stale conversion ends after a newer one: a later script that names only the matte must not bring its palette back,
 /// and a scripted conversion that ends in the same poll is not taken for a dialog's.
 #[test]
@@ -188,4 +205,29 @@ fn a_stale_job_and_a_scripted_conversion_ending_together_leave_the_last_ok_in_pl
     let id = opened(&mut app, true);
     assert_eq!(fields(&app, id).text("palette"), Some("uniform"));
     assert_eq!(fields(&app, id).text("matte"), Some("black"));
+}
+
+/// The scripted conversion is the oldest job, so a poll that ends all three visits it before the stale dialog job.
+#[test]
+fn a_scripted_conversion_started_before_two_dialog_jobs_leaves_the_last_ok_in_place() {
+    let mut app = app();
+    app.background_jobs = true;
+    app.session.start(INDEXED_COLOR, json!({"matte": "white"})).unwrap();
+    document(&mut app);
+    let id = opened(&mut app, true);
+    set(&mut app, id, "palette", json!("web")).unwrap();
+    confirm(&mut app, id).unwrap();
+    document(&mut app);
+    let id = opened(&mut app, true);
+    set(&mut app, id, "palette", json!("uniform")).unwrap();
+    confirm(&mut app, id).unwrap();
+    document(&mut app);
+    let ctx = app.ctx().clone();
+    while app.session.has_jobs() {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    document(&mut app);
+    let id = opened(&mut app, true);
+    assert_eq!(fields(&app, id).text("palette"), Some("uniform"));
 }

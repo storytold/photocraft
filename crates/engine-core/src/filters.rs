@@ -1449,20 +1449,38 @@ pub(crate) struct LastRun {
 /// Indexed Color's dialog also reopens with the values of its last runs, even one inside a Conditional (#29043).
 const INDEXED_COLOR: &str = "image.mode.indexedColor";
 
-/// The most Indexed Color runs kept for the app to take; a session nobody takes them from keeps the latest ones.
+/// The most Indexed Color runs kept for the app to take; a session nobody takes them from keeps the latest ones. Runs of
+/// one job that fold into each other count once.
 const INDEXED_RUNS_KEPT: usize = 64;
 
 /// Keeps the values command `id` ran with if it is a filter or Indexed Color. A value the run did not have stays as it was.
-/// Each Indexed Color run is kept on its own, in order, with the job that ran it: its values are merged one run after
-/// another when they are taken, as palette names only mean something to the run that passed them.
+/// Each Indexed Color run is kept in order with the job that ran it, and its values are merged one run after another when
+/// they are taken, as palette names only mean something to the run that passed them. Neighbouring runs of one job are
+/// folded into one entry when that changes nothing about the result.
 pub(crate) fn note_run(s: &mut Session, id: &str, p: &Value) {
     if id == INDEXED_COLOR {
         let values: serde_json::Map<String, Value> =
             p.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let job = s.applying_job;
+        // A run of the same job folds into the one before it when that loses nothing, so a long action keeps every
+        // value it passed in a short queue.
+        if let Some((last_job, Value::Object(last))) = s.indexed_runs.last_mut()
+            && *last_job == job
+            && values.get("matte").is_none_or(|m| last.get("matte").is_none_or(|l| l == m))
+        {
+            let mut values = values;
+            // An Exact palette changes nothing: it leaves the palette an earlier run set.
+            if values.get("palette").is_some_and(|v| v == "exact") && last.contains_key("palette") {
+                values.remove("palette");
+            }
+            last.extend(values);
+            return;
+        }
+        // Only when runs that cannot fold pile up with nobody taking them are the oldest dropped.
         if s.indexed_runs.len() >= INDEXED_RUNS_KEPT {
             s.indexed_runs.remove(0);
         }
-        s.indexed_runs.push((s.applying_job, Value::Object(values)));
+        s.indexed_runs.push((job, Value::Object(values)));
         return;
     }
     if !id.starts_with("filter.") {
