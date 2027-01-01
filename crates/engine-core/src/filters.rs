@@ -1529,8 +1529,60 @@ pub(crate) struct LastRun {
     new: bool,
 }
 
-/// Keeps the values command `id` ran with if it is a filter. A value the run did not have stays as it was.
+/// Indexed Color's dialog also reopens with the values of its last runs, even one inside a Conditional (#29043).
+const INDEXED_COLOR: &str = "image.mode.indexedColor";
+
+/// The most Indexed Color runs kept for the app to take; a session nobody takes them from keeps the latest ones. Runs of
+/// one job that fold into each other count once.
+const INDEXED_RUNS_KEPT: usize = 64;
+
+/// Whether a matte is a hex colour (`#rrggbb`, the `#` optional), as the dialog reads one: it sets the picker's colour
+/// and the matte choice becomes Custom.
+fn is_hex_matte(matte: &Value) -> bool {
+    matte.as_str().is_some_and(|s| {
+        let digits = s.trim().trim_start_matches('#');
+        digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+/// Whether folding the run with values `next` into the entry `last` would lose the picker colour of a hex matte: only
+/// a hex matte sets it, and a later matte that is not hex would replace the hex one in the folded entry. A named matte
+/// followed by any matte, or a hex matte followed by another hex one, folds to the same result as the two runs.
+fn matte_would_lose_a_color(last: &serde_json::Map<String, Value>, next: &serde_json::Map<String, Value>) -> bool {
+    last.get("matte").is_some_and(is_hex_matte) && next.get("matte").is_some_and(|m| !is_hex_matte(m))
+}
+
+/// Keeps the values command `id` ran with if it is a filter or Indexed Color. A value the run did not have stays as it was.
+/// Each Indexed Color run is kept in order with the job that ran it, and its values are merged one run after another when
+/// they are taken, as palette names only mean something to the run that passed them. Neighbouring runs of one job are
+/// folded into one entry when that changes nothing about the result.
 pub(crate) fn note_run(s: &mut Session, id: &str, p: &Value) {
+    if id == INDEXED_COLOR {
+        let values: serde_json::Map<String, Value> =
+            p.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let job = s.applying_job;
+        // A run of the same job folds into the one before it when that loses nothing, so a long action keeps every
+        // value it passed in a short queue.
+        if let Some((last_job, Value::Object(last))) = s.indexed_runs.last_mut()
+            && *last_job == job
+            && !matte_would_lose_a_color(last, &values)
+        {
+            let mut values = values;
+            // An Exact palette changes nothing: it leaves the palette an earlier run set.
+            if values.get("palette").is_some_and(|v| v == "exact") && last.contains_key("palette") {
+                values.remove("palette");
+            }
+            last.extend(values);
+            return;
+        }
+        // Only when runs that cannot fold (a hex matte followed by a named one, or runs of different jobs) pile up with
+        // nobody taking them are the oldest dropped.
+        if s.indexed_runs.len() >= INDEXED_RUNS_KEPT {
+            s.indexed_runs.remove(0);
+        }
+        s.indexed_runs.push((job, Value::Object(values)));
+        return;
+    }
     if !id.starts_with("filter.") {
         return;
     }
@@ -1547,6 +1599,12 @@ pub(crate) fn last_param(s: &Session, id: &str, key: &str) -> Option<Value> {
 }
 
 impl Session {
+    /// The Indexed Color runs since the last call, oldest first, each with the values it passed and the background job that
+    /// ran it, if any (#29043).
+    pub fn take_indexed_color_runs(&mut self) -> Vec<(Option<crate::jobs::JobId>, Value)> {
+        std::mem::take(&mut self.indexed_runs)
+    }
+
     /// The values filter `id` last ran with, once for each run: a dialog that follows the runs asks after it (#27720).
     pub fn take_filter_run(&mut self, id: &str) -> Option<Value> {
         let run = self.last_runs.get_mut(id)?;
