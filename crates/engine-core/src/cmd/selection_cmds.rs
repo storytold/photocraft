@@ -797,8 +797,9 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     Ok(reply)
 }
 
-/// Reports `"noPixelsAbove50Percent": true` on `reply` when the active selection is nonempty but has no pixel above
-/// 50 % coverage (#18107, #29830, #34064), without opening modal UI.
+/// Reports `"noPixelsAbove50Percent": true` on `reply` when the part of the active selection on the canvas is nonempty
+/// but has no pixel above 50 % coverage (#18107, #29830, #34064), without opening modal UI. Pixels off the canvas are
+/// not examined.
 fn report_weak_selection(s: &Session, reply: &mut Value) {
     let weak = s
         .active()
@@ -1184,7 +1185,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.modify.feather",
             "Feather…",
             ["Select", "Modify"],
-            r##"{"radius":0.1..1000=1,"applyAtCanvasBounds":bool=false} (the result has noPixelsAbove50Percent: true when the feathered selection is not empty but has no pixel more than half selected; the selection and the history step stay, and nothing opens)"##,
+            r##"{"radius":0.1..1000=1,"applyAtCanvasBounds":bool=false} (the result has noPixelsAbove50Percent: true when the part of the feathered selection on the canvas is not empty but has no pixel more than half selected; the selection and the history step stay, and nothing opens)"##,
             has_selection,
             |s, p| modify(s, p, "feather")
         ),
@@ -1198,7 +1199,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.lasso",
             "Lasso",
             [],
-            r##"{"points":[[x,y],…],"mode":"replace|add|subtract|intersect"="replace","antiAlias":bool=true,"feather":px=0,"polygonal":bool=false,"clipToCanvas":bool=false (true drops the part past the canvas edge, as the Lasso tool does; with a feather it is always dropped),"historyName"?:text (1..64 characters with a visible one, no control, line-break or hidden format characters, invisible padding at the ends (spaces, joiners, fillers, blank Braille and other default-ignorable blanks, and selectors cut off by them) trimmed; the History step name when a tool other than the Lasso draws it, e.g. "Patch Tool"; default "Lasso")} (the result has noPixelsAbove50Percent: true when the selection is not empty but has no pixel more than half selected)"##,
+            r##"{"points":[[x,y],…],"mode":"replace|add|subtract|intersect"="replace","antiAlias":bool=true,"feather":px=0,"polygonal":bool=false,"clipToCanvas":bool=false (true drops the part past the canvas edge, as the Lasso tool does; with a feather it is always dropped),"historyName"?:text (1..64 characters with a visible one, no control, line-break or hidden format characters, invisible padding at the ends (spaces, joiners, fillers, blank Braille and other default-ignorable blanks, and selectors cut off by them) trimmed; the History step name when a tool other than the Lasso draws it, e.g. "Patch Tool"; default "Lasso")} (the result has noPixelsAbove50Percent: true when the part of the selection on the canvas is not empty but has no pixel more than half selected)"##,
             has_doc,
             lasso
         ),
