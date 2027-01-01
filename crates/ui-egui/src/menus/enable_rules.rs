@@ -621,6 +621,17 @@ pub(crate) fn pin_warp_blocks_edit(app: &crate::PhotocraftApp, id: &str) -> bool
 /// control call (`{"ui": …}`) for a Puppet Warp or Perspective Warp already open is not refused: it
 /// commits, cancels or edits that session, opened on one layer, whatever is selected since.
 pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<String> {
+    let open = match id {
+        "edit.puppetWarp" => app.distort.puppet.is_some(),
+        "edit.perspectiveWarp" => app.distort.perspective.is_some(),
+        _ => false,
+    };
+    if open && params.get("ui").is_some() {
+        return None;
+    }
+    if pin_warp_blocks_edit(app, id) {
+        return Some(tl!(PIN_WARP_FIRST).into());
+    }
     if channel_box(app, id) {
         return None;
     }
@@ -647,17 +658,6 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
             _ => tl!("Tree isn't available on a Smart Object."),
         };
         return Some(reason.into());
-    }
-    let open = match id {
-        "edit.puppetWarp" => app.distort.puppet.is_some(),
-        "edit.perspectiveWarp" => app.distort.perspective.is_some(),
-        _ => false,
-    };
-    if open && params.get("ui").is_some() {
-        return None;
-    }
-    if pin_warp_blocks_edit(app, id) {
-        return Some(tl!(PIN_WARP_FIRST).into());
     }
     let st = app.session.active()?;
     // The two fit rows take no params, so a request that passes some is refused as the bare one is (#32389).

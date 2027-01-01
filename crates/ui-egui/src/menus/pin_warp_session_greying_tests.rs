@@ -78,3 +78,25 @@ fn clipboard_keys_reach_a_focused_field_during_a_pin_warp() {
     menus::invoke(app, &ctx, "edit.puppetWarp", json!({"ui": {"cancel": true}})).unwrap();
     assert_eq!(keyed(app), [true; 3], "the keys are back after the warp");
 }
+
+#[test]
+fn pin_warp_blocks_a_channel_box_before_it_can_drop_a_floating_selection() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width":64,"height":64})).unwrap();
+    app.sync_views();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color":"#ff0000"})).unwrap();
+    menus::invoke(&mut app, &ctx, "edit.puppetWarp", json!({})).unwrap();
+    app.session.execute("select.rect", json!({"x":2,"y":2,"width":8,"height":8})).unwrap();
+    app.session.execute("select.float", json!({"target":{"color":0},"dx":1})).unwrap();
+    assert!(app.distort.puppet.is_some());
+    assert!(crate::move_ui::floating_channel(&app).is_some());
+    for id in ["edit.freeTransform", "edit.transform.warp"] {
+        assert!(!enabled(&app, id));
+        let err = menus::invoke(&mut app, &ctx, id, json!({})).unwrap_err();
+        assert!(err.contains(crate::enable_rules::PIN_WARP_FIRST), "{err}");
+        assert!(app.ui.transform.is_none());
+        assert_eq!(crate::move_ui::floating_channel(&app).unwrap().offset, (1, 0));
+    }
+}
