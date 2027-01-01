@@ -265,6 +265,14 @@ fn composite_at(doc: &Document, r: Rect, factor: u32, inked: &[usize]) -> Vec<[f
     inked.iter().filter_map(|&k| px.get(k).copied()).collect()
 }
 
+/// `v` without the spot inks that print over `doc`: a plate preview shows the process inks, and a spot is a plate of its own.
+fn without_spots(doc: &Document, mut v: ChannelView) -> ChannelView {
+    for (i, visible) in v.alpha_visible.iter_mut().enumerate() {
+        *visible &= !photocraft_compose::multichannel::is_overprint_spot(doc, i);
+    }
+    v
+}
+
 /// Whether `v` prints spot inks of `doc` over its composite, through the [`Screen`].
 fn prints_inks(doc: &Document, v: &ChannelView) -> bool {
     let colors = color_count(doc);
@@ -782,6 +790,7 @@ impl Overlay {
         if plate.is_none() && shows_composite(&st.doc, &view) {
             return None;
         }
+        let view = if plate.is_some() { without_spots(doc, view) } else { view };
         let look = Look::of(&app.session, st);
         let inks = prints_inks(doc, &view);
         let (screen, screen_key) = if inks { (Screen::of(app, doc, display), Screen::key(app, doc, display)) } else { (Screen::default(), 0) };

@@ -71,6 +71,30 @@ fn quick_mask_tints_the_plate_and_one_channel_shows_without_it() {
     assert!(plate(&mut app).is_none(), "the cyan channel alone");
 }
 
+/// A visible spot channel prints over the composite, not over the plate of another ink; an alpha channel still tints it.
+#[test]
+fn a_spot_ink_stays_off_the_plate() {
+    let mut app = new_document("cmyk");
+    app.run("edit.fill", json!({"contents": "color", "color": "#000000", "colorCmyk": [0.0, 0.0, 0.0, 1.0]})).unwrap();
+    app.run("view.proofSetup.workingCyanPlate", json!({})).unwrap();
+    assert_eq!(plate(&mut app).unwrap().0, Color32::WHITE);
+
+    app.run("select.all", json!({})).unwrap();
+    app.run("channel.newSpot", json!({"name": "Ink", "color": "#ff0000", "solidity": 0})).unwrap();
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    app.run("channel.setVisible", json!({"channel": "Ink", "visible": true})).unwrap();
+    let st = app.session.active().unwrap();
+    assert!(st.channel_view.alpha_shown(0) && st.doc.channels[0].spot.is_some() && st.doc.channels[0].surface.pixel(0, 0)[0] > 0.9);
+    assert_eq!(plate(&mut app).unwrap().0, Color32::WHITE, "with a solid spot ink");
+
+    app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    app.run("channel.setVisible", json!({"channel": "Ink", "visible": true})).unwrap();
+    app.run("channel.setVisible", json!({"channel": "Alpha 1", "visible": true})).unwrap();
+    let (tinted, _) = plate(&mut app).unwrap();
+    assert!(tinted.r() > 250 && tinted.g() < 200 && tinted.a() == 255, "{tinted:?}");
+}
+
 #[test]
 fn an_rgb_document_keeps_the_composite() {
     let mut app = new_document("rgb");
