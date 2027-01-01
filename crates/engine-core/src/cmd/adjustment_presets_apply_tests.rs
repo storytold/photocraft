@@ -415,3 +415,15 @@ fn one_level_short_of_the_depth_limit_a_preset_still_applies() {
     assert!(listed(&mut s).iter().all(|(_, available, _)| *available));
     apply(&mut s, "tone.punch").unwrap();
 }
+
+#[test]
+fn a_hidden_or_locked_active_layer_still_takes_presets_as_new_group_does() {
+    let mut s = rgb();
+    let id = s.execute("layer.new.layer", json!({"name": "ghost"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.toggleLockTransparency", json!({})).unwrap();
+    assert!(listed(&mut s).iter().all(|(_, available, _)| *available), "locked");
+    s.execute("layer.hideLayers", json!({"layer": id})).unwrap();
+    assert!(s.is_enabled("layer.new.group"));
+    assert!(listed(&mut s).iter().all(|(_, available, _)| *available), "hidden");
+    apply(&mut s, "tone.punch").unwrap();
+}

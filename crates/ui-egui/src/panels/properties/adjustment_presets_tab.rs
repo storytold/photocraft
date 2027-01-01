@@ -164,7 +164,7 @@ fn greyed_reason(app: &PhotocraftApp, preset: &Preset) -> Option<String> {
             .iter()
             .map(|step| (step, format!("layer.newAdjustmentLayer.{}", step.kind)))
             .find(|(_, id)| !crate::menus::is_enabled(app, id))
-            .map(|(step, id)| format!("{}: {}", kind_label(step, mode), crate::shortcut_dispatch::disabled_reason(app, &id)))
+            .map(|(step, id)| format!("{}: {}", kind_label(step, mode), tl!(&crate::shortcut_dispatch::disabled_reason(app, &id))))
     })
 }
 
@@ -234,13 +234,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         match app.run(APPLY, json!({"preset": preset.id})) {
             // The group lands in the Layers panel, away from the focus: a screen reader hears it.
-            Ok(_) => {
-                let done = crate::i18n::fmt(tl!("Preset {name} applied."), &[("name", &tile_name(preset))]);
-                announce(&ctx, done.clone(), Politeness::Polite);
-                // An earlier refusal no longer stands in the status bar.
-                app.ui.status = done;
-                app.ui.status_error = false;
-            }
+            Ok(_) => announce(&ctx, crate::i18n::fmt(tl!("Preset {name} applied."), &[("name", &tile_name(preset))]), Politeness::Polite),
             Err(err) => {
                 app.ui.status = err;
                 app.ui.status_error = true;

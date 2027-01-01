@@ -224,14 +224,18 @@ fn takes_presets(s: &Session) -> std::result::Result<(), String> {
 /// never reported enabled while every call is refused (the depth limit, Multichannel).
 fn apply_enabled(s: &Session) -> std::result::Result<(), String> {
     takes_presets(s)?;
-    let mut first = None;
+    let mut reasons = Vec::new();
     for preset in PRESETS {
         match unavailable(s, preset) {
             None => return Ok(()),
-            Some(reason) => first = first.or(Some(reason)),
+            Some(reason) => reasons.push(reason),
         }
     }
-    Err(first.unwrap_or_else(|| "no preset is available".into()))
+    // A reason every preset shares is the command's; otherwise none of them speaks for the preset a call names.
+    match reasons.split_first() {
+        Some((first, rest)) if rest.iter().all(|r| r == first) => Err(first.clone()),
+        _ => Err("no preset is available in this document".into()),
+    }
 }
 
 /// A step's adjustment for a document of `mode`.

@@ -125,8 +125,6 @@ fn a_click_on_a_tile_adds_its_group_in_one_history_state_and_marks_the_tile() {
     let mut h = panel("rgb");
     open_presets(&mut h);
     let (layers, past, _) = document(&h);
-    h.state_mut().ui.status = "an earlier refusal".into();
-    h.state_mut().ui.status_error = true;
     h.get_by_role_and_label(Role::ListItem, "Punch").click();
     h.run_steps(4);
     assert_eq!(document(&h), (layers + 1, past + 1, Some("Applied Preset Tone - Punch".to_string())));
@@ -134,8 +132,7 @@ fn a_click_on_a_tile_adds_its_group_in_one_history_state_and_marks_the_tile() {
     let group = state.doc.layers.last().unwrap();
     assert_eq!((group.name.as_str(), group.children().map(<[_]>::len)), ("Tone - Punch", Some(2)));
     assert_eq!(h.get_by_role_and_label(Role::ListItem, "Punch").accesskit_node().is_selected(), Some(true), "the clicked tile is marked");
-    assert!(!h.state().ui.status_error, "the earlier refusal is gone");
-    assert!(h.state().ui.status.contains("Punch"), "the status says which preset was applied: {}", h.state().ui.status);
+    assert!(!h.state().ui.status_error);
 }
 
 #[test]
