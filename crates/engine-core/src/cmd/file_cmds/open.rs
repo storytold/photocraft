@@ -152,6 +152,7 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
 pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
     let mut fresh = import_opened(s, &file_name(&path), bytes)?;
+    crate::session::resolve_unstored_composers(&mut fresh.layers);
     // Under the name it was saved with, a channel is the same one, so the History states know it again.
     let mut known = s.active().map(|st| st.saved_channels.clone()).unwrap_or_default();
     for channel in &mut fresh.channels {

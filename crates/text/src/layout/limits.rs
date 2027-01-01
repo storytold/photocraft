@@ -37,6 +37,12 @@ impl Reach {
     pub(super) fn is_zero(&self) -> bool {
         *self == Self::default()
     }
+
+    /// The change to the minimum of a new paragraph, which the every-line composer's fixed allowance for
+    /// tightening word spaces ([`super::compose::SPACE_SHRINK`]) stands for.
+    fn default_least() -> Self {
+        Self::both(&ParagraphStyle::default()).0
+    }
 }
 
 /// Splits `change` (px, negative to squeeze) over what words, letters and glyphs may take (px, of the same sign), in
@@ -162,6 +168,14 @@ impl Para<'_> {
     /// punctuation: those lines are broken by the width the marks leave (see [`super::hanging`]).
     pub(super) fn may_squeeze(&self) -> bool {
         self.may_fit() && self.env.is_box && !self.hangs_punctuation() && !self.least.is_zero()
+    }
+
+    /// Whether the paragraph's own minimum spacing is one the every-line composer may leave to its fixed allowance: always
+    /// for text that isn't justified; for justified text only the desired and minimum spacing of a new paragraph (the
+    /// minimum alone isn't enough: what it allows in px depends on the desired spacing the words are shaped with). Any
+    /// other is what [`Self::break_squeezed`] and [`Self::fit_to_limits`] keep to.
+    pub(super) fn minimum_suits_composer(&self) -> bool {
+        !self.ps.align.is_justified() || (self.least == Reach::default_least() && self.ps.desired_spacing() == ParagraphStyle::default().desired_spacing())
     }
 
     fn may_fit(&self) -> bool {

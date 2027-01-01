@@ -136,6 +136,7 @@ fn perturbed_para() -> ParagraphStyle {
         auto_leading: -1.0,
         direction: TextDirection::Rtl,
         hyphenate: true,
+        every_line_composer: true,
         hanging_punctuation: true,
         hyphenate_word_size: 0,
         hyphenate_after_first: 0,

@@ -299,6 +299,11 @@ pub struct ParagraphStyle {
     pub auto_leading: f32,
     pub direction: TextDirection,
     pub hyphenate: bool,
+    /// Breaks the paragraph's lines together (the reference application's every-line composer);
+    /// false breaks one line at a time, filling each as far as it goes (its single-line composer,
+    /// its default for new text). Justified text whose desired or minimum word, letter or glyph
+    /// spacing is not a new paragraph's keeps filling lines by that minimum.
+    pub every_line_composer: bool,
     /// Roman hanging punctuation: in box text, the punctuation mark at either end of a line stands
     /// outside the text edge and takes no room when lines are broken (#31472).
     pub hanging_punctuation: bool,
@@ -357,6 +362,7 @@ impl Default for ParagraphStyle {
             auto_leading: 1.2,
             direction: TextDirection::Auto,
             hyphenate: false,
+            every_line_composer: false,
             hanging_punctuation: false,
             hyphenate_word_size: 6,
             hyphenate_after_first: 2,
