@@ -804,10 +804,11 @@ impl FilterParams {
     /// content bounds as they are, even where they reach past the canvas, else the canvas. The whole-image
     /// read of a stack with Cutout, its output area ([`output_area`]) and its memory admission
     /// ([`working_bytes`]) take this same rectangle, so they cover what the run reads. Every other filter
-    /// keeps `canvas`.
-    pub fn gallery_bounds(&self, canvas: Rect, selection_bounds: Option<Rect>) -> Rect {
+    /// keeps `canvas`. `selection_bounds` is only called for a stack with Plaster, so a caller can pass
+    /// a scan of the selection without paying for it on any other filter.
+    pub fn gallery_bounds(&self, canvas: Rect, selection_bounds: impl FnOnce() -> Option<Rect>) -> Rect {
         if matches!(self, FilterParams::FilterGallery { .. }) && self.sizes_by_canvas() {
-            selection_bounds.filter(|b| !b.is_empty()).unwrap_or(canvas)
+            selection_bounds().filter(|b| !b.is_empty()).unwrap_or(canvas)
         } else {
             canvas
         }
@@ -1244,7 +1245,7 @@ pub const TILE: i32 = 256;
 /// reaches past `bounds` (the canvas).
 pub fn output_area(params: &FilterParams, content: Rect, bounds: Rect, selection_bounds: Option<Rect>) -> Rect {
     let mut area = match params.halo_for(bounds) {
-        Halo::Bounds => params.gallery_bounds(bounds, selection_bounds),
+        Halo::Bounds => params.gallery_bounds(bounds, || selection_bounds),
         Halo::Radius(_) if params.renders_from_nothing() => bounds,
         Halo::Radius(r) => {
             if content.is_empty() {
@@ -1718,7 +1719,7 @@ fn apply_tiled_with_impl(
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
     let canvas = bounds;
-    let bounds = params.gallery_bounds(canvas, selection.map(Surface::content_bounds));
+    let bounds = params.gallery_bounds(canvas, || selection.map(Surface::content_bounds));
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.

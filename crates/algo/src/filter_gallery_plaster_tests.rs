@@ -122,9 +122,19 @@ fn a_selection_past_the_canvas_keeps_its_own_edge_as_the_start() {
     let mut e = GalleryEffect::new(GalleryFilter::Plaster);
     e.set("imageBalance", 0.);
     let f = FilterParams::FilterGallery { effects: vec![e] };
-    assert_eq!(f.gallery_bounds(B, Some(sel)), sel);
-    assert_eq!(f.gallery_bounds(B, Some(Rect::EMPTY)), B);
-    assert_eq!(f.gallery_bounds(B, None), B);
+    assert_eq!(f.gallery_bounds(B, || Some(sel)), sel);
+    assert_eq!(f.gallery_bounds(B, || Some(Rect::EMPTY)), B);
+    assert_eq!(f.gallery_bounds(B, || None), B);
+    let blur = FilterParams::FilterGallery { effects: vec![GalleryEffect::new(GalleryFilter::Cutout)] };
+    let scanned = std::cell::Cell::new(false);
+    assert_eq!(
+        blur.gallery_bounds(B, || {
+            scanned.set(true);
+            Some(sel)
+        }),
+        B
+    );
+    assert!(!scanned.get(), "a stack without Plaster must not scan the selection");
     let out = apply_tiled(&s, &f, sel.intersect(&B), B, Some(&mask), 17, Some(B)).read_region(B);
     for y in 0..72 {
         for x in 0..128 {
@@ -142,7 +152,7 @@ fn a_cutout_stack_writes_and_admits_the_whole_selection() {
     assert_eq!(crate::output_area(&params, B, B, None), B);
     let small = Rect::new(8, 8, 24, 24);
     let huge = Rect::new(0, 0, 20_000, 20_000);
-    let read = params.gallery_bounds(huge, Some(small));
+    let read = params.gallery_bounds(huge, || Some(small));
     assert!(crate::working_bytes(&params, small, read, 4) < crate::working_bytes(&params, small, huge, 4));
     // Without Cutout the area stays the layer's content grown by the reach, clipped to the selection.
     let reach = crate::artistic_fx::reach(std::slice::from_ref(&plaster));

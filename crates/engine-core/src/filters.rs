@@ -884,7 +884,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let prepare_kernel = |fp: &mut FilterParams| ctx.stage(0.0, 0.1, "Preparing filter", |ctl| crate::filters_ext::resolve_shape_kernel(fp, &p, ctl));
             let filter = |surf: &photocraft_raster::Surface, fp: &FilterParams, area, bounds, sel: Option<&photocraft_raster::Surface>, extent| {
                 // A gallery stack with Plaster gets the canvas as `bounds` but reads by the selection's rectangle: charge that.
-                let read = fp.gallery_bounds(bounds, sel.map(photocraft_raster::Surface::content_bounds));
+                let read = fp.gallery_bounds(bounds, || sel.map(photocraft_raster::Surface::content_bounds));
                 let _working = photocraft_raster::memory::try_reserve_operation(algo::working_bytes_in(fp, area, read, surf.format().channels(), extent))
                     .map_err(EngineError::Other)?;
                 // A layer's own pixels: Average takes the mean of a CMYK or Lab layer's own channels (#30049); a Smart Object's
