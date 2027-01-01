@@ -781,6 +781,37 @@ fn panel_pattern_swatch(pattern: &Arc<photocraft_doc::Pattern>, library: &Patter
 #[path = "pattern_tooltip_tests.rs"]
 mod pattern_tooltip_tests;
 
+/// The Patterns panel menu's own rows; the dock adds Close and the group rows after them.
+pub(crate) fn patterns_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
+    vec![PanelRow::Command(CommandRef::new("pattern.presets.appendLegacy"))]
+}
+
+fn pattern_folder(group: &photocraft_engine::presets::Group<String>, prefix: &str, library: &[Arc<photocraft_doc::Pattern>]) -> Folder {
+    let key = if prefix.is_empty() { group.name.clone() } else { format!("{prefix}{SUBGROUP_SEP}{}", group.name) };
+    let items = group
+        .items
+        .iter()
+        .filter_map(|id| library.iter().find(|pattern| &pattern.id == id))
+        .map(|pattern| (pattern.id.clone(), crate::pattern_names::pattern_label(pattern)))
+        .collect();
+    let subgroups = group.subgroups.iter().map(|sg| pattern_folder(sg, &key, library)).collect();
+    let mut folder = Folder::new(group.name.clone(), items).labelled(crate::pattern_names::group_label(&group.name));
+    folder.key = key;
+    folder.subgroups = subgroups;
+    folder
+}
+
+fn collect_pattern_swatches(folder: &Folder, library: &[Arc<photocraft_doc::Pattern>], patterns: &PatternLibrary, out: &mut Vec<Swatch>) {
+    for subgroup in &folder.subgroups {
+        collect_pattern_swatches(subgroup, library, patterns, out);
+    }
+    for (id, _) in &folder.items {
+        if let Some(pattern) = library.iter().find(|pattern| &pattern.id == id) {
+            out.push(panel_pattern_swatch(pattern, patterns));
+        }
+    }
+}
+
 /// Window › Patterns: the library's patterns in the panel's folders. A click selects, a double click or a drop on
 /// the canvas fills with the pattern.
 pub fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -790,28 +821,12 @@ pub fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         photocraft_engine::presets::patterns::sync(&mut app.session);
     }
     let library = held_patterns(app);
-    let folders: Vec<Folder> = app
-        .session
-        .presets()
-        .pattern_groups
-        .iter()
-        .map(|group| {
-            let items = group
-                .items
-                .iter()
-                .filter_map(|id| library.iter().find(|pattern| &pattern.id == id))
-                .map(|pattern| (pattern.id.clone(), crate::pattern_names::pattern_label(pattern)))
-                .collect();
-            Folder::new(group.name.clone(), items).labelled(crate::pattern_names::group_label(&group.name))
-        })
-        .collect();
+    let folders: Vec<Folder> = app.session.presets().pattern_groups.iter().map(|group| pattern_folder(group, "", &library)).collect();
     let names = names_of(&folders);
-    let swatches: Vec<Swatch> = folders
-        .iter()
-        .flat_map(|folder| &folder.items)
-        .filter_map(|(id, _)| library.iter().find(|pattern| &pattern.id == id))
-        .map(|pattern| panel_pattern_swatch(pattern, &app.session.patterns))
-        .collect();
+    let mut swatches = Vec::new();
+    for folder in &folders {
+        collect_pattern_swatches(folder, &library, &app.session.patterns, &mut swatches);
+    }
     let inputs = PanelInputs::new(&app.ui.presets_ui, PATTERNS, folders, swatches);
     let source = PresetSource::new(inputs, PresetFns::new(pattern_panel_rows).thumb(swatch_thumb));
     let zone = canvas_zone(app);
@@ -3048,8 +3063,15 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
 /// folder is the one open by default.
 fn open_pattern_folder(app: &mut PhotocraftApp, reply: &Value, rows: &[PresetKey]) {
     let Some(id) = reply["pattern"].as_str() else { return };
-    let Some(group) = app.session.presets().pattern_groups.iter().find(|group| group.items.iter().any(|item| item == id)) else { return };
-    let folder = PresetKey::Group(group.name.clone());
+    let key = app.session.presets().pattern_groups.iter().find_map(|group| {
+        if group.items.iter().any(|item| item == id) {
+            Some(group.name.clone())
+        } else {
+            group.subgroups.iter().find(|sg| sg.items.iter().any(|item| item == id)).map(|sg| format!("{}{SUBGROUP_SEP}{}", group.name, sg.name))
+        }
+    });
+    let Some(key) = key else { return };
+    let folder = PresetKey::Group(key);
     let mut folders: Vec<PresetRow<PresetKey>> =
         rows.iter().filter(|key| matches!(key, PresetKey::Group(_))).map(|key| PresetRow::group(key.clone(), String::new(), 0)).collect();
     // A folder the New made is not among the rows yet; it comes after them.

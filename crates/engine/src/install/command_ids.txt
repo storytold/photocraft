@@ -980,6 +980,7 @@ pattern.presets.select
 pattern.presets.apply
 pattern.presets.new
 pattern.presets.edit
+pattern.presets.appendLegacy
 style.presets.list
 style.presets.apply
 style.presets.new
