@@ -9,7 +9,7 @@ const COMMAND: &str = "layer.rasterize.fillContent";
 
 /// A 60 x 40 document with a shape layer that `extra` completes, a rectangle from 10,10 to 30,30 with a stroke effect.
 fn session(extra: Value) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 60, "height": 40})).unwrap();
     let mut params = json!({"kind": "rect", "rect": [10, 10, 20, 20]});
     params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -54,6 +54,36 @@ fn the_fill_covers_the_canvas_behind_the_shapes_path() {
         s.execute("edit.undo", json!({})).unwrap();
         assert!(matches!(layer(&s).content, LayerContent::Shape(_)), "{name}");
     }
+}
+
+/// A shape of `size` px on an 8000 x 8000 canvas with a feather of 20 px.
+fn feathered(size: u32) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8000, "height": 8000})).unwrap();
+    s.execute("shape.create", json!({"kind": "rect", "rect": [100, 100, size, size], "fill": "#ff0000"})).unwrap();
+    s.edit("Feather", |doc, active| {
+        let LayerContent::Shape(shape) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a shape") };
+        shape.feather = 20.0;
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+#[test]
+fn a_feather_too_large_to_blur_at_once_is_refused_and_a_smaller_one_is_taken() {
+    // The shape renderer draws the first with a hard edge, and a vector mask would blur it.
+    let mut large = feathered(7000);
+    let steps = large.active().unwrap().history.past_len();
+    let error = large.execute(COMMAND, json!({})).unwrap_err().to_string();
+    assert!(error.contains("feather"), "{error}");
+    assert_eq!(large.active().unwrap().history.past_len(), steps);
+    assert!(matches!(layer(&large).content, LayerContent::Shape(_)));
+    let st = large.active().unwrap();
+    assert!(crate::extra_cmds::shape_fill_refusal(&st.doc, layer(&large)).is_some());
+    let small = feathered(1000);
+    let st = small.active().unwrap();
+    assert!(crate::extra_cmds::shape_fill_refusal(&st.doc, layer(&small)).is_none());
 }
 
 #[test]

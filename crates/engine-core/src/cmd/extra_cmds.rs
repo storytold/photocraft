@@ -1581,7 +1581,8 @@ pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) 
 }
 
 /// Why Rasterize › Fill Content doesn't take the shape layer `l` of `doc` (#30586); `None` when it does. It takes a shape of
-/// one path with a fill and no stroke. Several paths were not measured, and a stroke would be lost. With layer effects the
+/// one path with a fill and no stroke. Several paths were not measured, and a stroke would be lost. A feather too large for
+/// the shape renderer's blur budget is refused, as the shape is drawn hard-edged and a vector mask would not be. With layer effects the
 /// picture must stay too: they follow the pixels, which end at the canvas and can be transparent, and no longer the path
 /// ([`effects_need_the_shape`]).
 pub fn shape_fill_refusal(doc: &Document, l: &Layer) -> Option<&'static str> {
@@ -1594,6 +1595,8 @@ pub fn shape_fill_refusal(doc: &Document, l: &Layer) -> Option<&'static str> {
         Some("the shape's path is empty")
     } else if shape.path.subpaths.len() != 1 || l.vector_mask.is_some() {
         Some("Fill Content takes a shape of a single path only")
+    } else if !feather_fits(shape, doc.bounds()) {
+        Some("the shape's feather is too large to blur at once: it is drawn hard-edged, and its vector mask would be soft")
     } else if effects_need_the_shape(l) {
         Some("the layer's effects would change: they are laid out over the shape or ignore its outline")
     } else if photocraft_compose::effects::has_effects(l) && (leaves_canvas(&shape.path, doc.bounds()) || !shape.fill.as_ref().is_some_and(is_opaque)) {
@@ -1607,6 +1610,17 @@ pub fn shape_fill_refusal(doc: &Document, l: &Layer) -> Option<&'static str> {
 /// shape's bounds, and with Transparency Shapes Layer off the effects cover the whole layer, which a vector mask would limit.
 fn effects_need_the_shape(l: &Layer) -> bool {
     photocraft_compose::effects::spans_frame(l) || photocraft_compose::advanced::shapeless(l)
+}
+
+/// Whether the shape's feather is blurred as it is for a vector mask. The shape renderer keeps a feathered fill's edge hard
+/// when the blur's region on the canvas is over the feather budget, while a vector mask is blurred in blocks and stays soft.
+fn feather_fits(shape: &photocraft_doc::ShapeLayer, canvas: photocraft_geom::Rect) -> bool {
+    let sigma = photocraft_vector::feather::feather_sigma(shape.feather);
+    if sigma <= 0.0 {
+        return true;
+    }
+    let region = photocraft_vector::feather::path_area(&shape.path, sigma).intersect(&canvas);
+    photocraft_vector::fits_feather_budget(region.width() as usize, region.height() as usize)
 }
 
 fn leaves_canvas(path: &photocraft_doc::Path, canvas: photocraft_geom::Rect) -> bool {
