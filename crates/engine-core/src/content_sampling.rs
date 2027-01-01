@@ -24,6 +24,17 @@ pub fn content_aware(surf: &Surface, sel: &Surface, canvas: Rect, options: &Fill
     let alpha = fmt.alpha.then_some(fmt.channels() - 1);
     let window = sampling_window(hole_bounds, canvas);
     window_size(window)?;
+    let has_visible = alpha.is_none_or(|channel| {
+        (window.y0..window.y1).any(|y| {
+            (window.x0..window.x1).any(|x| {
+                let value = surf.sample_channel(x, y, channel);
+                !is_hole(x, y) && value.is_finite() && value > 0.0
+            })
+        })
+    });
+    if !has_visible {
+        return Err(EngineError::Other("Content-Aware fill needs pixels outside the area to fill to sample from".into()));
+    }
     let binary_selection = opaque_samples
         && (hole_bounds.y0..hole_bounds.y1).all(|y| {
             (hole_bounds.x0..hole_bounds.x1).all(|x| {
@@ -37,13 +48,27 @@ pub fn content_aware(surf: &Surface, sel: &Surface, canvas: Rect, options: &Fill
     let usable = |x: i32, y: i32| {
         alpha.is_none_or(|channel| {
             let value = surf.sample_channel(x, y, channel);
-            value.is_finite() && if has_opaque { value >= 1.0 } else { value > 0.0 }
+            !has_opaque || (value.is_finite() && value >= 1.0)
         })
     };
     let mut options = options.clone();
-    options.alpha_channel = alpha;
+    if has_opaque {
+        options.alpha_channel = alpha;
+    }
     let (window, filled) = content_aware_native_with_options(surf, hole_bounds, canvas, &options, is_hole, usable)?;
-    let px = filled.chunks_exact(fmt.channels().max(1)).map(|c| to_rgba(&fmt, c)).collect();
+    let px = filled
+        .chunks_exact(fmt.channels().max(1))
+        .enumerate()
+        .map(|(i, c)| {
+            let x = window.x0 + (i % window.width() as usize) as i32;
+            let y = window.y0 + (i / window.width() as usize) as i32;
+            let mut rgba = to_rgba(&fmt, c);
+            if has_opaque && is_hole(x, y) && alpha.is_some_and(|channel| surf.sample_channel(x, y, channel) >= 1.0) {
+                rgba[3] = 0.0;
+            }
+            rgba
+        })
+        .collect();
     Ok(Source::Pixels(window, px))
 }
 

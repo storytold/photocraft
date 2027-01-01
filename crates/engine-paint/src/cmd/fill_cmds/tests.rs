@@ -201,8 +201,23 @@ fn content_aware_fill_with_one_opaque_sample_uses_it_in_the_fallback() {
     })
     .unwrap();
     s.execute("select.rect", json!({"x": 15, "y": 10, "width": 6, "height": 6})).unwrap();
-    s.execute(CMD, json!({"contents": "contentAware", "colorAdaptation": false})).unwrap();
+    s.execute(CMD, json!({"contents": "contentAware", "colorAdaptation": true})).unwrap();
     assert_eq!(px(&s, 17, 12), [1.0, 0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn content_aware_fill_keeps_unmeasured_sixteen_bit_fallback() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 3, "height": 3, "depth": 16, "background": "transparent"})).unwrap();
+    s.edit("seed", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surf.write_pixel(0, 0, &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 1, "height": 1})).unwrap();
+    s.execute(CMD, json!({"contents": "contentAware", "colorAdaptation": true})).unwrap();
+    assert_eq!(px(&s, 1, 1), [0.0; 4]);
 }
 
 #[test]
@@ -233,7 +248,7 @@ fn content_aware_fill_on_mixed_transparency_uses_opaque_surroundings() {
     for y in 60..150 {
         for x in 120..200 {
             let got = px(&s, x, y);
-            assert!(got[0] >= 245.0 / 255.0 && got[1] <= 10.0 / 255.0 && got[2] <= 10.0 / 255.0 && got[3] > 0.99, "({x},{y}) = {got:?}");
+            assert_eq!(got, [1.0, 0.0, 0.0, 1.0], "({x},{y})");
         }
     }
     assert_eq!(px(&s, 100, 100), [1.0, 0.0, 0.0, 1.0]);
