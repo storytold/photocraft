@@ -457,7 +457,8 @@ fn a_pixel_layer_keeps_its_transform_section() {
     app.run("select.deselect", json!({})).unwrap();
     let h = panel(app);
     assert_eq!((shown(&h, "Width"), shown(&h, "Height"), shown(&h, "X position"), shown(&h, "Y position")), (100.0, 60.0, 10.0, 20.0));
-    assert!(try_field(&h, "Angle").is_none(), "no angle field");
+    // An angle to turn the layer by, not one of its own (#31695).
+    assert_eq!(shown(&h, "Angle"), 0.0);
     assert!(!has_button(&h, "Flip Horizontal") && !has_button(&h, "Flip Vertical"), "no flip buttons");
 }
 
