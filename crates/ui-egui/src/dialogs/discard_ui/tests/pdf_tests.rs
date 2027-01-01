@@ -388,7 +388,7 @@ fn a_print_standard_is_not_dropped_for_the_documents_own_file() {
 fn a_save_over_the_documents_own_pdf_is_recorded_without_its_path() {
     let (mut h, writes) = pdf_app("own.pdf");
     h.state_mut().session.active_mut().unwrap().path = Some("own.pdf".into());
-    h.state_mut().save_dialog_flow(None, FormatChoices::default(), true, true).unwrap();
+    h.state_mut().save_dialog_flow(None, FormatChoices::default(), true).unwrap();
     h.run_steps(3);
     assert!(open(&h) && writes.borrow().is_empty());
     set(&mut h, "pdfOutputProfile", json!("working-cmyk"));

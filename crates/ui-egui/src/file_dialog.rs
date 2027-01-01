@@ -364,20 +364,18 @@ impl PhotocraftApp {
         self.pick_save_in(download, SaveKind::Unnamed, None, Listed::All, None, then)
     }
 
-    /// [`Self::pick_save`] for File › Save As: with `listed`, only the types Edit › Customize Save
-    /// Dialog File Formats leaves enabled, in its order (#18241). A File › Save that has to ask for
-    /// a name passes false and keeps every type (not measured). With `listed`, the default list as
-    /// well as a customised one holds only the types that keep the whole document
-    /// ([`save_as_keeps`], measured on #18241 and #26060). `title`
-    /// is the command label the dialog is titled with on every desktop OS (#26070).
+    /// [`Self::pick_save`] for File › Save As and for File › Save that has to ask for a name:
+    /// only the types Edit › Customize Save Dialog File Formats leaves enabled, in its order
+    /// (#18241). The default list as well as a customised one holds only the types that keep
+    /// the whole document ([`save_as_keeps`], measured on #18241 and #26060). `title` is the
+    /// command label the dialog is titled with on every desktop OS (#26070).
     pub(crate) fn pick_save_as(
         &mut self,
         suggested: &str,
-        listed: bool,
         title: Option<String>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, SaveKind::SaveAs, None, if listed { Listed::KeepingLayers } else { Listed::All }, title.map(PickerTitle::Command), then)
+        self.pick_save_in(suggested, SaveKind::SaveAs, None, Listed::KeepingLayers, title.map(PickerTitle::Command), then)
     }
 
     /// Save a Copy filters the picker by the copied document's mode and depth, then by Edit ›
@@ -1115,12 +1113,13 @@ mod place_title_tests;
 /// Which save types a document save dialog offers (#18241).
 #[derive(Clone, Copy)]
 enum Listed {
-    /// Every type (Export, File › Save asking for a name, non-document saves).
+    /// Every type (Export and non-document saves).
     All,
     /// Only those Edit › Customize Save Dialog File Formats enables, in its order (Save a Copy).
     Enabled,
     /// [`Listed::Enabled`] without the types that can't keep the whole document
-    /// ([`save_as_keeps`]), as measured on #18241 and #26060 (Save As).
+    /// ([`save_as_keeps`]), as measured on #18241 and #26060 (Save As, and File › Save
+    /// that has to ask for a name).
     KeepingLayers,
 }
 
@@ -1131,7 +1130,7 @@ impl PhotocraftApp {
             Listed::All => return None,
             Listed::Enabled | Listed::KeepingLayers => self.session.prefs().save_formats.clone(),
         };
-        // Save As offers only what keeps the whole document, the default list as well as a
+        // Save and Save As offer only what keeps the whole document, the default list as well as a
         // customised one; Save a Copy offers the rest (#26060).
         if matches!(listed, Listed::KeepingLayers)
             && let Some(st) = self.session.active()
