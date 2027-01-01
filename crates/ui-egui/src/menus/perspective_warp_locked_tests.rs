@@ -225,3 +225,31 @@ fn a_failed_background_commit_does_not_reopen_beside_free_transform() {
     assert!(app.ui.transform.is_some(), "Free Transform is still open");
     assert!(app.distort.perspective.is_none(), "the cancelled commit does not reopen Perspective Warp over Free Transform");
 }
+
+#[test]
+fn a_failed_background_commit_does_not_reopen_beside_puppet_warp() {
+    let (mut app, locked) = app_with_lock(Some(json!({"pixels": true})));
+    app.run("layer.new.layer", json!({"name": "Other"})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#339966"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": locked})).unwrap();
+    app.background_jobs = true;
+    control(&mut app, "ui.menu.invoke", json!({"id": ID})).unwrap();
+    control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"planes": PLANES(), "mode": "warp"}}})).unwrap();
+    let started = control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"commit": true}}, "wait": false})).expect("the commit job starts");
+    assert_eq!(started["result"]["pending"], json!(true));
+    let job = app.distort.perspective_committing[0].job;
+    assert!(app.session.cancel_job(job), "the commit is cancelled before its event is read");
+    app.session.join_cancelled_jobs();
+    let st = app.session.active().unwrap();
+    let other = st.doc.walk().into_iter().find(|(_, _, l)| l.name == "Other").map(|(_, _, l)| l.id).expect("Other exists");
+    app.run("layer.select", json!({"layer": other.0})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.puppetWarp", json!({})).expect("Puppet Warp opens after the job ends");
+    assert!(app.distort.puppet.is_some(), "Puppet Warp is open");
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert!(app.distort.perspective_committing.is_empty(), "the cancelled job's event was read");
+    assert!(app.distort.puppet.is_some(), "Puppet Warp is still open");
+    assert!(app.distort.perspective.is_none(), "the cancelled commit does not reopen Perspective Warp beside Puppet Warp");
+}
