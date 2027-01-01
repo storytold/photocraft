@@ -633,15 +633,6 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
             overrides.insert(CommandRef::from(crate::panels::tool_commands::command_of(tool)).key(), keys);
         }
     }
-    // The engine's defaults don't know the held Toggle Preview Mode key (#18431), so a key cleared there would read
-    // as unchanged and keep N: the row gets its saved keys outright.
-    if prefs.shortcuts.contains_key(crate::tool_shortcuts::PREVIEW_MODE) || prefs.alternate_shortcuts.contains_key(crate::tool_shortcuts::PREVIEW_MODE) {
-        let id = crate::tool_shortcuts::PREVIEW_MODE;
-        let main = crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref());
-        let mut keys: Vec<String> = main.iter().cloned().collect();
-        keys.extend(prefs.alternates(id, main.as_deref()));
-        overrides.insert(id, keys);
-    }
     // A run started with Use Legacy Undo Shortcuts binds the undo keys it chose then (#14319); a user's own key wins.
     if prefs.legacy_undo_keys {
         for &(id, _) in photocraft_engine::prefs::LEGACY_UNDO_SHORTCUTS {
@@ -1055,6 +1046,9 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     }
     if crate::crop_ui::blocks(app, id) {
         return crate::crop_ui::COMMIT_FIRST.into();
+    }
+    if crate::enable_rules::pin_warp_blocks_edit(app, id) {
+        return crate::enable_rules::PIN_WARP_FIRST.into();
     }
     // The engine knows an installed plug-in's entry as `plugin.run`.
     // Select and Mask… is the engine's `select.refineEdge`, so its refusal (the unsupported colour mode included) is that command's.

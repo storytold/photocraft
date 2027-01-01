@@ -1092,6 +1092,10 @@ mod layer_slice_shows_slices_tests;
 mod snap_tests;
 
 #[cfg(test)]
+#[path = "slice_ui/layer_slice_locked_alert_tests.rs"]
+mod layer_slice_locked_alert_tests;
+
+#[cfg(test)]
 #[path = "slice_ui/select_locked_alert_tests.rs"]
 mod select_locked_alert_tests;
 

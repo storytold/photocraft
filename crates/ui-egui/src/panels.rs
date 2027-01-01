@@ -21,6 +21,8 @@ pub(crate) mod adjustment_bottom_row;
 #[cfg(test)]
 mod adjustment_bottom_row_tests;
 #[cfg(test)]
+mod adjustments_panel_alt_click_tests;
+#[cfg(test)]
 mod adjustments_panel_disabled_tests;
 pub mod apply_color;
 pub mod apply_data_set_ui;
@@ -348,6 +350,8 @@ mod history_buttons_disabled_tests;
 
 #[cfg(test)]
 mod histogram_compact_source_tests;
+#[cfg(test)]
+mod histogram_float_levels_tests;
 #[cfg(test)]
 mod histogram_readout_clear_tests;
 #[cfg(test)]

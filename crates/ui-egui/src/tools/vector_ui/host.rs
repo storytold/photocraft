@@ -541,7 +541,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 // that can be edited only, and not in a hole of its fill: a locked shape has nothing to take over and
                 // a hole is no shape pressed, so both keep the saved path.
                 let lent = crate::direct_select::lender(app.ui.tool);
-                let hit = app.session.active().and_then(|st| super::pick_shape_at(&st.doc, at, tol));
+                let hit = super::path_selection_shape_at(app, at, tol);
                 state.path_selection.press_deselects = false;
                 state.path_selection.press_restores = None;
                 if !lent {

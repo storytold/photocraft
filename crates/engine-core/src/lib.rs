@@ -133,6 +133,7 @@ pub use cmd::history_options_cmds;
 pub use cmd::history_select_cmds;
 pub use cmd::history_source_cmds;
 pub use cmd::image_cmds;
+pub use cmd::layer_cleanup;
 pub use cmd::layer_copy_cmds;
 pub use cmd::layer_label_cmds;
 pub use cmd::layer_list_cmds;
@@ -529,6 +530,8 @@ mod fill_quick_mask_opacity_rounding_tests;
 #[cfg(test)]
 mod filter_document_modes_tests;
 #[cfg(test)]
+mod filter_gallery_layer_state_tests;
+#[cfg(test)]
 mod filters_adjustment_mask_tests;
 #[cfg(test)]
 mod filters_empty_layer_tests;
@@ -563,6 +566,8 @@ mod minimum_lock_transparency_tests;
 #[cfg(test)]
 mod minimum_radius_limits_tests;
 #[cfg(test)]
+mod motion_blur_empty_layer_tests;
+#[cfg(test)]
 mod new_group_name_counter_tests;
 #[cfg(test)]
 mod new_group_open_group_tests;
@@ -570,6 +575,8 @@ mod new_group_open_group_tests;
 mod new_layer_name_counter_tests;
 #[cfg(test)]
 mod offset_background_fill_tests;
+#[cfg(test)]
+mod offset_empty_layer_tests;
 #[cfg(test)]
 mod offset_lock_transparency_tests;
 #[cfg(test)]

@@ -33,7 +33,7 @@ fn set(h: &mut App, id: DialogId, key: &str, value: Value) {
 }
 
 fn check_controls(h: &App, disabled: bool) {
-    for (role, name) in [(Role::SpinButton, "Focal Distance"), (Role::Slider, "Focal Distance"), (Role::CheckBox, "Invert")] {
+    for (role, name) in [(Role::SpinButton, "Blur Focal Distance"), (Role::Slider, "Blur Focal Distance"), (Role::CheckBox, "Invert")] {
         let node = h.get_by_role_and_label(role, name);
         assert_eq!(node.accesskit_node().is_disabled(), disabled, "{role:?} {name}");
     }

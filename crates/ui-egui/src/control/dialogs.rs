@@ -294,6 +294,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::convert_smart_filters_info::ConvertInfo, &[("ok", "proceed")]),
     prompt!(crate::dialogs::flatten_hidden_alert::FlattenHidden, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::purge_prompt::PurgeAsk, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::restore_all_frames_prompt::RestoreAllAsk, &[("discard", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_comp_prompt::DeleteComp, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
@@ -419,6 +420,12 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     {
         return Some(command);
     }
+    // So is Discard on Restore All Frames' question (#30677).
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::restore_all_frames_prompt::command_of(app, id)
+    {
+        return Some(command);
+    }
     // Scratch Disk Preferences has no dialog key, so it is judged here, before the key is read, as the preference
     // change its OK runs.
     if let Some(command) = crate::prefs_ui::scratch_launch_command(app, id) {
@@ -444,6 +451,12 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     // Enter are judged by the question's own answer).
     if !answers_cancel(app, id)
         && let Some(command) = crate::dialogs::purge_prompt::command_of(app, id)
+    {
+        return Some(command);
+    }
+    // So is Discard on Restore All Frames' question (#30677).
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::restore_all_frames_prompt::command_of(app, id)
     {
         return Some(command);
     }
@@ -819,7 +832,9 @@ fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Reply {
     // Cancel on either workspace question answers No, which opens the dialog that asked it again.
     let declines_delete = is_prompt::<crate::workspace_ui::DeleteAsk>(app, id);
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id);
-    let cancelled = crate::dialogs::cancel(app, ctx, id);
+    // A refusal an earlier Escape left is not this reply's.
+    crate::variables_ui::take_control_refusal(app);
+    let cancelled = crate::dialogs::cancel(app, ctx, id).and_then(|()| crate::variables_ui::take_control_refusal(app).map_or(Ok(()), Err));
     let opened = if declines_delete {
         delete_workspace_dialog(app)
     } else if declines_replace {
