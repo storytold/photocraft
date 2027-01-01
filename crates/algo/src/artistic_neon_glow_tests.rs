@@ -1,4 +1,4 @@
-//! Neon Glow (`filter.gallery.neonGlow`): dark lights, tinted midtones, signed directional edge glow (#28477).
+//! Neon Glow (`filter.gallery.neonGlow`): dark lights, tinted midtones, and signed edges with black ink on white (#28477).
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
@@ -138,4 +138,55 @@ fn neon_glow_edges_sign_extent_and_channel_average_and_grayscale() {
     let g_mid = out_g[(8 * SIDE as usize + 128) * 2] * 255.0;
     let g_end = out_g[(8 * SIDE as usize + 255) * 2] * 255.0;
     assert!(g_mid > 60.0 && g_end < 15.0, "grayscale midtone should peak and white fall dark: mid={g_mid}, end={g_end}");
+}
+
+#[test]
+fn neon_glow_custom_colours_keep_luminance_mix_and_blur() {
+    let bounds = Rect::new(0, 0, 32, 4);
+    let step = rgb_surface(32, 4, |x, _| {
+        let v = if x < 16 { 0.25 } else { 0.5 };
+        [v, v, v, 1.0]
+    });
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let white = [1.0, 1.0, 1.0, 1.0];
+    let red = [1.0, 0.0, 0.0, 1.0];
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    for (foreground, background) in [(red, white), (black, blue), (red, blue)] {
+        let render = |size, brightness, tile| {
+            let mut e = GalleryEffect::new(GalleryFilter::NeonGlow);
+            e.foreground = foreground;
+            e.background = background;
+            e.color = [0.0, 1.0, 0.0, 1.0];
+            e.set("glowSize", size);
+            e.set("glowBrightness", brightness);
+            apply_tiled(&step, &FilterParams::FilterGallery { effects: vec![e] }, bounds, bounds, None, tile, Some(bounds)).read_region(bounds)
+        };
+
+        let unlit = render(0.0, 0.0, 32);
+        for (c, &v) in unlit.as_chunks::<4>().0[16][..3].iter().enumerate() {
+            assert!((v - (foreground[c] + background[c]) * 0.5).abs() < 1e-6, "brightness 0 should keep the luminance mix");
+        }
+
+        let lit = render(0.0, 15.0, 32);
+        let green = |x: usize| lit[x * 4 + 1];
+        assert!(green(15) > green(14), "the legacy blur should read across the edge at size 0");
+        for size in [-24.0, 0.0, 24.0] {
+            assert_eq!(render(size, 15.0, 16), render(size, 15.0, 32), "legacy blur must agree across tiles at size {size}");
+        }
+    }
+}
+
+#[test]
+fn neon_glow_keeps_extreme_f32_colours_finite() {
+    let bounds = Rect::new(0, 0, 32, 4);
+    let hdr = rgb_surface(32, 4, |x, _| match x % 4 {
+        0 => [2e38, 2e38, 2e38, 1.0],
+        1 => [-f32::MAX, -f32::MAX, -f32::MAX, 1.0],
+        2 => [f32::MAX, f32::MAX, -f32::MAX, 1.0],
+        _ => [0.5, 0.5, 0.5, 1.0],
+    });
+    for size in [-24.0, 0.0, 24.0] {
+        let result = render_with(&hdr, bounds, size, 15.0, [0.0, 0.0, 1.0], 16);
+        assert!(result.iter().all(|v| v.is_finite()), "finite input should produce finite output at size {size}");
+    }
 }
