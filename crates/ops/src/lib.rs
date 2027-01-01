@@ -303,12 +303,16 @@ impl Default for History {
 }
 
 impl History {
-    /// Gives every held state the document number `id`, for a document that takes another number with its history.
+    /// Gives every document the history holds the number `id`, for a document that takes another number with its
+    /// history: the listed states, the cleared ones, and what a rollback of the last record gives back.
     pub fn renumber_document(&mut self, id: DocId) {
-        let cleared = self.cleared.iter_mut().flat_map(|cleared| cleared.undo.iter_mut().chain(&mut cleared.redo));
-        for state in self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone).chain(cleared) {
-            Arc::make_mut(&mut state.doc).id = id;
-        }
+        self.replace_documents(|doc| {
+            (doc.id != id).then(|| {
+                let mut renumbered = Document::clone(doc);
+                renumbered.id = id;
+                Arc::new(renumbered)
+            })
+        });
     }
 
     /// Initialize history with the supplied document as its starting state and no active action visibility capture.

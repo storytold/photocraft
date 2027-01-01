@@ -1615,3 +1615,21 @@ fn rework_undone_keeps_a_discarded_source() {
     assert_eq!(sizes(&h, &cur), [70]);
     assert_counter(&h, &cur);
 }
+
+/// A document that takes another number with its history has it in every document the history holds, the one a
+/// rollback of the last record gives back included.
+#[test]
+fn renumbering_reaches_every_held_document() {
+    let mut h = History::default();
+    let mut cur = Arc::new(base());
+    for label in ["A", "B", "C"] {
+        edit(&mut h, &mut cur, label, |d| d.name = label.into());
+    }
+    cur = h.undo(cur).unwrap().0;
+    edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
+    let id = DocId(cur.id.0 + 1000);
+    assert!(h.documents().any(|doc| doc.id != id));
+    h.renumber_document(id);
+    assert!(h.documents().all(|doc| doc.id == id));
+    assert_eq!(h.rollback().unwrap().0.id, id);
+}
