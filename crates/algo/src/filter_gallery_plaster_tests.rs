@@ -111,3 +111,41 @@ fn the_ramp_keeps_its_slope_after_a_whole_image_effect() {
     let result = apply_tiled(&s, &params, area, B, Some(&mask), 19, Some(B));
     assert!(result.read_region(B) == expected);
 }
+
+#[test]
+fn a_selection_past_the_canvas_keeps_its_own_edge_as_the_start() {
+    let mut s = gray();
+    s.fill_rect(B, &[1.]);
+    let sel = Rect::new(-32, -24, 128, 72);
+    let mut mask = gray();
+    mask.fill_rect(sel, &[1.]);
+    let mut e = GalleryEffect::new(GalleryFilter::Plaster);
+    e.set("imageBalance", 0.);
+    let f = FilterParams::FilterGallery { effects: vec![e] };
+    assert_eq!(f.gallery_bounds(B, Some(sel)), sel);
+    assert_eq!(f.gallery_bounds(B, Some(Rect::EMPTY)), B);
+    assert_eq!(f.gallery_bounds(B, None), B);
+    let out = apply_tiled(&s, &f, sel.intersect(&B), B, Some(&mask), 17, Some(B)).read_region(B);
+    for y in 0..72 {
+        for x in 0..128 {
+            assert!((out[y * 160 + x] - (1. - (y as f32 + 24.) / 95.)).abs() < 0.005);
+        }
+    }
+}
+
+#[test]
+fn a_cutout_stack_writes_and_admits_the_whole_selection() {
+    let sel = Rect::new(-32, -24, 128, 72);
+    let plaster = GalleryEffect::new(GalleryFilter::Plaster);
+    let params = FilterParams::FilterGallery { effects: vec![GalleryEffect::new(GalleryFilter::Cutout), plaster.clone()] };
+    assert_eq!(crate::output_area(&params, B, B, Some(sel)), sel);
+    assert_eq!(crate::output_area(&params, B, B, None), B);
+    let small = Rect::new(8, 8, 24, 24);
+    let huge = Rect::new(0, 0, 20_000, 20_000);
+    let read = params.gallery_bounds(huge, Some(small));
+    assert!(crate::working_bytes(&params, small, read, 4) < crate::working_bytes(&params, small, huge, 4));
+    // Without Cutout the area stays the layer's content grown by the reach, clipped to the selection.
+    let reach = crate::artistic_fx::reach(std::slice::from_ref(&plaster));
+    let plain = FilterParams::FilterGallery { effects: vec![plaster] };
+    assert_eq!(crate::output_area(&plain, B, B, Some(sel)), sel.intersect(&B.inflate(reach)));
+}
