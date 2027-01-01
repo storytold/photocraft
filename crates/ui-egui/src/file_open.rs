@@ -280,7 +280,7 @@ fn footage_read_reason(path: &str, error: &EngineError) -> Option<String> {
 }
 
 /// Whether an import failed over the file's format or data: the reader that gave up names itself first. A file that is
-/// only too large or nested too deeply says so.
+/// only too large or nested too deeply says so, and so does an SVG worker the system could not start.
 fn unreadable_format_reason(reason: &str) -> bool {
     let readers = [
         "codec: ",
@@ -300,7 +300,9 @@ fn unreadable_format_reason(reason: &str) -> bool {
     let too_much = ["memory", "limit", "exceed", "budget", "nested", "inflates past", "too large"];
     // Names the file's own text puts in a parser error ('memory' as an entity, say) say nothing about size.
     let said = outside_quotes(reason);
-    readers.iter().any(|reader| reason.starts_with(reader)) && !too_much.iter().any(|word| said.contains(word))
+    // A worker the system could not start says nothing about the file, so its own reason is kept.
+    let not_started = said.contains("could not start");
+    readers.iter().any(|reader| reason.starts_with(reader)) && !not_started && !too_much.iter().any(|word| said.contains(word))
 }
 
 /// `text` without the parts it quotes. A mark opens a quote only when no letter or digit comes

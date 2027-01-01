@@ -158,6 +158,16 @@ fn a_drawing_refused_for_its_size_keeps_its_reason() {
     }
 }
 
+/// An SVG worker the system could not start says nothing about the file: its reason is kept.
+#[test]
+fn an_svg_worker_that_could_not_start_keeps_its_reason() {
+    let reason = "SVG: could not start the bounded SVG worker: Resource temporarily unavailable (os error 11)";
+    let mut app = app("");
+    app.relink_read_failed("/pictures/art.svg", format!("can't read smart object contents \"art.svg\": {reason}"));
+    let shown = alerts(&app);
+    assert!(shown.len() == 1 && shown[0].contains("Resource temporarily unavailable") && !shown[0].contains("damaged"), "{shown:?}");
+}
+
 /// A damaged drawing whose file is named like the SVG reader is still called damaged.
 #[test]
 fn a_damaged_drawing_named_svg_is_called_damaged() {
