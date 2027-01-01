@@ -312,9 +312,10 @@ pub(crate) fn draws(preset: &PresetSymmetry, named: &NamedPath) -> bool {
 /// Mandala's further spokes off the even spacing the symmetry keeps, while the first axis and the
 /// count still match.
 fn draws_every_axis(preset: &PresetSymmetry, path: &Path, period: f64) -> bool {
+    const ANGLE_EPSILON_DEGREES: f64 = 1e-2;
     let along = |angle: f64, [dx, dy]: [f64; 2]| {
         let off = (angle - dy.atan2(dx).to_degrees()).rem_euclid(period);
-        off < 1e-6 || period - off < 1e-6
+        off < ANGLE_EPSILON_DEGREES || period - off < ANGLE_EPSILON_DEGREES
     };
     let drawn: Option<Vec<f64>> = path
         .subpaths
@@ -1073,6 +1074,26 @@ mod tests {
         let st = s.active().unwrap();
         let moved = SymmetryAxis::from_path("work".into(), st.doc.work_path.as_ref().unwrap()).unwrap();
         assert_eq!(st.symmetry, Some(PaintingSymmetry::Path(moved)));
+    }
+
+    #[test]
+    fn a_psd_precision_round_trip_keeps_a_stored_radial_outline() {
+        let preset = PresetSymmetry::new(SymmetryMode::Radial, [200.0, 150.0], 0.0).unwrap().with_axes(5).unwrap();
+        let outline = preset.with_axes(7).unwrap();
+        let mut path = preset_path(&outline, [400, 300]).unwrap();
+        for subpath in &mut path.subpaths {
+            for knot in &mut subpath.knots {
+                knot.anchor.x += 2.0e-5;
+                knot.anchor.y -= 2.0e-5;
+            }
+        }
+        let named = photocraft_doc::NamedPath {
+            name: "Radial Symmetry 1".into(),
+            path,
+            symmetry: Some(photocraft_doc::PathSymmetry { preset: Some("radial".into()), stored_count: Some(5), active: true }),
+            ..Default::default()
+        };
+        assert!(draws(&preset, &named), "PSD coordinate precision must not replace the stored outline");
     }
 }
 
