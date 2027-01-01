@@ -1316,6 +1316,7 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
     let mut worker_params = p.clone();
     let mut remembered = remembered.clone();
     let command = cmd.to_string();
+    let fired = command.clone();
     let spooler = s.print_spooler().cloned();
     if send && !dry {
         // Session::execute remains synchronous; the desktop's Session::start snapshots here
@@ -1350,11 +1351,13 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
                 if let Some(index) = s.documents().iter().position(|st| st.doc.id == doc_id) {
                     let used = s.use_order();
                     s.set_active(index);
-                    crate::automate_cmds::fire_event(s, "print");
+                    crate::automate_cmds::fire_command_event(s, "print", &fired);
                     if let Some(index) = viewed.and_then(|id| s.documents().iter().position(|st| st.doc.id == id)) {
                         s.set_active(index);
                     }
                     s.restore_use_order(used);
+                } else {
+                    crate::automate_cmds::skip_command_event(s);
                 }
                 Ok(result)
             },
@@ -1362,7 +1365,7 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
     }
     let result = render_and_spool(&doc, p, cmd, spooler.as_ref(), label_text)?;
     remember_print(s, &remembered);
-    crate::automate_cmds::fire_event(s, "print");
+    crate::automate_cmds::fire_command_event(s, "print", cmd);
     Ok(result)
 }
 
