@@ -276,6 +276,34 @@ fn refusing_filled_frame_preserves_a_moved_floating_selection() {
 }
 
 #[test]
+fn refusing_move_content_without_edit_frame_preserves_a_moved_floating_selection() {
+    // `moveContent` outside an "Edit Frame" step is refused before the floating selection drops (#31341).
+    let (mut s, a, b) = session();
+    let frame = s.execute("layer.new.frame", json!({"x":4,"y":4,"width":20,"height":20,"layer":a.0})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer":b.0})).unwrap();
+    s.execute("select.rect", json!({"x":30,"y":20,"width":4,"height":4})).unwrap();
+    s.execute("select.float", json!({"dx":8})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.entries();
+    let journal = s.journal.clone();
+    for params in [
+        json!({"layer":frame,"transform":[20,0,0,20,10,4],"moveContent":true}),
+        json!({"layer":frame,"transform":[20,0,0,20,10,4],"moveContent":true,"historyName":"Move"}),
+        json!({"layer":frame,"name":"F","moveContent":true}),
+        json!({"layer":frame,"transform":[20,0,0,20,10,4],"moveContent":1,"historyName":"Edit Frame"}),
+    ] {
+        assert!(s.precheck("layer.frame.set", &params).is_err(), "{params}");
+        assert!(s.execute("layer.frame.set", params.clone()).is_err(), "{params}");
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{params}");
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before), "{params}");
+        assert_eq!(s.active().unwrap().history.entries(), history, "{params}");
+        assert_eq!(s.journal, journal, "{params}");
+    }
+    s.execute("layer.frame.set", json!({"layer":frame,"transform":[20,0,0,20,10,4],"moveContent":true,"historyName":"Edit Frame"})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_none());
+}
+
+#[test]
 fn fitting_transparent_images_uses_their_canvas_and_is_idempotent() {
     let (mut s, _, _) = session();
     let frame = s.execute("layer.new.frame", json!({"x":10,"y":10,"width":40,"height":30})).unwrap()["layer"].as_u64().unwrap();

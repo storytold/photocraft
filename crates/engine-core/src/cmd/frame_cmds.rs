@@ -529,10 +529,49 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     set_with_history(s, p, step)
 }
 
+/// `layer.frame.set`'s `moveContent` and the step it needs, checked before a floating selection drops, so a refused
+/// call leaves it floating (#31341). `set_with_history` checks it again against the step it makes.
+pub(crate) fn precheck_set(p: &Value) -> Result<()> {
+    let step = p.get("historyName").and_then(Value::as_str).unwrap_or_default();
+    move_content(p, step).map(|_| ())
+}
+
+fn move_content(p: &Value, step: &str) -> Result<bool> {
+    let move_content = match p.get("moveContent") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad("moveContent must be a boolean")),
+    };
+    if move_content && (step != EDIT_FRAME || p.get("transform").is_none()) {
+        return Err(bad("`moveContent` goes with `historyName` \"Edit Frame\" and a transform"));
+    }
+    Ok(move_content)
+}
+
 fn set_with_history(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
     let id = frame_id(s, p)?;
+    let move_content = move_content(p, step)?;
+    let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let warning = s.edit(step, |doc, _| {
         check_lock(doc, id)?;
+        if move_content && let Some(v) = p.get("transform") {
+            // The frame's content follows an X or Y change by whole pixels, in the same step (#31341).
+            let m: [f64; 6] = serde_json::from_value(v.clone()).map_err(|_| bad("transform must be six finite numbers"))?;
+            let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+            let old = l.frame.as_ref().ok_or_else(|| bad("not a frame"))?.transform.m;
+            let content = l.children().and_then(|c| c.first()).map(|c| c.id);
+            // The picture follows the frame's position rounded to whole pixels: steps of a scrub add up to the move one
+            // edit from start to end makes, and coming back puts the picture back. A position past what a frame takes
+            // moves nothing here; the frame check below refuses the whole edit then.
+            let pixel = |v: f64| (v.is_finite() && v.abs() <= 600_000.0).then(|| v.round() as i32);
+            // A position-locked picture stays where it is and the frame moves alone, as before.
+            if let Some(content) = content
+                && !crate::layer_multi_cmds::locked_for_move(doc, content)
+                && let (Some(nx), Some(ny), Some(ox), Some(oy)) = (pixel(m[4]), pixel(m[5]), pixel(old[4]), pixel(old[5]))
+            {
+                crate::layer_multi_cmds::move_layers(doc, &before, &[(content, nx - ox, ny - oy)])?;
+            }
+        }
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         let f = l.frame.as_mut().ok_or_else(|| bad("not a frame"))?;
         if let Some(v) = p.get("transform") {
@@ -843,7 +882,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "layer.frame.set",
             "Frame Properties",
-            r#"{"layer":id?,"transform":[a,b,c,d,x,y]?,"stroke":object|null?,"name":str?,"historyName":"Move|Set Frame Stroke|Edit Frame"?}"#,
+            r#"{"layer":id?,"transform":[a,b,c,d,x,y]?,"stroke":object|null?,"name":str?,"historyName":"Move|Set Frame Stroke|Edit Frame"?,"moveContent":bool=false}: moveContent (Edit Frame with a transform) moves the content by the change of x and y, in the same step; a position-locked content stays"#,
             has_doc,
             set,
         ),

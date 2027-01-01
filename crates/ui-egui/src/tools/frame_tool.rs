@@ -1357,3 +1357,6 @@ mod content_active_tests;
 
 #[cfg(test)]
 mod properties_history_tests;
+
+#[cfg(test)]
+mod properties_move_tests;

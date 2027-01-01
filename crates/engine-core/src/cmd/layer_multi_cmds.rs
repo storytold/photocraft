@@ -31,7 +31,7 @@ pub use moves::{
     preview_move, set_position, split_move, translate, wrapped_delta,
 };
 pub(crate) use moves::{
-    mockup_dependency_order, move_layer_fitting, translate_step_name, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks,
+    mockup_dependency_order, move_layer_fitting, move_layers, translate_step_name, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks,
 };
 pub use selection::targets;
 pub use selection::top_level;
