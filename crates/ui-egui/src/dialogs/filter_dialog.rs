@@ -1167,13 +1167,7 @@ fn ripple_amount_row(command: &str, p: Param) -> Param {
     let label = p.label;
     Param::custom(RIPPLE_AMOUNT, label.clone(), move |ui, fields, cx| {
         use craft::ui::contract::Props as _;
-        let stored = fields.number(RIPPLE_AMOUNT).filter(|v| v.is_finite());
-        let value = stored.unwrap_or(default).round().clamp(min, max);
-        // A remembered, recorded or Smart Filter amount can hold a fraction or lie outside the range: the row shows it
-        // whole and held, so the fields take what is shown and OK applies it.
-        if stored.is_some_and(|stored| stored != value) {
-            fields.set(RIPPLE_AMOUNT, value);
-        }
+        let value = fields.number(RIPPLE_AMOUNT).filter(|v| v.is_finite()).unwrap_or(default).round().clamp(min, max);
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
         let pointer_down = ui.input(|i| i.pointer.any_down());
         // Sizing runs only read the alert slot: the real run alone raises, readies and holds alerts.
@@ -1231,6 +1225,21 @@ fn ripple_amount_row(command: &str, p: Param) -> Param {
     .opens_with(default)
     .on_set(set_ripple_amount)
     .full_width()
+}
+
+/// Rounds and clamps a Ripple Amount laid straight into the opening `fields` (a recorded step's or Smart Filter's) to the
+/// whole percents the row shows, so OK sends what it shows. The row only writes after an edit, and a write on open would
+/// count as one, so the dialog opens on the whole value. A value that is not a finite number is left as it is.
+fn whole_ripple_amount(command: &str, fields: &mut DialogFields) {
+    if command != RIPPLE {
+        return;
+    }
+    if let Some(v) = fields.number(RIPPLE_AMOUNT).filter(|v| v.is_finite()) {
+        let whole = v.round().clamp(RIPPLE_AMOUNT_MIN, RIPPLE_AMOUNT_MAX);
+        if whole != v {
+            fields.set(RIPPLE_AMOUNT, whole);
+        }
+    }
 }
 
 /// A Ripple Amount set from outside the row (scripts, automation), held to -999..=999 as the schema's range row did.
@@ -2583,6 +2592,7 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         opening.set("quality", FieldValue::Text("high".into()));
     }
     overlay(&params, recorded, &mut opening);
+    whole_ripple_amount(command, &mut opening);
     if command == COLOR_HALFTONE {
         // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
         for (key, field) in color_halftone_raw_angles(recorded.iter().filter(|(k, _)| !opening.contains(k)).map(|(k, v)| (k.as_str(), v))) {
