@@ -183,11 +183,7 @@ pub(super) fn to(id: &str, p: &Value) -> Option<Descriptor> {
     }
     let mut d = desc("null");
     for Field(key, param, kind) in fields {
-        // Imports materialize Photoshop's defaults. Native commands retain their own defaults.
-        let default = match (id, *param) {
-            ("filter.pixelate.mosaic", "cellSize") => json!(10),
-            _ => kind.default(),
-        };
+        let default = kind.default();
         let mut value = p.get(param).filter(|v| !v.is_null()).unwrap_or(&default).clone();
         // The native command rounds the tile count, so a fractional dialog value plays as the whole one.
         if (id, *param) == ("filter.stylize.tiles", "count")

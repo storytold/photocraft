@@ -52,6 +52,8 @@ const MEDIAN: &str = "filter.noise.median";
 const MOTION_BLUR: &str = "filter.blur.motionBlur";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
+/// The Cell Size Mosaic's dialog opens at, in px.
+const MOSAIC_CELL_SIZE: f64 = 10.0;
 pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
 const COLOR_HALFTONE_CHANNELS: [&str; 4] = ["channel1", "channel2", "channel3", "channel4"];
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
@@ -70,6 +72,16 @@ fn round_corners_default(command: &str, p: &mut Param) {
         && let ParamKind::Range { default, .. } = &mut p.kind
     {
         *default = ROUND_CORNERS_RADIUS;
+    }
+}
+
+/// Mosaic's command defaults to 2 px when scripted without a size, while its dialog opens at 10 px (#31136).
+fn mosaic_default(command: &str, p: &mut Param) {
+    if command == "filter.pixelate.mosaic"
+        && p.key == "cellSize"
+        && let ParamKind::Range { default, .. } = &mut p.kind
+    {
+        *default = MOSAIC_CELL_SIZE;
     }
 }
 
@@ -946,6 +958,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = range_unit(command, p);
             p = wave_limit_row(command, p);
             round_corners_default(command, &mut p);
+            mosaic_default(command, &mut p);
             filter_slider_scale(command, &mut p);
             color_halftone_angle_range(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
@@ -2551,6 +2564,11 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     // A Smart Blur filter recorded without a quality renders as High, not the dialog's Low (#31994); `reset` stays Low.
     if command == "filter.blur.smartBlur" && !recorded.contains_key("quality") {
         opening.set("quality", FieldValue::Text("high".into()));
+    }
+    // A Mosaic filter recorded without a cell size, or with one that is not a number, renders at 2 px, not the dialog's
+    // 10 (#31136); `reset` stays 10.
+    if command == "filter.pixelate.mosaic" && !recorded.get("cellSize").is_some_and(Value::is_number) {
+        opening.set("cellSize", FieldValue::Number(2.0));
     }
     overlay(&params, recorded, &mut opening);
     if command == COLOR_HALFTONE {

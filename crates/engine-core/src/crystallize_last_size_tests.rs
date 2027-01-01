@@ -53,7 +53,7 @@ fn another_filter_in_between_does_not_change_the_last_size() {
     run(&mut s, "filter.pixelate.mosaic", json!({"cellSize": 4}));
     assert_eq!(run(&mut s, CRYSTALLIZE, json!({})).0, Some(25.0));
     // The neighbours keep their own default.
-    assert_eq!(run(&mut s, "filter.pixelate.mosaic", json!({})).0, Some(10.0));
+    assert_eq!(run(&mut s, "filter.pixelate.mosaic", json!({})).0, Some(2.0));
     assert_eq!(run(&mut s, "filter.pixelate.pointillize", json!({})).0, Some(5.0));
 }
 

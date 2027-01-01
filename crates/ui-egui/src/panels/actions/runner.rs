@@ -302,6 +302,18 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if id == "filter.other.custom" {
         add_custom_defaults(&mut values);
     }
+    // A Mosaic step recorded without a cell size, or with one that is not a number, plays at the command's 2 px, not the
+    // dialog's 10 (#31136), so its editor shows 2 and OK sends what the step plays with.
+    if id == "filter.pixelate.mosaic" {
+        if values.is_null() {
+            values = json!({});
+        }
+        if let Some(object) = values.as_object_mut()
+            && !object.get("cellSize").is_some_and(Value::is_number)
+        {
+            object.insert("cellSize".into(), json!(2));
+        }
+    }
     // A step with values for the rows Shadows/Highlights' compact form hides opens expanded, or those rows would refuse
     // them and OK would apply their defaults.
     if id == crate::dialogs::shadows_highlights_dialog::COMMAND && crate::dialogs::shadows_highlights_dialog::carries_hidden_rows(&values) {
