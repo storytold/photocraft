@@ -1655,7 +1655,7 @@ fn finish_open_bytes(
     }
     after_open(app, document, name, path, &warnings, bytes.as_ref(), file)?;
     if v.get("smartObject").and_then(Value::as_bool).unwrap_or(false) {
-        app.opened_as_smart_object(document);
+        app.opened_as_smart_object(document, order);
     }
     keep_last_active(app, order);
     Ok(())

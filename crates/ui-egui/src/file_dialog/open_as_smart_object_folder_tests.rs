@@ -39,11 +39,13 @@ impl Folders {
     }
 }
 
-/// PNG bytes of a small white document.
+/// PNG bytes of a small white document, without a colour profile.
 fn png() -> Vec<u8> {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 6, "height": 5, "background": "white"})).unwrap();
-    photocraft_io::export(&s.active().unwrap().doc, "shot.png", &Default::default()).unwrap().bytes
+    let mut options = photocraft_io::ExportOptions::default();
+    options.encode.embed_icc = false;
+    photocraft_io::export(&s.active().unwrap().doc, "shot.png", &options).unwrap().bytes
 }
 
 fn app(recent: &[String]) -> (Box<PhotocraftApp>, Arc<ScriptedFiles>) {
@@ -181,6 +183,58 @@ fn the_newest_file_opened_again_decides_the_folder_again() {
     for command in ["file.openAsSmartObject", "file.saveAs"] {
         assert_eq!(starts_in(&mut app, &files, command), Some(folders.dir("a")), "{command}");
     }
+}
+
+/// Opens the chosen file, and another one before the command has made its document: that document saves in the newest Open
+/// Recent entry's folder, also once its source is chosen again.
+#[test]
+fn a_document_that_finishes_after_another_open_saves_beside_that_one() {
+    for (again_before_it_finishes, asks_for_a_profile) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("again before it finishes: {again_before_it_finishes}, asks for a profile: {asks_for_a_profile}");
+        let folders = Folders::new();
+        let source = folders.file("b", "layered.png");
+        let (mut app, files) = app(&[]);
+        app.background_jobs = true;
+        if asks_for_a_profile {
+            app.run("edit.colorSettings", json!({"askOnMissing": true})).unwrap();
+        }
+        let choose = |app: &mut PhotocraftApp| {
+            ask(app, &files, "file.openAsSmartObject");
+            answer(app, &files, Picked::Paths(vec![source.clone()]));
+        };
+        choose(&mut app);
+        app.push_recent(&folders.recent());
+        if again_before_it_finishes {
+            choose(&mut app);
+            finish_opening(&mut app, 2, asks_for_a_profile);
+        } else {
+            finish_opening(&mut app, 1, asks_for_a_profile);
+            choose(&mut app);
+            finish_opening(&mut app, 2, asks_for_a_profile);
+        }
+        for (document, folder) in ["a", "b"].into_iter().enumerate() {
+            app.session.set_active(document);
+            assert_eq!(starts_in(&mut app, &files, "file.saveAs"), Some(folders.dir(folder)), "document {document}, {case}");
+        }
+    }
+}
+
+/// Runs the open jobs until `documents` are open, answering the question about a missing profile for each of them.
+fn finish_opening(app: &mut PhotocraftApp, documents: usize, asks_for_a_profile: bool) {
+    let ctx = app.ctx().clone();
+    let mut asked = false;
+    for _ in 0..500 {
+        crate::jobs_ui::tick(app, &ctx);
+        if crate::open_prompt::waiting(app) {
+            asked = true;
+            crate::open_prompt::answer(app, Some("leaveAsIs")).unwrap();
+        }
+        if app.session.documents().len() >= documents {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!((app.session.documents().len(), asked), (documents, asks_for_a_profile), "{}", app.ui.status);
 }
 
 /// Clearing the list is no open: the folder stays, but one that another open replaced doesn't come back.

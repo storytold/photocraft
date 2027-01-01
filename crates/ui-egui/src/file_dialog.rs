@@ -807,6 +807,7 @@ impl PhotocraftApp {
             let paths: Vec<String> = path_strings(&picked).iter().map(|p| crate::file_open::absolute(p)).collect();
             app.smart_object_opens.files.extend_from_slice(&paths);
             let batch = crate::jobs_ui::begin_batch(app);
+            app.smart_object_opens.batches.push(batch);
             for (seq, path) in paths.iter().enumerate() {
                 let order = crate::jobs_ui::OpenOrder { batch, seq };
                 if let Err(e) = crate::jobs_ui::start_open_as_smart_object(app, path, Some(order)) {
@@ -820,9 +821,13 @@ impl PhotocraftApp {
     }
 
     /// Notes `document` as made by Open as Smart Object. Save As suggests its own name ("layered-1") with the extension of
-    /// the source, whose name would offer to replace the source file (#28407).
-    pub(crate) fn opened_as_smart_object(&mut self, document: photocraft_doc::DocId) {
-        self.smart_object_opens.documents.push(document);
+    /// the source, whose name would offer to replace the source file (#28407). `order` is its place in the files chosen: one
+    /// that finishes after another file was opened or saved no longer starts in its source's folder.
+    pub(crate) fn opened_as_smart_object(&mut self, document: photocraft_doc::DocId, order: Option<crate::jobs_ui::OpenOrder>) {
+        let opens = &mut self.smart_object_opens;
+        if order.is_some_and(|order| opens.batches.contains(&order.batch)) {
+            opens.documents.push(document);
+        }
         if let Some(st) = self.session.document_mut(document)
             && let Some(ext) = st.source_filename.as_deref().and_then(|source| Path::new(source).extension())
         {
@@ -1037,11 +1042,13 @@ pub(crate) fn export_start_dir(remembered: Option<&str>, document_dir: Option<Pa
     remembered.filter(|d| !d.is_empty()).map(PathBuf::from).filter(|d| exists(d)).or(document_dir)
 }
 
-/// The files chosen in Open as Smart Object's dialog and the documents the command made, since a file was last opened or
+/// The files chosen in Open as Smart Object's dialog, their sets and the documents the command made of them, since a file was last opened or
 /// saved another way: the command adds no Open Recent entry itself (#28407).
 #[derive(Default)]
 pub(crate) struct SmartObjectOpens {
     files: Vec<String>,
+    /// The sets of the files chosen ([`crate::jobs_ui::OpenOrder::batch`]).
+    batches: Vec<u64>,
     documents: Vec<photocraft_doc::DocId>,
 }
 
