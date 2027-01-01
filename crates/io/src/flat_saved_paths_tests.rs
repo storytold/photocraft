@@ -341,7 +341,9 @@ fn jpeg_with_exif_orientation_keeps_no_paths_behavior_when_turned() {
     rotated_jpeg.extend_from_slice(&base_jpeg[2..]);
 
     // Default import (`ignore_rotation = false`) turns pixels upright (48x64) and keeps existing no-path behavior.
-    let turned = import_flat("rot6.jpg", &rotated_jpeg).unwrap().document;
+    let turned = import_flat_result("rot6.jpg", &rotated_jpeg);
+    assert!(turned.warnings.iter().any(|w| w.contains("turned upright")), "{:?}", turned.warnings);
+    let turned = turned.document;
     assert_eq!(turned.size, Size::new(48, 64));
     assert!(turned.paths.is_empty());
     assert!(turned.work_path.is_none());
@@ -358,6 +360,80 @@ fn jpeg_with_exif_orientation_keeps_no_paths_behavior_when_turned() {
     .document;
     assert_eq!(kept.size, Size::new(64, 48));
     assert_all_paths_match(&kept, &doc);
+}
+
+fn import_flat_result(name: &str, bytes: &[u8]) -> crate::ImportResult {
+    super::import_flat_with_options(name, bytes, &crate::ImportOptions::default(), &Interrupt::NONE).unwrap()
+}
+
+/// A little-endian 8-bit gray TIFF, `w` × `h`, with `orientation` and the Photoshop image
+/// resources `resources` (tag 34377). With `extra`, each pixel also has one unspecified extra
+/// sample, so the file opens by the whole-image route.
+fn gray_tiff(w: u32, h: u32, orientation: u16, resources: &[u8], extra: bool) -> Vec<u8> {
+    let samples = if extra { 2u32 } else { 1 };
+    let mut f = Vec::new();
+    f.extend_from_slice(b"II");
+    f.extend_from_slice(&42u16.to_le_bytes());
+    f.extend_from_slice(&0u32.to_le_bytes());
+    let pixels_at = f.len() as u32;
+    f.extend((0..w * h * samples).map(|i| (i * 7 % 251) as u8));
+    let resources_at = f.len() as u32;
+    f.extend_from_slice(resources);
+    if f.len() % 2 == 1 {
+        f.push(0);
+    }
+    let mut entries: Vec<(u16, u16, u32, u32)> = vec![
+        (256, 4, 1, w),
+        (257, 4, 1, h),
+        (258, 3, samples, if extra { 0x0008_0008 } else { 8 }),
+        (259, 3, 1, 1),
+        (262, 3, 1, 1),
+        (273, 4, 1, pixels_at),
+        (274, 3, 1, u32::from(orientation)),
+        (277, 3, 1, samples),
+        (278, 4, 1, h),
+        (279, 4, 1, w * h * samples),
+    ];
+    if extra {
+        entries.push((338, 3, 1, 0));
+    }
+    entries.push((34377, 7, resources.len() as u32, resources_at));
+    let ifd_at = f.len() as u32;
+    f[4..8].copy_from_slice(&ifd_at.to_le_bytes());
+    f.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for (tag, ty, count, value) in entries {
+        f.extend_from_slice(&tag.to_le_bytes());
+        f.extend_from_slice(&ty.to_le_bytes());
+        f.extend_from_slice(&count.to_le_bytes());
+        f.extend_from_slice(&value.to_le_bytes());
+    }
+    f.extend_from_slice(&0u32.to_le_bytes());
+    f
+}
+
+#[test]
+fn tiff_turned_by_its_orientation_skips_paths_with_a_warning() {
+    let doc = doc_with_all_paths();
+    let raw = resources_to_bytes(&crate::psd_export::path_resources(&doc, &mut Vec::new())).unwrap();
+    for extra in [false, true] {
+        // As stored (orientation 1) the paths open; turned (6) they are left out, and a warning says so.
+        let upright = import_flat_result("o1.tif", &gray_tiff(64, 48, 1, &raw, extra));
+        assert_eq!(upright.document.size, Size::new(64, 48), "extra {extra}");
+        assert_all_paths_match(&upright.document, &doc);
+        // The extra sample only becomes a channel on the whole-image route.
+        assert_eq!(upright.document.channels.len(), usize::from(extra), "extra {extra}");
+        assert!(!upright.warnings.iter().any(|w| w.contains("turned upright")), "extra {extra}: {:?}", upright.warnings);
+
+        for orientation in [2u16, 6, 8] {
+            let turned = import_flat_result("o.tif", &gray_tiff(64, 48, orientation, &raw, extra));
+            let want = if orientation >= 5 { Size::new(48, 64) } else { Size::new(64, 48) };
+            assert_eq!(turned.document.size, want, "orientation {orientation} extra {extra}");
+            assert!(turned.document.paths.is_empty(), "orientation {orientation} extra {extra}");
+            assert!(turned.document.work_path.is_none(), "orientation {orientation} extra {extra}");
+            assert!(turned.document.clipping_path.is_none(), "orientation {orientation} extra {extra}");
+            assert!(turned.warnings.iter().any(|w| w.contains("turned upright")), "orientation {orientation} extra {extra}: {:?}", turned.warnings);
+        }
+    }
 }
 
 #[test]

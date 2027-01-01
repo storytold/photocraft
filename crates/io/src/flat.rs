@@ -357,7 +357,8 @@ impl FlatBuilder {
         while !self.prune_step() {}
         let Self { name, img, mode, depth, surface, warnings, .. } = self;
         let (w, h) = img.dimensions();
-        let mut r = flat_document(&name, (w, h, img.layout(), mode, depth), surface, img.icc.clone(), &img.meta, warnings, Some(&img), true)?;
+        let mut r = flat_document(&name, (w, h, img.layout(), mode, depth), surface, img.icc.clone(), &img.meta, warnings, Some(&img))?;
+        apply_photoshop_resources(&mut r.document, img.meta.photoshop_resources.as_deref(), true, &mut r.warnings);
         r.document.file_encoding.source_images = source_images(&img.warnings);
         apply_flat_format(&mut r, bytes, format, Some(&img))?;
         Ok(r)
@@ -900,7 +901,9 @@ fn import_tiff_with_extras(
     };
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let analysis = crate::annotations_map::tiff_analysis_resources(img.meta.photoshop_resources.as_deref());
-    let mut r = image_to_document(name, &img.oriented(orientation)?)?;
+    // Path records are fractions of the image as stored; an Orientation tag of 2-8 turns the pixels.
+    let turned = (2..=8).contains(&orientation);
+    let mut r = image_to_document_with_paths(name, &img.oriented(orientation)?, &Interrupt::NONE, !turned)?;
     crate::annotations_map::import_analysis_resources(&mut r.document, analysis);
     Ok(r)
 }
@@ -1022,9 +1025,13 @@ fn tiff_to_document(
     s.prune();
     let mut warnings: Vec<String> = bands.warnings.iter().map(ToString::to_string).collect();
     warnings.extend(f.warning.clone());
-    let meta = std::mem::take(&mut bands.meta);
+    let mut meta = std::mem::take(&mut bands.meta);
     let analysis = crate::annotations_map::tiff_analysis_resources(meta.photoshop_resources.as_deref());
+    // Path records are fractions of the image as stored; an Orientation tag of 2-8 turned the pixels.
+    let turned = (2..=8).contains(&bands.orientation());
+    let resources = meta.photoshop_resources.take();
     let mut r = single_layer_document(name, (w, h), f, layout.has_alpha(), s, bands.icc.take(), meta, warnings);
+    apply_photoshop_resources(&mut r.document, resources.as_deref(), !turned, &mut r.warnings);
     crate::annotations_map::import_analysis_resources(&mut r.document, analysis);
     r.document.file_encoding.source_images = source_images(&bands.warnings);
     Ok(r)
@@ -1152,7 +1159,7 @@ fn image_to_document_with_paths(name: &str, img: &Image, ctl: &Interrupt, import
 
 /// [`image_to_document_with`], with the memory the machine can still use given (see
 /// [`crate::memory::available`]): `None` when it isn't known.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn image_to_document_with_memory(name: &str, img: &Image, ctl: &Interrupt, available: Option<u64>) -> Result<ImportResult, IoError> {
     image_to_document_with_memory_and_paths(name, img, ctl, available, true)
 }
@@ -1178,7 +1185,8 @@ fn image_to_document_with_memory_and_paths(
     }
     ctl.check().map_err(|_| IoError::Cancelled)?;
     ctl.progress(0.95);
-    let mut r = flat_document(name, (w, h, img.layout(), mode, depth), s, img.icc.clone(), &img.meta, warnings, Some(img), import_paths)?;
+    let mut r = flat_document(name, (w, h, img.layout(), mode, depth), s, img.icc.clone(), &img.meta, warnings, Some(img))?;
+    apply_photoshop_resources(&mut r.document, img.meta.photoshop_resources.as_deref(), import_paths, &mut r.warnings);
     r.document.file_encoding.source_images = source_images(&img.warnings);
     Ok(r)
 }
@@ -1226,7 +1234,6 @@ fn flat_target(layout: ChannelLayout, sample: CSample) -> (ColorMode, ChannelLay
 /// The single-layer document of a flat image's pixels `s` and metadata: `shape` is its size, the
 /// layout it was decoded in (whether it has alpha) and the document's mode and depth. `extras` is
 /// the decoded image, for the channels of a TIFF's extra samples.
-#[allow(clippy::too_many_arguments)]
 fn flat_document(
     name: &str,
     shape: (u32, u32, ChannelLayout, ColorMode, SampleType),
@@ -1235,7 +1242,6 @@ fn flat_document(
     meta: &codecs::Metadata,
     mut warnings: Vec<String>,
     extras: Option<&Image>,
-    import_paths: bool,
 ) -> Result<ImportResult, IoError> {
     let (w, h, layout, mode, depth) = shape;
     let mut doc = Document::new(name, Size::new(w, h), mode, depth);
@@ -1262,7 +1268,6 @@ fn flat_document(
         doc.resolution_dpi = x;
         warnings.extend(crate::unequal_resolution_warning(f64::from(x), f64::from(y)));
     }
-    apply_photoshop_resources(&mut doc, meta.photoshop_resources.as_deref(), import_paths);
     Ok(ImportResult { document: doc, warnings, source_read_only: false, preview_only: false })
 }
 
@@ -1286,9 +1291,10 @@ fn jpeg_turned_by_exif(bytes: &[u8], keep_orientation: bool) -> bool {
 
 /// Guides (1032) and paths (2000–2997, 1025, 2999) from the Photoshop image resources a JPEG
 /// (APP13) or flat TIFF (tag 34377) carries. Damaged or cut-off resource blocks are ignored so
-/// the image still opens. When `import_paths` is false (a JPEG whose pixels were turned upright
-/// by EXIF orientation 2–8), paths are left unimported to preserve the existing behaviour.
-fn apply_photoshop_resources(doc: &mut Document, raw: Option<&[u8]>, import_paths: bool) {
+/// the image still opens. Path records are fractions of the image as stored, so when
+/// `import_paths` is false (the decoder turned the pixels upright by an orientation tag 2–8) the
+/// paths are left unimported, and a warning says so when the file had any.
+fn apply_photoshop_resources(doc: &mut Document, raw: Option<&[u8]>, import_paths: bool, warnings: &mut Vec<String>) {
     let Some((res, _)) = raw.filter(|r| !r.is_empty()).and_then(|r| craft_psd::tiff::resources_from_bytes(r).ok()) else {
         return;
     };
@@ -1297,6 +1303,11 @@ fn apply_photoshop_resources(doc: &mut Document, raw: Option<&[u8]>, import_path
     }
     if import_paths {
         crate::psd_import::import_path_resources(&res, doc.size.width, doc.size.height, doc);
+    } else if res
+        .iter()
+        .any(|r| crate::vector_map::SAVED_PATHS.contains(&r.id) || r.id == crate::vector_map::WORK_PATH || r.id == crate::vector_map::CLIPPING_PATH)
+    {
+        warnings.push("the image was turned upright by its orientation tag, so its saved paths, Work Path and clipping path were not opened".to_string());
     }
 }
 
@@ -1441,7 +1452,8 @@ impl RowStream {
         let (mode, _, depth, _) = flat_target(header.layout, header.sample);
         let images = source_images(warnings);
         let warnings = warnings.iter().map(ToString::to_string).collect();
-        let mut r = flat_document(name, (header.width, header.height, header.layout, mode, depth), surface, icc, meta, warnings, None, true)?;
+        let mut r = flat_document(name, (header.width, header.height, header.layout, mode, depth), surface, icc, meta, warnings, None)?;
+        apply_photoshop_resources(&mut r.document, meta.photoshop_resources.as_deref(), true, &mut r.warnings);
         r.document.file_encoding.source_images = images;
         Ok(r)
     }
@@ -1598,7 +1610,6 @@ fn single_layer_document(
         doc.resolution_dpi = x;
         warnings.extend(crate::unequal_resolution_warning(f64::from(x), f64::from(y)));
     }
-    apply_photoshop_resources(&mut doc, meta.photoshop_resources.as_deref(), true);
     ImportResult { document: doc, warnings, source_read_only: false, preview_only: false }
 }
 
