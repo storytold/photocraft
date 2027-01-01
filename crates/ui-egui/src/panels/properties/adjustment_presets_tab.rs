@@ -25,7 +25,7 @@ use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::tile_grid::{CaptionPlace, GridEvent, Tile, TileGrid, TileGroup};
 use photocraft_color::ColorMode;
 use photocraft_engine::cmd::adjustment_presets_cmds::{
-    APPLY, GROUPS, LibGroup, LibPreset, NEW_GROUP, Preset, SAVE, decode_picture, layer_commands, library, save_refusal, savable, thumbnail, unavailable_preset,
+    APPLY, GROUPS, LibGroup, LibPreset, NEW_GROUP, Preset, SAVE, decode_picture, layer_commands, layer_label, library, save_refusal, savable, thumbnail, unavailable_preset,
 };
 use serde_json::json;
 
@@ -356,10 +356,13 @@ fn holders(groups: &[LibGroup], id: &str) -> Option<Vec<String>> {
 /// or group went in opens, with the groups that hold it, so it shows.
 fn take_made(app: &PhotocraftApp, ctx: &egui::Context) {
     let Some(made) = ctx.data_mut(|data| data.remove_temp::<Option<Made>>(made_id())).flatten() else { return };
+    // The groups whose closed state this writes: before the stored presets load their ids may name other groups then.
+    let mut written = Vec::new();
     let picked = match made.command {
         SAVE => Picked::Preset(made.id),
         NEW_GROUP => {
             set_closed(ctx, &made.id, true);
+            written.push(made.id.clone());
             Picked::Group(made.id)
         }
         _ => return,
@@ -368,7 +371,11 @@ fn take_made(app: &PhotocraftApp, ctx: &egui::Context) {
         let groups = &library(&app.session).groups;
         for holder in holders(groups, group).unwrap_or_default().iter().chain(std::iter::once(group)) {
             set_closed(ctx, holder, false);
+            written.push(holder.clone());
         }
+    }
+    if !library(&app.session).is_attached() {
+        ctx.data_mut(|data| data.get_temp_mut_or_default::<Vec<String>>(unloaded_closed_id()).extend(written));
     }
     set_picked(ctx, Some(picked));
 }
@@ -376,12 +383,10 @@ fn take_made(app: &PhotocraftApp, ctx: &egui::Context) {
 /// Why the tile of `preset` is greyed: the document does not take it, or the app greys one of its adjustments, as the
 /// single adjustments page does (an open transform box greys the Layer menu, for one).
 fn greyed_reason(app: &PhotocraftApp, preset: &LibPreset) -> Option<String> {
-    let mode = app.session.active().map_or(ColorMode::Rgb, |state| state.doc.mode);
     unavailable_preset(&app.session, preset).or_else(|| {
-        layer_commands(preset, mode)
-            .into_iter()
-            .find(|(id, _)| !crate::menus::is_enabled(app, id))
-            .map(|(id, kind)| format!("{kind}: {}", tl!(&crate::shortcut_dispatch::disabled_reason(app, &id))))
+        let id = layer_commands(preset).into_iter().find(|id| !crate::menus::is_enabled(app, id))?;
+        let mode = app.session.active().map_or(ColorMode::Rgb, |state| state.doc.mode);
+        Some(format!("{}: {}", layer_label(preset, &id, mode), tl!(&crate::shortcut_dispatch::disabled_reason(app, &id))))
     })
 }
 
@@ -392,9 +397,24 @@ fn forget_ids_on_load(app: &PhotocraftApp, ctx: &egui::Context) {
     let attached = library(&app.session).is_attached();
     if ctx.data(|data| data.get_temp::<bool>(id)).is_some_and(|before| before != attached) {
         set_picked(ctx, None);
-        ctx.data_mut(|data| data.remove::<HashMap<String, Option<egui::TextureHandle>>>(pictures_id()));
+        ctx.data_mut(|data| {
+            data.remove::<HashMap<String, Option<egui::TextureHandle>>>(pictures_id());
+            // A menu open across the load names an id the stored presets may use for another group.
+            data.insert_temp::<Option<GroupMenu>>(group_menu_id(), None);
+        });
+        // The closed states written before the load were for ids the stored presets may hold for other groups.
+        let before_load = ctx.data_mut(|data| data.remove_temp::<Vec<String>>(unloaded_closed_id())).unwrap_or_default();
+        if !before_load.is_empty() {
+            let mut closed = saved_value::<BTreeMap<String, bool>>(ctx, &CLOSED);
+            closed.retain(|id, _| !before_load.contains(id));
+            set_saved_value(ctx, &CLOSED, closed);
+        }
     }
     ctx.data_mut(|data| data.insert_temp(id, attached));
+}
+
+fn unloaded_closed_id() -> egui::Id {
+    egui::Id::unique("photocraft.adjustments.presets.closedBeforeLoad")
 }
 
 fn pictures_id() -> egui::Id {
@@ -595,6 +615,9 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     for event in out.response.events {
         match event {
+            // A cleared selection clears the pick, so Delete has no target the user dropped.
+            CollectionEvent::Selection { change: SelectionChange::Clear, .. } => set_picked(&ctx, None),
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } if keys.is_empty() => set_picked(&ctx, None),
             CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 if let Some(item) = keys.into_iter().last().and_then(|key| shown.items.get(key)) {
                     set_picked(&ctx, Some(Picked::Preset(item.id.clone())));

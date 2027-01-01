@@ -339,11 +339,19 @@ fn apply_enabled(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// The commands a preset's layers are added by, each with its kind's name as the layer is named in a document of
-/// `mode`; the app greys a preset when it greys one of them.
-pub fn layer_commands(preset: &LibPreset, mode: ColorMode) -> Vec<(String, String)> {
+/// The commands a preset's layers are added by; the app greys a preset when it greys one of them. The kinds are read
+/// from the steps, not built into adjustments, so asking costs nothing per frame.
+pub fn layer_commands(preset: &LibPreset) -> Vec<String> {
+    match &preset.body {
+        Body::Builtin(preset) => preset.steps.iter().map(|step| layer_command(step.kind)).collect(),
+        Body::Own { steps, .. } => steps.iter().map(|step| layer_command(&step.kind)).collect(),
+    }
+}
+
+/// The name of the layer that `command` (one of [`layer_commands`]) adds for `preset` in a document of `mode`.
+pub fn layer_label(preset: &LibPreset, command: &str, mode: ColorMode) -> String {
     let recipe = Recipe::of(&preset.body);
-    recipe.steps.iter().map(|step| (layer_command(&step.kind), recipe.kind_label(step, mode))).collect()
+    recipe.steps.iter().find(|step| layer_command(&step.kind) == command).map_or_else(|| command.to_string(), |step| recipe.kind_label(step, mode))
 }
 
 fn blend_name(blend: BlendMode) -> Value {

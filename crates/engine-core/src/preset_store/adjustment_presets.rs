@@ -57,14 +57,19 @@ impl PresetStore {
             }
             return;
         }
-        let bytes = encode_file(library).and_then(|bytes| {
-            if bytes.len() as u64 > MAX_ADJUSTMENT_PRESETS_BYTES {
-                return Err(format!("the presets take more than {} MB", MAX_ADJUSTMENT_PRESETS_BYTES >> 20));
-            }
-            // A library a later load would refuse must not replace one it takes.
-            decode_file(&bytes)?;
-            Ok(bytes)
-        });
+        // A write that failed is tried again with the bytes it had, not with the library encoded and checked again.
+        let retry = self.adjustment_failed.take().filter(|(failed, _)| *failed == rev);
+        let bytes = match retry {
+            Some((_, bytes)) => Ok(bytes),
+            None => encode_file(library).and_then(|bytes| {
+                if bytes.len() as u64 > MAX_ADJUSTMENT_PRESETS_BYTES {
+                    return Err(format!("the presets take more than {} MB", MAX_ADJUSTMENT_PRESETS_BYTES >> 20));
+                }
+                // A library a later load would refuse must not replace one it takes.
+                decode_file(&bytes)?;
+                Ok(bytes)
+            }),
+        };
         let bytes = match bytes {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -80,6 +85,7 @@ impl PresetStore {
                 self.sync_warned.retain(|warned| !warned.starts_with(WRITE_FAILED));
             }
             Err(e) => {
+                self.adjustment_failed = Some((rev, bytes));
                 let message = format!("{WRITE_FAILED}{e}");
                 if self.sync_warned.insert(message.clone()) {
                     self.warnings.push(message);

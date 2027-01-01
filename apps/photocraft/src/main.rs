@@ -860,6 +860,10 @@ fn main() -> eframe::Result {
                 }
             }
             let mut session = Session::new();
+            // With no preset folder nothing will load: the adjustment presets wait for no store.
+            if services.preset_store.is_none() {
+                photocraft_engine::cmd::adjustment_presets_cmds::without_preset_store(&mut session);
+            }
             session.presets_mut().tool_presets_folder = services::tool_presets_dir();
             #[cfg(target_os = "linux")]
             {

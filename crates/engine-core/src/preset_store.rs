@@ -785,6 +785,8 @@ pub struct PresetStore {
     adjustment_skipped: bool,
     /// A change that could not be saved because of that was warned about.
     adjustment_warned: bool,
+    /// The revision of the library whose write failed, with the bytes to write again.
+    adjustment_failed: Option<(u64, Vec<u8>)>,
     /// The pattern files and index (`patterns.json`).
     patterns: patterns::PatternFiles,
     warnings: Vec<String>,
@@ -928,6 +930,7 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         adjustment_rev: 0,
         adjustment_skipped,
         adjustment_warned: false,
+        adjustment_failed: None,
         patterns: pattern_files,
         warnings: Vec::new(),
         sync_warned: HashSet::new(),

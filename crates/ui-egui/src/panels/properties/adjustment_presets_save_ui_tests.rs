@@ -306,15 +306,16 @@ fn shift_f10_opens_a_tile_menu_by_the_tile() {
     let mut h = app("rgb");
     h.get_by_role_and_label(Role::Tab, "Presets").focus();
     h.run_steps(4);
-    // Past the New Group button, into the grid, onto its first tile.
-    for key in [Key::Tab, Key::Tab, Key::ArrowDown] {
+    // Past the New Group button, into the grid, onto its first tile, then to the last: far from the grid's top left.
+    for key in [Key::Tab, Key::Tab, Key::ArrowDown, Key::End] {
         tap(&mut h, key);
     }
-    let tile = h.get_by_role_and_label(Role::ListItem, "Open Shadows").rect();
+    let last = tiles(&h).last().cloned().unwrap();
+    let tile = h.get_by_role_and_label(Role::ListItem, &last).rect();
     h.key_press_modifiers(Modifiers::SHIFT, Key::F10);
     h.run_steps(4);
     let menu = h.get_by_role_and_label(Role::MenuItem, "Rename…").rect();
-    assert!(tile.expand(60.0).contains(menu.min), "the menu row {menu:?} hangs by the tile {tile:?}");
+    assert!(tile.expand(60.0).contains(menu.min) && tile.min.y > 150.0, "the menu row {menu:?} hangs by the tile {tile:?}");
 }
 
 /// A group the library no longer holds has no entry left in the closed-groups map, so an id made anew later starts open.

@@ -58,7 +58,14 @@ pub(crate) fn ask_name(app: &mut PhotocraftApp, naming: Naming, default: String)
             (if *group { tl!("Rename Group") } else { tl!("Rename Preset") }, json!({"action": "rename", "id": id}), false, tl!("OK"))
         }
     };
-    captured["attached"] = json!(library(&app.session).is_attached());
+    // Only a dialog that holds an id can go stale when the stored presets load: one with no group named (first in the
+    // first group, or at the top level) finds its place when it is answered.
+    let holds_id = match &naming {
+        Naming::Preset { group } => group.is_some(),
+        Naming::Group { parent } => parent.is_some(),
+        Naming::Rename { .. } => true,
+    };
+    captured["attached"] = json!(library(&app.session).is_attached() || !holds_id);
     captured["offered"] = json!(default.as_str());
     // New Preset keeps the layers selected now, in this document.
     if matches!(naming, Naming::Preset { .. })

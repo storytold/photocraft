@@ -718,3 +718,32 @@ fn list_leaves_a_colour_lookup_table_out_and_says_its_size() {
     // Applying it still uses the table it kept.
     s.execute(APPLY, json!({"preset": made["id"]})).unwrap();
 }
+
+/// A layer hidden by the user is left out of a preset wherever it stands: the picture is the image without it.
+#[test]
+fn a_hidden_layer_selected_directly_is_not_saved() {
+    let mut s = rgb();
+    let curves = add(&mut s, "curves", json!({"points": [[0, 0], [70, 100], [255, 255]]}));
+    assert_eq!(save_refusal(&s), None);
+    assert!(super::savable(&s));
+    s.execute("layer.setProps", json!({"layer": curves, "visible": false})).unwrap();
+    assert!(!super::savable(&s), "a hidden adjustment is nothing to keep");
+    assert!(matches!(s.execute(SAVE, json!({"name": "Hidden"})), Err(EngineError::BadParams { .. })));
+}
+
+/// Imported files may hold a Photo Filter density with more digits than the panel writes.
+#[test]
+fn a_photo_filter_density_with_more_digits_than_the_panel_writes_is_saved_as_it_is() {
+    let mut s = rgb();
+    let filter = add(&mut s, "photoFilter", json!({"filter": "warming85"}));
+    let doc_id = s.active().unwrap().doc.id;
+    let doc = std::sync::Arc::make_mut(s.document_mut(doc_id).unwrap().doc_mut());
+    if let LayerContent::Adjustment(Adjustment::PhotoFilter { density, .. }) = &mut doc.layer_mut(photocraft_doc::LayerId(filter)).unwrap().content {
+        *density = 0.333_33;
+    }
+    let source = adjustment(layer(&s, filter)).clone();
+    let made = s.execute(SAVE, json!({"name": "Exact", "layers": [filter]})).expect("saved");
+    new_doc(&mut s, "rgb");
+    let applied = s.execute(APPLY, json!({"preset": made["id"]})).unwrap();
+    assert_eq!(adjustment(&children(&s, applied["group"].as_u64().unwrap())[0]), &source);
+}

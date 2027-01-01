@@ -286,7 +286,11 @@ pub(super) fn presets_store(app: &mut PhotocraftApp) {
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => app.services.preset_store = None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                // The load ended without presets: the adjustment presets wait for no store.
+                app.services.preset_store = None;
+                photocraft_engine::cmd::adjustment_presets_cmds::without_preset_store(&mut app.session);
+            }
         }
     }
     if let Some(w) = app.session.preset_store_mut().map(|s| s.take_warnings()).and_then(|w| w.into_iter().next()) {

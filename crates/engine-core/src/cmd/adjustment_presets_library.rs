@@ -293,7 +293,7 @@ impl AdjustmentLibrary {
     fn make(&mut self, op: &Op) -> Result<(Value, Vec<String>)> {
         let cmd = op.command();
         if matches!(op, Op::Save { .. } | Op::NewGroup { .. }) && entries(&self.groups) >= MAX_ENTRIES {
-            return Err(bad(cmd, format!("the library holds {MAX_ENTRIES} presets and groups, the most it takes")));
+            return Err(bad(cmd, full_message_text()));
         }
         let made = match op {
             Op::Save { group, preset } => {
@@ -442,6 +442,15 @@ impl AdjustmentLibrary {
 
 }
 
+/// Why a library with [`MAX_ENTRIES`] entries takes no more.
+fn full_message_text() -> String {
+    format!("the library holds {MAX_ENTRIES} presets and groups, the most it takes")
+}
+
+fn full_message(cmd: &str) -> String {
+    bad(cmd, full_message_text()).to_string()
+}
+
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
@@ -505,11 +514,16 @@ fn step_of(layer: &Layer, adj: &Adjustment, mode: ColorMode) -> Result<Option<Ow
 }
 
 /// `to_params` writes colours as "#rrggbb", rounded to bytes; a preset keeps them as they are, as [r, g, b] in 0..1,
-/// which the params take too. A Gradient Map drawn from a gradient keeps that gradient's params.
+/// which the params take too, and a Photo Filter's density as it is. A Gradient Map drawn from a gradient keeps that
+/// gradient's params.
 fn exact_colors(adj: &Adjustment, mut params: Value) -> Value {
     match adj {
         Adjustment::BlackWhite { tint: Some(color), .. } => params["tintColor"] = json!(color),
-        Adjustment::PhotoFilter { color, .. } => params["color"] = json!(color),
+        // `to_params` rounds the density to a tenth of a percent; an imported file may hold more digits.
+        Adjustment::PhotoFilter { color, density, .. } => {
+            params["color"] = json!(color);
+            params["density"] = json!(f64::from(*density) * 100.0);
+        }
         Adjustment::GradientMap { stops, source: None, .. } => {
             params["stops"] = json!(stops.iter().map(|(at, color)| json!([at, color])).collect::<Vec<_>>());
         }
@@ -548,9 +562,9 @@ fn color_lookup_params(adj: &Adjustment) -> Value {
 }
 
 /// The steps of `layer`: an adjustment layer's, or a group's shown adjustment layers', bottom first. A layer hidden
-/// inside a group is left out, as the picture shows the look without it.
+/// is left out, as the picture shows the look without it, whether it is selected or inside a selected group.
 fn collect(layer: &Layer, mode: ColorMode, depth: usize, seen: &mut BTreeSet<LayerId>, out: &mut Vec<OwnStep>) -> Result<()> {
-    if (depth > 0 && !layer.visible) || !seen.insert(layer.id) || depth > MAX_LAYER_DEPTH {
+    if !layer.visible || !seen.insert(layer.id) || depth > MAX_LAYER_DEPTH {
         return Ok(());
     }
     match &layer.content {
@@ -572,13 +586,12 @@ fn collect(layer: &Layer, mode: ColorMode, depth: usize, seen: &mut BTreeSet<Lay
 /// Save itself still refuses an adjustment whose settings don't come back the same.
 pub fn savable(s: &Session) -> bool {
     fn holds(layer: &Layer, depth: usize) -> bool {
-        match &layer.content {
-            LayerContent::Adjustment(adj) => !matches!(adj, Adjustment::Unsupported { .. }),
-            LayerContent::Group(_) => {
-                depth < MAX_LAYER_DEPTH && layer.children().unwrap_or_default().iter().any(|child| child.visible && holds(child, depth + 1))
+        layer.visible
+            && match &layer.content {
+                LayerContent::Adjustment(adj) => !matches!(adj, Adjustment::Unsupported { .. }),
+                LayerContent::Group(_) => depth < MAX_LAYER_DEPTH && layer.children().unwrap_or_default().iter().any(|child| holds(child, depth + 1)),
+                _ => false,
             }
-            _ => false,
-        }
     }
     let Some(state) = s.active() else { return false };
     state.selected_layers().iter().filter_map(|id| state.doc.layer(*id)).any(|layer| holds(layer, 0))
@@ -588,6 +601,9 @@ pub fn savable(s: &Session) -> bool {
 /// same, or too many layers; `None` when it takes them. Save itself refuses the same.
 pub fn save_refusal(s: &Session) -> Option<String> {
     let state = s.active()?;
+    if entries(&library(s).groups) >= MAX_ENTRIES {
+        return Some(full_message(SAVE));
+    }
     let index = state.doc.layers.index();
     let mut ids = state.selected_layers().to_vec();
     ids.sort_by(|a, b| index.path(*a).cmp(&index.path(*b)));
