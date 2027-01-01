@@ -232,6 +232,7 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         // Private keys belong to the dialog, not the recorded Action step.
         object.retain(|key, _| !key.starts_with("__"));
     }
+    crate::filter_dialog::prepare_recorded_tree(id, &mut values);
     match crate::adjust_dialog::open_with_params_checked(app, id, &values) {
         // Adjustment dialogs normalized their effective target already. Raw parameters here
         // would restore discarded Lab/CMYK records or override the normalized tone controls.
@@ -320,17 +321,27 @@ fn add_custom_defaults(values: &mut Value) {
 
 /// Put a recorded step's values into the open editor `dialog`, field by field, as `ui.dialog.set`
 /// does. A field the editor refuses is not one of its values and stays out, as the editor's own
-/// fields are the only ones its confirmation reads. Returns the refused fields with their values.
+/// fields are the only ones its confirmation reads. A row that is greyed until another row's value enables it
+/// refuses a value that comes before the row that enables it in the step's key order, so the refused fields are
+/// written again for as long as a pass accepts one. Returns the refused fields with their values.
 fn fill_editor(app: &mut PhotocraftApp, dialog: DialogId, values: &Value) -> Vec<(String, Value)> {
     let Some(object) = values.as_object() else { return Vec::new() };
     let ctx = app.ctx().clone();
-    let mut refused = Vec::new();
-    for (key, value) in object {
-        if app.framework.dialogs.set_json_field(&ctx, dialog, key, value.clone()).is_err() {
-            refused.push((key.clone(), value.clone()));
+    let mut pending: Vec<(String, Value)> = object.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
+    loop {
+        let before = pending.len();
+        let mut refused = Vec::new();
+        for (key, value) in pending {
+            if app.framework.dialogs.set_json_field(&ctx, dialog, &key, value.clone()).is_err() {
+                refused.push((key, value));
+            }
         }
+        // The first pass writes every field once; a later one only what an earlier write has enabled.
+        if refused.is_empty() || refused.len() == before {
+            return refused;
+        }
+        pending = refused;
     }
-    refused
 }
 
 /// Open a recorded step's dialog and bind it to the paused playback.

@@ -74,6 +74,8 @@ fn tree_custom_color_checkboxes_start_off_and_grey_reference_swatches() {
 
     assert!(h.get_by_role_and_label(Role::ColorWell, "Leaves Color").accesskit_node().is_disabled());
     assert!(h.get_by_role_and_label(Role::ColorWell, "Branches Color").accesskit_node().is_disabled());
+    // Default Leaves decides nothing yet, so it is greyed too.
+    assert!(h.get_by_role_and_label(Role::CheckBox, "Default Leaves").accesskit_node().is_disabled());
 
     // Enabling leaves swatch enables only that swatch and opens the Color Picker on 107, 130, 59.
     h.get_by_role_and_label(Role::CheckBox, "Custom Leaves Color").click();
@@ -139,4 +141,41 @@ fn tree_commands_and_recorded_steps_keep_legacy_color_semantics() {
     assert_eq!(drawn(json!({"branchesColor": "#0000ff", "customBranchColor": false})), default_oak);
 
     assert_eq!(drawn(json!({"leavesColor": "not-a-color", "customLeavesColor": true})), default_oak);
+}
+
+/// Record Again on `step`, confirm untouched and return the pixels the document shows.
+fn record_again_drawn(step: Value) -> Vec<f32> {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), CMD, &step).unwrap();
+    h.run_steps(4);
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    pixels(h.state())
+}
+
+#[test]
+fn record_again_keeps_the_colours_of_recorded_tree_steps() {
+    let default_oak = drawn(json!({}));
+
+    // A step the dialog recorded: its swatch key sorts before the flag that enables it.
+    let blue = json!({"branchesColor": "#0000ff", "customBranchColor": true});
+    assert_ne!(drawn(blue.clone()), default_oak);
+    assert_eq!(record_again_drawn(blue.clone()), drawn(blue));
+    let red = json!({"leavesColor": "#ff0000", "customLeavesColor": true, "defaultLeaves": true});
+    assert_eq!(record_again_drawn(red.clone()), drawn(red));
+
+    // Steps from before the flags existed apply their colours by the engine's rules.
+    for legacy in [
+        json!({"leavesColor": "#ff0000", "defaultLeaves": false}),
+        json!({"leavesColor": "#ff0000"}),
+        json!({"branchesColor": "#0000ff"}),
+        json!({"leavesColor": "#ff0000", "defaultLeaves": true}),
+    ] {
+        assert_eq!(record_again_drawn(legacy.clone()), drawn(legacy));
+    }
+
+    // A flag a step names off stays off, whatever colour it carries.
+    let off = json!({"leavesColor": "#ff0000", "customLeavesColor": false, "branchesColor": "#0000ff", "customBranchColor": false});
+    assert_eq!(record_again_drawn(off), default_oak);
 }

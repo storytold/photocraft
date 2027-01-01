@@ -601,6 +601,32 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
     hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
 }
 
+/// A recorded Tree step opens the editor on its own colours. A step from before the custom-colour boxes names no
+/// `customLeavesColor` or `customBranchColor`, and `run_tree` then applies a `leavesColor` unless `defaultLeaves` is
+/// true and applies a `branchesColor`. The editor opens with both boxes off and a greyed swatch refuses its value, so
+/// the step gets the flags `run_tree` infers; a flag it names, off included, stays as recorded. A recorded swatch is
+/// the `#rrggbb` the command took, and the editor's swatch row takes the colour as its three channels.
+pub(crate) fn prepare_recorded_tree(command: &str, values: &mut Value) {
+    if command != "filter.render.tree" {
+        return;
+    }
+    let Some(object) = values.as_object_mut() else { return };
+    let named = |object: &Map<String, Value>, key: &str| object.get(key).is_some_and(|value| !value.is_null());
+    if !named(object, "customLeavesColor") {
+        let custom = named(object, "leavesColor") && object.get("defaultLeaves").and_then(Value::as_bool) != Some(true);
+        object.insert("customLeavesColor".into(), json!(custom));
+    }
+    if !named(object, "customBranchColor") {
+        let custom = named(object, "branchesColor");
+        object.insert("customBranchColor".into(), json!(custom));
+    }
+    for key in ["leavesColor", "branchesColor"] {
+        if let Some(rgb) = object.get(key).and_then(Value::as_str).and_then(crate::color_picker_ui::parse_hex) {
+            object.insert(key.into(), json!(rgb));
+        }
+    }
+}
+
 /// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
 pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>) {
     if let Some(object) = params.as_object_mut() {
@@ -742,6 +768,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             return p;
         }
         match p.key.as_str() {
+            // Default Leaves decides nothing yet (#32282): greyed until it picks the leaf shape.
+            "defaultLeaves" => p.disabled(),
             "leavesColor" => p.enabled_when("customLeavesColor", true),
             "branchesColor" => p.enabled_when("customBranchColor", true),
             _ => p,

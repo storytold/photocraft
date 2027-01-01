@@ -837,7 +837,7 @@ pub struct TreeSpec {
     pub branches_height: f32,
     /// 50–200 %.
     pub branches_thickness: f32,
-    /// Use the type's leaf shape; no longer decides the colour (#32282).
+    /// Meant to pick the type's leaf shape. Nothing reads it yet: it decides neither the shape nor the colour (#32282).
     pub default_leaves: bool,
     /// Use `leaves_color` instead of the type's leaf colour.
     pub custom_leaves_color: bool,
