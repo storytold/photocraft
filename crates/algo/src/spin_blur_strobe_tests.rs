@@ -178,3 +178,32 @@ fn full_turn_strobe_flashes_do_not_overlap_at_ends() {
         assert_eq!(sample_at(&out, gap), 0.0, "360° with 2 flashes: expected black at {gap}°");
     }
 }
+
+/// A 1 px dot 400 px from the centre of a 1000 px canvas, inside the flash of a spin whose ring is wider than the samples
+/// a pixel takes for it.
+fn wide_ring_layer() -> (Rect, Surface) {
+    let bounds = Rect::new(0, 0, 1000, 1000);
+    let mut layer = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    layer.fill_rect(bounds, &[0.0, 0.0, 0.0, 1.0]);
+    layer.fill_rect(Rect::new(900, 500, 901, 501), &[1.0; 4]);
+    (bounds, layer)
+}
+
+#[test]
+fn wide_flash_on_a_large_ring_does_not_skip_a_one_pixel_dot() {
+    let (bounds, layer) = wide_ring_layer();
+    // The ring through the dot is about 400 px in radius: a 20° flash is 140 px, and 1 flash is allowed 64 samples.
+    let pin = SpinPin { radius_x: 0.45, radius_y: 0.45, blur_angle: 0.0, ..spin_pin(100.0, 1.0, 20.0) };
+    let out = apply(&layer, &FilterParams::SpinBlur { pins: vec![pin] }, bounds, bounds, None);
+    // The flash average around the dot is the dot spread over 140 px, so every pixel of that arc is lit.
+    let mut dark = 0;
+    for step in -5..=5 {
+        let angle = (step as f32 * 1.5).to_radians();
+        let (s, c) = angle.sin_cos();
+        let (x, y) = ((500.0 + 400.5 * c).floor() as i32, (500.0 + 400.5 * s).floor() as i32);
+        if out.pixel(x, y)[0] <= 0.0 {
+            dark += 1;
+        }
+    }
+    assert_eq!(dark, 0, "the flash skipped the dot between its samples");
+}

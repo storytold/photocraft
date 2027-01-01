@@ -350,7 +350,9 @@ struct SpinStrobe {
     strength: f32,
     /// Angular width of each flash in radians (`0.0..=20°`).
     duration: f32,
-    /// Precomputed `(sin, cos)` for each flash centre along `[-theta/2, +theta/2]`.
+    /// The direction of each flash centre along `[-theta/2, +theta/2]`, in radians.
+    angles: Vec<f32>,
+    /// Precomputed `(sin, cos)` of each of `angles`.
     centers: Vec<(f32, f32)>,
 }
 
@@ -358,32 +360,47 @@ impl SpinStrobe {
     fn new(pin: &SpinPin, theta: f32) -> Self {
         let strength = if pin.strobe_strength.is_finite() { pin.strobe_strength.clamp(0.0, 100.0) / 100.0 } else { 0.0 };
         if strength <= 0.0 {
-            return Self { strength: 0.0, duration: 0.0, centers: Vec::new() };
+            return Self { strength: 0.0, duration: 0.0, angles: Vec::new(), centers: Vec::new() };
         }
         let theta = if theta.is_finite() { theta } else { 0.0 };
         let flashes = if pin.strobe_flashes.is_finite() { pin.strobe_flashes.round().clamp(1.0, 100.0) as usize } else { 4 };
         let duration = if pin.strobe_flash_duration.is_finite() { pin.strobe_flash_duration.clamp(0.0, 20.0).to_radians() } else { 1.0_f32.to_radians() };
-        let mut centers = Vec::with_capacity(flashes);
+        let mut angles = Vec::with_capacity(flashes);
         if flashes <= 1 {
-            centers.push((0.0, 1.0));
+            angles.push(0.0);
         } else {
             let half = theta * 0.5;
             // A full turn's ends meet: spread the flashes over it without doubling one.
             let gaps = if theta >= std::f32::consts::TAU - 1e-4 { flashes } else { flashes - 1 };
             let step = theta / gaps as f32;
             for f in 0..flashes {
-                centers.push((-half + f as f32 * step).sin_cos());
+                angles.push(-half + f as f32 * step);
             }
         }
-        Self { strength, duration, centers }
+        let centers = angles.iter().map(|a| a.sin_cos()).collect();
+        Self { strength, duration, angles, centers }
+    }
+
+    /// The most samples a flash takes, so that all the flashes of a pixel take about 512.
+    fn most_per_flash(&self) -> usize {
+        (512 / self.centers.len().max(1)).clamp(1, 64)
+    }
+
+    /// The samples the arc of a flash at `radius` px takes to be half a pixel apart.
+    fn wanted_per_flash(&self, radius: f32) -> usize {
+        let flash_arc = self.duration * radius;
+        if self.duration > 0.0 && flash_arc.is_finite() && flash_arc > 0.0 { ((flash_arc * 2.0).ceil() as usize).max(1) } else { 1 }
+    }
+
+    /// Whether a flash at `radius` px is wider than the samples a pixel can take for it, so that the source between them
+    /// would be skipped. Those flashes are averaged along the ring, as the long arcs of the even blur are.
+    fn undersampled(&self, radius: f32) -> bool {
+        self.strength > 0.0 && self.wanted_per_flash(radius) > self.most_per_flash()
     }
 
     fn sample(&self, ellipse: &spin_rings::Ellipse, u: f32, v: f32, radius: f32, n: usize, add: &impl Fn(f32, f32, &mut [f32; MAXC])) -> [f32; MAXC] {
         let flashes = self.centers.len();
-        let max_per_flash = (512 / flashes.max(1)).clamp(1, 64);
-        let flash_arc = self.duration * radius;
-        let samples =
-            if self.duration > 0.0 && flash_arc.is_finite() && flash_arc > 0.0 { ((flash_arc * 2.0).ceil() as usize).clamp(1, max_per_flash) } else { 1 };
+        let samples = self.wanted_per_flash(radius).min(self.most_per_flash());
         let mut acc = [0.0f32; MAXC];
         if samples == 1 {
             for &(sp, cp) in &self.centers {
@@ -442,6 +459,7 @@ fn spin_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, pins: &[SpinPin]
         })
         .collect();
     let mut far: Vec<Vec<spin_rings::Far>> = pins.iter().map(|_| Vec::new()).collect();
+    let far_radius = 2.0 * (b.width() + b.height()) as f32;
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -453,6 +471,11 @@ fn spin_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, pins: &[SpinPin]
         let Some((pi, e, u, v)) = inside else { continue };
         let (ellipse, theta, strobe) = &spins[pi];
         let radius = e * ellipse.long_radius();
+        // A flash wider than its samples goes along the ring, whatever the strength.
+        if strobe.undersampled(radius) && radius < far_radius {
+            far[pi].push(spin_rings::Far::new(i, ellipse, e, u, v));
+            continue;
+        }
         if strobe.strength >= 1.0 {
             let mut flash = strobe.sample(ellipse, u, v, radius, n, &add);
             put(px, e, &mut flash[..n]);
@@ -460,7 +483,7 @@ fn spin_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, pins: &[SpinPin]
         }
         let arc = theta * radius;
         // A ring far larger than the canvas is next to nowhere on it, so a few samples do.
-        if arc > SHORT_ARC && radius < 2.0 * (b.width() + b.height()) as f32 {
+        if arc > SHORT_ARC && radius < far_radius {
             far[pi].push(spin_rings::Far::new(i, ellipse, e, u, v));
             continue;
         }
@@ -487,11 +510,16 @@ fn spin_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, pins: &[SpinPin]
         put(px, e, &mut acc[..n]);
     }
     for ((pin, (ellipse, theta, strobe)), far) in pins.iter().zip(&spins).zip(&mut far) {
-        spin_rings::averages(far, ellipse, *theta, &add, |p, acc| {
+        let wanted = |distance: f32| strobe.undersampled(distance * ellipse.long_radius());
+        let flashes =
+            (strobe.strength > 0.0 && strobe.duration > 0.0).then_some(spin_rings::Flashes { angles: &strobe.angles, width: strobe.duration, wanted: &wanted });
+        spin_rings::averages(far, ellipse, *theta, flashes, &add, |p, acc, ring_flash| {
             if strobe.strength > 0.0 {
-                let (x, y) = xy(out, p.pixel);
-                let (_, u, v) = pin_distance(x as f32 + 0.5, y as f32 + 0.5, b, pin.x, pin.y, pin.radius_x, pin.radius_y, pin.angle, 2.0);
-                let flash = strobe.sample(ellipse, u, v, p.distance * ellipse.long_radius(), n, &add);
+                let flash = ring_flash.unwrap_or_else(|| {
+                    let (x, y) = xy(out, p.pixel);
+                    let (_, u, v) = pin_distance(x as f32 + 0.5, y as f32 + 0.5, b, pin.x, pin.y, pin.radius_x, pin.radius_y, pin.angle, 2.0);
+                    strobe.sample(ellipse, u, v, p.distance * ellipse.long_radius(), n, &add)
+                });
                 let s = strobe.strength;
                 for (val, f) in acc.iter_mut().zip(flash).take(n) {
                     *val = *val * (1.0 - s) + f * s;

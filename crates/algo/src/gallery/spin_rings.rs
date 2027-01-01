@@ -78,9 +78,29 @@ impl Far {
     }
 }
 
-/// Calls `put` with every pixel of `far` and the average along its arc of `turn` radians. `add` adds the source at a place.
-pub(super) fn averages(far: &mut [Far], ellipse: &Ellipse, turn: f32, add: &impl Fn(f32, f32, &mut [f32; MAXC]), mut put: impl FnMut(&Far, &mut [f32; MAXC])) {
+/// The flashes of a strobe: each is the average over `width` radians around its direction from a pixel's own.
+pub(super) struct Flashes<'a> {
+    /// The direction of each flash from the pixel, in radians.
+    pub angles: &'a [f32],
+    /// The arc of every flash, in radians. Above zero.
+    pub width: f32,
+    /// Whether a pixel at this distance from the centre, as a part of the radius, gets its flashes averaged along the ring.
+    pub wanted: &'a dyn Fn(f32) -> bool,
+}
+
+/// Calls `put` with every pixel of `far`, the average along its arc of `turn` radians, and, for the pixels `flashes` wants,
+/// the average of the flashes. `add` adds the source at a place.
+pub(super) fn averages(
+    far: &mut [Far],
+    ellipse: &Ellipse,
+    turn: f32,
+    flashes: Option<Flashes>,
+    add: &impl Fn(f32, f32, &mut [f32; MAXC]),
+    mut put: impl FnMut(&Far, &mut [f32; MAXC], Option<[f32; MAXC]>),
+) {
     let turn = f64::from(turn);
+    // The flashes reach half a flash further than the arc does.
+    let reach = flashes.as_ref().map_or(0.0, |f| f64::from(f.width) / 2.0);
     far.sort_unstable_by_key(Far::part);
     let (mut inner, mut outer, mut ready) = (Ring::default(), Ring::default(), None);
     let mut parts = far.chunk_by(|a, b| a.part() == b.part()).peekable();
@@ -90,7 +110,7 @@ pub(super) fn averages(far: &mut [Far], ellipse: &Ellipse, turn: f32, add: &impl
         if ready == Some((half, ring)) {
             std::mem::swap(&mut inner, &mut outer);
         } else {
-            inner.walk(ring, ellipse, turn, range, add);
+            inner.walk(ring, ellipse, turn, reach, range, add);
         }
         // The next pixels need the ring outside of these as well.
         ready = Some((half, ring + 1));
@@ -98,10 +118,13 @@ pub(super) fn averages(far: &mut [Far], ellipse: &Ellipse, turn: f32, add: &impl
             let (first, last) = directions(next);
             range = (range.0.min(first), range.1.max(last));
         }
-        outer.walk(ring + 1, ellipse, turn, range, add);
+        outer.walk(ring + 1, ellipse, turn, reach, range, add);
         for p in pixels {
             let (inside, outside) = (inner.average(p.direction), outer.average(p.direction));
-            put(p, &mut std::array::from_fn(|c| (inside[c] + (outside[c] - inside[c]) * f64::from(p.between)) as f32));
+            let between =
+                |inside: [f64; MAXC], outside: [f64; MAXC]| std::array::from_fn(|c| (inside[c] + (outside[c] - inside[c]) * f64::from(p.between)) as f32);
+            let flash = flashes.as_ref().filter(|f| (f.wanted)(p.distance)).map(|f| between(inner.flash(p.direction, f), outer.flash(p.direction, f)));
+            put(p, &mut between(inside, outside), flash);
         }
     }
 }
@@ -125,15 +148,18 @@ struct Ring {
 }
 
 impl Ring {
-    /// Sums the ring `number` up, as far as the pixels from the first to the last direction in `range` need it.
-    fn walk(&mut self, number: u32, ellipse: &Ellipse, turn: f64, range: (f32, f32), add: &impl Fn(f32, f32, &mut [f32; MAXC])) {
+    /// Sums the ring `number` up, as far as the pixels from the first to the last direction in `range` need it, with `reach`
+    /// radians more on each side.
+    fn walk(&mut self, number: u32, ellipse: &Ellipse, turn: f64, reach: f64, range: (f32, f32), add: &impl Fn(f32, f32, &mut [f32; MAXC])) {
         let distance = f64::from(number) / f64::from(ellipse.rings());
         // A whole number all the way round, so that every tile takes the same samples.
         let around = (TAU * distance * f64::from(ellipse.long_radius())).min(MAX_SAMPLES * TAU / turn);
         self.density = around.ceil().max(8.0) / TAU;
-        self.arc = turn * self.density;
-        self.start = (f64::from(range.0) * self.density - self.arc / 2.0).floor();
-        let count = (f64::from(range.1) * self.density + self.arc / 2.0 - self.start).ceil().max(1.0) as usize;
+        // A strobe can bring a pixel here whose arc is no wider than a sample, or none at all.
+        self.arc = (turn * self.density).max(1.0);
+        let beyond = self.arc / 2.0 + reach * self.density;
+        self.start = (f64::from(range.0) * self.density - beyond).floor();
+        let count = (f64::from(range.1) * self.density + beyond - self.start).ceil().max(1.0) as usize;
         let (step_sin, step_cos) = self.density.recip().sin_cos();
         let (mut sin, mut cos) = ((self.start + 0.5) / self.density).sin_cos();
         let mut sum = [0.0; MAXC];
@@ -155,6 +181,19 @@ impl Ring {
         let from = f64::from(direction) * self.density - self.arc / 2.0 - self.start;
         let (before, all) = (self.up_to(from), self.up_to(from + self.arc));
         std::array::from_fn(|c| (all[c] - before[c]) / self.arc)
+    }
+
+    /// The average of the flashes around a pixel in a direction inside the range.
+    fn flash(&self, direction: f32, flashes: &Flashes) -> [f64; MAXC] {
+        let arc = f64::from(flashes.width) * self.density;
+        let mut sum = [0.0; MAXC];
+        for &angle in flashes.angles {
+            let from = f64::from(direction + angle) * self.density - arc / 2.0 - self.start;
+            let (before, all) = (self.up_to(from), self.up_to(from + arc));
+            sum.iter_mut().zip(before.into_iter().zip(all)).for_each(|(sum, (before, all))| *sum += all - before);
+        }
+        let total = arc * flashes.angles.len().max(1) as f64;
+        sum.map(|sum| sum / total)
     }
 
     /// The sum of the first `count` samples, the last one in part.
