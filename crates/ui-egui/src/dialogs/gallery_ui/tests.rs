@@ -748,6 +748,17 @@ fn a_smart_filter_opened_again_keeps_its_random_patterns() {
         ui(&mut app, json!({"delete": true})).unwrap();
         assert_eq!((effects_of(&app).len(), seed(&app, 0)), (1, copy), "older: {older}");
         close(&mut app, "cancel");
+        // Also when nothing is drawn between the two, and when the deleted one is back (Undo).
+        open_smart_filter(&mut app, layer, 0).unwrap();
+        let original = effects_of(&app)[0].clone();
+        ui(&mut app, json!({"add": true, "select": 0, "set": {"delete": true}})).unwrap();
+        let copy = effects_of(&app).remove(0);
+        let drawn = |stack: &[EffectLayer]| {
+            source_of(&app).command_params(stack)["effects"].as_array().unwrap().iter().map(|e| e["params"]["seed"].clone()).collect::<Vec<_>>()
+        };
+        let alone = drawn(std::slice::from_ref(&copy));
+        assert!(alone[0] != own && drawn(&[original, copy]) == [own, alone[0].clone()], "older: {older}");
+        close(&mut app, "cancel");
         open_smart_filter(&mut app, layer, 0).unwrap();
         ui(&mut app, json!({"add": true})).unwrap();
         ui(&mut app, json!({"filter": "notePaper"})).unwrap();
@@ -782,6 +793,15 @@ fn a_script_that_sends_the_whole_stack_keeps_the_patterns_of_a_smart_filter() {
     stack.as_array_mut().unwrap().insert(0, json!({"filter": "chrome", "params": {}, "visible": true}));
     ui(&mut app, json!({"effects": stack})).unwrap();
     assert_eq!(seeds(&app), [None, Some(5.0), Some(6.0), Some(7.0)], "an effect put on top");
+    // And those of the window: a copy whose original was deleted does not get the pattern of that one.
+    ui(&mut app, json!({"select": 1})).unwrap();
+    ui(&mut app, json!({"add": true, "select": 1, "set": {"delete": true}})).unwrap();
+    let shown = seeds(&app);
+    assert!(shown[1] != Some(5.0) && shown[2..] == [Some(6.0), Some(7.0)], "{shown:?}");
+    let mut stack = serde_json::to_value(effects_of(&app)).unwrap();
+    stack[2]["params"]["contrast"] = json!(30);
+    ui(&mut app, json!({"effects": stack})).unwrap();
+    assert_eq!(seeds(&app), shown, "sent again with one value changed");
     close(&mut app, "cancel");
 }
 

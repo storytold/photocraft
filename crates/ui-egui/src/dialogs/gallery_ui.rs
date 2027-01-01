@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use craft::behavior::PixelSize;
@@ -170,9 +170,8 @@ pub(crate) struct PcGallerySource {
     drawn_seed: u32,
     /// The effects a smart filter had when the window opened, in their order.
     kept_seeds: Vec<KeptSeed>,
-    /// For every effect layer there has been, the one of `kept_seeds` whose pattern it has. It is told once, when the layer first
-    /// comes, so that no change to the others gives it another pattern.
-    kept_by: Mutex<HashMap<EffectId, Option<usize>>>,
+    /// For the effect layers of a stack that a script sent, the layers they stand for, whose patterns they have.
+    stands_for: Mutex<HashMap<EffectId, EffectId>>,
     /// The param it goes into: a smart filter keeps its patterns, a new run is recorded without them.
     seed_key: &'static str,
 }
@@ -193,7 +192,7 @@ impl PcGallerySource {
             preview,
             drawn_seed: photocraft_engine::filters_ext::fresh_seed(),
             seed_key: if kept_seeds.is_some() { "seed" } else { photocraft_engine::filters_ext::DRAWN_SEED },
-            kept_by: Mutex::new(kept_seeds.iter().flatten().enumerate().map(|(at, kept)| (kept.layer, Some(at))).collect()),
+            stands_for: Mutex::default(),
             kept_seeds: kept_seeds.unwrap_or_default(),
         }
     }
@@ -214,34 +213,33 @@ impl PcGallerySource {
     /// Gives every effect that draws a random pattern a seed: the one it had in the smart filter, else one drawn for this window
     /// and this effect layer, so that a layer added as a copy draws its own pattern. A seed set by a script stays.
     fn seed_patterns(&self, effects: &mut Value, layers: &[EffectLayer]) {
-        let kept_by = self.kept_by(layers);
+        let stands_for = self.stands_for.lock().unwrap_or_else(PoisonError::into_inner);
         for (effect, layer) in effects.as_array_mut().into_iter().flatten().zip(layers) {
             if !photocraft_engine::gallery_cmds::draws_new_pattern(&layer.filter) {
                 continue;
             }
             if let Some(params) = effect["params"].as_object_mut() {
                 params.entry(self.seed_key).or_insert_with(|| {
-                    let kept = kept_by.get(&layer.id).copied().flatten().and_then(|at| self.kept_seeds.get(at));
-                    kept.filter(|kept| kept.filter == layer.filter).map_or_else(|| json!(self.seed_of(layer.id)), |kept| json!(kept.seed))
+                    let own = stands_for.get(&layer.id).copied().unwrap_or(layer.id);
+                    let kept = self.kept_seeds.iter().find(|kept| kept.layer == own && kept.filter == layer.filter);
+                    kept.map_or_else(|| json!(self.seed_of(own)), |kept| json!(kept.seed))
                 });
             }
         }
     }
 
-    /// [`Self::kept_by`] with `layers` in it. A script that sends the whole stack gives every layer a new id: then the first effect
-    /// with a filter is the first one that had it, the second the second, and so on. Any other new layer was added.
-    fn kept_by(&self, layers: &[EffectLayer]) -> MutexGuard<'_, HashMap<EffectId, Option<usize>>> {
-        let mut kept_by = self.kept_by.lock().unwrap_or_else(PoisonError::into_inner);
-        let replaced = !layers.iter().any(|layer| kept_by.contains_key(&layer.id));
-        let mut before: HashMap<&str, usize> = HashMap::new();
-        for layer in layers {
-            let nth = before.entry(&layer.filter).or_default();
-            let same_filter = self.kept_seeds.iter().enumerate().filter(|(_, kept)| kept.filter == layer.filter);
-            let kept = if replaced { same_filter.map(|(at, _)| at).nth(*nth) } else { None };
-            *nth += 1;
-            kept_by.entry(layer.id).or_insert(kept);
+    /// A script sent the stack `after` in the place of `before`, which gives every layer a new id. The first effect with a filter
+    /// stands for the first one that had it, the second for the second, and so on; any other was added.
+    fn replaced(&self, before: &[EffectLayer], after: &[EffectLayer]) {
+        let mut stands_for = self.stands_for.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut left: Vec<&EffectLayer> = before.iter().collect();
+        for layer in after {
+            if let Some(at) = left.iter().position(|old| old.filter == layer.filter) {
+                let old = left.remove(at).id;
+                let own = stands_for.get(&old).copied().unwrap_or(old);
+                stands_for.insert(layer.id, own);
+            }
         }
-        kept_by
     }
 
     fn seed_of(&self, layer: EffectId) -> u32 {
@@ -346,6 +344,28 @@ pub(crate) struct GalleryApp {
     /// Editing smart filter `index` of the layer: OK updates it instead of adding a filter.
     smart_filter: Option<usize>,
     source: Arc<PcGallerySource>,
+}
+
+/// The stack of the gallery that is open as `dialog`.
+fn stack(app: &PhotocraftApp, dialog: DialogId) -> Option<Vec<EffectLayer>> {
+    app.gallery.as_ref().filter(|g| g.id == dialog)?;
+    Some(app.framework.dialogs.get_by_id::<Hosted>(dialog)?.workspace().session().effects.clone())
+}
+
+/// Runs `set`, which sets the automation field `field` of `dialog`. A stack the gallery gets as a whole keeps its random patterns:
+/// only here it can be told from layers that were added and deleted.
+pub(crate) fn keeping_patterns(
+    app: &mut PhotocraftApp,
+    dialog: DialogId,
+    field: &str,
+    set: impl FnOnce(&mut PhotocraftApp) -> Result<(), String>,
+) -> Result<(), String> {
+    let before = if field == "effects" { stack(app, dialog) } else { None };
+    set(app)?;
+    if let (Some(before), Some(after), Some(g)) = (before, stack(app, dialog), &app.gallery) {
+        g.source.replaced(&before, &after);
+    }
+    Ok(())
 }
 
 /// The open gallery's fields for automation, with the document, layer and smart filter it edits.
