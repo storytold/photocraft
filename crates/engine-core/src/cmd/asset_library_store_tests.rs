@@ -382,11 +382,12 @@ fn a_damaged_or_missing_file_is_reported_and_costs_nothing_else() {
     for library in [&good, &damaged, &missing] {
         add(&mut s, library, json!({"type": "color", "color": "#445566"}));
     }
-    let [bare, broken, newer] = [(); 3].map(|()| add(&mut s, &good, json!({"type": "graphic", "layer": text})));
+    let [bare, empty, broken, newer] = [(); 4].map(|()| add(&mut s, &good, json!({"type": "graphic", "layer": text})));
     let path = |name: String| format!("{LIBRARIES_DIR}/{name}");
     files.write(&path(format!("{damaged}.json")), b"{\"format\":").unwrap();
     files.remove(&path(format!("{missing}.json"))).unwrap();
     files.remove(&path(format!("{good}.{bare}.pcraft"))).unwrap();
+    files.write(&path(format!("{good}.{empty}.pcraft")), b"").unwrap();
     files.write(&path(format!("{good}.{broken}.json")), b"not json").unwrap();
     let newer = path(format!("{good}.{newer}.json"));
     let text = String::from_utf8(files.read(&newer, u64::MAX).unwrap()).unwrap();
@@ -400,8 +401,10 @@ fn a_damaged_or_missing_file_is_reported_and_costs_nothing_else() {
     assert_eq!(libraries(&mut s), ["Good"]);
     let got = run(&mut s, "library.get", json!({"library": good}));
     assert_eq!(each(got["items"].as_array().unwrap(), "name"), ["#445566"]);
-    assert_eq!(got["problems"].as_array().unwrap().len(), 3, "{got}");
-    assert!(s.execute("library.duplicateItem", json!({"library": good, "item": bare})).is_err(), "a copy would be as empty");
+    assert_eq!(got["problems"].as_array().unwrap().len(), 4, "{got}");
+    for item in [&bare, &empty] {
+        assert!(s.execute("library.duplicateItem", json!({"library": good, "item": item})).is_err(), "a copy would be as empty");
+    }
     assert_eq!(files.list().unwrap(), before, "the files are left for a program that can read them");
 }
 
