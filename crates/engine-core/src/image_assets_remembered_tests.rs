@@ -128,6 +128,11 @@ fn assets_made_while_a_piece_floats_show_the_piece_in_place() {
     let assets = dir.path().join("assets").to_string_lossy().into_owned();
     let mut s = session_with_asset_layer(true);
     let layer = s.active().unwrap().doc.layers.last().unwrap().id;
+    // The piece is blue on a red layer, so only the piece itself gives the destination its colour.
+    let st = s.active_mut().unwrap();
+    let mut doc = (*st.doc).clone();
+    doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(2, 2, 6, 6), &[0.0, 0.0, 1.0, 1.0]);
+    *st.doc_mut() = Arc::new(doc);
     s.execute("layer.select", json!({"layer": layer.0})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
     s.execute("select.float", json!({"dx": 5})).unwrap();
@@ -145,7 +150,9 @@ fn assets_made_while_a_piece_floats_show_the_piece_in_place() {
     assert_eq!(img.dimensions(), (16, 16));
     let alpha = |x: usize, y: usize| img.data()[(y * 16 + x) * 4 + 3];
     assert_eq!(alpha(3, 3), 0, "the hole the piece left is in the asset");
-    assert_eq!(alpha(8, 3), 255, "the piece is where the canvas shows it");
+    let rgba = |x: usize, y: usize| img.data()[(y * 16 + x) * 4..(y * 16 + x) * 4 + 4].to_vec();
+    assert_eq!(rgba(8, 3), [0, 0, 255, 255], "the piece is where the canvas shows it");
+    assert_eq!(rgba(12, 3), [255, 0, 0, 255], "the rest of the layer is as it was");
 }
 
 #[test]

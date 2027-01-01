@@ -451,11 +451,20 @@ pub(super) fn image_assets(s: &mut Session, p: &Value) -> Result<Value> {
     // A floating piece stays floating (`keeps_floating`), so the assets are made from the document as the canvas shows it,
     // the piece in place. It is placed before anything changes: a piece that cannot be placed refuses the command
     // instead of exporting the pixels it left.
+    // Placing reads the piece's tiles, and one that fails to read gives placeholder pixels without an error, as in an
+    // edit (`Session::edit` checks the same): a read that failed since before the placement refuses the command.
     let shown = match crate::float_cmds::floating(st) {
-        Some(_) if generates => Some(std::sync::Arc::new(
-            crate::float_cmds::displayed(st, (0, 0))
-                .ok_or_else(|| EngineError::Other("the floating selection could not be placed to generate the assets".into()))?,
-        )),
+        Some(_) if generates => {
+            photocraft_compose::discard_unreadable_pixel_caches();
+            let generation = photocraft_raster::spill::read_error_generation();
+            let placed = crate::float_cmds::displayed(st, (0, 0))
+                .ok_or_else(|| EngineError::Other("the floating selection could not be placed to generate the assets".into()))?;
+            photocraft_raster::spill::check_since(generation)
+                .and_then(|()| st.doc.scratch_health())
+                .and_then(|()| placed.scratch_health())
+                .map_err(EngineError::Other)?;
+            Some(std::sync::Arc::new(placed))
+        }
         _ => None,
     };
     // States that share a document go on sharing it, so Undo/Redo and snapshots keep the setting.
