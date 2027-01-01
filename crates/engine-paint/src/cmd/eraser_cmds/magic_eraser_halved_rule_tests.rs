@@ -102,7 +102,11 @@ fn sixteen_bit_rgb_compares_the_same_8_bit_levels() {
 #[test]
 fn grayscale_keeps_one_level_within_the_tolerance() {
     for depth in [8, 16] {
-        let mut s = document(50, 30, "grayscale", depth, [100; 3]);
+        // New Document converts a managed 8-bit gray fill through the gray profile, so set the
+        // seed level directly instead of relying on how the fill is converted.
+        let mut s = document(50, 30, "grayscale", depth, [255; 3]);
+        let bounds = s.active().unwrap().doc.bounds();
+        paint(&mut s, bounds, [100.0 / 255.0; 3]);
         patch(&mut s, 10, [120.0 / 255.0; 3]);
         patch(&mut s, 30, [121.0 / 255.0; 3]);
         erase(&mut s, 20, json!({}));
