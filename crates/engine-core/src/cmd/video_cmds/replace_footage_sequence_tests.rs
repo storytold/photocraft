@@ -469,12 +469,12 @@ fn replace_footage_fails_when_series_directory_cannot_be_listed() {
 
     // Root ignores 0o111; only assert when read_dir actually fails.
     if std::fs::read_dir(dir.path()).is_err() {
+        // With no neighbours to find, the pick loads as the one file it always did.
         let (mut s, id) = video_layer_session(8, 8);
-        let doc_before = s.active().unwrap().doc.clone();
-        let err = s.execute("layer.videoLayers.replaceFootage", json!({"path": &seq1})).unwrap_err().to_string();
-        assert!(err.contains("read dir"), "{err}");
-        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc_before));
-        assert_eq!(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().frames.len(), 1);
+        assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &seq1})).unwrap()["frames"], 1);
+        let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+        assert_eq!(video.source, photocraft_doc::VideoSource::File { path: seq1.to_string_lossy().into_owned() });
+        assert_eq!(pixel_u8(&video.frames[0], 0, 0), [80, 0, 0]);
     }
 
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(original_mode)).unwrap();
@@ -561,6 +561,35 @@ fn replace_footage_does_not_open_siblings_outside_a_valid_run() {
     write_gif(&dir.path().join("seq_002.gif"), 8, 8, &[([120, 0, 0], 4)]);
     let err = series_files(&seq1, "seq_", "gif", "001", 10, max_bytes).unwrap_err().to_string();
     assert!(err.contains("read"), "{err}");
+}
+
+#[test]
+fn reload_frame_decodes_only_the_file_of_its_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [dir.path().join("seq_001.png"), dir.path().join("seq_002.png"), dir.path().join("seq_003.png")];
+    for (p, r) in files.iter().zip([10u8, 20, 30]) {
+        write_solid_png(p, 8, 8, [r, 0, 0]);
+    }
+    let (mut s, id) = video_layer_session(8, 8);
+    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &files[0]})).unwrap()["frames"], 3);
+
+    // Another file of the series cannot be decoded now, but it is not the file of the frame.
+    write_solid_png(&files[1], 8, 8, [99, 0, 0]);
+    std::fs::write(&files[2], b"not an image").unwrap();
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert_eq!(video.frames.len(), 3);
+    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [10, 0, 0]);
+    assert_eq!(pixel_u8(&video.frames[1], 0, 0), [99, 0, 0]);
+    assert_eq!(pixel_u8(&video.original_frames.as_ref().unwrap()[1], 0, 0), [99, 0, 0]);
+    assert_eq!(pixel_u8(&video.frames[2], 0, 0), [30, 0, 0]);
+
+    // Its own file is still read, so a file that cannot be decoded is an error.
+    s.execute("timeline.setFrame", json!({"frame": 2})).unwrap();
+    assert!(s.execute("layer.videoLayers.reloadFrame", json!({})).is_err());
+    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert_eq!(pixel_u8(&video.frames[2], 0, 0), [30, 0, 0]);
 }
 
 #[test]

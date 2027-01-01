@@ -586,6 +586,9 @@ struct Footage {
     /// Whether the frames came from a numbered still image series (the picked file and the files
     /// that follow it) rather than a single file or an explicit folder path (#31791).
     series: bool,
+    /// How many frames the footage has. It is `frames.len()` unless only one file of a numbered
+    /// series was decoded (`only` of [`load_frames_with`]), when `frames` holds just that file's frame.
+    total: usize,
 }
 
 /// The frame rate for a GIF's frame delays (milliseconds): that of the most common delay, the
@@ -820,7 +823,8 @@ fn series_number(digits: &str) -> Option<u128> {
 /// zero-padding, and not multi-frame. Only the measured case is a series (#31791): `path` is the
 /// lowest-numbered file and the numbers run on without a gap. A pick from the middle of a series, a
 /// gap in the numbers, two files with the same number (whatever their zero-padding), a multi-frame
-/// sibling inside the run, or a number too long to order keep today's result, `path` alone.
+/// sibling inside the run, a number too long to order, or a folder that cannot be listed for lack of
+/// permission keep today's result, `path` alone.
 /// Returns `Err` as soon as the series exceeds `max_frames`.
 fn series_files(path: &std::path::Path, prefix: &str, ext: &str, picked_digits: &str, max_frames: usize, max_bytes: u64) -> Result<Vec<std::path::PathBuf>> {
     let single = || vec![path.to_path_buf()];
@@ -831,7 +835,13 @@ fn series_files(path: &std::path::Path, prefix: &str, ext: &str, picked_digits: 
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => std::path::Path::new("."),
     };
-    let entries = std::fs::read_dir(dir).map_err(|e| EngineError::Other(format!("read dir `{}`: {e}", dir.display())))?;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        // A folder whose files can be opened but not listed has no neighbours to find: the pick
+        // loads as it did before series discovery.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Ok(single()),
+        Err(e) => return Err(EngineError::Other(format!("read dir `{}`: {e}", dir.display()))),
+    };
     // Every regular file of the same prefix and extension takes its number here, so two files that
     // share one number are seen even when their zero-padding would keep one out of the series.
     let mut numbers: std::collections::BTreeSet<u128> = std::collections::BTreeSet::new();
@@ -881,10 +891,19 @@ fn series_files(path: &std::path::Path, prefix: &str, ext: &str, picked_digits: 
 /// directory of images (sorted = an image sequence). Each becomes a full raster frame in the
 /// document's format.
 fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft_io::ImportOptions) -> Result<Footage> {
-    load_frames_with(path, fmt, opts, SeriesMode::SingleFile)
+    load_frames_with(path, fmt, opts, SeriesMode::SingleFile, None)
 }
 
-fn load_frames_with(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft_io::ImportOptions, series_mode: SeriesMode) -> Result<Footage> {
+/// [`load_frames`] with `series_mode`. With `only`, a numbered series finds its files as usual but
+/// decodes just the file of frame `only` (`frames` is empty when the series has no such frame);
+/// anything else loads whole.
+fn load_frames_with(
+    path: &str,
+    fmt: photocraft_color::PixelFormat,
+    opts: &photocraft_io::ImportOptions,
+    series_mode: SeriesMode,
+    only: Option<usize>,
+) -> Result<Footage> {
     let p = std::path::Path::new(path);
     let is_img = |f: &std::path::Path| f.extension().and_then(|e| e.to_str()).is_some_and(|e| is_image_ext(&e.to_ascii_lowercase()));
     let max_footage_bytes = footage_byte_limit();
@@ -918,6 +937,11 @@ fn load_frames_with(path: &str, fmt: photocraft_color::PixelFormat, opts: &photo
         return Err(EngineError::Other(format!("the footage has more than {max_footage_frames} frames")));
     }
     let series = !folder && files.len() > 1;
+    let series_len = files.len();
+    let files = match only {
+        Some(at) if series => files.into_iter().nth(at).into_iter().collect(),
+        _ => files,
+    };
     let mut standalone_still = false;
     let mut frames: Vec<Surface> = Vec::with_capacity(files.len());
     let mut delays = Vec::new();
@@ -1022,9 +1046,10 @@ fn load_frames_with(path: &str, fmt: photocraft_color::PixelFormat, opts: &photo
             .map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
     }
     // Only a lone GIF or WebP says how fast it plays; a sequence mixing files has no single rate.
-    let fps = if files.len() == 1 { fps_from_delays(&delays) } else { None };
+    let fps = if series_len == 1 { fps_from_delays(&delays) } else { None };
     let fps_stated = fps.is_some() && (delays.len() > 1 || delays.iter().any(|&d| d >= 20));
-    Ok(Footage { frames, standalone_still, fps, fps_stated, warnings, series })
+    let total = if series && only.is_some() { series_len } else { frames.len() };
+    Ok(Footage { frames, standalone_still, fps, fps_stated, warnings, series, total })
 }
 
 /// Shared with the picker so the alert can translate the same reason returned to scripts.
@@ -1108,7 +1133,7 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         (doc.pixel_format(), doc.timeline.is_some())
     };
-    let Footage { frames, warnings, fps, fps_stated, series, .. } = load_frames_with(&path, fmt, &footage_import_options(s), SeriesMode::NumberedSeries)?;
+    let Footage { frames, warnings, fps, fps_stated, series, .. } = load_frames_with(&path, fmt, &footage_import_options(s), SeriesMode::NumberedSeries, None)?;
     // Only timing the file states replaces the layer's rate; an untimed still keeps it.
     // A numbered image series in a document without a timeline uses 30 fps (#31791).
     let fps = fps.filter(|_| fps_stated).or_else(|| (series && !has_timeline).then_some(30.0));
@@ -1143,9 +1168,10 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
 /// footage becomes the file's frame, and so does the frame shown unless it was painted on (only
 /// Restore Frame and Restore All Frames discard paint). On a layer saved before footage frames
 /// were stored, the frame shown stays, as it may be painted. Every other frame keeps its footage and
-/// its edits. A file that no longer reaches the frame is an error and changes nothing.
+/// its edits. A file that no longer reaches the frame is an error and changes nothing. On a numbered
+/// series only the file of that frame is decoded.
 fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    let (src, fmt) = {
+    let (src, fmt, only) = {
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let id = st.active_layer.ok_or(EngineError::NoDocument)?;
         let v = st
@@ -1153,8 +1179,10 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
             .layer(id)
             .and_then(|l| l.video.as_ref())
             .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "not a video layer".into() })?;
-        shown_frame(v, v.frame_at(st.doc.timeline.as_ref()))?;
-        (v.source.clone(), st.doc.pixel_format())
+        let at = shown_frame(v, v.frame_at(st.doc.timeline.as_ref()))?;
+        // A layer saved before footage frames were stored takes every file's frame as its footage
+        // below, so only a layer with that stack decodes the one file of the frame it reloads.
+        (v.source.clone(), st.doc.pixel_format(), v.original_frames.is_some().then_some(at))
     };
     let (path, series_mode) = match src {
         photocraft_doc::VideoSource::File { path } => (path, SeriesMode::SingleFile),
@@ -1165,12 +1193,15 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     };
     // The footage path is stored in the document.
     let file = crate::doc_path::resolve(&path).map_err(|why| crate::doc_path::refusal("the footage", &path, why))?;
-    let Footage { mut frames, warnings, series, .. } = load_frames_with(&file.to_string_lossy(), fmt, &footage_import_options(s), series_mode)?;
+    let only = only.filter(|_| series_mode == SeriesMode::NumberedSeries);
+    let Footage { mut frames, warnings, series, total, .. } = load_frames_with(&file.to_string_lossy(), fmt, &footage_import_options(s), series_mode, only)?;
+    // A series decoded for one file holds just that frame, as the only one left to take.
+    let decoded_one = series && only.is_some();
     let mut out = edit_frame(s, "Reload Frame", move |v, at| {
-        if at >= frames.len() {
+        if at >= total {
             return Err(EngineError::BadParams {
                 cmd: "layer.videoLayers.reloadFrame".into(),
-                msg: format!("the footage now has {} frames, so it has no frame {} to reload", frames.len(), at + 1),
+                msg: format!("the footage now has {total} frames, so it has no frame {} to reload", at + 1),
             });
         }
         // A numbered series that no longer loads as one frame per file (the picked file became an
@@ -1190,7 +1221,10 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         let legacy = v.original_frames.is_none();
         let n = v.frames.len();
         let original = v.original_frames.get_or_insert_with(|| (0..n).map(|i| frames.get(i).cloned().unwrap_or_else(|| blank_of(fmt))).collect());
-        let fresh = frames.swap_remove(at);
+        let fresh = if decoded_one { frames.pop() } else { (at < frames.len()).then(|| frames.swap_remove(at)) }.ok_or_else(|| EngineError::BadParams {
+            cmd: "layer.videoLayers.reloadFrame".into(),
+            msg: format!("the footage has no frame {} to reload", at + 1),
+        })?;
         // Paint on the frame stays: the shown frame follows the file only while it is still the
         // footage. Restore Frame and Show Altered Video off then show the new file frame.
         let unpainted = !legacy && original.get(at).is_none_or(|footage| v.frames.get(at).is_some_and(|frame| frame.same_pixels(footage)));
