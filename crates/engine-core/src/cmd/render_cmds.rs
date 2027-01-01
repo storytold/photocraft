@@ -286,7 +286,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Picture Frame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"frame":"vineWithFlowers|vineWithLeaves|ivy|roses|daisies|berries|bamboo|waves|zigzag|dots|rope|scallops|doubleLine|snowflakes|stars|hearts"|1..16,"margin":0..30=4,"size":1..100=50,"arrangement":1..100=50,"lines":1..5=1,"thickness":1..100=30,"fade":0..100=0,"vineColor":color=#405423,"flowerColor":color=#0058dc,"leafColor":color=#80d748,"seed":u32=0,"newLayer":bool} → {layer,newLayer,bounds,primitives,frame}"##,
+            params: r##"{"frame":"vineWithFlowers|vineWithLeaves|ivy|roses|daisies|berries|bamboo|waves|zigzag|dots|rope|scallops|doubleLine|snowflakes|stars|hearts|bevelStraight|bevelRounded|bevelNotched|bevelDoubled|lineBoxStraight|lineBoxRounded|lineBoxNotched|lineBoxDoubled|leafPairs|dotTrail|twinVines|cornerBlooms|leafSprays|beadedLine|dashes|flowersAndLeaves"|1..32="bevelNotched","margin":0..30=4,"size":1..100=50,"arrangement":1..100=50,"lines":1..5=1,"thickness":1..100=30,"fade":0..100=0,"vineColor":color=#405423,"flowerColor":color=#0058dc,"leafColor":color=#80d748,"angle":0..360=10,"invert":bool,"seed":u32=0,"newLayer":bool} → {layer,newLayer,bounds,primitives,frame}"##,
             enabled: has_doc,
             run: run_frame,
             journal: true,
@@ -323,6 +323,51 @@ mod tests {
 
     fn opaque(s: &Session) -> usize {
         pixels(s).as_chunks::<4>().0.iter().filter(|p| p[3] > 0.05).count()
+    }
+
+    /// #31595 and #31598: the old names and numbers keep their designs, a call without `frame` draws the notched bevel,
+    /// and Angle and Invert are part of the command.
+    #[test]
+    fn picture_frame_keeps_old_designs_and_takes_the_new_default_angle_and_invert() {
+        let text = crate::commands::find(PICTURE_FRAME).unwrap().params;
+        assert!(text.contains(r#"|1..32="bevelNotched","#), "{text}");
+        assert!(text.contains(r#""angle":0..360=10,"invert":bool,"#), "{text}");
+        for name in render2::FRAME_STYLES {
+            assert!(text.contains(&format!("|{name}|")) || text.contains(&format!("\"{name}|")) || text.contains(&format!("|{name}\"")), "{name} in {text}");
+        }
+        for depth in [8, 16, 32] {
+            let run = |p: Value| {
+                let mut s = session(depth);
+                let r = s.execute(PICTURE_FRAME, p.clone()).unwrap_or_else(|e| panic!("{p}@{depth}: {e}"));
+                (r["frame"].clone(), pixels(&s))
+            };
+            for (p, name) in [
+                (json!({}), "bevelNotched"),
+                (json!({"frame": "roses"}), "roses"),
+                (json!({"frame": 4}), "roses"),
+                (json!({"frame": 1}), "vineWithFlowers"),
+                (json!({"frame": 16}), "hearts"),
+                (json!({"frame": 19}), "bevelNotched"),
+                (json!({"frame": "lineBoxDoubled"}), "lineBoxDoubled"),
+                (json!({"frame": 32}), "flowersAndLeaves"),
+            ] {
+                assert_eq!(run(p.clone()).0, json!(name), "{p}@{depth}");
+            }
+            assert_eq!(run(json!({})).1, run(json!({"frame": "bevelNotched"})).1, "a call without `frame` draws the default @{depth}");
+            // A missing Angle turns nothing, 360 is 0, and 45 turns the stars.
+            let stars = run(json!({"frame": "stars"})).1;
+            assert_eq!(stars, run(json!({"frame": "stars", "angle": 0})).1, "@{depth}");
+            assert_eq!(stars, run(json!({"frame": "stars", "angle": 360})).1, "@{depth}");
+            assert_ne!(stars, run(json!({"frame": "stars", "angle": 45})).1, "@{depth}");
+            // Invert changes a bevel and is off when left out.
+            let bevel = run(json!({})).1;
+            assert_eq!(bevel, run(json!({"invert": false})).1, "@{depth}");
+            assert_ne!(bevel, run(json!({"invert": true})).1, "@{depth}");
+        }
+        let mut s = session(8);
+        for p in [json!({"angle": 361}), json!({"angle": -1}), json!({"angle": "ten"}), json!({"invert": "yes"}), json!({"frame": 33}), json!({"frame": 0})] {
+            assert!(s.execute(PICTURE_FRAME, p.clone()).is_err(), "{p} is refused");
+        }
     }
 
     #[test]

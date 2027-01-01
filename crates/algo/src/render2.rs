@@ -1369,7 +1369,7 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
 // ---------------------------------------------------------------------------
 
 /// Picture frame designs (index = `frame` − 1).
-pub const FRAME_STYLES: [&str; 16] = [
+pub const FRAME_STYLES: [&str; 32] = [
     "vineWithFlowers",
     "vineWithLeaves",
     "ivy",
@@ -1386,7 +1386,26 @@ pub const FRAME_STYLES: [&str; 16] = [
     "snowflakes",
     "stars",
     "hearts",
+    "bevelStraight",
+    "bevelRounded",
+    "bevelNotched",
+    "bevelDoubled",
+    "lineBoxStraight",
+    "lineBoxRounded",
+    "lineBoxNotched",
+    "lineBoxDoubled",
+    "leafPairs",
+    "dotTrail",
+    "twinVines",
+    "cornerBlooms",
+    "leafSprays",
+    "beadedLine",
+    "dashes",
+    "flowersAndLeaves",
 ];
+
+/// The design a call without `frame` draws: the bevelled frame with notched corners.
+pub const DEFAULT_FRAME: u32 = 19;
 
 /// Picture Frame options.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1410,12 +1429,16 @@ pub struct FrameSpec {
     pub flower_color: [f32; 4],
     pub leaf_color: [f32; 4],
     pub seed: u32,
+    /// Turns the ornaments, in degrees (360 is a full turn). A step without it turns nothing.
+    pub angle: f32,
+    /// Swaps light and dark on the bevelled frames.
+    pub invert: bool,
 }
 
 impl Default for FrameSpec {
     fn default() -> Self {
         FrameSpec {
-            frame: 1,
+            frame: DEFAULT_FRAME,
             margin: 4.0,
             size: 50.0,
             arrangement: 50.0,
@@ -1426,6 +1449,8 @@ impl Default for FrameSpec {
             flower_color: [0.0, 88.0 / 255.0, 220.0 / 255.0, 1.0],
             leaf_color: [128.0 / 255.0, 215.0 / 255.0, 72.0 / 255.0, 1.0],
             seed: 0,
+            angle: 0.0,
+            invert: false,
         }
     }
 }
@@ -1493,6 +1518,8 @@ struct FrameLayout {
     fl: [f32; 4],
     lf: [f32; 4],
     style: &'static str,
+    /// What Angle adds to an ornament's direction, in radians.
+    turn: f32,
 }
 
 const FRAME_WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
@@ -1531,7 +1558,14 @@ impl FrameLayout {
             fl: spec.flower_color,
             lf: spec.leaf_color,
             style: FRAME_STYLES[(spec.frame.clamp(1, FRAME_STYLES.len() as u32) - 1) as usize],
+            turn: if spec.angle.is_finite() { spec.angle.rem_euclid(360.0).to_radians() } else { 0.0 },
         }
+    }
+
+    /// The direction `a` of an ornament, turned by Angle. Without a turn it is `a` itself, bit for bit, so a step
+    /// recorded before Angle existed draws what it drew.
+    fn turned(&self, a: f32) -> f32 {
+        if self.turn == 0.0 { a } else { a + self.turn }
     }
 
     /// A wavy vine along the border.
@@ -1563,19 +1597,19 @@ impl FrameLayout {
             let q = (p.0 + nn.0 * o, p.1 + nn.1 * o);
             let side = if k % 2 == 0 { 1.0 } else { -1.0 };
             let ta = t.1.atan2(t.0);
-            let la = ta + side * 0.9 + rng.sym() * 0.3;
+            let la = self.turned(ta + side * 0.9 + rng.sym() * 0.3);
             let ll = unit * rng.range(0.9, 1.2);
             match self.style {
                 "vineWithFlowers" => {
                     leaf(out, q, la, ll, lf);
                     if k % 2 == 0 {
                         let c = (q.0 + nn.0 * unit * 0.7 * side, q.1 + nn.1 * unit * 0.7 * side);
-                        flower(out, c, unit * 0.65, 5, fl, FRAME_YELLOW, rng.f() * 6.3);
+                        flower(out, c, unit * 0.65, 5, fl, FRAME_YELLOW, self.turned(rng.f() * 6.3));
                     }
                 }
                 "vineWithLeaves" => {
                     leaf(out, q, la, ll, lf);
-                    leaf(out, q, ta - side * 0.9, ll * 0.8, lf);
+                    leaf(out, q, self.turned(ta - side * 0.9), ll * 0.8, lf);
                 }
                 "ivy" => {
                     for j in 0..3 {
@@ -1589,14 +1623,14 @@ impl FrameLayout {
                         let r = unit * 0.7;
                         for (j, f) in [1.0f32, 0.75, 0.5, 0.28].iter().enumerate() {
                             let c = shade([fl[0], fl[1], fl[2]], 0.75 + 0.1 * j as f32);
-                            out.push(Prim::ellipse(q, r * f, r * f * 0.9, rng.f() * 3.0, c, shade([fl[0], fl[1], fl[2]], 0.55)));
+                            out.push(Prim::ellipse(q, r * f, r * f * 0.9, self.turned(rng.f() * 3.0), c, shade([fl[0], fl[1], fl[2]], 0.55)));
                         }
                     }
                 }
                 "daisies" => {
                     leaf(out, q, la, ll * 0.8, lf);
                     if k % 2 == 1 {
-                        flower(out, q, unit * 0.6, 12, FRAME_WHITE, FRAME_YELLOW, rng.f());
+                        flower(out, q, unit * 0.6, 12, FRAME_WHITE, FRAME_YELLOW, self.turned(rng.f()));
                     }
                 }
                 _ => {
@@ -1635,7 +1669,7 @@ impl FrameLayout {
             for _ in 0..(joints / 2).max(1) {
                 let f = rng.f();
                 let p = (a.0 + (z.0 - a.0) * f, a.1 + (z.1 - a.1) * f);
-                leaf(out, p, rng.f() * 6.3, unit * 1.4, self.lf);
+                leaf(out, p, self.turned(rng.f() * 6.3), unit * 1.4, self.lf);
             }
         }
     }
@@ -1713,8 +1747,8 @@ impl FrameLayout {
                     out.push(Prim::ellipse(p, r, r, 0.0, shade([fl[0], fl[1], fl[2]], 1.15), shade([fl[0], fl[1], fl[2]], 0.75)));
                 }
                 "scallops" => self.scallop(out, s, p, t, nn),
-                "snowflakes" => self.snowflake(out, p, ta),
-                "stars" => star(out, p, unit * 0.55, 5, if k % 2 == 0 { FRAME_YELLOW } else { fl }, ta - std::f32::consts::FRAC_PI_2),
+                "snowflakes" => self.snowflake(out, p, self.turned(ta)),
+                "stars" => star(out, p, unit * 0.55, 5, if k % 2 == 0 { FRAME_YELLOW } else { fl }, self.turned(ta - std::f32::consts::FRAC_PI_2)),
                 _ => self.heart(out, p, t, nn),
             }
         }
@@ -1777,6 +1811,8 @@ impl FrameLayout {
     }
 }
 
+mod frame_designs;
+
 /// Builds picture-frame primitives inside `canvas`.
 pub fn picture_frame(spec: &FrameSpec, canvas: Rect) -> Vec<Prim> {
     let mut out = Vec::new();
@@ -1787,7 +1823,9 @@ pub fn picture_frame(spec: &FrameSpec, canvas: Rect) -> Vec<Prim> {
         "bamboo" => layout.bamboo(&mut out, &mut rng),
         "waves" | "zigzag" | "doubleLine" | "rope" => layout.rule_styles(&mut out),
         "dots" | "scallops" | "snowflakes" | "stars" | "hearts" => layout.motif_styles(&mut out),
-        _ => {}
+        _ => {
+            frame_designs::draw(&layout, spec, canvas, &mut out, &mut rng);
+        }
     }
     let fade = spec.fade.clamp(0.0, 100.0) / 100.0;
     if fade > 0.0 {

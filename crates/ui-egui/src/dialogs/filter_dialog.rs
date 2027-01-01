@@ -33,6 +33,7 @@ use crate::PhotocraftApp;
 pub(crate) mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) mod emboss_angle;
+mod frame_pictures;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
 pub(crate) mod warp_text_styles;
@@ -862,6 +863,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 let mut options = vec![("-1".to_owned(), Label::from(tl!("None").to_string()))];
                 options.extend(names.iter().enumerate().map(|(i, name)| (i.to_string(), Label::from(name.clone()))));
                 return Param::new(p.key, p.label, ParamKind::choice(options, Some("-1".into()))).not_remembered();
+            }
+            if command == PICTURE_FRAME && p.key == "frame" {
+                return frame_pictures::design_row(p);
             }
             p = angle_row(command, p);
             p = oil_paint_lighting_row(command, p);
