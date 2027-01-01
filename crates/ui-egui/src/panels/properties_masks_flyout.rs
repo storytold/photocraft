@@ -10,7 +10,8 @@ use photocraft_engine::presets::levels as levels_cmds;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::app::framework::SourceStates;
+use crate::app::framework::{SourceStates, derived_states};
+use crate::artboard_tool::{SHOW_PROPERTIES, show_properties_on_creation};
 use crate::panels::{layers_events, layers_tree};
 
 const MASK_LOADS: [&str; 3] = ["add", "subtract", "intersect"];
@@ -135,7 +136,29 @@ pub(crate) fn close_held(app: &PhotocraftApp) -> bool {
     app.ui.transform.as_ref().is_some_and(|transform| here() && (transform.change_applied() || crate::transform_tool::holds_bend(app)))
 }
 
+/// Whether the active layer is an artboard with neither its pixel nor its vector mask targeted.
+fn artboard_page(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return false };
+    layer.artboard().is_some() && !crate::mask_props_ui::targeted(app, layer) && !crate::mask_props_ui::vector_targeted(app, layer)
+}
+
+pub(super) fn artboard_states(app: &PhotocraftApp) -> Option<std::sync::Arc<SourceStates>> {
+    if !artboard_page(app) {
+        return None;
+    }
+    let on = show_properties_on_creation(app);
+    Some(derived_states(app, "properties.artboard", &(on, crate::i18n::current().code()), || {
+        let mut states = command_states(false, false, None);
+        states.push((CommandRef::new(SHOW_PROPERTIES), CommandState::new().checked(on).title(tl!("Show on Artboard Creation"))));
+        states
+    }))
+}
+
 pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    if artboard_page(app) {
+        return vec![PanelRow::Command(CommandRef::new(SHOW_PROPERTIES))];
+    }
     if mask_layer(app).is_some() {
         let mut rows = vec![PanelRow::Command(CommandRef::new(layers_tree::MASK_OPTIONS)), PanelRow::Separator];
         rows.extend(MASK_LOADS.map(|operation| PanelRow::Command(load_command(operation))));
@@ -152,6 +175,7 @@ pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
     labelled_commands()
         .into_iter()
         .chain(vector_labelled_commands())
+        .chain([(CommandRef::new(SHOW_PROPERTIES), tl!("Show on Artboard Creation"))])
         .map(|(command, label)| PanelRow::Labelled(craft::ui::runtime::env::Label::from(label.to_owned()), command))
         .collect()
 }
@@ -231,6 +255,15 @@ pub(super) fn command_states(pixel_targeted: bool, vector_targeted: bool, levels
 }
 
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    if command.id == SHOW_PROPERTIES {
+        if artboard_page(app) {
+            let on = !show_properties_on_creation(app);
+            app.session.prefs.edit(|prefs| {
+                prefs.dialogs.insert(SHOW_PROPERTIES.into(), json!(on));
+            });
+        }
+        return true;
+    }
     if is_levels_row(&command.id) {
         run_levels(app, &command.id);
         return true;
