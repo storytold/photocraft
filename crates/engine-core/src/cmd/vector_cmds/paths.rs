@@ -1013,9 +1013,64 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
+    let surroundings = p.get("contents").and_then(Value::as_str).is_some_and(|c| c.eq_ignore_ascii_case("contentAware"));
+    if !surroundings {
+        return fill_path_with(s, p, None);
+    }
+    // The fill from the surroundings (#29213) is made first, as a background job when started with `Session::start`
+    // as in Edit › Fill: a large selection takes seconds. What would refuse the fill afterwards is checked before.
+    let refused = |why: &str| bad("path.fill", why);
+    let adapt = match p.get("colorAdaptation") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_bool().ok_or_else(|| refused("`colorAdaptation` must be true or false"))?,
+    };
+    let seed = match p.get("seed") {
+        None | Some(Value::Null) => 1,
+        Some(v) => v.as_u64().ok_or_else(|| refused("`seed` must be a whole number"))?,
+    };
+    chosen_subpaths(resolve_path_for(s, p)?, p, "path.fill")?;
+    let id = layer_id(s, p)?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let model = match st.doc.mode {
+        ColorMode::Indexed => Some("Indexed Color"),
+        ColorMode::Bitmap => Some("Bitmap"),
+        ColorMode::Multichannel => Some("Multichannel"),
+        _ => None,
+    };
+    if let Some(model) = model {
+        return Err(bad("path.fill", format!("Content-Aware is not available in {model} documents")));
+    }
+    let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
+    crate::pixel_fill::check_mode_available("path.fill", &st.doc, mode)?;
+    let selection = st.doc.selection.clone().ok_or_else(|| EngineError::Other("Content-Aware fill needs a selection".into()))?;
+    let layer = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    let locks = st.doc.effective_locks(id);
+    if locks.pixels || locks.all {
+        return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", layer.name)));
+    }
+    let surf = layer.surface().ok_or_else(|| EngineError::Other("Fill Path needs a pixel layer".into()))?.clone();
+    let canvas = st.doc.bounds();
+    let options = crate::content_sampling::content_aware_options(adapt, seed);
+    // The fill is written with the document's CMYK profile, so its inks are read with it too, on the job's thread.
+    let cmyk = CmykSpace::for_profile(st.doc.icc_profile.as_ref());
+    let p = p.clone();
+    crate::jobs::run(
+        s,
+        "Fill Path",
+        true,
+        move |ctx| {
+            ctx.progress(0.0, "Fill Path");
+            photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || crate::content_sampling::content_aware(&surf, &selection, canvas, &options))
+        },
+        move |s, made| fill_path_with(s, &p, Some(made)),
+    )
+}
+
+/// Fill Path with the contents of `p`; `made` is the finished fill from the surroundings, which [`path_fill`] makes.
+fn fill_path_with(s: &mut Session, p: &Value, made: Option<Source<'static>>) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.fill")?;
     let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
-    let contents = fill_contents(s, p, mode)?;
+    let contents = fill_contents(s, p, mode, made)?;
     let feather = f64p(p, "feather").unwrap_or(0.0) as f32;
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
@@ -1024,7 +1079,8 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency, with History and in an
     // Indexed Color document, where a colour fills as Edit › Fill does.
     let indexed = s.active().is_some_and(|st| indexed_table(&st.doc).is_some());
-    let as_edit_fill = keep_alpha || indexed || matches!(contents, FillContents::History(_));
+    // A pattern and the fill from the surroundings are Edit › Fill's own contents.
+    let as_edit_fill = keep_alpha || indexed || !matches!(contents, FillContents::Color(..) | FillContents::Inks(_));
     let percent = if as_edit_fill && mode == BlendMode::Dissolve { percent.round() } else { percent };
     let opacity = (percent / 100.0).clamp(0.0, 1.0) as f32;
     s.edit("Fill Path", |doc, _| {
@@ -1085,6 +1141,16 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
                 photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || blend_into(surf, area, &pixels, Some(&coverage), blend))?;
                 surf.prune();
             }
+            // A pattern is rendered now that the area is known (#29287); the fill from the surroundings came ready.
+            FillContents::Pattern(pattern) => {
+                let source = pattern.source(p, area)?;
+                photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+                    fill_pixels(surf, area, &cov, &source, (mode, opacity), (keep_alpha || lock, table.as_ref()), bitmap)
+                })?
+            }
+            FillContents::Pixels(source) => photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+                fill_pixels(surf, area, &cov, source, (mode, opacity), (keep_alpha || lock, table.as_ref()), bitmap)
+            })?,
             // Preserve Transparency, and any colour in an Indexed Color document, which must stay in the colour table.
             FillContents::Color(_, source) | FillContents::Inks(source) if keep_alpha || table.is_some() => {
                 photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
@@ -1289,6 +1355,47 @@ fn fill_keeping_alpha(
     Ok(())
 }
 
+/// A pattern or the fill from the surroundings blended over the path's `coverage` as Edit › Fill blends it, and
+/// snapped to black or white in a `bitmap` document.
+fn fill_pixels(
+    surf: &mut Surface,
+    area: Rect,
+    coverage: &[f32],
+    source: &Source,
+    blend: (BlendMode, f32),
+    kept: (bool, Option<&ColorTable>),
+    bitmap: bool,
+) -> Result<()> {
+    fill_keeping_alpha(surf, area, coverage, source, blend, kept)?;
+    if bitmap {
+        crate::pixel_fill::snap_black_white(surf, area, Some(&sel::mask_to_surface(coverage, area)))?;
+    }
+    Ok(())
+}
+
+/// The Pattern of `path.fill` (#29287), rendered once the area the path covers is known.
+struct PatternContents {
+    fill: crate::fill_pattern::PatternFill,
+    layout: crate::fill_pattern::Layout,
+    /// What Edit › Fill would fill: the selection's bounds on the canvas, else the canvas. A script lays its tiles
+    /// out over it, about `centre`, and the path shows a part of that.
+    whole: Rect,
+    canvas: Rect,
+    centre: (f64, f64),
+}
+
+impl PatternContents {
+    /// The pattern over `area`. A plain pattern repeats from the canvas origin wherever the path lies.
+    fn source(&self, p: &Value, area: Rect) -> Result<Source<'static>> {
+        let rect = if self.layout.script.is_some() { self.whole } else { area };
+        if rect.is_empty() {
+            return Ok(Source::Pixels(rect, Vec::new()));
+        }
+        self.fill.check_area(rect)?;
+        Ok(Source::Pixels(rect, self.fill.render("path.fill", p, &self.layout, rect, self.canvas, self.centre)?))
+    }
+}
+
 /// What `path.fill` puts into the path.
 enum FillContents {
     /// A colour, and the same one as Edit › Fill takes it.
@@ -1297,10 +1404,14 @@ enum FillContents {
     Inks(Source<'static>),
     /// The layer as it is in this history state or snapshot.
     History(std::sync::Arc<Document>),
+    /// A pattern, repeated or laid out by a script.
+    Pattern(Box<PatternContents>),
+    /// Ready pixels: the fill made from the surroundings of the selection.
+    Pixels(Source<'static>),
 }
 
 /// The `contents` param of `path.fill` (#29204), with the names Edit › Fill uses. Without it, `color`.
-fn fill_contents(s: &Session, p: &Value, mode: BlendMode) -> Result<FillContents> {
+fn fill_contents(s: &Session, p: &Value, mode: BlendMode, made: Option<Source<'static>>) -> Result<FillContents> {
     let refused = |why: String| bad("path.fill", why);
     let contents = match p.get("contents") {
         None | Some(Value::Null) => "color",
@@ -1324,12 +1435,28 @@ fn fill_contents(s: &Session, p: &Value, mode: BlendMode) -> Result<FillContents
             None => FillContents::Color(s.tools.foreground, edit_fill_source(s, s.tools.foreground, s.tools.picked_role_cmyk(0))),
         }),
         "history" => fill_history(st, p, mode).map(FillContents::History),
+        "pattern" => fill_pattern(s, st, p, mode).map(|pattern| FillContents::Pattern(Box::new(pattern))),
+        "contentaware" => made.map(FillContents::Pixels).ok_or_else(|| EngineError::Other("Content-Aware fill needs a selection".into())),
         "black" => gray(0.0),
         "gray" if st.doc.mode == ColorMode::Bitmap => Err(refused("50% Gray is not available in Bitmap documents".into())),
         "gray" => gray(128.0 / 255.0),
         "white" => gray(1.0),
-        _ => Err(refused(format!("unknown contents `{contents}` (foreground|background|color|history|black|gray|white)"))),
+        _ => Err(refused(format!("unknown contents `{contents}` (foreground|background|color|contentAware|pattern|history|black|gray|white)"))),
     }
+}
+
+/// Fill Path's Pattern, refused where Edit › Fill refuses it: an unknown pattern or script, a pattern an Indexed
+/// Color document cannot take, a script without the path it needs.
+fn fill_pattern(s: &Session, st: &crate::DocState, p: &Value, mode: BlendMode) -> Result<PatternContents> {
+    crate::pixel_fill::check_mode_available("path.fill", &st.doc, mode)?;
+    let fill = crate::fill_pattern::pattern(s, "path.fill", p)?;
+    let layout = crate::fill_pattern::layout(s, "path.fill", p)?;
+    let canvas = st.doc.bounds();
+    let selected = st.doc.selection.as_ref().map(|m| m.content_bounds());
+    // A symmetry turns about the selection's own centre, the canvas centre without one, as in Edit › Fill.
+    let about = selected.unwrap_or(canvas);
+    let centre = ((f64::from(about.x0) + f64::from(about.x1)) / 2.0, (f64::from(about.y0) + f64::from(about.y1)) / 2.0);
+    Ok(PatternContents { fill, layout, whole: selected.map_or(canvas, |r| r.intersect(&canvas)), canvas, centre })
 }
 
 /// The document Fill Path's History takes its pixels from, refused where Edit › Fill refuses it.

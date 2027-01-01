@@ -10,6 +10,10 @@
 use photocraft_algo::content_aware::FillOptions;
 use photocraft_color::{BlendMode, ColorMode, SampleType};
 use photocraft_engine_core::RoleModel;
+use photocraft_engine_core::fill_pattern;
+pub use photocraft_engine_core::fill_pattern::PATTERN_MODE_REFUSAL;
+#[cfg(test)]
+use photocraft_engine_core::fill_pattern::{MAX_PATTERN_RENDER_BYTES, pattern_render_limit};
 use photocraft_geom::Rect;
 #[cfg(test)]
 use photocraft_geom::TILE_SIZE;
@@ -29,19 +33,6 @@ use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
 
-/// Most bytes of the one buffer a pattern fill renders its area into (16 per pixel): 4 GiB, so the
-/// 20,000 x 20,000 px (6.4 GB) area of #22563 is refused rather than asked of the allocator; less
-/// where the target allows less ([`pattern_render_limit`]).
-const MAX_PATTERN_RENDER_BYTES: u64 = pattern_render_limit(crate::allocation::MAX_DENSE_BYTES, photocraft_io::memory::MAX_SINGLE_ALLOCATION);
-
-/// The pattern render budget on a target whose commands hold `dense` bytes of dense buffers and
-/// whose one allocation holds `single_allocation`: never above either, so on wasm32 (2 GiB and
-/// 2 GiB - 1) the render is refused before `Vec::with_capacity` or `vec!` would abort.
-const fn pattern_render_limit(dense: u64, single_allocation: u64) -> u64 {
-    let limit = if dense < 4 << 30 { dense } else { 4 << 30 };
-    if single_allocation < limit { single_allocation } else { limit }
-}
-
 /// The `Preferences::dialogs` entry holding the colour of the last successful `color` fill, from any caller (the
 /// dialog, the control channel, the CLI, action playback): `{"color": "#rrggbb"}`, plus `"colorCmyk"` when the fill
 /// painted given inks. The Fill dialog's Color starts on it, as in the reference application (#17471).
@@ -49,9 +40,6 @@ pub const REMEMBERED_COLOR: &str = "edit.fill.color";
 
 /// Every `contents` value, in the dialog's order.
 pub const CONTENTS: [&str; 9] = ["foreground", "background", "color", "contentAware", "pattern", "history", "black", "gray", "white"];
-
-/// What Fill does when the selected pattern cannot fill an Indexed Color document: it was not made from one (#17476).
-pub const PATTERN_MODE_REFUSAL: &str = "Fill can't use this pattern: it was made in another color mode than this image.";
 
 /// The Contents entries the reference application greys for a document of `mode` (#17476): fill from surroundings and
 /// History in Indexed Color and Bitmap, 50% Gray too in Bitmap. Other modes grey none.
@@ -248,54 +236,20 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "white" => Source::Color([1.0; 4]),
         "pattern" => {
-            let pat = crate::pattern_cmds::resolve_param(s, CMD, p)?;
-            // A pattern from an Indexed document keeps filling one (not measured, today's behaviour).
-            if st.doc.mode == ColorMode::Indexed && pat.source_mode != Some(ColorMode::Indexed) {
-                return Err(EngineError::Other(PATTERN_MODE_REFUSAL.into()));
-            }
-            // Fill has no pattern phase: one a script or a recorded step carries is ignored,
-            // malformed or not, and the tiles start at the canvas origin (#17468).
-            let mut no_phase = p.clone();
-            if let Some(o) = no_phase.as_object_mut() {
-                o.remove("phase");
-            }
-            let (scale, angle, _, _) = crate::pattern_cmds::placement(CMD, &no_phase)?;
-            // Where a pattern fill layer and a Pattern Overlay paint the pattern through the grey
-            // profile (an 8- or 16-bit Grayscale document in the default grey space), so does
-            // Edit › Fill (#14975).
-            let space = photocraft_compose::pattern::PatternSpace::of_pixels(&st.doc);
-            // A CMYK pattern from a file holds the file's inks, which are read with the document's profile as `apply`
-            // writes them. Define Pattern (it records the source mode) stores inks of the built-in conversion.
-            let cmyk = if pat.source_mode.is_none() { crate::brush_cmds::doc_cmyk_space(s) } else { None };
-            let tile = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || photocraft_compose::pattern::Tile::new_in(&pat, space))
-                .ok_or_else(|| bad("the pattern is empty or too large to paint"))?;
-            out["pattern"] = json!(pat.id);
-            // The pattern is rendered over the whole area at once (straight RGBA f32, one allocation
-            // that aborts the app when it fails): with no selection that includes the layer's pixels
-            // off the canvas, which can be far away. Refused over a budget below the dense one.
-            crate::allocation::check_dense_within(area, 16, MAX_PATTERN_RENDER_BYTES, "filling with a pattern")?;
+            let fill = fill_pattern::pattern(s, CMD, p)?;
+            out["pattern"] = json!(fill.pattern.id);
+            // With no selection the area includes the layer's pixels off the canvas, which can be far away.
+            fill.check_area(area)?;
             // With a script the pattern is laid out tile by tile instead of repeated.
-            if let Some(script) = script(p)? {
+            let layout = fill_pattern::layout(s, CMD, p)?;
+            if let Some(script) = layout.script {
                 out["script"] = json!(script);
-                use photocraft_compose::scripted_pattern::{needs_path, path_lines, uses_path};
-                let path = if needs_path(script) {
-                    Some(path_lines(&selected_path(s, p)?))
-                } else if uses_path(script) {
-                    script_path(s, p)?
-                } else {
-                    None
-                };
-                // A symmetry turns about the selection's own centre (also where it reaches past the canvas), the canvas
-                // centre without one.
-                let centre = sel.as_ref().map_or(doc_bounds, |m| m.content_bounds());
-                let centre = ((f64::from(centre.x0) + f64::from(centre.x1)) / 2.0, (f64::from(centre.y0) + f64::from(centre.y1)) / 2.0);
-                let place = photocraft_compose::scripted_pattern::Area { rect: area, canvas: doc_bounds, centre, path: path.as_deref() };
-                Source::Pixels(area, scripted(p, script, &tile, &pat, place)?)
-            } else {
-                // Photoshop's Fill uses the canvas origin.
-                let place = photocraft_compose::pattern::Placement::new(Rect::EMPTY, false, (0.0, 0.0), scale, angle);
-                Source::Pixels(area, photocraft_compose::pattern::render(&tile, &place, area))
             }
+            // A symmetry turns about the selection's own centre (also where it reaches past the canvas), the canvas
+            // centre without one.
+            let centre = sel.as_ref().map_or(doc_bounds, |m| m.content_bounds());
+            let centre = ((f64::from(centre.x0) + f64::from(centre.x1)) / 2.0, (f64::from(centre.y0) + f64::from(centre.y1)) / 2.0);
+            Source::Pixels(area, fill.render(CMD, p, &layout, area, doc_bounds, centre)?)
         }
         "history" => {
             // A History panel row `state` or a `snapshot`, else the History Brush's source.
@@ -581,90 +535,6 @@ fn remembered_color(s: &Session, p: &Value, source: &Source) -> Option<Value> {
         entry["colorCmyk"] = json!(cmyk);
     }
     Some(entry)
-}
-
-/// The `script` param of a pattern fill: a [`SCRIPTS`](photocraft_compose::scripted_pattern::SCRIPTS) key, or none.
-fn script(p: &Value) -> Result<Option<&'static str>> {
-    use photocraft_compose::scripted_pattern::{SCRIPTS, script_key};
-    match p.get("script") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(name)) => {
-            let names = SCRIPTS.iter().map(|(k, _)| *k).collect::<Vec<_>>().join("|");
-            script_key(name).map(Some).ok_or_else(|| bad(format!("unknown script `{name}` ({names})")))
-        }
-        Some(v) => Err(bad(format!("`script` must be a script name, not {v}"))),
-    }
-}
-
-/// The scripted pattern `script` laid out over `area`, with its values from `p` (each clamped to its range, the factory
-/// value when missing; a check box takes true or false) and an optional whole-number `seed` for the per-tile randomness.
-fn scripted(
-    p: &Value,
-    script: &str,
-    tile: &photocraft_compose::pattern::Tile,
-    pat: &photocraft_doc::pattern::Pattern,
-    area: photocraft_compose::scripted_pattern::Area,
-) -> Result<Vec<[f32; 4]>> {
-    use photocraft_compose::scripted_pattern::{MAX_PATH_TILES, SUPPORTED, ScriptError, controls, render};
-    let unsupported = || bad(format!("the `{script}` script is not supported yet; only {} paint today", SUPPORTED.join(", ")));
-    let controls = controls(script, pat.width, pat.height).ok_or_else(unsupported)?;
-    let mut values = std::collections::HashMap::new();
-    for c in &controls {
-        let v = match p.get(c.key) {
-            None | Some(Value::Null) => c.default,
-            Some(Value::Bool(on)) if c.toggle => f64::from(u8::from(*on)),
-            Some(v) if c.toggle => return Err(bad(format!("`{}` must be true or false, not {v}", c.key))),
-            Some(v) => v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad(format!("`{}` must be a number {}..{}, not {v}", c.key, c.min, c.max)))?,
-        };
-        values.insert(c.key, c.clamp(v));
-    }
-    let seed = match p.get("seed") {
-        None | Some(Value::Null) => 1,
-        Some(v) => v.as_u64().ok_or_else(|| bad(format!("`seed` must be a whole number, not {v}")))?,
-    };
-    let get = |k: &str| values.get(k).copied().unwrap_or_default();
-    render(script, &get, seed, tile, (pat.width, pat.height), area).map_err(|e| match e {
-        ScriptError::Unsupported => unsupported(),
-        // Nothing painted rather than a path tiled only part of the way.
-        ScriptError::TooManyTiles => EngineError::Other(format!(
-            "the path takes more than {MAX_PATH_TILES} tiles over the area at this Pattern Scale and Spacing; nothing was filled. Use a larger pattern, scale or spacing, or a shorter path"
-        )),
-    })
-}
-
-/// The `path` param of a script that keeps to the selected path: the Paths panel's selection by name (`work`, `layer`
-/// or a saved path's name), flattened; none without one.
-fn script_path(s: &Session, p: &Value) -> Result<Option<Vec<photocraft_compose::scripted_pattern::Polyline>>> {
-    match p.get("path") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(name)) => {
-            let path = photocraft_engine_core::actions_edit_cmds::selected_recording_path(s, name).map_err(|_| bad(format!("no path named `{name}`")))?;
-            Ok(Some(photocraft_compose::scripted_pattern::path_lines(path)))
-        }
-        Some(v) => Err(bad(format!("`path` must be a path name, not {v}"))),
-    }
-}
-
-/// The path Place Along Path follows: the one `path` names, as the Paths panel selected it ("work", "layer" for the
-/// active layer's shape path or vector mask, or a saved path's name). Without one nothing is filled.
-fn selected_path(s: &Session, p: &Value) -> Result<photocraft_doc::Path> {
-    const NONE: &str = "No path selected. Please select at least one path";
-    let name = match p.get("path") {
-        // A plain message, as it is the user's to act on: the reference application's alert names no parameter.
-        None | Some(Value::Null) => return Err(EngineError::Other(NONE.into())),
-        Some(Value::String(name)) => name.as_str(),
-        Some(v) => return Err(bad(format!("`path` must be a path name, not {v}"))),
-    };
-    let st = s.active().ok_or(EngineError::NoDocument)?;
-    let path = match name {
-        "work" => st.doc.work_path.as_ref(),
-        "layer" => st.active_layer.and_then(|id| st.doc.layer(id)).and_then(|l| match &l.content {
-            photocraft_doc::LayerContent::Shape(shape) => Some(&shape.path),
-            _ => l.vector_mask.as_ref().map(|v| &v.path),
-        }),
-        name => st.doc.paths.iter().find(|q| q.name == name).map(|q| &q.path),
-    };
-    path.cloned().ok_or_else(|| EngineError::Other(NONE.into()))
 }
 
 /// The reference application refuses Fill on a mask, an alpha channel or the Quick Mask with a colour-only blend mode or

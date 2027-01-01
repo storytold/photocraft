@@ -246,11 +246,13 @@ pub fn params(script: &str, f: &DialogFields, fill: &Value) -> Value {
     Value::Object(p)
 }
 
-/// OK: fill with the script's values, remembered for the next time once the fill succeeded.
+/// OK: fill with the script's values, remembered for the next time once the fill succeeded. The fill is the command the
+/// dialog was opened from, which the opener keeps under `command`: `path.fill` from Fill Path (#29287), else `edit.fill`.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let held = captured(app, &result.key);
     let p = params(script_of(&result.key), &result.fields, held.get("fill").unwrap_or(&Value::Null));
-    match app.run(super::fill_ui::COMMAND, p) {
+    let command = held.get("command").and_then(Value::as_str).unwrap_or(super::fill_ui::COMMAND).to_owned();
+    match app.run(&command, p) {
         Ok(_) => result.remember(ctx),
         Err(e) => super::fill_ui::report_error(app, e),
     }
