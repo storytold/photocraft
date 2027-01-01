@@ -67,6 +67,12 @@ fn message(r: crate::Result<Value>) -> String {
 }
 
 #[test]
+fn legacy_contrast_accepts_minus_100() {
+    let mut s = session();
+    s.execute(BC, json!({"brightness": 0, "contrast": -100, "legacy": true})).expect("Legacy Brightness/Contrast accepts contrast -100");
+}
+
+#[test]
 fn a_hidden_pixel_layer_greys_brightness_contrast_and_changes_nothing() {
     let mut s = session();
     s.execute("layer.setProps", json!({"visible": false})).unwrap();
