@@ -1042,13 +1042,21 @@ fn parse_several_background(p: &Value, cmd: &str) -> Result<Option<ArtboardBackg
 }
 
 /// Resolves a preset's dimensions for `layers`, oriented to match the lowest listed board in
-/// `doc.layers` (bottom-to-top), independent of the order in `ids` (#31354).
+/// `doc.layers` (bottom-to-top), independent of the order in `ids` (#31354). A request that lists only
+/// nested boards is oriented by the first of them in the document's depth-first order.
 fn resolve_several_preset_dims(doc: &Document, ids: &[LayerId], preset: Option<&str>, cmd: &str) -> Result<Option<(i64, i64)>> {
     let Some(name) = preset.filter(|n| !n.is_empty()) else {
         return Ok(None);
     };
     let (pw, ph) = preset_size(name).ok_or_else(|| bad(cmd, format!("unknown preset `{name}`")))?;
-    let lowest = doc.layers.iter().find_map(|l| ids.contains(&l.id).then(|| l.artboard()).flatten()).ok_or_else(|| bad(cmd, "no artboard selected"))?;
+    // A listed top-level board decides first; when only imported nested boards are listed, the first of them in
+    // the depth-first walk does.
+    let lowest = doc
+        .layers
+        .iter()
+        .find_map(|l| ids.contains(&l.id).then(|| l.artboard()).flatten())
+        .or_else(|| doc.walk().into_iter().find_map(|(_, _, l)| ids.contains(&l.id).then(|| l.artboard()).flatten()))
+        .ok_or_else(|| bad(cmd, "no artboard selected"))?;
     let (short, long) = (i64::from(pw.min(ph)), i64::from(pw.max(ph)));
     Ok(Some(match lowest.rect.width().cmp(&lowest.rect.height()) {
         std::cmp::Ordering::Greater => (long, short),

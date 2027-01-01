@@ -1444,6 +1444,28 @@ fn a_layers_array_refuses_moving_a_board_together_with_a_board_inside_it() {
     s.execute("layer.artboard.set", json!({"layers": [outer.0, inner.0], "background": "black"})).unwrap();
 }
 
+/// A `layers` request that lists only an imported nested board takes a preset like the same request with `layer`.
+#[test]
+fn a_layers_array_applies_a_preset_to_a_nested_board() {
+    let mut s = session(8);
+    let outer = board_with_square(&mut s);
+    let child = doc(&s).layer(outer).and_then(|l| l.children()).and_then(|c| c.first()).map(|l| l.id).expect("the board holds the square");
+    s.execute("layer.select", json!({"layer": child.0, "mode": "replace"})).unwrap();
+    let inner = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("nest", |doc, _| {
+        let g = doc.layer_mut(inner).ok_or(EngineError::NoLayer(inner))?;
+        if let photocraft_doc::LayerContent::Group(grp) = &mut g.content {
+            grp.artboard = Some(photocraft_doc::Artboard { rect: Rect::new(14, 14, 22, 22), background: Default::default(), preset: String::new() });
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.artboard.set", json!({"layers": [inner.0], "preset": "A4"})).unwrap();
+    let board = doc(&s).layer(inner).and_then(Layer::artboard).unwrap();
+    assert_eq!(board.preset, "A4");
+    assert!(board.rect.width() > 8, "the board took the preset's size");
+}
+
 #[test]
 fn new_layers_made_with_an_artboard_selected_go_inside_it() {
     // Photoshop 26.2: with an artboard itself selected, New Layer, fill layers and adjustment

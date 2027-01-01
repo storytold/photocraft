@@ -158,6 +158,41 @@ fn width_height_x_y_and_background_apply_one_value_to_all_boards_in_one_step() {
     assert_eq!((doc(&h).size, board(&h, low).rect, board(&h, high).rect), (size_before, LOW_RECT, HIGH_RECT));
 }
 
+/// Like one board's edit, an edit of several boards that changes them switches the Move tool to the Artboard tool,
+/// and one that leaves them as they were keeps it.
+#[test]
+fn an_edit_of_several_boards_switches_the_move_tool_only_when_it_changes_them() {
+    let (mut h, low, high) = two_boards(LOW_RECT, HIGH_RECT, false);
+    let to_move = |h: &mut Page| {
+        crate::tool_memory::select(h.state_mut(), crate::state::Tool::Move);
+        h.run_steps(2);
+        assert!(h.state().ui.tool == crate::state::Tool::Move);
+    };
+    to_move(&mut h);
+    type_into(&mut h, "Width", "400.1");
+    assert_eq!((board(&h, low).rect, board(&h, high).rect), (LOW_RECT, HIGH_RECT), "400.1 rounds back to the width");
+    assert!(h.state().ui.tool == crate::state::Tool::Move, "an edit that changes no board keeps the tool");
+
+    type_into(&mut h, "Width", "450");
+    assert_eq!(board(&h, high).rect, Rect::new(700, 250, 1150, 550));
+    assert!(h.state().ui.tool == crate::state::Tool::Artboard, "a Width edit");
+
+    to_move(&mut h);
+    pick_combo(&mut h, "Background", "Black");
+    assert_eq!(board(&h, low).background, ArtboardBackground::Black);
+    assert!(h.state().ui.tool == crate::state::Tool::Artboard, "a background edit");
+
+    to_move(&mut h);
+    pick_combo(&mut h, "Size", "iPhone 8/7/6");
+    assert!(h.state().ui.tool == crate::state::Tool::Artboard, "a preset edit");
+
+    // Past the left edge the canvas shifts, so the boards can be stored at the numbers they had: still a change.
+    to_move(&mut h);
+    type_into(&mut h, "X", "-50");
+    assert_eq!(shown(&h, "X"), -50.0);
+    assert!(h.state().ui.tool == crate::state::Tool::Artboard, "an X edit past the left edge");
+}
+
 #[test]
 fn preset_uses_the_orientation_of_the_lowest_selected_board_for_all() {
     // Portrait lowest (400x600) + landscape higher (400x300) -> both become 750 x 1334.

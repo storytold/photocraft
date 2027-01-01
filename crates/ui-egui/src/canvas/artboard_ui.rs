@@ -353,18 +353,31 @@ fn rect_axis_param(layer_ids: &[u64], axis: &'static str, rect: DocRect, coalesc
 
 /// Runs a `layer.artboard.set` the Properties section asked for: a field edit, or the OK of its custom background
 /// colour. One that changes the board switches the Move tool to the Artboard tool; one that leaves the board as it was
-/// (a typed width of 180.1 rounds back to 180) keeps the tool.
+/// (a typed width of 180.1 rounds back to 180) keeps the tool. An edit of several boards (`layers`) counts as a change
+/// when any listed board's rect, background or preset differs, or the canvas origin or size moved.
 pub(crate) fn set_from_properties(app: &mut PhotocraftApp, params: Value) -> Result<Value, String> {
     let id = params.get("layer").and_then(Value::as_u64).map(LayerId);
     let board = |app: &PhotocraftApp| app.session.active()?.doc.layer(id?)?.artboard().cloned();
+    let several: Vec<LayerId> =
+        params.get("layers").and_then(Value::as_array).map_or_else(Vec::new, |ids| ids.iter().filter_map(Value::as_u64).map(LayerId).collect());
+    // The listed boards, with the canvas origin and size: a board moved past the left or top edge of the canvas shifts
+    // the document, and can be stored at the numbers it had.
+    let boards = |app: &PhotocraftApp| {
+        app.session
+            .active()
+            .map(|st| (several.iter().map(|id| st.doc.layer(*id).and_then(Layer::artboard).cloned()).collect::<Vec<_>>(), st.doc.artboard_origin, st.doc.size))
+    };
     let before = board(app);
+    let before_several = boards(app);
     let result = app.run("layer.artboard.set", params)?;
-    let changed = before.zip(board(app)).is_some_and(|(old, new)| {
+    let changed_one = before.zip(board(app)).is_some_and(|(old, new)| {
         // The rect the command was asked for, not the stored one: a board moved past the left or top edge of the
         // canvas shifts the document, and can be stored at the numbers it had.
         let r = old.rect;
         result["rect"] != json!([r.x0, r.y0, r.width(), r.height()]) || new.background != old.background || new.preset != old.preset
     });
+    let changed_several = !several.is_empty() && before_several != boards(app);
+    let changed = changed_one || changed_several;
     if changed && crate::panels::layers_events::move_is_current(app) {
         crate::tool_memory::select(app, crate::state::Tool::Artboard);
     }
