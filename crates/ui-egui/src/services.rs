@@ -648,6 +648,10 @@ pub struct Services {
     /// The opened settings store and what opening it reported; `None` in the web build.
     #[cfg(not(target_arch = "wasm32"))]
     pub settings: Option<(craft::settings::SettingsStore<photocraft_engine::prefs::SavedPrefs>, craft::settings::LoadReport)>,
+    /// How this app reaches Storage Craft and where its linked copies live (File › Storage Craft…); `None` greys the
+    /// command.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub storage_craft: Option<photocraft_storage::Options>,
     /// Decode a file's bytes into a document (PSD, PNG, JPEG, …).
     pub import: Option<ImportFn>,
     /// Encode a document for a file name (format chosen by extension).

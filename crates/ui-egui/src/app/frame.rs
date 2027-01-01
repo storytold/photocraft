@@ -121,6 +121,8 @@ impl PhotocraftApp {
         prefs_ui::tick(self, ctx, web_time::Instant::now());
         #[cfg(not(target_arch = "wasm32"))]
         self.tick_doc_watch(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::dialogs::storage_craft::tick(self, ctx);
         updates_ui::tick(self);
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::tick(self, ctx);

@@ -54,6 +54,7 @@ cap = "=0.1.2"
 tempfile = "=3.27.0"
 craft-xml = { workspace = true }
 craft-update = { workspace = true }
+photocraft-storage = { workspace = true }
 rfd = { workspace = true }
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 open = "5"

@@ -940,6 +940,8 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::panels::apply_data_set_ui::take,
     crate::variables_ui::take,
     manage_plugins::take,
+    #[cfg(not(target_arch = "wasm32"))]
+    storage_craft::take,
     convert_profile_adjustment_alert::take_host_closes,
     crate::actions::dialogs::take_stops,
     // Not a finished dialog's result: what the open Batch form's Source check boxes changed this pass.
@@ -1513,6 +1515,8 @@ pub mod save_all;
 pub(crate) mod save_formats_customize;
 #[cfg(test)]
 mod scale_effects_layout_tests;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod storage_craft;
 
 #[cfg(test)]
 mod auto_align_no_match_tests;

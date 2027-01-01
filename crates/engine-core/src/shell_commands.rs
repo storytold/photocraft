@@ -33,6 +33,8 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("workspace.restoreDefaults", "Restore Default Workspaces", &[], None),
     ("ui.dock", "Arrange Panels", &[], None),
     ("file.open", "Open…", &["File"], Some("Cmd+O")),
+    // Not a reference-application item; docs/storage-craft.md.
+    ("file.storageCraft", "Storage Craft…", &["File"], None),
     ("file.save", "Save", &["File"], Some("Cmd+S")),
     ("file.saveAs", "Save As…", &["File"], Some("Cmd+Shift+S")),
     // Not a reference-application item (#20217); no default key: Cmd+Alt+S is Save a Copy.

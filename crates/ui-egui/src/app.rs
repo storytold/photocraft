@@ -295,6 +295,8 @@ impl PhotocraftApp {
             slow_frames: Default::default(),
             prefs_rt: Default::default(),
             updates_rt: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            storage_craft: None,
             discard: None,
             close_request_active: None,
             close_from_tab_menu: false,
