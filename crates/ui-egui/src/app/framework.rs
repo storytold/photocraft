@@ -315,7 +315,7 @@ fn readout_corner(values: TransformationValues) -> (bool, ReadoutCorner) {
 const APP_ID: &str = "photocraft";
 
 /// PhotoCraft's theme in the dark mode when nobody chose one: Pro (Medium Gray).
-const DEFAULT_DARK: &str = "craft.artcraft";
+const DEFAULT_DARK: &str = photocraft_engine::prefs::theme_ids::MEDIUM_GRAY;
 /// PhotoCraft's theme in the light mode when nobody chose one: Pro (Light).
 const DEFAULT_LIGHT: &str = "craft.pro";
 
@@ -1253,7 +1253,7 @@ mod tests {
         for theme in crate::theme::AppTheme::all() {
             assert!(builtins.iter().any(|t| t.id == *theme.id()), "{} is no built-in theme", theme.id().as_str());
         }
-        assert_eq!(crate::theme::AppTheme::pro_medium().id().as_str(), "craft.artcraft");
+        assert_eq!(crate::theme::AppTheme::pro_medium().id().as_str(), "craft.pro-medium-gray");
     }
 
     /// The size overrides PhotoCraft ships read without an error, so none is dropped at startup.

@@ -2814,3 +2814,6 @@ mod tools_tooltips_tests;
 
 #[path = "workspace_tooltips_tests.rs"]
 mod workspace_tooltips_tests;
+
+#[path = "medium_gray_id_tests.rs"]
+mod medium_gray_id_tests;

@@ -42,6 +42,13 @@ impl Serialize for SavedPrefs {
             m.insert("toolColors".into(), super::tool_colors::encode(&self.prefs.tool_colors));
             m.insert("colorSettings".into(), serde_json::to_value(&self.color_settings).map_err(serde::ser::Error::custom)?);
             m.insert("presets".into(), self.presets.clone());
+            // The default dark theme stays out of the file. A build before version 4 takes its id for a choice, as its
+            // own default is another id, and writes it to the suite's selection, where every Craft app follows it.
+            if let Some(interface) = m.get_mut("interface").and_then(Value::as_object_mut)
+                && interface.get("darkTheme").is_some_and(|id| id == theme_ids::MEDIUM_GRAY)
+            {
+                interface.remove("darkTheme");
+            }
         }
         strip_nulls(&mut v);
         v.serialize(serializer)
@@ -55,7 +62,9 @@ const FONT_NAMES_IN_ENGLISH: &str = "showFontNamesInEnglish";
 impl craft::settings::Settings for SavedPrefs {
     const APP_ID: &'static str = "photocraft";
     /// 3: Show Font Names in English stored as chosen (before, a stored `true` cannot be told from the old default).
-    const SCHEMA_VERSION: u32 = 3;
+    /// 4: `craft.artcraft` is the navy theme (before, the mid grey: [`theme_ids::MEDIUM_GRAY`]). A build that reads up to
+    /// version 3 opens the file read-only, so it cannot save the old meaning of the id over a choice made since.
+    const SCHEMA_VERSION: u32 = 4;
 
     fn migrate(from: u32, doc: &mut craft::settings::DocumentMut) -> Result<(), craft::settings::MigrateError> {
         if from == 1
@@ -79,14 +88,17 @@ impl craft::settings::Settings for SavedPrefs {
         {
             type_prefs.remove(FONT_NAMES_IN_ENGLISH);
         }
+        if from == 3 {
+            theme_ids::move_in_document(doc);
+        }
         Ok(())
     }
 }
 
 /// Reads a `preferences.json` written by [`SavedPrefsExt::prefs_to_json`] (the file before
 /// `config.toml`), with its migrations: the old shift-key default, the single-theme preference,
-/// the `sr` catalog, the renamed command ids, the transform reference point and a stored `true` for Show Font Names in
-/// English. Missing keys
+/// the `sr` catalog, the renamed command ids, the transform reference point, a stored `true` for Show Font Names in
+/// English and the medium gray theme's own id. Missing keys
 /// keep their defaults and unknown keys are ignored. A value of the wrong type (a
 /// hand-edited `"recentFileCount": "ten"`) keeps its default and everything else still loads
 /// (#6611); the returned list names those values. Only text that isn't a JSON object fails as a
@@ -113,6 +125,11 @@ pub fn parse_prefs_json(s: &str) -> std::result::Result<(SavedPrefs, Vec<Invalid
         && type_prefs.get(FONT_NAMES_IN_ENGLISH) == Some(&json!(true))
     {
         type_prefs.remove(FONT_NAMES_IN_ENGLISH);
+    }
+    if v.get("version").and_then(Value::as_u64).unwrap_or(0) < 4
+        && let Some(interface) = v.get_mut("interface").and_then(Value::as_object_mut)
+    {
+        theme_ids::move_in_json(interface);
     }
     // Saved preferences before appearance modes had one concrete theme. Preserve its appearance
     // instead of silently switching established users to Auto.

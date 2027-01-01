@@ -68,7 +68,7 @@ fn home_text_keeps_its_contrast_where_the_pasteboard_is_darker() {
     // Each brightness, and whether its Home grey differs from its pasteboard (the medium one's are the same).
     let themes = [
         (AppTheme::pro(), "dark", "craft.pro", true),
-        (AppTheme::pro_medium(), "dark", "craft.artcraft", false),
+        (AppTheme::pro_medium(), "dark", "craft.pro-medium-gray", false),
         (AppTheme::pro_light_gray(), "light", "craft.pro-light-gray", true),
         (AppTheme::pro_light(), "light", "craft.pro", true),
     ];

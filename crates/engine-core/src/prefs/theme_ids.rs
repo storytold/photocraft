@@ -5,6 +5,67 @@
 
 use craft::theme::ThemeId;
 use serde::{Deserialize, Deserializer};
+use serde_json::Value;
+
+/// The suite's mid grey theme, Photoshop's Medium Gray: PhotoCraft's dark theme when nobody chose one. Until settings
+/// version 4 it was [`ARTCRAFT`]; craft-libs#9481 gave that id to the ArtCraft Launcher's navy look.
+pub const MEDIUM_GRAY: &str = "craft.pro-medium-gray";
+/// The ArtCraft Launcher's theme. In settings saved before version 4 this id means [`MEDIUM_GRAY`]: see [`moved_id`].
+pub const ARTCRAFT: &str = "craft.artcraft";
+
+/// The keys of the two theme slots in the `interface` section.
+const SLOTS: [&str; 2] = ["darkTheme", "lightTheme"];
+const FAVORITES: &str = "favoriteThemes";
+
+/// The id that `saved`, from settings before version 4, goes by now. Only for those settings: since version 4
+/// `craft.artcraft` is a choice of the navy theme and must stay. Never for the suite's selection, which every Craft app
+/// reads and where an old grey choice looks the same as a new navy one (decided on craft-libs#9481).
+fn moved_id(saved: &str) -> &str {
+    if saved == ARTCRAFT { MEDIUM_GRAY } else { saved }
+}
+
+/// Moves the theme ids of a `config.toml` from before version 4 ([`moved_id`]): both slots and the favorites, where the
+/// two ids become one entry. The dark slot's grey is the default, which the file does not hold (`SavedPrefs::serialize`
+/// says why). The store leaves a key that no save writes as it is, so this takes the key out.
+pub(super) fn move_in_document(doc: &mut craft::settings::DocumentMut) {
+    let Some(interface) = doc.get_mut("interface").and_then(|v| v.as_table_like_mut()) else { return };
+    let [dark, _] = SLOTS;
+    if interface.get(dark).and_then(|v| v.as_str()).is_some_and(|saved| moved_id(&id_of(saved)) == MEDIUM_GRAY) {
+        interface.remove(dark);
+    }
+    for slot in SLOTS {
+        if let Some(value) = interface.get_mut(slot).and_then(|v| v.as_value_mut())
+            && let Some(id) = value.as_str().map(|id| moved_id(id).to_owned())
+        {
+            *value = id.into();
+        }
+    }
+    if let Some(favorites) = interface.get_mut(FAVORITES).and_then(|v| v.as_array_mut())
+        && favorites.iter().any(|v| v.as_str() == Some(ARTCRAFT))
+    {
+        favorites.retain(|v| v.as_str() != Some(MEDIUM_GRAY));
+        for value in favorites.iter_mut().filter(|v| v.as_str() == Some(ARTCRAFT)) {
+            *value = MEDIUM_GRAY.into();
+        }
+    }
+}
+
+/// [`move_in_document`] for the `interface` section of a `preferences.json` from before version 4.
+pub(super) fn move_in_json(interface: &mut serde_json::Map<String, Value>) {
+    for slot in SLOTS {
+        if let Some(Value::String(id)) = interface.get_mut(slot) {
+            *id = moved_id(id).to_owned();
+        }
+    }
+    if let Some(Value::Array(favorites)) = interface.get_mut(FAVORITES)
+        && favorites.iter().any(|v| v == ARTCRAFT)
+    {
+        favorites.retain(|v| v != MEDIUM_GRAY);
+        for value in favorites.iter_mut().filter(|v| *v == ARTCRAFT) {
+            *value = MEDIUM_GRAY.into();
+        }
+    }
+}
 
 /// How many favorite themes the appearance menu keeps.
 pub const MAX_FAVORITES: usize = 64;
@@ -15,7 +76,7 @@ pub const MAX_FAVORITES: usize = 64;
 pub fn alias(name: &str) -> Option<(&'static str, bool)> {
     Some(match name.to_ascii_lowercase().replace([' ', '_', '-', '(', ')'], "").as_str() {
         "pro" | "prodark" | "photoshop" | "dark" => ("craft.pro", true),
-        "promedium" | "promediumgray" | "medium" | "mediumgray" => ("craft.artcraft", true),
+        "promedium" | "promediumgray" | "medium" | "mediumgray" => (MEDIUM_GRAY, true),
         "prolightgray" | "lightgray" | "mediumlight" => ("craft.pro-light-gray", false),
         "prolight" | "prolightest" | "lightest" | "light" => ("craft.pro", false),
         "studio" | "studiodark" => ("craft.studio", true),
