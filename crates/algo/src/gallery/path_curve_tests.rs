@@ -155,6 +155,23 @@ fn a_gently_curved_path_weighs_as_much_as_a_straight_one() {
     }
 }
 
+/// A span that acquires a turn too small to see does not change how the spans of its path are grouped: the streak
+/// of a pixel next to a path whose first span turns by a thousandth of a pixel reads as before.
+#[test]
+fn a_span_that_acquires_a_tiny_turn_does_not_move_a_streak() {
+    let offset = |delta: f32| {
+        let points = [[50.0, 100.0], [150.0, 100.0 + delta], [250.0, 100.0], [250.0, 250.0]];
+        let bounds = Rect::new(0, 0, 400, 300);
+        let ctx = Ctx { bounds, mode: ColorMode::Grayscale, alpha: false };
+        let blur = BlurPath { points: points.iter().map(|[a, b]| [a / 400.0, b / 300.0]).collect(), speed: 100.0, taper: 0.0 };
+        let down = Image { rect: bounds, ch: 1, data: (0..400 * 300).map(|i| (i / 400) as f32).collect() };
+        path(&down, Rect::new(200, 115, 201, 116), &ctx, &[blur])[0] - 115.0
+    };
+    let (a, b) = (offset(0.0001), offset(0.001));
+    assert!(a > 1.0, "the streak bends toward the path: {a}");
+    assert!((a - b).abs() < 0.05, "{a} against {b}");
+}
+
 /// A path of two points is a line whatever their distance: ends that differ by less than rounding stay two points.
 #[test]
 fn the_ends_of_a_two_point_path_stay_apart() {

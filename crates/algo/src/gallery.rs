@@ -421,9 +421,10 @@ pub(crate) fn path(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath]) -> Vec
 /// What the rounding of fractions to pixels leaves over neither makes a point of its own nor turns a straight line.
 /// A path of two points is a line whatever their distance, so its ends are never merged.
 ///
-/// The pieces of a curved span weigh as one chord: the span counts `1 / (d² + 1)` for its closest piece. A path
-/// without a straight span keeps one blend of the directions of all its pieces, as its spans share their tangents. Each
-/// span of a path with a straight one has the mean direction of its own pieces.
+/// The pieces of a span weigh as one chord: the span counts `1 / (d² + 1)` for its closest piece. A path with a
+/// curved span is one unit that blends the directions of the pieces of all its spans, the straight ones cut into
+/// collinear pieces too, so a span that acquires a small turn does not change how the path is weighed. A path
+/// without one has a unit per chord.
 fn path_segments<'a>(p: &'a BlurPath, bounds: Rect, units: &mut Vec<MotionUnit<'a>>) -> bool {
     let (bw, bh) = (bounds.width() as f32, bounds.height() as f32);
     // Measured from the corner of the bounds: far from the origin, adding it first would round the shape away.
@@ -444,21 +445,16 @@ fn path_segments<'a>(p: &'a BlurPath, bounds: Rect, units: &mut Vec<MotionUnit<'
         // A path that goes straight on, or back over itself, must not make a loop.
         if cross.abs() <= noise(&[a, b, c]) * (x.abs() + y.abs() + u.abs() + v.abs()) { 0.0 } else { 0.5 * cross.atan2(x * u + y * v) }
     };
-    // Each span of the path as its pieces: one for a straight span, else `PIECES`.
+    // Each span of the path as its pieces.
     let mut spans: Vec<Vec<MotionPiece>> = Vec::new();
-    let mut straight = false;
     let mut curved = false;
     for (i, pair) in pts.windows(2).enumerate() {
         let [a, b] = [pair[0], pair[1]].map(|q| (bounds.x0 as f32 + q.0, bounds.y0 as f32 + q.1));
         let start = (i > 0).then(|| turn(i));
         let end = (i + 2 < pts.len()).then(|| turn(i + 1));
         let (left, right) = (-start.or(end).unwrap_or_default(), end.or(start).unwrap_or_default());
-        if left == 0.0 && right == 0.0 {
-            spans.push(vec![(a, b)]);
-            straight = true;
-            continue;
-        }
-        curved = true;
+        curved |= left != 0.0 || right != 0.0;
+        // A straight span runs through the same code: with both tangents along its chord, its pieces are collinear.
         let (x, y) = (b.0 - a.0, b.1 - a.1);
         let tangent = |angle: f32| {
             let (s, c) = angle.sin_cos();
@@ -479,10 +475,11 @@ fn path_segments<'a>(p: &'a BlurPath, bounds: Rect, units: &mut Vec<MotionUnit<'
         }
         spans.push(span);
     }
-    if curved && !straight {
+    if curved {
         units.push(MotionUnit { path: p, spans });
     } else {
-        units.extend(spans.into_iter().map(|span| MotionUnit { path: p, spans: vec![span] }));
+        // Every span is straight: one chord each, as they were before the curves.
+        units.extend(spans.into_iter().map(|span| MotionUnit { path: p, spans: vec![vec![(span[0].0, span[span.len() - 1].1)]] }));
     }
     curved
 }
@@ -533,7 +530,7 @@ fn path_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPat
                 }
                 w += 1.0 / (nearest + 1.0);
             }
-            // A straight span is one piece: its direction is not a mean.
+            // A unit of one piece, a chord of a straight path, has no mean direction to take.
             let share = if count == 1 { 1.0 } else { w / sum };
             dx += ux * share;
             dy += uy * share;
