@@ -246,10 +246,48 @@ fn unmeasured_cases_keep_the_weighted_sum() {
     masked.ui.mask_target = true;
     assert!(masked.layer_mask_targeted());
     assert_k(&mut color_tab(masked), [255, 0, 0], 70.0, "layer mask, Grayscale");
+    let mut filtered = app("dot-gain-20-compat", gray_doc("dot-gain-20-compat"));
+    filtered.run("layer.newFillLayer.solidColor", json!({"color": "#ff0000"})).unwrap();
+    filtered.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    filtered.run("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    let ctx = filtered.ctx().clone();
+    crate::menus::invoke(&mut filtered, &ctx, "layer.smartFilter.deleteFilterMask", json!({})).unwrap();
+    crate::menus::invoke(&mut filtered, &ctx, "layer.smartFilter.addFilterMask", json!({})).unwrap();
+    assert!(filtered.filter_mask_targeted());
+    assert_k(&mut color_tab(filtered), [255, 0, 0], 70.0, "filter mask, Grayscale");
     let mut h = color_tab(app("dot-gain-20-compat", Some(json!({"mode": "grayscale", "profile": "dot-gain-20-compat", "depth": 32}))));
     assert_k(&mut h, [255, 0, 0], 70.0, "32-bit Grayscale");
     let mut h = color_tab(app("gray-gamma-2.2", Some(json!({"mode": "cmyk"}))));
     assert_k(&mut h, [255, 0, 0], 70.0, "CMYK under Gray Gamma 2.2");
+}
+
+/// What is only selected is no target: an adjustment layer with its mask, and a hidden colour channel, leave the
+/// measured K of a Grayscale document.
+#[test]
+fn a_selected_adjustment_layer_is_not_a_mask_target() {
+    let mut app = app("dot-gain-20-compat", gray_doc("dot-gain-20-compat"));
+    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    // A new adjustment layer makes its mask the target; clicking its layer row later names none.
+    app.ui.mask_target = false;
+    app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
+    assert!(app.layer_mask_targeted(), "the fallback alone counts it as targeted");
+    assert!(!app.layer_mask_targeted_explicitly());
+    assert_k(&mut color_tab(app), [255, 0, 0], 58.0, "adjustment layer selected");
+}
+
+/// A spot channel, and a layer mask targeted while Quick Mask is on beside it, were not measured either.
+#[test]
+fn a_spot_channel_and_a_layer_mask_beside_quick_mask_keep_the_weighted_sum() {
+    let mut spot = app("dot-gain-20-compat", gray_doc("dot-gain-20-compat"));
+    spot.run("channel.newSpot", json!({"color": "#ff00ff", "solidity": 100})).unwrap();
+    assert_k(&mut color_tab(spot), [255, 0, 0], 70.0, "spot channel targeted");
+
+    let mut masked = app("dot-gain-20-compat", gray_doc("dot-gain-20-compat"));
+    masked.run("layer.new.layer", json!({})).unwrap();
+    masked.run("layer.layerMask.revealAll", json!({})).unwrap();
+    masked.run(crate::panels::toolbar::QUICK_MASK, json!({})).unwrap();
+    masked.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
+    assert_k(&mut color_tab(masked), [255, 0, 0], 70.0, "layer mask targeted with Quick Mask on");
 }
 
 /// With Quick Mask on but the composite clicked, the image is what paints: the measured K.

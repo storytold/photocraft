@@ -1700,6 +1700,12 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             return;
         }
     }
+    if let Some(reason) = crate::panels::registry::refused_panel_command(app, &f.command) {
+        app.ui.status = reason.clone();
+        app.ui.status_error = true;
+        record(ctx, id, Outcome::Disabled(reason));
+        return;
+    }
     if crate::app::framework::run_command(app, ctx, &f.command) {
         record(ctx, id, Outcome::Ran);
         return;

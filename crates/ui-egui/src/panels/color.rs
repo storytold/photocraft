@@ -201,11 +201,11 @@ pub(crate) fn panel_key(app: &PhotocraftApp) -> u128 {
     MemoKey::of(&(state, inks, cmyk_profile, wells, k))
 }
 
-/// Whether a Grayscale document is active (every bit depth) and no mask is the target: the panel shows its slider views
+/// Whether a Grayscale document is active (every bit depth) and no unmeasured target is edited: the panel shows its slider views
 /// as Grayscale Slider and draws its wells in grey (#27642). The K slider view (an alpha channel, Quick Mask in RGB)
-/// wins, as today, and so does a mask target, which was not measured.
+/// wins, as today, and so does an unmeasured target (a mask, a spot channel).
 pub(crate) fn gray_document(app: &PhotocraftApp) -> bool {
-    app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale) && !mask_target(app)
+    app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale) && !unmeasured_target(app)
 }
 
 /// The gray space the wells draw their greys in, in a Grayscale document outside the K slider view: the gray its colours
@@ -224,7 +224,7 @@ fn well_space(app: &PhotocraftApp) -> Option<GraySpace> {
 /// panel's weighted sum where #27648 measured nothing: an RGB document, an untagged or 32-bit Grayscale document, CMYK
 /// and Lab with another working gray, the other modes, a mask or Quick Mask target, and the K slider view.
 fn k_space(app: &PhotocraftApp) -> Option<GraySpace> {
-    if k_slider_view(app) || mask_target(app) {
+    if k_slider_view(app) || unmeasured_target(app) {
         return None;
     }
     let Some(st) = app.session.active() else { return Some(chip_gray(&app.session)) };
@@ -235,10 +235,27 @@ fn k_space(app: &PhotocraftApp) -> Option<GraySpace> {
     }
 }
 
-/// Whether a mask is what a colour paints: the Quick Mask row is active, or a layer mask (an adjustment layer's mask
-/// included) or a filter mask is the target. Not measured for the gray views, so the panel keeps today's view, wells and K.
-fn mask_target(app: &PhotocraftApp) -> bool {
-    quick_mask_row_active(app) || app.layer_mask_targeted() || app.filter_mask_targeted()
+/// Whether what a colour paints is a target #27642 and #27648 did not measure: the Quick Mask row, a layer mask or a
+/// filter mask the Layers panel or the channel view names (not an adjustment layer's mask that is only selected, nor
+/// every colour channel being off), or a spot channel. The panel then keeps today's view, wells and K.
+fn unmeasured_target(app: &PhotocraftApp) -> bool {
+    quick_mask_row_active(app)
+        || spot_channel_target(app)
+        || app.layer_mask_targeted_explicitly()
+        || app.filter_mask_targeted()
+        || layer_mask_channel_target(app)
+}
+
+/// The channel view targets the layer mask, whether or not Quick Mask is on beside it.
+fn layer_mask_channel_target(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::LayerMask)
+}
+
+/// A spot channel is the editing target.
+fn spot_channel_target(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| {
+        matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Alpha(i) if st.doc.channels.get(i).is_some_and(|c| c.spot.is_some()))
+    })
 }
 
 /// Quick Mask is on and its row, not the composite, is what paints.

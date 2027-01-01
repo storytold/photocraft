@@ -264,6 +264,10 @@ fn a_mask_target_in_a_grayscale_document_keeps_todays_panel() {
     assert_eq!(foreground_well(&h), [255, 0, 0], "the coloured well");
     assert!(menu_state(h.state(), ColorPanelCommand::HsbSliders).0, "HSB Sliders is not greyed");
     assert!(heard(&h).is_empty(), "no grey view to announce");
+    let hsb = craft::keymap::CommandRef::from(ColorPanelCommand::HsbSliders).id;
+    let ctx = h.ctx.clone();
+    assert!(crate::menus::invoke::invoke_typed(h.state_mut(), &ctx, &hsb, json!({})).is_ok(), "HSB Sliders runs");
+    assert_eq!(h.state().ui.color_panel.panel.mode, ColorPanelMode::HsbSliders, "and is stored");
 }
 
 /// A greyed slider view run by its id is refused with an error to a control-channel client, and the stored view stays.
@@ -273,7 +277,11 @@ fn a_greyed_view_run_by_its_id_is_an_error_not_a_stored_view() {
     let id = craft::keymap::CommandRef::from(ColorPanelCommand::HsbSliders).id;
     let ctx = app.ctx().clone();
     let result = crate::menus::invoke::invoke_typed(&mut app, &ctx, &id, json!({}));
-    assert!(result.is_err(), "refused: {result:?}");
+    assert!(
+        matches!(&result, Err(photocraft_engine::EngineError::Automation { code: photocraft_engine::error::AutomationErrorCode::CommandDisabled, .. })),
+        "refused as disabled: {result:?}"
+    );
+    assert!(app.ui.status_error, "and the status line says so");
     assert_eq!(app.ui.color_panel.panel.mode, ColorPanelMode::RgbSliders, "the stored view is unchanged");
     let ok = crate::menus::invoke::invoke_typed(&mut app, &ctx, &craft::keymap::CommandRef::from(ColorPanelCommand::HueCube).id, json!({}));
     assert!(ok.is_ok(), "an enabled view still runs: {ok:?}");

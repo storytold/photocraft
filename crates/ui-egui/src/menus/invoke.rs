@@ -1252,6 +1252,8 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             if photocraft_engine::commands::find(id).is_none() {
                 let command = CommandRef::with_params(id, params.clone());
                 if let Some(message) = crate::panels::registry::refused_panel_command(app, &command) {
+                    app.ui.status = message.clone();
+                    app.ui.status_error = true;
                     return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
                 }
                 if crate::app::framework::run_command(app, ctx, &command) {
