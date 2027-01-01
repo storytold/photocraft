@@ -583,4 +583,10 @@ mod new_video_layer_error_tests;
 mod file_menu_close_save_block_tests;
 
 #[cfg(test)]
+mod rasterize_layer_video_tests;
+
+#[cfg(test)]
+mod rasterize_layer_group_tests;
+
+#[cfg(test)]
 mod new_video_layer_panel_tests;

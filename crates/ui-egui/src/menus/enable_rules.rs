@@ -216,8 +216,13 @@ fn adds_vector_mask_to_background(doc: &Document, layer: &Layer, id: &str) -> bo
         && doc.quick_mask.is_none()
 }
 
+/// A group with a type layer directly in it: Rasterize › Layer runs on it and changes nothing (#30598).
+fn holds_type_layer(l: &Layer) -> bool {
+    l.children().is_some_and(|c| c.iter().any(|c| matches!(c.content, LayerContent::Text(_))))
+}
+
 /// Commands that only apply to some layer kinds.
-fn kind_blocks(id: &str, l: &Layer) -> bool {
+fn kind_blocks(doc: &Document, id: &str, l: &Layer) -> bool {
     if id.starts_with("layer.vectorMask.") && shape_to_vector_mask_menu(l) {
         return true;
     }
@@ -230,10 +235,13 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         // Vector Mask › Enable and Link are greyed with their labels (`items::name_vector_mask_rows`), Delete here (#30654).
         "layer.rasterize.vectorMask" | "layer.vectorMask.delete" => l.vector_mask.is_none(),
         // What the command converts: type, shape, fill, Smart Object and generative layers, and
-        // vector masks ("all vector data"). Effects stay live: Rasterize › Layer Style bakes them.
+        // vector masks ("all vector data"), and video layers (#30592). Effects stay live: Rasterize › Layer Style bakes them.
         "layer.rasterize.layer" => {
             l.vector_mask.is_none()
                 && l.generative.is_none()
+                // Before its clip starts there is no frame to keep, so the command leaves it (Rasterize › Video is greyed).
+                && l.video.as_ref().is_none_or(|v| v.frame_at(doc.timeline.as_ref()).is_none())
+                && !holds_type_layer(l)
                 && !matches!(c, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Fill(_) | LayerContent::Smart(_))
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
@@ -349,7 +357,7 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     if crate::doc_props_ui::is_background(doc, l) && background_blocks(doc, l, id) {
         return true;
     }
-    kind_blocks(id, l)
+    kind_blocks(doc, id, l)
 }
 
 /// How a command that acts on the whole layer selection decides it is available.
@@ -404,7 +412,15 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
         return disabled_for(doc, active, id) || active.is_some_and(|l| would_replace_mask(id, l));
     };
     let layers = selected.iter().filter_map(|l| doc.layer(*l));
-    let can = |l: &Layer| !disabled_for(doc, Some(l), id) && (!matches!(rule, Targets::WithoutMask) || (l.mask.is_none() && !doc.is_background(l.id)));
+    // A group takes Rasterize › Layer only on its own; in a selection with other layers it keeps today's state (#30598).
+    // A video layer likewise takes it alone only (#30592), apart from the vector mask it may carry, which the command
+    // still rasterizes among several layers.
+    let can = |l: &Layer| {
+        !(id == "layer.rasterize.layer" && holds_type_layer(l) && l.vector_mask.is_none())
+            && !(id == "layer.rasterize.layer" && l.video.is_some() && l.vector_mask.is_none())
+            && !disabled_for(doc, Some(l), id)
+            && (!matches!(rule, Targets::WithoutMask) || (l.mask.is_none() && !doc.is_background(l.id)))
+    };
     let any = match rule {
         Targets::AllButLowest => layers.skip(1).any(&can),
         Targets::Any | Targets::WithoutMask => layers.into_iter().any(can),
