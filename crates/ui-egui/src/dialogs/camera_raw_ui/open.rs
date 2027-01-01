@@ -340,6 +340,9 @@ pub struct Redevelop {
     remember: bool,
     /// Fire Open Document only after the last worker has released its edit lock.
     notify_open: bool,
+    /// For the filter step: the open's import reported a warning beyond the routine notes, so the
+    /// older-version status keeps its warning tone when the step lands, as it does without a step.
+    has_import_warnings: bool,
 }
 
 /// The sliders a raw open applies while developing, before the tone curve (as Camera Raw does).
@@ -432,6 +435,7 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
                 back_to_filmstrip: None,
                 remember: false,
                 notify_open: false,
+                has_import_warnings: false,
             });
             app.ui.status = label;
             app.ui.status_error = false;
@@ -532,6 +536,19 @@ pub(super) fn finish_redevelop(
     finish_open_raw(app, index, rest, Some(true), &developed, defaults)
 }
 
+/// Records on the pending filter step in `result` (a [`finish_open_raw`] reply) that the open's
+/// import had warnings, for the status when the step lands. Nothing happens without a pending step.
+fn note_filter_step_import_warnings(app: &mut PhotocraftApp, result: &Value, has_import_warnings: bool) {
+    let filter = result.get("filter");
+    if filter.and_then(|f| f.get("pending")).and_then(Value::as_bool) != Some(true) {
+        return;
+    }
+    let Some(job) = filter.and_then(|f| f.get("job")).and_then(Value::as_u64) else { return };
+    if let Some(step) = app.raw_redevelop.iter_mut().find(|r| r.filter_step && r.job.0 == job) {
+        step.has_import_warnings = has_import_warnings;
+    }
+}
+
 /// The other settings as one Camera Raw step on document `index`, then the Camera Raw Defaults'
 /// conversions, then the document is marked unmodified (developing is part of opening). The
 /// step runs like any filter (in the background in the desktop app); the conversions follow and
@@ -573,6 +590,7 @@ fn finish_open_raw(
                 back_to_filmstrip: None,
                 remember: false,
                 notify_open: false,
+                has_import_warnings: false,
             });
             result["filter"] = r;
             mark_unmodified(app, index);
@@ -652,6 +670,7 @@ pub fn opened_without_dialog(
     };
     match r {
         Ok(ref v) => {
+            note_filter_step_import_warnings(app, v, has_import_warnings);
             let pending = v.get("pending").and_then(Value::as_bool) == Some(true)
                 || v.get("filter").and_then(|f| f.get("pending")).and_then(Value::as_bool) == Some(true);
             if !pending && raw.older_process_version.is_some() {
@@ -733,13 +752,12 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
     if pending.filter_step {
         // The Camera Raw Defaults' conversions follow the Camera Raw step, whatever its outcome:
         // the document still opens in the workflow's colour space and depth.
-        let mut conversion_error = false;
+        let notices_before = app.ui.notices.len();
         if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
             let active = app.session.active_index();
             let used = app.session.use_order();
             if let Err(err) = apply_raw_conversions(app, index, &pending.defaults) {
                 crate::notices::error(app, format!("{}: {err}", pending.raw.name));
-                conversion_error = true;
             }
             if let Some(i) = active {
                 app.session.set_active(i);
@@ -756,10 +774,8 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         if let photocraft_engine::jobs::JobOutcome::Done(ref result) = e.outcome
             && pending.raw.older_process_version.is_some()
         {
-            if !conversion_error {
-                app.ui.status = opened_status_with_older_version(&pending.raw);
-                app.ui.status_error = false;
-            }
+            // A conversion error's notice (after `notices_before`) keeps its error status.
+            apply_opened_older_version_status(app, &pending.raw, pending.has_import_warnings, notices_before);
             app.tell_side_results(&e.command, result);
             return true;
         }
@@ -778,7 +794,9 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
                         craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
                     }
                     let filter_pending = res.get("filter").and_then(|f| f.get("pending")).and_then(Value::as_bool) == Some(true);
-                    if !filter_pending {
+                    if filter_pending {
+                        note_filter_step_import_warnings(app, res, has_import_warnings);
+                    } else {
                         apply_opened_older_version_status(app, &pending.raw, has_import_warnings, notices_before);
                     }
                 }
