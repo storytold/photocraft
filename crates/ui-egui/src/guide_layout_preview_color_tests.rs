@@ -45,8 +45,11 @@ fn drawn(guides: &Guides, vertical: bool, position: f64) -> [u8; 3] {
 fn preview_keeps_the_colour_of_existing_guides_and_colours_the_layout() {
     let mut h = harness();
     // Two guides as a PSD without colours has them, and one with a colour of its own.
-    std::sync::Arc::make_mut(h.state_mut().session.active_mut().unwrap().doc_mut()).guides =
-        Guides { horizontal: vec![100.0], vertical: vec![700.0, 710.0], colors: vec![GuideColor { vertical: true, position: 710.0, rgb: [10, 20, 30] }] };
+    std::sync::Arc::make_mut(h.state_mut().session.active_mut().unwrap().doc_mut()).guides = Guides {
+        horizontal: vec![100.0],
+        vertical: vec![700.0, 710.0],
+        colors: vec![GuideColor { vertical: true, position: 710.0, rgb: [10, 20, 30], nth: 0 }],
+    };
     let id = open(h.state_mut()).unwrap();
     h.run_steps(2);
     let red = [255u8, 0, 0];

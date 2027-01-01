@@ -4,8 +4,10 @@
 //! `Guides` reports the clicks and draws the selected look (`rulers::show` maps them here).
 //!
 //! One guide at a time. The selection is view state, not a history step: it names the guide by
-//! document, orientation and position, as guide colours do, so it lapses by itself when the guide
-//! moves away, is deleted or undone, and the index is looked up when it is used.
+//! document, orientation, index and position, so it lapses by itself when the guide is deleted or
+//! undone, and the index is looked up when it is used. A guide that moved while every other guide
+//! of its orientation stayed (an Undo or Redo of its move) stays selected, also when another guide
+//! is where it was (#29709).
 
 use craft::ui::canvas::GuideKey;
 use serde::{Deserialize, Serialize};
@@ -42,6 +44,26 @@ pub struct SelectedGuide {
     pub doc: usize,
     pub vertical: bool,
     pub position: f64,
+    /// The guide's index among the guides of its orientation when it was selected.
+    #[serde(default)]
+    pub index: usize,
+    /// [`others`] of its orientation's guides when it was selected.
+    #[serde(default)]
+    pub others: u64,
+    /// Which of the guides at its position it was, counted from 0 in list order.
+    #[serde(default)]
+    pub nth: usize,
+}
+
+/// A fingerprint of every guide of `list` but `index`: their count and positions in order.
+fn others(list: &[f64], index: usize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    list.len().hash(&mut h);
+    for (i, p) in list.iter().enumerate().filter(|(i, _)| *i != index) {
+        (i, p.to_bits()).hash(&mut h);
+    }
+    h.finish()
 }
 
 /// The selected guide's orientation and index in the active document, while guides can be
@@ -53,10 +75,16 @@ pub fn selected(app: &PhotocraftApp) -> Option<(bool, usize)> {
     }
     let guides = &app.session.active()?.doc.guides;
     let list = if sel.vertical { &guides.vertical } else { &guides.horizontal };
-    if !crate::canvas::rulers::is_drawn(app, sel.vertical, sel.position) {
+    // The guide at its index while every other guide is where it was (nothing changed, or it moved by itself: an Undo
+    // or Redo of its move); else the same one of the guides at its place (the first if there are fewer now).
+    let at_place = || list.iter().enumerate().filter(|(_, p)| **p == sel.position).map(|(i, _)| i);
+    let index =
+        if sel.index < list.len() && others(list, sel.index) == sel.others { sel.index } else { at_place().nth(sel.nth).or_else(|| at_place().next())? };
+    let position = *list.get(index)?;
+    if !crate::canvas::rulers::is_drawn(app, sel.vertical, position) {
         return None;
     }
-    list.iter().position(|p| *p == sel.position).map(|i| (sel.vertical, i))
+    Some((sel.vertical, index))
 }
 
 /// Guides take clicks only while a kind of them is shown and they're unlocked.
@@ -69,7 +97,10 @@ pub fn select(app: &mut PhotocraftApp, vertical: bool, index: usize) {
     let Some(doc) = app.session.active_index() else { return };
     let Some(guides) = app.session.active().map(|st| &st.doc.guides) else { return };
     let list = if vertical { &guides.vertical } else { &guides.horizontal };
-    app.ui.selected_guide = list.get(index).map(|position| SelectedGuide { doc, vertical, position: *position });
+    app.ui.selected_guide = list.get(index).map(|&position| {
+        let nth = list.iter().take(index).filter(|p| **p == position).count();
+        SelectedGuide { doc, vertical, position, index, others: others(list, index), nth }
+    });
 }
 
 pub fn clear(app: &mut PhotocraftApp) {
@@ -102,5 +133,8 @@ pub fn delete_params(vertical: bool, index: usize) -> serde_json::Value {
 #[cfg(test)]
 #[path = "guide_clear_history_names_tests.rs"]
 mod guide_clear_history_names_tests;
+#[cfg(test)]
+#[path = "guide_select_identity_tests.rs"]
+mod guide_select_identity_tests;
 #[cfg(test)]
 mod tests;

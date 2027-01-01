@@ -692,3 +692,6 @@ mod median_lock_transparency_tests;
 
 #[cfg(test)]
 mod wind_modes_tests;
+
+#[cfg(test)]
+mod guide_color_identity_tests;
