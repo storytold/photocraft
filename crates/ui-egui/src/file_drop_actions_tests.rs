@@ -88,13 +88,62 @@ fn dropping_same_set_name_again_adds_numbered_set_without_touching_existing() {
     app.open_dropped(&ctx, vec![dropped_file("a.atn", &atn_bytes("Commands", "First"))], DropTo::Canvas { at: None });
     app.open_dropped(&ctx, vec![dropped_file("b.atn", &atn_bytes("Commands", "Second"))], DropTo::Slot(0));
     app.open_dropped(&ctx, vec![dropped_file("c.atn", &atn_bytes("Commands", "Third"))], DropTo::Window);
+    app.open_dropped(&ctx, vec![dropped_file("d.atn", &atn_bytes(" Commands 4 ", "Fourth"))], DropTo::Window);
+    app.open_dropped(&ctx, vec![dropped_file("e.atn", &atn_bytes("Commands ", "Fifth"))], DropTo::Window);
 
-    assert_eq!(app.session.actions().list.sets(), ["Commands", "Commands 2", "Commands 3"]);
+    assert_eq!(app.session.actions().list.sets(), ["Commands", "Commands 2", "Commands 3", " Commands 4 ", "Commands 5"]);
     assert_eq!(actions_in_set(&app, "Commands"), ["First"], "existing set was neither replaced nor merged into");
     assert_eq!(actions_in_set(&app, "Commands 2"), ["Second"]);
     assert_eq!(actions_in_set(&app, "Commands 3"), ["Third"]);
+    assert_eq!(actions_in_set(&app, " Commands 4 "), ["Fourth"]);
+    assert_eq!(actions_in_set(&app, "Commands 5"), ["Fifth"]);
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert!(app.framework.dialogs.is_empty(), "no prompt or alert");
+}
+
+#[test]
+fn dropping_clipped_blank_set_name_skips_a_taken_numeric_name() {
+    let mut app = app_with_doc();
+    let ctx = app.ctx().clone();
+    let spaces = " ".repeat(1024);
+    let set = format!("{spaces}Name");
+    app.open_dropped(&ctx, vec![dropped_file("a.atn", &atn_bytes(&set, "First"))], DropTo::Window);
+    app.open_dropped(&ctx, vec![dropped_file("b.atn", &atn_bytes("2", "Keep"))], DropTo::Window);
+    app.open_dropped(&ctx, vec![dropped_file("c.atn", &atn_bytes(&set, "Second"))], DropTo::Window);
+
+    assert_eq!(app.session.actions().list.sets(), [spaces.as_str(), "2", "3"]);
+    assert_eq!(actions_in_set(&app, &spaces), ["First"]);
+    assert_eq!(actions_in_set(&app, "2"), ["Keep"]);
+    assert_eq!(actions_in_set(&app, "3"), ["Second"]);
+}
+
+#[test]
+fn opening_native_atn_checks_busy_state_and_size_before_reading() {
+    use photocraft_engine::cmd::preset_import_cmds::MAX_FILE_BYTES;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Oversized.ATN");
+    // Set just the file length. The reader should refuse it before inspecting its contents.
+    std::fs::File::create(&path).unwrap().set_len(MAX_FILE_BYTES + 1).unwrap();
+    let path = path.to_str().unwrap();
+    let mut app = app_with_doc();
+    app.background_jobs = true;
+    app.session.recording.playing = 1;
+    let error = app.open_path(path).unwrap_err();
+    assert!(error.contains("Stop recording or playback"), "{error}");
+    app.session.recording.playing = 0;
+    let error = app.open_path(path).unwrap_err();
+    assert!(error.starts_with(path) && error.contains("larger than"), "{error}");
+    std::fs::remove_file(path).unwrap();
+    assert!(app.open_path(path).unwrap_err().starts_with(path));
+    assert!(app.session.actions().list.sets().is_empty());
+
+    std::fs::write(path, atn_bytes("Commands", "First")).unwrap();
+    app.open_path(path).unwrap();
+    app.open_path(path).unwrap();
+    app.open_file(path, &atn_bytes("Snapshot", "Second")).unwrap();
+    assert_eq!(app.session.actions().list.sets(), ["Commands", "Commands 2", "Snapshot"]);
+    assert_eq!(actions_in_set(&app, "Snapshot"), ["Second"]);
 }
 
 #[test]

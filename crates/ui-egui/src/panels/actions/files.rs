@@ -1,6 +1,7 @@
-//! Load Actions… and Save Actions…: the `.atn` file dialogs of the Actions panel.
+//! Load Actions…, Save Actions…, and dropped `.atn` files in the Actions panel.
 
 use photocraft_engine::actions_cmds::ActionsExt;
+use photocraft_engine::cmd::preset_import_cmds::MAX_FILE_BYTES;
 use serde_json::{Value, json};
 
 use craft::host::{PickRequest, Picked};
@@ -60,9 +61,11 @@ fn refuse_while_busy(app: &PhotocraftApp) -> Result<(), String> {
     Ok(())
 }
 
-/// A free numbered set name when `wanted` is already taken, else `None` to keep the file's own name.
+/// A free numbered set name when `wanted` matches an existing name after trimming.
+/// `None` keeps the file's own name.
 fn free_set_name(existing: &[&str], wanted: &str) -> Option<String> {
-    if !existing.contains(&wanted) {
+    let taken = |name: &str| existing.iter().any(|other| other.trim() == name.trim());
+    if !taken(wanted) {
         return None;
     }
     // `actions.load` trims `set` and clips it to 1024 chars (`MAX_NAME_CHARS`), so leave room for
@@ -71,20 +74,38 @@ fn free_set_name(existing: &[&str], wanted: &str) -> Option<String> {
     for n in 2u32.. {
         let suffix = format!(" {n}");
         let head: String = base.chars().take(1024usize.saturating_sub(suffix.len())).collect();
-        let candidate = format!("{} {n}", head.trim_end());
-        if !existing.contains(&candidate.as_str()) {
-            return Some(candidate);
+        let candidate = format!("{}{suffix}", head.trim_end());
+        if !taken(&candidate) {
+            return Some(candidate.trim().to_owned());
         }
     }
     None
 }
 
 /// Load a dropped `.atn` file into a set of its own and show the Actions panel (#30928).
-/// Existing sets of the same name are left untouched; a taken set name gets a numbered suffix.
+/// A set name that matches an existing name after trimming gets a numbered suffix.
 pub(crate) fn load_dropped(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Result<(), String> {
     refuse_while_busy(app)?;
-    let mut params = source(name, bytes);
-    params["replace"] = json!(false);
+    load_drop_bytes(app, name, bytes)
+}
+
+/// Check the Actions library and the file size before reading a native `.atn` path.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn load_dropped_path(app: &mut PhotocraftApp, path: &str) -> Result<(), String> {
+    refuse_while_busy(app)?;
+    let bytes = photocraft_format::read::read_file_limited(std::path::Path::new(path), MAX_FILE_BYTES).map_err(|error| format!("{path}: {error}"))?;
+    load_drop_bytes(app, path, &bytes)
+}
+
+fn load_drop_bytes(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(crate::i18n::fmt(
+            tl!("{file}: file too large ({size} bytes, limit {limit} bytes)"),
+            &[("file", name), ("size", &bytes.len().to_string()), ("limit", &MAX_FILE_BYTES.to_string())],
+        ));
+    }
+    // Load the bytes whose name we checked, even if another writer replaces the native file.
+    let mut params = json!({"data": photocraft_engine::paint::tile::b64_encode(bytes), "replace": false});
     if let Ok(imported) = photocraft_engine::atn_cmds::import(bytes)
         && let Some(free) = free_set_name(&app.session.actions().list.sets(), &imported.set)
     {

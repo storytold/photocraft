@@ -358,7 +358,7 @@ impl PhotocraftApp {
         slot: Option<usize>,
         order: Option<crate::jobs_ui::OpenOrder>,
     ) -> Result<Vec<String>, String> {
-        // Brushes/gradients go to the preset libraries (no document, no Open Recent entry).
+        // Presets go to their libraries (no document, no Open Recent entry).
         if let Some(r) = crate::preset_files_ui::open(self, path, bytes) {
             return r.map(|()| Vec::new());
         }
@@ -419,10 +419,11 @@ impl PhotocraftApp {
         if self.show_if_open(path) {
             return Ok(Vec::new());
         }
-        self.doc_watch.reading(path);
-        // Documents opening in the background are read on the worker too (a 2 GB PSB read
-        // would block the window). ABR imports use their own bounded reader below.
         let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if ext == "atn" {
+            return crate::panels::actions::files::load_dropped_path(self, path).map(|()| Vec::new());
+        }
+        self.doc_watch.reading(path);
         // The native ABR importer bounds both its background absolute-path read
         // and the byte snapshot retained for a relative path.
         if ext == "abr"
@@ -430,6 +431,8 @@ impl PhotocraftApp {
         {
             return result.map(|()| Vec::new());
         }
+        // Documents opening in the background are read on the worker too (a 2 GB PSB read
+        // would block the window).
         if self.background_jobs && !crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) {
             crate::jobs_ui::start_open(
                 self,
@@ -638,9 +641,9 @@ impl PhotocraftApp {
         notices::error(self, msg);
     }
 
-    /// Files dropped onto the window, routed by `to` ([`DropTo`]). Preset files (brushes,
-    /// gradients) always go to their libraries. A native drop carries an absolute path, read in
-    /// bounded reads (#375); a drop without a path carries its bytes.
+    /// Files dropped onto the window, routed by `to` ([`DropTo`]). Preset files such as brushes,
+    /// gradients and action sets go to their libraries. A native drop carries an absolute path,
+    /// read in bounded reads (#375). A drop without a path carries its bytes.
     ///
     /// Files dropped together to be opened are taken in name order ([`natural_cmp`]: `page_2`
     /// before `page_10`), not the order the OS happens to list them in, and their tabs keep that
