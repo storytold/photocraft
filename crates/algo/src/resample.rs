@@ -718,10 +718,19 @@ pub(crate) static DERING_MAX_HELD_BANDS: std::sync::atomic::AtomicUsize = std::s
 /// Output rows computed together by [`PassState::band`].
 const BAND: usize = 64;
 
+/// A bicubic pass filters just one axis. At unit scale the other axis has
+/// one tap of weight one at the output coordinate.
+#[derive(Clone, Copy)]
+enum Axis {
+    Horizontal,
+    Vertical,
+}
+
 /// One pass prepared: its taps and the constants every band needs. [`PassState::band`] computes
 /// one band of output rows from the source, so the parallel loop of [`resize_pass`] and
 /// [`ResizeSteps`] run the same code and give the same pixels.
 struct PassState {
+    axis: Option<Axis>,
     n: usize,
     alpha: bool,
     /// The output extent.
@@ -768,7 +777,13 @@ impl PassState {
         let mut def = s.default_pixel();
         premultiply(&mut def, n, alpha);
         let dw = dst.width() as usize;
-        let mut st = Self { n, alpha, dst, area, hx, vy, x_lo, x_hi, def, def_row: Vec::new(), rows_per_read: 1 };
+        // Limit the shortcut to RGBA8: all inputs, including the default, are finite.
+        let axis = match (fmt, kx, ky) {
+            (PixelFormat::RGBA8, Kernel::Keys { .. } | Kernel::KeysOnLayer { .. }, _) if sy == 1.0 => Some(Axis::Horizontal),
+            (PixelFormat::RGBA8, _, Kernel::Keys { .. } | Kernel::KeysOnLayer { .. }) if sx == 1.0 => Some(Axis::Vertical),
+            _ => None,
+        };
+        let mut st = Self { axis, n, alpha, dst, area, hx, vy, x_lo, x_hi, def, def_row: Vec::new(), rows_per_read: 1 };
         st.def_row = {
             let row: Vec<f32> = st.def.iter().copied().cycle().take((x_hi - x_lo) as usize * n).collect();
             let mut out = vec![0.0f32; dw * n];
@@ -795,6 +810,26 @@ impl PassState {
             4 => horizontal_fixed::<4>(row, out, hx, x_lo, def),
             5 => horizontal_fixed::<5>(row, out, hx, x_lo, def),
             _ => horizontal_dynamic(row, out, hx, x_lo, def, self.n),
+        }
+    }
+
+    // Check the filtered alpha independently: even opaque inputs can give
+    // a sum slightly different from one, which still needs normalization.
+    fn opaque(&self, data: &[f32]) -> bool {
+        self.axis.is_some() && data.as_chunks::<4>().0.iter().all(|p| p[3] == 1.0)
+    }
+
+    fn horizontal_rows<'a, 'b>(&self, source: impl Iterator<Item = &'a [f32]>, dest: impl Iterator<Item = &'b mut [f32]>) {
+        let mut previous: Option<(&[f32], &[f32])> = None;
+        for (row, out) in source.zip(dest) {
+            if let Some((prev, filtered)) = previous
+                && row == prev
+            {
+                out.copy_from_slice(filtered);
+            } else {
+                self.horizontal(row, out);
+            }
+            previous = Some((row, out));
         }
     }
 
@@ -830,15 +865,33 @@ impl PassState {
                     let c1 = (c0 + self.rows_per_read).min(y1);
                     let read = Rect::new(x_lo, c0, x_hi, c1);
                     s.read_region_into(read, &mut rows);
-                    premultiply(&mut rows, n, alpha);
-                    hrows.clear();
-                    hrows.resize((c1 - c0) as usize * dw * n, 0.0);
                     let rw = read.width() as usize * n;
-                    for (row, out) in rows.chunks_exact(rw.max(1)).zip(hrows.chunks_exact_mut(dw * n)) {
-                        self.horizontal(row, out);
+                    if !self.opaque(&rows) {
+                        premultiply(&mut rows, n, alpha);
                     }
-                    for (r, h) in (c0..c1).zip(hrows.chunks_exact(dw * n)) {
-                        add(&mut res, r, h);
+                    let source = rows.chunks_exact(rw.max(1));
+                    match self.axis {
+                        Some(Axis::Horizontal) => {
+                            // Each source row belongs to exactly one output row. A read may
+                            // start partway through the band at a tile or budget boundary.
+                            let dest = res.chunks_exact_mut(dw * n).skip((c0 - y_lo) as usize);
+                            self.horizontal_rows(source, dest);
+                        }
+                        Some(Axis::Vertical) => {
+                            for (r, row) in (c0..c1).zip(source) {
+                                add(&mut res, r, row);
+                            }
+                        }
+                        None => {
+                            hrows.clear();
+                            hrows.resize((c1 - c0) as usize * dw * n, 0.0);
+                            for (row, out) in source.zip(hrows.chunks_exact_mut(dw * n)) {
+                                self.horizontal(row, out);
+                            }
+                            for (r, h) in (c0..c1).zip(hrows.chunks_exact(dw * n)) {
+                                add(&mut res, r, h);
+                            }
+                        }
                     }
                     c0 = c1;
                 }
@@ -865,13 +918,17 @@ impl PassState {
         // The colour is divided by the alpha the filter produced, then the alpha is clipped: clipping
         // an overshoot first left the colour at its overshoot, which the next pass weighed against a
         // smaller alpha and darkened the edge of a white shape on transparency (#10639).
+        let rect = Rect::new(dst.x0, dst.y0 + b0 as i32, dst.x1, dst.y0 + b1 as i32);
+        if self.opaque(&res) {
+            return (rect, res);
+        }
         unpremultiply(&mut res, n, alpha);
         if alpha {
             for px in res.chunks_exact_mut(n) {
                 px[n - 1] = px[n - 1].clamp(0.0, 1.0);
             }
         }
-        (Rect::new(dst.x0, dst.y0 + b0 as i32, dst.x1, dst.y0 + b1 as i32), res)
+        (rect, res)
     }
 }
 
