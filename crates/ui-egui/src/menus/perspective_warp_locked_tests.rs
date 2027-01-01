@@ -164,10 +164,18 @@ fn the_background_layers_own_position_lock_adds_no_refusal() {
     assert!(history_len(&app) > steps, "the warp added a History step");
     assert!(!app.ui.status_error, "no error: {}", app.ui.status);
 
-    // Lock all on the Background still refuses.
+    // Lock all on the Background still refuses a new session. `layer.lockLayers` leaves the Background's locks
+    // alone, so the lock is set on the layer directly.
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 100, "height": 80, "background": "white"})).unwrap();
-    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let background = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("lock", |doc, _| {
+            doc.layer_mut(background).unwrap().locks.all = true;
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
     assert!(super::refusal(&app, ID, &json!({})).is_some(), "Lock all on the Background still refuses a new session");
 }
 

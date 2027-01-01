@@ -11,7 +11,7 @@
 use photocraft_engine_core::{
     DocState, EngineError, Result, Session, active_layer_of, adjust_params, allocation, brush_defs, brush_preset_cmds, channel_cmds, color_channels,
     color_cmds, commands, content_sampling, extra_cmds, fix_selection, float_cmds, history_source_cmds, ink_background_refusal, jobs, layer_multi_cmds,
-    layer_place, pattern_cmds, pixel_fill, pixels_mut, preset_store, presets, sample_cmds, selection_cmds, symmetry_cmds, transform_cmds,
+    layer_place, pattern_cmds, pixel_fill, pixels_mut, preset_store, presets, sample_cmds, selection_cmds, symmetry_cmds, transform_cmds, vector_cmds,
 };
 #[cfg(test)]
 use photocraft_engine_core::{command_specs, hidden_target, param_schema, prefs};
@@ -72,3 +72,7 @@ mod mixer_indexed_bitmap_tests;
 mod mixer_toggle_commands_tests;
 #[cfg(test)]
 mod pencil_auto_erase_exact_tests;
+#[cfg(test)]
+mod pencil_auto_erase_lab16_tests;
+#[cfg(test)]
+mod pencil_lab8_stored_level_tests;
