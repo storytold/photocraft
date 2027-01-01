@@ -5,6 +5,8 @@ use super::{Dither, Document, EngineError, Forced, PaletteKind, Rect, Result, Se
 
 /// The greatest side Save for Web writes when a size is requested, in pixels, as in the reference application.
 const MAX_WEB_SIDE: f64 = 8192.0;
+/// The greatest side a request may name before it is fitted, in pixels: the engine's per-side bound for Image Size.
+const MAX_REQUESTED_SIDE: f64 = 300_000.0;
 /// The least percent Save for Web takes: a side is at least 1 pixel anyway.
 const LEAST_WEB_PERCENT: f64 = 0.01;
 /// The greatest percent Save for Web takes, as in the reference application.
@@ -23,19 +25,20 @@ pub fn web_document(doc: &Document, p: &Value, st: &WebSettings) -> Result<(Docu
     }
     let (w0, h0) = (f64::from(doc.size.width), f64::from(doc.size.height));
     // A requested size stays within Save for Web's limits, as in the reference application (#26477): Percent 0.01 to
-    // 4096, each side 1 to 8192 pixels; a percent or a single side is made smaller, proportions kept, until both
-    // sides fit. Without a requested size the document keeps its own size (Quick Export and the other callers).
+    // 4096, each named side 1 to 300 000 pixels; then the longer side is brought to 8192 pixels at most with
+    // proportions kept, whether a percent, one side or both sides are given.
+    // Without a requested size the document keeps its own size (Quick Export and the other callers).
     let given = |key: &str| p.get(key).and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0);
     let pct = given("percent").map(|v| v.clamp(LEAST_WEB_PERCENT, MAX_WEB_PERCENT));
-    let w = given("width").map(|v| v.clamp(1.0, MAX_WEB_SIDE));
-    let h = given("height").map(|v| v.clamp(1.0, MAX_WEB_SIDE));
+    let w = given("width").map(|v| v.clamp(1.0, MAX_REQUESTED_SIDE));
+    let h = given("height").map(|v| v.clamp(1.0, MAX_REQUESTED_SIDE));
     let fit = |w: f64, h: f64| {
         let k = (MAX_WEB_SIDE / w.max(h)).min(1.0);
         (w * k, h * k)
     };
     let (nw, nh) = match (pct, w, h) {
         (Some(pc), _, _) => fit(w0 * pc / 100.0, h0 * pc / 100.0),
-        (_, Some(w), Some(h)) => (w, h),
+        (_, Some(w), Some(h)) => fit(w, h),
         (_, Some(w), None) => fit(w, h0 * w / w0),
         (_, None, Some(h)) => fit(w0 * h / h0, h),
         _ => (w0, h0),

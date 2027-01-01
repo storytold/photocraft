@@ -83,3 +83,10 @@ fn without_a_requested_size_the_document_keeps_its_own_size() {
     let (w, _) = estimated(&mut s, json!({"preset": "PNG-24"}));
     assert_eq!(w, 9000);
 }
+
+#[test]
+fn both_sides_over_the_limit_are_fitted_together_with_proportions_kept() {
+    // 9000 x 4500 is in proportion 2:1, so the fitted size is 8192 x 4096, not 8192 x 4500.
+    let mut s = document(200, 100);
+    assert_eq!(estimated(&mut s, json!({"preset": "PNG-24", "width": 9000, "height": 4500})), (8192, 4096));
+}

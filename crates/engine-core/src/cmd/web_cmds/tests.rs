@@ -381,12 +381,14 @@ fn webp_lossy_lossless_transparency_and_metadata() {
     assert!(a.meta.xmp.is_none(), "metadata none");
 }
 
-/// Sizes WebP cannot hold are an error, not a crash.
+/// Sizes WebP cannot hold are an error, not a crash. The document itself is over the limit: a requested size
+/// stops at 8192 pixels, so only a document at its own size reaches the codec limit.
 #[test]
 fn webp_too_large_is_an_error() {
-    let mut s = session(8);
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 20000, "height": 2})).unwrap();
     for lossless in [false, true] {
-        let r = s.execute("file.export.saveForWebLegacy", json!({"format": "webp", "lossless": lossless, "width": 20000, "height": 2}));
+        let r = s.execute("file.export.saveForWebLegacy", json!({"format": "webp", "lossless": lossless}));
         assert!(r.is_err(), "lossless {lossless}: {r:?}");
     }
 }
@@ -463,19 +465,17 @@ fn selected_slice_format_limits_are_checked_before_any_write() {
     }
 }
 
-/// Slice limits use the resized, canvas-clipped bounds on both axes, before any file is written.
+/// Slice limits use the canvas-clipped bounds on both axes, before any file is written. A requested size stops at
+/// 8192 pixels a side, so a slice reaches the codec limit only at the document's own size.
 #[test]
 fn selected_slice_format_limits_use_scaled_and_clipped_bounds() {
-    let mut params = json!({
-        "format": "webp", "lossless": false, "dir": "downloads", "slices": "selected", "numbers": [1, 2],
-        "width": 16_384, "height": 1, "resample": "nearest",
-    });
+    let mut params = json!({"format": "webp", "lossless": false, "dir": "downloads", "slices": "selected", "numbers": [1, 2]});
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 32_768, "height": 1})).unwrap();
-    s.execute("slice.new", json!({"rect": [0, 0, 2, 1], "name": "small"})).unwrap();
-    let wide = s.execute("slice.new", json!({"rect": [2, 0, 32_766, 1], "name": "wide"})).unwrap()["slice"].clone();
-    // Slice Options can store an overhang. The visible 32,766 pixels scale to the exact limit.
-    s.execute("slice.set", json!({"slice": wide, "rect": [2, 0, 32_768, 1]})).unwrap();
+    s.execute("file.new", json!({"width": 16_384, "height": 1})).unwrap();
+    s.execute("slice.new", json!({"rect": [0, 0, 1, 1], "name": "small"})).unwrap();
+    let wide = s.execute("slice.new", json!({"rect": [1, 0, 16_383, 1], "name": "wide"})).unwrap()["slice"].clone();
+    // Slice Options can store an overhang. The visible 16,383 pixels are exactly the limit.
+    s.execute("slice.set", json!({"slice": wide, "rect": [1, 0, 20_000, 1]})).unwrap();
     let mut writes = Vec::new();
     save_for_web_with_writer(&mut s, &params, &mut |path, bytes| {
         writes.push((path.to_owned(), photocraft_codecs::decode(bytes).unwrap().dimensions()));
@@ -485,16 +485,15 @@ fn selected_slice_format_limits_use_scaled_and_clipped_bounds() {
     assert_eq!(writes, [("downloads/images/small.webp".to_owned(), (1, 1)), ("downloads/images/wide.webp".to_owned(), (16_383, 1))]);
     assert_eq!(s.file_menu.last_web.as_ref(), Some(&params));
 
-    // Scale the second slice beyond one limit while the other dimension stays valid.
-    for (axis, [source_width, source_height], [width, height], oversized) in
-        [("width", [8_193, 1], [16_386, 1], [1, 0, 8_192, 1]), ("height", [1, 8_193], [1, 16_386], [0, 1, 1, 8_192])]
+    // One pixel more on either axis is refused before the small slice is written.
+    for (axis, [source_width, source_height], oversized, overhang) in
+        [("width", [16_385, 1], [1, 0, 16_384, 1], [1, 0, 20_000, 1]), ("height", [1, 16_385], [0, 1, 1, 16_384], [0, 1, 1, 20_000])]
     {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": source_width, "height": source_height})).unwrap();
         s.execute("slice.new", json!({"rect": [0, 0, 1, 1], "name": "small"})).unwrap();
-        s.execute("slice.new", json!({"rect": oversized, "name": "oversized"})).unwrap();
-        params["width"] = json!(width);
-        params["height"] = json!(height);
+        let big = s.execute("slice.new", json!({"rect": oversized, "name": "oversized"})).unwrap()["slice"].clone();
+        s.execute("slice.set", json!({"slice": big, "rect": overhang})).unwrap();
         let mut writes = 0;
         let err = save_for_web_with_writer(&mut s, &params, &mut |_, _| {
             writes += 1;
@@ -506,21 +505,35 @@ fn selected_slice_format_limits_use_scaled_and_clipped_bounds() {
         assert!(s.file_menu.last_web.is_none());
         assert!(!s.prefs().dialogs.contains_key("file.export.saveForWebLegacy"));
     }
+
+    // A requested size scales the slices within the 8192 pixel limit.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32_768, "height": 1})).unwrap();
+    s.execute("slice.new", json!({"rect": [0, 0, 4, 1], "name": "small"})).unwrap();
+    s.execute("slice.new", json!({"rect": [4, 0, 32_768, 1], "name": "wide"})).unwrap();
+    params["width"] = json!(8_192);
+    params["height"] = json!(1);
+    params["resample"] = json!("nearest");
+    writes.clear();
+    save_for_web_with_writer(&mut s, &params, &mut |path, bytes| {
+        writes.push((path.to_owned(), photocraft_codecs::decode(bytes).unwrap().dimensions()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(writes, [("downloads/images/small.webp".to_owned(), (1, 1)), ("downloads/images/wide.webp".to_owned(), (8_191, 1))]);
 }
 
-/// A selected lossy WebP slice at the exact height limit still exports after clipping and scaling.
+/// A selected lossy WebP slice at the exact height limit still exports after clipping. A requested size stops at
+/// 8192 pixels, so the limit is reached only at the document's own size.
 #[test]
 fn selected_slice_lossy_webp_height_limit_is_accepted_after_scaling_and_clipping() {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 1, "height": 32_768})).unwrap();
-    s.execute("slice.new", json!({"rect": [0, 0, 1, 2], "name": "small"})).unwrap();
-    let tall = s.execute("slice.new", json!({"rect": [0, 2, 1, 32_766], "name": "tall"})).unwrap()["slice"].clone();
-    // The stored overhang clips to 32,766 visible pixels, then scales to exactly 16,383.
-    s.execute("slice.set", json!({"slice": tall, "rect": [0, 2, 1, 32_768]})).unwrap();
-    let params = json!({
-        "format": "webp", "lossless": false, "dir": "downloads", "slices": "selected", "numbers": [1, 2],
-        "width": 1, "height": 16_384, "resample": "nearest",
-    });
+    s.execute("file.new", json!({"width": 1, "height": 16_384})).unwrap();
+    s.execute("slice.new", json!({"rect": [0, 0, 1, 1], "name": "small"})).unwrap();
+    let tall = s.execute("slice.new", json!({"rect": [0, 1, 1, 16_383], "name": "tall"})).unwrap()["slice"].clone();
+    // The stored overhang clips to 16,383 visible pixels, exactly the limit.
+    s.execute("slice.set", json!({"slice": tall, "rect": [0, 1, 1, 20_000]})).unwrap();
+    let params = json!({"format": "webp", "lossless": false, "dir": "downloads", "slices": "selected", "numbers": [1, 2]});
     let mut writes = Vec::new();
     save_for_web_with_writer(&mut s, &params, &mut |path, bytes| {
         writes.push((path.to_owned(), photocraft_codecs::decode(bytes).unwrap().dimensions()));
