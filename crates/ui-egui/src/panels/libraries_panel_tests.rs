@@ -252,6 +252,26 @@ fn a_library_another_program_made_shows_when_the_window_is_back_in_front() {
     assert!(shown(&h, "Renamed"));
 }
 
+/// At the start the app is open before its store. A damaged library is not among the warnings about presets then.
+#[test]
+fn damaged_libraries_have_a_notice_of_their_own_at_the_start() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let files = MemBackend::default();
+    for id in ["0123456789abcdef", "fedcba9876543210"] {
+        files.write(&format!("{LIBRARIES_DIR}/{id}.json"), b"damaged").unwrap();
+    }
+    let mut h = harness(&MemBackend::default(), false);
+    let (loaded, store) = std::sync::mpsc::channel();
+    h.state_mut().services.preset_store = Some(store);
+    loaded.send(open(Box::new(files))).unwrap();
+    h.run_steps(4);
+    let status = &h.state().ui.status;
+    assert!(!status.contains("preset"), "{status}");
+    let notices = crate::notices::shown(h.state(), &h.ctx);
+    let (_, lines, _) = notices.iter().find(|(title, ..)| title == "Some libraries could not be loaded").expect("a notice");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+}
+
 /// Files in a folder that is away for a while, as one on a network can be.
 #[derive(Clone, Default)]
 struct Remote {
