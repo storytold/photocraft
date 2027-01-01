@@ -406,17 +406,23 @@ pub(crate) fn pick_dropper(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) ->
     true
 }
 
+/// Whether the top dialog is Stroke Path or Stroke Subpath, whose Foreground pick is a click: it samples on the release
+/// of a press that never moved, so a drag that starts on the picture leaves the Foreground colour alone.
+pub(crate) fn picks_on_release(app: &PhotocraftApp) -> bool {
+    let dialogs = &app.framework.dialogs;
+    dialogs.stack().top().and_then(|id| dialogs.get_by_id::<HostedParamDialog>(id)).and_then(|dialog| dialog.key()) == Some("path.stroke")
+}
+
 /// A press at `at` with Edit › Fill, Edit › Stroke, Stroke Path, or Stroke Subpath open samples the Foreground colour
-/// using the Eyedropper's Sample Size and Sample. Stroke Path and Stroke Subpath require an unmodified press.
+/// using the Eyedropper's Sample Size and Sample. Stroke Path and Stroke Subpath require an unmodified press, and the
+/// dialog tool calls this for them on the release of a click ([`picks_on_release`]), not on the press.
 /// Edit › Fill and Edit › Stroke decline Alt presses. A press off the image or over transparency is consumed without
 /// changing the Foreground colour.
 pub(crate) fn pick_fill_foreground(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
     if mods.alt {
         return false;
     }
-    let dialogs = &app.framework.dialogs;
-    if !mods.is_none() && dialogs.stack().top().and_then(|id| dialogs.get_by_id::<HostedParamDialog>(id)).and_then(|dialog| dialog.key()) == Some("path.stroke")
-    {
+    if !mods.is_none() && picks_on_release(app) {
         return false;
     }
     let options = app.ui.tool_options.eyedropper;

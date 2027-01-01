@@ -92,6 +92,31 @@ fn stroke_path_click_picks_foreground_keeps_dialog_values_and_ok_strokes_with_it
 }
 
 #[test]
+fn stroke_path_drag_from_the_picture_leaves_foreground_alone() {
+    let mut app = app();
+    super::open_target(&mut app, "path.stroke", "Path 1", true);
+    let id = app.framework.dialogs.stack().top().expect("Stroke Path is open");
+    let revision = app.session.active().unwrap().revision;
+    let (red, blue) = ([15.5, 10.5], [90.5, 10.5]);
+    testing::clear_of_dialogs(&mut app, red);
+
+    // A drag from red to blue, released on blue or back on the press point, picks nothing.
+    for end in [blue, red] {
+        testing::press(&mut app, red, Modifiers::NONE);
+        testing::move_to(&mut app, [50.5, 10.5], Modifiers::NONE);
+        testing::move_to(&mut app, end, Modifiers::NONE);
+        testing::release(&mut app, end, Modifiers::NONE);
+        assert!(near(foreground(&app), [0.0, 1.0, 0.0]), "a drag ending at {end:?} must leave Foreground green: {:?}", foreground(&app));
+    }
+    assert!(is_open(&app, id), "Stroke Path must stay open after a drag");
+    assert_eq!(app.session.active().unwrap().revision, revision, "a drag must not paint or commit");
+
+    // A click after the drags still picks.
+    testing::click(&mut app, blue, Modifiers::NONE);
+    assert!(near(foreground(&app), [0.0, 0.0, 1.0]), "a click after a drag picks blue: {:?}", foreground(&app));
+}
+
+#[test]
 fn stroke_subpath_picks_foreground_from_canvas_and_strokes_only_that_subpath() {
     let mut app = app();
     super::open_subpaths(&mut app, "path.stroke", "Path 1", &[1], true);
