@@ -114,15 +114,28 @@ impl BandRenderer for CpuRenderer {
         sink: &mut dyn FnMut(RenderBand) -> Result<(), IoError>,
     ) -> Result<(), RenderError> {
         ctl.check().map_err(|_| RenderError::Cancelled)?;
-        photocraft_compose::render_bands(doc, rect, band_rows, |buf| {
+        photocraft_compose::try_render_bands(doc, rect, band_rows, |buf| {
             // Stop at the next band when the sink cancels, instead of composing the whole canvas.
             ctl.check().map_err(|_| IoError::Cancelled)?;
             sink(RenderBand { rect: buf.rect, pixels: buf.into_px() })
         })
-        .map_err(RenderError::sink)
+        .map_err(|err| match err {
+            photocraft_compose::RenderBandsError::Allocation(e) => RenderError::Execution(e.to_string()),
+            photocraft_compose::RenderBandsError::Filter(e) => RenderError::Execution(e),
+            photocraft_compose::RenderBandsError::Sink(e) => RenderError::sink(e),
+        })
     }
 
     fn forget_document(&mut self, doc: DocId) {
         photocraft_compose::forget_haze(doc);
+    }
+}
+
+/// Convert a [`photocraft_compose::RenderBandsError<IoError>`] into [`IoError`].
+pub(crate) fn render_bands_error_to_io(err: photocraft_compose::RenderBandsError<IoError>) -> IoError {
+    match err {
+        photocraft_compose::RenderBandsError::Allocation(e) => IoError::Render(RenderError::Execution(e.to_string())),
+        photocraft_compose::RenderBandsError::Filter(e) => IoError::Render(RenderError::Execution(e)),
+        photocraft_compose::RenderBandsError::Sink(e) => e,
     }
 }

@@ -2787,6 +2787,7 @@ fn read_brush_densities(
         Ok(()) | Err(RenderBandsError::Sink(BrushSampleStop::Done)) => Ok(()),
         Err(RenderBandsError::Sink(BrushSampleStop::Error(error))) => Err(error),
         Err(RenderBandsError::Allocation(error)) => Err(crate::allocation::error("defining a brush from the selection", &error.to_string())),
+        Err(RenderBandsError::Filter(error)) => Err(EngineError::Other(error)),
     }
 }
 

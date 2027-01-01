@@ -1782,7 +1782,7 @@ fn pcraft_full_composite_with(doc: &Document, ctl: &photocraft_raster::Interrupt
     let mut image = photocraft_raster::Rgba8Image { width: canvas.width(), height: canvas.height(), pixels };
     let row = canvas.width() as usize * 4;
     let rows = canvas.height() as f32;
-    photocraft_compose::render_bands(doc, canvas, 0, |band| -> Result<(), IoError> {
+    photocraft_compose::try_render_bands(doc, canvas, 0, |band| -> Result<(), IoError> {
         ctl.check().map_err(|_| IoError::Cancelled)?;
         let start = (band.rect.y0 - canvas.y0) as usize * row;
         let pixels = band.to_rgba8().pixels;
@@ -1791,7 +1791,8 @@ fn pcraft_full_composite_with(doc: &Document, ctl: &photocraft_raster::Interrupt
         }
         ctl.progress((band.rect.y1 - canvas.y0) as f32 / rows);
         Ok(())
-    })?;
+    })
+    .map_err(crate::renderer::render_bands_error_to_io)?;
     Ok(Some(image))
 }
 

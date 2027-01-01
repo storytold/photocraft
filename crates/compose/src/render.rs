@@ -687,6 +687,51 @@ pub fn cmyk_space(doc: &Document) -> Option<std::sync::Arc<photocraft_color::con
 /// Pixels per band of [`render_bands`] (a 14000 px wide band is ~600 rows, ~130 MB of f32).
 pub const BAND_PIXELS: u64 = 8 << 20;
 
+/// Errors reported by [`try_render`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum RenderError {
+    /// The compositor could not reserve or size one of its RGBA buffers.
+    Allocation(photocraft_raster::AllocationError),
+    /// A filter layer's filter failed instead of producing pixels.
+    Filter(String),
+}
+
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Allocation(error) => std::fmt::Display::fmt(error, f),
+            Self::Filter(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for RenderError {}
+
+pub(crate) struct FallibleRenderAlloc;
+impl BufferAlloc for FallibleRenderAlloc {
+    type Error = RenderError;
+    fn filter_failed(&self, message: String) -> Result<(), Self::Error> {
+        Err(RenderError::Filter(message))
+    }
+    fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error> {
+        FallibleBufferAlloc.filled(rect, color).map_err(RenderError::Allocation)
+    }
+    fn clone(&self, buffer: &Buffer) -> Result<Buffer, Self::Error> {
+        FallibleBufferAlloc.clone(buffer).map_err(RenderError::Allocation)
+    }
+    fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Self::Error> {
+        FallibleBufferAlloc.scalar_filled(rect, value).map_err(RenderError::Allocation)
+    }
+}
+
+/// Fallible [`render`] that reports compositor-owned RGBA buffer allocation errors and filter
+/// layer failures.
+pub fn try_render(doc: &Document, rect: Rect) -> Result<Buffer, RenderError> {
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx::for_doc(doc, &patterns);
+    render_tiled_with_alloc(doc, rect, RENDER_TILE, &cx, None, &FallibleRenderAlloc)
+}
+
 /// Errors reported by [`try_render_bands`]. Allocation errors cover RGBA `Buffer` storage used by
 /// compositing and effect-shape construction; non-Buffer temporaries such as masks and effect-map
 /// arrays remain infallible.
@@ -695,6 +740,9 @@ pub enum RenderBandsError<E> {
     /// The compositor could not reserve or size one of its RGBA buffers. Earlier complete bands
     /// may already have been delivered to the sink.
     Allocation(photocraft_raster::AllocationError),
+    /// A filter layer's filter failed instead of producing pixels. Earlier complete bands may
+    /// already have been delivered to the sink.
+    Filter(String),
     /// The caller's sink rejected a completed band.
     Sink(E),
 }
@@ -716,11 +764,13 @@ pub fn render_bands<E>(doc: &Document, rect: Rect, band_rows: i32, mut sink: imp
     }
 }
 
-/// Fallible `render_bands` variant that reports compositor-owned RGBA buffer allocation failures.
+/// Fallible `render_bands` variant that reports compositor-owned RGBA buffer allocation failures
+/// and filter layer failures.
 pub fn try_render_bands<E>(doc: &Document, rect: Rect, band_rows: i32, mut sink: impl FnMut(Buffer) -> Result<(), E>) -> Result<(), RenderBandsError<E>> {
-    match render_bands_with_alloc(doc, rect, band_rows, None, &FallibleBufferAlloc, &mut sink) {
+    match render_bands_with_alloc(doc, rect, band_rows, None, &FallibleRenderAlloc, &mut sink) {
         Ok(()) => Ok(()),
-        Err(RenderBandsCoreError::Allocation(error)) => Err(RenderBandsError::Allocation(error)),
+        Err(RenderBandsCoreError::Allocation(RenderError::Allocation(error))) => Err(RenderBandsError::Allocation(error)),
+        Err(RenderBandsCoreError::Allocation(RenderError::Filter(error))) => Err(RenderBandsError::Filter(error)),
         Err(RenderBandsCoreError::Sink(error)) => Err(RenderBandsError::Sink(error)),
     }
 }
