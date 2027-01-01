@@ -125,6 +125,17 @@ pub fn profile(font: &skrifa::FontRef<'_>, coords: &[NormalizedCoord], gid: u32)
     Some(Profile { left, right, advance })
 }
 
+/// The bounds of the ink of glyph `gid` (font units, y up: left, bottom, right, top), each point moved right by `slant`
+/// times its height; `None` for a glyph without ink.
+pub(crate) fn ink_bounds(font: &skrifa::FontRef<'_>, coords: &[NormalizedCoord], gid: u32, slant: f32) -> Option<[f32; 4]> {
+    let mut pen = Flatten::default();
+    font.outline_glyphs().get(GlyphId::new(gid))?.draw(DrawSettings::unhinted(Size::unscaled(), LocationRef::new(coords)), &mut pen).ok()?;
+    pen.segs
+        .iter()
+        .flat_map(|&[x0, y0, x1, y1]| [(x0 + slant * y0, y0), (x1 + slant * y1, y1)])
+        .fold(None, |b: Option<[f32; 4]>, (x, y)| Some(b.map_or([x, y, x, y], |b| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)])))
+}
+
 /// Band of heights used for pair gaps (em above the baseline).
 const BAND: (f32, f32) = (-0.1, 1.0);
 /// How far (em) beyond the closest approach a gap still counts as white space.
@@ -287,36 +298,5 @@ mod tests {
             eprintln!("all: rms {rms:.1}/1000 em");
             assert!(rms < 12.5, "rms {rms}");
         }
-    }
-
-    /// Writes glyph profiles of macOS system fonts as JSON for fitting [`PARAMS`]
-    /// (`OPTICAL_DUMP=<file> cargo test -p photocraft-text optical_dump -- --ignored`).
-    #[test]
-    #[ignore]
-    fn optical_dump() {
-        let Some(out) = std::env::var_os("OPTICAL_DUMP") else { return };
-        let chars = "HOnovAVTyLWaYPFxrilIcdbpkwf1475eKsgzt";
-        let mut json = String::from("{");
-        for (name, path) in [
-            ("ArialMT", "/System/Library/Fonts/Supplemental/Arial.ttf"),
-            ("Georgia", "/System/Library/Fonts/Supplemental/Georgia.ttf"),
-            ("TimesNewRomanPSMT", "/System/Library/Fonts/Supplemental/Times New Roman.ttf"),
-            ("Verdana", "/System/Library/Fonts/Supplemental/Verdana.ttf"),
-        ] {
-            let data = std::fs::read(path).unwrap();
-            let font = skrifa::FontRef::from_index(&data, 0).unwrap();
-            json.push_str(&format!("\"{name}\":{{"));
-            for c in chars.chars() {
-                let g = font.charmap().map(c).unwrap().to_u32();
-                let p = profile(&font, &[], g).unwrap();
-                let f = |v: &[Option<f32>]| v.iter().map(|x| x.map_or("null".to_string(), |x| format!("{x:.5}"))).collect::<Vec<_>>().join(",");
-                json.push_str(&format!("\"{c}\":{{\"adv\":{},\"l\":[{}],\"r\":[{}]}},", p.advance, f(&p.left), f(&p.right)));
-            }
-            json.pop();
-            json.push_str("},");
-        }
-        json.pop();
-        json.push('}');
-        std::fs::write(out, json).unwrap();
     }
 }

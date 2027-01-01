@@ -3,6 +3,12 @@ use craft::behavior::{EditEvent, GestureId, Mixed};
 
 use super::*;
 
+#[path = "slice_line_pattern_tests.rs"]
+mod slice_line_pattern_tests;
+
+#[path = "options_empty_name_tests.rs"]
+mod options_empty_name_tests;
+
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
@@ -22,6 +28,28 @@ fn slice_options_ok_promotes_an_auto_slice_and_sets_its_fields() {
     let doc = app.session.active().unwrap().doc.clone();
     assert!(doc.slices.list.iter().any(|s| s.name == "footer"), "{:?}", doc.slices.list);
     assert_eq!(app.ui.slices.options, None);
+}
+
+/// #29415: Matte is stored, and the dialog shows it when it opens again, until another background replaces it.
+#[test]
+fn slice_options_keep_matte() {
+    let mut app = app();
+    app.run("slice.new", json!({"rect": [0, 0, 60, 60]})).unwrap();
+    app.ui.slices.selected = Some(1);
+    let ctx = app.ctx().clone();
+    for (chosen, stored) in
+        [(json!("matte"), json!("matte")), (json!("#ffffff"), json!("#ffffff")), (json!("matte"), json!("matte")), (Value::Null, Value::Null)]
+    {
+        let id = open_options(&mut app).unwrap();
+        app.framework.dialogs.set_json_field(&ctx, id, "background", chosen.clone()).unwrap();
+        crate::dialogs::testing::confirm(&mut app, id).unwrap();
+        let list = app.run("slice.list", json!({})).unwrap();
+        assert_eq!(list["slices"][0]["background"], stored);
+        let again = open_options(&mut app).unwrap();
+        let shown = app.framework.dialogs.get_by_id::<SliceOptionsDialog>(again).unwrap().options().background;
+        assert_eq!(shown == SliceBackground::Matte, chosen == json!("matte"), "opened again after {chosen}");
+        crate::dialogs::testing::cancel(&mut app, again).unwrap();
+    }
 }
 
 /// #7770: the slice under a later one is drawn as pieces; a Move commit on one piece moves the whole

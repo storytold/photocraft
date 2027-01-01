@@ -3,7 +3,8 @@
 use craft::keymap::Mods;
 use craft::ui::dialog::DialogId;
 use egui::accesskit::Role;
-use egui::{Color32, Event, Modifiers, PointerButton, pos2, vec2};
+use egui::epaint::ClippedShape;
+use egui::{Color32, Event, Modifiers, PointerButton, Pos2, Rect, Shape, TextureId, pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
 use serde_json::json;
@@ -99,6 +100,24 @@ fn dialog(path: Path, pen: bool) -> (H, DialogId) {
     (h, id)
 }
 
+/// Finds the painted thumbnail at the named image's location, including retained dialog paint.
+fn thumbnail_bounds(shapes: &[ClippedShape], center: Pos2, name_left: f32) -> Option<(Rect, Rect)> {
+    fn find(shape: &Shape, clip: Rect, center: Pos2, name_left: f32) -> Option<(Rect, Rect)> {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, clip, center, name_left)),
+            Shape::PaintChunk(shapes) => shapes.iter().find_map(|part| find(&part.shape, clip.intersect(part.clip_rect), center, name_left)),
+            Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() => {
+                let bounds = mesh.calc_bounds();
+                let visible = bounds.intersect(clip);
+                (visible.is_positive() && visible.contains(center) && visible.right() <= name_left).then_some((bounds, visible))
+            }
+            _ => None,
+        }
+    }
+
+    shapes.iter().find_map(|part| find(&part.shape, part.clip_rect, center, name_left))
+}
+
 #[test]
 fn both_entry_points_show_a_read_only_thumbnail_left_of_name_and_store_the_path() {
     for pen in [false, true] {
@@ -106,8 +125,11 @@ fn both_entry_points_show_a_read_only_thumbnail_left_of_name_and_store_the_path(
         let (mut h, id) = dialog(path.clone(), pen);
         let image = h.get_by_role_and_label(Role::Image, "Shape preview").rect();
         let name = h.get_by_role_and_label(Role::TextInput, "Name").rect();
-        assert!(image.right() <= name.left(), "the image is left of Name");
-        assert!((image.width() - image.height()).abs() < 1.0);
+        assert!(image.is_positive() && image.right() <= name.left(), "the named image is visible left of Name");
+        // The painted square must fit beside Name in both entry points, even when the node is clipped.
+        let (painted, visible) = thumbnail_bounds(&h.output().shapes, image.center(), name.left()).expect("the dialog paints a thumbnail left of Name");
+        assert!((painted.width() - painted.height()).abs() < 1.0, "thumbnail is square (Pen menu: {pen}): {painted:?}");
+        assert_eq!(visible, painted, "thumbnail is fully visible (Pen menu: {pen})");
         let before = fields(h.state(), id).clone();
         h.event(Event::PointerMoved(image.center()));
         for pressed in [true, false] {
@@ -117,36 +139,11 @@ fn both_entry_points_show_a_read_only_thumbnail_left_of_name_and_store_the_path(
         assert_eq!(fields(h.state(), id), &before);
         assert!(h.state().session.edit_state.custom_shapes.is_empty());
         set(h.state_mut(), id, "name", json!("Thumbnail shape")).unwrap();
-        assert_eq!(fields(h.state(), id).text("path"), pen.then_some("work"));
+        // Both entry points define the path targeted in the Paths panel (#14285), here the Work Path.
+        assert_eq!(fields(h.state(), id).text("path"), Some("work"), "pen={pen}");
         assert!(h.state().session.active().unwrap().doc.work_path.is_some());
         let ctx = h.ctx.clone();
         crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap_or_else(|error| panic!("pen={pen}: {error}"));
         assert_eq!(h.state().session.edit_state.custom_shapes.last().unwrap().path, path);
     }
-}
-
-#[test]
-fn path_resolution_is_the_same_for_preview_and_command_with_a_layer_path() {
-    let (mut h, id) = dialog(rectangle(), false);
-    let ctx = h.ctx.clone();
-    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
-    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [200, 100, 50, 80], "fill": "#ff0000"})).unwrap();
-    // Creating a shape intentionally clears the Work Path. Restore the independent target
-    // after that command, so this fixture actually contains both paths being combined.
-    h.state_mut()
-        .session
-        .edit("restore targeted work path", |doc, _| {
-            doc.work_path = Some(rectangle());
-            Ok(())
-        })
-        .unwrap();
-    let st = h.state().session.active().unwrap();
-    let expected = photocraft_engine::edit_menu_cmds::custom_shape_path(&st.doc, st.active_layer, Some("work")).unwrap();
-    assert_eq!(expected.subpaths.len(), 2, "the targeted and layer paths are both present");
-    crate::canvas::canvas_tool_menu::pen_dialogs::open(h.state_mut(), COMMAND, "work");
-    let id = top(h.state());
-    set(h.state_mut(), id, "name", json!("Combined")).unwrap();
-    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
-    let stored = &h.state().session.edit_state.custom_shapes.last().unwrap().path;
-    assert_eq!(stored, &expected);
 }

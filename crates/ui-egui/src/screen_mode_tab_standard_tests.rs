@@ -2,7 +2,7 @@
 //! and the real Tab key. Tab hides the options bar, the tool strip, the panel dock and the contextual task bar;
 //! the menu bar, the document tabs, the status bar, the rulers and the scroll bars stay. Every check is relative:
 //! what stays in the accessibility tree, and the view (zoom and centre) unchanged before and after; no literal
-//! rects. Full Screen Mode With Menu Bar keeps today's behaviour, Esc leaves the mode, and no Tab journals a
+//! rects. Full Screen Mode With Menu Bar keeps today's behaviour, Esc leaves only Full Screen Mode, and no Tab journals a
 //! history step.
 
 use egui::accesskit::Role;
@@ -26,7 +26,12 @@ fn app_window() -> AppHarness {
     let theme = AppTheme::pro();
     let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+        crate::canvas::testing::not_a_mac(&cc.egui_ctx);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default());
+        // Notice behavior is covered by full_screen_notice_tests; these tests exercise chrome shortcuts.
+        app.session.edit_prefs(|p| {
+            p.dialogs.insert(crate::dialogs::full_screen_notice::PREF.into(), json!({"skip": true}));
+        });
         app.save_theme(&theme).unwrap();
         app
     });
@@ -138,10 +143,16 @@ fn tab_in_standard_hides_only_the_editor_chrome_and_keeps_the_window_chrome() {
     assert_eq!(h.state().ui.extras.rulers, ruler_on, "View > Show > Rulers is untouched: the rulers stay");
     assert_eq!(inspect(&mut h)["views"], views, "the canvas keeps its zoom and view centre while its area grows");
     assert_eq!(widget_rect(&h, "File"), file, "the menu bar keeps its rect");
-    assert_eq!(widget_rect(&h, "Zoom"), zoom, "the status bar keeps its rect");
+    let widened_status = slot_rect(&h, "Status");
+    let moved_zoom = widget_rect(&h, "Zoom");
+    assert_eq!(moved_zoom.size(), zoom.size(), "the status control keeps its size");
+    assert_eq!(moved_zoom.top(), zoom.top(), "the status control stays on the same bottom line");
+    assert!((moved_zoom.left() - widened_status.left() - (zoom.left() - status.left())).abs() < 0.6, "Zoom keeps its inset in the status pane");
     let grown = canvas_rect(&mut h);
     let (c, g) = (canvas.as_array().unwrap(), grown.as_array().unwrap());
     let side = |v: &[Value], i: usize| v[i].as_f64().expect("a canvas edge in points");
+    assert!((f64::from(widened_status.left() - status.left()) - (side(g, 0) - side(c, 0))).abs() < 0.6, "Status starts where the widened canvas starts");
+    assert!((f64::from(widened_status.right() - status.right()) - (side(g, 2) - side(c, 2))).abs() < 0.6, "Status ends where the widened canvas ends");
     // The canvas edges follow the freed bars' own rects (all measured from this layout, never a literal):
     // the pad from an edge to its bar stays the same, so the canvas grew by exactly the bar's rect.
     let pad_top = side(c, 1) - f64::from(options.max.y);
@@ -156,6 +167,7 @@ fn tab_in_standard_hides_only_the_editor_chrome_and_keeps_the_window_chrome() {
     assert_eq!(hidden_by_tab(&h), (true, true, true), "Tab again restores the same layout");
     assert_eq!(inspect(&mut h)["views"], views, "and the same view");
     assert_eq!(canvas_rect(&mut h), canvas, "down to the very canvas rect the layout had before Tab");
+    assert_eq!(widget_rect(&h, "Zoom"), zoom, "the restored status control returns to its original position");
 }
 
 #[test]
@@ -179,14 +191,14 @@ fn tab_in_full_screen_with_menu_bar_keeps_todays_behaviour() {
     invoke(&mut h, "view.screenMode.fullScreenWithMenuBar");
     h.run_steps(3);
     let kept = kept_visible(&h);
-    assert!(kept.0 && kept.2, "the mode keeps the menu bar and the status bar");
-    assert_eq!(kept.1, 0, "and hides the document tabs, as the mode does");
+    assert!(kept.0, "the mode keeps the menu bar");
+    assert_eq!((kept.1, kept.2), (0, false), "and hides the document tabs and the status bar (#31565)");
     assert_eq!(hidden_by_tab(&h), (true, true, true), "the bars and the dock show in the mode");
     open_crop_frame(&mut h);
     assert_eq!(inspect(&mut h)["taskBar"]["visible"], json!(true), "the task bar shows while the crop frame is open");
 
     press_tab(&mut h);
-    assert_eq!(kept_visible(&h), (false, 0, false), "Tab there hides everything, the menu bar and the status bar included, as today");
+    assert_eq!(kept_visible(&h), (false, 0, false), "Tab there hides everything, the menu bar included, as today");
     assert_eq!(hidden_by_tab(&h), (false, false, false), "and the editor's parts too");
     assert_eq!(inspect(&mut h)["taskBar"]["visible"], json!(true), "the task bar keeps today's behaviour: Tab in this mode leaves it alone");
 
@@ -200,15 +212,15 @@ fn tab_in_full_screen_with_menu_bar_keeps_todays_behaviour() {
 }
 
 #[test]
-fn esc_leaves_either_full_screen_mode_back_to_standard() {
+fn esc_leaves_only_full_screen_mode_back_to_standard() {
     let mut h = app_window();
-    for mode in ["fullScreenWithMenuBar", "fullScreen"] {
+    for (mode, after) in [("fullScreenWithMenuBar", "fullScreenWithMenuBar"), ("fullScreen", "standard")] {
         invoke(&mut h, &format!("view.screenMode.{mode}"));
         h.run_steps(3);
         assert_eq!(inspect(&mut h)["view"]["screen_mode"], json!(mode), "{mode}: the command set the mode");
         h.key_press(egui::Key::Escape);
         h.run_steps(4);
-        assert_eq!(inspect(&mut h)["view"]["screen_mode"], json!("standard"), "{mode}: Esc leaves it");
+        assert_eq!(inspect(&mut h)["view"]["screen_mode"], json!(after), "{mode}: the mode after Esc");
     }
     // In standard mode the Tab hide and Esc interact as today: Esc leaves the screen mode alone.
     press_tab(&mut h);

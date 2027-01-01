@@ -113,20 +113,14 @@ pub fn mac_palette() -> Vec<Rgb8> {
     v
 }
 
-/// Windows default palette: the 20 static system colours plus the web cube and a gray ramp. The
-/// table starts with black and the static colours and ends with white (#14344).
+/// The System (Windows) palette (#29056): eight of the 16 basic colours and two pastels, a cube of 6 reds, 9 greens and
+/// 4 blues that starts in its middle and goes on after a few light colours, then the other fixed colours up to white.
+/// Mid grey stands in it twice, and the corners of the cube only among the fixed colours.
 pub fn windows_palette() -> Vec<Rgb8> {
-    let mut v: Vec<Rgb8> = vec![
-        [0, 0, 0],
-        [128, 0, 0],
-        [0, 128, 0],
-        [128, 128, 0],
-        [0, 0, 128],
-        [128, 0, 128],
-        [0, 128, 128],
-        [192, 192, 192],
-        [192, 220, 192],
-        [166, 202, 240],
+    const START: [Rgb8; 10] =
+        [[0, 0, 0], [128, 0, 0], [0, 128, 0], [128, 128, 0], [0, 0, 128], [128, 0, 128], [0, 128, 128], [128, 128, 128], [192, 220, 192], [166, 202, 240]];
+    const LIGHT: [Rgb8; 6] = [[204, 204, 255], [255, 204, 255], [51, 255, 255], [102, 255, 255], [153, 255, 255], [204, 255, 255]];
+    const END: [Rgb8; 10] = [
         [255, 251, 240],
         [160, 160, 164],
         [128, 128, 128],
@@ -136,28 +130,25 @@ pub fn windows_palette() -> Vec<Rgb8> {
         [0, 0, 255],
         [255, 0, 255],
         [0, 255, 255],
+        [255, 255, 255],
     ];
-    const WHITE: Rgb8 = [255, 255, 255];
-    for c in web_palette() {
-        if c != WHITE && !v.contains(&c) {
-            v.push(c);
-        }
-    }
-    let mut g = 8u8;
-    while v.len() < 255 {
-        if !v.contains(&[g, g, g]) {
-            v.push([g, g, g]);
-        }
-        g = g.wrapping_add(12);
-    }
-    v.push(WHITE);
-    v
+    const REDS: [u8; 7] = [0, 42, 85, 127, 170, 212, 255];
+    const GREENS: [u8; 9] = [0, 31, 63, 95, 127, 159, 191, 223, 255];
+    const BLUES: [u8; 4] = [0, 85, 170, 255];
+    let cube: Vec<Rgb8> = REDS.iter().flat_map(|&r| GREENS.iter().flat_map(move |&g| BLUES.iter().map(move |&b| [r, g, b]))).collect();
+    // From 2a3faa to the end, and from 007f00 up to where it started.
+    let part = |cells: std::ops::Range<usize>| cube.iter().copied().skip(cells.start).take(cells.len()).filter(|c| c.iter().any(|v| !matches!(v, 0 | 255)));
+    START.into_iter().chain(part(46..252)).chain(LIGHT).chain(part(16..46)).chain(END).collect()
 }
 
-/// Up to `n` colours on an equal-step RGB grid.
+/// Up to `n` colours on an equal-step RGB grid; below 8, where no grid fits, black and white.
+/// A level that falls halfway between two values takes the lower one (the middle is 7f).
 pub fn uniform_palette(n: usize) -> Vec<Rgb8> {
-    let k = ((n as f32).cbrt().floor() as usize).max(2);
-    let lv = |i: usize| ((i as f32 / (k - 1) as f32) * 255.0).round() as u8;
+    if n < 8 {
+        return vec![[0, 0, 0], [255, 255, 255]];
+    }
+    let k = (n as f32).cbrt().floor() as usize;
+    let lv = |i: usize| ((i * 510 + k - 2) / (2 * (k - 1))) as u8;
     let mut v = Vec::with_capacity(k * k * k);
     for r in 0..k {
         for g in 0..k {
@@ -175,6 +166,27 @@ fn forced_colors(f: Forced) -> Vec<Rgb8> {
         Forced::BlackWhite => vec![[0, 0, 0], [255, 255, 255]],
         Forced::Primaries => vec![[0, 0, 0], [255, 255, 255], [255, 0, 0], [0, 255, 0], [0, 0, 255], [0, 255, 255], [255, 0, 255], [255, 255, 0]],
         Forced::Web => web_palette(),
+    }
+}
+
+/// Lists the forced Primaries or Web entries at the head of a computed palette from white down to black, red changing
+/// slowest and blue fastest, and renumbers `indices` to match. Call it after [`quantize`]: a pixel halfway between two
+/// entries takes the one listed first, so sorting before the match would change pixels. Other palettes keep their order.
+pub fn order_forced(pal: &mut [Rgb8], indices: &mut [u8], kind: PaletteKind, forced: Forced) {
+    let computed = matches!(kind, PaletteKind::Exact | PaletteKind::Perceptual | PaletteKind::Selective | PaletteKind::Adaptive);
+    if !computed || !matches!(forced, Forced::Primaries | Forced::Web) {
+        return;
+    }
+    let Some(head) = pal.get_mut(..forced_colors(forced).len()) else {
+        return;
+    };
+    let before = head.to_vec();
+    head.sort_unstable_by_key(|&color| std::cmp::Reverse(color));
+    let moved: Vec<u8> = before.iter().filter_map(|c| head.iter().position(|h| h == c)).map(|i| i as u8).collect();
+    for index in indices {
+        if let Some(&new) = moved.get(usize::from(*index)) {
+            *index = new;
+        }
     }
 }
 
@@ -392,7 +404,8 @@ fn lab_points(hist: &[(Rgb8, u32)]) -> Vec<([f32; 3], u32)> {
 }
 
 /// Builds the palette for `px`. `colors` is the requested count (2..=256) for the computed
-/// kinds; forced colours are included first and count toward it.
+/// kinds; forced colours are included first and count toward it. A Uniform cube takes none that it lacks, unless `colors`
+/// is below 8, too few for a cube, or `px` has clear pixels.
 pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: Forced) -> Result<Vec<Rgb8>, String> {
     let colors = colors.clamp(2, 256);
     let mut pal = forced_colors(forced);
@@ -419,6 +432,16 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
         PaletteKind::SystemMac => mac_palette(),
         PaletteKind::SystemWindows => windows_palette(),
         PaletteKind::Web => web_palette(),
+        // Too few colours for a cube. An image with clear pixels keeps the start of the cube of eight.
+        PaletteKind::Uniform if colors < 8 && px.iter().all(|p| p[3] >= 0.5) => uniform_palette(colors),
+        // The cube holds its own black and white: a forced colour adds nothing (#27172). Those the cube has only come
+        // first, so a pixel halfway between two entries takes the same one as before.
+        PaletteKind::Uniform if colors >= 8 && !px.iter().any(|p| p[3] < 0.5) => {
+            let cube = uniform_palette(colors);
+            pal.retain(|c| cube.contains(c));
+            cube
+        }
+        // Not measured, so the forced colours stay first and count: clear pixels.
         PaletteKind::Uniform => uniform_palette(room.max(8)),
         PaletteKind::Adaptive => {
             if hist.len() <= room {
@@ -451,11 +474,13 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
             }
         }
     };
+    // System (Windows) holds mid grey twice; no other palette repeats a colour.
+    let repeats = |c: Rgb8| kind == PaletteKind::SystemWindows && c == [128; 3];
     for c in computed {
         if pal.len() >= 256 {
             break;
         }
-        if !pal.contains(&c) {
+        if repeats(c) || !pal.contains(&c) {
             pal.push(c);
         }
     }
@@ -485,14 +510,48 @@ fn hash01(x: usize, y: usize, seed: u32) -> f32 {
     (h & 0xffff) as f32 / 65535.0
 }
 
-/// Maps every opaque pixel to its palette entry (in place) with the chosen dither; returns the
-/// index per pixel. Pixels with alpha < ½ become index `transparent` (and alpha 0) when given;
-/// otherwise alpha is kept. `amount` (0..=1) scales diffusion / pattern / noise strength.
-pub fn quantize(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], dither: Dither, amount: f32, transparent: Option<usize>) -> Vec<u8> {
-    let lookup = Nearest::new(pal.iter().map(|c| c.map(f32::from)));
-    quantize_with(px, w, pal, dither, amount, transparent, |c| lookup.find(c.map(|v| v * 255.0)))
+/// Channel step for the measured Pattern/Noise cubes (`Web` -> 1/5, `Uniform` with 8 colours -> 1).
+/// Other palettes and other Uniform sizes return `None` and keep the cube-root shift at full strength.
+pub fn measured_dither_step(kind: PaletteKind, colors: usize, pal_len: usize) -> Option<f32> {
+    match kind {
+        PaletteKind::Web if pal_len == 216 => Some(1.0f32 / 5.0),
+        PaletteKind::Uniform if colors == 8 && pal_len == 8 => Some(1.0f32),
+        _ => None,
+    }
 }
 
+/// Maps every opaque pixel to its palette entry (in place) with the chosen dither; returns the
+/// index per pixel. Pixels with alpha < ½ become index `transparent` (and alpha 0) when given;
+/// otherwise alpha is kept. `amount` (0..=1) scales diffusion strength (Pattern and Noise always
+/// dither at full strength).
+pub fn quantize(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], dither: Dither, amount: f32, transparent: Option<usize>) -> Vec<u8> {
+    quantize_with_step(px, w, pal, dither, amount, transparent, None)
+}
+
+struct QuantizeOpts {
+    dither: Dither,
+    amount: f32,
+    transparent: Option<usize>,
+    cube_step: Option<f32>,
+}
+
+/// Like [`quantize`], with an explicit `cube_step` (e.g. from [`measured_dither_step`]) for
+/// measured uniform cubes whose Pattern and Noise dithers span one full channel step.
+pub fn quantize_with_step(
+    px: &mut [[f32; 4]],
+    w: usize,
+    pal: &[Rgb8],
+    dither: Dither,
+    amount: f32,
+    transparent: Option<usize>,
+    cube_step: Option<f32>,
+) -> Vec<u8> {
+    let lookup = Nearest::new(pal.iter().map(|c| c.map(f32::from)));
+    let opts = QuantizeOpts { dither, amount, transparent, cube_step };
+    quantize_with_cube(px, w, pal, opts, |c| lookup.find(c.map(|v| v * 255.0)))
+}
+
+#[cfg(test)]
 fn quantize_with(
     px: &mut [[f32; 4]],
     w: usize,
@@ -502,10 +561,36 @@ fn quantize_with(
     transparent: Option<usize>,
     nearest: impl Fn([f32; 3]) -> usize + Sync,
 ) -> Vec<u8> {
+    let opts = QuantizeOpts { dither, amount, transparent, cube_step: None };
+    quantize_with_cube(px, w, pal, opts, nearest)
+}
+
+fn quantize_with_cube(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], opts: QuantizeOpts, nearest: impl Fn([f32; 3]) -> usize + Sync) -> Vec<u8> {
+    let QuantizeOpts { dither, amount, transparent, cube_step } = opts;
     let h = px.len().checked_div(w).unwrap_or(0);
     let mut idx = vec![0u8; px.len()];
-    // Typical palette spacing sets the ordered/noise dither amplitude.
-    let spread = (1.0 / (pal.len() as f32).cbrt().max(1.0)).min(0.5) * amount.clamp(0.0, 1.0);
+    // Measured cubes (Web: step 1/5; Uniform 8: step 1) dither across one full channel step.
+    // Unmeasured palettes keep the cube-root spacing at full strength (Amount has no effect on
+    // Pattern and Noise).
+    let spread = cube_step.unwrap_or_else(|| (1.0 / (pal.len() as f32).cbrt().max(1.0)).min(0.5));
+    let pattern_shift = |x: usize, y: usize| {
+        if cube_step.is_some() {
+            // Entry = 255 - 4 * M where M = (bayer8 + 0.5) * 64 - 0.5; shifting by (4 * M - 127) / 255 * step
+            // crosses the midpoint between adjacent cube levels iff (v - lower) / step >= entry.
+            (bayer8(x, y) * 256.0 - 1.0) / 255.0 * spread
+        } else {
+            bayer8(x, y) * spread
+        }
+    };
+    let noise_shift = |x: usize, y: usize| {
+        let n = hash01(x, y, 7) - 0.5;
+        if cube_step.is_some() {
+            // Strictly inside (-0.5, 0.5) so exact cube levels stay put and other values stay in their bracketing pair.
+            n * (511.0 / 512.0) * spread
+        } else {
+            n * spread
+        }
+    };
     // None / Pattern / Noise dither have no cross-pixel dependency: map every pixel in parallel.
     // (Diffusion propagates error between pixels, so it stays serial below.)
     if dither != Dither::Diffusion {
@@ -524,8 +609,14 @@ fn quantize_with(
                 }
                 let mut c = [pv[0], pv[1], pv[2]];
                 match dither {
-                    Dither::Pattern => c = c.map(|v| v + bayer8(x, y) * spread),
-                    Dither::Noise => c = c.map(|v| v + (hash01(x, y, 7) - 0.5) * spread),
+                    Dither::Pattern => {
+                        let t = pattern_shift(x, y);
+                        c = c.map(|v| v + t);
+                    }
+                    Dither::Noise => {
+                        let t = noise_shift(x, y);
+                        c = c.map(|v| v + t);
+                    }
                     _ => {}
                 }
                 let c = c.map(|v| v.clamp(0.0, 1.0));
@@ -567,11 +658,11 @@ fn quantize_with(
                     }
                 }
                 Dither::Pattern => {
-                    let t = bayer8(x, y) * spread;
+                    let t = pattern_shift(x, y);
                     c = c.map(|v| v + t);
                 }
                 Dither::Noise => {
-                    let t = (hash01(x, y, 7) - 0.5) * spread;
+                    let t = noise_shift(x, y);
                     c = c.map(|v| v + t);
                 }
             }
@@ -602,6 +693,11 @@ pub enum BitmapMethod {
     Threshold,
     Pattern,
     Diffusion,
+    /// Error diffusion over tones roughened by seeded noise, so flat areas come out grainy
+    /// instead of in regular worms and checkerboards. Black and white are not roughened.
+    GrainDiffusion,
+    /// The same grain with a caller-provided seed for the entire conversion.
+    SeededGrainDiffusion(u32),
     /// Halftone screen: lines per pixel-cell size, angle in degrees, dot shape.
     Halftone {
         cell: f32,
@@ -669,6 +765,8 @@ enum StripKind<'a> {
     /// Floyd–Steinberg: the error each pixel of the last converted row passes down.
     Diffusion {
         errs: Vec<f32>,
+        /// A grain seed shared across strips, or plain Floyd–Steinberg.
+        grain_seed: Option<u32>,
     },
     /// The spot function's values over a cell, sorted (its CDF ranks coverage by tone).
     Halftone {
@@ -691,7 +789,9 @@ impl<'a> BitmapStrips<'a> {
         let kind = match method {
             BitmapMethod::Threshold => StripKind::Threshold,
             BitmapMethod::Pattern => StripKind::Pattern,
-            BitmapMethod::Diffusion => StripKind::Diffusion { errs: Vec::new() },
+            BitmapMethod::Diffusion => StripKind::Diffusion { errs: Vec::new(), grain_seed: None },
+            BitmapMethod::GrainDiffusion => StripKind::Diffusion { errs: Vec::new(), grain_seed: Some(11) },
+            BitmapMethod::SeededGrainDiffusion(seed) => StripKind::Diffusion { errs: Vec::new(), grain_seed: Some(seed) },
             BitmapMethod::Halftone { cell, angle, shape } => {
                 let (sin, cos) = angle.to_radians().sin_cos();
                 // Rank the spot function over the cell so coverage is proportional to the tone.
@@ -733,7 +833,18 @@ impl<'a> BitmapStrips<'a> {
                     *v = if *v > bayer8(x, y0 + r) + 0.5 { 1.0 } else { 0.0 };
                 }
             }),
-            StripKind::Diffusion { errs } => {
+            StripKind::Diffusion { errs, grain_seed } => {
+                if let Some(seed) = *grain_seed {
+                    // Seeded by image position, so strips join without a seam.
+                    crate::par::chunks_mut(gray, w, par, |r, row| {
+                        for (x, v) in row.iter_mut().enumerate() {
+                            // The margin keeps a white that rounds to just under 1 solid.
+                            if *v > 1e-4 && *v < 1.0 - 1e-4 {
+                                *v += (hash01(x, y0 + r, seed) - 0.5) * DIFFUSION_GRAIN;
+                            }
+                        }
+                    });
+                }
                 // The previous strip's last row passes its error down to this strip's first.
                 let first = w.min(gray.len());
                 pass_down(errs, gray.get_mut(..first).unwrap_or_default());
@@ -757,8 +868,8 @@ impl<'a> BitmapStrips<'a> {
                         let (rx, ry) = (x * c + y * s, -x * s + y * c);
                         let u = (rx / cell).rem_euclid(1.0) * 2.0 - 1.0;
                         let vv = (ry / cell).rem_euclid(1.0) * 2.0 - 1.0;
-                        // Ink (black) covers where the spot function exceeds the gray level.
-                        *v = if cdf(spot(shape, u, vv)) >= *v { 0.0 } else { 1.0 };
+                        // Pure white takes no ink, even where the sampled CDF reaches 1. Keep both comparisons eager.
+                        *v = if (cdf(spot(shape, u, vv)) >= *v) & (*v < 1.0) { 0.0 } else { 1.0 };
                     }
                 });
             }
@@ -775,6 +886,9 @@ impl<'a> BitmapStrips<'a> {
         }
     }
 }
+
+/// How much noise [`BitmapMethod::GrainDiffusion`] and [`BitmapMethod::SeededGrainDiffusion`] add, peak to peak (gray 0..=1).
+const DIFFUSION_GRAIN: f32 = 0.5;
 
 /// One Floyd–Steinberg row, in place: each pixel takes its error from the left (7/16), and
 /// `errs` gets the error it passes down to the next row ([`pass_down`]).
@@ -863,4 +977,20 @@ pub fn to_bitmap_custom(gray: &mut [f32], w: usize, map: &[f32], mw: usize, mh: 
 }
 
 #[cfg(test)]
+#[path = "quantize_diffusion_noise_tests.rs"]
+mod diffusion_noise_tests;
+#[cfg(test)]
+#[path = "quantize_dither_strength_tests.rs"]
+mod dither_strength_tests;
+#[cfg(test)]
+#[path = "quantize_forced_order_tests.rs"]
+mod forced_order_tests;
+#[cfg(test)]
+#[path = "quantize_windows_table_tests.rs"]
+mod quantize_windows_table_tests;
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "quantize_uniform_levels_tests.rs"]
+mod uniform_levels_tests;

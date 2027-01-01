@@ -149,6 +149,22 @@ fn untagged_strip_session() -> photocraft_engine::Session {
 /// #14224: both fast preview paths judge colour in the space the session shows the document in, so
 /// Color Settings' working space belongs in the key the cached picture is kept under - otherwise the
 /// dialog keeps showing the old Out of Gamut mask after the setting moves.
+/// Without a proof state Out of Gamut is judged by the working CMYK: a file replaced under the same setting, here an
+/// unusable one by a profile, changes both masks' key.
+#[test]
+fn preview_cache_refreshes_when_the_working_cmyk_file_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("working.icc");
+    std::fs::write(&file, b"no profile").unwrap();
+    let mut app = app_with_doc();
+    app.session.color_mut().settings.working_cmyk = file.to_string_lossy().into_owned();
+    let p = json!({"select": "outOfGamut"});
+    let unusable = query_key(&app, &p);
+    let profile = photocraft_engine::color_cmds::resolve_profile("coated-fogra39", None, None).unwrap();
+    std::fs::write(&file, profile.to_bytes().as_slice()).unwrap();
+    assert_ne!(query_key(&app, &p), unusable);
+}
+
 #[test]
 fn preview_cache_refreshes_after_a_working_space_change() {
     let mut app = PhotocraftApp::new(untagged_strip_session(), crate::Services::default());
@@ -352,6 +368,7 @@ fn opens_and_previews_in_the_full_app_without_a_gpu() {
     let mut h = Harness::builder().with_size(egui::vec2(1024.0, 600.0)).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         assert!(cc.wgpu_render_state.is_none(), "this test covers the no-GPU path");
+        crate::canvas::testing::not_a_mac(&cc.egui_ctx);
         PhotocraftApp::with_context(cc.egui_ctx.clone(), session_with_doc(), crate::Services::default())
     });
     h.run_steps(6);

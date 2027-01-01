@@ -41,13 +41,14 @@ pub(crate) fn option(app: &mut PhotocraftApp, ui: &mut egui::Ui, target: Option<
 /// The shape tools' checkbox, at the options bar's right end: enabled in Shape mode only, where it
 /// also edits the selected shape layer.
 pub(super) fn shape_tool_option(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let shape_mode = app.ui.tool_options.shape_mode == super::VectorMode::Shape;
+    let shape_mode = super::options::drawing_mode(app) == super::VectorMode::Shape;
     let target = if shape_mode { super::options::selected_shape(&app.session) } else { None };
     option(app, ui, target, true, shape_mode);
 }
 
 /// The Pen's checkbox: enabled in Shape mode only. While a path is being drawn it is the value the
-/// draft captured (the layer it joins, or the tool option it started with).
+/// draft captured (the layer it joins, or the tool option it started with), and a change goes into the
+/// shape layer being drawn at once.
 pub(super) fn pen_option(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let shape_mode = app.ui.tool_options.vector_mode == super::VectorMode::Shape;
     let draft = app.ui.pen.as_ref().and_then(|p| p.owner.as_ref()).filter(|o| shape_mode && o.valid(app)).map(|o| o.options.align_edges);
@@ -55,10 +56,7 @@ pub(super) fn pen_option(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut value = before;
         Checkbox::new(Bind::bound(&mut value)).label(tl!("Align Edges").to_owned()).show(ui);
         if value != before {
-            app.ui.tool_options.align_edges = value;
-            if let Some(owner) = app.ui.pen.as_mut().and_then(|p| p.owner.as_mut()) {
-                owner.options.align_edges = value;
-            }
+            set_draft_align_edges(app, value);
         }
     } else {
         let target = if shape_mode && app.ui.pen.is_none() && super::pen::pen_path_op(&app.ui.tool_options).is_some() {
@@ -67,5 +65,16 @@ pub(super) fn pen_option(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             None
         };
         option(app, ui, target, true, shape_mode);
+    }
+}
+
+/// The Pen's checkbox while a path is being drawn: `value` is the draft's and the tool option's from now on.
+pub(super) fn set_draft_align_edges(app: &mut PhotocraftApp, value: bool) {
+    if !super::pen::set_live_align_edges(app, value) {
+        return;
+    }
+    app.ui.tool_options.align_edges = value;
+    if let Some(owner) = app.ui.pen.as_mut().and_then(|p| p.owner.as_mut()) {
+        owner.options.align_edges = value;
     }
 }

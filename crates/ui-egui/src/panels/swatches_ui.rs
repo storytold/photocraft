@@ -70,12 +70,35 @@ fn words(ctx: &egui::Context) -> (std::sync::Arc<SwatchesWords>, std::sync::Arc<
     (env.words::<SwatchesWords>(), env.words::<PresetWords>())
 }
 
+/// What the Swatches panel shows of the app besides the preferences and the colours: the library, the working CMYK
+/// profile its CMYK swatches show through, and the panel's selection, pending rename and view, which the panel menu
+/// and the dialogs change without running the panel.
+pub(crate) fn panel_key(app: &PhotocraftApp) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let state = &app.ui.swatches;
+    let selection = (&state.selection.items, &state.selection.lead, &state.selection.anchor);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (app.session.presets().revision(), &app.session.color().settings.working_cmyk, selection, &state.rename).hash(&mut hasher);
+    let browser = &state.browser;
+    (browser.view, browser.zoom.to_bits(), &browser.filter).hash(&mut hasher);
+    // The toggled groups are a set: their hashes combine in any order.
+    let toggled = browser.toggled.iter().fold(0_u64, |all, key| {
+        let mut one = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut one);
+        all ^ one.finish()
+    });
+    toggled.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The Swatches panel body.
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let foreground = Srgba::from_array(app.session.tools.foreground);
     let converter = cmyk_converter(app);
     let out = {
-        let mut panel = SwatchesPanel::new(&app.session.presets().swatches, Bind::bound(&mut app.ui.swatches), foreground);
+        // New takes the Layers footer's glyph (#24128).
+        let mut panel = SwatchesPanel::new(&app.session.presets().swatches, Bind::bound(&mut app.ui.swatches), foreground)
+            .new_icon(craft::behavior::IconId::new(crate::icons::FOOTER_NEW));
         if let Some(converter) = &converter {
             panel = panel.cmyk(converter);
         }
@@ -218,8 +241,12 @@ pub fn import_bytes(app: &mut PhotocraftApp, name: &str, bytes: &[u8], replace: 
         }
         None => imported,
     };
-    // The imported swatches are what the user looks for next.
-    let _ = crate::panel_docking::show_panel(app, "swatches", Some(true));
+    // The imported swatches are what the user looks for next. A dropped `.aco` or `.act` leaves the panels as they
+    // are; a dropped `.ase` keeps today's behaviour (not measured against the reference application).
+    let is_ase = std::path::Path::new(name).extension().and_then(OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("ase"));
+    if is_ase || !crate::file_open::in_preset_drop() {
+        let _ = crate::panel_docking::show_panel(app, "swatches", Some(true));
+    }
     Ok(r)
 }
 
@@ -407,7 +434,16 @@ mod tests {
         app.run("file.new", json!({"width": 400, "height": 200})).unwrap();
         let id = app.run("type.create", json!({"text": "Hello world", "size": 40, "x": 20, "y": 100, "color": "#ffffff"})).unwrap()["layer"].as_u64().unwrap();
         app.ui.tool = Tool::Type;
-        app.ui.text_edit = Some(crate::state::TextEdit { layer: id, document: None, caret: 0, anchor: 5, session: "s".into(), created: false, mask: false });
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer: id,
+            document: None,
+            caret: 0,
+            anchor: 5,
+            session: "s".into(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        });
         use_swatch(&mut app, "Red", false);
         let red = [230.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0];
         assert_eq!(app.session.tools.foreground, red);

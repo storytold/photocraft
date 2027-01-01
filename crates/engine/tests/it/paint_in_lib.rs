@@ -42,15 +42,24 @@ fn a_new_adjustment_mask_can_be_painted_immediately() {
     for depth in [8, 16, 32] {
         let mut s = Session::new();
         s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth})).unwrap();
-        s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
-        assert_eq!(px(&mut s, 20, 20), vec![0.0, 0.0, 0.0, 1.0]);
+        // Invert is refused in RGB 32-bit, so there a Black & White layer over red makes the changed result.
+        let kind = if depth == 32 {
+            s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+            "blackWhite"
+        } else {
+            "invert"
+        };
+        let plain = px(&mut s, 20, 20);
+        s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+        let adjusted = px(&mut s, 20, 20);
+        assert_ne!(adjusted, plain, "{depth}-bit: the adjustment changes the pixel");
         s.execute("paint.stroke", json!({"points": [[20, 20]], "size": 10, "hardness": 1.0, "color": "#000000", "target": "mask"})).unwrap();
-        assert_eq!(px(&mut s, 20, 20), vec![1.0, 1.0, 1.0, 1.0]);
-        assert_eq!(px(&mut s, 2, 2), vec![0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(px(&mut s, 20, 20), plain);
+        assert_eq!(px(&mut s, 2, 2), adjusted);
         s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(px(&mut s, 20, 20), vec![0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(px(&mut s, 20, 20), adjusted);
         s.execute("edit.redo", json!({})).unwrap();
-        assert_eq!(px(&mut s, 20, 20), vec![1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(px(&mut s, 20, 20), plain);
     }
 }
 

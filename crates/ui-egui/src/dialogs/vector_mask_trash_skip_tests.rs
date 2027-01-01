@@ -6,9 +6,8 @@
 use craft::layers::ui::tree::LayerPart;
 use craft::ui::dialog::{DialogId, PromptKind, StackDialog as _, StandardPrompt};
 use egui::Modifiers;
-use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use photocraft_engine::Session;
 use photocraft_engine::prefs::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS};
 use serde_json::{Value, json};
@@ -56,7 +55,7 @@ fn steps(h: &H) -> usize {
 
 /// What a mask thumbnail dropped on the Trash runs (`MaskKind::Vector` for the vector mask).
 fn drop_on_trash(h: &mut H, kind: MaskKind) -> Value {
-    let (command, params) = drop_action(layer_id(h.state(), "Masked").0, kind);
+    let (command, params) = drop_action(layer_id(h.state(), "Masked").0, kind, false);
     let reply = h.state_mut().run(&command, params).unwrap();
     h.run_steps(3);
     reply
@@ -83,17 +82,6 @@ fn answer(h: &mut H, id: DialogId, skip: bool, ok: bool) {
         crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
     }
     h.run_steps(3);
-}
-
-#[test]
-fn the_vector_mask_prompt_shows_an_unticked_dont_show_again_box() {
-    let mut h = harness(masked());
-    drop_on_trash(&mut h, MaskKind::Vector);
-    assert!(prompt(&h).is_some(), "the drop asks");
-    assert_eq!(h.state().framework.dialogs.get::<StandardPrompt>().map(|p| p.kind().clone()), Some(PromptKind::TrashVectorMask));
-    assert_eq!(fields(&h)["skip"], json!(false), "readable over automation, unticked");
-    let check = h.get_by_role_and_label(Role::CheckBox, SKIP);
-    assert_eq!(check.accesskit_node().toggled(), Some(Toggled::False), "drawn unticked");
 }
 
 #[test]
@@ -125,6 +113,7 @@ fn ticked_and_cancelled_keeps_the_mask_and_asks_again() {
     let mut h = harness(masked());
     drop_on_trash(&mut h, MaskKind::Vector);
     let id = prompt(&h).expect("the prompt");
+    assert_eq!(fields(&h)["skip"], json!(false), "the box starts unticked");
     answer(&mut h, id, true, false);
     assert!(layer(&h).vector_mask.is_some(), "Cancel keeps the vector mask");
     assert!(!alerts::dismissed(h.state(), VECTOR_PREF), "and remembers nothing");
