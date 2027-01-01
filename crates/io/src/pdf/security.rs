@@ -296,14 +296,13 @@ pub fn protect_with_entropy(bytes: Vec<u8>, security: &PdfSecurity, entropy: &En
     let failed = |e: craft_pdf::cos::CosError| IoError::Unsupported(format!("the PDF could not be encrypted ({e}); nothing was written"));
     let mut doc = craft_pdf::cos::Document::open(Arc::new(bytes)).map_err(failed)?;
     let mut seed = Zeroizing::new([0u8; 32]);
-    let mut owner_seed = [0u8; 16];
+    let mut owner_seed = Zeroizing::new([0u8; 16]);
     let (head, tail) = entropy.split_at(32);
     seed.copy_from_slice(head);
     owner_seed.copy_from_slice(tail);
     // Without a permissions password nobody gets owner rights: the owner password is random and
     // never shown. (Left empty, an RC4 file would take the open password as its owner password.)
     let random_owner = Zeroizing::new(owner_seed.iter().map(|b| format!("{b:02x}")).collect::<String>());
-    owner_seed.fill(0);
     let (owner, permissions, plain_metadata) = match &security.permissions {
         Some((pw, limits)) => (pw.expose(), limits.permission_bits(), limits.plain_metadata),
         None => (random_owner.as_str(), -1, false),
