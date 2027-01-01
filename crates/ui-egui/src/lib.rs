@@ -1766,6 +1766,9 @@ mod lock_layers_initial_state_tests;
 mod warp_text_dialog_tests;
 
 #[cfg(test)]
+mod liquify_empty_layer_tests;
+
+#[cfg(test)]
 mod options_bar_brush_size_tests;
 #[cfg(test)]
 mod options_bar_field_wheel_focus_tests;
