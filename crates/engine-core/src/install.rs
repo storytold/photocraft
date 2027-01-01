@@ -162,6 +162,7 @@ pub fn register(install: &mut Install) {
     // store
     install.slot::<craft_tracked::Tracked<crate::presets::PresetState>>();
     install.slot::<Option<crate::preset_store::PresetStore>>();
+    install.slot::<crate::cmd::adjustment_presets_cmds::AdjustmentLibrary>();
 
     let hooks = &mut install.hooks;
 

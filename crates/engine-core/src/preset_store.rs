@@ -72,6 +72,8 @@ mod patterns;
 pub use patterns::{Loaded as LoadedPattern, MAX_PATTERN_BYTES, PATTERNS_FILE, PREVIEW_SIDE as PATTERN_PREVIEW_SIDE};
 mod type_styles;
 pub use type_styles::{MAX_TYPE_STYLES, MAX_TYPE_STYLES_BYTES, TYPE_STYLES_FILE};
+mod adjustment_presets;
+pub use adjustment_presets::{ADJUSTMENT_PRESETS_FILE, MAX_ADJUSTMENT_PRESETS_BYTES};
 
 /// Group file extension.
 pub const GROUP_EXT: &str = "pcbrushes";
@@ -777,6 +779,12 @@ pub struct PresetStore {
     actions_rev: u64,
     /// `actions.json` exists but failed to load: left on disk untouched, so it is never written.
     actions_skipped: bool,
+    /// The Adjustments panel's library revision last written (or loaded).
+    adjustment_rev: u64,
+    /// `adjustment-presets.json` exists but failed to load: left on disk untouched, so it is never written.
+    adjustment_skipped: bool,
+    /// A change that could not be saved because of that was warned about.
+    adjustment_warned: bool,
     /// The pattern files and index (`patterns.json`).
     patterns: patterns::PatternFiles,
     warnings: Vec<String>,
@@ -812,6 +820,9 @@ pub struct Opened {
     action_ids: Vec<(String, String)>,
     /// Imported and defined patterns (`patterns.json`), in library order; large ones as previews.
     pub patterns: Vec<patterns::Loaded>,
+    /// The Adjustments panel's preset library (`adjustment-presets.json`); `None` when there is none or it could not
+    /// be read.
+    pub adjustment_presets: Option<crate::cmd::adjustment_presets_cmds::AdjustmentLibrary>,
 }
 
 /// Load a store (any thread; the desktop app does this in the background at start).
@@ -896,6 +907,13 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
     let actions_skipped = loaded_actions.is_none();
     let (actions, action_ids) = loaded_actions.unwrap_or_default();
     let (patterns, pattern_files) = patterns::load(backend.as_ref(), &mut warnings);
+    let (adjustment_presets, adjustment_skipped) = match adjustment_presets::load(backend.as_ref()) {
+        Ok(library) => (library, false),
+        Err(warning) => {
+            warnings.push(warning);
+            (None, true)
+        }
+    };
     let mut store = PresetStore {
         backend,
         synced_rev: None,
@@ -907,6 +925,9 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         index: None,
         actions_rev: 0,
         actions_skipped,
+        adjustment_rev: 0,
+        adjustment_skipped,
+        adjustment_warned: false,
         patterns: pattern_files,
         warnings: Vec::new(),
         sync_warned: HashSet::new(),
@@ -971,7 +992,7 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
     let hidden_builtins = index.as_ref().map(|i| i.hidden_builtins.clone()).unwrap_or_default();
     let order = index.as_ref().map(|i| i.order.clone()).unwrap_or_default();
     store.index = index;
-    Opened { store, presets, hidden_builtins, order, warnings, actions, action_ids, patterns }
+    Opened { store, presets, hidden_builtins, order, warnings, actions, action_ids, patterns, adjustment_presets }
 }
 
 /// `actions.json`: a missing file is an empty list. Anything else unreadable is a warning.
@@ -1615,7 +1636,7 @@ impl PresetStoreExt for Session {
         if let Err(error) = self.slot::<Option<PresetStore>>() {
             return vec![format!("the preset store was not attached: {error}")];
         }
-        let Opened { store, presets, hidden_builtins, order, mut warnings, actions: disk, action_ids, patterns } = opened;
+        let Opened { store, presets, hidden_builtins, order, mut warnings, actions: disk, action_ids, patterns, adjustment_presets } = opened;
         let builtins = crate::pattern_cmds::builtin();
         let mut by_id: HashMap<String, usize> = HashMap::new();
         for (i, q) in self.patterns.items.iter().enumerate() {
@@ -1789,6 +1810,15 @@ impl PresetStoreExt for Session {
             }
         }
         warnings.extend(type_styles::write_kept_in_memory(self));
+        // The stored Adjustments presets, with the changes made before the store was attached made again on them.
+        let library = crate::cmd::adjustment_presets_cmds::library_mut(self);
+        let changed = library.attach(adjustment_presets);
+        let rev = library.revision();
+        if let Some(st) = self.preset_store_mut()
+            && !changed
+        {
+            st.adjustment_rev = rev;
+        }
         prune_missing_action_set_preferences(self);
         self.brush_presets_changed();
         self.sync_preset_store();
@@ -1823,6 +1853,7 @@ impl PresetStoreExt for Session {
         }
         st.sync_actions(&self.actions().list);
         st.sync_patterns(&self.patterns);
+        st.sync_adjustment_presets(crate::cmd::adjustment_presets_cmds::library(self));
         if let Ok(slot) = self.slot_mut::<Option<PresetStore>>() {
             *slot = Some(st);
         }

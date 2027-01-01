@@ -8,7 +8,11 @@
 //! A preset is unavailable ([`unavailable`]) with no document, in a Bitmap or Indexed Color document, when the
 //! command of one of its adjustments is disabled, and when it would look different in the document's colour mode:
 //! Levels, Curves and Channel Mixer values are per channel of the document's mode, so a recipe that sets them is
-//! written for RGB alone, and Light exists only where the document holds it.
+//! written for RGB alone (an own preset's for the mode of the document it was saved from), and Light exists only
+//! where the document holds it.
+//!
+//! The user's own presets and groups, and Rename and Delete, are the library (#27438, `adjustment_presets_library.rs`):
+//! the built-in presets are its seed, and Apply and List read it.
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Adjustment, BlendMode, Document, Layer, LayerContent, LayerId, LayerMask, Size};
@@ -17,6 +21,14 @@ use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
+
+#[path = "adjustment_presets_library.rs"]
+mod library;
+pub(crate) use library::{decode_file, encode_file, library_mut};
+pub use library::{
+    AdjustmentLibrary, Body, DELETE, LibGroup, LibPreset, MAX_GROUP_DEPTH, MAX_NAME_CHARS, MAX_STEPS, NEW_GROUP, OwnStep, PICTURE_SIDE, RENAME, SAVE,
+    decode_picture, library, savable,
+};
 
 /// Lists the presets, by group, with what the active document takes.
 pub const LIST: &str = "adjustment.presets.list";
@@ -174,18 +186,78 @@ fn params(step: &Step) -> Value {
 }
 
 /// The command that adds an adjustment layer of a step's kind.
-fn layer_command(step: &Step) -> String {
-    format!("layer.newAdjustmentLayer.{}", step.kind)
+fn layer_command(kind: &str) -> String {
+    format!("layer.newAdjustmentLayer.{kind}")
+}
+
+/// What a preset adds, whoever made it: its steps, the colour mode their per-channel settings are written for, and
+/// whether the engine wrote their params (an own preset's) or a person did (a built-in recipe).
+struct Recipe {
+    steps: Vec<OwnStep>,
+    written_for: ColorMode,
+    engine_params: bool,
+}
+
+impl Recipe {
+    fn builtin(preset: &Preset) -> Self {
+        let steps = preset.steps.iter().map(|step| OwnStep { kind: step.kind.into(), params: params(step), blend: step.blend }).collect();
+        Recipe { steps, written_for: ColorMode::Rgb, engine_params: false }
+    }
+
+    fn of(body: &Body) -> Self {
+        match body {
+            Body::Builtin(preset) => Recipe::builtin(preset),
+            Body::Own { steps, mode, .. } => Recipe { steps: steps.clone(), written_for: *mode, engine_params: true },
+        }
+    }
+
+    /// Whether a step's values are per channel of the document's mode, as [`written_for_rgb`] says of a recipe's.
+    fn per_channel(step: &OwnStep) -> bool {
+        matches!(step.kind.as_str(), "levels" | "curves" | "channelMixer") && step.params.as_object().is_some_and(|values| !values.is_empty())
+    }
+
+    /// A step's adjustment for a document of `mode`.
+    fn adjustment(&self, step: &OwnStep, mode: ColorMode) -> Result<Adjustment> {
+        if self.engine_params {
+            crate::adjust_params::from_params(&step.kind, &step.params, None, mode)
+        } else {
+            crate::adjust_params::from_command_params(&step.kind, &step.params, None, mode)
+        }
+    }
+
+    /// The name of a step's kind, as its layer is named.
+    fn kind_label(&self, step: &OwnStep, mode: ColorMode) -> String {
+        self.adjustment(step, mode).map_or_else(|_| step.kind.clone(), |adj| adj.layer_label().to_string())
+    }
+}
+
+/// A colour mode as a reason names it.
+fn mode_name(mode: ColorMode) -> &'static str {
+    match mode {
+        ColorMode::Grayscale => "Grayscale",
+        ColorMode::Multichannel => "Multichannel",
+        other => other.short_name(),
+    }
 }
 
 /// Whether a step's values are per channel of the document's colour mode, so they are written for RGB alone: Levels
 /// and Curves run on the inks in CMYK and on lightness in Lab, and Channel Mixer mixes the mode's own channels.
+#[cfg(test)]
 fn written_for_rgb(step: &Step) -> bool {
     matches!(step.kind, "levels" | "curves" | "channelMixer") && params(step).as_object().is_some_and(|values| !values.is_empty())
 }
 
-/// Why the active document does not take `preset`; `None` when it does.
+/// Why the active document does not take the built-in `preset`; `None` when it does.
 pub fn unavailable(s: &Session, preset: &Preset) -> Option<String> {
+    unavailable_recipe(s, &Recipe::builtin(preset))
+}
+
+/// Why the active document does not take `preset`, built in or own; `None` when it does.
+pub fn unavailable_preset(s: &Session, preset: &LibPreset) -> Option<String> {
+    unavailable_recipe(s, &Recipe::of(&preset.body))
+}
+
+fn unavailable_recipe(s: &Session, recipe: &Recipe) -> Option<String> {
     let Some(state) = s.active() else { return Some("no document open".into()) };
     let (mode, depth) = (state.doc.mode, state.doc.depth);
     match mode {
@@ -193,12 +265,12 @@ pub fn unavailable(s: &Session, preset: &Preset) -> Option<String> {
         ColorMode::Indexed => return Some("not available in Indexed Color mode".into()),
         _ => {}
     }
-    for step in preset.steps {
-        if let Some(reason) = s.disabled_reason(&layer_command(step)) {
-            return Some(format!("{}: {reason}", kind_label(step, mode)));
+    for step in &recipe.steps {
+        if let Some(reason) = s.disabled_reason(&layer_command(&step.kind)) {
+            return Some(format!("{}: {reason}", recipe.kind_label(step, mode)));
         }
-        if written_for_rgb(step) && mode != ColorMode::Rgb {
-            return Some(format!("its {} settings are written for RGB documents", kind_label(step, mode)));
+        if Recipe::per_channel(step) && mode != recipe.written_for {
+            return Some(format!("its {} settings are written for {} documents", recipe.kind_label(step, mode), mode_name(recipe.written_for)));
         }
         if step.kind == "light" && !Adjustment::holds_light(mode, depth) {
             return Some("its Light settings are written for 8 and 16-bit RGB documents".into());
@@ -207,35 +279,35 @@ pub fn unavailable(s: &Session, preset: &Preset) -> Option<String> {
     None
 }
 
-/// A step's adjustment for a document of `mode`.
-fn adjustment(step: &Step, mode: ColorMode) -> Result<Adjustment> {
-    crate::adjust_params::from_command_params(step.kind, &params(step), None, mode)
-}
-
-/// The name of a step's kind, as its layer is named.
-fn kind_label(step: &Step, mode: ColorMode) -> String {
-    adjustment(step, mode).map_or_else(|_| step.kind.to_string(), |adj| adj.layer_label().to_string())
-}
-
 fn blend_name(blend: BlendMode) -> Value {
     Value::String(blend.key().into())
 }
 
-fn list(s: &mut Session, _: &Value) -> Result<Value> {
-    let groups: Vec<Value> = GROUPS
+/// A group as List reports it, with the groups in it.
+fn listed_group(s: &Session, group: &LibGroup) -> Value {
+    let presets: Vec<Value> = group
+        .presets
         .iter()
-        .map(|group| {
-            let presets: Vec<Value> = in_group(group)
-                .map(|preset| {
-                    let reason = unavailable(s, preset);
-                    let layers: Vec<Value> =
-                        preset.steps.iter().map(|step| json!({"kind": step.kind, "params": params(step), "mode": blend_name(step.blend)})).collect();
-                    json!({"id": preset.id, "name": preset.name, "layers": layers, "available": reason.is_none(), "reason": reason})
-                })
+        .map(|preset| {
+            let reason = unavailable_preset(s, preset);
+            let layers: Vec<Value> = Recipe::of(&preset.body)
+                .steps
+                .iter()
+                .map(|step| json!({"kind": step.kind, "params": step.params, "mode": blend_name(step.blend)}))
                 .collect();
-            json!({"name": group, "presets": presets})
+            json!({
+                "id": preset.id, "name": preset.name, "own": preset.builtin().is_none(), "layers": layers,
+                "available": reason.is_none(), "reason": reason, "hasPicture": preset.picture().is_some(),
+            })
         })
         .collect();
+    // The library caps how deep groups nest.
+    let groups: Vec<Value> = group.groups.iter().map(|inner| listed_group(s, inner)).collect();
+    json!({"id": group.id, "name": group.name, "builtin": group.builtin.is_some(), "presets": presets, "groups": groups})
+}
+
+fn list(s: &mut Session, _: &Value) -> Result<Value> {
+    let groups: Vec<Value> = library(s).groups.iter().map(|group| listed_group(s, group)).collect();
     Ok(json!({ "groups": groups }))
 }
 
@@ -244,29 +316,36 @@ fn white_mask(depth: SampleType) -> Result<LayerMask> {
     super::mask_at_depth(LayerMask::reveal_all(), depth)
 }
 
-/// The preset's group with its layers, each under a white mask. The group has no mask yet.
-fn build(preset: &Preset, mode: ColorMode, depth: SampleType, mut name_of: impl FnMut(&str) -> String) -> Result<Layer> {
-    let mut children = Vec::with_capacity(preset.steps.len());
-    for step in preset.steps {
-        let mut adj = adjustment(step, mode)?;
+/// The built-in preset's group with its layers, each under a white mask. The group has no mask yet.
+fn build(preset: &Preset, mode: ColorMode, depth: SampleType, name_of: impl FnMut(&str) -> String) -> Result<Layer> {
+    build_recipe(&Recipe::builtin(preset), preset.title(), mode, depth, name_of)
+}
+
+/// The group `title` with the recipe's layers, each under a white mask. The group has no mask yet.
+fn build_recipe(recipe: &Recipe, title: String, mode: ColorMode, depth: SampleType, mut name_of: impl FnMut(&str) -> String) -> Result<Layer> {
+    let mut children = Vec::with_capacity(recipe.steps.len());
+    for step in &recipe.steps {
+        let mut adj = recipe.adjustment(step, mode)?;
         crate::adjust_params::fit_light(&mut adj, mode, depth);
         let mut layer = Layer::new(name_of(adj.layer_label()), LayerContent::Adjustment(adj));
         layer.blend = step.blend;
         layer.mask = Some(white_mask(depth)?);
         children.push(layer);
     }
-    Ok(Layer::group(preset.title(), children))
+    Ok(Layer::group(title, children))
 }
 
-/// The preset `p` names, if the active document takes it: a missing or unknown id is a params error, a preset the
-/// document does not take is refused as disabled.
-fn admitted(s: &Session, p: &Value) -> Result<&'static Preset> {
+/// The recipe of the preset `p` names and the title of the group it adds ("<Group> - <Preset>"), if the active
+/// document takes it: a missing or unknown id is a params error, a preset the document does not take is refused as
+/// disabled. A deleted built-in preset is unknown.
+fn admitted(s: &Session, p: &Value) -> Result<(Recipe, String)> {
     let id = p.get("preset").and_then(Value::as_str).ok_or_else(|| bad("give \"preset\": a preset id (see adjustment.presets.list)"))?;
-    let preset = find(id).ok_or_else(|| bad(format!("no preset `{id}` (see adjustment.presets.list)")))?;
-    if let Some(reason) = unavailable(s, preset) {
+    let (group, preset) = library(s).preset(id).ok_or_else(|| bad(format!("no preset `{id}` (see adjustment.presets.list)")))?;
+    let recipe = Recipe::of(&preset.body);
+    if let Some(reason) = unavailable_recipe(s, &recipe) {
         return Err(EngineError::Disabled(APPLY.into(), reason));
     }
-    Ok(preset)
+    Ok((recipe, format!("{} - {}", group.name, preset.name)))
 }
 
 /// The `admit` hook: Apply's refusals of the preset are asked before dispatch drops a floating selection, so a refused
@@ -279,12 +358,12 @@ pub(crate) fn admit_apply(s: &Session, id: &str, p: &Value) -> Result<()> {
 }
 
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
-    let preset = admitted(s, p)?;
+    let (recipe, title) = admitted(s, p)?;
     let view_before = crate::channel_cmds::view_before_step(s);
-    let label = format!("Applied Preset {}", preset.title());
+    let label = format!("Applied Preset {title}");
     let (group, layers) = s.edit(&label, |doc, active| {
         // The layers are named as the document's next of their kind; a recipe holds each kind once.
-        let mut group = build(preset, doc.mode, doc.depth, |kind| doc.next_layer_name(kind))?;
+        let mut group = build_recipe(&recipe, title, doc.mode, doc.depth, |kind| doc.next_layer_name(kind))?;
         // The selection becomes the group's mask and is dropped; without one the mask is white.
         super::mask_new_layer(doc, &mut group, &Value::Null, APPLY, true)?;
         let layers: Vec<LayerId> = group.children().unwrap_or_default().iter().map(|layer| layer.id).collect();
@@ -363,15 +442,15 @@ pub fn thumbnail(preset: Option<&Preset>, side: u32) -> Result<Vec<u8>> {
     Ok(out.iter().map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8).collect())
 }
 
-/// The preset commands. Neither has a menu entry: the Adjustments panel's Presets tab runs them.
+/// The preset commands. None has a menu entry: the Adjustments panel's Presets tab runs them.
 pub fn specs() -> Vec<CommandSpec> {
-    vec![
+    let mut specs = vec![
         CommandSpec {
             id: LIST,
             label: "List Adjustment Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {groups:[{name,presets:[{id,name,layers:[{kind,params,mode}],available,reason}]}]} (the Adjustments panel's presets; available = the active document takes the preset, reason = why not)"##,
+            params: r##"{} → {groups:[{id,name,builtin,presets:[{id,name,own,layers:[{kind,params,mode}],available,reason,hasPicture}],groups:[…]}]} (the Adjustments panel's presets, built-in and own, by group; groups nest; available = the active document takes the preset, reason = why not)"##,
             enabled: |_| Ok(()),
             run: list,
             journal: false,
@@ -381,14 +460,20 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Apply Adjustment Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":text} (an id from adjustment.presets.list; adds a Pass Through group "<Group> - <Preset>" with the preset's adjustment layers above the active layer, in one history state "Applied Preset <Group> - <Preset>"; a selection becomes the group's mask and is dropped; refused when the document does not take the preset) → {group, layers}"##,
+            params: r##"{"preset":text} (an id from adjustment.presets.list, built-in or own; adds a Pass Through group "<Group> - <Preset>" with the preset's adjustment layers above the active layer, in one history state "Applied Preset <Group> - <Preset>"; a selection becomes the group's mask and is dropped; refused when the document does not take the preset) → {group, layers}"##,
             enabled: super::has_doc,
             run: apply,
             journal: true,
         },
-    ]
+    ];
+    specs.extend(library::specs());
+    specs
 }
 
 #[cfg(test)]
 #[path = "adjustment_presets_apply_tests.rs"]
 mod adjustment_presets_apply_tests;
+
+#[cfg(test)]
+#[path = "adjustment_presets_save_tests.rs"]
+mod adjustment_presets_save_tests;
