@@ -918,7 +918,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             let size = g("brushSize").clamp(0.0, 10.0);
             let detail = g("brushDetail").clamp(0.0, 10.0);
             let tex = ((g("texture").clamp(1.0, 3.0) - 1.0) * 0.5).clamp(0.0, 1.0);
-            let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+            let unit = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
             let b: Vec<f32> = win.c.iter().map(|p| unit(p[0]).max(unit(p[1])).max(unit(p[2]))).collect();
             let edge = grad_mag(&b, w, h);
             let thresh = 0.025 + detail * 0.004;

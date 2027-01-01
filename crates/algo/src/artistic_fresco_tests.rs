@@ -125,6 +125,23 @@ fn flat_areas_and_ramp_keep_their_colour_across_slider_extremes() {
 }
 
 #[test]
+fn float_samples_use_saturated_brightness_for_edges() {
+    let area = Rect::new(0, 0, 16, 16);
+    let neighbors = Rect::new(8, 0, 16, 16);
+    let params = FilterParams::FilterGallery { effects: vec![GalleryEffect::new(GalleryFilter::Fresco)] };
+    let render_neighbors = |sample| {
+        let mut layer = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
+        layer.fill_rect(area, &[1.0; 3]);
+        layer.write_pixel(7, 8, &[sample; 3]);
+        apply_tiled(&layer, &params, area, area, None, 8, Some(area)).read_region(neighbors)
+    };
+
+    for (sample, reference) in [(f32::INFINITY, 1.0), (2.0, 1.0), (f32::NEG_INFINITY, 0.0), (f32::NAN, 0.0)] {
+        assert_eq!(render_neighbors(sample), render_neighbors(reference), "sample {sample} should affect its neighbors like {reference}");
+    }
+}
+
+#[test]
 fn defaults_add_dark_stroke_between_blue_and_orange_patches() {
     let out = fresco([2.0, 8.0, 1.0], SIDE);
     let blue_interior = luma(at(&out, 160, 96));
