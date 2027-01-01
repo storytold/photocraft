@@ -410,6 +410,7 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
             placed: None,
             free_transform_warp: false,
             drag: None,
+            pointed: None,
             canvas_focus_pending: true,
         });
         let selected = selected_now(app);
@@ -461,6 +462,7 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
         placed: placed.map(|(_, _, p)| p),
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -716,6 +718,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -931,6 +934,7 @@ pub(crate) fn begin_content_aware(
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     });
     Ok(())
@@ -1035,6 +1039,7 @@ fn begin_lone(
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -1127,6 +1132,7 @@ fn open_path_box(
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: false,
     });
     Ok(())
@@ -1209,6 +1215,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
         placed: None,
         free_transform_warp: false,
         drag: None,
+        pointed: None,
         canvas_focus_pending: false,
     });
     Ok(())
