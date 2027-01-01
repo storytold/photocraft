@@ -407,10 +407,10 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
     }
     if Button::new(label(tl!("Add Variable"))).show(ui).clicked() {
         let n = state.defs.len() + 1;
-        // The Background takes no variable and a layer holds one of a type (#26715): start with the top layer that takes
-        // this one (`layers` runs bottom to top), else the top layer that isn't the Background.
+        // The Background takes no variable and a layer holds one of a type (#26715): start with the lowest layer that takes
+        // this one (`layers` runs bottom to top), else the lowest layer that isn't the Background.
         let takes_it = |(id, _, background): &&(u64, String, bool)| !background && !state.defs.iter().any(|d| d.layer == *id && d.ty == visibility());
-        let layer = layers.iter().rev().find(takes_it).or_else(|| layers.iter().rev().find(|l| !l.2)).or_else(|| layers.last()).map_or(0, |l| l.0);
+        let layer = layers.iter().find(takes_it).or_else(|| layers.iter().find(|l| !l.2)).or_else(|| layers.first()).map_or(0, |l| l.0);
         state.defs.push(VarDef { name: format!("var{n}"), layer, ty: visibility(), method: fit(), align: center(), clip: false });
     }
     description(ui, help, picture);
@@ -766,12 +766,16 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
 
 /// Saves the edited definitions and data sets as one "Edit Variables" history state, then applies
 /// `index` when given. OK adds its state even when nothing changed; an Apply that follows no edit
-/// adds only its own.
+/// adds only its own, after checking that Define takes the definitions.
 fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>) -> Result<(), String> {
     let saved = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
     let edited = saved.is_none_or(|saved| saved.defs != state.defs || saved.data_sets != state.data_sets);
     if index.is_none() || edited {
         app.run("image.variables.define", state.params())?;
+    } else {
+        // Nothing to define, so no history step: but Apply defines the whole list again when it is edited, and refuses
+        // what Define refuses, so an older document's list that Define refuses is refused here too (#26715).
+        photocraft_engine::definitions_problem(&app.session, &state.params()).map_err(|e| e.to_string())?;
     }
     if let Some(index) = index {
         app.run("image.applyDataSet", json!({"index": index}))?;

@@ -631,15 +631,19 @@ fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     Ok(info(s.active().and_then(|st| st.doc.layer(id)).ok_or(EngineError::NoLayer(id))?))
 }
-/// Insert/replace the image, preserving the container's identity and placement.
+/// Insert/replace the image, preserving the container's identity and placement. The variables of the replaced image
+/// (and of the layers inside it) go with it, with their data set values, in the caller's edit; a layer that is the new
+/// image keeps its own.
 pub fn put_content(doc: &mut Document, id: LayerId, layer: Layer) -> Result<()> {
     check_lock(doc, id)?;
+    let bound = crate::variables_cmds::bound_layers(doc);
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     if l.frame.is_none() {
         return Err(bad("not a frame"));
     }
     let children = l.children_mut().ok_or_else(|| bad("frame is not a container"))?;
     *children = vec![layer];
+    crate::variables_cmds::drop_unbound(doc, &bound);
     Ok(())
 }
 /// Refuse an occupied frame before command dispatch can settle a floating selection.

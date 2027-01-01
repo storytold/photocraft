@@ -229,13 +229,18 @@ fn check_type(doc: &Document, layer: &Layer, kind: &VarKind, defs: &[VariableDef
 
 // --------------------------------------------------------------------------- commands
 
-fn define(s: &mut Session, p: &Value) -> Result<Value> {
-    let defs_in = p.get("defs").and_then(Value::as_array).ok_or_else(|| bad("image.variables.define", "need `defs`"))?;
-    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+const DEFINE: &str = "image.variables.define";
+
+/// The refusals of `image.variables.define` that read the document only: the definitions as they would be stored
+/// (a variable the document holds for a deleted layer is left out, #26707) and the data sets, when given. Dispatch
+/// asks this through [`admit_define`] before a floating selection drops, so a refused definition leaves the piece
+/// floating with no History step; the command checks again.
+fn check_define(doc: &Document, p: &Value) -> Result<(Vec<VariableDef>, Option<Vec<DataSet>>)> {
+    let defs_in = p.get("defs").and_then(Value::as_array).ok_or_else(|| bad(DEFINE, "need `defs`"))?;
     let mut defs = Vec::with_capacity(defs_in.len());
     for d in defs_in {
-        let name = d.get("name").and_then(Value::as_str).ok_or_else(|| bad("image.variables.define", "a def needs `name`"))?;
-        let layer = LayerId(d.get("layer").and_then(Value::as_u64).ok_or_else(|| bad("image.variables.define", "a def needs `layer`"))?);
+        let name = d.get("name").and_then(Value::as_str).ok_or_else(|| bad(DEFINE, "a def needs `name`"))?;
+        let layer = LayerId(d.get("layer").and_then(Value::as_u64).ok_or_else(|| bad(DEFINE, "a def needs `layer`"))?);
         let Some(bound) = doc.layer(layer) else {
             // A variable the document still holds for a deleted layer (an older file) comes back from a client, renamed
             // or not: it goes instead of failing the whole define (#26707). A layer no variable was bound to stays an error.
@@ -244,18 +249,40 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
             }
             return Err(EngineError::NoLayer(layer));
         };
-        let kind = parse_kind(d).ok_or_else(|| bad("image.variables.define", "a def needs a valid `type`"))?;
-        check_type(&doc, bound, &kind, &defs).map_err(|e| bad("image.variables.define", e))?;
+        let kind = parse_kind(d).ok_or_else(|| bad(DEFINE, "a def needs a valid `type`"))?;
+        check_type(doc, bound, &kind, &defs).map_err(|e| bad(DEFINE, e))?;
         if defs.iter().any(|e: &VariableDef| e.name == name) {
-            return Err(bad("image.variables.define", format!("duplicate variable `{name}`")));
+            return Err(bad(DEFINE, format!("duplicate variable `{name}`")));
         }
         defs.push(VariableDef { name: name.to_string(), layer, kind });
     }
+    let sets = p.get("dataSets").map(|_| parse_data_sets(p, DEFINE)).transpose()?;
+    Ok((defs, sets))
+}
+
+/// What `image.variables.define` would refuse in `p` for the active document, if anything, without defining: the
+/// check the command makes. The Variables dialog asks it for an Apply that follows no edit, which defines nothing and
+/// so would otherwise apply a data set over definitions Define refuses.
+pub fn definitions_problem(s: &Session, p: &Value) -> Result<()> {
+    check_define(&s.active().ok_or(EngineError::NoDocument)?.doc, p).map(|_| ())
+}
+
+/// `admit` hook: a definition [`check_define`] refuses is refused before a floating selection drops, so the piece
+/// stays floating and the refusal adds no History step.
+pub(crate) fn admit_define(s: &Session, id: &str, p: &Value) -> Result<()> {
+    match s.active() {
+        Some(st) if id == DEFINE => check_define(&st.doc, p).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+fn define(s: &mut Session, p: &Value) -> Result<Value> {
+    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let (defs, sets) = check_define(&doc, p)?;
     // The values of a variable held for a deleted layer go with it, so a later variable of that name does not take
     // them up (#26707).
     let stale: HashSet<String> = doc.variables.defs.iter().filter(|d| doc.layer(d.layer).is_none()).map(|d| d.name.clone()).collect();
     // The dialog edits both pages at once: its OK is one command, so one history state.
-    let sets = p.get("dataSets").map(|_| parse_data_sets(p, "image.variables.define")).transpose()?;
     edit_vars(s, |v| {
         v.defs = defs;
         if let Some(sets) = sets {

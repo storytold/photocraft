@@ -488,18 +488,22 @@ pub(super) fn move_filter(s: &mut Session, p: &Value) -> Result<Value> {
 /// Whether smart filters dragged from another layer can land on layer `id`: a smart object takes them as it is, and
 /// a pixel, type, shape or fill layer is converted to a smart object as they land (#12991), where Convert to Smart
 /// Object is available (not in Bitmap or Indexed Color mode). As an empty layer is, a type layer with a Text
-/// Replacement variable is offered the drop and `layer.smartFilter.transfer` refuses it with the reason.
+/// Replacement variable or a pixel layer with a Pixel Replacement variable is offered the drop and
+/// `layer.smartFilter.transfer` refuses it with the reason.
 pub fn takes_smart_filters(doc: &Document, id: LayerId) -> bool {
     doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)) || converts_for_smart_filters(doc, l))
 }
 
-/// The Text Replacement variable bound to type layer `l`, if it has one. Data sets replace the text of a type layer
-/// only, so converting it would leave the variable doing nothing while applying a set still reports success.
-fn text_variable<'a>(doc: &'a Document, l: &Layer) -> Option<&'a str> {
-    if !matches!(l.content, LayerContent::Text(_)) {
-        return None;
-    }
-    doc.variables.defs.iter().find(|d| d.layer == l.id && d.kind == VarKind::TextReplacement).map(|d| d.name.as_str())
+/// The variable of layer `l` that converting it to a smart object would delete while it still works, with what it
+/// replaces: the Text Replacement variable of a type layer (data sets replace the text of a type layer only) or the
+/// Pixel Replacement variable of a pixel layer. The conversion drops both (#26715), so a drop that made it would leave
+/// the variable gone, with its data set values, or doing nothing while applying a set still reports success.
+fn lost_variable<'a>(doc: &'a Document, l: &Layer) -> Option<(&'a str, &'static str)> {
+    doc.variables.defs.iter().filter(|d| d.layer == l.id).find_map(|d| match (&d.kind, &l.content) {
+        (VarKind::TextReplacement, LayerContent::Text(_)) => Some((d.name.as_str(), "the type layer has the Text Replacement variable")),
+        (VarKind::PixelReplacement { .. }, LayerContent::Raster(_)) => Some((d.name.as_str(), "the pixel layer has the Pixel Replacement variable")),
+        _ => None,
+    })
 }
 
 /// A layer that a smart filter drop converts to a smart object first (#12991).
@@ -551,10 +555,8 @@ fn check_transfer<'a>(doc: &'a Document, p: &Value) -> Result<Transfer<'a>> {
         if !converts_for_smart_filters(doc, target) {
             return Err(bad(CMD, "smart filters can only be dropped on a smart object or on a layer Convert to Smart Object takes"));
         }
-        if let Some(name) = text_variable(doc, target) {
-            return Err(other(format!(
-                "the type layer has the Text Replacement variable `{name}`, which would stop working on a smart object; remove the variable first"
-            )));
+        if let Some((name, what)) = lost_variable(doc, target) {
+            return Err(other(format!("{what} `{name}`, which would be deleted by the conversion to a smart object; remove the variable first")));
         }
     } else {
         let dst = smart(doc, to)?;
@@ -674,8 +676,8 @@ pub(crate) fn admit_transfer(s: &Session, id: &str, p: &Value) -> Result<()> {
 /// target's filters; all of them (the Smart Filters row) are added on top too, with the filter
 /// mask when the target has none. Both smart objects are re-rendered in one undo step. A pixel,
 /// type, shape or fill target is converted to a smart object first, in the same undo step, as
-/// the reference application does (#12991); a type layer with a Text Replacement variable is
-/// refused, so the variable keeps working.
+/// the reference application does (#12991); a type layer with a Text Replacement variable and a pixel layer with a
+/// Pixel Replacement variable are refused, so the variable keeps working.
 pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let Transfer { plan, src } = check_transfer(doc, p)?;

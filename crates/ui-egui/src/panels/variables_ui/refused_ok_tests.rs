@@ -1,5 +1,5 @@
-//! #26715: what the Variables dialog does about the variables the engine refuses: OK keeps everything entered, and a new
-//! row starts with a layer that takes it.
+//! #26715: what the Variables dialog does about the variables the engine refuses: OK keeps everything entered, Apply
+//! refuses them whether or not anything was edited, and a new row starts with a layer that takes it.
 
 use super::*;
 use crate::Services;
@@ -43,7 +43,7 @@ fn a_refused_ok_brings_the_dialog_back_with_every_entry() {
     assert_eq!(stored.data_sets.len(), 1);
 }
 
-/// Add Variable starts with the top layer that has no Visibility variable yet and leaves out the Background.
+/// Add Variable starts with the lowest layer that has no Visibility variable yet and leaves out the Background.
 #[test]
 fn a_new_row_starts_with_a_layer_that_takes_it() {
     let mut app = PhotocraftApp::new(Session::new(), Services::default());
@@ -63,6 +63,42 @@ fn a_new_row_starts_with_a_layer_that_takes_it() {
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Add Variable").click();
         h.run_steps(3);
     }
-    assert_eq!(h.state().defs.iter().map(|d| d.layer).collect::<Vec<_>>(), [two, one]);
+    assert_eq!(h.state().defs.iter().map(|d| d.layer).collect::<Vec<_>>(), [one, two]);
     app.run("image.variables.define", h.state().params()).unwrap();
+}
+
+/// An older file can hold a variable Define refuses now (here Visibility on the Background layer). The dialog keeps it
+/// while its layer exists, and Apply refuses the list as OK does, also when nothing was edited: no layer changes and
+/// no History step is added. Image > Apply Data Set, which defines nothing, still applies it.
+#[test]
+fn apply_without_edits_refuses_what_define_refuses() {
+    use photocraft_doc::variables::{DataSet, DataValue, Value as VarValue, VarKind, VariableDef};
+    let mut app = PhotocraftApp::new(Session::new(), Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    app.session
+        .edit("older file", |doc, _| {
+            let background = doc.background().unwrap().id;
+            doc.variables.defs.push(VariableDef { name: "show".into(), layer: background, kind: VarKind::Visibility });
+            doc.variables
+                .data_sets
+                .push(DataSet { name: "Set 1".into(), values: vec![DataValue { variable: "show".into(), value: VarValue::Visibility(false) }] });
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "image.variables.dataSets", json!({})).unwrap();
+    assert_eq!(app.framework.dialogs.get::<VariablesDialog>().unwrap().state.defs.len(), 1, "the dialog keeps the variable");
+    let visible = |app: &PhotocraftApp| app.session.active().unwrap().doc.background().unwrap().visible;
+    let steps = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
+    let before = steps(&app);
+
+    app.framework.dialogs.get_mut::<VariablesDialog>().unwrap().apply = Some(0);
+    take(&mut app, &ctx);
+    assert!(app.ui.status.contains("the Background layer") && app.ui.status.contains("can't have a Visibility variable"), "{}", app.ui.status);
+    assert!(visible(&app), "the layer is not hidden");
+    assert_eq!(steps(&app), before, "no History step");
+
+    app.run("image.applyDataSet", json!({"index": 0})).unwrap();
+    assert!(!visible(&app), "Image > Apply Data Set still applies it");
 }

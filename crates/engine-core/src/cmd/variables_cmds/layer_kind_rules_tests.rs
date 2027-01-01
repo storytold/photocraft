@@ -261,3 +261,81 @@ fn frame_from_layers_drops_the_variables_of_layers_moved_into_the_contents() {
         redefine_listed_variables(&mut s, &[("base", base)]);
     }
 }
+
+/// A refused Define leaves a floating selection floating: the piece is not dropped (which would move the pixels and
+/// the selection in a Move step), and the definitions and data sets stay as they were. An accepted one drops it first.
+#[test]
+fn a_refused_define_leaves_a_floating_piece_floating() {
+    let painted = pixel_layer("painted");
+    let id = painted.id;
+    let mut s = session(vec![painted]);
+    s.edit("setup", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(2, 2, 10, 10), &[0.1, 0.3, 0.9, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    define(&mut s, &[("kept", id, "visibility")]).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 3, "dy": 0})).unwrap();
+    let state = |s: &Session| (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+    let before = state(&s);
+    let floating = |s: &Session| crate::float_cmds::floating(s.active().unwrap()).is_some();
+    assert!(floating(&s));
+
+    let refused = [
+        define(&mut s, &[("text", id, "textReplacement")]),
+        define(&mut s, &[("once", id, "visibility"), ("twice", id, "visibility")]),
+        s.execute(DEFINE, json!({"defs": [{"name": "later", "layer": id.0, "type": "visibility"}], "dataSets": [{"values": []}]})).map_err(|e| e.to_string()),
+    ];
+    for (i, result) in refused.into_iter().enumerate() {
+        result.expect_err(&format!("definition {i}"));
+        assert!(floating(&s), "definition {i}: the piece still floats");
+        assert!(state(&s) == before, "definition {i}: no Move step, and the document is as it was");
+    }
+
+    define(&mut s, &[("kept", id, "visibility")]).unwrap();
+    assert!(!floating(&s), "an accepted definition drops the piece first");
+}
+
+/// Replacing a frame's image takes its variables and their data set values along, in the step of the replacement; the
+/// variable of the layer that becomes the image, and those of other layers, stay.
+#[test]
+fn replacing_a_frames_image_drops_the_variables_of_the_old_image() {
+    let (old, incoming) = (painted_layer("Old image"), painted_layer("New image"));
+    let (old_id, incoming_id) = (old.id, incoming.id);
+    let (mut s, base) = conversion_session(old, old_id, old_id, "pixelReplacement");
+    s.edit("setup", |doc, _| {
+        doc.layers.push(incoming);
+        Ok(())
+    })
+    .unwrap();
+    let listed = s.execute("variables.list", json!({})).unwrap();
+    let mut defs = listed["defs"].as_array().unwrap().clone();
+    defs.push(json!({"name": "incoming", "layer": incoming_id.0, "type": "visibility"}));
+    let mut sets = listed["dataSets"].clone();
+    sets[0]["values"].as_array_mut().unwrap().push(json!({"variable": "incoming", "kind": "visibility", "value": true}));
+    s.execute(DEFINE, json!({"defs": defs, "dataSets": sets})).unwrap();
+    // Framing the layer drops its Pixel Replacement variable; its Visibility variable `art` is bound to the frame's image.
+    let frame = s.execute("layer.new.frame", json!({"layer": old_id.0, "x": 0, "y": 0, "width": 8, "height": 8})).unwrap()["layer"].as_u64().unwrap();
+    let before = s.active().unwrap().doc.variables.clone();
+    assert_eq!(before.defs.len(), 3);
+
+    s.execute("layer.frame.setContent", json!({"layer": frame, "content": incoming_id.0, "replace": true})).unwrap();
+    let after = &s.active().unwrap().doc.variables;
+    let names: Vec<_> = after.defs.iter().map(|d| (d.name.as_str(), d.layer)).collect();
+    assert_eq!(names, [("base", base), ("incoming", incoming_id)], "the replaced image's variables are gone, the new image's stays");
+    let valued: Vec<_> = after.data_sets[0].values.iter().map(|v| v.variable.as_str()).collect();
+    assert_eq!(valued, ["base", "incoming"], "and so are their values");
+
+    assert!(s.undo());
+    assert_eq!(s.active().unwrap().doc.variables, before, "Undo brings back the definitions and the values");
+    assert!(s.redo());
+    redefine_listed_variables_of(&mut s, &["base", "incoming"]);
+}
+
+fn redefine_listed_variables_of(s: &mut Session, names: &[&str]) {
+    let listed = s.execute("variables.list", json!({})).unwrap();
+    s.execute(DEFINE, json!({"defs": listed["defs"], "dataSets": listed["dataSets"]})).unwrap();
+    let defs: Vec<_> = listed["defs"].as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap()).collect();
+    assert_eq!(defs, names);
+}
