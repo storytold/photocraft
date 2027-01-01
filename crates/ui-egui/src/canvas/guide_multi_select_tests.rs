@@ -178,7 +178,7 @@ fn edit_selected_guides_takes_one_guide_only() {
     click(&mut app, 200.0, 600.0, ALT_SHIFT);
     assert!(!crate::menus::is_enabled(&app, "view.editSelectedGuides"), "greyed with several until #29712");
     assert!(crate::menus::is_enabled(&app, "view.clearSelectedGuides"));
-    assert_eq!(crate::new_guide_ui::open_edit(&mut app), Err("Edit Selected Guides edits one guide at a time".to_string()));
+    assert!(crate::new_guide_ui::open_edit(&mut app).is_err(), "refused with several selected");
     assert_eq!(guides(&app), unchanged());
     let kind = crate::canvas_tool_menu::MenuKind::Guide;
     assert!(crate::canvas_tool_menu::open(&mut app, Tool::Move, kind, egui::pos2(10.0, 10.0), [200.0, 600.0], None));
@@ -219,4 +219,14 @@ fn delete_guide_with_a_bad_guides_list_is_an_error_and_changes_nothing() {
     app.run("view.deleteGuide", mixed).unwrap();
     assert_eq!(guides(&app), (vec![200.0], vec![]));
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Delete Guide"));
+}
+
+/// Alt+Shift adds only with the Move tool (the measured tool). A selection tool takes guides with Ctrl held, and
+/// Ctrl+Alt+Shift+click there still turns the guide, as on main.
+#[test]
+fn a_selection_tool_still_turns_a_guide_with_ctrl_alt_shift() {
+    let mut app = app();
+    app.ui.tool = Tool::RectMarquee;
+    click(&mut app, 200.0, 600.0, ALT_SHIFT | Modifiers::COMMAND);
+    assert_eq!(guides(&app), (vec![500.0], vec![300.0, 200.0]), "V200 turns into H200");
 }

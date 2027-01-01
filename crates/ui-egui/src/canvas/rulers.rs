@@ -686,10 +686,12 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
     // Whether several guides were selected before this pass's commands ran: a drag of one of them moves only it and
     // leaves none selected, as measured.
     let several = guide_select::selected_all(app).len() > 1;
-    let press_adds = {
-        let mods = craft::ui::runtime::pointer::mods(ctx);
-        mods.alt && mods.shift
-    };
+    // ⌥⇧ adds to the selection with the Move tool (as measured); with the other tools that take guides, ⌥ still turns.
+    let move_tool = app.ui.tool == Tool::Move;
+    let adds = |mods: craft::keymap::Mods| move_tool && mods.alt && mods.shift;
+    let press_adds = adds(craft::ui::runtime::pointer::mods(ctx));
+    // Whether a command of this pass's commit was refused: the guides did not change, so the selection stays.
+    let mut refused = false;
     if let Some(after) = committed {
         let mut status = Ok(());
         // A drag moves one guide and a delete removes one, so a commit carries one change; deletions run from the
@@ -725,16 +727,17 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
             reveal_kind_at(app, is_vertical(guide.along), round(guide.position));
         }
         if let Err(e) = status {
+            refused = true;
             app.ui.status = e;
         }
     }
     match output.select {
-        Some(Some(_)) if committed.is_some() && several => guide_select::clear(app),
+        Some(Some(_)) if committed.is_some() && several && !refused => guide_select::clear(app),
         Some(Some(key)) if committed.is_none() && passed(key).is_some() => {
             let (vertical, index) = guide_select::unkey(key);
             match output.clicked {
                 // A click: the modifiers held then decide. ⌥⇧ (⌘ may be held too) adds the guide to the selection.
-                Some((_, mods, _)) if mods.alt && mods.shift => guide_select::add(app, vertical, index),
+                Some((_, mods, _)) if adds(mods) => guide_select::add(app, vertical, index),
                 Some(_) => guide_select::select(app, vertical, index),
                 // The press: ⌥⇧ adds at once; a press on one of several keeps them (it may start a drag of it, and a
                 // click without ⌥⇧ then selects only it).
@@ -753,11 +756,12 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
     }
     // ⌥-click turns the guide at its own number (a vertical guide at x 800 becomes a horizontal one at y 800, wherever
     // along it the click lands), with the same History operation as a drag; the turned guide stays selected. With ⌘ held
-    // too, as measured for the Move tool, no guide is selected afterwards (#29718).
+    // too, as measured for the Move tool, no guide is selected afterwards (#29718). With the Move tool, ⌥⇧ adds the guide
+    // to the selection instead (above).
     if let Some((key, mods, position)) =
-        output.clicked.filter(|(_, mods, _)| mods.alt && !mods.shift).and_then(|(key, mods, _)| Some((key, mods, passed(key)?.position)))
+        output.clicked.filter(|(_, mods, _)| mods.alt && !adds(*mods)).and_then(|(key, mods, _)| Some((key, mods, passed(key)?.position)))
     {
-        let deselect = mods.cmd && !mods.shift && app.ui.tool == Tool::Move;
+        let deselect = mods.cmd && move_tool;
         let (vertical, index) = guide_select::unkey(key);
         let params = json!({"orientation": orientation(vertical), "index": index, "toOrientation": orientation(!vertical), "position": position});
         match app.run("view.moveGuide", params) {
