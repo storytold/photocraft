@@ -1420,7 +1420,7 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
     let floats = (channels as u64).saturating_mul(4);
     // Result groups hold at most RESULT_BUDGET bytes of floats, and never more than the area.
     let base = area.size().area().saturating_mul(floats).min(RESULT_BUDGET as u64).saturating_mul(3);
-    let windows = match params.halo_for(bounds) {
+    let windows = match window_halo(params, bounds) {
         Halo::Bounds => {
             base.saturating_add(global_source_bytes(params, area, bounds, channels)).saturating_add(gallery_cutout_bytes(params, area, bounds, tile, threads))
         }
@@ -1814,18 +1814,21 @@ fn apply_tiled_with_impl(
             FilterParams::Pointillize { cell_size, seed, background } => pixelate::cells::tile(surface, *t, &ctx, cell_size, seed, Some(background), extent),
             _ => None,
         };
-        // Smart Sharpen's Reduce Noise looks at the picture around the tile, whichever way the tile was sharpened.
-        let hold_back = |data: &mut [f32]| {
-            if let FilterParams::SmartSharpen { amount, radius, reduce_noise } = *params
-                && sharpen::weak_edges::acts(reduce_noise)
-            {
-                let layer = sharpen::weak_edges::Pixels::Layer(surface, extent);
-                let settings = sharpen::weak_edges::Settings { amount, radius, noise: reduce_noise };
-                sharpen::weak_edges::hold_back(data, &layer, *t, &ctx, settings, ctl);
+        // Smart Sharpen's Reduce Noise looks at the picture around the tile, whichever way the tile was sharpened. What `window`
+        // has of it is not read again; `false` when it would hold too much.
+        let hold_back = |data: &mut [f32], window: &Image| {
+            let FilterParams::SmartSharpen { amount, radius, reduce_noise } = *params else { return true };
+            if !sharpen::weak_edges::acts(reduce_noise) {
+                return true;
             }
+            let layer = sharpen::weak_edges::Pixels::Layer(surface, extent, Some(window));
+            let settings = sharpen::weak_edges::Settings { amount, radius, noise: reduce_noise };
+            sharpen::weak_edges::hold_back(data, &layer, *t, &ctx, settings, ctl)
         };
         if let Some((src, mut data)) = prepared {
-            hold_back(&mut data);
+            if !hold_back(&mut data, &src) {
+                return (*t, TileData::Samples(Vec::new()));
+            }
             if let Some(sel) = selection {
                 mix_selection(&mut data, *t, sel, &src, fmt.alpha);
             }
@@ -1878,7 +1881,9 @@ fn apply_tiled_with_impl(
         }) else {
             return (*t, TileData::Samples(Vec::new()));
         };
-        hold_back(&mut data);
+        if !hold_back(&mut data, src) {
+            return (*t, TileData::Samples(Vec::new()));
+        }
         if let Some(sel) = selection {
             if matches!(params, FilterParams::DustAndScratches { .. }) {
                 restore_unselected(&mut data, *t, sel, src);

@@ -6,7 +6,6 @@ use photocraft_raster::{Interrupt, Surface};
 
 use crate::Ctx;
 use crate::image::Image;
-use crate::matting::running_extreme;
 
 /// Up to this value the slider changes nothing (measured at 10).
 const IDLE: f32 = 10.0;
@@ -26,13 +25,25 @@ const LINES: u32 = 64;
 /// The planes of one value per pixel that [`strength`] holds: the result, the colours, the coverage and two sums of each.
 const PLANES: u64 = 7;
 
-/// The bytes [`hold_back`] holds at most for an output of `side` x `side` pixels with `channels`: the pixels and planes of the
-/// lines looked at together, and one value for each output column in every line around the output.
-pub(crate) fn bytes(side: u64, channels: u64, radius: f32) -> u64 {
-    let around = side.saturating_add(u64::from(reach(radius).unsigned_abs()).saturating_mul(2));
-    let lines = around.saturating_mul(u64::from(LINES) + 2 * SIDE as u64).saturating_mul(channels.saturating_add(PLANES));
-    lines.saturating_add(around.saturating_mul(side)).saturating_mul(4)
+/// The pixels of a strip read are held twice at most: as read, and as put together from a window and the bands around it.
+const READS: u64 = 2;
+
+/// The samples [`hold_back`] holds at most for an output of `w` x `h` pixels with `channels` and a `carry`: the pixels and planes
+/// of the lines looked at together, and one value for each output column in every line around the output. Saturates.
+fn samples(w: u64, h: u64, carry: u64, channels: u64) -> u64 {
+    let (around_w, around_h) = (w.saturating_add(carry.saturating_mul(2)), h.saturating_add(carry.saturating_mul(2)));
+    let strip = around_w.saturating_add(2 * SIDE as u64).saturating_mul(u64::from(LINES) + 2 * SIDE as u64);
+    let planes = strip.saturating_mul(channels.saturating_mul(READS).saturating_add(PLANES));
+    planes.saturating_add(w.saturating_mul(around_h)).saturating_add(w.saturating_mul(h)).saturating_add(around_h.saturating_mul(2))
 }
+
+/// The bytes [`hold_back`] holds at most for an output of `side` x `side` pixels with `channels`.
+pub(crate) fn bytes(side: u64, channels: u64, radius: f32) -> u64 {
+    samples(side, side, u64::from(carry(radius).unsigned_abs()), channels).saturating_mul(4)
+}
+
+/// The most samples [`hold_back`] holds at once, as many as the sharpening itself may ([`super::exact`]).
+const MAX_SAMPLES: u64 = super::exact::MAX_SAMPLES as u64;
 
 /// Whether Reduce Noise at `noise` changes anything.
 pub(crate) fn acts(noise: f32) -> bool {
@@ -59,48 +70,93 @@ pub(crate) struct Settings {
 
 /// Where [`hold_back`] reads the picture before the sharpening.
 pub(crate) enum Pixels<'a> {
-    /// A layer, whose pixels end at the extent, if there is one.
-    Layer(&'a Surface, Option<Rect>),
+    /// A layer, whose pixels end at the extent, if there is one. If a window of it is read already, what the window has is not
+    /// read again; the window may repeat the pixels at the extent past it, which are no pixels.
+    Layer(&'a Surface, Option<Rect>, Option<&'a Image>),
     /// A window already read.
     Window(&'a Image),
+}
+
+/// Copies the pixels of `area` from `from` to `to`, which both have.
+fn blit(to: &mut Image, from: &Image, area: Rect) {
+    let line = area.width() as usize * to.ch;
+    if line == 0 {
+        return;
+    }
+    let at = |image: &Image, y: i32| ((y - image.rect.y0) as usize * image.rect.width() as usize + (area.x0 - image.rect.x0) as usize) * image.ch;
+    for y in area.y0..area.y1 {
+        let (source, target) = (at(from, y), at(to, y));
+        to.data[target..target + line].copy_from_slice(&from.data[source..source + line]);
+    }
 }
 
 impl Pixels<'_> {
     /// The pixels there are in `rect`.
     fn read(&self, rect: Rect) -> Image {
         match self {
-            Self::Layer(surface, extent) => Image::read(surface, extent.map_or(rect, |extent| rect.intersect(&extent))),
+            Self::Layer(surface, extent, window) => {
+                let rect = extent.map_or(rect, |extent| rect.intersect(&extent));
+                let Some(window) = window.filter(|window| window.ch == surface.channels() && !rect.intersect(&window.rect).is_empty()) else {
+                    return Image::read(surface, rect);
+                };
+                let have = rect.intersect(&window.rect);
+                let mut part = Image::new(rect, window.ch);
+                blit(&mut part, window, have);
+                // The bands of `rect` around what the window had.
+                let bands = [
+                    Rect::new(rect.x0, rect.y0, rect.x1, have.y0),
+                    Rect::new(rect.x0, have.y1, rect.x1, rect.y1),
+                    Rect::new(rect.x0, have.y0, have.x0, have.y1),
+                    Rect::new(have.x1, have.y0, rect.x1, have.y1),
+                ];
+                for band in bands.into_iter().filter(|band| !band.is_empty()) {
+                    blit(&mut part, &Image::read(surface, band), band);
+                }
+                part
+            }
             Self::Window(window) => {
                 let mut part = Image::new(rect.intersect(&window.rect), window.ch);
-                let (rect, line) = (part.rect, part.rect.width() as usize * window.ch);
-                if line > 0 {
-                    for (y, out) in (rect.y0..rect.y1).zip(part.data.chunks_exact_mut(line)) {
-                        let from = (y - window.rect.y0) as usize * window.rect.width() as usize + (rect.x0 - window.rect.x0) as usize;
-                        out.copy_from_slice(&window.data[from * window.ch..from * window.ch + line]);
-                    }
-                }
+                let area = part.rect;
+                blit(&mut part, window, area);
                 part
             }
         }
     }
 }
 
+/// Why [`hold_back`] stopped.
+enum Stop {
+    Cancelled,
+    /// What it needs is more than it may hold, or cannot be had.
+    Memory,
+}
+
 /// Takes back a part of the sharpening in `sharp`, the result for `out`, at weak edges of `pixels`, which should reach
 /// [`reach`] pixels farther than `out`. What a picture has no pixels for makes no edge. A cancel leaves `sharp` half done.
-pub(crate) fn hold_back(sharp: &mut [f32], pixels: &Pixels, out: Rect, ctx: &Ctx, settings: Settings, ctl: &Interrupt) {
+/// `false` if it would hold more than [`MAX_SAMPLES`] or could not get the memory: `sharp` is then as it was.
+pub(crate) fn hold_back(sharp: &mut [f32], pixels: &Pixels, out: Rect, ctx: &Ctx, settings: Settings, ctl: &Interrupt) -> bool {
     let Settings { amount, radius, noise } = settings;
     let k = amount / 100.0;
     // Without a result there is nothing to take back: a radius that is too large to run gives none. An amount too small to
     // sharpen gives none either, and could not be divided by.
     if !acts(noise) || k == 0.0 || sharp.is_empty() || out.is_empty() {
-        return;
+        return true;
     }
     let src = pixels.read(out);
     if src.rect.is_empty() {
-        return;
+        return true;
+    }
+    let carry = carry(radius);
+    let held = samples(u64::from(out.width()), u64::from(out.height()), u64::from(carry.unsigned_abs()), src.ch as u64);
+    if held > MAX_SAMPLES {
+        return false;
     }
     let most = ((noise - IDLE) / (100.0 - IDLE)).min(1.0);
-    let Some(strongest) = strongest_near(pixels, out, carry(radius), ctx.alpha, ctl) else { return };
+    let strongest = match strongest_near(pixels, out, carry, ctx.alpha, ctl) {
+        Ok(strongest) => strongest,
+        Err(Stop::Cancelled) => return true,
+        Err(Stop::Memory) => return false,
+    };
     let n = src.ch;
     let colour = n - usize::from(ctx.alpha);
     for ((i, px), strong) in sharp.chunks_exact_mut(n).enumerate().zip(strongest) {
@@ -120,56 +176,84 @@ pub(crate) fn hold_back(sharp: &mut [f32], pixels: &Pixels, out: Rect, ctx: &Ctx
             *v = o + added * (1.0 - most * weak * (-(added / k).abs() * 40.0).exp());
         }
     }
+    true
 }
 
 fn nearest(src: &Image, x: i32, y: i32) -> &[f32] {
     src.px(x.clamp(src.rect.x0, src.rect.x1 - 1), y.clamp(src.rect.y0, src.rect.y1 - 1))
 }
 
-/// The strongest edge within `carry` pixels of each pixel of `out`, across and along; `None` once cancelled. Of the lines
-/// around `out` only [`LINES`] are looked at together, so a large `carry` takes time but little memory.
-fn strongest_near(pixels: &Pixels, out: Rect, carry: i32, alpha: bool, ctl: &Interrupt) -> Option<Vec<f32>> {
+/// `len` zeros, or [`Stop::Memory`].
+fn zeros(len: usize) -> Result<Vec<f32>, Stop> {
+    super::exact::zeros(len).ok_or(Stop::Memory)
+}
+
+/// The largest value within `r` of each value of `src` (clipped at its ends), in `out`: van Herk and Gil-Werman, three
+/// comparisons per value whatever `r`. `g` and `hb` are scratch.
+fn running_max(src: &[f32], out: &mut [f32], r: usize, g: &mut Vec<f32>, hb: &mut Vec<f32>) {
+    let (n, k) = (src.len(), 2 * r + 1);
+    let m = (n + 2 * r).div_ceil(k) * k;
+    g.clear();
+    g.resize(m, f32::NEG_INFINITY);
+    hb.clear();
+    hb.resize(m, f32::NEG_INFINITY);
+    let p = |j: usize| if j >= r && j < r + n { src[j - r] } else { f32::NEG_INFINITY };
+    for j in 0..m {
+        g[j] = if j % k == 0 { p(j) } else { g[j - 1].max(p(j)) };
+    }
+    for j in (0..m).rev() {
+        hb[j] = if j % k == k - 1 || j == m - 1 { p(j) } else { hb[j + 1].max(p(j)) };
+    }
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = hb[i].max(g[i + 2 * r]);
+    }
+}
+
+/// The strongest edge within `carry` pixels of each pixel of `out`, across and along. Of the lines around `out` only [`LINES`]
+/// are looked at together, so a large `carry` takes time but little memory.
+fn strongest_near(pixels: &Pixels, out: Rect, carry: i32, alpha: bool, ctl: &Interrupt) -> Result<Vec<f32>, Stop> {
     let area = out.inflate(carry);
     let (w, h, around_w, around_h) = (out.width() as usize, out.height() as usize, area.width() as usize, area.height() as usize);
     let (mut g, mut hb) = (Vec::new(), Vec::new());
     let first = carry as usize;
     // The strongest edge of each line around `out`, for each column of `out`.
-    let mut lines = Vec::with_capacity(w * around_h);
-    let mut near = vec![0.0f32; around_w];
+    let mut lines = Vec::new();
+    lines.try_reserve_exact(w.checked_mul(around_h).ok_or(Stop::Memory)?).map_err(|_| Stop::Memory)?;
+    let mut near = zeros(around_w)?;
     for y in (area.y0..area.y1).step_by(LINES as usize) {
         if ctl.cancelled() {
-            return None;
+            return Err(Stop::Cancelled);
         }
         let strip = Rect::new(area.x0, y, area.x1, y.saturating_add(LINES as i32).min(area.y1));
-        for line in strength(pixels, strip, alpha).chunks_exact(around_w) {
-            running_extreme(line, &mut near, first.min(around_w - 1), true, &mut g, &mut hb);
+        for line in strength(pixels, strip, alpha)?.chunks_exact(around_w) {
+            running_max(line, &mut near, first.min(around_w - 1), &mut g, &mut hb);
             lines.extend_from_slice(&near[first..first + w]);
         }
     }
-    let mut strongest = vec![0.0f32; w * h];
-    let (mut column, mut near) = (vec![0.0f32; around_h], vec![0.0f32; around_h]);
+    let mut strongest = zeros(w.checked_mul(h).ok_or(Stop::Memory)?)?;
+    let (mut column, mut near) = (zeros(around_h)?, zeros(around_h)?);
     for x in 0..w {
         for (value, line) in column.iter_mut().zip(lines.chunks_exact(w)) {
             *value = line[x];
         }
-        running_extreme(&column, &mut near, first.min(around_h - 1), true, &mut g, &mut hb);
+        running_max(&column, &mut near, first.min(around_h - 1), &mut g, &mut hb);
         for (line, value) in strongest.chunks_exact_mut(w).zip(&near[first..]) {
             line[x] = *value;
         }
     }
-    Some(strongest)
+    Ok(strongest)
 }
 
 /// How much the two sides of the steepest edge through each pixel of `area` differ, in the channel where they differ most.
 /// Transparent pixels have no colour and count for neither side. Where a part of a side lies past the last pixels, the
 /// difference counts less, so that a single pixel in a corner is no more of an edge than elsewhere.
-fn strength(pixels: &Pixels, area: Rect, alpha: bool) -> Vec<f32> {
+fn strength(pixels: &Pixels, area: Rect, alpha: bool) -> Result<Vec<f32>, Stop> {
     let (w, h, side) = (area.width() as usize, area.height() as usize, SIDE as usize);
-    let mut strongest = vec![0.0f32; w * h];
+    let mut strongest = zeros(w.checked_mul(h).ok_or(Stop::Memory)?)?;
     let wide = area.inflate(SIDE);
     let src = pixels.read(wide);
     if src.rect.is_empty() {
-        return strongest;
+        return Ok(strongest);
     }
     let along = 2 * side + 1;
     let (ww, wh) = (w + 2 * side, h + 2 * side);
@@ -184,21 +268,27 @@ fn strength(pixels: &Pixels, area: Rect, alpha: bool) -> Vec<f32> {
         (within(at - SIDE, at).min(within(at + 1, at + 1 + SIDE)) / side as f32, within(at - SIDE, at + 1 + SIDE) / along as f32)
     };
     // Colours times coverage and the coverage, of the pixels and of the stretches along an edge that stands or lies.
-    let (mut value, mut cover) = (vec![0.0f32; ww * wh], vec![0.0f32; ww * wh]);
-    let across = |v: &[f32]| -> [Vec<f32>; 2] {
-        let sum = |step: usize| (0..ww * wh).map(|i| (0..along).map(|j| v.get(i + j * step).copied().unwrap_or(0.0)).sum()).collect();
-        [sum(ww), sum(1)]
+    let (mut value, mut cover) = (zeros(ww * wh)?, zeros(ww * wh)?);
+    let across = |v: &[f32]| -> Result<[Vec<f32>; 2], Stop> {
+        let sum = |step: usize| -> Result<Vec<f32>, Stop> {
+            let mut sums = zeros(ww * wh)?;
+            for (i, sum) in sums.iter_mut().enumerate() {
+                *sum = (0..along).map(|j| v.get(i + j * step).copied().unwrap_or(0.0)).sum();
+            }
+            Ok(sums)
+        };
+        Ok([sum(ww)?, sum(1)?])
     };
     for (i, c) in cover.iter_mut().enumerate() {
         *c = there(i).map_or(0.0, |px| if alpha { px[colour] } else { 1.0 });
     }
-    let covers = across(&cover);
+    let covers = across(&cover)?;
     for channel in 0..colour {
         for (i, v) in value.iter_mut().enumerate() {
             // The colour of a transparent pixel can be anything, also infinite.
             *v = there(i).filter(|_| cover[i] > 0.0).map_or(0.0, |px| px[channel] * cover[i]);
         }
-        let sums = across(&value);
+        let sums = across(&value)?;
         for (i, strongest) in strongest.iter_mut().enumerate() {
             let at = (i / w) * ww + i % w;
             // The first pixel of each stretch, from the farthest on one side to the farthest on the other.
@@ -216,5 +306,5 @@ fn strength(pixels: &Pixels, area: Rect, alpha: bool) -> Vec<f32> {
             *strongest = strongest.max((stands * across_x * along_y).hypot(lies * across_y * along_x));
         }
     }
-    strongest
+    Ok(strongest)
 }

@@ -46,14 +46,11 @@ pub(crate) fn unsharp(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f3
 
 pub(crate) fn smart(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32) -> Vec<f32> {
     let mut data = smart_with(src, out, ctx, amount, radius, &Interrupt::NONE).unwrap_or_default();
-    weak_edges::hold_back(
-        &mut data,
-        &weak_edges::Pixels::Window(src),
-        out,
-        ctx,
-        weak_edges::Settings { amount, radius, noise: reduce_noise },
-        &Interrupt::NONE,
-    );
+    let settings = weak_edges::Settings { amount, radius, noise: reduce_noise };
+    // Like a sharpening that is rejected, Reduce Noise that would hold too much gives no result.
+    if !weak_edges::hold_back(&mut data, &weak_edges::Pixels::Window(src), out, ctx, settings, &Interrupt::NONE) {
+        return Vec::new();
+    }
     data
 }
 

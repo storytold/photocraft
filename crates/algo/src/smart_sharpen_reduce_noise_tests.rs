@@ -35,6 +35,12 @@ fn row(s: &Surface, reduce_noise: f32) -> Vec<f32> {
     out.read_region(Rect::new(0, SIZE / 2, SIZE, SIZE / 2 + 1)).chunks(4).map(|px| px[0] * 255.0).collect()
 }
 
+/// The whole picture, sharpened.
+fn whole(s: &Surface, reduce_noise: f32) -> Vec<f32> {
+    let area = Rect::new(0, 0, SIZE, SIZE);
+    crate::apply_in(s, &params(reduce_noise), area, area, None, area).read_region(area)
+}
+
 fn edge(sample: SampleType, from: f32, to: f32) -> Surface {
     picture(sample, |x, _| if x < EDGE { from } else { to })
 }
@@ -141,15 +147,36 @@ fn the_memory_estimate_grows_with_the_radius_and_stays_small() {
     assert!(extra(2200.0) < window, "{}", extra(2200.0));
 }
 
-/// A white pixel in the corner is no strong edge either, though the blur repeats it past the corner: the faint part of the ring
-/// around it is held back.
+/// A white pixel in the corner is no strong edge either, though the blur repeats it past the corner: all of the ring around it
+/// is held back as much as the formula says for a weak edge, also the pixel across the corner.
 #[test]
 fn a_single_pixel_in_the_corner_is_no_strong_edge() {
-    let area = Rect::new(0, 0, SIZE, SIZE);
     let s = picture(SampleType::U16, |x, y| if (x, y) == (0, 0) { 255.0 } else { 128.0 });
-    let level = |noise: f32| crate::apply_in(&s, &params(noise), area, area, None, area).pixel(3, 0)[0] * 255.0;
-    let (none, full) = (level(0.0), level(100.0));
-    assert!(none < 127.8 && full - none > (128.0 - none) * 0.5, "{none} becomes {full}");
+    let (none, full) = (whole(&s, 0.0), whole(&s, 100.0));
+    let level = |levels: &[f32], x: i32, y: i32| levels[4 * (y * SIZE + x) as usize] * 255.0;
+    for (x, y) in [(1, 0), (0, 1), (1, 1), (2, 0), (2, 1), (2, 2), (3, 0)] {
+        let added = level(&none, x, y) - 128.0;
+        // At Amount 200 the more of the difference is taken back the smaller it is.
+        let taken = (-added.abs() / 255.0 / 2.0 * 40.0).exp();
+        let held = (level(&none, x, y) - level(&full, x, y)) / added;
+        assert!((held - taken).abs() < 0.03, "{x},{y}: {held} of {added} is taken back, a weak edge takes back {taken}");
+    }
+}
+
+/// An edge that is strong is no weaker for reaching the border of the picture, or for lying near it.
+#[test]
+fn a_strong_edge_reaching_the_border_is_left_alone() {
+    let (low, high) = (64.0, 192.0);
+    let pictures = [
+        ("through the picture", picture(SampleType::U16, |x, _| if x < EDGE { low } else { high })),
+        ("near the left", picture(SampleType::U16, |x, _| if x < 2 { low } else { high })),
+        ("near the top", picture(SampleType::U16, |_, y| if y < 2 { low } else { high })),
+        ("near the bottom", picture(SampleType::U16, |_, y| if y < SIZE - 2 { low } else { high })),
+        ("near the right", picture(SampleType::U16, |x, _| if x < SIZE - 2 { low } else { high })),
+    ];
+    for (name, s) in pictures {
+        assert_eq!(whole(&s, 100.0), whole(&s, 0.0), "{name}");
+    }
 }
 
 /// A tile as near to the last coordinate as the blur allows gives what it gives elsewhere.
@@ -176,4 +203,64 @@ fn an_amount_too_small_to_count_changes_nothing() {
     let s = edge(SampleType::F32, 60.0, 60.0);
     let least = FilterParams::SmartSharpen { amount: f32::from_bits(1), radius: 1.0, reduce_noise: 100.0 };
     assert_eq!(crate::apply_in(&s, &least, area, area, None, area).read_region(area), s.read_region(area));
+}
+
+/// The kernel, not the filter around it: an amount that is 0 once divided by 100 sharpens nothing, and nothing is taken back, which
+/// would divide by it.
+#[test]
+fn the_kernel_with_an_amount_too_small_to_count_changes_nothing() {
+    let area = Rect::new(10, 10, 20, 20);
+    let src = crate::image::Image::read(&edge(SampleType::F32, 60.0, 60.0), Rect::new(0, 0, SIZE, SIZE));
+    let ctx = crate::Ctx { bounds: area, mode: ColorMode::Rgb, alpha: true };
+    let sharpened = |amount| crate::kernel(&FilterParams::SmartSharpen { amount, radius: 1.0, reduce_noise: 100.0 }, &src, area, &ctx);
+    let least = sharpened(f32::from_bits(1));
+    assert!(least.iter().all(|v| v.is_finite()));
+    assert_eq!(least, src.crop(area));
+}
+
+/// A radius the blur takes can still need more for Reduce Noise than may be held: the filter gives no result then, and leaves what
+/// it was given.
+#[test]
+fn reduce_noise_that_would_hold_too_much_gives_no_result() {
+    use crate::sharpen::weak_edges::{Pixels, Settings, hold_back};
+    let ctx = |area| crate::Ctx { bounds: area, mode: ColorMode::Rgb, alpha: true };
+    let run = |area: Rect, radius: f32| {
+        let (window, mut sharp) = (crate::image::Image::new(area, 4), vec![0.25; area.width() as usize * area.height() as usize * 4]);
+        let held = hold_back(
+            &mut sharp,
+            &Pixels::Window(&window),
+            area,
+            &ctx(area),
+            Settings { amount: 200.0, radius, noise: 100.0 },
+            &photocraft_raster::Interrupt::NONE,
+        );
+        (held, sharp.iter().all(|v| *v == 0.25))
+    };
+    assert!(crate::sharpen::exact::valid_params(200.0, 15_000.0, 0.0));
+    assert_eq!(run(Rect::new(0, 0, 2000, 1), 15_000.0), (false, true));
+    assert!(run(Rect::new(0, 0, 2000, 1), 1.0).0);
+}
+
+/// A window that is read already gives what the layer does, whatever part of the area around a tile it has.
+#[test]
+fn a_window_read_already_is_no_different_from_the_layer() {
+    use crate::image::Image;
+    use crate::sharpen::weak_edges::{Pixels, Settings, hold_back};
+    let extent = Rect::new(0, 0, SIZE, SIZE);
+    let s = picture(SampleType::U16, |x, y| [20.0, 60.0, 190.0, 75.0][((x / 3 + y / 5) % 4) as usize]);
+    let ctx = crate::Ctx { bounds: extent, mode: ColorMode::Rgb, alpha: true };
+    let settings = Settings { amount: 200.0, radius: 1.0, noise: 100.0 };
+    for out in [Rect::new(0, 0, 16, 16), Rect::new(20, 22, 31, 29), Rect::new(SIZE - 9, SIZE - 12, SIZE, SIZE)] {
+        let sharp =
+            crate::sharpen::smart_with(&Image::read_clamped(&s, out.inflate(4), extent), out, &ctx, 200.0, 1.0, &photocraft_raster::Interrupt::NONE).unwrap();
+        let mut layer = sharp.clone();
+        assert!(hold_back(&mut layer, &Pixels::Layer(&s, Some(extent), None), out, &ctx, settings, &photocraft_raster::Interrupt::NONE));
+        for margin in [0, 1, 4, 9, 40] {
+            // A window repeats the last pixels past the extent.
+            let window = Image::read_clamped(&s, out.inflate(margin), extent);
+            let mut windowed = sharp.clone();
+            assert!(hold_back(&mut windowed, &Pixels::Layer(&s, Some(extent), Some(&window)), out, &ctx, settings, &photocraft_raster::Interrupt::NONE));
+            assert_eq!(windowed, layer, "{out:?} with a window of {margin} around");
+        }
+    }
 }
