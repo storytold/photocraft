@@ -59,7 +59,7 @@ fn panel(app: Box<PhotocraftApp>) -> H {
     let mut h = Harness::builder().with_size(vec2(900.0, 400.0)).with_step_dt(1.0 / 60.0).build_app(
         move |ui, app| {
             // A panel the test closed is not drawn, as the dock does not draw one that is closed.
-            let closed = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("test.panelClosed"))).unwrap_or(false);
+            let closed = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("test.panelClosed"))).unwrap_or(false);
             if !closed && ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 log_panel::body(app, ui);
             }
@@ -178,10 +178,10 @@ fn the_sort_survives_closing_and_reopening_the_panel() {
     let mut h = panel(app());
     header_menu(&mut h, "Area", "Sort Ascending");
     crate::panel_docking::show_panel(h.state_mut(), "measurementLog", Some(false)).unwrap();
-    h.ctx.data_mut(|d| d.insert_temp(egui::Id::new("test.panelClosed"), true));
+    h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("test.panelClosed"), true));
     h.run_steps(6);
     crate::panel_docking::show_panel(h.state_mut(), "measurementLog", Some(true)).unwrap();
-    h.ctx.data_mut(|d| d.insert_temp(egui::Id::new("test.panelClosed"), false));
+    h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("test.panelClosed"), false));
     h.run_steps(4);
     assert_eq!(shown(&h), ["Measurement 3", "Measurement 2", "Measurement 1", "Ruler 1", "Count 1"]);
     assert_eq!(sort_mark(&h, "Area"), Some(SortDirection::Ascending));

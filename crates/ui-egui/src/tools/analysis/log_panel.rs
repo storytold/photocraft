@@ -210,6 +210,10 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
     true
 }
 
+/// What a header drag started from, kept for the undo when the drag turns out to be a resize: the selected columns, the
+/// range anchor, the column clicked last and the selected rows.
+type DragStart = (Vec<&'static str>, Option<&'static str>, Option<&'static str>, Selection<u64>);
+
 /// What the panel keeps for the session besides the engine's log: the sort, and the columns selected by their
 /// header. It lives with the app's context, so it outlasts closing and reopening the panel, not a restart.
 #[derive(Clone, Debug, Default)]
@@ -227,7 +231,7 @@ struct LogView {
     /// The column under the press of a drag across the headers.
     drag_from: Option<&'static str>,
     /// The selections before that drag, brought back when it turns out to resize a column.
-    before_drag: Option<(Vec<&'static str>, Option<&'static str>, Option<&'static str>, Selection<u64>)>,
+    before_drag: Option<DragStart>,
 }
 
 fn view_id() -> egui::Id {
