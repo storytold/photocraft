@@ -489,3 +489,45 @@ fn never_deletes_the_last_layer_and_adds_no_history_when_only_one_remains() {
     assert_eq!(past(&s), before2);
     assert!(has(&s, b));
 }
+
+#[test]
+fn null_params_and_null_options_use_the_defaults() {
+    let (mut s, bg) = doc_with_bg();
+    let content = new_empty(&mut s, Some("Content"));
+    paint_rect(&mut s, content, Rect::new(0, 0, 4, 4), [1.0, 0.0, 0.0, 1.0]);
+    let empty_a = new_empty(&mut s, Some("EmptyA"));
+
+    // No `params` member at all reaches the command as null.
+    let r = s.execute(CLEANUP, serde_json::Value::Null).unwrap();
+    assert_eq!(r["deleted"], 1);
+    assert!(!has(&s, empty_a));
+
+    // A null option is a left-out option: deleteEmpty true, scope document.
+    let empty_b = new_empty(&mut s, Some("EmptyB"));
+    let empty_c = new_empty(&mut s, Some("EmptyC"));
+    select_layers(&mut s, &[content]);
+    let r = s.execute(CLEANUP, json!({"deleteEmpty": null, "scope": null})).unwrap();
+    assert_eq!(r["deleted"], 2);
+    assert!(!has(&s, empty_b) && !has(&s, empty_c));
+    assert!(has(&s, content) && has(&s, bg));
+
+    // Other non-object params are still refused.
+    assert!(s.execute(CLEANUP, json!([])).is_err());
+}
+
+#[test]
+fn no_active_layer_stays_without_an_active_or_selected_layer() {
+    let (mut s, _bg) = doc_with_bg();
+    let content = new_empty(&mut s, Some("Content"));
+    paint_rect(&mut s, content, Rect::new(0, 0, 4, 4), [1.0, 0.0, 0.0, 1.0]);
+    let empty = new_empty(&mut s, Some("Empty"));
+    s.execute("select.deselectLayers", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, None);
+
+    let r = s.execute(CLEANUP, json!({})).unwrap();
+    assert_eq!(r["deleted"], 1);
+    assert!(!has(&s, empty));
+    let st = s.active().unwrap();
+    assert_eq!(st.active_layer, None);
+    assert!(st.selected_layers().is_empty());
+}

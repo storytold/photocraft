@@ -147,14 +147,20 @@ fn remove_doomed(layers: &mut Vec<Layer>, doomed: &HashSet<LayerId>) {
 }
 
 fn parse_params(p: &Value) -> Result<(bool, Scope)> {
-    let obj = p.as_object().ok_or_else(|| bad("expected an object"))?;
+    // Null params mean "no params", and a null option means the option is left out.
+    let empty = serde_json::Map::new();
+    let obj = match p {
+        Value::Null => &empty,
+        Value::Object(m) => m,
+        _ => return Err(bad("expected an object")),
+    };
     let delete_empty = match obj.get("deleteEmpty") {
-        None => true,
+        None | Some(Value::Null) => true,
         Some(Value::Bool(v)) => *v,
         Some(_) => return Err(bad("`deleteEmpty` must be a boolean")),
     };
     let scope = match obj.get("scope") {
-        None => Scope::Document,
+        None | Some(Value::Null) => Scope::Document,
         Some(Value::String(s)) => match s.as_str() {
             "document" => Scope::Document,
             "selected" => Scope::Selected,
@@ -224,7 +230,8 @@ fn run_cleanup(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
 
-        if active.is_none_or(|id| doc.layer(id).is_none()) {
+        // With no active layer (Deselect Layers) none becomes active; only a deleted active layer is replaced.
+        if active.is_some_and(|id| doc.layer(id).is_none()) {
             *active = next.filter(|id| doc.layer(*id).is_some()).or_else(|| doc.top_layer());
         }
         Ok(n)
