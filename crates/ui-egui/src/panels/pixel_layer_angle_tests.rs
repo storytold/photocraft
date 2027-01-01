@@ -241,3 +241,21 @@ fn a_drag_on_the_field_turns_the_layer_once() {
     assert_eq!((undo(&h), value(&h)), ((before + 1, Some("Rotate".to_owned())), Some(0.0)));
     assert_ne!(bounds(&h), START);
 }
+
+/// A quarter turn is an absolute matrix about this layer's centre: Transform Again repeats it in a document of the
+/// canvas size it ran on, as after the menu's rotations, and not in one of another size, where the centre is another point.
+#[test]
+fn transform_again_after_a_quarter_turn_keeps_to_the_documents_of_its_size() {
+    const AGAIN: &str = "edit.transform.again";
+    for angle in ["90", "-90", "180"] {
+        let mut h = harness();
+        assert!(!h.state().session.is_enabled(AGAIN), "nothing to repeat yet");
+        enter(&mut h, angle, Key::Tab);
+        assert!(h.state().session.is_enabled(AGAIN), "{angle}: in the document it ran in");
+        let app = h.state_mut();
+        app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+        assert!(app.session.is_enabled(AGAIN), "{angle}: a document of the same size");
+        app.run("file.new", json!({"width": 500, "height": 500})).unwrap();
+        assert!(!app.session.is_enabled(AGAIN), "{angle}: a document of another size");
+    }
+}

@@ -2042,7 +2042,7 @@ fn transforms(s: &Session) -> impl DoubleEndedIterator<Item = &(String, Value)> 
 /// Which of the transforms in the journal the one that starts now will be. What was noted for entries
 /// taken back out of the journal, as a batch does with its steps, is dropped, so it can't pass for
 /// this one.
-pub(crate) fn next_transform_place(s: &mut Session) -> usize {
+pub fn next_transform_place(s: &mut Session) -> usize {
     let place = transforms(s).count();
     s.edit_state.percent_scales.retain(|(at, _)| *at < place);
     s.slot_or_default_mut::<PresetTransforms>().0.retain(|preset| preset.place < place);
@@ -2054,6 +2054,18 @@ pub(crate) fn next_transform_place(s: &mut Session) -> usize {
 pub(crate) fn remember_preset_transform(s: &mut Session, place: usize, command: String, params: Value) {
     let Some(canvas) = s.active().map(|d| d.doc.bounds()) else { return };
     note_preset_transform(s, place, command, params, canvas);
+}
+
+/// Remembers the `edit.transform` that a caller outside the menus has just run on the active document with an
+/// absolute matrix (Properties' angle field for a quarter or half turn), so that Again repeats it only in the documents
+/// a Rotate's is: the same one, or one of the canvas size it ran on. `place` is its [`next_transform_place`], from
+/// before it ran. Nothing is remembered when that run left no plain `edit.transform` as the newest entry of the journal.
+pub fn remember_last_transform(s: &mut Session, place: usize) {
+    if transforms(s).count() == place + 1
+        && let Some((command, params)) = s.journal.last().filter(|(id, _)| id == "edit.transform").cloned()
+    {
+        remember_preset_transform(s, place, command, params);
+    }
 }
 
 fn note_preset_transform(s: &mut Session, place: usize, command: String, params: Value, canvas: Rect) {

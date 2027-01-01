@@ -616,14 +616,25 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
             let frame = app.session.active().map(own).unwrap_or_default();
             let (cx, cy) = (f64::from(frame.x0) + f64::from(frame.width()) / 2.0, f64::from(frame.y0) + f64::from(frame.height()) / 2.0);
             let mut params = json!({"layer": layer.id.0, "target": "pixels", "stepName": "Rotate"});
-            if let Some(matrix) = quarter_turn(degrees, cx, cy) {
+            let quarter = quarter_turn(degrees, cx, cy);
+            if let Some(matrix) = quarter {
                 params["matrix"] = json!(matrix);
                 params["interpolation"] = json!("nearest");
             } else {
                 params["rotate"] = json!(degrees);
                 params["reference"] = json!([cx, cy]);
             }
-            run(app, "edit.transform", params);
+            // A quarter or half turn is an absolute matrix about this layer's centre: noted as the menu's rotations are, with
+            // the document and canvas it ran in, so that Transform Again does not take it to a document of another size.
+            let place = photocraft_engine::edit_cmds::next_transform_place(&mut app.session);
+            match app.run("edit.transform", params) {
+                Ok(_) if quarter.is_some() => photocraft_engine::edit_cmds::remember_last_transform(&mut app.session, place),
+                Ok(_) => {}
+                Err(e) => {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+            }
         }
         Some(Turn::Refused(alert)) => crate::option_cells::invalid_entry_alert(app, ui, &alert),
         None => {}
