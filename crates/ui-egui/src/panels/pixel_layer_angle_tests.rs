@@ -169,3 +169,52 @@ fn the_background_and_several_layers_have_no_angle() {
     h.run_steps(5);
     assert!(field(&h).is_none(), "the Background");
 }
+
+/// A quarter or half turn moves the pixels and blurs none, also of a layer that is an odd number of pixels wide.
+#[test]
+fn quarter_turns_are_exact_and_come_back() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("select.rect", json!({"x": 300, "y": 100, "width": 1, "height": 75})).unwrap();
+    app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    h.run_steps(3);
+    let pixels = |h: &H| {
+        let st = h.state().session.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().to_interleaved(st.doc.bounds())
+    };
+    let colours = |px: &[u8]| px.as_chunks::<4>().0.iter().filter(|px| px[3] > 0).copied().collect::<std::collections::BTreeSet<_>>();
+    let start = pixels(&h);
+    assert_eq!(colours(&start).len(), 2);
+    for (there, back) in [("90", "-90"), ("-90", "90"), ("180", "-180")] {
+        enter(&mut h, there, Key::Tab);
+        let turned = pixels(&h);
+        assert!(turned != start && colours(&turned) == colours(&start), "{there}: every pixel keeps its colour");
+        enter(&mut h, back, Key::Tab);
+        assert!(pixels(&h) == start, "{there} and {back}");
+    }
+}
+
+/// A drag on the field turns the layer once, when it ends.
+#[test]
+fn a_drag_on_the_field_turns_the_layer_once() {
+    // In a window this high the panel shows the field without scrolling.
+    let mut h = harness_of_height(2400.0);
+    let before = undo(&h).0;
+    let at = field(&h).expect("the angle field").rect().center();
+    let button = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    h.event(button(true, at));
+    h.run_steps(1);
+    for step in 1..=20 {
+        h.event(egui::Event::PointerMoved(at + vec2(step as f32, 0.0)));
+        h.run_steps(1);
+        assert_eq!(undo(&h).0, before, "nothing turns during the drag");
+    }
+    assert!(value(&h).is_some_and(|angle| angle > 0.0), "the field shows the angle reached: {:?}", value(&h));
+    h.event(button(false, at + vec2(20.0, 0.0)));
+    h.run_steps(5);
+    assert_eq!((undo(&h), value(&h)), ((before + 1, Some("Rotate".to_owned())), Some(0.0)));
+    assert_ne!(bounds(&h), START);
+}

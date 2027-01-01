@@ -614,13 +614,36 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
             // About this layer's own centre: "center" would be that of the layers linked to it too, which turn along.
             let own = |st: &photocraft_engine::DocState| photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &[layer.id]);
             let frame = app.session.active().map(own).unwrap_or_default();
-            let centre = [f64::from(frame.x0) + f64::from(frame.width()) / 2.0, f64::from(frame.y0) + f64::from(frame.height()) / 2.0];
-            run(app, "edit.transform", json!({"layer": layer.id.0, "target": "pixels", "rotate": degrees, "reference": centre, "stepName": "Rotate"}));
+            let (cx, cy) = (f64::from(frame.x0) + f64::from(frame.width()) / 2.0, f64::from(frame.y0) + f64::from(frame.height()) / 2.0);
+            let mut params = json!({"layer": layer.id.0, "target": "pixels", "stepName": "Rotate"});
+            if let Some(matrix) = quarter_turn(degrees, cx, cy) {
+                params["matrix"] = json!(matrix);
+                params["interpolation"] = json!("nearest");
+            } else {
+                params["rotate"] = json!(degrees);
+                params["reference"] = json!([cx, cy]);
+            }
+            run(app, "edit.transform", params);
         }
         Some(Turn::Refused(alert)) => crate::option_cells::invalid_entry_alert(app, ui, &alert),
         None => {}
     }
     body
+}
+
+/// The turn by a quarter or half circle about `cx`, `cy` that puts every pixel on another one, as Edit › Transform's own
+/// rotations do: a box of odd size has its centre within a pixel, and turned about that it would be blurred. Where the centre
+/// has to move by half a pixel, a left turn moves it back the way a right turn moved it.
+fn quarter_turn(degrees: f64, cx: f64, cy: f64) -> Option<[f64; 6]> {
+    if degrees.abs() == 180.0 {
+        Some([-1.0, 0.0, 0.0, -1.0, 2.0 * cx, 2.0 * cy])
+    } else if degrees == 90.0 {
+        Some([0.0, 1.0, -1.0, 0.0, (cx + cy).floor(), (cy - cx).floor()])
+    } else if degrees == -90.0 {
+        Some([0.0, -1.0, 1.0, 0.0, (cx - cy).ceil(), (cx + cy).ceil()])
+    } else {
+        None
+    }
 }
 
 /// Whether the section turns this layer by a typed angle (#31695): one selected pixel layer. The Background and several
@@ -652,10 +675,14 @@ fn turn_field(ui: &mut egui::Ui) -> Option<Turn> {
         list.extend(angles.iter().map(|&angle| Entry::new(NumberPick::Number(angle), format!("{angle}°"))));
     }
     let label = tl!("Angle");
+    // The field shows what a drag has reached until the button goes up: put back to 0 meanwhile, the drag would end there.
+    let dragged = egui::Id::unique("photocraft.properties.transform.turn");
+    let dragging = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+    let start = ui.data(|data| data.get_temp::<f64>(dragged)).filter(|_| dragging).unwrap_or(0.0);
     let shown = Field::new(label)
         .id_salt("properties.transform.turn")
         .show(ui, |ui, _| {
-            NumberField::new(label, Bind::given(Some(0.0)))
+            NumberField::new(label, Bind::given(Some(start)))
                 .range(-180.0..=180.0)
                 .unit_kind(UnitKind::Degrees)
                 .fixed_decimals(2)
@@ -669,10 +696,22 @@ fn turn_field(ui: &mut egui::Ui) -> Option<Turn> {
                 .show(ui)
         })
         .inner?;
+    let reached = shown.edit.events.iter().rev().find_map(|event| match event {
+        EditEvent::Update { value, .. } => Some(value.unwrap_or(0.0)),
+        EditEvent::Commit { .. } | EditEvent::Set { .. } | EditEvent::Cancel { .. } => Some(0.0),
+        _ => None,
+    });
+    ui.data_mut(|data| match reached.unwrap_or(start) {
+        0.0 => data.remove::<f64>(dragged),
+        reached => {
+            data.insert_temp(dragged, reached);
+        }
+    });
     if let Some(alert) = shown.out_of_range.or(shown.invalid_entry) {
         return Some(Turn::Refused(alert));
     }
-    let degrees = shown.edit.events.landed().copied().flatten()?;
+    // A drag or the wheel changes the value on the way; the layer turns once, at the end.
+    let degrees = shown.edit.events.committed().copied().flatten()?;
     (degrees != 0.0).then_some(Turn::By(degrees))
 }
 
