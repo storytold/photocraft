@@ -604,10 +604,9 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
             apply_transform(app, layer, linked, *tol, &out.events);
         }
     }
-    // The flip acts on the layer shown here (#24703): without `layer` it would take every selected
-    // layer and mirror them about their combined box. A named layer takes the layers linked to it
-    // along, about its box, as Free Transform does (#11217). `pixels` keeps a targeted mask,
-    // alpha channel or Quick Mask from taking the flip instead of the layer.
+    // Naming the layer makes the flip use the displayed layer's box (#24703). For a live line,
+    // linked layers other than the Background can move with it (#11217). `pixels` directs the
+    // flip to the layer even if a mask, alpha channel or Quick Mask is targeted.
     if let Some(id) = flip {
         run(app, id, flip_params(layer));
     }
@@ -629,21 +628,29 @@ fn angle_field(ui: &mut egui::Ui, row: TransformRow, rect: Rect) {
     );
 }
 
-/// Whether each of Flip Horizontal and Flip Vertical works on this pixel layer (#31696). `None`: it has no such buttons. The
-/// Background, a layer linked to others and several selected layers were not measured.
+/// Whether each of Flip Horizontal and Flip Vertical works on this pixel layer (#31696). The Background, layers
+/// with a link partner (including the Background), and selections of several layers have no flip buttons (`None`).
 fn pixel_flips(app: &mut PhotocraftApp, layer: &Layer) -> Option<[bool; 2]> {
-    use photocraft_engine::transform_cmds::{box_targets, locked_for_transform, moves_whole};
+    use photocraft_engine::layer_multi_cmds::move_targets;
+    use photocraft_engine::transform_cmds::{locked_for_transform, moves_whole};
     let st = app.session.active()?;
     let LayerContent::Raster(pixels) = &layer.content else { return None };
-    let lone = !st.doc.is_background(layer.id) && st.selected_layers().len() <= 1 && box_targets(&st.doc, &[layer.id]).len() == 1;
-    // Not the menu's rules, which judge the channels, mask or Quick Mask targeted: these buttons flip the layer itself.
-    let allowed = app.ui.transform.is_none() && layer.visible && !locked_for_transform(&st.doc, layer.id);
+    let lone = !st.doc.is_background(layer.id) && st.selected_layers().len() <= 1 && move_targets(&st.doc, &[layer.id]) == [layer.id];
     if !lone {
         return None;
     }
-    // The pixels the command would flip, from boxes kept until they change: the painted ones, within the selection.
+    // The buttons target the layer, and the engine's transform still refuses several targeted colour channels.
+    let allowed = app.ui.transform.is_none() && layer.visible && !locked_for_transform(&st.doc, layer.id) && !crate::canvas::multiple_color_target(app);
+    // Like `whole_layer_bounds`, use the painted pixels, or the mask's content for an empty layer, before clipping
+    // to the selection. Only the availability check needs the mask bounds. The fields still describe the layer.
     let (doc, selection) = (st.doc.id.0, st.doc.selection.clone().filter(|_| !moves_whole(layer)));
     let mut flipped = app.layer_frame_bounds(layer, pixels);
+    if flipped.is_empty()
+        && let Some(mask) = &layer.mask
+    {
+        // The raw layer key caches byte-wise bounds. Raster painted bounds use a separate key.
+        flipped = app.cached_bounds(layer.id.0, &mask.surface);
+    }
     if let Some(selection) = selection {
         flipped = flipped.intersect(&app.cached_bounds(crate::tools::selection_task_bar::bounds_key(doc), &selection));
     }

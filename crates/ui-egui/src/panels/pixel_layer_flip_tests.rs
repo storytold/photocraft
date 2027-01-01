@@ -79,12 +79,22 @@ fn each_button_mirrors_the_layer_in_place_as_one_step() {
         h.run_steps(5);
         assert_eq!(NAMES.map(|name| button(&h, name)), [Some(works); 2], "{props}");
     }
-    // Two of the three colour channels: Edit › Transform is greyed there, the layer's own flip is not.
-    let view = &mut h.state_mut().session.active_mut().unwrap().channel_view;
-    view.target = photocraft_engine::channel_cmds::ChannelTarget::Color(0);
-    view.selected_colors = vec![0, 1];
+    // Two targeted colour channels block both flips, like Edit › Transform.
+    h.state_mut().run("channel.target", json!({"colors": [0, 1]})).unwrap();
+    let st = h.state().session.active().unwrap();
+    let (doc, steps) = (st.doc.clone(), st.history.past_len());
     h.run_steps(5);
-    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(true); 2], "two colour channels");
+    for name in NAMES {
+        assert_eq!(button(&h, name), Some(false), "two colour channels: {name}");
+        h.get_by_role_and_label(Role::Button, name).click_accesskit();
+        h.run_steps(5);
+    }
+    let st = h.state().session.active().unwrap();
+    assert!(st.doc == doc, "the layer is unchanged");
+    assert_eq!(st.history.past_len(), steps);
+    h.state_mut().run("channel.target", json!({"channel": "red"})).unwrap();
+    h.run_steps(5);
+    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(true); 2], "one colour channel");
 }
 
 /// Not measured, so as before.
@@ -107,7 +117,39 @@ fn a_linked_layer_has_no_buttons_and_an_empty_one_greyed_ones() {
     app.run("layer.select", json!({"layer": shown.0})).unwrap();
     h.run_steps(5);
     assert_eq!(NAMES.map(|name| button(&h, name)), [Some(true); 2], "no partner left");
+    let app = h.state_mut();
+    let background = app.session.active().unwrap().doc.background().unwrap().id;
+    app.run("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
+    assert_eq!(app.run("layer.linkLayers", json!({})).unwrap()["linked"], true);
+    app.run("layer.select", json!({"layer": shown.0})).unwrap();
+    h.run_steps(5);
+    assert_eq!(NAMES.map(|name| button(&h, name)), [None; 2], "linked to the Background only");
 }
+
+#[test]
+fn an_empty_layer_can_flip_when_its_mask_supplies_a_frame() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.target.composite", json!({})).unwrap();
+    h.run_steps(5);
+    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(false); 2], "uniform mask");
+
+    let app = h.state_mut();
+    app.run("layer.layerMask.delete", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 80})).unwrap();
+    app.run("layer.layerMask.revealSelection", json!({})).unwrap();
+    app.run("channel.target.composite", json!({})).unwrap();
+    h.run_steps(5);
+    assert_eq!(NAMES.map(|name| button(&h, name)), [Some(true); 2], "mask provides the frame");
+    for (x, works) in [(200, false), (199, true)] {
+        h.state_mut().run("select.rect", json!({"x": x, "y": 120, "width": 100, "height": 50})).unwrap();
+        h.run_steps(5);
+        assert_eq!(NAMES.map(|name| button(&h, name)), [Some(works); 2], "selection starts at {x}");
+    }
+}
+
 #[test]
 fn the_buttons_are_greyed_while_a_box_is_open_and_missing_on_the_background() {
     let mut h = harness();
