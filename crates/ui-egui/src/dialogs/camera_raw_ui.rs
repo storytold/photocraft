@@ -59,8 +59,8 @@ mod sidecar;
 pub use filmstrip::HeldRaw;
 pub use menu::menu;
 pub use open::{
-    REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, wants_open_dialog,
-    without_develop_note,
+    REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, queue_open_dialog_with_file,
+    wants_open_dialog, without_develop_note,
 };
 use open::{Target, non_defaults};
 pub(crate) use open::{document_ready, holds_open_raw};
@@ -229,9 +229,9 @@ pub(crate) struct PcRawSource {
     pub(crate) full_h: usize,
     float: bool,
     gray: bool,
-    /// The open-time dialog's camera tone curve: Shadows / Highlights act on the raw data there, in linear light before
-    /// this curve, and the preview undoes it to show the same.
-    raw_curve: Mutex<Option<Arc<Vec<[f32; 2]>>>>,
+    /// The open-time dialog's camera tone curve: Exposure, white balance and Shadows / Highlights act on the raw data
+    /// there, in linear light before this curve, and the preview undoes it to show the same.
+    raw_curve: Mutex<Option<Arc<photocraft_io::raw::RawStage>>>,
     display: Arc<photocraft_engine::display_color::CanvasDisplay>,
     pub(crate) gpu: Option<CameraRawGpu>,
     /// Names [`Self::proxy`] for the GPU pass's upload cache.
@@ -362,7 +362,7 @@ impl PcRawSource {
     }
 
     /// Gives the open-time dialog's camera tone curve to the proxy develop and the refinement.
-    pub(crate) fn set_raw_curve(&self, curve: Option<Arc<Vec<[f32; 2]>>>) {
+    pub(crate) fn set_raw_curve(&self, curve: Option<Arc<photocraft_io::raw::RawStage>>) {
         self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).raw_curve = curve.clone();
         *self.raw_curve.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = curve;
         *self.screen.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
@@ -954,6 +954,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     // PLAN: raws opened after the workspace opened are not in its filmstrip: the workspace has no call to add a tile
     // (owner: dialogs-w17).
     if app.raw.as_ref().is_some_and(|s| s.target == Target::OpenRaw) {
+        filmstrip::read_thumb_stages(app, ctx);
         filmstrip::sync_pictures(app, ctx);
         save_images::sync_progress(app);
     }
