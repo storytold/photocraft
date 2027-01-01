@@ -144,16 +144,22 @@ pub(crate) fn seed_saved_space(fields: &mut DialogFields, command: &str, recorde
 
 /// The pin a saved filter's rows describe, so they edit it again on reopening: the command does not keep `selected`,
 /// but OK records the selected pin's values under the rows' keys as well. Only a pin that records every key a `kind`
-/// pin has, each also recorded under its row's key and the same, counts; otherwise none is selected (as before a pin is
-/// clicked), since the rows would move their values, or the schema's defaults for missing ones, onto the pin.
+/// pin has (a Spin pin saved before strobe existed lacks the strobe keys, which then count as their defaults), each
+/// also recorded under its row's key and the same, counts; otherwise none is selected (as before a pin is clicked),
+/// since the rows would move their values, or the schema's defaults for missing ones, onto the pin.
 fn saved_selection(kind: BlurKind, recorded: &serde_json::Map<String, Value>) -> Option<usize> {
     let pins = recorded.get("pins")?.as_array()?;
     let full = pin_json(kind, &BlurPin::new(0.5, 0.5, DEFAULT_AMOUNT), SpinStrobe::default());
-    let keys: Vec<&String> =
-        full.as_object()?.keys().filter(|key| ![STROBE_STRENGTH, STROBE_FLASHES, STROBE_DURATION].contains(&key.as_str())).collect();
+    let defaults = SpinStrobe::default();
+    let strobe_defaults = [(STROBE_STRENGTH, defaults.strength), (STROBE_FLASHES, defaults.flashes), (STROBE_DURATION, defaults.duration)];
+    let keys: Vec<&String> = full.as_object()?.keys().filter(|key| !strobe_defaults.iter().any(|(k, _)| *k == key.as_str())).collect();
     pins.iter().position(|pin| {
         pin.as_object().is_some_and(|pin| {
             keys.iter().all(|key| pin.contains_key(key.as_str()))
+                // A strobe key the pin omits renders at its default, so a differing row value must not be moved onto it.
+                && strobe_defaults.iter().all(|(key, default)| {
+                    pin.contains_key(*key) || recorded.get(*key).and_then(Value::as_f64).is_none_or(|row| (row - *default as f64).abs() < 1e-6)
+                })
                 && pin.iter().all(|(key, value)| {
                     let row = match key.as_str() {
                         "x" => "centerX",

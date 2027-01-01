@@ -536,7 +536,7 @@ fn spin_blur_strobe_controls_sync_and_smart_filter_round_trip() {
             "strobeFlashes": 8,
             "strobeFlashDuration": 10,
             "pins": [
-                {"x": 0.2, "y": 0.3, "blurAngle": 30.0, "radiusX": 0.2, "radiusY": 0.2, "angle": 0.0, "strobeStrength": 100, "strobeFlashes": 2, "strobeFlashDuration": 1},
+                {"x": 0.2, "y": 0.3, "blurAngle": 30.0, "radiusX": 0.2, "radiusY": 0.2, "angle": 0.0, "strobeStrength": 100, "strobeFlashes": 2, "strobeFlashDuration": 7},
                 {"x": 0.7, "y": 0.6, "blurAngle": 60.0, "radiusX": 0.25, "radiusY": 0.25, "angle": 0.0, "strobeStrength": 50, "strobeFlashes": 8, "strobeFlashDuration": 10}
             ]
         }),
@@ -553,8 +553,9 @@ fn spin_blur_strobe_controls_sync_and_smart_filter_round_trip() {
     assert_eq!(dialog.fields().number("strobeFlashDuration"), Some(10.0));
     dialog.set_field("strobeStrength", FieldValue::Int(25));
     let updated = crate::filter_dialog::command_params(SPIN, dialog.fields());
-    assert_eq!(updated["pins"][0]["strobeStrength"].as_i64(), Some(100), "unselected spin keeps its strobe");
-    assert_eq!(updated["pins"][1]["strobeStrength"].as_i64(), Some(25), "selected spin gets the edit");
+    let tuple = |i: usize| ["strobeStrength", "strobeFlashes", "strobeFlashDuration"].map(|key| updated["pins"][i][key].as_i64());
+    assert_eq!(tuple(0), [Some(100), Some(2), Some(7)], "unselected spin keeps its strobe");
+    assert_eq!(tuple(1), [Some(25), Some(8), Some(10)], "selected spin gets the edit");
 }
 
 /// Spin Blur Smart Filters saved before strobe existed have pins without strobe keys:
@@ -579,6 +580,30 @@ fn reopening_pre_strobe_spin_filter_keeps_its_pin_selected() {
     .unwrap();
     seed_saved_space(&mut fields, SPIN, &recorded);
     assert_eq!(fields.int("selected"), Some(1), "pre-strobe spin pin should still match and be selected");
+}
+
+/// A pre-strobe pin renders its strobe at defaults, so a record whose rows hold other strobe values must not select it
+/// (the rows would overwrite the defaults on the pin).
+#[test]
+fn reopening_pre_strobe_spin_filter_with_non_default_strobe_row_selects_no_pin() {
+    let mut fields = DialogFields::new();
+    let recorded = json!({
+        "centerX": 0.7,
+        "centerY": 0.6,
+        "blurAngle": 60.0,
+        "radiusX": 0.25,
+        "radiusY": 0.25,
+        "angle": 0.0,
+        "strobeStrength": 100,
+        "pins": [
+            {"x": 0.7, "y": 0.6, "blurAngle": 60.0, "radiusX": 0.25, "radiusY": 0.25, "angle": 0.0}
+        ]
+    })
+    .as_object()
+    .cloned()
+    .unwrap();
+    seed_saved_space(&mut fields, SPIN, &recorded);
+    assert_eq!(fields.int("selected"), None);
 }
 
 /// Deleting the first of two identical spin pins (same geometry, different strobe settings)
