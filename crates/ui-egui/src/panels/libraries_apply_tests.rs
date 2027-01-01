@@ -70,7 +70,8 @@ fn menu(h: &mut H, name: &str) -> Vec<String> {
 
 fn choose(h: &mut H, name: &str, row: &str) {
     menu(h, name);
-    h.get_by_role_and_label(Role::MenuItem, row).click();
+    // The menu bar can have a menu of that name, too.
+    h.get_all_by_role_and_label(Role::MenuItem, row).next_back().unwrap().click();
     h.run_steps(6);
 }
 
