@@ -63,8 +63,7 @@ fn quick_export_target_with(s: &Session, documents: impl FnOnce() -> Option<std:
 
 /// The user's Documents folder as the platform names it: a Windows known folder that was moved off the
 /// profile, the XDG documents directory, `~/Documents` on macOS. Nothing on the web.
-#[cfg(not(test))]
-fn documents_dir() -> Option<std::path::PathBuf> {
+pub fn documents_dir() -> Option<std::path::PathBuf> {
     #[cfg(not(target_arch = "wasm32"))]
     let platform = dirs::document_dir();
     #[cfg(target_arch = "wasm32")]

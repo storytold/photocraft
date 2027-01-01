@@ -1127,6 +1127,9 @@ pub struct FileHandling {
     /// The folder of the script last picked through File › Scripts › Browse…, where its next
     /// picker starts (#13848). Empty until the first pick; ignored while the folder is gone.
     pub scripts_folder: String,
+    /// The folder last chosen for Layer › Smart Objects › Convert to Linked…, where its next picker starts (#26922). Empty
+    /// until the first one; ignored while the folder is gone.
+    pub linked_folder: String,
 }
 
 /// The autosave choice nearest to `minutes`, the larger one on a tie: 1-4 read as 5, 45 as 60 and
@@ -1177,6 +1180,7 @@ impl Default for FileHandling {
             recent_opened: BTreeMap::new(),
             lut_folder: String::new(),
             scripts_folder: String::new(),
+            linked_folder: String::new(),
         }
     }
 }

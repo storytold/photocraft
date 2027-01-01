@@ -264,6 +264,7 @@ const FILE_HANDLING_KEY_ORDER: &[&str] = &[
     "recentOpened",
     "lutFolder",
     "scriptsFolder",
+    "linkedFolder",
 ];
 
 /// File Handling › File Extension (#25903), a dropdown over [`LOWERCASE_EXTENSION`].
@@ -1019,6 +1020,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
         "recentFiles",
         "lutFolder",
         "scriptsFolder",
+        "linkedFolder",
     ] {
         row(rules, key, &|r| r.group(FILE_HANDLING_OWN_GROUP));
     }
