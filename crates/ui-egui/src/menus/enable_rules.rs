@@ -595,6 +595,11 @@ pub(crate) fn pin_warp_blocks_edit(app: &crate::PhotocraftApp, id: &str) -> bool
                     | "edit.checkSpelling"
                     | "edit.findAndReplaceText"
                     | "edit.fill"
+                    | "edit.fillForeground"
+                    | "edit.fillBackground"
+                    | "edit.fillForegroundPreserve"
+                    | "edit.fillBackgroundPreserve"
+                    | "edit.fillHistory"
                     | "edit.stroke"
                     | "edit.contentAwareFill"
                     | "edit.generativeFill"
@@ -602,6 +607,7 @@ pub(crate) fn pin_warp_blocks_edit(app: &crate::PhotocraftApp, id: &str) -> bool
                     | "edit.puppetWarp"
                     | "edit.perspectiveWarp"
                     | "edit.freeTransform"
+                    | "edit.freeTransformCopy"
             ))
 }
 

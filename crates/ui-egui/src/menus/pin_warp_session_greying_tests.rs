@@ -31,7 +31,21 @@ fn pin_warp_holds_edits_until_commit_or_cancel() {
         }
         assert_eq!(enabled(&app, "edit.search"), search);
         assert_eq!(enabled(&app, "edit.toggleLastState"), toggle);
-        crate::shortcut_dispatch::dispatch(&mut app, &ctx, "edit.freeTransform");
+        let layers = app.session.active().unwrap().doc.layers.len();
+        for key in [
+            "edit.freeTransform",
+            "edit.freeTransformCopy",
+            "edit.fillForeground",
+            "edit.fillBackground",
+            "edit.fillForegroundPreserve",
+            "edit.fillBackgroundPreserve",
+            "edit.fillHistory",
+        ] {
+            crate::shortcut_dispatch::dispatch(&mut app, &ctx, key);
+            assert_eq!(crate::shortcut_dispatch::disabled_reason(&app, key), crate::enable_rules::PIN_WARP_FIRST, "{key}");
+            assert!(app.ui.transform.is_none(), "{key} opened a transform box");
+            assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "{key} changed the layer count");
+        }
         let reason = crate::enable_rules::PIN_WARP_FIRST;
         assert_eq!(crate::shortcut_dispatch::disabled_reason(&app, "edit.copy"), reason);
         assert!(app.ui.status.ends_with(reason), "{}", app.ui.status);
