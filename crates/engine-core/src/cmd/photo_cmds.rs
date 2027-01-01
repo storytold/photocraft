@@ -1896,6 +1896,7 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
         return Err(EngineError::Other("no photos found on a uniform background".into()));
     }
     let first = s.documents().len();
+    let removed_before = s.samplers_removed;
     let mut out = Vec::new();
     let build = (|| -> Result<()> {
         for (k, f) in found.iter().enumerate() {
@@ -1933,6 +1934,9 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
         }
         Ok(())
     })();
+    // The copies carry the scan's Color Sampler points, and each crop drops those outside its photo. That happens
+    // to the copies, not the scan, so it is not reported as removed points, on success and on failure alike.
+    s.samplers_removed = removed_before;
     if let Err(err) = build {
         while s.documents().len() > first {
             s.close(s.documents().len() - 1);

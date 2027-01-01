@@ -210,3 +210,23 @@ fn a_turned_copy_is_centred_on_the_photo_between_pixels() {
     let (mx, my) = (sx / total - f64::from(size_w) / 2.0, sy / total - f64::from(size_h) / 2.0);
     assert!(mx.abs() < 0.3 && my.abs() < 0.3, "the photo is off centre by ({mx:.2}, {my:.2}) px");
 }
+
+#[test]
+fn copies_dropping_sampler_points_do_not_report_removed_points() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name": "scan", "width": 800, "height": 600, "resolution": 72, "background": "#f0f0f0"})).unwrap();
+    paint(&mut s, 0);
+    paint(&mut s, 1);
+    // One point inside the straight photo, one inside the turned photo and one on the bare background.
+    let samplers = vec![[100.0, 100.0], [520.0, 150.0], [700.0, 560.0]];
+    s.active_mut().unwrap().color_samplers = samplers.clone();
+    // A count from an earlier command stays as it was.
+    s.samplers_removed = 2;
+
+    let reply = s.execute(ID, json!({})).unwrap();
+    assert_eq!(reply["photos"].as_array().unwrap().len(), 2, "{reply}");
+    assert_eq!(s.documents().len(), 3);
+    assert_eq!(s.documents()[0].color_samplers, samplers, "the scan keeps all its points");
+    assert!(s.documents()[1..].iter().all(|c| c.color_samplers.len() < samplers.len()), "the copies drop the points outside their photo");
+    assert_eq!(s.take_samplers_removed(), 2, "the copies' drops are not reported");
+}
