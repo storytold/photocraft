@@ -333,7 +333,7 @@ pub fn keeps_nothing(id: &str, params: &Value) -> bool {
             let writes = params.get("savePreset").and_then(|operation| operation.get("path")).and_then(Value::as_str).is_some();
             params.get("apply").and_then(Value::as_bool) == Some(false) && !writes
         }
-        "file.fileInfo" => params.get("template").is_some(),
+        "file.fileInfo" => params.get("template").is_some() || params.as_object().is_none_or(serde_json::Map::is_empty),
         _ => false,
     }
 }
