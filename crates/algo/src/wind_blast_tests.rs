@@ -40,11 +40,19 @@ fn blast_leaves_gaps_and_copies_the_edge_in_whole_ten_pixel_steps() {
             let pixel = wind.pixel(1, y);
             pixel != bright && pixel != dim
         }));
-        // Check the original Wind falloff independently of the shared kernels.
-        // The first pixel is one step along the ramp from bright to dim.
+        // Check Wind's first pixel independently of the shared kernels, including skipped rows.
         for y in 0..canvas.y1 {
-            let length = (crate::noise::hash01(0, y, 44, 7).powi(2) * 16.0).max(1.0);
-            let expected = bright[0] + (dim[0] - bright[0]) / (length + 1.0);
+            let roll = crate::noise::hash01(0, y, 45, 7);
+            let weight = if crate::noise::hash01(0, y, 43, 7) < 0.37 {
+                0.0
+            } else if roll < 0.25 {
+                0.5
+            } else if roll < 0.75 {
+                0.75
+            } else {
+                0.875
+            };
+            let expected = dim[0] + (bright[0] - dim[0]) * weight;
             assert!((wind.pixel(1, y)[0] - expected).abs() <= 0.5 / 255.0 + f32::EPSILON, "row {y}");
         }
     }
