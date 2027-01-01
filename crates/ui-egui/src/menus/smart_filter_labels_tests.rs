@@ -24,6 +24,9 @@ fn the_two_toggles_follow_the_active_layer_independently() {
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     app.run("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
     let smart = app.session.active().unwrap().active_layer.unwrap().0;
+    // The first filter brings a white mask; delete it to start without one.
+    labels(&mut app, "Disable Smart Filters", "Disable Filter Mask", true);
+    app.run("layer.smartFilter.deleteFilterMask", json!({})).unwrap();
     labels(&mut app, "Disable Smart Filters", "Disable Filter Mask", false);
     app.run("layer.smartFilter.addFilterMask", json!({})).unwrap();
     labels(&mut app, "Disable Smart Filters", "Disable Filter Mask", true);
