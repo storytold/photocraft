@@ -76,6 +76,27 @@ fn stored_image_and_confirmed_all_seed_the_next_opening() {
 }
 
 #[test]
+fn reticking_a_stored_image_lock_stores_transparency_as_shown() {
+    let mut app = app();
+    app.run(super::LOCK_LAYERS, json!({"pixels":true})).unwrap();
+    let id = super::open_lock_layers(&mut app);
+    set(&mut app, id, "pixels", json!(false)).unwrap();
+    set(&mut app, id, "transparency", json!(false)).unwrap();
+    set(&mut app, id, "pixels", json!(true)).unwrap();
+    let inspected = crate::control::inspect(&app, app.ctx());
+    assert_eq!(inspected["dialogs"][0]["fields"]["transparency"], true);
+    // OK sends the same projection, whichever way Image got ticked; the engine keeps Image alone for both.
+    let drafts = |key: &str| key == "pixels";
+    for apply_all in [false, true] {
+        assert_eq!(super::lock_values(drafts, apply_all)["transparency"], true);
+    }
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let st = app.session.active().unwrap();
+    let locks = st.doc.layer(st.active_layer().unwrap()).unwrap().locks;
+    assert_eq!(locks, photocraft_doc::Locks { pixels: true, ..Default::default() });
+}
+
+#[test]
 fn confirming_a_shortcut_all_lock_keeps_all_alone() {
     let mut app = app();
     app.run(super::LOCK_LAYERS, json!({})).unwrap();

@@ -523,13 +523,13 @@ pub(crate) fn owns(key: &str) -> bool {
 }
 
 /// Projects the drafts with the implied locks allowed for inspection or confirmation.
-fn lock_values(on: impl Fn(&str) -> bool, apply_implied: impl Fn(&str) -> bool) -> Value {
+/// Image always implies Transparency; All implies the others only when `apply_all` says its check is new.
+fn lock_values(on: impl Fn(&str) -> bool, apply_all: bool) -> Value {
     let all = on("all");
-    let force_all = all && apply_implied("all");
+    let force_all = all && apply_all;
     let pixels = force_all || on("pixels");
-    let force_transparency = force_all || (!all && pixels && apply_implied("pixels"));
     json!({
-        "transparency": force_transparency || on("transparency"),
+        "transparency": pixels || on("transparency"),
         "pixels": pixels,
         "position": force_all || on("position"),
         "artboard": force_all || on("artboard"),
@@ -541,16 +541,17 @@ pub(crate) fn describe_locks(dialogs: &mut Value) {
     let Some(list) = dialogs.as_array_mut() else { return };
     for entry in list.iter_mut().filter(|d| d["key"] == LOCK_LAYERS) {
         let fields = &mut entry["fields"];
-        *fields = lock_values(|key| fields[key] == true, |_| true);
+        *fields = lock_values(|key| fields[key] == true, true);
     }
 }
 
-/// Runs the Lock Layers dialog's OK, applying implied locks only for a newly enabled All or Image.
+/// Runs the Lock Layers dialog's OK: Image's implied Transparency is always applied, All's implied locks only when All
+/// was off in the opening snapshot.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     // Use this dialog's opening snapshot, even if the selection or its locks changed while it was open.
     let mut opening = result.fields.clone();
     opening.reset();
-    let params = lock_values(|key| result.fields.bool(key).unwrap_or(false), |key| opening.bool(key) == Some(false));
+    let params = lock_values(|key| result.fields.bool(key).unwrap_or(false), opening.bool("all") == Some(false));
     let outcome = app.run(LOCK_LAYERS, params).map(|_| ());
     report(app, outcome);
 }
