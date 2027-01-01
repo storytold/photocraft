@@ -2,8 +2,7 @@ use craft::behavior::geometry::SelectionOperation;
 use craft::behavior::kurbo;
 use craft::draw::ui::paths::{PathKind, PathRow as FwRow, PathsCommands, PathsEvent, PathsFooterButton, PathsPanel};
 use craft::ui::contract::Entry;
-use craft::ui::menu::{MenuRow, PanelRow};
-use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
+use craft::ui::menu::MenuRow;
 
 use super::shapes::hex;
 use super::{Document, LayerContent, Path, PhotocraftApp, Value, json};
@@ -485,6 +484,9 @@ pub fn paths_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
 // ---------------------------------------------------------------------------------------------
 // Paths panel menu (#31548)
+
+use craft::ui::menu::PanelRow;
+use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
 
 /// The entries of the Paths panel menu. Every entry is the app's own (app scope), also those the framework's
 /// `PathsCommands` has: those are scoped to the panel's body, which would take them from the menu and show its own
