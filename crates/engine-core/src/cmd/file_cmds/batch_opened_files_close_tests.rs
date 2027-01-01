@@ -468,6 +468,10 @@ fn opened_files_batch_ignores_an_unresolvable_path_on_another_open_tab() {
 
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
     let _restore = RestoreMode { path: std::path::PathBuf::from(&locked), mode: 0o700 };
+    if std::fs::symlink_metadata(&second).is_ok() {
+        eprintln!("skipping permission test: current user can traverse 0o000 directories");
+        return;
+    }
     assert!(super::paths::destination_identity(std::path::Path::new(&second)).is_none(), "the locked folder must make the other open tab's path unresolvable");
     assert!(same_destination(&second, join(&output, "a.png")), "same_destination keeps its cautious fail-closed behaviour for error-log guards");
 
