@@ -112,8 +112,12 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
             return Some(DialogPick::ParamDropper);
         }
     }
-    // Fill and Stroke both use the Eyedropper to pick the Foreground while on top.
-    if dialogs.get_by_id::<HostedParamDialog>(top).and_then(|dialog| dialog.key()).is_some_and(|key| super::fill_ui::owns(key) || super::stroke_ui::owns(key)) {
+    // Fill, Stroke and Fill Path use the Eyedropper to pick the Foreground while on top (#29263).
+    if dialogs
+        .get_by_id::<HostedParamDialog>(top)
+        .and_then(|dialog| dialog.key())
+        .is_some_and(|key| super::fill_ui::owns(key) || super::stroke_ui::owns(key) || key == "path.fill")
+    {
         return Some(DialogPick::FillForeground);
     }
     // PLAN: `pattern_fill_ui::drag_target(app)` takes the hosted dialog (dialogs-w60), not the base's field map.
@@ -124,12 +128,21 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
     super::filter_preview_ui::locator(app).is_some().then_some(DialogPick::Locator)
 }
 
-/// The tool the toolbar and the options bar show as current: the Eyedropper while Fill or Stroke is open, since a click on the
+/// The tool the toolbar and the options bar show as current: the Eyedropper while Fill, Stroke or Fill Path is open, since a click on the
 /// image then picks the Foreground colour with it (#14654), and while Replace Color is open, whose droppers sample the
-/// image (#26058); otherwise the selected tool. The selected tool itself stays as it is, so work in progress with it (a
+/// image (#26058), and the Hand tool while a filter dialog with the on-canvas preview locator is open (#30821); otherwise
+/// the selected tool. The selected tool itself stays as it is, so work in progress with it (a
 /// path being drawn with the Pen, a lasso outline) is not ended by the dialog, and shows again once it closes.
 pub(crate) fn shown_tool(app: &PhotocraftApp) -> Tool {
-    if armed(app) == Some(DialogPick::FillForeground) || replace_color_open(app) { Tool::Eyedropper } else { app.ui.tool }
+    if replace_color_open(app) {
+        return Tool::Eyedropper;
+    }
+    match armed(app) {
+        Some(DialogPick::FillForeground) => Tool::Eyedropper,
+        // A click on the image centres the filter dialog's preview, as the Hand tool's view does (#30821).
+        Some(DialogPick::Locator) => Tool::Hand,
+        _ => app.ui.tool,
+    }
 }
 
 /// Whether Replace Color is open, also under a dialog it opened (the Result swatch's Color Picker).

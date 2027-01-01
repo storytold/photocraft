@@ -1298,6 +1298,8 @@ mod extrude_radio_buttons_tests;
 #[cfg(test)]
 mod fibers_scripted_run_tests;
 #[cfg(test)]
+mod filter_dialog_options_bar_tests;
+#[cfg(test)]
 mod filter_range_alert_tests;
 #[cfg(test)]
 mod hsb_hsl_dialog_tests;
