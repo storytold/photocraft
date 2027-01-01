@@ -278,6 +278,20 @@ fn converted_layer_exports_psd_and_dotfile_psb() {
 }
 
 #[test]
+fn unfamiliar_extension_keeps_the_stored_bytes() {
+    let dir = temp_dir("unknown-ext");
+    let (mut s, id) = make_converted_single("SO-Pixel", "rgb", 8, 72.0);
+    let (_, original_bytes) = super::contents_of(&s.active().unwrap().doc, id).unwrap();
+    for name in ["layer.bak", "contents.zip", "Logo v1.2", "x.xcf"] {
+        let path = dir.path().join(name);
+        s.execute(TO_LINKED, json!({"layer": id.0, "path": path.to_str().unwrap()})).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), *original_bytes, "stored bytes for {name}");
+        assert!(matches!(smart(&s, id).source, SmartSource::Linked { .. }), "linked for {name}");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+}
+
+#[test]
 fn unwritable_psb_returns_error_and_leaves_layer_embedded() {
     let dir = temp_dir("err");
     let (mut s, id) = make_converted_single("SO-Pixel", "rgb", 8, 72.0);

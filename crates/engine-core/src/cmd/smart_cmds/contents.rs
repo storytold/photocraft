@@ -744,6 +744,13 @@ fn contents_extension(path: &str) -> Option<String> {
     })
 }
 
+/// Whether the exporter can write a file with this extension ([`contents_extension`]'s form):
+/// PSD, PSB, OpenRaster, PDF or a raster codec. Any other extension (`bak`, `zip`, the `2`
+/// of `Logo v1.2`) names no format, so it is no request to convert.
+fn exporter_writes(ext: &str) -> bool {
+    matches!(ext, "psd" | "psb" | "ora" | "pdf") || photocraft_formats::from_extension(ext).and_then(photocraft_formats::Format::raster_codec).is_some()
+}
+
 /// Decodes and exports smart-object contents in the format of `path`'s extension. Relative
 /// links use the contents' recorded origin when available. Only contents made from layers fall
 /// back to the parent document's path, which their links were written against; placed contents
@@ -779,14 +786,16 @@ pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Layer › Smart Objects › Convert to Linked… (#26928) writes the contents to `path` and links
 /// that layer alone. It exports PhotoCraft contents in the format named by a non-`.pcraft`
-/// extension and returns any export warnings. For `.pcraft` or extensionless destinations,
-/// and for contents already stored in other formats, it writes the stored bytes as they are.
+/// extension the exporter can write and returns any export warnings. For `.pcraft`, extensionless
+/// or unfamiliar-extension (`.bak`) destinations, and for contents already stored in other
+/// formats, it writes the stored bytes as they are.
 pub(super) fn convert_to_linked(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
     let id = layer_param(s, p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let (name, bytes) = contents_of(doc, id)?;
-    let convert = photocraft_format::is_pcraft(&bytes) && contents_extension(&path).is_some_and(|ext| ext != photocraft_format::EXTENSION);
+    let convert =
+        photocraft_format::is_pcraft(&bytes) && contents_extension(&path).is_some_and(|ext| ext != photocraft_format::EXTENSION && exporter_writes(&ext));
     let export_warnings = if convert {
         export_source_to_path(s, doc.id, smart(doc, id)?, &name, &bytes, &path)?.1
     } else {
