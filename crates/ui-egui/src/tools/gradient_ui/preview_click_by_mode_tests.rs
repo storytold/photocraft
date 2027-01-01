@@ -101,12 +101,6 @@ fn enter_on_the_arrow_opens_the_presets_after_a_release_opened_the_editor() {
     h.run_steps(3);
     assert!(editor_shown(&h), "the editor opened");
     assert!(!presets_shown(&h), "the presets closed");
-    // The modal editor shows the Eyedropper's bar while its first colour stop is selected (#28959); the Gradient tool's
-    // bar is back once it closes.
-    let ctx = h.ctx.clone();
-    crate::dialogs::cancel(h.state_mut(), &ctx, crate::gradient_ui::editor::dialog()).unwrap();
-    h.run_steps(3);
-    assert!(!editor_shown(&h), "Cancel closed the editor");
     h.get_by_label("Gradient presets").focus();
     h.run_steps(2);
     h.key_press(egui::Key::Enter);

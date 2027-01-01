@@ -227,7 +227,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// Modifier Keys panel the latched keys, which their use releases, the Properties panel the colour its well's open
 /// Color Picker previews, the answer that picker left and whether a job holds the active document, the Histogram the adjustment preview it counts and the
 /// histograms its worker lands (`histogram_panel::update`, with no command). Brush
-/// Settings and Brushes show the brush and its presets; Color, Swatches, Gradients and the Gradient Editor show the
+/// Settings and Brushes show the brush and its presets; Color, Swatches and Gradients show the
 /// colours, and so do Properties (a shape layer's fill and stroke swatches, a gradient fill's Foreground and
 /// Background stops, the adjustment editors' swatches) and Character (the colour of new type is the foreground, unless a tool preset set it).
 /// The Plugins panel shows the installed plug-ins and what greys them.
@@ -309,6 +309,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 crate::perspective_crop_ui::info_values(app).map(|values| (values.angle.to_bits(), values.size.map(|size| size.map(f64::to_bits)))),
                 // The colour cells empty at an Eyedropper press and fill at its release, without a move (#27175).
                 super::info::eyedropper_samples(app),
+                // The pick of Edit › Fill and of the Gradient Editor (which arms and disarms with its stop selection and
+                // its document) comes and goes with no command.
+                matches!(
+                    crate::dialogs::canvas_input::armed(app),
+                    Some(crate::dialogs::canvas_input::DialogPick::FillForeground | crate::dialogs::canvas_input::DialogPick::GradientStop)
+                ),
             );
             // A drag that carries a colour sampler moves its row without a document edit.
             let samplers: Vec<_> = crate::analysis::canvas::live_samplers(app).iter().flatten().map(|v| v.to_bits()).collect();

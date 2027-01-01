@@ -8,6 +8,12 @@
 //! The Name field shows the edited gradient's name, "Custom" once it is edited, and New adds the gradient as edited under
 //! that name after the last folder, selected in the box, at once (#28940). OK stores the Name with the gradient.
 //!
+//! A colour other than the one it shows, picked for a stop that follows the foreground or background colour, stays
+//! that colour: the dialog drops the link of a live stop whose colour changed, and its live stops follow the current colours while it is open. OK with
+//! nothing edited runs nothing, even when automation changed the tool's gradient while the dialog was open. An edit
+//! is stored only over the gradient the dialog opened on: when the tool's gradient changed meanwhile, OK stores
+//! nothing and says so, rather than mix the edit with the other gradient's name and midpoints.
+//!
 //! With a gradient fill layer selected the preview shows the Properties panel instead, which holds that layer's rows.
 //!
 //! While the dialog is open, `open_dialog` finds it and [`GradientEditorDialog::current`] holds the gradient as edited.
@@ -20,6 +26,7 @@
 use craft::color_ui::ui::gradient::GradientStops;
 use craft::ui::dialog::{DialogId, DialogResult, dialog_id};
 use photocraft_engine::presets::PresetsExt;
+use photocraft_engine::presets::gradients::GradientPreset;
 use serde_json::{Value, json};
 
 use super::{selected_gradient, stops};
@@ -30,6 +37,30 @@ use crate::{PhotocraftApp, panel_docking};
 pub(crate) mod editor_presets;
 
 use editor_presets::PresetsBox;
+
+/// What the Gradient tool's Gradient Editor opened on: the stops shown and the tool's gradient they show, whose hidden
+/// opaque transparency stops OK and Save As Preset keep.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Opening {
+    stops: GradientStops,
+    preset: GradientPreset,
+}
+
+impl Opening {
+    /// Whether `edited` is the gradient the dialog opened on, up to what the command grammar tells apart: a live stop
+    /// counts as its word whatever colour it shows.
+    fn unchanged(&self, edited: &GradientStops) -> bool {
+        // Stops at one location may come back in another order: compare them sorted.
+        let sorted = |stops: &GradientStops| {
+            let mut params = stops::preset_params(stops, &self.preset);
+            if let Some(list) = params.get_mut("stops").and_then(Value::as_array_mut) {
+                list.sort_by_key(|entry| entry.to_string());
+            }
+            params
+        };
+        sorted(edited) == sorted(&self.stops)
+    }
+}
 
 /// The id of the Gradient tool's Gradient Editor dialog.
 pub(crate) fn dialog() -> DialogId {
@@ -54,19 +85,32 @@ pub(crate) fn open(app: &mut PhotocraftApp) {
         return;
     }
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
-    let current = &app.session.presets().gradient;
-    let (shown, name) = (stops::of_preset(current, fg, bg), current.name.clone());
+    let preset = app.session.presets().gradient.clone();
+    let (shown, name) = (stops::of_preset(&preset, fg, bg), preset.name.clone());
+    app.gradient.tool_editor = Some(Opening { stops: shown.clone(), preset });
+    app.gradient.refocus_picker = app.gradient.picker_focused;
+    app.gradient.editor_doc = app.session.active().map(|st| st.doc.id);
     // A click on the document's canvas samples into the selected colour stop (#28959).
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     let presets = PresetsBox::new(app);
-    app.framework.dialogs.open(GradientEditorDialog::for_tool(shown).sampling(canvas).with_presets(name, presets));
+    app.framework.dialogs.open(GradientEditorDialog::for_tool(shown, fg, bg).sampling(canvas).with_presets(name, presets));
 }
 
-/// Once per pass, among the dialog results: the open editor's Presets box takes the library as it is now and its
-/// actions run (#28939, #28940); an editor closed with OK stores its gradient and Name in the tool. A cancelled editor
-/// changes nothing.
+/// Once per pass, among the dialog results: the open editor takes the current foreground and background colours, its
+/// Presets box takes the library as it is now and its actions run (#28939, #28940); an editor closed with OK stores its
+/// gradient and Name in the tool. A cancelled editor changes nothing.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
+    // The canvas of the document the editor opened on, while that one is active: its id follows the document's index.
+    let active = app.session.active().map(|st| st.doc.id);
+    let canvas = if active.is_some() && active == app.gradient.editor_doc {
+        app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id())
+    } else {
+        None
+    };
     if let Some(open) = app.framework.dialogs.get_mut_by_id::<GradientEditorDialog>(dialog()) {
+        open.set_colors(fg, bg);
+        open.set_sampling_canvas(canvas);
         // The box is refreshed from the app, which the open dialog is part of: it travels out and back.
         let Some(mut presets) = open.take_presets() else { return };
         presets.refresh(app);
@@ -84,22 +128,34 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         return;
     }
+    let opening = app.gradient.tool_editor.take();
+    if opening.is_some() {
+        // The picker takes the focus back in the few passes after the close: a hidden bar must not take it later.
+        app.gradient.refocus_until = ctx.cumulative_pass_nr() + 20;
+    }
+    app.gradient.editor_doc = None;
+    // The picker takes the focus back only while the Gradient tool's bar is the one to show it.
+    app.gradient.refocus_picker &= app.ui.tool == crate::Tool::Gradient;
     if let Some(DialogResult::Ok(edited)) = app.framework.dialogs.take_by_id::<GradientEditorDialog>(dialog()) {
         let name = take_accepted_name(ctx);
-        store(app, &edited.stops, name);
+        if let Some(opening) = opening {
+            store(app, &edited.stops, name, &opening);
+        }
     }
 }
 
-/// Stores `edited` as the Gradient tool's gradient, named `name` when given (#28940). A gradient that did not change
-/// runs nothing.
-fn store(app: &mut PhotocraftApp, edited: &GradientStops, name: Option<String>) {
-    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
-    let preset = app.session.presets().gradient.clone();
-    let name = name.filter(|name| !name.trim().is_empty() && name.trim() != preset.name);
-    if stops::of_preset(&preset, fg, bg) == *edited && name.is_none() {
+/// Stores `edited` as the Gradient tool's gradient, named `name` when given (#28940). A gradient the dialog did not
+/// change from `opening`, under the same name, runs nothing.
+fn store(app: &mut PhotocraftApp, edited: &GradientStops, name: Option<String>, opening: &Opening) {
+    let name = name.filter(|name| !name.trim().is_empty() && name.trim() != opening.preset.name);
+    if opening.unchanged(edited) && name.is_none() {
         return;
     }
-    let mut params = stops::preset_params(edited, &preset);
+    if app.session.presets().gradient != opening.preset {
+        report(app, tl!("The Gradient tool's gradient changed while the Gradient Editor was open; the edit was not stored").to_string());
+        return;
+    }
+    let mut params = stops::preset_params(edited, &opening.preset);
     if let (Some(name), Value::Object(fields)) = (name, &mut params) {
         fields.insert("name".into(), json!(name));
     }
