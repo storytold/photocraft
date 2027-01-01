@@ -990,6 +990,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::filter_dialog::reconcile_match_color(app);
     adjust_dialog::feed_gradient_map_reset(app);
     adjust_dialog::feed_levels_depth(app);
+    adjust_dialog::feed_sample_size(app);
     filter_preview_ui::feed(app, ui.ctx());
     replace_color_preview::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
@@ -999,6 +1000,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     match_font_ui::show(app, ui.ctx());
     image_processor_ui::feed_source_availability(app, ui.ctx());
     history_copy::run_host(app, ui);
+    adjust_dialog::take_sample_size(app);
     take_results(app, &ui.ctx().clone());
 }
 

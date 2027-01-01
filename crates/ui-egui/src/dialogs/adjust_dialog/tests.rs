@@ -2,7 +2,7 @@ use super::*;
 use craft::imaging::ui::adjust::TonePicker;
 use craft::ui::dialog::DialogId;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -159,6 +159,45 @@ fn open_in_harness(app: Box<PhotocraftApp>, command: &str) -> (Harness<'static, 
     let id = open(h.state_mut(), command).unwrap();
     h.run_steps(3);
     (h, id)
+}
+
+/// #11124: the Sample Size of the Levels and Curves point pickers is chosen in the dialog. It is the Eyedropper tool's,
+/// and the next sample averages that square.
+#[test]
+fn the_point_pickers_sample_size_is_chosen_in_the_dialog() {
+    use craft::color_ui::ui::SampleSize;
+    use egui::accesskit::Role;
+    for kind in ["curves", "levels"] {
+        let (mut h, id) = open_in_harness(app_with_image(), &format!("image.adjustments.{kind}"));
+        assert_eq!(h.state().ui.tool_options.eyedropper.size, SampleSize::Point);
+        h.get_by_role_and_label(Role::ComboBox, "Sample Size:").click();
+        h.run_steps(3);
+        h.get_by_label("11 by 11 Average").click();
+        h.run_steps(3);
+        assert_eq!(h.state().ui.tool_options.eyedropper.size, SampleSize::Avg11, "{kind}");
+        assert_eq!(top(h.state()), id, "{kind}: choosing a size keeps the dialog open");
+        // Pixel 31 is the last #b04020 one before white. At 100 % an 11 by 11 Average covers 12 by 12 pixels (#11751):
+        // 6 columns of it and 6 of white.
+        let app = h.state_mut();
+        let average = [0xb0, 0x40, 0x20].map(|v| (f64::from(v) + 255.0) / 2.0);
+        let read = crate::canvas::composite_color(app, 31.5, 8.5).expect("a colour under the picker");
+        for (read, average) in read.iter().zip(average) {
+            assert!((f64::from(*read) * 255.0 - average).abs() < 1.0, "{kind}: {read} against {average}");
+        }
+        let mut picked = Vec::new();
+        for size in [SampleSize::Point, SampleSize::Avg11] {
+            app.ui.tool_options.eyedropper.size = size;
+            arm(app, id, TonePicker::White);
+            assert!(sample_at(app, 31.5, 8.5));
+            picked.push(params(app, id));
+        }
+        assert_ne!(picked[0], picked[1], "{kind}: the size changes the point the picker sets");
+        // A size set elsewhere (the tool's options bar, automation) shows in the open dialog and stays.
+        app.ui.tool_options.eyedropper.size = SampleSize::Avg5;
+        h.run_steps(3);
+        assert_eq!(h.state().ui.tool_options.eyedropper.size, SampleSize::Avg5);
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Sample Size:").accesskit_node().value().as_deref(), Some("5 by 5 Average"), "{kind}");
+    }
 }
 
 fn sample_params(kind: &str) -> Value {

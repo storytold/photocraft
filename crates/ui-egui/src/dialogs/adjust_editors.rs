@@ -14,6 +14,7 @@ use photocraft_engine::presets::PresetsExt;
 use std::sync::Arc;
 
 use craft::behavior::{EditEvent, EditEvents, IconId, Mixed, NumberCodec};
+use craft::color_ui::ui::SampleSize;
 use craft::color_ui::ui::gradient::{ColorStop, GradientStops};
 use craft::draw::ui::gradient::{GradientGroup, GradientItem, GradientMap, GradientMapEditor, GradientMapOutput};
 use craft::imaging::ui::adjust::{
@@ -293,6 +294,8 @@ pub struct EditorSetup {
     /// The document's bit depth: Levels' Auto follows the default algorithm only at 8 bits, where #25741 measured it
     /// ([`levels_auto_composite`]).
     pub depth: SampleType,
+    /// The Eyedropper tool's Sample Size, which the Levels and Curves dialogs' point pickers sample with (#11124).
+    pub sample_size: SampleSize,
 }
 
 impl Default for EditorSetup {
@@ -311,6 +314,7 @@ impl Default for EditorSetup {
             white_balance: None,
             curve_field_levels: None,
             depth: SampleType::U8,
+            sample_size: SampleSize::default(),
         }
     }
 }

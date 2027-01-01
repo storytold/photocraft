@@ -15,6 +15,7 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 
+use craft::color_ui::ui::{SampleSize, SampleSizeSelect};
 use craft::imaging::ui::adjust::{
     AdjustDialogCx, ColorBalanceTone, CurvesPanel, HostedAdjustDialog as FrameworkDialog, LevelsPanel, ToneChannels, TonePicker, TonePickerRow,
 };
@@ -884,6 +885,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         white_balance: None,
         curve_field_levels: app.session.active().and_then(|st| adjust_editors::curve_field_levels(st.doc.depth)),
         depth: app.session.active().map_or(photocraft_doc::SampleType::U8, |st| st.doc.depth),
+        sample_size: app.ui.tool_options.eyedropper.size,
     }
 }
 
@@ -894,8 +896,9 @@ fn shared_editor(
     selective_opening: Option<u64>,
 ) -> impl for<'b> Fn(&mut egui::Ui, &mut DialogValue, &mut AdjustDialogCx<'b>) -> Option<AdjustAsk> + Send + 'static {
     move |ui, value, cx| {
+        let shared = &setup;
         let setup = {
-            let mut shared = setup.lock().ok()?;
+            let mut shared = shared.lock().ok()?;
             let pass = shared.clone();
             // Supply a reset tone for one pass, then let the editor remember later radio picks.
             shared.tone = None;
@@ -910,11 +913,29 @@ fn shared_editor(
         }
         // The editor keeps its range picker in widget memory. Give each normal opening
         // a fresh scope so it starts on Reds, but keep that scope through Alt-Reset.
+        let picker_size = (matches!(kind.as_str(), "levels" | "curves") && !setup.pickers_unavailable).then_some(setup.sample_size);
         let draw = |ui: &mut egui::Ui| adjust_editors::dialog_editor(&kind, setup)(ui, &mut value.value, cx);
-        match selective_opening {
+        let ask = match selective_opening {
             Some(pass) => ui.push_id(pass, draw).inner,
             None => draw(ui),
+        };
+        if let Some(size) = picker_size {
+            sample_size_row(ui, size, shared);
         }
+        ask
+    }
+}
+
+/// The Sample Size of the point pickers (#11124): the Eyedropper tool's own, which they sample with, set here because
+/// that tool's options bar is out of reach while the dialog is open. A pick goes to the shared setup, where
+/// [`take_sample_size`] reads it.
+fn sample_size_row(ui: &mut egui::Ui, size: SampleSize, shared: &Mutex<EditorSetup>) {
+    let mut picked = size;
+    let _ = SampleSizeSelect::new(Bind::bound(&mut picked)).show(ui);
+    if picked != size
+        && let Ok(mut shared) = shared.lock()
+    {
+        shared.sample_size = picked;
     }
 }
 
@@ -1106,6 +1127,23 @@ pub(super) fn feed_levels_depth(app: &PhotocraftApp) {
         && shared.depth != depth
     {
         shared.depth = depth;
+    }
+}
+
+/// Shows the Eyedropper tool's Sample Size in an open Levels or Curves dialog (#11124), before the host renders it.
+pub(super) fn feed_sample_size(app: &PhotocraftApp) {
+    if let Some(open) = app.adjust_open.as_ref()
+        && let Ok(mut shared) = open.setup.lock()
+    {
+        shared.sample_size = app.ui.tool_options.eyedropper.size;
+    }
+}
+
+/// Takes the Sample Size picked in the dialog this pass as the Eyedropper tool's, after the host rendered the dialog.
+pub(super) fn take_sample_size(app: &mut PhotocraftApp) {
+    let picked = app.adjust_open.as_ref().and_then(|open| open.setup.lock().ok().map(|shared| shared.sample_size));
+    if let Some(size) = picked {
+        app.ui.tool_options.eyedropper.size = size;
     }
 }
 
