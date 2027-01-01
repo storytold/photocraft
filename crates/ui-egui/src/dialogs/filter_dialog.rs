@@ -2738,50 +2738,111 @@ pub(crate) fn validate_match_color_destination(app: &PhotocraftApp, command: &st
     Ok(())
 }
 
+fn lens_blur_range_scope_key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique(("lens blur range scope", ctx.viewport_id()))
+}
+
+fn lens_blur_range_focus_key(ctx: &egui::Context, id: DialogId) -> egui::Id {
+    egui::Id::unique(("lens blur range focus", ctx.viewport_id(), id))
+}
+
+pub(super) fn clear_lens_blur_range_focus(ctx: &egui::Context, id: DialogId) {
+    let scope = lens_blur_range_scope_key(ctx);
+    let focus = lens_blur_range_focus_key(ctx, id);
+    ctx.data_mut(|d| {
+        d.remove::<(u64, egui::Id)>(scope);
+        d.remove::<LensBlurRangeFocus>(focus);
+    });
+}
+
+/// Record the form's scope so only Lens Blur's own text fields can receive the focus back.
+pub(super) fn note_lens_blur_range_scope(ui: &egui::Ui) {
+    let ctx = ui.ctx();
+    if !craft::ui::runtime::measure::active(ctx)
+        && let Some(scope) = craft::ui::runtime::focus::open_scope(ctx)
+    {
+        let key = lens_blur_range_scope_key(ctx);
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| d.insert_temp(key, (pass, scope)));
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct LensBlurRangeFocus {
+    opening: u64,
+    field: Option<egui::Id>,
+    /// A click may move focus after the old row drew. Its commit can arrive on the following pass.
+    left: Option<(egui::Id, u64)>,
+    prompt: Option<(u64, Option<egui::Id>)>,
+}
+
 /// Several Lens Blur fields can already be at a limit, including the field that raised the alert.
 /// Match the form's localized bounds so a clamp that changed no value still names the right range.
 pub(super) fn lens_blur_range_alert(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, alert: Option<Alert<'static>>) {
     use craft::ui::dialog::{PromptChoice, StandardPrompt};
+    use craft::ui::runtime::focus;
 
-    // Tab can move to another control before the row reports its error. Remember the previous
-    // field until this prompt closes, without taking focus from a child while it is open.
-    let key = egui::Id::unique(("lens blur range focus", id));
-    let pending = ctx.data(|d| d.get_temp::<(DialogId, egui::Id)>(key));
-    if let Some((prompt, field)) = pending {
-        if app.framework.dialogs.stack().contains(prompt) {
+    let Some(opening) = app.framework.dialogs.open_serial_by_id::<HostedParamDialog>(id) else { return };
+    let key = lens_blur_range_focus_key(ctx, id);
+    let mut state = ctx
+        .data(|d| d.get_temp::<LensBlurRangeFocus>(key))
+        .filter(|state| state.opening == opening)
+        .unwrap_or(LensBlurRangeFocus { opening, ..Default::default() });
+    if let Some((prompt, field)) = state.prompt {
+        if let Some(prompt) = app.framework.dialogs.get_by_open_serial::<StandardPrompt>(prompt) {
+            let parent = prompt.id();
+            if let Some(alert) = alert {
+                super::alerts::show_under(app, alert, Some(parent));
+            }
             return;
         }
-        ctx.data_mut(|d| d.remove::<(DialogId, egui::Id)>(key));
-        ctx.memory_mut(|m| m.request_focus(field));
-        ctx.request_repaint();
-    }
-    let Some(alert) = alert else {
-        let focused = ctx.memory(|m| m.focused());
-        ctx.data_mut(|d| d.insert_temp(key, focused));
-        return;
-    };
-
-    let env = Env::of_root(ctx);
-    let raised = HostedAlert::new(alert);
-    let original = raised.json_fields();
-    for (max, unit) in [(100.0, Some(UnitKind::Pixels)), (100.0, None), (255.0, None), (360.0, None)] {
-        let mut bounds = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=max);
-        bounds.whole = true;
-        bounds.unit_kind = unit;
-        if HostedAlert::new(Alert::range(tl!("PhotoCraft"), &bounds, &env)).json_fields() == original {
-            let text = super::contact_sheet_ui::value_message(&env, &bounds.range);
-            let prompt = StandardPrompt::custom(text).title(tl!("Lens Blur")).icon(IconId::new("error")).button(PromptChoice::Proceed, tl!("OK"));
-            if let Ok(prompt) = super::alerts::open_prompt_under(app, prompt, Some(id)) {
-                if let Some(field) = ctx.data(|d| d.get_temp::<Option<egui::Id>>(key)).flatten() {
-                    ctx.data_mut(|d| d.insert_temp(key, (prompt, field)));
-                }
-                return;
+        if app.framework.dialogs.stack().is_top(id) {
+            state.prompt = None;
+            if let Some(field) = field {
+                ctx.memory_mut(|m| m.request_focus(field));
+                ctx.request_repaint();
             }
-            break;
         }
     }
-    // Seed and any other alerts keep the original message.
-    app.framework.dialogs.open(raised);
+
+    let pass = ctx.cumulative_pass_nr();
+    let scope_key = lens_blur_range_scope_key(ctx);
+    let scope = ctx.data(|d| d.get_temp::<(u64, egui::Id)>(scope_key)).filter(|(shown, _)| *shown == pass);
+    let field = scope.and_then(|(_, scope)| {
+        let focused = focus::focused_rec(ctx).filter(|rec| rec.stop.text && focus::focus_in_scope(ctx, scope) == Some(true)).map(|rec| rec.stop.root);
+        let field = state.left.filter(|(_, left)| pass.saturating_sub(*left) <= 1).map(|(field, _)| field).or(state.field).or(focused);
+        if state.field != focused {
+            state.left = state.field.map(|field| (field, pass));
+            state.field = focused;
+        }
+        field
+    });
+
+    if let Some(alert) = alert {
+        let env = Env::of_root(ctx);
+        let raised = HostedAlert::new(alert);
+        let original = raised.json_fields();
+        let prompt = [(100.0, Some(UnitKind::Pixels)), (100.0, None), (255.0, None), (360.0, None)].into_iter().find_map(|(max, unit)| {
+            let mut bounds = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=max);
+            bounds.whole = true;
+            bounds.unit_kind = unit;
+            (HostedAlert::new(Alert::range(tl!("PhotoCraft"), &bounds, &env)).json_fields() == original).then(|| {
+                let text = super::contact_sheet_ui::value_message(&env, &bounds.range);
+                StandardPrompt::custom(text).title(tl!("Lens Blur")).icon(IconId::new("error")).button(PromptChoice::Proceed, tl!("OK"))
+            })
+        });
+        if let Some(prompt) = prompt
+            && let Ok(prompt) = super::alerts::open_prompt_under(app, prompt, Some(id))
+        {
+            state.prompt = app.framework.dialogs.open_serial_by_id::<StandardPrompt>(prompt).map(|serial| (serial, field));
+            state.field = None;
+        } else {
+            // Seed, unrelated alerts and alerts that cannot open a standard prompt keep their original message.
+            super::alerts::show_hosted_under(app, raised, None);
+        }
+        state.left = None;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, state));
 }
 
 /// Lens Blur's Depth Map Source names an alpha channel by its index in the document the dialog opened on (`captured`):
