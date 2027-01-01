@@ -199,6 +199,27 @@ fn enlarged_keeps_hdr_ratios_unclipped_blends_and_one_pixel_details() {
 }
 
 #[test]
+fn enlarged_fractional_blend_stays_finite_for_infinite_pixels() {
+    // An infinite F32 channel must not turn the fractional blend into NaN (Intensity 10 is weight 0.25).
+    for inf in [f32::INFINITY, f32::NEG_INFINITY] {
+        let out = render(&rgb_flat(inf, inf, inf), grain_effect("enlarged", 10.0), BOUNDS, 128);
+        assert!(out.iter().all(|v| v.is_finite()), "Enlarged at a fractional Intensity must stay finite for {inf}");
+    }
+}
+
+#[test]
+fn enlarged_full_detail_keeps_pixel_next_to_huge_neighbors() {
+    // A 1.0 pixel among 1e16 neighbors stands out fully and must come out like white, not black.
+    let small = Rect::new(0, 0, 16, 16);
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    s.fill_rect(small, &[1e16, 1e16, 1e16, 1.0]);
+    s.fill_rect(Rect::new(8, 8, 9, 9), &[1.0, 1.0, 1.0, 1.0]);
+    let out = render(&s, grain_effect("enlarged", 40.0), small, 16);
+    let idx = (8 * 16 + 8) * 4;
+    assert!(out[idx] > 0.85 && out[idx + 1] > 0.85 && out[idx + 2] > 0.85, "full-detail endpoint lost: {:?}", &out[idx..idx + 3]);
+}
+
+#[test]
 fn enlarged_ignores_hidden_neighbor_rgb() {
     // Enlarged ignores RGB stored in fully transparent neighbors.
     let small = Rect::new(0, 0, 16, 16);

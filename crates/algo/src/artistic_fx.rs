@@ -1748,7 +1748,8 @@ fn grain_enlarged_sample(src: &[Px], hidden: &[bool], w: usize, h: usize, i: usi
         let bright = (v.min(u).min(d) - l.max(r)).max(v.min(l).min(r) - u.max(d)).max(v - vals[3]);
         let dark = (l.min(r) - v.max(u).max(d)).max(u.min(d) - v.max(l).max(r)).max(vals[0] - v);
         let detail = (bright.max(dark) * 4.0).clamp(0.0, 1.0);
-        (base + (v - base) * detail) as f32
+        // Weighted so full detail returns `v` exactly: `base + (v - base)` loses it next to huge neighbors.
+        (base * (1.0 - detail) + v * detail) as f32
     })
 }
 
@@ -1852,7 +1853,13 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                             };
                             // At full weight `toned` is the result: interpolating from a huge `p` would lose it.
                             let weight = s.min(1.0);
-                            if weight >= 1.0 { toned } else { mix(p, toned, weight) }
+                            if weight >= 1.0 {
+                                toned
+                            } else {
+                                // Infinite channels would turn the blend into NaN; clamp them like the sampler does.
+                                let centre = map(p, |v| if v.is_finite() { v } else { clamp01(v) });
+                                mix(centre, toned, weight)
+                            }
                         }
                     }
                     "stippled" => {
