@@ -1173,3 +1173,47 @@ fn a_tiled_drawing_under_a_filter_mask_reopens_as_it_was() {
         assert_eq!(off, 0, "scaled by {scale}, turned by {turn}");
     }
 }
+
+/// Objects of one compressed SVG can be drawn from the vector or, as older files have them, from its whole pixels: each keeps
+/// its own copies, whichever is written first.
+#[test]
+fn tiled_compressed_drawings_of_both_kinds_reopen_as_they_were() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8.3" height="5.7"><rect width="100%" height="100%" fill="blue"/><rect width="3" height="3" fill="yellow"/></svg>"#;
+    // Installs the commands the filters run.
+    let _session = Session::new();
+    let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut packed, svg.as_bytes()).unwrap();
+    let source = SmartSource::Embedded { file_name: "tile.svgz".into(), bytes: std::sync::Arc::new(packed.finish().unwrap()) };
+    let area = Rect::new(0, 0, 200, 60);
+    for first_as_vector in [true, false] {
+        let mut doc = Document::new("kinds", area.size(), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+        let mut first = SmartObject::new(source.clone(), photocraft_geom::Affine { m: [4.0, 0.0, 0.0, 4.0, 20.0, 10.0] }, None);
+        first.tiling = Some(Default::default());
+        first.smart_filters.push(photocraft_doc::SmartFilter {
+            command: "image.adjustments.invert".into(),
+            params: json!({}),
+            blend: photocraft_color::BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        let mut mask = photocraft_doc::LayerMask::reveal_all();
+        mask.surface.fill_rect(Rect::new(50, 0, 200, 60), &[0.0]);
+        first.filter_mask = Some(mask);
+        let mut second = first.clone();
+        (first.svgz_as_vector, second.svgz_as_vector) = (first_as_vector, !first_as_vector);
+        for sm in [first, second] {
+            let mut layer = photocraft_doc::Layer::new("tile", LayerContent::Smart(sm));
+            assert!(refresh_layer(&doc, &mut layer).unwrap());
+            doc.layers.push(layer);
+        }
+        let file = photocraft_io::export(&doc, "psd", &Default::default()).unwrap();
+        let after = photocraft_io::import("kinds.psd", &file.bytes).unwrap().document;
+        let shown = |d: &Document| -> Vec<Vec<u8>> { d.layers.iter().map(|l| l.surface().unwrap().to_interleaved(area)).collect() };
+        let (was, is) = (shown(&doc), shown(&after));
+        assert_ne!(was[0], was[1], "the kinds differ");
+        for (i, (a, b)) in was.iter().zip(&is).enumerate() {
+            let off = a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 3).count();
+            assert_eq!(off, 0, "object {i}, first as vector: {first_as_vector}");
+        }
+    }
+}

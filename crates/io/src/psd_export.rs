@@ -1299,7 +1299,8 @@ impl Ex<'_> {
         let tiling = sm.tiled()?;
         let preview = sm.vector_preview.as_ref().filter(|_| self.smart.vector_preview(sm).is_some()).map(|preview| preview.svg.clone());
         // Instances of one object mostly follow each other at one scale.
-        let key = (uuid.to_string(), preview.as_ref().map_or(0, |svg| std::sync::Arc::as_ptr(svg).addr()), sm.vector_scale().to_bits());
+        let of_preview = preview.as_ref().map_or(0, |svg| std::sync::Arc::as_ptr(svg).addr());
+        let key = (uuid.to_string(), of_preview, sm.vector_scale().to_bits(), sm.svgz_as_vector);
         if self.smart.tile.as_ref().is_none_or(|(of, ..)| *of != key) {
             let (img, rect, size) = self.rasterized_tile(sm, uuid, preview.as_ref().map(|svg| svg.as_slice()))?;
             self.smart.tile = Some((key, img, rect, size));

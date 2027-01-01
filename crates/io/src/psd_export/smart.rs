@@ -28,8 +28,9 @@ pub(super) fn embed_source_hash(bytes: &[u8]) -> [u8; 32] {
     *blake3::hash(bytes).as_bytes()
 }
 
-/// A drawing's source uuid, the allocation of its native preview (0 without one) and its scale.
-type TileKey = (String, usize, u64);
+/// A drawing's source uuid, the allocation of its native preview (0 without one), its scale and whether a compressed SVG is
+/// drawn as a vector.
+type TileKey = (String, usize, u64, bool);
 
 /// Smart-object state collected while emitting layers, written into the global blocks at the end.
 #[derive(Default)]
