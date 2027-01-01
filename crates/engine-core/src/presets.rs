@@ -684,20 +684,17 @@ pub fn split_outside<T>(groups: &[Group<T>]) -> (Vec<&Group<T>>, Vec<&T>) {
 }
 
 /// Index of `group` (created at the end when missing), or the first group (created as
-/// "Presets" when there is none).
+/// "Presets" when there is none). The holder of the presets outside the groups ([`OUTSIDE_GROUPS`]) is never the
+/// first group, wherever it is stored.
 pub(crate) fn group_index<T>(groups: &mut Vec<Group<T>>, group: Option<&str>) -> usize {
-    match group {
-        Some(n) => groups.iter().position(|g| g.name == n).unwrap_or_else(|| {
-            groups.push(Group::new(n, Vec::new()));
-            groups.len() - 1
-        }),
-        None => {
-            if groups.is_empty() {
-                groups.push(Group::new("Presets", Vec::new()));
-            }
-            0
-        }
-    }
+    let (name, named) = match group {
+        Some(n) => (n, groups.iter().position(|g| g.name == n)),
+        None => ("Presets", groups.iter().position(|g| g.name != OUTSIDE_GROUPS)),
+    };
+    named.unwrap_or_else(|| {
+        groups.push(Group::new(name, Vec::new()));
+        groups.len() - 1
+    })
 }
 
 /// Generic group/item edits shared by every preset kind: `rename`, `delete`, `move`,

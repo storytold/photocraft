@@ -71,7 +71,7 @@ mod drop_shadow_max_ten_tests;
 mod drop_shadow_ranges_tests;
 #[cfg(test)]
 mod effect_blend_separators_tests;
-mod gradient_field;
+pub(crate) mod gradient_field;
 #[cfg(test)]
 mod gradient_method_tests;
 #[cfg(test)]

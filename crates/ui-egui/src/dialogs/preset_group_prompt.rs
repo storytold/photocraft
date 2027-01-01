@@ -11,7 +11,7 @@
 //! `ui.inspect` shows it, `ui.dialog.confirm` imports as a new group, `ui.dialog.set` with
 //! `"choice": "alternate"` then `ui.dialog.confirm` replaces, and `ui.dialog.cancel` imports nothing.
 
-use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
@@ -76,7 +76,9 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, held: Held) -> Result<Option<He
         .button(PromptChoice::Alternate, tl!("Replace").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
         .tag(PresetClash(held));
-    alerts::open_prompt(app, prompt).map_err(|_| tl!("Answer the open import question first, then import this file again.").to_owned())?;
+    // The editor may have closed while a file picker was open: the question then asks on its own.
+    let parent = OVER.with(std::cell::Cell::get).filter(|parent| app.framework.dialogs.get_dyn(*parent).is_some());
+    alerts::open_prompt_under(app, prompt, parent).map_err(|_| tl!("Answer the open import question first, then import this file again.").to_owned())?;
     Ok(None)
 }
 
@@ -96,6 +98,20 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         alerts::report_error(app, error);
     }
     true
+}
+
+thread_local! {
+    /// The dialog an import's clash question opens over while [`over`] runs it.
+    static OVER: std::cell::Cell<Option<DialogId>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `import` (a file's import, which may ask the clash question) with the question opening as a child of `parent`,
+/// so it shows over it and closes with it. Only the import the dialog itself started: another caller's asks over the top.
+pub(crate) fn over<R>(parent: Option<DialogId>, import: impl FnOnce() -> R) -> R {
+    let before = OVER.with(|cell| cell.replace(parent));
+    let result = import();
+    OVER.with(|cell| cell.set(before));
+    result
 }
 
 #[cfg(test)]

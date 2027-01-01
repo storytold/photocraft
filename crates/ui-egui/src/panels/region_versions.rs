@@ -136,7 +136,10 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // A Layer Style page that a drag on the image edits puts its hint in the bar: the Gradient Overlay and Drop Shadow
     // one, or the Satin one. A page change runs no command, so each hint is in the version.
     let compare = crate::canvas::compare_split::view(app);
-    let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app), compare);
+    // The bar is the shown tool's: the Eyedropper's while a dialog samples the image with it (Fill, Stroke, Replace
+    // Color, the Gradient tool's Gradient Editor with a colour stop selected, #28959). Closing the dialog runs no command.
+    let hint =
+        (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app), compare, crate::dialogs::canvas_input::shown_tool(app));
     let view = (bar_view(app), new_type_size(app));
     version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
 }
@@ -179,7 +182,8 @@ pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
 /// preferences, which [`chrome`] holds with the tool), the tool each slot remembers, and what the
 /// footer shows ([`toolbar_footer`]).
 pub(crate) fn toolbar(app: &PhotocraftApp) -> u64 {
-    chrome(app, (toolbar_footer(app), serialized(&super::toolbar::remembered(app))))
+    // The current tool's highlight is the shown tool's (`canvas_input::shown_tool`), which a dialog's close changes.
+    chrome(app, (toolbar_footer(app), serialized(&super::toolbar::remembered(app)), crate::dialogs::canvas_input::shown_tool(app)))
 }
 
 /// The version of the title bar: the title it shows (the active document's name and its unsaved mark), the language
@@ -223,7 +227,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// Modifier Keys panel the latched keys, which their use releases, the Properties panel the colour its well's open
 /// Color Picker previews, the answer that picker left and whether a job holds the active document, the Histogram the adjustment preview it counts and the
 /// histograms its worker lands (`histogram_panel::update`, with no command). Brush
-/// Settings and Brushes show the brush and its presets; Color, Swatches, Gradients and the Gradient Editor show the
+/// Settings and Brushes show the brush and its presets; Color, Swatches and Gradients show the
 /// colours, and so do Properties (a shape layer's fill and stroke swatches, a gradient fill's Foreground and
 /// Background stops, the adjustment editors' swatches) and Character (the colour of new type is the foreground, unless a tool preset set it).
 /// The Plugins panel shows the installed plug-ins and what greys them.
@@ -306,6 +310,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 crate::perspective_crop_ui::info_values(app).map(|values| (values.angle.to_bits(), values.size.map(|size| size.map(f64::to_bits)))),
                 // The colour cells empty at an Eyedropper press and fill at its release, without a move (#27175).
                 super::info::eyedropper_samples(app),
+                // The pick of Edit › Fill and of the Gradient Editor (which arms and disarms with its stop selection and
+                // its document) comes and goes with no command.
+                matches!(
+                    crate::dialogs::canvas_input::armed(app),
+                    Some(crate::dialogs::canvas_input::DialogPick::FillForeground | crate::dialogs::canvas_input::DialogPick::GradientStop)
+                ),
             );
             // A drag that carries a colour sampler moves its row without a document edit.
             let samplers: Vec<_> = crate::analysis::canvas::live_samplers(app).iter().flatten().map(|v| v.to_bits()).collect();
@@ -380,8 +390,6 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         // The panel menu lists the saved sets, which follow the files on disk without a command (#28404). Asked for in
         // every pass that shows the panel, they also keep the frame scheduled in which they are read again.
         "toolPresets" => settings(app, (super::preset_browser::panel_key(app, id), super::preset_panels::tool_preset_sets::listed(app))),
-        // With a gradient fill layer selected, the editor shows that layer's Properties.
-        "gradientEditor" => version(app, colours(app)),
         // Clicking a note on the canvas selects it without a command, and so does switching documents (#31271).
         "notes" => version(app, (app.session.active_generation(), crate::analysis::selected_note(app))),
         _ => version(app, ()),
@@ -871,7 +879,6 @@ mod tests {
                 "color",
                 "swatches",
                 "gradients",
-                "gradientEditor",
             ]
             .into_iter()
             .map(|id| (id, panel(app, id)))
@@ -892,7 +899,7 @@ mod tests {
         assert_eq!(brush, ["brushSettings", "brushes", "optionsBar"], "the brush");
         assert_eq!(moved(&mut app, &|app| app.session.tools.presets_rev += 1), ["brushSettings", "brushes", "optionsBar"], "the brush presets");
         let colours = moved(&mut app, &|app| app.session.tools.background[2] = 0.5);
-        assert_eq!(colours, ["properties", "character", "color", "swatches", "gradients", "gradientEditor", "optionsBar"], "the colours");
+        assert_eq!(colours, ["properties", "character", "color", "swatches", "gradients", "optionsBar"], "the colours");
         assert_eq!(moved(&mut app, &|app| app.ui.tool_options.type_size += 1.0), ["character", "paragraph", "optionsBar"], "the type defaults");
         let align_to = moved(&mut app, &|app| app.ui.tool_options.move_align_to_canvas = true);
         assert_eq!(align_to, ["properties", "optionsBar"], "Align To, which Properties shows too");

@@ -848,6 +848,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     layer_style::pattern_field::answer_delete,
     crate::panels::preset_browser::answer_tool_preset_delete,
     crate::panels::preset_browser::answer_append_default_gradients,
+    crate::gradient_ui::editor::editor_presets::answer_delete,
     crate::panels::preset_panels::new_tool_preset::answer,
     crate::panels::preset_panels::tool_preset_sets::answer,
     crate::prefs_ui::shortcuts::answer,
@@ -902,6 +903,8 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::file_info_ui::take,
     adjust_dialog::take,
     layer_style::take,
+    // The Gradient tool's Gradient Editor (#28934).
+    crate::gradient_ui::editor::take,
     color_picker_ui::take,
     crate::type_panels_ui::color_picker::take,
     crate::type_panels_ui::options_dialog::take,

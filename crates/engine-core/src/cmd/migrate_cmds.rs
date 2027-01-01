@@ -46,7 +46,22 @@ fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
     // Work out what is new against the library as it is, and write the presets only when something
     // is added: a write through `&mut` moves their revision, and every view that shows them runs again.
     let ps: &PresetState = s.presets();
-    let gradients = new_groups(&ps.gradients, groups(&v, "gradients"));
+    // The gradients outside every folder (the group named "") merge by gradient name, as the names stay unique across
+    // the library: what the library has is skipped, the rest joins its holder, or makes one (#28940).
+    let mut file_gradients: Vec<Group<crate::presets::gradients::GradientPreset>> = groups(&v, "gradients");
+    let holder = file_gradients.iter().position(|g| g.name == crate::presets::OUTSIDE_GROUPS).map(|at| file_gradients.remove(at));
+    let gradients = new_groups(&ps.gradients, file_gradients);
+    let mut outside = None;
+    if let Some(mut holder) = holder {
+        // The names of the library and of the folders this file adds are taken; the file's own repeats too.
+        let mut known: std::collections::HashSet<String> = ps.gradients.iter().chain(&gradients).flat_map(|g| g.all_items()).map(|p| p.name.clone()).collect();
+        holder.items.retain(|p| known.insert(p.name.clone()));
+        for sub in &mut holder.subgroups {
+            sub.items.retain(|p| known.insert(p.name.clone()));
+        }
+        holder.subgroups.retain(|sub| !sub.items.is_empty());
+        outside = Some(holder).filter(|holder| !holder.items.is_empty() || !holder.subgroups.is_empty());
+    }
     let styles = new_groups(&ps.styles, crate::presets::styles::upgrade_saved(groups(&v, "styles"), v.get("styles_version").and_then(Value::as_u64)));
     let shapes = new_groups(&ps.shapes, groups(&v, "shapes"));
     let pattern_groups = new_groups(&ps.pattern_groups, groups(&v, "pattern_groups"));
@@ -62,11 +77,25 @@ fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
             tool_presets.push(t);
         }
     }
-    let (g, st, sh, pt, tp) = (gradients.len(), styles.len(), shapes.len(), pattern_groups.len(), tool_presets.len());
+    let (g, st, sh, pt, tp) = (gradients.len() + usize::from(outside.is_some()), styles.len(), shapes.len(), pattern_groups.len(), tool_presets.len());
     let total = g + st + sh + pt + tp;
     if total > 0 {
         let ps: &mut PresetState = s.presets_mut();
-        ps.gradients.extend(gradients);
+        if let Some(outside) = outside {
+            match ps.gradients.iter_mut().find(|g| g.name == crate::presets::OUTSIDE_GROUPS) {
+                Some(holder) => {
+                    holder.items.extend(outside.items);
+                    holder.subgroups.extend(outside.subgroups);
+                    ps.gradients.extend(gradients);
+                }
+                None => {
+                    ps.gradients.extend(gradients);
+                    ps.gradients.push(outside);
+                }
+            }
+        } else {
+            ps.gradients.extend(gradients);
+        }
         ps.styles.extend(styles);
         ps.shapes.extend(shapes);
         ps.pattern_groups.extend(pattern_groups);
@@ -157,6 +186,44 @@ mod tests {
         assert_eq!(s.prefs.rev(), prefs_rev, "duplicate groups do not dirty preferences");
         assert_eq!(s.presets().revision(), presets_rev);
         assert_eq!(s.prefs_to_json(), saved);
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn gradients_outside_every_folder_merge_by_name_into_the_holder() {
+        let mut s = crate::session();
+        s.execute("gradient.presets.new", json!({"name": "Mine", "outside": true})).unwrap();
+        let mut incoming = s.presets().gradient.clone();
+        incoming.name = "From the file".into();
+        let mut known = incoming.clone();
+        known.name = "Mine".into();
+        let file = std::env::temp_dir().join(format!("pc-migrate-outside-{}.json", std::process::id()));
+        let data = json!({"presets": {"gradients": [{"name": "", "items": [incoming, known]}]}});
+        std::fs::write(&file, serde_json::to_string(&data).unwrap()).unwrap();
+        let r = s.execute("edit.presets.migratePresets", json!({"path": file.to_string_lossy()})).unwrap();
+        assert_eq!(r["added"]["gradients"], 1, "the gradient the library lacks is added, the one it has is not");
+        let holder = s.presets().gradients.iter().find(|g| g.name.is_empty()).unwrap();
+        let names: Vec<_> = holder.items.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Mine", "From the file"], "the holder took it and stayed one group");
+
+        // Without a holder the file's holder makes one, and a name a folder already has is skipped, as is a repeat.
+        let mut s = crate::session();
+        let taken = s.presets().gradients[0].items[0].clone();
+        let mut fresh = taken.clone();
+        fresh.name = "Fresh".into();
+        let mut in_folder = fresh.clone();
+        in_folder.name = "In a folder".into();
+        let data = json!({"presets": {"gradients": [
+            {"name": "", "items": [taken, fresh.clone(), fresh, in_folder.clone()]},
+            {"name": "Z", "items": [in_folder]},
+        ]}});
+        std::fs::write(&file, serde_json::to_string(&data).unwrap()).unwrap();
+        let r = s.execute("edit.presets.migratePresets", json!({"path": file.to_string_lossy()})).unwrap();
+        assert_eq!(r["added"]["gradients"], 2, "the new folder and the top-level group");
+        assert_eq!(s.presets().gradients.last().unwrap().name, "", "the top-level group stands after the folders");
+        let holders: Vec<_> = s.presets().gradients.iter().filter(|g| g.name.is_empty()).collect();
+        assert_eq!(holders.len(), 1);
+        assert_eq!(holders[0].items.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Fresh"], "one copy of the new name, none taken by the library or by the file's new folder");
         let _ = std::fs::remove_file(file);
     }
 

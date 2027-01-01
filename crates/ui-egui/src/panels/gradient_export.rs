@@ -83,6 +83,22 @@ fn export_keys(library: &[photocraft_engine::presets::Group<photocraft_engine::p
     (!presets.is_empty() || !groups.is_empty()).then(|| json!({"presets": presets, "groups": groups}))
 }
 
+/// Exports `keys` (presets and folders of another browser over the library: the Gradient Editor's Presets box, #28939).
+pub(super) fn run_keys(app: &mut PhotocraftApp, keys: &[PresetKey]) {
+    if let Some(params) = export_keys(&app.session.presets().gradients, keys)
+        && let Err(error) = save(app, params)
+        && error != "cancelled"
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
+}
+
+/// Whether `keys` hold a preset or a folder with presets to export.
+pub(super) fn exportable(app: &PhotocraftApp, keys: &[PresetKey]) -> bool {
+    export_keys(&app.session.presets().gradients, keys).is_some()
+}
+
 fn run(app: &mut PhotocraftApp, target: Option<&PresetKey>) {
     if let Some(params) = export_params(app, target)
         && let Err(error) = save(app, params)

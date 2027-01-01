@@ -366,7 +366,9 @@ fn individual_stop_edits_keep_imported_midpoints_until_their_stop_layout_changes
     let make_opaque = json!({"action": "opacity", "kind": "opacity", "index": 1, "opacity": 100});
     session.presets_mut().gradient = partly_transparent.clone();
     session.execute(STOP, make_opaque.clone()).unwrap();
-    assert_eq!(session.presets().gradient, opaque, "a value edit keeps explicit imported stops and their midpoints");
+    // An edit that changes the gradient names it Custom; the stops and midpoints are what this checks.
+    let custom = |preset: &GradientPreset| GradientPreset { name: "Custom".into(), ..preset.clone() };
+    assert_eq!(session.presets().gradient, custom(&opaque), "a value edit keeps explicit imported stops and their midpoints");
 
     let mut collapsed = opaque.clone();
     collapsed.opacity.clear();
@@ -374,11 +376,11 @@ fn individual_stop_edits_keep_imported_midpoints_until_their_stop_layout_changes
     partly_transparent.opacity_midpoints.clear();
     session.presets_mut().gradient = partly_transparent;
     session.execute(STOP, make_opaque).unwrap();
-    assert_eq!(session.presets().gradient, collapsed, "ordinary fully opaque stops collapse");
+    assert_eq!(session.presets().gradient, custom(&collapsed), "ordinary fully opaque stops collapse");
 
     session.presets_mut().gradient = opaque;
     session.execute(STOP, json!({"action": "move", "kind": "opacity", "index": 1, "location": 0.75})).unwrap();
-    assert_eq!(session.presets().gradient, collapsed, "changing stop positions discards their midpoint mapping");
+    assert_eq!(session.presets().gradient, custom(&collapsed), "changing stop positions discards their midpoint mapping");
 }
 
 #[test]
