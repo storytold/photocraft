@@ -179,6 +179,34 @@ fn a_strong_edge_reaching_the_border_is_left_alone() {
     }
 }
 
+/// A picture of one, two or three lines has fewer pixels along an edge than an edge is judged from, and its strong edge is no
+/// weaker for that.
+#[test]
+fn a_strong_edge_in_a_short_picture_is_left_alone() {
+    for lines in 1..=4 {
+        let area = Rect::new(0, 0, SIZE, lines);
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U16, true));
+        let px: Vec<f32> = (0..SIZE * lines).flat_map(|i| [if i % SIZE < EDGE { 64.0 / 255.0 } else { 192.0 / 255.0 }; 3].into_iter().chain([1.0])).collect();
+        s.write_region(area, &px);
+        let sharpened = |noise: f32| crate::apply_in(&s, &params(noise), area, area, None, area).read_region(area);
+        assert_eq!(sharpened(100.0), sharpened(0.0), "{lines} lines");
+    }
+}
+
+/// Past a window that is all there is of the picture, the sharpening took zeros: Reduce Noise makes nothing of them either.
+#[test]
+fn nothing_is_made_of_a_window_past_its_pixels() {
+    let window = Rect::new(0, 0, 3, 3);
+    let src = crate::image::Image::new(window, 3);
+    let src = crate::image::Image { data: vec![0.2; 27], ..src };
+    let out = Rect::new(-1, 0, 3, 3);
+    let ctx = crate::Ctx { bounds: window, mode: ColorMode::Rgb, alpha: false };
+    let sharpened = |noise| crate::sharpen::smart(&src, out, &ctx, 200.0, 0.0, noise);
+    let (none, held) = (sharpened(0.0), sharpened(100.0));
+    assert!(none[..3].iter().all(|v| *v == 0.0), "{none:?}");
+    assert_eq!(held, none);
+}
+
 /// A tile as near to the last coordinate as the blur allows gives what it gives elsewhere.
 #[test]
 fn reduce_noise_reaches_no_farther_than_the_blur_at_the_last_coordinates() {

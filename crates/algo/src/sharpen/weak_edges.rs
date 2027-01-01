@@ -28,13 +28,19 @@ const PLANES: u64 = 7;
 /// The pixels of a strip read are held twice at most: as read, and as put together from a window and the bands around it.
 const READS: u64 = 2;
 
-/// The samples [`hold_back`] holds at most for an output of `w` x `h` pixels with `channels` and a `carry`: the pixels and planes
-/// of the lines looked at together, and one value for each output column in every line around the output. Saturates.
+/// The scratch of [`running_max`] for a line of `n` values: two buffers of at most `5 * n` values each.
+const SCRATCH: u64 = 10;
+
+/// The samples [`hold_back`] holds at most for an output of `w` x `h` pixels with `channels` and a `carry`: the pixels of the
+/// output as read, the pixels and planes of the lines looked at together, one value for each output column in every line around
+/// the output, and the scratch of the running maxima. Saturates.
 fn samples(w: u64, h: u64, carry: u64, channels: u64) -> u64 {
     let (around_w, around_h) = (w.saturating_add(carry.saturating_mul(2)), h.saturating_add(carry.saturating_mul(2)));
     let strip = around_w.saturating_add(2 * SIDE as u64).saturating_mul(u64::from(LINES) + 2 * SIDE as u64);
     let planes = strip.saturating_mul(channels.saturating_mul(READS).saturating_add(PLANES));
-    planes.saturating_add(w.saturating_mul(around_h)).saturating_add(w.saturating_mul(h)).saturating_add(around_h.saturating_mul(2))
+    let scratch = around_w.max(around_h).saturating_mul(SCRATCH);
+    let lines = w.saturating_mul(around_h).saturating_add(around_h.saturating_mul(2)).saturating_add(scratch);
+    planes.saturating_add(lines).saturating_add(w.saturating_mul(h).saturating_mul(channels.saturating_add(1)))
 }
 
 /// The bytes [`hold_back`] holds at most for an output of `side` x `side` pixels with `channels`.
@@ -91,6 +97,23 @@ fn blit(to: &mut Image, from: &Image, area: Rect) {
 }
 
 impl Pixels<'_> {
+    /// The channels of a pixel.
+    fn channels(&self) -> usize {
+        match self {
+            Self::Layer(surface, ..) => surface.channels(),
+            Self::Window(window) => window.ch,
+        }
+    }
+
+    /// The width and height of the picture, when it is known: the pixels past it are none.
+    fn size(&self) -> Option<(i32, i32)> {
+        let rect = match self {
+            Self::Layer(_, extent, _) => (*extent)?,
+            Self::Window(window) => window.rect,
+        };
+        Some((rect.width() as i32, rect.height() as i32))
+    }
+
     /// The pixels there are in `rect`.
     fn read(&self, rect: Rect) -> Image {
         match self {
@@ -142,14 +165,17 @@ pub(crate) fn hold_back(sharp: &mut [f32], pixels: &Pixels, out: Rect, ctx: &Ctx
     if !acts(noise) || k == 0.0 || sharp.is_empty() || out.is_empty() {
         return true;
     }
-    let src = pixels.read(out);
-    if src.rect.is_empty() {
-        return true;
-    }
     let carry = carry(radius);
-    let held = samples(u64::from(out.width()), u64::from(out.height()), u64::from(carry.unsigned_abs()), src.ch as u64);
+    let held = samples(u64::from(out.width()), u64::from(out.height()), u64::from(carry.unsigned_abs()), pixels.channels() as u64);
     if held > MAX_SAMPLES {
         return false;
+    }
+    let src = pixels.read(out);
+    // A layer has no pixels past its extent, and the sharpening repeated its last ones. A window read for the sharpening has
+    // none past itself, and the sharpening took them as zeros.
+    let zeros = matches!(pixels, Pixels::Window(_));
+    if src.rect.is_empty() && !zeros {
+        return true;
     }
     let most = ((noise - IDLE) / (100.0 - IDLE)).min(1.0);
     let strongest = match strongest_near(pixels, out, carry, ctx.alpha, ctl) {
@@ -159,13 +185,15 @@ pub(crate) fn hold_back(sharp: &mut [f32], pixels: &Pixels, out: Rect, ctx: &Ctx
     };
     let n = src.ch;
     let colour = n - usize::from(ctx.alpha);
+    let nothing = vec![0.0; n];
     for ((i, px), strong) in sharp.chunks_exact_mut(n).enumerate().zip(strongest) {
         let weak = 1.0 - ((strong - STRONG.0) / (STRONG.1 - STRONG.0)).clamp(0.0, 1.0);
         if weak <= 0.0 {
             continue;
         }
         let (x, y) = (i % out.width() as usize, i / out.width() as usize);
-        let original = nearest(&src, out.x0 + x as i32, out.y0 + y as i32);
+        let (x, y) = (out.x0 + x as i32, out.y0 + y as i32);
+        let original = if zeros && !src.rect.contains(x, y) { &nothing[..] } else { nearest(&src, x, y) };
         // A transparent pixel was not sharpened, and its colour can be anything.
         if ctx.alpha && original[colour] <= 0.0 {
             continue;
@@ -190,13 +218,14 @@ fn zeros(len: usize) -> Result<Vec<f32>, Stop> {
 
 /// The largest value within `r` of each value of `src` (clipped at its ends), in `out`: van Herk and Gil-Werman, three
 /// comparisons per value whatever `r`. `g` and `hb` are scratch.
-fn running_max(src: &[f32], out: &mut [f32], r: usize, g: &mut Vec<f32>, hb: &mut Vec<f32>) {
+fn running_max(src: &[f32], out: &mut [f32], r: usize, g: &mut Vec<f32>, hb: &mut Vec<f32>) -> Result<(), Stop> {
     let (n, k) = (src.len(), 2 * r + 1);
     let m = (n + 2 * r).div_ceil(k) * k;
-    g.clear();
-    g.resize(m, f32::NEG_INFINITY);
-    hb.clear();
-    hb.resize(m, f32::NEG_INFINITY);
+    for scratch in [&mut *g, &mut *hb] {
+        scratch.clear();
+        scratch.try_reserve_exact(m).map_err(|_| Stop::Memory)?;
+        scratch.resize(m, f32::NEG_INFINITY);
+    }
     let p = |j: usize| if j >= r && j < r + n { src[j - r] } else { f32::NEG_INFINITY };
     for j in 0..m {
         g[j] = if j % k == 0 { p(j) } else { g[j - 1].max(p(j)) };
@@ -207,6 +236,7 @@ fn running_max(src: &[f32], out: &mut [f32], r: usize, g: &mut Vec<f32>, hb: &mu
     for (i, o) in out.iter_mut().enumerate() {
         *o = hb[i].max(g[i + 2 * r]);
     }
+    Ok(())
 }
 
 /// The strongest edge within `carry` pixels of each pixel of `out`, across and along. Of the lines around `out` only [`LINES`]
@@ -226,7 +256,7 @@ fn strongest_near(pixels: &Pixels, out: Rect, carry: i32, alpha: bool, ctl: &Int
         }
         let strip = Rect::new(area.x0, y, area.x1, y.saturating_add(LINES as i32).min(area.y1));
         for line in strength(pixels, strip, alpha)?.chunks_exact(around_w) {
-            running_max(line, &mut near, first.min(around_w - 1), &mut g, &mut hb);
+            running_max(line, &mut near, first.min(around_w - 1), &mut g, &mut hb)?;
             lines.extend_from_slice(&near[first..first + w]);
         }
     }
@@ -236,7 +266,7 @@ fn strongest_near(pixels: &Pixels, out: Rect, carry: i32, alpha: bool, ctl: &Int
         for (value, line) in column.iter_mut().zip(lines.chunks_exact(w)) {
             *value = line[x];
         }
-        running_max(&column, &mut near, first.min(around_h - 1), &mut g, &mut hb);
+        running_max(&column, &mut near, first.min(around_h - 1), &mut g, &mut hb)?;
         for (line, value) in strongest.chunks_exact_mut(w).zip(&near[first..]) {
             line[x] = *value;
         }
@@ -263,9 +293,13 @@ fn strength(pixels: &Pixels, area: Rect, alpha: bool) -> Result<Vec<f32>, Stop> 
         src.rect.contains(x, y).then(|| src.px(x, y))
     };
     // How much of the smaller side has pixels, for an edge through the pixel at `at` of `from..to`, counted across it and along.
-    let had = |at: i32, (from, to): (i32, i32)| {
+    // A picture narrower than `along` pixels can have no more of them: its full support counts fully, so that a strong edge in
+    // a picture of one, two or three lines is no weaker than in a larger one.
+    let (wide_size, high_size) = pixels.size().unwrap_or((along as i32, along as i32));
+    let had = |at: i32, (from, to): (i32, i32), whole: i32| {
         let within = |a: i32, b: i32| (b.min(to) - a.max(from)).max(0) as f32;
-        (within(at - SIDE, at).min(within(at + 1, at + 1 + SIDE)) / side as f32, within(at - SIDE, at + 1 + SIDE) / along as f32)
+        let possible = whole.clamp(1, along as i32) as f32;
+        (within(at - SIDE, at).min(within(at + 1, at + 1 + SIDE)) / side as f32, within(at - SIDE, at + 1 + SIDE) / possible)
     };
     // Colours times coverage and the coverage, of the pixels and of the stretches along an edge that stands or lies.
     let (mut value, mut cover) = (zeros(ww * wh)?, zeros(ww * wh)?);
@@ -302,7 +336,7 @@ fn strength(pixels: &Pixels, area: Rect, alpha: bool) -> Result<Vec<f32>, Stop> 
             };
             let (stands, lies) = (differ([&sums[0], &covers[0]], 1), differ([&sums[1], &covers[1]], ww));
             let (x, y) = (area.x0 + (i % w) as i32, area.y0 + (i / w) as i32);
-            let ((across_x, along_x), (across_y, along_y)) = (had(x, (src.rect.x0, src.rect.x1)), had(y, (src.rect.y0, src.rect.y1)));
+            let ((across_x, along_x), (across_y, along_y)) = (had(x, (src.rect.x0, src.rect.x1), wide_size), had(y, (src.rect.y0, src.rect.y1), high_size));
             *strongest = strongest.max((stands * across_x * along_y).hypot(lies * across_y * along_x));
         }
     }
