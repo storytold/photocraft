@@ -625,8 +625,10 @@ const PATTERN_LAYER_PROPERTIES: [&str; 5] = ["name", "labelColor", "mode", "opac
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
 /// background still makes that artboard. A Convert to Frame step can name the layer it converts. Equalize's editor asks
 /// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381). An imported Flame
-/// step hides the recorded descriptor it is saved back from. A Pattern Fill step keeps the layer properties it recorded.
-/// A Warp Text step that removed Faux Bold holds it in the editor's own fields, [`open_recorded_warp_text`].
+/// step hides the recorded descriptor it is saved back from, and a seed the Arrangement row can't show (see
+/// [`flame_seed_as_arrangement`]); a seed that row shows is not kept, so an edited Arrangement applies, and a kept seed
+/// gives way to an edited Arrangement too ([`add_hidden_values`]). A Pattern Fill step keeps the layer properties it
+/// recorded. A Warp Text step that removed Faux Bold holds it in the editor's own fields, [`open_recorded_warp_text`].
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
     if command == crate::equalize_ui::COMMAND {
         return ["layer", "target"]
@@ -641,13 +643,81 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
         PATTERN_FILL_CREATE => &PATTERN_LAYER_PROPERTIES,
         _ => &[],
     };
-    hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
+    let mut kept: Map<String, Value> = hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect();
+    if command == FLAME
+        && let Some(seed) = recorded.get("seed").filter(|seed| !seed.is_null())
+        && flame_recorded_arrangement(recorded).is_none()
+    {
+        // The command runs a step that names a seed on that seed, so it is kept only when the row can't stand for it.
+        kept.insert("seed".into(), seed.clone());
+        kept.insert(FLAME_OPENED_ARRANGEMENT.into(), json!(flame_opened_arrangement(recorded)));
+    }
+    kept
 }
 
-/// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
+pub(crate) const FLAME: &str = "filter.render.flame";
+
+/// The key under which [`hidden_values`] notes the Arrangement a recorded Flame step's editor opened on, beside the
+/// seed it keeps. [`add_hidden_values`] reads it and never adds it to an answer.
+const FLAME_OPENED_ARRANGEMENT: &str = "openedArrangement";
+
+/// The Arrangement a recorded Flame step names that the row can show: its value rounded, from 1 to 100.
+fn flame_named_arrangement(recorded: &Value) -> Option<f64> {
+    recorded.get("arrangement").and_then(Value::as_f64).map(f64::round).filter(|n| (1.0..=100.0).contains(n))
+}
+
+/// The Arrangement a recorded Flame step's editor opens on: the one the step names ([`flame_named_arrangement`]), else
+/// the row's default of 1, which [`open_flame_seed_as_arrangement`] sets for a step that keeps a seed.
+fn flame_opened_arrangement(recorded: &Value) -> f64 {
+    flame_named_arrangement(recorded).unwrap_or(1.0)
+}
+
+/// The Arrangement row's value for a recorded Flame step's `seed`: the seed plus one, for a whole seed from 0 to 99.
+/// `None` for any other seed, which the row can't show.
+fn flame_seed_as_arrangement(seed: &Value) -> Option<u32> {
+    let n = seed.as_f64().filter(|n| n.fract() == 0.0 && (0.0..100.0).contains(n))?;
+    Some(n as u32 + 1)
+}
+
+/// The Arrangement a recorded Flame step opens with in place of its seed: `None` when the step names an arrangement
+/// itself, has no seed, or has one the row can't show.
+pub(crate) fn flame_recorded_arrangement(recorded: &Value) -> Option<u32> {
+    let object = recorded.as_object().filter(|object| !object.contains_key("arrangement"))?;
+    flame_seed_as_arrangement(object.get("seed")?)
+}
+
+/// Turn a recorded Flame step's seed into the Arrangement the dialog shows, so opening the step and confirming it
+/// unchanged keeps the picture it drew (#30279). A step that keeps its seed because the row can't show it, and names no
+/// Arrangement the row accepts, opens on Arrangement 1 rather than on the one the dialog remembers, so the opened
+/// Arrangement is the one [`hidden_values`] records and an unchanged confirmation keeps the seed.
+pub(crate) fn open_flame_seed_as_arrangement(command: &str, values: &mut Value) {
+    if command != FLAME {
+        return;
+    }
+    if let Some(arrangement) = flame_recorded_arrangement(values) {
+        if let Some(object) = values.as_object_mut() {
+            object.remove("seed");
+            object.insert("arrangement".into(), json!(arrangement));
+        }
+    } else if values.get("seed").is_some_and(|seed| !seed.is_null())
+        && flame_named_arrangement(values).is_none()
+        && let Some(object) = values.as_object_mut()
+    {
+        object.insert("arrangement".into(), json!(1));
+    }
+}
+
+/// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key. A Flame step's
+/// hidden seed is added only while the answer's Arrangement is the one the editor opened on: the command draws a step
+/// that names a seed from that seed, so an Arrangement the user changed replaces the seed instead of being ignored.
 pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>) {
     if let Some(object) = params.as_object_mut() {
+        let answered = object.get("arrangement").and_then(Value::as_f64).map_or(1.0, f64::round);
+        let edited = hidden.get(FLAME_OPENED_ARRANGEMENT).and_then(Value::as_f64).is_some_and(|opened| opened != answered);
         for (key, value) in hidden {
+            if key == FLAME_OPENED_ARRANGEMENT || (edited && key == "seed") {
+                continue;
+            }
             object.entry(key.clone()).or_insert_with(|| value.clone());
         }
     }
@@ -890,6 +960,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             // The library shape of a recorded action or a smart filter. The form would send zeros for it (#31907).
             if command == rows::SHAPE_BLUR && rows::LIBRARY_SHAPE_KEYS.contains(&p.key.as_str()) {
+                return false;
+            }
+            // Flame's dialog shows Arrangement (1..=100) instead of Seed; the command keeps seed for recorded steps (#30279).
+            if command == "filter.render.flame" && p.key == "seed" {
                 return false;
             }
             !(matches!(
@@ -4426,4 +4500,27 @@ fn a_saved_copy_of_a_listed_builtin_selects_that_builtin() {
     bytes[24] ^= 1;
     std::fs::write(&file, &bytes).unwrap();
     assert_eq!(builtin_copy("edit.colorSettings", path), None);
+}
+
+#[cfg(test)]
+#[test]
+fn flame_dialog_shows_arrangement_instead_of_seed_while_tree_and_frame_keep_seed() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let flame_spec = photocraft_engine::commands::find("filter.render.flame").unwrap();
+    let flame_rows = params(&mut app, "filter.render.flame", flame_spec.params);
+    assert!(!flame_rows.iter().any(|p| p.key == "seed"), "Flame dialog hides seed");
+    let rand_idx = flame_rows.iter().position(|p| p.key == "randomizeShapes").expect("randomizeShapes row");
+    let arr_idx = flame_rows.iter().position(|p| p.key == "arrangement").expect("arrangement row");
+    assert_eq!(arr_idx, rand_idx + 1, "Arrangement is the last of the detail fields");
+    let ParamKind::Range { min, max, default, .. } = flame_rows[arr_idx].kind else {
+        panic!("Arrangement should be a range slider");
+    };
+    assert_eq!((min, max, default), (1.0, 100.0, 1.0));
+
+    for cmd in ["filter.render.tree", "filter.render.pictureFrame"] {
+        let spec = photocraft_engine::commands::find(cmd).unwrap();
+        let rows = params(&mut app, cmd, spec.params);
+        let seed = rows.iter().find(|p| p.key == "seed").unwrap_or_else(|| panic!("{cmd} keeps seed"));
+        assert!(matches!(seed.kind, ParamKind::Int { .. }), "{cmd} seed stays an Int row");
+    }
 }
