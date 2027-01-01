@@ -71,6 +71,9 @@ mod log_delete_confirm_tests;
 mod count_readout_tests;
 
 #[cfg(test)]
+mod log_panel_menu_tests;
+
+#[cfg(test)]
 #[path = "../note_show_on_new_tests.rs"]
 mod note_show_on_new_tests;
 
@@ -447,6 +450,7 @@ pub(crate) fn ask_delete_measurements(app: &mut PhotocraftApp, rows: Vec<u64>) {
     if log_delete_skipped(app) {
         if let Err(e) = delete_measurements(app, rows) {
             app.ui.status = e;
+            app.ui.status_error = true;
         }
         return;
     }
@@ -471,6 +475,7 @@ pub(crate) fn delete_measurements_answer(app: &mut PhotocraftApp, _ctx: &egui::C
     }
     if let Err(e) = delete_measurements(app, rows) {
         app.ui.status = e;
+        app.ui.status_error = true;
     }
     if answer.skip {
         app.session.edit_prefs(|prefs| {
