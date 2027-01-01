@@ -81,6 +81,26 @@ fn alt_click_waits_for_confirmation_and_cancel_or_escape_changes_nothing() {
 }
 
 #[test]
+fn alt_click_can_release_just_outside_the_grid() {
+    let mut h = panel();
+    let before = counts(&h);
+    let levels = h.get_by_role_and_label(Role::Button, "Levels").rect();
+    let edge = levels.center_top();
+    let down = edge + egui::vec2(0.0, 0.5);
+    let up = edge - egui::vec2(0.0, 0.5);
+    h.event(Event::ModifiersChanged(Modifiers::ALT));
+    h.event(Event::PointerMoved(down));
+    h.event(Event::PointerButton { pos: down, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::ALT });
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: up, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT });
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(4);
+
+    assert_eq!(counts(&h), before);
+    assert!(fields(h.state(), top(h.state())).text("name").is_some_and(|name| name.starts_with("Levels")));
+}
+
+#[test]
 fn keyboard_activation_with_alt_still_creates_the_layer_directly() {
     let mut h = panel();
     let (layers, history) = counts(&h);
@@ -90,4 +110,25 @@ fn keyboard_activation_with_alt_still_creates_the_layer_directly() {
     h.run_steps(4);
     assert_eq!(counts(&h), (layers + 1, history + 1));
     assert!(h.state().framework.dialogs.stack().top().is_none());
+}
+
+#[test]
+fn keyboard_and_accesskit_picks_ignore_an_unrelated_alt_release_in_the_grid() {
+    for accesskit in [false, true] {
+        let mut h = panel();
+        let (layers, history) = counts(&h);
+        h.get_by_role_and_label(Role::Button, "Levels").focus();
+        h.run_steps(2);
+        let pos = h.get_by_role_and_label(Role::Button, "Curves").rect().center();
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT });
+        if accesskit {
+            h.get_by_role_and_label(Role::Button, "Levels").click_accesskit();
+        } else {
+            h.key_press_modifiers(Modifiers::ALT, Key::Enter);
+        }
+        h.run_steps(4);
+
+        assert_eq!(counts(&h), (layers + 1, history + 1));
+        assert!(h.state().framework.dialogs.stack().top().is_none());
+    }
 }

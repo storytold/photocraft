@@ -1,46 +1,66 @@
-//! The Adjustments panel: a grid of one-click adjustment layers. Also the Properties panel menu's adjustment entries
+//! In the Adjustments panel, a plain click or keyboard activation adds the layer immediately. An Alt-click opens
+//! New Layer and adds the layer on OK. This module also provides the Properties panel menu's adjustment entries
 //! before the dock's own rows: Auto-Select Parameter, then Reset Vibrance for a Vibrance layer (#19661), Reset Photo
 //! Filters for a Photo Filter layer (#25851) or Reset Posterize for a Posterize layer (#25890).
 
 use std::sync::Arc;
 
-use craft::imaging::ui::adjust::{AdjustmentKind, AdjustmentsPanel};
+use craft::behavior::{NavShape, Roving};
+use craft::imaging::ui::adjust::{AdjustWords, AdjustmentKind};
+use craft::ui::buttons::IconButton;
+use craft::ui::contract::{Gap, Pad, Props as _, Show as _, ShowContainer as _, TooltipSpec, clicked};
+use craft::ui::layout_components::Row;
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
-use craft::ui::style::GlyphRole;
+use craft::ui::style::{GlyphRole, StyleCx};
+use egui::response::Flags;
 use photocraft_doc::{Adjustment, ColorMode, LayerContent, LayerId};
 use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
 
-/// The Adjustments panel body: every adjustment kind, in the framework's order. A pick adds that
-/// adjustment layer; the command brings Properties forward to edit it. The pick is the pass's own
-/// click, so a rerun pass of the frame adds no second layer.
+/// The Adjustments panel body shows every adjustment kind in the framework's order. A plain click or keyboard
+/// activation adds the layer immediately and brings Properties forward. An Alt-click opens New Layer first and adds
+/// the layer on OK. Each activation belongs to one pass, so a rerun of the frame adds no second layer.
 ///
 /// A kind whose command can't run now is greyed, as in the Layer menu and the Layers panel's new-adjustment
 /// menu, and says why (#26481, #27419).
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let disabled: Vec<(AdjustmentKind, Option<Label>)> = AdjustmentKind::ALL
-        .into_iter()
-        .filter_map(|kind| {
-            let id = command(kind);
-            (!crate::menus::is_enabled(app, &id)).then(|| (kind, Some(tl!(&crate::shortcut_dispatch::disabled_reason(app, &id)).to_string().into())))
-        })
-        .collect();
-    let shown = AdjustmentsPanel::new(tl!("Adjustments")).glyphs(GlyphRole::ToolRail).disabled(&disabled).show(ui);
-    let Some(kind) = shown.picked else { return };
-    // Only an Alt-click asks for layer options. Keyboard activation, even with Alt, stays immediate.
-    let alt_click = ui.input(|input| {
-        input.raw.events.iter().any(|event| {
-            matches!(event, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers }
-                if modifiers.alt && shown.response.rect.contains(*pos))
-        })
-    });
-    let id = command(kind);
+    let env = Env::of(ui);
+    let words = env.words::<AdjustWords>();
+    let gap = Gap::Tight;
+    let spacing = gap.points(ui);
+    let side = StyleCx::of_env(ui.ctx(), &env).tokens.size.control.md;
+    let columns = ((ui.available_width() + spacing) / (side + spacing)).floor() as usize;
+    let columns = columns.clamp(1, AdjustmentKind::ALL.len());
+    let mut picked = None;
+    Row::new().label(tl!("Adjustments")).pad(Pad::None).fill_width().wrap(true).gap(gap).roving(Roving::new(NavShape::wrapped_grid(columns))).show(
+        ui,
+        |ui, _| {
+            for kind in AdjustmentKind::ALL {
+                let id = command(kind);
+                let name = kind.label(&words);
+                let mut tooltip = TooltipSpec::new(name.clone());
+                let mut button = IconButton::new(kind.icon()).id_salt(kind.key()).label(name.clone()).glyphs(GlyphRole::ToolRail);
+                if !crate::menus::is_enabled(app, &id) {
+                    let reason = tl!(&crate::shortcut_dispatch::disabled_reason(app, &id)).to_string();
+                    let name = env.view().resolve(&name);
+                    tooltip = tooltip.disabled_text(words.disabled_reason.fill(&[("name", name.as_str()), ("reason", &reason)]));
+                    button = button.enabled(false).description(reason);
+                }
+                let shown = button.tooltip(tooltip).show(ui);
+                if clicked(&shown.response) {
+                    let alt_click = shown.mods.alt && !shown.response.flags.contains(Flags::FAKE_PRIMARY_CLICKED);
+                    picked = Some((id, alt_click));
+                }
+            }
+        },
+    );
+    let Some((id, alt_click)) = picked else { return };
     if alt_click {
         if let Err(why) = crate::new_layer_ui::open_adjustment(app, &id) {
             app.ui.status = why;
