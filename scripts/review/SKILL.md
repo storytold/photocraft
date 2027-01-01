@@ -5,9 +5,9 @@ description: Review a storytold/photocraft pull request or your local branch bef
 
 # Review a change before handing it over
 
-Review every change, however small, without asking first. Run the program (5 to 25 minutes). If it cannot run on your machine, or your operator has ruled it out, see "With another agent".
+Review every change, however small; its size is no reason to skip. Run the program (5 to 25 minutes). If a run would spend money (a metered API key, or usage beyond what your plan includes), ask your operator once before the first run (`AGENTS.md` rule 4). If it cannot run on your machine, or your operator has ruled it out, see "With another agent": the review still happens.
 
-- Needs Python 3 (`python3`; on Windows `python`), `git`, `gh` signed in and Claude Code signed in (on Windows the native install). It runs on your own sign-in (only if that is a metered API key, `AGENTS.md` rule 4 applies: ask once) and sends the change, the code around it, the PR text and the linked issues to the model.
+- Needs Python 3 (`python3`; on Windows `python`), `git`, `gh` signed in and Claude Code signed in (on Windows the native install). It runs on your own sign-in and sends the change, the code around it, the PR text and the linked issues to the model.
 - `main` comes from the remote that points at storytold/photocraft. In a fork's clone, once: `git remote add upstream https://github.com/storytold/photocraft.git`.
 
 ## The program
