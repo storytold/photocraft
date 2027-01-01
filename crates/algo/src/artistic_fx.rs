@@ -190,35 +190,55 @@ fn direction(name: &str) -> (i32, i32) {
 }
 
 /// Kuwahara smoothing (the flattest of four quadrant means): the painterly base of several
-/// Artistic filters. Box means make the cost independent of `r`.
-fn kuwahara(win: &mut Win, r: usize) {
+/// Artistic filters. Box means make the cost independent of `r`. When `hidden` is supplied,
+/// fully transparent pixels contribute zero weight to the means and variances.
+fn kuwahara(win: &mut Win, r: usize, hidden: &[bool]) {
     let h2 = r.div_ceil(2).max(1);
     let (w, h) = (win.w, win.h);
-    let mut m: Vec<f32> = Vec::with_capacity(w * h * 5);
-    for p in &win.c {
-        let l = lum(p);
-        m.extend_from_slice(&[p[0], p[1], p[2], l, l * l]);
+    let weighted = hidden.contains(&true);
+    let n = if weighted { 6 } else { 5 };
+    let mut m: Vec<f32> = Vec::with_capacity(w * h * n);
+    for (i, p) in win.c.iter().enumerate() {
+        if weighted && hidden.get(i) == Some(&true) {
+            m.extend_from_slice(&[0.0; 6]);
+        } else {
+            let l = lum(p);
+            m.extend_from_slice(&[p[0], p[1], p[2], l, l * l]);
+            if weighted {
+                m.push(1.0);
+            }
+        }
     }
-    box_blur_n(&mut m, w, h, 5, h2);
+    box_blur_n(&mut m, w, h, n, h2);
     let o = h2 as isize;
     let get = |x: isize, y: isize| {
-        let i = ((y.clamp(0, h as isize - 1) as usize) * w + x.clamp(0, w as isize - 1) as usize) * 5;
-        &m[i..i + 5]
+        let i = ((y.clamp(0, h as isize - 1) as usize) * w + x.clamp(0, w as isize - 1) as usize) * n;
+        &m[i..i + n]
     };
     par_rows(&mut win.c, w, 1, |y, row| {
         let y = y as isize;
-        for x in 0..w as isize {
+        for (x, p) in row.iter_mut().enumerate() {
+            let x = x as isize;
             let mut best = f32::MAX;
-            let mut col = [0.0; 3];
+            let mut col = if weighted { *p } else { [0.0; 3] };
             for (dx, dy) in [(-o, -o), (o, -o), (-o, o), (o, o)] {
                 let q = get(x + dx, y + dy);
-                let var = q[4] - q[3] * q[3];
+                let scale = if weighted {
+                    if q[5] == 0.0 {
+                        continue;
+                    }
+                    q[5].recip()
+                } else {
+                    1.0
+                };
+                let l = q[3] * scale;
+                let var = q[4] * scale - l * l;
                 if var < best {
                     best = var;
-                    col = [q[0], q[1], q[2]];
+                    col = [q[0] * scale, q[1] * scale, q[2] * scale];
                 }
             }
-            row[x as usize] = col;
+            *p = col;
         }
     });
 }
@@ -865,10 +885,10 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
     cover.iter().any(|a| *a < 1.0).then_some(cover)
 }
 
-/// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
-/// handles its own filters and reports whether the effect was one of them.
+/// Applies one gallery effect to the working window in place. `hidden` marks fully transparent pixels,
+/// and `cover` supplies Diffuse Glow's alpha coverage (see [`glow_cover`]). Each category reports whether it handled the effect.
 fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
-    let handled = apply_artistic(e, win)
+    let handled = apply_artistic(e, win, hidden)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
         || apply_sketch(e, win, ctx)
@@ -877,7 +897,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
 }
 
 /// Artistic filters: the painterly looks of the gallery.
-fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
+fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -901,7 +921,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
         F::Cutout => win.c = cutout::trace(&win.c, cutout_rect(win.r), &cutout_settings(e)).render(cutout_rect(win.r)),
         F::DryBrush | F::Fresco => {
             let fresco = e.filter == F::Fresco;
-            kuwahara(win, 1 + g("brushSize") as usize);
+            kuwahara(win, 1 + g("brushSize") as usize, &[]);
             unsharp(win, 1.0, if fresco { 0.9 } else { 0.5 });
             let levels = 3.0 + g("brushDetail");
             let amp = 0.02 + (g("texture") - 1.0) * 0.05;
@@ -942,7 +962,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
         }
         F::PaintDaubs => {
             let ty = e.choice("brushType");
-            kuwahara(win, daubs_radius(e));
+            kuwahara(win, daubs_radius(e), &[]);
             let sharp = g("sharpness") / 40.0;
             match ty {
                 "wideBlurry" => blur3(&mut win.c, w, h, 1.5),
@@ -963,7 +983,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             }
         }
         F::PaletteKnife => {
-            kuwahara(win, (g("strokeSize") / 3.0).max(1.0) as usize);
+            kuwahara(win, (g("strokeSize") / 3.0).max(1.0) as usize, &[]);
             let levels = 2.0 + g("strokeDetail") * 3.0;
             for p in &mut win.c {
                 *p = map(*p, |v| posterize(v, levels) * 0.5 + v * 0.5);
@@ -1025,7 +1045,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             }
         }
         F::Sponge => {
-            kuwahara(win, 1 + g("brushSize") as usize);
+            kuwahara(win, 1 + g("brushSize") as usize, &[]);
             let def = g("definition") / 25.0;
             let sc = 1.5 + g("smoothness") * 0.5;
             for i in 0..win.c.len() {
@@ -1048,7 +1068,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             // Keep the wash narrow enough to retain fine detail. Brush Detail and
             // Texture control how far the surrounding pigment can spread into it.
             let r = watercolor_radius(e);
-            kuwahara(win, r.min(2));
+            kuwahara(win, r.min(2), hidden);
             let wash = win.c.clone();
             let black = (g("shadowIntensity") - 1.0).max(0.0) / 9.0 * 0.99;
             par_rows(&mut win.c, w, 1, |y, row| {
@@ -1056,13 +1076,21 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
                     let mut across = *p;
                     let mut down = *p;
                     let mut paint = *p;
+                    let centre = *p;
+                    let at = |i| {
+                        if hidden.get(i) == Some(&true) {
+                            return centre;
+                        }
+                        let sample = wash[i];
+                        // At radius one, put the rim on the lighter side. Compare RGB
+                        // when luminance ties so either orientation makes the same choice.
+                        if r == 1 && (lum(&sample), sample) >= (lum(&centre), centre) { centre } else { sample }
+                    };
                     for d in 1..=r {
-                        // At the finest detail, lay a one-pixel rim on just one side.
-                        let after = if r == 1 { 0 } else { d };
-                        let left = wash[y * w + x.saturating_sub(d)];
-                        let right = wash[y * w + (x + after).min(w - 1)];
-                        let top = wash[y.saturating_sub(d) * w + x];
-                        let bottom = wash[(y + after).min(h - 1) * w + x];
+                        let left = at(y * w + x.saturating_sub(d));
+                        let right = at(y * w + (x + d).min(w - 1));
+                        let top = at(y.saturating_sub(d) * w + x);
+                        let bottom = at((y + d).min(h - 1) * w + x);
                         for k in 0..3 {
                             across[k] = across[k].min(left[k]).min(right[k]);
                             down[k] = down[k].min(top[k]).min(bottom[k]);

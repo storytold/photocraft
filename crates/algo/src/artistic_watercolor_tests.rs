@@ -34,6 +34,56 @@ fn pigment_collects_in_a_wider_rim_at_low_detail_or_high_texture() {
     };
     let (broad, normal, thin, textured) = (rim(1., 1.), rim(9., 1.), rim(14., 1.), rim(9., 3.));
     assert!(broad > normal && normal > thin && thin > 0 && textured > normal, "{broad} {normal} {thin} {textured}");
+    assert_eq!(thin, 1);
+}
+
+#[test]
+fn transparent_pixels_do_not_stain_the_wash_or_rim() {
+    for hidden in [[0.0; 4], [0.2, 0.8, 0.2, 0.0]] {
+        let mut s = Surface::new(PixelFormat::RGBA8);
+        s.fill_rect(B, &hidden);
+        s.fill_rect(Rect::new(18, 12, 45, 50), &[0.8, 0.2, 0.2, 1.0]);
+        s.fill_rect(Rect::new(69, 23, 70, 24), &[0.8, 0.2, 0.2, 1.0]);
+        let input = s.read_region(B);
+        let pixels = input.as_chunks::<4>().0;
+        for (detail, texture) in [(1.0, 3.0), (14.0, 1.0)] {
+            for tile in [128, 23] {
+                let out = draw(&s, detail, 1.0, texture, tile);
+                for (i, (source, pixel)) in pixels.iter().zip(out.as_chunks::<4>().0).enumerate() {
+                    assert_eq!(pixel[3], source[3]);
+                    if source[3] > 0.0 {
+                        assert_eq!(pixel, source, "pixel {i}, detail {detail}, texture {texture}, tile {tile}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn finest_rim_follows_the_lighter_side_on_both_axes() {
+    let white = [1.0; 4];
+    let red = [0.8, 0.2, 0.2, 1.0];
+    let black = [0.0, 0.0, 0.0, 1.0];
+    for (half, before, after, edge_len) in
+        [(Rect::new(64, 0, 128, 64), 32 * 128 + 63, 32 * 128 + 64, 64), (Rect::new(0, 32, 128, 64), 31 * 128 + 64, 32 * 128 + 64, 128)]
+    {
+        for dark in [red, black] {
+            for (first, second, light_edge) in [(white, dark, before), (dark, white, after)] {
+                let mut s = Surface::new(PixelFormat::RGBA8);
+                s.fill_rect(B, &first);
+                s.fill_rect(half, &second);
+                let input = s.read_region(B);
+                let out = draw(&s, 14.0, 1.0, 1.0, 128);
+                if dark == red {
+                    assert!(out[light_edge * 4 + 1] < input[light_edge * 4 + 1]);
+                }
+                let changed = input.as_chunks::<4>().0.iter().zip(out.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
+                assert_eq!(changed, if dark == red { edge_len } else { 0 });
+                assert!(out == draw(&s, 14.0, 1.0, 1.0, 32));
+            }
+        }
+    }
 }
 
 #[test]
