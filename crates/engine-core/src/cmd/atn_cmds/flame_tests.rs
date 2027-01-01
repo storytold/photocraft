@@ -161,7 +161,7 @@ fn flame_type_numbers_pick_the_type_by_name() {
         ("1", "multipleFlamesAlongPath"),
         ("2", "multipleFlamesOneDirection"),
         ("3", "multipleFlamesPathDirections"),
-        ("4", "multipleFlamesVariousLength"),
+        ("4", "multipleFlamesVariousAngle"),
         ("5", "candleLight"),
     ] {
         let (loaded, command, p) = imported(flame(PATH, &with(&[("mFlameType", n)])));

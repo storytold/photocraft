@@ -820,10 +820,13 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                                 (a.sin(), -a.cos())
                             }
                             _ => {
-                                // Left of the path direction (up for a left-to-right path), turned
-                                // clockwise by `angle` and, for Various Angle, a per-flame lean.
+                                // Left of the path direction (up for a left-to-right path). Path
+                                // Directions and Various Angle turn it clockwise by `angle` and
+                                // Various Angle adds a per-flame lean; the Along Path fallback for a
+                                // path shorter than 1 px keeps the plain direction.
                                 let lean = if spec.flame_type == FlameType::MultipleFlamesVariousAngle { rng.range(-35.0, 35.0) } else { 0.0 };
-                                let a = (spec.angle + lean).to_radians();
+                                let turns = matches!(spec.flame_type, FlameType::MultipleFlamesPathDirections | FlameType::MultipleFlamesVariousAngle);
+                                let a = if turns { (spec.angle + lean).to_radians() } else { 0.0 };
                                 if a == 0.0 {
                                     (dy, -dx)
                                 } else {

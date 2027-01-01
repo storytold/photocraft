@@ -121,3 +121,14 @@ fn serde_accepts_legacy_various_length_name() {
     assert_eq!(parsed, FlameType::MultipleFlamesVariousAngle);
     assert_eq!(serde_json::to_string(&FlameType::MultipleFlamesVariousAngle).expect("serialize"), "\"multipleFlamesVariousAngle\"");
 }
+
+/// A path shorter than 1 px draws Along Path as straight flames; Angle does not turn them, as it does not
+/// turn Along Path on a longer path.
+#[test]
+fn angle_leaves_a_short_along_path_flame_alone() {
+    let path = [(100.0, 200.0), (100.5, 200.0)];
+    let spec = FlameSpec { flame_type: FlameType::MultipleFlamesAlongPath, length: 80.0, width: 10.0, turbulent: 0.0, jag: 0.0, ..Default::default() };
+    let plain = render(&spec, &path);
+    let turned = render(&FlameSpec { angle: 90.0, ..spec }, &path);
+    assert_eq!(plain.read_region(CANVAS), turned.read_region(CANVAS));
+}

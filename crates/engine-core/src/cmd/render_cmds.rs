@@ -144,11 +144,29 @@ fn canvas(s: &Session) -> Result<Rect> {
 /// The swatch Flame's custom colour starts from: RGB 255, 110, 28 (`#ff6e1c`).
 const FLAME_ORANGE: [f32; 4] = [1.0, 110.0 / 255.0, 28.0 / 255.0, 1.0];
 
+/// The Flame command's id.
+pub const FLAME: &str = "filter.render.flame";
+
+/// Steps recorded before #30294 name Flame's fifth type `multipleFlamesVariousLength`; the Flame Type
+/// row only lists `multipleFlamesVariousAngle`, so a dialog must be given the current name.
+pub fn current_flame_type(name: &str) -> &str {
+    if name == "multipleFlamesVariousLength" { "multipleFlamesVariousAngle" } else { name }
+}
+
+/// `values` of a Flame step with the fifth flame type under its current name; other commands' values and
+/// a Flame step without a `flameType` text stay as they are.
+pub fn current_flame_values(command: &str, values: &mut Map<String, Value>) {
+    if command != FLAME {
+        return;
+    }
+    if let Some(name) = values.get("flameType").and_then(Value::as_str).map(current_flame_type).map(str::to_owned) {
+        values.insert("flameType".into(), json!(name));
+    }
+}
+
 fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
     let mut m = normalized(p, &["color"]);
-    if m.get("flameType").and_then(Value::as_str) == Some("multipleFlamesVariousLength") {
-        m.insert("flameType".into(), json!("multipleFlamesVariousAngle"));
-    }
+    current_flame_values(FLAME, &mut m);
     let custom = m.get("useCustomColor").and_then(Value::as_bool).unwrap_or(m.contains_key("color"));
     if !custom {
         m.remove("color");

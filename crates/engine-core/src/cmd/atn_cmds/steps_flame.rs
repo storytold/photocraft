@@ -259,7 +259,7 @@ const FLAME_TYPES: &[&str] = &[
     "multipleFlamesAlongPath",
     "multipleFlamesOneDirection",
     "multipleFlamesPathDirections",
-    "multipleFlamesVariousLength",
+    "multipleFlamesVariousAngle",
     "candleLight",
 ];
 const QUALITY: &[&str] = &["draft", "low", "medium", "high", "fine"];
@@ -358,11 +358,8 @@ fn hex_levels(v: &Value) -> Option<[u8; 3]> {
 }
 
 fn choice_index(ids: &[&str], v: &Value) -> Option<usize> {
-    // Steps recorded or edited after #30294 name the fifth type `multipleFlamesVariousAngle`.
-    let s = match v.as_str()? {
-        "multipleFlamesVariousAngle" => "multipleFlamesVariousLength",
-        other => other,
-    };
+    // Steps recorded before #30294 name the fifth type `multipleFlamesVariousLength`.
+    let s = crate::render_cmds::current_flame_type(v.as_str()?);
     ids.iter().position(|id| *id == s)
 }
 

@@ -106,3 +106,19 @@ fn a_remembered_type_stays_selected_by_name() {
         assert_eq!(flame_type(&app, again), json!(t), "{t} is selected again");
     }
 }
+
+/// A step recorded before #30294 names the fifth type `multipleFlamesVariousLength`: its editor and its smart-filter
+/// edit open on Various Angle, not on the row's first option.
+#[test]
+fn a_step_with_the_old_fifth_type_name_opens_on_various_angle() {
+    let old = json!({"flameType": "multipleFlamesVariousLength"});
+    let mut app = new_app();
+    let id = crate::panels::actions::open_recorded_editor(&mut app, CMD, &old).unwrap();
+    passes(&mut app, 2);
+    assert_eq!(flame_type(&app, id), json!("multipleFlamesVariousAngle"), "step editor");
+
+    let mut app = new_app();
+    let id = crate::dialogs::filter_dialog::open_smart_edit(&mut app, CMD, old.as_object().unwrap(), Value::Null).unwrap();
+    passes(&mut app, 2);
+    assert_eq!(flame_type(&app, id), json!("multipleFlamesVariousAngle"), "smart filter edit");
+}
