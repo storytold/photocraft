@@ -97,6 +97,8 @@ pub struct LayerStyleSource<'a> {
     /// Only the selected part of the layer moves: its style belongs to that part and the rest
     /// together, so the moving pixels are drawn without it.
     part: bool,
+    /// Document revision, used to key cached stationary mask textures.
+    doc_revision: u64,
 }
 
 /// The layers a blend mode meets: the preview document (or one group of it), and the render of it
@@ -138,7 +140,50 @@ impl<'a> LayerStyleSource<'a> {
         // The backdrop the mode meets changes with the view: composite again when it does.
         let revision = view.map_or(0, |v| v.0.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15)) ^ revision_of(st.revision, layer);
         let columns = crate::transform_tool::committed_columns(app);
-        Some(Self { doc: &st.doc, layer, revision, under, columns, part })
+        Some(Self { doc: &st.doc, layer, revision, under, columns, part, doc_revision: st.revision })
+    }
+
+    /// Whether this source only clips the moving layer by stationary document-space masks (an
+    /// unlinked mask on the layer and/or masks on enclosing groups) with no layer effects and no
+    /// backdrop blend mode.
+    pub(crate) fn is_mask_only(&self) -> bool {
+        self.part || (self.under.is_none() && !effects::has_effects(self.layer))
+    }
+
+    /// The stationary masks that clip this layer in document space: its own unlinked masks (or all
+    /// masks for a lifted selection) followed by the enabled masks of enclosing groups.
+    pub(crate) fn stationary_masks(&self) -> Vec<PlacedMask> {
+        let canvas = self.doc.bounds();
+        let own = if self.part { PlacedMask::all(self.layer, canvas) } else { PlacedMask::of(self.layer, canvas, false) };
+        let mut masks = PlacedMask::around(self.doc, self.layer.id);
+        if let Some(own) = own {
+            masks.insert(0, own);
+        }
+        masks
+    }
+
+    pub(crate) fn doc_bounds(&self) -> Rect {
+        self.doc.bounds()
+    }
+
+    pub(crate) fn layer_id(&self) -> LayerId {
+        self.layer.id
+    }
+
+    pub(crate) fn layer_opacity(&self) -> f32 {
+        (self.layer.opacity * self.layer.fill_opacity).clamp(0.0, 1.0)
+    }
+
+    pub(crate) fn columns(&self) -> Option<(f64, f64)> {
+        self.columns
+    }
+
+    pub(crate) fn is_part(&self) -> bool {
+        self.part
+    }
+
+    pub(crate) fn doc_revision(&self) -> u64 {
+        self.doc_revision
     }
 }
 
@@ -247,34 +292,59 @@ impl PlacedMask {
             return;
         }
         let doc = |v: i32| ((f64::from(v) + 0.5) / scale).floor() as i32;
-        // The document columns the rows cover: the mask is read once per row, a tile lookup per run.
-        let (first, last) = (doc(rect.x0), doc(rect.x1.saturating_sub(1)));
-        let Ok(columns) = usize::try_from(i64::from(last) - i64::from(first) + 1) else { return };
-        // Reduced (fewer texels than columns), the texels skip columns: only those under them are read.
-        let dense = columns <= width;
+        let doc_xs: Vec<i32> = (0..width).map(|j| doc(rect.x0.saturating_add(j as i32))).collect();
         bands(px, width * BAND_ROWS, |i, band| {
             let y0 = rect.y0.saturating_add((i * BAND_ROWS) as i32);
-            let mut row = vec![0.0; if dense { columns } else { 0 }];
+            let mut row = vec![0.0; width];
             let mut read = None;
             for (r, line) in band.chunks_mut(width).enumerate() {
                 let y = doc(y0.saturating_add(r as i32));
-                if !dense {
-                    for (j, p) in line.iter_mut().enumerate() {
-                        p[3] *= self.passes(self.surface.sample_channel(doc(rect.x0.saturating_add(j as i32)), y, 0));
-                    }
-                    continue;
-                }
                 if read != Some(y) {
-                    self.surface.sample_row_strided(y, first, 1, 0, &mut row);
+                    self.surface.sample_row_xs(y, &doc_xs, 0, &mut row);
                     read = Some(y);
                 }
-                for (j, p) in line.iter_mut().enumerate() {
-                    let x = doc(rect.x0.saturating_add(j as i32));
-                    let value = usize::try_from(x.saturating_sub(first)).ok().and_then(|k| row.get(k)).copied().unwrap_or(1.0);
+                for (p, &value) in line.iter_mut().zip(&row) {
                     p[3] *= self.passes(value);
                 }
             }
         });
+    }
+
+    /// Rasterizes the product of `masks` over `area` into an R8 coverage image (`0` = hidden,
+    /// `255` = shown) at integer reduction factor `k >= 1`. Each output texel samples the centre of
+    /// its `k × k` document pixel block.
+    pub(crate) fn rasterize_combined(masks: &[Self], area: Rect, k: u32) -> (Vec<u8>, [u32; 2]) {
+        let k = k.max(1) as usize;
+        let (aw, ah) = (area.width() as usize, area.height() as usize);
+        if aw == 0 || ah == 0 {
+            return (vec![255], [1, 1]);
+        }
+        let (mw, mh) = (aw.div_ceil(k).max(1), ah.div_ceil(k).max(1));
+        if masks.is_empty() {
+            return (vec![255; mw * mh], [mw as u32, mh as u32]);
+        }
+        let half = (k / 2) as i32;
+        let doc_xs: Vec<i32> = (0..mw).map(|x| area.x0.saturating_add((x * k) as i32).saturating_add(half).min(area.x1.saturating_sub(1))).collect();
+        let mut out = vec![255u8; mw * mh];
+        bands(&mut out, mw * BAND_ROWS, |i, band| {
+            let mut combined = vec![1.0f32; mw];
+            let mut sample = vec![1.0f32; mw];
+            let y_base = i * BAND_ROWS;
+            for (r, line) in band.chunks_mut(mw).enumerate() {
+                let y = area.y0.saturating_add(((y_base + r) * k) as i32).saturating_add(half).min(area.y1.saturating_sub(1));
+                combined.fill(1.0);
+                for mask in masks {
+                    mask.surface.sample_row_xs(y, &doc_xs, 0, &mut sample);
+                    for (acc, &v) in combined.iter_mut().zip(&sample) {
+                        *acc *= mask.passes(v);
+                    }
+                }
+                for (dst, &v) in line.iter_mut().zip(&combined) {
+                    *dst = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                }
+            }
+        });
+        (out, [mw as u32, mh as u32])
     }
 
     /// Clip premultiplied `image`, whose `base_uv` extent covers the document area `area`, with the
@@ -516,29 +586,20 @@ impl StyledSource for LayerStyleSource<'_> {
     }
 
     fn compose(&self, plan: &StylePlan, content: &StyledContent) -> Option<ColorImage> {
-        let canvas = self.doc.bounds();
         let content_rect = rect(content.rect);
         if content.texels.len() != content_rect.width() as usize * content_rect.height() as usize {
             return None;
         }
+        if self.is_mask_only() {
+            return Some(self.compose_masked_only(plan, content, content_rect));
+        }
+        let canvas = self.doc.bounds();
         // The unlinked masks stay where they are: they clip the pixels in their new place.
         let mut content = keep_columns(content, self.columns, plan.scale).unwrap_or_else(|| content.clone());
-        let own = if self.part { PlacedMask::all(self.layer, canvas) } else { PlacedMask::of(self.layer, canvas, false) };
-        if let Some(mask) = own {
+        if let Some(mask) = PlacedMask::of(self.layer, canvas, false) {
             mask.clip(&mut content.texels, content_rect, plan.scale);
         }
         let groups = PlacedMask::around(self.doc, self.layer.id);
-        if self.part || (self.under.is_none() && !effects::has_effects(self.layer)) {
-            // No style: the pixels as the plain mesh draws them, at the layer's opacity and fill.
-            let opacity = (self.layer.opacity * self.layer.fill_opacity).clamp(0.0, 1.0);
-            let mut buf = Buffer { rect: content_rect, px: content.texels };
-            for p in &mut buf.px {
-                p[3] *= opacity;
-            }
-            let mut out = crop(&buf, rect(plan.shown));
-            clip_all(&groups, &mut out, plan.scale);
-            return Some(image(&out));
-        }
         let mut work = work_layer(self.layer, plan.scale);
         let under = self.under.map(|under| {
             work.blend = self.layer.blend;
@@ -551,6 +612,74 @@ impl StyledSource for LayerStyleSource<'_> {
         }
         clip_all(&groups, &mut out, plan.scale);
         Some(image(&out))
+    }
+}
+
+impl LayerStyleSource<'_> {
+    /// Mask-only composite (no layer styles, no backdrop blend): applies opacity, optional column
+    /// bounds, and all stationary masks in one parallel pass directly into premultiplied `ColorImage`
+    /// without cloning or cropping the intermediate float buffer.
+    fn compose_masked_only(&self, plan: &StylePlan, content: &StyledContent, content_rect: Rect) -> ColorImage {
+        let shown = rect(plan.shown);
+        let (sw, sh) = (shown.width() as usize, shown.height() as usize);
+        let mut px = vec![Color32::TRANSPARENT; sw * sh];
+        if sw == 0 || sh == 0 || !(plan.scale.is_finite() && plan.scale > 0.0) {
+            return ColorImage::new([sw, sh], px);
+        }
+        let opacity = self.layer_opacity();
+        if opacity <= 0.0 {
+            return ColorImage::new([sw, sh], px);
+        }
+        let masks = self.stationary_masks();
+        let doc = |v: i32| ((f64::from(v) + 0.5) / plan.scale).floor() as i32;
+        let doc_xs: Vec<i32> = (0..sw).map(|j| doc(shown.x0.saturating_add(j as i32))).collect();
+        let col_bounds = self.columns.map(|(l, r)| (l * plan.scale, r * plan.scale));
+        let cw = content_rect.width() as usize;
+        let part = shown.intersect(&content_rect);
+        let x_start = (part.x0 - shown.x0).max(0) as usize;
+        let x_end = (part.x1 - shown.x0).max(0).min(sw as i32) as usize;
+        let src_x_offset = (part.x0 - content_rect.x0).max(0) as usize;
+        let to_u8 = |c: f32| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        bands(&mut px, sw * BAND_ROWS, |band_idx, band| {
+            let y0 = shown.y0.saturating_add((band_idx * BAND_ROWS) as i32);
+            let mut mask_row = vec![opacity; sw];
+            let mut sample = vec![1.0f32; sw];
+            let mut cached_y = None;
+            for (r, out_row) in band.chunks_mut(sw).enumerate() {
+                let wy = y0.saturating_add(r as i32);
+                if wy < part.y0 || wy >= part.y1 {
+                    continue;
+                }
+                let y = doc(wy);
+                if cached_y != Some(y) {
+                    mask_row.fill(opacity);
+                    if let Some((left, right)) = col_bounds {
+                        for (j, m) in mask_row.iter_mut().enumerate() {
+                            let centre = f64::from(shown.x0.saturating_add(j as i32)) + 0.5;
+                            if centre < left || centre > right {
+                                *m = 0.0;
+                            }
+                        }
+                    }
+                    for mask in &masks {
+                        mask.surface.sample_row_xs(y, &doc_xs, 0, &mut sample);
+                        for (m, &v) in mask_row.iter_mut().zip(&sample) {
+                            *m *= mask.passes(v);
+                        }
+                    }
+                    cached_y = Some(y);
+                }
+                let src_row_start = (wy - content_rect.y0) as usize * cw + src_x_offset;
+                let Some(src_slice) = content.texels.get(src_row_start..src_row_start + (x_end - x_start)) else { continue };
+                for ((dst, &src), &m) in out_row[x_start..x_end].iter_mut().zip(src_slice).zip(&mask_row[x_start..x_end]) {
+                    let a = src[3] * m;
+                    if a > 0.0 {
+                        *dst = Color32::from_rgba_unmultiplied(to_u8(src[0]), to_u8(src[1]), to_u8(src[2]), to_u8(a));
+                    }
+                }
+            }
+        });
+        ColorImage::new([sw, sh], px)
     }
 }
 
@@ -772,7 +901,7 @@ mod tests {
         let under = Under { doc: &d, backdrop: &backdrop, group: None, view: None, session: &d };
         let mut moving = Layer::raster("moving", PixelFormat::RGBA8);
         moving.blend = BlendMode::Multiply;
-        let source = LayerStyleSource { doc: &d, layer: &moving, revision: 0, under: Some(under), columns: None, part: false };
+        let source = LayerStyleSource { doc: &d, layer: &moving, revision: 0, under: Some(under), columns: None, part: false, doc_revision: 0 };
         let texels = ColorImage::new([100, 100], vec![BLUE; 100 * 100]);
         let (plan, content) = planned(&source, &texels, rect_quad([30.0, 27.0, 130.0, 127.0]), 0.25);
         BAND_PIXELS.set(0);
@@ -886,7 +1015,7 @@ mod tests {
     fn composite(layer: &Layer, w: usize, h: usize, quad: [Point; 4], zoom: f32) -> (ColorImage, StylePlan) {
         let texels = ColorImage::new([w, h], vec![BLUE; w * h]);
         let doc = doc();
-        let source = LayerStyleSource { doc: &doc, layer, revision: 0, under: None, columns: None, part: false };
+        let source = LayerStyleSource { doc: &doc, layer, revision: 0, under: None, columns: None, part: false, doc_revision: 0 };
         let (plan, content) = planned(&source, &texels, quad, zoom);
         (source.compose(&plan, &content).expect("composited"), plan)
     }
@@ -942,7 +1071,7 @@ mod tests {
         let quad = [Point::new(40.0, 20.0), Point::new(150.0, 40.0), Point::new(130.0, 180.0), Point::new(20.0, 150.0)];
         let texels = ColorImage::new([30, 40], (0..1200).map(|i| if i % 7 == 0 { Color32::TRANSPARENT } else { BLUE }).collect());
         let doc = doc();
-        let source = LayerStyleSource { doc: &doc, layer: &l, revision: 0, under: None, columns: None, part: false };
+        let source = LayerStyleSource { doc: &doc, layer: &l, revision: 0, under: None, columns: None, part: false, doc_revision: 0 };
         let (plan, content) = planned(&source, &texels, quad, 1.0);
         assert!(plan.shown.height() as usize > 2 * BAND_ROWS, "{:?}", plan.shown);
         let banded = source.compose(&plan, &content).expect("composited");

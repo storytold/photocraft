@@ -397,3 +397,116 @@ fn the_navigator_draws_the_masked_layer() {
     let kept = app.transform_preview.as_ref().unwrap().navigator_styled.get().map(|p| p.builds());
     assert_eq!(kept, Some(1), "composited for the Navigator");
 }
+
+/// Resizing the box around its top-left corner by `(sx, sy)`, as dragging a corner handle does.
+fn scale_box(app: &mut PhotocraftApp, sx: f64, sy: f64) {
+    app.ui.transform.as_mut().unwrap().edit_box(|b| {
+        let origin = b.quad[0];
+        for p in &mut b.quad {
+            p.x = origin.x + (p.x - origin.x) * sx;
+            p.y = origin.y + (p.y - origin.y) * sy;
+        }
+    });
+}
+
+/// #36025: resizing an alpha-masked layer (linked or unlinked) inside an alpha-masked group keeps
+/// both masks accurate against the committed result, including at reduced zoom and partial opacity.
+#[test]
+fn masked_layer_inside_masked_group_matches_commit_when_resized() {
+    for linked in [true, false] {
+        for zoom in [1.0, 0.5] {
+            let (mut app, id) = document("pixels");
+            edit(&mut app, |doc| {
+                let layer = doc.layer_mut(id).unwrap();
+                layer.opacity = 0.75;
+                let mut inner = hiding(Rect::new(30, 40, 55, 100));
+                inner.linked = linked;
+                layer.mask = Some(inner);
+            });
+            group(&mut app, |g| g.mask = Some(hiding(Rect::new(110, 0, 200, 160))));
+            open_box(&mut app);
+            scale_box(&mut app, 1.8, 1.4);
+            compare(&mut app, zoom, &format!("linked: {linked}, zoom: {zoom}"));
+        }
+    }
+}
+
+/// #36025: on wgpu, resizing an alpha-masked layer inside an alpha-masked group uses the GPU
+/// stationary-mask fast path without rebuilding the CPU styled preview or re-uploading the group
+/// mask on every drag frame, and invalidates the cached mask when the group mask changes.
+#[test]
+fn gpu_masked_group_preview_reuses_cached_textures_while_resizing() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let renderer = match std::panic::catch_unwind(egui_kittest::wgpu::WgpuTestRenderer::new) {
+        Ok(r) => r,
+        Err(error) if std::env::var_os("PHOTOCRAFT_REQUIRE_GPU_TESTS").is_some() => std::panic::resume_unwind(error),
+        Err(_) => return,
+    };
+    let mut harness = egui_kittest::Harness::<Box<PhotocraftApp>>::builder()
+        .with_size(egui::vec2(1100.0, 760.0))
+        .with_pixels_per_point(1.0)
+        .with_max_steps(32)
+        .renderer(renderer)
+        .build_eframe(|cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+            if let Some(rs) = cc.wgpu_render_state.as_ref() {
+                app.set_wgpu(rs.clone());
+            }
+            app
+        });
+    {
+        let app = harness.state_mut();
+        app.session.execute("file.new", json!({"width": 200, "height": 160})).unwrap();
+        app.sync_views();
+        add(app, pixels("blue", Rect::new(30, 40, 90, 100), [0.0, 0.0, 1.0, 1.0]));
+    }
+    harness.run_steps(2);
+    let _ = harness.render();
+    if harness.state().gpu.is_none() {
+        return;
+    }
+    let id = harness.state().session.active().unwrap().active_layer.unwrap();
+    edit(harness.state_mut(), |doc| {
+        doc.layer_mut(id).unwrap().mask = Some(hiding(Rect::new(30, 40, 50, 100)));
+    });
+    let around = group(harness.state_mut(), |g| g.mask = Some(hiding(Rect::new(100, 0, 200, 160))));
+    open_box(harness.state_mut());
+
+    // Drag-resize across 6 distinct frames: the stationary mask must be uploaded only once and
+    // the CPU StyledPreview must never build.
+    for step in 1..=6 {
+        let factor = 1.0 + 0.1 * f64::from(step);
+        let prev = 1.0 + 0.1 * f64::from(step - 1);
+        scale_box(harness.state_mut(), factor / prev, factor / prev);
+        harness.step();
+        let _ = harness.render().expect("render");
+    }
+
+    let styled_builds = harness.state().transform_preview.as_ref().and_then(|pv| pv.styled.as_ref()).map(|s| s.builds()).unwrap_or(0);
+    assert_eq!(
+        styled_builds,
+        0,
+        "GPU masked quad must bypass per-frame CPU StyledPreview builds (gpu={}, fault={:?})",
+        harness.state().gpu.is_some(),
+        harness.state().gpu_fault
+    );
+
+    let stats = |app: &PhotocraftApp| {
+        let rs = app.gpu_render_state.as_ref()?;
+        let renderer = rs.renderer.read();
+        renderer.callback_resources.get::<super::super::gpu_mask::GpuMaskResources>().map(super::super::gpu_mask::GpuMaskResources::stats)
+    };
+    let (layer_uploads, mask_uploads, draws) = stats(harness.state()).unwrap_or((0, 0, 0));
+    assert_eq!(mask_uploads, 1, "stationary group mask uploaded once across resize drag");
+    assert!((1..=2).contains(&layer_uploads), "layer texture reused across resize drag: {layer_uploads}");
+    assert!(draws >= 6, "GPU masked quad drew every resize frame: {draws}");
+
+    // Editing the group mask while the box is open invalidates the cached stationary mask.
+    edit(harness.state_mut(), |doc| doc.layer_mut(around).unwrap().mask = Some(hiding(Rect::new(80, 0, 200, 160))));
+    follow_edits(harness.state_mut());
+    harness.step();
+    let _ = harness.render().expect("render");
+    let (_, mask_uploads_after, _) = stats(harness.state()).unwrap_or((0, 0, 0));
+    assert_eq!(mask_uploads_after, 2, "mask edit under open box re-uploads stationary mask");
+}

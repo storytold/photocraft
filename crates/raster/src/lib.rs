@@ -1284,6 +1284,40 @@ impl Surface {
         }
     }
 
+    /// Channel `c` at `(x, y)` for each `x` in `xs`, looking each tile up once per consecutive run
+    /// in the same tile (much faster than per-sample [`Surface::sample_channel`] when sampling a
+    /// scaled row across tile boundaries).
+    pub fn sample_row_xs(&self, y: i32, xs: &[i32], c: usize, out: &mut [f32]) {
+        let len = xs.len().min(out.len());
+        if len == 0 {
+            return;
+        }
+        let dp = read_sample(&self.default_pixel, self.format.sample, c);
+        let n = self.format.channels();
+        let ty = y.div_euclid(TILE_SIZE);
+        let ly = y.rem_euclid(TILE_SIZE) as usize;
+        let row_base = ly * TILE_SIZE as usize;
+        let mut i = 0;
+        while i < len {
+            let tx = xs[i].div_euclid(TILE_SIZE);
+            let mut end = i + 1;
+            while end < len && xs[end].div_euclid(TILE_SIZE) == tx {
+                end += 1;
+            }
+            match self.tiles.get(&TileCoord { tx, ty }) {
+                None => out[i..end].fill(dp),
+                Some(t) => {
+                    let data = t.bytes();
+                    for (o, &x) in out[i..end].iter_mut().zip(&xs[i..end]) {
+                        let lx = x.rem_euclid(TILE_SIZE) as usize;
+                        *o = read_sample(&data, self.format.sample, (row_base + lx) * n + c);
+                    }
+                }
+            }
+            i = end;
+        }
+    }
+
     /// [`Surface::read_region`] into a reusable buffer (resized to fit).
     pub fn read_region_into(&self, r: Rect, out: &mut Vec<f32>) {
         let n = self.channels();
@@ -2168,6 +2202,23 @@ mod echelon_case {
                 let want = if content.contains(x - dx, y - dy) { s.pixel(x - dx, y - dy) } else { s.default_pixel() };
                 let got = t.pixel(x, y);
                 assert_eq!(got, want, "case {case} fmt {fmt:?} shift ({dx},{dy}) at ({x},{y})");
+            }
+        }
+    }
+
+    #[test]
+    fn sample_row_xs_matches_sample_channel_across_tiles() {
+        let mut s = Surface::with_default(PixelFormat::GRAY8, &[0.75]);
+        s.fill_rect(Rect::new(-120, -10, 40, 30), &[0.25]);
+        s.fill_rect(Rect::new(200, 0, 600, 20), &[0.5]);
+        s.fill_rect(Rect::new(512, 0, 520, 20), &[0.0]);
+        let xs: Vec<i32> = (-300..900).step_by(3).chain([255, 256, 256, 511, 512, 519, 520, 1024]).collect();
+        let mut out = vec![-1.0f32; xs.len()];
+        for y in [-20, -5, 0, 10, 25, 300] {
+            s.sample_row_xs(y, &xs, 0, &mut out);
+            for (&x, &got) in xs.iter().zip(&out) {
+                let want = s.sample_channel(x, y, 0);
+                assert!((got - want).abs() < 1e-6, "at ({x},{y}): got {got}, want {want}");
             }
         }
     }
