@@ -3,7 +3,8 @@
 //! Photoshop. The picker's head shows Size, Hardness and the tip widget. [`rows`] adds Spacing,
 //! Angle, Roundness and the "Size:" and "Tolerance:" pen selects, with their tablet warnings.
 //!
-//! The Color Replacement tool's popup (#11931) uses the same fields. Both report values typed out
+//! The Color Replacement tool's popup (#11931) uses the same fields, with the tip widget between Spacing and Angle
+//! instead of in the head (#29149): [`color_replacement_rows`]. Both report values typed out
 //! of range for the caller's alert. Quick Selection's popup (#12928) is the same
 //! without the "Tolerance:" select, which belongs to the erasing and replacing tools:
 //! [`quick_selection_rows`]. The Healing Brush's (#12107) and the Spot Healing Brush's (#12580) popups use the same rows.
@@ -12,6 +13,8 @@
 //! (`ToolOptions::bg_tolerance_control`, `ToolOptions::cr_tolerance_control`).
 
 use craft::behavior::IconId;
+use craft::draw::ui::brush_presets::BrushPresetWords;
+use craft::draw::ui::brush_settings::{TipAngle, TipEllipse};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Icon;
@@ -19,7 +22,7 @@ use craft::ui::form::{Field, SliderField};
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::text::RangeAlert;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::Control;
@@ -82,35 +85,57 @@ fn warning(ui: &mut egui::Ui) {
 pub struct RowsOutput {
     pub key: Option<String>,
     pub out_of_range: Option<RangeAlert>,
+    /// The rows' own tip widget ([`color_replacement_rows`]) set the angle or the roundness.
+    pub tip_set: bool,
 }
 
-/// The Background Eraser's (#11910) and the Color Replacement tool's (#11931) rows under the compact
-/// picker's head, in the reference's order: Spacing (1 to 1000 %), the Angle and Roundness fields,
+/// The Background Eraser's rows (#11910) under the compact picker's head, in the reference's order: Spacing (1 to 1000 %), the Angle and Roundness fields,
 /// then the "Size:" and "Tolerance:" selects with their tablet warnings. A value typed out of range
 /// takes the closest one and is reported for the range alert (#20732). The Angle is the brush's own,
 /// so it is the value the options bar and the Brush Settings panel show.
 pub fn rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> RowsOutput {
-    compact_rows(ui, brush, Some(tolerance_control), 1.0)
+    compact_rows(ui, brush, Some(tolerance_control), 1.0, false)
+}
+
+/// The Color Replacement tool's rows (#11931): the Background Eraser's, with the tip widget between Spacing and
+/// Angle, as in the reference (#29149). The picker's head leaves it out.
+pub fn color_replacement_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> RowsOutput {
+    compact_rows(ui, brush, Some(tolerance_control), 1.0, true)
 }
 
 /// Quick Selection's rows under the compact picker's head (#12928): the Color Replacement rows without
 /// the "Tolerance:" select, so Spacing, Angle, Roundness and "Size:".
 pub fn quick_selection_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) -> RowsOutput {
-    compact_rows(ui, brush, None, 1.0)
+    compact_rows(ui, brush, None, 1.0, false)
 }
 
 /// The Healing Brush's rows under the compact picker's head (#12107, #23765): Quick Selection's
 /// rows, with Roundness accepting 0–100 %.
 pub fn healing_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) -> RowsOutput {
-    compact_rows(ui, brush, None, 0.0)
+    compact_rows(ui, brush, None, 0.0, false)
 }
 
-/// Spacing, Angle, Roundness and the pen selects; the "Tolerance:" select only with a `tolerance_control`.
-fn compact_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: Option<&mut String>, min_roundness: f64) -> RowsOutput {
+/// Spacing, Angle, Roundness and the pen selects; the "Tolerance:" select only with a `tolerance_control`, the tip
+/// widget after Spacing only with `tip_widget`.
+fn compact_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: Option<&mut String>, min_roundness: f64, tip_widget: bool) -> RowsOutput {
     let (spacing_key, spacing_alert) = spacing_row(ui, brush);
+    let (widget_key, tip_set) = if tip_widget { tip_widget_row(ui, brush) } else { (None, false) };
     let tip = tip_rows(ui, brush, min_roundness);
     pen_rows(ui, brush, tolerance_control);
-    RowsOutput { key: spacing_key.or(tip.key), out_of_range: spacing_alert.or(tip.out_of_range) }
+    RowsOutput { key: spacing_key.or(widget_key).or(tip.key), out_of_range: spacing_alert.or(tip.out_of_range), tip_set }
+}
+
+/// The tip widget as the picker's head draws it. Returns the coalesce key of an edit and whether there was one.
+fn tip_widget_row(ui: &mut egui::Ui, brush: &mut BrushSettings) -> (Option<String>, bool) {
+    let words = Env::of(ui).words::<BrushPresetWords>();
+    let mut tip = TipAngle::new(f64::from(brush.angle), f64::from(brush.roundness));
+    let shown = tip;
+    let out = TipEllipse::new(words.tip.clone(), Bind::bound(&mut tip)).tooltip(words.tip_tooltip.clone()).least_roundness(0.0).show(ui);
+    if tip == shown {
+        return (None, false);
+    }
+    (brush.angle, brush.roundness) = (tip.degrees as f32, tip.roundness as f32);
+    (out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)), true)
 }
 
 /// The compact picker's numeric fields edit the same brush as its tip widget.
@@ -124,7 +149,7 @@ fn tip_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, min_roundness: f64) ->
         brush.roundness = (roundness / 100.0).clamp(min_roundness as f32 / 100.0, 1.0);
     }
     let key = [&angle, &round].into_iter().flat_map(|cell| cell.events.iter()).find_map(|e| crate::history_keys::coalesce("brush", e));
-    RowsOutput { key, out_of_range: angle.out_of_range.or(round.out_of_range) }
+    RowsOutput { key, out_of_range: angle.out_of_range.or(round.out_of_range), tip_set: false }
 }
 
 /// The Spacing slider (1 to 1000 %, whole percents). Returns the coalesce key of an edit and the alert
