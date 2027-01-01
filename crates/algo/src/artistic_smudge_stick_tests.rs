@@ -67,6 +67,21 @@ fn long_streaks_run_down_to_the_right_in_dark_and_middle_tones() {
 }
 
 #[test]
+fn the_colour_stored_under_transparency_does_not_darken_a_light_shapes_edge() {
+    // The layer is cleared to transparent black, which must not spread into the shape.
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(40, 40, 100, 100), &[1.0, 1.0, 1.0, 1.0]);
+    for length in [0.0, 10.0] {
+        let out = smudge(&s, length, 128);
+        for (x, y) in [(40, 40), (40, 70), (70, 40), (99, 99), (41, 41), (70, 70)] {
+            let p = &out[4 * (128 * y + x)..][..4];
+            assert!(p[0] > 0.6 && p[3] == 1.0, "{length} {x},{y}: {p:?}");
+        }
+    }
+    assert!(smudge(&s, 10.0, 128) == smudge(&s, 10.0, 17));
+}
+
+#[test]
 fn equal_brightness_colours_keep_a_sharp_boundary_and_their_alpha() {
     let mut s = Surface::new(PixelFormat::RGBA8);
     s.fill_rect(B, &[0.8, 0.2, 0.2, 0.5]);

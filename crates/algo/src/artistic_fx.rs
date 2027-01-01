@@ -460,7 +460,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::PaletteKnife => kuwahara_reach((g("strokeSize") / 3.0).max(1.0) as usize) + gs(g("softness") * 0.5),
         F::PlasticWrap => gs(plastic_sigma(e)) + 2,
         F::PosterEdges => gs(0.6 + g("edgeThickness") * 0.6) + 2,
-        F::SmudgeStick => (0.8 * g("strokeLength").sqrt()).round() as i32 + 2,
+        // Twice: hidden pixels within one spread take their colour from up to one spread further.
+        F::SmudgeStick => 2 * smudge_stick_spread(e),
         F::Sponge => kuwahara_reach(1 + g("brushSize") as usize),
         F::Underpainting => gs(0.5 + g("brushSize") * 0.4),
         F::Watercolor => kuwahara_reach(watercolor_radius(e)) + 2,
@@ -496,6 +497,11 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         // The nearest cell point is at most 0.9 * sqrt(2) of the spacing away.
         F::StainedGlass => (glass_cell(e) * 1.3).ceil() as i32 + 2,
     }
+}
+
+/// How far Smudge Stick reads around a pixel: the full tip and the longest possible extension.
+fn smudge_stick_spread(e: &GalleryEffect) -> i32 {
+    (0.8 * e.get("strokeLength").sqrt()).round() as i32 + 2
 }
 
 /// How far Glowing Edges carries one pixel into another: the blur and the edge window.
@@ -866,7 +872,7 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
 /// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
 /// handles its own filters and reports whether the effect was one of them.
 fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
-    let handled = apply_artistic(e, win)
+    let handled = apply_artistic(e, win, hidden)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
         || apply_sketch(e, win, ctx)
@@ -875,7 +881,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
 }
 
 /// Artistic filters: the painterly looks of the gallery.
-fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
+fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -1017,6 +1023,8 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
         F::SmudgeStick => {
             let length = g("strokeLength");
             let (area, inten) = (g("highlightArea"), g("intensity"));
+            // The colour stored under transparency must not darken the visible edge.
+            bleed_into_hidden(&mut win.c, hidden, w, h, smudge_stick_spread(e));
             let tones: Vec<_> = win.c.iter().map(brightness).collect();
             let origin = win.r;
             let extra = 0.8 * length.sqrt();
