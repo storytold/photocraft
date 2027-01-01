@@ -1861,6 +1861,18 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         return auto_adjust_colors(s, label, kind, id, colors);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    // Measure and write the native L plane of a pixel layer, preserving the a and b bytes. Find Dark & Light Colors
+    // keeps its own algorithm, and an embedded smart object's rendered pixels take the ordinary path below.
+    let raster = matches!(d.doc.layer(id).map(|l| &l.content), Some(LayerContent::Raster(_)));
+    if matches!(kind, "tone" | "contrast")
+        && raster
+        && d.doc.mode == ColorMode::Lab
+        && d.doc.depth == photocraft_color::SampleType::U8
+        && d.doc.selection.is_none()
+    {
+        let lightness = crate::color_channels::ColorChannels::from_indices([0], 3)?;
+        return auto_adjust_colors(s, label, kind, id, lightness);
+    }
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
     // Find Dark & Light Colors and 8/16-bit Auto Color count their own (#28043, #30432).
     let f32_color = kind == "color" && surf.format().sample == photocraft_color::SampleType::F32;
@@ -2662,6 +2674,10 @@ mod merge_visible_name_tests;
 #[cfg(test)]
 #[path = "image_auto_channel_target_tests.rs"]
 mod image_auto_channel_target_tests;
+
+#[cfg(test)]
+#[path = "image_auto_lab_tests.rs"]
+mod image_auto_lab_tests;
 
 #[cfg(test)]
 #[path = "image_auto_multichannel_tests.rs"]
