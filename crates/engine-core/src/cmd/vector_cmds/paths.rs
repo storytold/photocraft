@@ -1809,9 +1809,26 @@ fn fit_src_to_buf(d: f64, src: u32, out: u32) -> f64 {
 #[derive(Clone, Copy)]
 pub(super) enum ReducedCoordMap {
     FullRes,
-    Averaged { src_w: u32, src_h: u32, buf_w: u32, buf_h: u32 },
-    ProxyAveraged { proxy_factor: f64, proxy_w: u32, proxy_h: u32, buf_w: u32, buf_h: u32 },
-    Sampled { factor: f64 },
+    Averaged {
+        src_w: u32,
+        src_h: u32,
+        buf_w: u32,
+        buf_h: u32,
+    },
+    ProxyAveraged {
+        proxy_factor: f64,
+        proxy_w: u32,
+        proxy_h: u32,
+        buf_w: u32,
+        buf_h: u32,
+    },
+    /// `render_sampled_by` of a window whose top-left document pixel is `(origin_x, origin_y)`:
+    /// output pixel `t` is the document pixel `origin + t * factor`.
+    Sampled {
+        factor: f64,
+        origin_x: f64,
+        origin_y: f64,
+    },
 }
 
 impl ReducedCoordMap {
@@ -1822,7 +1839,7 @@ impl ReducedCoordMap {
             Self::ProxyAveraged { proxy_factor, proxy_w, proxy_h, buf_w, buf_h } => {
                 [fit_src_to_buf(p.x / proxy_factor, proxy_w, buf_w), fit_src_to_buf(p.y / proxy_factor, proxy_h, buf_h)]
             }
-            Self::Sampled { factor } => [p.x / factor, p.y / factor],
+            Self::Sampled { factor, origin_x, origin_y } => [(p.x - origin_x) / factor, (p.y - origin_y) / factor],
         }
     }
 
@@ -1833,7 +1850,7 @@ impl ReducedCoordMap {
             Self::ProxyAveraged { proxy_factor, proxy_w, proxy_h, buf_w, buf_h } => {
                 [fit_buf_to_src(p[0], proxy_w, buf_w) * proxy_factor, fit_buf_to_src(p[1], proxy_h, buf_h) * proxy_factor]
             }
-            Self::Sampled { factor } => [p[0] * factor, p[1] * factor],
+            Self::Sampled { factor, origin_x, origin_y } => [p[0] * factor + origin_x, p[1] * factor + origin_y],
         }
     }
 
@@ -1848,7 +1865,7 @@ impl ReducedCoordMap {
                 let min_scale = proxy_factor * (f64::from(proxy_w) / f64::from(buf_w.max(1))).min(f64::from(proxy_h) / f64::from(buf_h.max(1)));
                 (doc_tolerance / min_scale + 1.0).max(2.0)
             }
-            Self::Sampled { factor } => (doc_tolerance / factor + 1.0).max(2.0),
+            Self::Sampled { factor, .. } => (doc_tolerance / factor + 1.0).max(2.0),
         }
     }
 
@@ -1860,7 +1877,7 @@ impl ReducedCoordMap {
             Self::ProxyAveraged { proxy_factor, proxy_w, proxy_h, buf_w, buf_h } => {
                 proxy_factor * (f64::from(proxy_w) / f64::from(buf_w.max(1))).max(f64::from(proxy_h) / f64::from(buf_h.max(1)))
             }
-            Self::Sampled { factor } => factor,
+            Self::Sampled { factor, .. } => factor,
         }
     }
 }
@@ -2153,8 +2170,24 @@ fn detect_edge_subpath(doc: &Document, params: &EdgeCmdParams) -> Option<Subpath
         let map = ReducedCoordMap::Averaged { src_w: doc_w, src_h: doc_h, buf_w: buf.rect.width(), buf_h: buf.rect.height() };
         (buf, map)
     } else {
-        let factor = doc_w.max(doc_h).div_ceil(HUGE_EDGE_MAX_SIDE).max(2);
-        (photocraft_compose::render_sampled_by(doc, canvas, factor), ReducedCoordMap::Sampled { factor: f64::from(factor) })
+        // The factor is also capped so the short axis keeps at least `MIN_REDUCED_SIDE` samples (a
+        // 300,000 x 60 document with layer effects would otherwise shrink to a single row). A capped
+        // factor leaves a long axis wider than the detector accepts, so only a window of
+        // `HUGE_EDGE_MAX_SIDE` samples per axis around the query is sampled; without a cap that
+        // window is the whole document.
+        let factor = doc_w.max(doc_h).div_ceil(HUGE_EDGE_MAX_SIDE).max(2).min((doc_w.min(doc_h) / MIN_REDUCED_SIDE).max(1));
+        let span = HUGE_EDGE_MAX_SIDE.saturating_mul(factor);
+        let window_origin = |q: f64, lo: i32, len: u32| -> i32 {
+            let win = span.min(len);
+            let start = (q - f64::from(win) / 2.0).round().clamp(f64::from(lo), f64::from(lo) + f64::from(len - win));
+            start as i32
+        };
+        let (wx0, wy0) = (window_origin(refined_query_pt.x, canvas.x0, doc_w), window_origin(refined_query_pt.y, canvas.y0, doc_h));
+        let window = Rect::from_xywh(wx0, wy0, span.min(doc_w), span.min(doc_h));
+        (
+            photocraft_compose::render_sampled_by(doc, window, factor),
+            ReducedCoordMap::Sampled { factor: f64::from(factor), origin_x: f64::from(wx0), origin_y: f64::from(wy0) },
+        )
     };
 
     let (buf_w, buf_h) = (buf.rect.width(), buf.rect.height());

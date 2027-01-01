@@ -414,9 +414,14 @@ fn reduced_coord_map_preserves_averaged_and_sampled_transforms() {
     assert!((proxy_avg.doc_to_buf(Point::new(16_380.0, 252.0))[0] - 1023.5).abs() < 1e-9);
 
     // Sampled reduction uses integer-factor positions (t * factor), independent of rounded output dimensions.
-    let sampled = ReducedCoordMap::Sampled { factor: 10.0 };
+    let sampled = ReducedCoordMap::Sampled { factor: 10.0, origin_x: 0.0, origin_y: 0.0 };
     assert!((sampled.buf_to_doc([2000.0, 15.0])[0] - 20_000.0).abs() < 1e-9);
     assert!((sampled.doc_to_buf(Point::new(20_000.0, 150.0))[0] - 2000.0).abs() < 1e-9);
+
+    // A sampled window starting at document x = 1000 offsets both directions.
+    let windowed = ReducedCoordMap::Sampled { factor: 10.0, origin_x: 1_000.0, origin_y: 0.0 };
+    assert!((windowed.buf_to_doc([2000.0, 15.0])[0] - 21_000.0).abs() < 1e-9);
+    assert!((windowed.doc_to_buf(Point::new(21_000.0, 150.0))[0] - 2000.0).abs() < 1e-9);
 }
 
 #[test]
@@ -466,6 +471,36 @@ fn very_wide_thin_proxy_document_keeps_short_axis_samples() {
     assert!(max_x_err <= 25.0, "wide-thin proxy edge deviated from x=150000 by {max_x_err:.3} px");
 
     // A miss far from the edge changes nothing.
+    let miss = s.execute("path.detectEdge", json!({ "point": [100_000, 30], "tolerance": 4 })).unwrap();
+    assert_eq!(miss["found"], json!(false));
+}
+
+#[test]
+fn very_wide_thin_document_with_layer_effects_keeps_short_axis_samples() {
+    // A drop shadow makes the proxy unfaithful, so the 300,000 x 60 document (18 MP) is sampled.
+    // Sampling by the long-side factor (147) would leave one row; the capped factor keeps 10 rows
+    // over a window around the query.
+    let mut doc = Document::new("sampled-thin", Size::new(300_000, 60), ColorMode::Rgb, SampleType::U8);
+    let mut surf = Surface::new(PixelFormat::RGBA8);
+    for x0 in (0..300_000).step_by(30_000) {
+        let rgb = if x0 < 150_000 { [0.0, 0.0, 0.0] } else { [1.0, 1.0, 1.0] };
+        fill_rgb_rect(&mut surf, Rect::new(x0, 0, x0 + 30_000, 60), rgb);
+    }
+    let mut layer = Layer::new("Background", LayerContent::Raster(surf));
+    layer.effects.items.push(photocraft_doc::Effect::default_drop_shadow());
+    layer.effects.enabled = true;
+    doc.layers.push(layer);
+    assert!(!photocraft_compose::proxy::proxy_faithful(&doc));
+    let mut s = session_with_doc(doc);
+
+    let hit = s.execute("path.traceEdge", json!({ "point": [150_000, 30], "tolerance": 4 })).unwrap();
+    assert_eq!(hit["found"], json!(true), "sampled wide thin document must still trace its vertical edge");
+    let wp = s.active().unwrap().doc.work_path.as_ref().unwrap();
+    let lines = vector::flatten_path(wp, 0.2);
+    assert!(!lines.is_empty());
+    let max_x_err = lines.iter().flat_map(|pl| &pl.pts).map(|&(x, _)| (x - 150_000.0).abs()).fold(0.0f64, f64::max);
+    assert!(max_x_err <= 8.0, "wide-thin sampled edge deviated from x=150000 by {max_x_err:.3} px");
+
     let miss = s.execute("path.detectEdge", json!({ "point": [100_000, 30], "tolerance": 4 })).unwrap();
     assert_eq!(miss["found"], json!(false));
 }
