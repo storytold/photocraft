@@ -883,7 +883,7 @@ fn displace_bounds_its_scale_through_the_algorithm_api() {
             map: Some(map_image([1.0, 0.5, 0.5, 1.0])),
             map_8bit: true,
         };
-        let rect = crate::global_source(&s, &p, R, R).rect;
+        let rect = crate::global_source(&s, &p, R, R, None).rect;
         assert!(rect.contains_rect(&R) && rect.width() <= R.width() + 2 * (1279 + 3), "{scale}: {rect:?}");
     }
 }
@@ -908,7 +908,7 @@ fn displace_reads_only_the_pixels_its_map_reaches() {
         let p = displace(undefined);
         let frame = R.union(&far.content_bounds());
         // 10 % of 128 px, and the bilinear neighbours.
-        assert_eq!(crate::global_source(&far, &p, R, frame).rect, R.inflate(15), "{undefined:?}");
+        assert_eq!(crate::global_source(&far, &p, R, frame, None).rect, R.inflate(15), "{undefined:?}");
         // Wrapping reads the far side, where the pixels differ.
         if undefined != UndefinedAreas::Wrap {
             let run = |s: &Surface| apply_in(s, &p, R, R.union(&s.content_bounds()), None, R.union(&s.content_bounds())).read_region(R);
