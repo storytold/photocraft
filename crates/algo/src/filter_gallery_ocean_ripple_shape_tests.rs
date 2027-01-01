@@ -20,7 +20,9 @@ fn the_default_ripple_breaks_islands_off_a_straight_border() {
     let out = ripple(&s, 9.0, 256);
     // Remove the connected white half. Any light pixels left are islands.
     let mut white: Vec<_> = out.iter().map(|&v| v > 0.5).collect();
-    let mut stack = vec![255usize];
+    let seed = 255;
+    assert!(white.get(seed) == Some(&true), "flood-fill seed must be white");
+    let mut stack = vec![seed];
     while let Some(i) = stack.pop() {
         if std::mem::take(&mut white[i]) {
             if i % 256 > 0 {
