@@ -137,3 +137,10 @@ fn reduce_noise_settings_photocraft_does_not_render_keep_the_entry_verbatim() {
         assert_eq!(item_for_filter(&filter).unwrap().to_bytes(), original.to_bytes(), "kept as it was: {fltr:?}");
     }
 }
+
+/// A setting of one channel is told and not dropped in silence; one without Strength does nothing and is no loss (#30161).
+#[test]
+fn a_channels_own_setting_is_not_lost_in_silence() {
+    assert!(item_for_filter(&reduce_noise(json!({"strength": 2, "redStrength": 5}))).is_err_and(|e| e.contains("red")));
+    assert!(item_for_filter(&reduce_noise(json!({"strength": 2, "redStrength": 0, "redPreserveDetails": 20}))).is_ok());
+}

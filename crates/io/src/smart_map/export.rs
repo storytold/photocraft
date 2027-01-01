@@ -246,6 +246,12 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
         // Strength and Preserve Details are whole numbers in Photoshop, in one `composite` entry whose
         // Preserve Details is left out at Strength 0 (#31788).
         REDUCE_NOISE => {
+            // The entry of a single channel was not measured (#30161).
+            if let Some(channel) =
+                p.as_object().and_then(|o| o.keys().filter_map(|k| k.strip_suffix("Strength")).find(|k| pf(p, &format!("{k}Strength"), 0.0) > 0.0))
+            {
+                return Err(format!("the noise setting of the {channel} channel has no PSD equivalent yet"));
+            }
             let whole = |key: &str, default: f64, hi: f64| pf(p, key, default).round().clamp(0.0, hi) as i32;
             let strength = whole("strength", 6.0, 10.0);
             let mut composite = Descriptor::new("channelDenoiseParams").with("Chnl", channel_ref(b"Cmps")).with("Amnt", Value::Integer(strength));
