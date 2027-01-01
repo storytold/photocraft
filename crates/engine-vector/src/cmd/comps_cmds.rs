@@ -458,7 +458,7 @@ fn step(s: &mut Session, p: &Value, delta: i64) -> Result<Value> {
 /// The comps `"selected"` lists by id or name, in the order of the panel.
 fn selected_comps(doc: &Document, p: &Value, cmd: &str) -> Result<Vec<u32>> {
     let Some(selected) = p.get("selected").filter(|selected| !selected.is_null()) else { return Ok(Vec::new()) };
-    let names = |comp: &Value| comp.is_u64() || comp.is_string();
+    let names = |comp: &Value| comp.as_u64().is_some_and(|id| u32::try_from(id).is_ok()) || comp.is_string();
     let list = selected.as_array().filter(|list| list.iter().all(names));
     let list = list.ok_or_else(|| bad(cmd, "\"selected\" must be a list of comp ids or names"))?;
     let ids = list.iter().map(|comp| comp_param(doc, &json!({ "comp": comp }), cmd)).collect::<Result<Vec<u32>>>()?;

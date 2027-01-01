@@ -83,7 +83,7 @@ fn a_wrong_selection_is_refused() {
         assert!(s.execute("layerComp.next", json!({"selected": selected})).is_err());
     }
     // An entry that names no comp is told by the key the caller sent.
-    for selected in [json!([null]), json!([["A"]]), json!([-1])] {
+    for selected in [json!([null]), json!([["A"]]), json!([-1]), json!([4_294_967_296_u64])] {
         let error = s.execute("layerComp.next", json!({"selected": selected})).unwrap_err().to_string();
         assert!(error.contains("\"selected\""), "{error}");
     }
