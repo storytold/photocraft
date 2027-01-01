@@ -98,6 +98,39 @@ fn interpret_frame(raw: &Surface, alpha: photocraft_doc::video::VideoAlpha, matt
     out
 }
 
+/// The raw footage frame as shown with its alpha interpretation. `sync_layers` runs on every playhead move,
+/// so the demultiplied frames of `Premultiplied` footage are kept per raw frame generation and matte:
+/// stepping back to a frame shows the same surface instead of demultiplying it again. Nothing is kept
+/// while a tile is unreadable or when a read failed or recovered meanwhile, as the pixels may be placeholders.
+fn interpreted_for_display(raw: &Surface, alpha: VideoAlpha, matte: [u8; 3]) -> Surface {
+    use photocraft_raster::spill;
+    const KEPT: usize = 8;
+    type Shown = (u64, [u8; 3], Surface);
+    thread_local! {
+        static SHOWN: std::cell::RefCell<std::collections::VecDeque<Shown>> = std::cell::RefCell::default();
+    }
+    if alpha != VideoAlpha::Premultiplied {
+        return raw.clone();
+    }
+    let generation = raw.generation();
+    if !spill::any_failed()
+        && let Some(kept) = SHOWN.with_borrow(|shown| shown.iter().find(|(g, m, _)| *g == generation && *m == matte).map(|(_, _, s)| s.clone()))
+    {
+        return kept;
+    }
+    let reads = spill::read_error_generation();
+    let out = interpret_frame(raw, alpha, matte);
+    if !spill::any_failed() && spill::check_since(reads).is_ok() {
+        SHOWN.with_borrow_mut(|shown| {
+            if shown.len() >= KEPT {
+                shown.pop_front();
+            }
+            shown.push_back((generation, matte, out.clone()));
+        });
+    }
+    out
+}
+
 fn sync_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
     for l in layers.iter_mut() {
         let frame = l.video.as_ref().and_then(|v| {
@@ -111,7 +144,7 @@ fn sync_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
                 || blank_of(last.format()),
                 |at| {
                     let surface = visible.get(at).unwrap_or(last);
-                    if showing_original { interpret_frame(surface, v.alpha, v.matte) } else { surface.clone() }
+                    if showing_original { interpreted_for_display(surface, v.alpha, v.matte) } else { surface.clone() }
                 },
             ))
         });
@@ -768,6 +801,12 @@ fn tiff_page_error(display: &std::path::Path, name: &str, page: usize, error: ph
     }
 }
 
+/// Whether the flattened `frame` of an imported `doc` has a pixel that is not fully opaque. A
+/// Background does not make the result opaque: it can be hidden or have a reduced opacity.
+fn shows_transparency(doc: &Document, frame: &Surface, fmt: photocraft_color::PixelFormat) -> bool {
+    fmt.alpha && !photocraft_io::opaque_surface(frame, doc.bounds())
+}
+
 /// Load frames from `path`: a single image (1 frame, or every frame of an animated GIF or WebP), or a
 /// directory of images (sorted = an image sequence). Each becomes a full raster frame in the
 /// document's format.
@@ -832,7 +871,7 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
                 let reads = spill::read_error_generation();
                 let frame = crate::file_cmds::flattened(&doc, fmt);
                 // The decoder can supply RGBA even when every pixel is opaque.
-                has_alpha = has_alpha || (fmt.alpha && doc.background().is_none() && !photocraft_io::opaque_surface(&frame, doc.bounds()));
+                has_alpha = has_alpha || shows_transparency(&doc, &frame, fmt);
                 spill::check_since(reads).and_then(|()| doc.scratch_health()).and_then(|()| frame.scratch_health()).map_err(photocraft_io::IoError::Read)?;
                 if let Err(msg) = keep(&mut frames, frame) {
                     over = Some(msg);
@@ -875,11 +914,12 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
                     let doc = photocraft_io::import_tiff_page_with_options(&name, &bytes, Some(page), opts, &photocraft_raster::Interrupt::NONE)
                         .map_err(|e| tiff_page_error(f, &name, page, e))?
                         .document;
-                    has_alpha |= doc.background().is_none();
                     // The page is flattened before admission of the next one, so the retained
                     // frames of every page count against the footage limit, as GIF and WebP
                     // frames do.
-                    keep(&mut frames, crate::file_cmds::flattened(&doc, fmt)).map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
+                    let frame = crate::file_cmds::flattened(&doc, fmt);
+                    has_alpha = has_alpha || doc.background().is_none() || shows_transparency(&doc, &frame, fmt);
+                    keep(&mut frames, frame).map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
                 }
                 continue;
             }
@@ -897,9 +937,9 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
         if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("tga")) {
             photocraft_io::tga_alpha_channel_to_transparency(&mut doc);
         }
-        has_alpha |= doc.background().is_none();
-        keep(&mut frames, crate::file_cmds::flattened_checked(&doc, fmt, "layer.videoLayers.newVideoLayerFromFile")?)
-            .map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
+        let frame = crate::file_cmds::flattened_checked(&doc, fmt, "layer.videoLayers.newVideoLayerFromFile")?;
+        has_alpha = has_alpha || doc.background().is_none() || shows_transparency(&doc, &frame, fmt);
+        keep(&mut frames, frame).map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
     }
     // Only a lone GIF or WebP says how fast it plays; a sequence mixing files has no single rate.
     let fps = if files.len() == 1 { fps_from_delays(&delays) } else { None };

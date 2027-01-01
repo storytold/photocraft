@@ -142,6 +142,53 @@ fn painted_comparison_uses_the_current_alpha_mode_and_matte() {
     assert!(!differs_from_footage(&frame, &raw, VideoAlpha::Premultiplied, [0; 3]));
 }
 
+/// A document whose Background is hidden flattens with transparency, so its footage has alpha.
+#[test]
+fn a_hidden_background_does_not_make_the_footage_opaque() {
+    let dir = tmpdir("hidden-background");
+    let mut maker = crate::session();
+    maker.execute("file.new", json!({"width": 4, "height": 2, "background": "white"})).unwrap();
+    maker.execute("file.saveACopy", json!({"path": format!("{dir}/shown_001.pcraft")})).unwrap();
+    maker.execute("layer.hideLayers", json!({"layer": {"background": true}})).unwrap();
+    maker.execute("file.saveACopy", json!({"path": format!("{dir}/hidden_001.pcraft")})).unwrap();
+
+    for (name, has_alpha) in [("shown_001.pcraft", false), ("hidden_001.pcraft", true)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 4, "height": 2, "background": "white"})).unwrap();
+        let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": format!("{dir}/{name}")})).unwrap()["layer"].as_u64().unwrap());
+        let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+        assert_eq!(video.has_alpha, has_alpha, "{name}");
+        assert_eq!(video.alpha, if has_alpha { VideoAlpha::Straight } else { VideoAlpha::Ignore }, "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With altered video hidden, moving back to a frame shows the demultiplied surface kept for that raw frame and matte.
+#[test]
+fn shown_original_reuses_the_demultiplied_frame_per_raw_generation_and_matte() {
+    let fmt = Document::pixel_format_for(ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut raw = Surface::new(fmt);
+    raw.fill_rect(Rect::new(0, 0, 2, 1), &[0.4, 0.0, 0.0, 0.5]);
+
+    let first = interpreted_for_display(&raw, VideoAlpha::Premultiplied, [0; 3]);
+    assert!(first.same_pixels(&interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3])));
+    let again = interpreted_for_display(&raw, VideoAlpha::Premultiplied, [0; 3]);
+    assert_eq!(again.generation(), first.generation(), "the same raw frame and matte reuse the kept surface");
+
+    let white = interpreted_for_display(&raw, VideoAlpha::Premultiplied, [255; 3]);
+    assert_ne!(white.generation(), first.generation());
+    assert!(!white.same_pixels(&first));
+
+    let mut edited = raw.clone();
+    edited.fill_rect(Rect::new(0, 0, 2, 1), &[0.8, 0.0, 0.0, 0.5]);
+    let after_edit = interpreted_for_display(&edited, VideoAlpha::Premultiplied, [0; 3]);
+    assert!(after_edit.same_pixels(&interpret_frame(&edited, VideoAlpha::Premultiplied, [0; 3])));
+    assert!(!after_edit.same_pixels(&first), "a changed raw frame is demultiplied again");
+
+    let straight = interpreted_for_display(&raw, VideoAlpha::Straight, [0; 3]);
+    assert!(straight.same_pixels(&raw));
+}
+
 /// Painted frames keep their pixels; Restore Frame, Restore All Frames, and Reload Frame apply the current alpha setting.
 #[test]
 fn painted_frames_stay_untouched_while_restore_and_reload_apply_current_alpha() {
