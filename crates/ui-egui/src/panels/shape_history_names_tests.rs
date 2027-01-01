@@ -265,10 +265,26 @@ fn a_step_name_needs_the_parameter_it_is_named_after() {
         json!({"layer": id, "fill": "#336699", "stepName": "Set Shape Layer Stroke"}),
         json!({"layer": id, "stroke": {"width": 9}, "stepName": "Change Bounding Box"}),
         json!({"layer": id, "fill": "#336699", "stepName": "Anything"}),
+        // Values that change nothing, next to a fill that would: no value, a wrong type, another kind of shape.
+        json!({"layer": id, "fill": "#336699", "radii": null, "stepName": "Change Rounded Rectangle"}),
+        json!({"layer": id, "fill": "#336699", "radii": [5, 5], "stepName": "Change Rounded Rectangle"}),
+        json!({"layer": id, "fill": "#336699", "rect": null, "stepName": "Change Bounding Box"}),
+        json!({"layer": id, "fill": "#336699", "starRatio": 0.5, "stepName": "Change Polygon Sides Indent"}),
+        json!({"layer": id, "fill": "#336699", "sides": 6, "stepName": "Change Polygon Sides"}),
+        json!({"layer": id, "fill": "#336699", "cornerRadius": 4, "stepName": "Change Rounded Polygon"}),
+        json!({"layer": id, "kind": "star", "fill": "#336699", "sides": "6", "stepName": "Change Polygon Sides"}),
     ] {
         assert!(app.run("shape.edit", params.clone()).is_err(), "{params}");
     }
     assert_eq!(app.session.active().unwrap().history.past_len(), steps, "a refused edit adds no step");
+    for (params, step) in [
+        (json!({"layer": id, "radii": 5, "stepName": "Change Rounded Rectangle"}), "Change Rounded Rectangle"),
+        (json!({"layer": id, "fill": null, "stepName": "Set Shape Layer Fill"}), "Set Shape Layer Fill"),
+        (json!({"layer": id, "kind": "star", "sides": 6, "stepName": "Change Polygon Sides"}), "Change Polygon Sides"),
+    ] {
+        app.run("shape.edit", params.clone()).unwrap_or_else(|e| panic!("{params}: {e}"));
+        assert_eq!(app.session.active().unwrap().history.undo_label(), Some(step), "{params}");
+    }
 }
 
 /// Drags the popup's hue slider from `from` to `to` of its length, a pass for each of four moves. The Color panel above
