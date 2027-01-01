@@ -97,7 +97,12 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind) -> Result<DialogId, Stri
             let scale = &doc.measurement.scale;
             marker_unit = format!("x {} {}", scale.logical_length, scale.units);
             let last = app.ctx().data(|data| data.get_temp::<DialogFields>(marker_defaults_id())).unwrap_or_default();
-            let max = (f64::from(doc.size.width) * scale.factor()).floor().clamp(1.0, 1e7);
+            let max = if scale.pixel_length > 0.0 && scale.pixel_length.is_finite() {
+                // Keep a whole step count when division rounds one float below it.
+                (f64::from(doc.size.width) / scale.pixel_length).next_up().floor().clamp(1.0, 1e7)
+            } else {
+                1.0
+            };
             fields.set("length", last.number("length").unwrap_or(1.0).min(max));
             fields.set("font", last.text("font").unwrap_or(MARKER_FONT));
             fields.set("fontSize", MARKER_SIZE);
@@ -234,7 +239,7 @@ fn report(app: &mut PhotocraftApp, outcome: Result<Value, String>) {
 }
 
 /// The tag of the question Place Scale Marker asks when the document already holds a marker: the marker settings the
-/// dialog's OK gave, for the document `doc` under the measurement scale `scale` (its `length` is in those units).
+/// dialog's OK gave, for the document `doc` under the measurement scale `scale` (its `length` counts steps of that scale).
 pub(crate) struct ExistingScaleMarker {
     doc: u64,
     scale: MeasurementScale,
@@ -276,8 +281,7 @@ pub(crate) fn existing_marker_answer(app: &mut PhotocraftApp, _ctx: &egui::Conte
         crate::dialogs::alerts::report_error(app, tl!("The document changed. Place the scale marker again."));
         return true;
     }
-    // The length is in the units the question was asked under: a scale set while it was open (say over the control
-    // channel) would place 5 mm as 5 cm.
+    // The length counts steps of the captured scale, so a change can alter both the graphic and its caption.
     if app.session.active().map(|st| &st.doc.measurement.scale) != Some(&scale) {
         crate::dialogs::alerts::report_error(app, tl!("The measurement scale changed. Place the scale marker again."));
         return true;

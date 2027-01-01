@@ -11,9 +11,10 @@ fn document() -> Session {
 #[test]
 fn the_label_counts_scale_units_even_when_the_bar_is_clipped() {
     let mut s = document();
-    s.execute("image.analysis.setMeasurementScale", json!({"preset":"custom","pixelLength":50,"logicalLength":2,"units":"mm"})).unwrap();
-    for length in [3, 16] {
-        let placed = s.execute(PLACE, json!({"length":length})).unwrap();
+    let cases = [(2.0, 3, "6 mm"), (2.0, 16, "32 mm"), (0.1, 3, "0.3 mm"), (1e-10, 3, "0.0000000003 mm"), (1.1e20, 3, "330000000000000000000 mm")];
+    for (logical_length, length, expected) in cases {
+        s.execute("image.analysis.setMeasurementScale", json!({"pixelLength": 50, "logicalLength": logical_length, "units": "mm"})).unwrap();
+        let placed = s.execute(PLACE, json!({"length": length})).unwrap();
         let doc = &s.active().unwrap().doc;
         let bar = doc.layer(LayerId(placed["bar"].as_u64().unwrap())).unwrap().surface().unwrap().content_bounds();
         assert_eq!(bar.x0, 20);
@@ -21,7 +22,6 @@ fn the_label_counts_scale_units_even_when_the_bar_is_clipped() {
         assert_eq!(placed["pixels"].as_f64(), Some(f64::from(length * 50)));
         let caption = doc.layer(LayerId(placed["text"].as_u64().unwrap())).unwrap();
         let photocraft_doc::LayerContent::Text(t) = &caption.content else { panic!("missing marker text") };
-        let expected = format!("{} mm", length * 2);
         assert_eq!(caption.name, expected);
         assert_eq!(t.text, expected);
         assert_eq!(placed["label"], expected);
@@ -40,11 +40,38 @@ fn a_fractional_bar_has_a_partial_last_pixel_and_a_decimal_caption() {
 }
 
 #[test]
+fn a_subpixel_bar_has_one_opaque_column() {
+    let mut s = document();
+    let placed = s.execute(PLACE, json!({"length": 0.0001, "displayText": false})).unwrap();
+    assert_eq!(placed["pixels"], 0.0001);
+    let bar = s.active().unwrap().doc.layer(LayerId(placed["bar"].as_u64().unwrap())).unwrap().surface().unwrap();
+    let bounds = bar.content_bounds();
+    assert_eq!(bounds.width(), 1);
+    assert_eq!(bar.pixel(bounds.x0, bounds.y0)[3], 1.0);
+}
+
+#[test]
+fn near_integer_bar_widths_have_only_opaque_columns() {
+    let mut s = document();
+    s.execute("image.analysis.setMeasurementScale", json!({"pixelLength": 100})).unwrap();
+    for (length, width) in [(0.07, 7), (0.29, 29)] {
+        let placed = s.execute(PLACE, json!({"length": length, "displayText": false})).unwrap();
+        let rect = &placed["barRect"];
+        assert_eq!(rect[2].as_i64().unwrap() - rect[0].as_i64().unwrap(), width);
+        let bar = s.active().unwrap().doc.layer(LayerId(placed["bar"].as_u64().unwrap())).unwrap().surface().unwrap();
+        let bounds = bar.content_bounds();
+        assert_eq!(i64::from(bounds.width()), width);
+        assert_eq!(bar.pixel(bounds.x1 - 1, bounds.y0)[3], 1.0);
+    }
+}
+
+#[test]
 fn invalid_multipliers_never_place_a_marker() {
     let mut s = document();
     let before = s.active().unwrap().history.past_len();
     for length in [0.0, -1.0, f64::INFINITY, f64::NAN] {
         assert!(s.execute(PLACE, json!({"length":length})).is_err());
     }
+    assert!(s.execute(PLACE, json!({"length": null})).is_err());
     assert_eq!(s.active().unwrap().history.past_len(), before);
 }

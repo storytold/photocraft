@@ -38,17 +38,19 @@ fn remember_the_successful_marker_across_documents_but_reset_size_and_bound_leng
         set(&mut app, id, key, value);
     }
     dialogs::confirm(&mut app, &ctx, id).unwrap();
-    app.run("file.new", json!({"width":400, "height":300})).unwrap();
-    app.run("image.analysis.setMeasurementScale", json!({"preset":"custom","pixelLength":50,"logicalLength":2,"units":"mm"})).unwrap();
-    let id = open(&mut app, Kind::ScaleMarker).unwrap();
-    let f = fields(&app);
-    assert_eq!(f.number("length"), Some(16.0));
-    assert_eq!(f.text("font"), Some("Courier"));
-    assert_eq!(f.text("fontSize"), Some("4"));
-    assert_eq!(f.bool("displayText"), Some(false));
-    assert_eq!(f.text("textPosition"), Some("top"));
-    assert_eq!(f.text("color"), Some("white"));
-    dialogs::cancel(&mut app, &ctx, id).unwrap();
+    for (width, pixel_length, logical_length, expected) in [(400, 50.0, 2.0, 8.0), (400, 50.0, 0.1, 8.0), (7, 0.28, 2.0, 25.0)] {
+        app.run("file.new", json!({"width": width, "height": 300})).unwrap();
+        app.run("image.analysis.setMeasurementScale", json!({"pixelLength": pixel_length, "logicalLength": logical_length, "units": "mm"})).unwrap();
+        let id = open(&mut app, Kind::ScaleMarker).unwrap();
+        let f = fields(&app);
+        assert_eq!(f.number("length"), Some(expected));
+        assert_eq!(f.text("font"), Some("Courier"));
+        assert_eq!(f.text("fontSize"), Some("4"));
+        assert_eq!(f.bool("displayText"), Some(false));
+        assert_eq!(f.text("textPosition"), Some("top"));
+        assert_eq!(f.text("color"), Some("white"));
+        dialogs::cancel(&mut app, &ctx, id).unwrap();
+    }
     app.run("file.new", json!({"width":400, "height":300})).unwrap();
     open(&mut app, Kind::ScaleMarker).unwrap();
     assert_eq!(fields(&app).number("length"), Some(50.0));

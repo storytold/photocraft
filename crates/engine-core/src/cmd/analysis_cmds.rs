@@ -1857,11 +1857,16 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
     // Keep the bar on the canvas when the text under it doesn't fit; the label is clipped instead (#932).
     let bar_y = if text_top { h - margin_y - bar_h } else { h - margin_y - bar_h - text_h }.max(0.0);
     // Keep the left margin unless it would put the entire marker outside a narrow canvas.
-    // Clip only the graphic. The caption describes the requested measurement (#25866).
+    // Clip the graphic to the canvas and give it at least one opaque pixel of width.
     let bar_x = if margin_x < w { margin_x } else { 0.0 };
-    let visible = px.min(w - bar_x);
+    let visible = px.max(1.0).min(w - bar_x);
+    // Avoid a spurious partial column when multiplication lands just off an integer pixel.
+    let nearest = visible.round();
+    let visible = if (visible - nearest).abs() <= 1e-9 { nearest } else { visible };
     let bar = Rect::new(bar_x as i32, bar_y.round() as i32, (bar_x + visible.ceil()) as i32, (bar_y + bar_h).round() as i32);
-    let label = format!("{logical} {}", sc.units);
+    // Round the requested measurement to 15 significant digits to suppress multiplication noise.
+    let caption_length = format!("{logical:.14e}").parse::<f64>().ok().filter(|v| v.is_finite()).unwrap_or(logical);
+    let label = format!("{caption_length} {}", sc.units);
     compound(s, "Place Measurement Scale Marker", |s| {
         let fmt = doc(s)?.pixel_format();
         let (bar_id, group_id, removed) = s.edit("Place Measurement Scale Marker", |doc, active| {
@@ -1992,7 +1997,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.analysis.placeScaleMarker",
             "Place Scale Marker…",
             ["Image", "Analysis"],
-            r##"{"length":multiple of the measurement scale (bar = length × pixelLength, caption = length × logicalLength)=nice ≈ width/5,"font":str?,"fontSize":pt=12,"displayText":bool=true,"textPosition":"top|bottom"="bottom","color":"black|white"="black","existing":"keep|remove"="keep"} (existing: what happens to the scale markers already in the document, kept or removed in the same step; → removed: their group ids)"##,
+            r##"{"length":multiple of the measurement scale (default: a bar near one fifth of the canvas width),"font":str?,"fontSize":pt=12,"displayText":bool=true,"textPosition":"top|bottom"="bottom","color":"black|white"="black","existing":"keep|remove"="keep"} (requested pixels = length × pixelLength; the graphic is at least 1 px wide and clips to the canvas; the caption uses length × logicalLength rounded for display; existing: what happens to the scale markers already in the document, kept or removed in the same step; → removed: their group ids)"##,
             has_scale_marker_mode,
             place_scale_marker,
             true
