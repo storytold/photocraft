@@ -65,6 +65,11 @@ fn an_answer_for_a_closed_dialog_changes_nothing() {
 }
 
 #[test]
+fn a_save_without_a_file_dialog_asks_for_the_name() {
+    testing::a_save_without_a_file_dialog_asks_for_the_name(&case());
+}
+
+#[test]
 fn other_filter_dialogs_have_no_preset_row() {
     testing::other_filter_dialogs_have_no_preset_row();
 }

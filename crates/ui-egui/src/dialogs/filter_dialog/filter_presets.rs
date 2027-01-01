@@ -14,7 +14,7 @@
 
 use craft::ui::contract::{Bind, Entry, Show as _};
 use craft::ui::dialog::{Alert, DialogId, PromptAnswer, PromptChoice, StackDialog, StandardPrompt, dialog_id};
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
@@ -439,12 +439,22 @@ fn replace_question(name: &str) -> String {
 }
 
 /// Save Preset…: asks where to write the dialog's values, and lists them under the file's name. A name the list
-/// already has is asked about before anything is written.
+/// already has is asked about before anything is written. Where the save can't ask for a name (a browser download
+/// takes the name it is given), [`ask_name`] asks for it first.
 fn save(app: &mut PhotocraftApp, id: DialogId, command: &str, applied: &str) -> Result<Value, String> {
     let Some(serial) = app.framework.dialogs.open_serial(id) else { return Ok(Value::Null) };
+    if app.services.write_unconfirmed {
+        ask_name(app, id, serial, command, applied);
+        return Ok(Value::Null);
+    }
     let suggested = applied.strip_prefix(USER).map(str::to_owned).unwrap_or_else(|| tl!("Untitled").to_string());
+    save_named(app, id, serial, command, &suggested)
+}
+
+/// Asks where to write `name`'s file and writes the preset there.
+fn save_named(app: &mut PhotocraftApp, id: DialogId, serial: u64, command: &str, name: &str) -> Result<Value, String> {
     let command = command.to_owned();
-    app.pick_save(&format!("{suggested}.{EXT}"), move |app, path| {
+    app.pick_save(&format!("{name}.{EXT}"), move |app, path| {
         if !still_open(app, id, serial, &command) {
             return Ok(Value::Null);
         }
@@ -454,6 +464,66 @@ fn save(app: &mut PhotocraftApp, id: DialogId, command: &str, applied: &str) -> 
             Ok(Value::Null)
         })
     })
+}
+
+/// The dialog that asks for the name of a preset Save Preset… writes where no file dialog asks for it (the web).
+pub(crate) const NAME_KEY: &str = "filter.presets.name";
+/// Its one row.
+const NAME: &str = "name";
+
+/// The name [`ask_name`] offers: the current preset's, or the first of "Untitled", "Untitled 2", … the list doesn't
+/// hold, so OK saves a new preset and never replaces one unasked.
+fn offered_name(ctx: &egui::Context, command: &str, applied: &str) -> String {
+    if let Some(name) = applied.strip_prefix(USER) {
+        return name.to_owned();
+    }
+    let untitled = tl!("Untitled");
+    let list = saved(ctx, command);
+    (1..=MAX_PRESETS + 1)
+        .map(|n| if n == 1 { untitled.to_owned() } else { format!("{untitled} {n}") })
+        .find(|name| !list.iter().any(|held| same_name(&held.name, name)))
+        .unwrap_or_else(|| untitled.to_owned())
+}
+
+/// Opens the name dialog over the filter dialog `id`; its OK goes on as Save Preset… does with a file dialog.
+fn ask_name(app: &mut PhotocraftApp, id: DialogId, serial: u64, command: &str, applied: &str) {
+    let fields = DialogFields::from_pairs([(NAME, offered_name(app.ctx(), command, applied))]);
+    let title = tl!("Save Preset").to_string();
+    let dialog = HostedParamDialog::new(app.ctx(), NAME_KEY, fields, move |fields| {
+        let row = Param::new(NAME, tl!("Name"), ParamKind::text("")).max_chars(MAX_NAME_CHARS);
+        ParamDialog::new(NAME_KEY, title.clone(), vec![row]).ok_label(Label::from(tl!("Save").to_string())).values(Bind::bound(fields))
+    })
+    .held_ok();
+    app.framework.captured.insert(NAME_KEY.to_owned(), json!({"command": command, "serial": serial}));
+    app.framework.dialogs.open_child(dialog, id);
+}
+
+/// Whether the parameter dialog `key` is the name dialog (its `ParamFamily` row).
+pub(crate) fn owns_name(key: &str) -> bool {
+    key == NAME_KEY
+}
+
+/// Holds the name dialog's OK on a name no preset can have, with the reason under the row.
+pub(crate) fn check_name(_app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    name_refusal(result.fields.text(NAME).unwrap_or_default()).map_or(Ok(()), |why| Err(Label::from(why)))
+}
+
+/// The name dialog's OK: writes the preset under the name, as a file dialog's answer would. Nothing happens when its
+/// filter dialog closed meanwhile.
+pub(crate) fn run_name(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+    let captured = crate::dialogs::params::captured(app, NAME_KEY);
+    let Some(command) = captured.get("command").and_then(Value::as_str).filter(|command| offers(command)).map(str::to_owned) else { return };
+    let Some(serial) = captured.get("serial").and_then(Value::as_u64) else { return };
+    let id = dialog_id(command.as_str());
+    if !still_open(app, id, serial, &command) {
+        return;
+    }
+    let name = result.fields.text(NAME).unwrap_or_default().trim().to_owned();
+    if let Err(error) = save_named(app, id, serial, &command, &name)
+        && error != crate::file_dialog::CANCELLED
+    {
+        tell(app, id, &command, error);
+    }
 }
 
 /// [`save`] once the picker answered `path`.

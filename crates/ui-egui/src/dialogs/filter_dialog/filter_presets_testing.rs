@@ -646,6 +646,97 @@ pub(crate) fn an_answer_for_a_closed_dialog_changes_nothing(case: &Case) {
     assert_eq!(names(&o.h, case), ["Late"]);
 }
 
+/// The open name dialog of Save Preset…, if one is open.
+fn name_dialog(h: &H) -> Option<DialogId> {
+    let id = craft::ui::dialog::dialog_id(super::NAME_KEY);
+    h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|_| id)
+}
+
+/// Picks Save Preset… where the save can't ask for a name, and answers the name dialog with `name`: the file dialog
+/// then gets `<name>.pcpreset`, as the browser download does, and the preset is written.
+fn save_named(o: &mut Open, name: &str, offered: &str) -> std::path::PathBuf {
+    let asked = o.files.requests().len();
+    set(&mut o.h, o.id, KEY, json!("save"));
+    assert_eq!(o.files.requests().len(), asked, "the name is asked before anything is saved");
+    let dialog = name_dialog(&o.h).expect("Save Preset… asks for the name");
+    assert_eq!(fields(&o.h, dialog).get("name"), Some(&json!(offered)), "the offered name");
+    set(&mut o.h, dialog, "name", json!(name));
+    let ctx = o.h.ctx.clone();
+    crate::dialogs::confirm(o.h.state_mut(), &ctx, dialog).unwrap();
+    o.h.run_steps(3);
+    assert!(name_dialog(&o.h).is_none(), "OK closes the name dialog");
+    assert_eq!(o.files.requests().len(), asked + 1, "OK goes on to the save");
+    let request = o.files.requests().pop().expect("then the preset is saved");
+    assert_eq!((request.kind, request.file_name.as_deref()), (PickKind::Save, Some(format!("{name}.{EXT}").as_str())));
+    let path = o.dir.path().join(format!("{name}.{EXT}"));
+    answer(o, &path);
+    path
+}
+
+/// Where the save can't ask for a file name (the web, whose download takes the name it is given), Save Preset… asks
+/// for the preset's name in the app, so each save can give another name; a new name is offered, a taken one is asked
+/// about, and a name no preset can have keeps the name dialog open.
+pub(crate) fn a_save_without_a_file_dialog_asks_for_the_name(case: &Case) {
+    let mut o = open(case);
+    o.h.state_mut().services.write_unconfirmed = true;
+    let (key, value) = &case.edits[0];
+    set(&mut o.h, o.id, key, value.clone());
+    let warm = settings(&o.h, o.id);
+    save_named(&mut o, "Warm", "Untitled");
+    assert!(question(&o.h).is_none() && take_alert(&mut o.h).is_none());
+    assert_eq!((names(&o.h, case), menu(&o.h, o.id)), (vec!["Warm".to_owned()], format!("{USER}Warm")));
+
+    // After an edit, the next save offers a new name and adds a second preset.
+    set(&mut o.h, o.id, key, case.again.clone());
+    assert_eq!(menu(&o.h, o.id), CUSTOM);
+    save_named(&mut o, "Untitled", "Untitled");
+    save_named(&mut o, "Cool", "Untitled");
+    set(&mut o.h, o.id, key, value.clone());
+    save_named(&mut o, "Third", "Untitled 2");
+    assert_eq!(names(&o.h, case), ["Cool", "Third", "Untitled", "Warm"]);
+    set(&mut o.h, o.id, KEY, json!(format!("{USER}Warm")));
+    assert_same_settings(&settings(&o.h, o.id), &warm, "the first preset keeps its values");
+
+    // With a saved preset current its name is offered, and keeping it asks before replacing.
+    set(&mut o.h, o.id, KEY, json!("save"));
+    let dialog = name_dialog(&o.h).expect("the name dialog");
+    assert_eq!(fields(&o.h, dialog).get("name"), Some(&json!("Warm")));
+    let ctx = o.h.ctx.clone();
+    crate::dialogs::confirm(o.h.state_mut(), &ctx, dialog).unwrap();
+    o.h.run_steps(3);
+    o.files.requests().pop().expect("the save");
+    let warm_path = o.dir.path().join(format!("Warm.{EXT}"));
+    answer(&mut o, &warm_path);
+    assert!(question(&o.h).is_some(), "a taken name is asked about");
+    answer_question(&mut o.h, false);
+
+    // A name no preset can have keeps the dialog open; Cancel saves nothing.
+    let held = saved(&o.h.ctx, case.command);
+    let asked = o.files.requests().len();
+    set(&mut o.h, o.id, KEY, json!("save"));
+    let dialog = name_dialog(&o.h).expect("the name dialog");
+    for refused in ["Default", "   ", &"x".repeat(65)] {
+        let _ = control(&mut o.h, "ui.dialog.set", json!({"dialog": dialog.value().to_string(), "field": "name", "value": refused}));
+        let _ = crate::dialogs::confirm(o.h.state_mut(), &ctx, dialog);
+        o.h.run_steps(3);
+        assert!(name_dialog(&o.h).is_some() && o.files.requests().len() == asked, "{refused:?} is no name");
+    }
+    crate::dialogs::cancel(o.h.state_mut(), &ctx, dialog).unwrap();
+    o.h.run_steps(3);
+    assert!(name_dialog(&o.h).is_none() && o.files.requests().len() == asked);
+    assert_eq!(saved(&o.h.ctx, case.command), held, "nothing was saved");
+
+    // A name dialog whose filter dialog closed saves nothing.
+    set(&mut o.h, o.id, KEY, json!("save"));
+    let dialog = name_dialog(&o.h).expect("the name dialog");
+    let _ = control(&mut o.h, "ui.dialog.set", json!({"dialog": dialog.value().to_string(), "field": "name", "value": "Late"}));
+    crate::dialogs::cancel(o.h.state_mut(), &ctx, o.id).unwrap();
+    o.h.run_steps(3);
+    assert!(name_dialog(&o.h).is_none(), "the name dialog closes with its filter dialog");
+    assert_eq!(o.files.requests().len(), asked);
+    assert_eq!(saved(&o.h.ctx, case.command), held);
+}
+
 /// Filter dialogs without the menu keep their rows.
 pub(crate) fn other_filter_dialogs_have_no_preset_row() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

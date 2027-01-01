@@ -63,3 +63,8 @@ fn a_preset_with_unknown_or_missing_keys_does_not_panic() {
 fn an_answer_for_a_closed_dialog_changes_nothing() {
     testing::an_answer_for_a_closed_dialog_changes_nothing(&case());
 }
+
+#[test]
+fn a_save_without_a_file_dialog_asks_for_the_name() {
+    testing::a_save_without_a_file_dialog_asks_for_the_name(&case());
+}
