@@ -96,22 +96,26 @@ impl Cells {
             Some(Value::String(s)) if key == "dateTime" => self.local_time(s).unwrap_or_else(|| s.clone()),
             Some(Value::String(s)) if key == "scale" => self.scale_text(s).unwrap_or_else(|| s.clone()),
             Some(Value::String(s)) => s.clone(),
-            Some(Value::Number(n)) if key != "count" => n.as_f64().and_then(|v| self.number_text(v)).unwrap_or_else(|| self.as_recorded(&n.to_string())),
+            Some(Value::Number(n)) if key != "count" => n.as_f64().map_or_else(|| self.as_recorded(&n.to_string()), |v| self.number_text(v)),
             Some(Value::Null) | None => String::new(),
             Some(other) => other.to_string(),
         }
     }
 
-    /// Six decimals without digit grouping. A small value has as many as six digits of it need, as six decimals would cut
-    /// them; that was not measured. None for a very large one.
-    fn number_text(&self, v: f64) -> Option<String> {
+    /// Six decimals without digit grouping. A value below 0.1, where six decimals hold fewer than six digits of it, and a
+    /// value of 1e15 or more, which is not measured, keep all the decimals they were recorded with (at least six for the
+    /// small ones). The decimals are those of the number's plain text, which never has an exponent.
+    fn number_text(&self, v: f64) -> String {
         let written = format!("{v}").split_once('.').map_or(0, |(_, decimals)| decimals.len());
-        let six_digits = (5.0 - v.abs().log10().floor()).max(0.0) as usize;
-        let decimals = if v.abs() < 0.1 { written.min(six_digits) } else { 0 };
-        (v.abs() < 1e15).then(|| self.numbers.number_ungrouped(v, decimals.max(6)))
+        let decimals = match v.abs() {
+            a if a < 0.1 => written.max(6),
+            a if a < 1e15 => 6,
+            _ => written,
+        };
+        self.numbers.number_ungrouped(v, decimals)
     }
 
-    /// A number too large to write with all its digits, as it was recorded but for the decimal separator.
+    /// A length too large to write with all its digits, as it was recorded but for the decimal separator.
     fn as_recorded(&self, number: &str) -> String {
         number.replace('.', self.numbers.separators().0.encode_utf8(&mut [0; 4]))
     }
@@ -156,6 +160,12 @@ impl Cells {
 #[cfg(test)]
 pub(super) fn date_cell(i18n: &I18n, iso: &str) -> String {
     Cells::new(i18n).text("dateTime", Some(&json!(iso)))
+}
+
+/// The text of the cell of column `key` for the recorded `value`.
+#[cfg(test)]
+pub(super) fn cell(i18n: &I18n, key: &str, value: &Value) -> String {
+    Cells::new(i18n).text(key, Some(value))
 }
 
 fn write_date(dates: &DateFormat, at: DateTime, length: DateLength) -> String {

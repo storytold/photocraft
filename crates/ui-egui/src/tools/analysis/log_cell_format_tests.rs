@@ -97,6 +97,22 @@ fn a_small_area_keeps_its_digits() {
     }
 }
 
+/// Not measured: a small value keeps the decimals it was recorded with (a scale factor is not rounded), and a very large one
+/// is written out with the region's separator instead of an exponent.
+#[test]
+fn small_and_huge_numbers_keep_their_digits_in_the_regions_format() {
+    let cell = |tag: &str, key: &str, value: Value| {
+        let (i18n, _) = craft::i18n::I18n::from_owned(Vec::new(), &["en"]);
+        i18n.set_region(&craft::i18n::Region::from_tag(tag), craft::i18n::Digits::Latin);
+        log_panel::cell(&i18n, key, &value)
+    };
+    assert_eq!(cell("en-US", "scaleFactor", json!(0.000123456789)), "0.000123456789");
+    assert_eq!(cell("en-US", "area", json!(0.00123457)), "0.00123457");
+    assert_eq!(cell("de-DE", "area", json!(5e-9)), "0,000000005");
+    assert_eq!(cell("de-DE", "length", json!(1e22)), "10000000000000000000000");
+    assert_eq!(cell("de-DE", "length", json!(1e15 + 0.5)), "1000000000000000,5");
+}
+
 /// A region that writes its dates in digits of its own: the year is whole and the time has the same digits.
 #[test]
 fn a_date_in_other_digits_has_a_whole_year_and_a_time_in_them() {
