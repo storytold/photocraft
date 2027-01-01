@@ -23,6 +23,7 @@ use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, UnitKind};
+use craft::ui::runtime::focus;
 use craft::ui::text::RangeAlert;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::Control;
@@ -119,9 +120,15 @@ pub fn healing_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) -> RowsOutput 
 /// widget after Spacing only with `tip_widget`.
 fn compact_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: Option<&mut String>, min_roundness: f64, tip_widget: bool) -> RowsOutput {
     let (spacing_key, spacing_alert) = spacing_row(ui, brush);
+    // The tip widget comes last in Tab order, so Tab goes from it to Size, as from its place in the head.
+    let after_widget = egui::Id::unique("photocraft.compact_popup.after_tip_widget");
+    focus::reserve_slot(ui.ctx(), after_widget);
     let (widget_key, tip_set) = if tip_widget { tip_widget_row(ui, brush) } else { (None, false) };
-    let tip = tip_rows(ui, brush, min_roundness);
-    pen_rows(ui, brush, tolerance_control);
+    let tip = focus::fill_slot(&ui.ctx().clone(), after_widget, || {
+        let tip = tip_rows(ui, brush, min_roundness);
+        pen_rows(ui, brush, tolerance_control);
+        tip
+    });
     RowsOutput { key: spacing_key.or(widget_key).or(tip.key), out_of_range: spacing_alert.or(tip.out_of_range), tip_set }
 }
 

@@ -337,6 +337,31 @@ fn one_escape_closes_the_untouched_popup() {
     }
 }
 
+/// The names of the controls that `presses` Tabs reach from the opening focus.
+fn tab_stops(h: &mut Harness<'static, Box<PhotocraftApp>>, presses: usize) -> Vec<String> {
+    let mut stops = Vec::new();
+    for _ in 0..presses {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        let focused = h.root().children_recursive().find(|node| node.is_focused()).expect("a control has the focus");
+        stops.push(focused.accesskit_node().label().unwrap_or_default());
+    }
+    stops
+}
+
+/// Tab goes from the tip widget to Size and on through the rows, as in the popup that has the widget in its head.
+#[test]
+fn tab_goes_through_the_popup_as_with_the_tip_widget_in_the_head() {
+    for how in [Opened::Canvas, Opened::Field] {
+        let stops = tab_stops(&mut opened(Tool::ColorReplacement, how), 12);
+        assert_eq!(stops[0], "Size", "{how:?}: the first Tab");
+        for name in ["Angle", "Roundness", "Tolerance:", TIP_WIDGET] {
+            assert!(stops.iter().any(|stop| stop == name), "{how:?}: Tab reaches {name} in {stops:?}");
+        }
+        assert_eq!(stops, tab_stops(&mut opened(Tool::BackgroundEraser, how), 12), "{how:?}");
+    }
+}
+
 #[test]
 fn the_brush_tool_keeps_its_preset_picker() {
     for how in [Opened::Canvas, Opened::Field] {
