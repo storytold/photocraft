@@ -1712,8 +1712,7 @@ fn filter_gallery_without_psd_equivalent_is_reported() {
 fn unwritable_filters_are_reported_not_fatal() {
     let stack = FilterStack {
         filters: vec![
-            // Shear's curve isn't mapped to Photoshop's grid yet.
-            sf("filter.distort.shear", json!({"amount": 40})),
+            sf("filter.unknown", json!({})),
             sf("filter.blur.gaussianBlur", json!({"radius": 2.0})),
             sf(UNSUPPORTED_FILTER, json!({"psd": "zz"})),
             sf("image.adjustments.levels", json!({"cyan": {"gamma": 2.0}})),

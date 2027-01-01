@@ -136,6 +136,41 @@ fn bool_param(p: &J, key: &str) -> Value {
     Value::Boolean(p.get(key).and_then(J::as_bool).unwrap_or(false))
 }
 
+/// Match the native amount shorthand, including its f32 arithmetic. Keep doubles on
+/// the grid so positions between whole dialog ticks survive a save and reopen.
+fn shear_grid(p: &J) -> Option<Vec<Value>> {
+    let points = match p.get("points") {
+        None | Some(J::Null) => {
+            let amount = match p.get("amount") {
+                None | Some(J::Null) => 0.0,
+                Some(n) => n.as_f64()? as f32,
+            };
+            vec![[0.0, 0.0], [0.5, f64::from(amount.clamp(-100.0, 100.0) / 100.0)], [1.0, 0.0]]
+        }
+        Some(J::Array(list)) if super::import::SHEAR_POINTS.contains(&list.len()) => {
+            let mut points = Vec::with_capacity(list.len());
+            for pair in list {
+                let [t, x] = pair.as_array()?.as_slice() else { return None };
+                points.push([t.as_f64()?, x.as_f64()?]);
+            }
+            points
+        }
+        _ => return None,
+    };
+    if !super::import::shear_curve(&points) {
+        return None;
+    }
+    let mut grid = Vec::with_capacity(points.len());
+    for [t, x] in points {
+        let y = 1.0 + t * 127.0;
+        if ((y - 1.0) / 127.0) as f32 != t as f32 {
+            return None;
+        }
+        grid.push(Value::Descriptor(Descriptor::new("Pnt ").with("Hrzn", Value::Double(x * 64.0)).with("Vrtc", Value::Double(y))));
+    }
+    Some(grid)
+}
+
 /// The `Fltr` descriptor of a modelled filter (`None` = written without options).
 fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
     let d = Descriptor::new(k.class);
@@ -273,6 +308,14 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
         "Pnch" => d.with("Amnt", pi(p, "amount", 50.0)),
         "Twrl" => d.with("Angl", pi(p, "angle", 50.0)),
         "Rple" => d.with("Amnt", pi(p, "amount", 100.0)).with("RplS", enum_param(p, "size", "medium", "RplS", &RIPPLE_SIZE)?),
+        "Shr " => {
+            let grid = shear_grid(p).ok_or("the Shear curve cannot be represented on the PSD grid")?;
+            let end = i32::try_from(grid.len() - 1).map_err(|_| "too many Shear points")?;
+            d.with("ShrP", Value::List(grid))
+                .with("UndA", enum_param(p, "undefinedAreas", "wrap", "UndA", &UNDEFINED_AREAS)?)
+                .with("ShrS", Value::Integer(0))
+                .with("ShrE", Value::Integer(end))
+        }
         "Sphr" => d.with("Amnt", pi(p, "amount", 100.0)).with("SphM", enum_param(p, "mode", "normal", "SphM", &SPHERIZE_MODE)?),
         "Plr " => d.with("Cnvr", enum_param(p, "mode", "rectangularToPolar", "Cnvr", &POLAR_MODE)?),
         "ZgZg" => {
