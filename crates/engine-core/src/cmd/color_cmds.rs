@@ -1681,9 +1681,11 @@ pub(crate) fn convert_document_landing(
     Ok(())
 }
 
-/// Turns a Duotone document into the sRGB document it displays as: every gray pixel and colour
-/// value becomes its printed ink colour ([`PreparedDuotone::render`], sRGB like the inks), so converting
-/// to a colour mode or with Image › Mode › Grayscale keeps the inks' look.
+/// Turns a Duotone document into sRGB by mapping every layer's gray pixels and colour values to
+/// their printed ink colour ([`PreparedDuotone::render`], sRGB like the inks), so converting to a
+/// colour mode or with Image › Mode › Grayscale preserves the inks' look on opaque layers.
+/// Because inks are applied per layer rather than to the composite, semi-transparent or blended
+/// layers can shift relative to the canvas preview unless flattened first.
 /// Other documents (and Duotone without inks) are left alone.
 fn ink_duotone(doc: &mut Document) {
     if doc.mode != ColorMode::Duotone {
