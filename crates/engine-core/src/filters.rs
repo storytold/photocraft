@@ -472,8 +472,7 @@ fn selected_area_refusal(s: &Session, p: &Value, message: &str) -> Result<()> {
 
 /// Whether `s` has a visible pixel beside the canvas that differs from the default pixel (#27719). In a layer that is
 /// opaque by default, as some imported backgrounds are, `has_visible_pixels` looks at the canvas alone, because the fill
-/// beside it can't be told from paint. Only Crystallize asks this: the commands that share that function stay as they
-/// are.
+/// beside it can't be told from paint. Crystallize and Motion Blur use this check through [`selected_area_refusal`].
 fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
     let (fmt, default) = (s.format(), s.default_bytes());
     let (alpha, bpp, side) = (fmt.channels() - 1, fmt.bytes_per_pixel(), photocraft_geom::TILE_SIZE as usize);
