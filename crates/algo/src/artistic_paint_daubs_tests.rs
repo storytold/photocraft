@@ -114,3 +114,21 @@ fn the_largest_brush_lifts_a_ramp_without_banding() {
     assert!(out[32] > s.read_region(B)[32]);
     assert!(out[4..72].windows(2).all(|p| p[0] < p[1]));
 }
+
+#[test]
+fn colour_stored_under_transparent_pixels_is_left_for_the_next_effect() {
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(B, &[1.0, 1.0, 1.0, 0.0]);
+    s.fill_rect(Rect::new(32, 24, 40, 32), &[1.0, 1.0, 1.0, 1.0]);
+    let mut daubs = GalleryEffect::new(GalleryFilter::PaintDaubs);
+    daubs.set_choice("brushType", "simple");
+    daubs.set("brushSize", 1.0);
+    daubs.set("sharpness", 0.0);
+    let mut stamp = GalleryEffect::new(GalleryFilter::Stamp);
+    stamp.set("smoothness", 50.0);
+    stamp.set("lightDarkBalance", 25.0);
+    let run = |effects: Vec<GalleryEffect>| apply_tiled(&s, &FilterParams::FilterGallery { effects }, B, B, None, 96, Some(B)).read_region(B);
+    let alone = run(vec![stamp.clone()]);
+    let stacked = run(vec![daubs, stamp]);
+    assert!(stacked == alone);
+}

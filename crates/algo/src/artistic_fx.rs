@@ -879,6 +879,28 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
 
+/// Paint Daubs' smoothing and sharpening. The blur and the sharpening must not carry the colour
+/// under transparency into the visible edge, so it is filled from the visible pixels for them
+/// alone: the colour under transparency goes back afterwards, for the next effect.
+fn daubs_smooth(win: &mut Win, hidden: &[bool], ty: &str, sharp: f32) {
+    let (w, h) = (win.w, win.h);
+    let kept = hidden.contains(&true).then(|| win.c.clone());
+    bleed_into_hidden(&mut win.c, hidden, w, h, gs(1.5));
+    match ty {
+        "wideBlurry" => blur3(&mut win.c, w, h, 1.5),
+        "wideSharp" => {
+            blur3(&mut win.c, w, h, 0.8);
+            unsharp(win, 1.5, sharp * 4.0);
+        }
+        _ => unsharp(win, 1.2, sharp * 2.5),
+    }
+    if let Some(kept) = kept {
+        for ((p, k), _) in win.c.iter_mut().zip(kept).zip(hidden).filter(|(_, hid)| **hid) {
+            *p = k;
+        }
+    }
+}
+
 /// Artistic filters: the painterly looks of the gallery.
 fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
     let g = |k: &str| e.get(k);
@@ -982,17 +1004,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
                     }
                 }
             }
-            // The blur and the sharpening must not carry the colour under transparency into the visible edge.
-            bleed_into_hidden(&mut win.c, hidden, w, h, gs(1.5));
-            let sharp = g("sharpness") / 40.0;
-            match ty {
-                "wideBlurry" => blur3(&mut win.c, w, h, 1.5),
-                "wideSharp" => {
-                    blur3(&mut win.c, w, h, 0.8);
-                    unsharp(win, 1.5, sharp * 4.0);
-                }
-                _ => unsharp(win, 1.2, sharp * 2.5),
-            }
+            daubs_smooth(win, hidden, ty, g("sharpness") / 40.0);
         }
         F::PaletteKnife => {
             kuwahara(win, (g("strokeSize") / 3.0).max(1.0) as usize);
