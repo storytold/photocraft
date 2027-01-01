@@ -540,8 +540,12 @@ pub(crate) mod params {
     /// by the pass that took the input, so a second pass of the frame answers nothing twice.
     pub(crate) fn answer_requests(app: &mut PhotocraftApp, ctx: &egui::Context) {
         settle_picks(app, ctx);
+        let mut has_spherize = false;
         for id in hosted(app) {
             let key = key_of(app, id);
+            if key.as_deref().is_some_and(filter_dialog::is_spherize) {
+                has_spherize = true;
+            }
             let Some(dialog) = dialog_mut(app, id) else { continue };
             let (colour, path, dropper, listing, footer, mut range) = (
                 dialog.take_color_request(),
@@ -608,6 +612,12 @@ pub(crate) mod params {
                     });
                 }
             }
+            // Spherize's custom Amount row alerts on both emptied and out-of-range entries (#32051).
+            if key.as_deref().is_some_and(filter_dialog::is_spherize)
+                && let Some(alert) = filter_dialog::take_spherize_alert(ctx)
+            {
+                range = Some(alert);
+            }
             if let Some(alert) = range {
                 let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
                 let _ = alerts::show(app, alert);
@@ -648,6 +658,9 @@ pub(crate) mod params {
             if key.as_deref() == Some(image_processor_ui::COMMAND) {
                 image_processor_ui::take_settings_action(app, ctx, id);
             }
+        }
+        if !has_spherize {
+            filter_dialog::discard_spherize_alert(ctx);
         }
     }
 

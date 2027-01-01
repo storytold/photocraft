@@ -1217,6 +1217,8 @@ mod smart_sharpen_noise_unit_tests;
 #[cfg(test)]
 mod smudge_alt_finger_tests;
 #[cfg(test)]
+mod spherize_empty_amount_alert_tests;
+#[cfg(test)]
 mod spherize_range_alert_tests;
 #[cfg(test)]
 mod sponge_bar_angle_pressure_tests;
