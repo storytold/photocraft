@@ -926,6 +926,13 @@ fn halo_ext(p: &FilterParams) -> Halo {
     }
 }
 
+/// Whether Smart Sharpen (Remove: Gaussian Blur) at `radius` px and `reduce_noise` % runs the calibrated Gaussian
+/// (#32020). A reduced preview scales the radius, so it asks this for the document radius and for each scaled
+/// one, and keeps the proxy factor at which they agree.
+pub fn smart_sharpen_is_calibrated(radius: f32, reduce_noise: f32) -> bool {
+    sharpen::use_calibrated_gaussian(radius, reduce_noise, false)
+}
+
 /// Number of workers the current native filter pool can use (one on WebAssembly).
 /// Callers admitting temporary filter work can bound live tile buffers with the same pool.
 pub fn filter_worker_count() -> usize {

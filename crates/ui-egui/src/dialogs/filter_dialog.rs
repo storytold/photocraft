@@ -387,6 +387,9 @@ fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u
         },
         _ => k,
     });
+    if command == "filter.sharpen.smartSharpen" {
+        return smart_sharpen_factor(params, k);
+    }
     // Minimum and Maximum measure the radius in whole pixels (Squareness rounds it, Roundness
     // floors it, and 0 is the identity), so at k = 4 a typed 1.5 px became 0.375 = 0 proxy px and
     // the preview showed the untouched document while OK applied a real effect (#10474). Keep at
@@ -3845,6 +3848,26 @@ pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value
         }
         factor = next;
     }
+}
+
+/// The largest factor up to `k` at which Smart Sharpen's preview runs the same Gaussian as OK. Only Radius 3 px with
+/// Reduce Noise 0% is calibrated (#32020), and the proxy divides the radius: 3 px at k = 2 ran as 1.5 px with the old
+/// kernel, and 6 px ran as 3 px with the calibrated one. Factor 1 always agrees.
+fn smart_sharpen_factor(params: &Value, k: u32) -> u32 {
+    let number = |key: &str| params.get(key).and_then(Value::as_f64).filter(|v| v.is_finite());
+    let reduce_noise = number("reduceNoise").map_or(10.0, |v| v as f32).clamp(0.0, 100.0);
+    let stored = number("radius");
+    let run = |radius: f64| (radius as f32).clamp(0.1, 64.0);
+    let document = run(stored.unwrap_or(1.0));
+    let calibrated = photocraft_algo::smart_sharpen_is_calibrated(document, reduce_noise);
+    (2..=k)
+        .rev()
+        .find(|&d| {
+            // The proxy radius as `scale_preview_params` stores it (a value that is not a number stays as it was).
+            let proxy = stored.map_or(document, |v| run((v / f64::from(d)).max(0.1)));
+            photocraft_algo::smart_sharpen_is_calibrated(proxy, reduce_noise) == calibrated
+        })
+        .unwrap_or(1)
 }
 
 /// Scale the pixel-sized parameters of `command` down by the preview proxy factor `k`, keeping each above its minimum and negative lengths negative.

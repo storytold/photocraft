@@ -1685,6 +1685,49 @@ fn an_edited_smart_filter_is_planned_with_its_new_size_only() {
     assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &replacing, 4, true), 4);
 }
 
+/// #32020: only Radius 3 px with Reduce Noise 0% runs Smart Sharpen's calibrated Gaussian, so a proxy that divides the
+/// radius must not move a setting across that line: 3 px at k = 2 would run as 1.5 px with the old kernel, and 6 px as 3 px
+/// with the calibrated one.
+#[test]
+fn smart_sharpen_previews_at_a_factor_that_keeps_its_gaussian() {
+    const CMD: &str = "filter.sharpen.smartSharpen";
+    let factor = |radius: f64, noise: f64, k: u32| preview_factor(CMD, &json!({"radius": radius, "reduceNoise": noise}), k);
+    // The calibrated setting itself: every reduced factor divides the 3 px away.
+    assert_eq!((factor(3.0, 0.0, 2), factor(3.0, 0.0, 4)), (1, 1));
+    // Twice and four times the radius land on 3 px at k = 2 and k = 4.
+    assert_eq!((factor(6.0, 0.0, 2), factor(6.0, 0.0, 4)), (1, 4));
+    assert_eq!((factor(12.0, 0.0, 4), factor(12.0, 0.0, 3)), (3, 3));
+    assert_eq!(factor(12.0, 0.0, 2), 2);
+    // Any other setting, Reduce Noise above 0 included, keeps the factor it was given.
+    assert_eq!((factor(3.0, 10.0, 4), factor(6.0, 10.0, 2), factor(5.0, 0.0, 4), factor(5.0, 10.0, 4)), (4, 2, 4, 4));
+    // The defaults (1 px, 10%) and a missing or junk radius are not calibrated.
+    assert_eq!(preview_factor(CMD, &json!({}), 4), 4);
+    assert_eq!(preview_factor(CMD, &json!({"radius": "x", "reduceNoise": 0}), 4), 4);
+    // No reduced preview (k = 1) stays full size.
+    assert_eq!(factor(3.0, 0.0, 1), 1);
+}
+
+/// #32020: a Smart Filter's Smart Sharpen is planned the same way.
+#[test]
+fn an_edited_smart_sharpen_filter_previews_at_a_factor_that_keeps_its_gaussian() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.sharpen.smartSharpen", json!({"amount": 100, "radius": 5, "reduceNoise": 0})).unwrap();
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let plan = |params: Value, k: u32| {
+        let edit = json!({"layer": layer.0, "index": 0, "params": params});
+        smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &edit, k, true)
+    };
+    assert_eq!(plan(json!({"radius": 3}), 4), 1);
+    assert_eq!(plan(json!({"radius": 6}), 2), 1);
+    assert_eq!(plan(json!({"radius": 6}), 4), 4);
+    assert_eq!(plan(json!({"radius": 3, "reduceNoise": 10}), 4), 4);
+}
+
 /// #27718: a stored size out of 3 to 300 previews as the size OK runs.
 #[test]
 fn a_stored_crystallize_size_out_of_range_previews_as_the_size_it_runs() {
