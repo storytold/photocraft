@@ -469,6 +469,26 @@ fn quick_select_with_points_far_off_canvas_selects_nothing() {
 }
 
 #[test]
+fn stroke_reaches_agrees_with_quick_select_at_the_brush_radius() {
+    // The corner pixel (99.5, 99.5) of a 100 x 100 canvas lies exactly 4 px from the first segment
+    // (brush radius 4); the second is the same at radius 1. The squared distance rounds differently
+    // in windows of different origins unless the footprint is measured the same way in each.
+    let img = two_regions(100, 100);
+    let s = ImageSampler { img: &img, origin: (0, 0) };
+    let canvas = Rect::new(0, 0, 100, 100);
+    let strokes: [(&[(f32, f32)], f32); 4] = [
+        (&[(97.5, 106.0), (105.5, 100.0)], 8.0),
+        (&[(102.5, 98.5), (98.5, 101.5)], 2.0),
+        (&[(-3.0, -3.0), (-1.0, -3.0)], 8.0),
+        (&[(50.0, 50.0), (60.0, 50.0)], 8.0),
+    ];
+    for (points, size) in strokes {
+        let selected = quick::quick_select(&s, canvas, points, size).is_some();
+        assert_eq!(quick::stroke_reaches(canvas, points, size), selected, "{points:?} size {size}");
+    }
+}
+
+#[test]
 fn quick_select_cuts_window_sizes_in_parallel_with_the_same_result() {
     // Soft gradients and faint blobs let a selection spread, so most strokes need more than one
     // window size; cutting several at once must keep exactly what one-after-another keeps.

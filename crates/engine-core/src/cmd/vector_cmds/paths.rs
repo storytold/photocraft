@@ -1463,18 +1463,20 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let canvas = before.bounds();
     let size = crate::smartselect_cmds::quick_size(p);
-    let reaches = |pl: &vector::Polyline| {
-        let pts: Vec<(f32, f32)> = stroke_points(&pl.pts, pl.closed, false).iter().map(|q| (q.x as f32, q.y as f32)).collect();
+    // Each subpath's points are made once: the reach check looks at the points the command gets (Simulate
+    // Pressure adds some, and a brush can reach the canvas from one of them).
+    let subpaths: Vec<Vec<photocraft_paint::StrokePoint>> = lines.iter().map(|pl| stroke_points(&pl.pts, pl.closed, simulate)).collect();
+    let reaches = |pts: &[photocraft_paint::StrokePoint]| {
+        let pts: Vec<(f32, f32)> = pts.iter().map(|q| (q.x as f32, q.y as f32)).collect();
         photocraft_algo::segment::quick::stroke_reaches(canvas, &pts, size)
     };
-    let skip_misses = quick && lines.iter().any(reaches);
+    let skip_misses = quick && subpaths.iter().any(|pts| reaches(pts));
     let r = crate::analysis_cmds::compound(s, "Stroke Path", |s| {
         // The stroke follows the path alone: Paint Symmetry must not mirror it.
         let symmetry = s.active_mut().and_then(|st| st.symmetry.take());
         let mut replaced = false;
-        for pl in lines {
-            let pts = stroke_points(&pl.pts, pl.closed, simulate);
-            if pts.is_empty() || (skip_misses && !reaches(pl)) {
+        for pts in &subpaths {
+            if pts.is_empty() || (skip_misses && !reaches(pts)) {
                 continue;
             }
             let mut call = params.clone();

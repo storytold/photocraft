@@ -144,6 +144,27 @@ fn a_subpath_missing_the_canvas_keeps_the_other_subpaths_selection() {
 }
 
 #[test]
+fn simulate_pressure_checks_the_points_the_command_gets() {
+    // Size 1: the segment passes more than half a pixel from every pixel centre, but Simulate Pressure
+    // resamples it and adds the point (0.1, 0.1), which seeds the corner pixel.
+    let corner = json!({"closed": false, "knots": [[-1.0, 1.2], [1.2, -1.0]]});
+    let on = json!({"closed": false, "knots": [[40.0, 100.0], [80.0, 100.0]]});
+    let far = json!({"closed": false, "knots": [[400.0, 100.0], [440.0, 100.0]]});
+    for others in [json!([on]), json!([far])] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 300, "height": 200, "background": "white"})).unwrap();
+        let subpaths = json!([corner, others[0]]);
+        s.execute("path.set", json!({"name": "Path 1", "path": {"subpaths": subpaths}})).unwrap();
+        s.execute(
+            "path.stroke",
+            json!({"name": "Path 1", "tool": "quickSelection", "size": 1, "mode": "add", "sampleAllLayers": true, "simulatePressure": true}),
+        )
+        .unwrap();
+        assert!(selected_at(&s, 0, 0) > 0.0, "{subpaths}: the corner subpath is selected");
+    }
+}
+
+#[test]
 fn another_layer_than_the_active_one_is_refused() {
     let mut s = two_color_doc();
     let below = s.active().unwrap().active_layer.unwrap();
