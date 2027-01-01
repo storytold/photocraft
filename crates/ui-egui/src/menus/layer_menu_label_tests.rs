@@ -59,8 +59,11 @@ fn the_slice_label_stays_singular_when_the_command_makes_one_slice() {
     paint_active_layer(&mut app);
     let empty = app.run("layer.new.layer", json!({})).unwrap()["layer"].clone();
     let slice = "layer.newLayerBasedSlice";
-    // The active layer is the one the command slices; an empty one beside it can't take a slice.
-    app.run("layer.select", json!({"layers": [filled, empty]})).unwrap();
+    // The last layer listed becomes the active one, which the command slices; the empty one
+    // beside it can't take a slice, so the command falls back to the active layer alone.
+    app.run("layer.select", json!({"layers": [empty, filled]})).unwrap();
+    let bounds = photocraft_engine::slice_cmds::layer_based_bounds(&app.session, &json!({})).unwrap();
+    assert_eq!(bounds.len(), 1);
     check(&mut app, &[(slice, "New Layer Based Slice")]);
     let rows = menu_rows(&app);
     assert_eq!(row(&rows, slice).unwrap().enabled, is_enabled(&app, slice));
@@ -68,6 +71,8 @@ fn the_slice_label_stays_singular_when_the_command_makes_one_slice() {
     app.run("layer.select", json!({"layers": [empty]})).unwrap();
     paint_active_layer(&mut app);
     app.run("layer.select", json!({"layers": [filled, empty]})).unwrap();
+    let bounds = photocraft_engine::slice_cmds::layer_based_bounds(&app.session, &json!({})).unwrap();
+    assert_eq!(bounds.len(), 2);
     check(&mut app, &[(slice, "New Layer Based Slices")]);
 }
 
