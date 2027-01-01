@@ -435,9 +435,10 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
 }
 
 /// Wraps a PNG image in a standalone SVG of `width` x `height` px with one `<image>` element.
+/// Characters forbidden by XML 1.0 are omitted from the image ID.
 fn svg_from_png(id: &str, width: u32, height: u32, png: &[u8]) -> Vec<u8> {
     let mut escaped = String::with_capacity(id.len());
-    for c in id.chars() {
+    for c in id.chars().filter(|&c| craft_xml::is_xml_char(c)) {
         match c {
             '&' => escaped.push_str("&amp;"),
             '<' => escaped.push_str("&lt;"),

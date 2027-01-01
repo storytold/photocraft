@@ -128,6 +128,18 @@ fn svg_layer_name_with_special_xml_characters_produces_valid_svg() {
     let apos_doc = read(&apos_path);
     assert_eq!((apos_doc.size.width, apos_doc.size.height), (20, 40));
     assert_eq!(apos_doc.layers[0].name, "a'b.svg");
+
+    #[cfg(unix)]
+    {
+        // Unix filenames can contain U+0001, which XML 1.0 cannot represent.
+        let name = "a\u{1}b.svg";
+        let path = dir.path().join(name);
+        let (files, errors) = generate_assets(&document(&[name]), &dir.path().to_string_lossy());
+        assert_eq!(errors, Vec::<Value>::new());
+        assert_eq!(files, [path.to_string_lossy()]);
+        let opened = read(&path);
+        assert_eq!(opened.layers[0].name, "ab.svg");
+    }
 }
 
 #[test]
