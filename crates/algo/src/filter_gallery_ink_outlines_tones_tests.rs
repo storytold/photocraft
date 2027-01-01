@@ -502,8 +502,29 @@ fn whole_layer_source_check_has_no_area_cap_but_the_memory_budget() {
     let fp = FilterParams::FilterGallery { effects: vec![GalleryEffect::new(GalleryFilter::InkOutlines)] };
     // An ordinary layer is never refused by the check, whatever its area.
     let layer = Rect::new(0, 0, 2048, 2048);
-    assert!(crate::gallery_global_source_fits(&fp, layer, layer, Some(layer), false, 4));
+    assert!(crate::gallery_global_source_fits(&fp, layer, layer, Some(layer), 4));
     // A window no memory budget could hold (or one that overflows) is refused before it is read.
     let giant = Rect::new(0, 0, 400_000, 400_000);
-    assert!(!crate::gallery_global_source_fits(&fp, giant, giant, Some(giant), false, 4));
+    assert!(!crate::gallery_global_source_fits(&fp, giant, giant, Some(giant), 4));
+}
+
+#[test]
+fn selected_render_measures_tone_points_over_the_whole_layer() {
+    // Gray bands 0.2 / 0.5 / 0.8, Dark Intensity 20 and Light Intensity 0: the middle band is
+    // stretched darker by the whole layer's points. A selection inside that band must not make
+    // the points come from the selection alone (a single tone, which would leave it unstretched).
+    let layer = Rect::new(0, 0, 64, 64);
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    s.fill_rect(Rect::new(0, 0, 64, 32), &[0.2, 0.2, 0.2, 1.0]);
+    s.fill_rect(Rect::new(0, 32, 64, 48), &[0.5, 0.5, 0.5, 1.0]);
+    s.fill_rect(Rect::new(0, 48, 64, 64), &[0.8, 0.8, 0.8, 1.0]);
+    let fp = FilterParams::FilterGallery { effects: vec![ink_outlines(4.0, 20.0, 0.0)] };
+    let inner = Rect::new(16, 38, 48, 42);
+    let whole = apply_tiled(&s, &fp, layer, layer, None, 32, Some(layer));
+    let mut selection = Surface::with_default(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), &[0.0]);
+    selection.fill_rect(inner.inflate(2), &[1.0]);
+    let selected = apply_tiled(&s, &fp, inner.inflate(2), inner.inflate(2), Some(&selection), 32, Some(layer));
+    let (a, b) = (mean_rgb(&whole, inner), mean_rgb(&selected, inner));
+    assert!(patch_diff(a, [0.5, 0.5, 0.5]) > 0.05, "the whole layer should stretch the middle band: {a:?}");
+    assert!(patch_diff(a, b) < 1e-3, "selected pixels differ from the same pixels of the whole-layer render: {a:?} vs {b:?}");
 }

@@ -1630,12 +1630,12 @@ fn global_source_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels
     }
 }
 
-/// Whole-layer domain a global Filter Gallery stack prepares over. Without a selection or Cutout,
-/// Ink Outlines includes the full layer `extent` so partial previews measure the same off-canvas
-/// tone distribution as a full render.
-fn gallery_global_domain(effects: &[GalleryEffect], area: Rect, bounds: Rect, extent: Option<Rect>, has_selection: bool) -> Rect {
+/// Whole-layer domain a global Filter Gallery stack prepares over. Without Cutout, Ink Outlines
+/// includes the full layer `extent`, selection or not, so a partial preview, a selected render and
+/// a full render all measure the same tone distribution; a selection only limits the output.
+fn gallery_global_domain(effects: &[GalleryEffect], area: Rect, bounds: Rect, extent: Option<Rect>) -> Rect {
     let base = bounds.union(&area);
-    if !has_selection && !artistic_fx::uses_bounds_output(effects) { extent.map_or(base, |e| base.union(&e)) } else { base }
+    if !artistic_fx::uses_bounds_output(effects) { extent.map_or(base, |e| base.union(&e)) } else { base }
 }
 
 /// Rejects hostile or overflowing padded global source windows for Filter Gallery stacks before
@@ -1644,13 +1644,13 @@ fn gallery_global_domain(effects: &[GalleryEffect], area: Rect, bounds: Rect, ex
 /// configured memory budget), which the engine's admission (`working_bytes_in` with
 /// `try_reserve_operation`) could not admit either. How much of that budget is free right now is
 /// left to that admission.
-fn gallery_global_source_fits(params: &FilterParams, area: Rect, bounds: Rect, extent: Option<Rect>, has_selection: bool, channels: usize) -> bool {
+fn gallery_global_source_fits(params: &FilterParams, area: Rect, bounds: Rect, extent: Option<Rect>, channels: usize) -> bool {
     let FilterParams::FilterGallery { effects } = params else { return true };
     let pad = artistic_fx::prepared_halo(effects);
     if pad <= 0 {
         return true;
     }
-    let domain = gallery_global_domain(effects, area, bounds, extent, has_selection);
+    let domain = gallery_global_domain(effects, area, bounds, extent);
     let Some(pad) = usize::try_from(pad).ok() else { return false };
     let Some(per_pixel) = channels.checked_add(gallery_working_samples(params)) else { return false };
     let Some(pad2) = pad.checked_mul(2) else { return false };
@@ -1664,11 +1664,11 @@ fn gallery_global_source_fits(params: &FilterParams, area: Rect, bounds: Rect, e
 
 /// The pixels a global filter reads for `area`: the bounds and the area, or for Displace the
 /// pixels its map can reach, or for Ink Outlines the whole-layer domain padded with extent clamping.
-pub(crate) fn global_source(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect, extent: Option<Rect>, has_selection: bool) -> Image {
+pub(crate) fn global_source(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect, extent: Option<Rect>) -> Image {
     match *params {
         FilterParams::Displace { horizontal, vertical, undefined, .. } => distort2::displace_source(surface, area, bounds, (horizontal, vertical), undefined),
         FilterParams::FilterGallery { ref effects } => {
-            let whole = gallery_global_domain(effects, area, bounds, extent, has_selection);
+            let whole = gallery_global_domain(effects, area, bounds, extent);
             let pad = artistic_fx::prepared_halo(effects);
             if pad > 0 {
                 let padded = whole.inflate(pad);
@@ -1845,14 +1845,14 @@ fn apply_tiled_with_impl(
             return None;
         }
     }
-    if halo == Halo::Bounds && !gallery_global_source_fits(params, area, bounds, extent, selection.is_some(), fmt.channels()) {
+    if halo == Halo::Bounds && !gallery_global_source_fits(params, area, bounds, extent, fmt.channels()) {
         return None;
     }
-    let shared = (halo == Halo::Bounds).then(|| global_source(surface, params, area, bounds, extent, selection.is_some()));
+    let shared = (halo == Halo::Bounds).then(|| global_source(surface, params, area, bounds, extent));
     // A Filter Gallery stack with Cutout or Ink Outlines prepares the whole image once; tiles only fill it in.
     let gallery = match (params, &shared) {
         (FilterParams::FilterGallery { effects }, Some(src)) => {
-            let domain = gallery_global_domain(effects, area, bounds, extent, selection.is_some());
+            let domain = gallery_global_domain(effects, area, bounds, extent);
             let measure_rect = extent.map_or(domain, |e| domain.intersect(&e));
             artistic_fx::Prepared::new(effects, src, domain, measure_rect, &ctx)
         }
@@ -1953,7 +1953,7 @@ fn apply_tiled_with_impl(
             }
             // `shared` is always read for global filters; read the same image if it weren't.
             (None, Halo::Bounds) => {
-                owned = global_source(surface, params, area, bounds, extent, selection.is_some());
+                owned = global_source(surface, params, area, bounds, extent);
                 &owned
             }
         };
