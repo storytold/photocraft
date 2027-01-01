@@ -706,6 +706,11 @@ pub fn composite_8bit(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opa
     composite_with(blend_rgb_8bit, mode, backdrop, source, opacity)
 }
 
+/// [`composite`] blending with [`blend_rgb_hdr`], for 32-bit float pixels: Linear Dodge and Divide aren't clipped at 1.
+pub fn composite_hdr(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
+    composite_with(blend_rgb_hdr, mode, backdrop, source, opacity)
+}
+
 type BlendRgb = fn(BlendMode, [f32; 3], [f32; 3]) -> [f32; 3];
 
 #[inline]
@@ -741,6 +746,11 @@ pub fn composite_atop(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opa
 /// [`composite_atop`] blending with [`blend_rgb_8bit`], for 8-bit pixels.
 pub fn composite_atop_8bit(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
     composite_atop_with(blend_rgb_8bit, mode, backdrop, source, opacity)
+}
+
+/// [`composite_atop`] blending with [`blend_rgb_hdr`], for 32-bit float pixels.
+pub fn composite_atop_hdr(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
+    composite_atop_with(blend_rgb_hdr, mode, backdrop, source, opacity)
 }
 
 #[inline]

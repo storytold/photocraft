@@ -1,6 +1,7 @@
 //! Filling and blending pixels into a surface: Edit › Fill's compositing, which Edit › Clear,
 //! Edit › Stroke, pastes into masks and channels, a floating selection and the painting tools share.
 
+use photocraft_color::blend::{composite, composite_atop, composite_atop_hdr, composite_hdr};
 use photocraft_color::{BlendMode, ColorMode, SampleType};
 use photocraft_compose::psblend;
 use photocraft_doc::Document;
@@ -813,6 +814,7 @@ fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rec
         // A 32-bit target fades the finished blend in these modes too, as measured (#27894).
         inside_blend: psblend::fill_is_special(blend) && fmt.sample != SampleType::F32,
         below_zero: float_quick_mask && blend == BlendMode::Subtract && fmt.sample == SampleType::F32,
+        hdr: fmt.sample == SampleType::F32,
         keep: keep_alpha || !fmt.alpha,
         restore,
     };
@@ -911,6 +913,9 @@ struct RgbMix {
     inside_blend: bool,
     /// Subtract keeps results below zero (#28221).
     below_zero: bool,
+    /// 32-bit float pixels keep values above 1: Linear Dodge and Divide don't clip there, as in the layer
+    /// compositor (#11126).
+    hdr: bool,
     /// The pixel's alpha stays.
     keep: bool,
     restore: bool,
@@ -934,9 +939,11 @@ impl RgbMix {
         } else if self.keep {
             // Alpha kept: source atop, so a half-transparent pixel takes the new colour by the
             // source alpha alone (#5783).
-            photocraft_color::blend::composite_atop(self.blend, d, c, k)
+            let atop = if self.hdr { composite_atop_hdr } else { composite_atop };
+            atop(self.blend, d, c, k)
         } else {
-            photocraft_color::blend::composite(self.blend, d, c, k)
+            let over = if self.hdr { composite_hdr } else { composite };
+            over(self.blend, d, c, k)
         };
         if self.keep {
             o[3] = d[3];
