@@ -7,8 +7,11 @@
 //!
 //! Only what the ticket measured is here. No field rule was measured — no unit menu, no minimum,
 //! no maximum — so the number goes to `type.create` as typed and the engine refuses a box it
-//! cannot make. A drag upwards or to the left of its start keeps today's rule (the box is the
-//! rectangle between the two points), and Cancel beyond closing the dialog is not specified.
+//! cannot make. The one measured exception (#29454): with the Horizontal Type tool, a 0 in Width
+//! or Height (the other side not negative) makes point text at the drag's release point instead of
+//! a box; every other size, including a negative one, still goes to `type.create` as a box. A
+//! drag upwards or to the left of its start keeps today's rule (the box is the rectangle between
+//! the two points), and Cancel beyond closing the dialog is not specified.
 //!
 //! The Vertical Type Mask tool's rule (#12090) reuses this dialog: a drag with no selection is
 //! drawn from the centre, as with the marquee, so it opens through [`open_centred`] prefilled
@@ -16,7 +19,8 @@
 //!
 //! The dialog is a hosted parameter dialog with a key of its own, so `ui.inspect`, `ui.dialog.set`
 //! and `ui.dialog.confirm` drive it like the other parameter dialogs. The drag's anchor — the
-//! top-left, or the centre for [`open_centred`] —, the document it was made in and the tool, type
+//! top-left, or the centre for [`open_centred`] —, the drag's release point (where point text is
+//! placed), the document it was made in and the tool, type
 //! options and placeholder preference the new layer is built from are not fields: they are the
 //! family's captured value, read by [`run`]. The last of those is taken when the dialog opens rather
 //! than at OK, because the reference application's dialog is modal — the layer keeps what was active
@@ -42,7 +46,8 @@ pub fn owns(key: &str) -> bool {
 
 /// The two rows, Width and Height in document pixels, opening at the size that was dragged. One
 /// decimal shows a dragged half pixel (99.5) as such; no range is measured, so the field keeps the
-/// number typed and `type.create` refuses a box it cannot make.
+/// number typed. With the Horizontal Type tool a 0 makes point text at the drag's release point
+/// (#29454); any other size goes to `type.create` as a box, which refuses one it cannot make.
 fn build(w: f64, h: f64) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |_fields: &mut DialogFields| {
         let rows = vec![Param::number(WIDTH, tl!("Width"), w, 1.0, 1), Param::number(HEIGHT, tl!("Height"), h, 1.0, 1)];
@@ -119,7 +124,7 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     // makes point text, placed where the mouse was released instead of a box. The vertical type and
     // mask tools' behavior with 0 was not measured and keeps today's rule (`type.create` refuses a
     // box of size 0). A negative size was not measured either and keeps today's refusal.
-    let point = (w == 0.0 || h == 0.0) && settings.tool == crate::state::Tool::Type;
+    let point = settings.tool == crate::state::Tool::Type && ((w == 0.0 && h >= 0.0) || (h == 0.0 && w >= 0.0));
     let p = if point {
         let release = captured.get("release").and_then(Value::as_array);
         let (Some(rx), Some(ry)) =

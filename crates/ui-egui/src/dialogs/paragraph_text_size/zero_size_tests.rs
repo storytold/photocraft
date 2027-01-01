@@ -142,6 +142,25 @@ fn type_create_itself_still_refuses_a_zero_sized_box() {
 }
 
 #[test]
+fn a_negative_size_paired_with_zero_keeps_todays_refusal() {
+    for (w, h) in [(-5.0, 0.0), (0.0, -5.0)] {
+        let what = format!("{w} / {h}");
+        let mut app = app();
+        let before = layers(&app);
+        let steps = history_len(&app);
+        drag_alt(&mut app, [400.0, 300.0], [450.0, 350.0]);
+        let (d, _) = only_dialog(&app);
+        set(&mut app, d, [("width", json!(w)), ("height", json!(h))]);
+        let ctx = app.ctx().clone();
+        crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
+        assert_eq!(layers(&app), before, "{what}: no layer is made");
+        assert_eq!(history_len(&app), steps, "{what}: no History state");
+        assert!(app.ui.text_edit.is_none(), "{what}: no edit session");
+        assert!(app.ui.status_error, "{what}: the refusal is reported: {}", app.ui.status);
+    }
+}
+
+#[test]
 fn the_vertical_type_mask_dialog_keeps_todays_refusal_for_zero() {
     // Not measured for the Vertical Type Mask tool: 0 keeps today's rule (type.create refuses a
     // zero-sized box), so no layer and no edit session are made.
