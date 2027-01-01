@@ -52,8 +52,10 @@ const SMART_GAUSSIAN_POS_GAIN: f32 = 0.94;
 const SMART_GAUSSIAN_NEG_GAIN: f32 = 0.83;
 
 /// Whether the current Gaussian calibration applies for these Smart Sharpen parameters.
-/// Only Radius 3 px with Reduce Noise 0% was measured (#32020); other radii and
-/// Reduce Noise above 0% keep the previous unsharp-style Gaussian behavior.
+/// Only Radius 3 px with Reduce Noise 0% was measured (#32020); this exact single-point
+/// check intentionally preserves previous output for all unmeasured settings (causing a
+/// step change at nearby radii or Reduce Noise > 0%) until additional reference settings
+/// are measured.
 pub(crate) fn use_calibrated_gaussian(radius: f32, reduce_noise: f32, legacy: bool) -> bool {
     !legacy && radius == 3.0 && reduce_noise == 0.0
 }
