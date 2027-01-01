@@ -84,6 +84,29 @@ fn wide_eight_bit_steps_of_a_gentle_ramp_keep_their_tone_instead_of_striping() {
 }
 
 #[test]
+fn eight_bit_steps_in_a_deeper_document_keep_their_tone_too() {
+    for sample in [SampleType::U16, SampleType::F32] {
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, sample, false));
+        for x in 0..128 {
+            s.fill_rect(Rect::new(x, 0, x + 1, 64), &[(64 + x / 32) as f32 / 255.0]);
+        }
+        let src = s.read_region(B);
+        for detail in [0.0, 4.0, 10.0] {
+            for smooth in [0.0, 7.0, 10.0] {
+                let out = chrome(&s, detail, smooth, 128);
+                assert!(out.iter().zip(&src).all(|(a, b)| (a - b).abs() <= 1.0 / 255.0), "{sample:?} {detail} {smooth}: {out:?}");
+                // One decision for the layer: the tiles do not differ from the whole.
+                assert!(out == chrome(&s, detail, smooth, 19), "{sample:?} {detail} {smooth}");
+            }
+        }
+        // A value between two levels is not 8-bit data: the steps reflect beside each level change.
+        s.fill_rect(Rect::new(0, 0, 1, 1), &[64.5 / 255.0]);
+        let out = chrome(&s, 4.0, 7.0, 128);
+        assert!(out[62..66].iter().zip(&src[62..66]).all(|(a, b)| (a - b).abs() > 0.2), "{sample:?}: {out:?}");
+    }
+}
+
+#[test]
 fn a_step_has_a_broad_highlight_and_shadow_and_more_ripples_at_high_detail() {
     let mut s = gray();
     s.fill_rect(Rect::new(64, 0, 128, 64), &[1.0]);

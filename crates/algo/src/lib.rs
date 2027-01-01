@@ -1612,6 +1612,32 @@ fn gallery_working_samples(params: &FilterParams) -> usize {
     }
 }
 
+/// The depth of the steps in the pixels a Filter Gallery stack reads, which Chrome uses to tell a
+/// ramp from a flat patch: the layer's own, or 8 bits when a deeper layer (converted up from 8 bits)
+/// only holds 8-bit levels. Decided once for the whole layer, so tiles agree. `regions` is the area,
+/// the document bounds and the extent.
+fn gallery_step_depth(
+    surface: &Surface,
+    params: &FilterParams,
+    halo: Halo,
+    regions: (Rect, Rect, Option<Rect>),
+    ctl: &photocraft_raster::Interrupt,
+) -> photocraft_color::SampleType {
+    let sample = surface.format().sample;
+    let FilterParams::FilterGallery { effects } = params else { return sample };
+    if sample == photocraft_color::SampleType::U8 || !artistic_fx::has_chrome(effects) {
+        return sample;
+    }
+    let (area, bounds, extent) = regions;
+    // What the tiles read: the area and its reach (beyond `extent` they repeat its edge), or the whole source.
+    let region = match halo {
+        Halo::Radius(reach) => area.inflate(reach),
+        Halo::Bounds => bounds.union(&area),
+    };
+    let region = extent.map_or(region, |e| region.intersect(&e));
+    if artistic_fx::on_eight_bit_grid(surface, region, ctl) { photocraft_color::SampleType::U8 } else { sample }
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Dispatch checked whole-domain filters or bounded native tiles, publishing a result only after successful processing
 /// and cancellation checks.
@@ -1712,9 +1738,12 @@ fn apply_tiled_with_impl(
         }
     }
     let shared = (halo == Halo::Bounds).then(|| global_source(surface, params, area, bounds));
+    // A Chrome reads the depth for the steps of its pixels. Picture data converted up from 8 bits
+    // keeps 8-bit steps, so that is decided once here for the whole layer, not per tile.
+    let gallery_sample = gallery_step_depth(surface, params, halo, (area, bounds, extent), ctl);
     // A Filter Gallery stack with a Cutout traces the whole image once; tiles only fill it in.
     let gallery = match (params, &shared) {
-        (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx, fmt.sample),
+        (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx, gallery_sample),
         _ => None,
     };
     if ctl.cancelled() {
@@ -1840,7 +1869,7 @@ fn apply_tiled_with_impl(
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
-                FilterParams::FilterGallery { ref effects } => Some(artistic_fx::run(effects, src, *t, &ctx, fmt.sample)),
+                FilterParams::FilterGallery { ref effects } => Some(artistic_fx::run(effects, src, *t, &ctx, gallery_sample)),
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
                 _ => Some(kernel(params, src, *t, &ctx)),

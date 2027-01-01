@@ -450,7 +450,9 @@ const CHROME_GATE_RADIUS: usize = 3;
 /// ramp in an 8- or 16-bit document is a staircase of one-level steps: a step on its own stays
 /// below a quarter of a level, so its flat parts and its edges keep the same tone instead of
 /// making stripes. From one level per pixel a ramp reflects in full. 32-bit pixels are taken to
-/// have no such steps: only the rounding noise of a flat patch keeps its tone.
+/// have no such steps: only the rounding noise of a flat patch keeps its tone. `sample` is the
+/// depth of the steps in the pixels: the filter passes U8 for a 16- or 32-bit layer whose
+/// samples all lie on the 8-bit grid ([`on_eight_bit_grid`]).
 fn chrome_gate(sample: SampleType) -> (f32, f32) {
     let level = match sample {
         SampleType::U8 => 1.0 / 255.0,
@@ -458,6 +460,48 @@ fn chrome_gate(sample: SampleType) -> (f32, f32) {
         SampleType::F32 => return (0.0, 1e-6),
     };
     (level / 4.0, level)
+}
+
+/// Whether a stack has a Chrome, whose slope gate depends on the steps in the pixels.
+pub(crate) fn has_chrome(effects: &[GalleryEffect]) -> bool {
+    effects.iter().any(|e| e.filter == F::Chrome)
+}
+
+/// Whether every colour sample of `surface` in `region` lies on the 8-bit grid (whole multiples
+/// of 1/255): a picture converted from 8 bits keeps steps of one 8-bit level at a deeper
+/// document depth. The default pixel counts too, for the parts of `region` without tiles. The
+/// alpha channel is not looked at. A cancelled `ctl` ends the scan with `false`.
+pub(crate) fn on_eight_bit_grid(surface: &photocraft_raster::Surface, region: Rect, ctl: &photocraft_raster::Interrupt<'_>) -> bool {
+    // Far enough from a whole level to be a real 16- or 32-bit value, yet above the rounding of
+    // a level stored at those depths.
+    const EPS: f32 = 1e-3;
+    let fmt = surface.format();
+    let colour = fmt.mode.color_channels();
+    let n = surface.channels();
+    let on_grid = |px: &[f32]| px.iter().take(colour).all(|&v| v.is_finite() && (v * 255.0 - (v * 255.0).round()).abs() <= EPS);
+    if !on_grid(&surface.default_pixel()) {
+        return false;
+    }
+    // Only stored tiles can differ from the default pixel.
+    let region = region.intersect(&surface.tile_bounds());
+    let (w, h) = (region.width() as usize, region.height() as usize);
+    // Strips of about a million samples.
+    let rows = (1 << 20) / (w * n).max(1);
+    let rows = rows.max(1) as i32;
+    let mut buf = Vec::new();
+    let mut y = region.y0;
+    while y < region.y1 && h > 0 {
+        if ctl.cancelled() {
+            return false;
+        }
+        let strip = Rect::new(region.x0, y, region.x1, y.saturating_add(rows).min(region.y1));
+        surface.read_region_into(strip, &mut buf);
+        if !buf.chunks_exact(n).all(on_grid) {
+            return false;
+        }
+        y = strip.y1;
+    }
+    true
 }
 
 /// Pixels an effect reads around an output pixel.
@@ -782,7 +826,8 @@ pub(crate) fn reach(effects: &[GalleryEffect]) -> i32 {
 }
 
 /// Runs a stack of effects over `out` (the source covers `out` grown by [`reach`]). `sample` is the
-/// depth of the pixels the source was read from.
+/// depth of the steps in the pixels the source was read from (the layer's depth, or 8 bits when
+/// a deeper layer only holds 8-bit levels).
 pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx, sample: SampleType) -> Vec<f32> {
     let n = src.ch;
     let r = src.rect;
