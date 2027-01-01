@@ -248,8 +248,8 @@ fn shallow_ramps_keep_their_sign_against_flat_areas_in_16_and_32_bit() {
         for x in 10..20 {
             let f = falling.pixel(x, 3)[0];
             let r = rising.pixel(x, 3)[0];
-            assert!(f <= flat_fall, "{depth:?} falling ramp at x={x}: {f} above flat {flat_fall}");
-            assert!(r >= flat_rise, "{depth:?} rising ramp at x={x}: {r} below flat {flat_rise}");
+            assert!(f < flat_fall, "{depth:?} falling ramp at x={x}: {f} not below flat {flat_fall}");
+            assert!(r > flat_rise, "{depth:?} rising ramp at x={x}: {r} not above flat {flat_rise}");
             assert!((f - flat_fall).abs() < 1e-3 && (r - flat_rise).abs() < 1e-3, "{depth:?} x={x}: no jump between flat and ramp ({f}, {r})");
         }
     }
