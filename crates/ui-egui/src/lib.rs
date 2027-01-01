@@ -1903,6 +1903,8 @@ mod polygon_lasso_alt_freehand_cursor_tests;
 mod polygon_lasso_close_cursor_tests;
 
 #[cfg(test)]
+mod pinch_empty_amount_alert_tests;
+#[cfg(test)]
 mod pinch_mnemonic_tests;
 #[cfg(test)]
 mod polygon_lasso_ctrl_click_close_tests;

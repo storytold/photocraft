@@ -540,6 +540,7 @@ pub(crate) mod params {
     /// by the pass that took the input, so a second pass of the frame answers nothing twice.
     pub(crate) fn answer_requests(app: &mut PhotocraftApp, ctx: &egui::Context) {
         settle_picks(app, ctx);
+        let mut has_pinch = false;
         for id in hosted(app) {
             let key = key_of(app, id);
             let Some(dialog) = dialog_mut(app, id) else { continue };
@@ -608,6 +609,12 @@ pub(crate) mod params {
                     });
                 }
             }
+            if key.as_deref().is_some_and(filter_dialog::is_pinch) {
+                has_pinch = true;
+                if let Some(alert) = filter_dialog::take_pinch_alert(ctx) {
+                    range = Some(alert);
+                }
+            }
             if let Some(alert) = range {
                 let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
                 let _ = alerts::show(app, alert);
@@ -648,6 +655,9 @@ pub(crate) mod params {
             if key.as_deref() == Some(image_processor_ui::COMMAND) {
                 image_processor_ui::take_settings_action(app, ctx, id);
             }
+        }
+        if !has_pinch {
+            filter_dialog::clear_pinch_alert(ctx);
         }
     }
 
