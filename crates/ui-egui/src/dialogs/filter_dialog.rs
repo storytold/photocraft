@@ -661,10 +661,15 @@ pub(crate) const FLAME: &str = "filter.render.flame";
 /// seed it keeps. [`add_hidden_values`] reads it and never adds it to an answer.
 const FLAME_OPENED_ARRANGEMENT: &str = "openedArrangement";
 
-/// The Arrangement the row shows for a recorded Flame step that names one: its whole value from 1 to 100, else the
-/// row's default of 1, which is what the row keeps when it refuses the value.
+/// The Arrangement a recorded Flame step names that the row can show: its value rounded, from 1 to 100.
+fn flame_named_arrangement(recorded: &Value) -> Option<f64> {
+    recorded.get("arrangement").and_then(Value::as_f64).map(f64::round).filter(|n| (1.0..=100.0).contains(n))
+}
+
+/// The Arrangement a recorded Flame step's editor opens on: the one the step names ([`flame_named_arrangement`]), else
+/// the row's default of 1, which [`open_flame_seed_as_arrangement`] sets for a step that keeps a seed.
 fn flame_opened_arrangement(recorded: &Value) -> f64 {
-    recorded.get("arrangement").and_then(Value::as_f64).map(f64::round).filter(|n| (1.0..=100.0).contains(n)).unwrap_or(1.0)
+    flame_named_arrangement(recorded).unwrap_or(1.0)
 }
 
 /// The Arrangement row's value for a recorded Flame step's `seed`: the seed plus one, for a whole seed from 0 to 99.
@@ -682,16 +687,23 @@ pub(crate) fn flame_recorded_arrangement(recorded: &Value) -> Option<u32> {
 }
 
 /// Turn a recorded Flame step's seed into the Arrangement the dialog shows, so opening the step and confirming it
-/// unchanged keeps the picture it drew (#30279).
+/// unchanged keeps the picture it drew (#30279). A step that keeps its seed because the row can't show it, and names no
+/// Arrangement the row accepts, opens on Arrangement 1 rather than on the one the dialog remembers, so the opened
+/// Arrangement is the one [`hidden_values`] records and an unchanged confirmation keeps the seed.
 pub(crate) fn open_flame_seed_as_arrangement(command: &str, values: &mut Value) {
     if command != FLAME {
         return;
     }
-    if let Some(arrangement) = flame_recorded_arrangement(values)
+    if let Some(arrangement) = flame_recorded_arrangement(values) {
+        if let Some(object) = values.as_object_mut() {
+            object.remove("seed");
+            object.insert("arrangement".into(), json!(arrangement));
+        }
+    } else if values.get("seed").is_some_and(|seed| !seed.is_null())
+        && flame_named_arrangement(values).is_none()
         && let Some(object) = values.as_object_mut()
     {
-        object.remove("seed");
-        object.insert("arrangement".into(), json!(arrangement));
+        object.insert("arrangement".into(), json!(1));
     }
 }
 
