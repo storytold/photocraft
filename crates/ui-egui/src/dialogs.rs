@@ -656,7 +656,8 @@ pub(crate) mod params {
     }
 
     /// Number Of Tiles and Maximum Offset share the same plain limits. Seed keeps its own alert
-    /// even when the other fields are already at a limit (#32172).
+    /// even when the other fields are already at a limit (#32172). Both plain fallbacks reuse
+    /// an open alert with the same message.
     fn tiles_range_alert(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, alert: craft::ui::dialog::Alert<'static>) {
         use craft::behavior::IconId;
         use craft::ui::dialog::{Alert, HostedAlert, PromptChoice, StandardPrompt};
@@ -678,7 +679,7 @@ pub(crate) mod params {
                 return;
             }
         }
-        app.framework.dialogs.open(raised);
+        let _ = alerts::show_hosted_under(app, raised, None);
     }
 
     /// Starts the picker a path row asked for, in the folder the row's current path names.
