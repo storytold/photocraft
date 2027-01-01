@@ -82,6 +82,31 @@ fn opposite_sides_of_the_edge_keep_their_own_pigment_and_alpha() {
 }
 
 #[test]
+fn colour_stored_under_transparency_does_not_change_the_visible_pixels() {
+    let layer = |hidden_colour: [f32; 3]| {
+        let mut s = Surface::new(PixelFormat::RGBA32F);
+        s.fill_rect(B, &[hidden_colour[0], hidden_colour[1], hidden_colour[2], 0.0]);
+        s.fill_rect(Rect::new(88, 0, 184, 64), &[0.8, 0.2, 0.2, 1.0]);
+        s
+    };
+    for width in [4.0, 24.0] {
+        let mut e = GalleryEffect::new(GalleryFilter::ColoredPencil);
+        e.set("pencilWidth", width);
+        let black = draw(&layer([0.0; 3]), &e, 192);
+        let red = draw(&layer([0.8, 0.2, 0.2]), &e, 192);
+        let (black, red) = (black.as_chunks::<4>().0, red.as_chunks::<4>().0);
+        let mut visible = 0;
+        for (a, b) in black.iter().zip(red) {
+            if a[3] > 0.0 {
+                visible += 1;
+                assert!(a == b, "width {width}: {a:?} against {b:?}");
+            }
+        }
+        assert!(visible > 0);
+    }
+}
+
+#[test]
 fn a_wide_pencil_keeps_more_tone_and_crosses_tiles_in_grayscale() {
     let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
     s.fill_rect(Rect::new(88, 0, 184, 64), &[1.0]);

@@ -872,7 +872,7 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
 /// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
 /// handles its own filters and reports whether the effect was one of them.
 fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
-    let handled = apply_artistic(e, win)
+    let handled = apply_artistic(e, win, hidden)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
         || apply_sketch(e, win, ctx)
@@ -881,7 +881,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
 }
 
 /// Artistic filters: the painterly looks of the gallery.
-fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
+fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -900,14 +900,25 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             }
             // Compare each colour with the area under the pencil so even equal-luma colours can differ.
             // Bound the samples and replace non-finite ones before they reach the blur's running sums.
+            // Fully transparent pixels stay out of the average: their stored colour is invisible, so the
+            // blur weighs each colour by whether its pixel is visible and divides that weight out again.
             let bound = |v: f32| v.clamp(-1e3, 1e3);
-            let mut average: Vec<Px> = win.c.iter().map(|p| map(*p, |v| if v.is_finite() { bound(v) } else { 0.0 })).collect();
-            box_blur_n(average.as_flattened_mut(), w, h, 3, pencil_radius(e));
+            let is_hidden = |i: usize| hidden.get(i) == Some(&true);
+            let sample = |v: f32| if v.is_finite() { bound(v) } else { 0.0 };
+            let mut average: Vec<[f32; 4]> =
+                win.c.iter().enumerate().map(|(i, p)| if is_hidden(i) { [0.0; 4] } else { [sample(p[0]), sample(p[1]), sample(p[2]), 1.0] }).collect();
+            box_blur_n(average.as_flattened_mut(), w, h, 4, pencil_radius(e));
             let ink = pressure * (width / 4.0).min(1.0).powi(3);
             let length = 5.0 + width.sqrt() * 6.0;
             let weight = 0.5 + width.sqrt() * 0.5;
-            for (i, near) in average.into_iter().enumerate() {
+            for (i, seen) in average.into_iter().enumerate() {
+                if is_hidden(i) {
+                    win.c[i] = paper;
+                    continue;
+                }
                 let colour = win.c[i];
+                // A visible pixel always sees itself, so the weight is above zero.
+                let near = if seen[3] > 0.0 { [seen[0] / seen[3], seen[1] / seen[3], seen[2] / seen[3]] } else { [0.0; 3] };
                 // Compare in the same range so capping the average leaves flat HDR areas flat.
                 let delta = (0..3).map(|k| (bound(colour[k]) - near[k]).abs()).fold(0.0, f32::max);
                 let edge = smoothstep(0.008, 0.12, delta);
