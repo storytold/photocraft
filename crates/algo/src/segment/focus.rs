@@ -190,10 +190,25 @@ pub fn focus_area(sampler: &dyn Sampler, canvas: Rect, range: f32, noise: f32, s
             *o = if m { 255 } else { 0 };
         }
     } else {
+        // Interpolate the binary working mask bilinearly (as 0.0/1.0) at each full-resolution pixel
+        // centre and re-threshold at 0.5, so the outline follows the edge below working-pixel scale
+        // while the output stays strictly binary.
+        let inv = 1.0 / step as f32;
         let fill = |yy: usize, row: &mut [u8]| {
-            let ly = (yy / step).min(h - 1);
+            let fy = ((yy as f32 + 0.5) * inv - 0.5).clamp(0.0, (h - 1) as f32);
+            let y0 = fy.floor() as usize;
+            let y1 = (y0 + 1).min(h - 1);
+            let ty = fy - y0 as f32;
             for (xx, px) in row.iter_mut().enumerate() {
-                *px = if mask[ly * w + (xx / step).min(w - 1)] { 255 } else { 0 };
+                let fx = ((xx as f32 + 0.5) * inv - 0.5).clamp(0.0, (w - 1) as f32);
+                let x0 = fx.floor() as usize;
+                let x1 = (x0 + 1).min(w - 1);
+                let tx = fx - x0 as f32;
+                let m = |x: usize, y: usize| if mask[y * w + x] { 1.0f32 } else { 0.0 };
+                let top = m(x0, y0) * (1.0 - tx) + m(x1, y0) * tx;
+                let bot = m(x0, y1) * (1.0 - tx) + m(x1, y1) * tx;
+                let v = top * (1.0 - ty) + bot * ty;
+                *px = if v >= 0.5 { 255 } else { 0 };
             }
         };
         #[cfg(not(target_arch = "wasm32"))]

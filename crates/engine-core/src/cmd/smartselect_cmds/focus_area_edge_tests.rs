@@ -97,6 +97,22 @@ fn large_image_above_working_budget_stays_strictly_binary() {
 }
 
 #[test]
+fn large_image_boundary_is_within_one_pixel_for_sides_off_the_working_grid() {
+    // Sides that are not multiples of the working step (2): block replication would put them
+    // up to `step - 1` px off, while full-resolution interpolation keeps them within 1 px.
+    let (w, h) = (1200, 1000);
+    let square = Rect::new(401, 301, 799, 699);
+    let mut s = checkerboard_document(w, h, square);
+    s.execute("select.focusArea", json!({})).unwrap();
+    let (bbox, _, partial) = measure(&s, w, h);
+    let bbox = bbox.expect("sharp square selected");
+    assert_eq!(partial, 0, "default stays strictly binary");
+    for (got, want, side) in [(bbox.x0, square.x0, "left"), (bbox.y0, square.y0, "top"), (bbox.x1, square.x1, "right"), (bbox.y1, square.y1, "bottom")] {
+        assert!((got - want).abs() <= 1, "{side}: got {got}, want {want} ({bbox:?})");
+    }
+}
+
+#[test]
 fn soften_edge_grows_bounds_with_narrow_partial_band() {
     let mut s = checkerboard_document(W, H, SQUARE);
     s.execute("select.focusArea", json!({"softenEdge": true})).unwrap();
