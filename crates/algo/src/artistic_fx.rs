@@ -673,7 +673,8 @@ fn patch_size(e: &GalleryEffect) -> f32 {
 /// What preparing a stack with a global filter holds beyond the source read: the table of square
 /// averages of its largest Patchwork before the last global effect (over the padded window), plus
 /// the prepared pixels when the last global effect keeps a working buffer (Ink Outlines, cropped
-/// to the whole-layer domain) instead of traced shapes (Cutout).
+/// to the whole-layer domain grown by the reach of the effects after it) instead of traced shapes
+/// (Cutout).
 pub(crate) fn preparation_bytes(effects: &[GalleryEffect], padded_w: u64, padded_h: u64, domain_w: u64, domain_h: u64) -> u64 {
     let Some(last) = effects.iter().rposition(|e| is_global_filter(e.filter)) else { return 0 };
     let before = effects.get(..last).unwrap_or_default();
@@ -686,7 +687,9 @@ pub(crate) fn preparation_bytes(effects: &[GalleryEffect], padded_w: u64, padded
     let retained = if effects.get(last).is_some_and(|e| e.filter == F::Cutout) {
         0
     } else {
-        domain_w.saturating_mul(domain_h).saturating_mul(std::mem::size_of::<Px>() as u64)
+        let rest = effects.get(last + 1..).unwrap_or_default();
+        let grow = u64::try_from(reach(rest).max(0)).unwrap_or(0).saturating_mul(2);
+        domain_w.saturating_add(grow).saturating_mul(domain_h.saturating_add(grow)).saturating_mul(std::mem::size_of::<Px>() as u64)
     };
     patchwork.saturating_add(retained)
 }
@@ -829,12 +832,14 @@ pub(crate) fn uses_bounds_output(effects: &[GalleryEffect]) -> bool {
 }
 
 /// Halo added around the whole-layer domain when preparing a global gallery stack.
-/// Ink Outlines keeps its padded boundary window (matching the radius path); any stack whose
-/// prepared prefix includes Cutout stays unpadded so Cutout traces the exact reference bounds.
+/// Ink Outlines keeps its padded boundary window (matching the radius path): the whole stack's
+/// reach, so the effects after the last global one still read the processed halo at the layer
+/// border. Any stack whose prepared prefix includes Cutout stays unpadded so Cutout traces the
+/// exact reference bounds.
 pub(crate) fn prepared_halo(effects: &[GalleryEffect]) -> i32 {
     let Some(last) = effects.iter().rposition(|e| is_global_filter(e.filter)) else { return 0 };
     let prefix = effects.get(..=last).unwrap_or_default();
-    if prefix.iter().any(|e| e.filter == F::Cutout) { 0 } else { reach(prefix) }
+    if prefix.iter().any(|e| e.filter == F::Cutout) { 0 } else { reach(effects) }
 }
 
 /// Output of the whole-image prefix of a [`Prepared`] stack.
@@ -848,7 +853,9 @@ enum PreparedBase {
 /// result and runs the effects after it.
 pub(crate) struct Prepared {
     base: PreparedBase,
-    domain: Rect,
+    /// What `base` covers: the whole-layer domain, plus for prepared pixels the halo the effects
+    /// after the last global one read around it (as far as the padded source reached).
+    kept: Rect,
     rest: Vec<GalleryEffect>,
 }
 
@@ -873,19 +880,21 @@ impl Prepared {
             apply(e, &mut win, &hidden, measure_rect, ctx, alpha, cover.as_deref());
         }
         let last_effect = effects.get(last)?;
+        let rest = effects.get(last + 1..).unwrap_or_default().to_vec();
+        let kept = if last_effect.filter == F::Cutout { domain } else { domain.inflate(reach(&rest)).intersect(&win.r) };
         let base = if last_effect.filter == F::Cutout {
             PreparedBase::Traced(cutout::trace(&win.c, cutout_rect(r), &cutout_settings(last_effect)))
         } else {
             apply(last_effect, &mut win, &hidden, measure_rect, ctx, alpha, cover.as_deref());
-            PreparedBase::Pixels(if win.r == domain { win } else { win.crop(domain) })
+            PreparedBase::Pixels(if win.r == kept { win } else { win.crop(kept) })
         };
-        Some(Prepared { base, domain, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
+        Some(Prepared { base, kept, rest })
     }
 
     /// The stack's result over `out` (`src` is the image it was prepared from, and `orig` holds
     /// the unclamped original samples covering `out` for preserving output alpha).
     pub(crate) fn run(&self, src: &Image, orig: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
-        let r = out.inflate(reach(&self.rest)).intersect(&self.domain);
+        let r = out.inflate(reach(&self.rest)).intersect(&self.kept);
         let (w, h) = (r.width() as usize, r.height() as usize);
         if w == 0 || h == 0 {
             return orig.crop(out);

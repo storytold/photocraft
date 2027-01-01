@@ -475,3 +475,24 @@ fn working_bytes_charges_ink_outlines_preparation_and_trailing_tiles() {
     let tiled_ink_glow = pool.install(|| working_bytes(&stack(&[&ink, &glow]), tiled, tiled, 4));
     assert!(tiled_ink_glow > tiled_ink, "trailing Diffuse Glow tile workers should increase admission over lone Ink Outlines: {tiled_ink_glow} vs {tiled_ink}");
 }
+
+#[test]
+fn trailing_effects_read_the_processed_halo_at_the_layer_border() {
+    // Ink Outlines with both tone intensities at 0, then Glowing Edges: the border pixels of a
+    // whole-layer render match the same pixels rendered in a window away from any layer edge.
+    let layer = Rect::new(0, 0, 8, 8);
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    for y in 0..8 {
+        let v = y as f32 / 7.0;
+        s.fill_rect(Rect::new(0, y, 8, y + 1), &[v, v, v, 1.0]);
+    }
+    let mut glow = GalleryEffect::new(GalleryFilter::GlowingEdges);
+    glow.set("smoothness", 1.0);
+    glow.set("edgeWidth", 1.0);
+    let fp = FilterParams::FilterGallery { effects: vec![ink_outlines(4.0, 0.0, 0.0), glow] };
+    let whole = apply_tiled(&s, &fp, layer, layer, None, 8, Some(layer));
+    let tiled = apply_tiled(&s, &fp, layer, layer, None, 2, Some(layer));
+    assert!(max_diff(&whole.read_region(layer), &tiled.read_region(layer)) < 1e-5, "tiling changed a border pixel");
+    let corner = whole.read_region(Rect::new(0, 0, 1, 1));
+    assert!(corner[0] > 0.05, "Glowing Edges at the layer corner saw a cut-off neighbourhood: {corner:?}");
+}
