@@ -2,13 +2,16 @@
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Selection};
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{
+    Bind, CollectionEvent, CollectionResponse, ColumnEvent, ColumnSort, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _,
+};
+use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::layout_components::Row as LayoutRow;
 use craft::ui::list::ListRow;
 use craft::ui::menu::Menu;
 use craft::ui::runtime::env::Label;
 use craft::ui::table::Table;
-use photocraft_engine::analysis_cmds;
+use photocraft_engine::analysis_cmds::{self, LogRow};
 use serde_json::{Value, json};
 
 use super::{DEFAULT_SCALE, SET_SCALE, export_log};
@@ -23,6 +26,12 @@ const SELECT_ALL: &str = "measurementLogMenu.selectAll";
 const DESELECT_ALL: &str = "measurementLogMenu.deselectAll";
 const EXPORT_SELECTED: &str = "measurementLogMenu.exportSelected";
 const DELETE_SELECTED: &str = "measurementLogMenu.deleteSelected";
+/// The log's own rows of the table's header menu, before the table's Reset Columns and column commands.
+const SORT_ASCENDING: &str = "measurementLogMenu.sortAscending";
+const SORT_DESCENDING: &str = "measurementLogMenu.sortDescending";
+const DELETE_COLUMNS: &str = "measurementLogMenu.deleteColumns";
+const RESTORE_COLUMNS: &str = "measurementLogMenu.restoreColumns";
+const HEADER_COMMANDS: [&str; 4] = [SORT_ASCENDING, SORT_DESCENDING, DELETE_COLUMNS, RESTORE_COLUMNS];
 /// The keys Edit › Menus names the two submenus by.
 const SCALE_SUBMENU: &str = "measurementLogMenu.setMeasurementScale";
 const DATA_POINTS_SUBMENU: &str = "measurementLogMenu.selectDataPoints";
@@ -59,6 +68,8 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
 
 /// What the menu's states read: whether each Analysis command is enabled, the scale mark and whether the log has rows.
 fn menu_bits(app: &PhotocraftApp) -> u32 {
+    let view = view(app.ctx());
+    let shown = shown_columns(app);
     let enabled = |id: &str| crate::menus::is_enabled(app, id);
     let checked = |id: &str| crate::analysis::checked(app, id) == Some(true);
     [
@@ -70,6 +81,9 @@ fn menu_bits(app: &PhotocraftApp) -> u32 {
         checked(SET_SCALE),
         checked(SELECT_DATA_POINTS),
         !app.session.analysis.log.is_empty(),
+        sort_target(&view).is_some_and(|key| shown.contains(&key)),
+        delete_targets(&view).iter().any(|key| shown.contains(key)),
+        !analysis_cmds::removed_columns(app.session.prefs()).is_empty(),
     ]
     .iter()
     .enumerate()
@@ -77,9 +91,12 @@ fn menu_bits(app: &PhotocraftApp) -> u32 {
 }
 
 /// The state of each command of the menu. The log's own actions are enabled while the log has rows, whatever is selected.
+/// The header menu's rows are named here, in the interface language: Sort Ascending and Sort Descending while a column
+/// is picked (the one right-clicked, else the selected one), Delete… while a column is selected, Restore Deleted
+/// Columns while a column is deleted.
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<SourceStates> {
     let bits = menu_bits(app);
-    derived_states(app, name, &bits, || {
+    derived_states(app, name, &(bits, crate::i18n::current().code()), || {
         let bit = |at: u32| bits & (1 << at) != 0;
         let analysis = |id: &str, enabled: u32, checked: Option<u32>| {
             let state = CommandState::new().enabled(bit(enabled));
@@ -94,13 +111,21 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
         let mut states =
             vec![analysis(DEFAULT_SCALE, 0, Some(4)), analysis(SET_SCALE, 1, Some(5)), analysis(SELECT_DATA_POINTS, 2, Some(6)), analysis(RECORD, 3, None)];
         states.extend(OWN.map(|id| (CommandRef::new(id), CommandState::new().enabled(bit(7)))));
+        let header = |id: &str, title: &str, at: u32| (CommandRef::new(id), CommandState::new().enabled(bit(at)).title(title));
+        states.extend([
+            header(SORT_ASCENDING, tl!("Sort Ascending"), 8),
+            header(SORT_DESCENDING, tl!("Sort Descending"), 8),
+            header(DELETE_COLUMNS, tl!("Delete…"), 9),
+            header(RESTORE_COLUMNS, tl!("Restore Deleted Columns"), 10),
+        ]);
         states
     })
 }
 
-/// The selected rows that are still in the log.
+/// The selected rows that are still in the log, in the order the panel shows them.
 fn selected_rows(app: &PhotocraftApp) -> Vec<u64> {
-    app.ui.analysis.log_selected.items.iter().copied().filter(|id| app.session.analysis.log.iter().any(|row| row.id == *id)).collect()
+    let selected = &app.ui.analysis.log_selected.items;
+    shown_order(app).into_iter().filter(|id| selected.contains(id)).collect()
 }
 
 /// Runs a fired command of the menu's own; `false` for any other, the Image › Analysis entries included, which run
@@ -110,7 +135,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
     let id = command.id.as_str();
     let result = match id {
         SELECT_ALL => {
-            let ids: Vec<u64> = app.session.analysis.log.iter().map(|row| row.id).collect();
+            let ids = shown_order(app);
             app.ui.analysis.log_selected = Selection::new(ids.clone(), ids.last().copied(), ids.first().copied());
             Ok(())
         }
@@ -128,11 +153,211 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
                 app.ui.analysis.log_selected = Selection::default();
             }),
         },
+        SORT_ASCENDING | SORT_DESCENDING => {
+            let ctx = app.ctx().clone();
+            let shown = shown_columns(app);
+            edit_view(&ctx, |view| {
+                if let Some(key) = sort_target(view).filter(|key| shown.contains(key)) {
+                    view.sort = Some(ColumnSort::new(ColumnKey::new(key), id == SORT_DESCENDING));
+                }
+            });
+            Ok(())
+        }
+        DELETE_COLUMNS => {
+            let shown = shown_columns(app);
+            let keys: Vec<&'static str> = delete_targets(&view(app.ctx())).into_iter().filter(|key| shown.contains(key)).collect();
+            ask_delete_columns(app, keys);
+            Ok(())
+        }
+        RESTORE_COLUMNS => app.run("measurementLog.restoreColumns", json!({})).and_then(|_| crate::prefs_ui::save_preferences(app)),
         _ => return false,
     };
     if let Err(e) = result
         && e != "cancelled"
     {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+    true
+}
+
+/// What the panel keeps for the session besides the engine's log: the sort, and the columns selected by their
+/// header. It lives with the app's context, so it outlasts closing and reopening the panel, not a restart.
+#[derive(Clone, Debug, Default)]
+struct LogView {
+    /// The column the rows are sorted by, and the direction; `None` keeps the record order.
+    sort: Option<ColumnSort>,
+    /// The selected columns, in display order.
+    columns: Vec<&'static str>,
+    /// Where a Shift-click range of columns starts.
+    anchor: Option<&'static str>,
+    /// The column whose header was right-clicked last, which the header menu's Sort entries sort by.
+    menu_column: Option<&'static str>,
+    /// The column under the press of a drag across the headers.
+    drag_from: Option<&'static str>,
+}
+
+fn view_id() -> egui::Id {
+    egui::Id::unique("photocraft.measurementLog.view")
+}
+
+fn view(ctx: &egui::Context) -> LogView {
+    ctx.data(|d| d.get_temp::<LogView>(view_id())).unwrap_or_default()
+}
+
+fn edit_view<R>(ctx: &egui::Context, f: impl FnOnce(&mut LogView) -> R) -> R {
+    ctx.data_mut(|d| f(d.get_temp_mut_or_default::<LogView>(view_id())))
+}
+
+/// The columns selected by their header, in display order.
+#[cfg(test)]
+pub(super) fn selected_columns(ctx: &egui::Context) -> Vec<&'static str> {
+    view(ctx).columns
+}
+
+/// The static key of `key`, a column of the log.
+fn static_key(key: &ColumnKey) -> Option<&'static str> {
+    let name = key.as_str()?;
+    analysis_cmds::COLUMNS.iter().map(|c| c.0).find(|k| *k == name)
+}
+
+/// The column the header menu's Sort entries sort by: the one right-clicked, else the last selected one.
+fn sort_target(view: &LogView) -> Option<&'static str> {
+    view.menu_column.or_else(|| view.columns.last().copied())
+}
+
+/// The columns Delete… and the trash button delete: the selected ones, else the one right-clicked.
+fn delete_targets(view: &LogView) -> Vec<&'static str> {
+    if view.columns.is_empty() { view.menu_column.into_iter().collect() } else { view.columns.clone() }
+}
+
+/// A cell's value as the sort compares it: numbers by value, text as text, a histogram by whether it has levels. `None`
+/// for an empty cell.
+#[derive(PartialEq)]
+enum SortValue {
+    Number(f64),
+    Text(String),
+}
+
+fn sort_value(key: &str, value: Option<&Value>) -> Option<SortValue> {
+    if key == HISTOGRAM {
+        return value.and_then(Value::as_array).is_some_and(|channels| !channels.is_empty()).then_some(SortValue::Number(1.0));
+    }
+    match value? {
+        Value::Null => None,
+        Value::Number(n) => n.as_f64().map(SortValue::Number),
+        Value::Bool(b) => Some(SortValue::Number(f64::from(u8::from(*b)))),
+        Value::String(s) if s.is_empty() => None,
+        Value::String(s) => Some(SortValue::Text(s.to_lowercase())),
+        other => Some(SortValue::Text(other.to_string())),
+    }
+}
+
+fn compare(a: &SortValue, b: &SortValue) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (SortValue::Number(a), SortValue::Number(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
+        (SortValue::Text(a), SortValue::Text(b)) => a.cmp(b),
+        (SortValue::Number(_), SortValue::Text(_)) => Ordering::Less,
+        (SortValue::Text(_), SortValue::Number(_)) => Ordering::Greater,
+    }
+}
+
+/// `log` in the order the panel shows it: sorted by `sort` on the recorded values (not the cell text), empty cells
+/// last in either direction, ties in record order; the record order without a sort.
+fn sorted<'a>(log: &'a [LogRow], sort: Option<&ColumnSort>) -> Vec<&'a LogRow> {
+    let mut rows: Vec<&LogRow> = log.iter().collect();
+    let Some(sort) = sort else { return rows };
+    let Some(key) = sort.key.as_str() else { return rows };
+    let mut keyed: Vec<(Option<SortValue>, &LogRow)> = rows.drain(..).map(|r| (sort_value(key, r.values.get(key)), r)).collect();
+    keyed.sort_by(|(a, _), (b, _)| match (a, b) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (Some(a), Some(b)) if sort.descending => compare(b, a),
+        (Some(a), Some(b)) => compare(a, b),
+    });
+    keyed.into_iter().map(|(_, r)| r).collect()
+}
+
+/// The columns the log shows: those of its data points and values, less the deleted ones.
+fn shown_columns(app: &PhotocraftApp) -> Vec<&'static str> {
+    let analysis = &app.session.analysis;
+    analysis_cmds::shown_log_columns(&analysis.log, &analysis.data_points, &analysis_cmds::removed_columns(app.session.prefs()))
+}
+
+/// The sort in force: the kept one while its column shows. A deleted column sorts nothing, nor does a log without
+/// rows (it has no columns).
+fn active_sort(app: &PhotocraftApp) -> Option<ColumnSort> {
+    let shown = shown_columns(app);
+    view(app.ctx()).sort.filter(|sort| static_key(&sort.key).is_some_and(|key| shown.contains(&key)))
+}
+
+/// The ids of the log's rows in the order the panel shows them.
+pub(super) fn shown_order(app: &PhotocraftApp) -> Vec<u64> {
+    sorted(&app.session.analysis.log, active_sort(app).as_ref()).into_iter().map(|r| r.id).collect()
+}
+
+/// The tag of the question Delete… and the trash button ask, with the columns they would delete.
+pub(crate) struct DeleteColumns(Vec<&'static str>);
+
+/// The "Don't show again" choice of that question.
+pub(crate) const DELETE_COLUMNS_PREF: &str = "measurementLog.deleteColumns.confirmation";
+
+fn delete_columns_skipped(app: &PhotocraftApp) -> bool {
+    app.session.prefs().dialogs.get(DELETE_COLUMNS_PREF).and_then(|v| v.get("skip")).and_then(Value::as_bool) == Some(true)
+}
+
+/// Deletes `columns` from the log, keeps that in the preferences and leaves no column selected.
+fn delete_columns(app: &mut PhotocraftApp, columns: &[&'static str]) -> Result<(), String> {
+    app.run("measurementLog.removeColumns", json!({"columns": columns}))?;
+    let ctx = app.ctx().clone();
+    edit_view(&ctx, |view| {
+        view.columns.clear();
+        view.anchor = None;
+        view.menu_column = None;
+    });
+    crate::prefs_ui::save_preferences(app)
+}
+
+/// Delete… in the header menu and the trash button with columns selected: asks first, as the reference does, since the
+/// delete cannot be undone from the log. Yes deletes them; No and Escape change nothing. "Don't show again" makes the
+/// next delete go at once. `measurementLog.removeColumns` through automation never asks.
+fn ask_delete_columns(app: &mut PhotocraftApp, columns: Vec<&'static str>) {
+    if columns.is_empty() {
+        return;
+    }
+    if delete_columns_skipped(app) {
+        if let Err(e) = delete_columns(app, &columns) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+        return;
+    }
+    let prompt = StandardPrompt::custom(tl!("Delete the selected columns?"))
+        .title(tl!("PhotoCraft"))
+        .paragraph(tl!("This cannot be undone."))
+        .icon(IconId::new("info"))
+        .button(PromptChoice::Proceed, tl!("Yes"))
+        .button(PromptChoice::Cancel, tl!("No"))
+        .escape(PromptChoice::Cancel)
+        .dont_show_again()
+        .tag(DeleteColumns(columns));
+    let _ = crate::dialogs::alerts::open_prompt(app, prompt);
+}
+
+/// The `PROMPTS` entry of that question: Yes deletes the columns it named and keeps "Don't show again".
+pub(crate) fn delete_columns_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(DeleteColumns(columns)) = answer.take_tag::<DeleteColumns>() else { return false };
+    if answer.choice != PromptChoice::Proceed {
+        return true;
+    }
+    if answer.skip {
+        app.session.edit_prefs(|prefs| {
+            prefs.dialogs.insert(DELETE_COLUMNS_PREF.into(), json!({"skip": true}));
+        });
+    }
+    if let Err(e) = delete_columns(app, &columns) {
         app.ui.status = e;
         app.ui.status_error = true;
     }
@@ -215,14 +440,13 @@ pub(super) fn column_tip(key: &str) -> Option<String> {
 
 /// The panel body: the actions row over the table of recorded measurements.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let sort = active_sort(app);
     let log = &app.session.analysis.log;
     // The column keys are the static ones of `COLUMNS`, which the engine's own column list names.
-    let columns: Vec<(&'static str, &'static str)> = analysis_cmds::log_columns(log, &app.session.analysis.data_points)
+    let columns: Vec<(&'static str, &'static str)> =
+        shown_columns(app).into_iter().filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1))).collect();
+    let rows: Vec<Row> = sorted(log, sort.as_ref())
         .into_iter()
-        .filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1)))
-        .collect();
-    let rows: Vec<Row> = log
-        .iter()
         .map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(key, r.values.get(*key)))).collect() })
         .collect();
     let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
@@ -241,12 +465,20 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             app.ui.analysis.log_selected = Selection::default();
         }
         let selected = app.ui.analysis.log_selected.items.clone();
-        if IconButton::new(IconId::new("trash")).label(Label::from(tl!("Delete selected measurements"))).enabled(!selected.is_empty()).show(ui).clicked() {
-            super::ask_delete_measurements(app, selected);
+        let picked_columns = view(ui.ctx()).columns;
+        let enabled = !selected.is_empty() || !picked_columns.is_empty();
+        if IconButton::new(IconId::new("trash")).label(Label::from(tl!("Delete selected measurements"))).enabled(enabled).show(ui).clicked() {
+            // With columns selected by their header, it deletes those; a row click clears them.
+            if picked_columns.is_empty() {
+                super::ask_delete_measurements(app, selected);
+            } else {
+                ask_delete_columns(app, picked_columns);
+            }
         }
         if IconButton::new(IconId::new("file")).label(Label::from(tl!("Export selected measurements (CSV)"))).show(ui).clicked() {
             // PLAN: assumed `export_log(app, rows: Option<Vec<u64>>) -> Result<Value, String>`.
-            let chosen = app.ui.analysis.log_selected.items.clone();
+            // In the order the rows show, sorted or not.
+            let chosen: Vec<u64> = ids.iter().copied().filter(|id| app.ui.analysis.log_selected.items.contains(id)).collect();
             if let Err(e) = export_log(app, (!chosen.is_empty()).then_some(chosen))
                 && e != "cancelled"
             {
@@ -266,11 +498,15 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         })
         .collect();
+    // A header click selects the column (craft reports it as a sort, which the log never does on a click).
+    let specs: Vec<ColumnSpec> = specs.into_iter().map(ColumnSpec::sortable).collect();
     // PLAN: assumed `AnalysisUi::log_selected` is a `Selection<u64>`.
     let out = Table::<u64>::new("Measurement Log", specs)
         .striped(true)
         .selection(Bind::bound(&mut app.ui.analysis.log_selected))
         .column_layout(Bind::bound(&mut app.ui.analysis.log_columns))
+        .sort(sort)
+        .header_commands(HEADER_COMMANDS.map(CommandRef::new).to_vec())
         .show_items(ui, &Rows(&rows), &mut |key, icx| {
             let mut row = ListRow::new(String::new()).cells(icx.cells()).striped(icx.row.striped);
             if let Some(r) = rows.iter().find(|r| r.id == *key) {
@@ -285,6 +521,130 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             row
         });
     row_menu(app, ui, &out);
+    let keys: Vec<&'static str> = columns.iter().map(|(key, _)| *key).collect();
+    header(app, ui, &out, &keys);
+}
+
+/// The header strip of the table this pass: from the table's top to the first row in view. `None` without rows.
+fn header_strip<E>(out: &CollectionResponse<u64, E>) -> Option<egui::Rect> {
+    let top = out.response.rect.top();
+    let bottom = out.shown.first()?.visible_rect.top();
+    (bottom > top).then(|| egui::Rect::from_x_y_ranges(out.response.rect.x_range(), top..=bottom))
+}
+
+/// The columns' spans across the table this pass, in display order, as the first row in view lays them out.
+fn column_spans<E>(out: &CollectionResponse<u64, E>) -> Vec<(&'static str, egui::Rangef)> {
+    let Some(row) = out.shown.first() else { return Vec::new() };
+    row.cells.iter().filter_map(|(key, rect)| static_key(key).map(|key| (key, rect.x_range()))).collect()
+}
+
+/// The column at `x`; past either end, the column at that end.
+fn column_at(spans: &[(&'static str, egui::Rangef)], x: f32) -> Option<&'static str> {
+    if let Some((key, _)) = spans.iter().find(|(_, span)| span.contains(x)) {
+        return Some(key);
+    }
+    let first = spans.iter().min_by(|a, b| a.1.min.total_cmp(&b.1.min))?;
+    let last = spans.iter().max_by(|a, b| a.1.max.total_cmp(&b.1.max))?;
+    if x < first.1.min {
+        Some(first.0)
+    } else if x > last.1.max {
+        Some(last.0)
+    } else {
+        None
+    }
+}
+
+/// The columns from `from` to `to`, both included, in display order.
+fn column_range(order: &[&'static str], from: &str, to: &str) -> Vec<&'static str> {
+    let (Some(a), Some(b)) = (order.iter().position(|k| *k == from), order.iter().position(|k| *k == to)) else { return Vec::new() };
+    order.get(a.min(b)..=a.max(b)).map(<[_]>::to_vec).unwrap_or_default()
+}
+
+/// The column selection: a header click selects its column (Shift adds the range from the last click, Cmd/Ctrl adds or
+/// removes the one column), a drag across the headers selects the columns it passes, and a right-click on a header
+/// that is not selected selects it alone. Each clears the row selection; a row selection clears the columns. The
+/// selected columns' header and cells are tinted, as the table has no selected-column look of its own.
+fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u64, E>, keys: &[&'static str]) {
+    let ctx = ui.ctx().clone();
+    let mut view = view(&ctx);
+    let spans = column_spans(out);
+    let order: Vec<&'static str> = if spans.is_empty() { keys.to_vec() } else { spans.iter().map(|(key, _)| *key).collect() };
+    view.columns.retain(|key| keys.contains(key));
+    view.menu_column = view.menu_column.filter(|key| keys.contains(key));
+    view.columns.sort_by_key(|key| order.iter().position(|k| k == key));
+    let strip = header_strip(out);
+    let (pointer, modifiers) = ui.input(|i| (i.pointer.clone(), i.modifiers));
+    // A press counts on the table's own layer, not on a menu or popup over it.
+    let on_header = |at: Option<egui::Pos2>| at.filter(|at| strip.is_some_and(|strip| strip.contains(*at)) && ctx.layer_id_at(*at) == Some(ui.layer_id()));
+    let mut picked = false;
+    for event in &out.events {
+        if let CollectionEvent::Column(ColumnEvent::Sort { key, .. }) = event
+            && let Some(key) = static_key(key)
+        {
+            if modifiers.shift
+                && let Some(anchor) = view.anchor
+            {
+                view.columns = column_range(&order, anchor, key);
+            } else if modifiers.command {
+                if let Some(at) = view.columns.iter().position(|k| *k == key) {
+                    view.columns.remove(at);
+                } else {
+                    view.columns.push(key);
+                    view.columns.sort_by_key(|key| order.iter().position(|k| k == key));
+                }
+                view.anchor = Some(key);
+            } else {
+                view.columns = vec![key];
+                view.anchor = Some(key);
+            }
+            picked = true;
+        }
+    }
+    if pointer.primary_pressed() {
+        let press = on_header(pointer.press_origin());
+        view.drag_from = press.and_then(|at| column_at(&spans, at.x));
+        if pointer.press_origin().is_some_and(|at| out.response.rect.contains(at) && ctx.layer_id_at(at) == Some(ui.layer_id())) {
+            view.menu_column = None;
+        }
+    }
+    if let Some(from) = view.drag_from
+        && pointer.primary_down()
+        && pointer.is_decidedly_dragging()
+        && let Some(to) = pointer.hover_pos().and_then(|at| column_at(&spans, at.x))
+    {
+        view.columns = column_range(&order, from, to);
+        view.anchor = Some(from);
+        picked = true;
+    }
+    if !pointer.primary_down() && !pointer.primary_pressed() {
+        view.drag_from = None;
+    }
+    if pointer.secondary_pressed()
+        && let Some(key) = on_header(pointer.interact_pos()).and_then(|at| column_at(&spans, at.x))
+    {
+        view.menu_column = Some(key);
+        if !view.columns.contains(&key) {
+            view.columns = vec![key];
+            view.anchor = Some(key);
+            picked = true;
+        }
+    }
+    if picked {
+        app.ui.analysis.log_selected = Selection::default();
+    } else if !app.ui.analysis.log_selected.items.is_empty() {
+        view.columns.clear();
+    }
+    if let Some(strip) = strip {
+        let tint = crate::theme::Tokens::get(&ctx).accent.gamma_multiply(0.25);
+        let painter = ui.painter().with_clip_rect(out.response.rect);
+        for (_, span) in spans.iter().filter(|(key, _)| view.columns.contains(key)) {
+            painter.rect_filled(egui::Rect::from_x_y_ranges(*span, strip.y_range()), 0.0, tint);
+            for row in &out.shown {
+                painter.rect_filled(egui::Rect::from_x_y_ranges(*span, row.visible_rect.y_range()), 0.0, tint);
+            }
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(view_id(), view));
 }
 
 const MENU_EXPORT: &str = "export";

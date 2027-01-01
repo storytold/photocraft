@@ -1691,7 +1691,8 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn log_list(s: &mut Session, _p: &Value) -> Result<Value> {
-    Ok(json!({"rows": s.analysis.log, "columns": log_columns(&s.analysis.log, &s.analysis.data_points)}))
+    let columns = shown_log_columns(&s.analysis.log, &s.analysis.data_points, &removed_columns(s.prefs()));
+    Ok(json!({"rows": s.analysis.log, "columns": columns}))
 }
 
 /// The log's columns in Photoshop's order: one per data point enabled in Select Data Points, so a log with one
@@ -1702,6 +1703,78 @@ pub fn log_columns(rows: &[LogRow], points: &DataPoints) -> Vec<&'static str> {
         return Vec::new();
     }
     COLUMNS.iter().map(|c| c.0).filter(|k| points.contains(k) || rows.iter().any(|r| r.values.contains_key(*k))).collect()
+}
+
+/// Where the columns the user deleted from the Measurement Log are kept: in the remembered-dialog map of the
+/// preferences, as `{"columns": [key, …]}`, so they stay deleted after a restart and every frontend saves them.
+pub const REMOVED_COLUMNS_PREF: &str = "measurementLog.removedColumns";
+
+/// The columns deleted from the Measurement Log, as `COLUMNS` keys in `COLUMNS` order. A key the log does not know
+/// is left out.
+pub fn removed_columns(prefs: &crate::prefs::Preferences) -> Vec<&'static str> {
+    let held = prefs.dialogs.get(REMOVED_COLUMNS_PREF).and_then(|v| v.get("columns")).and_then(Value::as_array);
+    let Some(held) = held else { return Vec::new() };
+    COLUMNS.iter().map(|c| c.0).filter(|k| held.iter().any(|v| v.as_str() == Some(*k))).collect()
+}
+
+/// The columns the log shows and exports: [`log_columns`] without the deleted ones. Select Data Points is not
+/// changed by a delete, so a deleted column stays away for new rows too.
+pub fn shown_log_columns(rows: &[LogRow], points: &DataPoints, removed: &[&str]) -> Vec<&'static str> {
+    log_columns(rows, points).into_iter().filter(|k| !removed.contains(k)).collect()
+}
+
+/// The `columns` param of the column commands: known `COLUMNS` keys, each once.
+fn columns_param(cmd: &str, p: &Value, required: bool) -> Result<Option<Vec<&'static str>>> {
+    let Some(given) = p.get("columns") else {
+        return if required { Err(bad(cmd, "pass `columns`: [keys]")) } else { Ok(None) };
+    };
+    let Some(given) = given.as_array() else { return Err(bad(cmd, "`columns` must be an array of column keys")) };
+    if required && given.is_empty() {
+        return Err(bad(cmd, "`columns` is empty"));
+    }
+    let mut keys: Vec<&'static str> = Vec::new();
+    for v in given {
+        let Some(name) = v.as_str() else { return Err(bad(cmd, "`columns` must hold column keys (strings)")) };
+        let Some(key) = COLUMNS.iter().map(|c| c.0).find(|k| *k == name) else {
+            return Err(bad(cmd, format!("unknown column `{name}`")));
+        };
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    Ok(Some(keys))
+}
+
+fn store_removed(s: &mut Session, removed: &[&'static str]) {
+    s.edit_prefs(|prefs| {
+        if removed.is_empty() {
+            prefs.dialogs.remove(REMOVED_COLUMNS_PREF);
+        } else {
+            prefs.dialogs.insert(REMOVED_COLUMNS_PREF.into(), json!({"columns": removed}));
+        }
+    });
+}
+
+/// Deletes columns from the log: they are hidden now, for new rows and after a restart, and left out of the export.
+/// The recorded values and Select Data Points stay as they are.
+fn log_remove_columns(s: &mut Session, p: &Value) -> Result<Value> {
+    let keys = columns_param("measurementLog.removeColumns", p, true)?.unwrap_or_default();
+    let mut removed = removed_columns(s.prefs());
+    removed.extend(keys);
+    let removed: Vec<&'static str> = COLUMNS.iter().map(|c| c.0).filter(|k| removed.contains(k)).collect();
+    store_removed(s, &removed);
+    Ok(json!({"removed": removed}))
+}
+
+/// Brings deleted columns back: the given ones, or all of them.
+fn log_restore_columns(s: &mut Session, p: &Value) -> Result<Value> {
+    let keys = columns_param("measurementLog.restoreColumns", p, false)?;
+    let removed: Vec<&'static str> = match keys {
+        Some(keys) => removed_columns(s.prefs()).into_iter().filter(|k| !keys.contains(k)).collect(),
+        None => Vec::new(),
+    };
+    store_removed(s, &removed);
+    Ok(json!({"removed": removed}))
 }
 
 fn ids_param(p: &Value) -> Option<Vec<u64>> {
@@ -1748,7 +1821,11 @@ fn csv_field(v: &Value) -> String {
 
 /// The log (or the given rows) as CSV with Photoshop's column headers, the columns [`log_columns`] gives.
 pub fn log_csv(rows: &[LogRow], points: &DataPoints) -> String {
-    let cols = log_columns(rows, points);
+    log_csv_columns(rows, &log_columns(rows, points))
+}
+
+/// `rows` as CSV with the columns `cols`, in that order.
+fn log_csv_columns(rows: &[LogRow], cols: &[&str]) -> String {
     let mut out = String::new();
     out.push_str(&cols.iter().map(|k| COLUMNS.iter().find(|c| c.0 == *k).map_or(*k, |c| c.1)).collect::<Vec<_>>().join(","));
     out.push('\n');
@@ -1763,10 +1840,16 @@ pub fn log_csv(rows: &[LogRow], points: &DataPoints) -> String {
 
 fn log_export(s: &mut Session, p: &Value) -> Result<Value> {
     let rows: Vec<LogRow> = match ids_param(p) {
-        Some(ids) => s.analysis.log.iter().filter(|r| ids.contains(&r.id)).cloned().collect(),
+        // In the order given, which is the order the panel shows them in; an unknown or repeated id is skipped.
+        Some(ids) => {
+            let by_id: std::collections::HashMap<u64, &LogRow> = s.analysis.log.iter().map(|r| (r.id, r)).collect();
+            let mut seen = std::collections::HashSet::new();
+            ids.iter().filter(|id| seen.insert(**id)).filter_map(|id| by_id.get(id).map(|r| (*r).clone())).collect()
+        }
         None => s.analysis.log.clone(),
     };
-    let csv = log_csv(&rows, &s.analysis.data_points);
+    let columns = shown_log_columns(&rows, &s.analysis.data_points, &removed_columns(s.prefs()));
+    let csv = log_csv_columns(&rows, &columns);
     match p.get("path").and_then(Value::as_str) {
         Some(path) => {
             crate::file_cmds::write_file(path, csv.as_bytes())?;
@@ -2042,6 +2125,24 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"rows":[ids]?,"all":bool?} (give rows or all:true; a rows array takes precedence) → {deleted,remaining}"##,
             has_log,
             log_delete,
+            true
+        ),
+        spec!(
+            "measurementLog.removeColumns",
+            "Delete Measurement Log Columns",
+            [],
+            r##"{"columns":[keys]} (COLUMNS keys; hidden in the log and its export until restored, kept in the preferences) → {removed}"##,
+            always,
+            log_remove_columns,
+            true
+        ),
+        spec!(
+            "measurementLog.restoreColumns",
+            "Restore Measurement Log Columns",
+            [],
+            r##"{"columns":[keys]?} (omitted → every deleted column) → {removed}"##,
+            always,
+            log_restore_columns,
             true
         ),
         spec!(

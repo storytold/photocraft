@@ -65,6 +65,12 @@ mod scale_submenu_tests;
 mod log_delete_confirm_tests;
 
 #[cfg(test)]
+mod log_sort_tests;
+
+#[cfg(test)]
+mod log_column_delete_tests;
+
+#[cfg(test)]
 #[path = "../count_readout_tests.rs"]
 mod count_readout_tests;
 

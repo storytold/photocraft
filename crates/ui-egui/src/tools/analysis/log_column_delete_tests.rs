@@ -1,0 +1,252 @@
+//! #30801: a click on a Measurement Log header selects the column and clears the row selection, and a drag across the
+//! headers selects a range. Delete… in the header menu, or the trash button with columns selected, asks first; Yes
+//! deletes the columns for good: also for new rows, after a restart and in the export. Select Data Points is not
+//! changed. Restore Deleted Columns in the header menu brings them back.
+
+use egui::accesskit::Role;
+use egui::{Modifiers, PointerButton, Pos2, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::{Value, json};
+
+use crate::app::framework::BuildApp;
+use crate::theme::AppTheme;
+use crate::tools::analysis::log_panel::{self, DELETE_COLUMNS_PREF, DeleteColumns};
+use crate::{PhotocraftApp, Services};
+use craft::ui::dialog::StandardPrompt;
+use photocraft_engine::analysis_cmds::REMOVED_COLUMNS_PREF;
+
+const RECORD: &str = "image.analysis.recordMeasurements";
+const TRASH: &str = "Delete selected measurements";
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// An app with two selection rows, the first selected. Its columns: Label, Area, Perimeter, Circularity, Height, and
+/// the ruler's default Length and Angle.
+fn app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 160, "height": 120})).unwrap();
+    app.run("image.analysis.selectDataPoints", json!({"selection": ["label", "area", "perimeter", "circularity", "height"]})).unwrap();
+    record(&mut app);
+    record(&mut app);
+    let first = app.session.analysis.log[0].id;
+    app.ui.analysis.log_selected = craft::behavior::Selection::new(vec![first], Some(first), Some(first));
+    app
+}
+
+fn record(app: &mut PhotocraftApp) {
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 16, "height": 16})).unwrap();
+    app.run(RECORD, json!({"source": "selection"})).unwrap();
+}
+
+fn panel(app: Box<PhotocraftApp>) -> H {
+    let mut h = Harness::builder().with_size(vec2(900.0, 500.0)).with_step_dt(1.0 / 60.0).build_app(
+        move |ui, app| {
+            if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                log_panel::body(app, ui);
+            }
+            crate::dialogs::run(app, ui);
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, AppTheme::pro());
+    h.run_steps(4);
+    h
+}
+
+fn headers(h: &H) -> Vec<String> {
+    let mut at: Vec<(f32, String)> = h.query_all_by_role(Role::ColumnHeader).filter_map(|n| Some((n.rect().min.x, n.accesskit_node().label()?))).collect();
+    at.sort_by(|a, b| a.0.total_cmp(&b.0));
+    at.into_iter().map(|(_, label)| label).collect()
+}
+
+fn header(h: &H, name: &str) -> egui::Rect {
+    h.query_all_by_role(Role::ColumnHeader)
+        .find(|n| n.accesskit_node().label().as_deref() == Some(name))
+        .map(|n| n.rect())
+        .unwrap_or_else(|| panic!("no {name} header"))
+}
+
+fn press(h: &mut H, pos: Pos2, button: PointerButton) {
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
+    }
+    h.run_steps(4);
+}
+
+fn click_header(h: &mut H, name: &str) {
+    let at = header(h, name).center();
+    press(h, at, PointerButton::Primary);
+}
+
+fn open_header_menu(h: &mut H, name: &str) {
+    let at = header(h, name).center();
+    press(h, at, PointerButton::Secondary);
+}
+
+fn menu_item_enabled(h: &H, label: &str) -> bool {
+    !h.get_by_role_and_label(Role::MenuItem, label).accesskit_node().is_disabled()
+}
+
+fn selected_columns(h: &H) -> Vec<&'static str> {
+    log_panel::selected_columns(&h.ctx)
+}
+
+fn question(h: &H) -> Option<egui::Id> {
+    crate::dialogs::alerts::prompt_tagged::<DeleteColumns>(h.state())
+}
+
+fn removed(app: &PhotocraftApp) -> Value {
+    app.session.prefs().dialogs.get(REMOVED_COLUMNS_PREF).cloned().unwrap_or(Value::Null)
+}
+
+#[test]
+fn a_header_click_selects_the_column_and_clears_the_row_selection() {
+    let mut h = panel(app());
+    assert!(!h.state().ui.analysis.log_selected.items.is_empty());
+    click_header(&mut h, "Area");
+    assert_eq!(selected_columns(&h), ["area"]);
+    assert!(h.state().ui.analysis.log_selected.items.is_empty(), "the row selection is cleared");
+    // A row selection clears the column selection again.
+    let first = h.state().session.analysis.log[0].id;
+    h.state_mut().ui.analysis.log_selected = craft::behavior::Selection::new(vec![first], Some(first), Some(first));
+    h.run_steps(2);
+    assert!(selected_columns(&h).is_empty());
+}
+
+#[test]
+fn dragging_across_headers_selects_a_range() {
+    let mut h = panel(app());
+    let before = headers(&h);
+    let (from, to) = (header(&h, "Area").center(), header(&h, "Height").center());
+    h.event(egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    for step in 1..=6 {
+        h.event(egui::Event::PointerMoved(from + (to - from) * (step as f32 / 6.0)));
+        h.run_steps(1);
+    }
+    h.event(egui::Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+    assert_eq!(selected_columns(&h), ["area", "perimeter", "circularity", "height"]);
+    assert_eq!(headers(&h), before, "the drag moves no column");
+    assert!(h.state().ui.analysis.log_selected.items.is_empty());
+}
+
+#[test]
+fn delete_and_the_trash_button_ask_before_removing_the_selected_columns() {
+    let mut h = panel(app());
+    // The header menu's Delete…: the question, and No keeps the column.
+    open_header_menu(&mut h, "Area");
+    assert_eq!(selected_columns(&h), ["area"], "the right-clicked column is selected");
+    assert!(menu_item_enabled(&h, "Delete…"));
+    h.get_by_role_and_label(Role::MenuItem, "Delete…").click();
+    h.run_steps(6);
+    assert!(question(&h).is_some(), "asked first");
+    let prompt = h.state().framework.dialogs.get::<StandardPrompt>().unwrap();
+    let host = h.state().framework.host();
+    assert_eq!(prompt.shown_message(host), "Delete the selected columns?");
+    assert_eq!(prompt.shown_paragraphs(host), ["This cannot be undone."]);
+    let buttons: Vec<String> = prompt.shown_buttons(host).into_iter().map(|(_, label)| label).collect();
+    assert_eq!(buttons, ["Yes", "No"]);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(question(&h).is_none());
+    assert!(headers(&h).contains(&"Area".to_string()), "No keeps the column");
+    // The trash button with a column selected: enabled though no row is selected, and Yes deletes the column.
+    click_header(&mut h, "Perimeter");
+    assert!(h.state().ui.analysis.log_selected.items.is_empty());
+    let rows = h.state().session.analysis.log.len();
+    h.get_by_role_and_label(Role::Button, TRASH).click();
+    h.run_steps(4);
+    assert!(question(&h).is_some(), "the trash button asks too");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(question(&h).is_none());
+    assert_eq!(headers(&h), ["Label", "Area", "Circularity", "Height", "Length", "Angle"]);
+    assert_eq!(h.state().session.analysis.log.len(), rows, "no row deleted");
+    assert!(selected_columns(&h).is_empty());
+}
+
+#[test]
+fn a_removed_column_stays_hidden_for_new_rows_after_a_restart_and_in_the_export() {
+    let mut h = panel(app());
+    click_header(&mut h, "Area");
+    h.get_by_role_and_label(Role::Button, TRASH).click();
+    h.run_steps(4);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(!headers(&h).contains(&"Area".to_string()));
+    // New rows: no Area column, though the rows hold the value and Select Data Points still has it.
+    record(h.state_mut());
+    h.run_steps(4);
+    assert!(!headers(&h).contains(&"Area".to_string()), "{:?}", headers(&h));
+    assert!(h.state().session.analysis.data_points.contains("area"), "Select Data Points is not changed");
+    let listed = h.state_mut().run("measurementLog.list", json!({})).unwrap();
+    assert!(!listed["columns"].as_array().unwrap().contains(&json!("area")), "{listed}");
+    let csv = h.state_mut().run("measurementLog.export", json!({})).unwrap();
+    let text = csv["csv"].as_str().unwrap();
+    assert_eq!(text.lines().next(), Some("Label,Perimeter,Circularity,Height,Length,Angle"), "left out of the export");
+    // A restart: the saved preferences read back into a new app.
+    let saved = serde_json::to_string(h.state().session.prefs()).unwrap();
+    let mut next = app();
+    let loaded: photocraft_engine::prefs::Preferences = serde_json::from_str(&saved).unwrap();
+    next.session.edit_prefs(|prefs| *prefs = loaded);
+    let h = panel(next);
+    assert!(!headers(&h).contains(&"Area".to_string()), "still deleted after a restart: {:?}", headers(&h));
+    assert_eq!(removed(h.state()), json!({"columns": ["area"]}));
+}
+
+#[test]
+fn restore_deleted_columns_brings_them_back() {
+    let mut h = panel(app());
+    open_header_menu(&mut h, "Label");
+    assert!(!menu_item_enabled(&h, "Restore Deleted Columns"), "greyed while nothing is deleted");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.state_mut().run("measurementLog.removeColumns", json!({"columns": ["area", "height"]})).unwrap();
+    h.run_steps(4);
+    assert_eq!(headers(&h), ["Label", "Perimeter", "Circularity", "Length", "Angle"]);
+    open_header_menu(&mut h, "Label");
+    assert!(menu_item_enabled(&h, "Restore Deleted Columns"));
+    h.get_by_role_and_label(Role::MenuItem, "Restore Deleted Columns").click();
+    h.run_steps(6);
+    assert_eq!(headers(&h), ["Label", "Area", "Perimeter", "Circularity", "Height", "Length", "Angle"]);
+    assert_eq!(removed(h.state()), Value::Null);
+}
+
+/// Not measured: what the checkbox does afterwards. As with the rows' question, "Don't show again" deletes at once the
+/// next time.
+#[test]
+fn dont_show_again_skips_the_question_next_time() {
+    let mut h = panel(app());
+    let ctx = h.ctx.clone();
+    click_header(&mut h, "Area");
+    h.get_by_role_and_label(Role::Button, TRASH).click();
+    h.run_steps(4);
+    let id = question(&h).unwrap();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "skip", json!(true)).unwrap();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().session.prefs().dialogs.get(DELETE_COLUMNS_PREF), Some(&json!({"skip": true})));
+    click_header(&mut h, "Height");
+    h.get_by_role_and_label(Role::Button, TRASH).click();
+    h.run_steps(4);
+    assert!(question(&h).is_none(), "not asked again");
+    assert_eq!(headers(&h), ["Label", "Perimeter", "Circularity", "Length", "Angle"]);
+}
+
+/// Rule 9: the column commands refuse bad params and change nothing.
+#[test]
+fn remove_and_restore_columns_refuse_bad_params() {
+    let mut app = app();
+    for bad in [json!({}), json!({"columns": []}), json!({"columns": "area"}), json!({"columns": ["nope"]}), json!({"columns": [1]}), json!({"columns": null})]
+    {
+        assert!(app.run("measurementLog.removeColumns", bad.clone()).is_err(), "{bad}");
+    }
+    for bad in [json!({"columns": "area"}), json!({"columns": ["nope"]}), json!({"columns": [true]})] {
+        assert!(app.run("measurementLog.restoreColumns", bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(removed(&app), Value::Null, "nothing changed");
+    assert_eq!(app.run("measurementLog.removeColumns", json!({"columns": ["height", "area", "area"]})).unwrap(), json!({"removed": ["area", "height"]}));
+    assert_eq!(app.run("measurementLog.restoreColumns", json!({"columns": ["area"]})).unwrap(), json!({"removed": ["height"]}));
+    assert_eq!(app.run("measurementLog.restoreColumns", json!({})).unwrap(), json!({"removed": []}));
+}
