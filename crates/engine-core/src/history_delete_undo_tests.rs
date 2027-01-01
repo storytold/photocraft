@@ -250,6 +250,55 @@ fn an_action_deleting_a_past_spot_channel_state_joins_the_channel_views_as_outsi
     }
 }
 
+/// Review of #34317: the same when an earlier step of the action captured the boundary already, by deleting the
+/// current state or by an ordinary edit: the boundary's channel views are joined too, so the action ends with the views
+/// the same steps outside an action leave.
+#[test]
+fn an_action_that_deleted_or_edited_before_deleting_a_past_spot_channel_state_joins_the_channel_views_as_outside() {
+    let build = || {
+        let mut s = session(0, true);
+        s.execute("channel.newSpot", json!({"name": "Ink", "fromSelection": false})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "L1"})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "L2"})).unwrap();
+        s
+    };
+    let look = |s: &Session| {
+        let st = s.active().unwrap();
+        (st.channel_view.clone(), st.doc.channels.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), st.doc.layers.len())
+    };
+    // (the action's steps, the steps outside an action that Undo takes back for each state of the action's history)
+    let cases = [
+        (vec![("history.deleteState", json!({})), ("history.deleteState", json!({"state": 1})), ("layer.new.layer", json!({"name": "L4"}))], vec![1, 1]),
+        (
+            vec![("layer.new.layer", json!({"name": "L3"})), ("history.deleteState", json!({"state": 1})), ("layer.new.layer", json!({"name": "L4"}))],
+            vec![2, 1, 1],
+        ),
+    ];
+    for (steps, per_state) in cases {
+        let mut outside = build();
+        for (id, params) in steps.clone() {
+            outside.execute(id, params).unwrap();
+        }
+        let mut acted = build();
+        play(&mut acted, steps);
+        assert_eq!(look(&acted), look(&outside), "after the action");
+        for &undos in &per_state {
+            assert!(acted.undo());
+            for _ in 0..undos {
+                assert!(outside.undo());
+            }
+            assert_eq!(look(&acted), look(&outside), "undone, {per_state:?}");
+        }
+        for &redos in per_state.iter().rev() {
+            assert!(acted.redo());
+            for _ in 0..redos {
+                assert!(outside.redo());
+            }
+            assert_eq!(look(&acted).0, look(&outside).0, "redone, {per_state:?}");
+        }
+    }
+}
+
 /// Review of #34317: a coalesced edit after Delete Snapshot is a step of its own, which Undo takes
 /// back first. The snapshot stays deleted.
 #[test]

@@ -1,5 +1,6 @@
 use super::planes::color_count;
 use super::{ColorMode, DocState, Document, Serialize, Session};
+use crate::doc_state::KeptChannelView;
 
 // ---------------------------------------------------------------------------------------------
 // View state
@@ -852,10 +853,14 @@ pub(crate) fn restore_view_after_redo(st: &mut DocState, left: Option<u64>) {
 /// `to` stands for theirs too: Undo of it brings back the view of the first of them that kept one, and redo makes all their
 /// changes. With Allow Non-Linear History some can be steps to other states: those before the last that started from a state
 /// that stays.
-pub(crate) fn join_views(st: &mut DocState, gone: impl Fn(u64) -> bool, (from, to): (Option<u64>, Option<u64>)) {
-    let (mut joined, kept): (Vec<_>, Vec<_>) =
-        std::mem::take(&mut st.undo_channel_views).into_iter().partition(|(_, made, ..)| Some(*made) == to || gone(*made));
-    st.undo_channel_views = kept;
+pub(crate) fn join_views(st: &mut DocState, gone: impl Fn(u64) -> bool, steps: (Option<u64>, Option<u64>)) {
+    join_kept_views(&mut st.undo_channel_views, gone, steps);
+}
+
+/// [`join_views`] on a list of kept views that is not the document's own: the one an action's boundary keeps.
+pub(crate) fn join_kept_views(views: &mut Vec<KeptChannelView>, gone: impl Fn(u64) -> bool, (from, to): (Option<u64>, Option<u64>)) {
+    let (mut joined, kept): (Vec<_>, Vec<_>) = std::mem::take(views).into_iter().partition(|(_, made, ..)| Some(*made) == to || gone(*made));
+    *views = kept;
     // A later state has a higher id.
     joined.sort_by_key(|(_, made, ..)| *made);
     let first = joined.iter().rposition(|(began, ..)| !gone(*began)).unwrap_or(0);
@@ -866,5 +871,5 @@ pub(crate) fn join_views(st: &mut DocState, gone: impl Fn(u64) -> bool, (from, t
         view = view.or(later_view);
         redo.extend(later_redo);
     }
-    st.undo_channel_views.push((from, to, view, redo));
+    views.push((from, to, view, redo));
 }

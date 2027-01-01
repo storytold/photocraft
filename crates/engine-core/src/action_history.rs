@@ -188,6 +188,7 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
         group.deleted.push(held);
     }
     let Some(st) = s.active() else { return };
+    let non_linear = st.history.non_linear;
     let Some(group) = &s.action_history else { return };
     let prior = &group.before[index].saved.history;
     if prior.row_id(prior.past_len()).is_some_and(|id| removed.contains(&id)) {
@@ -203,9 +204,16 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
             st.history.begin_visibility_capture(&[]);
         }
     } else if let Some(group) = &mut s.action_history {
-        let history = &mut group.before[index].saved.history;
+        let before = &mut group.before[index];
+        let history = &mut before.saved.history;
         for id in removed {
             let Some(row) = history.row_of(id) else { continue };
+            if non_linear {
+                // The deletion joined the channel views of the steps beside the state in the document's own list; the
+                // boundary's list, which the action puts back when it finishes, gets the same join.
+                let [above, below] = [row.checked_sub(1), row.checked_add(1)].map(|beside| beside.and_then(|beside| history.row_id(beside)));
+                crate::channel_cmds::join_kept_views(&mut before.undo_channel_views, |made| made == id, (above, below));
+            }
             let current = history.past_len();
             if row < current {
                 history.remove(row);
