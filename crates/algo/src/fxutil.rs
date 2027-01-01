@@ -112,9 +112,26 @@ pub(crate) fn unpremul_px(px: &mut [f32], alpha: bool) {
     }
 }
 
+/// A box blur accumulates in f64 and stores each pass in the plane's sample type.
+pub(crate) trait BoxSample: Copy + Into<f64> {
+    fn from_mean(mean: f64) -> Self;
+}
+
+impl BoxSample for f32 {
+    fn from_mean(mean: f64) -> Self {
+        mean as Self
+    }
+}
+
+impl BoxSample for f64 {
+    fn from_mean(mean: f64) -> Self {
+        mean
+    }
+}
+
 /// One line of `w` interleaved `n`-channel samples, blurred in place by a running sum (edges
 /// clamped). `scratch` holds the untouched line so an in-place sweep can still read behind it.
-pub(crate) fn box_line_n(line: &mut [f32], w: usize, n: usize, r: usize, scratch: &mut Vec<f32>) {
+pub(crate) fn box_line_n<T: BoxSample>(line: &mut [T], w: usize, n: usize, r: usize, scratch: &mut Vec<T>) {
     debug_assert!(n <= MAXC, "one accumulator per channel");
     scratch.clear();
     scratch.extend_from_slice(&line[..w * n]);
@@ -132,21 +149,21 @@ pub(crate) fn box_line_n(line: &mut [f32], w: usize, n: usize, r: usize, scratch
     // f64 sums: rounding must not depend on where a window starts (tile independence).
     let mut acc = [0.0f64; MAXC];
     for c in 0..n {
-        let at = |x: isize| src[(x.clamp(0, w as isize - 1) as usize) * n + c] as f64;
+        let at = |x: isize| -> f64 { src[(x.clamp(0, w as isize - 1) as usize) * n + c].into() };
         acc[c] = (-(r as isize)..=r as isize).map(at).sum();
     }
     for x in 0..w {
         for c in 0..n {
-            line[x * n + c] = (acc[c] * norm) as f32;
+            line[x * n + c] = T::from_mean(acc[c] * norm);
         }
         if x >= first && x < last {
             let (out, inp) = ((x + r + 1) * n, (x - r) * n);
             for c in 0..n {
-                acc[c] += src[out + c] as f64 - src[inp + c] as f64;
+                acc[c] += src[out + c].into() - src[inp + c].into();
             }
         } else {
             for c in 0..n {
-                let at = |i: isize| src[(i.clamp(0, w as isize - 1) as usize) * n + c] as f64;
+                let at = |i: isize| -> f64 { src[(i.clamp(0, w as isize - 1) as usize) * n + c].into() };
                 acc[c] += at(x as isize + r as isize + 1) - at(x as isize - r as isize);
             }
         }
@@ -155,7 +172,7 @@ pub(crate) fn box_line_n(line: &mut [f32], w: usize, n: usize, r: usize, scratch
 
 /// In-place box blur of every row of a `w × h × n` interleaved buffer with radius `r` (edges
 /// clamped).
-fn box_rows_n(buf: &mut [f32], w: usize, n: usize, r: usize) {
+fn box_rows_n<T: BoxSample>(buf: &mut [T], w: usize, n: usize, r: usize) {
     let band = w * n;
     if r == 0 || band == 0 {
         return;
@@ -176,12 +193,12 @@ fn box_rows_n(buf: &mut [f32], w: usize, n: usize, r: usize) {
 /// scratch first replaces that with one line read per row, and the running sum then walks
 /// contiguous runs. `box_line_n`'s rule holds per column too: outside `r` of the ends both taps
 /// are in range, so only the ends clamp.
-fn box_cols_n(buf: &mut [f32], w: usize, h: usize, n: usize, r: usize) {
+fn box_cols_n<T: BoxSample>(buf: &mut [T], w: usize, h: usize, n: usize, r: usize) {
     if r == 0 || h == 0 || n == 0 || buf.len() < w.saturating_mul(h).saturating_mul(n) {
         return;
     }
     // Columns per gather, from the scratch budget. Below 2 the gather costs more than it saves.
-    let strip = (STRIP_BYTES / (n * h * 4)).clamp(0, w);
+    let strip = (STRIP_BYTES / (n * h * std::mem::size_of::<T>())).clamp(0, w);
     if strip < 2 {
         box_cols_strided(buf, w, h, n, r);
         return;
@@ -189,14 +206,14 @@ fn box_cols_n(buf: &mut [f32], w: usize, h: usize, n: usize, r: usize) {
     let norm = 1.0 / (2 * r + 1) as f64;
     let first = r.min(h);
     let last = h.saturating_sub(r + 1).max(first);
-    let mut scratch: Vec<f32> = Vec::with_capacity(strip * n * h);
+    let mut scratch: Vec<T> = Vec::with_capacity(strip * n * h);
     let mut x0 = 0;
     while x0 < w {
         let sx = strip.min(w - x0);
         let runs = sx * n;
         // Transposed gather: run `k` (column `x0 + k / n`, channel `k % n`) is contiguous.
         scratch.clear();
-        scratch.resize(runs * h, 0.0);
+        scratch.resize(runs * h, T::from_mean(0.0));
         for y in 0..h {
             let base = (y * w + x0) * n;
             for k in 0..runs {
@@ -207,15 +224,15 @@ fn box_cols_n(buf: &mut [f32], w: usize, h: usize, n: usize, r: usize) {
             let src = &scratch[k * h..][..h];
             let (col, ch) = (k / n, k % n);
             // f64 sums, as in `box_line_n`: the result must not depend on the walk's direction.
-            let mut acc: f64 = (-(r as isize)..=r as isize).map(|y| src[y.clamp(0, h as isize - 1) as usize] as f64).sum();
+            let mut acc: f64 = (-(r as isize)..=r as isize).map(|y| src[y.clamp(0, h as isize - 1) as usize].into()).sum();
             for y in 0..h {
-                buf[(y * w + x0 + col) * n + ch] = (acc * norm) as f32;
+                buf[(y * w + x0 + col) * n + ch] = T::from_mean(acc * norm);
                 if y >= first && y < last {
-                    acc += src[y + r + 1] as f64 - src[y - r] as f64;
+                    acc += src[y + r + 1].into() - src[y - r].into();
                 } else {
                     let hi = (y + r + 1).min(h - 1);
                     let lo = y.saturating_sub(r);
-                    acc += src[hi] as f64 - src[lo] as f64;
+                    acc += src[hi].into() - src[lo].into();
                 }
             }
         }
@@ -224,7 +241,7 @@ fn box_cols_n(buf: &mut [f32], w: usize, h: usize, n: usize, r: usize) {
 }
 
 /// The column walk one sample at a time, kept for the widths one contiguous gather cannot hold.
-fn box_cols_strided(buf: &mut [f32], w: usize, h: usize, n: usize, r: usize) {
+fn box_cols_strided<T: BoxSample>(buf: &mut [T], w: usize, h: usize, n: usize, r: usize) {
     if r == 0 || h == 0 || n == 0 {
         return;
     }
@@ -236,11 +253,11 @@ fn box_cols_strided(buf: &mut [f32], w: usize, h: usize, n: usize, r: usize) {
             scratch.extend_from_slice(&buf[(y * w + x) * n..(y * w + x + 1) * n]);
         }
         // f64 sums, as in `box_line_n`: the result must not depend on the walk's direction.
-        let at = |y: isize, c: usize| scratch[(y.clamp(0, h as isize - 1) as usize) * n + c] as f64;
+        let at = |y: isize, c: usize| -> f64 { scratch[(y.clamp(0, h as isize - 1) as usize) * n + c].into() };
         for c in 0..n {
             let mut acc: f64 = (-(r as isize)..=r as isize).map(|y| at(y, c)).sum();
             for y in 0..h {
-                buf[(y * w + x) * n + c] = (acc * norm) as f32;
+                buf[(y * w + x) * n + c] = T::from_mean(acc * norm);
                 acc += at(y as isize + r as isize + 1, c) - at(y as isize - r as isize, c);
             }
         }
@@ -248,7 +265,7 @@ fn box_cols_strided(buf: &mut [f32], w: usize, h: usize, n: usize, r: usize) {
 }
 
 /// Box blur of an interleaved buffer (radius `r` in both directions).
-pub(crate) fn box_blur_n(buf: &mut [f32], w: usize, h: usize, n: usize, r: usize) {
+pub(crate) fn box_blur_n<T: BoxSample>(buf: &mut [T], w: usize, h: usize, n: usize, r: usize) {
     box_rows_n(buf, w, n, r);
     box_cols_n(buf, w, h, n, r);
 }

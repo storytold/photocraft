@@ -88,3 +88,35 @@ fn corners_round_but_a_fine_checker_still_reaches_both_extremes() {
     assert!(cells.contains(&0.) && cells.contains(&1.));
     assert!(draw(&s, 10., 12., 15., 128) == draw(&s, 10., 12., 15., 27));
 }
+
+#[test]
+fn a_white_patch_has_no_dark_fringe_at_transparency() {
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(21, 21, 104, 77), &[1.; 4]);
+    let input = s.read_region(B);
+    let mut white = Surface::new(PixelFormat::RGBA8);
+    white.fill_rect(B, &[1.; 4]);
+
+    for (brush, smooth) in [(2., 5.), (10., 15.)] {
+        let out = draw(&s, brush, 12., smooth, 128);
+        let reference = draw(&white, brush, 12., smooth, 128);
+        assert_eq!(out, draw(&s, brush, 12., smooth, 27));
+        for (i, pixel) in out.as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(pixel[3], input[i * 4 + 3]);
+            if pixel[3] > 0.0 {
+                // The opaque control gives the interior tone at the same blotch coordinates.
+                assert_eq!(pixel, &reference[i * 4..i * 4 + 4], "patch pixel {i}");
+            }
+        }
+    }
+}
+
+#[test]
+fn sponge_keeps_float_output_finite_for_large_and_mixed_sign_samples() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
+    for (color, definition) in [([1e20; 3], 12.), ([f32::MAX; 3], 25.), ([1e-38, -10., -10.], 25.)] {
+        s.fill_rect(B, &color);
+        let out = draw(&s, 2., definition, 5., 128);
+        assert!(out.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)), "{color:?} at Definition {definition}");
+    }
+}
