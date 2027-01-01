@@ -38,6 +38,8 @@ struct MaskSection {
     refine: Refine,
     /// Whether Density and Feather carry a tooltip; a shape layer's path keeps none (#31398).
     tooltips: bool,
+    /// Whether changes in a row on one field are one history step rather than one step per gesture.
+    merge_changes: bool,
 }
 
 /// Which Refine row a mask section draws (#20900).
@@ -54,7 +56,14 @@ enum Refine {
 /// properties ride on the mask and are applied by the compositor.
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(mask) = &layer.mask else { return };
-    let section = MaskSection { key: "pixel-mask", title: tl!("Layer Mask"), command: "layer.layerMask.edit", refine: Refine::Live, tooltips: true };
+    let section = MaskSection {
+        key: "pixel-mask",
+        title: tl!("Layer Mask"),
+        command: "layer.layerMask.edit",
+        refine: Refine::Live,
+        tooltips: true,
+        merge_changes: false,
+    };
     mask_section(app, ui, layer, &section, mask.density, mask.feather);
 }
 
@@ -62,7 +71,14 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
 /// as in the pixel-mask section, but its controls are greyed: none of them acts on a vector mask.
 pub fn vector_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(vm) = &layer.vector_mask else { return };
-    let section = MaskSection { key: "vector-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed, tooltips: true };
+    let section = MaskSection {
+        key: "vector-mask",
+        title: tl!("Vector Mask"),
+        command: "layer.vectorMask.edit",
+        refine: Refine::Greyed,
+        tooltips: true,
+        merge_changes: true,
+    };
     mask_section(app, ui, layer, &section, vm.density, vm.feather);
 }
 
@@ -73,7 +89,14 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Laye
     if layer.vector_mask.is_some() {
         return;
     }
-    let section = MaskSection { key: "shape-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed, tooltips: false };
+    let section = MaskSection {
+        key: "shape-mask",
+        title: tl!("Vector Mask"),
+        command: "layer.vectorMask.edit",
+        refine: Refine::Greyed,
+        tooltips: false,
+        merge_changes: false,
+    };
     mask_section(app, ui, layer, &section, sh.density, sh.feather);
 }
 
@@ -89,10 +112,13 @@ fn feather_scale(key: &str) -> SliderScale {
 #[path = "mask_feather_curve_tests.rs"]
 mod mask_feather_curve_tests;
 
-/// A section of Density (%) and Feather (px) fields writing one undoable edit per gesture: the value lives on
-/// the mask, not in its pixels. The gesture's id keys the coalescing, so two drags are two undo steps.
+/// A section of Density (%) and Feather (px) fields writing undoable edits: the value lives on the mask, not
+/// in its pixels. Each gesture is one undo step, keyed by its id; with `merge_changes`, changes in a row on one
+/// field (drags, arrow keys, track clicks, resets) share one step until a save or a change of the active layer
+/// or document.
 fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, section: &MaskSection, density: f32, feather: f32) {
-    let Some(document) = app.session.active().map(|s| s.doc.id.0) else { return };
+    let Some((document, saved)) = app.session.active().map(|s| (s.doc.id.0, s.saved_revision)) else { return };
+    let layer_changes = app.session.active_layer_changes();
     let layer_id = layer.id.0;
     let mut edits: Vec<Value> = Vec::new();
     let mut alerts: Vec<(RangeAlert, bool)> = Vec::new();
@@ -148,7 +174,13 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
                         if section.command != "layer.vectorMask.edit" {
                             params["document"] = json!(document);
                         }
-                        if let Some(gesture) = event.id() {
+                        // A vector mask's changes in a row on one field are one step, like the reference
+                        // application's (#31391), one-shot changes without a gesture included; a save or
+                        // another active layer or document ends the run. The other sections take one step
+                        // per gesture.
+                        if section.merge_changes {
+                            params["coalesce"] = json!(format!("{}:{document}:{layer_id}:{field}:{layer_changes}:{saved}", section.key));
+                        } else if let Some(gesture) = event.id() {
                             params["coalesce"] = json!(format!("{}:{document}:{layer_id}:{field}:{}", section.key, gesture.0));
                         }
                         params[field] = json!(value);
@@ -201,3 +233,7 @@ mod mask_refine_row_width_tests;
 #[cfg(test)]
 #[path = "properties_vector_mask_refine_row_tests.rs"]
 mod properties_vector_mask_refine_row_tests;
+
+#[cfg(test)]
+#[path = "vector_mask_merge_tests.rs"]
+mod vector_mask_merge_tests;
