@@ -31,10 +31,8 @@ Camera Raw is read and written as a live PSD Smart Filter (`Adobe Camera Raw Fil
 2783). The verified subset covers filter-relative Temperature/Tint with custom white balance,
 Light, Texture/Clarity/Dehaze/Vibrance/Saturation, the parametric curve, four point curves,
 all eight HSL bands, all four Color Grading wheels and Blending/Balance, sharpening,
-noise amounts/detail, grain, Calibration (shadow tint `BlkB`, primary hues `RHue`/`GHue`/`BHue`,
-and primary saturation `RSat`/`GSat`/`BSat`), and the post-crop vignette controls, including
-Highlights (`PCVH`) and style (`PCVS`). Point curves contain 2–16 points with integer Input/Output
-levels. Resetting a curve writes the linear endpoints.
+noise amounts/detail, grain and the numeric post-crop vignette controls. Point curves contain
+2–16 points with integer Input/Output levels; resetting one writes the linear endpoints.
 PSD stores slider levels and curve coordinates as integers while PhotoCraft's sliders are
 continuous: PSD export rounds them to the nearest level (hues of 360° are written as 0°),
 so a re-opened PSD shows whole numbers. Exposure and sharpening radius stay fractional.
@@ -51,11 +49,12 @@ settings without a verified PSD mapping cause the existing export warning and om
 filter; they are never silently written as default Camera Raw settings.
 
 Active manual lens distortion/vignetting, luminance-noise contrast, color-noise smoothness,
-RAW Kelvin white balance, masks and HDR still need mapping and/or rendering support. Observed
-neutral-only controls are retained in the template. Non-neutral values keep the filter opaque.
-In the updated fixture, active manual Optics (Distortion −28 and Lens Vignetting 28) keeps the
-entire filter opaque, while all settings survive PSD and `.pcraft` saves. A descriptor-only
-projection omits those two Optics fields to check the fixture's supported controls.
+post-crop vignette style (`PCVS`, still unverified) and highlights, RAW Kelvin white balance,
+masks and HDR still need mapping and/or rendering support. Observed neutral-only controls are
+retained in the template; non-neutral values keep the filter opaque. In the updated fixture,
+Distortion −28, Lens Vignetting 28 and `PCVS=1` keep the entire filter opaque, while all settings
+survive PSD and `.pcraft` saves. Its supported controls are also checked as a descriptor-only
+projection with those three fields removed; that projection does not replace the source filter.
 
 Matching settings does not
 claim matching pixels: PhotoCraft uses its own develop pipeline. PSD round trips and descriptor

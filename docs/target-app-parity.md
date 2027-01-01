@@ -549,11 +549,10 @@ the 24 MP run held 384 MB. Planning and output/mipmap work remain. These local c
 do not replace the published baseline or enable budget enforcement on other hardware.
 
 2026-10-07: Camera Raw PSD mapping covers relative custom white balance, Light/Presence,
-parametric and four point curves, HSL, Color Grading, sharpening/noise detail, grain,
-Calibration, and post-crop vignette controls including Highlights and style. Two revisions of
-one supplied Photoshop ACR 18.4 PSD preserve their filter descriptors without edits. Active
-manual Optics alone keeps the updated revision opaque. A descriptor projection checks its
-supported controls.
+parametric and four point curves, HSL, Color Grading, sharpening/noise detail, grain and numeric
+post-crop vignette controls. Two revisions of one supplied Photoshop ACR 18.4 PSD preserve their
+filter descriptors without edits. The updated revision stays opaque because of active manual
+Optics and unverified vignette style; a descriptor projection verifies its supported controls.
 Synthetic 8/16/32-bit PSD → edit → `.pcraft` → PSD tests preserve the filter stack, mask and
 undo/redo. Unmapped Camera Raw fields/versions remain opaque; Photoshop
 acceptance of generated exports and pixel parity are still unverified. Corpus floors above are
