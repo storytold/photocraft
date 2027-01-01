@@ -2538,6 +2538,18 @@ fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &m
     }
 }
 
+/// A Strobe Strength or Strobe Flashes recorded (smart filter, action step) with a fraction runs as the whole number
+/// the field shows (#31522). The engine rounds a half away from zero, the field shows it as the even number.
+fn apply_whole_path_blur_strobe(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if command == "filter.blurGallery.pathBlur" {
+        for key in ["strobeStrength", "strobeFlashes"] {
+            if let Some(value) = fields.number(key) {
+                params.insert(key.into(), json!(value.round_ties_even()));
+            }
+        }
+    }
+}
+
 /// A fraction saved by an older Tiles dialog runs as the whole number the field shows (#32174).
 fn apply_whole_tiles_values(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
     if command == "filter.stylize.tiles" {
@@ -2656,6 +2668,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         }
     }
     apply_whole_crystallize_size(command, fields, &mut map);
+    apply_whole_path_blur_strobe(command, fields, &mut map);
     apply_whole_tiles_values(command, fields, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
