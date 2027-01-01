@@ -33,6 +33,8 @@ mod menu_enabled_no_doc_tests;
 mod tests;
 
 #[cfg(test)]
+mod log_auto_display_tests;
+#[cfg(test)]
 mod log_histogram_column_tests;
 #[cfg(test)]
 mod log_select_new_row_tests;
@@ -173,6 +175,8 @@ pub struct AnalysisUi {
     pub note_loaded: Option<(String, [f32; 3])>,
     /// Ruler options bar: show values in the measurement scale's units.
     pub use_measurement_scale: bool,
+    /// Measurement Log › Auto Display Panel: Record Measurements opens the panel (#30798).
+    pub log_auto_display: bool,
     /// The Info panel and canvas hide sampler readouts and marks for this app session.
     #[serde(skip)]
     pub(crate) hide_color_samplers: bool,
@@ -240,6 +244,7 @@ impl Default for AnalysisUi {
             note_shown: None,
             note_loaded: None,
             use_measurement_scale: false,
+            log_auto_display: true,
             hide_color_samplers: false,
             deleted_notes: Vec::new(),
             restored_note: None,
@@ -251,10 +256,13 @@ impl Default for AnalysisUi {
 const PANELS: [&str; 2] = ["window.panel.measurementLog", "window.panel.notes"];
 pub(crate) use crate::menu_catalog::{DEFAULT_SCALE, SET_SCALE};
 const RECORD: &str = "image.analysis.recordMeasurements";
+/// Measurement Log › Auto Display Panel (#30798): `{"on": bool}` sets it, no params switch it.
+pub(crate) const AUTO_DISPLAY: &str = "measurementLog.autoDisplayPanel";
+const AUTO_DISPLAY_PARAMS: &str = "measurementLog.autoDisplayPanel takes {\"on\": true or false}, or nothing to switch it";
 
 /// Menu ids implemented by this module rather than engine command specs.
 pub fn handles(id: &str) -> bool {
-    id == DEFAULT_SCALE || PANELS.contains(&id)
+    id == DEFAULT_SCALE || id == AUTO_DISPLAY || PANELS.contains(&id)
 }
 
 /// Menu state for the Analysis front ends that act differently from their headless commands.
@@ -288,6 +296,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // Ticked as every panel's Window row is: while it is the front tab of its group (#19813).
         "window.panel.measurementLog" => Some(crate::panel_docking::window_menu_checked(app, MEASUREMENT_LOG)),
         "window.panel.notes" => Some(crate::panel_docking::window_menu_checked(app, NOTES)),
+        AUTO_DISPLAY => Some(app.ui.analysis.log_auto_display),
         "image.analysis.rulerTool" => Some(app.ui.tool == Tool::Ruler),
         "image.analysis.countTool" => Some(app.ui.tool == Tool::Count),
         // The data point set is always Custom until named presets are supported.
@@ -304,6 +313,18 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
 }
 
+/// [`AUTO_DISPLAY`]: switches the setting, or sets it to `on`. Any other params are refused and change nothing.
+fn set_auto_display(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+    let on = match params {
+        Value::Null => !app.ui.analysis.log_auto_display,
+        Value::Object(p) if p.is_empty() => !app.ui.analysis.log_auto_display,
+        Value::Object(p) if p.len() == 1 => p.get("on").and_then(Value::as_bool).ok_or_else(|| AUTO_DISPLAY_PARAMS.to_owned())?,
+        _ => return Err(AUTO_DISPLAY_PARAMS.to_owned()),
+    };
+    app.ui.analysis.log_auto_display = on;
+    Ok(json!({"on": on}))
+}
+
 fn no_params(p: &Value) -> bool {
     p.as_object().is_none_or(|o| o.is_empty())
 }
@@ -315,6 +336,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         let panel = if id.ends_with("measurementLog") { MEASUREMENT_LOG } else { NOTES };
         let show = params.get("show").and_then(Value::as_bool);
         return Some(crate::panel_docking::show_panel(app, panel, show).map(|visible| json!({"visible": visible})));
+    }
+    if id == AUTO_DISPLAY {
+        return Some(set_auto_display(app, params));
     }
     if !no_params(params) {
         return None;
@@ -362,7 +386,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
             let r = app.run(id, json!({"source": source}));
             match &r {
                 Ok(_) => {
-                    let _ = crate::panel_docking::show_panel(app, MEASUREMENT_LOG, Some(true));
+                    if app.ui.analysis.log_auto_display {
+                        let _ = crate::panel_docking::show_panel(app, MEASUREMENT_LOG, Some(true));
+                    }
                     // The rows this recording added become the selection, so Export and Delete act on them.
                     let added: Vec<u64> = app.session.analysis.log.iter().map(|row| row.id).filter(|id| !before.contains(id)).collect();
                     if !added.is_empty() {
