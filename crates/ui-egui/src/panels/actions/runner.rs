@@ -205,10 +205,11 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         // The step's own choice, not the one the dialog last used by hand (#30381).
         Ok(crate::equalize_ui::open_step(app, values))
     } else if matches!(command, crate::filter_dialog::rows::SHAPE_BLUR | crate::filter_dialog::rows::LENS_BLUR)
-        && let Some(recorded) = values.as_object().filter(|recorded| !recorded.is_empty())
+        && let Some(recorded) = values.as_object().filter(|recorded| !recorded.is_empty() || crate::bitmap_dialog::is_opening_recorded_step(app.ctx()))
     {
-        // A recorded step opens on its own values, so Reset gives them back, and Shape Blur's Shape menu offers
-        // the step's library shape (#31907, #31918, #30691). The menu item passes no values and opens the ordinary dialog.
+        // A recorded step opens on its own values, none included, so Reset gives them back and not the menu's last ones, and
+        // Shape Blur's Shape menu offers the step's library shape (#31907, #31918, #30691). The menu item of an
+        // interactive Play is no recorded step: it passes no values and opens the ordinary dialog.
         crate::filter_dialog::open_smart_edit(app, command, recorded, Value::Null)
     } else if crate::filter_dialog::has_dialog(command) || crate::adjust_dialog::has_dialog(command) {
         crate::dialogs::open_command_dialog(app, command, &label_of(command))

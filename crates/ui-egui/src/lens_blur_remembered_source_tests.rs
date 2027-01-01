@@ -162,6 +162,30 @@ fn reset_in_the_editor_of_a_recorded_step_gives_the_steps_values_back() {
     assert_eq!(radius(h.state()), Some(4.0));
 }
 
+/// A step recorded with no values opens on the dialog's defaults as well: Reset gives those back, not the menu's last radius.
+#[test]
+fn reset_in_the_editor_of_an_empty_recorded_step_gives_the_defaults_back() {
+    use crate::shape_blur_dialog_ok_tests::{app as window, click};
+    let mut h = window(false);
+    let (id, _) = open(h.state_mut());
+    let set = |app: &mut PhotocraftApp, id, radius: f64| {
+        let ctx = app.ctx().clone();
+        app.framework.dialogs.set_json_field(&ctx, id, "radius", json!(radius)).unwrap();
+        passes(app);
+    };
+    let default = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open").fields().number("radius");
+    set(h.state_mut(), id, 9.0);
+    ok(h.state_mut(), id);
+    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), LENS_BLUR, &json!({})).unwrap();
+    let radius = |app: &PhotocraftApp| app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open").fields().number("radius");
+    passes(h.state_mut());
+    set(h.state_mut(), id, 7.0);
+    h.run_steps(4);
+    click(&mut h, "Cancel", egui::Modifiers::ALT);
+    assert_ne!(radius(h.state()), Some(9.0));
+    assert_eq!(radius(h.state()), default);
+}
+
 /// The editor of a recorded step names its alpha channel in the document it opened on: another document that becomes
 /// active is refused, as in the menu dialog.
 #[test]
