@@ -363,7 +363,7 @@ impl Libraries<'_> {
         let mut listing = Listing { found: Vec::new(), problems: self.waiting.iter().map(|waiting| waiting.why.clone()).collect() };
         for (file, size) in files.iter().filter(|(file, _)| file.library == library && file.extension == RECORD) {
             let Some(id) = &file.item else { continue };
-            let document = files.get(&FileName::item(library, id, DOCUMENT));
+            let document = files.get(&FileName::item(library, id, DOCUMENT)).filter(|size| **size > 0);
             let record = self.read(file).and_then(|bytes| Record::decode(&bytes, ITEM_FORMAT));
             if record.as_ref().is_ok_and(|record| record.deleted) {
                 self.finish_removing(library, id).ok();
@@ -371,7 +371,7 @@ impl Libraries<'_> {
             }
             match record.and_then(|r| Ok((asset(&r)?, r))) {
                 Ok((asset, _)) if asset.needs_document() && document.is_none() => {
-                    listing.problems.push(format!("Libraries: {file} skipped: {} is missing", FileName::item(library, id, DOCUMENT)));
+                    listing.problems.push(format!("Libraries: {file} skipped: {} is missing or empty", FileName::item(library, id, DOCUMENT)));
                 }
                 Ok((asset, Record { name, created, modified, .. })) => {
                     let size = size + document.copied().unwrap_or_default();
@@ -512,11 +512,12 @@ impl Libraries<'_> {
         asset(&self.item(library, item)?)
     }
 
-    /// The document an item keeps beside it, if it has one.
+    /// The document an item keeps beside it, if it has one. An empty file is none: in the web app it stands for one that could
+    /// not be loaded.
     pub fn document(&self, library: &str, item: &str) -> Outcome<Option<Vec<u8>>> {
         self.item(library, item)?;
         let file = FileName::item(library, item, DOCUMENT);
-        if self.names()?.contains_key(&file) { self.read(&file).map(Some) } else { Ok(None) }
+        if self.names()?.get(&file).is_some_and(|size| *size > 0) { self.read(&file).map(Some) } else { Ok(None) }
     }
 }
 
@@ -569,7 +570,14 @@ fn move_kept(kept: &MemBackend, store: &dyn PresetBackend) -> Outcome<()> {
             if file.item.is_none() {
                 store.write(file, &kept.read(file)?)?;
             } else if !store.deleted(&file.library)? {
-                store.write_item(file, &kept.read(file)?)?;
+                // `write_item` takes the file back when the library was deleted after the check above. Then there is nothing
+                // to move, and the file must not wait for the next try. Only a library that is gone counts: any other error,
+                // also one of reading its file, keeps the file.
+                if let Err(e) = store.write_item(file, &kept.read(file)?)
+                    && !store.deleted(&file.library)?
+                {
+                    return Err(e);
+                }
             }
             kept.remove(file)
         })();

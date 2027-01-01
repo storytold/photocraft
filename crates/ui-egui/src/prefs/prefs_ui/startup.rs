@@ -261,19 +261,19 @@ pub(crate) fn on_recovery_event(app: &mut PhotocraftApp, e: &JobEvent) -> bool {
     true
 }
 
-/// Attach the preset store once its background load finishes, and surface write
+/// Attach the brush preset store once its background load finishes, and surface write
 /// failures in the status bar.
 pub(super) fn presets_store(app: &mut PhotocraftApp) {
     if let Some(rx) = &app.services.preset_store {
         match rx.try_recv() {
             Ok(mut opened) => {
                 app.services.preset_store = None;
-                // A library is no preset: what is wrong with one has a notice of its own, as in the web app.
-                let problems = std::mem::take(&mut opened.library_problems);
-                if !problems.is_empty() {
-                    crate::notices::post(app, tl!("Some libraries could not be loaded"), problems, craft::theme::variant::Tone::Bad, None);
-                }
+                // The libraries' problems get a notice of their own, as in the web app: they are no brush preset warnings.
+                let library_problems = std::mem::take(&mut opened.library_problems);
                 let warnings = app.session.attach_preset_store(opened);
+                if !library_problems.is_empty() {
+                    crate::notices::post(app, tl!("Some libraries could not be loaded"), library_problems, craft::theme::variant::Tone::Bad, None);
+                }
                 if let Some(w) = warnings.first() {
                     app.ui.status = if warnings.len() == 1 {
                         w.clone()

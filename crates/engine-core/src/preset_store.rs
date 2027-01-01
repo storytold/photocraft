@@ -758,7 +758,8 @@ pub trait PresetStoreExt {
     fn brush_presets_changed(&mut self);
     /// Attach a loaded store: merge its presets into the library (a stored preset replaces the
     /// built-in of the same name; presets created before the store finished loading win), hide
-    /// deleted built-ins, then sync. Returns the load warnings.
+    /// deleted built-ins, then sync. Returns the load warnings of the brushes, patterns and actions;
+    /// the problems with libraries stay in [`Opened::library_problems`], which the caller shows apart.
     fn attach_preset_store(&mut self, opened: Opened) -> Vec<String>;
     /// Write pending brush preset, Actions and pattern changes to the attached store (no-op without one).
     fn sync_preset_store(&mut self);
@@ -1639,8 +1640,8 @@ impl PresetStoreExt for Session {
         if let Err(error) = self.slot::<Option<PresetStore>>() {
             return vec![format!("the preset store was not attached: {error}")];
         }
-        let Opened { store, presets, hidden_builtins, order, mut warnings, library_problems, actions: disk, action_ids, patterns } = opened;
-        warnings.extend(library_problems);
+        // The library problems are the shell's to show, apart from these warnings (`Opened::library_problems`).
+        let Opened { store, presets, hidden_builtins, order, mut warnings, library_problems: _, actions: disk, action_ids, patterns } = opened;
         let builtins = crate::pattern_cmds::builtin();
         let mut by_id: HashMap<String, usize> = HashMap::new();
         for (i, q) in self.patterns.items.iter().enumerate() {

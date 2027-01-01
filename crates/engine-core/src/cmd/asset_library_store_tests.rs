@@ -7,12 +7,21 @@ use photocraft_geom::Rect;
 
 use super::{graphic_document, item_layer_style};
 use crate::Session;
-use crate::preset_store::{LIBRARIES_DIR, MemBackend, PresetBackend, PresetStoreExt, library_file_limit, open};
+use crate::preset_store::{LIBRARIES_DIR, MemBackend, Opened, PresetBackend, PresetStoreExt, library_file_limit, open};
+
+/// Attaches a store and returns what a shell has to say about it: the warnings and, after them, the problems with libraries,
+/// which the shell gets apart from the warnings.
+fn attach(s: &mut Session, mut opened: Opened) -> Vec<String> {
+    let problems = std::mem::take(&mut opened.library_problems);
+    let mut warnings = s.attach_preset_store(opened);
+    warnings.extend(problems);
+    warnings
+}
 
 /// A program started with these files, and what it had to say about them.
 fn start(files: &MemBackend) -> (Session, Vec<String>) {
     let mut s = crate::session();
-    let warnings = s.attach_preset_store(open(Box::new(files.clone())));
+    let warnings = attach(&mut s, open(Box::new(files.clone())));
     (s, warnings)
 }
 
@@ -231,7 +240,9 @@ fn a_library_that_is_deleted_while_it_moves_into_the_store_leaves_nothing_there(
     let mut s = crate::session();
     let library = create(&mut s, "Mine");
     add(&mut s, &library, json!({"type": "color"}));
-    s.attach_preset_store(open(Box::new(DeletedMeanwhile { files: files.clone(), left: 0.into() })));
+    // Nothing is left waiting for the next try: the first one has no warning either.
+    let warnings = attach(&mut s, open(Box::new(DeletedMeanwhile { files: files.clone(), left: 0.into() })));
+    assert!(warnings.is_empty(), "{warnings:?}");
     assert!(libraries(&mut s).is_empty());
     assert!(files.list().unwrap().iter().all(|(name, _)| library_file_limit(name).is_none()), "{:?}", files.list());
 }
@@ -330,7 +341,7 @@ fn libraries_that_could_not_move_into_the_store_try_again() {
     let color = add(&mut s, &kept, json!({"type": "color"}));
     let disk = Troubled::default();
     disk.set(Trouble::Full);
-    assert_eq!(s.attach_preset_store(open(Box::new(disk.clone()))).len(), 1);
+    assert_eq!(attach(&mut s, open(Box::new(disk.clone()))).len(), 1);
     let on_disk = |id: &str| disk.list().unwrap().iter().any(|(name, _)| name.contains(id));
     assert_eq!((on_disk(&color), on_disk(&item)), (true, false));
     let got = run(&mut s, "library.get", json!({"library": kept}));
@@ -371,11 +382,12 @@ fn a_damaged_or_missing_file_is_reported_and_costs_nothing_else() {
     for library in [&good, &damaged, &missing] {
         add(&mut s, library, json!({"type": "color", "color": "#445566"}));
     }
-    let [bare, broken, newer] = [(); 3].map(|()| add(&mut s, &good, json!({"type": "graphic", "layer": text})));
+    let [bare, empty, broken, newer] = [(); 4].map(|()| add(&mut s, &good, json!({"type": "graphic", "layer": text})));
     let path = |name: String| format!("{LIBRARIES_DIR}/{name}");
     files.write(&path(format!("{damaged}.json")), b"{\"format\":").unwrap();
     files.remove(&path(format!("{missing}.json"))).unwrap();
     files.remove(&path(format!("{good}.{bare}.pcraft"))).unwrap();
+    files.write(&path(format!("{good}.{empty}.pcraft")), b"").unwrap();
     files.write(&path(format!("{good}.{broken}.json")), b"not json").unwrap();
     let newer = path(format!("{good}.{newer}.json"));
     let text = String::from_utf8(files.read(&newer, u64::MAX).unwrap()).unwrap();
@@ -389,9 +401,26 @@ fn a_damaged_or_missing_file_is_reported_and_costs_nothing_else() {
     assert_eq!(libraries(&mut s), ["Good"]);
     let got = run(&mut s, "library.get", json!({"library": good}));
     assert_eq!(each(got["items"].as_array().unwrap(), "name"), ["#445566"]);
-    assert_eq!(got["problems"].as_array().unwrap().len(), 3, "{got}");
-    assert!(s.execute("library.duplicateItem", json!({"library": good, "item": bare})).is_err(), "a copy would be as empty");
+    assert_eq!(got["problems"].as_array().unwrap().len(), 4, "{got}");
+    for item in [&bare, &empty] {
+        assert!(s.execute("library.duplicateItem", json!({"library": good, "item": item})).is_err(), "a copy would be as empty");
+    }
     assert_eq!(files.list().unwrap(), before, "the files are left for a program that can read them");
+}
+
+/// The shell shows them apart: a damaged library is no brush preset warning.
+#[test]
+fn a_damaged_library_is_not_among_the_warnings_attaching_returns() {
+    let files = MemBackend::default();
+    let (mut s, _) = start(&files);
+    let library = create(&mut s, "Damaged");
+    files.write(&format!("{LIBRARIES_DIR}/{library}.json"), b"{\"format\":").unwrap();
+    let mut opened = open(Box::new(files.clone()));
+    assert!(opened.library_problems.iter().any(|problem| problem.contains(library.as_str())), "{:?}", opened.library_problems);
+    let problems = std::mem::take(&mut opened.library_problems);
+    let warnings = crate::session().attach_preset_store(opened);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(problems.len(), 1, "{problems:?}");
 }
 
 #[test]
@@ -482,7 +511,7 @@ fn libraries_made_without_a_store_say_so_and_move_into_it() {
     let text = layer(&s, "Hello");
     let item = add(&mut s, &library, json!({"type": "graphic", "layer": text}));
     let files = MemBackend::default();
-    assert!(s.attach_preset_store(open(Box::new(files.clone()))).is_empty());
+    assert!(attach(&mut s, open(Box::new(files.clone()))).is_empty());
     assert_eq!(run(&mut s, "library.list", json!({}))["stored"], json!(true));
     let (s, _) = start(&files);
     assert_eq!(graphic_document(&s, &library, &item).unwrap().layers.len(), 1);
@@ -513,7 +542,7 @@ fn a_folder_on_disk_keeps_them() {
     let library = create(&mut s, "Mine");
     add(&mut s, &library, json!({"type": "color"}));
     let mut again = crate::session();
-    let warnings = again.attach_preset_store(crate::preset_store::open_dir(dir.path()));
+    let warnings = attach(&mut again, crate::preset_store::open_dir(dir.path()));
     let found = (libraries(&mut again), items(&mut again, "Mine").len());
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(found, (vec!["Mine".to_string()], 1));
@@ -526,7 +555,7 @@ fn a_libraries_folder_that_cannot_be_read_costs_no_brushes() {
     let dir = tempfile::tempdir().unwrap();
     let start = || {
         let mut s = crate::session();
-        let warnings = s.attach_preset_store(crate::preset_store::open_dir(dir.path()));
+        let warnings = attach(&mut s, crate::preset_store::open_dir(dir.path()));
         (s, warnings)
     };
     let (mut s, _) = start();
@@ -592,6 +621,17 @@ fn a_graphic_keeps_the_colors_of_paint_that_goes_by_the_canvas() {
     })
     .unwrap();
     run(&mut s, "layer.layerStyle.patternOverlay", json!({"link": false}));
+    check_graphic(&mut s, (13, 7));
+    // A group with a mask that shows everything and holds no pixels lays its effects out over the canvas.
+    let mut s = picture();
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(13, 7, 43, 17), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    run(&mut s, "layer.groupLayers", json!({"name": "Group"}));
+    run(&mut s, "layer.layerMask.revealAll", json!({}));
+    run(&mut s, "layer.layerStyle.gradientOverlay", json!({"from": "#000000", "to": "#ffffff", "angle": 0}));
     check_graphic(&mut s, (13, 7));
 }
 
