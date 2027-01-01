@@ -83,10 +83,48 @@ fn queued_remove_keeps_each_pressure_size_choice_and_accepts_older_entries() {
             {"points": [[52, 12, 0.25]], "size": 20.0}
         ]
     });
-    let (strokes, _, _) = parse_strokes(&s, &p).unwrap();
+    let strokes = parse_strokes(&s, &p).unwrap().strokes;
     assert!(!strokes[0].brush.pressure_size);
     assert!(strokes[1].brush.pressure_size && strokes[2].brush.pressure_size);
     let mut malformed = p;
     malformed["strokes"][0]["pressureSize"] = json!("true");
     assert!(parse_strokes(&s, &malformed).is_err());
+}
+
+/// #28360: the waiting strokes are drawn one after the other, so an erodible tip wears along them in that order: a short
+/// stroke after a long one, somewhere else, starts with the tip the long one left, whether either subtracts or not.
+#[test]
+fn queued_remove_strokes_wear_the_tip_in_the_order_they_were_drawn() {
+    let mut s = session();
+    s.execute("tools.setBrush", json!({"brush": {"size": 20, "tip": {"erodible": {"shape": "point", "softness": 1.0}}, "smoothing": {"enabled": false}}}))
+        .unwrap();
+    let long = json!({"points": [[20, 30], [380, 30]]});
+    let short = json!({"points": [[100, 120], [104, 120]]});
+    let reach = |plan: &Plan, from_y: i32| {
+        let m = hole(plan, None).unwrap();
+        let win = plan.window;
+        (0..m.len()).filter(|&i| m[i] && win.y0 + (i / win.width() as usize) as i32 >= from_y).count()
+    };
+    let alone = super::plan(&s, &json!({"strokes": [short.clone()]})).unwrap();
+    let queued = super::plan(&s, &json!({"strokes": [long.clone(), short.clone()]})).unwrap();
+    assert!(reach(&queued, 90) > reach(&alone, 90), "the second stroke prints with the tip the first wore: {} {}", reach(&queued, 90), reach(&alone, 90));
+    // The order is the drawing order, not Add strokes before Subtract ones.
+    let mut subtracting = long.clone();
+    subtracting["subtract"] = json!(true);
+    let Queued { strokes: adds, subtracts, wear, .. } = parse_strokes(&s, &json!({"strokes": [subtracting, short.clone()]})).unwrap();
+    let worn = |stroke: &Stroke| stroke.brush.tip.erodible().unwrap().wear;
+    assert!(worn(&adds[0]) > worn(&subtracts[0]), "the later Add stroke starts where the earlier Subtract one left the tip");
+    assert_eq!(worn(&subtracts[0]), 0.0);
+    assert!(wear.is_some_and(|w| w.to.wear > worn(&adds[0])), "and the tool's tip gets the wear of every stroke once");
+
+    // The tool's tip takes the final wear once, when the removal is applied.
+    let wear_of = |s: &Session| s.tools.brush.tip.erodible().unwrap().wear;
+    s.execute("paint.remove", json!({"strokes": [long.clone(), short.clone()]})).unwrap();
+    let both = wear_of(&s);
+    s.execute("brush.sharpenTip", json!({})).unwrap();
+    s.execute("paint.remove", json!({"strokes": [long]})).unwrap();
+    let first = wear_of(&s);
+    s.execute("brush.sharpenTip", json!({})).unwrap();
+    s.execute("paint.remove", json!({"strokes": [short]})).unwrap();
+    assert!((both - (first + wear_of(&s))).abs() < 1e-3, "{both} against {first} + {}", wear_of(&s));
 }

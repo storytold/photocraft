@@ -235,6 +235,27 @@ pub fn queued_remove_brush(base: &BrushSettings, entry: &Value) -> BrushSettings
     brush
 }
 
+/// [`queued_remove_brush`] for every waiting Remove stroke, in the order they were drawn: an erodible tip wears along
+/// them, so each brush has the tip as the strokes before it left it, as `paint.remove` paints them.
+pub fn queued_remove_brushes(base: &BrushSettings, entries: &[Value]) -> Vec<BrushSettings> {
+    let mut brushes: Vec<BrushSettings> = entries.iter().map(|entry| queued_remove_brush(base, entry)).collect();
+    let Some(mut tip) = base.tip.erodible().copied() else { return brushes };
+    for (brush, entry) in brushes.iter_mut().zip(entries) {
+        brush.tip = photocraft_paint::TipShape::Erodible(tip).into();
+        let rows = entry.get("points").unwrap_or(entry).as_array().map(Vec::as_slice).unwrap_or_default();
+        let points = rows
+            .iter()
+            .filter_map(Value::as_array)
+            .filter_map(|a| Some(StrokePoint::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(1.0) as f32)))
+            .collect();
+        match photocraft_paint::worn_tip(&Stroke { brush: brush.clone(), points }, 1.0) {
+            Some(next) => tip = next,
+            None => break,
+        }
+    }
+    brushes
+}
+
 /// The stroke a retouching `cmd` painted with `p`, parsed as the command parses it. `paint.remove` is not
 /// among them: it runs as a job and keeps the strokes it planned.
 pub(crate) fn painted_strokes(s: &Session, p: &Value, cmd: &str) -> Result<Vec<Stroke>> {

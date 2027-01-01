@@ -11,7 +11,11 @@
 //!   with its position in the group, in a file of its own with another `format`. A build from
 //!   before that tip skips it with a warning and, for that, leaves it and every tip alone, where it
 //!   would load a field it doesn't know as a complete group, rewrite the file without those presets
-//!   and delete their tip files. A group that has only such presets may have no group file;
+//!   and delete their tip files. A group that has only such presets may have no group file. The two files of a group are
+//!   written one after the other, the one that gains presets first, and the first is put back when the second write
+//!   fails. The bitmaps of these presets are tip files of their own (`tips/e-<hash>.pctip`), copies of the ones the
+//!   ordinary presets use: the older build counts only the ordinary presets' references, so a shared file would go
+//!   with the last of them;
 //! - `tips/<hash>.pctip`: content-addressed bitmaps, deflated, stored at 8 bits per sample when
 //!   the tip came from 8-bit data and 16 bits otherwise. Renaming or re-grouping a preset only
 //!   rewrites a small JSON file; a tip no group references any more is deleted;
@@ -623,6 +627,23 @@ fn tip_file(hash: &str) -> String {
     format!("{TIPS_DIR}/{hash}.{TIP_EXT}")
 }
 
+/// What the key of a tip that a preset in a group's erodible file references starts with. Such a preset's bitmaps are
+/// files of their own, copies of the ones an ordinary preset may use: a build from before the erodible tip cannot read
+/// the erodible file, so it counts only the ordinary presets' references, and a tip file both kinds of preset shared
+/// would go when the last ordinary preset using it is deleted, taking the erodible preset's bitmap with it.
+const ERODIBLE_KEY_PREFIX: &str = "e-";
+
+/// `key` (a tip's content hash, with or without [`ERODIBLE_KEY_PREFIX`]) as the key that a preset in the erodible file
+/// (`apart`) or in the group file uses.
+fn tip_key(key: &str, apart: bool) -> String {
+    let hash = key.strip_prefix(ERODIBLE_KEY_PREFIX).unwrap_or(key);
+    if apart { format!("{ERODIBLE_KEY_PREFIX}{hash}") } else { hash.to_string() }
+}
+
+fn is_apart_key(key: &str) -> bool {
+    key.starts_with(ERODIBLE_KEY_PREFIX)
+}
+
 /// What a group looked like when it was last written (or loaded).
 struct Synced {
     presets: Vec<BrushPreset>,
@@ -991,7 +1012,8 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
             match join_tips(sp.brush, &sp.tips, &tiles) {
                 Some(brush) => {
                     for h in sp.tips.hashes() {
-                        stale |= regenerated.contains(h) || !known.contains_key(h);
+                        // A bitmap of the wrong kind of file (an erodible preset's shared with ordinary ones) is copied at the next sync.
+                        stale |= regenerated.contains(h) || !known.contains_key(h) || is_apart_key(h) != at.is_some();
                         hashes.push(h.clone());
                         if let Some(i) = info.get(h).filter(|i| tip_sizes.contains_key(&i.preview)) {
                             hashes.push(i.preview.clone());
@@ -1422,6 +1444,19 @@ impl PresetStore {
         Ok(())
     }
 
+    /// Copy the tip file `from` to a file `to` of its own (`others` bytes are already used by the rest of the store).
+    fn copy_tip(&mut self, from: &str, to: &str, others: u64, new_bytes: &mut u64) -> Result<(), WriteError> {
+        let bytes = self.backend.read(&tip_file(from), MAX_TIP_BYTES)?;
+        *new_bytes += bytes.len() as u64;
+        if others + *new_bytes > MAX_STORE_BYTES {
+            return Err(format!("{STORE_FULL} ({} MB limit)", MAX_STORE_BYTES >> 20).into());
+        }
+        self.backend.write(&tip_file(to), &bytes)?;
+        self.tips.insert(to.to_string(), bytes.len() as u64);
+        self.fresh_tips.insert(to.to_string());
+        Ok(())
+    }
+
     /// The presets `file` must keep although its group no longer has them: a preset of that name is
     /// in a group that isn't written, so this may be its only saved copy. With their positions.
     fn retained_presets(&self, file: &str, idx: &[usize], presets: &[BrushPreset], unwritten: &Unwritten) -> Vec<(usize, BrushPreset)> {
@@ -1571,7 +1606,7 @@ impl PresetStore {
                         if !t.is_valid() {
                             return Err(WriteError::permanent(format!("preset `{}` has an invalid tip", p.name)));
                         }
-                        let h = tip_hash(t);
+                        let h = tip_key(&tip_hash(t), apart);
                         if !self.tips.contains_key(&h) {
                             self.put_tip(&h, t, others, &mut new_bytes, &p.name)?;
                         }
@@ -1581,10 +1616,15 @@ impl PresetStore {
                         if !self.tips.contains_key(&r.key) {
                             return Err(WriteError::permanent(format!("the tip of `{}` is missing from the preset store", p.name)));
                         }
-                        StoredTile { full: None, ..r.clone() }
+                        // The file the other kind of preset uses is not this preset's: it gets a copy of its own.
+                        let key = tip_key(&r.key, apart);
+                        if key != r.key && !self.tips.contains_key(&key) {
+                            self.copy_tip(&r.key, &key, others, &mut new_bytes)?;
+                        }
+                        StoredTile { key, full: None, ..r.clone() }
                     }
                 };
-                let ph = tip_hash(&tile.preview);
+                let ph = tip_key(&tip_hash(&tile.preview), apart);
                 if !self.tips.contains_key(&ph) {
                     self.put_tip(&ph, &tile.preview, others, &mut new_bytes, &p.name)?;
                 }
@@ -1620,20 +1660,18 @@ impl PresetStore {
         if others + new_bytes + bytes.len() as u64 + erodible_len > MAX_STORE_BYTES {
             return Err(format!("{STORE_FULL} ({} MB limit)", MAX_STORE_BYTES >> 20).into());
         }
-        // The erodible file first: a failure between the two leaves the group file as it was, and the retry writes both.
+        // Two files make one group: a preset that moves from one to the other is in neither for a moment, or in both.
+        // Write first the file that gains presets, so a crash in between leaves a preset twice and not none, and
+        // keep what the second write may undo: when it fails, the first file goes back to what it was.
         let erodible_name = erodible_file_name(file);
-        // Without one it goes, also a stray one that an earlier write of this group left behind when its group file failed.
-        match &erodible_bytes {
-            Some(b) => self.backend.write(&erodible_name, b)?,
-            None => self.backend.remove(&erodible_name)?,
-        }
-        if let Err(e) = self.backend.write(file, &bytes) {
-            // A group that is not in the store yet has nothing that would delete the erodible file later.
-            if !self.groups.contains_key(file) && erodible_bytes.is_some() {
-                let _ = self.backend.remove(&erodible_name);
-            }
-            return Err(e.into());
-        }
+        let erodible_names =
+            |presets: &[&BrushPreset]| -> HashSet<String> { presets.iter().filter(|p| p.brush.tip.erodible().is_some()).map(|p| p.name.clone()).collect() };
+        let old_names = self.groups.get(file).map(|g| erodible_names(&g.presets.iter().collect::<Vec<_>>())).unwrap_or_default();
+        let new_names = erodible_names(&items.iter().map(|p| &**p).collect::<Vec<_>>());
+        let group_first = erodible_bytes.is_none() || (old_names.iter().any(|n| !new_names.contains(n)) && new_names.iter().all(|n| old_names.contains(n)));
+        // Without an erodible file before or after, the second write of the group-first order only removes a file that is not there.
+        let undo = erodible_bytes.is_some() || !old_names.is_empty();
+        self.write_pair(file, &bytes, &erodible_name, erodible_bytes.as_deref(), group_first, undo)?;
         for (p, refs) in items.iter_mut().zip(tiles) {
             set_stored(&mut p.brush, refs);
         }
@@ -1642,6 +1680,34 @@ impl PresetStore {
             self.fresh_tips.remove(h);
         }
         self.groups.insert(file.to_string(), Synced { presets, tips: hashes, bytes: bytes.len() as u64 + erodible_len, stale: false });
+        Ok(())
+    }
+
+    /// Write a group file and its erodible file (`None`: it goes), the group file first when `group_first`. With `undo`,
+    /// the first file is put back when the second write fails, so the pair on disk is the one from before.
+    fn write_pair(&mut self, file: &str, group: &[u8], erodible_name: &str, erodible: Option<&[u8]>, group_first: bool, undo: bool) -> Result<(), WriteError> {
+        let put = |backend: &dyn PresetBackend, name: &str, bytes: Option<&[u8]>| match bytes {
+            Some(b) => backend.write(name, b),
+            None => backend.remove(name),
+        };
+        let (first, second) = if group_first { ((file, Some(group)), (erodible_name, erodible)) } else { ((erodible_name, erodible), (file, Some(group))) };
+        // What the first file holds, `None` when it is not there. One that can't be read is not overwritten: it could not be put back.
+        let before = if undo {
+            match self.backend.read(first.0, MAX_GROUP_BYTES) {
+                Ok(b) => Some(b),
+                Err(e) if missing_file(&e) => None,
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            None
+        };
+        put(self.backend.as_ref(), first.0, first.1)?;
+        if let Err(e) = put(self.backend.as_ref(), second.0, second.1) {
+            if undo && let Err(undo) = put(self.backend.as_ref(), first.0, before.as_deref()) {
+                self.warnings.push(format!("Couldn't put back brush presets file {}: {undo}", first.0));
+            }
+            return Err(e.into());
+        }
         Ok(())
     }
 
@@ -1968,11 +2034,13 @@ impl PresetStoreExt for Session {
 /// just saved as a preset) becomes the stored tile, keeping its bitmap: the brush then matches its
 /// preset (Brushes panel highlight) like a preset picked from the library.
 fn link_stored_tips(st: &PresetStore, b: &mut BrushSettings) -> bool {
+    // The bitmaps of a preset with an erodible tip are files of their own ([`ERODIBLE_KEY_PREFIX`]).
+    let apart = b.tip.erodible().is_some();
     let link = |g: &GrayTile| -> Option<StoredTile> {
         if !g.is_valid() {
             return None;
         }
-        let h = tip_hash(g);
+        let h = tip_key(&tip_hash(g), apart);
         st.tips.contains_key(&h).then(|| StoredTile { key: h, width: g.width, height: g.height, preview: Arc::new(g.preview(PREVIEW_SIDE)), full: None })
     };
     let mut linked = false;

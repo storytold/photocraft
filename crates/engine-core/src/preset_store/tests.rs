@@ -470,6 +470,139 @@ fn the_erodible_file_goes_when_the_group_has_no_erodible_preset_left() {
     assert_eq!(user(&t).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Plain"]);
 }
 
+/// A [`MemBackend`] that refuses to write a group's own file (not its erodible file) while `fail` is set.
+#[derive(Clone, Default)]
+struct FlakyMainGroup {
+    mem: MemBackend,
+    fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl PresetBackend for FlakyMainGroup {
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        self.mem.list()
+    }
+    fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
+        self.mem.read(name, max)
+    }
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        if name.ends_with(GROUP_EXT) && erodible_file_group(name).is_none() && self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(format!("{name}: disk error"));
+        }
+        self.mem.write(name, bytes)
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        self.mem.remove(name)
+    }
+}
+
+fn names_of(o: &Opened) -> Vec<&str> {
+    o.presets.iter().map(|p| p.name.as_str()).collect()
+}
+
+/// Changing an erodible preset to an ordinary tip moves it from the erodible file to the group file. When the group
+/// file can't be written, the preset must still be on disk: after the failure, and after a restart before a retry.
+#[test]
+fn a_failed_group_write_keeps_the_erodible_preset_that_became_ordinary() {
+    use std::sync::atomic::Ordering::SeqCst;
+    for others in [0, 1] {
+        let backend = FlakyMainGroup::default();
+        let mut s = crate::session();
+        s.attach_preset_store(open(Box::new(backend.clone())));
+        let mut presets = vec![worn("Worn", "G"), sampled("Plain", "G", tip8(3, 3, 2))];
+        presets.extend((0..others).map(|i| worn(&format!("Other {i}"), "G")));
+        Arc::make_mut(&mut *s.tools.presets).extend(presets);
+        s.brush_presets_changed();
+        s.sync_preset_store();
+        let before: Vec<_> = backend.mem.files.lock().unwrap().clone().into_iter().filter(|(n, _)| !n.starts_with("tips/")).collect();
+
+        backend.fail.store(true, SeqCst);
+        for p in Arc::make_mut(&mut *s.tools.presets).iter_mut().filter(|p| p.name == "Worn") {
+            p.brush.tip = TipShape::Sampled(tip8(6, 6, 4)).into();
+        }
+        s.brush_presets_changed();
+        s.sync_preset_store();
+        let after: Vec<_> = backend.mem.files.lock().unwrap().clone().into_iter().filter(|(n, _)| !n.starts_with("tips/")).collect();
+        assert_eq!(before, after, "the pair of files is the one from before the failed write ({others} other erodible presets)");
+        let reopened = open(Box::new(backend.clone()));
+        let mut names = names_of(&reopened);
+        names.sort();
+        assert_eq!(names.len(), 2 + others as usize, "no preset is lost or doubled: {names:?}");
+        assert_eq!(names.iter().filter(|n| **n == "Worn").count(), 1, "{names:?}");
+
+        // Once the group file can be written, the retry finishes the move and the presets survive a restart.
+        backend.fail.store(false, SeqCst);
+        s.sync_preset_store();
+        let reopened = open(Box::new(backend.clone()));
+        assert_eq!(reopened.presets.len(), 2 + others as usize);
+        let worn_now = reopened.presets.iter().find(|p| p.name == "Worn").unwrap();
+        assert!(worn_now.brush.tip.erodible().is_none(), "it is ordinary now");
+        let companion = backend.mem.files.lock().unwrap().contains_key(&erodible_file_name(&group_file_name("G")));
+        assert_eq!(companion, others > 0, "the erodible file stays while other presets need it");
+    }
+}
+
+/// An ordinary preset becoming erodible is written to the erodible file first; a failing group file puts it back.
+#[test]
+fn a_failed_group_write_does_not_leave_an_ordinary_preset_in_both_files() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let backend = FlakyMainGroup::default();
+    let mut s = crate::session();
+    s.attach_preset_store(open(Box::new(backend.clone())));
+    Arc::make_mut(&mut *s.tools.presets).extend([sampled("Plain", "G", tip8(3, 3, 2)), sampled("Was plain", "G", tip8(4, 4, 3))]);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    backend.fail.store(true, SeqCst);
+    for p in Arc::make_mut(&mut *s.tools.presets).iter_mut().filter(|p| p.name == "Was plain") {
+        p.brush.tip = TipShape::Erodible(erodible_tip()).into();
+    }
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert!(!backend.mem.files.lock().unwrap().contains_key(&erodible_file_name(&group_file_name("G"))));
+    let reopened = open(Box::new(backend));
+    assert_eq!(names_of(&reopened), ["Plain", "Was plain"]);
+    assert!(reopened.presets.iter().all(|p| p.brush.tip.erodible().is_none()));
+}
+
+/// A build from before the erodible tip cannot read the erodible file, so it deletes a tip file once the ordinary
+/// presets stop using it. An erodible preset's bitmap is a file of its own: deleting the last ordinary preset that
+/// uses the same bitmap leaves it in place.
+#[test]
+fn an_erodible_preset_keeps_its_bitmap_when_the_ordinary_preset_sharing_it_goes() {
+    let dir = TempDir::new("erodible-shared");
+    let (mut s, _) = session(&dir);
+    let shared = tip8(5, 5, 9);
+    let mut erodible = worn("Worn", "G");
+    erodible.brush.dual_brush.tip = TipShape::Sampled(shared.clone());
+    let mut ordinary = sampled("Plain", "G", shared.clone());
+    ordinary.brush.dual_brush.tip = TipShape::Sampled(shared.clone());
+    Arc::make_mut(&mut *s.tools.presets).extend([erodible, ordinary]);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let ordinary_tip = tip_file(&tip_hash(&shared));
+    let apart_tip = tip_file(&tip_key(&tip_hash(&shared), true));
+    let files = dir.files();
+    assert!(files.contains(&ordinary_tip) && files.contains(&apart_tip), "{files:?}");
+    // What an older build sees: the ordinary group file refers only to the ordinary file.
+    let backend = DirBackend::new(&dir.0);
+    let group = String::from_utf8(backend.read(&group_file_name("G"), MAX_GROUP_BYTES).unwrap()).unwrap();
+    assert!(!group.contains(&format!("\"{ERODIBLE_KEY_PREFIX}")), "no erodible file's tip is named in the group file: {group}");
+
+    Arc::make_mut(&mut *s.tools.presets).retain(|p| p.name != "Plain");
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let files = dir.files();
+    assert!(!files.contains(&ordinary_tip), "the ordinary copy goes with its last ordinary preset: {files:?}");
+    assert!(files.contains(&apart_tip), "{files:?}");
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let loaded = user(&t);
+    assert_eq!(loaded.len(), 1);
+    assert!(loaded[0].brush.dual_brush.tip.bitmap_size().is_some());
+    let st = t.preset_store().unwrap();
+    let TipShape::Stored(r) = &loaded[0].brush.dual_brush.tip else { panic!("a stored tip") };
+    assert_eq!(*st.load_tile(r).unwrap(), shared, "its bitmap still loads");
+}
+
 /// An erodible file that can't be read leaves its group as it is on disk, like an unreadable group file.
 #[test]
 fn an_unreadable_erodible_file_skips_its_group_and_is_never_rewritten() {

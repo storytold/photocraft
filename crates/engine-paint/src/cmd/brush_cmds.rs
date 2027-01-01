@@ -2503,6 +2503,14 @@ pub(crate) fn wear_tip_by_strokes(s: &mut Session, strokes: Vec<photocraft_paint
     set_worn_tip(s, worn);
 }
 
+/// Set the tool's erodible tip to `to`, the tip as a job that began with the tip `from` left it. A tip that is not `from`
+/// any more (sharpened, picked again or changed since the job began) is not the one the job wore.
+pub(crate) fn wear_tip_from(s: &mut Session, from: &photocraft_paint::ErodibleTip, to: photocraft_paint::ErodibleTip) {
+    if s.tools.brush.tip.erodible() == Some(from) {
+        set_worn_tip(s, to);
+    }
+}
+
 /// Remember the current brush in `Preferences::last_brush` (see [`remembered_brush`]). Called
 /// every frame while the pointer is up, so it is change-driven: `ToolState::brush_rev` is compared
 /// with the revision already saved and an unchanged brush clones and serialises nothing.

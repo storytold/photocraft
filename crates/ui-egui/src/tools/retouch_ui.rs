@@ -295,9 +295,16 @@ pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) ->
 /// `[x, y, pressure, tiltX, tiltY, rotation, timeMs]` shape `paint.stroke` uses, so the dabs a
 /// pointer held still keeps laying are part of the stroke its command replays (#12682). The live
 /// preview is fed the same times, so its pixels and the command's agree.
+///
+/// A mouse drag with an erodible tip carries the pressure-presence marker (`paint_tool::press`, #28360) on every
+/// point, as the live preview's points do: the three-number form reads as a pen's pressure, so a retouching stroke
+/// would print thicker when it commits than it did in the preview. The marker does not bring the times with it:
+/// those follow the policy above.
 pub(crate) fn dab_points(app: &PhotocraftApp, tool: Tool, points: &[[f64; 3]]) -> Value {
     if (matches!(tool, Tool::Dodge | Tool::Burn) && app.session.tools.brush.build_up) || (tool == Tool::Smudge && !app.session.tools.brush.spacing_enabled) {
         json!(app.stylus.stroke_points(points))
+    } else if app.stylus.no_pen && app.session.tools.brush.tip.erodible().is_some() {
+        json!(app.stylus.stroke_points_timed(points, false))
     } else {
         json!(points)
     }
@@ -810,8 +817,10 @@ pub fn remove_pending_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], subtr
     // Subtract stroke, and every stroke after it, rebuilds the tint from the whole set.
     let adds_only = !subtract && !app.remove_pending.iter().any(pending_subtracts);
     if adds_only && let Some(trail) = app.remove_trail.as_mut() {
-        let brush = photocraft_engine::retouch_cmds::queued_remove_brush(&app.session.tools.brush, &entry);
-        trail.feed_stroke_reach(points, || brush);
+        // With the tip as the waiting strokes before it left it (an erodible tip wears along them).
+        let queue: Vec<Value> = app.remove_pending.iter().cloned().chain([entry.clone()]).collect();
+        let brush = photocraft_engine::retouch_cmds::queued_remove_brushes(&app.session.tools.brush, &queue).pop();
+        trail.feed_stroke_reach(points, || brush.unwrap_or_else(|| photocraft_engine::retouch_cmds::queued_remove_brush(&app.session.tools.brush, &entry)));
         app.remove_pending.push(entry);
     } else {
         app.remove_pending.push(entry);
@@ -828,11 +837,8 @@ pub fn remove_pending_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], subtr
 /// show as if it removed again (#16613 review). Each waiting stroke brings the brush it was drawn
 /// with, as the removal uses them.
 fn retint_remove_pending(app: &mut PhotocraftApp, size: [u32; 2]) {
-    let waiting: Vec<_> = app
-        .remove_pending
-        .iter()
-        .map(|e| (pending_points(e), photocraft_engine::retouch_cmds::queued_remove_brush(&app.session.tools.brush, e), pending_subtracts(e)))
-        .collect();
+    let brushes = photocraft_engine::retouch_cmds::queued_remove_brushes(&app.session.tools.brush, &app.remove_pending);
+    let waiting: Vec<_> = app.remove_pending.iter().zip(brushes).map(|(e, brush)| (pending_points(e), brush, pending_subtracts(e))).collect();
     let mut trail = crate::stroke_trail::Trail::new(&mut app.texture_serials, size);
     trail.restamp_waiting(&waiting);
     app.remove_trail = Some(trail);

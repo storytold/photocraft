@@ -573,7 +573,7 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
     } else if d.tool == Tool::ColorReplacement {
         // The params `retouch_ui::finish_stroke` commits.
         let mut p = crate::retouch_ui::color_replacement_params(app);
-        p["points"] = json!(pressed);
+        p["points"] = crate::retouch_ui::dab_points(app, d.tool, pressed);
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Dab(Box::new(photocraft_engine::brush_cmds::live_color_replacement(&app.session, &p).ok()?))
     } else if let Some((cmd, mut p)) = crate::retouch_ui::dab_params(app, d.tool) {
@@ -587,7 +587,7 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
     } else if d.tool == Tool::PatternStamp {
         // The params `retouch_ui::finish_stroke` commits.
         let mut p = crate::retouch_ui::pattern_stamp_params(app, pressed);
-        p["points"] = json!(pressed);
+        p["points"] = crate::retouch_ui::dab_points(app, d.tool, pressed);
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
         if app.ui.tool_options.pattern_stamp_impressionist {
@@ -607,7 +607,7 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
         } else {
             crate::retouch_ui::clone_params(app)?
         };
-        p["points"] = json!(pressed);
+        p["points"] = crate::retouch_ui::dab_points(app, d.tool, pressed);
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Retouch(Box::new(photocraft_engine::retouch_cmds::LiveRetouch::begin(&app.session, cmd, &p).ok()?))
@@ -759,6 +759,8 @@ pub(super) fn offer_live_retouch(app: &mut PhotocraftApp, d: &PaintStroke) {
                 .map(|(k, q)| {
                     let mut sp = photocraft_engine::paint::StrokePoint::new(q[0], q[1], q[2] as f32);
                     sp.time = app.stylus.point_ms(fed + k) - t0;
+                    // The marker the live points and the committed ones carry (`retouch_ui::dab_points`).
+                    sp.pressure_present = app.stylus.stroke_point(fed + k, q).pressure_present;
                     sp
                 })
                 .collect();

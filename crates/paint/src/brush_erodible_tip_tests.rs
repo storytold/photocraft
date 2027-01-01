@@ -68,3 +68,46 @@ fn a_tip_wears_by_the_way_of_the_brush() {
     let string = Smoothing { enabled: true, amount: 1.0, pulled_string: true, ..Default::default() };
     assert_eq!(wear(string, &[0.0, 10.0]), 0.0);
 }
+
+/// Build-up lays dabs in time along a segment that spacing already walked: the way is worn once, not once per dab.
+#[test]
+fn build_up_does_not_wear_the_tip_more_than_the_way_goes() {
+    let wear = |build_up: bool| {
+        let brush = BrushSettings {
+            size: 80.0,
+            spacing: 0.125,
+            build_up,
+            build_up_rate: 10.0,
+            tip: TipShape::Erodible(ErodibleTip { softness: 1.0, ..Default::default() }).into(),
+            smoothing: Smoothing { enabled: false, ..Default::default() },
+            ..Default::default()
+        };
+        let points =
+            vec![StrokePoint { time: 0.0, ..StrokePoint::without_pressure(0.0, 0.0) }, StrokePoint { time: 200.0, ..StrokePoint::without_pressure(80.0, 0.0) }];
+        worn_tip(&Stroke { brush, points }, 1.0).unwrap().wear
+    };
+    let plain = wear(false);
+    assert!(plain > 0.0);
+    assert!((wear(true) - plain).abs() < 1e-4, "{} against {plain}", wear(true));
+}
+
+/// The dabs of one segment see the tip as worn at their own place on it, whatever order they were laid in.
+#[test]
+fn build_up_dabs_on_a_segment_are_as_wide_as_the_spaced_ones_at_the_same_place() {
+    let brush = BrushSettings {
+        size: 80.0,
+        spacing: 0.125,
+        build_up: true,
+        build_up_rate: 10.0,
+        tip: TipShape::Erodible(ErodibleTip { softness: 1.0, ..Default::default() }).into(),
+        smoothing: Smoothing { enabled: false, ..Default::default() },
+        ..Default::default()
+    };
+    let points =
+        vec![StrokePoint { time: 0.0, ..StrokePoint::without_pressure(0.0, 0.0) }, StrokePoint { time: 200.0, ..StrokePoint::without_pressure(80.0, 0.0) }];
+    let out = dabs(&Stroke { brush, points });
+    let at = |x: f64| out.iter().filter(|d| (d.center.x - x).abs() < 1e-6).map(|d| d.radius).collect::<Vec<_>>();
+    let end = at(80.0);
+    assert!(end.len() > 1, "a spaced dab and a timed one end the segment: {end:?}");
+    assert!(end.iter().all(|r| (r - end[0]).abs() < 1e-4), "{end:?}");
+}

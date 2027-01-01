@@ -115,6 +115,42 @@ fn a_mouse_paints_a_thin_line_with_a_point_tip() {
     assert!(middle > 0.9 && side < 0.1, "{middle} {side}");
 }
 
+/// #28360: a mouse's retouching stroke with a point tip is as thin in the moving preview as in the commit, and the
+/// commit takes the preview's pixels instead of rendering the stroke again.
+#[test]
+fn a_mouse_retouch_drag_with_a_point_tip_commits_the_pixels_it_previewed() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    testing::still_clock(&mut app);
+    app.run("file.new", json!({"width": 140, "height": 80, "background": "#808080"})).unwrap();
+    app.ui.tool = Tool::Burn;
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    app.run("tools.setBrush", json!({"brush": {"size": 60, "spacing": 0.1, "buildUp": false, "smoothing": {"enabled": false}, "tip": {"erodible": {"shape": "point", "softness": 0.0}}}}))
+        .unwrap();
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 40.0, pressure: 1.0 }, M);
+    for x in [40.0, 60.0, 80.0, 100.0] {
+        tool_event(&mut app, ToolEvent::Move { x, y: 40.0, pressure: 1.0 }, M);
+    }
+    let live = display_doc(&mut app, 0).0;
+    tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 40.0 }, M);
+    assert!(app.retouch_from_live, "the commit took the preview's pixels");
+    let done = app.session.documents()[0].doc.clone();
+    let (a, b) = (live.layers[0].surface().unwrap(), done.layers[0].surface().unwrap());
+    let diff: Vec<_> = (0..80).flat_map(|y| (0..140).map(move |x| (x, y))).filter(|&(x, y)| a.rgba(x, y) != b.rgba(x, y)).collect();
+    assert!(
+        diff.is_empty(),
+        "the preview is what was committed: {} px, first {:?}, {:?} against {:?}",
+        diff.len(),
+        diff.first(),
+        diff.first().map(|&(x, y)| a.rgba(x, y)),
+        diff.first().map(|&(x, y)| b.rgba(x, y))
+    );
+    // A mouse is the lightest pen: the line is thin, and the same thin line in both.
+    let [middle, beside] = [40, 50].map(|y| b.rgba(60, y)[0]);
+    let grey = b.rgba(60, 5)[0];
+    assert!(middle < grey - 0.01, "the line is there: {middle} against {grey}");
+    assert_eq!(beside, grey, "and thin: {beside}");
+}
+
 #[test]
 fn retouch_drags_show_the_footprint_without_wedges() {
     // The retouching tools' trail is a mask of the footprint, with nothing outside it, however

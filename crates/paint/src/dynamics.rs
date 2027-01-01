@@ -1088,9 +1088,9 @@ pub struct DabBuilder {
     history_brush: bool,
     // Brush Clear erases too, but keeps the ordinary Brush response.
     eraser: bool,
-    /// An erodible tip as worn at this point of the stroke.
+    /// An erodible tip as worn at the start of the segment being walked (after the stroke, as it left it).
     erodible: Option<ErodibleTip>,
-    /// How far along the path the tip has worn.
+    /// Where that segment starts: how far along the path the tip has worn.
     worn_to: Option<Point>,
 }
 
@@ -1116,12 +1116,24 @@ impl DabBuilder {
         self.build_step(*s, out);
     }
 
-    /// Wear an erodible tip by the way to `at`: a step, or a point of the path that spacing left between two steps.
+    /// Carry the tip's wear to the end of the segment that reaches `at`. The way is counted once per segment, by the
+    /// length of the segment, whatever dabs (by distance or by time) were laid along it.
     fn wear_to(&mut self, at: Point) {
         if let Some(tip) = &mut self.erodible {
             let last = self.worn_to.replace(at).unwrap_or(at);
             *tip = tip.worn((at.x - last.x).hypot(at.y - last.y));
         }
+    }
+
+    /// The erodible tip as it is at a dab: worn by the way from the start of the segment the dab lies on to the dab.
+    /// A dab's wear depends on its place on the segment, not on the dabs laid before it, so dabs in time and dabs by
+    /// spacing along the same segment see the same tip there.
+    fn tip_at(&self, at: &StrokePoint) -> Option<ErodibleTip> {
+        let tip = self.erodible?;
+        Some(match self.worn_to {
+            Some(from) => tip.worn((at.x - from.x).hypot(at.y - from.y)),
+            None => tip,
+        })
     }
 
     /// How far the pen's rotation turns an erodible tip, in degrees. Brush Projection already turns it.
@@ -1131,7 +1143,7 @@ impl DabBuilder {
     }
 
     fn build_step(&mut self, mut s: StepInput, out: &mut Vec<Dab>) {
-        self.wear_to(Point::new(s.point.x, s.point.y));
+        let worn = self.tip_at(&s.point);
         let b = &self.brush;
         // Both initial Airbrush dabs share the first Fade step. Count jitter uses the emitted step.
         let emitted_step = s.step;
@@ -1205,7 +1217,7 @@ impl DabBuilder {
                 }
             }
             let mut c = Point::new(s.point.x, s.point.y);
-            if let Some(tip) = &self.erodible {
+            if let Some(tip) = &worn {
                 let print = tip.print(diameter, &s.point);
                 diameter = print.diameter;
                 c = Point::new(c.x + print.offset.0, c.y + print.offset.1);

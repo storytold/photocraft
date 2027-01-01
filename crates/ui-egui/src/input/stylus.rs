@@ -396,9 +396,15 @@ impl Stylus {
     /// (from the drag's first point) when its points carry times. Mouse samples also carry
     /// wheel and explicit pressure/rotation markers. A pen's 0° remains distinct from no reading.
     pub fn stroke_points(&self, points: &[[f64; 3]]) -> Vec<Vec<f64>> {
+        self.stroke_points_timed(points, true)
+    }
+
+    /// [`Self::stroke_points`], with the time of the points only when `timed`: a command that lays its dabs by
+    /// distance takes the pressure-presence marker without the times that only a timed stroke parses.
+    pub fn stroke_points_timed(&self, points: &[[f64; 3]], timed: bool) -> Vec<Vec<f64>> {
         let has_pose = self.pressure_present.iter().any(|present| *present) || self.stroke.iter().any(|t| t.iter().any(|v| *v != 0.0));
         let t0 = self.point_ms(0);
-        let has_time = self.times.iter().any(|t| *t != t0);
+        let has_time = timed && self.times.iter().any(|t| *t != t0);
         points
             .iter()
             .enumerate()
@@ -416,7 +422,7 @@ impl Stylus {
                     if v.len() < 6 {
                         v.resize(6, 0.0);
                     }
-                    v.resize(7, self.point_ms(i) - t0);
+                    v.resize(7, if timed { self.point_ms(i) - t0 } else { 0.0 });
                     v.push(1.0);
                     v.push(if point.pressure_present { 1.0 } else { 0.0 });
                     v.push(point.rotation_present.map_or(-1.0, |present| if present { 1.0 } else { 0.0 }));

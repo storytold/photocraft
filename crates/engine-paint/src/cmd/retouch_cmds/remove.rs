@@ -61,6 +61,8 @@ struct Plan {
     /// The `strokes` entries marked `"subtract": true` (#12543): their footprints come out of the
     /// hole the ones above built, so those pixels stay as they were.
     subtracts: Vec<Stroke>,
+    /// The wear of the tool's erodible tip by every stroke, for when the removal is applied.
+    wear: Option<Wear>,
     /// Where the fill samples from: the strokes plus a margin, on the canvas.
     window: Rect,
     close_loops: bool,
@@ -102,19 +104,24 @@ fn stroke_bounds(stroke: &Stroke) -> Rect {
 /// The strokes of the request: `strokes` (several, each a list of points, sharing the brush
 /// and the target) or the one in `points`. An entry may carry `"subtract": true`; its stroke goes
 /// in the second list, whose footprints come out of the hole again (#12543).
-pub(super) fn parse_strokes(s: &Session, p: &Value) -> Result<(Vec<Stroke>, Vec<Stroke>, Option<LayerId>)> {
+///
+/// An erodible tip wears along the strokes in the order they were drawn: each stroke starts with the tip the ones before it
+/// left (`wear_in_order`), before the list is split into Add and Subtract strokes. The last tip is the second part of the
+/// result, for the tool's tip once the removal is applied.
+pub(super) fn parse_strokes(s: &Session, p: &Value) -> Result<Queued> {
     let Some(list) = p.get("strokes") else {
         let (stroke, id) = parse_brush(s, p, CMD)?;
         reject_huge_stroke(CMD, &stroke)?;
-        return Ok((vec![stroke], Vec::new(), id));
+        let mut strokes = vec![stroke];
+        let wear = wear_in_order(&mut strokes);
+        return Ok(Queued { strokes, subtracts: Vec::new(), id, wear });
     };
     const ENTRY: &str = "each `strokes` entry is a point list or {\"points\", \"size\"?, \"hardness\"?, \"spacing\"?, \"pressureSize\"?, \"subtract\"?}";
     let list = list.as_array().ok_or_else(|| bad(CMD, ENTRY))?;
     if list.is_empty() {
         return Err(bad(CMD, "`strokes` is empty"));
     }
-    let mut strokes = Vec::with_capacity(list.len());
-    let mut subtracts = Vec::new();
+    let mut queued = Vec::with_capacity(list.len());
     let mut id = None;
     for entry in list {
         let mut one = p.clone();
@@ -149,18 +156,55 @@ pub(super) fn parse_strokes(s: &Session, p: &Value) -> Result<(Vec<Stroke>, Vec<
         let (mut stroke, layer) = parse_brush(s, &one, CMD)?;
         stroke.brush.pressure_size = super::queued_remove_pressure_size(stroke.brush.pressure_size, entry);
         reject_huge_stroke(CMD, &stroke)?;
+        queued.push((stroke, subtract));
+        id = layer;
+    }
+    let mut drawn: Vec<Stroke> = queued.iter().map(|(stroke, _)| stroke.clone()).collect();
+    let wear = wear_in_order(&mut drawn);
+    let (mut strokes, mut subtracts) = (Vec::new(), Vec::new());
+    for (stroke, (_, subtract)) in drawn.into_iter().zip(queued) {
         if subtract {
             subtracts.push(stroke);
         } else {
             strokes.push(stroke);
         }
-        id = layer;
     }
-    Ok((strokes, subtracts, id))
+    Ok(Queued { strokes, subtracts, id, wear })
+}
+
+/// The strokes of a request, Add and Subtract apart, the layer they address and what they do to the tool's tip.
+pub(super) struct Queued {
+    strokes: Vec<Stroke>,
+    subtracts: Vec<Stroke>,
+    id: Option<LayerId>,
+    wear: Option<Wear>,
+}
+
+/// What a removal does to the tool's erodible tip: the tip it began with, and the tip after its last stroke.
+#[derive(Clone, Copy)]
+pub(super) struct Wear {
+    from: photocraft_paint::ErodibleTip,
+    to: photocraft_paint::ErodibleTip,
+}
+
+/// Wear the tip along `strokes`, in the order they were drawn: every stroke takes the tip as the ones before it left it,
+/// so a later stroke paints as worn as the tool's tip would have been. `None`, with the strokes as they are, when they
+/// don't all paint with one erodible tip.
+fn wear_in_order(strokes: &mut [Stroke]) -> Option<Wear> {
+    let from = *strokes.first()?.brush.tip.erodible()?;
+    if strokes.iter().any(|stroke| stroke.brush.tip.erodible() != Some(&from)) {
+        return None;
+    }
+    let mut worn = from;
+    for stroke in strokes.iter_mut() {
+        stroke.brush.tip = photocraft_paint::TipShape::Erodible(worn).into();
+        worn = photocraft_paint::worn_tip(stroke, 1.0)?;
+    }
+    Some(Wear { from, to: worn })
 }
 
 fn plan(s: &Session, p: &Value) -> Result<Plan> {
-    let (strokes, subtracts, id) = parse_strokes(s, p)?;
+    let Queued { strokes, subtracts, id, wear } = parse_strokes(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     // The Add strokes span the work: a Subtract footprint only cuts into theirs (stamped inside the window, `hole`), so
@@ -184,7 +228,7 @@ fn plan(s: &Session, p: &Value) -> Result<Plan> {
     // painted into, so its fill goes to a new layer above it whatever the option says (#12555).
     let smart = targets_pixels(p) && smart_object(&d.doc, id);
     let new_layer = (flag(p, "newLayer", false) || smart) && targets_pixels(p);
-    Ok(Plan { id, strokes, subtracts, window, close_loops, all_layers, new_layer, smart })
+    Ok(Plan { id, strokes, subtracts, wear, window, close_loops, all_layers, new_layer, smart })
 }
 
 /// The footprints of `strokes` over `win`, in `m` (the window's rows are `w` pixels wide): every
@@ -336,9 +380,9 @@ pub(super) fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     let id = plan.id;
     let new_layer = plan.new_layer;
     let smart = plan.smart;
-    // The strokes as planned from the brush at the start: the tip wears by what the job painted, not by
-    // the brush the session has when the job ends.
-    let painted: Vec<Stroke> = plan.strokes.iter().chain(&plan.subtracts).cloned().collect();
+    // The wear as planned from the brush at the start: the tip wears by what the job painted, not by the brush the
+    // session has when the job ends.
+    let wear = plan.wear;
     crate::jobs::run(
         s,
         label,
@@ -354,7 +398,9 @@ pub(super) fn remove(s: &mut Session, p: &Value) -> Result<Value> {
         },
         move |s, filled| {
             let applied = apply(s, filled, &doc, &p, id, new_layer, smart)?;
-            crate::brush_cmds::wear_tip_by_strokes(s, painted, 1.0);
+            if let Some(wear) = wear {
+                crate::brush_cmds::wear_tip_from(s, &wear.from, wear.to);
+            }
             Ok(applied)
         },
     )
