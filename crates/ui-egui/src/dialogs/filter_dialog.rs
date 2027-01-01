@@ -971,10 +971,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
     }
-    // Tree: Arrangement picks a tree in place of a seed, and Randomize Shapes draws any (#32280).
+    // Tree: a whole-number Arrangement picks a tree, and Randomize Shapes draws any (#32280).
     if command == "filter.render.tree" {
         list.retain(|p| p.key != "seed");
-        list = list.into_iter().map(|p| if p.key == "arrangement" { p.enabled_when("randomizeShapes", false) } else { p }).collect();
+        list = list.into_iter().map(|p| if p.key == "arrangement" { p.decimals(0).enabled_when("randomizeShapes", false) } else { p }).collect();
     }
     if command == "image.mode.colorTable" {
         list.extend(crate::color_table_ui::rows(app));

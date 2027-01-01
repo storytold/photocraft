@@ -343,16 +343,19 @@ fn add_custom_defaults(values: &mut Value) {
     }
 }
 
-/// A Tree step runs on the command's Arrangement and Randomize Shapes where it leaves them out, as each step from before
-/// #32280 does, so its editor shows those and not the last-used ones. Randomize Shapes is off until the step's value goes
-/// in, or a greyed Arrangement would refuse its own. The seed has no row: the preview and OK keep the step's.
+/// A Tree step's editor uses the command defaults for missing or null Arrangement and Randomize Shapes values.
+/// Randomize Shapes is off while Arrangement is restored so the row accepts the value. The preview and OK keep the
+/// step's hidden seed for Arrangement 1 with Randomize Shapes off.
 fn start_tree(app: &mut PhotocraftApp, dialog: DialogId, values: &mut Value) {
     if values.is_null() {
         *values = json!({});
     }
     let Some(object) = values.as_object_mut() else { return };
-    object.entry("arrangement").or_insert(json!(1));
-    object.entry("randomizeShapes").or_insert(json!(false));
+    for (key, default) in [("arrangement", json!(1)), ("randomizeShapes", json!(false))] {
+        if object.get(key).is_none_or(Value::is_null) {
+            object.insert(key.into(), default);
+        }
+    }
     let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog) else { return };
     form.set_field("randomizeShapes", FieldValue::Bool(false));
     if let Some(seed) = object.get("seed").and_then(Value::as_f64) {

@@ -2943,6 +2943,7 @@ fn a_recorded_tree_step_opens_on_its_own_tree() {
         (json!({"seed": 700}), json!([1, false, 700])),
         (json!({"arrangement": 5, "randomizeShapes": false}), json!([5, false, null])),
         (json!({"arrangement": 5, "randomizeShapes": true}), json!([5, true, null])),
+        (json!({"seed": 700, "arrangement": null, "randomizeShapes": null}), json!([1, false, 700])),
     ] {
         let id = crate::panels::actions::open_recorded_editor(&mut app, TREE, &step).unwrap();
         passes(&mut app, 2);
@@ -2970,14 +2971,22 @@ fn tree_offers_arrangement_and_ok_draws_the_random_tree_shown() {
     let rows: Vec<String> = params(&mut app, TREE, spec.params).iter().map(|p| p.key.clone()).collect();
     assert!(!rows.contains(&"seed".to_owned()) && rows.contains(&"arrangement".to_owned()), "{rows:?}");
 
-    let picture = |app: &PhotocraftApp| photocraft_compose::flatten(&app.session.active().unwrap().doc).into_px();
+    let picture = |doc: &Document| photocraft_compose::flatten(doc).into_px();
     let id = open(&mut app, TREE).unwrap();
     passes(&mut app, 2);
+    set(&mut app, id, "arrangement", json!(2.4));
+    assert_eq!(field_json(&app, id, "arrangement"), json!(2));
     set(&mut app, id, "randomizeShapes", json!(true));
-    let shown = field_json(&app, id, photocraft_engine::filters_ext::DRAWN_SEED);
+    let seed = field_json(&app, id, photocraft_engine::filters_ext::DRAWN_SEED);
+    let ctx = app.ctx().clone();
+    crate::canvas::ensure_filter_preview(&mut app, 0, &ctx);
+    let preview = app.filter_preview.as_ref().expect("the live preview ran");
+    assert_eq!(preview.key.k, 1, "a small document previews at full size");
+    let shown = picture(preview.result.as_ref().expect("the live preview has a result"));
     assert!(ok(&mut app, id));
-    let drawn = picture(&app);
+    let drawn = picture(&app.session.active().unwrap().doc);
+    assert!(drawn == shown, "OK draws the previewed tree");
     app.run("edit.undo", json!({})).unwrap();
-    app.run(TREE, json!({"seed": shown})).unwrap();
-    assert!(drawn == picture(&app));
+    app.run(TREE, json!({"seed": seed})).unwrap();
+    assert!(drawn == picture(&app.session.active().unwrap().doc), "the seed reproduces the tree");
 }
