@@ -412,6 +412,9 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                     written.insert(key);
                     return Ok(Some(reported));
                 }
+                if spec.format == "svg" {
+                    check_svg_pixels(&rel, wdoc.size.width, wdoc.size.height)?;
+                }
                 let buf = photocraft_compose::flatten(&wdoc);
                 let o = optimize(&buf.px, wdoc.size.width as usize, wdoc.bounds(), &st, None, None, None, wdoc.resolution_dpi, false)?;
                 scratch.check()?;
@@ -432,6 +435,17 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
         }
     }
     (files, errors)
+}
+
+/// PhotoCraft leaves an embedded image out of an SVG when it has more than
+/// [`photocraft_io::svg::MAX_RASTER_PIXELS`] pixels, so the file would reopen without its pixels: an SVG asset
+/// that size is refused rather than reported as written. Exactly the limit is still fine.
+pub(crate) fn check_svg_pixels(rel: &str, width: u32, height: u32) -> Result<()> {
+    let limit = photocraft_io::svg::MAX_RASTER_PIXELS;
+    if u64::from(width) * u64::from(height) > limit {
+        return Err(other(format!("{rel}: {width}x{height} px is over the {limit} pixels PhotoCraft opens in an SVG image; use a smaller size")));
+    }
+    Ok(())
 }
 
 /// Wraps a PNG image in a standalone SVG of `width` x `height` px with one `<image>` element.

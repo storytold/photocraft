@@ -142,6 +142,17 @@ fn svg_layer_name_with_special_xml_characters_produces_valid_svg() {
     }
 }
 
+/// PhotoCraft opens an SVG's embedded image only up to 24,000,000 pixels, so a larger asset is refused.
+#[test]
+fn svg_asset_over_the_embedded_pixel_limit_is_refused() {
+    use crate::web_cmds::check_svg_pixels;
+    assert!(check_svg_pixels("a.svg", 6000, 4000).is_ok(), "exactly the limit");
+    assert!(check_svg_pixels("a.svg", 1, 1).is_ok());
+    let err = check_svg_pixels("big.svg", 6000, 4001).unwrap_err().to_string();
+    assert!(err.contains("big.svg") && err.contains("24000000"), "{err}");
+    assert!(check_svg_pixels("big.svg", u32::MAX, u32::MAX).is_err(), "no overflow");
+}
+
 #[test]
 fn command_reply_lists_svg_and_other_extensions_keep_behaviour() {
     let mut s = crate::session();
