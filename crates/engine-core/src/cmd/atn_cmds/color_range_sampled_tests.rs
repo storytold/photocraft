@@ -173,6 +173,51 @@ fn a_subtracted_click_replays_as_it_was() {
     }
 }
 
+/// A 16-bit ramp of 200 columns, a few steps of the 16-bit scale apart, around mid gray.
+fn fine_ramp() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 4, "depth": 16, "background": "white"})).unwrap();
+    s.edit("ramp", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let white = surface.pixel(0, 0);
+        for x in 0..200 {
+            let gray = 0.5 + x as f32 * 3.0 / 65535.0;
+            let px: Vec<f32> = white.iter().enumerate().map(|(c, v)| if c < 3 { gray } else { *v }).collect();
+            surface.fill_rect(Rect::new(x, 0, x + 1, 4), &px);
+        }
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+/// Outside 8-bit documents the recorded box keeps the samples' exact edges, so that the step selects what the clicks did.
+#[test]
+fn a_recorded_click_in_a_16_bit_document_replays_as_it_was() {
+    for fuzziness in [0.0, 0.001, 1.0, 5.0, 10.0] {
+        for click in [[37, 1], [101, 1], [163, 1]] {
+            let params = json!({"fuzziness": fuzziness, "points": [click]});
+            let mut s = fine_ramp();
+            s.execute("actions.record", json!({"name": "Pick"})).unwrap();
+            s.execute(CMD, params).unwrap();
+            s.execute("actions.stop", json!({})).unwrap();
+            let steps = s.execute("actions.get", json!({"action": "Pick"})).unwrap()["steps"].clone();
+            let kept = steps[0][1].clone();
+            assert!(kept.get("points").is_none() && kept.get("labMinimum").is_some(), "{kept}");
+            let live = levels_of(&s, 200);
+            let mut replayed = fine_ramp();
+            replayed.execute(CMD, kept.clone()).unwrap();
+            assert_eq!(levels_of(&replayed, 200), live, "fuzziness {fuzziness}, click {click:?}: {kept}");
+        }
+    }
+}
+
+/// The selection's levels along the first `width` columns.
+fn levels_of(s: &Session, width: i32) -> Vec<i32> {
+    let selection = s.active().unwrap().doc.selection.clone().expect("a selection");
+    (0..width).map(|x| (selection.pixel(x, 1)[0] * 255.0).round() as i32).collect()
+}
+
 #[test]
 fn a_localized_selection_is_recorded_as_before() {
     let localized = json!({"points": [[90, 1]], "localized": true, "range": 50, "fuzziness": 20});

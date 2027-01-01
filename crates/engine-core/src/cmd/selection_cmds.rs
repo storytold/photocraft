@@ -530,8 +530,9 @@ impl ColorRangeSamples {
         Self::with_samples(s, p, area, &sample("points")?, &sample("subtractPoints")?)
     }
 
-    /// The samples' box as an action keeps it (#26964): Lab colours with two decimals. In an 8-bit document they name the same
-    /// colours of its Lab grid, elsewhere the box is rounded outwards, so that it still holds every sample. A subtracted
+    /// The samples' box as an action keeps it (#26964). In an 8-bit document it is Lab colours with two decimals, which name the
+    /// same colours of its Lab grid. Elsewhere the box is not rounded: pixels there are compared with its exact edges, and
+    /// replay takes a box outside an 8-bit document as it is. A subtracted
     /// sample can leave the box between two steps of the grid, however close to one: that box is kept as it is, and
     /// [`names_grid_steps`] tells. A bound of it that happens to have two decimals, such as L 88, gets more in a place the
     /// command does not read, and it is a bound that stayed on a step, so that the selection does not change.
@@ -565,11 +566,10 @@ impl ColorRangeSamples {
             }
             return [lo, hi];
         }
-        let round = |v: f32, outwards: fn(f64) -> f64| {
-            let hundredths = f64::from(v) * 100.0;
-            (if self.grid { hundredths.round() } else { outwards(hundredths) }) / 100.0
-        };
-        [self.range.lo.map(|v| round(v, f64::floor)), self.range.hi.map(|v| round(v, f64::ceil))]
+        // Outside 8-bit documents the box is compared as it is, so it is kept as it is: its shortest decimals name the same
+        // single-precision value again. In an 8-bit document the samples are steps of the grid, and two decimals name them.
+        let kept = |v: f32| if self.grid { (f64::from(v) * 100.0).round() / 100.0 } else { v.to_string().parse().unwrap_or_else(|_| f64::from(v)) };
+        [self.range.lo.map(kept), self.range.hi.map(kept)]
     }
 
     /// The box `labMinimum` and `labMaximum` give, named as for Replace Color (#26964), and whether it names steps of the 8-bit
