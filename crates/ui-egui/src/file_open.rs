@@ -815,6 +815,7 @@ impl PhotocraftApp {
     fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<bool, String> {
         let (docs, opens) = (self.session.documents().len(), self.jobs.opens.len());
         let held = self.held_opens.len() + self.held_memory_prompts.len();
+        let _drop_scope = PresetDropScope::enter(true);
         // The slot travels with the open through the inline document, a background tab and a
         // memory/profile prompt, so no separate move here can land on another document.
         if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
@@ -1243,6 +1244,51 @@ fn same_file(p: &str, path: &str, canon: Option<&std::path::Path>) -> bool {
     p == path || canon.is_some_and(|c| std::path::Path::new(p) == c || canonical(p).is_some_and(|q| q == c))
 }
 
+thread_local! {
+    static IN_PRESET_DROP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// True while handling a dropped preset file so panel-showing calls leave open panels and front tabs unchanged.
+pub(crate) fn in_preset_drop() -> bool {
+    IN_PRESET_DROP.with(std::cell::Cell::get)
+}
+
+/// Marks the code run while it lives as handling (`true`) or not handling (`false`) a file drop; the
+/// previous mark returns when it is dropped.
+pub(crate) struct PresetDropScope(bool);
+
+impl PresetDropScope {
+    pub(crate) fn enter(dropped: bool) -> Self {
+        Self(IN_PRESET_DROP.with(|flag| flag.replace(dropped)))
+    }
+}
+
+impl Drop for PresetDropScope {
+    fn drop(&mut self) {
+        IN_PRESET_DROP.with(|flag| flag.set(self.0));
+    }
+}
+
+impl PhotocraftApp {
+    /// Open a file the browser read after it was dropped (the web shell's inbox): presets import as
+    /// for [`Self::open_dropped`], without opening or focusing their panels.
+    pub(crate) fn open_dropped_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
+        let _drop_scope = PresetDropScope::enter(true);
+        self.open_bytes(name, bytes)
+    }
+
+    /// Open the files the web shell read after they were dropped outside the tab strip.
+    pub(crate) fn drain_inbox(&mut self) {
+        let arrived: Vec<(String, Vec<u8>)> =
+            self.services.inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
+        for (name, bytes) in arrived {
+            if let Err(e) = self.open_dropped_bytes(&name, &bytes) {
+                self.open_failed(&name, &e);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod auto_update_tests;
@@ -1256,5 +1302,8 @@ mod tests;
 #[cfg(test)]
 mod web_drop_pane_tests;
 
+#[cfg(test)]
+#[path = "file_drop_preset_panels_tests.rs"]
+mod file_drop_preset_panels_tests;
 #[cfg(test)]
 mod unreadable_alert_tests;

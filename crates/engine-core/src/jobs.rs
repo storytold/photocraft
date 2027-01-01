@@ -2140,6 +2140,8 @@ impl Session {
             // Checked Contract can also refuse an enlarged mask after the piece drops.
             || (id == "select.modify.contract" && params.get("applyAtCanvasBounds").and_then(Value::as_bool) == Some(true))
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
+            // A new Background can need a working profile that automation may not read (#28328).
+            || id == "file.new"
             || id == "image.trim"
             || id == "channel.merge"
             || requires_pixels

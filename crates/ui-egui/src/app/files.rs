@@ -758,6 +758,7 @@ impl PhotocraftApp {
         let mut settings = ExportSettings {
             image_previews: previews,
             psd_maximize_compatibility: maximize,
+            psd_disable_compression: file_handling.disable_psd_compression,
             pcraft_full_composite: file_handling.pcraft_full_composite,
             // Save and Save As say when a document's Content Credentials could not be attached (#16838); Save a Copy
             // turns this off (`ParkedSave::settings`, `write_copy`).
