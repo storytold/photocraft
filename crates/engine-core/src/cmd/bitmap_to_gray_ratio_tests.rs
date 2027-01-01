@@ -156,6 +156,37 @@ fn bitmap_to_grayscale_ratio_scales_samples_stored_beyond_the_canvas() {
 }
 
 #[test]
+fn bitmap_to_grayscale_ratio_converts_a_tile_at_the_coordinate_limit() {
+    let mut s = bitmap_session(600, 9, |_, _| 0.0);
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+    let mask = &mut doc.layers[0].mask.as_mut().unwrap().surface;
+    // Its first block starts at -2147483649, below `i32::MIN`; the last one ends beyond `i32::MAX`.
+    mask.write_region(Rect::from_xywh(i32::MIN, 0, 5, 3), &[0.0; 15]);
+    mask.write_region(Rect::from_xywh(i32::MAX - 3, 0, 3, 3), &[0.0; 9]);
+    s.execute("image.mode.grayscale", json!({"ratio": 3})).unwrap();
+    assert_eq!(size(&s), (200, 3));
+    let mask = &s.active().unwrap().doc.layers[0].mask.as_ref().unwrap().surface;
+    // One sample of the first block cannot be stored: it reads as the default pixel.
+    assert!((sample(mask, -715_827_883, 0) - 1.0 / 3.0).abs() < 0.01);
+    assert_eq!(sample(mask, -715_827_882, 0), 0.0);
+    assert_eq!(sample(mask, 0, 0), 1.0);
+}
+
+#[test]
+fn bitmap_to_grayscale_ratio_scales_mask_feather_and_forgets_layer_rects() {
+    let mut s = bitmap_session(16, 16, |_, _| 0.0);
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+    doc.layers[0].mask.as_mut().unwrap().feather = 8.0;
+    doc.layers[0].psd_rect = Some(Rect::from_xywh(0, 0, 16, 16));
+    s.execute("image.mode.grayscale", json!({"ratio": 4})).unwrap();
+    let layer = &s.active().unwrap().doc.layers[0];
+    assert_eq!(layer.mask.as_ref().unwrap().feather, 2.0);
+    assert_eq!(layer.psd_rect, None);
+}
+
+#[test]
 fn bitmap_to_grayscale_ratio_averages_blocks_that_cross_a_tile_edge() {
     // Pixels 0..256 are selected: exactly the first tile. Block 85 holds pixels 255, 256 and 257.
     for (width, height) in [(300, 3), (3, 300)] {

@@ -1964,6 +1964,10 @@ fn downsample_bitmap_blocks(doc: &mut Document, ratio: u32, ow: u32, oh: u32, nw
     if let Some(sel) = &doc.selection {
         doc.selection = Some(block_average_surface(sel, ratio));
     }
+    // Feathers are drawn in document pixels, so they shrink with the pixels; stored PSD layer rects
+    // are in the old coordinates.
+    crate::image_cmds::for_each_layer(&mut doc.layers, &mut |l| crate::image_cmds::scale_feathers(l, 1.0 / ratio as f32));
+    crate::image_cmds::clear_psd_rects(&mut doc.layers);
     let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
     crate::canvas_geom::transform_geometry(doc, &photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     doc.size = photocraft_doc::Size::new(nw, nh);
@@ -1973,7 +1977,8 @@ fn downsample_bitmap_blocks(doc: &mut Document, ratio: u32, ow: u32, oh: u32, nw
 fn block_average_surface(surf: &Surface, ratio: u32) -> Surface {
     let fmt = surf.format();
     // Pixels with no stored tile read as the default pixel (a Reveal All mask is all default).
-    let mut out = Surface::with_default(fmt, &surf.default_pixel());
+    let default = surf.default_pixel();
+    let mut out = Surface::with_default(fmt, &default);
     let ch = fmt.channels();
     let r = ratio as i32;
     let count = (ratio * ratio) as f32;
@@ -1987,11 +1992,12 @@ fn block_average_surface(surf: &Surface, ratio: u32) -> Surface {
         let (dx0, dx1) = (t.x0.div_euclid(r), (t.x1 - 1).div_euclid(r) + 1);
         let (dy0, dy1) = (t.y0.div_euclid(r), (t.y1 - 1).div_euclid(r) + 1);
         let dw = (dx1 - dx0) as usize;
-        let sx0 = dx0 * r;
+        // Widened: the first block of a tile at the coordinate limit starts below `i32::MIN`.
+        let sx0 = i64::from(dx0) * i64::from(r);
         let sw = dw * ratio as usize;
         let mut dst_row = vec![0.0f32; dw * ch];
         for dy in dy0..dy1 {
-            let strip = surf.read_region(photocraft_geom::Rect::from_xywh(sx0, dy * r, sw as u32, ratio));
+            let strip = read_block_strip(surf, &default, sx0, i64::from(dy) * i64::from(r), sw, ratio as usize);
             for (i, dst) in dst_row.chunks_exact_mut(ch).enumerate() {
                 dst.fill(0.0);
                 for ry in 0..ratio as usize {
@@ -2008,6 +2014,32 @@ fn block_average_surface(surf: &Surface, ratio: u32) -> Surface {
             }
             out.write_region(photocraft_geom::Rect::from_xywh(dx0, dy, dw as u32, 1), &dst_row);
         }
+    }
+    out
+}
+
+/// The `w x h` samples of `surf` at (`x`, `y`), which may lie partly beyond the `i32` coordinates a
+/// surface can address: what it cannot hold reads as the default pixel `default`.
+fn read_block_strip(surf: &Surface, default: &[f32], x: i64, y: i64, w: usize, h: usize) -> Vec<f32> {
+    use photocraft_geom::Rect;
+    let (min, max) = (i64::from(i32::MIN), i64::from(i32::MAX));
+    if x >= min && x + w as i64 <= max && y >= min && y + h as i64 <= max {
+        return surf.read_region(Rect::from_xywh(x as i32, y as i32, w as u32, h as u32));
+    }
+    let ch = default.len();
+    let mut out: Vec<f32> = default.iter().copied().cycle().take(w * h * ch).collect();
+    let (xa, xb) = (x.max(min), (x + w as i64).min(max));
+    if xa >= xb {
+        return out;
+    }
+    for ry in 0..h {
+        let row = y + ry as i64;
+        if row < min || row >= max {
+            continue;
+        }
+        let samples = surf.read_region(Rect::new(xa as i32, row as i32, xb as i32, row as i32 + 1));
+        let at = ((ry * w) as i64 + (xa - x)) as usize * ch;
+        out[at..at + samples.len()].copy_from_slice(&samples);
     }
     out
 }

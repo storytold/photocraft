@@ -155,6 +155,20 @@ pub fn for_each_layer(layers: &mut [Layer], f: &mut dyn FnMut(&mut Layer)) {
     }
 }
 
+/// Scales a layer's feathers by `k` as the pixels scale. Mask feather is drawn in document pixels,
+/// so its soft edge scales with them too, within the 0..1000 px the Properties panel allows.
+pub(crate) fn scale_feathers(l: &mut Layer, k: f32) {
+    let feathers = [l.mask.as_mut().map(|m| &mut m.feather), l.vector_mask.as_mut().map(|m| &mut m.feather)];
+    let content = match &mut l.content {
+        LayerContent::Shape(sh) => Some(&mut sh.feather),
+        LayerContent::Smart(so) => so.filter_mask.as_mut().map(|m| &mut m.feather),
+        _ => None,
+    };
+    for feather in feathers.into_iter().chain([content]).flatten() {
+        *feather = (*feather * k).clamp(0.0, 1000.0);
+    }
+}
+
 /// Forgets the PSD layer-record rects of a layer tree: a change that moves or rescales the pixels
 /// other than by a plain shift leaves them in a coordinate system the document no longer uses.
 pub(crate) fn clear_psd_rects(layers: &mut [Layer]) {
@@ -642,17 +656,7 @@ pub(crate) fn resample_doc_with_noise(
         {
             stroke.width *= k;
         }
-        // Mask feather is drawn in document pixels, so its soft edge scales with them too, within
-        // the 0..1000 px the Properties panel allows.
-        let feathers = [l.mask.as_mut().map(|m| &mut m.feather), l.vector_mask.as_mut().map(|m| &mut m.feather)];
-        let content = match &mut l.content {
-            LayerContent::Shape(sh) => Some(&mut sh.feather),
-            LayerContent::Smart(so) => so.filter_mask.as_mut().map(|m| &mut m.feather),
-            _ => None,
-        };
-        for feather in feathers.into_iter().chain([content]).flatten() {
-            *feather = (*feather * k).clamp(0.0, 1000.0);
-        }
+        scale_feathers(l, k);
     });
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = resize_surface_in_canvas(&ch.surface, sx, sy, Resample::Bilinear, canvas);
