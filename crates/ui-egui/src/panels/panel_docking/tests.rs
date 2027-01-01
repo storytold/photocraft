@@ -357,6 +357,11 @@ fn closing_the_properties_group_keeps_a_libraries_panel_that_stands_elsewhere() 
             assert!(!is_shown(&app, "properties") && is_shown(&app, "libraries"));
         }
     }
+    // It is still a tab of the group when only Properties was moved out of it.
+    let mut app = self::app();
+    run(&mut app, vec![Action::float("properties".to_owned(), window)]).unwrap();
+    assert!(control_set(&mut app, &ctx, json!({"panels": {"properties": false}}))["ok"] == true);
+    assert!(["properties", "adjustments", "libraries"].iter().all(|panel| !is_shown(&app, panel)));
 }
 
 /// A save carries the Timeline as a panel of the layout and leaves the host's chrome flag to the host.

@@ -1940,16 +1940,16 @@ pub(crate) fn legacy_actions(
     legacy_on(&app.ui.docking, panels, dock_tabs, dock)
 }
 
-/// Whether `panel` is in the group of `members`, the panels of one old group. When all of them are closed, whether the first would
-/// open beside it.
+/// Whether `panel` is in a group with one of `members`, the panels of one old group. When all of them are closed, whether the first
+/// would open beside it.
 fn stands_with(workspace: &Workspace, members: &[&str], panel: &String) -> bool {
-    if let Some(shown) = shown_member(workspace.layout(), members) {
-        return group_members(workspace.layout(), &shown).contains(panel);
-    }
-    let Some(first) = members.first().map(|first| (*first).to_owned()) else { return false };
     let mut opened = workspace.clone();
-    opened.apply(Action::open(first.clone(), None), false, |panel: &String| permissions(panel)).is_ok()
-        && group_members(opened.layout(), &first).contains(panel)
+    if shown_member(workspace.layout(), members).is_none() {
+        let first = members.first().map(|first| Action::open((*first).to_owned(), None));
+        // Refused, it would open nowhere.
+        let _ = opened.apply_all(first, false, |panel: &String| permissions(panel));
+    }
+    group_members(opened.layout(), panel).iter().any(|other| members.contains(&other.as_str()))
 }
 
 /// [`legacy_actions`] on `workspace`, without the order and heights refusal.
