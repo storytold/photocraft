@@ -477,6 +477,69 @@ fn still_gif_series_past_the_frame_limit_is_refused_before_the_picked_gif_is_dec
 }
 
 #[test]
+fn numbered_files_of_an_unrecognized_type_load_alone_and_give_their_own_error() {
+    let dir = tempfile::tempdir().unwrap();
+    // Two numbered non-images with a gap between them: no series is looked for.
+    for name in ["GOPR0012.MP4", "GOPR0015.MP4"] {
+        std::fs::write(dir.path().join(name), "ordinary text").unwrap();
+    }
+    let picked = dir.path().join("GOPR0012.MP4");
+    let mut s = session(8, 8);
+    let before = (s.active().unwrap().doc.layers.len(), s.active().unwrap().history.past_len());
+    let err = s.execute(NEW, json!({"path": picked})).unwrap_err().to_string();
+    assert_eq!(err, format!("{}: codec: unrecognized image format", picked.display()));
+    assert_eq!((s.active().unwrap().doc.layers.len(), s.active().unwrap().history.past_len()), before);
+
+    // Contiguous numbers: the sibling is not read either.
+    std::fs::write(dir.path().join("GOPR0013.MP4"), "other text").unwrap();
+    std::fs::write(dir.path().join("GOPR0014.MP4"), "other text").unwrap();
+    let err = s.execute(NEW, json!({"path": picked})).unwrap_err().to_string();
+    assert_eq!(err, format!("{}: codec: unrecognized image format", picked.display()));
+}
+
+#[test]
+fn the_picker_check_finds_the_refusals_of_a_numbered_series_without_the_command() {
+    let fmt = session(8, 8).active().unwrap().doc.pixel_format();
+    let s = session(8, 8);
+    let check = |path: &std::path::Path| super::check_picked_series(&s, &path.to_string_lossy(), fmt).map_err(|e| e.to_string());
+
+    let dir = tempfile::tempdir().unwrap();
+    write_png(&dir.path().join("seq_001.png"), 8, 8, "#ff0000");
+    write_png(&dir.path().join("seq_003.png"), 8, 8, "#0000ff");
+    let err = check(&dir.path().join("seq_001.png")).unwrap_err();
+    assert!(err.contains("gap") && err.starts_with(&format!("`{}`", dir.path().join("seq_001.png").display())), "{err}");
+    write_png(&dir.path().join("seq_002.png"), 8, 8, "#00ff00");
+    assert_eq!(check(&dir.path().join("seq_003.png")), Ok(()));
+
+    write_png(&dir.path().join("seq_01.png"), 8, 8, "#00ff00");
+    let err = check(&dir.path().join("seq_001.png")).unwrap_err();
+    assert!(err.contains("duplicate"), "{err}");
+
+    let limited = tempfile::tempdir().unwrap();
+    for i in 1..=4 {
+        write_png(&limited.path().join(format!("a{i}.png")), 8, 8, "#ff0000");
+    }
+    let _cap = limits::Scoped::max_footage_frames(3);
+    let err = check(&limited.path().join("a1.png")).unwrap_err();
+    assert!(err.contains("more than 3 frames"), "{err}");
+
+    // A still GIF is checked by its block structure, an animated one is left to the command, and a
+    // numbered file of an unknown type has no series to refuse.
+    let gifs = tempfile::tempdir().unwrap();
+    for i in [1, 3] {
+        write_gif(&gifs.path().join(format!("g{i}.gif")), 8, 8, &[([255, 0, 0], 10)]);
+    }
+    assert!(check(&gifs.path().join("g1.gif")).unwrap_err().contains("gap"));
+    write_gif(&gifs.path().join("g1.gif"), 8, 8, &[([255, 0, 0], 10), ([0, 255, 0], 10)]);
+    assert_eq!(check(&gifs.path().join("g1.gif")), Ok(()));
+    let text = tempfile::tempdir().unwrap();
+    for name in ["clip1.mp4", "clip3.mp4"] {
+        std::fs::write(text.path().join(name), "ordinary text").unwrap();
+    }
+    assert_eq!(check(&text.path().join("clip1.mp4")), Ok(()));
+}
+
+#[test]
 fn a_damaged_picked_file_of_a_series_names_the_picked_path_once() {
     let dir = tempfile::tempdir().unwrap();
     let picked = dir.path().join("seq_001.png");

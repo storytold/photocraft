@@ -983,6 +983,52 @@ fn keep_frame(frames: &mut Vec<Surface>, kept_bytes: &mut u64, surface: Surface,
     Ok(())
 }
 
+/// What [`plan_numbered`] found for a numbered file that was picked.
+enum Picked {
+    /// Only the picked file loads: its format is not recognized (its own error is the reason), or
+    /// it is an animated WebP or a multi-page TIFF.
+    Alone,
+    /// A still whose series was discovered (and checked for the frame limit, gaps and duplicates),
+    /// with the discovery warning. A series of one file is the picked file alone.
+    Series(Vec<std::path::PathBuf>, Option<String>),
+    /// A GIF. When its blocks show a still, `scanned` is its series as discovered; an animated GIF,
+    /// or one whose blocks cannot all be read, has to be decoded to tell, so `scanned` is `None`.
+    Gif { scanned: Option<(Vec<std::path::PathBuf>, Option<String>)> },
+}
+
+/// Whether `p` is a file whose name ends in digits, so that picking it looks for a numbered series.
+fn is_series_name(p: &std::path::Path) -> bool {
+    p.file_stem().is_some_and(|stem| split_numbered_stem(stem.as_encoded_bytes()).is_some())
+}
+
+/// The format check and series discovery of a picked numbered file whose `bytes` are read, without
+/// decoding any frames: what the import makes of it, and the series refusals (frame limit, gaps,
+/// duplicate numbers) that come with it.
+fn plan_numbered(p: &std::path::Path, bytes: &[u8], max_frames: usize) -> Result<Picked> {
+    let name = p.to_string_lossy();
+    Ok(match photocraft_formats::detect(&name, bytes) {
+        None => Picked::Alone,
+        Some(photocraft_formats::Format::WebP) if photocraft_codecs::webp_is_animated(bytes) => Picked::Alone,
+        Some(photocraft_formats::Format::Tiff) if tiff_pages(bytes).0.len() > 1 => Picked::Alone,
+        Some(photocraft_formats::Format::Gif) => {
+            // An animated (or truncated animated) GIF keeps its own frames rather than scanning
+            // numbered siblings. The block structure says whether the GIF is a still without
+            // decoding pixels, so a still's series is checked against the frame limit (and for
+            // gaps and duplicates) before any of it is decoded. A GIF whose blocks cannot all be
+            // read is decoded first.
+            let scanned = match photocraft_codecs::has_unretained_source_data(bytes) {
+                Ok(false) => Some(series_files(p, max_frames)?),
+                _ => None,
+            };
+            Picked::Gif { scanned }
+        }
+        Some(_) => {
+            let (siblings, warning) = series_files(p, max_frames)?;
+            Picked::Series(siblings, warning)
+        }
+    })
+}
+
 /// How [`load_frames_with`] treats a numbered file path.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SeriesMode {
@@ -1030,27 +1076,27 @@ fn load_frames_with(path: &str, fmt: photocraft_color::PixelFormat, opts: &photo
         }
         v.sort();
         v
-    } else if mode == SeriesMode::Auto && p.file_stem().is_some_and(|stem| split_numbered_stem(stem.as_encoded_bytes()).is_some()) {
+    } else if mode == SeriesMode::Auto && is_series_name(p) {
         let bytes = crate::allocation::read_file_within(p, max_footage_bytes).map_err(|e| EngineError::Other(format!("read `{}`: {e}", p.display())))?;
-        let name = p.to_string_lossy();
-        let format = photocraft_formats::detect(&name, &bytes);
-        let multi_frame = match format {
-            Some(photocraft_formats::Format::WebP) => photocraft_codecs::webp_is_animated(&bytes),
-            Some(photocraft_formats::Format::Tiff) => tiff_pages(&bytes).0.len() > 1,
-            Some(photocraft_formats::Format::Gif) => {
-                // An animated (or truncated animated) GIF keeps its own frames rather than
-                // scanning numbered siblings. The block structure says whether the GIF is a still
-                // without decoding pixels, so a still's series is checked against the frame limit
-                // (and for gaps and duplicates) before any of it is decoded. A GIF whose blocks
-                // cannot all be read is decoded first, as before.
-                let mut scanned = None;
-                if matches!(photocraft_codecs::has_unretained_source_data(&bytes), Ok(false)) {
-                    let (siblings, warning) = series_files(p, max_frames)?;
-                    if siblings.len() > 1 {
-                        return load_series(p, &siblings, bytes, fmt, opts, max_frames, max_footage_bytes);
-                    }
-                    scanned = Some(warning);
+        match plan_numbered(p, &bytes, max_frames)? {
+            Picked::Alone => {
+                prefetched = Some((p.to_path_buf(), bytes));
+                vec![p.to_path_buf()]
+            }
+            Picked::Series(siblings, warning) => {
+                prefetched = Some((p.to_path_buf(), bytes));
+                discovery_warning = warning;
+                series_first = series_first_number(&siblings);
+                siblings
+            }
+            Picked::Gif { scanned } => {
+                let name = p.to_string_lossy();
+                if let Some((siblings, _)) = &scanned
+                    && siblings.len() > 1
+                {
+                    return load_series(p, siblings, bytes, fmt, opts, max_frames, max_footage_bytes);
                 }
+                let scanned = scanned.map(|(_, warning)| warning);
                 // Decode once so an animated or lone GIF is not read twice.
                 let mut frames = Vec::new();
                 let mut delays = Vec::new();
@@ -1094,16 +1140,6 @@ fn load_frames_with(path: &str, fmt: photocraft_color::PixelFormat, opts: &photo
                 }
                 return load_series(p, &siblings, bytes, fmt, opts, max_frames, max_footage_bytes);
             }
-            _ => false,
-        };
-        prefetched = Some((p.to_path_buf(), bytes));
-        if multi_frame {
-            vec![p.to_path_buf()]
-        } else {
-            let (siblings, warning) = series_files(p, max_frames)?;
-            discovery_warning = warning;
-            series_first = series_first_number(&siblings);
-            siblings
         }
     } else {
         vec![p.to_path_buf()]
@@ -1250,10 +1286,17 @@ fn new_layer_footage(s: &Session, path: &str, fmt: photocraft_color::PixelFormat
     Ok(footage)
 }
 
-/// Check an unnumbered file picked while an unfinished edit is open. The command
-/// still checks its own read since a file can change after the picker returns.
+/// Check a file picked while an unfinished edit is open, so a refused file leaves the edit open. A
+/// numbered still gets the import's format check and series discovery without decoding any frames,
+/// so its gap, duplicate-number and frame-limit refusals are found here too; any other file is read
+/// as the command reads it. The command still checks its own read since a file can change after
+/// the picker returns.
 pub fn check_picked_series(s: &Session, path: &str, fmt: photocraft_color::PixelFormat) -> Result<()> {
-    if !numbered(path) {
+    let p = std::path::Path::new(path);
+    if is_series_name(p) && !p.is_dir() {
+        let bytes = crate::allocation::read_file_within(p, footage_byte_limit()).map_err(|e| EngineError::Other(format!("read `{}`: {e}", p.display())))?;
+        plan_numbered(p, &bytes, footage_frame_limit())?;
+    } else {
         new_layer_footage(s, path, fmt)?;
     }
     Ok(())

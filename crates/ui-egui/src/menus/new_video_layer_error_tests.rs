@@ -159,6 +159,22 @@ fn a_readable_still_leaves_a_mask_and_another_tabs_pen_path_open() {
     refused_with_pen_open(&path);
 }
 
+/// A numbered file whose series has a gap, and the gap's other side.
+fn numbered_with_a_gap(dir: &Path) -> std::path::PathBuf {
+    for name in ["seq_001.png", "seq_003.png"] {
+        std::fs::write(dir.join(name), png()).unwrap();
+    }
+    dir.join("seq_001.png")
+}
+
+#[test]
+fn a_numbered_series_with_a_gap_leaves_a_mask_and_another_tabs_pen_path_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = numbered_with_a_gap(dir.path());
+    refused_with_the_mask_open(&path);
+    refused_with_pen_open(&path);
+}
+
 fn refused_with_pen_open(path: &Path) {
     let mut app = app_picking(vec![picked(path)]);
     let ctx = app.ctx().clone();
@@ -211,6 +227,26 @@ fn a_reason_that_names_the_file_in_its_sentence_loses_the_path_too() {
         let message = app.footage_read_failed(path, &error);
         assert!(message.starts_with(&format!("PhotoCraft cannot read \"big.psd\" as footage: {reason}")), "{message}");
         assert_eq!(message.matches("big.psd").count(), 1, "{message}");
+    }
+}
+
+/// Picking `seq_003.psd` reads `seq_001.psd` first, so the refusal can name a sibling.
+#[test]
+fn a_memory_refusal_for_another_file_of_the_series_still_shows_the_alert() {
+    let picked = "/clips/seq_003.psd";
+    let sibling = "/clips/seq_001.psd";
+    for (error, reason) in [
+        (
+            EngineError::PsdApprovalRequired { name: sibling.into(), required: 9, soft_limit: 8, hard_limit: 16, available_ram: None },
+            "opening “seq_001.psd” requires",
+        ),
+        (EngineError::PsdHardBudget { name: sibling.into(), required: 9, limit: 8, free_memory: None }, "cannot open “seq_001.psd”: its estimated"),
+    ] {
+        let mut app = app_picking(vec![]);
+        let message = app.footage_read_failed(picked, &error);
+        assert!(message.starts_with(&format!("PhotoCraft cannot read \"seq_003.psd\" as footage: {reason}")), "{message}");
+        assert!(!message.contains("/clips"), "{message}");
+        assert_eq!(alerts(&app), [message.as_str()]);
     }
 }
 

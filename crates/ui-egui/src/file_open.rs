@@ -270,6 +270,12 @@ fn footage_read_reason(path: &str, error: &EngineError) -> Option<String> {
         }
         return Some(msg.clone());
     }
+    // A memory refusal is about the footage whichever file of a series it names: the picked file
+    // or a sibling that was read for it. It keeps its text, with the file named by its name alone.
+    if let EngineError::PsdApprovalRequired { name, .. } | EngineError::PsdHardBudget { name, .. } = error {
+        let shown = if name == path { "the file".to_string() } else { format!("“{}”", display_name(name)) };
+        return Some(error.to_string().replace(&format!("“{name}”"), &shown));
+    }
     let text = error.to_string();
     if !text.contains(path) {
         return None;
