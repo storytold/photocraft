@@ -3348,8 +3348,9 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         remember_successful_dialog_options(ctx, &cmd, result);
-        // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
-        if token.is_some() && captured.is_null() {
+        // A step dialog of a playing action holds no smart-filter target (Lens Blur's holds its document); a smart filter's
+        // own edit stays unsaved.
+        if token.is_some() && captured.get("index").is_none() {
             remember_recorded_blur(app, ctx, command, result);
         }
         // Put back while the job runs: `remember_runs` stores the size when it lands.
