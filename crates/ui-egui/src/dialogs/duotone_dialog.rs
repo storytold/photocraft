@@ -110,7 +110,7 @@ impl InkRow {
     }
 
     /// The row's entry in the command's `inks`.
-    fn param(&self) -> Value {
+    pub(crate) fn param(&self) -> Value {
         json!({
             "name": self.name,
             "color": crate::color_picker_ui::hex(self.color.unwrap_or([1.0; 3])),
@@ -172,10 +172,15 @@ pub(crate) fn set_row(fields: &mut DialogFields, i: usize, ink: &InkRow) {
 }
 
 /// Empties row `i`: it shows no colour, no name and a straight curve.
-fn clear_row(fields: &mut DialogFields, i: usize) {
+pub(crate) fn clear_row(fields: &mut DialogFields, i: usize) {
     for key in [color_key(i), name_key(i), curve_key(i), crate::color_picker_ui::ink_field(&color_key(i))] {
         fields.remove(&key);
     }
+}
+
+/// Every key the rows keep an ink under, for all four rows.
+pub(crate) fn row_keys() -> Vec<String> {
+    (1..=INKS).flat_map(|i| [color_key(i), name_key(i), curve_key(i), crate::color_picker_ui::ink_field(&color_key(i))]).collect()
 }
 
 /// The live rows' inks, as the gradient bar and the canvas mix them.
@@ -226,6 +231,14 @@ pub(crate) fn open_values(app: &PhotocraftApp, fields: &mut DialogFields) {
             None => clear_row(fields, i),
         }
     }
+    super::duotone_presets::open_values(app, fields);
+}
+
+/// The dialog's own rows in the form: the Preset list first, above Type (#29015), then the ink rows and the gradient bar
+/// below the spec's rows.
+pub(crate) fn place(list: &mut Vec<Param>) {
+    list.insert(0, super::duotone_presets::row());
+    list.extend(rows());
 }
 
 /// The rows and the gradient bar, below Type.
@@ -313,6 +326,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields, map: &mut Map
     map.remove(OPENED_DOC);
     map.remove(KEEP_INKS);
     map.remove(RECORDED_INKS);
+    map.retain(|key, _| !key.starts_with("__duotonePreset"));
     if fields.bool(KEEP_INKS) == Some(true) {
         map.remove("inks");
         return;
@@ -431,6 +445,9 @@ pub(crate) fn footer(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId
         crate::color_picker_ui::open_for_request(app, id, request);
     } else if let Some(i) = action_row(action, "Curve").filter(|i| *i <= live(&fields)) {
         super::duotone_curve_dialog::open(app, id, i, row(&fields, i).curve);
+    } else {
+        // The Preset row's gear menu (#29015).
+        super::duotone_presets::action(app, id, action);
     }
 }
 

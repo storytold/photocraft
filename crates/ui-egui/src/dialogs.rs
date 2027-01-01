@@ -871,6 +871,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::workspace_ui::answer_reset_par,
     crate::workspace_ui::answer_delete,
     crate::workspace_ui::answer_replace,
+    duotone_presets::answer_delete,
 ];
 
 /// [`prompts_take`] over the rows `rows`.
@@ -962,6 +963,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_color_settings(app, ctx);
     // Artboard from Layers' Preset fills the size and follows its edits (#14575).
     crate::filter_dialog::reconcile_artboard_preset(app);
+    // Duotone Options' Preset list fills the rows and follows their edits (#29015).
+    duotone_presets::reconcile(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
     // Emboss's Angle typed past its range (#29756).
@@ -1389,6 +1392,7 @@ pub mod distort_ui;
 mod droplet_ok_validation_tests;
 pub(crate) mod duotone_curve_dialog;
 pub(crate) mod duotone_dialog;
+pub(crate) mod duotone_presets;
 pub mod duplicate_image_ui;
 #[cfg(test)]
 mod duplicate_layer_layout_tests;

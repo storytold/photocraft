@@ -1019,9 +1019,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == "image.mode.colorTable" {
         list.extend(crate::color_table_ui::rows(app));
     }
-    // Duotone Options: the four ink rows and the gradient bar (#29009).
+    // Duotone Options: the Preset list (#29015), the four ink rows and the gradient bar (#29009).
     if command == DUOTONE {
-        list.extend(super::duotone_dialog::rows());
+        super::duotone_dialog::place(&mut list);
     }
     // Convert to Shape offers only Tolerance; the remaining options are for command callers.
     if command == "select.convertToShape" {
