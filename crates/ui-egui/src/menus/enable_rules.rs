@@ -342,7 +342,10 @@ fn perspective_warp_locks_grey(app: &crate::PhotocraftApp) -> bool {
     if st.doc.selection.is_some() {
         return false;
     }
-    st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && (l.locks.all || l.locks.position))
+    st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| {
+        matches!(l.content, LayerContent::Raster(_))
+            && (l.locks.all || (l.locks.position && !matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Color(_))))
+    })
 }
 
 /// Free Transform of one targeted artboard is disabled. Transforming its contents,

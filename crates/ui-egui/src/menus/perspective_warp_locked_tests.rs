@@ -93,7 +93,8 @@ fn lock_image_pixels_stays_enabled_and_a_failed_commit_keeps_the_session_with_th
     control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"planes": PLANES(), "mode": "warp"}}})).unwrap();
     let before = app.distort.perspective.as_ref().expect("the session is open").describe();
     let steps = history_len(&app);
-    control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"commit": true}}})).unwrap();
+    let error = control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"commit": true}}})).expect_err("the refused commit is an error");
+    assert!(error.contains("is locked"), "the error says why: {error}");
     // The engine refuses the locked layer; the session stays with its planes and mode, and the
     // status bar shows the reason.
     assert!(app.distort.perspective.is_some(), "the failed commit keeps the session open");
@@ -122,7 +123,51 @@ fn an_already_open_session_can_still_be_committed_or_cancelled_after_locking() {
     control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"planes": PLANES(), "mode": "warp"}}})).unwrap();
     app.run("layer.lockLayers", json!({"position": true})).unwrap();
     let reply = control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"commit": true}}}));
-    assert!(reply.is_ok(), "the control call is not refused before the session: {reply:?}");
+    assert!(reply.is_err(), "the control call reaches the session and reports the refused commit: {reply:?}");
     assert!(app.distort.perspective.is_some(), "the failed commit keeps the open session");
     assert!(app.ui.status_error);
+}
+
+#[test]
+fn lock_position_stays_enabled_with_one_colour_channel_targeted() {
+    let (mut app, _) = app_with_lock(Some(json!({"position": true})));
+    assert!(!enabled(&app, ID), "Lock position greys the entry on composite");
+    app.run("channel.target", json!({"channel": "red"})).unwrap();
+    assert!(enabled(&app, ID), "the engine allows Lock position when one colour channel is targeted");
+    assert!(listed(&mut app, ID));
+    control(&mut app, "ui.menu.invoke", json!({"id": ID})).unwrap();
+    control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"planes": PLANES(), "mode": "warp"}}})).unwrap();
+    control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"commit": true}}})).expect("the commit succeeds");
+    assert!(app.distort.perspective.is_none(), "the commit closed the session");
+    assert!(!app.ui.status_error, "no error: {}", app.ui.status);
+
+    let (mut app, _) = app_with_lock(Some(json!({"all": true})));
+    app.run("channel.target", json!({"channel": "red"})).unwrap();
+    assert!(!enabled(&app, ID), "Lock all still greys the entry with a colour channel targeted");
+}
+
+#[test]
+fn a_failed_background_commit_restores_the_session() {
+    let (mut app, _) = app_with_lock(Some(json!({"pixels": true})));
+    app.background_jobs = true;
+    control(&mut app, "ui.menu.invoke", json!({"id": ID})).unwrap();
+    control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"planes": PLANES(), "mode": "warp"}}})).unwrap();
+    let before = app.distort.perspective.as_ref().expect("the session is open").describe();
+    let steps = history_len(&app);
+    let started = control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"commit": true}}, "wait": false})).expect("the commit job starts");
+    assert_eq!(started["result"]["pending"], json!(true), "the commit runs as a background job: {started}");
+    assert!(app.distort.perspective.is_none(), "the open session ends while the commit job runs");
+    let ctx = app.ctx().clone();
+    let began = std::time::Instant::now();
+    while app.distort.perspective.is_none() && began.elapsed() < std::time::Duration::from_secs(10) {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    crate::jobs_ui::tick(&mut app, &ctx);
+    let after = app.distort.perspective.as_ref().expect("the failed background commit restores the session").describe();
+    assert_eq!(after["planes"], before["planes"], "the planes are kept");
+    assert_eq!(after["mode"], before["mode"], "the mode is kept");
+    assert!(app.ui.status_error, "the error is shown in the status bar");
+    assert!(app.ui.status.contains("is locked"), "the status says the layer is locked: {}", app.ui.status);
+    assert_eq!(history_len(&app), steps, "the failed commit adds no History step");
 }

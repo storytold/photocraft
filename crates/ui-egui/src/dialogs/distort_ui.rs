@@ -40,6 +40,8 @@ pub struct Distort {
     pub puppet: Option<crate::puppet_ui::PuppetSession>,
     /// Perspective Warp's session.
     pub perspective: Option<crate::perspective_ui::PerspSession>,
+    /// Perspective Warp commits running in the background, kept to restore their session if the job fails.
+    pub(crate) perspective_committing: Vec<crate::perspective_ui::PerspectiveCommit>,
     /// The document the open sessions belong to, noted by [`drop_foreign`] on the first frame they are open.
     owner: Option<photocraft_doc::DocId>,
 }

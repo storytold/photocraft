@@ -17,6 +17,7 @@ use craft::imaging::ui::{PreviewMap, PreviewQuality, TransformPreview};
 use craft::ui::contract::{Bind, Show as _};
 use photocraft_algo::perspective::{PerspectiveMap, Plane as AlgoPlane, Straighten as AlgoStraighten};
 use photocraft_doc::{DocId, Document, LayerId};
+use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -118,22 +119,54 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
     Ok(())
 }
 
+/// A commit running as a background job: its session comes back if the job fails or is cancelled.
+pub(crate) struct PerspectiveCommit {
+    pub job: JobId,
+    pub session: PerspSession,
+}
+
 /// Commits the session: one `edit.perspectiveWarp` step. No planes, or planes that all map onto themselves, run no
 /// command. A failed commit (a lock, for example) keeps the session open with its planes and mode, and leaves the
-/// error in the status bar (#31110).
-pub fn commit(app: &mut PhotocraftApp) {
-    let Some(s) = app.distort.perspective.take() else { return };
-    let Some(planes) = s.warp.result() else { return };
-    if app.run(&s.command, json!({"planes": to_algo(planes), "layer": s.layer.0})).is_err() {
-        app.distort.perspective = Some(s);
+/// error in the status bar (#31110). A background commit returns its pending reply and keeps the session with the
+/// job, to restore it if the job fails (`on_job_event`).
+pub fn commit(app: &mut PhotocraftApp) -> Result<Option<Value>, String> {
+    let Some(s) = app.distort.perspective.take() else { return Ok(None) };
+    let Some(planes) = s.warp.result() else { return Ok(None) };
+    match app.run(&s.command, json!({"planes": to_algo(planes), "layer": s.layer.0})) {
+        Ok(reply) => {
+            if let Some(job) = crate::jobs_ui::pending_job(&reply) {
+                app.distort.perspective_committing.push(PerspectiveCommit { job, session: s });
+                Ok(Some(reply))
+            } else {
+                Ok(Some(json!({"committed": true})))
+            }
+        }
+        Err(e) => {
+            app.distort.perspective = Some(s);
+            Err(e)
+        }
+    }
+}
+
+/// A background commit ended: on failure or cancellation, when no session is open, the document is still the active
+/// one and the layer still exists, the session comes back with its planes and mode, as after an inline error.
+pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
+    let Some(i) = app.distort.perspective_committing.iter().position(|c| c.job == e.id) else { return };
+    let c = app.distort.perspective_committing.remove(i);
+    if matches!(e.outcome, JobOutcome::Done(_)) {
+        return;
+    }
+    let back =
+        app.distort.perspective.is_none() && app.session.active().is_some_and(|st| st.doc.id == c.session.document && st.doc.layer(c.session.layer).is_some());
+    if back {
+        app.distort.perspective = Some(c.session);
     }
 }
 
 /// Control channel: `edit.perspectiveWarp {"ui": {...}}` while the mode is active.
 pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
     if ui.get("commit").and_then(Value::as_bool) == Some(true) {
-        commit(app);
-        return Ok(json!({"committed": true}));
+        return Ok(commit(app)?.unwrap_or_else(|| json!({"committed": true})));
     }
     if ui.get("cancel").and_then(Value::as_bool) == Some(true) {
         app.distort.perspective = None;
@@ -183,7 +216,7 @@ pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
         }
     }
     if output.apply {
-        commit(app);
+        let _ = commit(app);
     } else if output.discard {
         app.distort.perspective = None;
     }
@@ -204,7 +237,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         s.warp.apply(edit);
     }
     if output.apply {
-        commit(app);
+        let _ = commit(app);
     } else if output.discard {
         app.distort.perspective = None;
     }
@@ -260,7 +293,7 @@ mod tests {
         assert_eq!(planes[0]["src"][1], json!([100.0, 20.0]), "warp mode keeps the layout");
         assert_eq!(planes[1]["src"][3], json!([100.0, 100.0]), "corners run clockwise from the top left");
         let past = past_len(&app);
-        commit(&mut app);
+        commit(&mut app).unwrap();
         assert!(app.distort.perspective.is_none());
         assert_eq!(past_len(&app), past + 1);
     }
@@ -270,7 +303,7 @@ mod tests {
         let mut app = perspective_app();
         control(&mut app, &json!({"planes": TWO_PLANES()})).unwrap();
         let past = past_len(&app);
-        commit(&mut app);
+        commit(&mut app).unwrap();
         assert!(app.distort.perspective.is_none());
         assert_eq!(past_len(&app), past);
     }
