@@ -233,6 +233,12 @@ pub(crate) struct PhaseDrag {
     last: [f64; 2],
 }
 
+impl PhaseDrag {
+    pub(crate) fn link_changed(&self, link: bool) -> bool {
+        self.target.link != link
+    }
+}
+
 fn dialog_phase(app: &PhotocraftApp) -> Option<[f64; 2]> {
     app.framework.dialogs.get::<PatternFillDialog>().map(|d| d.current().phase)
 }
@@ -277,8 +283,12 @@ pub(crate) fn release(app: &mut PhotocraftApp, mut gesture: PhaseDrag, at: [f64;
     drag(app, &mut gesture, at);
 }
 
-/// The host's result of the Pattern Fill dialog: Cancel drops the session, OK commits it.
+/// Ends the held drag if a dialog pass or automation edit changed Link with Layer.
+/// Takes the dialog's result. Cancel drops the session, and OK commits it.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    if let Some(dialog) = app.framework.dialogs.get::<PatternFillDialog>() {
+        app.canvas_tools.dialog.end_phase_on_link_change(dialog.current().link);
+    }
     let Some(result) = app.framework.dialogs.take::<PatternFillDialog>() else { return };
     let session = app.pattern_fill.session.take();
     if let DialogResult::Ok(options) = result

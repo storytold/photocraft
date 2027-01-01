@@ -211,6 +211,20 @@ fn a_pattern_drag_ends_on_a_nested_dialog_or_unlink_and_pan_wins() {
     move_to(&mut app, step(12.0), NONE);
     release(&mut app, step(12.0), NONE);
     assert_phase(phase(&mut app), [16.5, -3.25], "unlinking stops the drag; relinking does not restart it");
+    // Changing the link without moving the pointer also ends the held drag.
+    move_to(&mut app, start, NONE);
+    press(&mut app, start, NONE);
+    move_to(&mut app, step(4.0), NONE);
+    let stopped = phase(&mut app);
+    assert_phase(stopped, [20.5, -3.25], "a new press can move the pattern again");
+    // Automation takes the dialog results after each edit, even with no canvas pass between them.
+    let app_ctx = ctx(&app);
+    set_link(&mut app, false);
+    crate::dialogs::take_results(&mut app, &app_ctx);
+    set_link(&mut app, true);
+    crate::dialogs::take_results(&mut app, &app_ctx);
+    release(&mut app, step(12.0), NONE);
+    assert_phase(phase(&mut app), stopped, "relinking before the next pointer event does not resume a drag");
     // With the Hand tool a linked drag moves the pattern, not the view.
     app.ui.tool = Tool::Hand;
     let center = view(&app).unwrap().center;

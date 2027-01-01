@@ -33,6 +33,15 @@ pub(crate) struct DialogTools {
     phase: Option<PhaseDrag>,
 }
 
+impl DialogTools {
+    /// Ends the phase drag when the dialog applies a link change, even without a pointer event.
+    pub(crate) fn end_phase_on_link_change(&mut self, link: bool) {
+        if self.phase.as_ref().is_some_and(|drag| drag.link_changed(link)) {
+            self.phase = None;
+        }
+    }
+}
+
 /// The pointer's document point: the one mapping from screen points to document units for the canvas tools of
 /// this area.
 // PLAN: assumed `CanvasView::to_doc(Pos2) -> kurbo::Point` as listed in the framework definitions.
