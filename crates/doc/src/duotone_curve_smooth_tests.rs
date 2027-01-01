@@ -178,25 +178,81 @@ fn prepared_duotone_render_is_the_product_of_each_inks_filter() {
     }
 }
 
+/// Ink density of the natural cubic spline through `knots` (sorted, distinct, finite), worked out
+/// apart from the code under test: all second derivatives solved at once by Gaussian elimination.
+fn reference_density(knots: &[(f32, f32)], x: f32) -> f32 {
+    if x.is_nan() {
+        return 0.0;
+    }
+    let x = f64::from(x.clamp(0.0, 1.0));
+    let p: Vec<(f64, f64)> = knots.iter().map(|&(a, b)| (f64::from(a), f64::from(b))).collect();
+    let (Some(&(x0, y0)), Some(&(xn, yn))) = (p.first(), p.last()) else {
+        return x as f32;
+    };
+    if x <= x0 {
+        return y0 as f32;
+    }
+    if x >= xn {
+        return yn as f32;
+    }
+    let n = p.len();
+    // One row per knot, the right-hand side last; the end rows set the second derivative to 0.
+    let mut rows = vec![vec![0.0f64; n + 1]; n];
+    rows[0][0] = 1.0;
+    rows[n - 1][n - 1] = 1.0;
+    for i in 1..n - 1 {
+        let (h0, h1) = (p[i].0 - p[i - 1].0, p[i + 1].0 - p[i].0);
+        rows[i][i - 1] = h0;
+        rows[i][i] = 2.0 * (h0 + h1);
+        rows[i][i + 1] = h1;
+        rows[i][n] = 6.0 * ((p[i + 1].1 - p[i].1) / h1 - (p[i].1 - p[i - 1].1) / h0);
+    }
+    for col in 0..n {
+        let pivot = rows[col].clone();
+        for (r, row) in rows.iter_mut().enumerate() {
+            if r != col {
+                let f = row[col] / pivot[col];
+                row.iter_mut().zip(&pivot).for_each(|(v, q)| *v -= f * q);
+            }
+        }
+    }
+    let m = |i: usize| rows[i][n] / rows[i][i];
+    let i = (0..n - 1).find(|&i| x <= p[i + 1].0).unwrap_or(n - 2);
+    let (h, dx) = (p[i + 1].0 - p[i].0, x - p[i].0);
+    let slope = (p[i + 1].1 - p[i].1) / h - h * (2.0 * m(i) + m(i + 1)) / 6.0;
+    let y = p[i].1 + dx * (slope + dx * (m(i) / 2.0 + dx * (m(i + 1) - m(i)) / (6.0 * h)));
+    y.clamp(0.0, 1.0) as f32
+}
+
+/// The prepared and single-shot methods agree bit for bit, and both match [`reference_density`].
 #[test]
 fn prepared_evaluators_match_single_shot_methods_bit_for_bit() {
-    let curves: &[&[(f32, f32)]] = &[
-        &[],
-        &[(0.4, 0.7)],
-        &[(0.0, 0.0), (1.0, 1.0)],
-        &[(0.0, 0.0), (0.5, 0.3), (1.0, 1.0)],
-        &[(1.0, 1.0), (0.1, 1.0), (0.5, 0.3), (0.0, 0.0)],
-        &[(0.0, 0.0), (0.5, 0.2), (0.5, 0.8), (1.0, 1.0)],
-        &[(0.0, 0.0), (f32::NAN, 0.5), (0.5, f32::INFINITY), (1.0, 1.0)],
+    // A curve, and the knots its spline goes through: sorted, the first of equal inputs, finite only.
+    type Points = &'static [(f32, f32)];
+    let curves: &[(Points, Points)] = &[
+        (&[], &[]),
+        (&[(0.4, 0.7)], &[(0.4, 0.7)]),
+        (&[(0.0, 0.0), (1.0, 1.0)], &[(0.0, 0.0), (1.0, 1.0)]),
+        (&[(0.0, 0.0), (0.5, 0.3), (1.0, 1.0)], &[(0.0, 0.0), (0.5, 0.3), (1.0, 1.0)]),
+        (&[(1.0, 1.0), (0.1, 1.0), (0.5, 0.3), (0.0, 0.0)], &[(0.0, 0.0), (0.1, 1.0), (0.5, 0.3), (1.0, 1.0)]),
+        (&[(0.0, 0.0), (0.5, 0.2), (0.5, 0.8), (1.0, 1.0)], &[(0.0, 0.0), (0.5, 0.2), (1.0, 1.0)]),
+        (&[(0.0, 0.0), (f32::NAN, 0.5), (0.5, f32::INFINITY), (1.0, 1.0)], &[(0.0, 0.0), (1.0, 1.0)]),
     ];
     let inputs = [-0.25, 0.0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0, 1.25, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
-    for pts in curves {
+    for &(pts, knots) in curves {
         let ink = black_ink(pts);
         let prepared_ink = ink.prepare();
         let duotone =
             Duotone { inks: vec![ink.clone(), DuotoneInk { name: "Orange".into(), color: [1.0, 0.5, 0.0], curve: ink.curve.clone() }], psd_raw: None };
         let prepared_duotone = duotone.prepare();
         for &x in &inputs {
+            let (got, want) = (prepared_ink.density(x), reference_density(knots, x));
+            assert!((got - want).abs() < 1e-6, "{pts:?} at {x}: got {got}, expected {want}");
+            // The paper's density is 1 - gray; black and orange filter it one after the other.
+            let d = reference_density(knots, 1.0 - x.clamp(0.0, 1.0));
+            let want = [1.0 - d, (1.0 - d) * (1.0 - d * 0.5), (1.0 - d) * (1.0 - d)];
+            let got = prepared_duotone.render(x);
+            assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-6), "{pts:?} at {x}: rendered {got:?}, expected {want:?}");
             assert_eq!(prepared_ink.density(x).to_bits(), ink.density(x).to_bits(), "ink density mismatch for {pts:?} at {x}");
             let got = prepared_duotone.render(x);
             let want = duotone.render(x);
