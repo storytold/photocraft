@@ -100,27 +100,7 @@ struct Block {
 impl BlockPass<'_> {
     /// Average the (premultiplied) source over `clipped`, sampling every `step` pixels.
     fn cell_colour(&self, clipped: Rect) -> [f32; MAXC] {
-        let (src, ctx, n) = (self.src, self.ctx, self.src.ch);
-        let mut col = [0.0f32; MAXC];
-        let mut cnt = 0.0;
-        let step = (self.cs / 8).max(1) as usize;
-        for yy in (clipped.y0..clipped.y1).step_by(step) {
-            for xx in (clipped.x0..clipped.x1).step_by(step) {
-                let a = if ctx.alpha { src.get(xx, yy, n - 1) } else { 1.0 };
-                for (c, v) in col.iter_mut().enumerate().take(n) {
-                    let s = src.get(xx, yy, c);
-                    *v += if ctx.alpha && c < n - 1 { s * a } else { s };
-                }
-                cnt += 1.0;
-            }
-        }
-        if cnt > 0.0 {
-            for v in col.iter_mut().take(n) {
-                *v /= cnt;
-            }
-        }
-        unpremul_px(&mut col[..n], ctx.alpha);
-        col
+        cell_average(self.src, self.ctx, clipped, self.cs)
     }
 
     /// Rasterize the block of grid cell (`cx`, `cy`) over the pixels it can hit.
@@ -133,6 +113,9 @@ impl BlockPass<'_> {
         }
         let col = self.cell_colour(clipped);
         let n = self.src.ch;
+        if empty(self.ctx, &col[..n]) {
+            return Some(());
+        }
         let h = if self.spec.level_based { level_height(self.ctx, &col[..n]) } else { hash01(cx, cy, 21, self.spec.seed) };
         if !h.is_finite() {
             return None;
@@ -192,27 +175,83 @@ impl BlockPass<'_> {
         *height = block.h;
         let face = block_face(hi, ix.1 < iy.1, ox, oy);
         let px = res.get_mut(i * n..(i + 1) * n)?;
-        self.write_face(block, face, (fx, fy), px)
+        self.write_face(block, face, (fx, fy), px);
+        Some(())
     }
 
     /// Write `face` of `block` into pixel `px` centred at `(fx, fy)`: the front
     /// face shows the shifted source, every face can instead be flat-shaded.
-    fn write_face(&self, block: &Block, face: u8, (fx, fy): (f32, f32), px: &mut [f32]) -> Option<()> {
+    fn write_face(&self, block: &Block, face: u8, (fx, fy): (f32, f32), px: &mut [f32]) {
         let n = self.src.ch;
         if face == 0 && !self.spec.solid_front {
             let (sx, sy) = ((fx - (block.m.0 - self.centre.0) * block.off).floor() as i32, (fy - (block.m.1 - self.centre.1) * block.off).floor() as i32);
-            read_px(self.src, sx.clamp(block.r.x0, block.r.x1 - 1), sy.clamp(block.r.y0, block.r.y1 - 1), px);
+            let at = (sx.clamp(block.r.x0, block.r.x1 - 1), sy.clamp(block.r.y0, block.r.y1 - 1));
+            front(self.src, self.ctx, at, &block.col, px);
         } else {
             let shade = face_shade(face);
             let sub = subtractive(self.ctx);
             for (v, c) in px.iter_mut().zip(&block.col).take(ncol(self.ctx, n)) {
                 *v = if sub { 1.0 - (1.0 - *c) * shade } else { *c * shade }.clamp(0.0, 1.0);
             }
-            if self.ctx.alpha {
-                *px.last_mut()? = block.col.get(n - 1).copied()?;
+        }
+    }
+}
+
+/// The unpremultiplied average colour of the cell `clipped` of side `cs`, sampling every
+/// `cs / 8` pixels to keep big cells cheap. When that sparse grid misses every visible
+/// pixel, the whole cell is averaged instead, so a thin feature between the samples still
+/// gives its cell a colour and only a truly empty cell stays empty (#29809).
+pub(super) fn cell_average(src: &Image, ctx: &Ctx, clipped: Rect, cs: i32) -> [f32; MAXC] {
+    let n = src.ch;
+    let average = |step: usize| {
+        let mut col = [0.0f32; MAXC];
+        let mut cnt = 0.0;
+        for yy in (clipped.y0..clipped.y1).step_by(step) {
+            for xx in (clipped.x0..clipped.x1).step_by(step) {
+                add_sample(src, ctx, xx, yy, &mut col);
+                cnt += 1.0;
             }
         }
-        Some(())
+        if cnt > 0.0 {
+            for v in col.iter_mut().take(n) {
+                *v /= cnt;
+            }
+        }
+        unpremul_px(&mut col[..n], ctx.alpha);
+        col
+    };
+    let step = (cs / 8).max(1) as usize;
+    let col = average(step);
+    if step > 1 && empty(ctx, &col[..n]) { average(1) } else { col }
+}
+
+/// Accumulate premultiplied samples. A transparent pixel still counts in the cell area,
+/// but even a non-finite colour under it must contribute zero (#29809).
+pub(super) fn add_sample(src: &Image, ctx: &Ctx, x: i32, y: i32, col: &mut [f32; MAXC]) {
+    let n = src.ch;
+    let a = if ctx.alpha { src.get(x, y, n - 1) } else { 1.0 };
+    if a == 0.0 {
+        return;
+    }
+    for (c, v) in col.iter_mut().enumerate().take(n) {
+        let s = src.get(x, y, c);
+        *v += if ctx.alpha && c < n - 1 { s * a } else { s };
+    }
+}
+
+/// A cell with no colour after unpremultiplication cannot cover a neighbouring block.
+pub(super) fn empty(ctx: &Ctx, col: &[f32]) -> bool {
+    ctx.alpha && col.last().is_some_and(|&a| a <= 1e-7)
+}
+
+/// Shift only the colour. Where the shifted texture has a hole, use the cell's visible
+/// average. Every face keeps the original coverage already in the output pixel.
+pub(super) fn front(src: &Image, ctx: &Ctx, (x, y): (i32, i32), col: &[f32], px: &mut [f32]) {
+    let cc = ncol(ctx, src.ch);
+    if ctx.alpha && src.get(x, y, cc) <= 0.0 {
+        px[..cc].copy_from_slice(&col[..cc]);
+    } else {
+        read_px(src, x, y, &mut px[..cc]);
     }
 }
 

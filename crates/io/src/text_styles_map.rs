@@ -32,7 +32,7 @@ pub fn import(doc: &mut Document) -> Vec<String> {
         adopt_basic(&sh, &mut styles);
         let cmap = merge_character_sheets(&sh, &mut styles, &mut char_ids, &mut next_char, &mut warnings);
         let pmap = merge_paragraph_sheets(&sh, &mut styles, &mut para_ids, &mut next_para, &mut warnings);
-        link(t, &sh.run_char, &sh.run_char_lens, &cmap, &sh.run_para, &pmap);
+        link(t, &sh, &cmap, &pmap);
     }
     doc.text_styles = styles;
     warnings
@@ -159,14 +159,8 @@ fn styles_in(source: craft_psd::Source) -> Result<TextStyles, IoError> {
     Ok(styles)
 }
 
-fn link(
-    t: &mut TextLayer,
-    run_char: &[Option<usize>],
-    run_char_lens: &[usize],
-    cmap: &HashMap<usize, u32>,
-    run_para: &[Option<usize>],
-    pmap: &HashMap<usize, u32>,
-) {
+fn link(t: &mut TextLayer, sh: &photocraft_text::psd_styles::PsdStyleSheets, cmap: &HashMap<usize, u32>, pmap: &HashMap<usize, u32>) {
+    let (run_char, run_char_lens, run_para, run_para_lens) = (&sh.run_char, &sh.run_char_lens, &sh.run_para, &sh.run_para_lens);
     if run_char_lens.len() == run_char.len() && !run_char.is_empty() {
         // Each model run takes the sheet of the `StyleRun` entry its first character is in.
         let (mut off, mut i, mut end) = (0usize, 0usize, run_char_lens.first().copied().unwrap_or(0));
@@ -183,7 +177,19 @@ fn link(
             r.style.style_sheet = ix.and_then(|i| cmap.get(&i).copied());
         }
     }
-    if t.paragraphs.len() == run_para.len() {
+    if !run_para_lens.is_empty() && run_para_lens.len() <= run_para.len() {
+        // Each paragraph run takes the sheet of the `ParagraphRun` entry it starts in, as above; an entry past the text
+        // has no length.
+        let (mut off, mut i, mut end) = (0usize, 0usize, run_para_lens.first().copied().unwrap_or(0));
+        for r in t.paragraphs.iter_mut() {
+            while off >= end && i + 1 < run_para_lens.len() {
+                i += 1;
+                end = end.saturating_add(run_para_lens.get(i).copied().unwrap_or(0));
+            }
+            r.style.style_sheet = run_para.get(i).copied().flatten().and_then(|i| pmap.get(&i).copied());
+            off = off.saturating_add(r.len);
+        }
+    } else if t.paragraphs.len() == run_para.len() {
         for (r, ix) in t.paragraphs.iter_mut().zip(run_para) {
             r.style.style_sheet = ix.and_then(|i| pmap.get(&i).copied());
         }

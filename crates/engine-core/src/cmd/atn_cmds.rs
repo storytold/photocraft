@@ -63,6 +63,9 @@ mod steps_path;
 mod steps_perspective_crop;
 mod steps_perspective_warp;
 mod steps_type_path;
+mod steps_work_path;
+#[cfg(test)]
+mod steps_work_path_tests;
 
 mod steps_other;
 mod steps_reduce_noise;

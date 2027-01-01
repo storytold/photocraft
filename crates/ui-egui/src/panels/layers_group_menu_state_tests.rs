@@ -188,7 +188,12 @@ fn unmeasured_states_keep_the_plain_menu() {
     assert_eq!(values(&menu_of(&mut app, group)), plain_with(&[], "", &[]), "a vector mask");
 
     let (mut app, group) = with_group();
-    app.run("layer.createClippingMask", json!({})).unwrap();
+    app.session
+        .edit("clip", |doc, _| {
+            doc.layer_mut(group).unwrap().clipped = true;
+            Ok(())
+        })
+        .unwrap();
     assert!(app.session.active().unwrap().doc.layer(group).unwrap().clipped);
     assert_eq!(values(&menu_of(&mut app, group)), plain_with(&[], "", &[]), "a clipped group");
 }
