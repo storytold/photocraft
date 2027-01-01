@@ -343,6 +343,25 @@ fn coverage_render_budget_includes_retained_color_samples() {
     let cmyk_err = super::render_alpha_plane(&cmyk_doc, ColorMode::Cmyk, 20).unwrap_err();
     assert!(cmyk_err.to_string().contains("working memory"), "unexpected CMYK error: {cmyk_err}");
 
+    // A CMYK effect the ink renderers leave to RGB (Pattern Overlay) is charged the RGB rate
+    // (20 B/px + 20 retained = 40), not the 60 B/px of `render_cmyk`, so the 12800 x 12800
+    // split passes both budgets that the supported-stack case above fails.
+    let mut fx_s = new_doc("huge_cmyk_fx", 12_800, 12_800, "cmyk", 8, "transparent");
+    {
+        let overlay = crate::layer_style::effect_from_params("patternOverlay", &json!({})).unwrap();
+        let layer = &mut Arc::make_mut(fx_s.active_mut().unwrap().doc_mut()).layers[0];
+        layer.effects.enabled = true;
+        layer.effects.items.push(overlay);
+    }
+    let fx_doc = fx_s.active().unwrap().doc.clone();
+    assert!(photocraft_compose::effects::has_effects(&fx_doc.layers[0]));
+    assert!(!photocraft_compose::cmyk::renders_inks(&fx_doc));
+    assert_eq!(super::alpha_plane_bytes_per_px(&fx_doc, ColorMode::Cmyk, 20), 40);
+    crate::allocation::check_dense(fx_doc.bounds(), super::alpha_plane_bytes_per_px(&fx_doc, ColorMode::Cmyk, 20), "test").unwrap();
+    // The same size with a stack `render_cmyk` takes is still charged 60 B/px and refused.
+    assert_eq!(super::alpha_plane_bytes_per_px(&cmyk_doc, ColorMode::Cmyk, 20), 60);
+    crate::allocation::check_dense(cmyk_doc.bounds(), 60, "test").unwrap_err();
+
     // 18000 x 18000 hidden RGB layer at 32 B/px (px + transparency + plane + gray_document staging) exceeds 8 GiB.
     let mut hidden_s = new_doc("huge_hidden", 18_000, 18_000, "rgb", 8, "transparent");
     Arc::make_mut(hidden_s.active_mut().unwrap().doc_mut()).layers[0].visible = false;

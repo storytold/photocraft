@@ -142,19 +142,31 @@ fn render_split_pixels(doc: &Document, mode: ColorMode, white_transparent: bool,
     Ok((px, n, alpha))
 }
 
+/// Whether the coverage render of `doc` goes through the native CMYK renderer: a CMYK document
+/// whose stack [`photocraft_compose::cmyk::renders_inks`] takes. Any other CMYK document (such as
+/// one with a Pattern Overlay) is rendered through RGB.
+fn uses_ink_render(doc: &Document, mode: ColorMode) -> bool {
+    mode == ColorMode::Cmyk && photocraft_compose::cmyk::renders_inks(doc)
+}
+
+/// Bytes per pixel held at the peak of the coverage render of `doc` ([`render_alpha_plane`]):
+/// the retained colour samples plus 40 for `render_cmyk` (its output buffer and its rendered tile
+/// buffers, 20 each) or 20 for the RGB render.
+fn alpha_plane_bytes_per_px(doc: &Document, mode: ColorMode, retained_bytes_per_px: u64) -> u64 {
+    let render = if uses_ink_render(doc, mode) { 40u64 } else { 20u64 };
+    render.saturating_add(retained_bytes_per_px)
+}
+
 /// Render `doc`'s final coverage (alpha) plane, including layer opacity, masks, and effects,
 /// accounting for `retained_bytes_per_px` already held by the caller.
 fn render_alpha_plane(doc: &Document, mode: ColorMode, retained_bytes_per_px: u64) -> Result<Vec<f32>> {
     let area = doc.bounds();
-    if mode == ColorMode::Cmyk {
-        // `render_cmyk` holds both the output buffer (20 B/px) and rendered tile buffers (20 B/px)
-        // simultaneously while assembling the composite.
-        crate::allocation::check_dense(area, 40u64.saturating_add(retained_bytes_per_px), "reading this channel source")?;
-        if let Some(buf) = photocraft_compose::cmyk::render_cmyk(doc, area) {
-            return Ok(buf.px.iter().map(|p| p[4]).collect());
-        }
+    crate::allocation::check_dense(area, alpha_plane_bytes_per_px(doc, mode, retained_bytes_per_px), "reading this channel source")?;
+    if uses_ink_render(doc, mode)
+        && let Some(buf) = photocraft_compose::cmyk::render_cmyk(doc, area)
+    {
+        return Ok(buf.px.iter().map(|p| p[4]).collect());
     }
-    crate::allocation::check_dense(area, 20u64.saturating_add(retained_bytes_per_px), "reading this channel source")?;
     let buf = photocraft_compose::render(doc, area);
     Ok(buf.px.iter().map(|p| p[3]).collect())
 }
@@ -199,8 +211,7 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
                 || photocraft_compose::effects::has_effects(layer);
             if unmasked_differs {
                 let retained = (doc.pixel_format().channels() as u64).saturating_mul(4);
-                let peak = if mode == ColorMode::Cmyk { 40u64 } else { 20u64 }.saturating_add(retained);
-                crate::allocation::check_dense(area, peak, "reading this channel source")?;
+                crate::allocation::check_dense(area, alpha_plane_bytes_per_px(&doc, mode, retained), "reading this channel source")?;
                 let mut color_doc = (*doc).clone();
                 if let Some(l) = color_doc.layers.first_mut() {
                     l.mask = None;
