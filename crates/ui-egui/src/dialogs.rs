@@ -572,6 +572,7 @@ pub(crate) mod params {
         }
 
         settle_picks(app, ctx);
+        let mut pinch_dialogs = Vec::new();
         for id in hosted(app) {
             let key = key_of(app, id);
             let Some(dialog) = dialog_mut(app, id) else { continue };
@@ -661,6 +662,12 @@ pub(crate) mod params {
             } else if let Some(alert) = range.take() {
                 range = cell_size_alert(app, ctx, id, key.as_deref(), alert);
             }
+            if key.as_deref().is_some_and(filter_dialog::is_pinch) {
+                pinch_dialogs.push(id);
+                if let Some(alert) = filter_dialog::take_pinch_alert(ctx, id) {
+                    range = Some(alert);
+                }
+            }
             // Defringe has only Width. The form has already clamped it, so no alert needs dismissing (#30574).
             if let Some(alert) = range.filter(|_| key.as_deref() != Some("layer.matting.defringe")) {
                 let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
@@ -703,6 +710,7 @@ pub(crate) mod params {
                 image_processor_ui::take_settings_action(app, ctx, id);
             }
         }
+        filter_dialog::retain_pinch_alerts(ctx, &pinch_dialogs);
     }
 
     /// Starts the picker a path row asked for, in the folder the row's current path names.

@@ -1472,6 +1472,215 @@ fn remember_custom_kernel(ctx: &egui::Context, fields: &DialogFields) {
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
+const PINCH: &str = "filter.distort.pinch";
+const PINCH_AMOUNT: &str = "amount";
+const PINCH_RANGE: std::ops::RangeInclusive<f64> = -100.0..=100.0;
+const PINCH_DEFAULT: f64 = 50.0;
+
+/// Whether `command` is Pinch (including its filter-layer form).
+pub(crate) fn is_pinch(command: &str) -> bool {
+    filter_of(command) == PINCH
+}
+
+/// Keeps the Amount of a confirmed Pinch for the next opening: its row is custom (#31637), so
+/// the framework's dialog memory does not save it. Only a dialog that remembers its values keeps it: a smart filter's or
+/// filter layer's own edit holds its target in `captured` and leaves the menu dialog's Amount as it was.
+fn remember_pinch_amount(ctx: &egui::Context, command: &str, captured: &Value, fields: &DialogFields) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    if !is_pinch(command) || !captured.is_null() {
+        return;
+    }
+    let Some(amount) = fields.number(PINCH_AMOUNT).filter(|v| v.is_finite()) else { return };
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    saved.set(PINCH_AMOUNT, amount.clamp(*PINCH_RANGE.start(), *PINCH_RANGE.end()));
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+}
+
+/// Restores the last remembered Pinch Amount into `fields` when opening Pinch from the menu.
+fn restore_pinch_amount(ctx: &egui::Context, command: &str, fields: &mut DialogFields) {
+    if !is_pinch(command) {
+        return;
+    }
+    let key = SaveKey::named(super::params::memory_scope(command));
+    if let Some(amount) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key).and_then(|saved| saved.number(PINCH_AMOUNT)).filter(|v| v.is_finite()) {
+        fields.set(PINCH_AMOUNT, amount.clamp(*PINCH_RANGE.start(), *PINCH_RANGE.end()));
+    }
+}
+
+/// A pending Pinch Amount alert, held while a pointer button is down so clicking Cancel over an
+/// emptied field closes cleanly without flashing an alert, while clicking OK stays refused until
+/// pointer-up opens it (#31637).
+#[derive(Clone)]
+struct PinchAlert {
+    emptied: bool,
+    env: Env,
+    ready: bool,
+}
+
+/// The pending Pinch alerts by the dialog that raised them: two Pinch dialogs never share one.
+type PinchAlerts = std::collections::HashMap<DialogId, PinchAlert>;
+
+fn pinch_alerts_id() -> egui::Id {
+    egui::Id::unique("pc-pinch-amount-alert")
+}
+
+/// The Amount field's edit target in one Pinch dialog: the dialog's values as the row last left them, and how often they
+/// changed outside it.
+#[derive(Clone, Default)]
+struct PinchTextSession {
+    left: Option<DialogFields>,
+    outside: u64,
+}
+
+type PinchTextSessions = std::collections::HashMap<DialogId, PinchTextSession>;
+
+fn pinch_sessions_id() -> egui::Id {
+    egui::Id::unique("pc-pinch-amount-session")
+}
+
+/// The Amount field's edit target: another one once the dialog's values changed outside the row, by the dialog's Undo or
+/// Redo too, so the field's own Undo can't step through text typed before that (as the generic range row does).
+fn pinch_text_session(ui: &egui::Ui, dialog: DialogId, fields: &DialogFields) -> u64 {
+    ui.ctx().data_mut(|d| {
+        let sessions = d.get_temp_mut_or_default::<PinchTextSessions>(pinch_sessions_id());
+        let session = sessions.entry(dialog).or_default();
+        if session.left.as_ref() != Some(fields) {
+            session.left = Some(fields.clone());
+            session.outside += 1;
+        }
+        session.outside
+    })
+}
+
+/// Notes the dialog's values as the row left them, so the row's own writes do not start another text session.
+fn pinch_session_left(ui: &egui::Ui, dialog: DialogId, fields: &DialogFields) {
+    ui.ctx().data_mut(|d| {
+        d.get_temp_mut_or_default::<PinchTextSessions>(pinch_sessions_id()).entry(dialog).or_default().left = Some(fields.clone());
+    });
+}
+
+/// Discards the pending Pinch alerts and text sessions of every dialog that is not one of the `hosted` Pinch dialogs.
+pub(crate) fn retain_pinch_alerts(ctx: &egui::Context, hosted: &[DialogId]) {
+    ctx.data_mut(|d| {
+        if let Some(sessions) = d.get_temp::<PinchTextSessions>(pinch_sessions_id()) {
+            let kept: PinchTextSessions = sessions.into_iter().filter(|(dialog, _)| hosted.contains(dialog)).collect();
+            d.insert_temp(pinch_sessions_id(), kept);
+        }
+        if let Some(alerts) = d.get_temp::<PinchAlerts>(pinch_alerts_id()) {
+            let kept: PinchAlerts = alerts.into_iter().filter(|(dialog, _)| hosted.contains(dialog)).collect();
+            d.insert_temp(pinch_alerts_id(), kept);
+        }
+    });
+}
+
+/// Takes the ready Pinch Amount alert of `dialog`, worded with plain limits `-100` and `100` under `"Pinch"`.
+pub(crate) fn take_pinch_alert(ctx: &egui::Context, dialog: DialogId) -> Option<Alert<'static>> {
+    let alert = ctx.data_mut(|d| {
+        let mut alerts = d.get_temp::<PinchAlerts>(pinch_alerts_id())?;
+        if !alerts.get(&dialog)?.ready {
+            return None;
+        }
+        let alert = alerts.remove(&dialog);
+        d.insert_temp(pinch_alerts_id(), alerts);
+        alert
+    })?;
+    let words = alert.env.words::<craft::ui::text::TextWords>();
+    let sentence = if alert.emptied { &words.invalid_value } else { &words.range_value };
+    let low = alert.env.units().number_ungrouped(*PINCH_RANGE.start(), 0..=0);
+    let high = alert.env.units().number_ungrouped(*PINCH_RANGE.end(), 0..=0);
+    let message = sentence.fill(&[("low", low.as_str()), ("high", high.as_str())]).to_string();
+    Some(Alert::new(tl!("Pinch"), message))
+}
+
+/// Records or advances the pending Pinch Amount alert of the dialog this row is in; returns true while an alert is
+/// active or deferred across pointer-down so OK does not apply before the alert opens. A pending alert ends when the
+/// row got a new value (`produced`) before the pointer came up: the emptied entry no longer stands.
+fn record_pinch_alert(ui: &egui::Ui, emptied: bool, out_of_range: bool, produced: bool) -> bool {
+    if craft::ui::runtime::measure::active(ui.ctx()) {
+        return false;
+    }
+    let Some(dialog) = craft::ui::runtime::overlay::running_dialog(ui.ctx()) else {
+        return false;
+    };
+    let pointer_down = ui.input(|i| i.pointer.any_down());
+    let id = pinch_alerts_id();
+    ui.ctx().data_mut(|d| {
+        let mut alerts = d.get_temp::<PinchAlerts>(id).unwrap_or_default();
+        let active = if emptied || out_of_range {
+            alerts.insert(dialog, PinchAlert { emptied, env: Env::of(ui), ready: !pointer_down });
+            true
+        } else if let Some(pending) = alerts.get_mut(&dialog) {
+            if produced {
+                alerts.remove(&dialog);
+                false
+            } else {
+                if !pointer_down {
+                    pending.ready = true;
+                }
+                true
+            }
+        } else {
+            false
+        };
+        d.insert_temp(id, alerts);
+        active
+    })
+}
+
+/// Sets Pinch's Amount from automation (`ui.dialog.set`), keeping the schema's `-100..=100` bounds.
+fn set_pinch_amount(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let amount = value
+        .as_f64()
+        .filter(|v| v.is_finite() && PINCH_RANGE.contains(v))
+        .ok_or_else(|| format!("field `{key}` takes a number from {} to {}, got {value}", PINCH_RANGE.start(), PINCH_RANGE.end()))?;
+    fields.set(key, amount);
+    Ok(())
+}
+
+/// Pinch's Amount row: a stacked percent slider matching the shared range row, plus an alert on
+/// Tab/focus-loss when the field is left empty (#31637).
+fn pinch_amount_row(p: &Param) -> Param {
+    use craft::ui::contract::Props as _;
+    let label = p.label.clone();
+    let caption = label.clone();
+    Param::custom(PINCH_AMOUNT, label, move |ui, fields, cx| {
+        let value = fields.number(PINCH_AMOUNT).filter(|v| v.is_finite()).unwrap_or(PINCH_DEFAULT).clamp(*PINCH_RANGE.start(), *PINCH_RANGE.end());
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let dialog = craft::ui::runtime::overlay::running_dialog(ui.ctx()).unwrap_or(egui::Id::NULL);
+        let session = pinch_text_session(ui, dialog, fields);
+        let mut slider = craft::ui::form::SliderField::new(caption.clone(), Bind::given(value), PINCH_RANGE)
+            .layout(craft::ui::form::SliderFieldLayout::Stacked)
+            .after_slider(craft::ui::form::AfterSlider::FocusNumber)
+            .step(1.0)
+            .unit_kind(UnitKind::Percent)
+            .field_decimals(craft::ui::form::FieldDecimals::AtMost(0))
+            .edit_target(session)
+            .id_salt(PINCH_AMOUNT)
+            .caption_access_key('A', None);
+        if let Some(key) = cx.part_key(PINCH_AMOUNT) {
+            slider = slider.automation_key(key);
+        }
+        let shown = slider.show(ui);
+        let emptied_alert = !enter && shown.emptied.is_some();
+        let out_of_range = shown.out_of_range.is_some();
+        let produced = shown.edit.value().is_some();
+        let alert_active = record_pinch_alert(ui, emptied_alert, out_of_range, produced);
+        // The landed value: a cancelled drag or typed edit gives the old value back.
+        if let Some(v) = shown.edit.events.landed().copied().filter(|v| v.is_finite()) {
+            fields.set(PINCH_AMOUNT, v.clamp(*PINCH_RANGE.start(), *PINCH_RANGE.end()));
+            pinch_session_left(ui, dialog, fields);
+        }
+        cx.gesture(&shown.edit.events);
+        cx.unparsed(shown.edit.unparsed || alert_active);
+        shown.edit.response
+    })
+    .opens_with(FieldValue::Number(PINCH_DEFAULT))
+    .on_set(set_pinch_amount)
+    .access_key('A')
+    .full_width()
+}
+
 /// Remembers successful dialog choices in the same order as the generic form and Fade-specific memories.
 fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result: &ParamResult) {
     if command == "image.applyImage" {
@@ -1835,6 +2044,13 @@ fn builder(
         };
         if key == MATCH_COLOR {
             rows::refresh_source_layer(&mut params, fields);
+        }
+        if is_pinch(&key) {
+            for p in &mut params {
+                if p.key == PINCH_AMOUNT {
+                    *p = pinch_amount_row(p);
+                }
+            }
         }
         // A smart-filter edit stores seed 0 as it is and re-renders the fixed seed-0 clouds, so its preview stays.
         let previewing = preview && (smart_edit || !draws_new_clouds(&key, || command_params(&key, fields)));
@@ -2351,6 +2567,7 @@ fn open_as(
     if command == MATCH_COLOR {
         super::match_color_amounts::restore(app.ctx(), &mut fields);
     }
+    restore_pinch_amount(app.ctx(), command, &mut fields);
     let build = builder(app, command, title, params, reset, preview, false);
     let own_duotone = command == DUOTONE && document_duotone_type(app).is_some();
     let id = if own_duotone || assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
@@ -3583,6 +3800,7 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         remember_successful_dialog_options(ctx, &cmd, result);
+        remember_pinch_amount(ctx, &cmd, captured, &result.fields);
         // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
         if token.is_some() && command == rows::SHAPE_BLUR && captured.is_null() {
             remember_recorded_shape_blur(app, ctx, result);
