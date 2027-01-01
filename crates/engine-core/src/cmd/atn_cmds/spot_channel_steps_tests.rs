@@ -385,6 +385,23 @@ fn non_lossless_spot_names_stay_kept_and_reported() {
 }
 
 #[test]
+fn imported_spot_set_plays_on_the_lone_ink_of_a_multichannel_document() {
+    let set_spot = desc("null").with("null", target_ref("Chnl")).with("T   ", D::Descriptor(desc("SCch").with("Opct", D::Integer(45))));
+    let bytes = action_file(vec![atn_item(*b"setd", "Set", set_spot)]);
+    let imported = import(&bytes).unwrap();
+    assert!(imported.unsupported.is_empty());
+    let step = &imported.actions[0].steps[0];
+
+    let mut s = test_session();
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.channels.len(), 1, "one ink");
+    s.execute(&step.command, step.params.clone()).unwrap();
+    let (_, solidity) = s.active().unwrap().doc.channels[0].spot.expect("the ink is a spot channel");
+    assert!((solidity - 0.45).abs() < 1e-6, "solidity must update to 45%");
+}
+
+#[test]
 fn imported_spot_set_without_targeted_alpha_or_spot_reports_clear_error() {
     let set_spot = desc("null").with("null", target_ref("Chnl")).with("T   ", D::Descriptor(desc("SCch").with("Opct", D::Integer(45))));
     let bytes = action_file(vec![atn_item(*b"setd", "Set", set_spot)]);
