@@ -214,6 +214,9 @@ fn a_smart_object_in_scale_follows_the_menu_its_bar_shows() {
             let h = turned_in(command, Moving::Smart, Some(pick), Pref::BicubicAutomatic);
             (on_canvas(&h), in_navigator(&h))
         });
+        let (canvas, navigator) = &nearest;
+        assert_eq!(canvas.1, TextureFilter::Linear, "canvas, {command} at 100 %");
+        assert_eq!(navigator.1, TextureFilter::Linear, "Navigator, {command} at 100 %");
         assert_eq!(nearest.0, bilinear.0, "canvas, {command}");
         assert_eq!(nearest.1, bilinear.1, "Navigator, {command}");
     }
@@ -276,6 +279,14 @@ fn a_smart_object_at_100_and_200_percent_previews_hard_edges_for_every_pick_and_
             }
         }
     }
+}
+
+#[test]
+fn a_smart_object_between_100_and_200_percent_keeps_linear_preview() {
+    let mut h = turned(Moving::Smart, Some(Interpolation::NearestNeighbor), Pref::Nearest);
+    set_zoom(&mut h, 1.5);
+    assert_eq!(on_canvas_at(&h, 1.5).1, TextureFilter::Linear, "canvas at 150 %");
+    assert_eq!(in_navigator_sized(&h, egui::vec2(600.0, 450.0)).1, TextureFilter::Linear, "Navigator at 150 %");
 }
 
 #[test]
@@ -353,6 +364,16 @@ fn a_smart_object_shrunk_to_a_quarter_keeps_its_mip_level_while_one_shrunk_to_ha
         let half = shrunk(0.5, command);
         assert_eq!(on_canvas_at(&half, 0.5).1, TextureFilter::Nearest, "{command}: canvas at 50 % size");
     }
+}
+
+#[test]
+fn a_smart_object_shrunk_in_a_high_density_navigator_keeps_mip_filtering() {
+    let mut h = turn(harness_at(Moving::Smart, 2.0), "edit.freeTransform", Moving::Smart, None, Pref::BicubicAutomatic);
+    let size = egui::vec2(200.0, 150.0);
+    assert_eq!(in_navigator_sized(&h, size).1, TextureFilter::Nearest, "unscaled at 100 % device zoom");
+    h.state_mut().ui.transform.as_mut().expect("an open box").edit_box(|b| *b = b.scaled_about_pivot(0.5, 0.5));
+    h.run_steps(4);
+    assert_eq!(in_navigator_sized(&h, size).1, TextureFilter::Linear, "reduced below the Navigator's mip threshold");
 }
 
 #[test]
@@ -435,7 +456,7 @@ fn the_composite_of_a_smart_object_under_a_blending_layer_is_hard_from_100_perce
     use TextureFilter::{Linear, Nearest};
     // At 1.7 pixels per point the framework's own zoom of a 200 % view falls just short of 2.
     for ppp in [1.0, 1.7] {
-        for (k, zoom, filter) in [(1.0, 0.5, Linear), (1.0, 1.0, Nearest), (1.0, 1.5, Nearest), (1.0, 2.0, Nearest), (0.25, 1.5, Nearest)] {
+        for (k, zoom, filter) in [(1.0, 0.5, Linear), (1.0, 1.0, Nearest), (1.0, 1.5, Linear), (1.0, 2.0, Nearest), (0.25, 1.0, Nearest), (0.25, 1.5, Linear)] {
             let mut h = under_multiply(ppp, Some(Interpolation::Bilinear));
             h.state_mut().ui.transform.as_mut().expect("an open box").edit_box(|b| *b = b.scaled_about_pivot(k, k));
             // The view's zoom is in screen pixels per document pixel, whatever the display's scale.

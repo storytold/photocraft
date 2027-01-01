@@ -432,14 +432,13 @@ pub(super) enum Nearest {
     Never,
     /// Nearest Neighbor is picked.
     Always,
-    /// A lone smart object's at 100 % zoom or more (#33279), unless its pixels are sampled so sparsely that a mip level,
-    /// which averages them, keeps more of them.
+    /// The zoom-based smart-object override (#33279), when the sampling resolution is high enough to use level 0.
     ZoomedIn,
 }
 
 impl Nearest {
     /// The answer where the box scales the pixels by `source_scale` and they are sampled at `drawn` pixels per document
-    /// pixel: the view's zoom for the pixels on their own, at most 1 in a composite.
+    /// pixel: the view's zoom for the bare pixels, or the sampling resolution in a composite.
     pub(super) fn at(self, drawn: f64, source_scale: f32) -> bool {
         match self {
             Self::Never => false,
@@ -451,12 +450,14 @@ impl Nearest {
 
 /// How the preview of the open box samples the moving pixels at `zoom` screen pixels per document pixel: Nearest
 /// Neighbor as picked, except for a lone smart object, whose bar has no Interpolation menu in any mode of the box
-/// (#28340, #28339), which uses hard edges from 100 % zoom up outside the Warp phase in 8-bit documents (#33279).
+/// (#28340, #28339). Free Transform, Skew, Distort and Perspective can use hard edges in an 8-bit document at
+/// 100 % zoom and from 200 % up (#33279).
 pub(super) fn preview_nearest(app: &PhotocraftApp, t: &FreeTransform, zoom: f32) -> Nearest {
     if !shows_smart_object_bar(app, t) {
         if t.session.interpolation() == Interpolation::NearestNeighbor { Nearest::Always } else { Nearest::Never }
-    } else if zoom >= 1.0
-        && t.session.phase() != TransformPhase::Warp
+    } else if (zoom == 1.0 || zoom >= PreviewQuality::CRISP_ZOOM)
+        && t.session.phase() == TransformPhase::Box
+        && matches!(t.session.current_mode(), TransformMode::Free | TransformMode::Skew | TransformMode::Distort | TransformMode::Perspective)
         && !app.session.active().is_some_and(|st| matches!(st.doc.depth, photocraft_doc::SampleType::U16 | photocraft_doc::SampleType::F32))
     {
         Nearest::ZoomedIn
@@ -473,9 +474,8 @@ fn sample_composite(frame: &mut StyledFrame<'_>, source: &dyn StyledSource, near
     frame.nearest = plan.is_some_and(|plan| nearest.at(plan.scale, frame.quad_scale));
 }
 
-/// The zoom to composite at: below 200 % the framework keeps a composite under the linear filter, whatever its frame
-/// says about the edges. A smart object with hard edges from 100 % ([`Nearest::ZoomedIn`]) is composited at the zoom
-/// that files it under the nearest filter; the plan is the same, since it only depends on the zoom up to 100 %.
+/// For the smart-object override, ask the framework to display a full-resolution composite with nearest filtering.
+/// The composite plan caps zoom at 100 %, so raising it to the framework’s crisp zoom leaves the plan intact.
 fn composite_zoom(nearest: Nearest, zoom: f32) -> f32 {
     if nearest == Nearest::ZoomedIn { zoom.max(PreviewQuality::CRISP_ZOOM) } else { zoom }
 }
@@ -589,7 +589,8 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
     let nearest = preview_nearest(app, t, zoom);
     let composite_zoom = composite_zoom(nearest, zoom);
     let source_scale = map.source_scale(textures.size());
-    let choice = PreviewTextures::choose(scale, source_scale, nearest.at(f64::from(zoom), source_scale));
+    // The override uses the same sampling scale as the Navigator’s existing mip selection.
+    let choice = PreviewTextures::choose(scale, source_scale, nearest.at(f64::from(scale), source_scale));
     let styled_source: Option<&dyn StyledSource> = match (&stack, &clip) {
         (Some(stack), _) => Some(stack),
         (None, Some(clip)) => Some(clip.as_ref()),

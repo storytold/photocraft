@@ -144,7 +144,7 @@ enum Change<'a> {
     Moved {
         textures: &'a PreviewTextures,
         place: Place,
-        /// Asked at the resolution of the document the texels are put into ([`moved_pixels`]).
+        /// Evaluated at the sampling resolution of each pass in [`moved_pixels`].
         nearest: Nearest,
         /// Whether the texels have all of the layer's masks in them, not only the linked ones.
         masked: bool,
@@ -756,12 +756,14 @@ fn moved_pixels(textures: &PreviewTextures, place: &Place, nearest: Nearest, col
         Place::Quad(quad) => PreviewMap::quad(*quad).source_scale(textures.size()),
         Place::Mesh(_) => 1.0,
     };
-    let nearest = nearest.at(1.0 / k, source_scale);
     let points = |k: f64| -> Vec<Point> { place.points().iter().map(|p| Point::new(p.x / k, p.y / k)).collect() };
     // The moved pixels over `r`, in pixels `step` times larger than the surface's.
     let sample = |r: Rect, step: i32| -> Option<Vec<[f32; 4]>> {
         let k = k * f64::from(step);
-        let level = PreviewTextures::choose((1.0 / k) as f32, source_scale, nearest).level;
+        let scale = 1.0 / k;
+        // Coarse reach scans need to pick up thin features, even at scales that still use level 0.
+        let nearest = nearest.at(scale, source_scale) && (step == 1 || nearest == Nearest::Always);
+        let level = PreviewTextures::choose(scale as f32, source_scale, nearest).level;
         let (image, uv) = textures.level_image(level).filter(|_| !r.is_empty())?;
         let at = points(k);
         let mut texels = match (place, at.as_slice()) {
@@ -922,5 +924,42 @@ fn write_scaled(surface: &mut Surface, textures: &PreviewTextures, to: Rect, k: 
         });
         surface.write_region(band, &out);
         top = band.y1;
+    }
+}
+
+#[test]
+fn quarter_size_smart_object_keeps_one_pixel_stripes_in_the_composite() {
+    use craft::imaging::ui::transform_preview::PreviewPixels;
+    use egui::Color32;
+
+    let mut image = ColorImage::filled([200, 200], Color32::WHITE);
+    for texel in image.pixels.iter_mut().step_by(4) {
+        *texel = Color32::BLACK;
+    }
+    let textures = PreviewTextures::new(&mut Default::default(), "striped smart object", PreviewPixels::new(image, [1.0, 1.0]));
+    let place = Place::Quad(corners([0.0, 0.0, 50.0, 50.0]).map(|[x, y]| Point::new(x, y)));
+    let moved = moved_pixels(&textures, &place, Nearest::ZoomedIn, None, 1.0, Rect::new(0, 0, 50, 50), false);
+    for x in 10..40 {
+        let [red, _, _, alpha] = moved.rgba(x, 25);
+        assert!(red > 0.0 && red < 1.0 && alpha == 1.0, "black stripes should contribute to the white field at x={x}");
+    }
+}
+
+#[test]
+fn coarse_smart_object_reach_keeps_a_thin_edge_outside_the_visible_area() {
+    use craft::imaging::ui::transform_preview::PreviewPixels;
+    use egui::Color32;
+
+    let within = Rect::new(32, 32, 64, 64);
+    for height in [1024, 2048] {
+        let mut image = ColorImage::filled([2048, height], Color32::TRANSPARENT);
+        for row in image.pixels.as_chunks_mut::<2048>().0 {
+            row[0] = Color32::WHITE;
+            row[32..].fill(Color32::WHITE);
+        }
+        let textures = PreviewTextures::new(&mut Default::default(), "thin edge", PreviewPixels::new(image, [1.0, 1.0]));
+        let place = Place::Quad(corners([0.0, 0.0, 2048.0, height as f64]).map(|[x, y]| Point::new(x, y)));
+        let moved = moved_pixels(&textures, &place, Nearest::ZoomedIn, None, 1.0, within, true);
+        assert!(moved.content_bounds().x0 < within.x0, "the reach scan missed the thin edge of a 2048 × {height} source");
     }
 }
