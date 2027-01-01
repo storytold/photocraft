@@ -1674,6 +1674,13 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
     if rows.iter().all(Map::is_empty) {
         return Err(EngineError::Other(no_data_points(source)));
     }
+    // Every enabled data point of the source is a deleted column: the rows would show nothing, so nothing is recorded.
+    let deleted = removed_columns(s.prefs());
+    if rows.iter().all(|row| row.keys().all(|key| deleted.contains(&key.as_str()))) {
+        return Err(EngineError::Other(
+            "every data point of this source is a deleted column of the Measurement Log: restore one with measurementLog.restoreColumns".into(),
+        ));
+    }
     match source {
         "ruler" => s.analysis.next_ruler += 1,
         "count" => s.analysis.next_count += 1,
@@ -2069,7 +2076,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.analysis.recordMeasurements",
             "Record Measurements",
             ["Image", "Analysis"],
-            r##"{"source":"auto|selection|ruler|count"="auto","dateTime":str? (defaults to current UTC time on desktop or an empty string on the web)} → appended Measurement Log rows (protractor: summary and both legs, selection: summary + one row per feature)"##,
+            r##"{"source":"auto|selection|ruler|count"="auto","dateTime":str? (defaults to current UTC time on desktop or an empty string on the web)} → appended Measurement Log rows (deleted columns' values are left out of the reply) (protractor: summary and both legs, selection: summary + one row per feature)"##,
             has_doc,
             record,
             true

@@ -155,14 +155,12 @@ fn actionable_rows(app: &PhotocraftApp) -> Vec<u64> {
 
 /// Runs a fired command of the menu's own; `false` for any other, the Image › Analysis entries included, which run
 /// through the normal dispatch as from the menu bar. Export Selected… and Delete Selected change nothing while no row is
-/// selected, and are greyed and do nothing while the panel is closed. Delete Selected asks first, as the trash button
+/// selected, and are greyed while the panel is not showing, where a shortcut for them says so in the status line. Delete Selected asks first, as the trash button
 /// does, since a delete cannot be undone ("Don't show again" on either makes both delete at once).
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     let id = command.id.as_str();
     let result = match id {
-        SELECT_ALL | DESELECT_ALL | EXPORT_SELECTED | DELETE_SELECTED | SORT_ASCENDING | SORT_DESCENDING | DELETE_COLUMNS if !panel_showing(app) => {
-            Err(tl!("Show the Measurement Log first.").to_owned())
-        }
+        SELECT_ALL | DESELECT_ALL | EXPORT_SELECTED | DELETE_SELECTED if !panel_showing(app) => Err(tl!("Show the Measurement Log first.").to_owned()),
         SELECT_ALL => {
             let ids = shown_order(app);
             app.ui.analysis.log_selected = Selection::new(ids.clone(), ids.last().copied(), ids.first().copied());
@@ -229,7 +227,7 @@ struct LogView {
     /// The column under the press of a drag across the headers.
     drag_from: Option<&'static str>,
     /// The selections before that drag, brought back when it turns out to resize a column.
-    before_drag: Option<(Vec<&'static str>, Option<&'static str>, Selection<u64>)>,
+    before_drag: Option<(Vec<&'static str>, Option<&'static str>, Option<&'static str>, Selection<u64>)>,
 }
 
 fn view_id() -> egui::Id {
@@ -712,7 +710,7 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
         let on_grip = ctx.output(|o| o.cursor_icon) == egui::CursorIcon::ResizeHorizontal;
         let press = on_header(pointer.press_origin()).filter(|_| !on_grip);
         view.drag_from = press.and_then(|at| column_at(&spans, at.x, false));
-        view.before_drag = view.drag_from.map(|_| (view.columns.clone(), view.anchor, app.ui.analysis.log_selected.clone()));
+        view.before_drag = view.drag_from.map(|_| (view.columns.clone(), view.anchor, view.clicked, app.ui.analysis.log_selected.clone()));
         if pointer.press_origin().is_some_and(|at| out.response.rect.contains(at) && ctx.layer_id_at(at) == Some(ui.layer_id())) {
             view.menu_column = None;
         }
@@ -733,7 +731,8 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
     }
     // A drag that resizes a column after all leaves both selections as they were.
     let resized = out.events.iter().any(|event| matches!(event, CollectionEvent::Column(ColumnEvent::Resized { .. })));
-    if resized && let Some((columns, anchor, rows)) = view.before_drag.take() {
+    if resized && let Some((columns, anchor, clicked, rows)) = view.before_drag.take() {
+        view.clicked = clicked;
         view.drag_from = None;
         view.columns = columns;
         view.anchor = anchor;
@@ -773,7 +772,7 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
         painter.set(tint_slot, egui::Shape::Vec(shapes));
         // A line under each selected header, on top of the table's own fills: the tint alone could be hidden by them, and
         // a colour is not the only sign.
-        let accent = crate::theme::Tokens::get(&ctx).accent;
+        let accent = crate::theme::Tokens::get(&ctx).text;
         for (_, span) in spans.iter().filter(|(key, _)| view.columns.contains(key)) {
             let line = egui::Rect::from_min_max(egui::pos2(span.min, strip.bottom() - 2.0), egui::pos2(span.max, strip.bottom()));
             painter.rect_filled(line, 0.0, accent);

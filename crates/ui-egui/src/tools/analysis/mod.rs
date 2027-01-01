@@ -511,8 +511,14 @@ pub(crate) fn no_data_points_answer(app: &mut PhotocraftApp, _ctx: &egui::Contex
 /// Export the Measurement Log (or the given rows) as CSV through the save picker.
 pub(crate) fn export_log(app: &mut PhotocraftApp, rows: Option<Vec<u64>>) -> Result<Value, String> {
     // Said here in the interface language, with the entry that brings a column back.
-    if !app.session.analysis.log.is_empty() && log_panel::shown_columns(app).is_empty() {
-        return Err(tl!("Every column is deleted: choose Restore Deleted Columns in the panel menu first.").to_owned());
+    let chosen: Vec<analysis_cmds::LogRow> = match &rows {
+        Some(ids) => app.session.analysis.log.iter().filter(|r| ids.contains(&r.id)).cloned().collect(),
+        None => app.session.analysis.log.clone(),
+    };
+    let analysis = &app.session.analysis;
+    let removed = analysis_cmds::removed_columns(app.session.prefs());
+    if !chosen.is_empty() && analysis_cmds::shown_log_columns(&chosen, &analysis.data_points, &removed).is_empty() {
+        return Err(tl!("Every column is deleted: choose Restore Deleted Columns in the header menu (right-click a column header) first.").to_owned());
     }
     let p = rows.map_or(json!({}), |r| json!({"rows": r}));
     let csv = app.run("measurementLog.export", p)?;

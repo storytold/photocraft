@@ -278,6 +278,7 @@ fn sort_entries_without_a_column_or_rows_do_nothing() {
     fire(&mut h, "measurementLogMenu.sortAscending");
     assert_eq!(shown(&h), LABELS, "no column picked: nothing sorted");
     header_menu(&mut h, "Area", "Sort Ascending");
+    assert_ne!(shown(&h), LABELS, "the sort took effect");
     h.state_mut().run("measurementLog.removeColumns", json!({"columns": ["area"]})).unwrap();
     h.run_steps(4);
     assert_eq!(shown(&h), LABELS, "the sorted column went away: record order");
