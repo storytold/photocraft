@@ -290,3 +290,28 @@ fn advanced_options_follows_background_contents_and_the_float_depth_reads_32_bit
     assert!(h.query_by_label("32 bit").is_some(), "the float depth reads 32 bit");
     assert!(h.query_by_label("32 bit (float)").is_none());
 }
+
+/// The hosted controls show English metric names for the existing serialized units (#31078).
+#[test]
+fn metric_unit_names_follow_the_units_set_through_the_host() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+
+    let mut h = harness(app());
+    let id = open(&mut h);
+    let heights = [(UnitKind::Centimetres, "Centimeters"), (UnitKind::Millimetres, "Millimeters")].map(|(unit, name)| {
+        let options = options(|o| {
+            o.unit = unit;
+            o.resolution_unit = UnitKind::PixelsPerCentimetre;
+        });
+        crate::new_doc_remember_tests::set_options(&mut h, id, &options);
+        h.run_steps(2);
+        for (label, expected) in [("Width Unit", name), ("Resolution Unit", "Pixels/Centimeter")] {
+            let shown = h.get_by_role_and_label(Role::ComboBox, label).accesskit_node().value();
+            assert_eq!(shown.as_deref(), Some(expected), "{label}");
+        }
+        h.get_by_role_and_label(Role::SpinButton, "Height").accesskit_node().numeric_value().unwrap()
+    });
+    // The width selector sets the unit of both dimensions.
+    assert!((heights[0] * 10.0 - heights[1]).abs() < 0.1, "{heights:?}");
+}
