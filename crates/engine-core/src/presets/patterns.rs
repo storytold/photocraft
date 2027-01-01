@@ -134,10 +134,11 @@ fn clicked(s: &Session, p: &Value) -> Result<Pattern> {
 /// The edit `pattern.presets.select` with `p` makes, with the pattern it uses, once nothing speaks against it: a pattern too
 /// large to paint is refused, as for a drop, and the session's authorization hook is asked for the command that makes the
 /// same edit. A Pattern Fill layer takes any pattern, as before. A pattern whose id another one of the document has is copied
-/// in under an id of its own.
-fn click(s: &Session, p: &Value) -> Result<Option<(LayerId, Drop, Pattern)>> {
+/// in under an id of its own. `clicked` is the pattern the caller resolved once with [`clicked`], so that a saved library
+/// pattern is read from the preset store once per call.
+fn click(s: &Session, p: &Value, clicked: &Pattern) -> Result<Option<(LayerId, Drop, Pattern)>> {
     let Some((id, effect)) = click_effect(s).filter(|_| matches!(applies(p), Ok(true))) else { return Ok(None) };
-    let pat = crate::pattern_cmds::own_id(s, clicked(s, p)?).map_err(|e| bad(SELECT, e))?;
+    let pat = crate::pattern_cmds::own_id(s, clicked.clone()).map_err(|e| bad(SELECT, e))?;
     let pat = if matches!(effect, Drop::Replace) { pat } else { crate::pattern_cmds::paintable(SELECT, pat)? };
     if let Some(gate) = s.authorize {
         gate(effect.command(), &json!({"pattern": pat.id, "layer": id.0}))?;
@@ -164,7 +165,7 @@ pub(crate) fn authorize_click(s: &Session, id: &str, p: &Value) -> Result<()> {
     }
     let apply = applies(p)?;
     let pat = clicked(s, p)?;
-    if click(s, p)?.is_none() {
+    if click(s, p, &pat)?.is_none() {
         fallback_fill(s, apply, &pat)?;
     }
     Ok(())
@@ -180,7 +181,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let apply = applies(p)?;
     let mut out = json!({"pattern": pat.id, "name": pat.display_name()});
     // The pattern is the selected one only once the layer has it.
-    if let Some((id, effect, painted)) = click(s, p)? {
+    if let Some((id, effect, painted)) = click(s, p, &pat)? {
         out["layer"] = json!(drop_on(s, id, &effect, &painted, &json!({}))?.0);
     } else if let Some((id, painted)) = fallback_fill(s, apply, &pat)? {
         // A locked fill layer, or a colour mode, that was not measured.
