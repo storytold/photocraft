@@ -221,6 +221,91 @@ fn a_file_dropped_on_another_arranged_pane_is_placed_in_that_pane_s_document() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A small Photoshop `.atn` set, or the bytes of a damaged one.
+fn atn_file(dir: &std::path::Path, name: &str, damaged: bool) -> std::path::PathBuf {
+    use craft_psd::atn::{AtnAction, AtnEvent, AtnFile, AtnItem};
+    use craft_psd::descriptor::UnicodeString;
+    let bytes = if damaged {
+        b"not an actions file".to_vec()
+    } else {
+        craft_psd::atn::write(&AtnFile {
+            name: UnicodeString::new_nul("Dropped"),
+            actions: vec![AtnAction {
+                name: UnicodeString::new_nul("Invert One"),
+                items: vec![AtnItem { event: AtnEvent::Code(*b"Invr"), dictionary: "Invert".into(), ..Default::default() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let file = dir.join(name);
+    std::fs::write(&file, bytes).unwrap();
+    file
+}
+
+/// Two tiled documents, the second active with a Free Transform open; the pane of the first document.
+fn tiled_with_transform_open() -> (H, egui::Pos2) {
+    let mut h = harness(2);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.tile", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().session.active_index(), Some(1), "the last new document is active");
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut()
+        .session
+        .edit("paint", |doc, layer| {
+            doc.layer_mut(layer.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(8, 8, 24, 24), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    crate::transform_tool::begin(h.state_mut(), &ctx).unwrap();
+    assert!(h.state().ui.transform.is_some(), "a Free Transform is open in the active document");
+    let app = h.state();
+    let cells = crate::canvas::arranged_cells(app, app.last_canvas_rect).expect("two documents are tiled");
+    let first = cells.iter().find(|(d, _)| *d == 0).expect("the first document has a pane").1;
+    (h, first.center())
+}
+
+#[test]
+fn an_action_file_dropped_on_another_pane_leaves_the_active_document_and_its_free_transform_alone() {
+    for damaged in [false, true] {
+        let dir = std::env::temp_dir().join(format!("photocraft-window-drop-atn-{damaged}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = atn_file(&dir, "set.atn", damaged);
+        let (mut h, at) = tiled_with_transform_open();
+        let history = (h.state().session.active().unwrap().history.past_len(), layers(&h, 0), layers(&h, 1));
+        drop_at(&mut h, &file, at);
+        h.run_steps(3);
+        assert_eq!(h.state().session.active_index(), Some(1), "an action set places nothing, so no document is activated (damaged: {damaged})");
+        assert!(h.state().ui.transform.is_some(), "the Free Transform stays open (damaged: {damaged})");
+        assert_eq!(
+            (h.state().session.active().unwrap().history.past_len(), layers(&h, 0), layers(&h, 1)),
+            history,
+            "no transform was committed and no layer placed (damaged: {damaged})"
+        );
+        assert_eq!(h.state().ui.status_error, damaged, "{}", h.state().ui.status);
+        use photocraft_engine::actions_cmds::ActionsExt as _;
+        assert_eq!(h.state().session.actions().list.sets().is_empty(), damaged);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn the_browser_drop_of_an_action_file_activates_no_pane_but_one_with_an_image_still_does() {
+    let (mut h, at) = tiled_with_transform_open();
+    let ctx = h.ctx.clone();
+    h.event(egui::Event::PointerMoved(at));
+    h.step();
+    assert_eq!(h.state_mut().dropped_on_canvas(&ctx, &["set.atn".to_owned()]).0, [false]);
+    assert_eq!(h.state().session.active_index(), Some(1), "an action set alone leaves the active document");
+    assert!(h.state().ui.transform.is_some(), "and its Free Transform");
+    assert_eq!(h.state_mut().dropped_on_canvas(&ctx, &["set.atn".to_owned(), "photo.png".to_owned()]).0, [false, true]);
+    assert_eq!(h.state().session.active_index(), Some(0), "the image is placed in the document under the drop");
+}
+
 #[test]
 fn a_file_dropped_on_the_main_canvas_while_a_floating_document_is_active_goes_to_the_shown_document() {
     let (dir, file) = png_file("floating");

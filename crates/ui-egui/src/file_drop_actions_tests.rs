@@ -30,6 +30,13 @@ fn atn_bytes(set: &str, action: &str) -> Vec<u8> {
     .unwrap()
 }
 
+/// [`atn_bytes`] whose action holds the function key F`key`.
+fn atn_bytes_with_key(set: &str, action: &str, key: u16) -> Vec<u8> {
+    let mut file = craft_psd::atn::parse(&atn_bytes(set, action)).unwrap();
+    file.actions[0].function_key = key;
+    craft_psd::atn::write(&file).unwrap()
+}
+
 fn png_bytes(w: u32, h: u32) -> Vec<u8> {
     let img = photocraft_codecs::Image::from_u8(w, h, photocraft_codecs::ChannelLayout::Rgba, vec![200u8; (w * h * 4) as usize]).unwrap();
     photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &Default::default()).unwrap()
@@ -50,6 +57,12 @@ fn app_with_doc() -> Box<PhotocraftApp> {
 
 fn doc_state(app: &PhotocraftApp) -> Option<(usize, usize)> {
     app.session.active().map(|st| (st.doc.layers.len(), st.history.past_len()))
+}
+
+/// Whether Home would be drawn now, as the frame asks (`ChromeState::shows_home`).
+fn home_shown(app: &mut PhotocraftApp) -> bool {
+    let (documents, generation) = (app.session.documents().len(), app.session.documents_generation());
+    app.ui.chrome.shows_home(documents, generation, true)
 }
 
 fn actions_in_set(app: &PhotocraftApp, set: &str) -> Vec<String> {
@@ -73,6 +86,7 @@ fn dropping_atn_on_canvas_tab_bar_panel_or_home_screen_loads_set_and_shows_actio
         assert_eq!(app.session.actions().list.sets(), ["Commands"], "set loaded ({with_doc}, {to:?})");
         assert_eq!(actions_in_set(&app, "Commands"), ["Invert One"], "action loaded ({with_doc}, {to:?})");
         assert!(is_front(&app, "actions"), "Actions panel opened ({with_doc}, {to:?})");
+        assert!(!home_shown(&mut app), "Home no longer covers the Actions panel ({with_doc}, {to:?})");
         assert_eq!(app.session.documents().len(), docs_before, "no document opened ({with_doc}, {to:?})");
         assert_eq!(doc_state(&app), state_before, "layers and history unchanged ({with_doc}, {to:?})");
         assert!(!app.ui.status_error, "no error status ({with_doc}, {to:?}): {}", app.ui.status);
@@ -99,6 +113,26 @@ fn dropping_same_set_name_again_adds_numbered_set_without_touching_existing() {
     assert_eq!(actions_in_set(&app, "Commands 5"), ["Fifth"]);
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert!(app.framework.dialogs.is_empty(), "no prompt or alert");
+}
+
+#[test]
+fn dropping_a_set_never_takes_a_function_key_from_an_existing_action() {
+    let key_of = |app: &PhotocraftApp, set: &str| {
+        let list = &app.session.actions().list;
+        let row = list.actions().iter().position(|a| a.set.as_deref() == Some(set)).unwrap();
+        app.session.prefs().shortcuts.get(&photocraft_engine::actions_cmds::play_shortcut_id(list.actions(), row).unwrap()).cloned()
+    };
+    let mut app = app_with_doc();
+    let ctx = app.ctx().clone();
+    app.open_dropped(&ctx, vec![dropped_file("a.atn", &atn_bytes_with_key("Commands", "Original", 5))], DropTo::Window);
+    assert_eq!(key_of(&app, "Commands").as_deref(), Some("F5"));
+    app.open_dropped(&ctx, vec![dropped_file("b.atn", &atn_bytes_with_key("Commands", "Copy", 5))], DropTo::Window);
+    assert_eq!(app.session.actions().list.sets(), ["Commands", "Commands 2"]);
+    assert_eq!(key_of(&app, "Commands").as_deref(), Some("F5"), "the original action keeps its key");
+    assert_eq!(key_of(&app, "Commands 2"), None, "the conflicting key is skipped");
+    app.open_dropped(&ctx, vec![dropped_file("c.atn", &atn_bytes_with_key("Commands", "Other", 6))], DropTo::Window);
+    assert_eq!(key_of(&app, "Commands 3").as_deref(), Some("F6"), "a key no action holds is assigned");
+    assert!(!app.ui.status_error, "{}", app.ui.status);
 }
 
 #[test]

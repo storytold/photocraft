@@ -682,6 +682,38 @@ fn load_keeps_names_and_points_calls_at_the_files_actions() {
     assert_eq!(crate::actions_cmds::resolve_call(s.actions().list.actions(), &json!({"action": "A"}), "t").unwrap(), 0, "and plays the A it had");
 }
 
+/// `keepShortcuts`: a function key an action already holds stays with it, the file's action goes without it, and the
+/// file's other keys are assigned; without it the file takes the key (Load Actions…).
+#[test]
+fn load_can_keep_the_function_keys_actions_already_hold() {
+    let a = Action::new("A", vec![]);
+    let b = Action::new("B", vec![]);
+    let (bytes, _) = export("File", &[&a, &b], &[(0, "F5".to_string()), (1, "F6".to_string())], false).unwrap();
+    for keep in [false, true] {
+        let mut s = crate::session();
+        let mut mine = Action::new("Mine", vec![]);
+        mine.set = Some("Mine".into());
+        s.actions_mut().list.push(mine).unwrap();
+        let mine_id = crate::actions_cmds::play_shortcut_id(s.actions().list.actions(), 0).unwrap();
+        s.edit_prefs(|p| {
+            p.shortcuts.insert(mine_id.clone(), "F5".into());
+        });
+        let r = s.execute("actions.load", json!({"data": b64(&bytes), "replace": false, "keepShortcuts": keep})).unwrap();
+        let list = s.actions().list.actions();
+        let key_of = |name: &str| {
+            let row = list.iter().position(|a| a.name == name).unwrap();
+            s.prefs().shortcuts.get(&crate::actions_cmds::play_shortcut_id(list, row).unwrap()).cloned()
+        };
+        assert_eq!(key_of("Mine").as_deref(), keep.then_some("F5"), "keep: {keep}");
+        assert_eq!(key_of("A").as_deref(), (!keep).then_some("F5"), "keep: {keep}");
+        assert_eq!(key_of("B").as_deref(), Some("F6"), "an unclaimed key is assigned (keep: {keep})");
+        let assigned = if keep { json!([{"action": "B", "key": "F6"}]) } else { json!([{"action": "A", "key": "F5"}, {"action": "B", "key": "F6"}]) };
+        assert_eq!(r["functionKeys"], assigned, "keep: {keep}");
+    }
+    let mut s = crate::session();
+    assert!(s.execute("actions.load", json!({"data": b64(&bytes), "keepShortcuts": "yes"})).is_err());
+}
+
 /// A name over the 1,024-character limit is clipped for the action and for the steps that call it,
 /// so the call still finds the file's action beside the list's of the clipped name.
 #[test]

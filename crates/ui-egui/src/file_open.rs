@@ -47,6 +47,13 @@ impl DropTo {
     pub(crate) fn route(self, name: &str) -> DropRoute {
         if matches!(self, DropTo::Canvas { .. }) && !crate::preset_files_ui::is_preset_file(name) { DropRoute::Place } else { DropRoute::Open }
     }
+
+    /// Whether any of the files called `names` is placed in the document under the drop. A drop of
+    /// preset files alone (an `.atn` set, a brush file) places nothing, so it leaves the active
+    /// document, and a Free Transform open in it, alone.
+    pub(crate) fn places_any<'a>(self, names: impl IntoIterator<Item = &'a str>) -> bool {
+        names.into_iter().any(|name| self.route(name) == DropRoute::Place)
+    }
 }
 
 /// What happens to one dropped file, by [`DropTo::route`].
@@ -231,7 +238,7 @@ pub(crate) fn with_missing_fonts_of(doc: &photocraft_doc::Document, mut warnings
 }
 
 /// A dropped file's name ("dropped" when it has none).
-fn dropped_name(f: &OsFile) -> String {
+pub(crate) fn dropped_name(f: &OsFile) -> String {
     if f.name.is_empty() { "dropped".into() } else { f.name.clone() }
 }
 
@@ -725,15 +732,17 @@ impl PhotocraftApp {
     /// [`Services::place_inbox`](crate::Services::place_inbox) and the rest through
     /// [`Services::inbox`](crate::Services::inbox). The pointer comes from
     /// [`cursor_pos`](Self::cursor_pos). As with a desktop canvas drop, a Free
-    /// Transform still open is applied first (#4833). A canvas drop activates the document that
-    /// canvas shows, so the active document is the one the files are placed in.
+    /// Transform still open is applied first (#4833). A canvas drop that places a file activates
+    /// the document that canvas shows, so the active document is the one the files are placed in; a drop of preset files
+    /// alone (an action set) leaves the active document as it is.
     pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String]) -> (Vec<bool>, Option<CanvasDropTarget>) {
         let at = self.cursor_pos(ctx);
         let mut to = self.drop_to(ctx, at);
         // The files go to the document the canvas shows there, which the drop activates, as on the desktop
         // (`canvas::window_drop::open`): on a pane of an n-up or Tile arrangement that pane's document; on the single
         // canvas while the active document floats, the docked document it shows (#24251).
-        if matches!(to, DropTo::Canvas { .. })
+        // A drop of preset files alone (an action set) places nothing, so it leaves the active document alone.
+        if to.places_any(names.iter().map(String::as_str))
             && let Some(p) = at
             && crate::canvas::window_drop::activate_shown(self, p)
         {

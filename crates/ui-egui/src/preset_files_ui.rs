@@ -5,8 +5,8 @@
 //! `style.presets.importAsl`, swatches (`.aco`, `.act`, `.ase`) to the Swatches panel through
 //! `swatches.import`, patterns (`.pat`) to the Patterns panel through `pattern.import`, and
 //! keyboard shortcut sets (`.kys`) to Edit › Keyboard Shortcuts through [`crate::kys_import`].
-//! Action sets (`.atn`) go to the Actions panel through `actions.load` with `replace: false`
-//! (see `crate::panels::actions::files::load_dropped`). Import Brushes… also takes an image
+//! Action sets (`.atn`) go to the Actions panel through `actions.load` with `replace: false` and
+//! `keepShortcuts: true`, so no action loses its function key (see `crate::panels::actions::files::load_dropped`). Import Brushes… also takes an image
 //! file, which becomes a brush tip through `brush.presets.importImage` (TOOL-213-12).
 
 use serde_json::{Value, json};

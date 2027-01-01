@@ -105,13 +105,17 @@ fn load_drop_bytes(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Result<
         ));
     }
     // Load the bytes whose name we checked, even if another writer replaces the native file.
-    let mut params = json!({"data": photocraft_engine::paint::tile::b64_encode(bytes), "replace": false});
+    // `keepShortcuts`: a dropped set never takes a function key from an action the library holds.
+    let mut params = json!({"data": photocraft_engine::paint::tile::b64_encode(bytes), "replace": false, "keepShortcuts": true});
     if let Ok(imported) = photocraft_engine::atn_cmds::import(bytes)
         && let Some(free) = free_set_name(&app.session.actions().list.sets(), &imported.set)
     {
         params["set"] = json!(free);
     }
-    load_source(app, name, params).map(|_| ())
+    load_source(app, name, params)?;
+    // Home covers the dock while it is shown, so the Actions panel the load brought forward would stay unseen.
+    app.ui.chrome.dismiss_home(app.session.documents().len());
+    Ok(())
 }
 
 /// Load every chosen action file in order, retaining failures and unsupported-step warnings.
