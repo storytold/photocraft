@@ -2190,6 +2190,8 @@ pub(crate) fn flatten_for_conversion(doc: &mut Document, active: &mut Option<pho
     background.locks.position = true;
     *crate::pixels_mut(&mut background)? = surface;
     *active = Some(background.id);
+    // As Flatten Image does: layer-based slices of shown layers survive the merge as user slices.
+    crate::cmd::slice_cmds::keep_layer_slices(doc);
     doc.layers = vec![background].into();
     Ok(())
 }
