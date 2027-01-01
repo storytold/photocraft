@@ -244,11 +244,15 @@ fn prepared_gradient_matches_linear_scan_bit_for_bit() {
             (t, [t, (1.0 - t) * 0.5, (t * t).min(1.0)])
         })
         .collect();
+    // Alternating colours make a wrong segment show: neighbouring stops differ a lot, so a lookup
+    // that lands one segment off returns a visibly different colour.
+    let uniform_alternating: Vec<(f32, [f32; 3])> = (0..=255).map(|i| (i as f32 / 255.0, [if i % 2 == 0 { 0.9 } else { 0.1 }; 3])).collect();
     let sorted_dups =
         vec![(0.0, [0.0, 0.1, 0.2]), (0.0, [0.1, 0.2, 0.3]), (0.3, [0.9, 0.2, 0.1]), (0.3, [0.5, 0.5, 0.5]), (0.75, [0.2, 0.8, 0.4]), (1.0, [1.0, 1.0, 1.0])];
     let unsorted = vec![(0.6, [0.2, 0.4, 0.6]), (0.2, [0.9, 0.1, 0.0]), (0.8, [0.0, 1.0, 0.5])];
 
     assert!(matches!(PreparedGradient::new(&uniform_256), PreparedGradient::Uniform { .. }));
+    assert!(matches!(PreparedGradient::new(&uniform_alternating), PreparedGradient::Uniform { .. }));
     assert!(matches!(PreparedGradient::new(&sorted_dups), PreparedGradient::Sorted(_)));
     assert!(matches!(PreparedGradient::new(&unsorted), PreparedGradient::Unsorted(_)));
 
@@ -262,7 +266,7 @@ fn prepared_gradient_matches_linear_scan_bit_for_bit() {
         }
     }
 
-    for stops in [Vec::new(), vec![(0.5, [0.3, 0.2, 0.1])], uniform_256, sorted_dups, unsorted] {
+    for stops in [Vec::new(), vec![(0.5, [0.3, 0.2, 0.1])], uniform_256, uniform_alternating, sorted_dups, unsorted] {
         let prepared = PreparedGradient::new(&stops);
         for &t in &ts {
             let got = prepared.sample(t);

@@ -124,6 +124,60 @@ fn display_adjustment_matches_render_for_steep_overshooting_curve() {
     }
 }
 
+/// Natural cubic spline through (0, 0), (0.5, 0.3), (1, 1): the second derivative at the middle
+/// knot solves (1/3)·m = (1 - 0.3)/0.5 - 0.3/0.5 = 0.8, so m = 2.4 (0 at both ends). At a
+/// segment's midpoint, y = (y0 + y1)/2 - h²/16·(m0 + m1) with h = 0.5, which gives 0.1125 at 0.25
+/// and 0.6125 at 0.75.
+#[test]
+fn prepared_curve_matches_hand_computed_spline_values() {
+    let prepared = black_ink(&[(0.0, 0.0), (0.5, 0.3), (1.0, 1.0)]).prepare();
+    for (x, want) in [(0.0, 0.0), (0.25, 0.1125), (0.5, 0.3), (0.75, 0.6125), (1.0, 1.0)] {
+        let got = prepared.density(x);
+        assert!((got - want).abs() < 1e-6, "at {x}: got {got}, expected {want}");
+    }
+
+    let linear = black_ink(&[(0.2, 0.1), (0.6, 0.5)]).prepare();
+    for (x, want) in [(0.0, 0.1), (0.2, 0.1), (0.4, 0.3), (0.6, 0.5), (1.0, 0.5)] {
+        let got = linear.density(x);
+        assert!((got - want).abs() < 1e-6, "two points at {x}: got {got}, expected {want}");
+    }
+
+    let identity = black_ink(&[]).prepare();
+    let constant = black_ink(&[(0.4, 0.7)]).prepare();
+    for x in [0.0, 0.3, 1.0] {
+        assert!((identity.density(x) - x).abs() < 1e-6, "no points at {x}");
+        assert!((constant.density(x) - 0.7).abs() < 1e-6, "one point at {x}");
+    }
+}
+
+#[test]
+fn prepared_duotone_render_is_the_product_of_each_inks_filter() {
+    let curve = [(0.0, 0.0), (0.5, 0.3), (1.0, 1.0)];
+    let black = black_ink(&curve);
+    let orange = DuotoneInk {
+        name: "Orange".into(),
+        color: [1.0, 0.5, 0.0],
+        curve: vec![CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 1.0, output: 0.6 }],
+    };
+    let inks = [black, orange];
+    let prepared = Duotone { inks: inks.to_vec(), psd_raw: None }.prepare();
+    let curves = inks.each_ref().map(DuotoneInk::prepare);
+    for k in 0..=20 {
+        let gray = k as f32 / 20.0;
+        let got = prepared.render(gray);
+        let mut want = [1.0f32; 3];
+        for (ink, curve) in inks.iter().zip(&curves) {
+            let d = curve.density(1.0 - gray);
+            for (w, c) in want.iter_mut().zip(ink.color) {
+                *w *= 1.0 - d * (1.0 - c);
+            }
+        }
+        for ch in 0..3 {
+            assert!((got[ch] - want[ch]).abs() < 1e-6, "gray {gray} ch {ch}: got {got:?}, expected {want:?}");
+        }
+    }
+}
+
 #[test]
 fn prepared_evaluators_match_single_shot_methods_bit_for_bit() {
     let curves: &[&[(f32, f32)]] = &[

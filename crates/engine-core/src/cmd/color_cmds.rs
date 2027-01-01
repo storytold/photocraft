@@ -1682,7 +1682,7 @@ pub(crate) fn convert_document_landing(
 }
 
 /// Turns a Duotone document into the sRGB document it displays as: every gray pixel and colour
-/// value becomes its printed ink colour ([`Duotone::render`], sRGB like the inks), so converting
+/// value becomes its printed ink colour ([`PreparedDuotone::render`], sRGB like the inks), so converting
 /// to a colour mode or with Image › Mode › Grayscale keeps the inks' look.
 /// Other documents (and Duotone without inks) are left alone.
 fn ink_duotone(doc: &mut Document) {
@@ -1710,13 +1710,13 @@ fn ink_duotone(doc: &mut Document) {
     doc.icc_profile = Some(Builtin::Srgb.profile().to_bytes());
 }
 
-/// The RGB surface of a gray surface's ink colours (same depth and alpha), one parallel pass
-/// over the tiles. Non-gray surfaces are returned unchanged.
 #[cfg(test)]
 fn ink_surface(s: &Surface, d: &photocraft_doc::Duotone) -> Surface {
     ink_surface_prepared(s, &d.prepare())
 }
 
+/// The RGB surface of a gray surface's ink colours (same depth and alpha), one parallel pass
+/// over the tiles. Non-gray surfaces are returned unchanged.
 fn ink_surface_prepared(s: &Surface, d: &PreparedDuotone) -> Surface {
     use rayon::prelude::*;
     let sf = s.format();
