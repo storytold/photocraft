@@ -110,8 +110,10 @@ fn a_locked_empty_layer_keeps_the_lock_message() {
 fn an_empty_layer_refusal_leaves_a_floating_selection_floating() {
     let mut s = session(8);
     s.execute("layer.new.layer", json!({"name": "Empty"})).unwrap();
+    // An empty layer's pixels cannot float (#27188); its mask can.
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
-    s.execute("select.float", json!({"dx": 1})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
     let before = steps(&s);
     let error = s.execute(POSTERIZE, json!({"levels": 4})).expect_err("Posterize is refused").to_string();
     assert_eq!(error, POSTERIZE_EMPTY);

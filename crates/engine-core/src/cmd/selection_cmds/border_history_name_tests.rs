@@ -1,5 +1,5 @@
 //! #26943: Select › Modify › Border… names its one History step "Border", as the reference application does; "Border
-//! Selection" is only the dialog's title. Smooth and Contract keep their names, and Feather is "Feather" (#29826).
+//! Selection" is only the dialog's title. Smooth is "Smooth" (#32010), Contract is "Contract" (#26976), and Feather is "Feather" (#29826).
 
 use serde_json::json;
 
@@ -30,8 +30,8 @@ fn border_is_one_step_named_border() {
 #[test]
 fn the_other_modify_steps_keep_their_names() {
     for (cmd, params, name) in [
-        ("select.modify.smooth", json!({"radius": 2}), "Smooth Selection"),
-        ("select.modify.contract", json!({"radius": 2}), "Contract Selection"),
+        ("select.modify.smooth", json!({"radius": 2}), "Smooth"),
+        ("select.modify.contract", json!({"radius": 2}), "Contract"),
         ("select.modify.feather", json!({"radius": 2}), "Feather"),
     ] {
         let mut s = doc();

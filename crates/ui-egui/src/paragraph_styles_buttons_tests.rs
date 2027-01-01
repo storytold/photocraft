@@ -42,7 +42,7 @@ fn the_paragraph_styles_panel_has_four_bottom_buttons_greyed_without_a_document(
     h.state_mut().run("file.close", json!({"save": false})).unwrap();
     h.run_steps(8);
     assert!(h.state().session.active().is_none());
-    assert!(h.state().ui.type_panels.style_selection[1].lead.is_some(), "the panel still holds the closed document's selection");
+    assert!(h.state().ui.type_panels.style_selection[1].lead.is_none(), "the panel drops the closed document's selection");
     assert_eq!(greyed(&h), [true; 4]);
 }
 

@@ -308,19 +308,87 @@ fn apply_to_all_discards_the_rest_without_asking_again() {
     assert!(h.state().session.documents().is_empty(), "No was applied to both unsaved documents");
 }
 
+/// #32920: the save of the first document does not make the second, whose file is slow to answer, ask for a name.
+#[test]
+fn save_applied_to_all_waits_for_a_document_whose_file_has_not_answered() {
+    static ANSWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    fn same_file(_: &str, _: &str) -> Option<bool> {
+        while !ANSWER.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Some(false)
+    }
+    for esc in [true, false] {
+        let mut app = app_with_docs_over(2, Some(Arc::new(ScriptedFiles::held())));
+        app.other_files.same_file = same_file;
+        let written = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let w = written.clone();
+        app.services.export = Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| Ok((b"out".to_vec(), Vec::new()))));
+        app.services.write = Some(Box::new(move |path: &str, _: &[u8]| {
+            w.borrow_mut().push(path.to_string());
+            Ok(())
+        }));
+        // Close All starts with the document opened last.
+        for (i, path) in ["/share/b.psd", "/pics/a.psd"].into_iter().enumerate() {
+            make_dirty(&mut app, i);
+            app.session.active_mut().unwrap().path = Some(path.into());
+        }
+        let mut h = prompt_for(app, "file.closeAll", craft::host::target::Os::Windows);
+        answer(&mut h, "save", true);
+        h.run_steps(4);
+        assert_eq!(*written.borrow(), ["/pics/a.psd"]);
+        assert!(!h.state().file_dialog_open(), "the second document has a file of its own");
+        if esc {
+            h.key_press(Key::Escape);
+            h.run_steps(4);
+            assert!(h.state().discard.is_none(), "Esc gives up the close");
+            assert_eq!(h.state().session.documents().len(), 1);
+            continue;
+        }
+        ANSWER.store(true, std::sync::atomic::Ordering::SeqCst);
+        while !h.state().other_files.is_idle() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.state_mut().poll_other_files();
+        }
+        h.run_steps(8);
+        assert_eq!(*written.borrow(), ["/pics/a.psd", "/share/b.psd"]);
+        assert!(h.state().session.documents().is_empty(), "both were saved and closed");
+    }
+}
+
 #[test]
 fn apply_to_all_is_only_offered_while_several_documents_are_left() {
     let mut one_dirty = app_with_docs(2);
     make_dirty(&mut one_dirty, 0);
     let h = prompt_for(one_dirty, "file.closeAll", craft::host::target::Os::Windows);
-    assert!(question_fields(&h).get("applyToAll").is_none(), "only one document is unsaved");
+    assert!(question_fields(&h).get("applyToAll").is_some(), "Close All closes both documents, though only one is unsaved");
     let h = prompt_on(craft::host::target::Os::Windows);
     assert!(question_fields(&h).get("applyToAll").is_some());
     let mut app = app_with_docs(2);
     make_dirty(&mut app, 0);
     make_dirty(&mut app, 1);
+    assert!(!intercept(&mut app, "file.revert", &Value::Null), "a revert asks nothing (#29992)");
+    // An open Free Transform makes it ask.
+    open_transform(&mut app);
     let h = prompt_for(app, "file.revert", craft::host::target::Os::Windows);
     assert!(question_fields(&h).get("applyToAll").is_none(), "a revert never offers it");
+}
+
+/// Free Transform over new pixels on the active layer of the active document, not changed yet.
+fn open_untouched_transform(app: &mut PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    app.run("select.rect", json!({"x": 1, "y": 1, "width": 4, "height": 4})).unwrap();
+    app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    crate::transform_tool::begin(app, &ctx).expect("Free Transform opens");
+    assert_eq!(crate::transform_tool::unsaved_transform(app), None);
+}
+
+/// [`open_untouched_transform`], then moved, so that it holds an unsaved change.
+fn open_transform(app: &mut PhotocraftApp) {
+    open_untouched_transform(app);
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(2.0, 0.0)));
+    assert_eq!(crate::transform_tool::unsaved_transform(app), app.active_doc_id().ok());
 }
 
 #[test]
@@ -337,6 +405,8 @@ fn confirming_revert_reloads_the_tab_the_prompt_was_opened_for() {
     let target = doc_id(&app, 0);
     let other = app.session.documents()[1].doc.clone();
     let dirty_layers = app.session.documents()[0].doc.layers.len();
+    // Without an open edit a revert asks nothing (#29992).
+    open_transform(&mut app);
 
     let mut h = prompt_for(app, "file.revert", craft::host::target::Os::Windows);
     h.state_mut().session.set_active(1);
@@ -355,9 +425,14 @@ fn confirming_revert_reloads_the_tab_the_prompt_was_opened_for() {
 }
 
 /// A Revert of a missing file is refused as it is chosen (#30124), by F12 and by a control client's menu click: no
-/// question over unsaved changes, whose answer could only fail, and the reason without the engine's wrapper.
+/// question over unsaved changes, whose answer could only fail, and the reason without the engine's wrapper. F12 on a
+/// changed document also opens an error box; the client gets its error reply alone (#29993).
 #[test]
 fn reverting_a_missing_file_asks_nothing_and_gives_the_reason() {
+    let error_box = |app: &PhotocraftApp| {
+        let fields = app.framework.dialogs.get::<craft::ui::dialog::HostedAlert>().and_then(craft::ui::dialog::StackDialog::json_fields);
+        fields.map(|fields| fields["message"].as_str().unwrap_or_default().to_owned())
+    };
     for dirty in [false, true] {
         let mut app = app_with_docs(1);
         let ctx = app.ctx().clone();
@@ -368,11 +443,9 @@ fn reverting_a_missing_file_asks_nothing_and_gives_the_reason() {
         let path = folder.path().join("gone.png").to_string_lossy().into_owned();
         app.session.active_mut().unwrap().path = Some(path.clone());
         let reason = format!("{path} is not a file on disk");
-
-        crate::shortcut_dispatch::dispatch(&mut app, &ctx, "file.revert");
-        assert!(app.discard.is_none(), "dirty {dirty}: nothing is asked");
-        assert_eq!(app.ui.status, reason, "dirty {dirty}");
-        assert!(app.ui.status_error, "dirty {dirty}");
+        let (doc, steps) = (app.session.documents()[0].doc.clone(), app.session.documents()[0].history.past_len());
+        // Without a change the entry is greyed (#29981); the click and the key below still name the file.
+        assert_eq!(crate::menus::is_enabled(&app, "file.revert"), dirty, "dirty {dirty}");
 
         let (req, _rx) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "file.revert"}));
         let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &req) else { panic!("expected an immediate reply") };
@@ -380,6 +453,18 @@ fn reverting_a_missing_file_asks_nothing_and_gives_the_reason() {
         assert_eq!(reply["errorCode"], "command_disabled", "dirty {dirty}: {reply}");
         assert_eq!(reply["reason"], reason.as_str(), "dirty {dirty}: {reply}");
         assert!(app.discard.is_none(), "dirty {dirty}: nothing is asked");
+        assert_eq!(error_box(&app), None, "dirty {dirty}: no box waits for a client");
+
+        crate::shortcut_dispatch::dispatch(&mut app, &ctx, "file.revert");
+        assert!(app.discard.is_none(), "dirty {dirty}: nothing is asked");
+        assert_eq!(app.ui.status, reason, "dirty {dirty}");
+        assert!(app.ui.status_error, "dirty {dirty}");
+        let shown = error_box(&app);
+        assert_eq!(shown.is_some(), dirty, "{shown:?}");
+        assert!(shown.is_none_or(|text| text.contains("gone.png") && text.contains("not found")));
+        let st = &app.session.documents()[0];
+        assert!(Arc::ptr_eq(&st.doc, &doc) && st.is_dirty() == dirty, "dirty {dirty}: the document is as it was");
+        assert_eq!(st.history.past_len(), steps, "dirty {dirty}");
     }
 }
 
@@ -393,6 +478,8 @@ fn a_file_removed_under_the_revert_question_gives_the_reason() {
     let path = file.to_string_lossy().into_owned();
     make_dirty(&mut app, 0);
     app.session.active_mut().unwrap().path = Some(path.clone());
+    // Without an open edit a revert asks nothing (#29992).
+    open_transform(&mut app);
     let mut h = prompt_for(app, "file.revert", craft::host::target::Os::Windows);
     std::fs::remove_file(&file).unwrap();
     answer(&mut h, "dontSave", false);
@@ -400,6 +487,7 @@ fn a_file_removed_under_the_revert_question_gives_the_reason() {
     let app = h.state();
     assert!(app.discard.is_none());
     assert!(app.session.documents()[0].is_dirty(), "the changes are kept");
+    assert!(crate::transform_tool::unsaved_transform(app).is_some(), "the moved box is kept");
     assert_eq!(app.ui.status, format!("{path} is not a file on disk"));
     assert!(app.ui.status_error);
 }
@@ -566,17 +654,19 @@ fn cancel_after_no_keeps_the_unanswered_documents_and_the_app_open() {
 /// the quit wording, so one answer never reaches the wrong prompt.
 #[test]
 fn quitting_over_a_pending_close_replaces_the_open_question() {
+    use egui_kittest::kittest::Queryable;
     let mut app = app_with_docs(2);
     make_dirty(&mut app, 0);
     make_dirty(&mut app, 1);
     let mut h = prompt_for(app, "file.close", craft::host::target::Os::Windows);
-    assert!(question_open(&h));
+    let asks = |h: &Prompted, when: &str| h.query_all_by_label_contains(when).next().is_some();
+    assert!(question_open(&h) && asks(&h, "before closing"));
     assert!(intercept(h.state_mut(), EXIT, &Value::Null));
     h.run_steps(3);
     assert!(question_open(&h));
     assert_eq!(h.state().discard.as_ref().map(|p| p.id.as_str()), Some(EXIT));
     assert_eq!(docs_left(&h), Some(2));
-    assert!(question_fields(&h).get("applyToAll").is_some(), "the new question counts both documents");
+    assert!(asks(&h, "before quitting") && !asks(&h, "before closing"), "the new question replaced the old one");
 }
 
 /// Beneath the prompt the shortcuts hold their keys, so ⌘D with a selection on the document
@@ -714,6 +804,35 @@ fn saving_from_the_prompt_closes_after_an_unconfirmed_write() {
     assert!(h.state().session.documents().is_empty(), "closed after one write");
 }
 
+/// A download that only copies the document (no flat file stores Content Credentials that are on) does not save it:
+/// the prompt asks again, also when the format asks for its options first.
+#[test]
+fn an_unconfirmed_write_of_a_copy_keeps_the_document_open() {
+    use std::{cell::RefCell, rc::Rc};
+    for name in ["copy.png", "copy.jpg"] {
+        let written: Rc<RefCell<Vec<String>>> = Rc::default();
+        let w = written.clone();
+        let mut app = app_with_docs_over(1, Some(Arc::new(ScriptedFiles::answering([Picked::Paths(vec![name.into()])]))));
+        app.run("file.setContentCredentials", json!({"enabled": true})).unwrap();
+        app.services.write_unconfirmed = true;
+        app.services.export = Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| Ok((b"out".to_vec(), Vec::new()))));
+        app.services.write = Some(Box::new(move |p: &str, _: &[u8]| {
+            w.borrow_mut().push(p.to_string());
+            Ok(())
+        }));
+        let mut h = prompt_for(app, "file.close", craft::host::target::Os::Windows);
+        answer(&mut h, "save", false);
+        h.run_steps(3);
+        if h.state().save_options_open() {
+            h.key_press(Key::Enter);
+        }
+        h.run_steps(6);
+        assert_eq!(*written.borrow(), [name]);
+        assert_eq!(docs_left(&h), Some(1), "{name}: the prompt stays up");
+        assert_eq!(h.state().session.documents().len(), 1, "{name}: the document stays open");
+    }
+}
+
 /// Synthetic input pressing the prompt's Save key (S) reaches the hosted question and is judged
 /// as `file.save`: a policy that refuses it writes nothing, keeps the prompt and the document,
 /// and reports the refusal in the status bar.
@@ -751,8 +870,17 @@ fn a_synthetic_save_press_on_the_hosted_prompt_is_refused_and_reported() {
     assert!(h.state().ui.status_error, "the refusal is shown as an error");
 }
 
+#[path = "../discard_apply_to_all_tests.rs"]
+mod apply_to_all_tests;
+
+#[path = "../discard_exit_apply_to_all_tests.rs"]
+mod discard_exit_apply_to_all_tests;
+
 #[path = "../close_save_as_cancel_tests.rs"]
 mod close_save_as_cancel_tests;
+
+#[path = "../revert_without_question_tests.rs"]
+mod revert_without_question_tests;
 
 #[path = "tests/tiff_tests.rs"]
 mod tiff_tests;
@@ -963,10 +1091,14 @@ fn a_refused_prompt_close_restores_its_enclosing_origin_context() {
     let mut app = dirty_bucket_background(false, None);
     let origin = app.session.active().unwrap().doc.id;
     let ctx = app.ctx().clone();
-    app.close_request_active = Some(None);
-    let result = invoke_after_prompt(&mut app, &ctx, "file.close", json!({"document": 99}), Some(origin));
+    let request = CloseOrigin::capture(&app);
+    // Differs from the request in every field, so a restore that keeps any part of the request's origin is caught.
+    let enclosing = CloseOrigin { active: None, tool: crate::state::Tool::Pencil, held: !request.held, stored: !request.stored };
+    assert_ne!(enclosing.tool, request.tool);
+    app.close_request_active = Some(enclosing);
+    let result = invoke_after_prompt(&mut app, &ctx, "file.close", json!({"document": 99}), request);
     assert!(result.is_err());
-    assert_eq!(app.close_request_active, Some(None));
+    assert_eq!(app.close_request_active, Some(enclosing));
     assert_eq!(app.session.active().map(|state| state.doc.id), Some(origin));
     assert!(app.ui.tool_options.bucket_clear);
 }
@@ -1002,7 +1134,7 @@ fn close_all_qualifies_the_live_origin_after_prompting_another_tab() {
             let mut h = prompt_for(app, "file.closeAll", craft::host::target::Os::Windows);
             assert!(asks_about(&h, prompted));
             assert_eq!(h.state().session.active().map(|state| state.doc.id), Some(prompted), "the prompt activates B rather than its origin A");
-            assert_eq!(h.state().discard.as_ref().unwrap().original_active, Some(origin));
+            assert_eq!(h.state().discard.as_ref().unwrap().origin.active, Some(origin));
             // Removing active B, the last tab, selects C before the final Close All runs.
             answer(&mut h, "dontSave", false);
             assert!(!h.state().ui.status_error, "the resumed Close All is valid: {}", h.state().ui.status);
@@ -1012,4 +1144,25 @@ fn close_all_qualifies_the_live_origin_after_prompting_another_tab() {
             assert!(h.state().close_request_active.is_none());
         }
     }
+}
+
+#[test]
+fn a_deferred_close_that_has_to_ask_again_keeps_the_origin_of_its_request() {
+    let mut app = app_with_docs_over(0, None);
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "A"})).unwrap();
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "B"})).unwrap();
+    let saved = doc_id(&app, 0);
+    make_dirty(&mut app, 0);
+    // The request was made with the first tab active and the Pencil in hand; the user has moved on since.
+    let origin = CloseOrigin { active: Some(saved), tool: crate::state::Tool::Pencil, held: false, stored: true };
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "C"})).unwrap();
+    let now = doc_id(&app, 2);
+    assert_ne!(CloseOrigin::capture(&app), origin);
+    let ctx = app.ctx().clone();
+    close_saved_document(&mut app, &ctx, saved, origin);
+    assert_eq!(app.discard.as_ref().map(|prompt| prompt.origin), Some(origin));
+    assert_eq!(app.session.documents().len(), 3, "the edits made after saving are asked about first");
+    apply(&mut app, &ctx, saved, Answer::Discard, false).unwrap();
+    assert_eq!(app.session.documents().len(), 2);
+    assert_eq!(app.session.active().map(|state| state.doc.id), Some(now), "the tab the question took the place of is back");
 }

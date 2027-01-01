@@ -4,9 +4,9 @@
 //! than any product: the structure tensor of the luminance (Brox et al.) gives
 //! a smooth stroke direction field, and a line integral convolution (Cabral &
 //! Leedom 1993) smears colour along it, as in flow-based abstraction (Kyprianidis
-//! & Döllner 2008). Convolving white noise along the same field produces the
-//! bristle streaks, which together with the smoothed luminance form a height
-//! map shaded by a directional light.
+//! & Döllner 2008). Convolving smooth value noise, whose grid grows with Scale,
+//! along the same field produces the bristle streaks, which together with the
+//! smoothed luminance form a height map shaded by a directional light.
 
 use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
@@ -39,13 +39,69 @@ fn round_index(v: f32, n: usize) -> usize {
     round_i32(v).clamp(0, n as i32 - 1) as usize
 }
 
-fn tensor_sigma(scale: f32) -> f32 {
-    0.8 + scale.clamp(0.1, 10.0) * 0.6
+/// The smoothing that decides the direction of the strokes: what the default Scale of 1.0 gave when Scale still set it, so
+/// the strokes at default settings keep their directions, and more of it with Cleanliness.
+fn tensor_sigma(cleanliness: f32) -> f32 {
+    1.4 + cleanliness.clamp(0.0, 10.0) * 0.25
+}
+
+fn clean_sigma(cleanliness: f32) -> f32 {
+    cleanliness.clamp(0.0, 10.0) * 0.4
 }
 
 /// Pixels read beyond an output tile.
-pub(crate) fn reach(stylization: f32, scale: f32) -> f32 {
-    stroke_len(stylization) + 3.0 * tensor_sigma(scale) + 3.0 * 2.5 + 4.0
+pub(crate) fn reach(stylization: f32, cleanliness: f32) -> f32 {
+    stroke_len(stylization) + 3.0 * tensor_sigma(cleanliness).max(clean_sigma(cleanliness)) + 4.0
+}
+
+/// The bristles before the strokes smear them: smooth noise around 0 for every pixel of `win`. Scale sets how coarse it
+/// is, and nothing else in the filter (#31304).
+fn bristle_noise(win: Rect, scale: f32) -> Vec<f32> {
+    let cell = 1.0 + scale.clamp(0.1, 10.0) * 0.4;
+    // Coarser noise survives the averaging along the stroke better, so the factor makes it a little weaker as the
+    // cells grow; this keeps the relief about as strong at every scale.
+    let strength = 2.3 * cell.powf(-0.2);
+    let split = |at: i32| {
+        let at = f64::from(at) / f64::from(cell);
+        let t = (at - at.floor()) as f32;
+        (at.floor() as i32, t * t * (3.0 - 2.0 * t))
+    };
+    let mut noise = Vec::with_capacity(win.width() as usize * win.height() as usize);
+    for (j, t) in (win.y0..win.y1).map(split) {
+        for (i, s) in (win.x0..win.x1).map(split) {
+            let row = |j: i32| hash01(i, j, 71, 0) * (1.0 - s) + hash01(i + 1, j, 71, 0) * s;
+            noise.push((row(j) * (1.0 - t) + row(j + 1) * t - 0.5) * strength);
+        }
+    }
+    noise
+}
+
+/// The direction of the strokes for a smoothed structure tensor: the minor eigenvector, along the edges.
+fn stroke_direction([e, f, g]: [f32; 3]) -> (f32, f32) {
+    let l1 = larger_eigenvalue([e, f, g]);
+    // Each form of the vector is zero for one direction of the edges; the larger diagonal entry picks the other one.
+    let (tx, ty) = if e >= g { (-f, l1 - g) } else { (l1 - e, -f) };
+    let m = (tx * tx + ty * ty).sqrt();
+    // Near-isotropic structure has no stable direction; treat as flat.
+    if m < 1e-6 || (l1 - (e + g - l1)) < 1e-6 {
+        // Flat areas: gentle diagonal strokes.
+        (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2)
+    } else {
+        (tx / m, ty / m)
+    }
+}
+
+/// How much edges of different directions meet in a smoothed structure tensor: near 0 along a straight edge, 1 where no
+/// direction leads. That includes a place without edges, which may be a texture of colours with the same intensity.
+fn mixed_directions([e, f, g]: [f32; 3]) -> f32 {
+    /// Far below what an edge of a few levels adds up to.
+    const FAINT: f32 = 1e-4;
+    let l1 = larger_eigenvalue([e, f, g]);
+    ((e + g - l1 + FAINT) / (l1 + FAINT)).clamp(0.0, 1.0)
+}
+
+fn larger_eigenvalue([e, f, g]: [f32; 3]) -> f32 {
+    0.5 * (e + g + ((e - g) * (e - g) + 4.0 * f * f).sqrt())
 }
 
 pub(crate) fn oil_paint(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec) -> Vec<f32> {
@@ -67,9 +123,8 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
     let (ww, wh) = (win.width() as usize, win.height() as usize);
     let alpha = ctx.alpha;
     let cc = ncol(ctx, n);
-    // 1. Premultiplied colour, cleaned (pre-smoothed) by `cleanliness`.
+    // 1. Premultiplied colour.
     let mut p = premul_window(src, win, alpha);
-    gauss_blur_n(&mut p, ww, wh, n, spec.cleanliness.clamp(0.0, 10.0) * 0.25);
     // 2. Luminance-like intensity for the structure tensor (channel mean works in every model).
     let lum: Vec<f32> = p.chunks_exact(n).map(|px| px[..cc].iter().sum::<f32>() / cc as f32).collect();
     // 3. Smoothed structure tensor (E, F, G).
@@ -85,26 +140,23 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
             efg[o + 2] = gy * gy;
         }
     }
-    gauss_blur_n(&mut efg, ww, wh, 3, tensor_sigma(spec.scale));
-    // 4. Stroke direction = minor eigenvector (along edges).
-    let tangent: Vec<(f32, f32)> = efg
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|t| {
-            let (e, f, g) = (t[0], t[1], t[2]);
-            let l1 = 0.5 * (e + g + ((e - g) * (e - g) + 4.0 * f * f).sqrt());
-            let (tx, ty) = (l1 - e, -f);
-            let m = (tx * tx + ty * ty).sqrt();
-            // Near-isotropic structure has no stable direction; treat as flat.
-            if m < 1e-6 || (l1 - (e + g - l1)) < 1e-6 {
-                // Flat areas: gentle diagonal strokes.
-                (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2)
-            } else {
-                (tx / m, ty / m)
-            }
-        })
-        .collect();
+    drop(lum);
+    gauss_blur_n(&mut efg, ww, wh, 3, tensor_sigma(spec.cleanliness));
+    let tensors = efg.as_chunks::<3>().0;
+    // `cleanliness` smooths the colour only where edges of different directions meet, in texture and at corners: a
+    // straight edge or a thin line stays hard (#31303).
+    if spec.cleanliness > 0.0 {
+        let mut clean = p.clone();
+        gauss_blur_n(&mut clean, ww, wh, n, clean_sigma(spec.cleanliness));
+        for ((px, clean), tensor) in p.chunks_exact_mut(n).zip(clean.chunks_exact(n)).zip(tensors) {
+            let k = mixed_directions(*tensor);
+            px.iter_mut().zip(clean).for_each(|(v, clean)| *v += (clean - *v) * k);
+        }
+    }
+    // 4. Stroke direction.
+    let tangent: Vec<(f32, f32)> = tensors.iter().map(|tensor| stroke_direction(*tensor)).collect();
+    drop(efg);
+    let noise = if LIGHTING { bristle_noise(win, spec.scale) } else { Vec::new() };
     // 5. Only relief lighting needs the neighbouring strokes for its height gradient.
     let r1 = if LIGHTING { out.inflate(1).intersect(&win) } else { out };
     let (rw, rh) = (r1.width() as usize, r1.height() as usize);
@@ -113,7 +165,8 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
     let steps = (len / h).ceil() as i32;
     let mut col = vec![0.0f32; rw * rh * n];
     let mut bristle = if LIGHTING { vec![0.0f32; rw * rh] } else { Vec::new() };
-    let sample = |x: f32, y: f32, acc: &mut [f32], k: f32| {
+    // Adds the colour at a place times `k` to `acc`, and gives the bristle there times `k`.
+    let sample = |x: f32, y: f32, acc: &mut [f32], k: f32| -> f32 {
         let x = x.clamp(0.0, (ww - 1) as f32);
         let y = y.clamp(0.0, (wh - 1) as f32);
         let (x0, y0) = (x as usize, y as usize);
@@ -127,6 +180,7 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
         for c in 0..acc.len() {
             acc[c] += p[i00 + c] * w00 + p[i10 + c] * w10 + p[i01 + c] * w01 + p[i11 + c] * w11;
         }
+        if LIGHTING { noise[i00 / n] * w00 + noise[i10 / n] * w10 + noise[i01 / n] * w01 + noise[i11 / n] * w11 } else { 0.0 }
     };
     let mut acc = [0.0f32; MAXC];
     for ry in 0..rh {
@@ -134,12 +188,8 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
             let (dx, dy) = ((r1.x0 - win.x0) as f32 + rx as f32, (r1.y0 - win.y0) as f32 + ry as f32);
             acc[..n].fill(0.0);
             let mut wsum = 0.0;
-            let mut nsum = 0.0;
-            sample(dx, dy, &mut acc[..n], 1.0);
+            let mut nsum = sample(dx, dy, &mut acc[..n], 1.0);
             wsum += 1.0;
-            if LIGHTING {
-                nsum += hash01(win.x0 + dx as i32, win.y0 + dy as i32, 71, 0);
-            }
             for dir in [1.0f32, -1.0] {
                 let (mut qx, mut qy) = (dx, dy);
                 let (mut px, mut py) = (0.0f32, 0.0f32);
@@ -158,11 +208,8 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
                     qx += tx * h;
                     qy += ty * h;
                     let wk = 1.0 - k as f32 / (steps + 1) as f32;
-                    sample(qx, qy, &mut acc[..n], wk);
+                    nsum += sample(qx, qy, &mut acc[..n], wk);
                     wsum += wk;
-                    if LIGHTING {
-                        nsum += wk * hash01(win.x0 + round_i32(qx), win.y0 + round_i32(qy), 71, 0);
-                    }
                 }
             }
             let o = (ry * rw + rx) * n;
@@ -170,7 +217,7 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
                 col[o + c] = acc[c] / wsum;
             }
             if LIGHTING {
-                bristle[ry * rw + rx] = nsum / wsum - 0.5;
+                bristle[ry * rw + rx] = nsum / wsum;
             }
         }
     }
@@ -239,7 +286,7 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
 mod tests {
     use super::{round_i32, round_index};
 
-    /// The LIC looks up tangents and bristle noise by rounded sample position; the replacements
+    /// The LIC looks up tangents by rounded sample position; the replacements
     /// for `f32::round` must agree with it over every position a tile can produce, and agree with
     /// `f32::clamp` at the ends, including non-finite input.
     #[test]

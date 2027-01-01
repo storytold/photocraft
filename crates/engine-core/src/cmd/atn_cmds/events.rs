@@ -26,7 +26,7 @@ use super::steps_layer::{
 };
 use super::steps_layer_style::{scale_from, style_to};
 use super::steps_make::{locking_from, locking_to, make_from, make_to, set_from, set_to};
-use super::steps_other::{DE_INTERLACE, HSB_HSL, bare_from, bare_to, custom_from, custom_to, enums_from, enums_to};
+use super::steps_other::{DE_INTERLACE, HSB_HSL, bare_from, bare_to, custom_from, custom_to, enums_from, enums_to, hsb_hsl_from};
 use super::tables::{NOISE, OFFSET_FILL, SMART_BLUR_MODE, SMART_BLUR_QUALITY, TRIM, channel_key};
 use super::{AtnEvent, D, Descriptor, Id, Map, ReferenceItem, STOP_MESSAGE, Value, json};
 
@@ -69,22 +69,17 @@ macro_rules! stylize_event {
     };
 }
 
+/// An Emboss angle that is no whole turn but would be saved as one: 359.6 points almost to 0, and Emboss draws 360 as 180
+/// (#29756). Such a step is not exported, instead of saved with the opposite direction.
+fn rounds_to_a_whole_turn(p: &Value) -> bool {
+    p.get("angle").and_then(Value::as_f64).is_some_and(|angle| angle.abs() != 360.0 && angle.abs().round() == 360.0)
+}
+
 /// Minimum / Maximum with Preserve: Roundness. The descriptor here maps the radius only, and
 /// Photoshop's encoding of the shape isn't verified, so such a step is not exported: it would
 /// replay as the default Squareness (#7233).
 fn preserves_roundness(p: &Value) -> bool {
     p.get("preserve").and_then(Value::as_str) == Some("roundness")
-}
-
-/// Whether any of the boolean `flags` is on in `p` (present, not null and not `false`).
-fn flag_set(p: &Value, flags: &[&str]) -> bool {
-    flags.iter().any(|f| p.get(*f).is_some_and(|v| !v.is_null() && *v != Value::Bool(false)))
-}
-
-/// Select > Modify with "Apply effect at canvas bounds": the descriptor has no field for it, so such a
-/// step is not exported (it would replay without the option).
-fn applies_at_canvas_bounds(p: &Value) -> bool {
-    flag_set(p, &["applyAtCanvasBounds"])
 }
 
 /// Settings a mapped event has no field for, by command: `(param, the value the event plays as)`.
@@ -109,10 +104,8 @@ enum Lost {
 }
 
 const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
-    // Crst carries ClSz only; replay seeds the pattern from 0 (#7668).
+    // Crst carries ClSz only; replay draws new cells, as seed 0 does (#7668, #27685).
     ("filter.pixelate.crystallize", &[("seed", Lost::ReplaysAs("0"))]),
-    // RdlB carries Amnt, BlrM and BlrQ; replay spins or zooms about the middle of the layer.
-    ("filter.blur.radialBlur", &[("centerX", Lost::ReplaysAs("0.5")), ("centerY", Lost::ReplaysAs("0.5"))]),
     // Mnm /Mxm carry Rds only; replay keeps squareness, and so does the command for anything but
     // the exact string "roundness" -- see `preserve` in filters.rs.
     ("filter.other.minimum", &[("preserve", Lost::DiffersAt("roundness"))]),
@@ -513,6 +506,7 @@ pub(super) const EVENTS: &[Event] = &[
         from: super::steps_render::flare_from,
         to: super::steps_render::flare_to,
     },
+    Event { code: "", name: "decoRenderFlame", label: "Flame", ids: &["filter.render.flame"], from: super::steps_flame::from, to: super::steps_flame::to },
     stylize_event!("FndE", "findEdges", "Find Edges", "filter.stylize.findEdges"),
     stylize_event!("Slrz", "solarize", "Solarize", "filter.stylize.solarize"),
     stylize_event!("Fct ", "facet", "Facet", "filter.pixelate.facet"),
@@ -548,13 +542,22 @@ pub(super) const EVENTS: &[Event] = &[
     ev!("Mdn ", "median", "Median", "filter.noise.median", &[F("Rds ", "radius", Kind::Px)]),
     ev!("DstS", "dustAndScratches", "Dust & Scratches", "filter.noise.dustAndScratches", &[F("Rds ", "radius", Kind::Px), F("Thsh", "threshold", Kind::Long)]),
     ev!("Dspc", "despeckle", "Despeckle", "filter.noise.despeckle", &[]),
+    Event {
+        code: "",
+        name: "denoise",
+        label: "Reduce Noise",
+        ids: &[super::steps_reduce_noise::COMMAND],
+        from: super::steps_reduce_noise::from,
+        to: super::steps_reduce_noise::to,
+    },
     // Photoshop records Emboss's angle, height and amount as plain integers (#7946).
     ev!(
         "Embs",
         "emboss",
         "Emboss",
         "filter.stylize.emboss",
-        &[F("Angl", "angle", Kind::Long), F("Hght", "height", Kind::Long), F("Amnt", "amount", Kind::Long)]
+        &[F("Angl", "angle", Kind::Long), F("Hght", "height", Kind::Long), F("Amnt", "amount", Kind::Long)],
+        unless rounds_to_a_whole_turn
     ),
     ev!("MtnB", "motionBlur", "Motion Blur", "filter.blur.motionBlur", &[F("Angl", "angle", Kind::Ang), F("Dstn", "distance", Kind::Px)]),
     ev!("", "boxblur", "Box Blur", "filter.blur.boxBlur", &[F("Rds ", "radius", Kind::Px)]),
@@ -633,7 +636,7 @@ pub(super) const EVENTS: &[Event] = &[
         to: |_, p| keys_to(p, ZIGZAG, &[("amount", json!(10)), ("ridges", json!(5)), ("style", json!("pondRipples"))], &[]),
     },
     ev!("Rple", "ripple", "Ripple", "filter.distort.ripple", &[F("Amnt", "amount", Kind::ExactLong), F("RplS", "size", Kind::Enum("RplS", RIPPLE_SIZE))]),
-    ev!("Crst", "crystallize", "Crystallize", "filter.pixelate.crystallize", &[F("ClSz", "cellSize", Kind::ExactLong)]),
+    ev!("Crst", "crystallize", "Crystallize", "filter.pixelate.crystallize", &[F("ClSz", "cellSize", Kind::Long)]),
     ev!("Dfs ", "diffuse", "Diffuse", "filter.stylize.diffuse", &[F("Md  ", "mode", Kind::Enum("DfsM", DIFFUSE_MODE)), F("FlRs", "seed", Kind::Long)]),
     Event { code: "GEfc", name: "filterGallery", label: "Filter Gallery", ids: GALLERY_IDS, from: gallery_from, to: gallery_to },
     // What Photoshop needs in a written step (process version, the full settings set) is
@@ -659,14 +662,7 @@ pub(super) const EVENTS: &[Event] = &[
         from: |d| bare_from(d, "filter.video.ntscColors"),
         to: bare_to,
     },
-    Event {
-        code: "HsbP",
-        name: "HsbP",
-        label: "HSB/HSL",
-        ids: &["filter.other.hsbHsl"],
-        from: |d| enums_from(d, "filter.other.hsbHsl", HSB_HSL),
-        to: |_, p| enums_to(p, HSB_HSL),
-    },
+    Event { code: "HsbP", name: "HsbP", label: "HSB/HSL", ids: &["filter.other.hsbHsl"], from: hsb_hsl_from, to: |_, p| enums_to(p, HSB_HSL) },
     Event { code: "Cstm", name: "custom", label: "Custom", ids: &["filter.other.custom"], from: custom_from, to: custom_to },
     Event { code: "Avrg", name: "Avrg", label: "Average", ids: &["filter.blur.average"], from: |d| bare_from(d, "filter.blur.average"), to: bare_to },
     Event {
@@ -842,7 +838,14 @@ pub(super) const EVENTS: &[Event] = &[
         from: convert_mode_from,
         to: convert_mode_to,
     },
-    Event { code: "Dplc", name: "duplicate", label: "Duplicate", ids: &["layer.duplicate", "image.duplicate"], from: duplicate_from, to: duplicate_to },
+    Event {
+        code: "Dplc",
+        name: "duplicate",
+        label: "Duplicate",
+        ids: &["layer.duplicate", "image.duplicate", "select.saveSelection"],
+        from: duplicate_from,
+        to: duplicate_to,
+    },
     // Layers.
     Event { code: "", name: "scaleEffectsEvent", label: "Scale Effects", ids: &["layer.layerStyle.scaleEffects"], from: scale_from, to: style_to },
     target_event!("reverse", "Reverse", "layer.arrange.reverse"),
@@ -874,6 +877,62 @@ pub(super) const EVENTS: &[Event] = &[
         from: |d| super::steps_video::from(d, "layer.videoLayers.deleteFrame"),
         to: |_, p| super::steps_video::to(p),
     },
+    Event {
+        code: "",
+        name: "restoreFrame",
+        label: "Restore Frame",
+        ids: &["layer.videoLayers.restoreFrame"],
+        from: |d| super::steps_video::from(d, "layer.videoLayers.restoreFrame"),
+        to: |_, p| super::steps_video::to(p),
+    },
+    Event {
+        code: "",
+        name: "restoreAllFrames",
+        label: "Restore All Frames",
+        ids: &["layer.videoLayers.restoreAllFrames"],
+        from: |d| super::steps_video::from(d, "layer.videoLayers.restoreAllFrames"),
+        to: |_, p| super::steps_video::to(p),
+    },
+    Event {
+        code: "",
+        name: "reloadFrame",
+        label: "Reload Frame",
+        ids: &["layer.videoLayers.reloadFrame"],
+        from: |d| super::steps_video::from(d, "layer.videoLayers.reloadFrame"),
+        to: |_, p| super::steps_video::to(p),
+    },
+    Event {
+        code: "",
+        name: "showAlteredVideo",
+        label: "Show Altered Video",
+        ids: &[super::steps_video::SHOW_ALTERED],
+        from: |d| super::steps_video::altered_from(d, true),
+        to: |_, p| super::steps_video::altered_to(p, true),
+    },
+    Event {
+        code: "",
+        name: "hideAlteredVideo",
+        label: "Hide Altered Video",
+        ids: &[super::steps_video::SHOW_ALTERED],
+        from: |d| super::steps_video::altered_from(d, false),
+        to: |_, p| super::steps_video::altered_to(p, false),
+    },
+    Event {
+        code: "",
+        name: "addVideoLayer",
+        label: "New Video Layer from File",
+        ids: &["layer.videoLayers.newVideoLayerFromFile"],
+        from: |d| super::steps_video::footage_from(d, "layer.videoLayers.newVideoLayerFromFile"),
+        to: |_, p| super::steps_video::footage_to(p),
+    },
+    Event {
+        code: "",
+        name: "replaceFootage",
+        label: "Replace Footage",
+        ids: &["layer.videoLayers.replaceFootage"],
+        from: |d| super::steps_video::footage_from(d, "layer.videoLayers.replaceFootage"),
+        to: |_, p| super::steps_video::footage_to(p),
+    },
     target_event!("isolateLayers", "Isolate Layers", "select.isolateLayers"),
     target_event!("textLoadDefaultTypeStyles", "Load Default Type Styles", "type.loadDefaultTypeStyles"),
     target_event!("textSaveDefaultTypeStyles", "Save Default Type Styles", "type.saveDefaultTypeStyles"),
@@ -904,6 +963,7 @@ pub(super) const EVENTS: &[Event] = &[
             "image.calculations",
             "type.convertToShape",
             "type.createWorkPath",
+            super::steps_work_path::COMMAND,
             super::steps_frame_section::COMMAND,
             "layer.new.layer",
             "layer.layerStyle.createLayer",
@@ -953,6 +1013,7 @@ pub(super) const EVENTS: &[Event] = &[
             "select.deselect",
             "select.reselect",
             "select.loadSelection",
+            "select.saveSelection",
             "select.rect",
             "select.lasso",
             "select.editInQuickMaskMode",
@@ -1157,7 +1218,13 @@ pub(super) const EVENTS: &[Event] = &[
     },
     // Selection.
     ev!("Invs", "inverse", "Inverse", "select.inverse", &[]),
-    ev!("Fthr", "feather", "Feather", "select.modify.feather", &[F("Rds ", "radius", Kind::Px)], unless applies_at_canvas_bounds),
+    ev!(
+        "Fthr",
+        "feather",
+        "Feather",
+        "select.modify.feather",
+        &[F("Rds ", "radius", Kind::Px), F("selectionModifyEffectAtCanvasBounds", "applyAtCanvasBounds", Kind::Bool)]
+    ),
     ev!(
         "Expn",
         "expand",
@@ -1172,7 +1239,13 @@ pub(super) const EVENTS: &[Event] = &[
         "select.modify.contract",
         &[F("By  ", "radius", Kind::Px), F("selectionModifyEffectAtCanvasBounds", "applyAtCanvasBounds", Kind::Bool)]
     ),
-    ev!("Smth", "smoothness", "Smooth", "select.modify.smooth", &[F("Rds ", "radius", Kind::Px)], unless applies_at_canvas_bounds),
+    ev!(
+        "Smth",
+        "smoothness",
+        "Smooth",
+        "select.modify.smooth",
+        &[F("Rds ", "radius", Kind::Px), F("selectionModifyEffectAtCanvasBounds", "applyAtCanvasBounds", Kind::Bool)]
+    ),
     ev!("Brdr", "border", "Border", "select.modify.border", &[F("Wdth", "radius", Kind::Px)]),
     ev!("Grow", "grow", "Grow", "select.grow", &[F("Tlrn", "tolerance", Kind::Long)]),
     ev!("Smlr", "similar", "Similar", "select.similar", &[F("Tlrn", "tolerance", Kind::Long)]),
@@ -1192,6 +1265,30 @@ pub(super) const EVENTS: &[Event] = &[
     ev!("", "smartBrushWorkspace", "Select and Mask", "select.refineEdge", SMART_BRUSH, unless has_refine_strokes),
     ev!("", "autoCutout", "Select Subject", "select.subject", &[F("sampleAllLayers", "sampleAllLayers", Kind::Bool)]),
     Event { code: "ClrR", name: "colorRange", label: "Color Range", ids: &["select.colorRange"], from: color_range_from, to: color_range_to },
+    Event {
+        code: "Add ",
+        name: "add",
+        label: "Add",
+        ids: &["select.saveSelection"],
+        from: |d| super::steps_make::save_selection_op_from(d, "add", "T   "),
+        to: |_, p| super::steps_make::save_selection_to(p, "add"),
+    },
+    Event {
+        code: "Sbtr",
+        name: "subtract",
+        label: "Subtract",
+        ids: &["select.saveSelection"],
+        from: |d| super::steps_make::save_selection_op_from(d, "subtract", "From"),
+        to: |_, p| super::steps_make::save_selection_to(p, "subtract"),
+    },
+    Event {
+        code: "Intr",
+        name: "intersect",
+        label: "Intersect",
+        ids: &["select.saveSelection"],
+        from: |d| super::steps_make::save_selection_op_from(d, "intersect", "With"),
+        to: |_, p| super::steps_make::save_selection_to(p, "intersect"),
+    },
     Event {
         code: "",
         name: "perspectiveCrop",
@@ -1231,7 +1328,7 @@ pub(super) const EVENTS: &[Event] = &[
     },
     ev!("copy", "copyEvent", "Copy", "edit.copy", &[]),
     ev!("CpyM", "copyMerged", "Copy Merged", "edit.copyMerged", &[]),
-    ev!("cut ", "cut", "Cut", "edit.cut", &[]),
+    ev!("cut ", "cut", "Cut", "edit.cut", &[], unless | p | jbool(p, "wholeLayer") == Some(true)),
     Event { code: "past", name: "paste", label: "Paste", ids: &["edit.paste", "edit.pasteSpecial.pasteInPlace"], from: paste_from, to: paste_to },
     Event {
         code: "Prge",

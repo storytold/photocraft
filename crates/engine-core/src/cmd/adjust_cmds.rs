@@ -610,6 +610,62 @@ pub(crate) fn exposure_mode_refusal(s: &Session) -> std::result::Result<(), Stri
     Ok(())
 }
 
+pub(crate) const PHOTO_FILTER_ID: &str = "image.adjustments.photoFilter";
+
+pub(crate) fn photo_filter_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, PHOTO_FILTER_ID, Value::Null);
+    photo_filter_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Photo Filter checks the layer named by the call even when another layer is active (#25861).
+/// The Grayscale refusal applies at 8 and 16 bits per channel.
+/// The shared filter-mask check still decides whether a smart object's filter mask is editable.
+pub(crate) fn photo_filter_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::{ColorMode, SampleType};
+    const UNAVAILABLE: &str = "The command \"Photo Filter\" is not currently available.";
+    let d = s.active()?;
+    if matches!(
+        (d.doc.mode, d.doc.depth),
+        (ColorMode::Grayscale, SampleType::U8 | SampleType::U16) | (ColorMode::Indexed | ColorMode::Multichannel | ColorMode::Bitmap, _)
+    ) {
+        return Some(Err(UNAVAILABLE.into()));
+    }
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask => Some(Err(UNAVAILABLE.into())),
+        Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let layer = crate::commands::layer_param(s, p).ok();
+            if d.selected_layers().len() > 1
+                || layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| {
+                    let locks = d.doc.effective_locks(l.id);
+                    locks.pixels || locks.all || (!l.visible && matches!(l.content, LayerContent::Raster(_)))
+                })
+            {
+                return Some(Err(UNAVAILABLE.into()));
+            }
+            Some(adjustable_layer_ok(s, layer))
+        }
+    }
+}
+
+/// Check for visible pixels only when applying, so opening a menu never scans a layer.
+pub(crate) fn photo_filter_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        && !has_visible_pixels_in(surface, doc.bounds(), true)?
+    {
+        return Err(EngineError::Other("Could not complete the Photo Filter command because the active layer is empty.".into()));
+    }
+    Ok(())
+}
+
 /// Image › Adjustments › Hue/Saturation's id.
 pub(crate) const HUE_SATURATION_ID: &str = "image.adjustments.hueSaturation";
 /// The reference application's alert for Hue/Saturation on a document or target it refuses.
@@ -1090,10 +1146,95 @@ pub(crate) fn threshold_enabled_with(s: &Session, p: &Value) -> Option<std::resu
     Some(if refused { Err(THRESHOLD_UNAVAILABLE.into()) } else { has_adjustable(s) })
 }
 
+/// Whether the command targets a layer's own pixels in every colour channel.
+fn targets_whole_pixels(s: &Session, p: &Value) -> bool {
+    crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && matches!(crate::color_channels::target(s, p), Ok(None))
+}
+
+pub(crate) fn desaturate(s: &mut Session, p: &Value) -> Result<Value> {
+    use photocraft_color::{ColorMode, SampleType};
+    let rgb8 = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U8 && d.doc.selection.is_none());
+    if !rgb8 || !targets_whole_pixels(s, p) {
+        return crate::cmd::destructive_adjust(s, "Desaturate", super::table::image::image_menu::desaturate_adjustment(), p, Vec::new(), None);
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let p = p.clone();
+    crate::jobs::edit_job(
+        s,
+        "Desaturate",
+        move |doc, _, _| {
+            let surface = crate::commands::paint_surface(doc, id, &p)?;
+            desaturate_surface(surface, ColorMode::Rgb).map_err(DesaturateError::into_engine)
+        },
+        |()| Value::Null,
+    )
+}
+
+/// Why [`desaturate_surface`] stopped.
+enum DesaturateError {
+    /// The sparse-allocation budget refused the edit; nothing was written.
+    Refused(String),
+    /// A tile could not be allocated or read.
+    Failed(EngineError),
+}
+
+impl DesaturateError {
+    fn into_engine(self) -> EngineError {
+        match self {
+            Self::Refused(why) => EngineError::Other(why),
+            Self::Failed(e) => e,
+        }
+    }
+}
+
+/// Whole-layer Desaturate and its smart-filter rendering must agree at the byte midpoint.
+fn desaturate_surface(surface: &mut Surface, mode: photocraft_color::ColorMode) -> std::result::Result<(), DesaturateError> {
+    use photocraft_color::{ColorMode, SampleType};
+    let format = surface.format();
+    if format.mode != ColorMode::Rgb || format.sample != SampleType::U8 {
+        return crate::pixels::adjust_surface(surface, &super::table::image::image_menu::desaturate_adjustment(), None, mode).map_err(DesaturateError::Refused);
+    }
+    let default = surface.default_bytes();
+    let neutral = default[0] == default[1] && default[1] == default[2];
+    let bounds = surface.content_bounds();
+    let mut tiles: Vec<_> = surface.tiles().map(|(coord, _)| *coord).filter(|coord| !coord.rect().intersect(&bounds).is_empty()).collect();
+    // A coloured default needs the gaps filled, but only inside the original bounds. Over the
+    // budget, a clear default leaves the gaps invisible: only the stored tiles change.
+    if !neutral {
+        match crate::pixels::check_adjustment_tile_budget(bounds, tiles.len(), &format) {
+            Ok(()) => tiles = bounds.tiles().collect(),
+            Err(why) if !surface.default_is_clear() => return Err(DesaturateError::Refused(why)),
+            Err(_) => {}
+        }
+    }
+    for coord in tiles {
+        let tile = surface.try_tile_mut(coord).map_err(|e| DesaturateError::Failed(EngineError::Other(e.to_string())))?;
+        let rect = coord.rect();
+        let area = rect.intersect(&bounds);
+        let stride = photocraft_geom::TILE_SIZE as usize * format.bytes_per_pixel();
+        let offset = (area.x0 - rect.x0) as usize * format.bytes_per_pixel();
+        let length = area.width() as usize * format.bytes_per_pixel();
+        for row in tile.bytes_mut().chunks_exact_mut(stride).skip((area.y0 - rect.y0) as usize).take(area.height() as usize) {
+            for pixel in row[offset..offset + length].chunks_exact_mut(format.bytes_per_pixel()) {
+                let gray = desaturated_byte(pixel[0], pixel[1], pixel[2]);
+                pixel[..3].fill(gray);
+            }
+        }
+    }
+    Ok(())
+}
+
+// Integer division rounds an odd sum down, independently of Hue/Saturation.
+fn desaturated_byte(red: u8, green: u8, blue: u8) -> u8 {
+    let low = red.min(green).min(blue);
+    let high = red.max(green).max(blue);
+    ((u16::from(low) + u16::from(high)) / 2) as u8
+}
+
 /// Whether Threshold with `p` works on a layer's own pixels in every colour channel, the target
 /// its refusals were measured on.
 fn threshold_edits_whole_pixels(s: &Session, p: &Value) -> bool {
-    crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && matches!(crate::color_channels::target(s, p), Ok(None))
+    targets_whole_pixels(s, p)
 }
 
 /// Why Threshold with `p` (its target filled in) must stop before it edits anything (#26665):
@@ -1233,7 +1374,16 @@ pub(crate) fn hdr_toning_mode_refusal(mode: photocraft_color::ColorMode) -> Opti
 
 /// Image › Adjustments run as a smart filter (`image.adjustments.<kind>` recorded on a smart
 /// object): the adjustment applied to a copy of `surf`. `None` for kinds or params it can't run.
-pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_mask: Option<&photocraft_doc::LayerMask>) -> Result<Option<Surface>> {
+/// `masked` is whether a filter mask limits the filter: Desaturate then keeps the Hue/Saturation
+/// path instead of the rounded-down midpoint.
+pub(crate) fn adjust_as_filter(
+    kind: &str,
+    p: &Value,
+    surf: &Surface,
+    histogram_mask: Option<&photocraft_doc::LayerMask>,
+    masked: bool,
+    icc: Option<&std::sync::Arc<Vec<u8>>>,
+) -> Result<Option<Surface>> {
     // A Color Lookup filter re-reads its LUT `file`, a path stored in the document: followed only
     // as `doc_path` allows, else the filter can't run (like a missing file).
     let resolved;
@@ -1255,15 +1405,27 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
         })?;
     } else if kind == "desaturate" {
         let mode = surf.format().mode;
-        if crate::pixels::adjust_surface(&mut out, &super::table::image::image_menu::desaturate_adjustment(), None, mode).is_err() {
-            return Ok(None);
+        if masked {
+            // Partly covered pixels keep the existing Hue/Saturation result, as a selection does for the command.
+            if crate::pixels::adjust_surface(&mut out, &super::table::image::image_menu::desaturate_adjustment(), None, mode).is_err() {
+                return Ok(None);
+            }
+        } else {
+            // A budget refusal leaves the filter unsupported; allocation and read failures are errors.
+            match desaturate_surface(&mut out, mode) {
+                Ok(()) => {}
+                Err(DesaturateError::Refused(_)) => return Ok(None),
+                Err(DesaturateError::Failed(e)) => return Err(e),
+            }
         }
     } else if kind == "equalize" {
+        // A smart object's placed surface is in the document's pixel format, so its depth is the document's.
+        let depth = surf.format().sample;
         process_surface(&mut out, None, &mut |px, area| {
             let width = area.width() as usize;
             let cover =
                 (0..px.len()).map(|i| histogram_mask.map_or(1.0, |m| m.value(area.x0 + (i % width) as i32, area.y0 + (i / width) as i32))).collect::<Vec<_>>();
-            crate::extra_cmds::equalize_pixels(px, &cover);
+            crate::extra_cmds::equalize_pixels(px, &cover, depth);
         })?;
     } else if kind == "shadowsHighlights" {
         let sh = shadows_highlights_params(p);
@@ -1271,12 +1433,18 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
     } else {
         let mode = surf.format().mode;
         let Ok(adj) = crate::adjust_params::from_params(kind, p, None, mode).map(crate::adjust_params::image_adjustment) else { return Ok(None) };
-        if crate::pixels::adjust_surface(&mut out, &adj, None, mode).is_err() {
+        if crate::pixels::adjust_surface_with_profile(&mut out, &adj, None, mode, icc).is_err() {
             return Ok(None);
         }
     }
     out.prune();
     Ok(Some(out))
+}
+
+/// The document profile whose tone curve an adjustment on a surface follows, as the compositor takes it: a Duotone
+/// document's surfaces are grayscale ones, but its adjustments keep the default curve.
+pub(crate) fn tone_profile(doc: &Document) -> Option<&std::sync::Arc<Vec<u8>>> {
+    doc.icc_profile.as_ref().filter(|_| doc.mode == photocraft_color::ColorMode::Grayscale)
 }
 
 /// Image › Adjustments › Shadows/Highlights's id.
@@ -1407,7 +1575,7 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(CMD, "Add/Subtract from Sample are not available as a smart filter yet"));
         }
     }
-    let (c, fuzz, h, sat, l) = replace_color_params(CMD, p, s.tools.foreground)?;
+    let (c, _, h, sat, l) = replace_color_params(CMD, p, s.tools.foreground)?;
     if !localized_requested {
         // Resolve and validate before recording, including the null foreground fallback.
         let mut q = Value::Object(p.as_object().cloned().unwrap_or_default());
@@ -1418,48 +1586,83 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(Value::Null);
         }
     }
-    // Localized Color Clusters changes how the colour matches, not where (#26049): no distance fade from the
-    // clicked points, and a `range` from an old recording is accepted and ignored.
-    let points = sample_points(p).map_err(|m| bad(CMD, m))?;
-    // Several samples (Add to Sample / Subtract from Sample, #6280): the colours match as
-    // Select › Color Range's do for the same clicks, through its own matcher.
-    // A malformed `subtractPoints` is refused here, as malformed `points` are, rather than read as
-    // no subtraction by the single-colour path.
-    let subtracted = match p.get("subtractPoints") {
-        None => false,
-        Some(v) => !v.as_array().ok_or_else(|| bad(CMD, "`subtractPoints` must be [[x, y], …]"))?.is_empty(),
-    };
-    if subtracted || points.len() > 1 {
-        let mut q = json!({"points": p.get("points").cloned().unwrap_or(Value::Array(Vec::new())), "fuzziness": fuzz});
-        // With no Add samples, the subtraction starts from the dialog's From colour, not the
-        // foreground; with them, the samples alone span the range, as in Color Range.
-        // Forwarded as resolved (a `null` or missing colour is the foreground), as RGB 0..1.
-        if points.is_empty() {
-            q["color"] = json!([c[0], c[1], c[2]]);
-        }
-        // Localized Color Clusters has no spatial part here (#26049): several samples keep their colour match without
-        // Color Range's distance fade, so `localized` and `range` stay behind.
-        for key in ["subtractPoints", "order"] {
-            if let Some(v) = p.get(key) {
-                q[key] = v.clone();
-            }
-        }
-        let samples = crate::selection_cmds::ColorRangeSamples::new(s, &q).map_err(|e| bad(CMD, e.to_string()))?;
-        return replace_color_rgba_edit(s, p, move |px, r| {
-            let mask = samples.coverage(px, r.width() as usize, 1.0, [r.x0 as f32, r.y0 as f32]);
-            tone::replace_color_masked(px, &mask, h, sat, l);
-        });
-    }
-    // With or without a clicked point (#26047), Localized Color Clusters matches `color` (default: foreground) by its
-    // own colour rule, the same everywhere in the image (#26049).
-    replace_color_rgba_edit(s, p, move |px, _| {
-        if localized_requested {
-            let mask = tone::replace_color_localized_mask(px, [c[0], c[1], c[2]], fuzz);
-            tone::replace_color_masked(px, &mask, h, sat, l);
-        } else {
-            tone::replace_color(px, [c[0], c[1], c[2]], fuzz, h, sat, l);
-        }
+    let matcher = ReplaceColorMatch::new(s, p)?;
+    replace_color_rgba_edit(s, p, move |px, r| {
+        let mask = matcher.coverage(px, r.width() as usize, 1.0, [r.x0 as f32, r.y0 as f32]);
+        tone::replace_color_masked(px, &mask, h, sat, l);
     })
+}
+
+/// Which pixels Replace Color changes, and how much (0..1), for its RGB-sample params: what the
+/// command applies and what its dialog's Selection thumbnail shows (#6281). Recorded Lab bounds
+/// (`labMinimum` / `labMaximum`, from `.atn` playback) take `replace_color_range` and are refused.
+pub enum ReplaceColorMatch {
+    /// One colour, matched everywhere.
+    Single { color: [f32; 3], fuzziness: f32 },
+    /// Localized Color Clusters: one colour by its own colour rule, the same everywhere in the
+    /// image (#26049).
+    Localized { color: [f32; 3], fuzziness: f32 },
+    /// Several samples (Add to Sample / Subtract from Sample, #6280), through Select › Color
+    /// Range's matcher.
+    Samples(crate::selection_cmds::ColorRangeSamples),
+}
+
+impl ReplaceColorMatch {
+    pub fn new(s: &Session, p: &Value) -> Result<Self> {
+        const CMD: &str = "image.adjustments.replaceColor";
+        if p.get("labMinimum").is_some() || p.get("labMaximum").is_some() {
+            return Err(bad(CMD, "recorded Lab bounds have no sample-based match"));
+        }
+        let (c, fuzziness, ..) = replace_color_params(CMD, p, s.tools.foreground)?;
+        let color = [c[0], c[1], c[2]];
+        // Localized Color Clusters changes how the colour matches, not where (#26049): no distance fade from the
+        // clicked points, and a `range` from an old recording is accepted and ignored.
+        let points = sample_points(p).map_err(|m| bad(CMD, m))?;
+        // Several samples (Add to Sample / Subtract from Sample, #6280): the colours match as
+        // Select › Color Range's do for the same clicks, through its own matcher.
+        // A malformed `subtractPoints` is refused here, as malformed `points` are, rather than read as
+        // no subtraction by the single-colour path.
+        let subtracted = match p.get("subtractPoints") {
+            None => false,
+            Some(v) => !v.as_array().ok_or_else(|| bad(CMD, "`subtractPoints` must be [[x, y], …]"))?.is_empty(),
+        };
+        if subtracted || points.len() > 1 {
+            let mut q = json!({"points": p.get("points").cloned().unwrap_or(Value::Array(Vec::new())), "fuzziness": fuzziness});
+            // With no Add samples, the subtraction starts from the dialog's From colour, not the
+            // foreground; with them, the samples alone span the range, as in Color Range.
+            // Forwarded as resolved (a `null` or missing colour is the foreground), as RGB 0..1.
+            if points.is_empty() {
+                q["color"] = json!(color);
+            }
+            // Localized Color Clusters has no spatial part here (#26049): several samples keep their colour match without
+            // Color Range's distance fade, so `localized` and `range` stay behind.
+            for key in ["subtractPoints", "order"] {
+                if let Some(v) = p.get(key) {
+                    q[key] = v.clone();
+                }
+            }
+            let samples = crate::selection_cmds::ColorRangeSamples::new(s, &q).map_err(|e| bad(CMD, e.to_string()))?;
+            return Ok(Self::Samples(samples));
+        }
+        // With or without a clicked point (#26047), Localized Color Clusters matches `color` (default: foreground) by its
+        // own colour rule, the same everywhere in the image (#26049).
+        if p.get("localized").and_then(Value::as_bool).unwrap_or(false) {
+            return Ok(Self::Localized { color, fuzziness });
+        }
+        Ok(Self::Single { color, fuzziness })
+    }
+
+    /// Coverage of a rectangle of straight RGBA pixels, `width` wide. `scale` is the document
+    /// pixels one input pixel stands for (1 for the document itself, more for a thumbnail);
+    /// `origin` is the rectangle's top left in document pixels.
+    pub fn coverage(&self, px: &[[f32; 4]], width: usize, scale: f32, origin: [f32; 2]) -> Vec<f32> {
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        match self {
+            Self::Single { color, fuzziness } => photocraft_algo::selection::color_range(px, *color, *fuzziness),
+            Self::Localized { color, fuzziness } => tone::replace_color_localized_mask(px, *color, *fuzziness),
+            Self::Samples(samples) => samples.coverage(px, width, scale, origin),
+        }
+    }
 }
 
 /// The `points` of a command (`[[x, y], …]` in document pixels), or a message saying what is wrong.
@@ -1525,24 +1728,42 @@ fn stats_pixels(doc: &Document, layer: Option<u64>, use_selection: bool) -> Resu
     Ok((px, mask))
 }
 
+/// The only document format Color Intensity and Neutralize were measured on (#25759, #25762).
+fn is_eight_bit_rgb(doc: &Document) -> bool {
+    doc.mode == photocraft_color::ColorMode::Rgb && doc.depth == photocraft_color::SampleType::U8
+}
+
 fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.adjustments.matchColor";
-    let o = MatchColor {
+    // The reference application was measured on the composite pixels of an 8-bit RGB document only
+    // (#25762, #25759). Other formats, and a colour-component target (explicit or from the Channels
+    // panel), keep the Lab path.
+    let eight_bit_rgb = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && matches!(crate::color_channels::target(s, p), Ok(None))
+        && s.active().is_some_and(|d| is_eight_bit_rgb(&d.doc));
+    let mut o = MatchColor {
         luminance: num(p, "luminance", 100.0).clamp(1.0, 200.0),
         intensity: num(p, "intensity", 100.0).clamp(1.0, 200.0),
         fade: num(p, "fade", 0.0).clamp(0.0, 100.0),
         neutralize: p.get("neutralize").and_then(Value::as_bool).unwrap_or(false),
+        eight_bit_rgb,
     };
+    let mut source_sel = false;
+    let mut source_eight_bit_rgb = true;
     let source = match p.get("source").and_then(Value::as_i64) {
         Some(i) if i >= 0 => {
             let d = s.documents().get(i as usize).ok_or_else(|| bad(CMD, format!("no document {i}")))?;
             let layer = p.get("sourceLayer").and_then(Value::as_u64);
             let (px, mask) = stats_pixels(&d.doc, layer, p.get("useSelectionInSource").and_then(Value::as_bool).unwrap_or(false))?;
-            let stats = tone::match_stats(&px, mask.as_deref()).ok_or_else(|| bad(CMD, "the source has no opaque pixels"))?;
+            source_sel = mask.is_some();
+            source_eight_bit_rgb = is_eight_bit_rgb(&d.doc);
+            let stats = tone::lab_stats(&px, mask.as_deref()).ok_or_else(|| bad(CMD, "the source has no opaque pixels"))?;
             Some((stats, d.doc.depth == photocraft_color::SampleType::U8))
         }
         _ => None,
     };
+    // Nor was a source of another depth or colour mode measured with Color Intensity or Neutralize.
+    o.eight_bit_rgb &= source_eight_bit_rgb;
     // The opponent-space transfer is measured on 8-bit documents only (#25763); 16- and 32-bit
     // sources or targets keep the Lab transfer.
     let target_8bit = s.active().is_some_and(|d| d.doc.depth == photocraft_color::SampleType::U8);
@@ -1554,24 +1775,19 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     // Ignore Selection when Applying Adjustment (#25767): the whole layer changes, as with no
     // selection; the statistics above still follow Use Selection in Target.
     let in_selection = !p.get("ignoreSelection").and_then(Value::as_bool).unwrap_or(false);
+    // Color Intensity was also measured without a selection only; everything else keeps the plain
+    // Lab multiply. The target selection counts only where it is used: it limits which pixels
+    // change (unless ignored) or it supplies the target statistics.
+    let target_selected = sel.is_some() && (in_selection || target_sel);
+    let transfer = if o.eight_bit_rgb && !target_selected && !source_sel { tone::match_color } else { tone::match_color_unmeasured };
     rgba_edit_in(s, "Match Color", p, in_selection, move |px, r| {
         let mask: Option<Vec<f32>> = sel.as_ref().filter(|_| target_sel).map(|sel| photocraft_algo::selection::mask_from_surface(Some(sel), r));
+        let Some(target) = tone::lab_stats(px, mask.as_deref()) else {
+            return;
+        };
         match &source {
-            Some((source, source_8bit)) if *source_8bit && target_8bit => {
-                if let Some(target) = tone::match_stats(px, mask.as_deref()) {
-                    tone::match_color_to_source(px, &target, source, &o);
-                }
-            }
-            Some((source, _)) => {
-                if let Some(target) = tone::lab_stats(px, mask.as_deref()) {
-                    tone::match_color(px, &target, Some(&source.lab), &o);
-                }
-            }
-            None => {
-                if let Some(target) = tone::lab_stats(px, mask.as_deref()) {
-                    tone::match_color(px, &target, None, &o);
-                }
-            }
+            Some((source, true)) if target_8bit && o.source_transfer_measured() => tone::match_color_to_source(px, &target, source, &o),
+            _ => transfer(px, &target, source.as_ref().map(|(stats, _)| stats), &o),
         }
     })
 }
@@ -1797,7 +2013,7 @@ fn auto_bw_sample(rgba: &[[f32; 4]]) -> Vec<[f32; 3]> {
 }
 
 /// Hides `id` and everything composited above it. Returns whether `id` is in `layers`.
-fn hide_from(layers: &mut [Layer], id: photocraft_doc::LayerId) -> bool {
+pub(crate) fn hide_from(layers: &mut [Layer], id: photocraft_doc::LayerId) -> bool {
     let mut found = false;
     for l in layers.iter_mut() {
         if found || l.id == id {
@@ -1862,6 +2078,10 @@ fn black_white_auto(s: &mut Session, p: &Value) -> Result<Value> {
 mod hdr_toning_enabled_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "desaturate_rounding_tests.rs"]
+mod desaturate_rounding_tests;
 
 #[cfg(test)]
 mod selective_color_rounding_tests;

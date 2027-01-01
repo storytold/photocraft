@@ -85,6 +85,34 @@ fn smart_contents_remapping_preserves_groups() {
 }
 
 #[test]
+fn artboard_ancestry_marks_survive_native_load_and_id_remapping() {
+    let mut doc = sample();
+    let root = doc.layers[0].id;
+    let child = doc.layers[0].children().unwrap()[0].id;
+    let other = doc.layers[1].id;
+    doc.from_artboard = vec![other, root, child, root, LayerId(u64::MAX)];
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let normalized = load_from_bytes(&bytes).unwrap();
+    assert_eq!(normalized.from_artboard, [root, other]);
+    assert_eq!(save_to_bytes(&normalized, &SaveOptions::default()).unwrap(), bytes);
+    let with_stale_marks = rewrite_manifest(&bytes, |m| {
+        m["document"]["from_artboard"] = serde_json::json!([root.0, child.0, root.0, u64::MAX]);
+    });
+    for preserve_ids in [true, false] {
+        let back = load_from_bytes_with(&with_stale_marks, &LoadOptions { preserve_ids, ..Default::default() }).unwrap();
+        let marked = &back.layers[0];
+        assert_eq!(marked.id == root, preserve_ids);
+        assert_eq!(back.from_artboard, [marked.id]);
+        assert!(back.in_artboard(marked.children().unwrap()[0].id));
+        assert!(!back.in_artboard(back.layers[1].id));
+    }
+    let legacy = rewrite_manifest(&bytes, |m| {
+        m["document"].as_object_mut().unwrap().remove("from_artboard");
+    });
+    assert!(load_from_bytes(&legacy).unwrap().from_artboard.is_empty());
+}
+
+#[test]
 fn legacy_smart_contents_are_independent_except_for_nonempty_linked_paths() {
     let mut doc = sample();
     doc.layers.extend([linked("/tmp/shared.psd"), linked("/tmp/shared.psd"), linked("/tmp/other.psd"), linked(""), linked("")]);

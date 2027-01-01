@@ -117,7 +117,7 @@ fn both_menus_still_open_style_options_and_duplicate_a_style() {
     for row in [false, true] {
         let mut h = harness("characterStyles");
         pick(&mut h, row, "Style Options…");
-        assert!(h.state().ui.type_panels.options.is_some(), "row menu: {row}");
+        assert!(crate::panels::type_panels_ui::options_dialog::current(h.state()).is_some(), "row menu: {row}");
         let mut h = harness("characterStyles");
         pick(&mut h, row, "Duplicate Style");
         assert_eq!(styles(&h).len(), 2, "row menu: {row}");
