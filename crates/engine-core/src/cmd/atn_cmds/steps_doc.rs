@@ -104,10 +104,10 @@ fn with_embed_profile(d: &Descriptor, mut p: Value) -> Value {
 }
 
 /// `file.saveAs`'s or `file.save`'s `embedProfile` back as the `save` event's `embedProfiles`, when the step has it.
-/// A value that is not a boolean is one the command refuses: `None`, so the step is not exported.
+/// A value that is not a boolean (an explicit `null` too) is one the command refuses: `None`, so the step is not exported.
 fn embed_profile_to(p: &Value, d: Descriptor) -> Option<Descriptor> {
     match p.get("embedProfile") {
-        None | Some(Value::Null) => Some(d),
+        None => Some(d),
         Some(Value::Bool(embed)) => Some(d.with("embedProfiles", D::Boolean(*embed))),
         Some(_) => None,
     }

@@ -699,6 +699,8 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                         Some((true, path, d)) => {
                             // Another app changed the file since it was opened or saved: ask first (#6596).
                             let doc = d.doc.id;
+                            // No file name is asked here either, so no ICC Profile box: the file keeps its profile (#26063).
+                            let choices = crate::FormatChoices { embed_profile: None, ..choices };
                             crate::disk_change_prompt::intercept(app, doc, &path, false, choices.clone()).unwrap_or_else(|| app.save_in_place(path, choices))
                         }
                         Some((false, path, d)) if photocraft_engine::file_cmds::saves_in_place(&path) => {

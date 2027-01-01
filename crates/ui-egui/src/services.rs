@@ -110,15 +110,16 @@ impl FormatChoices {
 
 /// `"embedProfile"` of a `file.saveAs` call: Save As › ICC Profile (#26063). A `file.save` takes
 /// it too: File › Save that asked for a file name shows the same box, and its recorded step keeps
-/// the answer. A Save that writes a flat file straight back asks nothing and drops the key
-/// (`menus::invoke`); Save a Copy and the automation saves keep embedding the profile, so other
-/// commands ignore the key.
+/// the answer. A Save that writes a file straight back (flat or layered) asks nothing and drops the
+/// key (`menus::invoke`); Save a Copy and the automation saves keep embedding the profile, so other
+/// commands ignore the key. Only a missing key means the default (embedded): an explicit `null`,
+/// like any other value that is not a bool, is an error.
 fn embed_profile_param(params: &Value, cmd: &str) -> Result<Option<bool>, String> {
     if cmd != "file.saveAs" && cmd != "file.save" {
         return Ok(None);
     }
     match params.get("embedProfile") {
-        None | Some(Value::Null) => Ok(None),
+        None => Ok(None),
         Some(Value::Bool(embed)) => Ok(Some(*embed)),
         Some(other) => Err(format!("{cmd}: `embedProfile` must be true or false, got {other}")),
     }

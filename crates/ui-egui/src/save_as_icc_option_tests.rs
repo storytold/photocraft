@@ -170,7 +170,7 @@ fn file_save_as_takes_embed_profile_and_the_recorded_step_keeps_it() {
 fn a_bad_embed_profile_is_an_error() {
     let (mut app, _, written) = app();
     let ctx = app.ctx().clone();
-    for bad in [json!("no"), json!(0), json!([false])] {
+    for bad in [json!("no"), json!(0), json!([false]), json!(null)] {
         let r = menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "/pics/bad.png", "embedProfile": bad}));
         assert!(r.is_err(), "{bad}");
         assert!(app.replay_save("file.saveAs", &json!({"path": "/pics/bad.png", "embedProfile": bad})).is_err(), "{bad}");
@@ -208,7 +208,13 @@ fn the_save_events_embed_profiles_imports_and_exports_as_embed_profile() {
     let imported = photocraft_engine::atn_cmds::import(&bytes).unwrap();
     assert_eq!(imported.actions[0].steps, steps);
     // A hand-edited step whose value the command would refuse is not exported as a save that embeds.
-    for bad in [("file.saveAs", json!({"path": "/out/bad.png", "embedProfile": "false"})), ("file.save", json!({"embedProfile": "false"}))] {
+    for bad in [
+        ("file.saveAs", json!({"path": "/out/bad.png", "embedProfile": "false"})),
+        ("file.save", json!({"embedProfile": "false"})),
+        ("file.saveAs", json!({"path": "/out/null.png", "embedProfile": null})),
+        ("file.saveAs", json!({"folder": "/out", "extension": "png", "embedProfile": null})),
+        ("file.save", json!({"embedProfile": null})),
+    ] {
         let exported = photocraft_engine::atn_cmds::export("Saves", &[&Action::new("A", vec![ActionStep::new(bad.0, bad.1)])], &[], false);
         assert!(exported.map_or(true, |(_, skipped)| !skipped.is_empty()), "{}: the step is reported, not exported", bad.0);
     }
@@ -352,6 +358,22 @@ fn a_save_straight_back_to_a_flat_file_keeps_its_profile() {
     menus::invoke(&mut app, &ctx, "file.save", json!({"embedProfile": false})).unwrap();
     assert!(question(&app).is_none(), "nothing is asked");
     assert!(has_profile(&written, path), "the file keeps its profile");
+}
+
+/// A layered file written straight back asks for no file name either, so `embedProfile` does not take its profile out.
+#[test]
+fn a_save_straight_back_to_a_layered_file_keeps_its_profile() {
+    let (mut app, _, written) = app();
+    let path = "/pics/own.psd";
+    let bytes = photocraft_io::export(&app.session.active().unwrap().doc, path, &Default::default()).unwrap().bytes;
+    let doc = photocraft_io::import(path, &bytes).unwrap().document;
+    app.session.add_document(doc, Some(path.to_owned()));
+    let ctx = app.ctx().clone();
+    menus::invoke(&mut app, &ctx, "file.save", json!({"embedProfile": false})).unwrap();
+    assert!(question(&app).is_none(), "nothing is asked");
+    assert!(has_profile(&written, path), "the file keeps its profile");
+    assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some("file.save"));
+    assert_eq!(app.session.journal.last().unwrap().1.get("embedProfile"), None, "the step records no answer");
 }
 
 /// A PDF/X that keeps the document's colour tags it with the document's profile, which the unticked box leaves out:
