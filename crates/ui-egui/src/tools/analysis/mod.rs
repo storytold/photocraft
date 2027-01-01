@@ -51,6 +51,8 @@ mod sampler_shift_tests;
 
 #[cfg(test)]
 mod log_row_menu_tests;
+#[cfg(test)]
+mod log_row_number_tests;
 
 #[cfg(test)]
 mod data_points_submenu_tests;
@@ -454,6 +456,7 @@ pub(crate) fn ask_delete_measurements(app: &mut PhotocraftApp, rows: Vec<u64>) {
     if log_delete_skipped(app) {
         if let Err(e) = delete_measurements(app, rows) {
             app.ui.status = e;
+            app.ui.status_error = true;
         }
         return;
     }
@@ -478,6 +481,7 @@ pub(crate) fn delete_measurements_answer(app: &mut PhotocraftApp, _ctx: &egui::C
     }
     if let Err(e) = delete_measurements(app, rows) {
         app.ui.status = e;
+        app.ui.status_error = true;
     }
     if answer.skip {
         app.session.edit_prefs(|prefs| {

@@ -14,7 +14,7 @@ use craft::ui::table::Table;
 use photocraft_engine::analysis_cmds::{self, LogRow};
 use serde_json::{Value, json};
 
-use super::{DEFAULT_SCALE, SET_SCALE, export_log};
+use super::{DEFAULT_SCALE, MEASUREMENT_LOG, SET_SCALE, export_log};
 use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
 use craft::ui::menu::PanelRow;
@@ -45,17 +45,23 @@ const OWN: [&str; 4] = [SELECT_ALL, DESELECT_ALL, EXPORT_SELECTED, DELETE_SELECT
 pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let command = |id: &str| PanelRow::Command(CommandRef::new(id));
     let own = |id: &str, label: &str| PanelRow::Labelled(Label::from(label.to_owned()), CommandRef::new(id));
-    // The submenus are greyed as a whole without a document, as the Image › Analysis ones are.
-    let usable = crate::menus::is_enabled(app, SET_SCALE);
+    // Each submenu is greyed by the rule of the Image › Analysis submenu of the same name (#30797): a document open, and
+    // for the scale the engine accepting a new scale.
+    let scale_usable = crate::menus::is_enabled(app, SET_SCALE);
+    let data_points_usable = crate::menus::is_enabled(app, SELECT_DATA_POINTS);
     // The engine labels these two "Set Measurement Scale…" and "Select Data Points…"; in the submenus they read Custom…,
     // as in the Image › Analysis submenus.
     let custom = |id: &str| PanelRow::Labelled(Label::from(tl!("Custom…").to_owned()), CommandRef::new(id));
     // Keyed, so Edit › Menus lists each submenu and can hide it, as it does the Character panel's.
-    let submenu =
-        |key: &str, label: &str, rows: Vec<PanelRow>| PanelRow::keyed(key.to_owned(), PanelRow::SubmenuEnabled(label.to_owned().into(), usable, rows));
+    let submenu = |key: &str, label: &str, usable: bool, rows: Vec<PanelRow>| {
+        PanelRow::keyed(key.to_owned(), PanelRow::SubmenuEnabled(label.to_owned().into(), usable, rows))
+    };
+    // Labelled like the Custom… rows, so the row reads Default whatever the runtime catalogue resolves the id to; the
+    // mark and the enabled state still come from the id.
+    let default = PanelRow::Labelled(Label::from(tl!("Default").to_owned()), CommandRef::new(DEFAULT_SCALE));
     vec![
-        submenu(SCALE_SUBMENU, tl!("Set Measurement Scale"), vec![command(DEFAULT_SCALE), custom(SET_SCALE)]),
-        submenu(DATA_POINTS_SUBMENU, tl!("Select Data Points"), vec![custom(SELECT_DATA_POINTS)]),
+        submenu(SCALE_SUBMENU, tl!("Set Measurement Scale"), scale_usable, vec![default, custom(SET_SCALE)]),
+        submenu(DATA_POINTS_SUBMENU, tl!("Select Data Points"), data_points_usable, vec![custom(SELECT_DATA_POINTS)]),
         command(RECORD),
         PanelRow::Separator,
         own(SELECT_ALL, tl!("Select All")),
@@ -66,7 +72,8 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     ]
 }
 
-/// What the menu's states read: whether each Analysis command is enabled, the scale mark and whether the log has rows.
+/// What the menu's states read: whether each Analysis command is enabled, the scale mark, whether the log has rows and
+/// whether the panel is in the workspace.
 fn menu_bits(app: &PhotocraftApp) -> u32 {
     let view = view(app.ctx());
     let shown = shown_columns(app);
@@ -84,13 +91,16 @@ fn menu_bits(app: &PhotocraftApp) -> u32 {
         sort_target(&view).is_some_and(|key| shown.contains(&key)),
         delete_targets(&view).iter().any(|key| shown.contains(key)),
         !analysis_cmds::removed_columns(app.session.prefs()).is_empty(),
+        crate::panel_docking::is_front(app, MEASUREMENT_LOG),
     ]
     .iter()
     .enumerate()
     .fold(0, |bits, (at, on)| bits | (u32::from(*on) << at))
 }
 
-/// The state of each command of the menu. The log's own actions are enabled while the log has rows, whatever is selected.
+/// The state of each command of the menu. The log's own actions are enabled while the log has rows, whatever is selected
+/// (as measured in the reference); the four that act on the selection also need the panel to be showing (the active tab of
+/// an expanded group, or open in a flyout).
 /// The header menu's rows are named here, in the interface language: Sort Ascending and Sort Descending while a column
 /// is picked (the one right-clicked, else the selected one), Delete… while a column is selected, Restore Deleted
 /// Columns while a column is deleted.
@@ -110,7 +120,8 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
         };
         let mut states =
             vec![analysis(DEFAULT_SCALE, 0, Some(4)), analysis(SET_SCALE, 1, Some(5)), analysis(SELECT_DATA_POINTS, 2, Some(6)), analysis(RECORD, 3, None)];
-        states.extend(OWN.map(|id| (CommandRef::new(id), CommandState::new().enabled(bit(7)))));
+        // They act on a selection that outlives a hidden panel, so they wait for the panel to show.
+        states.extend(OWN.map(|id| (CommandRef::new(id), CommandState::new().enabled(bit(7) && bit(11)))));
         let header = |id: &str, title: &str, at: u32| (CommandRef::new(id), CommandState::new().enabled(bit(at)).title(title));
         states.extend([
             header(SORT_ASCENDING, tl!("Sort Ascending"), 8),
@@ -128,12 +139,26 @@ fn selected_rows(app: &PhotocraftApp) -> Vec<u64> {
     shown_order(app).into_iter().filter(|id| selected.contains(id)).collect()
 }
 
+/// Whether the panel shows, as a person sees it: the selection outlives a closed or hidden panel, so a shortcut bound to
+/// an action on it must not reach rows the user cannot see.
+fn panel_showing(app: &PhotocraftApp) -> bool {
+    crate::panel_docking::is_front(app, MEASUREMENT_LOG)
+}
+
+/// The rows Export Selected… and Delete Selected act on: the selected rows that are still in the log, while the panel
+/// shows.
+fn actionable_rows(app: &PhotocraftApp) -> Vec<u64> {
+    if panel_showing(app) { selected_rows(app) } else { Vec::new() }
+}
+
 /// Runs a fired command of the menu's own; `false` for any other, the Image › Analysis entries included, which run
-/// through the normal dispatch as from the menu bar. Export Selected… and Delete Selected change nothing while no row
-/// is selected.
+/// through the normal dispatch as from the menu bar. Export Selected… and Delete Selected change nothing while no row is
+/// selected, and are greyed and do nothing while the panel is closed. Delete Selected asks first, as the trash button
+/// does, since a delete cannot be undone ("Don't show again" on either makes both delete at once).
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     let id = command.id.as_str();
     let result = match id {
+        SELECT_ALL | DESELECT_ALL if !panel_showing(app) => Ok(()),
         SELECT_ALL => {
             let ids = shown_order(app);
             app.ui.analysis.log_selected = Selection::new(ids.clone(), ids.last().copied(), ids.first().copied());
@@ -143,16 +168,15 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
             app.ui.analysis.log_selected = Selection::default();
             Ok(())
         }
-        EXPORT_SELECTED => match selected_rows(app) {
+        EXPORT_SELECTED => match actionable_rows(app) {
             rows if rows.is_empty() => Ok(()),
             rows => export_log(app, Some(rows)).map(|_| ()),
         },
-        DELETE_SELECTED => match selected_rows(app) {
-            rows if rows.is_empty() => Ok(()),
-            rows => app.run("measurementLog.delete", json!({"rows": rows})).map(|_| {
-                app.ui.analysis.log_selected = Selection::default();
-            }),
-        },
+        DELETE_SELECTED => {
+            // Asks nothing and changes nothing while there is no row to delete.
+            super::ask_delete_measurements(app, actionable_rows(app));
+            Ok(())
+        }
         SORT_ASCENDING | SORT_DESCENDING => {
             let ctx = app.ctx().clone();
             let shown = shown_columns(app);
@@ -366,9 +390,13 @@ pub(crate) fn delete_columns_answer(app: &mut PhotocraftApp, _ctx: &egui::Contex
     true
 }
 
-/// One log row as the table shows it: the row id and the text of each column.
+/// The first column, which holds the row numbers (#30792). Its header has no text and no tooltip, as measured.
+const NUMBER: &str = "rowNumber";
+
+/// One log row as the table shows it: the row id, the row number and the text of each data point column.
 struct Row {
     id: u64,
+    number: String,
     cells: Vec<(ColumnKey, String)>,
 }
 
@@ -449,7 +477,11 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         shown_columns(app).into_iter().filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1))).collect();
     let rows: Vec<Row> = sorted(log, sort.as_ref())
         .into_iter()
-        .map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(key, r.values.get(*key)))).collect() })
+        .map(|r| Row {
+            id: r.id,
+            number: format!("{:04}", r.number),
+            cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(key, r.values.get(*key)))).collect(),
+        })
         .collect();
     let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
 
@@ -492,18 +524,18 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     });
 
-    let specs: Vec<ColumnSpec> = columns
-        .iter()
-        .map(|(key, name)| {
-            let spec = ColumnSpec::new(ColumnKey::new(key), tl!(name), ColumnWidth::Content).resizable();
-            match column_tip(key) {
-                Some(tip) => spec.tip(tip),
-                None => spec,
-            }
-        })
-        .collect();
-    // A header click selects the column (craft reports it as a sort, which the log never does on a click).
-    let specs: Vec<ColumnSpec> = specs.into_iter().map(ColumnSpec::sortable).collect();
+    let data_points = columns.iter().map(|(key, name)| {
+        let spec = ColumnSpec::new(ColumnKey::new(key), tl!(name), ColumnWidth::Content).resizable();
+        match column_tip(key) {
+            Some(tip) => spec.tip(tip),
+            None => spec,
+        }
+    });
+    // A header click selects the column (craft reports it as a sort, which the log never does on a click). The row
+    // number column has no header text and is not one the log sorts or deletes.
+    let mut number = ColumnSpec::new(ColumnKey::new(NUMBER), "", ColumnWidth::Content);
+    number.tabular = true;
+    let specs: Vec<ColumnSpec> = std::iter::once(number).chain(data_points.map(ColumnSpec::sortable)).collect();
     // PLAN: assumed `AnalysisUi::log_selected` is a `Selection<u64>`.
     let out = Table::<u64>::new("Measurement Log", specs)
         .striped(true)
@@ -514,6 +546,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .show_items(ui, &Rows(&rows), &mut |key, icx| {
             let mut row = ListRow::new(String::new()).cells(icx.cells()).striped(icx.row.striped);
             if let Some(r) = rows.iter().find(|r| r.id == *key) {
+                row = row.cell(ColumnKey::new(NUMBER), r.number.clone());
                 for (column, text) in &r.cells {
                     row = row.cell(column.clone(), text.clone());
                     // By column too: another cell can read the same, e.g. a document named "✓".

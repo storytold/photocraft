@@ -36,6 +36,7 @@ use crate::PhotocraftApp;
 const DE_INTERLACE: &str = "filter.video.deInterlace";
 const POLAR_COORDINATES: &str = "filter.distort.polarCoordinates";
 const INDEXED_COLOR: &str = "image.mode.indexedColor";
+pub(crate) const COLOR_TABLE: &str = "image.mode.colorTable";
 pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
 pub(crate) const SHAPE_BLUR: &str = "filter.blur.shapeBlur";
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
@@ -71,6 +72,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
     match command {
         POLAR_COORDINATES => polar_coordinates(params),
         INDEXED_COLOR => indexed_color(app, params),
+        COLOR_TABLE => color_table(params),
         LENS_BLUR => lens_blur(app, params),
         MATCH_COLOR => match_color(app, params),
         photocraft_engine::lens_cmds::LENS => lens_correction(params),
@@ -84,6 +86,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         DE_INTERLACE => de_interlace(params),
         TRACE_CONTOUR => trace_contour(params),
         "filter.stylize.tiles" => tiles(params),
+        "filter.distort.twirl" => twirl(params),
         super::COLOR_HALFTONE => color_halftone(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
@@ -147,6 +150,7 @@ fn lens_correction(params: &mut [Param]) {
             "edge" => tl!("Edge"),
             "distortion" => tl!("Remove Distortion"),
             "redCyan" => tl!("Fix Red/Cyan Fringe"),
+            "greenMagenta" => tl!("Fix Green/Magenta Fringe"),
             "blueYellow" => tl!("Fix Blue/Yellow Fringe"),
             "vignetteAmount" => tl!("Vignette Amount"),
             "vignetteMidpoint" => tl!("Vignette Midpoint"),
@@ -344,6 +348,29 @@ fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     params.insert(at + 1, matte_color);
 }
 
+/// Color Table's menu: Custom, then the built-in tables. It leaves out `web`, which the command takes as well (#14363).
+fn color_table(params: &mut [Param]) {
+    let table = menu([
+        ("custom", Label::from(tl!("Custom"))),
+        ("blackBody", Label::from(tl!("Black Body"))),
+        ("grayscale", Label::from(tl!("Grayscale"))),
+        ("spectrum", Label::from(tl!("Spectrum"))),
+        ("systemMac", Label::from(tl!("System (Mac OS)"))),
+        ("systemWindows", Label::from(tl!("System (Windows)"))),
+    ]);
+    relist(params, "table", table, &[1]);
+}
+
+/// Adds Web to Color Table's menu for a step `recorded` with it.
+pub(crate) fn offer_web_table(command: &str, params: &mut [Param], recorded: Option<&Value>) {
+    if command == COLOR_TABLE
+        && recorded.and_then(|step| step.get("table")).and_then(Value::as_str) == Some("web")
+        && let Some(ParamKind::Choice { options, .. }) = row(params, "table").map(|table| &mut table.kind)
+    {
+        options.push(("web".to_owned(), Label::from(tl!("Web"))));
+    }
+}
+
 /// The tool colours as the active document encodes them; `None` where the document cannot hold the colour.
 pub(crate) struct MatteColors {
     foreground: Option<[f32; 3]>,
@@ -453,6 +480,16 @@ fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
             *default = Some("none".into());
         }
         *depth_map = depth_map.clone().not_remembered();
+    }
+    if let Some(depth_map) = row(params, "depthMap")
+        && let ParamKind::Choice { options, .. } = &depth_map.kind
+    {
+        let sources: Vec<_> = options.iter().filter(|(id, _)| id != "none").map(|(id, _)| id.clone()).collect();
+        for key in ["focalDistance", "invert"] {
+            if let Some(field) = row(params, key) {
+                *field = field.clone().enabled_when_in("depthMap", sources.iter().cloned());
+            }
+        }
     }
 }
 
@@ -1101,9 +1138,24 @@ fn hdr_toning(params: &mut Vec<Param>) {
 
 // --- Radial Blur -----------------------------------------------------------------------------------------------
 
-/// Radial Blur's centre is one point row, shown for both methods (Spin and Zoom). `centerX` and `centerY` stay the
-/// command's keys; the family splits the point back into them.
+/// Radial Blur's Method and Quality are two titled groups of radio buttons, "Blur Method" over "Quality", so all five
+/// choices show and each is one click away (#30134). The `method` and `quality` values stay, and each group opens on
+/// the default of the choice row it replaces, so actions, smart filters and `ui.dialog.set` read as before.
+///
+/// The centre is one point row, shown for both methods (Spin and Zoom). `centerX` and `centerY` stay the command's
+/// keys; the family splits the point back into them.
 fn radial_blur(params: &mut Vec<Param>) {
+    let option = |id: &str, label: &'static str| (id.to_owned(), Label::from(label));
+    let methods = vec![option("spin", tl!("Spin")), option("zoom", tl!("Zoom"))];
+    let qualities = vec![option("draft", tl!("Draft")), option("good", tl!("Good")), option("best", tl!("Best"))];
+    for (key, title, options) in [("method", tl!("Blur Method"), methods), ("quality", tl!("Quality"), qualities)] {
+        let Some(p) = row(params, key) else { continue };
+        let default = match &p.kind {
+            ParamKind::Choice { default, .. } => default.clone(),
+            _ => None,
+        };
+        *p = Param::new(key, Label::from(title), ParamKind::radio(options, default));
+    }
     let at = params.iter().position(|p| p.key == "centerX").unwrap_or(params.len());
     params.retain(|p| !matches!(p.key.as_str(), "centerX" | "centerY"));
     // Point rows store percentages. The command uses fractions, with the same midpoint.
@@ -1123,10 +1175,44 @@ fn mezzotint(params: &mut [Param]) {
     let Some(p) = row(params, "type") else { return };
     let ParamKind::Choice { options, .. } = &p.kind else { return };
     let starts: Vec<usize> = options.iter().enumerate().filter(|(_, (id, _))| MEZZOTINT_GROUP_STARTS.contains(&id.as_str())).map(|(i, _)| i).collect();
+    // Type has initial focus. Enter on the closed list still applies the dialog (#30874).
+    *p = p.clone().choice_submits_on_enter(true);
     for index in starts {
         *p = p.clone().separated_at(index);
     }
 }
+
+#[path = "distort_grid.rs"]
+mod distort_grid;
+
+/// Twirl's cross of grid lines (#32297), drawn and described using the dialog's current Angle.
+fn twirl(params: &mut Vec<Param>) {
+    params.push(distort_grid::row("__twirlGrid", Label::from(tl!("Twirl preview")), 2, |env, fields| {
+        let angle = fields.number("angle").unwrap_or(50.0) as f32;
+        let angle = if angle.is_finite() { angle } else { 0.0 };
+        let template = if angle > 0.0 {
+            tl!("Cross twisted {angle}° clockwise")
+        } else if angle < 0.0 {
+            tl!("Cross twisted {angle}° counterclockwise")
+        } else {
+            tl!("Straight cross at {angle}°")
+        };
+        let magnitude = f64::from(angle.abs());
+        let units = env.units();
+        // A stored fractional angle can be too small to express at this precision.
+        let degrees = if magnitude > 0.0 && magnitude < 0.005 {
+            crate::i18n::fmt(tl!("less than {angle}"), &[("angle", &units.number_ungrouped(0.01, 2..=2))])
+        } else {
+            units.number_ungrouped(magnitude, 0..=2)
+        };
+        let description = crate::i18n::fmt(template, &[("angle", &degrees)]);
+        (description, move |u, v| photocraft_algo::twirl_point(u, v, angle))
+    }));
+}
+
+#[cfg(test)]
+#[path = "../../radial_blur_radio_groups_tests.rs"]
+mod radial_blur_radio_groups_tests;
 
 #[cfg(test)]
 #[path = "replace_color_swatch_tests.rs"]
