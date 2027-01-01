@@ -91,16 +91,26 @@ pub fn select(app: &mut PhotocraftApp, vertical: bool, index: usize) {
 }
 
 /// Alt+Shift+click: add guide `index` of the active document to the selection. A guide already selected stays
-/// selected; guides selected in another document are dropped, as a click there would drop them.
+/// selected; guides selected in another document, or gone, are dropped, as a click there would drop them. A guide
+/// that is only hidden for now (on an inactive artboard) stays, so it comes back selected as with one guide.
 pub fn add(app: &mut PhotocraftApp, vertical: bool, index: usize) {
     let Some(guide) = guide_at(app, vertical, index) else { return };
-    let mut kept: Vec<SelectedGuide> = app.ui.selected_guide.iter().chain(&app.ui.more_guides).copied().filter(|sel| resolve(app, sel).is_some()).collect();
+    let mut kept: Vec<SelectedGuide> = app.ui.selected_guide.iter().chain(&app.ui.more_guides).copied().filter(|sel| exists(app, sel)).collect();
     if !kept.iter().any(|sel| sel.vertical == vertical && sel.position == guide.position) {
         kept.push(guide);
     }
     let mut kept = kept.into_iter();
     app.ui.selected_guide = kept.next();
     app.ui.more_guides = kept.collect();
+}
+
+/// Whether a selected guide is still in the active document, drawn or not.
+fn exists(app: &PhotocraftApp, sel: &SelectedGuide) -> bool {
+    app.session.active_index() == Some(sel.doc)
+        && app.session.active().is_some_and(|st| {
+            let list = if sel.vertical { &st.doc.guides.vertical } else { &st.doc.guides.horizontal };
+            list.contains(&sel.position)
+        })
 }
 
 /// Whether guide `index` of the active document is one of several selected guides.
