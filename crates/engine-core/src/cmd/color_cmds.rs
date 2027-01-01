@@ -56,6 +56,8 @@ pub struct ProofSetup {
     pub name: String,
     #[plain_data(assume = "craft-cms profile: parsed tables and bytes, no interior mutability")]
     pub profile: Arc<Profile>,
+    /// Show the document's colour numbers on the device without conversion (#27938).
+    pub preserve_numbers: bool,
     #[plain_data(assume = "craft-cms rendering intent: a fieldless enum")]
     pub intent: Intent,
     pub bpc: bool,
@@ -74,6 +76,7 @@ impl Default for ProofSetup {
         ProofSetup {
             name: "working-cmyk".into(),
             profile: Arc::clone(COATED_CMYK.get_or_init(|| Arc::new(Builtin::CoatedCmyk.profile().clone()))),
+            preserve_numbers: false,
             intent: Intent::RelativeColorimetric,
             bpc: true,
             simulate_paper: false,
@@ -93,7 +96,7 @@ pub struct ProofView {
     pub gamut_threshold: f32,
 }
 
-type DisplayKey = (u64, u64, Option<(u64, Intent, bool, bool)>);
+type DisplayKey = (u64, u64, Option<(u64, bool, bool, Intent, bool, bool)>);
 
 /// Colour management policy for documents whose embedded profile differs from the working
 /// space (Edit › Color Settings).
@@ -946,17 +949,22 @@ impl ColorState {
 
     /// [`ColorState::display_transform`] to `display`'s monitor profile.
     pub fn display_transform_for(&self, doc: &Document, display: Option<u32>) -> Result<Arc<Transform>> {
-        let src = self.canvas_display_for(doc, display)?.source.clone();
+        let shown = self.canvas_display_for(doc, display)?;
+        let (src, encoded) = (shown.source.clone(), shown.encode_srgb);
         let dst = self.monitor_for(display);
         // Borrowed: the canvas asks per frame, and the default proof state allocates a profile.
         let pv = self.proof_ref(doc.id).filter(|pv| pv.enabled);
-        let proof = pv.map(|pv| (pv.setup.profile.content_hash(), pv.setup.intent, pv.setup.bpc, pv.setup.simulate_paper));
+        // A preserved view decodes an sRGB-encoded canvas first, which `src` alone need not tell apart from a plain one.
+        let proof = pv.map(|pv| {
+            let preserve = preserve_active(doc, &pv.setup);
+            (pv.setup.profile.content_hash(), preserve, preserve && encoded, pv.setup.intent, pv.setup.bpc, pv.setup.simulate_paper)
+        });
         let key = (src.content_hash(), dst.content_hash(), proof);
         if let Some(t) = self.display_cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return Ok(t.clone());
         }
         let t = match pv {
-            Some(pv) => Transform::proof(&src, &pv.setup.profile, &dst, pv.setup.intent, pv.setup.bpc, pv.setup.simulate_paper),
+            Some(pv) => proof_transform(&src, encoded, &pv.setup, preserve_active(doc, &pv.setup), &dst),
             None => Transform::new(&src, &dst, crate::display_color::DISPLAY_INTENT, crate::display_color::DISPLAY_BPC),
         }
         .map_err(cms_err)?;
@@ -2600,17 +2608,102 @@ fn proof_profile(s: &Session, spec: &str, doc: &Document) -> Result<Arc<Profile>
     s.color().resolve(spec, Some(doc), Some(ColorMode::Cmyk))
 }
 
+/// Checkbox label when Preserve Numbers is available for a document of `mode`/`depth` proofed on
+/// a device in `device`, or `None` when the option is unavailable (#27938).
+///
+/// Only the measured 8-bit pairs are enabled; CMYK-on-CMYK stays unavailable until the display
+/// pipeline sees the document's CMYK numbers rather than an sRGB composite.
+pub fn preserve_numbers_label(mode: ColorMode, depth: SampleType, device: ColorSpace) -> Option<&'static str> {
+    if depth != SampleType::U8 {
+        return None;
+    }
+    match (mode, device) {
+        (ColorMode::Rgb, ColorSpace::Rgb) | (ColorMode::Grayscale, ColorSpace::Rgb) => Some("Preserve RGB Numbers"),
+        (ColorMode::Grayscale, ColorSpace::Gray) => Some("Preserve Numbers"),
+        _ => None,
+    }
+}
+
+/// [`preserve_numbers_label`] for a resolved device `profile`: also requires what the display transform needs, so a
+/// gray profile must convert to an RGB view (a gray TRC and an XYZ PCS). `None` when Preserve Numbers is unavailable.
+pub fn preserve_numbers_available(mode: ColorMode, depth: SampleType, profile: &Profile) -> Option<&'static str> {
+    let label = preserve_numbers_label(mode, depth, profile.color_space)?;
+    if profile.color_space == ColorSpace::Gray && profile.gray_as_rgb().is_none() {
+        return None;
+    }
+    Some(label)
+}
+
+/// Whether the stored Preserve Numbers flag applies to `doc` now: the setup is a profile proof, and the document's
+/// mode and depth are still a pair the option allows for the profile. A conversion after the proof was set up turns it
+/// off again without touching the stored flag.
+pub fn preserve_active(doc: &Document, setup: &ProofSetup) -> bool {
+    setup.preserve_numbers
+        && setup.kind == crate::proof_sim::ProofKind::Profile
+        && preserve_numbers_label(doc.mode, doc.depth, setup.profile.color_space).is_some()
+}
+
+/// Display transform for an active profile proof, either converting through the device profile or, when `preserve` is
+/// set (see [`preserve_active`]), interpreting the document's numbers directly in the device profile.
+///
+/// `encoded` says the canvas texture holds the document's linear values sRGB-encoded (`CanvasDisplay::encode_srgb`):
+/// preserved numbers are then the decoded texture values, so the transform decodes its input first. The converting
+/// path already has that in `src`, the sRGB-curve copy of the composite profile.
+pub(crate) fn proof_transform(
+    src: &Profile,
+    encoded: bool,
+    setup: &ProofSetup,
+    preserve: bool,
+    dst: &Profile,
+) -> std::result::Result<Transform, craft_cms::CmsError> {
+    if preserve {
+        // The setup holds what the view applies (`proof_setup` stores Relative Colorimetric with BPC on for Preserve
+        // Numbers), so the stored, reported and shown conditions agree. Simulate Paper is absolute colorimetric.
+        let (intent, bpc) = if setup.simulate_paper { (Intent::AbsoluteColorimetric, false) } else { (setup.intent, setup.bpc) };
+        let t = if setup.profile.color_space == ColorSpace::Gray {
+            let as_rgb = setup.profile.gray_as_rgb().ok_or_else(|| craft_cms::CmsError::Unsupported("gray proof profile has no gray TRC".into()))?;
+            Transform::new(&as_rgb, dst, intent, bpc)?
+        } else {
+            Transform::new(&setup.profile, dst, intent, bpc)?
+        };
+        if !encoded {
+            return Ok(t);
+        }
+        let trc = craft_cms::curve::srgb_trc();
+        let mut stages = vec![craft_cms::pipeline::Stage::Curves(vec![trc.clone(), trc.clone(), trc])];
+        stages.extend(t.pipeline().stages().iter().cloned());
+        Transform::from_pipeline(craft_cms::pipeline::Pipeline::new(t.inputs(), stages)?, t.options())
+    } else {
+        Transform::proof(src, &setup.profile, dst, setup.intent, setup.bpc, setup.simulate_paper)
+    }
+}
+
 fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, doc) = (st.doc.id, st.doc.clone());
     let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
     let profile = proof_profile(s, &name, &doc)?;
+    let preserve_numbers = match p.get("preserveNumbers") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(EngineError::BadParams { cmd: "view.proofSetup".into(), msg: "preserveNumbers must be a boolean".into() }),
+    };
+    if preserve_numbers {
+        if preserve_numbers_label(doc.mode, doc.depth, profile.color_space).is_none() {
+            return Err(EngineError::Other("Preserve Numbers is not available for this document and proof profile".into()));
+        }
+        if preserve_numbers_available(doc.mode, doc.depth, &profile).is_none() {
+            return Err(EngineError::Other("Preserve Numbers requires a gray profile with a gray TRC".into()));
+        }
+    }
     let intent = intent_param(p)?;
+    let bpc = bool_param(p, "bpc", true);
     let setup = ProofSetup {
         name,
         profile,
-        intent,
-        bpc: bool_param(p, "bpc", true),
+        preserve_numbers,
+        intent: if preserve_numbers { Intent::RelativeColorimetric } else { intent },
+        bpc: if preserve_numbers { true } else { bpc },
         simulate_paper: bool_param(p, "simulatePaper", false),
         kind: crate::proof_sim::ProofKind::Profile,
     };
@@ -2618,9 +2711,19 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     pv.setup = setup.clone();
     // Choosing a proof condition shows it, as the fixed presets do.
     pv.enabled = true;
-    Ok(
-        json!({ "profile": setup.profile.description, "intent": setup.intent.id(), "bpc": setup.bpc, "simulatePaper": setup.simulate_paper, "proofColors": pv.enabled }),
-    )
+    let mut reply = json!({
+        "profile": setup.profile.description,
+        "preserveNumbers": setup.preserve_numbers,
+        "simulatePaper": setup.simulate_paper,
+        "proofColors": pv.enabled,
+    });
+    // Preserve Numbers has no intent or Black Point Compensation of its own to report: the setup keeps the relative
+    // colorimetric intent with BPC on that unchecking the option gives.
+    if !setup.preserve_numbers {
+        reply["intent"] = json!(setup.intent.id());
+        reply["bpc"] = json!(setup.bpc);
+    }
+    Ok(reply)
 }
 
 /// [`ColorState::proof`] for a command. Automation can't read a working space stored as a profile file (as in
@@ -2973,7 +3076,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "view.proofSetup",
             "Proof Setup…",
             [],
-            r##"{"profile":"working-cmyk|srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk" (or a path to an .icc file, including one imported with edit.importProfile)="working-cmyk","intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"simulatePaper":bool=false}"##,
+            r##"{"profile":"working-cmyk|srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk" (or a path to an .icc file, including one imported with edit.importProfile)="working-cmyk","preserveNumbers":bool=false,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"simulatePaper":bool=false} (preserveNumbers shows the document's numbers as the profile's own; it is refused where unavailable, and while on, `intent` and `bpc` are ignored and the reply leaves them out)"##,
             has_doc,
             proof_setup,
             false

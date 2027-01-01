@@ -585,7 +585,18 @@ impl ColorState {
             // Gamut Warning flags nothing where a CMYK document proofs its own inks (#30836), so its table also follows
             // the mode and that profile, which the composite's sRGB does not show. The hash is memoized.
             let own = (pv.gamut_warning && doc.mode == ColorMode::Cmyk).then(|| crate::color_cmds::embedded_profile(doc).map(|p| p.content_hash()));
-            (pv.enabled, pv.gamut_warning, s.profile.content_hash(), s.intent, s.bpc, s.simulate_paper, kind, pv.gamut_threshold.to_bits(), own)
+            (
+                pv.enabled,
+                pv.gamut_warning,
+                s.profile.content_hash(),
+                crate::color_cmds::preserve_active(doc, s),
+                s.intent,
+                s.bpc,
+                s.simulate_paper,
+                kind,
+                pv.gamut_threshold.to_bits(),
+                own,
+            )
         });
         let hdr =
             crate::proof_sim::hdr_active(self, doc).then(|| self.hdr.get(&doc.id).map(|h| (h.highlight_compression, h.exposure.to_bits(), h.gamma.to_bits())));

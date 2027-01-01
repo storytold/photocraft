@@ -57,6 +57,13 @@ const COLOR_HALFTONE_CHANNELS: [&str; 4] = ["channel1", "channel2", "channel3", 
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
+const PROOF_DOC_KIND: &str = "__proofDocKind";
+const PROOF_PRESERVE_ENABLED: &str = "__proofPreserveEnabled";
+const PROOF_LOADED_SPACE: &str = "__proofLoadedSpace";
+/// Gray profile specs (separated by [`PROOF_SPEC_SEP`]) that cannot be read as gray numbers in RGB, so the engine
+/// refuses Preserve Numbers on them (#27938). Filled for Grayscale documents when the dialog opens and a profile is loaded.
+const PROOF_GRAY_UNUSABLE: &str = "__proofGrayUnusable";
+const PROOF_SPEC_SEP: char = '\u{1f}';
 #[cfg(test)]
 pub(crate) const MATCH_COLOR_DESTINATION: &str = "__matchColorDestination";
 /// The key of the document id Lens Blur captures at open (see [`validate_lens_blur_document`]).
@@ -1080,11 +1087,44 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == CONVERT_PROFILE {
         list.retain(|param| param.key != "rasterizePlaced");
     }
-    // Proof Setup: Black Point Compensation has no meaning with the absolute intent, so it is greyed and unchecked (#27942).
+    // Proof Setup: Preserve Numbers depends on the document and device and greys Intent and BPC (#27938);
+    // Black Point Compensation also has no meaning with the absolute intent (#27942).
     if command == "view.proofSetup" {
         for param in &mut list {
-            if param.key == "bpc" {
-                *param = param.clone().enabled_when_in("intent", ["perceptual", "relative", "saturation"]).disabled_value(false);
+            if param.key == "profile" {
+                *param = param.clone().on_change(proof_setup_profile_changed);
+            } else if param.key == "preserveNumbers" {
+                *param = Param::custom("preserveNumbers", Label::Empty, |ui, fields, _| {
+                    let doc_kind = fields.text(PROOF_DOC_KIND).unwrap_or("");
+                    let profile = fields.text("profile").unwrap_or("working-cmyk");
+                    let loaded = fields.text(PROOF_LOADED_SPACE);
+                    let label_key = proof_preserve_label(fields, doc_kind, profile, loaded);
+                    let enabled = label_key.is_some();
+                    let label = match label_key {
+                        Some("Preserve RGB Numbers") => tl!("Preserve RGB Numbers"),
+                        _ => tl!("Preserve Numbers"),
+                    };
+                    let checked = enabled && fields.bool("preserveNumbers").unwrap_or(false);
+                    use craft::ui::contract::Props as _;
+                    let shown = craft::ui::choice::Checkbox::new(Bind::given(checked)).label(label).id_salt("preserveNumbers").enabled(enabled).show(ui);
+                    if let Some(value) = shown.value().copied() {
+                        fields.set("preserveNumbers", FieldValue::Bool(value));
+                    }
+                    shown.response
+                })
+                .opens_with(false)
+                .enabled_when(PROOF_PRESERVE_ENABLED, true)
+                .disabled_value(false)
+                .on_set(proof_preserve_on_set)
+                .on_change(proof_preserve_changed);
+            } else if param.key == "intent" {
+                *param = param.clone().enabled_when("preserveNumbers", false).disabled_value("relative");
+            } else if param.key == "bpc" {
+                *param = param
+                    .clone()
+                    .enabled_when_in("intent", ["perceptual", "relative", "saturation"])
+                    .and_enabled_when_in("preserveNumbers", [false])
+                    .disabled_value(false);
             }
         }
     }
@@ -1196,6 +1236,9 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
         // Enable conditions compare FieldValue variants, not their JSON equivalents.
         fields.set(CONVERT_DITHER_ENABLED, FieldValue::Bool(dither));
         fields.set(CONVERT_FLATTEN_ENABLED, FieldValue::Bool(flatten));
+    }
+    if command == "view.proofSetup" {
+        proof_setup_init_fields(app, &mut fields);
     }
     // Replace Color starts from the foreground colour.
     if command == rows::REPLACE_COLOR {
@@ -2059,12 +2102,43 @@ fn finish_profile_load(app: &mut PhotocraftApp, id: DialogId, cmd: &str, importe
     let space = imported.get("colorSpace").and_then(Value::as_str).unwrap_or("");
     let class = imported.get("class").and_then(Value::as_str).unwrap_or("");
     let description = imported.get("description").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(path);
+    let doc_kind = if cmd == "view.proofSetup" { proof_doc_kind(app) } else { "" };
+    let unusable = cmd == "view.proofSetup" && proof_gray_unusable_spec(app, path, space);
     let selected = if let Some(key) = imported_profile_field(cmd, space, class)
         && !path.is_empty()
         && (key != "workingRgb" || usable_working_rgb(app, id, path))
         && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
     {
         dialog.set_field(key, FieldValue::Text(path.to_owned()));
+        if cmd == "view.proofSetup" && key == "profile" {
+            let was_on = dialog.fields().bool("preserveNumbers") == Some(true);
+            let mut specs: Vec<String> = dialog
+                .fields()
+                .text(PROOF_GRAY_UNUSABLE)
+                .unwrap_or("")
+                .split(PROOF_SPEC_SEP)
+                .filter(|s| !s.is_empty() && *s != path)
+                .map(str::to_owned)
+                .collect();
+            if unusable {
+                specs.push(path.to_owned());
+            }
+            dialog.set_field(PROOF_GRAY_UNUSABLE, FieldValue::Text(specs.join(&PROOF_SPEC_SEP.to_string())));
+            let enabled = proof_preserve_label(dialog.fields(), doc_kind, path, Some(space)).is_some();
+            if space.is_empty() {
+                dialog.clear_field(PROOF_LOADED_SPACE);
+            } else {
+                dialog.set_field(PROOF_LOADED_SPACE, FieldValue::Text(space.to_owned()));
+            }
+            dialog.set_field(PROOF_PRESERVE_ENABLED, FieldValue::Bool(enabled));
+            if !enabled {
+                dialog.set_field("preserveNumbers", FieldValue::Bool(false));
+                if was_on {
+                    dialog.set_field("intent", FieldValue::Text("relative".into()));
+                    dialog.set_field("bpc", FieldValue::Bool(true));
+                }
+            }
+        }
         true
     } else {
         false
@@ -2741,6 +2815,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
         map.insert("flatten".into(), json!(false));
     }
+    apply_proof_setup_params(command, fields, &mut map);
     warp_text_params(command, &mut map);
     rows::library_shape_params(command, &mut map);
     apply_whole_expand_radius(command, fields, &mut map);
@@ -3216,9 +3291,167 @@ fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     let Some(st) = app.session.active() else { return };
     let pv = app.session.color().proof(st.doc.id);
     fields.insert("profile".into(), json!(pv.setup.name));
-    fields.insert("intent".into(), json!(pv.setup.intent.id()));
-    fields.insert("bpc".into(), json!(pv.setup.bpc));
+    let preserve = photocraft_engine::color_cmds::preserve_active(&st.doc, &pv.setup);
+    fields.insert("preserveNumbers".into(), json!(preserve));
+    // With Preserve Numbers on the setup has no intent or BPC to show: the greyed rows read as checking the box sets them.
+    fields.insert("intent".into(), json!(if preserve { "relative" } else { pv.setup.intent.id() }));
+    fields.insert("bpc".into(), json!(!preserve && pv.setup.bpc));
     fields.insert("simulatePaper".into(), json!(pv.setup.simulate_paper));
+}
+
+fn apply_proof_setup_params(command: &str, fields: &DialogFields, map: &mut Map<String, Value>) {
+    if command != "view.proofSetup" {
+        return;
+    }
+    map.remove(PROOF_DOC_KIND);
+    map.remove(PROOF_PRESERVE_ENABLED);
+    map.remove(PROOF_LOADED_SPACE);
+    map.remove(PROOF_GRAY_UNUSABLE);
+    if fields.bool(PROOF_PRESERVE_ENABLED) == Some(false) {
+        // A greyed Preserve Numbers checkbox is never sent as on (#27938).
+        map.insert("preserveNumbers".into(), json!(false));
+    }
+}
+
+fn proof_doc_kind(app: &PhotocraftApp) -> &'static str {
+    use photocraft_color::{ColorMode, SampleType};
+    let Some(st) = app.session.active() else { return "" };
+    if st.doc.depth != SampleType::U8 {
+        return "";
+    }
+    match st.doc.mode {
+        ColorMode::Rgb => "rgb8",
+        ColorMode::Grayscale => "gray8",
+        _ => "",
+    }
+}
+
+fn proof_profile_space(spec: &str, loaded_space: Option<&str>) -> Option<craft::cms::ColorSpace> {
+    use craft::cms::{Builtin, ColorSpace};
+    match spec {
+        "working-cmyk" | "workingCmyk" => Some(ColorSpace::Cmyk),
+        "working-rgb" | "workingRgb" => Some(ColorSpace::Rgb),
+        "working-gray" | "workingGray" => Some(ColorSpace::Gray),
+        _ => Builtin::from_id(spec)
+            .map(|b| b.profile().color_space)
+            .or_else(|| photocraft_engine::installed_profiles::installed().iter().find(|p| p.path == spec).map(|p| p.color_space))
+            .or_else(|| match loaded_space? {
+                "rgb" => Some(ColorSpace::Rgb),
+                "cmyk" => Some(ColorSpace::Cmyk),
+                "gray" => Some(ColorSpace::Gray),
+                "lab" => Some(ColorSpace::Lab),
+                _ => None,
+            }),
+    }
+}
+
+fn proof_preserve_label_for(doc_kind: &str, space: Option<craft::cms::ColorSpace>) -> Option<&'static str> {
+    use photocraft_color::{ColorMode, SampleType};
+    let mode = match doc_kind {
+        "rgb8" => ColorMode::Rgb,
+        "gray8" => ColorMode::Grayscale,
+        _ => return None,
+    };
+    photocraft_engine::color_cmds::preserve_numbers_label(mode, SampleType::U8, space?)
+}
+
+/// [`proof_preserve_label_for`] for `profile` in the dialog: the device's colour space, and for a gray device that the
+/// engine can read it as gray numbers in RGB.
+fn proof_preserve_label(fields: &DialogFields, doc_kind: &str, profile: &str, loaded_space: Option<&str>) -> Option<&'static str> {
+    let space = proof_profile_space(profile, loaded_space);
+    if space == Some(craft::cms::ColorSpace::Gray) && fields.text(PROOF_GRAY_UNUSABLE).is_some_and(|specs| specs.split(PROOF_SPEC_SEP).any(|s| s == profile)) {
+        return None;
+    }
+    proof_preserve_label_for(doc_kind, space)
+}
+
+/// Whether `spec`, a gray profile, is one the engine refuses Preserve Numbers on for the active document.
+fn proof_gray_unusable_spec(app: &PhotocraftApp, spec: &str, space: &str) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    if space != "gray" {
+        return false;
+    }
+    let Ok(profile) = app.session.color().resolve(spec, Some(&st.doc), Some(photocraft_color::ColorMode::Cmyk)) else { return false };
+    profile.color_space == craft::cms::ColorSpace::Gray
+        && photocraft_engine::color_cmds::preserve_numbers_available(st.doc.mode, st.doc.depth, &profile).is_none()
+}
+
+/// The gray profiles the Proof Setup device list offers (built in, installed, and the working gray) that the engine
+/// refuses Preserve Numbers on. Only a Grayscale document pairs Preserve Numbers with a gray device.
+fn proof_gray_unusable_specs(app: &PhotocraftApp, doc_kind: &str) -> Vec<String> {
+    if doc_kind != "gray8" {
+        return Vec::new();
+    }
+    let mut candidates: Vec<String> = ["working-gray", "workingGray"].map(str::to_owned).into();
+    candidates.extend(craft::cms::Builtin::ALL.iter().filter(|b| b.profile().color_space == craft::cms::ColorSpace::Gray).map(|b| b.id().to_owned()));
+    candidates.extend(photocraft_engine::installed_profiles::installed().into_iter().filter(|p| p.color_space == craft::cms::ColorSpace::Gray).map(|p| p.path));
+    candidates.retain(|spec| proof_gray_unusable_spec(app, spec, "gray"));
+    candidates
+}
+
+fn proof_setup_init_fields(app: &PhotocraftApp, fields: &mut DialogFields) {
+    let doc_kind = proof_doc_kind(app);
+    let mut current_unusable = false;
+    let (loaded, preserve) = match app.session.active() {
+        Some(st) => {
+            let pv = app.session.color().proof(st.doc.id);
+            // The active proof profile may come from a file that the device list does not hold.
+            current_unusable = pv.setup.profile.color_space == craft::cms::ColorSpace::Gray
+                && photocraft_engine::color_cmds::preserve_numbers_available(st.doc.mode, st.doc.depth, &pv.setup.profile).is_none();
+            let space = match pv.setup.profile.color_space {
+                craft::cms::ColorSpace::Rgb => Some("rgb"),
+                craft::cms::ColorSpace::Cmyk => Some("cmyk"),
+                craft::cms::ColorSpace::Gray => Some("gray"),
+                craft::cms::ColorSpace::Lab => Some("lab"),
+                _ => None,
+            };
+            (space, photocraft_engine::color_cmds::preserve_active(&st.doc, &pv.setup))
+        }
+        None => (None, false),
+    };
+    let profile = fields.text("profile").unwrap_or("working-cmyk").to_owned();
+    fields.set(PROOF_DOC_KIND, FieldValue::Text(doc_kind.to_owned()));
+    let mut unusable = proof_gray_unusable_specs(app, doc_kind);
+    if doc_kind == "gray8" && current_unusable && !unusable.contains(&profile) {
+        unusable.push(profile.clone());
+    }
+    fields.set(PROOF_GRAY_UNUSABLE, FieldValue::Text(unusable.join(&PROOF_SPEC_SEP.to_string())));
+    let enabled = proof_preserve_label(fields, doc_kind, &profile, loaded).is_some();
+    if let Some(space) = loaded {
+        fields.set(PROOF_LOADED_SPACE, FieldValue::Text(space.to_owned()));
+    }
+    fields.set(PROOF_PRESERVE_ENABLED, FieldValue::Bool(enabled));
+    // `overlay` stores custom-row values as FieldValue::Json, while `enabled_when` compares FieldValue::Bool.
+    fields.set("preserveNumbers", FieldValue::Bool(enabled && preserve));
+}
+
+fn proof_setup_profile_changed(fields: &mut DialogFields) {
+    fields.remove(PROOF_LOADED_SPACE);
+    let doc_kind = fields.text(PROOF_DOC_KIND).unwrap_or("");
+    let profile = fields.text("profile").unwrap_or("working-cmyk");
+    let enabled = proof_preserve_label(fields, doc_kind, profile, None).is_some();
+    fields.set(PROOF_PRESERVE_ENABLED, FieldValue::Bool(enabled));
+    if !enabled && fields.bool("preserveNumbers") == Some(true) {
+        fields.set("preserveNumbers", FieldValue::Bool(false));
+        fields.set("intent", FieldValue::Text("relative".into()));
+        fields.set("bpc", FieldValue::Bool(true));
+    }
+}
+
+fn proof_preserve_on_set(fields: &mut DialogFields, _key: &str, value: Value) -> Result<(), String> {
+    let on = value.as_bool().ok_or("Preserve Numbers requires a boolean")?;
+    fields.set("preserveNumbers", FieldValue::Bool(on));
+    Ok(())
+}
+
+fn proof_preserve_changed(fields: &mut DialogFields) {
+    if fields.bool("preserveNumbers") == Some(true) {
+        fields.set("intent", FieldValue::Text("relative".into()));
+        fields.set("bpc", FieldValue::Bool(false));
+    } else {
+        fields.set("intent", FieldValue::Text("relative".into()));
+        fields.set("bpc", FieldValue::Bool(true));
+    }
 }
 
 /// Light and blur directions and the Lens Correction rotation use the shared angle dial.
@@ -4456,4 +4689,146 @@ fn a_saved_copy_of_a_listed_builtin_selects_that_builtin() {
     bytes[24] ^= 1;
     std::fs::write(&file, &bytes).unwrap();
     assert_eq!(builtin_copy("edit.colorSettings", path), None);
+}
+
+#[cfg(test)]
+#[test]
+fn proof_setup_preserve_numbers_dialog_labels_and_intent_bpc_rules() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let doc_id = app.session.active().unwrap().doc.id;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1200.0, 900.0))
+        .with_max_steps(64)
+        .with_context(app.ctx().clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+
+    let set = |h: &mut Harness<'static, Box<PhotocraftApp>>, id: DialogId, key: &str, value: Value| -> Result<(), String> {
+        let ctx = h.ctx.clone();
+        let res = h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value);
+        h.run_steps(2);
+        res
+    };
+    let checkbox = |h: &Harness<'static, Box<PhotocraftApp>>, label: &str| -> (bool, bool) {
+        let node = h.get_by_role_and_label(Role::CheckBox, label).accesskit_node();
+        (!node.is_disabled(), node.toggled() == Some(Toggled::True))
+    };
+
+    let id = open(h.state_mut(), "view.proofSetup").unwrap();
+    h.run_steps(4);
+
+    // RGB 8-bit × working-cmyk: greyed, labelled "Preserve Numbers", unchecked, refuses writes.
+    assert_eq!(checkbox(&h, "Preserve Numbers"), (false, false));
+    assert!(set(&mut h, id, "preserveNumbers", json!(true)).is_err());
+
+    // Switch to RGB device: enabled, labelled "Preserve RGB Numbers".
+    set(&mut h, id, "profile", json!("display-p3")).unwrap();
+    assert_eq!(checkbox(&h, "Preserve RGB Numbers"), (true, false));
+
+    // Set non-default intent and BPC, then check Preserve RGB Numbers.
+    set(&mut h, id, "intent", json!("perceptual")).unwrap();
+    set(&mut h, id, "bpc", json!(false)).unwrap();
+    set(&mut h, id, "preserveNumbers", json!(true)).unwrap();
+    assert_eq!(checkbox(&h, "Preserve RGB Numbers"), (true, true));
+    assert_eq!(checkbox(&h, "Black Point Compensation"), (false, false));
+    assert!(set(&mut h, id, "intent", json!("perceptual")).is_err());
+    assert!(set(&mut h, id, "bpc", json!(true)).is_err());
+
+    // Unchecking sets Relative Colorimetric + BPC checked (does not bring back Perceptual / unchecked).
+    set(&mut h, id, "preserveNumbers", json!(false)).unwrap();
+    assert_eq!(checkbox(&h, "Black Point Compensation"), (true, true));
+    let dialog_fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
+    assert_eq!(dialog_fields.text("intent"), Some("relative"));
+    assert_eq!(dialog_fields.bool("bpc"), Some(true));
+
+    // Switching from checked RGB device to CMYK device greys & unchecks, never sends true.
+    set(&mut h, id, "preserveNumbers", json!(true)).unwrap();
+    set(&mut h, id, "profile", json!("working-cmyk")).unwrap();
+    assert_eq!(checkbox(&h, "Preserve Numbers"), (false, false));
+    assert_eq!(checkbox(&h, "Black Point Compensation"), (true, true));
+    let sent = command_params("view.proofSetup", h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields());
+    assert_eq!(sent["preserveNumbers"], json!(false));
+
+    // Reopening after applying preserveNumbers: true shows it checked.
+    set(&mut h, id, "profile", json!("display-p3")).unwrap();
+    set(&mut h, id, "preserveNumbers", json!(true)).unwrap();
+    let result = h.state_mut().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
+    let params = command_params("view.proofSetup", &result);
+    h.state_mut().run("view.proofSetup", params).unwrap();
+    assert!(h.state().session.color().proof(doc_id).setup.preserve_numbers);
+    let id2 = open(h.state_mut(), "view.proofSetup").unwrap();
+    h.run_steps(4);
+    assert_eq!(checkbox(&h, "Preserve RGB Numbers"), (true, true));
+    assert_eq!(checkbox(&h, "Black Point Compensation"), (false, false));
+
+    // Loading a CMYK profile via Load… while Preserve Numbers is checked restores intent/BPC and clears stale loaded space.
+    finish_profile_load(
+        h.state_mut(),
+        id2,
+        "view.proofSetup",
+        &json!({"class": "output", "colorSpace": "cmyk", "path": "custom-cmyk.icc", "description": "Custom CMYK"}),
+    );
+    h.run_steps(2);
+    assert_eq!(checkbox(&h, "Preserve Numbers"), (false, false));
+    assert_eq!(checkbox(&h, "Black Point Compensation"), (true, true));
+    let loaded_fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id2).unwrap().fields().clone();
+    assert_eq!(loaded_fields.text("intent"), Some("relative"));
+    assert_eq!(loaded_fields.bool("bpc"), Some(true));
+    finish_profile_load(h.state_mut(), id2, "view.proofSetup", &json!({"class": "output", "colorSpace": "", "path": "unknown.icc", "description": "Unknown"}));
+    h.run_steps(2);
+    assert_eq!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id2).unwrap().fields().text(PROOF_LOADED_SPACE), None);
+}
+
+#[cfg(test)]
+#[test]
+fn proof_setup_preserve_numbers_dialog_grayscale_and_cmyk_modes() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let make_harness = |mode_cmd: &str| {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        app.run(mode_cmd, json!({})).unwrap();
+        let h = Harness::builder()
+            .with_size(egui::vec2(1200.0, 900.0))
+            .with_max_steps(64)
+            .with_context(app.ctx().clone())
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+        PhotocraftApp::setup_context(&h.ctx, Default::default());
+        h
+    };
+    let set = |h: &mut Harness<'static, Box<PhotocraftApp>>, id: DialogId, key: &str, value: Value| -> Result<(), String> {
+        let ctx = h.ctx.clone();
+        let res = h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value);
+        h.run_steps(2);
+        res
+    };
+    let checkbox = |h: &Harness<'static, Box<PhotocraftApp>>, label: &str| -> (bool, bool) {
+        let node = h.get_by_role_and_label(Role::CheckBox, label).accesskit_node();
+        (!node.is_disabled(), node.toggled() == Some(Toggled::True))
+    };
+
+    // Grayscale 8-bit: CMYK greyed, Gray enabled ("Preserve Numbers"), RGB enabled ("Preserve RGB Numbers").
+    let mut h = make_harness("image.mode.grayscale");
+    let id = open(h.state_mut(), "view.proofSetup").unwrap();
+    h.run_steps(4);
+    assert_eq!(checkbox(&h, "Preserve Numbers"), (false, false));
+    set(&mut h, id, "profile", json!("gray-gamma-2.2")).unwrap();
+    assert_eq!(checkbox(&h, "Preserve Numbers"), (true, false));
+    set(&mut h, id, "profile", json!("display-p3")).unwrap();
+    assert_eq!(checkbox(&h, "Preserve RGB Numbers"), (true, false));
+
+    // CMYK 8-bit: CMYK and RGB devices stay greyed.
+    let mut h = make_harness("image.mode.cmyk");
+    let id = open(h.state_mut(), "view.proofSetup").unwrap();
+    h.run_steps(4);
+    assert_eq!(checkbox(&h, "Preserve Numbers"), (false, false));
+    set(&mut h, id, "profile", json!("srgb")).unwrap();
+    assert_eq!(checkbox(&h, "Preserve Numbers"), (false, false));
 }

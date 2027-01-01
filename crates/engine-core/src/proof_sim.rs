@@ -180,7 +180,7 @@ pub fn display_lut_with(c: &ColorState, doc: &Document, size: usize, include_hdr
     let base: Box<dyn Fn([f32; 3]) -> [f32; 3]> = match kind {
         ProofKind::Profile => {
             let t = if pv.enabled {
-                Transform::proof(&src, &setup.profile, &mon, setup.intent, setup.bpc, setup.simulate_paper)
+                crate::color_cmds::proof_transform(&src, shown.encode_srgb, setup, crate::color_cmds::preserve_active(doc, setup), &mon)
             } else {
                 Transform::new(&src, &mon, crate::display_color::DISPLAY_INTENT, crate::display_color::DISPLAY_BPC)
             }
@@ -276,6 +276,8 @@ pub fn set_kind(s: &mut Session, kind: ProofKind) -> Result<Value> {
             let pv = s.color_mut().proof_mut_replacing(id);
             pv.setup.profile = w;
             pv.setup.name = "working-cmyk".into();
+            // Preserve Numbers is refused on a CMYK profile (#27938), so the working CMYK replaces it.
+            pv.setup.preserve_numbers = false;
             pv
         }
         None => {

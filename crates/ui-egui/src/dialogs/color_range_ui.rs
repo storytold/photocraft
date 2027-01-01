@@ -210,7 +210,8 @@ fn query_key(app: &PhotocraftApp, params: &Value) -> u64 {
     proof.is_some().hash(&mut key);
     if let Some(proof) = proof {
         let setup = &proof.setup;
-        (setup.profile.content_hash(), setup.intent, setup.bpc, setup.simulate_paper, setup.kind).hash(&mut key);
+        let preserve = app.session.active().is_some_and(|st| photocraft_engine::color_cmds::preserve_active(&st.doc, setup));
+        (setup.profile.content_hash(), preserve, setup.intent, setup.bpc, setup.simulate_paper, setup.kind).hash(&mut key);
         (proof.enabled, proof.gamut_warning, proof.gamut_threshold.to_bits()).hash(&mut key);
     } else if params.get("select").and_then(Value::as_str) == Some("outOfGamut")
         && let Some(id) = doc
