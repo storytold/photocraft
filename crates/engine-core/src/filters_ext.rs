@@ -1218,12 +1218,17 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Filter", "Blur"],
             r##"{"radius":0.1..100=3,"threshold":0.1..100=25,"quality":"low|medium|high"="low","mode":"normal|edgeOnly|overlayEdge"}"##
         ),
-        cmd!(
-            "filter.blur.lensBlur",
-            "Lens Blur…",
-            ["Filter", "Blur"],
-            r##"{"radius":0..100=15,"shape":"hexagon|triangle|square|pentagon|heptagon|octagon","bladeCurvature":0..100=0,"rotation":0..360=0,"depthMap":"none|transparency|layerMask|channel","depthChannel":index|name?,"focalDistance":0..255=0,"invert":bool,"brightness":0..100=0,"threshold":0..255=255,"noise":0..100=0,"distribution":"uniform|gaussian","monochromatic":bool,"seed":u32=0}"##
-        ),
+        // Not available as a smart filter: its own check refuses a smart object's pixels (#30688).
+        CommandSpec {
+            id: "filter.blur.lensBlur",
+            label: "Lens Blur…",
+            menu: &["Filter", "Blur"],
+            shortcut: None,
+            params: r##"{"radius":0..100=15,"shape":"hexagon|triangle|square|pentagon|heptagon|octagon","bladeCurvature":0..100=0,"rotation":0..360=0,"depthMap":"none|transparency|layerMask|channel","depthChannel":index|name?,"focalDistance":0..255=0,"invert":bool,"brightness":0..100=0,"threshold":0..255=255,"noise":0..100=0,"distribution":"uniform|gaussian","monochromatic":bool,"seed":u32=0}"##,
+            enabled: crate::filters::lens_blur_enabled,
+            run: |s, p| crate::filters::run_filter(s, "filter.blur.lensBlur", p),
+            journal: true,
+        },
         cmd!(
             "filter.blur.shapeBlur",
             "Shape Blur…",

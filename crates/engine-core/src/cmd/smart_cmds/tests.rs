@@ -3174,9 +3174,20 @@ fn lens_blur_smart_filter_refuses_an_alpha_channel_depth_on_edit() {
     s.execute("select.deselect", json!({})).unwrap();
     s.execute("filter.convertForSmartFilters", json!({})).unwrap();
     let channel = json!({"radius": 4, "depthMap": "channel", "depthChannel": 0});
-    let applied = s.execute("filter.blur.lensBlur", channel.clone()).unwrap_err().to_string();
-    assert!(applied.contains("rasterize the layer first"), "{applied}");
-    s.execute("filter.blur.lensBlur", json!({"radius": 4, "depthMap": "transparency"})).unwrap();
+    // Lens Blur is no longer added to a smart object (#30688); a file can still hold one.
+    assert!(s.execute("filter.blur.lensBlur", channel.clone()).is_err());
+    s.edit("a file that holds a Lens Blur smart filter", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("smart") };
+        sm.smart_filters.push(SmartFilter {
+            command: "filter.blur.lensBlur".into(),
+            params: json!({"radius": 4, "depthMap": "transparency"}),
+            blend: photocraft_color::BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        Ok(())
+    })
+    .unwrap();
     let recorded = active_smart(&s).smart_filters[0].params.clone();
     let steps = s.active().unwrap().history.past_len();
     for replace in [false, true] {

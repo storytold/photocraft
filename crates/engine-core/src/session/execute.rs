@@ -616,6 +616,7 @@ impl Session {
         // Convert to Smart Object (or for Smart Filters) naming its layer is judged on that layer, not on the selection
         // the menu reads (#26177).
         channel_cmds::mask_target_enabled(self, spec.id, params)
+            .or_else(|| crate::filters::lens_blur_call_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_filter_lock_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
