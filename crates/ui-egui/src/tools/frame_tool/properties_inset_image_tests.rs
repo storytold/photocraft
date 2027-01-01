@@ -126,3 +126,27 @@ fn a_locked_frame_greys_the_menu() {
         assert!(greyed(&page), "{lock}");
     }
 }
+
+/// As File › Place Embedded is.
+#[test]
+fn a_pending_perspective_crop_holds_the_menu() {
+    let mut page = page();
+    let greyed = |page: &Page| page.h.get_by_role_and_label(Role::Button, EMBEDDED).accesskit_node().is_disabled();
+    page.open(EMBEDDED);
+    page.h.get_by_role_and_label(Role::MenuItem, EMBEDDED).click();
+    page.h.run_steps(3);
+    let before = (page.frame(), page.steps());
+    let app = page.h.state_mut();
+    app.ui.tool = crate::state::Tool::PerspectiveCrop;
+    let corners = [[10.0, 10.0], [90.0, 10.0], [90.0, 90.0], [10.0, 90.0]];
+    app.canvas_tools.perspective.tool.set(Some(corners.map(|[x, y]| craft::behavior::kurbo::Point::new(x, y))));
+    page.h.run_steps(3);
+    assert!(greyed(&page));
+
+    // The file chosen in a dialog that was open before is not placed either.
+    page.files.answer(Picked::Paths(vec![page.folder.path().join("photo.png")])).expect("a dialog is open");
+    page.h.state_mut().poll_file_dialog();
+    page.h.run_steps(3);
+    assert_eq!((page.frame(), page.steps()), before);
+    assert!(page.h.state().ui.status_error, "{}", page.h.state().ui.status);
+}

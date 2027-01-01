@@ -71,10 +71,16 @@ fn inset_image(ui: &mut Ui, open: bool, no_link: Option<String>) -> Option<bool>
         .flatten()
 }
 
+/// Why the menu places nothing now, as File › Place Embedded and Place Linked say it.
+fn held_back(app: &PhotocraftApp, linked: bool) -> Option<String> {
+    let command = if linked { "file.placeLinked" } else { "file.placeEmbedded" };
+    crate::menus::held_by_mode(app, command).or_else(|| crate::enable_rules::refusal(app, command, &json!({})))
+}
+
 /// Asks for a file and places it into `frame`, whose rectangle stays. The step is named as a place also when the frame had
 /// content.
 fn place_into(app: &mut PhotocraftApp, frame: LayerId, linked: bool) -> Result<Value, String> {
-    if let Some(why) = app.refuse_place() {
+    if let Some(why) = held_back(app, linked).or_else(|| app.refuse_place()) {
         return Err(why);
     }
     if app.ui.transform.is_some() {
@@ -86,6 +92,10 @@ fn place_into(app: &mut PhotocraftApp, frame: LayerId, linked: bool) -> Result<V
             return Err("Commit or cancel the transform first".into());
         }
         app.refocus(document)?;
+        // One of them can have begun while the file was chosen.
+        if let Some(why) = held_back(app, linked) {
+            return Err(why);
+        }
         let link = linked.then(|| name.clone());
         let result = app.place_bytes_with(&name, bytes, link, &json!({"frame": frame.0, "placeStep": true}))?;
         crate::jobs_ui::track_place(app, &name, &result);
@@ -187,11 +197,13 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
     if let Some(t) = picked_target {
         select(app, id, t);
     }
-    // Lock All greys this menu, as measured. So does Lock Position, under which the engine places nothing into the frame.
-    let open = app.session.active().is_some_and(|st| {
-        let locks = st.doc.effective_locks(id);
-        !locks.all && !locks.position
-    });
+    // Lock All greys this menu, as measured. So does Lock Position, under which the engine places nothing into the frame, and
+    // a mode that holds the File menu's place commands.
+    let open = crate::menus::held_by_mode(app, "file.placeEmbedded").is_none()
+        && app.session.active().is_some_and(|st| {
+            let locks = st.doc.effective_locks(id);
+            !locks.all && !locks.position
+        });
     let no_link = app.session.disabled_reason("file.placeLinked");
     if let Some(linked) = inset_image(ui, open, no_link) {
         let r = place_into(app, id, linked);
