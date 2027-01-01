@@ -337,7 +337,7 @@ pub(crate) const SWATCH_NAME_FAMILY: ParamFamily =
 /// The engine's colour parameter of a colour the picker keeps CMYK or Lab values of.
 pub(crate) fn typed_model(picked: &PickedColor) -> Option<Value> {
     let m = picked.model.as_ref()?;
-    match &*m.model {
+    match m.model {
         "cmyk" => Some(json!({"model": "cmyk", "values": &m.values[..4]})),
         "lab" => Some(json!({"model": "lab", "values": &m.values[..3]})),
         _ => None,
