@@ -2773,7 +2773,7 @@ struct LensBlurRangeFocus {
     field: Option<egui::Id>,
     /// The text field that had the keyboard when a row was first edited: a row always belongs to the same field, so a
     /// commit that comes after a click into another field still names the right one. An edit made while another
-    /// control (a slider) has the keyboard is not recorded.
+    /// control (a slider) has the keyboard, or by a wheel turn, is not recorded.
     rows: Vec<(String, egui::Id)>,
     /// A click may move focus after the old row drew. Its commit can arrive on the following pass.
     left: Option<(egui::Id, u64)>,
@@ -2817,8 +2817,10 @@ pub(super) fn lens_blur_range_alert(app: &mut PhotocraftApp, ctx: &egui::Context
     let field = scope.and_then(|(_, scope)| {
         let in_scope = focus::focus_in_scope(ctx, scope) == Some(true);
         let rec = focus::focused_rec(ctx).filter(|_| in_scope);
-        // A slider or another control that has the keyboard edited the row, not the text field focused before it.
-        let on_control = rec.as_ref().is_some_and(|rec| !rec.stop.text);
+        // A slider or another control that has the keyboard edited the row, not the text field focused before it. So did
+        // a wheel turn over a slider: the wheel goes to the control under the pointer and leaves the focus where it was.
+        let wheeled = ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO || i.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. })));
+        let on_control = wheeled || rec.as_ref().is_some_and(|rec| !rec.stop.text);
         let focused = rec.filter(|rec| rec.stop.text).map(|rec| rec.stop.root);
         // The first edit of a row comes from the field that has the keyboard, so the row's commit later names that field.
         if let Some(owner) = state.field.filter(|_| !on_control) {
