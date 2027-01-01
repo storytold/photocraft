@@ -114,6 +114,9 @@ fn frame_rows(app: &mut PhotocraftApp, ui: &mut egui::Ui, slot: &photocraft_engi
     Checkbox::new(Bind::bound(&mut lock)).label(tl!("Lock Frame")).tooltip(tl!("Lock source frame")).show(ui);
     if lock != slot.lock_frame {
         run(app, "cloneSource.set", json!({"lockFrame": lock}));
+        // The field beside the box changes its name away from the focus.
+        let renamed = if lock { tl!("The Frame Offset field now reads Frame") } else { tl!("The Frame field now reads Frame Offset") };
+        craft::ui::runtime::access::announce(ui.ctx(), renamed, craft::ui::runtime::access::Politeness::Polite);
     }
     Text::new(tl!("Frame Offset and Lock Frame are kept with the source but do not change cloning yet.")).shade(Shade::Muted).show(ui);
 }

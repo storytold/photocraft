@@ -264,9 +264,9 @@ fn frame_offset_and_lock_frame_work_by_keyboard() {
 fn bad_frame_params_are_refused_or_ignored_without_a_panic() {
     let mut s = photocraft_engine::session();
     s.execute("cloneSource.set", json!({"frameOffset": 4, "lockFrame": true})).unwrap();
-    for params in [json!({"frameOffset": "x"}), json!({"frameOffset": null}), json!({"frameOffset": [1]}), json!({"lockFrame": 3}), json!({"lockFrame": "yes"})]
-    {
-        let _ = s.execute("cloneSource.set", params);
+    s.execute("cloneSource.set", json!({"frameOffset": null})).expect("null leaves the value alone");
+    for params in [json!({"frameOffset": "x"}), json!({"frameOffset": [1]}), json!({"lockFrame": 3}), json!({"lockFrame": "yes"})] {
+        assert!(s.execute("cloneSource.set", params.clone()).is_err(), "a wrong type is refused: {params}");
     }
     let slot = s.presets().clone.active().clone();
     let reply = s.execute("cloneSource.list", json!({})).unwrap();

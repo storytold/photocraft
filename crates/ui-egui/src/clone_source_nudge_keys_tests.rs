@@ -110,6 +110,19 @@ fn cloned_blue(arrow: Option<Key>) -> Vec<(i32, i32)> {
     blue(&h)
 }
 
+/// The blue a 10 px stroke at (32, 40) clones with Flip Horizontal on, after the key `arrow`. Mirrored about the
+/// pairing at (40, 40), that stroke samples around (24, 16): the blue dot.
+fn flipped_cloned_blue(arrow: Option<Key>) -> Vec<(i32, i32)> {
+    let mut h = paired();
+    h.state_mut().run("cloneSource.set", json!({"flipH": true})).unwrap();
+    if let Some(arrow) = arrow {
+        key(&mut h, arrow, ALT_SHIFT);
+    }
+    h.state_mut().run("tools.setBrush", json!({"size": 10})).unwrap();
+    stamp(&mut h, [32.0, 40.0]);
+    blue(&h)
+}
+
 #[test]
 fn alt_shift_right_lowers_the_listed_x_offset_by_one() {
     let mut h = paired();
@@ -136,6 +149,17 @@ fn alt_shift_arrows_move_the_next_stroke_by_one_pixel() {
         let mut want: Vec<_> = plain.iter().map(|&(x, y)| (x + dx, y + dy)).collect();
         want.sort_by_key(|&(x, y)| (y, x));
         assert_eq!(cloned_blue(Some(arrow)), want, "{arrow:?}");
+    }
+}
+
+#[test]
+fn a_nudge_moves_a_flipped_result_the_arrows_way_too() {
+    let plain = flipped_cloned_blue(None);
+    assert!(!plain.is_empty(), "the flipped stroke clones the blue dot");
+    for (arrow, dx) in [(Key::ArrowRight, 1), (Key::ArrowLeft, -1)] {
+        let mut want: Vec<_> = plain.iter().map(|&(x, y)| (x + dx, y)).collect();
+        want.sort_by_key(|&(x, y)| (y, x));
+        assert_eq!(flipped_cloned_blue(Some(arrow)), want, "{arrow:?}");
     }
 }
 
@@ -302,20 +326,65 @@ fn control_key(h: &mut H, params: serde_json::Value) -> crate::control::Reply {
     reply
 }
 
-#[test]
-fn the_control_channels_keys_move_and_turn_the_source_too() {
-    let mut h = paired();
+/// Opens the Clone Source panel through the control channel.
+fn open_panel(h: &mut H) {
     let ctx = h.ctx.clone();
     let (req, _rx) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "window.panel.cloneSource"}));
     crate::control::handle(h.state_mut(), &ctx, &req);
     h.run_steps(4);
-    // The panel's X offset and angle fields, as they read.
-    let shown = |h: &H| -> Vec<Option<String>> {
-        h.query_all_by_role(egui::accesskit::Role::SpinButton)
-            .filter(|n| matches!(n.accesskit_node().label().as_deref(), Some("Clone Source X Offset" | "A")))
-            .map(|n| n.value())
-            .collect()
-    };
+}
+
+/// The Clone Source panel's X offset and angle fields, as they read.
+fn shown(h: &H) -> Vec<Option<String>> {
+    h.query_all_by_role(egui::accesskit::Role::SpinButton)
+        .filter(|n| matches!(n.accesskit_node().label().as_deref(), Some("Clone Source X Offset" | "A")))
+        .map(|n| n.value())
+        .collect()
+}
+
+#[test]
+fn a_nudge_keeps_the_aligned_pairing_of_an_unaligned_stroke() {
+    let mut h = paired();
+    // An unaligned stroke elsewhere moves only the reported reference; Aligned back on, the next stroke samples as the
+    // pairing says, one pixel over.
+    h.state_mut().ui.tool_options.clone_aligned = false;
+    h.run_steps(1);
+    stamp(&mut h, [70.0, 60.0]);
+    h.state_mut().ui.tool_options.clone_aligned = true;
+    h.run_steps(1);
+    let before = slot(&h);
+    key(&mut h, Key::ArrowRight, ALT_SHIFT);
+    let after = slot(&h);
+    assert_eq!(after.source, before.source, "the source point stays");
+    let (a, b) = (before.anchor.unwrap(), after.anchor.unwrap());
+    assert_eq!((b[0] - a[0], b[1] - a[1]), (1.0, 0.0), "the aligned pairing moves one pixel");
+}
+
+#[test]
+fn a_held_control_key_is_refused_while_the_nudges_apply() {
+    let mut h = paired();
+    let before = slot(&h);
+    let reply = control_key(&mut h, json!({"key": "Period", "alt": true, "shift": true, "hold": true}));
+    assert!(matches!(&reply, crate::control::Reply::Done(v) if v["ok"] == false), "refused");
+    assert_eq!((slot(&h), view_rotation(&h)), (before, 0.0), "neither the source nor the view turns");
+}
+
+#[test]
+fn the_open_panel_shows_a_nudge_from_the_keyboard() {
+    let mut h = paired();
+    open_panel(&mut h);
+    key(&mut h, Key::ArrowRight, ALT_SHIFT);
+    assert_eq!(offset(&h), Some([-25.0, -24.0]));
+    // The key press never reaches the window's key route, and the pointer rests on the canvas.
+    let now = shown(&h);
+    assert_eq!(now.first().cloned().flatten().as_deref(), Some("-25 px"), "{now:?}");
+}
+
+#[test]
+fn the_control_channels_keys_move_and_turn_the_source_too() {
+    let mut h = paired();
+    open_panel(&mut h);
+    let angle_before = shown(&h).get(1).cloned().flatten();
     control_key(&mut h, json!({"key": "ArrowRight", "alt": true, "shift": true}));
     control_key(&mut h, json!({"key": "ArrowDown", "modifiers": {"alt": true, "shift": true}}));
     assert_eq!(offset(&h), Some([-25.0, -25.0]));
@@ -324,7 +393,8 @@ fn the_control_channels_keys_move_and_turn_the_source_too() {
     // The open panel shows both at once: no input reached the window to redraw it.
     let now = shown(&h);
     assert_eq!(now.first().cloned().flatten().as_deref(), Some("-25 px"), "{now:?}");
-    assert!(now.get(1).cloned().flatten().is_some_and(|a| a.starts_with("0") && a.contains('2')), "{now:?}");
+    let angle = now.get(1).cloned().flatten();
+    assert!(angle.is_some() && angle != angle_before, "the angle field changed: {angle_before:?} -> {now:?}");
     // Without Shift the key is left to the window as before.
     control_key(&mut h, json!({"key": "ArrowRight", "alt": true}));
     assert_eq!(offset(&h), Some([-25.0, -25.0]));

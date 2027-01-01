@@ -1612,15 +1612,33 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
         return Some(ok(json!({"ignored": true})));
     }
     // The Clone Stamp's ⌥⇧ nudge keys (#27610) are taken in `raw_input_hook`, which injected keys join after: take them here.
+    // A held one is refused: taken here, it would leave nothing down for `ui.release`, and queued it would be Rotate View
+    // Right, which a real held key is not.
+    if req.method == "ui.key"
+        && let Ok(press) = craft::automation::synthetic::KeyPress::from_params(&req.params)
+        && press.hold
+        && crate::move_mods::clone_source_takes(app, ctx, press.key.to_egui(), press.mods)
+    {
+        return Some(err("The Clone Stamp's Alt+Shift nudge keys take no `hold`: send the press without it"));
+    }
     if req.method == "ui.key"
         && let Ok(press) = craft::automation::synthetic::KeyPress::from_params(&req.params)
         && !press.hold
-        && crate::move_mods::clone_source_injected_key(app, ctx, press.key.to_egui(), press.mods)
+        && let Some(result) = {
+            // Automation input, so the automation policy judges `cloneSource.set` as it judges `ui.dialog.*`.
+            let previous = std::mem::replace(&mut app.automation_input, true);
+            let result = crate::move_mods::clone_source_injected_key(app, ctx, press.key.to_egui(), press.mods);
+            app.automation_input = previous;
+            result
+        }
     {
         // No input reaches the window: count the command run, as `handle` does for commands, so the panels show it.
         app.commands_run += 1;
         ctx.request_repaint();
-        return Some(ok(json!({"cloneSource": true})));
+        return Some(match result {
+            Ok(()) => ok(json!({"cloneSource": true})),
+            Err(e) => err(e),
+        });
     }
     let alt_tap = if req.method == "ui.key" { alt_tap(&req.params) } else { None };
     let params = match alt_tap {

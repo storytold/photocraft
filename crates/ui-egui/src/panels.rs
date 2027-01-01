@@ -62,7 +62,7 @@ pub(super) mod layer_transfer;
 mod layers;
 #[cfg(test)]
 mod stale_panel_keys_tests;
-pub(crate) use layers::{HeldArrows as LayersHeldArrows, arrows_to_tool as layers_arrows_to_tool};
+pub(crate) use layers::{HeldArrows as LayersHeldArrows, arrows_to_tool as layers_arrows_to_tool, canvas_shortcut_except};
 #[cfg(test)]
 mod inactive_tab_menu_tests;
 pub(crate) mod layers_events;
