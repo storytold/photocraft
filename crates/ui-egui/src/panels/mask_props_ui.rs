@@ -101,9 +101,9 @@ struct MaskTargets {
 
 impl MaskTargets {
     fn of(app: &PhotocraftApp, layer: &Layer) -> Self {
-        let has_vector_mask = layer.vector_mask.is_some();
-        // A shape layer's path is its vector mask already.
+        // A shape layer's path is its vector mask already, and the app targets no other one of it.
         let shape = matches!(layer.content, LayerContent::Shape(_));
+        let has_vector_mask = layer.vector_mask.is_some() && !shape;
         MaskTargets {
             layer_mask: app.ui.mask_target,
             vector_mask: app.ui.vector_mask_target,
@@ -139,19 +139,19 @@ fn top_row(ui: &mut egui::Ui, name: &'static str, row: &TopRow<'_>) -> Option<Ma
 }
 
 /// Targets a mask of the row. A vector mask the layer does not have is added first (#31384, measured): from a targeted saved
-/// path, else one that reveals all, with Alt one that hides all.
+/// path, else one that reveals all. With Alt the new mask hides: what is inside the path, or all.
 fn pick_mask(app: &mut PhotocraftApp, ctx: &egui::Context, layer: &Layer, kind: MaskKind) {
     if kind == MaskKind::Vector && layer.vector_mask.is_none() {
         // The Work Path was not measured and is not taken.
         let saved = || crate::vector_ui::current_path_params(app).is_some_and(|path| path["name"] != "work");
-        let command = if ctx.input(|i| i.modifiers.alt) {
-            "layer.vectorMask.hideAll"
-        } else if saved() {
-            "layer.vectorMask.currentPath"
-        } else {
-            "layer.vectorMask.revealAll"
+        let hide = ctx.input(|i| i.modifiers.alt);
+        let (command, params) = match (saved(), hide) {
+            (true, true) => ("layer.vectorMask.currentPath", json!({"hide": true})),
+            (true, false) => ("layer.vectorMask.currentPath", json!({})),
+            (false, true) => ("layer.vectorMask.hideAll", json!({})),
+            (false, false) => ("layer.vectorMask.revealAll", json!({})),
         };
-        if let Err(error) = crate::menus::invoke(app, ctx, command, json!({})) {
+        if let Err(error) = crate::menus::invoke(app, ctx, command, params) {
             app.ui.status = error;
             app.ui.status_error = true;
             return;
@@ -167,15 +167,20 @@ fn pick_mask(app: &mut PhotocraftApp, ctx: &egui::Context, layer: &Layer, kind: 
     // target back.
     let (target, other) =
         if kind == MaskKind::Vector { ("ui.vectorMaskTarget", ChannelTarget::LayerMask) } else { ("ui.maskTarget", ChannelTarget::VectorMask) };
+    let mut actions = Vec::new();
     if let Some(st) = app.session.active_mut() {
         if st.channel_view.target == other {
             st.channel_view.target = ChannelTarget::Composite;
         }
-        if kind == MaskKind::Vector {
-            st.channel_view.layer_mask = None;
+        if kind == MaskKind::Vector
+            && let Some(shown) = photocraft_engine::mask_view_cmds::current(st)
+        {
+            let mask = if shown.filter { "filter" } else { "layer" };
+            actions.push((photocraft_engine::mask_view_cmds::ID.to_owned(), json!({"layer": shown.layer.0, "mode": "off", "mask": mask})));
         }
     }
-    super::layers_events::run_actions(app, ctx, vec![(target.into(), json!(true))]);
+    actions.push((target.into(), json!(true)));
+    super::layers_events::run_actions(app, ctx, actions);
 }
 
 /// The vector-mask section: Density and Feather, likewise non-destructive. The Refine row is drawn

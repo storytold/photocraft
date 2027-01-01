@@ -154,6 +154,25 @@ fn the_vector_button_takes_the_target_from_the_channels_panel() {
     }
 }
 
+/// A shape layer's own path is the vector mask the app knows: a further one, as a file can hold, cannot be picked here.
+#[test]
+fn a_shape_layer_offers_no_vector_mask() {
+    let mut h = harness("layer.newAdjustmentLayer.invert");
+    h.state_mut().run("shape.create", json!({"rect": [10, 10, 30, 20], "fill": "#336699"})).unwrap();
+    h.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
+    h.state_mut()
+        .session
+        .edit("Vector mask", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().vector_mask = Some(photocraft_doc::VectorMask::new(Default::default()));
+            Ok(())
+        })
+        .unwrap();
+    h.state_mut().ui.mask_target = true;
+    h.run_steps(4);
+    assert!(h.query_by_label(SELECT_VECTOR).is_none());
+    assert!(h.get_by_label(ADD).accesskit_node().is_disabled());
+}
+
 /// So it does from a layer mask shown on the canvas, and the first button takes it from the vector mask.
 #[test]
 fn both_buttons_take_the_target_from_the_other_mask() {
