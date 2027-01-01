@@ -39,7 +39,8 @@ pub(crate) fn panel_alias(id: &str) -> Option<&'static str> {
 pub(super) fn proof_preset(id: &str) -> Option<&'static str> {
     Some(match id.strip_prefix("view.proofSetup.")? {
         "workingCmyk" => "working-cmyk",
-        "internetStandardRgb" | "monitorRgb" => "srgb",
+        "internetStandardRgb" => "internetStandardRgb",
+        "monitorRgb" => "monitorRgb",
         _ => return None,
     })
 }
