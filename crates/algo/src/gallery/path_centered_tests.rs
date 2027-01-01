@@ -95,12 +95,13 @@ fn vertical_and_diagonal_paths_smear_only_forward() {
 
 #[test]
 fn long_uncentered_streaks_are_not_cut_at_tile_borders() {
-    // Explicit 256 px blocks (the automatic size for this halo is 448 px, which would hold the
-    // rightward streak in one block): the rightward streak (x 200..=400) and the leftward one
-    // (x 240..=440) both cross the x = 256 border, so a half-length halo (100 px) would cut
-    // them where the source lies more than 100 px outside the block.
+    // Explicit 256 px blocks (the automatic size for this halo is 448 px, which would hold a
+    // streak in one block): the rightward streak (x 100..=300) and the leftward one
+    // (x 240..=440) both cross the x = 256 border with their source more than a half-length
+    // halo (101 px) outside the block that needs it, so a half-length halo would cut them
+    // (the rightward source is 156 px left of the border, the leftward one 184 px right of it).
     let area = Rect::new(0, 0, 640, 8);
-    for (points, white_x, start_x, step) in [(RIGHT, 200, 200, 1), (LEFT, 440, 440, -1)] {
+    for (points, white_x, start_x, step) in [(RIGHT, 100, 100, 1), (LEFT, 440, 440, -1)] {
         let layer = blurred_in_tiles(area, Rect::new(white_x, 0, white_x + 1, 8), points, 200.0, 0.0, false, 256);
         let streak = levels(&layer, (start_x, 4), (step, 0), 201);
         let middle = &streak[1..200];

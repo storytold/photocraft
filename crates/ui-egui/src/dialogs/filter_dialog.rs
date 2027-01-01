@@ -56,6 +56,9 @@ const COLOR_HALFTONE_CHANNELS: [&str; 4] = ["channel1", "channel2", "channel3", 
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
+const PATH_BLUR: &str = "filter.blurGallery.pathBlur";
+/// Whether a Path Blur has a path to blur along; Centered Blur is greyed without one (#31520).
+const PATH_BLUR_HAS_PATHS: &str = "__pathBlurHasPaths";
 #[cfg(test)]
 pub(crate) const MATCH_COLOR_DESTINATION: &str = "__matchColorDestination";
 /// The key of the document id Lens Blur captures at open (see [`validate_lens_blur_document`]).
@@ -975,6 +978,14 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
         }
     }
+    // Path Blur: Centered Blur has no effect without a path, so it is greyed (its value is kept) (#31520).
+    if command == PATH_BLUR {
+        for param in &mut list {
+            if param.key == "centered" {
+                *param = param.clone().enabled_when(PATH_BLUR_HAS_PATHS, true);
+            }
+        }
+    }
     // Shadows/Highlights: the reference dialog's compact and expanded forms, labels and units (#26567).
     if command == super::shadows_highlights_dialog::COMMAND {
         list = super::shadows_highlights_dialog::rows(list);
@@ -1086,6 +1097,10 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
         // Enable conditions compare FieldValue variants, not their JSON equivalents.
         fields.set(CONVERT_DITHER_ENABLED, FieldValue::Bool(dither));
         fields.set(CONVERT_FLATTEN_ENABLED, FieldValue::Bool(flatten));
+    }
+    // A new Path Blur has its one path; a smart filter recorded with an empty list says otherwise (`open_smart_edit`).
+    if command == PATH_BLUR {
+        fields.set(PATH_BLUR_HAS_PATHS, FieldValue::Bool(true));
     }
     // Replace Color starts from the foreground colour.
     if command == rows::REPLACE_COLOR {
@@ -2369,6 +2384,11 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         opening.set("quality", FieldValue::Text("high".into()));
     }
     overlay(&params, recorded, &mut opening);
+    if command == PATH_BLUR {
+        // An explicit empty path list blurs nothing, so Centered Blur is greyed; the recorded value stays.
+        let no_paths = recorded.get("paths").and_then(Value::as_array).is_some_and(Vec::is_empty);
+        opening.set(PATH_BLUR_HAS_PATHS, FieldValue::Bool(!no_paths));
+    }
     if command == COLOR_HALFTONE {
         // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
         for (key, field) in color_halftone_raw_angles(recorded.iter().filter(|(k, _)| !opening.contains(k)).map(|(k, v)| (k.as_str(), v))) {
