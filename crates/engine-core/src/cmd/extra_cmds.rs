@@ -350,7 +350,7 @@ pub fn equalize_needs_selected_area_only(s: &Session, p: &Value) -> Result<bool>
 }
 
 /// Histogram equalization, like Photoshop's: one CDF over the R, G and B values of
-/// the selected pixels, applied to every channel. A CMYK or Lab layer goes by its own
+/// the selected pixels, applied to every channel. An 8-bit CMYK or Lab layer goes by its own
 /// channels ([`equalize_stored`]). With a selection, `selectedAreaOnly: false`
 /// applies the selection's mapping to the layer within the canvas (Photoshop's Equalize Entire
 /// Image Based On Selected Area).
@@ -380,17 +380,25 @@ fn equalize(s: &mut Session, p: &Value) -> Result<Value> {
     map_pixels_in(s, "Equalize", p, whole, stored, |_, px, cover| equalize_pixels(px, cover, depth))
 }
 
-/// [`equalize`] on the stored channels of `area` in a CMYK or Lab surface, with no trip through RGB (#30383): the four inks
-/// share one table, and in Lab only the lightness changes. `cover` weighs the pixels in the histogram, `mix` mixes the
-/// result with the pixels before. `false`, with nothing changed, for any other colour model.
+/// How many stored channels [`equalize_stored`] equalizes in a surface of this format: four inks or the lightness, and only at
+/// 8 bits, the depth the reference values were measured at (#30383). `None` for any other format, which keeps the RGB result.
+pub(crate) fn equalized_stored_channels(fmt: &photocraft_color::PixelFormat) -> Option<usize> {
+    use photocraft_color::ColorMode;
+    match (fmt.mode, fmt.sample) {
+        (ColorMode::Cmyk, SampleType::U8) => Some(4),
+        (ColorMode::Lab, SampleType::U8) => Some(1),
+        _ => None,
+    }
+}
+
+/// [`equalize`] on the stored channels of `area` in an 8-bit CMYK or Lab surface, with no trip through RGB (#30383): the four
+/// inks share one table, and in Lab only the lightness changes. `cover` weighs the pixels in the histogram, `mix` mixes the
+/// result with the pixels before. `false`, with nothing changed, for any other colour model or depth (16 and 32 bits were
+/// not measured and keep the RGB result).
 pub(crate) fn equalize_stored(surf: &mut Surface, area: Rect, cover: &[f32], mix: Option<&Surface>) -> bool {
     use photocraft_color::ColorMode;
     let fmt = surf.format();
-    let equalized = match fmt.mode {
-        ColorMode::Cmyk => 4,
-        ColorMode::Lab => 1,
-        _ => return false,
-    };
+    let Some(equalized) = equalized_stored_channels(&fmt) else { return false };
     // CMYK stores ink; the table goes from dark to light.
     let tone = |v: f32| if fmt.mode == ColorMode::Cmyk { 1.0 - v } else { v };
     let raw = surf.read_region(area);

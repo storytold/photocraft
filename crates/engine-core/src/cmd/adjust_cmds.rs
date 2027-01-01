@@ -1369,7 +1369,7 @@ pub(crate) fn adjust_as_filter(
             (area.y0..area.y1).flat_map(|y| (area.x0..area.x1).map(move |x| histogram_mask.map_or(1.0, |m| m.value(x, y)))).collect()
         };
         let area = out.content_bounds();
-        if matches!(out.format().mode, photocraft_color::ColorMode::Cmyk | photocraft_color::ColorMode::Lab) {
+        if crate::extra_cmds::equalized_stored_channels(&out.format()).is_some() {
             crate::allocation::check_dense(area, (out.format().channels() as u64).saturating_mul(8).saturating_add(4), "this adjustment")?;
             crate::extra_cmds::equalize_stored(&mut out, area, &cover(area), None);
         } else {

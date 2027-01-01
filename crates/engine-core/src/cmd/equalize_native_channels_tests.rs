@@ -41,18 +41,39 @@ fn run(s: &mut Session, params: Value) {
 fn the_four_inks_share_one_table_and_white_stays_white() {
     const INKS: [[f32; 4]; 4] = [[0.0, 0.0, 0.0, 0.0], [0.2, 0.2, 0.4, 0.2], [0.2, 0.4, 0.8, 0.2], [0.2, 0.4, 0.2, 0.8]];
     // Of 16 values, 0.8 comes twice, 0.4 three times, 0.2 seven times and 0 four times. 8 bits go by the middle of each step
-    // from the first to the last, deeper samples by its end.
-    let tables = [(8, [0.0, 1.0 - 7.5 / 13.0, 1.0 - 2.5 / 13.0, 1.0]), (16, [0.0, 1.0 - 10.0 / 14.0, 1.0 - 3.0 / 14.0, 1.0])];
-    for (depth, table) in tables {
-        let mut s = bands("cmyk", depth, &INKS);
-        run(&mut s, json!({}));
-        for (after, before) in stored::<4>(&s).iter().zip(&INKS) {
-            for (after, before) in after.iter().zip(before) {
-                let want = table[[0.0, 0.2, 0.4, 0.8].iter().position(|ink| ink == before).unwrap()];
-                assert!((after - want).abs() < 0.003, "{depth}-bit, ink {before}: {after}, not {want}");
-            }
+    // from the first to the last.
+    let table = [0.0, 1.0 - 7.5 / 13.0, 1.0 - 2.5 / 13.0, 1.0];
+    let mut s = bands("cmyk", 8, &INKS);
+    run(&mut s, json!({}));
+    for (after, before) in stored::<4>(&s).iter().zip(&INKS) {
+        for (after, before) in after.iter().zip(before) {
+            let want = table[[0.0, 0.2, 0.4, 0.8].iter().position(|ink| ink == before).unwrap()];
+            assert!((after - want).abs() < 0.003, "ink {before}: {after}, not {want}");
         }
-        assert_eq!(stored::<4>(&s)[0], [0.0; 4], "{depth}-bit: white");
+    }
+    assert_eq!(stored::<4>(&s)[0], [0.0; 4], "white");
+}
+
+/// 16 and 32 bits were not measured: their stored channels are left to the RGB result they had.
+#[test]
+fn deeper_samples_are_not_equalized_on_their_stored_channels() {
+    for (mode, depth) in [("cmyk", 16), ("lab", 16), ("lab", 32)] {
+        let mut s = if mode == "cmyk" {
+            bands(mode, depth, &[[0.3f32, 0.7, 0.3, 0.2], [0.5, 0.4, 0.6, 0.4], [0.8, 0.55, 0.2, 0.1]])
+        } else {
+            bands(mode, depth, &[[0.3f32, 0.7, 0.3], [0.5, 0.4, 0.6], [0.8, 0.55, 0.2]])
+        };
+        let mut changed = true;
+        s.edit("stored", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let area = photocraft_geom::Rect::new(0, 0, 30, 20);
+            let before = surf.read_region(area);
+            changed = crate::extra_cmds::equalize_stored(surf, area, &[1.0; 600], None);
+            assert_eq!(surf.read_region(area), before, "{mode} {depth}-bit");
+            Ok(())
+        })
+        .unwrap();
+        assert!(!changed, "{mode} {depth}-bit");
     }
 }
 
@@ -86,18 +107,16 @@ fn all_channels_targeted_are_the_composite() {
 #[test]
 fn only_the_lightness_of_lab_changes() {
     const LAB: [[f32; 3]; 4] = [[0.46, 0.7, 0.3], [0.71, 0.4, 0.6], [0.31, 0.55, 0.2], [1.0, 0.5, 0.5]];
-    for depth in [8, 16, 32] {
-        let mut s = bands("lab", depth, &LAB);
-        let before = stored::<3>(&s);
-        run(&mut s, json!({}));
-        let after = stored::<3>(&s);
-        for (after, before) in after.iter().zip(&before) {
-            assert_eq!(after[1..], before[1..], "{depth}-bit: a and b stay");
-        }
-        let lightness: Vec<f32> = after.iter().map(|lab| lab[0]).collect();
-        assert_eq!((lightness[2], lightness[3]), (0.0, 1.0), "{depth}-bit");
-        assert!(lightness[0] < lightness[1] && lightness[0] != before[0][0], "{depth}-bit: {lightness:?}");
+    let mut s = bands("lab", 8, &LAB);
+    let before = stored::<3>(&s);
+    run(&mut s, json!({}));
+    let after = stored::<3>(&s);
+    for (after, before) in after.iter().zip(&before) {
+        assert_eq!(after[1..], before[1..], "a and b stay");
     }
+    let lightness: Vec<f32> = after.iter().map(|lab| lab[0]).collect();
+    assert_eq!((lightness[2], lightness[3]), (0.0, 1.0));
+    assert!(lightness[0] < lightness[1] && lightness[0] != before[0][0], "{lightness:?}");
 }
 
 /// The histogram counts the selected pixels, and only they change unless the whole image is asked for.
