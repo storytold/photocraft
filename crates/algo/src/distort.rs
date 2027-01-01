@@ -23,11 +23,6 @@ pub(crate) fn remap(src: &Image, out: Rect, ctx: &Ctx, edge: Edge, f: impl Fn(f3
     res
 }
 
-pub(crate) fn centre(b: Rect) -> (f32, f32, f32) {
-    let (w, h) = (b.width() as f32, b.height() as f32);
-    (b.x0 as f32 + w / 2.0, b.y0 as f32 + h / 2.0, w.min(h) / 2.0)
-}
-
 /// The bounds' centre and half width and height: Twirl, Pinch and Spherize act inside the ellipse
 /// inscribed in the bounds, as Photoshop's do, so on a wide or tall image the effect reaches all
 /// four edges instead of stopping at a circle fitted to the shorter side (#5643). A point maps to

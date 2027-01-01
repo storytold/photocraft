@@ -424,6 +424,9 @@ pub(crate) struct LensSpec<'a> {
     pub mono: bool,
     pub seed: u32,
     pub depth_map: Option<&'a Image>,
+    /// Keep the earlier noise scaling (a quarter of the amount, Gaussian halved again) for
+    /// documents whose full-range noise was not measured: all but 8-bit RGB.
+    pub legacy_noise: bool,
 }
 
 /// Depth levels the per-pixel iris radius is interpolated between.
@@ -441,10 +444,17 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
     let rmax = spec.radius.clamp(0.0, 100.0);
     let blades = spec.blades.clamp(3, 8);
     let curv = spec.curvature.clamp(0.0, 100.0) / 100.0;
-    let rot = spec.rotation.to_radians();
+    // A point spreads opposite the offsets we gather, so a left-facing corner needs a
+    // right-facing sample. Image y increases downwards, hence the negative rotation.
+    let rot = if (0.0..=360.0).contains(&spec.rotation) {
+        -spec.rotation.to_radians()
+    } else {
+        // Preserve the previous interpretation of out-of-range scripted angles.
+        spec.rotation.to_radians() - PI / 2.0
+    };
     let iris = move |u: f32, v: f32| {
         let rho = (u * u + v * v).sqrt();
-        let pr = polygon_radius(v.atan2(u), blades, rot - PI / 2.0);
+        let pr = polygon_radius(v.atan2(u), blades, rot);
         rho <= pr + (1.0 - pr) * curv
     };
     let levels: Vec<Spans> = (0..=LENS_LEVELS).map(|k| Spans::new(rmax * k as f32 / LENS_LEVELS as f32, iris)).collect();
@@ -485,7 +495,8 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
         Some(if spec.invert { 1.0 - d } else { d })
     };
     let focal = spec.focal.clamp(0.0, 255.0) / 255.0;
-    let amount = spec.noise.clamp(0.0, 100.0) / 100.0 * 0.25;
+    let (amount_scale, gaussian_scale) = if spec.legacy_noise { (0.25, 0.5) } else { (1.0, 1.0) };
+    let amount = spec.noise.clamp(0.0, 100.0) / 100.0 * amount_scale;
     let mut acc = [0.0f64; MAXC];
     let mut acc2 = [0.0f64; MAXC];
     let mut px = [0.0f32; MAXC];
@@ -518,7 +529,7 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
                         Distribution::Gaussian => {
                             let u1 = hash01(x, y, ch * 2 + 301, spec.seed).max(1e-7);
                             let u2 = hash01(x, y, ch * 2 + 302, spec.seed);
-                            (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos() * amount * 0.5
+                            (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos() * amount * gaussian_scale
                         }
                     };
                 }

@@ -144,6 +144,12 @@ pub struct PenPath {
     /// A live draft follows its path only onto a state it minted itself, or one whose successor is waiting to be
     /// redone; anything else the document moved to is a step from elsewhere and makes the draft stale.
     pub(crate) live_steps: Vec<u64>,
+    /// The press now down is the Curvature Pen's on an anchor of the live draft: released without a change it is still
+    /// a "Drag Anchor Point" step (#12752).
+    pub(crate) pressed_anchor: bool,
+    /// The Curvature Pen carries an open subpath of the Work Path on: the knot it was picked up at and the subpath as it
+    /// was, so Undo past the first new anchor puts that endpoint's selection back (#12752).
+    pub(crate) carried: Option<(usize, photocraft_doc::vector::Subpath)>,
 }
 
 /// The subpath a Pen path carries on: where it is and what it was when drawing resumed. The
@@ -213,6 +219,9 @@ mod saved_layer_path_keyboard_tests;
 
 #[cfg(test)]
 mod paths_load_alt_click_tests;
+
+#[cfg(test)]
+mod paths_make_work_path_tests;
 
 #[cfg(test)]
 mod paths_symmetry_menu_tests;
@@ -294,6 +303,9 @@ mod curvature_save_tests;
 mod curvature_ctrl_drag_tests;
 
 #[cfg(test)]
+mod curvature_history_tests;
+
+#[cfg(test)]
 mod shape_properties_tests;
 
 #[cfg(test)]
@@ -318,6 +330,8 @@ mod ellipse_shift_circle_tests;
 mod ellipse_press_path_ops_tests;
 
 #[cfg(test)]
+mod freeform_curve_fit_field_tests;
+#[cfg(test)]
 mod pen_path_options_gear_tests;
 #[cfg(test)]
 mod polygon_align_edges_tests;
@@ -337,6 +351,9 @@ mod triangle_shift_equilateral_tests;
 mod triangle_press_path_ops_tests;
 
 #[cfg(test)]
+mod ellipse_gear_tests;
+
+#[cfg(test)]
 mod rectangle_gear_tests;
 
 #[cfg(test)]
@@ -353,7 +370,7 @@ mod freeform_indexed_shape_tests;
 
 #[cfg(test)]
 use pen_resume::pen_finish_on_redo;
-pub(crate) use pen_resume::{FinishedPen, pen_history_enabled, pen_history_step};
+pub(crate) use pen_resume::{FinishedPen, InterruptedPen, pen_history_enabled, pen_history_step, resume_interrupted};
 
 /// Where a Pen draft goes, captured at its first anchor.
 #[derive(Clone, Debug)]
@@ -361,6 +378,8 @@ pub(crate) struct PenOwner {
     document: DocId,
     revision: u64,
     source: Weak<Document>,
+    /// The admission serial of that open document: one closed and opened again under the same id has another.
+    serial: Option<u64>,
     target: PenTarget,
     options: ToolOptions,
     layer: Option<photocraft_doc::LayerId>,
@@ -424,6 +443,7 @@ pub(crate) fn capture_pen_owner(app: &PhotocraftApp) -> Option<PenOwner> {
         document: st.doc.id,
         revision: st.revision,
         source: Arc::downgrade(&st.doc),
+        serial: app.session.document_serial(st.doc.id),
         target,
         options,
         layer: st.active_layer,
@@ -437,6 +457,18 @@ pub(crate) fn capture_pen_owner(app: &PhotocraftApp) -> Option<PenOwner> {
 impl PenOwner {
     fn valid(&self, app: &PhotocraftApp) -> bool {
         app.session.active().is_some_and(|st| st.doc.id == self.document && st.revision == self.revision && self.source.ptr_eq(&Arc::downgrade(&st.doc)))
+    }
+
+    /// A save that is no edit can leave the open document another allocation at the same revision, also from inside the
+    /// engine, as a step of a script, an action or a script event, where `keeping_draft` can't wrap it: the owner
+    /// follows it there (#33131).
+    fn follow(&mut self, session: &photocraft_engine::Session) {
+        if let Some(st) = session.documents().iter().find(|st| st.doc.id == self.document)
+            && st.revision == self.revision
+            && session.document_serial(self.document) == self.serial
+        {
+            self.source = Arc::downgrade(&st.doc);
+        }
     }
 }
 
@@ -503,6 +535,9 @@ pub(crate) fn pen_can_undo(app: &PhotocraftApp) -> bool {
 pub(crate) fn cancel_stale_pen(app: &mut PhotocraftApp) -> bool {
     // A live shape layer's draft follows the document through Undo, Redo and History (#12909).
     pen::sync_live_draft_from_layer(app);
+    if let Some(owner) = app.ui.pen.as_mut().and_then(|p| p.owner.as_mut()) {
+        owner.follow(&app.session);
+    }
     let Some(pen) = app.ui.pen.as_ref() else { return false };
     if pen.owner.as_ref().is_some_and(|o| o.valid(app)) {
         return false;
@@ -524,8 +559,13 @@ pub(crate) fn cancel_stale_pen(app: &mut PhotocraftApp) -> bool {
             let used = app.session.use_order();
             app.session.set_active(index);
             app.ui.pen = draft;
+            let interrupted = app.ui.pen.as_ref().filter(|p| p.curvature).map(pen_resume::draft_before_finish);
+            let before = pen_resume::current_doc(app);
             // This source matches the immutable owner; normal commit validation still applies.
             let result = pen::try_pen_commit(app, false);
+            if let Some(draft) = interrupted.filter(|_| result.is_ok()) {
+                pen_resume::remember_interrupted(app, draft, &before);
+            }
             if let Some(active) = active {
                 app.session.set_active(active);
             }
@@ -535,7 +575,7 @@ pub(crate) fn cancel_stale_pen(app: &mut PhotocraftApp) -> bool {
             // The temporary source commit ran sync_views on that document. Rebind its runtime
             // tracker before restoring the destination UI, so the next frame cannot clear
             // an unrelated saved-path selection in the destination tab.
-            app.path_document = app.session.active().map(|st| (st.doc.id, st.revision, Arc::downgrade(&st.doc)));
+            app.path_document = app.session.active().map(|st| (st.doc.id, st.revision, Arc::downgrade(&st.doc), app.session.document_serial(st.doc.id)));
             app.ui = saved_ui;
             app.ui.pen = if result.is_ok() { None } else { failed };
             if result.is_ok() && app.ui.direct_selection.target == Some(crate::direct_select::PathRef::Pen) {

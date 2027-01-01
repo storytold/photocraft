@@ -527,7 +527,7 @@ fn noise_is_deterministic_monochrome_and_centred() {
     }
 }
 
-/// RGB8 goldens of the per-channel sampling that monochrome sampling was hoisted out of, at #27279's strength.
+/// RGB8 goldens at #27279's strength, with the extra level for Uniform only (#27282).
 #[test]
 fn monochrome_noise_matches_original_rgb8_bytes() {
     let area = Rect::new(0, 0, 3, 2);
@@ -535,7 +535,7 @@ fn monochrome_noise_matches_original_rgb8_bytes() {
     source.fill_rect(area, &[0.5, 0.5, 0.5]);
     let rgb_bytes = |surface: &Surface| surface.read_region(area).iter().map(|v| (v * 255.0).round() as u8).collect::<Vec<_>>();
     let cases: [(Distribution, [u8; 18]); 2] = [
-        (Distribution::Uniform, [2, 2, 2, 65, 65, 65, 140, 140, 140, 6, 6, 6, 44, 44, 44, 108, 108, 108]),
+        (Distribution::Uniform, [2, 2, 2, 65, 65, 65, 140, 140, 140, 5, 5, 5, 44, 44, 44, 108, 108, 108]),
         (Distribution::Gaussian, [34, 34, 34, 33, 33, 33, 86, 86, 86, 30, 30, 30, 255, 255, 255, 161, 161, 161]),
     ];
     for (distribution, expected) in cases {
@@ -1019,4 +1019,34 @@ fn displace_admission_prices_its_source_not_a_frame_to_a_far_pixel() {
     assert!(bytes < 64 << 20, "{bytes} bytes");
     let source = distort2::displace_source(&layer, canvas, frame, (10.0, 10.0), UndefinedAreas::Wrap);
     assert!(bytes >= source.data.len() as u64 * 4, "at least the source it reads");
+}
+
+/// A Filter Gallery worker holds its working copy over the whole window its stack reaches, and a
+/// stack with a Cutout also works over the whole image before the tiles and over each worker's
+/// window after it.
+#[test]
+fn gallery_admission_counts_the_working_copies() {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().expect("thread pool");
+    let canvas = Rect::new(0, 0, 4096, 4096);
+    let glow = GalleryEffect::new(GalleryFilter::DiffuseGlow);
+    let cutout = GalleryEffect::new(GalleryFilter::Cutout);
+    let stack = |effects: &[&GalleryEffect]| FilterParams::FilterGallery { effects: effects.iter().map(|e| (*e).clone()).collect() };
+    let bytes = |p: &FilterParams| pool.install(|| working_bytes(p, canvas, canvas, 4));
+
+    let alone = stack(&[&glow]);
+    let Halo::Radius(reach) = alone.halo_for(canvas) else { panic!("Diffuse Glow has a radius halo") };
+    let tile = auto_tile(&alone, canvas) as u64;
+    let window = (tile + 2 * reach as u64).pow(2);
+    // The whole estimate, as for the other radius filters above: the result buffers (alone more
+    // than the workers' windows, so a lower bound would not notice a missing working copy), then
+    // per worker the source window and three tile buffers (4 samples of f32 per pixel) and the
+    // working copy (12 samples of f32 per pixel of the window).
+    let workers = 4.min(canvas.size().area().div_ceil(tile * tile));
+    let results = (canvas.size().area() * 16).min(RESULT_BUDGET as u64) * 3;
+    let worker = (window + 3 * tile * tile) * 16 + window * 12 * 4;
+    assert_eq!(bytes(&alone), results + worker * workers);
+
+    let lone = bytes(&stack(&[&cutout]));
+    assert!(bytes(&stack(&[&glow, &cutout])) >= lone + canvas.size().area() * 12 * 4);
+    assert!(bytes(&stack(&[&cutout, &glow])) >= lone + window * 12 * 4 * 4);
 }
