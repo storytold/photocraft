@@ -1,4 +1,5 @@
 use photocraft_engine::Session;
+use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 const PHOTO: &str = "image.adjustments.photoFilter";
@@ -29,6 +30,19 @@ fn unavailable_modes_refuse_photo_filter() {
         s.execute(&format!("image.mode.{mode}"), json!({})).unwrap();
         refused(&mut s, json!({}));
     }
+}
+
+#[test]
+fn photo_filter_applies_to_32_bit_grayscale() {
+    let mut s = document("grayscale", 32);
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let pixel = |s: &Session| s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().read_region(Rect::new(0, 0, 1, 1))[0];
+    let before = pixel(&s);
+    let steps = s.active().unwrap().history.past_len();
+    assert!(s.is_enabled(PHOTO));
+    s.execute(PHOTO, json!({"color": "#ff0000", "density": 100, "preserveLuminosity": false})).unwrap();
+    assert!(pixel(&s) < before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
 }
 
 #[test]

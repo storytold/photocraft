@@ -618,13 +618,17 @@ pub(crate) fn photo_filter_enabled(s: &Session) -> std::result::Result<(), Strin
 }
 
 /// Photo Filter checks the layer named by the call even when another layer is active (#25861).
+/// The Grayscale refusal applies at 8 and 16 bits per channel.
 /// The shared filter-mask check still decides whether a smart object's filter mask is editable.
 pub(crate) fn photo_filter_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
     use crate::channel_cmds::Target;
-    use photocraft_color::ColorMode;
+    use photocraft_color::{ColorMode, SampleType};
     const UNAVAILABLE: &str = "The command \"Photo Filter\" is not currently available.";
     let d = s.active()?;
-    if matches!(d.doc.mode, ColorMode::Grayscale | ColorMode::Indexed | ColorMode::Multichannel | ColorMode::Bitmap) {
+    if matches!(
+        (d.doc.mode, d.doc.depth),
+        (ColorMode::Grayscale, SampleType::U8 | SampleType::U16) | (ColorMode::Indexed | ColorMode::Multichannel | ColorMode::Bitmap, _)
+    ) {
         return Some(Err(UNAVAILABLE.into()));
     }
     match crate::channel_cmds::target_of(p) {
