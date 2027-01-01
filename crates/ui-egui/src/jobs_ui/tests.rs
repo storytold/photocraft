@@ -1536,20 +1536,38 @@ fn a_path_that_cannot_be_read_stays_a_possible_raw() {
     assert!(!super::RawGuess::not_raw().may_be_raw());
 }
 
+/// Writes a sparse file of `len` bytes that starts with a little-endian TIFF header.
+fn sparse_tiff(dir: &std::path::Path, name: &str, len: u64) -> std::path::PathBuf {
+    let path = dir.join(name);
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(len).unwrap();
+    use std::io::Write;
+    let mut file = file;
+    file.write_all(b"II*\0").unwrap();
+    path
+}
+
 /// A TIFF too large to read whole is not held against RAW Develop: it is ruled out from its size, without being read.
 #[test]
 fn a_tiff_over_the_read_limit_is_not_a_possible_raw() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("huge.tif");
-    let file = std::fs::File::create(&path).unwrap();
-    file.set_len(600 << 20).unwrap();
-    use std::io::Write;
-    let mut file = file;
-    file.write_all(b"II*\0").unwrap();
-    drop(file);
+    let path = sparse_tiff(dir.path(), "huge.tif", 600 << 20);
     let guess = super::RawGuess::of_path(path.to_str().unwrap());
     assert!(guess.wait_settled(std::time::Duration::from_secs(30)), "the guess was never answered");
     assert!(!guess.may_be_raw());
+}
+
+/// A TIFF too large to read whole keeps counting as a possible raw when its extension is a raw format's, as it did
+/// before the guess read contents: a large DNG or 3FR still opens as a raw.
+#[test]
+fn a_tiff_over_the_read_limit_with_a_raw_extension_stays_a_possible_raw() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, raw) in [("huge.dng", true), ("huge.3FR", true), ("huge.fff", true), ("huge.raw", false)] {
+        let path = sparse_tiff(dir.path(), name, 600 << 20);
+        let guess = super::RawGuess::of_path(path.to_str().unwrap());
+        assert!(guess.wait_settled(std::time::Duration::from_secs(30)), "{name}: the guess was never answered");
+        assert_eq!(guess.may_be_raw(), raw, "{name}");
+    }
 }
 
 /// A file queued behind the job limit keeps its guess when it starts: it isn't read a second time.

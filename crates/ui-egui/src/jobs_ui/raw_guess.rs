@@ -33,8 +33,9 @@ const DEFERRED: u8 = 3;
 #[cfg(not(target_arch = "wasm32"))]
 const HEAD_LEN: usize = 16;
 
-/// The largest TIFF read whole to tell a raw from a plain TIFF. A larger one is not a raw: no camera writes such a
-/// raw, and counting it as one would hold RAW Develop's filmstrip for as long as the file takes to open.
+/// The largest TIFF read whole to tell a raw from a plain TIFF. A larger one is not read: it counts as a possible raw
+/// only when its extension is a raw format's (a large DNG or 3FR still opens as a raw), so a large plain TIFF
+/// does not hold RAW Develop's filmstrip for as long as the file takes to open.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_TIFF_READ: u64 = 512 << 20;
 
@@ -241,7 +242,7 @@ fn is_tiff_header(head: &[u8]) -> bool {
 enum Head {
     /// The answer.
     Settled(u8),
-    /// A TIFF small enough to read whole.
+    /// A TIFF small enough to read whole (a larger one is settled by its extension).
     Tiff,
 }
 
@@ -266,11 +267,20 @@ fn classify_head(path: &str) -> Head {
     let head = &head[..len];
     if photocraft_io::raw::is_raw(head) {
         Head::Settled(MAYBE_RAW)
-    } else if !is_tiff_header(head) || meta.len() > MAX_TIFF_READ {
+    } else if !is_tiff_header(head) {
         Head::Settled(NOT_RAW)
+    } else if meta.len() > MAX_TIFF_READ {
+        // Too large to read whole: the filename is all there is to go on, as before the guess read contents.
+        Head::Settled(if has_raw_extension(path) { MAYBE_RAW } else { NOT_RAW })
     } else {
         Head::Tiff
     }
+}
+
+/// Whether `path`'s extension is one of the camera raw formats' (`photocraft_io::raw::EXTENSIONS`), in any case.
+#[cfg(not(target_arch = "wasm32"))]
+fn has_raw_extension(path: &str) -> bool {
+    std::path::Path::new(path).extension().is_some_and(|ext| photocraft_io::raw::EXTENSIONS.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str()))
 }
 
 /// The state of the TIFF at `path`, read whole; `None` when its open ended while it was being read.
