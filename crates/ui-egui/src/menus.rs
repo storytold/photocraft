@@ -584,3 +584,6 @@ mod file_menu_close_save_block_tests;
 
 #[cfg(test)]
 mod new_video_layer_panel_tests;
+
+#[cfg(test)]
+mod proof_setup_checks_tests;
