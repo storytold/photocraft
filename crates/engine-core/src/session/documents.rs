@@ -628,6 +628,7 @@ impl Session {
         let order_before = stop_gap.then(|| self.used_order.clone());
         self.active = next.and_then(|id| self.docs.iter().position(|st| st.doc.id == id));
         self.note_active_change();
+        self.sync_last_pattern_preview();
         self.provisional_use = order_before.zip(self.active().map(|st| st.doc.id)).map(|(order, picked)| (d.doc.id, picked, order));
         // The swatches follow the document now active, in or out of Quick Mask (#17490), and by its own target (#28469).
         self.sync_tools_mask_target();

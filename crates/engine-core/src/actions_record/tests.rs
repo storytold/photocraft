@@ -547,3 +547,31 @@ fn a_recorded_edit_of_artboards_that_share_a_name_finds_the_same_ones_on_another
     s.execute("actions.play", json!({"action": "Size cards"})).unwrap();
     assert_eq!(widths(&s), [20, 30, 30]);
 }
+
+#[test]
+fn a_recorded_pattern_preview_toggle_stores_the_state_it_left_and_plays_as_that_state() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Tile"})).unwrap();
+    // A menu click passes no `on`.
+    s.execute("view.patternPreview", json!({})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let action = s.execute("actions.get", json!({"action": "Tile"})).unwrap();
+    assert_eq!(action["steps"][0][0], "view.patternPreview");
+    assert_eq!(action["steps"][0][1], json!({"on": true}));
+
+    // Playing on a document that already has it on leaves it on, and adds no history state.
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    s.execute("view.patternPreview", json!({"on": true})).unwrap();
+    let past = s.active().unwrap().history.past_len();
+    let played = s.execute("actions.play", json!({"action": "Tile"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(s.active().unwrap().pattern_preview());
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+
+    // Turning it off while recording stores `on: false`.
+    s.execute("actions.record", json!({"name": "Plain"})).unwrap();
+    s.execute("view.patternPreview", json!({})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let action = s.execute("actions.get", json!({"action": "Plain"})).unwrap();
+    assert_eq!(action["steps"][0][1], json!({"on": false}));
+}

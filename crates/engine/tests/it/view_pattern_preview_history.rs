@@ -115,6 +115,26 @@ fn non_linear_history_and_delete_state_preserve_pattern_preview() {
 }
 
 #[test]
+fn closing_a_document_keeps_the_pattern_preview_of_the_one_left_active() {
+    let mut s = session_with_doc();
+    s.execute("view.patternPreview", json!({})).unwrap();
+    // B inherits on, then turns it off.
+    s.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+    assert!(s.active().unwrap().pattern_preview());
+    s.execute("view.patternPreview", json!({})).unwrap();
+    assert!(!s.active().unwrap().pattern_preview());
+
+    // Closing B makes A active; a headless session keeps A's value.
+    assert!(s.close(1).is_some());
+    assert!(s.active().unwrap().pattern_preview());
+    assert!(s.close(0).is_some());
+    assert!(s.active().is_none());
+
+    s.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+    assert!(s.active().unwrap().pattern_preview());
+}
+
+#[test]
 fn artboards_refuse_turning_on_without_history_state() {
     let mut s = session_with_doc();
     s.execute("layer.new.artboard", json!({"rect": [0, 0, 20, 20]})).unwrap();
