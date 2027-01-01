@@ -317,31 +317,21 @@ pub fn playback_plan(s: &Session, p: &Value) -> Result<(usize, Action, usize)> {
     Ok((idx, action, from))
 }
 
+/// The parameter that marks a stored Browse step whose script file is read as saved data: the
+/// steps Browse reads from the file are rounded as [`round_legacy_oil_paint_angle`] does. Set by
+/// that function only, next to the step's `path`, which stays as it was.
+pub(crate) const LEGACY_ANGLES: &str = "legacyAngles";
+
 /// Native Oil Paint steps saved before the whole-degree contract can have fractional angles
 /// within the former half-turn range. Read them at the nearest whole degree, also those an inline
-/// Batch or Create Droplet step carries, and the inline steps of a Browse step. Only for stored
-/// steps: a value supplied now stays subject to the command's whole-degree check.
+/// Batch or Create Droplet step carries, and what a Browse step runs, from whichever of its inputs
+/// it takes: `path` (the file is read when the step plays, so the step is marked with
+/// [`LEGACY_ANGLES`]), `script` text or inline `steps`. Only for stored steps: a value supplied now
+/// stays subject to the command's whole-degree check.
 pub fn round_legacy_oil_paint_angle(id: &str, p: &mut Value) {
     visit_calls_with_droplets(std::iter::once((id, p)), true, true, &mut |id, p, _| {
-        if id == "file.scripts.browse"
-            && let Some(steps) = p.get_mut("steps").and_then(Value::as_array_mut)
-        {
-            for step in steps {
-                let call = match step {
-                    Value::Array(a) => {
-                        let Some(id) = a.first().and_then(Value::as_str).map(str::to_owned) else { continue };
-                        a.get_mut(1).map(|params| (id, params))
-                    }
-                    Value::Object(o) => {
-                        let Some(id) = o.get("command").or_else(|| o.get("id")).and_then(Value::as_str).map(str::to_owned) else { continue };
-                        o.get_mut("params").map(|params| (id, params))
-                    }
-                    _ => None,
-                };
-                if let Some((id, params)) = call {
-                    round_legacy_oil_paint_angle(&id, params);
-                }
-            }
+        if id == "file.scripts.browse" {
+            round_stored_browse(p);
         }
         if id == crate::filters_ext::OIL_PAINT
             && let Some(angle) = p.get_mut("angle")
@@ -350,6 +340,44 @@ pub fn round_legacy_oil_paint_angle(id: &str, p: &mut Value) {
             *angle = json!(n.round());
         }
     });
+}
+
+/// Read one stored Browse step at whole degrees, from the input Browse itself takes first: `path`,
+/// then `script`, then `steps`. Script text that does not parse stays as written, so Browse
+/// still reports its error.
+fn round_stored_browse(p: &mut Value) {
+    let Some(object) = p.as_object_mut() else { return };
+    if object.get("path").is_some_and(Value::is_string) {
+        object.insert(LEGACY_ANGLES.into(), Value::Bool(true));
+    } else if let Some(text) = object.get("script").and_then(Value::as_str) {
+        let Ok(mut steps) = crate::automate_cmds::parse_script(text) else { return };
+        let read = steps.clone();
+        for (id, params) in pair_calls(&mut steps) {
+            round_legacy_oil_paint_angle(id, params);
+        }
+        // Text that holds nothing to round stays as written.
+        if steps != read {
+            let rounded: Vec<Value> = steps.into_iter().map(|(id, params)| json!([id, params])).collect();
+            object.insert("script".into(), Value::String(Value::Array(rounded).to_string()));
+        }
+    } else if let Some(steps) = object.get_mut("steps").and_then(Value::as_array_mut) {
+        for step in steps {
+            let call = match step {
+                Value::Array(a) => {
+                    let Some(id) = a.first().and_then(Value::as_str).map(str::to_owned) else { continue };
+                    a.get_mut(1).map(|params| (id, params))
+                }
+                Value::Object(o) => {
+                    let Some(id) = o.get("command").or_else(|| o.get("id")).and_then(Value::as_str).map(str::to_owned) else { continue };
+                    o.get_mut("params").map(|params| (id, params))
+                }
+                _ => None,
+            };
+            if let Some((id, params)) = call {
+                round_legacy_oil_paint_angle(&id, params);
+            }
+        }
+    }
 }
 
 /// The (command, params) of each step of an action, as [`visit_calls`] takes them.

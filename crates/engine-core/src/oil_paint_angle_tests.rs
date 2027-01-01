@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+use crate::actions_cmds::{Action, ActionStep, ActionsExt, round_legacy_oil_paint_angle};
 
 const OIL_PAINT: &str = "filter.stylize.oilPaint";
 
@@ -101,7 +101,18 @@ fn a_script_file_bound_to_an_event_runs_all_its_steps_with_a_fractional_angle() 
     let text_path = dir.path().join("paint.txt");
     std::fs::write(&text_path, format!("{OIL_PAINT} {{\"angle\": 12.5}}\nimage.adjustments.invert\n")).unwrap();
     let browse = json!([["file.scripts.browse", {"steps": [[OIL_PAINT, {"angle": 12.5}], ["image.adjustments.invert", {}]]}]]);
-    for (name, binding) in [("json", json!({"script": json_path})), ("text", json!({"script": text_path})), ("browse", json!({"steps": browse}))] {
+    let text = format!("{OIL_PAINT} {{\"angle\": 12.5}}\nimage.adjustments.invert");
+    let by_script = json!([["file.scripts.browse", {"script": text}]]);
+    let by_path = json!([["file.scripts.browse", {"path": text_path}]]);
+    let by_json_path = json!([{"command": "file.scripts.browse", "params": {"path": json_path}}]);
+    for (name, binding) in [
+        ("json", json!({"script": json_path})),
+        ("text", json!({"script": text_path})),
+        ("browse", json!({"steps": browse})),
+        ("browse script", json!({"steps": by_script})),
+        ("browse path", json!({"steps": by_path})),
+        ("browse json path", json!({"steps": by_json_path})),
+    ] {
         let mut s = crate::session();
         let mut add = binding.clone();
         add["event"] = json!("newDocument");
@@ -110,12 +121,46 @@ fn a_script_file_bound_to_an_event_runs_all_its_steps_with_a_fractional_angle() 
         let log = s.file_menu.event_log.last().expect("the event ran");
         let results = log["results"].as_array().unwrap_or_else(|| panic!("{name}: {log}"));
         assert!(results.iter().all(|r| r.get("error").is_none()), "{name}: {log}");
-        if name == "browse" {
+        if name.starts_with("browse") {
             assert_eq!(results[0]["result"]["steps"], 2, "{name}: {log}");
         } else {
             assert_eq!(results.len(), 2, "{name}: {log}");
         }
     }
+}
+
+#[test]
+fn a_saved_browse_step_reads_its_script_text_and_file_at_whole_degrees_but_a_direct_call_stays_strict() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("paint.txt");
+    let text = format!("{OIL_PAINT} {{\"angle\": 12.5}}\nimage.adjustments.invert");
+    std::fs::write(&file, &text).unwrap();
+    let by_script = json!({"script": text});
+    let by_path = json!({"path": file});
+    let mut s = crate::session();
+    s.actions_mut()
+        .list
+        .push(Action::new("Run", vec![ActionStep::new("file.scripts.browse", by_script.clone()), ActionStep::new("file.scripts.browse", by_path.clone())]))
+        .unwrap();
+    let (_, action, _) = crate::actions_cmds::playback_plan(&s, &json!({"action": "Run"})).unwrap();
+    let rounded = crate::automate_cmds::parse_script(action.steps[0].params["script"].as_str().unwrap()).unwrap();
+    assert_eq!(rounded[0].1["angle"].as_f64(), Some(13.0));
+    assert_eq!(rounded.len(), 2);
+    assert_eq!(action.steps[1].params["path"], by_path["path"], "the path stays");
+    // The stored list is not touched, and text that does not parse is left to Browse to report.
+    assert_eq!(s.actions().list.action(0).unwrap().steps[0].params, by_script);
+    let mut broken = json!({"script": "filter.stylize.oilPaint {"});
+    round_legacy_oil_paint_angle("file.scripts.browse", &mut broken);
+    assert_eq!(broken, json!({"script": "filter.stylize.oilPaint {"}));
+
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    for (name, params) in [("script", by_script), ("path", by_path)] {
+        let direct = s.execute("file.scripts.browse", params).unwrap();
+        assert_eq!(direct["ok"], false, "{name}: {direct}");
+        assert_eq!(direct["results"].as_array().map(Vec::len), Some(1), "{name}: {direct}");
+    }
+    let played = s.execute("actions.play", json!({"action": "Run"})).unwrap();
+    assert_eq!(played["ran"], 2, "{played}");
 }
 
 #[test]

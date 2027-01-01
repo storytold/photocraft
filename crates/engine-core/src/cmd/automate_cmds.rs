@@ -180,7 +180,16 @@ fn browse(s: &mut Session, p: &Value) -> Result<Value> {
         reject_extendscript(cmd, name)?;
     }
     let steps = match (p.get("path").and_then(Value::as_str), p.get("script").and_then(Value::as_str), p.get("steps")) {
-        (Some(path), _, _) => parse_script(&String::from_utf8_lossy(&read_file(path)?))?,
+        (Some(path), _, _) => {
+            let mut steps = parse_script(&String::from_utf8_lossy(&read_file(path)?))?;
+            // A stored step that names the file reads it as saved data (see `round_legacy_oil_paint_angle`).
+            if p.get(crate::actions_cmds::LEGACY_ANGLES).and_then(Value::as_bool) == Some(true) {
+                for (id, params) in crate::actions_cmds::pair_calls(&mut steps) {
+                    crate::actions_cmds::round_legacy_oil_paint_angle(id, params);
+                }
+            }
+            steps
+        }
         (_, Some(text), _) => parse_script(text)?,
         (_, _, Some(v)) => parse_steps(v, cmd)?,
         _ => return Err(bad(cmd, "give \"path\" (a script file), \"script\" (its text) or \"steps\"")),
