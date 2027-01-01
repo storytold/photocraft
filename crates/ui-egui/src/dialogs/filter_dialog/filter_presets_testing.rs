@@ -296,6 +296,13 @@ pub(crate) fn a_saved_preset_is_listed_and_gives_back_its_values(case: &Case) {
     );
     let held = file["values"].as_object().unwrap();
     assert!(held.keys().all(|key| !key.starts_with("__") && key != "path" && key != "newLayer"), "the settings alone: {file}");
+    assert!(held.contains_key("seed"), "the seed is part of a preset: {file}");
+    // The host keeps saved interface state in its settings file as TOML (craft-settings `Remembered::store`): the list
+    // must come back from that form unchanged, or a restart would show it empty and the next save overwrite it.
+    let list = saved(&o.h.ctx, case.command);
+    let stored = toml::Value::try_from(&list).expect("the list has a TOML form");
+    let back: Vec<Saved> = stored.try_into().expect("and reads back from it");
+    assert_eq!(back, list, "the list survives the settings file");
 
     set(&mut o.h, o.id, KEY, json!(DEFAULT));
     assert!(!near(&settings(&o.h, o.id)[case.edits[0].0], &case.edits[0].1));
@@ -393,11 +400,17 @@ pub(crate) fn saving_under_a_taken_name_asks_before_replacing(case: &Case) {
     let held = saved(&o.h.ctx, case.command);
 
     set(&mut o.h, o.id, key, case.again.clone());
+    let listing = |o: &Open| {
+        let mut files: Vec<_> = std::fs::read_dir(o.dir.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        files.sort();
+        files
+    };
+    let files_before = listing(&o);
     save_as(&mut o, "mine");
     assert!(question(&o.h).is_some(), "a taken name is asked about, whatever its case");
     answer_question(&mut o.h, false);
     assert_eq!(saved(&o.h.ctx, case.command), held, "Cancel keeps the saved preset");
-    assert!(!o.dir.path().join(format!("mine.{EXT}")).exists() || std::fs::read(&path).unwrap() == first, "and writes no file");
+    assert_eq!((listing(&o), std::fs::read(&path).unwrap()), (files_before, first.clone()), "and writes no file");
     assert_eq!(menu(&o.h, o.id), CUSTOM);
 
     save_as(&mut o, "Mine");
@@ -452,6 +465,7 @@ pub(crate) fn a_damaged_or_foreign_file_says_why_and_changes_nothing(case: &Case
         ("deep", [vec![b'['; 100_000 / 4], vec![b']'; 100_000 / 4]].concat()),
         ("other-tag", with(&|f| f["photocraft"] = json!("toolPreset"))),
         ("newer", with(&|f| f["version"] = json!(2))),
+        ("newer-layout", serde_json::to_vec(&json!({"photocraft": "filterPreset", "version": 2, "settings": [1, 2]})).unwrap()),
         ("version-zero", with(&|f| f["version"] = json!(0))),
         ("other-filter", with(&|f| f["command"] = json!(case.other))),
         ("too-large-value", with(&|f| f["values"][*large_key] = large.clone())),
@@ -459,7 +473,8 @@ pub(crate) fn a_damaged_or_foreign_file_says_why_and_changes_nothing(case: &Case
         ("null-value", with(&|f| f["values"][*key] = Value::Null)),
         ("no-values", with(&|f| f["values"] = json!("none"))),
         ("named-default", with(&|f| f["name"] = json!("Default"))),
-        ("oversize", vec![b' '; MAX_FILE as usize + 1]),
+        // A good preset, padded past the limit: only the size refuses it.
+        ("oversize", [with(&|_| {}), vec![b' '; MAX_FILE as usize + 1]].concat()),
     ];
     let before = (fields(&o.h, o.id), saved(&o.h.ctx, case.command));
     for (name, bytes) in bad {
@@ -468,6 +483,9 @@ pub(crate) fn a_damaged_or_foreign_file_says_why_and_changes_nothing(case: &Case
         load(&mut o, &path);
         let message = take_alert(&mut o.h).unwrap_or_else(|| panic!("{name}: the refused file gives a message"));
         assert!(message.contains(&format!("{name}.{EXT}")), "{name}: the message names the file: {message}");
+        if name == "newer-layout" {
+            assert!(message.contains("newer version"), "{name}: a newer file is called newer: {message}");
+        }
         assert!(question(&o.h).is_none(), "{name}");
         assert_eq!((fields(&o.h, o.id), saved(&o.h.ctx, case.command)), before, "{name}: nothing changed");
     }
@@ -541,7 +559,7 @@ pub(crate) fn the_menu_and_its_entries_work_by_keyboard(case: &Case) {
     let request = o.files.requests().pop().expect("Save Preset… asks where to write");
     assert_eq!(request.kind, PickKind::Save);
     assert_eq!(menu(&o.h, o.id), DEFAULT, "the menu keeps its entry while the picker is open");
-    // Escape closes the open menu without a pick.
+    // Cancelling the save picker leaves the menu on its entry and says nothing.
     o.files.answer(Picked::Cancelled).unwrap();
     o.h.state_mut().poll_file_dialog();
     o.h.run_steps(3);
@@ -610,6 +628,8 @@ pub(crate) fn a_preset_with_unknown_or_missing_keys_does_not_panic(case: &Case) 
     set(&mut o.h, o.id, KEY, json!(format!("{USER}Odd")));
     assert_eq!(menu(&o.h, o.id), format!("{USER}Odd"));
     assert_same_settings(&settings(&o.h, o.id), &kept, "values no row takes are skipped");
+    let message = take_alert(&mut o.h).expect("a preset applied in part says so");
+    assert!(message.contains("Odd"), "{message}");
     // A full list refuses one more with a message and writes no file.
     save_as(&mut o, "OneMore");
     let message = take_alert(&mut o.h).expect("a full list says so");
