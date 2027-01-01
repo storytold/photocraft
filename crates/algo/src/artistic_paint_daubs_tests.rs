@@ -80,6 +80,29 @@ fn brushes_differ_at_the_join_but_preserve_solid_colours_and_alpha() {
 }
 
 #[test]
+fn colour_stored_under_transparent_pixels_stays_out_of_the_visible_edge() {
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(B, &[1.0, 1.0, 1.0, 0.0]);
+    s.fill_rect(Rect::new(32, 24, 48, 40), &[0.1, 0.1, 0.1, 1.0]);
+    let src = s.read_region(B);
+    for ty in ["simple", "lightRough", "darkRough", "wideSharp", "wideBlurry", "sparkle"] {
+        for size in [8.0, 50.0] {
+            let mut e = GalleryEffect::new(GalleryFilter::PaintDaubs);
+            e.set_choice("brushType", ty);
+            e.set("brushSize", size);
+            let out = draw(&s, &e, 96);
+            for (i, p) in out.as_chunks::<4>().0.iter().enumerate() {
+                assert_eq!(p[3], src[4 * i + 3]);
+                if p[3] > 0.5 {
+                    assert!(p[..3].iter().all(|v| *v < 0.11), "{ty} {size} {i} {p:?}");
+                }
+            }
+            assert!(out == draw(&s, &e, 31), "{ty} {size}");
+        }
+    }
+}
+
+#[test]
 fn the_largest_brush_lifts_a_ramp_without_banding() {
     let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
     for x in B.x0..B.x1 {

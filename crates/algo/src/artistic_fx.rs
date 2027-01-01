@@ -456,7 +456,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::RoughPastels => gs(0.6 + 1.2) + ((2.0 + g("strokeLength")) / 2.0) as i32 + 3,
         F::NeonGlow => gs(g("glowSize").abs() * 0.6 + 0.5),
         F::DiffuseGlow => gs(GLOW_SOFTNESS) + gs(glow_spread(g("glowAmount"))),
-        F::PaintDaubs => daubs_radius(e) as i32 + gs(0.8) + gs(1.5),
+        // The last gs(1.5): hidden pixels take their colour from up to one blur further.
+        F::PaintDaubs => daubs_radius(e) as i32 + gs(0.8) + 2 * gs(1.5),
         F::PaletteKnife => kuwahara_reach((g("strokeSize") / 3.0).max(1.0) as usize) + gs(g("softness") * 0.5),
         F::PlasticWrap => gs(plastic_sigma(e)) + 2,
         F::PosterEdges => gs(0.6 + g("edgeThickness") * 0.6) + 2,
@@ -870,7 +871,7 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
 /// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
 /// handles its own filters and reports whether the effect was one of them.
 fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
-    let handled = apply_artistic(e, win)
+    let handled = apply_artistic(e, win, hidden)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
         || apply_sketch(e, win, ctx)
@@ -879,7 +880,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
 }
 
 /// Artistic filters: the painterly looks of the gallery.
-fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
+fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -950,9 +951,20 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
                 let rect = Rect::new(0, 0, w as i32, h as i32);
                 let mut src = Image::new(rect, 3);
                 src.data.copy_from_slice(win.c.as_flattened());
+                // The colour stored under a transparent pixel is no part of the picture: it must never win.
+                let is_hidden = |i: usize| hidden.get(i) == Some(&true);
+                for (i, p) in src.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    if is_hidden(i) {
+                        *p = [f32::MIN; 3];
+                    }
+                }
                 let daubs = crate::other::min_max_round(&src, rect, r as f32, true);
                 for (i, &paint) in daubs.as_chunks::<3>().0.iter().enumerate() {
                     let original = win.c[i];
+                    if is_hidden(i) {
+                        // Nothing shows here, so it keeps its colour and takes no texture.
+                        continue;
+                    }
                     win.c[i] = paint;
                     if matches!(ty, "lightRough" | "darkRough" | "sparkle") {
                         // Only texture the fringe. Let flat colours and shallow ramps through.
@@ -970,6 +982,8 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
                     }
                 }
             }
+            // The blur and the sharpening must not carry the colour under transparency into the visible edge.
+            bleed_into_hidden(&mut win.c, hidden, w, h, gs(1.5));
             let sharp = g("sharpness") / 40.0;
             match ty {
                 "wideBlurry" => blur3(&mut win.c, w, h, 1.5),
