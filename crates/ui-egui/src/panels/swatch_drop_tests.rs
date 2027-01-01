@@ -34,4 +34,10 @@ fn only_a_shape_row_takes_a_swatch_and_the_drop_colours_it() {
     let LayerContent::Shape(filled) = &st.doc.layer(shape).unwrap().content else { panic!("a shape layer") };
     assert!(matches!(filled.fill, Some(Fill::Solid(c)) if c.to_rgb() == [1.0, 0.0, 0.0]));
     assert_eq!((st.active_layer, st.history.undo_label()), (Some(shape), Some("Set Shape Layer Fill")));
+
+    // A locked shape's row takes nothing, as the command would change nothing there.
+    app.run("layer.select", json!({"layer": shape.0})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let doc = app.session.active().unwrap().doc.clone();
+    assert!(!drop.taken(&doc, shape, LayerPosition::Into), "a locked shape");
 }

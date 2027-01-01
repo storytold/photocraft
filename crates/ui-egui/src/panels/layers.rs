@@ -39,10 +39,19 @@ pub(crate) enum LayerRowDrop {
 
 impl LayerRowDrop {
     /// Whether the row of `id` in `doc` takes this drop at `position`. A swatch goes onto a shape layer's row only, as
-    /// measured in the reference application; the rows of other layer kinds were not measured and take nothing.
+    /// measured in the reference application; the rows of other layer kinds were not measured and take nothing. Nor
+    /// does a locked shape's row, or any row with a selection or in Quick Mask, where `swatches.apply` changes nothing.
     pub(crate) fn taken(&self, doc: &photocraft_doc::Document, id: LayerId, position: LayerPosition) -> bool {
         match self {
-            Self::Swatch(_) => position == LayerPosition::Into && doc.layer(id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Shape(_))),
+            Self::Swatch(_) => {
+                let locks = doc.effective_locks(id);
+                position == LayerPosition::Into
+                    && !locks.all
+                    && !locks.pixels
+                    && doc.selection.is_none()
+                    && doc.quick_mask.is_none()
+                    && doc.layer(id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Shape(_)))
+            }
         }
     }
 
