@@ -86,6 +86,28 @@ fn a_track_click_on_another_layer_targets_the_whole_layer_again() {
 }
 
 #[test]
+fn a_range_click_is_judged_by_the_layers_the_engine_selects() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 32, "background": "white"})).unwrap();
+    let mut ids = Vec::new();
+    for name in ["A", "B", "C", "D"] {
+        ids.push(app.run("layer.new.layer", json!({"name": name})).unwrap()["layer"].as_u64().unwrap());
+    }
+    app.run("layer.select", json!({"layer": ids[0]})).unwrap();
+    app.run("layer.select", json!({"layer": ids[2], "mode": "range"})).unwrap();
+    for click in [ids[1], ids[3], ids[0]] {
+        let predicted = range_members(app.session.active().unwrap(), photocraft_doc::LayerId(click));
+        app.run("layer.select", json!({"layer": click, "mode": "range"})).unwrap();
+        let selected: Vec<u64> = app.session.active().unwrap().selected_layers().iter().map(|l| l.0).collect();
+        let mut sorted = predicted.clone();
+        sorted.sort_unstable();
+        let mut expected = selected.clone();
+        expected.sort_unstable();
+        assert_eq!(sorted, expected, "the members of the range to {click}");
+    }
+}
+
+#[test]
 fn the_selected_tracks_name_reads_on_its_fill_in_every_theme() {
     use craft::theme::{Rgba, contrast_ratio};
     for theme in crate::theme::AppTheme::all() {

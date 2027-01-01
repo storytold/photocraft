@@ -256,7 +256,13 @@ fn track_rows(app: &mut PhotocraftApp, ui: &mut egui::Ui, duration: usize, curre
         // As a Layers row click does: an open text edit commits first (#19595), and a click that leaves a colour or
         // alpha channel targets the whole layer again (#29031).
         if app.ui.text_edit.is_some() {
-            crate::type_tool::commit_before_selecting(app, &[layer.0], mode == "toggle");
+            // A range is decided by its members, as the Layers panel's `layers` list is, so they are worked out before
+            // `layer.select` moves the selection.
+            let members = match (mode, app.session.active()) {
+                ("range", Some(st)) => range_members(st, layer),
+                _ => vec![layer.0],
+            };
+            crate::type_tool::commit_before_selecting(app, &members, mode == "toggle");
         }
         let before = app.session.active().map(|st| st.selected_layers().to_vec()).unwrap_or_default();
         let revealed = crate::layer_reveal::mark(app);
@@ -270,6 +276,31 @@ fn track_rows(app: &mut PhotocraftApp, ui: &mut egui::Ui, duration: usize, curre
             let _ = app.run("channel.target", json!({"channel": "composite"}));
         }
     }
+}
+
+/// The layers a `layer.select` range click on `id` selects, as the engine takes them: from the anchor (else the active
+/// layer, else `id`) to `id` in the Layers panel's order, whose closed groups hide their children, and the whole visual
+/// order when either end is hidden that way.
+fn range_members(st: &photocraft_engine::DocState, id: photocraft_doc::LayerId) -> Vec<u64> {
+    fn order(layers: &[photocraft_doc::Layer], include_collapsed: bool, out: &mut Vec<photocraft_doc::LayerId>) {
+        for layer in layers.iter().rev() {
+            out.push(layer.id);
+            if let photocraft_doc::LayerContent::Group(group) = &layer.content
+                && (group.expanded || include_collapsed)
+            {
+                order(&group.children, include_collapsed, out);
+            }
+        }
+    }
+    let anchor = st.layer_anchor.filter(|a| st.doc.layer(*a).is_some()).or(st.active_layer).unwrap_or(id);
+    let mut rows = Vec::new();
+    order(&st.doc.layers, false, &mut rows);
+    if !rows.contains(&anchor) || !rows.contains(&id) {
+        rows.clear();
+        order(&st.doc.layers, true, &mut rows);
+    }
+    let (a, b) = (rows.iter().position(|x| *x == anchor).unwrap_or(0), rows.iter().position(|x| *x == id).unwrap_or(0));
+    rows.get(a.min(b)..=a.max(b)).map_or_else(|| vec![id.0], |range| range.iter().map(|l| l.0).collect())
 }
 
 /// The colour of a selected track's name: the theme's text or accent text, whichever reads better on the selection
