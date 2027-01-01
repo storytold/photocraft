@@ -95,7 +95,13 @@ fn the_name_survives_a_one_state_history_limit_and_a_character_toggle() {
         let mut app = new_app(tool);
         app.session.active_mut().unwrap().history.max_states = 1;
         type_mask(&mut app, false);
+        // Typing leaves a bare caret, which the toggle ignores: select the typed text first.
+        let ed = app.ui.text_edit.as_mut().unwrap();
+        (ed.anchor, ed.caret) = (0, "Mask".chars().count());
         super::toggle_char_style(&mut app, super::CharToggle::FauxBold);
+        let entries = app.session.active().unwrap().history.entries();
+        assert_eq!(entries.last().map(String::as_str), Some("Set Character Style"), "{tool:?}: the toggle recorded a state: {entries:?}");
+        assert_eq!(entries.len(), 1, "{tool:?}: the limit dropped the mask's first state: {entries:?}");
         commit_with(&mut app, Modifiers::NONE);
         assert!(app.ui.text_edit.is_none(), "{tool:?}: the session ended");
         let entries = app.session.active().unwrap().history.entries();
