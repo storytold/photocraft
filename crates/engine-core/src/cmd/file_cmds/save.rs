@@ -740,6 +740,16 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
             msg: "`path` is the document's own file, so the copy would replace it: choose another path, or pass \"overwrite\": true".into(),
         });
     }
+    // A protected PDF can't be opened again, so it may not replace the document's own file (Revert would fail on it).
+    if d.path.as_deref().is_some_and(|own| same_file(&path, own))
+        && photocraft_io::extension(&path) == "pdf"
+        && super::pdf_security::pdf_security_params(p, "file.saveACopy")?.is_some()
+    {
+        return Err(EngineError::BadParams {
+            cmd: "file.saveACopy".into(),
+            msg: "a password-protected PDF can't replace the document's own file: choose another path".into(),
+        });
+    }
     // The copy keeps the Layer Mask Display Options the document shows, also inherited ones.
     if let Some(index) = s.active_index() {
         s.own_mask_overlay(index);

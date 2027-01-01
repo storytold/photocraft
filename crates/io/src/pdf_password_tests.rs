@@ -260,9 +260,10 @@ fn empty_equal_and_missing_passwords_are_refused() {
     assert_eq!(open_only("\u{ad}", PdfEncryption::Aes256).problem(), Some(SecurityProblem::EmptyOpenPassword));
     let same = |a: &str, b: &str, e| PdfSecurity { open: Some(pw(a)), permissions: Some((pw(b), PdfLimits::default())), encryption: e };
     assert_eq!(same("abc", "abc", PdfEncryption::Aes256).problem(), Some(SecurityProblem::SamePasswords));
-    // RC4 keeps 32 bytes: passwords that differ after them are the same to the file.
+    // RC4 keeps 32 bytes: a longer password would open the file with its first 32, so it is refused.
     let long = "0123456789abcdef0123456789abcdef";
-    assert_eq!(same(&format!("{long}x"), &format!("{long}y"), PdfEncryption::Rc4_128).problem(), Some(SecurityProblem::SamePasswords));
+    assert_eq!(same(&format!("{long}x"), &format!("{long}y"), PdfEncryption::Rc4_128).problem(), Some(SecurityProblem::Rc4DropsCharacters));
+    assert_eq!(open_only(long, PdfEncryption::Rc4_128).problem(), None, "32 characters fit");
     assert_eq!(same(&format!("{long}x"), &format!("{long}y"), PdfEncryption::Aes256).problem(), None);
     assert_eq!(same("abc", "abd", PdfEncryption::Rc4_128).problem(), None);
     let rc4_plain = limits_only("x", PdfLimits { plain_metadata: true, ..Default::default() }, PdfEncryption::Rc4_128);

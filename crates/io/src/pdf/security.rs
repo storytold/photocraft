@@ -235,7 +235,7 @@ impl SecurityProblem {
             SecurityProblem::EmptyPermissionsPassword => "the permissions password can't be empty",
             SecurityProblem::SamePasswords => "the password to open the file and the permissions password must be different",
             SecurityProblem::PlainMetadataNeedsAes => "128-bit RC4 always encrypts the metadata; plain-text metadata needs 256-bit AES",
-            SecurityProblem::Rc4DropsCharacters => "128-bit RC4 can't keep every character of the password; choose 256-bit AES or another password",
+            SecurityProblem::Rc4DropsCharacters => "128-bit RC4 keeps at most 32 characters, all from PDFDocEncoding; choose 256-bit AES or another password",
         }
     }
 }
@@ -257,7 +257,10 @@ impl PdfSecurity {
         let owner = self.permissions.as_ref().map(|(pw, _)| algorithm_bytes(algorithm, pw.expose()));
         // RC4 keeps PDFDocEncoding characters only. The bytes are padded to 32, so a character the encryption leaves out
         // is found as the one that gives the bytes of an empty password.
-        let drops = |pw: &PdfPassword| pw.expose().chars().any(|c| *algorithm_bytes(algorithm, c.encode_utf8(&mut [0; 4])) == *empty);
+        // RC4 also keeps 32 bytes at most: a longer password would open the file with its first 32.
+        let drops = |pw: &PdfPassword| {
+            pw.expose().chars().count() > 32 || pw.expose().chars().any(|c| *algorithm_bytes(algorithm, c.encode_utf8(&mut [0; 4])) == *empty)
+        };
         let rc4 = self.encryption == PdfEncryption::Rc4_128;
         let open_drops = self.open.as_ref().is_some_and(drops);
         let owner_drops = self.permissions.as_ref().is_some_and(|(pw, _)| drops(pw));
@@ -305,6 +308,11 @@ pub fn protect(bytes: Vec<u8>, security: &PdfSecurity) -> Result<Vec<u8>, IoErro
 pub fn protect_with_entropy(bytes: Vec<u8>, security: &PdfSecurity, entropy: &Entropy) -> Result<Vec<u8>, IoError> {
     if let Some(problem) = security.problem() {
         return Err(IoError::Unsupported(format!("PDF security: {problem}; nothing was written")));
+    }
+    // The encryption reads the file into a second document and writes it out again.
+    let need = (bytes.len() as u64).saturating_mul(3);
+    if photocraft_raster::headroom::ensure(need).is_err() {
+        return Err(IoError::Unsupported("not enough memory to encrypt the PDF; nothing was written".into()));
     }
     let failed = |e: craft_pdf::cos::CosError| IoError::Unsupported(format!("the PDF could not be encrypted ({e}); nothing was written"));
     let mut doc = craft_pdf::cos::Document::open(Arc::new(bytes)).map_err(failed)?;

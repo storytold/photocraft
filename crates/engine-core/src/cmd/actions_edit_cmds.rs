@@ -97,7 +97,7 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     };
     forget_attached_indices(&id, &mut params);
     // A stored step never holds PDF passwords (#31009): it saves the PDF without protection, as a recorded one does.
-    crate::file_cmds::pdf_security::strip_nested(&mut params);
+    let dropped_passwords = crate::file_cmds::pdf_security::strip_nested(&mut params);
     if id == "actions.play" {
         // Refuse the one cycle visible here; deeper ones are caught at playback.
         let target = params.get("action");
@@ -122,7 +122,11 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         s.actions_mut().list.set_dialog(idx, at, true).map_err(|e| list_error(cmd, e))?;
     }
     note_automation_edit(s, idx);
-    Ok(step_result(s, idx, at))
+    let mut result = step_result(s, idx, at);
+    if dropped_passwords {
+        result["warnings"] = json!([crate::file_cmds::pdf_security::NOT_RECORDED]);
+    }
+    Ok(result)
 }
 
 /// The result of an insert or a step duplicate: step `at` of action `idx` as it now stands.

@@ -43,7 +43,7 @@ fn empty_or_equal_passwords_are_refused_without_echoing_them() {
         let e = bad(p);
         assert!(!e.contains("hunter2"), "{e}");
     }
-    let e = bad(json!({"pdfEncryption": "aes256"}));
+    let e = bad(json!({"pdfEncryption": "rc4-128"}));
     assert!(e.contains("choose a password"), "an encryption alone has no password: {e}");
 }
 
@@ -63,6 +63,11 @@ fn limits_need_a_permissions_password() {
     let defaults =
         json!({"pdfOpenPassword": "a", "pdfPrinting": "none", "pdfChanges": "none", "pdfCopy": false, "pdfScreenReaders": false, "pdfPlainMetadata": false});
     assert!(pdf_security_params(&defaults, "x").unwrap().is_some());
+    // Defaults and no password protect nothing, so they are no security rather than a refusal.
+    for p in [json!({"pdfCopy": false}), json!({"pdfEncryption": "aes256"}), json!({"pdfPrinting": "none"})] {
+        assert!(pdf_security_params(&p, "x").unwrap().is_none(), "{p}");
+    }
+    assert!(bad(json!({"pdfEncryption": "rc4-128"})).contains("choose a password"));
 }
 
 #[test]
@@ -96,6 +101,30 @@ fn plain_metadata_needs_aes() {
     let e = bad(json!({"pdfPermissionsPassword": "a", "pdfPlainMetadata": true, "pdfEncryption": "rc4-128"}));
     assert!(e.contains("256-bit AES"), "{e}");
     assert!(pdf_security_params(&json!({"pdfPermissionsPassword": "a", "pdfPlainMetadata": true}), "x").unwrap().is_some());
+}
+
+#[test]
+fn a_protected_copy_can_not_replace_the_documents_own_pdf() {
+    let dir = tmp();
+    let mut s = with_doc();
+    let path = dir.path().join("own.pdf").to_string_lossy().into_owned();
+    s.execute("file.saveACopy", json!({"path": path})).unwrap();
+    s.execute("file.openAs", json!({"path": path})).unwrap();
+    let e = s.execute("file.saveACopy", json!({"path": path, "overwrite": true, "pdfOpenPassword": "hunter2"})).expect_err("refused").to_string();
+    assert!(e.contains("own file") && !e.contains("hunter2"), "{e}");
+    assert!(!std::fs::read(&path).unwrap().windows(8).any(|w| w == b"/Encrypt"), "the file is untouched");
+}
+
+#[test]
+fn a_stored_step_says_when_it_lost_its_passwords() {
+    let mut s = with_doc();
+    use crate::actions_cmds::{Action, ActionsExt};
+    s.actions_mut().list.push(Action::new("A", Vec::new())).unwrap();
+    let step = json!({"action": "A", "id": "file.saveACopy", "params": {"path": "p.pdf", "pdfOpenPassword": "hunter2"}});
+    let r = s.execute("actions.insert", step).unwrap();
+    assert_eq!(r["warnings"], json!([NOT_RECORDED]), "{r}");
+    let stored: Vec<Value> = s.actions().list.actions()[0].steps.iter().map(|st| st.params.clone()).collect();
+    assert!(!holds_a_secret(&json!(stored)), "{stored:?}");
 }
 
 #[test]
@@ -209,7 +238,7 @@ fn batch_and_layers_to_files_refuse_the_keys() {
     let mut s = with_doc();
     let out = dir.path().to_string_lossy().into_owned();
     let e = s.execute("file.export.layersToFiles", json!({"dir": out, "format": "pdf", "pdfOpenPassword": "hunter2"})).expect_err("refused").to_string();
-    assert!(!e.contains("hunter2"), "{e}");
+    assert!(e.contains("unknown parameter `pdfOpenPassword`") && !e.contains("hunter2"), "{e}");
     let e = s
         .execute(
             "file.automate.batch",

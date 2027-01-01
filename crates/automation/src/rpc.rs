@@ -235,7 +235,13 @@ impl Headless {
                 {
                     params.check_own_file(own).map_err(bad)?;
                 }
-                self.save(index, path.as_deref(), format, &opts)
+                let protected = opts.pdf_security.is_some();
+                let mut reply = self.save(index, path.as_deref(), format, &opts)?;
+                // The passwords are not recorded, as `file.saveACopy` warns (#31009).
+                if protected && let Some(warnings) = reply.get_mut("warnings").and_then(serde_json::Value::as_array_mut) {
+                    warnings.push(photocraft_engine::file_cmds::pdf_security::NOT_RECORDED.into());
+                }
+                Ok(reply)
             }
             "doc.exportLayers" | "doc.exportDataSets" => {
                 let dir = str_of(&p, "dir").ok_or_else(|| bad(format!("{method} needs `dir`")))?;

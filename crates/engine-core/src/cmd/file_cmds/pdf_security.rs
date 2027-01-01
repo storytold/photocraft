@@ -74,6 +74,10 @@ pub fn pdf_security_params(p: &Value, cmd: &str) -> Result<Option<PdfSecurity>> 
         || copy == Some(true)
         || screen_readers == Some(true)
         || plain_metadata == Some(true);
+    // Nothing but defaults and no password: the save is not protected, as the dialog with nothing on.
+    if open.is_none() && owner.is_none() && !limited && encryption == PdfEncryption::default() {
+        return Ok(None);
+    }
     if limited && owner.is_none() {
         return Err(bad("`pdfPrinting`, `pdfChanges`, `pdfCopy`, `pdfScreenReaders` and `pdfPlainMetadata` need a `pdfPermissionsPassword`".into()));
     }
@@ -102,16 +106,22 @@ pub fn strip(p: &mut Value) {
 
 /// Removes every security key from `p` and from each object nested in it: the steps a Batch, a
 /// script, an action insert or a Script Events binding carries hold save params too.
-pub fn strip_nested(p: &mut Value) {
+/// Whether it removed any.
+pub fn strip_nested(p: &mut Value) -> bool {
     match p {
         Value::Object(o) => {
+            let mut removed = false;
             for k in PDF_SECURITY_KEYS {
-                o.remove(k);
+                removed |= o.remove(k).is_some();
             }
-            o.values_mut().for_each(strip_nested);
+            // Every nested object is visited, so no `any` that stops at the first.
+            for v in o.values_mut() {
+                removed |= strip_nested(v);
+            }
+            removed
         }
-        Value::Array(a) => a.iter_mut().for_each(strip_nested),
-        _ => {}
+        Value::Array(a) => a.iter_mut().fold(false, |removed, v| strip_nested(v) | removed),
+        _ => false,
     }
 }
 

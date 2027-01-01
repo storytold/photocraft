@@ -214,6 +214,7 @@ pub use crate::prefs::{ScriptBinding, ScriptEvents};
 fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.scripts.scriptEventsManager";
     let mut ev = s.prefs().script_events.clone();
+    let mut dropped_passwords = false;
     if let Some(b) = p.get("enabled").and_then(Value::as_bool) {
         ev.enabled = b;
     }
@@ -240,7 +241,7 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
         let script = a.get("script").and_then(Value::as_str).map(str::to_string);
         // The preferences never hold PDF passwords (#31009): a bound save runs without protection.
         let steps = a.get("steps").cloned().map(|mut steps| {
-            crate::file_cmds::pdf_security::strip_nested(&mut steps);
+            dropped_passwords |= crate::file_cmds::pdf_security::strip_nested(&mut steps);
             steps
         });
         if script.is_none() && steps.is_none() {
@@ -276,7 +277,11 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit_prefs(|pr| pr.script_events = ev.clone());
     }
     let events: Vec<Value> = EVENTS.iter().map(|(id, label)| json!({"id": id, "label": label})).collect();
-    Ok(json!({"enabled": ev.enabled, "bindings": ev.bindings, "events": events}))
+    let mut reply = json!({"enabled": ev.enabled, "bindings": ev.bindings, "events": events});
+    if dropped_passwords {
+        reply["warnings"] = json!([crate::file_cmds::pdf_security::NOT_RECORDED]);
+    }
+    Ok(reply)
 }
 
 /// The bindings [`fire_event`] runs for `event`: none while Script Events are off.
@@ -391,6 +396,8 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     // As in batch, the droplet's output folder replaces recorded saves, which are kept to mark the
     // result, and view steps don't apply.
     steps.retain(|(id, _)| crate::file_cmds::batch_keeps_step(id));
+    // A droplet file never holds PDF passwords (#31009): its saves run without protection.
+    let dropped_passwords = steps.iter_mut().fold(false, |dropped, (_, pr)| crate::file_cmds::pdf_security::strip_nested(pr) | dropped);
     let commands: Vec<_> = steps.iter().filter(|(id, _)| !crate::file_cmds::batch_save_point(id)).cloned().collect();
     check_known(&commands, cmd)?;
     // Play Action steps need their actions when the droplet runs on its own (#2794). Not under
@@ -486,6 +493,9 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     let asked = p.get("shim").and_then(Value::as_bool);
     let shim = dest_choice != Some("none") && asked.unwrap_or(cfg!(unix) || cfg!(windows));
     let mut out = json!({"path": path, "shim": null, "steps": steps.len()});
+    if dropped_passwords {
+        out["warnings"] = json!([crate::file_cmds::pdf_security::NOT_RECORDED]);
+    }
     if shim {
         match write_shim(&path) {
             Ok((shim_path, warning)) => {

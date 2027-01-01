@@ -461,11 +461,12 @@ impl StackDialog for PdfOptionsDialog {
             problem.is_none() && !injected && (retype_check || !work.security.retype_mismatch())
         });
         if retype_check && shown.picked == Some(0) && shown.closed.is_none() {
-            // A Re-type corrected in the same pass as the press has nothing to refuse; the next press saves.
+            // A Re-type corrected in the same pass as the press has nothing to refuse: the press saves.
             if self.work.security.retype_mismatch() {
                 self.refuse_retype();
+                return None;
             }
-            return None;
+            return self.facts.answer(&self.work).map(DialogResult::Ok);
         }
         match (shown.accepted, shown.closed) {
             // However the form accepted (Save PDF, Enter in a field), a Re-type that doesn't repeat its password keeps
@@ -535,7 +536,13 @@ impl StackDialog for PdfOptionsDialog {
             "pdfPrinting" => sec.limits.printing = value.as_str().and_then(PdfPrinting::from_id).ok_or_else(unlisted)?,
             "pdfChanges" => sec.limits.changes = value.as_str().and_then(PdfChanges::from_id).ok_or_else(unlisted)?,
             "pdfCopy" => sec.limits.copy = flag(&value)?,
-            "pdfScreenReaders" => sec.limits.screen_readers = flag(&value)?,
+            "pdfScreenReaders" => {
+                let on = flag(&value)?;
+                if !on && sec.limits.copy {
+                    return Err("field `pdfScreenReaders` stays on while `pdfCopy` is on: copying allows what a screen reader reads".into());
+                }
+                sec.limits.screen_readers = on;
+            }
             "pdfPlainMetadata" => sec.limits.plain_metadata = flag(&value)?,
             "pdfEncryption" => sec.encryption = value.as_str().and_then(PdfEncryption::from_id).ok_or_else(unlisted)?,
             "section" => {
@@ -764,7 +771,7 @@ fn security_problem(work: &Work) -> Option<String> {
             PdfSecurityProblem::SamePasswords => tl!("The password to open the file and the permissions password must be different."),
             PdfSecurityProblem::PlainMetadataNeedsAes => tl!("Plain-text metadata needs 256-bit AES encryption."),
             PdfSecurityProblem::Rc4DropsCharacters => {
-                tl!("128-bit RC4 can't keep every character of the password. Choose 256-bit AES, or a password of Latin letters, digits and signs.")
+                tl!("128-bit RC4 can't keep every character of the password. Choose 256-bit AES, or a password of up to 32 Latin letters, digits and signs.")
             }
         }
         .to_string(),
@@ -803,7 +810,7 @@ fn security(ui: &mut Ui, work: &mut Work, refused: bool) {
             Entry::new(PdfEncryption::Aes256, label(method(PdfEncryption::Aes256))),
             Entry::new(PdfEncryption::Rc4_128, label(method(PdfEncryption::Rc4_128))),
         ];
-        pick_enabled(ui, "encryption-level", tl!("Encryption Level"), plain && sec.any(), &mut sec.encryption, &levels);
+        pick_enabled(ui, "encryption-level", tl!("Encryption Method"), plain && sec.any(), &mut sec.encryption, &levels);
         note(
             ui,
             match sec.encryption {
@@ -815,16 +822,7 @@ fn security(ui: &mut Ui, work: &mut Work, refused: bool) {
     group(ui, "document-open", tl!("Document Open"), |ui| {
         check(ui, "open-on", tl!("Ask for a password before the file opens"), plain || sec.open_on, &mut sec.open_on);
         let on = plain && sec.open_on;
-        password_rows(
-            ui,
-            "open-password",
-            tl!("Document Open Password"),
-            tl!("Re-type Document Open Password"),
-            on,
-            &mut sec.open,
-            &mut sec.open_retype,
-            refused,
-        );
+        password_rows(ui, "open-password", tl!("Password to Open"), tl!("Re-type Password to Open"), on, &mut sec.open, &mut sec.open_retype, refused);
     });
     group(ui, "permissions", tl!("Permissions"), |ui| {
         check(
@@ -838,8 +836,8 @@ fn security(ui: &mut Ui, work: &mut Work, refused: bool) {
         password_rows(
             ui,
             "permissions-password",
-            tl!("Permissions Password"),
-            tl!("Re-type Permissions Password"),
+            tl!("Password for Limits"),
+            tl!("Re-type Password for Limits"),
             on,
             &mut sec.permissions,
             &mut sec.permissions_retype,
@@ -848,10 +846,10 @@ fn security(ui: &mut Ui, work: &mut Work, refused: bool) {
         note(ui, tl!("Readers ask for this password before they allow what the limits below forbid."));
         let printing = [
             Entry::new(PdfPrinting::None, label(tl!("None"))),
-            Entry::new(PdfPrinting::LowResolution, label(tl!("Low Resolution (150 dpi)"))),
-            Entry::new(PdfPrinting::HighResolution, label(tl!("High Resolution"))),
+            Entry::new(PdfPrinting::LowResolution, label(tl!("Low resolution, 150 dpi"))),
+            Entry::new(PdfPrinting::HighResolution, label(tl!("High resolution"))),
         ];
-        pick_enabled(ui, "printing", tl!("Printing Allowed"), on, &mut sec.limits.printing, &printing);
+        pick_enabled(ui, "printing", tl!("Printing"), on, &mut sec.limits.printing, &printing);
         let changes = [
             Entry::new(PdfChanges::None, label(tl!("None"))),
             Entry::new(PdfChanges::Pages, label(tl!("Adding, removing and turning pages"))),
@@ -859,7 +857,7 @@ fn security(ui: &mut Ui, work: &mut Work, refused: bool) {
             Entry::new(PdfChanges::Comments, label(tl!("Comments, form filling and signatures"))),
             Entry::new(PdfChanges::AnyExceptExtracting, label(tl!("Every change except taking pages out"))),
         ];
-        pick_enabled(ui, "changes", tl!("Changes Allowed"), on, &mut sec.limits.changes, &changes);
+        pick_enabled(ui, "changes", tl!("Changes"), on, &mut sec.limits.changes, &changes);
         check(ui, "copy", tl!("Allow copying the content"), on, &mut sec.limits.copy);
         // Copying allows what a screen reader reads, so the box shows on and greyed while copying is on.
         let mut screen_readers = sec.limits.screen_readers || sec.limits.copy;
@@ -1021,7 +1019,8 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
     params.record(&mut step);
     // A protected PDF is written as a copy: PhotoCraft can't open it again, so it never becomes the document's file,
     // whose later Save would drop the password and whose Revert would fail on it.
-    let copy = save.copy_now(app) || params.security.is_some();
+    let protected = params.security.is_some();
+    let copy = save.copy_now(app) || protected;
     let ParkedSave { doc: id, path, record, format, .. } = save;
     let Parked { copy_of, spot_plates } = match format {
         ParkedFormat::Pdf(waiting) => *waiting,
@@ -1032,6 +1031,11 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
     if let Some(plates) = spot_plates {
         settings.pdf_spot_plates = plates;
         step["pdfSpotPlates"] = plates.into();
+    }
+    // A protected file over the document's own file would leave the document pointing at a file it can't read back.
+    let own_file = app.session.documents().iter().find(|d| d.doc.id == id).and_then(|d| d.path.clone());
+    if protected && own_file.as_deref().is_some_and(|own| photocraft_engine::file_cmds::same_file(&path, own)) {
+        return failed(app, &tl!("A password-protected PDF can't replace the document's own file. Choose another name.").to_string());
     }
     // The document may have been closed meanwhile; the write below reports that.
     let doc = copy_of.clone().or_else(|| app.session.documents().iter().find(|d| d.doc.id == id).map(|d| d.doc.clone()));
@@ -1076,6 +1080,9 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
     // doesn't replace.
     let copy = copy || app.with_document(id, |app| app.saves_copy(&path, None)).unwrap_or(copy);
     app.write_answered_save(ctx, id, path, &settings, copy, (record, step));
+    if protected && !app.ui.status_error {
+        app.ui.status = tl!("Saved as a copy: a password-protected PDF can't be opened here again, so the document keeps its own file.").to_string();
+    }
 }
 
 fn failed(app: &mut PhotocraftApp, error: &str) {

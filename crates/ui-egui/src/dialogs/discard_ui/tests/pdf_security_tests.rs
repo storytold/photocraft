@@ -148,6 +148,9 @@ fn allowing_copying_shows_screen_readers_allowed_and_greyed() {
     set(&mut h, "pdfCopy", json!(true));
     assert!(disabled(&h, readers), "copying already allows what a screen reader reads");
     assert_eq!(fields(&h)["pdfScreenReaders"], true);
+    assert!(h.get_by_label(readers).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True), "the drawn box is ticked");
+    let e = try_set(&mut h, "pdfScreenReaders", json!(false)).unwrap_err();
+    assert!(e.contains("pdfScreenReaders"), "{e}");
 }
 
 #[test]
@@ -214,8 +217,12 @@ fn passwords_are_masked_and_not_in_json_fields() {
     assert!(!holds_a_secret(&f), "{f}");
     assert_eq!((f["pdfOpenPasswordSet"].as_bool(), f["pdfPermissionsPasswordSet"].as_bool()), (Some(true), Some(true)));
     // The fields expose no value to assistive technology, and no node shows the text.
-    for field in h.get_all_by_label("Document Open Password") {
-        assert!(field.accesskit_node().value().is_none_or(|v| !v.contains("hunter2")));
+    for label in ["Password to Open", "Re-type Password to Open", "Password for Limits", "Re-type Password for Limits"] {
+        let nodes: Vec<_> = h.get_all_by_label(label).collect();
+        assert!(!nodes.is_empty(), "{label} is there");
+        for field in nodes {
+            assert!(field.accesskit_node().value().is_none_or(|v| !v.contains("hunter2") && !v.contains("swordfish")));
+        }
     }
     assert!(h.query_by_label_contains("hunter2").is_none() && h.query_by_label_contains("swordfish").is_none());
     // A wrong value is not echoed either.
@@ -305,7 +312,7 @@ fn the_page_names_the_encryption_method() {
     ask(&mut h);
     set(&mut h, "section", json!("security"));
     set(&mut h, "pdfSecurityOpen", json!(true));
-    let level = |h: &Prompted| h.get_by_label("Encryption Level").accesskit_node().value().unwrap_or_default();
+    let level = |h: &Prompted| h.get_by_label("Encryption Method").accesskit_node().value().unwrap_or_default();
     assert!(level(&h).contains("256-bit AES"), "{}", level(&h));
     assert_eq!(fields(&h)["compatibility"], "PDF 1.7", "the version the AES file declares");
     set(&mut h, "pdfEncryption", json!("rc4-128"));
