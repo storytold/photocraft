@@ -151,10 +151,18 @@ fn uses_ink_render(doc: &Document, mode: ColorMode) -> bool {
 
 /// Bytes per pixel held at the peak of the coverage render of `doc` ([`render_alpha_plane`]):
 /// the retained colour samples plus 40 for `render_cmyk` (its output buffer and its rendered tile
-/// buffers, 20 each) or 20 for the RGB render.
+/// buffers, 20 each) or 20 for the RGB render, plus 4 for each effect map the render keeps alive
+/// over the canvas ([`photocraft_compose::effects::map_count`]: the shape and each effect's maps
+/// of every visible layer with effects, held for the whole render).
 fn alpha_plane_bytes_per_px(doc: &Document, mode: ColorMode, retained_bytes_per_px: u64) -> u64 {
     let render = if uses_ink_render(doc, mode) { 40u64 } else { 20u64 };
-    render.saturating_add(retained_bytes_per_px)
+    let effect_maps: u64 = doc
+        .layers
+        .iter()
+        .filter(|l| l.visible && photocraft_compose::effects::has_effects(l))
+        .map(|l| (photocraft_compose::effects::map_count(l) as u64).saturating_mul(4))
+        .fold(0u64, u64::saturating_add);
+    render.saturating_add(retained_bytes_per_px).saturating_add(effect_maps)
 }
 
 /// Render `doc`'s final coverage (alpha) plane, including layer opacity, masks, and effects,

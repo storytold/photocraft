@@ -344,8 +344,9 @@ fn coverage_render_budget_includes_retained_color_samples() {
     assert!(cmyk_err.to_string().contains("working memory"), "unexpected CMYK error: {cmyk_err}");
 
     // A CMYK effect the ink renderers leave to RGB (Pattern Overlay) is charged the RGB rate
-    // (20 B/px + 20 retained = 40), not the 60 B/px of `render_cmyk`, so the 12800 x 12800
-    // split passes both budgets that the supported-stack case above fails.
+    // (20 B/px + 20 retained, plus 4 for its live shape map = 44), not the 60 B/px of
+    // `render_cmyk`, so the 12800 x 12800 split passes both budgets that the supported-stack
+    // case above fails.
     let mut fx_s = new_doc("huge_cmyk_fx", 12_800, 12_800, "cmyk", 8, "transparent");
     {
         let overlay = crate::layer_style::effect_from_params("patternOverlay", &json!({})).unwrap();
@@ -356,11 +357,28 @@ fn coverage_render_budget_includes_retained_color_samples() {
     let fx_doc = fx_s.active().unwrap().doc.clone();
     assert!(photocraft_compose::effects::has_effects(&fx_doc.layers[0]));
     assert!(!photocraft_compose::cmyk::renders_inks(&fx_doc));
-    assert_eq!(super::alpha_plane_bytes_per_px(&fx_doc, ColorMode::Cmyk, 20), 40);
+    assert_eq!(super::alpha_plane_bytes_per_px(&fx_doc, ColorMode::Cmyk, 20), 44);
     crate::allocation::check_dense(fx_doc.bounds(), super::alpha_plane_bytes_per_px(&fx_doc, ColorMode::Cmyk, 20), "test").unwrap();
     // The same size with a stack `render_cmyk` takes is still charged 60 B/px and refused.
     assert_eq!(super::alpha_plane_bytes_per_px(&cmyk_doc, ColorMode::Cmyk, 20), 60);
     crate::allocation::check_dense(cmyk_doc.bounds(), 60, "test").unwrap_err();
+
+    // The live effect maps count towards the peak: Pattern Overlay (RGB fallback) with an Inner
+    // Shadow keeps two maps (8 B/px) beside the 16 B/px retained colours and 20 B/px render. At
+    // 14080 x 14080 that is 44 B/px, over 8 GiB, where the 36 B/px without the maps would fit.
+    let mut big_fx_s = new_doc("huge_cmyk_two_fx", 14_080, 14_080, "cmyk", 8, "transparent");
+    {
+        let overlay = crate::layer_style::effect_from_params("patternOverlay", &json!({})).unwrap();
+        let shadow = crate::layer_style::effect_from_params("innerShadow", &json!({})).unwrap();
+        let layer = &mut Arc::make_mut(big_fx_s.active_mut().unwrap().doc_mut()).layers[0];
+        layer.effects.enabled = true;
+        layer.effects.items.push(overlay);
+        layer.effects.items.push(shadow);
+    }
+    let big_fx_doc = big_fx_s.active().unwrap().doc.clone();
+    assert_eq!(super::alpha_plane_bytes_per_px(&big_fx_doc, ColorMode::Cmyk, 16), 44);
+    let big_fx_err = big_fx_s.execute("channel.split", json!({})).unwrap_err();
+    assert!(big_fx_err.to_string().contains("working memory"), "unexpected effect-map error: {big_fx_err}");
 
     // 18000 x 18000 hidden RGB layer at 32 B/px (px + transparency + plane + gray_document staging) exceeds 8 GiB.
     let mut hidden_s = new_doc("huge_hidden", 18_000, 18_000, "rgb", 8, "transparent");
