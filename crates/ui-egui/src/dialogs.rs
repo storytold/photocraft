@@ -594,7 +594,7 @@ pub(crate) mod params {
                     range = filter_dialog::range_alert(&env, command, dialog.fields(), &edited).or(range);
                 }
             } else if key.as_deref().is_some_and(filter_dialog::is_wave)
-                && let Some(alert) = filter_dialog::take_wave_alert(ctx)
+                && let Some(alert) = filter_dialog::take_wave_alert(ctx, dialog.fields())
             {
                 range = Some(alert);
             } else if matches!(key.as_deref(), Some("filter.blur.surfaceBlur" | "layer.newFilterLayer.blur.surfaceBlur"))

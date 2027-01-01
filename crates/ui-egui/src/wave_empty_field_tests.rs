@@ -37,13 +37,7 @@ fn clear_field(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) {
 }
 
 fn alert_messages(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<String> {
-    h.state()
-        .framework
-        .dialogs
-        .open_dialogs()
-        .iter()
-        .filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_owned))
-        .collect()
+    h.state().framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_owned)).collect()
 }
 
 #[test]
@@ -111,6 +105,23 @@ fn clicking_cancel_over_an_emptied_wave_field_closes_cleanly_without_phantom_ale
     filter_dialog::open(h.state_mut(), WAVE).expect("Wave reopens");
     h.run_steps(4);
     assert!(alert_messages(&h).is_empty(), "reopening Wave shows no phantom alert");
+}
+
+#[test]
+fn alt_reset_over_an_emptied_wave_field_shows_no_previous_value_alert() {
+    let (mut h, id, steps) = open_dialog(WAVE);
+    let ctx = h.state().ctx().clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "generators", json!(9)).unwrap();
+    h.run_steps(2);
+
+    clear_field(&mut h, "Generators");
+    h.get_by_role_and_label(Role::Button, "Cancel").click_modifiers(Modifiers::ALT);
+    h.run_steps(4);
+
+    assert!(alert_messages(&h).is_empty(), "the reset field is not said to hold its previous value");
+    let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("Wave stays open").fields();
+    assert_ne!(fields.number("generators"), Some(9.0), "Alt + Reset put the default back");
+    assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "nothing was applied");
 }
 
 #[test]
