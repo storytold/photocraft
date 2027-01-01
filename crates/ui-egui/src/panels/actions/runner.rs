@@ -151,6 +151,32 @@ fn conditional(app: &mut PhotocraftApp, p: &Value, budget: &mut PlaybackBudget) 
     Ok(out)
 }
 
+/// The command that holds step `id` with `p`: the command an Insert Menu Item step carries, or, for a Delete Snapshot
+/// step that returns the document to the snapshot above, the click on that snapshot (#30344).
+fn held_command<'a>(app: &PhotocraftApp, id: &'a str, p: &'a Value) -> &'a str {
+    if id == photocraft_engine::atn_cmds::MENU_ITEM {
+        photocraft_engine::atn_cmds::menu_item_command(p).unwrap_or(id)
+    } else {
+        crate::panels::history::waits_as(app, id, p)
+    }
+}
+
+/// A Delete Snapshot step that returns the document to the snapshot above (`held` is that click's command) waits for an
+/// open Free Transform box and a drawn crop frame too (a resumed paced playback can meet either): the step calls the
+/// engine directly, past `app.run`'s holds (#30344).
+fn delete_snapshot_hold(app: &mut PhotocraftApp, id: &str, held: &str) -> Option<StepOutcome> {
+    if held != "history.selectSnapshot" || id != "history.deleteSnapshot" {
+        return None;
+    }
+    if app.ui.transform.is_some() {
+        return Some(StepOutcome::Failed(tl!("Commit or cancel the transform first").into()));
+    }
+    if let Some(Err(error)) = crate::crop_ui::intercept(app, held) {
+        return Some(StepOutcome::Failed(error));
+    }
+    None
+}
+
 /// Step `i` of `action` is a Stop: with its dialog toggle on it shows its message and pauses
 /// (Continue, when the step allows it, resumes after it); with the toggle off it ends the playback
 /// without a word, as in the reference application.
@@ -662,9 +688,12 @@ impl ActionRunner for ShellRunner<'_> {
         }
         // Strokes that came to wait since the playback began (a paced or resumed one) hold each step that would change the
         // document under them or drop them (#33029). An Insert Menu Item step is held by the command it carries.
-        let held = if id == photocraft_engine::atn_cmds::MENU_ITEM { photocraft_engine::atn_cmds::menu_item_command(&p).unwrap_or(id) } else { id };
+        let held = held_command(self.app, id, &p);
         if crate::retouch_ui::wait::blocks(self.app, held) {
             return StepOutcome::Failed(tl!("Apply or reset the Remove strokes first").into());
+        }
+        if let Some(outcome) = delete_snapshot_hold(self.app, id, held) {
+            return outcome;
         }
         match pause_menu_item(self.app, &PlayRef::of(action), i + 1, id, &p) {
             Ok(Some(dialog)) => return self.pause(json!({"step": i, "id": id, "dialog": dialog.value()})),
