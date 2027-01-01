@@ -111,6 +111,8 @@ fn clicking_cancel_over_an_emptied_wave_field_closes_cleanly_without_phantom_ale
 fn alt_reset_over_an_emptied_wave_field_shows_no_previous_value_alert() {
     let (mut h, id, steps) = open_dialog(WAVE);
     let ctx = h.state().ctx().clone();
+    let opening = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("Wave is open").fields().number("generators");
+    assert!(opening.is_some_and(|value| value != 9.0), "the dialog opens with a value other than the one set");
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, "generators", json!(9)).unwrap();
     h.run_steps(2);
 
@@ -120,7 +122,7 @@ fn alt_reset_over_an_emptied_wave_field_shows_no_previous_value_alert() {
 
     assert!(alert_messages(&h).is_empty(), "the reset field is not said to hold its previous value");
     let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("Wave stays open").fields();
-    assert_ne!(fields.number("generators"), Some(9.0), "Alt + Reset put the default back");
+    assert_eq!(fields.number("generators"), opening, "Alt + Reset put the opening value back");
     assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "nothing was applied");
 }
 
