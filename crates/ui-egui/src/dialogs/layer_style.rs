@@ -54,6 +54,8 @@ mod bevel_reset_angle_tests;
 mod blend_mode_list_tests;
 #[cfg(test)]
 mod channel_names_tests;
+#[cfg(test)]
+mod color_overlay_picker_title_tests;
 pub(crate) mod color_picker;
 mod contour;
 #[cfg(not(target_arch = "wasm32"))] // the control channel it serves is native only.
