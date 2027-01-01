@@ -148,16 +148,18 @@ pub fn commit(app: &mut PhotocraftApp) -> Result<Option<Value>, String> {
     }
 }
 
-/// A background commit ended: on failure or cancellation, when no session is open, the document is still the active
-/// one and the layer still exists, the session comes back with its planes and mode, as after an inline error.
+/// A background commit ended: on failure or cancellation, when no session or Free Transform is open, the document
+/// is still the active one and the layer still exists, the session comes back with its planes and mode, as after an
+/// inline error. If Free Transform began meanwhile, the session stays closed as a new one would be refused.
 pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
     let Some(i) = app.distort.perspective_committing.iter().position(|c| c.job == e.id) else { return };
     let c = app.distort.perspective_committing.remove(i);
     if matches!(e.outcome, JobOutcome::Done(_)) {
         return;
     }
-    let back =
-        app.distort.perspective.is_none() && app.session.active().is_some_and(|st| st.doc.id == c.session.document && st.doc.layer(c.session.layer).is_some());
+    let back = app.distort.perspective.is_none()
+        && app.ui.transform.is_none()
+        && app.session.active().is_some_and(|st| st.doc.id == c.session.document && st.doc.layer(c.session.layer).is_some());
     if back {
         app.distort.perspective = Some(c.session);
     }

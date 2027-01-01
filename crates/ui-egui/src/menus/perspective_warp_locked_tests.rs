@@ -171,3 +171,47 @@ fn a_failed_background_commit_restores_the_session() {
     assert!(app.ui.status.contains("is locked"), "the status says the layer is locked: {}", app.ui.status);
     assert_eq!(history_len(&app), steps, "the failed commit adds no History step");
 }
+
+#[test]
+fn a_named_unlocked_layer_is_not_refused_when_the_active_layer_is_locked() {
+    let (mut app, locked) = app_with_lock(Some(json!({"position": true})));
+    app.run("layer.new.layer", json!({"name": "Target"})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 60, "height": 50})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#cc6633"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": locked})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(st.active_layer, Some(photocraft_doc::LayerId(locked)));
+    let target = st.doc.walk().into_iter().find(|(_, _, l)| l.name == "Target").map(|(_, _, l)| l.id).expect("Target exists");
+    app.sync_views();
+    let reply = control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"layer": target.0, "planes": PLANES()}}));
+    assert!(reply.is_ok(), "the engine acts on the named unlocked layer: {reply:?}");
+}
+
+#[test]
+fn a_failed_background_commit_does_not_reopen_beside_free_transform() {
+    let (mut app, locked) = app_with_lock(Some(json!({"pixels": true})));
+    app.run("layer.new.layer", json!({"name": "Other"})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#339966"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": locked})).unwrap();
+    app.background_jobs = true;
+    control(&mut app, "ui.menu.invoke", json!({"id": ID})).unwrap();
+    control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"planes": PLANES(), "mode": "warp"}}})).unwrap();
+    let started = control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"commit": true}}, "wait": false})).expect("the commit job starts");
+    assert_eq!(started["result"]["pending"], json!(true));
+    let job = app.distort.perspective_committing[0].job;
+    assert!(app.session.cancel_job(job), "the commit is cancelled before its event is read");
+    app.session.join_cancelled_jobs();
+    let st = app.session.active().unwrap();
+    let other = st.doc.walk().into_iter().find(|(_, _, l)| l.name == "Other").map(|(_, _, l)| l.id).expect("Other exists");
+    app.run("layer.select", json!({"layer": other.0})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).expect("Free Transform opens after the job ends");
+    assert!(app.ui.transform.is_some(), "Free Transform is open");
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert!(app.distort.perspective_committing.is_empty(), "the cancelled job's event was read");
+    assert!(app.ui.transform.is_some(), "Free Transform is still open");
+    assert!(app.distort.perspective.is_none(), "the cancelled commit does not reopen Perspective Warp over Free Transform");
+}
