@@ -74,7 +74,8 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, held: Held) -> Result<Option<He
         .button(PromptChoice::Alternate, tl!("Replace").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
         .tag(PresetClash(held));
-    let parent = OVER.with(std::cell::Cell::get);
+    // The editor may have closed while a file picker was open: the question then asks on its own.
+    let parent = OVER.with(std::cell::Cell::get).filter(|parent| app.framework.dialogs.get_dyn(*parent).is_some());
     alerts::open_prompt_under(app, prompt, parent).map_err(|_| tl!("Answer the open import question first, then import this file again.").to_owned())?;
     Ok(None)
 }

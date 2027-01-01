@@ -376,8 +376,12 @@ fn a_ctrl_click_that_deselects_a_loaded_preset_loads_nothing() {
     let at = row_at(&h, "Foreground to Transparent");
     click_at(&mut h, at);
     assert_eq!(fields(&h)["name"], "Foreground to Transparent");
-    // Ctrl-click takes the row out of the selection: the editor keeps what it shows.
+    // An edit of the loaded gradient, then a Ctrl-click that takes its row out of the selection: a reload would undo
+    // the edit, so the edit staying shows the click loaded nothing.
+    let ramp = h.get_by_label("Gradient stops").rect().center();
+    click_at(&mut h, ramp);
     let shown = editor_stops(&h);
+    assert_eq!(fields(&h)["name"], "Custom", "the stop bar click is an edit");
     h.event(Event::PointerMoved(at));
     h.run_steps(1);
     for pressed in [true, false] {
@@ -386,6 +390,6 @@ fn a_ctrl_click_that_deselects_a_loaded_preset_loads_nothing() {
     }
     h.run_steps(4);
     assert!(selected(&h).is_empty(), "the row left the selection: {:?}", selected(&h));
-    assert_eq!(editor_stops(&h), shown);
-    assert_eq!(fields(&h)["name"], "Foreground to Transparent");
+    assert_eq!(editor_stops(&h), shown, "the edit stays");
+    assert_eq!(fields(&h)["name"], "Custom");
 }

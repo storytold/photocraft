@@ -295,7 +295,7 @@ impl GradientEditorDialog {
     /// New saved the gradient as edited under `name` (the typed Name, numbered when taken): the Name shows it.
     pub(crate) fn saved_as(&mut self, name: String) {
         if self.opener == Opener::Tool {
-            self.named.push((name.clone(), self.draft.stops.clone()));
+            remember(&mut self.named, name.clone(), self.draft.stops.clone());
             self.name = name;
         }
     }
@@ -492,6 +492,12 @@ pub(crate) fn take_accepted_name(ctx: &egui::Context) -> Option<String> {
     ctx.data_mut(|data| data.remove_temp::<String>(accepted_name_id()))
 }
 
+/// Records `name` for `stops`, replacing an earlier entry for the same stops so the list stays short.
+fn remember(named: &mut Vec<(String, GradientStops)>, name: String, stops: GradientStops) {
+    named.retain(|(_, known)| *known != stops);
+    named.push((name, stops));
+}
+
 /// The Gradient tool's editor's Presets box, Name row and New button above the stop bar (#28939, #28940). The box
 /// takes the height the window leaves over the rows under it. A click on a preset loads its stops and name; New queues
 /// the gradient as edited under the Name for the host.
@@ -511,7 +517,7 @@ fn tool_rows(
             // The Name changes away from the focus, which stays on the preset: a live region says so.
             let note = crate::i18n::fmt(tl!("Gradient {name} loaded"), &[("name", &loaded.name)]);
             craft::ui::runtime::access::announce(ui.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
-            named.push((loaded.name.clone(), loaded.stops.clone()));
+            remember(named, loaded.name.clone(), loaded.stops.clone());
             draft.stops = loaded.stops;
             *name = loaded.name;
             // A loaded gradient starts with no stop selected, as the editor opens (#28953).

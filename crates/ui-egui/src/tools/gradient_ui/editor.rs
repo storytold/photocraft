@@ -153,8 +153,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Stores `edited` as the Gradient tool's gradient, named `name` when given (#28940); an empty Name stores "Custom",
-/// as New does. A gradient the dialog did not change from `opening`, under the same name, runs nothing.
+/// Stores `edited` as the Gradient tool's gradient, named `name` when given (#28940); an empty Name stores "Custom" for
+/// an edited gradient (as New does), or the name of the preset whose stops it shows. A gradient the dialog did not change from `opening`, under the same name, runs nothing.
 fn store(app: &mut PhotocraftApp, edited: &GradientStops, name: Option<String>, opening: &Opening) {
     let custom = crate::dialogs::layer_style::gradient_field::CUSTOM;
     // An empty Name means Custom for an edited gradient; an unedited one keeps the name it has.
@@ -163,7 +163,7 @@ fn store(app: &mut PhotocraftApp, edited: &GradientStops, name: Option<String>, 
         .map(|name| match (name.trim().is_empty(), unchanged) {
             (false, _) => name,
             (true, true) => opening.preset.name.clone(),
-            (true, false) => custom.to_owned(),
+            (true, false) => shown_preset(app, edited).unwrap_or_else(|| custom.to_owned()),
         })
         .filter(|name| name.trim() != opening.preset.name);
     if unchanged && name.is_none() {
@@ -195,6 +195,13 @@ fn store(app: &mut PhotocraftApp, edited: &GradientStops, name: Option<String>, 
     if let Err(error) = app.run(photocraft_engine::presets::gradients::STOP, params) {
         report(app, error);
     }
+}
+
+/// The name of the one preset of the library whose stops are `edited`, as a loaded and unedited preset shows.
+fn shown_preset(app: &PhotocraftApp, edited: &GradientStops) -> Option<String> {
+    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
+    let mut same = app.session.presets().gradients.iter().flat_map(|group| group.all_items()).filter(|preset| stops::of_preset(preset, fg, bg) == *edited);
+    same.next().filter(|_| same.next().is_none()).map(|preset| preset.name.clone())
 }
 
 fn report(app: &mut PhotocraftApp, error: String) {
