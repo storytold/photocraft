@@ -97,13 +97,26 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let foreground = Srgba::from_array(app.session.tools.foreground);
     let converter = cmyk_converter(app);
     let zone = super::preset_browser::canvas_zone(app);
+    // A swatch without a colour goes onto no row: the swatch a name finds is the first one with it, as the command
+    // looks it up.
+    let mut seen = std::collections::HashSet::new();
+    let colourless: std::collections::HashSet<String> = app
+        .session
+        .presets()
+        .swatches
+        .iter()
+        .flat_map(|group| &group.entries)
+        .filter(|entry| seen.insert(entry.name.as_str()))
+        .filter(|entry| entry.color().is_none())
+        .map(|entry| entry.name.clone())
+        .collect();
     let out = {
         // New takes the Layers footer's glyph (#24128).
         let mut panel = SwatchesPanel::new(&app.session.presets().swatches, Bind::bound(&mut app.ui.swatches), foreground)
             .new_icon(craft::behavior::IconId::new(crate::icons::FOOTER_NEW))
             // A swatch dragged onto the canvas or a shape layer's row colours that layer (#32157).
             .drop_zone(zone)
-            .drag_payload(row_drop);
+            .drag_payload(move |drag| row_drop(drag, &colourless));
         if let Some(converter) = &converter {
             panel = panel.cmyk(converter);
         }
@@ -122,10 +135,10 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// What a dragged swatch carries to the Layers panel's rows: the swatch grabbed.
-fn row_drop(drag: &ListDrag<SwatchKey>) -> Option<LayerRowDrop> {
+/// What a dragged swatch carries to the Layers panel's rows: the swatch grabbed, unless it has no colour.
+fn row_drop(drag: &ListDrag<SwatchKey>, colourless: &std::collections::HashSet<String>) -> Option<LayerRowDrop> {
     match &drag.grabbed {
-        SwatchKey::Swatch(name) => Some(LayerRowDrop::Swatch(name.clone())),
+        SwatchKey::Swatch(name) if !colourless.contains(name) => Some(LayerRowDrop::Swatch(name.clone())),
         _ => None,
     }
 }
@@ -137,7 +150,14 @@ pub(crate) fn drop_on_canvas(app: &mut PhotocraftApp, name: &str, at: egui::Pos2
         return;
     }
     let Some(pixel) = super::preset_browser::canvas_pixel(app, at) else { return };
-    run(app, "swatches.apply", json!({"swatch": name, "at": pixel}));
+    // A drop that changes nothing says why in the status bar.
+    if let Some(reply) = run(app, "swatches.apply", json!({"swatch": name, "at": pixel}))
+        && reply["layer"].is_null()
+    {
+        let reason = reply["reason"].as_str().unwrap_or_default();
+        app.ui.status = crate::i18n::fmt(tl!("The swatch was not applied: {reason}"), &[("reason", reason)]);
+        app.ui.status_error = false;
+    }
 }
 
 /// A swatch was clicked: select it and set the foreground, or the background with Alt or Cmd/Ctrl held.

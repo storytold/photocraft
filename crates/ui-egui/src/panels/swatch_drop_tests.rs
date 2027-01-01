@@ -18,17 +18,17 @@ fn only_a_shape_row_takes_a_swatch_and_the_drop_colours_it() {
     let background = app.session.active().unwrap().active_layer.unwrap();
     let shape = made(&app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 30, 30], "fill": "#00ff00"})).unwrap());
     let pixels = made(&app.run("layer.new.layer", json!({})).unwrap());
-    let doc = app.session.active().unwrap().doc.clone();
+    let (doc, view) = (app.session.active().unwrap().doc.clone(), app.session.active().unwrap().channel_view.clone());
     let drop = LayerRowDrop::Swatch("RGB Red".into());
 
-    assert!(drop.taken(&doc, shape, LayerPosition::Into));
+    assert!(drop.taken(&doc, &view, shape, LayerPosition::Into));
     for (id, position) in [(shape, LayerPosition::Before), (shape, LayerPosition::After), (pixels, LayerPosition::Into), (background, LayerPosition::Into)] {
-        assert!(!drop.taken(&doc, id, position), "{id:?} {position:?}");
-        assert_eq!(drop.command(&doc, id, position, false), None);
+        assert!(!drop.taken(&doc, &view, id, position), "{id:?} {position:?}");
+        assert_eq!(drop.command(&doc, &view, id, position, false), None);
     }
-    assert_eq!(drop.command(&doc, shape, LayerPosition::Into, true), None, "a copy drop was not measured");
+    assert_eq!(drop.command(&doc, &view, shape, LayerPosition::Into, true), None, "a copy drop was not measured");
 
-    let (id, params) = drop.command(&doc, shape, LayerPosition::Into, false).unwrap();
+    let (id, params) = drop.command(&doc, &view, shape, LayerPosition::Into, false).unwrap();
     assert_eq!(app.run(&id, params).unwrap()["layer"], shape.0);
     let st = app.session.active().unwrap();
     let LayerContent::Shape(filled) = &st.doc.layer(shape).unwrap().content else { panic!("a shape layer") };
@@ -39,5 +39,12 @@ fn only_a_shape_row_takes_a_swatch_and_the_drop_colours_it() {
     app.run("layer.select", json!({"layer": shape.0})).unwrap();
     app.run("layer.lockLayers", json!({"all": true})).unwrap();
     let doc = app.session.active().unwrap().doc.clone();
-    assert!(!drop.taken(&doc, shape, LayerPosition::Into), "a locked shape");
+    assert!(!drop.taken(&doc, &view, shape, LayerPosition::Into), "a locked shape");
+
+    // Nor does a row with one channel targeted, where the command changes nothing either.
+    app.run("layer.lockLayers", json!({"all": false})).unwrap();
+    let doc = app.session.active().unwrap().doc.clone();
+    assert!(drop.taken(&doc, &view, shape, LayerPosition::Into), "unlocked again");
+    let channel = photocraft_engine::channel_cmds::ChannelView { target: photocraft_engine::channel_cmds::ChannelTarget::Color(0), ..view.clone() };
+    assert!(!drop.taken(&doc, &channel, shape, LayerPosition::Into), "a channel targeted");
 }

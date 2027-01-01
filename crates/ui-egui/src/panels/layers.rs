@@ -38,27 +38,31 @@ pub(crate) enum LayerRowDrop {
 }
 
 impl LayerRowDrop {
-    /// Whether the row of `id` in `doc` takes this drop at `position`. A swatch goes onto a shape layer's row only, as
-    /// measured in the reference application; the rows of other layer kinds were not measured and take nothing. Nor
-    /// does a locked shape's row, or any row with a selection or in Quick Mask, where `swatches.apply` changes nothing.
-    pub(crate) fn taken(&self, doc: &photocraft_doc::Document, id: LayerId, position: LayerPosition) -> bool {
+    /// Whether the row of `id` in `doc` (shown with `view`) takes this drop at `position`. A swatch goes onto a shape
+    /// layer's row only, as measured in the reference application; the rows of other layer kinds were not measured and
+    /// take nothing. Nor does a row where `swatches.apply` would change nothing (a locked shape, a selection, Quick
+    /// Mask, a targeted mask or channel).
+    pub(crate) fn taken(&self, doc: &photocraft_doc::Document, view: &photocraft_engine::channel_cmds::ChannelView, id: LayerId, position: LayerPosition) -> bool {
         match self {
             Self::Swatch(_) => {
-                let locks = doc.effective_locks(id);
                 position == LayerPosition::Into
-                    && !locks.all
-                    && !locks.pixels
-                    && doc.selection.is_none()
-                    && doc.quick_mask.is_none()
                     && doc.layer(id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Shape(_)))
+                    && photocraft_engine::swatch_cmds::layer_takes_swatch(doc, view, id)
             }
         }
     }
 
     /// The command the drop onto the row of `target` runs, `None` where it takes nothing (a drop with the copy
     /// modifier was not measured either).
-    pub(crate) fn command(&self, doc: &photocraft_doc::Document, target: LayerId, position: LayerPosition, copy: bool) -> Option<(String, serde_json::Value)> {
-        if copy || !self.taken(doc, target, position) {
+    pub(crate) fn command(
+        &self,
+        doc: &photocraft_doc::Document,
+        view: &photocraft_engine::channel_cmds::ChannelView,
+        target: LayerId,
+        position: LayerPosition,
+        copy: bool,
+    ) -> Option<(String, serde_json::Value)> {
+        if copy || !self.taken(doc, view, target, position) {
             return None;
         }
         match self {
@@ -142,9 +146,9 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let hold = transform_hold(app);
     // Hover layer bounds › Panel Color tints the hovered row, from the row and from the canvas rollover (#18994).
     let tint = craft::ui::style::DataColor::new(crate::move_hover::hover_panel_tint(app));
-    let row_doc = st.doc.clone();
+    let (row_doc, row_view) = (st.doc.clone(), st.channel_view.clone());
     let mut panel = LayersPanel::new(tree)
-        .takes_drop::<LayerRowDrop>(move |drop, id, position| drop.taken(&row_doc, *id, position))
+        .takes_drop::<LayerRowDrop>(move |drop, id, position| drop.taken(&row_doc, &row_view, *id, position))
         .settings(settings)
         .thumbnails(&thumbs, &source)
         .filter(Bind::bound(&mut filter))

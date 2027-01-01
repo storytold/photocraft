@@ -251,6 +251,7 @@ fn add_frame_content_selection(st: &photocraft_engine::DocState, frame: Option<&
 fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<LayerId>, actions: &mut Vec<Action>) {
     let Some(st) = app.session.active() else { return };
     let doc = st.doc.clone();
+    let view = st.channel_view.clone();
     let active = st.active_layer;
     let selection = st.selected_layers();
     let picked = crate::smart_ui::selected(&app.smart_filter_picks, &doc, active);
@@ -445,14 +446,21 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
         }
         LayersEvent::Menu { target, command, .. } => menu_pick(app, ctx, &target, &command, actions),
         // A swatch dropped on a shape layer's row colours that layer (#32157).
-        LayersEvent::HostDrop { payload, target, position, copy, .. } => actions.extend(host_drop(&doc, &payload, target, position, copy)),
+        LayersEvent::HostDrop { payload, target, position, copy, .. } => actions.extend(host_drop(&doc, &view, &payload, target, position, copy)),
         _ => {}
     }
 }
 
 /// The command a payload from outside the list runs, dropped `position` of the row of `target`.
-fn host_drop(doc: &photocraft_doc::Document, payload: &DropPayload, target: LayerId, position: LayerPosition, copy: bool) -> Option<Action> {
-    payload.get::<super::layers::LayerRowDrop>()?.command(doc, target, position, copy)
+fn host_drop(
+    doc: &photocraft_doc::Document,
+    view: &photocraft_engine::channel_cmds::ChannelView,
+    payload: &DropPayload,
+    target: LayerId,
+    position: LayerPosition,
+    copy: bool,
+) -> Option<Action> {
+    payload.get::<super::layers::LayerRowDrop>()?.command(doc, view, target, position, copy)
 }
 
 /// Rows dropped on New Layer duplicate at once; with ⌥ they ask with the Duplicate Layer dialog, as Layer ›
