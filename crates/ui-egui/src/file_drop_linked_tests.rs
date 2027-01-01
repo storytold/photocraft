@@ -15,11 +15,16 @@ fn canvas_of(width: u32, height: u32) -> Box<PhotocraftApp> {
     app
 }
 
-/// A PNG file in a fresh folder.
+/// A 70 × 25 PNG file in a fresh folder.
 fn png_in(dir: &std::path::Path) -> std::path::PathBuf {
+    png_sized(dir, 70, 25)
+}
+
+/// A `width` × `height` PNG file in a fresh folder.
+fn png_sized(dir: &std::path::Path, width: u32, height: u32) -> std::path::PathBuf {
     let path = dir.join("drop.png");
     let mut source = photocraft_engine::Session::new();
-    source.execute("file.new", json!({"width": 70, "height": 25, "background": "white"})).unwrap();
+    source.execute("file.new", json!({"width": width, "height": height, "background": "white"})).unwrap();
     let png = photocraft_io::export(&source.active().unwrap().doc, "drop.png", &Default::default()).unwrap();
     std::fs::write(&path, png.bytes).unwrap();
     path
@@ -47,7 +52,7 @@ fn alt_at_release_links_the_same_placement_even_after_the_key_is_up() {
         let mut app = canvas();
         let ctx = app.ctx().clone();
         // The keys of the pass that carried the drop; the keys of the pass that routes it are up.
-        app.drag_keys.observe(false, true, mods);
+        app.drag_keys.observe(false, true, mods, None);
         ctx.input_mut(|i| i.modifiers = Modifiers::NONE);
         app.open_dropped(&ctx, vec![path_file(&path)], DropTo::Canvas { at: None });
         app.place_next_dropped(&ctx);
@@ -74,7 +79,7 @@ fn alt_held_only_after_the_release_does_not_link() {
     let path = png_in(dir.path());
     let mut app = canvas();
     let ctx = app.ctx().clone();
-    app.drag_keys.observe(false, true, Modifiers::NONE);
+    app.drag_keys.observe(false, true, Modifiers::NONE, None);
     ctx.input_mut(|i| i.modifiers = Modifiers::ALT);
     app.open_dropped(&ctx, vec![path_file(&path)], DropTo::Canvas { at: None });
     app.place_next_dropped(&ctx);
@@ -87,18 +92,18 @@ fn alt_held_only_after_the_release_does_not_link() {
 fn the_keys_of_a_release_are_read_once_and_a_hovering_pass_before_it_counts() {
     let mut keys = DragKeys::default();
     // Alt held while the files hover, gone in the pass that carries the drop: it was held at the release.
-    keys.observe(true, false, Modifiers::ALT);
-    keys.observe(false, true, Modifiers::NONE);
+    keys.observe(true, false, Modifiers::ALT, None);
+    keys.observe(false, true, Modifiers::NONE, None);
     assert!(keys.take_released().is_some_and(picks_linked_place));
     assert_eq!(keys.take_released(), None, "one drop reads them once");
     // Alt let go before the files left the window, then dropped: not held.
-    keys.observe(true, false, Modifiers::ALT);
-    keys.observe(false, false, Modifiers::NONE);
-    keys.observe(false, true, Modifiers::NONE);
+    keys.observe(true, false, Modifiers::ALT, None);
+    keys.observe(false, false, Modifiers::NONE, None);
+    keys.observe(false, true, Modifiers::NONE, None);
     assert!(keys.take_released().is_some_and(|mods| !picks_linked_place(mods)));
     // Other keys with Alt keep the ordinary drop.
-    keys.observe(true, false, Modifiers::ALT);
-    keys.observe(false, true, Modifiers::ALT | Modifiers::SHIFT);
+    keys.observe(true, false, Modifiers::ALT, None);
+    keys.observe(false, true, Modifiers::ALT | Modifiers::SHIFT, None);
     assert!(keys.take_released().is_some_and(|mods| !picks_linked_place(mods)));
 }
 
@@ -113,7 +118,7 @@ fn a_linked_multi_page_pdf_is_one_placement_without_a_page() {
         app.session.edit_prefs(|p| (p.file_handling.pdf_first_page, p.file_handling.pdf_last_page) = range);
         let ctx = app.ctx().clone();
         let layers = app.session.active().unwrap().doc.layers.len();
-        app.drag_keys.observe(false, true, Modifiers::ALT);
+        app.drag_keys.observe(false, true, Modifiers::ALT, None);
         app.open_dropped(&ctx, vec![path_file(&path)], DropTo::Canvas { at: None });
         app.place_next_dropped(&ctx);
         assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1, "{range:?}: {}", app.ui.status);
@@ -129,7 +134,7 @@ fn a_linked_multi_page_pdf_is_one_placement_without_a_page() {
     let mut app = canvas_of(2000, 2000);
     let ctx = app.ctx().clone();
     let layers = app.session.active().unwrap().doc.layers.len();
-    app.drag_keys.observe(false, true, Modifiers::NONE);
+    app.drag_keys.observe(false, true, Modifiers::NONE, None);
     app.open_dropped(&ctx, vec![path_file(&path)], DropTo::Canvas { at: None });
     for page in 1..=2 {
         app.place_next_dropped(&ctx);
@@ -167,12 +172,77 @@ fn a_pathless_alt_drop_is_placed_as_the_smart_object_preference_says() {
         let mut file = OsFile::default();
         file.name = "drop.png".into();
         file.bytes = Some(bytes.clone());
-        app.drag_keys.observe(false, true, Modifiers::ALT);
+        app.drag_keys.observe(false, true, Modifiers::ALT, None);
         app.open_dropped(&ctx, vec![file], DropTo::Canvas { at: None });
         assert!(app.ui.status.contains("without a path") && !app.ui.status.contains("embed"), "{smart}: {}", app.ui.status);
         app.place_next_dropped(&ctx);
         crate::transform_tool::commit(&mut app);
         let placed = matches!(active_content(&app), LayerContent::Smart(sm) if matches!(sm.source, SmartSource::Embedded { .. }));
         assert_eq!(placed, smart, "a file without a path is never linked: {}", app.ui.status);
+    }
+}
+
+/// Whether the release of a drop reads as Alt alone, for the passes `observe` is given.
+fn released_links(passes: &[(bool, bool, Modifiers, Option<Modifiers>)]) -> bool {
+    let mut keys = DragKeys::default();
+    for &(hovering, dropped, modifiers, native) in passes {
+        keys.observe(hovering, dropped, modifiers, native);
+    }
+    keys.take_released().is_some_and(picks_linked_place)
+}
+
+#[test]
+fn the_keys_the_system_reports_at_a_drop_stand_for_the_release() {
+    let (none, alt) = (Modifiers::NONE, Modifiers::ALT);
+    // Alt held in the application the files come from: the window had no focus and saw no key at all.
+    assert!(released_links(&[(true, false, none, None), (true, false, none, None), (false, true, none, Some(alt))]));
+    // Alt let go before the release: the keys of the hovering passes do not count when the system says it was up.
+    assert!(!released_links(&[(true, false, alt, None), (false, true, alt, Some(none))]));
+    // Alt with another key is no link, whichever source says so.
+    assert!(!released_links(&[(false, true, none, Some(alt | Modifiers::SHIFT))]));
+    // Without a system read the events decide, as before.
+    assert!(released_links(&[(true, false, alt, None), (false, true, none, None)]));
+}
+
+#[test]
+fn an_alt_the_window_never_saw_links_a_drop_routed_after_its_key_is_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = png_in(dir.path());
+    let mut app = canvas();
+    let ctx = app.ctx().clone();
+    // The drop pass, its events without a key, and the system's read of Alt; no key is down by the time of routing.
+    app.drag_keys.observe(false, true, Modifiers::NONE, Some(Modifiers::ALT));
+    ctx.input_mut(|i| i.modifiers = Modifiers::NONE);
+    app.open_dropped(&ctx, vec![path_file(&path)], DropTo::Canvas { at: None });
+    app.place_next_dropped(&ctx);
+    crate::transform_tool::commit(&mut app);
+    let LayerContent::Smart(sm) = active_content(&app) else { panic!("expected smart object") };
+    assert!(matches!(&sm.source, SmartSource::Linked { path: p } if std::path::Path::new(p) == path));
+}
+
+/// The transform of the smart object a drop over a 320 × 200 frame placed in it, with Alt at the release or not.
+fn frame_drop_transform(alt: bool, (width, height): (u32, u32)) -> [f64; 6] {
+    let dir = tempfile::tempdir().unwrap();
+    let path = png_sized(dir.path(), width, height);
+    let mut app = canvas_of(480, 340);
+    let frame = app.run("layer.new.frame", json!({"x": 40, "y": 50, "width": 320, "height": 200})).unwrap()["layer"].as_u64().unwrap();
+    let ctx = app.ctx().clone();
+    app.drag_keys.observe(false, true, if alt { Modifiers::ALT } else { Modifiers::NONE }, None);
+    app.open_dropped(&ctx, vec![path_file(&path)], DropTo::Canvas { at: Some([200.0, 150.0]) });
+    app.place_next_dropped(&ctx);
+    crate::transform_tool::commit(&mut app);
+    let st = app.session.active().unwrap();
+    let container = st.doc.layer(photocraft_doc::LayerId(frame)).unwrap();
+    let child = &container.children().unwrap()[0];
+    let LayerContent::Smart(sm) = &child.content else { panic!("expected smart object in the frame") };
+    assert_eq!(matches!(sm.source, SmartSource::Linked { .. }), alt, "the source follows Alt");
+    sm.transform.m
+}
+
+#[test]
+fn an_alt_drop_over_a_frame_is_sized_as_the_plain_drop_is() {
+    // Smaller than the frame, it keeps its size; larger, it covers the frame: the same with Alt.
+    for size in [(200, 100), (700, 500)] {
+        assert_eq!(frame_drop_transform(false, size), frame_drop_transform(true, size), "{size:?}");
     }
 }

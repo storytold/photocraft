@@ -194,8 +194,9 @@ impl PlaceSteps {
             Some(k) => (k / 100.0).max(1e-4),
             None if self.input.frame.is_some() && self.input.fit => {
                 // Embedded images that fit on both axes keep their pixel size. Larger images
-                // and linked placements retain the existing cover fit.
-                if self.input.linked.is_none() && w <= cw && h <= ch { 1.0 } else { (cw / w).max(ch / h) }
+                // and linked placements retain the existing cover fit, unless the caller asks
+                // for the embedded fit (`fitLikeEmbedded`: a dropped file linked by a key).
+                if (self.input.linked.is_none() || self.input.fit_like_embedded) && w <= cw && h <= ch { 1.0 } else { (cw / w).max(ch / h) }
             }
             None if self.input.fit && (w * base > cw || h * base > ch) => (cw / w).min(ch / h),
             None => base,

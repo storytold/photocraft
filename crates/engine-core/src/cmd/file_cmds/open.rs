@@ -584,6 +584,9 @@ pub(crate) struct PlaceInput {
     pub(super) opts: photocraft_io::ImportOptions,
     /// Preferences ▸ General ▸ Resize Image During Place, unless the params say otherwise.
     pub(super) fit: bool,
+    /// `"fitLikeEmbedded"`: a linked place into a frame is sized as an embedded one is (an image no larger than the frame
+    /// keeps its size), as the drop of a file with Alt held does (#30960). File › Place Linked keeps its cover fit.
+    pub(super) fit_like_embedded: bool,
     /// Preferences ▸ General ▸ Always Create Smart Objects When Placing, unless the params say
     /// otherwise. A linked place is always a smart object.
     pub(super) smart: bool,
@@ -695,6 +698,7 @@ impl PlaceInput {
             opts,
             // The implicit `fit` is Preferences ▸ General ▸ Resize Image During Place (on by default).
             fit: p.get("fit").and_then(Value::as_bool).unwrap_or(prefs.general.resize_image_during_place),
+            fit_like_embedded: p.get("fitLikeEmbedded").and_then(Value::as_bool).unwrap_or(false),
             // Preferences ▸ General ▸ Always Create Smart Objects When Placing (on by default): off,
             // an embedded place lands as a plain pixel layer.
             smart: linked.is_some() || p.get("smartObject").and_then(Value::as_bool).unwrap_or(prefs.general.always_create_smart_objects_when_placing),

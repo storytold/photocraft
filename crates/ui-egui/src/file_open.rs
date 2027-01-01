@@ -120,14 +120,32 @@ fn pass_keys(ctx: &egui::Context, raw: &egui::RawInput) -> egui::Modifiers {
     })
 }
 
+/// The keys held on the keyboard right now, as the operating system reports them, where the toolkit leaves them out of a
+/// drop. Windows gives a file drop no key state in the events (winit reads the drop's key flags and discards them), and
+/// egui learns of a key only while the window has the focus, so Alt held in the application the files come from is
+/// missing from both. `None` where there is no such read, and in tests, whose keys come from their events.
+#[cfg(all(windows, not(test)))]
+fn native_keys() -> Option<egui::Modifiers> {
+    use winsafe::{GetAsyncKeyState, co::VK};
+    let (alt, ctrl, shift) = (GetAsyncKeyState(VK::MENU), GetAsyncKeyState(VK::CONTROL), GetAsyncKeyState(VK::SHIFT));
+    Some(egui::Modifiers { alt, ctrl, shift, mac_cmd: false, command: ctrl })
+}
+
+#[cfg(not(all(windows, not(test))))]
+fn native_keys() -> Option<egui::Modifiers> {
+    None
+}
+
 /// The keys held when files from another application were released on the window (#30960).
 ///
 /// The toolkit hands the drop over with its path only, and the drop is routed and queued passes
 /// later, so the keys of a later pass may no longer be the ones held at release. The app's
 /// `raw_input_hook` notes them for every pass that shows the files hovering or dropped, and the
-/// drop's routing takes them once ([`Self::take_released`]). A pass that shows the drop also keeps
-/// the keys of the last pass that showed the files hovering: a key let go in the same batch of
-/// events as the release was still held at it.
+/// drop's routing takes them once ([`Self::take_released`]). Where the system tells the keyboard's
+/// state ([`native_keys`]), the pass that shows the drop reads it then: it is what was held as the
+/// files came in, whether the window had the focus or not, and a key let go before the release is
+/// not counted. Elsewhere that pass keeps the keys of the last pass that showed the files hovering
+/// with its own: a key let go in the same batch of events as the release was still held at it.
 #[derive(Debug, Default)]
 pub(crate) struct DragKeys {
     hovering: Option<egui::Modifiers>,
@@ -136,15 +154,19 @@ pub(crate) struct DragKeys {
 
 impl DragKeys {
     /// Notes one pass's input (`raw`, read before the pass runs): whether files hover over the window, whether
-    /// they were dropped on it in this pass, and the keys the pass carries ([`pass_keys`]).
+    /// they were dropped on it in this pass, and the keys the pass carries ([`pass_keys`]); for a drop, also
+    /// the keys the system reports.
     pub(crate) fn note_pass(&mut self, ctx: &egui::Context, raw: &egui::RawInput) {
-        self.observe(!raw.hovered_files.is_empty(), !raw.dropped_files.is_empty(), pass_keys(ctx, raw));
+        let dropped = !raw.dropped_files.is_empty();
+        self.observe(!raw.hovered_files.is_empty(), dropped, pass_keys(ctx, raw), if dropped { native_keys() } else { None });
     }
 
-    /// Notes one pass's input as [`Self::note_pass`] reads it.
-    pub(crate) fn observe(&mut self, hovering: bool, dropped: bool, modifiers: egui::Modifiers) {
+    /// Notes one pass's input as [`Self::note_pass`] reads it. `native`: the keys the system reported for this
+    /// pass's drop, which stand for the release when there are any.
+    pub(crate) fn observe(&mut self, hovering: bool, dropped: bool, modifiers: egui::Modifiers, native: Option<egui::Modifiers>) {
         if dropped {
-            self.released = Some(self.hovering.take().map_or(modifiers, |before| keys_union(before, modifiers)));
+            let before = self.hovering.take();
+            self.released = Some(native.unwrap_or_else(|| before.map_or(modifiers, |before| keys_union(before, modifiers))));
         } else {
             self.hovering = hovering.then_some(modifiers);
         }
@@ -1081,7 +1103,13 @@ impl PhotocraftApp {
                     path_text(path, false).and_then(|path| {
                         let mut p = params.clone();
                         p["path"] = serde_json::json!(path);
-                        let command = if matches!(source, DropPlace::LinkedFile(_)) { "file.placeLinked" } else { "file.placeEmbedded" };
+                        let command = if matches!(source, DropPlace::LinkedFile(_)) {
+                            // Sized as the ordinary drop is, in a frame too (#30960): only the source differs.
+                            p["fitLikeEmbedded"] = serde_json::json!(true);
+                            "file.placeLinked"
+                        } else {
+                            "file.placeEmbedded"
+                        };
                         self.run(command, p)
                     })
                 } else if let Some(bytes) = &f.bytes {
