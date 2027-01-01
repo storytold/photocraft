@@ -34,14 +34,22 @@ pub struct Request {
     keys: Arc<AtomicBool>,
     /// The start is over: the watching thread ends.
     done: Arc<AtomicBool>,
+    /// Only variables ask for a control server, and whether it starts isn't known yet: the keys
+    /// are collected, but nothing acts on them ([`Request::control_started`]).
+    undecided: AtomicBool,
+    /// The control server started: the keys that were collected don't count.
+    ignored: AtomicBool,
 }
 
 impl Request {
     /// Starts watching the keys, unless `automation` drives this launch (nobody would answer) or
-    /// the question has been answered.
-    pub fn watch(flag: bool, automation: bool) -> Self {
+    /// the question has been answered. `from_env`: only variables ask for a control server. Such a
+    /// launch is a person's unless the server starts, so the keys are watched but not acted on
+    /// until [`Request::control_started`] says whether it did.
+    pub fn watch(flag: bool, automation: bool, from_env: bool) -> Self {
         let answered = std::env::var_os(ANSWERED_ENV).is_some();
-        let request = Self { flag: flag && !answered, keys: Arc::default(), done: Arc::default() };
+        let request =
+            Self { flag: flag && !answered, keys: Arc::default(), done: Arc::default(), undecided: AtomicBool::new(from_env), ignored: AtomicBool::new(false) };
         if !automation
             && !answered
             && let Some(mut held) = platform::keys_held()
@@ -69,16 +77,32 @@ impl Request {
         self.flag
     }
 
+    /// The control server that only variables asked for has been set up (`started`) or couldn't
+    /// be. A server that runs is a script's: the keys held meanwhile are dropped, and watching
+    /// ends. Without one the launch is a person's and the keys count as for any launch.
+    pub fn control_started(&self, started: bool) {
+        if started {
+            self.ignored.store(true, Ordering::Relaxed);
+            self.done.store(true, Ordering::Relaxed);
+        }
+        self.undecided.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether the keys count now: not before the control server is known, not once it runs.
+    fn keys_wanted(&self) -> bool {
+        !self.undecided.load(Ordering::Relaxed) && !self.ignored.load(Ordering::Relaxed) && self.keys.load(Ordering::Relaxed)
+    }
+
     /// Whether to ask before anything else starts. On macOS held keys wait for the window: a
     /// document opened from Finder arrives as an Apple event, which only the event loop receives.
     pub fn wanted_early(&self) -> bool {
-        self.flag || (cfg!(not(target_os = "macos")) && self.keys.load(Ordering::Relaxed))
+        self.flag || (cfg!(not(target_os = "macos")) && self.keys_wanted())
     }
 
     /// Whether to ask, for the last time: stops watching the keys.
     pub fn finish(&self) -> bool {
         self.done.store(true, Ordering::Relaxed);
-        self.flag || self.keys.load(Ordering::Relaxed)
+        self.flag || self.keys_wanted()
     }
 }
 
