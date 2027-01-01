@@ -253,26 +253,41 @@ const CLONE_TURN_STEP: f64 = 0.25;
 /// tool: a canvas with nothing focused takes only plain and ⇧ arrows, and the tool's claimed chords do not reach it.
 /// Nothing is taken while a text field has the keyboard, a dialog is open or a stroke runs.
 pub(crate) fn clone_source_keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
-    if !clone_nudges(app) || ctx.text_edit_focused() || app.dialog_open() || crate::canvas::paint_tool::stroking(app).is_some() {
+    if !clone_source_keys_apply(app, ctx) {
         return;
     }
     let platform = craft::keymap::Platform::current();
     raw.events.retain(|event| {
         let egui::Event::Key { key, pressed: true, modifiers, .. } = event else { return true };
-        let mods = Mods::from_egui(modifiers, platform);
-        if !(mods.alt && mods.shift) || mods.cmd || mods.ctrl {
-            return true;
-        }
-        let direction = match key {
-            egui::Key::ArrowLeft => egui::vec2(-1.0, 0.0),
-            egui::Key::ArrowRight => egui::vec2(1.0, 0.0),
-            egui::Key::ArrowUp => egui::vec2(0.0, -1.0),
-            egui::Key::ArrowDown => egui::vec2(0.0, 1.0),
-            egui::Key::Period | egui::Key::IntlBackslash => return !turn_clone_source(app),
-            _ => return true,
-        };
-        !clone_nudge_keys(app, direction, mods)
+        !clone_source_key(app, *key, Mods::from_egui(modifiers, platform))
     });
+}
+
+/// A `ui.key` press, which the control channel injects after `raw_input_hook` has run: the same keys, taken the same
+/// way. True when the key moved or turned the clone source.
+pub(crate) fn clone_source_injected_key(app: &mut PhotocraftApp, ctx: &egui::Context, key: egui::Key, mods: Mods) -> bool {
+    clone_source_keys_apply(app, ctx) && clone_source_key(app, key, mods)
+}
+
+/// The nudge keys act with the Clone Stamp paired and Aligned, and not while a field, a dialog or a stroke holds the input.
+fn clone_source_keys_apply(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    clone_nudges(app) && !ctx.text_edit_focused() && !app.dialog_open() && crate::canvas::paint_tool::stroking(app).is_none()
+}
+
+/// ⌥⇧ with an arrow moves the source a pixel, with `>` it turns it; true when the key was one of them.
+fn clone_source_key(app: &mut PhotocraftApp, key: egui::Key, mods: Mods) -> bool {
+    if !(mods.alt && mods.shift) || mods.cmd || mods.ctrl {
+        return false;
+    }
+    let direction = match key {
+        egui::Key::ArrowLeft => egui::vec2(-1.0, 0.0),
+        egui::Key::ArrowRight => egui::vec2(1.0, 0.0),
+        egui::Key::ArrowUp => egui::vec2(0.0, -1.0),
+        egui::Key::ArrowDown => egui::vec2(0.0, 1.0),
+        egui::Key::Period | egui::Key::IntlBackslash => return turn_clone_source(app),
+        _ => return false,
+    };
+    clone_nudge_keys(app, direction, mods)
 }
 
 /// Adds [`CLONE_TURN_STEP`] to the current slot's angle through `cloneSource.set`, which keeps the full value (four

@@ -292,3 +292,47 @@ fn without_a_pairing_or_with_healing_brush_the_keys_do_nothing_new() {
     key(&mut h, Key::Period, ALT_SHIFT);
     assert_eq!((slot(&h).rotation, view_rotation(&h)), (0.0, 15.0), "no source: Rotate View Right, as before");
 }
+
+/// One `ui.key` request, as an agent sends it through the control channel, and the frames after it.
+fn control_key(h: &mut H, params: serde_json::Value) -> crate::control::Reply {
+    let ctx = h.ctx.clone();
+    let (req, _rx) = crate::control::ControlRequest::new("ui.key", params);
+    let reply = crate::control::handle(h.state_mut(), &ctx, &req);
+    h.run_steps(4);
+    reply
+}
+
+#[test]
+fn the_control_channels_keys_move_and_turn_the_source_too() {
+    let mut h = paired();
+    let ctx = h.ctx.clone();
+    let (req, _rx) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "window.panel.cloneSource"}));
+    crate::control::handle(h.state_mut(), &ctx, &req);
+    h.run_steps(4);
+    // The panel's X offset and angle fields, as they read.
+    let shown = |h: &H| -> Vec<Option<String>> {
+        h.query_all_by_role(egui::accesskit::Role::SpinButton)
+            .filter(|n| matches!(n.accesskit_node().label().as_deref(), Some("Clone Source X Offset" | "A")))
+            .map(|n| n.value())
+            .collect()
+    };
+    control_key(&mut h, json!({"key": "ArrowRight", "alt": true, "shift": true}));
+    control_key(&mut h, json!({"key": "ArrowDown", "modifiers": {"alt": true, "shift": true}}));
+    assert_eq!(offset(&h), Some([-25.0, -25.0]));
+    control_key(&mut h, json!({"key": "Period", "alt": true, "shift": true}));
+    assert_eq!((slot(&h).rotation, view_rotation(&h)), (0.25, 0.0), "the source turns, the view does not");
+    // The open panel shows both at once: no input reached the window to redraw it.
+    let now = shown(&h);
+    assert_eq!(now.first().cloned().flatten().as_deref(), Some("-25 px"), "{now:?}");
+    assert!(now.get(1).cloned().flatten().is_some_and(|a| a.starts_with("0") && a.contains('2')), "{now:?}");
+    // Without Shift the key is left to the window as before.
+    control_key(&mut h, json!({"key": "ArrowRight", "alt": true}));
+    assert_eq!(offset(&h), Some([-25.0, -25.0]));
+    // With another tool ⌥⇧. is Rotate View Right again.
+    h.state_mut().ui.tool = Tool::Brush;
+    h.run_steps(2);
+    let reply = control_key(&mut h, json!({"key": "Period", "alt": true, "shift": true}));
+    assert!(matches!(reply, crate::control::Reply::AfterInput), "queued as input");
+    assert_eq!(view_rotation(&h), 15.0);
+    assert_eq!(slot(&h).rotation, 0.25);
+}

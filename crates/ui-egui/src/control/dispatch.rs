@@ -1611,6 +1611,17 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
     if req.method == "ui.key" && app.ui.text_edit.is_some() && !app.dialog_open() && is_ctrl_shift_delete(&req.params) {
         return Some(ok(json!({"ignored": true})));
     }
+    // The Clone Stamp's ⌥⇧ nudge keys (#27610) are taken in `raw_input_hook`, which injected keys join after: take them here.
+    if req.method == "ui.key"
+        && let Ok(press) = craft::automation::synthetic::KeyPress::from_params(&req.params)
+        && !press.hold
+        && crate::move_mods::clone_source_injected_key(app, ctx, press.key.to_egui(), press.mods)
+    {
+        // No input reaches the window: count the command run, as `handle` does for commands, so the panels show it.
+        app.commands_run += 1;
+        ctx.request_repaint();
+        return Some(ok(json!({"cloneSource": true})));
+    }
     let alt_tap = if req.method == "ui.key" { alt_tap(&req.params) } else { None };
     let params = match alt_tap {
         Some(Ok(params)) => params,

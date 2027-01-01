@@ -95,8 +95,15 @@ fn frame_rows(app: &mut PhotocraftApp, ui: &mut egui::Ui, slot: &photocraft_engi
     let mut frames = Some(f64::from(slot.frame_offset));
     // Locked, the field names the frame itself; the number stays.
     let label = if slot.lock_frame { tl!("Frame") } else { tl!("Frame Offset") };
-    let field = NumberField::new(label.to_owned(), Bind::bound(&mut frames)).range(-max..=max).tooltip(tl!("Set the frame offset")).show(ui);
-    if let Some(landed) = field.events.landed().copied().flatten() {
+    // Shown with its name in front, as Photoshop's "Frame Offset:" row.
+    let field = Field::new(label.to_owned())
+        .show(ui, |ui, _| {
+            NumberField::new(label.to_owned(), Bind::bound(&mut frames)).keeps_name(true).range(-max..=max).tooltip(tl!("Set the frame offset")).show(ui)
+        })
+        .inner;
+    if let Some(field) = field
+        && let Some(landed) = field.events.landed().copied().flatten()
+    {
         // Whole frames, rounded as the command rounds them (2.5 is 3).
         let frames = frame_offset(landed);
         if frames != slot.frame_offset {
