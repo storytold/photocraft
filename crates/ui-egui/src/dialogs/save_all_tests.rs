@@ -652,3 +652,41 @@ fn on_the_web_save_all_status_reports_downloads_instead_of_saved() {
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
     assert_eq!(h.state().ui.status, "Documents saved: 1");
 }
+
+/// On the web, a document whose download started and was then edited by a Save Document script
+/// still counts as a started download and is reported as having unsaved changes rather than not
+/// downloaded, both on its own and alongside a cancelled download.
+#[test]
+fn on_the_web_save_all_distinguishes_newer_edits_from_cancelled_downloads() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(None, true)], &written);
+    h.state_mut().services.write_unconfirmed = true;
+    let event = json!({"enabled": true, "add": {"event": "saveDocument", "steps": [["layer.new.layer", {}]]}});
+    h.state_mut().run("file.scripts.scriptEventsManager", event.clone()).unwrap();
+    save_all(&mut h);
+    files.answer(Picked::Paths(vec!["/pics/edited.psd".into()]));
+    h.run_steps(6);
+    assert!(h.state().save_all.is_none());
+    assert!(h.state().ui.status_error, "{}", h.state().ui.status);
+    assert_eq!(h.state().ui.status, "Downloads started: 1. Unsaved changes: 1");
+    let notice = h.state().ui.notices.iter().find(|n| n.tone == Tone::Bad).expect("unsaved notice");
+    assert_eq!(notice.title, "Some documents have unsaved changes");
+
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(None, true), (None, true)], &written);
+    h.state_mut().services.write_unconfirmed = true;
+    h.state_mut().run("file.scripts.scriptEventsManager", event).unwrap();
+    let cancelled = h.state().session.documents()[0].doc.name.clone();
+    save_all(&mut h);
+    files.answer(Picked::Cancelled);
+    h.run_steps(6);
+    files.answer(Picked::Paths(vec!["/pics/edited.psd".into()]));
+    h.run_steps(6);
+    assert!(h.state().save_all.is_none());
+    assert!(h.state().ui.status_error, "{}", h.state().ui.status);
+    assert_eq!(h.state().ui.status, "Downloads started: 1. Not downloaded: 1. Unsaved changes: 1");
+    let edited = h.state().session.documents()[1].doc.name.clone();
+    let notice = h.state().ui.notices.iter().find(|n| n.tone == Tone::Bad).expect("mixed notice");
+    assert_eq!(notice.title, "Some documents were not downloaded or have unsaved changes");
+    assert_eq!(notice.lines, [cancelled, edited]);
+}
