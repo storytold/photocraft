@@ -518,6 +518,38 @@ fn new_with_a_custom_shapes_name_selects_the_new_row() {
     assert_eq!(selected, shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session))[new.0][new.1]);
 }
 
+/// New with the name of a defined shape ("Shape"), then a reset that removes the new library shape: the footer's Delete
+/// has no shape to act on, and does not remove the defined "Shape" that is left.
+#[test]
+fn delete_after_new_and_a_reset_leaves_the_defined_shape_of_the_name() {
+    let ctx = egui::Context::default();
+    let mut app = app_named("Shape", "B");
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::New)]);
+    assert!(app.ui.presets_ui.selected_shape_path.is_some(), "the selection keeps the new shape's outline");
+    let defined = library(&app);
+    app.run("shape.presets.reset", json!({})).unwrap();
+    assert_eq!(library(&app), defined, "the reset leaves the defined shapes");
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]);
+    assert_eq!(library(&app), defined, "the footer's Delete removed no defined shape");
+}
+
+/// A selection with a group and position and no outline kept (nothing sets one now) is stale once its position holds no
+/// shape of its name: the footer has nothing to delete.
+#[test]
+fn a_positioned_selection_without_an_outline_is_cleared_when_its_position_is_gone() {
+    let ctx = egui::Context::default();
+    let mut app = app_named("Shape", "B");
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::New)]);
+    let groups = all_groups(&app.session);
+    let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
+    let key = app.ui.presets_ui.selected.get(SHAPES.id).cloned().unwrap();
+    assert!(!super::selection_is_stale(&groups, has_custom, &key, None), "the new shape's position holds it");
+    app.run("shape.presets.reset", json!({})).unwrap();
+    let groups = all_groups(&app.session);
+    let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
+    assert!(super::selection_is_stale(&groups, has_custom, &key, None), "the position holds no shape of the name now");
+}
+
 /// Two library groups named "Set", each with a "Badge": with the Custom Shape tool and the selection on the second
 /// group's Badge, moving a shape between other groups leaves them on that Badge, not the first group's.
 #[test]

@@ -1209,18 +1209,31 @@ pub(crate) fn picker_shape_key(
 /// shape: `key` has a group and position, and neither that position nor any other shape of the name has the outline
 /// now (an action or a script deleted, renamed or redefined the shape since). [`shape_at_as`] then falls back to the
 /// first shape of the name, which the user never selected, so the panel clears the selection rather than frame it or
-/// act on it. A bare name, and a selection with no outline kept, are never stale: the name decides there.
+/// act on it. A selection with no outline kept has only its key to go by: a key with a group and position is stale
+/// unless that position still holds a shape of the key's name. A bare name is never stale: the name decides there.
 fn selection_is_stale(
     groups: &[photocraft_engine::presets::Group<ShapePreset>],
     has_custom: bool,
     key: &str,
     path: Option<&photocraft_doc::vector::Path>,
 ) -> bool {
-    let Some(path) = path else { return false };
     if shape_ref(key, true).get("position").is_none() {
         return false;
     }
+    let Some(path) = path else { return !shape_stands_at_position(groups, has_custom, key) };
     shape_at_as(groups, has_custom, key, Some(path)).and_then(|(gi, ii)| groups.get(gi)?.items.get(ii)).is_none_or(|shape| &shape.path != path)
+}
+
+/// Whether the position the row `key` names (its group and position) still holds a shape of the key's name.
+fn shape_stands_at_position(groups: &[photocraft_engine::presets::Group<ShapePreset>], has_custom: bool, key: &str) -> bool {
+    let r = shape_ref(key, true);
+    let (Some(name), Some(group), Some(position)) = (r["preset"].as_str(), r["group"].as_str(), r["position"].as_u64().and_then(|p| usize::try_from(p).ok()))
+    else {
+        return false;
+    };
+    photocraft_engine::presets::shapes::shape_at_position(groups, group, position, has_custom)
+        .and_then(|(gi, ii)| groups.get(gi)?.items.get(ii))
+        .is_some_and(|shape| shape.name == name)
 }
 
 /// The key of the chosen shape in the params of a command (`shape.presets.place`, the footer's delete). The commands
@@ -2832,6 +2845,7 @@ fn moved_key(item_key: &str, dest: &str) -> String {
 fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value, rows: &[PresetKey]) {
     // A new shape is the last of its group; its name may be shared (a defined custom shape's), so it has its own key.
     let new_shape = (panel.id == SHAPES.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New))).then(|| new_shape_key(app, reply)).flatten();
+    let (new_shape, new_path) = new_shape.unzip();
     let ui = &mut app.ui.presets_ui;
     if panel.id == GRADIENTS.id
         && let Some(selection) = &mut ui.gradient_selection
@@ -2941,8 +2955,9 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
             let name = if panel.id == GRADIENTS.id { gradient_component(&name) } else { name };
             ui.selected.insert(panel.id.into(), name.clone());
             if panel.id == SHAPES.id {
-                // The new shape is not one the selection kept: it has no outline of its own to keep.
-                ui.selected_shape_path = None;
+                // The selection keeps the new shape's outline, so a later reset of the library cannot move it to a
+                // defined shape of the same name.
+                ui.selected_shape_path = new_path;
             }
             if panel.id == GRADIENTS.id {
                 ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
@@ -2955,16 +2970,17 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
     }
 }
 
-/// The panel key ([`shape_keys`]) of the shape `shape.presets.new` added, as its `reply` names it: the last shape of the
-/// first group of the reply's group name, which the command appends to. `None` when that is not a shape of the reply's
-/// name.
-fn new_shape_key(app: &PhotocraftApp, reply: &Value) -> Option<String> {
+/// The panel key ([`shape_keys`]) and outline of the shape `shape.presets.new` added, as its `reply` names it: the last
+/// shape of the first group of the reply's group name, which the command appends to. `None` when that is not a shape of
+/// the reply's name.
+fn new_shape_key(app: &PhotocraftApp, reply: &Value) -> Option<(String, photocraft_doc::vector::Path)> {
     let (name, group) = (reply["name"].as_str()?, reply["group"].as_str()?);
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let gi = groups.iter().position(|g| g.name == group)?;
     let ii = groups.get(gi)?.items.len().checked_sub(1)?;
-    groups.get(gi)?.items.get(ii).filter(|s| s.name == name)?;
-    shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session)).get(gi)?.get(ii).cloned()
+    let path = groups.get(gi)?.items.get(ii).filter(|s| s.name == name)?.path.clone();
+    let key = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session)).get(gi)?.get(ii).cloned()?;
+    Some((key, path))
 }
 
 // ------------------------------------------------------------------ pattern picker
