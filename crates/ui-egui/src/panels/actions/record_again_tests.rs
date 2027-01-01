@@ -609,3 +609,6 @@ fn confirming_a_recorded_tree_step_during_playback_is_the_last_ok() {
     assert_eq!(sent["defaultLeaves"], json!(false));
     assert_eq!(sent["leavesType"], json!("1"), "a leavesType the step left out keeps the row's default");
 }
+
+#[path = "unchanged_scripted_values_tests.rs"]
+mod unchanged_scripted_values_tests;

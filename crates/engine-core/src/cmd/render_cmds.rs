@@ -144,9 +144,30 @@ fn canvas(s: &Session) -> Result<Rect> {
 /// The swatch Flame's custom colour starts from: RGB 255, 110, 28 (`#ff6e1c`).
 const FLAME_ORANGE: [f32; 4] = [1.0, 110.0 / 255.0, 28.0 / 255.0, 1.0];
 
+/// The Flame command's id.
+pub const FLAME: &str = "filter.render.flame";
+
+/// Steps recorded before #30294 name Flame's fifth type `multipleFlamesVariousLength`; the Flame Type
+/// row only lists `multipleFlamesVariousAngle`, so a dialog must be given the current name.
+pub fn current_flame_type(name: &str) -> &str {
+    if name == "multipleFlamesVariousLength" { "multipleFlamesVariousAngle" } else { name }
+}
+
+/// `values` of a Flame step with the fifth flame type under its current name; other commands' values and
+/// a Flame step without a `flameType` text stay as they are.
+pub fn current_flame_values(command: &str, values: &mut Map<String, Value>) {
+    if command != FLAME {
+        return;
+    }
+    if let Some(name) = values.get("flameType").and_then(Value::as_str).map(current_flame_type).map(str::to_owned) {
+        values.insert("flameType".into(), json!(name));
+    }
+}
+
 fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
     smart_object_refusal(s, "filter.render.flame", p)?;
     let mut m = normalized(p, &["color"]);
+    current_flame_values(FLAME, &mut m);
     let custom = m.get("useCustomColor").and_then(Value::as_bool).unwrap_or(m.contains_key("color"));
     if !custom {
         m.remove("color");
@@ -297,7 +318,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Flame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesOneDirection|multipleFlamesPathDirections|multipleFlamesVariousLength|candleLight","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color=#ff6e1c,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine"="medium","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
+            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesOneDirection|multipleFlamesPathDirections|multipleFlamesVariousAngle|candleLight","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color=#ff6e1c,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine"="medium","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
             enabled: has_doc,
             run: run_flame,
             journal: true,
@@ -571,6 +592,25 @@ mod tests {
         let st = s.active().unwrap();
         assert!(st.floating.is_some(), "the piece still floats");
         assert_eq!(st.history.past_len(), history_before, "no History step");
+    }
+
+    #[test]
+    fn flame_various_angle_accepts_legacy_name_and_angle() {
+        let mut s = session(8);
+        s.execute("filter.render.flame", json!({"flameType": "multipleFlamesVariousAngle", "angle": 0})).unwrap();
+        let modern = pixels(&s);
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("filter.render.flame", json!({"flameType": "multipleFlamesVariousLength", "angle": 0})).unwrap();
+        assert_eq!(pixels(&s), modern, "legacy multipleFlamesVariousLength renders the same as multipleFlamesVariousAngle");
+
+        for kind in ["multipleFlamesVariousAngle", "multipleFlamesPathDirections"] {
+            s.execute("edit.undo", json!({})).unwrap();
+            s.execute("filter.render.flame", json!({"flameType": kind, "angle": 0})).unwrap();
+            let zero = pixels(&s);
+            s.execute("edit.undo", json!({})).unwrap();
+            s.execute("filter.render.flame", json!({"flameType": kind, "angle": 90})).unwrap();
+            assert_ne!(pixels(&s), zero, "{kind}: angle changes the result");
+        }
     }
 
     /// `cargo test --release -p photocraft-engine render_cmds::tests::bench_24mp -- --ignored --nocapture`
