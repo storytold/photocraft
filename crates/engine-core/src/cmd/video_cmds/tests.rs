@@ -778,7 +778,7 @@ fn reload_frame_keeps_the_edited_frames_when_the_frame_count_matches() {
 
 /// An animated WebP of solid `w`x`h` frames: one `(colour, duration in ms)` each, every frame a
 /// lossless still in an ANMF chunk.
-fn write_webp(path: &str, w: u32, h: u32, frames: &[([u8; 3], u32)]) {
+fn write_webp(path: &str, w: u32, h: u32, frames: &[([u8; 3], u32)], with_alpha: bool) {
     use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image, encode};
     let chunk = |id: &[u8; 4], data: &[u8]| {
         let mut c = id.to_vec();
@@ -791,10 +791,17 @@ fn write_webp(path: &str, w: u32, h: u32, frames: &[([u8; 3], u32)]) {
     };
     let u24 = |v: u32| v.to_le_bytes()[..3].to_vec();
     let mut body = b"WEBP".to_vec();
-    body.extend(chunk(b"VP8X", &[[0x02, 0, 0, 0].as_slice(), &u24(w - 1), &u24(h - 1)].concat()));
+    let flags = if with_alpha { 0x12 } else { 0x02 };
+    body.extend(chunk(b"VP8X", &[[flags, 0, 0, 0].as_slice(), &u24(w - 1), &u24(h - 1)].concat()));
     body.extend(chunk(b"ANIM", &[0, 0, 0, 0, 0, 0]));
     for &(c, ms) in frames {
-        let img = Image::from_u8(w, h, ChannelLayout::Rgb, c.repeat((w * h) as usize)).unwrap();
+        let pixels = (w * h) as usize;
+        let img = if with_alpha {
+            Image::from_u8(w, h, ChannelLayout::Rgba, [c[0], c[1], c[2], 255].repeat(pixels))
+        } else {
+            Image::from_u8(w, h, ChannelLayout::Rgb, c.repeat(pixels))
+        }
+        .unwrap();
         let still = encode(&img, Format::WebP, &EncodeOptions::default()).unwrap();
         let at = still.windows(4).position(|w| w == b"VP8L").unwrap();
         let len = u32::from_le_bytes(still[at + 4..at + 8].try_into().unwrap()) as usize;
@@ -811,7 +818,7 @@ fn write_webp(path: &str, w: u32, h: u32, frames: &[([u8; 3], u32)]) {
 fn a_damaged_webp_import_reports_salvaged_frames() {
     let dir = tmpdir("webpcut");
     let path = format!("{dir}/anim.webp");
-    write_webp(&path, 8, 8, &[([255, 0, 0], 50), ([0, 255, 0], 50), ([0, 0, 255], 50)]);
+    write_webp(&path, 8, 8, &[([255, 0, 0], 50), ([0, 255, 0], 50), ([0, 0, 255], 50)], false);
     let mut bytes = std::fs::read(&path).unwrap();
     // Keep the container intact but damage the final frame, as in the codec regression.
     let last = bytes.windows(4).rposition(|w| w == b"VP8L").unwrap();
@@ -829,7 +836,7 @@ fn a_damaged_webp_import_reports_salvaged_frames() {
 fn an_animated_webp_becomes_a_video_layer_with_every_frame() {
     let dir = tmpdir("webpin");
     let path = format!("{dir}/anim.webp");
-    write_webp(&path, 16, 12, &[([255, 0, 0], 50), ([0, 255, 0], 50), ([0, 0, 255], 80)]);
+    write_webp(&path, 16, 12, &[([255, 0, 0], 50), ([0, 255, 0], 50), ([0, 0, 255], 80)], true);
     let mut s = session();
     let r = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": path})).unwrap();
     assert_eq!(r["frames"], 3);
@@ -838,7 +845,11 @@ fn an_animated_webp_becomes_a_video_layer_with_every_frame() {
     assert_eq!(frame_rgb(&s, id, 1), [0.0, 1.0, 0.0]);
     assert_eq!(frame_rgb(&s, id, 2), [0.0, 0.0, 1.0]);
     // The most common duration, 50 ms: 20 fps.
-    assert_eq!(s.active().unwrap().doc.timeline.as_ref().unwrap().fps, 20.0);
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.timeline.as_ref().unwrap().fps, 20.0);
+    let video = doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert!(!video.has_alpha);
+    assert_eq!(video.alpha, VideoAlpha::Ignore);
     assert!(s.undo());
     assert!(s.active().unwrap().doc.layer(id).is_none());
 }
@@ -847,7 +858,7 @@ fn an_animated_webp_becomes_a_video_layer_with_every_frame() {
 fn video_frames_to_layers_takes_every_webp_frame() {
     let dir = tmpdir("webpin-ftl");
     let path = format!("{dir}/anim.webp");
-    write_webp(&path, 8, 8, &[([255, 0, 0], 40), ([0, 255, 0], 40), ([0, 0, 255], 40)]);
+    write_webp(&path, 8, 8, &[([255, 0, 0], 40), ([0, 255, 0], 40), ([0, 0, 255], 40)], false);
     let mut s = session();
     let r = s.execute("file.import.videoFramesToLayers", json!({"path": path})).unwrap();
     assert_eq!(r["layers"], 3);

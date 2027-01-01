@@ -50,7 +50,7 @@ pub struct VideoData {
     pub alpha: VideoAlpha,
     /// Matte colour (sRGB 8-bit) used when [`Self::alpha`] is [`VideoAlpha::Premultiplied`].
     pub matte: [u8; 3],
-    /// Whether the loaded footage carries an alpha channel.
+    /// Whether alpha was detected in the footage on import, replacement, or a later frame reload.
     pub has_alpha: bool,
 }
 

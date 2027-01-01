@@ -219,7 +219,7 @@ pub struct VideoDataM {
     /// Matte colour for premultiplied footage (missing in older files = black).
     #[serde(default)]
     pub matte: [u8; 3],
-    /// Whether the loaded footage carries an alpha channel (missing in older files = false).
+    /// Whether alpha was detected on footage import, replacement, or reload (missing in older files = false).
     #[serde(default)]
     pub has_alpha: bool,
 }

@@ -129,6 +129,19 @@ fn premultiplied_round_trips_through_pcraft_and_returns_exact_original_on_straig
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn painted_comparison_uses_the_current_alpha_mode_and_matte() {
+    let fmt = Document::pixel_format_for(ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut raw = Surface::new(fmt);
+    raw.fill_rect(Rect::new(0, 0, 2, 1), &[0.4, 0.0, 0.0, 0.5]);
+    let frame = interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3]);
+
+    assert!(!differs_from_footage(&frame, &raw, VideoAlpha::Premultiplied, [0; 3]));
+    assert!(differs_from_footage(&frame, &raw, VideoAlpha::Premultiplied, [255; 3]));
+    assert!(differs_from_footage(&frame, &raw, VideoAlpha::Straight, [0; 3]));
+    assert!(!differs_from_footage(&frame, &raw, VideoAlpha::Premultiplied, [0; 3]));
+}
+
 /// Painted frames keep their pixels; Restore Frame, Restore All Frames, and Reload Frame apply the current alpha setting.
 #[test]
 fn painted_frames_stay_untouched_while_restore_and_reload_apply_current_alpha() {
@@ -203,6 +216,69 @@ fn opaque_footage_sets_has_alpha_false_and_defaults_to_ignore() {
     let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
     assert!(!video.has_alpha);
     assert_eq!(video.alpha, VideoAlpha::Ignore);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gif_alpha_is_detected_from_composited_frames_on_import_and_replacement() {
+    let dir = tmpdir("opaque-gif");
+    let gif = format!("{dir}/clip.gif");
+    let png = format!("{dir}/frame_001.png");
+    let frames = [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]].map(|pixel| gif_frame(vec![pixel; 8], 4, 4).unwrap());
+    std::fs::write(&gif, photocraft_codecs::web::encode_gif_animated(4, 2, &frames, true).unwrap()).unwrap();
+    write_half_rgba_png(&png, 4, 2, [100, 0, 0, 128]);
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 2, "background": "white"})).unwrap();
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": gif})).unwrap()["layer"].as_u64().unwrap());
+    let video = |s: &Session| {
+        let v = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+        (v.has_alpha, v.alpha)
+    };
+    assert_eq!(video(&s), (false, VideoAlpha::Ignore));
+
+    s.execute("layer.videoLayers.replaceFootage", json!({"path": png})).unwrap();
+    assert_eq!(video(&s), (true, VideoAlpha::Straight));
+    s.execute("layer.videoLayers.replaceFootage", json!({"path": gif})).unwrap();
+    assert_eq!(video(&s), (false, VideoAlpha::Ignore));
+
+    let transparent = gif_frame([[1.0, 0.0, 0.0, 1.0], [0.0; 4]].repeat(4), 4, 4).unwrap();
+    let [_, opaque] = frames;
+    std::fs::write(&gif, photocraft_codecs::web::encode_gif_animated(4, 2, &[transparent, opaque], true).unwrap()).unwrap();
+    s.execute("layer.videoLayers.replaceFootage", json!({"path": gif})).unwrap();
+    assert_eq!(video(&s), (true, VideoAlpha::Straight));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reload_discovers_alpha_and_keeps_the_interpretation() {
+    let dir = tmpdir("reload-alpha");
+    let path = format!("{dir}/frame_001.png");
+    write_opaque_rgb_png(&path, 4, 2, [100, 0, 0]);
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 2, "background": "white"})).unwrap();
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": path})).unwrap()["layer"].as_u64().unwrap());
+    let video = |s: &Session| {
+        let v = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+        (v.has_alpha, v.alpha)
+    };
+    assert_eq!(video(&s), (false, VideoAlpha::Ignore));
+
+    std::fs::remove_file(&path).unwrap();
+    assert!(s.execute("layer.videoLayers.reloadFrame", json!({})).is_err());
+    assert_eq!(video(&s), (false, VideoAlpha::Ignore));
+
+    write_half_rgba_png(&path, 4, 2, [100, 0, 0, 128]);
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(video(&s), (true, VideoAlpha::Ignore));
+    assert_rgb_within_1(composite_rgb(&s, 0, 0), [177, 127, 127], "Ignore displays the reloaded alpha like Straight");
+
+    write_opaque_rgb_png(&path, 4, 2, [100, 0, 0]);
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(video(&s), (true, VideoAlpha::Ignore));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

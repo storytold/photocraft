@@ -5,6 +5,7 @@
 //! follow-up; a saved document keeps the current frame as the layer's content.
 
 use photocraft_color::ColorMode;
+use photocraft_doc::video::VideoAlpha;
 use photocraft_doc::{Document, Layer, LayerContent, Timeline, VideoData};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -262,20 +263,16 @@ impl Stack<'_> {
         f.parts.placed(f.offset.0, f.offset.1).ok()
     }
 
-    /// Whether Restore Frame would change frame `i`: it differs from its footage (for the frame shown, once the piece
-    /// floating over it drops), or it is not blank in a layer without any.
+    /// Whether Restore Frame would change frame `i`: it differs from the interpreted footage (for the frame shown,
+    /// once the piece floating over it drops), or it is not blank in a layer without footage.
     fn painted(&self, i: usize) -> bool {
         let dropped = if i == self.at { self.dropped() } else { None };
         let at = if i == self.at { dropped.as_ref().or(self.shown) } else { None };
         let Some(frame) = at.or_else(|| self.video.frames.get(i)) else { return false };
         match &self.video.original_frames {
-            Some(footage) => footage.get(i).map_or_else(
-                || !is_blank(frame),
-                |original| {
-                    let expected = interpret_frame(original, self.video.alpha, self.video.matte);
-                    pixels_differ(frame, &expected)
-                },
-            ),
+            Some(footage) => {
+                footage.get(i).map_or_else(|| !is_blank(frame), |original| differs_from_footage(frame, original, self.video.alpha, self.video.matte))
+            }
             // A file layer saved before footage frames were stored: nothing says what its frames were.
             None => self.is_footage() || !is_blank(frame),
         }
@@ -285,26 +282,39 @@ impl Stack<'_> {
 /// Whether a frame shows nothing, also one that was painted and erased again: the Eraser clears the alpha and leaves
 /// the colour, so a pixel counts by its alpha, not by its stored bytes.
 fn is_blank(frame: &Surface) -> bool {
-    frame.tile_count() == 0 || !kept_answer((frame.generation(), 0), || !frame.covered_bounds().is_empty())
+    frame.tile_count() == 0 || !kept_answer((frame.generation(), 0, None), || !frame.covered_bounds().is_empty())
 }
 
-/// Whether two frames show different pixels. Not whether their tiles differ: a stored tile that is clear shows what a
-/// missing one does.
-fn pixels_differ(a: &Surface, b: &Surface) -> bool {
-    let key = (a.generation(), b.generation());
-    key.0 != key.1 && kept_answer(key, || !a.same_pixels(b))
+/// Whether the frame shows different pixels from the interpreted footage. Key the comparison on the
+/// raw original so a menu check can reuse the answer before demultiplying any pixels.
+fn differs_from_footage(frame: &Surface, original: &Surface, alpha: VideoAlpha, matte: [u8; 3]) -> bool {
+    let frame_gen = frame.generation();
+    let original_gen = original.generation();
+    let matte = (alpha == VideoAlpha::Premultiplied).then_some(matte);
+    if matte.is_none() && frame_gen == original_gen {
+        return false;
+    }
+    kept_answer((frame_gen, original_gen, matte), || match matte {
+        Some(matte) => !frame.same_pixels(&interpret_frame(original, alpha, matte)),
+        None => !frame.same_pixels(original),
+    })
 }
 
-/// The answer to a question about the pixel states `key` (0 for none). The menu asks often. Frames that share their
-/// tiles compare fast, but an edit of the whole stack (Image Size, a move) makes separate copies, so an answer is kept,
-/// unless tiles could not be read: those read as zeros until they recover.
-fn kept_answer(key: (u64, u64), ask: impl FnOnce() -> bool) -> bool {
+/// The frame and original generations (0 for no original), and the matte only for Premultiplied.
+/// Straight and Ignore compare against the same raw pixels.
+type PixelCheck = (u64, u64, Option<[u8; 3]>);
+
+/// Keep answers to frequent menu checks. An edit of the whole stack can make separate copies of
+/// frames that used to share tiles. Unreadable tiles read as zeros until they recover.
+fn kept_answer(key: PixelCheck, ask: impl FnOnce() -> bool) -> bool {
     use photocraft_raster::spill;
     const KEPT: usize = 1 << 14;
     thread_local! {
-        static ANSWERS: std::cell::RefCell<std::collections::HashMap<(u64, u64), bool>> = std::cell::RefCell::default();
+        static ANSWERS: std::cell::RefCell<std::collections::HashMap<PixelCheck, bool>> = std::cell::RefCell::default();
     }
-    if let Some(answer) = ANSWERS.with_borrow(|answers| answers.get(&key).copied()) {
+    if !spill::any_failed()
+        && let Some(answer) = ANSWERS.with_borrow(|answers| answers.get(&key).copied())
+    {
         return answer;
     }
     let reads = spill::read_error_generation();
@@ -635,7 +645,8 @@ struct Footage {
     /// Decoder warnings that survived salvaging, e.g. a GIF or WebP truncated mid-animation
     /// (#11113): the frames are real but incomplete, and the caller must disclose that.
     warnings: Vec<String>,
-    /// Whether any imported frame carries an alpha channel (not a locked opaque Background).
+    /// Whether the source carries footage alpha. GIF and animated WebP frames count only
+    /// when their composited pixels include transparency.
     has_alpha: bool,
 }
 
@@ -817,8 +828,13 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
         if let Some(import) = animation {
             let mut over = None;
             let done = import(&name, &bytes, &mut |doc, delay_ms| {
-                has_alpha |= doc.background().is_none();
-                if let Err(msg) = keep(&mut frames, crate::file_cmds::flattened(&doc, fmt)) {
+                use photocraft_raster::spill;
+                let reads = spill::read_error_generation();
+                let frame = crate::file_cmds::flattened(&doc, fmt);
+                // The decoder can supply RGBA even when every pixel is opaque.
+                has_alpha = has_alpha || (fmt.alpha && doc.background().is_none() && !photocraft_io::opaque_surface(&frame, doc.bounds()));
+                spill::check_since(reads).and_then(|()| doc.scratch_health()).and_then(|()| frame.scratch_health()).map_err(photocraft_io::IoError::Read)?;
+                if let Err(msg) = keep(&mut frames, frame) {
                     over = Some(msg);
                     return Err(photocraft_io::IoError::Cancelled);
                 }
@@ -1046,8 +1062,7 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
         if (old_alpha, old_matte) != (new_alpha, new_matte) {
             if let Some(originals) = &v.original_frames {
                 for (frame, original) in v.frames.iter_mut().zip(originals) {
-                    let old_interpreted = interpret_frame(original, old_alpha, old_matte);
-                    if !pixels_differ(frame, &old_interpreted) {
+                    if !differs_from_footage(frame, original, old_alpha, old_matte) {
                         *frame = interpret_frame(original, new_alpha, new_matte);
                     }
                 }
@@ -1064,7 +1079,8 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
 /// footage becomes the file's frame, and so does the frame shown unless it was painted on (only
 /// Restore Frame and Restore All Frames discard paint). On a layer saved before footage frames
 /// were stored, the frame shown stays, as it may be painted. Every other frame keeps its footage and
-/// its edits. A file that no longer reaches the frame is an error and changes nothing.
+/// its edits. Alpha in the reloaded source enables alpha interpretation and preserves the current
+/// alpha setting and matte. A file that no longer reaches the frame is an error and changes nothing.
 fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     let (src, fmt) = {
         let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -1082,7 +1098,7 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     };
     // The footage path is stored in the document.
     let file = crate::doc_path::resolve(&path).map_err(|why| crate::doc_path::refusal("the footage", &path, why))?;
-    let Footage { mut frames, warnings, .. } = load_frames(&file.to_string_lossy(), fmt, &footage_import_options(s))?;
+    let Footage { mut frames, warnings, has_alpha, .. } = load_frames(&file.to_string_lossy(), fmt, &footage_import_options(s))?;
     let mut out = edit_frame(s, "Reload Frame", move |v, at| {
         if at >= frames.len() {
             return Err(EngineError::BadParams {
@@ -1102,17 +1118,16 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         let fresh = frames.swap_remove(at);
         // Paint on the frame stays: the shown frame follows the file only while it is still the
         // interpreted footage. Restore Frame and Show Altered Video off then show the new file frame.
-        let unpainted = !legacy
-            && original.get(at).is_none_or(|footage| {
-                let expected = interpret_frame(footage, alpha, matte);
-                v.frames.get(at).is_some_and(|frame| !pixels_differ(frame, &expected))
-            });
+        let unpainted =
+            !legacy && original.get(at).is_none_or(|footage| v.frames.get(at).is_some_and(|frame| !differs_from_footage(frame, footage, alpha, matte)));
         if let Some(footage) = original.get_mut(at) {
             *footage = fresh.clone();
         }
         if unpainted && let Some(shown) = v.frames.get_mut(at) {
             *shown = interpret_frame(&fresh, alpha, matte);
         }
+        // Other frames can still carry alpha after reloading from an opaque source.
+        v.has_alpha |= has_alpha;
         Ok(())
     })?;
     if !warnings.is_empty() {
