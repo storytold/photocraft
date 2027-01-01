@@ -146,6 +146,8 @@ mod selection_blur;
 pub mod separable;
 mod shape_blur;
 mod sharpen;
+#[cfg(test)]
+mod smart_sharpen_gaussian_tests;
 mod square_dilate;
 pub mod stack;
 mod stylize;
@@ -945,6 +947,13 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::FilterGallery { effects } => Halo::Radius(artistic_fx::reach(effects)),
         _ => Halo::Radius(0),
     }
+}
+
+/// Whether Smart Sharpen (Remove: Gaussian Blur) at `radius` px and `reduce_noise` % runs the calibrated Gaussian
+/// (#32020). A reduced preview scales the radius, so it asks this for the document radius and for each scaled
+/// one, and keeps the proxy factor at which they agree.
+pub fn smart_sharpen_is_calibrated(radius: f32, reduce_noise: f32) -> bool {
+    sharpen::use_calibrated_gaussian(radius, reduce_noise, false)
 }
 
 /// Number of workers the current native filter pool can use (one on WebAssembly).
@@ -1800,8 +1809,9 @@ fn apply_tiled_with_impl(
     let sharpen = match (params, extent) {
         (FilterParams::SmartSharpen { amount, radius, reduce_noise }, Some(extent)) => {
             let exact_auto_tiles = quality == ApplyQuality::Exact && tile == auto_tile(params, bounds);
-            sharpen::prepared::Prepared::new(surface, area, extent, *radius, preview_scale, exact_auto_tiles, ctl)
-                .map(|plan| (plan, sharpen::smart_combine(*amount, *reduce_noise)))
+            let sigma = sharpen::smart_radius(*radius, *reduce_noise, false);
+            sharpen::prepared::Prepared::new(surface, area, extent, sigma, preview_scale, exact_auto_tiles, ctl)
+                .map(|plan| (plan, sharpen::smart_combine(*amount, *radius, *reduce_noise)))
         }
         _ => None,
     };
@@ -1897,8 +1907,9 @@ fn apply_tiled_with_impl(
                     Some(other2::custom_8bit(src, *t, &ctx, weights, scale, offset))
                 }
                 FilterParams::SmartSharpen { amount, radius, reduce_noise } => {
+                    let sigma = sharpen::smart_radius(radius, reduce_noise, false);
                     let fast = preview_scale
-                        .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
+                        .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, sigma, scale, ctl, sharpen::smart_combine(amount, radius, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
                 // A kernel is told neither the depth nor the document's mode (Indexed and Multichannel
