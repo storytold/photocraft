@@ -1274,7 +1274,7 @@ fn select_subject(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
-    let output = parse_output("select.focusArea", p, "selection")?;
+    let output = parse_output("select.focusArea", p, "selection", false)?;
     let (range, noise) = (f(p, "range", 0.5).clamp(0.0, 1.0), f(p, "noise", 0.0).clamp(0.0, 1.0));
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let selected = d.doc.selection.is_some();
@@ -1291,6 +1291,14 @@ fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(json!({ "selected": false, "changed": false }));
         }
         return Ok(json!({ "output": output, "selected": false, "changed": false }));
+    }
+    // The new-layer and new-document outputs copy the active layer's own pixels: a layer without any (an adjustment,
+    // fill, artboard, frame or group layer) or an empty one leaves nothing to copy, so they answer like nothing found,
+    // before the focus area is measured.
+    if matches!(output, "newLayer" | "newLayerWithMask" | "newDocument" | "newDocumentWithMask")
+        && d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| l.surface().is_none_or(|surf| surf.content_bounds().is_empty()))
+    {
+        return Ok(json!({ "output": output, "selected": selected, "changed": false }));
     }
     let region = with_sampler(s, all_layers, |smp, doc| focus::focus_area(smp, doc.bounds(), range, noise))?;
     if output == "selection" {
@@ -1373,10 +1381,16 @@ fn refine_strokes(p: &Value) -> Result<Vec<matting::EdgeStroke>> {
 
 const OUTPUT_VALUES_ERR: &str = "output must be selection|layerMask|newLayer|newLayerWithMask|newDocument|newDocumentWithMask";
 
-fn parse_output<'a>(cmd: &str, p: &'a Value, default: &'a str) -> Result<&'a str> {
+/// The `output` of `p`. A string that is not one of the six values is refused. A non-string is refused too, unless
+/// `non_string_is_default`: `select.refineEdge` has always run such a value with its default output.
+fn parse_output<'a>(cmd: &str, p: &'a Value, default: &'a str, non_string_is_default: bool) -> Result<&'a str> {
     let output = match p.get("output") {
         None | Some(Value::Null) => default,
-        Some(v) => v.as_str().ok_or_else(|| bad(cmd, OUTPUT_VALUES_ERR))?,
+        Some(v) => match v.as_str() {
+            Some(o) => o,
+            None if non_string_is_default => default,
+            None => return Err(bad(cmd, OUTPUT_VALUES_ERR)),
+        },
     };
     if !matches!(output, "selection" | "layerMask" | "newLayer" | "newLayerWithMask" | "newDocument" | "newDocumentWithMask") {
         return Err(bad(cmd, OUTPUT_VALUES_ERR));
@@ -1386,7 +1400,7 @@ fn parse_output<'a>(cmd: &str, p: &'a Value, default: &'a str) -> Result<&'a str
 
 /// The `check_params` hook: an invalid `output` is refused before a floating selection drops.
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
-    if id == "select.focusArea" { parse_output(id, p, "selection").map(|_| ()) } else { Ok(()) }
+    if id == "select.focusArea" { parse_output(id, p, "selection", false).map(|_| ()) } else { Ok(()) }
 }
 
 struct OutputOptions<'a> {
@@ -1490,7 +1504,7 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
     let active = d.active_layer.filter(|id| d.doc.layer(*id).is_some());
     let default_output =
         if d.doc.selection.is_none() && active.and_then(|id| d.doc.layer(id)).and_then(|l| l.mask.as_ref()).is_some() { "layerMask" } else { "selection" };
-    let mut output = parse_output("select.refineEdge", p, default_output)?;
+    let mut output = parse_output("select.refineEdge", p, default_output, true)?;
     if decontaminate && matches!(output, "selection" | "layerMask") {
         output = "newLayerWithMask";
     }
@@ -1561,7 +1575,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.focusArea",
             "Focus Area…",
             ["Select"],
-            r##"{"range":0..1=0.5,"noise":0..1=0,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace","output":"selection|layerMask|newLayer|newLayerWithMask|newDocument|newDocumentWithMask"="selection"} (samples the active layer, hidden or not. By default the composite is read instead when the layer has no pixels of its own (an artboard, frame, adjustment or fill layer, or a group while a selection exists), when a selection exists and the layer is empty, or while a layer mask or channel is targeted. Without a selection, a plain group selects nothing and adds one Focus Area history step for selection output, and an empty layer is sampled as it is, finds nothing and leaves selection and history unchanged)"##,
+            r##"{"range":0..1=0.5,"noise":0..1=0,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace","output":"selection|layerMask|newLayer|newLayerWithMask|newDocument|newDocumentWithMask"="selection"} (mode applies to selection output only: the other outputs use the found area as it is, not combined with or limited to the current selection, and layerMask, newLayer and newLayerWithMask clear that selection. newLayer, newLayerWithMask, newDocument and newDocumentWithMask copy the active layer's pixels: when it has none of its own or is empty they find nothing to copy and leave document, selection and history unchanged, with or without a selection. Samples the active layer, hidden or not. By default the composite is read instead when the layer has no pixels of its own (an artboard, frame, adjustment or fill layer, or a group while a selection exists), when a selection exists and the layer is empty, or while a layer mask or channel is targeted. Without a selection, a plain group selects nothing and adds one Focus Area history step for selection output, and an empty layer is sampled as it is, finds nothing and leaves selection and history unchanged)"##,
             has_focus_area_mode,
             focus_area
         ),

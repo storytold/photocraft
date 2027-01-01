@@ -258,19 +258,60 @@ fn nothing_found_is_a_no_op_for_every_output() {
         }
     }
 
-    // 2. Empty active pixel layer (no selection).
-    for output in ALL_OUTPUTS {
-        let mut s = sharp_document("rgb", 8);
-        s.execute("layer.new.layer", json!({})).unwrap();
-        let doc_before = s.active().unwrap().doc.clone();
-        let steps_before = s.active().unwrap().history.past_len();
-        let docs_before = s.documents().len();
+    // 2. Empty active pixel layer: without a selection for every output; with one only the four outputs that copy the
+    // layer's pixels (selection and layerMask read the composite then).
+    for with_selection in [false, true] {
+        for output in ALL_OUTPUTS {
+            if with_selection && matches!(output, "selection" | "layerMask") {
+                continue;
+            }
+            let mut s = sharp_document("rgb", 8);
+            s.execute("layer.new.layer", json!({})).unwrap();
+            if with_selection {
+                s.execute("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 20})).unwrap();
+            }
+            let doc_before = s.active().unwrap().doc.clone();
+            let steps_before = s.active().unwrap().history.past_len();
+            let docs_before = s.documents().len();
 
-        let r = s.execute("select.focusArea", json!({"output": output})).unwrap();
-        assert_eq!(r["changed"], false, "empty layer output={output}");
-        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc_before), "empty layer output={output}: doc changed");
-        assert_eq!(s.active().unwrap().history.past_len(), steps_before, "empty layer output={output}: history changed");
-        assert_eq!(s.documents().len(), docs_before, "empty layer output={output}: doc count changed");
+            let r = s.execute("select.focusArea", json!({"output": output})).unwrap();
+            assert_eq!(r["changed"], false, "empty layer with_selection={with_selection} output={output}");
+            assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc_before), "empty layer output={output}: doc changed");
+            assert_eq!(s.active().unwrap().history.past_len(), steps_before, "empty layer output={output}: history changed");
+            assert_eq!(s.documents().len(), docs_before, "empty layer output={output}: doc count changed");
+        }
+    }
+}
+
+#[test]
+fn layers_without_pixels_copy_nothing_with_or_without_a_selection() {
+    for with_selection in [false, true] {
+        for output in ["newLayer", "newLayerWithMask", "newDocument", "newDocumentWithMask"] {
+            let mut s = sharp_document("rgb", 8);
+            s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+            if with_selection {
+                s.execute("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 20})).unwrap();
+            }
+            let doc_before = s.active().unwrap().doc.clone();
+            let steps_before = s.active().unwrap().history.past_len();
+            let docs_before = s.documents().len();
+
+            let r = s.execute("select.focusArea", json!({"output": output})).unwrap();
+            assert_eq!(r["changed"], false, "adjustment layer with_selection={with_selection} output={output}");
+            assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc_before), "output={output}: doc changed");
+            assert_eq!(s.active().unwrap().history.past_len(), steps_before, "output={output}: history changed");
+            assert_eq!(s.documents().len(), docs_before, "output={output}: doc count changed");
+        }
+    }
+}
+
+#[test]
+fn refine_edge_runs_a_non_string_output_with_its_default() {
+    let mut s = sharp_document("rgb", 8);
+    s.execute("select.rect", json!({"x": 80, "y": 40, "width": 80, "height": 80})).unwrap();
+    for bad_value in [json!(42), json!(true)] {
+        let r = s.execute("select.refineEdge", json!({"output": bad_value})).unwrap();
+        assert_eq!(r["output"], "selection", "{bad_value}");
     }
 }
 
