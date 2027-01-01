@@ -147,9 +147,9 @@ impl PresetsBox {
             self.presets = presets;
             self.stamp = now;
             // A preset or folder that is gone leaves the selection.
-            let keys: Vec<PresetKey> = self.presets.iter().map(|(key, ..)| PresetKey::Item(key.clone())).collect();
-            let groups: Vec<PresetKey> = self.names.iter().map(|name| PresetKey::Group(preset_browser::gradient_component(name))).collect();
-            self.selection.items.retain(|key| keys.contains(key) || groups.contains(key) || matches!(key, PresetKey::GradientFolder(_)));
+            let ctx = app.ctx();
+            let rows = self.source.rows(ctx, &Env::of_root(ctx));
+            self.selection.items.retain(|key| rows.iter().any(|row| row.key == *key));
         }
         self.exportable = preset_browser::gradient_keys_exportable(app, &self.selection.items);
         self.view = app.ui.presets_ui.picker_views.get(VIEW_KEY).copied().unwrap_or_default();

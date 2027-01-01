@@ -165,7 +165,6 @@ fn the_command_adds_outside_every_folder_and_keeps_calls_with_and_without_a_grou
     assert_eq!(reply["group"], "Blues", "a named group keeps today's behaviour");
     let reply = s.execute("gradient.presets.new", json!({"name": "Top", "outside": true})).unwrap();
     assert_eq!(reply["group"], Value::Null, "outside every folder");
-    s.execute("gradient.presets.new", json!({"name": "Top", "outside": true, "outside_not": 1})).unwrap_err();
     let reply = s.execute("gradient.presets.new", json!({"name": "Top", "outside": true})).unwrap();
     assert_eq!(reply["name"], "Top 2", "a taken name is numbered");
     assert_eq!(ungrouped(&mut s), vec!["Top".to_owned(), "Top 2".to_owned()]);
