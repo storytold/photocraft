@@ -24,7 +24,7 @@ pub struct Histograms {
     pub tag: u64,
     pub ch: Vec<[u32; 256]>,
     /// Only the Histogram panel needs the pooled counts. Each count, including a preview, owns its own bins.
-    rgb_pool: OnceLock<Box<[u32; 256]>>,
+    rgb_pool: OnceLock<Box<PooledRgb>>,
     /// Luminosity of the composite (0.30 R + 0.59 G + 0.11 B), whatever the space;
     /// empty for a gray plane's.
     pub lum: [u32; 256],
@@ -43,10 +43,30 @@ impl Default for Histograms {
     }
 }
 
+/// The red, green and blue samples of a count added level by level. Three channels that each fit in `u32` can add
+/// up to more than a `u32` holds (a 49,152 × 49,152 cyan image has 4.8 billion white samples).
+#[derive(Clone, Debug)]
+pub(crate) struct PooledRgb {
+    /// The exact counts, for the statistics.
+    pub exact: [u64; 256],
+    /// The counts for the plot, whose shape is all it reads: the exact counts, or when one would not fit in `u32`
+    /// every count divided by the same factor (rounded up, so no occupied level vanishes).
+    pub plot: [u32; 256],
+}
+
+impl PooledRgb {
+    fn new(channels: [&[u32; 256]; 3]) -> Self {
+        let exact: [u64; 256] = std::array::from_fn(|i| channels.iter().map(|c| u64::from(c[i])).sum());
+        let factor = exact.iter().max().map_or(1, |max| max.div_ceil(u64::from(u32::MAX)).max(1));
+        let plot = std::array::from_fn(|i| u32::try_from(exact[i].div_ceil(factor)).unwrap_or(u32::MAX));
+        Self { exact, plot }
+    }
+}
+
 impl Histograms {
     /// The panel counts every channel sample at its own level. The editors still use the per-pixel mean in channel 0.
-    pub(crate) fn pooled_rgb(&self) -> &[u32; 256] {
-        self.rgb_pool.get_or_init(|| Box::new(std::array::from_fn(|i| self[1][i].saturating_add(self[2][i]).saturating_add(self[3][i]))))
+    pub(crate) fn pooled_rgb(&self) -> &PooledRgb {
+        self.rgb_pool.get_or_init(|| Box::new(PooledRgb::new([&self[1], &self[2], &self[3]])))
     }
 }
 
