@@ -2808,6 +2808,35 @@ fn a_recorded_artboard_from_layers_step_keeps_its_background_through_its_editor(
     assert_eq!(only_artboard_background(&app), green, "Record Again makes the custom artboard");
 }
 
+/// Warp Text's editor has no row for `removeFauxBold`: the recorded value is one of the editor's own values, so its
+/// preview and OK share it, except when its answer is Style None, which keeps Faux Bold as in the menu's dialog (#32432).
+#[test]
+fn a_recorded_warp_text_step_keeps_faux_bold_when_its_editor_answers_style_none() {
+    for (style, record) in [("arc", false), ("arc", true), ("none", false), ("none", true)] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+        app.run("type.create", json!({"x": 10, "y": 60, "text": "Warp", "size": 24})).unwrap();
+        app.run("type.setStyle", json!({"fauxBold": true})).unwrap();
+        let mut action = new_action("Warp", vec![("type.warpText".into(), json!({"style": "arc", "removeFauxBold": true}))]);
+        action.dialogs.insert(0);
+        add_action(&mut app, action);
+
+        let dialog = if record {
+            record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap()
+        } else {
+            play(&mut app, &json!({"action": "Warp"})).unwrap()["paused"]["dialog"].as_u64().unwrap()
+        };
+        set_field(&mut app, dialog, "style", json!(style)).unwrap();
+        answer_ok(&mut app, dialog).unwrap();
+        let faux_bold = crate::type_tool::target_text(&app).unwrap().char_runs().iter().all(|run| run.style.faux_bold);
+        assert_eq!(faux_bold, style == "none", "{style}, record again {record}");
+        if record {
+            let stored = &app.session.actions().list.actions()[0].steps[0].params;
+            assert_eq!(stored.get("removeFauxBold").is_some(), style != "none", "{style}");
+        }
+    }
+}
+
 /// A Conditional Mode Change step dialog of a paused action converts the document on OK. When the action was edited
 /// while the dialog was open, the action does not resume, but the conversion stays and its settings are remembered.
 /// Playback opens no such dialog by itself today, so the pause is made the way `pause_for_dialog` makes it.
@@ -2929,6 +2958,33 @@ fn a_paused_action_keeps_its_own_missing_shape_report() {
     // The helper returns a warning in the status bar as an error.
     let shown = answer_ok(&mut app, preset).unwrap_err();
     assert!(shown.contains("Gone"), "{shown}");
+}
+
+/// An action step that deletes the selected snapshot returns the document to the snapshot above, so it waits
+/// for an open Free Transform box as the command does. A step for a snapshot that is not selected still runs.
+#[test]
+fn a_step_deleting_the_selected_snapshot_waits_for_an_open_transform() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 150})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 60, "height": 40})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let first = app.session.active().unwrap().snapshots()[0].id;
+    let snap = app.run("history.newSnapshot", json!({})).unwrap()["snapshot"].as_u64().unwrap();
+    let app_ctx = app.ctx().clone();
+    crate::transform_tool::begin(&mut app, &app_ctx).unwrap();
+    add_action(&mut app, new_action("Held", vec![("history.deleteSnapshot".into(), json!({"snapshot": snap, "selected": true}))]));
+    add_action(&mut app, new_action("Free", vec![("history.deleteSnapshot".into(), json!({"snapshot": first}))]));
+
+    let r = play(&mut app, &json!({"action": "Held"})).unwrap();
+    assert!(r["failed"]["error"].as_str().unwrap().contains("Commit or cancel the transform first"), "{r}");
+    assert_eq!(app.session.active().unwrap().snapshots().len(), 2, "nothing was deleted");
+    assert!(app.ui.transform.is_some(), "the box stays");
+
+    let r = play(&mut app, &json!({"action": "Free"})).unwrap();
+    assert!(r.get("failed").is_none(), "{r}");
+    assert_eq!(app.session.active().unwrap().snapshots().len(), 1);
 }
 
 /// Each preset step's notice stays in one Play's report: a later one, in the same action or a later action of the set,
