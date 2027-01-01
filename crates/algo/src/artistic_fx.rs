@@ -890,8 +890,10 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             let width = g("pencilWidth");
             let pressure = 1.0 - (1.0 - g("strokePressure") / 15.0).powi(4);
             // White paper spans black to white. A tinted Background keeps the earlier 70% to 100% range.
+            // A Background that rounds to 8-bit white counts as white, as a sampled Lab white is a hair below 1.0.
             let brightness = g("paperBrightness") / 50.0;
-            let paper = if bg == [1.0; 3] { map(bg, |v| v * brightness) } else { map(bg, |v| v * (0.7 + 0.3 * brightness)) };
+            let white = bg.iter().all(|v| (v * 255.0).round() == 255.0);
+            let paper = if white { grey(brightness) } else { map(bg, |v| v * (0.7 + 0.3 * brightness)) };
             if pressure == 0.0 {
                 win.c.fill(paper);
                 return true;

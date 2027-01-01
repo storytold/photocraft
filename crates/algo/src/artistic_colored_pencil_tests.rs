@@ -34,6 +34,20 @@ fn no_pressure_shows_only_the_paper_at_each_brightness() {
 }
 
 #[test]
+fn a_background_that_rounds_to_white_gives_the_same_paper_as_exact_white() {
+    let s = patches();
+    let mut e = GalleryEffect::new(GalleryFilter::ColoredPencil);
+    e.set("strokePressure", 0.0);
+    for value in [0.0, 25.0, 50.0] {
+        e.set("paperBrightness", value);
+        e.background = [1.0, 1.0, 1.0, 1.0];
+        let white = draw(&s, &e, 192);
+        e.background = [0.9999997, 1.0, 1.0, 1.0];
+        assert!(draw(&s, &e, 192) == white, "brightness {value}");
+    }
+}
+
+#[test]
 fn a_tinted_background_keeps_its_earlier_paper_range() {
     let s = patches();
     let mut e = GalleryEffect::new(GalleryFilter::ColoredPencil);
