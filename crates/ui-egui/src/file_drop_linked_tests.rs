@@ -1,32 +1,55 @@
 //! #30960: choose linked placement at release, before the queued drop is processed.
+use super::tests::painted_pdf;
 use super::*;
 use egui::Modifiers;
 use photocraft_doc::{LayerContent, SmartSource};
 use serde_json::json;
 
 fn canvas() -> Box<PhotocraftApp> {
+    canvas_of(40, 30)
+}
+
+fn canvas_of(width: u32, height: u32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    app.run("file.new", json!({"width": width, "height": height, "depth": 8})).unwrap();
     app
+}
+
+/// A PNG file in a fresh folder.
+fn png_in(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = dir.join("drop.png");
+    let mut source = photocraft_engine::Session::new();
+    source.execute("file.new", json!({"width": 70, "height": 25, "background": "white"})).unwrap();
+    let png = photocraft_io::export(&source.active().unwrap().doc, "drop.png", &Default::default()).unwrap();
+    std::fs::write(&path, png.bytes).unwrap();
+    path
+}
+
+fn path_file(path: &std::path::Path) -> OsFile {
+    let mut file = OsFile::default();
+    file.name = path.file_name().unwrap().to_string_lossy().into_owned();
+    file.path = Some(path.to_path_buf());
+    file
+}
+
+/// The content of the active layer.
+fn active_content(app: &PhotocraftApp) -> &LayerContent {
+    let st = app.session.active().unwrap();
+    &st.doc.layer(st.active_layer.unwrap()).unwrap().content
 }
 
 #[test]
 fn alt_at_release_links_the_same_placement_even_after_the_key_is_up() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("drop.png");
-    let mut source = photocraft_engine::Session::new();
-    source.execute("file.new", json!({"width": 70, "height": 25, "background": "white"})).unwrap();
-    let png = photocraft_io::export(&source.active().unwrap().doc, "drop.png", &Default::default()).unwrap();
-    std::fs::write(&path, png.bytes).unwrap();
+    let path = png_in(dir.path());
     let mut plain = None;
     for mods in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::CTRL, Modifiers::ALT] {
         let mut app = canvas();
         let ctx = app.ctx().clone();
-        let mut file = OsFile::default();
-        file.path = Some(path.clone());
-        ctx.input_mut(|i| i.modifiers = mods);
-        app.open_dropped(&ctx, vec![file], DropTo::Canvas { at: None });
+        // The keys of the pass that carried the drop; the keys of the pass that routes it are up.
+        app.drag_keys.observe(false, true, mods);
         ctx.input_mut(|i| i.modifiers = Modifiers::NONE);
+        app.open_dropped(&ctx, vec![path_file(&path)], DropTo::Canvas { at: None });
         app.place_next_dropped(&ctx);
         let transform = app.ui.transform.as_ref().expect("in Free Transform");
         assert_eq!(transform.made, Some(crate::state::MadeLayer::Place));
@@ -34,7 +57,7 @@ fn alt_at_release_links_the_same_placement_even_after_the_key_is_up() {
         assert_eq!(*plain.get_or_insert(state), state);
         crate::transform_tool::commit(&mut app);
         let st = app.session.active().unwrap();
-        let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("expected smart object") };
+        let LayerContent::Smart(sm) = active_content(&app) else { panic!("expected smart object") };
         if mods.alt {
             assert!(matches!(&sm.source, SmartSource::Linked { path: p } if std::path::Path::new(p) == path));
             assert_eq!(st.history.undo_label(), Some("Place Linked Smart Object"));
@@ -46,12 +69,110 @@ fn alt_at_release_links_the_same_placement_even_after_the_key_is_up() {
 }
 
 #[test]
+fn alt_held_only_after_the_release_does_not_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = png_in(dir.path());
+    let mut app = canvas();
+    let ctx = app.ctx().clone();
+    app.drag_keys.observe(false, true, Modifiers::NONE);
+    ctx.input_mut(|i| i.modifiers = Modifiers::ALT);
+    app.open_dropped(&ctx, vec![path_file(&path)], DropTo::Canvas { at: None });
+    app.place_next_dropped(&ctx);
+    crate::transform_tool::commit(&mut app);
+    let LayerContent::Smart(sm) = active_content(&app) else { panic!("expected smart object") };
+    assert!(matches!(sm.source, SmartSource::Embedded { .. }), "the key pressed after the release is not the release's");
+}
+
+#[test]
+fn the_keys_of_a_release_are_read_once_and_a_hovering_pass_before_it_counts() {
+    let mut keys = DragKeys::default();
+    // Alt held while the files hover, gone in the pass that carries the drop: it was held at the release.
+    keys.observe(true, false, Modifiers::ALT);
+    keys.observe(false, true, Modifiers::NONE);
+    assert!(keys.take_released().is_some_and(picks_linked_place));
+    assert_eq!(keys.take_released(), None, "one drop reads them once");
+    // Alt let go before the files left the window, then dropped: not held.
+    keys.observe(true, false, Modifiers::ALT);
+    keys.observe(false, false, Modifiers::NONE);
+    keys.observe(false, true, Modifiers::NONE);
+    assert!(keys.take_released().is_some_and(|mods| !picks_linked_place(mods)));
+    // Other keys with Alt keep the ordinary drop.
+    keys.observe(true, false, Modifiers::ALT);
+    keys.observe(false, true, Modifiers::ALT | Modifiers::SHIFT);
+    assert!(keys.take_released().is_some_and(|mods| !picks_linked_place(mods)));
+}
+
+#[test]
+fn a_linked_multi_page_pdf_is_one_placement_without_a_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("two.pdf");
+    std::fs::write(&path, painted_pdf(&[(100, 60), (60, 100)])).unwrap();
+    // The range selects one page of two: a linked PDF still shows every page of its file.
+    for range in [(0, 0), (2, 2)] {
+        let mut app = canvas_of(2000, 2000);
+        app.session.edit_prefs(|p| (p.file_handling.pdf_first_page, p.file_handling.pdf_last_page) = range);
+        let ctx = app.ctx().clone();
+        let layers = app.session.active().unwrap().doc.layers.len();
+        app.drag_keys.observe(false, true, Modifiers::ALT);
+        app.open_dropped(&ctx, vec![path_file(&path)], DropTo::Canvas { at: None });
+        app.place_next_dropped(&ctx);
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1, "{range:?}: {}", app.ui.status);
+        assert_eq!(app.ui.transform.as_ref().and_then(|t| t.made), Some(crate::state::MadeLayer::Place), "{range:?}: in Free Transform");
+        crate::transform_tool::commit(&mut app);
+        let LayerContent::Smart(sm) = active_content(&app) else { panic!("expected smart object") };
+        assert!(matches!(&sm.source, SmartSource::Linked { path: p } if std::path::Path::new(p) == path), "{range:?}");
+        assert!(app.drop_places.is_empty(), "{range:?}: no page waits");
+        app.place_next_dropped(&ctx);
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1, "{range:?}: no second placement: {}", app.ui.status);
+    }
+    // Embedded, the same file is still split into its pages.
+    let mut app = canvas_of(2000, 2000);
+    let ctx = app.ctx().clone();
+    let layers = app.session.active().unwrap().doc.layers.len();
+    app.drag_keys.observe(false, true, Modifiers::NONE);
+    app.open_dropped(&ctx, vec![path_file(&path)], DropTo::Canvas { at: None });
+    for page in 1..=2 {
+        app.place_next_dropped(&ctx);
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + page, "page {page}: {}", app.ui.status);
+        crate::transform_tool::commit(&mut app);
+    }
+}
+
+#[test]
 fn pathless_alt_drop_warns_before_the_browser_reads_the_file() {
     let mut app = canvas();
     let ctx = app.ctx().clone();
     app.drop_canvas_rect = Some(egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(200.0, 200.0)));
     app.services.cursor_pos = Some(Box::new(|_| Some(egui::pos2(100.0, 100.0))));
+    // The keyboard state of this pass is empty: the drop event reported Alt.
+    ctx.input_mut(|i| i.modifiers = Modifiers::NONE);
+    assert_eq!(app.dropped_on_canvas(&ctx, &["drop.png".into()], Modifiers::ALT).0, [true]);
+    assert!(app.ui.status.contains("without a path"), "{}", app.ui.status);
+    assert!(!app.ui.status.contains("embed"), "placement follows the smart object preference: {}", app.ui.status);
+    // The keys of this pass do not stand in for the drop's.
+    app.ui.status.clear();
     ctx.input_mut(|i| i.modifiers = Modifiers::ALT);
-    assert_eq!(app.dropped_on_canvas(&ctx, &["drop.png".into()]).0, [true]);
-    assert!(app.ui.status.contains("without a path") && app.ui.status.contains("embed"));
+    assert_eq!(app.dropped_on_canvas(&ctx, &["drop.png".into()], Modifiers::NONE).0, [true]);
+    assert!(!app.ui.status.contains("without a path"), "{}", app.ui.status);
+}
+
+#[test]
+fn a_pathless_alt_drop_is_placed_as_the_smart_object_preference_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes: std::sync::Arc<[u8]> = std::fs::read(png_in(dir.path())).unwrap().into();
+    for smart in [true, false] {
+        let mut app = canvas();
+        app.session.edit_prefs(|p| p.general.always_create_smart_objects_when_placing = smart);
+        let ctx = app.ctx().clone();
+        let mut file = OsFile::default();
+        file.name = "drop.png".into();
+        file.bytes = Some(bytes.clone());
+        app.drag_keys.observe(false, true, Modifiers::ALT);
+        app.open_dropped(&ctx, vec![file], DropTo::Canvas { at: None });
+        assert!(app.ui.status.contains("without a path") && !app.ui.status.contains("embed"), "{smart}: {}", app.ui.status);
+        app.place_next_dropped(&ctx);
+        crate::transform_tool::commit(&mut app);
+        let placed = matches!(active_content(&app), LayerContent::Smart(sm) if matches!(sm.source, SmartSource::Embedded { .. }));
+        assert_eq!(placed, smart, "a file without a path is never linked: {}", app.ui.status);
+    }
 }

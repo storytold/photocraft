@@ -620,6 +620,9 @@ pub struct PhotocraftApp {
     /// Files dropped on the canvas still to place, one Free Transform at a time, each with the
     /// document it was dropped on.
     pub(crate) drop_places: std::collections::VecDeque<(DocId, file_open::DropPlace)>,
+    /// The keys held when files from another application were last released on the window, noted by the
+    /// frame hook before the drop is routed (#30960).
+    pub(crate) drag_keys: file_open::DragKeys,
     /// The document each of `ui.views` belongs to, as of the last [`Self::sync_views`].
     view_docs: Vec<DocId>,
     /// The document `ui.selected_path` belongs to, as of the last [`Self::sync_views`]: a Paths

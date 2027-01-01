@@ -28,7 +28,7 @@ fn harness() -> H {
 fn drop_at(h: &mut H, at: egui::Pos2) -> Vec<bool> {
     let ctx = h.ctx.clone();
     h.state_mut().services.cursor_pos = Some(Box::new(move |_: &egui::Context| Some(at)));
-    h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_string()]).0
+    h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_string()], egui::Modifiers::NONE).0
 }
 
 #[test]
@@ -133,6 +133,6 @@ fn a_web_drop_over_a_frame_carries_the_frame() {
     for (at, want) in [([130.0, 100.0], Some(crate::file_open::CanvasDropTarget::Frame(photocraft_doc::LayerId(frame)))), ([20.0, 200.0], None)] {
         let at = crate::canvas::testing::to_screen(h.state(), at);
         h.state_mut().services.cursor_pos = Some(Box::new(move |_: &egui::Context| Some(at)));
-        assert_eq!(h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_string()]), (vec![true], want));
+        assert_eq!(h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_string()], egui::Modifiers::NONE), (vec![true], want));
     }
 }

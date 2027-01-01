@@ -167,7 +167,7 @@ fn check_artboard_drop(browser: bool) {
         h.event(egui::Event::PointerMoved(at));
         h.step();
         let ctx = h.ctx.clone();
-        let (places, destination) = h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_owned()]);
+        let (places, destination) = h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_owned()], egui::Modifiers::NONE);
         assert_eq!(places, [true]);
         assert!(matches!(destination, Some(crate::file_open::CanvasDropTarget::Artboard(id)) if id == target));
         let doc = h.state().session.active().unwrap().doc.id;
@@ -342,4 +342,53 @@ fn a_folder_dropped_on_an_indexed_document_s_canvas_is_reported_as_a_folder() {
     assert!(crate::dialogs::alerts::alerts(h.state()).is_empty(), "no Indexed refusal for a folder");
     assert!(h.state().ui.status_error, "the folder is reported as an error");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Holds `file` over the window at `at` with the keys `hover`, drops it in a pass that carries the keys `release`, then
+/// runs the passes that route it with the keys `after`, as a window whose keyboard events arrive between the
+/// passes does (#30960).
+fn drop_with_keys(h: &mut H, file: &std::path::Path, at: egui::Pos2, hover: egui::Modifiers, release: egui::Modifiers, after: egui::Modifiers) {
+    h.event(egui::Event::PointerMoved(at));
+    for _ in 0..3 {
+        h.input_mut().events.push(egui::Event::ModifiersChanged(hover));
+        h.input_mut().hovered_files = vec![egui::HoveredFile { path: Some(file.to_path_buf()), mime: "image/png".into() }];
+        h.step();
+    }
+    h.input_mut().hovered_files.clear();
+    h.input_mut().events.push(egui::Event::ModifiersChanged(release));
+    h.input_mut().dropped_files.push(Arc::new(DroppedPath(file.to_path_buf())));
+    h.step();
+    h.input_mut().events.push(egui::Event::ModifiersChanged(after));
+    h.run_steps(3);
+}
+
+/// Alt held at the release links the file, whether the pass that routes the drop still sees Alt or not, and only then.
+#[test]
+fn a_file_dropped_with_alt_is_linked_by_the_keys_of_its_release() {
+    use egui::Modifiers as M;
+    let cases = [
+        ("Alt in the release pass, up before the next", M::NONE, M::ALT, M::NONE, true),
+        ("Alt over the window, up as the files are dropped", M::ALT, M::NONE, M::NONE, true),
+        ("Alt throughout", M::ALT, M::ALT, M::ALT, true),
+        ("no Alt", M::NONE, M::NONE, M::NONE, false),
+        ("Alt pressed only after the release", M::NONE, M::NONE, M::ALT, false),
+        ("Alt with Shift", M::ALT, M::ALT | M::SHIFT, M::NONE, false),
+    ];
+    for (label, hover, release, after, linked) in cases {
+        let (dir, file) = png_file("alt-link");
+        let mut h = harness(1);
+        let canvas = h.state().drop_canvas_rect.expect("the canvas is shown");
+        let before = layers(&h, 0);
+        drop_with_keys(&mut h, &file, canvas.center(), hover, release, after);
+        step_until(&mut h, |h| layers(h, 0) > before);
+        assert_eq!(layers(&h, 0), before + 1, "{label}: the file is placed");
+        crate::transform_tool::commit(h.state_mut());
+        let st = h.state().session.active().unwrap();
+        let source = match &st.doc.layer(st.active_layer.unwrap()).unwrap().content {
+            photocraft_doc::LayerContent::Smart(sm) => sm.source.clone(),
+            _ => panic!("{label}: expected a smart object"),
+        };
+        assert_eq!(matches!(source, photocraft_doc::SmartSource::Linked { .. }), linked, "{label}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

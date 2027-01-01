@@ -101,6 +101,61 @@ pub(crate) fn log_drag_over(ctx: &egui::Context, hovering: usize) {
     }
 }
 
+/// Whether the modifiers held when files were released pick linked placement: Alt alone.
+pub(crate) fn picks_linked_place(mods: egui::Modifiers) -> bool {
+    mods.alt && !(mods.ctrl || mods.shift || mods.mac_cmd || mods.command)
+}
+
+/// The keys held at any point of `a` and `b` together.
+fn keys_union(a: egui::Modifiers, b: egui::Modifiers) -> egui::Modifiers {
+    egui::Modifiers { alt: a.alt || b.alt, ctrl: a.ctrl || b.ctrl, shift: a.shift || b.shift, mac_cmd: a.mac_cmd || b.mac_cmd, command: a.command || b.command }
+}
+
+/// The keys a pass's raw input carries: the ones held after the pass before, and every state its events
+/// report, so a key let go in the same batch as a drop still counts as held at it. Read before the pass runs.
+fn pass_keys(ctx: &egui::Context, raw: &egui::RawInput) -> egui::Modifiers {
+    raw.events.iter().fold(ctx.input(|i| i.modifiers), |held, event| match event {
+        egui::Event::ModifiersChanged(changed) => keys_union(held, *changed),
+        _ => held,
+    })
+}
+
+/// The keys held when files from another application were released on the window (#30960).
+///
+/// The toolkit hands the drop over with its path only, and the drop is routed and queued passes
+/// later, so the keys of a later pass may no longer be the ones held at release. The app's
+/// `raw_input_hook` notes them for every pass that shows the files hovering or dropped, and the
+/// drop's routing takes them once ([`Self::take_released`]). A pass that shows the drop also keeps
+/// the keys of the last pass that showed the files hovering: a key let go in the same batch of
+/// events as the release was still held at it.
+#[derive(Debug, Default)]
+pub(crate) struct DragKeys {
+    hovering: Option<egui::Modifiers>,
+    released: Option<egui::Modifiers>,
+}
+
+impl DragKeys {
+    /// Notes one pass's input (`raw`, read before the pass runs): whether files hover over the window, whether
+    /// they were dropped on it in this pass, and the keys the pass carries ([`pass_keys`]).
+    pub(crate) fn note_pass(&mut self, ctx: &egui::Context, raw: &egui::RawInput) {
+        self.observe(!raw.hovered_files.is_empty(), !raw.dropped_files.is_empty(), pass_keys(ctx, raw));
+    }
+
+    /// Notes one pass's input as [`Self::note_pass`] reads it.
+    pub(crate) fn observe(&mut self, hovering: bool, dropped: bool, modifiers: egui::Modifiers) {
+        if dropped {
+            self.released = Some(self.hovering.take().map_or(modifiers, |before| keys_union(before, modifiers)));
+        } else {
+            self.hovering = hovering.then_some(modifiers);
+        }
+    }
+
+    /// The keys held at the last release noted, once: a later drop that was not noted gets `None`.
+    pub(crate) fn take_released(&mut self) -> Option<egui::Modifiers> {
+        self.released.take()
+    }
+}
+
 /// Where a queued canvas drop goes in its document.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CanvasDropTarget {
@@ -131,7 +186,8 @@ pub(crate) enum DropPlace {
     At { source: Box<DropPlace>, target: CanvasDropTarget },
     /// Dropped onto the window (desktop): read from its path, or from the bytes the OS gave.
     File(OsFile),
-    /// A single canvas drop with Alt held at release. The modifier may change while queued.
+    /// A single file with a path, dropped on the canvas with Alt alone held at its release ([`DragKeys`]):
+    /// placed by Place Linked, once. A PDF is one layer with every page, never split into pages.
     LinkedFile(OsFile),
     /// Read by the shell itself (the browser reads dropped files asynchronously): its name and
     /// contents, delivered through [`Services::place_inbox`](crate::Services::place_inbox).
@@ -640,8 +696,10 @@ impl PhotocraftApp {
         notices::error(self, msg);
     }
 
+    /// Tells that an Alt drop cannot link a file that has no path. It is placed as any other drop is,
+    /// by Preferences › General's smart object choice, so the notice does not name what it becomes.
     fn warn_pathless_link(&mut self, name: &str) {
-        notices::io_warnings(self, name, &[tl!("Cannot link a file without a path. PhotoCraft will embed it instead.").into()]);
+        notices::io_warnings(self, name, &[tl!("Cannot link a file without a path. PhotoCraft will place it as usual instead.").into()]);
     }
 
     /// Files dropped onto the window, routed by `to` ([`DropTo`]). Preset files (brushes,
@@ -657,7 +715,10 @@ impl PhotocraftApp {
         // Photoshop does, instead of leaving it behind the source (#5687). A drop on a floating panel's window
         // brings the main window.
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
-        let linked = files.len() == 1 && ctx.input(|i| i.modifiers == egui::Modifiers::ALT);
+        // The keys held when the files were released, noted by the frame hook; the keys of this pass only when the drop
+        // was never noted (a call that did not come from a window drop).
+        let released = self.drag_keys.take_released().unwrap_or_else(|| ctx.input(|i| i.modifiers));
+        let linked = files.len() == 1 && picks_linked_place(released);
         let mut files: Vec<(String, OsFile)> = files.into_iter().map(|f| (dropped_name(&f), f)).collect();
         if !matches!(to, DropTo::Canvas { .. }) {
             files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
@@ -739,7 +800,11 @@ impl PhotocraftApp {
     /// [`cursor_pos`](Self::cursor_pos). As with a desktop canvas drop, a Free
     /// Transform still open is applied first (#4833). A canvas drop activates the document that
     /// canvas shows, so the active document is the one the files are placed in.
-    pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String]) -> (Vec<bool>, Option<CanvasDropTarget>) {
+    ///
+    /// `released` is the keys the shell saw held with the drop (the browser's drop event), not the keys
+    /// of this pass: a single file dropped with Alt alone can't be linked without a path, so it gets a
+    /// notice that it is placed as usual.
+    pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String], released: egui::Modifiers) -> (Vec<bool>, Option<CanvasDropTarget>) {
         let at = self.cursor_pos(ctx);
         let mut to = self.drop_to(ctx, at);
         // The files go to the document the canvas shows there, which the drop activates, as on the desktop
@@ -762,7 +827,7 @@ impl PhotocraftApp {
         if places.contains(&true) && self.ui.transform.is_some() && !self.place_refused() {
             crate::transform_tool::commit(self);
         }
-        if places == [true] && ctx.input(|i| i.modifiers == egui::Modifiers::ALT) && !self.place_refused() {
+        if places == [true] && picks_linked_place(released) && !self.place_refused() {
             self.warn_pathless_link(&names[0]);
         }
         (places, destination)
@@ -894,7 +959,8 @@ impl PhotocraftApp {
             // Split PDF drops into pages, keeping every page on the same artboard.
             // A frame takes a single image. Bytes tagged Canvas came from the Place dialog.
             let canvas_drop = match &next {
-                DropPlace::File(_) | DropPlace::LinkedFile(_) => !matches!(target, Some(CanvasDropTarget::Frame(_))),
+                DropPlace::File(_) => !matches!(target, Some(CanvasDropTarget::Frame(_))),
+                // A linked PDF is one layer that renders every page of its file: Place Linked refuses a `page`.
                 DropPlace::Bytes(..) => matches!(target, None | Some(CanvasDropTarget::Artboard(_))),
                 _ => false,
             };
@@ -968,7 +1034,7 @@ impl PhotocraftApp {
     /// A dropped path is read here, on the UI thread, to count the pages: only a `.pdf` one.
     fn dropped_pdf_pages(&mut self, source: &DropPlace) -> Option<Vec<u32>> {
         let (name, bytes): (String, std::borrow::Cow<'_, [u8]>) = match source {
-            DropPlace::File(f) | DropPlace::LinkedFile(f) => {
+            DropPlace::File(f) => {
                 let name = dropped_name(f);
                 if !is_pdf_name(&name) {
                     return None;
