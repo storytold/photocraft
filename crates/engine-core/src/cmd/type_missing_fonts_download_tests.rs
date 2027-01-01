@@ -451,3 +451,30 @@ fn families_names_a_missing_face_by_its_family_or_as_it_is_listed() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn missing_faces_of_one_family_spelled_in_different_case_install_it_once() {
+    const FAMILY: &str = "Cased Gap Probe";
+    let _installs = catalog_installs();
+    let dir = std::env::temp_dir().join(format!("photocraft-26999-{}-cased", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = FakeStore::new(&dir, [(file_path(FAMILY), b"font".to_vec())].into()).with_index(index_of(&[FAMILY]));
+    store.allow_downloads(true).expect("the stand-in takes the setting");
+    let store = Arc::new(store);
+    let regular = super::tests::renamed_face(&photocraft_text::fonts::INTER_REGULAR, FAMILY, "CasedGapProbe-Regular");
+    photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).register_font_data(regular);
+    let mut s = session_with(&[], &store);
+    for (y, family, ps, italic) in [(50, FAMILY, "CasedGapProbe-Black", false), (100, "cased gap probe", "CasedGapProbe-BlackItalic", true)] {
+        let face = json!({"x": 20, "y": y, "text": "Ab", "size": 24, "font": family, "weight": 900, "italic": italic, "postscriptName": ps});
+        s.execute("type.create", face).unwrap();
+    }
+    let missing = s.execute("type.resolveMissingFonts", json!({})).unwrap()["missing"].clone();
+    assert!(missing.as_array().unwrap().len() == 2 && missing.to_string().contains("cased gap probe Black"), "two missing faces: {missing}");
+
+    let out = s.execute("type.resolveMissingFonts", json!({"download": true})).unwrap();
+
+    assert_eq!(installs(&store).len(), 1, "{:?}", store.calls());
+    let installed = out["installed"].as_array().unwrap();
+    assert!(installed.len() == 1 && installed[0].as_str().unwrap().eq_ignore_ascii_case(FAMILY), "the family is reported once: {out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -43,7 +43,9 @@ pub(super) fn download_missing(s: &mut Session, p: &Value) -> Result<Value> {
     let is_named = |(name, family): &(String, String), asked: &str| lower(name) == asked || lower(family) == asked;
     let mut targets: Vec<String> = Vec::new();
     for font in &fonts {
-        if wanted_lower.as_ref().is_none_or(|w| w.iter().any(|asked| is_named(font, asked))) && !targets.contains(&font.1) {
+        // Spellings that differ only in case are one family of the store: the first one stands for them.
+        let is_new = !targets.iter().any(|family| lower(family) == lower(&font.1));
+        if is_new && wanted_lower.as_ref().is_none_or(|w| w.iter().any(|asked| is_named(font, asked))) {
             targets.push(font.1.clone());
         }
     }
