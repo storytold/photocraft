@@ -14,8 +14,8 @@ fn ramp(sample: SampleType) -> Surface {
 #[test]
 fn rgba8_bicubic_bands_match_full_convolution() {
     let bounds = Rect::new(3, -5, 54, 272);
-    for opaque in [false, true] {
-        let canvas = if opaque { bounds } else { Rect::new(0, -10, 60, 280) };
+    let inset = Rect::new(0, -10, 60, 280);
+    for (opaque, canvas, layer_centers) in [(true, bounds, false), (true, inset, true), (false, inset, false), (false, inset, true)] {
         let mut src = Surface::new(PixelFormat::RGBA8);
         let mut bytes = Vec::new();
         for y in bounds.y0..bounds.y1 {
@@ -28,7 +28,7 @@ fn rgba8_bicubic_bands_match_full_convolution() {
         for (sx, sy) in [(0.5, 1.0), (1.0, 0.5), (1.3, 1.0), (1.0, 1.3)] {
             let pass = plan(Resample::Bicubic, sx, sy)[0];
             for budget in [READ_BUDGET, 4 * 70 * 3] {
-                let mut state = PassState::new(&src, bounds, pass, Some(canvas), budget, !opaque).unwrap();
+                let mut state = PassState::new(&src, bounds, pass, Some(canvas), budget, layer_centers).unwrap();
                 for b in 0..state.bands() {
                     let actual = state.band(&src, b);
                     let axis = state.axis.take().expect("exercise the single-axis path");
