@@ -81,7 +81,14 @@ fn preset_sets_size_resolution_and_create_params_drop_ui_keys() {
     ];
     for (settings, expected) in table {
         let params = create_params(&settings);
-        assert_eq!(params, expected);
+        // The display units ride along for the Recent card; the rest is what `file.new` creates from.
+        let mut creating = params.clone();
+        let units = [creating.as_object_mut().unwrap().remove("unit"), creating.as_object_mut().unwrap().remove("resolutionUnit")];
+        assert_eq!(creating, expected);
+        assert_eq!(
+            units,
+            [Some(json!(unit_key(settings.unit))), Some(json!(if settings.resolution_unit == UnitKind::PixelsPerCentimetre { "cm" } else { "in" }))]
+        );
         let mut s = photocraft_engine::Session::new();
         s.execute("file.new", params).unwrap_or_else(|e| panic!("{expected}: {e}"));
         let d = &s.active().unwrap().doc;
