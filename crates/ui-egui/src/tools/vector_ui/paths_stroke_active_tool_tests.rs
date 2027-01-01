@@ -34,8 +34,11 @@ fn pick(app: &mut PhotocraftApp, tool: Tool) {
     crate::paint_mouse::sync_tool_brush(app);
 }
 
+/// A plain click on the stroke button; it must record exactly one new `path.stroke`.
 fn stroke_click(app: &mut PhotocraftApp) {
+    let before = last_stroke_count(app);
     apply(app, PathsEvent::footer(PathsFooterButton::Stroke, vec![PathRef::Work], Mods::NONE));
+    assert_eq!(last_stroke_count(app), before + 1, "the click ran one new path.stroke");
 }
 
 /// The parameters of the last `path.stroke` command the panel ran.
@@ -61,7 +64,7 @@ fn a_plain_click_strokes_with_the_active_eraser_not_the_brush() {
     stroke_click(&mut app);
     assert_eq!(last_stroke_params(&app)["tool"], "eraser", "the click strokes with the active Eraser");
     let after = layer_rgba(&app, 100, 100);
-    assert!(after[3] < before[3] || after != before, "the Eraser erased the pixel along the path, got {after:?}");
+    assert!(after[3] < before[3], "the Eraser erased the pixel along the path, got {after:?}");
     assert_eq!(app.ui.tool, Tool::Eraser, "the active tool stays active");
 }
 
@@ -92,20 +95,24 @@ fn a_tool_outside_the_list_strokes_with_the_remembered_tool_brush() {
 fn the_click_changes_neither_the_active_tool_nor_the_dialog() {
     let mut app = app();
     let ctx = app.ctx().clone();
+    // Confirm the dialog once with Simulate Pressure on, so the dialog has a saved value.
+    pen_dialogs::open(&mut app, "path.stroke", "work");
+    hosted(&mut app).set_field("simulatePressure", true.into());
+    confirm_hosted(&mut app, &ctx);
     pick(&mut app, Tool::Eraser);
-    // What the dialog opens with while the Eraser is active: the default tool, not the active one.
+    // What the dialog opens with while the Eraser is active: the default tool, not the active one,
+    // and the confirmed Simulate Pressure.
     pen_dialogs::open(&mut app, "path.stroke", "work");
     let shown_before = hosted(&mut app).fields().clone();
     assert_eq!(shown_before.text("tool"), Some("brush"), "the dialog does not follow the active Eraser");
-    let id = app.framework.dialogs.stack().ids().find(|id| app.framework.dialogs.get_by_id::<HostedParamDialog>(*id).is_some()).unwrap();
+    assert_eq!(shown_before.bool("simulatePressure"), Some(true), "the dialog shows the confirmed Simulate Pressure");
     assert!(app.framework.dialogs.cancel::<HostedParamDialog>(&ctx), "dialog closed");
-    let _ = id;
     stroke_click(&mut app);
     assert_eq!(app.ui.tool, Tool::Eraser, "the active tool stays active");
     pen_dialogs::open(&mut app, "path.stroke", "work");
     let shown_after = hosted(&mut app).fields().clone();
     assert_eq!(shown_after.text("tool"), Some("brush"), "a plain click does not change what the dialog shows");
-    assert_eq!(shown_after.bool("simulatePressure"), shown_before.bool("simulatePressure"), "nor its Simulate Pressure");
+    assert_eq!(shown_after.bool("simulatePressure"), Some(true), "nor its confirmed Simulate Pressure");
 }
 
 #[test]
