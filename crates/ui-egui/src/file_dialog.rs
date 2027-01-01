@@ -755,16 +755,16 @@ impl PhotocraftApp {
     }
 
     /// File › Open as Smart Object…: the File › Open dialog (same filters, several files); each
-    /// chosen file opens as its own document holding one embedded smart object, in name order,
-    /// reporting each failure as File › Open does.
+    /// chosen file opens as its own document holding one embedded smart object, in the order the
+    /// dialog hands them over, reporting each failure as File › Open does.
     pub fn open_dialog_as_smart_object(&mut self) -> Result<Value, String> {
         let request = self.open_many_request();
         self.ask_file(request, |app, picked| {
             let Picked::Paths(_) = picked else { return Err(UNEXPECTED.into()) };
-            // Each file is a tracked open job like File › Open's, in name order. No `show_if_open`:
-            // the file opens as another document even when it is already open.
-            let mut paths: Vec<String> = path_strings(&picked).iter().map(|p| crate::file_open::absolute(p)).collect();
-            paths.sort_by(|a, b| crate::file_open::natural_cmp(a, b));
+            // Each file is a tracked open job like File › Open's, in the order the dialog hands them over, the last one
+            // active (#28779, as File › Open since #14056). No `show_if_open`: the file opens as another document even
+            // when it is already open.
+            let paths: Vec<String> = path_strings(&picked).iter().map(|p| crate::file_open::absolute(p)).collect();
             let batch = crate::jobs_ui::begin_batch(app);
             for (seq, path) in paths.iter().enumerate() {
                 let order = crate::jobs_ui::OpenOrder { batch, seq };
@@ -1029,6 +1029,10 @@ mod tests;
 mod open_as_single_file_tests;
 
 #[cfg(test)]
+#[path = "file_dialog/open_as_smart_object_order_tests.rs"]
+mod open_as_smart_object_order_tests;
+
+#[cfg(test)]
 #[path = "file_dialog/place_title_tests.rs"]
 mod place_title_tests;
 
@@ -1096,7 +1100,7 @@ pub(crate) fn save_as_state(doc: &photocraft_doc::Document) -> SaveAsState {
     }
     let Some(layer) = crate::services::plain_raster(doc) else {
         // Not a Lab document's layers, nor what PSD's layer blocks can't keep.
-        let tiff = photocraft_io::tiff_layers::keeps_layers(doc) && photocraft_engine::file_cmds::losses_at(doc, "doc.tif").is_empty();
+        let tiff = photocraft_io::tiff_layers::keeps_layers(doc) && photocraft_engine::file_cmds::holds_layers(doc, "psd");
         return SaveAsState::Layered { tiff };
     };
     let lone = if doc.background().is_some() {
@@ -1117,12 +1121,13 @@ pub(crate) fn save_as_state(doc: &photocraft_doc::Document) -> SaveAsState {
 impl SaveAsState {
     /// Whether Save As offers the type `id` (a save type's first extension) for `doc`, whose
     /// state this is: only types that keep the whole document, as measured on #26060. PSD, PSB,
-    /// .pcraft and OpenRaster when they drop nothing ([`photocraft_engine::file_cmds::holds`]); a
+    /// .pcraft and OpenRaster when they keep the layers ([`photocraft_engine::file_cmds::holds_layers`]:
+    /// Content Credentials that are on, which only .pcraft stores, take no type off the list); a
     /// layered document also PDF, and TIFF where it keeps the layers; a flat document the types
     /// [`flat_keeps`] names. States the measurements don't cover keep every type.
     pub(crate) fn keeps(self, doc: &photocraft_doc::Document, id: &str) -> bool {
         if matches!(id, "psd" | "psb" | "pcraft" | "ora") {
-            return photocraft_engine::file_cmds::holds(doc, id);
+            return photocraft_engine::file_cmds::holds_layers(doc, id);
         }
         match self {
             SaveAsState::Unmeasured => true,

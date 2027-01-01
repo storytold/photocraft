@@ -3,8 +3,8 @@ use super::edit::{
     with_modes,
 };
 use super::import::{
-    DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text, kern_units, manual, object_frame,
-    pair_runs, parse_txt2, postscript_for, real,
+    DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, TXT2_TSUME, dynamic_text, kern_units, manual,
+    object_frame, pair_runs, parse_txt2, postscript_for, real,
 };
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
@@ -28,9 +28,9 @@ fn fill_color(c: &Color) -> (i64, Vec<E>) {
 /// `tag` as Photoshop's on/off flag for it: the style's first entry for the tag, on at value 1 (the
 /// first alternate). A character's own alternate (`import::txt2_alternate`), which Photoshop keeps
 /// apart from the flags, follows that entry, so it never decides the flag. `None` when the style
-/// doesn't set the feature.
+/// doesn't set the feature. `calt` is drawn, so on, at any value but 0.
 fn flag_feature(s: &CharStyle, tag: &str) -> Option<bool> {
-    s.features.iter().find(|f| f.tag == tag).map(|f| f.value == 1)
+    s.features.iter().find(|f| f.tag == tag).map(|f| f.value == 1 || (tag == "calt" && f.value > 0))
 }
 
 pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
@@ -47,6 +47,7 @@ pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
         ("HorizontalScale".into(), real(s.horizontal_scale)),
         ("VerticalScale".into(), real(s.vertical_scale)),
         ("Tracking".into(), E::Int(s.tracking.round() as i64)),
+        ("Tsume".into(), real(s.tsume)),
         ("AutoKerning".into(), E::Bool(s.kerning != Kerning::Off)),
         ("Kerning".into(), E::Int(kern_units(s.kern))),
         ("BaselineShift".into(), real(s.baseline_shift_pt / k)),
@@ -89,7 +90,7 @@ pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
         TextAlign::JustifyCenter => 5,
         TextAlign::JustifyAll => 6,
     };
-    E::Dict(vec![
+    let mut items = vec![
         ("Justification".into(), E::Int(j)),
         ("FirstLineIndent".into(), real(p.first_line_indent_pt / k)),
         ("StartIndent".into(), real(p.start_indent_pt / k)),
@@ -104,7 +105,10 @@ pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
         ("Zone".into(), real(p.hyphenation_zone)),
         ("AutoLeading".into(), real(p.auto_leading)),
         ("LeadingType".into(), E::Int(0)),
-    ])
+        ("Hanging".into(), E::Bool(p.hanging_punctuation)),
+    ];
+    items.extend(super::spacing::engine_items(p));
+    E::Dict(items)
 }
 
 pub(super) fn utf16_len(s: &str) -> i64 {
@@ -219,7 +223,7 @@ fn char_spans(layer: &TextLayer) -> Vec<(usize, i64)> {
 /// `<< /0 << /0 << /6 style >> >> /1 length >>`, every key Photoshop wrote) with its style set
 /// from the run's own: font (`/0`, an index into `fonts`, the block's `/0 /1 /0` font list, which
 /// a missing font is appended to), size (`/1`), faux bold and italic, leading, scales and tracking
-/// (`/2`–`/8`, EngineData's order), fill colour (`/53`), the OpenType keys and the auto-kern mode
+/// (`/2`–`/8`, EngineData's order), tsume (`/36`), fill colour (`/53`), the OpenType keys and the auto-kern mode
 /// (`/11`). Photoshop reads the character style from here rather than from EngineData, and quit
 /// on a run holding only the auto-kern mode. `None` when `base` has no style dictionary or is
 /// larger than a template may be (it is copied once per run).
@@ -234,7 +238,7 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
     // back would keep the file's old style runs, so the edit would not reach the saved file.
     let compacted;
     // Each run can gain up to TXT2_ADDED_KEYS keys the template may lack (size, leading, features...).
-    const TXT2_ADDED_KEYS: usize = 18;
+    const TXT2_ADDED_KEYS: usize = 19;
     const TXT2_ADDED_KEY_BYTES: usize = 32;
     let base = if copies_fit_plus(base, spans.len(), TXT2_ADDED_KEYS, TXT2_ADDED_KEY_BYTES) {
         base
@@ -270,6 +274,7 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         style.set("6", real(s.horizontal_scale));
         style.set("7", real(s.vertical_scale));
         style.set("8", E::Int(s.tracking.round() as i64));
+        style.set(TXT2_TSUME, real(s.tsume));
         if let Some(paint @ E::Dict(_)) = style.get_mut("53").and_then(|p| p.get_mut("0")) {
             let (kind, values) = fill_color(&s.color);
             paint.set("0", E::Int(kind));
@@ -317,7 +322,8 @@ impl std::error::Error for Txt2Error {}
 /// italic, leading, scales, tracking, fill colour and the OpenType keys. A key the file's run
 /// lacks, or holds as another type, is no evidence of an edit and is skipped, so an unedited
 /// save still gets the file's block back byte for byte (#2374); a key that disagrees means the
-/// layer's style was edited since the file was written (#8415).
+/// layer's style was edited since the file was written (#8415). The one absence that counts is the
+/// Contextual Alternates flag `/20` of a layer with it off: a run without it reads back as on.
 fn txt2_style_matches(layer: &TextLayer, model: &E, fonts: &[E], dpi: f32) -> bool {
     let Some(file_runs) = model.path(&["6", "0"]).and_then(E::as_array) else { return true };
     let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
@@ -390,6 +396,10 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     if !(number("6", s.horizontal_scale) && number("7", s.vertical_scale) && number("8", s.tracking.round())) {
         return false;
     }
+    // A run without the key has none.
+    if !same_tsume(style.get(TXT2_TSUME), s) {
+        return false;
+    }
     if let Some(paint) = style.get("53").and_then(|p| p.get("0")) {
         let (kind, values) = fill_color(&s.color);
         if paint.get("0").and_then(E::as_i64).is_some_and(|v| v != kind) {
@@ -404,7 +414,10 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
         }
     }
     let feature = |tag: &str| flag_feature(s, tag);
-    if !TXT2_FEATURES.iter().all(|&(key, tag)| flag(key, feature(tag).unwrap_or(tag == "calt"))) {
+    // A run without the `/20` flag reads back as Contextual Alternates on (`add_txt2_features` only restores an off it
+    // finds), so an off style cannot keep that run: it is written again with its flag (#32338).
+    let calt_off_unwritten = feature("calt") == Some(false) && style.get("20").and_then(E::as_bool).is_none();
+    if calt_off_unwritten || !TXT2_FEATURES.iter().all(|&(key, tag)| flag(key, feature(tag).unwrap_or(tag == "calt"))) {
         return false;
     }
     // A mask beyond the 20 sets is ignored on import (`add_txt2_features`), so here too.
@@ -452,8 +465,36 @@ fn td_font_name(fonts: &[E], index: i64) -> Option<&str> {
     fonts.get(usize::try_from(index).ok()?)?.path(&["Resource", "Identifier", "Name"])?.as_str()
 }
 
+/// Whether the file's tsume, brought inside 0 to 1 and to `f32` as opening does, is that of `s`. Exactly, without the
+/// other numbers' tolerance: a share is far smaller than they are, and one the tolerance let pass would stay in the
+/// file over the edited value, which opening reads over EngineData's.
+fn same_tsume(value: Option<&E>, s: &CharStyle) -> bool {
+    value.and_then(E::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) as f32 == s.tsume
+}
+
+/// The tsume all of `layer`'s characters have, `None` when it differs along the text: a block's style runs are not the
+/// layer's, so only a value that holds everywhere can stand in them.
+fn uniform_tsume(layer: &TextLayer) -> Option<f32> {
+    let runs = layer.char_runs();
+    runs.first().map(|r| r.style.tsume).filter(|v| runs.iter().all(|r| r.style.tsume == *v))
+}
+
+/// Gives the `Txt2` style runs `runs` the layer's tsume `tsume` (`/36`), or takes it out of them (`None`) so that
+/// EngineData's, which holds it for every character, is read. The old one would win over the edited one on opening.
+fn put_txt2_tsume(runs: &mut [E], tsume: Option<f32>) {
+    for run in runs {
+        let Some(style) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("6")) else { continue };
+        match (tsume, style) {
+            (Some(tsume), style) => style.set(TXT2_TSUME, real(tsume)),
+            (None, E::Dict(style)) => style.retain(|(key, _)| key != TXT2_TSUME),
+            _ => {}
+        }
+    }
+}
+
 /// Whether one legacy `Features` dictionary agrees with `s`: [`txt2_style_agrees`] for the named
-/// keys. A key the file's run lacks, or holds as another type, is no evidence of an edit.
+/// keys. A key the file's run lacks, or holds as another type, is no evidence of an edit. Only a missing `Tsume` counts, as 0:
+/// some files lack the key, and tsume set in one has to reach it.
 fn td_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     let close = |a: f64, b: f64| (a - b).abs() <= 1e-3 * a.abs().max(b.abs()).max(1.0);
     let number = |key: &str, want: f32| style.get(key).and_then(E::as_f64).is_none_or(|v| close(v, f64::from(want)));
@@ -469,6 +510,9 @@ fn td_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
         return false;
     }
     if !(number("HorizontalScale", s.horizontal_scale) && number("VerticalScale", s.vertical_scale) && number("Tracking", s.tracking.round())) {
+        return false;
+    }
+    if !same_tsume(style.get("Tsume"), s) {
         return false;
     }
     // Per run, like the rest: a baseline shift, the case and baseline position, the underline and
@@ -538,7 +582,7 @@ fn td_restyled(entry: &E, layer: &TextLayer, fonts: &mut Vec<E>, dpi: f32) -> Op
     // As in `txt2_style_runs`: compact a template too large to copy per run, so the edit still
     // reaches this copy instead of the entry keeping its old style.
     let compacted;
-    // Each run can gain the `Features` keys set below (17 + 7 option flags + the style-set mask), the run
+    // Each run can gain the `Features` keys set below (18 + 7 option flags + the style-set mask), the run
     // `Length`, and the paint `Type`/`Values`; a bound on their nodes and key bytes (longest key 21 bytes).
     const TD_ADDED_KEYS: usize = 40;
     const TD_ADDED_KEY_BYTES: usize = 1024;
@@ -574,6 +618,9 @@ fn td_restyled(entry: &E, layer: &TextLayer, fonts: &mut Vec<E>, dpi: f32) -> Op
         features.set("HorizontalScale", real(s.horizontal_scale));
         features.set("VerticalScale", real(s.vertical_scale));
         features.set("Tracking", E::Int(s.tracking.round() as i64));
+        if s.tsume != 0.0 || features.get("Tsume").is_some() {
+            features.set("Tsume", real(s.tsume));
+        }
         features.set("AutoKern", E::Int(txt2_mode(s)));
         features.set("BaselineShift", real(s.baseline_shift_pt * k));
         features.set("FontCaps", E::Int(caps_code(s)));
@@ -752,6 +799,11 @@ fn td_refit_entry(entries: &mut [E], at: usize, layer: &TextLayer, text: &str, f
             None => matches = false,
         }
     }
+    if let Some(model) = entries.get_mut(at).and_then(|entry| entry.get_mut("Model")) {
+        let spaced = super::spacing::set_older(model, layer);
+        changed |= spaced.changed;
+        matches &= spaced.complete;
+    }
     if let Some(entry) = entries.get(at) {
         matches &= td_reopens_txt2_only(layer, entry);
     }
@@ -885,7 +937,7 @@ fn set_txt2_hyphenation(model: &mut E, layer: &TextLayer) -> Result<(), Txt2Erro
 
 /// Sets `keys` in the properties of the `Txt2` paragraph run `run` (`/0 /0 /5`), making the
 /// dictionaries it lacks.
-fn set_paragraph_keys(run: &mut E, keys: &[(&'static str, E)]) {
+pub(super) fn set_paragraph_keys(run: &mut E, keys: &[(&'static str, E)]) {
     let child = |parent: &E, key: &str| parent.get(key).filter(|v| matches!(v, E::Dict(_))).cloned();
     let mut outer = child(run, "0").unwrap_or_else(E::dict);
     let mut sheet = child(&outer, "0").unwrap_or_else(|| E::Dict(vec![("0".into(), E::String(String::new()))]));
@@ -979,12 +1031,13 @@ fn fresh_point_text_object(frame: usize, text: &str) -> E {
 /// is kept, and a block whose content comes out unchanged is returned byte for byte (#2374:
 /// Photoshop refused files whose `Txt2` an unedited save had stripped).
 pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec<u8> {
-    // A refused restyle keeps the file's block, with the hyphenation settings brought up to date.
+    // A refused restyle keeps the file's block, with the hyphenation settings and spacing brought up to date.
     build_txt2_at(objects, previous, 72.0).unwrap_or_else(|_| keep_txt2(objects, previous))
 }
 
 /// The block `previous` for a save that could not rewrite it ([`build_txt2_at`] refused): as it
-/// was, but with the hyphenation settings of `objects` (#29151). The layers' own type data is
+/// was, but with the hyphenation settings (#29151), the spacing (#29156) and the tsume of `objects`, in the numbered objects
+/// and (but for tsume) in the older Photoshop's (`/DocumentObjects /TextObjects`). The layers' own type data is
 /// written anew, and a block still holding the settings from before an edit would be read over
 /// it. An object whose text is no longer its layer's is left as it is: the import ignores it too.
 /// A layer whose settings cannot be written ([`Txt2Error::ParagraphRunTooLarge`]) is counted by
@@ -1001,7 +1054,7 @@ pub fn keep_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec<
 /// words off, the one setting only the block can hold.
 pub fn keep_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> (Vec<u8>, usize) {
     let Some(previous) = previous else { return (Vec::new(), objects.iter().filter(|(_, l)| holds_capitalized_off(l)).count()) };
-    let (block, refused) = refresh_txt2_hyphenation(objects, previous);
+    let (block, refused) = refresh_txt2_paragraphs(objects, previous);
     (block.unwrap_or_else(|| previous.to_vec()), refused)
 }
 
@@ -1013,14 +1066,23 @@ fn holds_capitalized_off(layer: &TextLayer) -> bool {
 
 /// [`keep_txt2`]'s block, or `None` when it would be `previous` itself, with the number of layers
 /// whose settings could not be written.
-fn refresh_txt2_hyphenation(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (Option<Vec<u8>>, usize) {
+fn refresh_txt2_paragraphs(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (Option<Vec<u8>>, usize) {
     let lost = || objects.iter().filter(|(_, l)| holds_capitalized_off(l)).count();
     let Some(mut block) = parse_txt2(previous) else { return (None, lost()) };
     let before = block.clone();
-    let Some(E::Array(slots)) = block.get_mut("1").and_then(|o| o.get_mut("1")) else { return (None, lost()) };
+    refresh_older_spacing(&mut block, objects);
+    let Some(E::Array(slots)) = block.get_mut("1").and_then(|o| o.get_mut("1")) else {
+        // Only the older objects (if any) were brought up to date.
+        return match block {
+            _ if block == before => (None, lost()),
+            E::Dict(items) => (Some(ed::write_bare(&items)), lost()),
+            _ => (None, lost()),
+        };
+    };
     let mut refused = 0;
     for (index, layer) in objects {
-        let Some(model) = usize::try_from(*index).ok().and_then(|i| slots.get_mut(i)).and_then(|o| o.get_mut("0")) else {
+        let object = usize::try_from(*index).ok().and_then(|i| slots.get_mut(i));
+        let Some((object, mut model)) = object.and_then(|o| o.get("0").cloned().map(|model| (o, model))) else {
             refused += usize::from(holds_capitalized_off(layer));
             continue;
         };
@@ -1028,15 +1090,28 @@ fn refresh_txt2_hyphenation(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (
         if text.strip_suffix('\r').unwrap_or(text).replace('\r', "\n") != layer.text {
             refused += usize::from(holds_capitalized_off(layer));
         } else {
+            // The tsume in the object's style runs is read over the layer's own (EngineData's), so an
+            // edit of it is made here too, as in a rewritten block: a run that says another one is
+            // given the layer's, or loses it where the layer's differs along the text.
+            if let Some(E::Array(runs)) = model.get_mut("6").and_then(|r| r.get_mut("0"))
+                && !style_runs_match(layer, runs.as_slice(), "1", &["0", "0", "6"], |s, style| same_tsume(style.get(TXT2_TSUME), s))
+            {
+                put_txt2_tsume(runs, uniform_tsume(layer));
+            }
             // A refused layer leaves the other layers' objects alone, and its own settings are
             // taken out of the block rather than left to be read over the layer's new ones.
-            let mut updated = model.clone();
-            match set_txt2_hyphenation(&mut updated, layer) {
-                Ok(()) => *model = updated,
-                Err(_) => {
-                    clear_txt2_hyphenation(model);
-                    refused += 1;
-                }
+            // (A refusal leaves the run list as it was.)
+            if set_txt2_hyphenation(&mut model, layer).is_err() {
+                clear_txt2_hyphenation(&mut model);
+                refused += 1;
+            }
+            let spaced = super::spacing::set_txt2(&mut model, layer);
+            object.set("0", model);
+            if spaced.changed
+                && let E::Dict(entries) = object
+            {
+                // Pen positions laid out with the old spacing no longer apply.
+                entries.retain(|(key, _)| key != "21");
             }
         }
     }
@@ -1044,6 +1119,22 @@ fn refresh_txt2_hyphenation(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (
         _ if block == before => (None, refused),
         E::Dict(items) => (Some(ed::write_bare(&items)), refused),
         _ => (None, refused),
+    }
+}
+
+/// Brings the spacing (#29156) of the older Photoshop's objects (`/DocumentObjects /TextObjects`) of `block` up to date
+/// with `objects`, for a block that is kept. An entry whose text is no longer its layer's is left as it is, as the
+/// numbered objects are: a reader ignores it too.
+fn refresh_older_spacing(block: &mut E, objects: &[(i32, &TextLayer)]) {
+    let Some(E::Array(entries)) = block.get_mut("DocumentObjects").and_then(|o| o.get_mut("TextObjects")) else { return };
+    for (index, layer) in objects {
+        let Some(entry) = usize::try_from(*index).ok().and_then(|i| entries.get_mut(i)) else { continue };
+        let text = format!("{}\r", layer.text.replace('\n', "\r"));
+        if entry.path(&["Model", "Text"]).and_then(E::as_str) == Some(text.as_str())
+            && let Some(model) = entry.get_mut("Model")
+        {
+            super::spacing::set_older(model, layer);
+        }
     }
 }
 
@@ -1215,6 +1306,12 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
                     }
                 })
                 .and_then(|runs| with_modes(runs, &modes))
+                .map(|mut runs| {
+                    if !unchanged {
+                        put_txt2_tsume(&mut runs, uniform_tsume(layer));
+                    }
+                    runs
+                })
         } else {
             None
         };
@@ -1237,11 +1334,20 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
             clear_txt2_hyphenation(&mut model);
             refused += 1;
         }
+        // After the hyphenation, which gives a model without paragraph runs the ones it needs for capitalized words; the
+        // spacing gives them itself when a paragraph's ranges are not the defaults.
+        let spaced = super::spacing::set_txt2(&mut model, layer);
         match model.get_mut("6") {
             Some(style_run @ E::Dict(_)) => style_run.set("0", E::Array(runs)),
             _ => model.set("6", E::Dict(vec![("0".into(), E::Array(runs))])),
         }
         object.set("0", model);
+        if spaced.changed
+            && let E::Dict(entries) = &mut object
+        {
+            // Pen positions laid out with the old spacing no longer apply.
+            entries.retain(|(key, _)| key != "21");
+        }
         if let Some(frame) = object_frame(&object, true) {
             frame_shapes.push((at, frame, &layer.shape));
         }
@@ -1439,7 +1545,7 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     let mut pruns = Vec::new();
     let mut plens = Vec::new();
     for (p, (old, n)) in paras.iter().zip(para_at) {
-        // Spacing, composer, kinsoku and `LeadingType` aren't in the model:
+        // Composer, kinsoku and `LeadingType` aren't in the model:
         // the paragraph the text came from keeps them.
         let old = old.and_then(|i| old_props.get(i)).and_then(Option::as_ref);
         let mut props = paragraph_properties(&p.style, k);
@@ -1760,12 +1866,18 @@ pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<
     write_dynamic(&mut text, layer.dynamic);
     let warp = match (&layer.warp, old.as_ref().and_then(|o| o.warp.clone())) {
         (Some(w), _) => Some(
-            Descriptor::new("warp")
-                .with("warpStyle", enumv("warpStyle", &w.style))
-                .with("warpValue", D::Double(f64::from(w.value)))
-                .with("warpPerspective", D::Double(f64::from(w.horizontal_distortion)))
-                .with("warpPerspectiveOther", D::Double(f64::from(w.vertical_distortion)))
-                .with("warpRotate", enumv("Ornt", if w.horizontal { "Hrzn" } else { "Vrtc" })),
+            // A Cylinder has its seven values in place of the bend (measured, #28577).
+            match w.values.as_slice() {
+                values if values.is_empty() || !crate::warp::is_cylinder(w) => {
+                    Descriptor::new("warp").with("warpStyle", enumv("warpStyle", &w.style)).with("warpValue", D::Double(f64::from(w.value)))
+                }
+                values => Descriptor::new("warp")
+                    .with("warpStyle", enumv("warpStyle", &w.style))
+                    .with("warpValues", D::List(values.iter().copied().map(D::Double).collect())),
+            }
+            .with("warpPerspective", D::Double(f64::from(w.horizontal_distortion)))
+            .with("warpPerspectiveOther", D::Double(f64::from(w.vertical_distortion)))
+            .with("warpRotate", enumv("Ornt", if w.horizontal { "Hrzn" } else { "Vrtc" })),
         ),
         (None, Some(old)) if enum_value(&old, "warpStyle").as_deref() == Some("warpNone") => Some(old),
         _ => None,

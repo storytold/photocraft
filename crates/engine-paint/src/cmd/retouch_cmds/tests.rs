@@ -433,9 +433,10 @@ fn dodge_brightens_midtones_more_than_shadows_and_burn_darkens() {
         assert!(mid > 2.0 * shadow.max(0.0), "depth {depth}: midtone +{mid} shadow +{shadow}");
         s.execute("paint.burn", json!({"points": [[5, 15], [35, 15]], "size": 6, "hardness": 100, "exposure": 80})).unwrap();
         assert!(rgba(&s, 20, 15)[0] < 0.45);
-        // Shadows range dodges the dark side more than the grey.
+        // Shadows range lifts the dark side by a larger share than the grey (#12680).
         s.execute("paint.dodge", json!({"points": [[5, 3], [75, 3]], "size": 4, "hardness": 100, "range": "shadows"})).unwrap();
-        assert!(rgba(&s, 60, 3)[0] - 0.08 > rgba(&s, 20, 3)[0] - 0.5);
+        let (dark, grey) = (rgba(&s, 60, 3)[0], rgba(&s, 20, 3)[0]);
+        assert!(if depth == 32 { dark - 0.08 > grey - 0.5 } else { dark / 0.08 > 1.05 * grey / 0.5 }, "depth {depth}: {dark} {grey}");
     }
     // Grayscale document too.
     let mut s = session(20, 20, 8, "gray");
@@ -656,6 +657,7 @@ fn protect_detail_sharpens_with_every_stamp_of_a_count_but_not_with_airbrush_rep
                 direction: 0.0,
                 initial_direction: 0.0,
                 step: 0,
+                path: 0.0,
                 timed: false,
             };
             photocraft_paint::dynamics::DabBuilder::new(&b).build(&step, &mut dabs);
@@ -719,6 +721,7 @@ fn protect_detail_dabs_on_one_centre_apply_at_most_one_dab_at_each_pixel() {
         wet: 1.0,
         mix: 1.0,
         pressure: 1.0,
+        path: 0.0,
         timed: false,
         fine: None,
     };
@@ -952,13 +955,22 @@ fn the_dab_copy_budget_counts_the_rendered_extent_and_the_halo() {
     assert!(super::reject_huge_extent("t", &stroke, 0, haloed - 1).is_ok(), "without the halo the same budget still fits");
 }
 
+/// Whether the active layer has its pixels locked.
+fn pixel_lock(s: &Session) -> bool {
+    let st = s.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().locks.pixels
+}
+
 #[test]
 fn history_brush_reads_a_source_when_its_pixels_were_locked() {
     // Given a white layer locked in history state 1, then unlocked and filled red.
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16, "depth": 8, "mode": "rgb", "background": "white"})).unwrap();
-    s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
-    s.execute("layer.lockLayers", json!({"pixels": false})).unwrap();
+    // Set the locks directly: the Lock Layers dialog preserves the Background's locks (#30758).
+    s.execute("layer.setProps", json!({"locks": {"pixels": true}})).unwrap();
+    assert!(pixel_lock(&s));
+    s.execute("layer.setProps", json!({"locks": {"pixels": false}})).unwrap();
+    assert!(!pixel_lock(&s));
     s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
 
     // When History Brush samples the locked historical pixels.
@@ -975,7 +987,8 @@ fn history_brush_refuses_a_locked_destination_when_source_is_unlocked() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16, "depth": 8, "mode": "rgb", "background": "white"})).unwrap();
     s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+    s.execute("layer.setProps", json!({"locks": {"pixels": true}})).unwrap();
+    assert!(pixel_lock(&s));
 
     // When History Brush samples the unlocked source and attempts to paint the locked destination.
     let result = s.execute("paint.historyBrush", json!({"points": [[8, 8]], "size": 4, "hardness": 100, "state": 0}));

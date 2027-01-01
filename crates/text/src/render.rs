@@ -775,7 +775,7 @@ fn draw_glyph(
 /// baseline shift, and the vertical-type orientation.
 fn glyph_xform(layout: &TextLayout, g: &PlacedGlyph, face_skew_deg: f32) -> Xform {
     let Some(st) = layout.styles.get(g.style as usize) else { return Xform([1.0, 0.0, 0.0, -1.0, g.x as f64, g.y as f64]) };
-    let hs = f64::from(effective_horizontal_scale(st));
+    let hs = f64::from(effective_horizontal_scale(st) * g.x_scale);
     let vs = if st.vertical_scale > 0.0 { st.vertical_scale } else { 1.0 } as f64;
     let skew_deg = if st.faux_italic { FAUX_ITALIC_DEG } else { 0.0 } + face_skew_deg;
     let skew = (skew_deg as f64).to_radians().tan() * vs;
@@ -795,7 +795,7 @@ fn glyph_center(layout: &TextLayout, g: &PlacedGlyph, font: &skrifa::FontRef, si
     if let Some(lc) = g.line_center {
         return f64::from(lc);
     }
-    let hs = layout.styles.get(g.style as usize).map_or(1.0, effective_horizontal_scale);
+    let hs = layout.styles.get(g.style as usize).map_or(1.0, effective_horizontal_scale) * g.x_scale;
     let advance = match g.orient {
         GlyphOrient::Horizontal => font.glyph_metrics(Size::new(size_px), LocationRef::new(coords)).advance_width(GlyphId::new(g.id)).unwrap_or(0.0),
         _ => 0.0,
@@ -806,12 +806,20 @@ fn glyph_center(layout: &TextLayout, g: &PlacedGlyph, font: &skrifa::FontRef, si
 /// The deformation of a type layer: the path it runs along, or its Warp Text settings (None
 /// when neither applies).
 pub fn layout_deform(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Option<Warp> {
-    Warp::on_path_for_layout(&layer.shape, layout).or_else(|| layout_warp(layout, layer.warp.as_ref()))
+    Warp::on_path_for_layout(&layer.shape, layout).or_else(|| layout_warp(layout, layer))
 }
 
-/// The warp to apply to `layout` (None when `warp` is absent, `warpNone` or flat).
-pub fn layout_warp(layout: &TextLayout, warp: Option<&photocraft_doc::text::TextWarp>) -> Option<Warp> {
-    Warp::new(warp?, layout.bounds()?)
+/// The Warp Text of `layer` to apply to its `layout` (None when it has none, `warpNone` or a flat one).
+pub fn layout_warp(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Option<Warp> {
+    Warp::new(layer.warp.as_ref()?, warp_box(layout, layer)?)
+}
+
+/// The box Warp Text bends `layer` over (x0, y0, x1, y1), text space. For one horizontal line of point type it is
+/// the text box ([`TextLayout::type_box`]), as measured in the reference application (#32423); for any other text
+/// the laid-out lines.
+pub fn warp_box(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Option<[f32; 4]> {
+    let point = matches!(layer.shape, photocraft_doc::text::TextShape::Point);
+    point.then(|| layout.type_box()).flatten().or_else(|| layout.bounds())
 }
 
 /// Colour components in `format`'s model (without alpha).

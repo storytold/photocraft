@@ -318,8 +318,8 @@ pub fn magic_wand(px: &[[f32; 4]], area: Rect, seed: (i32, i32), tolerance: f32,
 /// 249 and 123 gives 110; a straight fade to zero at 216 levels gives all three.
 const FRINGE_LEVELS: f32 = 216.0;
 
-/// Coverage (0–255) of an anti-aliased fringe pixel: a neighbour of the region whose most
-/// different colour channel is `over` levels past the tolerance, and `alpha` (0–255) the lower
+/// Coverage (0–255) of an anti-aliased fringe pixel: a neighbour of the region whose colour
+/// distance is `over` levels past the tolerance, and `alpha` (0–255) the lower
 /// of its and the clicked pixel's opacity. Photoshop keeps the region itself fully selected and
 /// softens only the pixels just outside it, fading with the distance past the tolerance; a
 /// neighbour without colour (transparent, next to a shape on its own layer) gets none.
@@ -607,6 +607,9 @@ pub enum ColorDistance {
     /// halved pair within `⌊T / 2⌋` (#17739). Only opaque colours were measured, so a partly
     /// transparent seed or pixel uses [`Self::LargestChannel`].
     HalvedPairs,
+    /// [`Self::HalvedPairs`] for partly transparent colours too, as measured for the Magic Wand
+    /// (#33313). A fully transparent seed or pixel uses [`Self::LargestChannel`].
+    HalvedPairsVisible,
 }
 
 impl ColorDistance {
@@ -617,15 +620,17 @@ impl ColorDistance {
     fn rgb_levels(self, p: [i32; 4], seed: [i32; 4]) -> i32 {
         let d = [0, 1, 2].map(|c| p[c].saturating_sub(seed[c]));
         let largest = d.iter().fold(0, |m, v| m.max(v.saturating_abs()));
+        let opaque = p[3] == 255 && seed[3] == 255;
+        let visible = p[3] > 0 && seed[3] > 0;
         match self {
-            Self::Spread if p[3] == 255 && seed[3] == 255 => d.iter().fold(0, |m, v| m.max(*v)).saturating_sub(d.iter().fold(0, |m, v| m.min(*v))),
-            Self::HalvedPairs if p[3] == 255 && seed[3] == 255 => {
+            Self::Spread if opaque => d.iter().fold(0, |m, v| m.max(*v)).saturating_sub(d.iter().fold(0, |m, v| m.min(*v))),
+            Self::HalvedPairs | Self::HalvedPairsVisible if opaque || (self == Self::HalvedPairsVisible && visible) => {
                 // Halves round towards minus infinity, as in the reference.
                 let half = |c: [i32; 4], i: usize, j: usize| c[i].saturating_sub(c[j]).div_euclid(2);
                 let pairs = [(0, 1), (1, 2), (2, 0)].map(|(i, j)| (half(p, i, j) - half(seed, i, j)).abs());
                 largest.max(2 * pairs.into_iter().max().unwrap_or(0))
             }
-            Self::LargestChannel | Self::Spread | Self::HalvedPairs => largest,
+            Self::LargestChannel | Self::Spread | Self::HalvedPairs | Self::HalvedPairsVisible => largest,
         }
     }
 }
@@ -1021,7 +1026,7 @@ impl WandMatch<'_> {
 }
 
 /// [`wand_region`] over any [`WandPixels`] with the Tolerance bound chosen: RGBA with
-/// [`WandBound::AtMost`] is [`wand_region`] itself, unless opacity is ignored
+/// [`WandBound::AtMost`] and [`ColorDistance::LargestChannel`] is [`wand_region`] itself, unless opacity is ignored
 /// ([`WandMatch::any_opacity`]); [`WandBound::Below`] is how the Magic Wand
 /// measures a document's own colour channels (#11785). `None` when the seed is outside the area
 /// or the picture is not something the wand can compare.
@@ -1451,9 +1456,13 @@ pub fn quantize_lab8(lab: [f32; 3]) -> [f32; 3] {
 /// transparent. With `localized` (Localized Color
 /// Clusters: a radius in pixels and the sample positions) coverage also fades with the distance
 /// to the nearest sample, reaching 0 at the radius, so only nearby matching colours are selected.
+/// The fade is `(1 − (distance / radius)²)²`, flat near the click, and colours match a tenth further
+/// than without clusters: the reference application selects some colours near the click more with
+/// clusters on, which no fade alone gives (#26955, measured at Fuzziness 40 and Range 50 %).
 pub fn color_range_lab(lab: &[[f32; 4]], w: usize, range: &LabRange, fuzziness: f32, grid8: bool, localized: Option<(f32, &[(f32, f32)])>) -> Vec<f32> {
     let w = w.max(1);
     let localized = localized.filter(|(_, at)| !at.is_empty());
+    let fuzziness = if localized.is_some() { fuzziness * 1.1 } else { fuzziness };
     let mut out = vec![0.0f32; lab.len()];
     par_rows(&mut out, w, 1, |y, row| {
         for (x, m) in row.iter_mut().enumerate() {
@@ -1466,9 +1475,8 @@ pub fn color_range_lab(lab: &[[f32; 4]], w: usize, range: &LabRange, fuzziness: 
                 && k > 0.0
             {
                 let (px, py) = (x as f32, y as f32);
-                let near =
-                    at.iter().map(|&(sx, sy)| (1.0 - ((px - sx).powi(2) + (py - sy).powi(2)).sqrt() / radius.max(1.0)).clamp(0.0, 1.0)).fold(0.0f32, f32::max);
-                k *= near;
+                let near = at.iter().map(|&(sx, sy)| (px - sx).powi(2) + (py - sy).powi(2)).fold(f32::INFINITY, f32::min);
+                k *= (1.0 - near / radius.max(1.0).powi(2)).max(0.0).powi(2);
             }
             *m = k;
         }
@@ -1587,6 +1595,8 @@ pub fn tone_range(px: &[[f32; 4]], lo: f32, hi: f32, fuzziness: f32) -> Vec<f32>
 }
 
 #[cfg(test)]
+mod color_range_localized_falloff_tests;
+#[cfg(test)]
 mod color_range_tonal_falloff_tests;
 mod distance;
 #[cfg(test)]
@@ -1638,7 +1648,8 @@ pub fn contract(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
 /// centre) from the nearest pixel on the other side of the edge is selected `1 − (D − 1) / r`: fully
 /// at the edge, fading to nothing `r` pixels out on either side. Around a single rectangle, whole
 /// widths up to 20 px fall by a whole number of levels per pixel instead, and odd ones have a single
-/// full pixel, the first one inside the edge, in a band `2r + 1` wide (#26935).
+/// full pixel, the first one inside the edge, in a band `2r + 1` wide (#26935). For these rectangles
+/// the outer corners follow the sum of the horizontal and vertical distances to the selection (#26936).
 /// Invalid dimensions or nonfinite/negative radii return an empty buffer.
 pub fn border(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     morphology::modify(m, w, h, r, morphology::Kind::Border)
@@ -1656,8 +1667,8 @@ pub fn contract_octagon(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     morphology::contract_octagon(m, w, h, (r as usize).min(w + h))
 }
 
-/// Smooth: removes specks and rounds corners (box average of radius `round(r)`, edges
-/// replicated, then re-thresholded). Parallel and independent of the radius (#211).
+/// Smooth: removes specks and rounds corners (the median of the box of radius `round(r)`, edges
+/// replicated); soft edges stay soft. Parallel, and the cost hardly depends on the radius (#211).
 pub fn smooth(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     crate::selection_blur::smooth(m, w, h, r)
 }
@@ -1792,6 +1803,8 @@ pub struct ColorMatcher {
     has_transparent: bool,
     tree: ColorBvh,
     tol: f32,
+    /// Whether an opaque and a fully transparent pixel never match, whatever the tolerance.
+    apart: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1862,12 +1875,17 @@ impl ColorBvh {
         index
     }
 
-    fn matches_node(&self, index: usize, q: &[f32; 4], tol: f32) -> bool {
+    /// Points with an alpha of `skip`, 0 or 1, don't count.
+    fn matches_node(&self, index: usize, q: &[f32; 4], tol: f32, skip: Option<f32>) -> bool {
         match self.nodes.get(index) {
             Some(ColorNode::Leaf { start, end }) => {
-                self.points.get(*start..*end).is_some_and(|pts| pts.iter().any(|p| (0..4).all(|c| (q[c] - p[c]).abs() <= tol + 1e-6)))
+                let near = |p: &[f32; 4]| (0..4).all(|c| (q[c] - p[c]).abs() <= tol + 1e-6) && skip != Some(p[3].clamp(0.0, 1.0));
+                self.points.get(*start..*end).is_some_and(|pts| pts.iter().any(near))
             }
             Some(ColorNode::Branch { min, max, left, right }) => {
+                if skip.is_some_and(|alpha| min[3].clamp(0.0, 1.0) == alpha && max[3].clamp(0.0, 1.0) == alpha) {
+                    return false;
+                }
                 for c in 0..4 {
                     let d = if q[c] < min[c] {
                         min[c] - q[c]
@@ -1880,14 +1898,14 @@ impl ColorBvh {
                         return false;
                     }
                 }
-                self.matches_node(*left, q, tol) || self.matches_node(*right, q, tol)
+                self.matches_node(*left, q, tol, skip) || self.matches_node(*right, q, tol, skip)
             }
             None => false,
         }
     }
 
-    fn matches(&self, q: &[f32; 4], tol: f32) -> bool {
-        self.nodes.len().checked_sub(1).is_some_and(|root| self.matches_node(root, q, tol))
+    fn matches(&self, q: &[f32; 4], tol: f32, skip: Option<f32>) -> bool {
+        self.nodes.len().checked_sub(1).is_some_and(|root| self.matches_node(root, q, tol, skip))
     }
 }
 
@@ -1940,7 +1958,13 @@ impl ColorMatcher {
         // The tree keeps this list; give back the slack its doubling left.
         opaque_or_semi.shrink_to_fit();
 
-        Ok(Self { has_transparent, tree: ColorBvh::build(opaque_or_semi)?, tol: tol.max(0.0) })
+        Ok(Self { has_transparent, tree: ColorBvh::build(opaque_or_semi)?, tol: tol.max(0.0), apart: false })
+    }
+
+    /// The matcher for Grow: an opaque and a fully transparent pixel never match, whatever the tolerance (#31855).
+    pub fn apart_from_transparent(mut self) -> Self {
+        self.apart = true;
+        self
     }
 
     /// Returns `true` if no colors (including transparent pixels) were provided.
@@ -1955,9 +1979,17 @@ impl ColorMatcher {
         if q[3] == 0.0 && self.has_transparent {
             return true;
         }
-        self.tree.matches(&q, self.tol)
+        let skip = match q[3].clamp(0.0, 1.0) {
+            0.0 if self.apart => Some(1.0),
+            1.0 if self.apart => Some(0.0),
+            _ => None,
+        };
+        self.tree.matches(&q, self.tol, skip)
     }
 }
+
+#[cfg(test)]
+mod border_outer_corner_tests;
 
 #[cfg(test)]
 mod border_width_falloff_tests;

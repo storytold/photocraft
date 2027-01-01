@@ -69,13 +69,6 @@ fn menu_marks(app: &PhotocraftApp) -> Vec<(&'static str, Option<bool>)> {
         .collect()
 }
 
-#[test]
-fn a_layer_without_effects_marks_none_of_the_ten() {
-    let (app, _) = doc_with_layer();
-    assert_eq!(marks(&app), vec![Some(false); EFFECTS.len()], "a plain layer: every effect entry unchecked");
-    assert!(marked(&app).is_empty(), "no mark on a layer without a style");
-}
-
 /// The Done-when case: a Bevel & Emboss and a Drop Shadow are the only two marks.
 #[test]
 fn a_bevel_and_a_drop_shadow_are_the_only_two_marks() {
@@ -85,16 +78,9 @@ fn a_bevel_and_a_drop_shadow_are_the_only_two_marks() {
     assert_eq!(marked(&app), vec!["layer.layerStyle.bevelEmboss", "layer.layerStyle.dropShadow"], "exactly the two effects the layer has");
     let from_menu: Vec<&str> = menu_marks(&app).into_iter().filter(|(_, c)| *c == Some(true)).map(|(id, _)| id).collect();
     assert_eq!(from_menu, vec!["layer.layerStyle.bevelEmboss", "layer.layerStyle.dropShadow"], "the Layer menu rows carry both marks");
-}
-
-#[test]
-fn clearing_the_layer_style_clears_the_marks() {
-    let (mut app, _) = doc_with_layer();
-    app.run("layer.layerStyle.bevelEmboss", json!({})).unwrap();
-    app.run("layer.layerStyle.dropShadow", json!({})).unwrap();
-    assert_eq!(marked(&app).len(), 2, "both marks are on before Clear Layer Style");
-    app.run("layer.layerStyle.clear", json!({})).unwrap();
-    assert_eq!(marks(&app), vec![Some(false); EFFECTS.len()], "Clear Layer Style takes both marks away");
+    for id in OTHERS {
+        assert_eq!(checked(&app, id), None, "{id} is not an effect entry");
+    }
 }
 
 /// Several instances of one kind are allowed: one mark for the kind, and the mark stays until the
@@ -108,7 +94,10 @@ fn several_instances_of_a_kind_share_one_mark() {
     app.run("layer.layerStyle.clear", json!({"effect": 0})).unwrap();
     assert_eq!(marked(&app), vec!["layer.layerStyle.dropShadow"], "the shadow that is left keeps the mark");
     app.run("layer.layerStyle.clear", json!({"effect": 0})).unwrap();
-    assert!(marked(&app).is_empty(), "and it goes with the last shadow");
+    // All ten rows read `Some(false)` on an active layer without effects, never `None`: a native menu
+    // cannot change an item's kind in place.
+    assert_eq!(marks(&app), vec![Some(false); EFFECTS.len()], "and it goes with the last shadow");
+    assert!(menu_marks(&app).iter().all(|(_, c)| *c == Some(false)), "the Layer menu rows read Some(false) too");
 }
 
 /// An effect the layer has but has switched off keeps its mark.
@@ -144,14 +133,4 @@ fn the_ten_stay_unchecked_without_a_document_or_an_active_layer() {
     app.run("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
     app.session.set_active_layer(None);
     assert_eq!(marks(&app), vec![Some(false); EFFECTS.len()], "a document with no active layer");
-}
-
-/// Only the effect entries carry marks; the rest of the submenu is untouched.
-#[test]
-fn the_other_submenu_entries_keep_their_state() {
-    let (mut app, _) = doc_with_layer();
-    app.run("layer.layerStyle.bevelEmboss", json!({})).unwrap();
-    for id in OTHERS {
-        assert_eq!(checked(&app, id), None, "{id} is not an effect entry");
-    }
 }

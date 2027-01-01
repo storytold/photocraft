@@ -30,8 +30,13 @@ use paint::PaintMode;
 pub(crate) mod fill;
 mod navigate;
 mod paint;
+mod popup_focus;
+pub(crate) use popup_focus::editor_asked as popup_focus_editor_asked;
+pub(crate) use popup_focus::hand_back as hand_back_popup_focus;
 pub(crate) mod selection;
 mod tool_preset_picker;
+#[cfg(test)]
+pub(crate) use tool_preset_picker::forget_resized as forget_tool_preset_picker_resized;
 pub(crate) use tool_preset_picker::raw_keys as tool_preset_picker_keys;
 
 /// The right-click menu of the tool icon.
@@ -130,7 +135,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ending = ending(app, tool);
     // The bar's right end stays for every tool. It reads only copies of the app's state: the body holds the app.
     let searching = app.ui.palette.open;
-    let workspaces = crate::workspace_ui::switcher_entries(&app.workspaces.set);
+    let workspaces = crate::workspace_ui::switcher_entries(&app.workspaces);
     let mut ends = Vec::new();
     let grip = grip_enabled(app);
     // The grip at the bar's left end, before Home: a drag on it floats the bar, moves a floating bar, and docks it in
@@ -216,6 +221,7 @@ fn right_end(ui: &mut egui::Ui, searching: bool, switchable: bool, workspaces: &
     // One button with its arrow: a press on either opens the menu.
     let tip = tl!("Choose a Workspace");
     let switcher = IconButton::new(IconId::new("app_window")).label(tip.to_owned()).tooltip(tip).popup(PopupKind::Menu).popup_mark(PopupMark::Menu).show(ui);
+    popup_focus::Opener::Workspace.note(&switcher.response);
     if let Some(pick) = Menu::new(tip.to_owned()).opened_by(&switcher.response, Trigger::Press).align(Align::End).pick(ui, workspaces).picked {
         send(RightEnd::Workspace(pick));
     }
@@ -286,6 +292,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, hint: Option<&'static str>) 
         return;
     }
     if crate::distort_ui::options_bar(app, ui) {
+        return;
+    }
+    if crate::canvas::compare_split::options_bar(app, ui) {
         return;
     }
     // While Fill is open the bar is the Eyedropper's (`canvas_input::shown_tool`); the selected tool stays.
@@ -486,6 +495,7 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
             .enabled(!props.greyed && !props.repositioning)
             .preset_picker(props.picker.open())
             .show(ui);
+        popup_focus::Opener::Tool.note(&tool.response);
         if props.repositioning {
             return;
         }
