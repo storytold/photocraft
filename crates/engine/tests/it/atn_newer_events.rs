@@ -339,6 +339,11 @@ fn target_events_keep_unknown_targets_and_refuse_native_options() {
     }
 }
 
+/// The scan after a run that used its selection: only the selection is gone.
+fn deselected(source: &photocraft_doc::Document) -> Arc<photocraft_doc::Document> {
+    Arc::new(photocraft_doc::Document { selection: None, ..source.clone() })
+}
+
 fn scan_fixture() -> Session {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 480, "height": 340, "background": "#fafafa"})).unwrap();
@@ -362,7 +367,7 @@ fn assert_cropped_scan(s: &Session) {
 }
 
 #[test]
-fn crop_parent_creates_the_selected_photo_without_changing_the_scan() {
+fn crop_parent_creates_the_selected_photo_and_only_deselects_the_scan() {
     for explicit in [false, true] {
         let mut s = scan_fixture();
         let source = s.active().unwrap().doc.clone();
@@ -371,8 +376,8 @@ fn crop_parent_creates_the_selected_photo_without_changing_the_scan() {
         assert!(s.is_enabled("file.automate.cropAndStraightenPhotos"));
         play(&mut s);
         assert_cropped_scan(&s);
-        assert_eq!(s.documents()[0].doc, source);
-        assert_eq!(s.documents()[0].history.past_len(), history);
+        assert_eq!(s.documents()[0].doc, deselected(&source));
+        assert_eq!(s.documents()[0].history.past_len(), history + 1);
     }
 }
 
@@ -457,7 +462,7 @@ fn crop_parent_runs_once_and_the_kept_helper_stops_the_duplicate_crop_tail() {
     assert_eq!(report["failed"]["step"], 1);
     assert_eq!(report["failed"]["id"], "actions.photoshopStep");
     assert_cropped_scan(&s);
-    assert_eq!(s.documents()[0].doc, source);
+    assert_eq!(s.documents()[0].doc, deselected(&source));
 }
 
 /// Two sparse marks leave a transparent gap where the converted board's background is observable.
@@ -855,9 +860,10 @@ fn video_and_isolate_events_use_current_document_state() {
         play(&mut s);
         let st = s.active().unwrap();
         let video = st.doc.layer(st.active_layer.unwrap()).unwrap().video.as_ref().unwrap();
-        assert_eq!(video.frames.len(), 1);
+        assert_eq!(video.frames.len(), 5 * 30);
+        assert_eq!(video.frames.len(), st.doc.timeline.as_ref().unwrap().duration);
         assert_eq!(video.fps, 30.0);
-        assert!(video.frames[0].content_bounds().is_empty());
+        assert!(video.frames.iter().all(|frame| frame.content_bounds().is_empty()));
         assert!(s.undo());
         assert_eq!(s.active().unwrap().doc, before);
 
@@ -882,23 +888,22 @@ fn active_text(s: &Session) -> &photocraft_doc::TextLayer {
 }
 
 #[test]
-fn type_default_events_save_then_restore_changed_styles() {
+fn type_default_events_save_then_load_named_styles() {
     for explicit in [false, true] {
         let mut s = Session::new();
         s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
         s.execute("type.create", json!({"text": "Hi", "size": 14})).unwrap();
-        assert!(s.type_defaults.is_none());
+        s.execute("type.characterStyle.new", json!({"name": "Big", "attrs": {"size": 28}, "fromSelection": false, "apply": false})).unwrap();
+        let styled = s.active().unwrap().doc.clone();
         load_targeted(&mut s, "textSaveDefaultTypeStyles", "type.saveDefaultTypeStyles", explicit);
         play(&mut s);
-        assert_eq!(s.type_defaults.as_ref().unwrap().0.size_pt, 14.0);
-        s.execute("type.setStyle", json!({"size": 28})).unwrap();
-        assert_eq!(active_text(&s).char_runs()[0].style.size_pt, 28.0);
-        let before = s.active().unwrap().doc.clone();
+        assert_eq!(s.active().unwrap().doc, styled);
+        s.execute("type.characterStyle.delete", json!({"id": styled.text_styles.character[0].id})).unwrap();
+        assert!(s.active().unwrap().doc.text_styles.character.is_empty());
         load_targeted(&mut s, "textLoadDefaultTypeStyles", "type.loadDefaultTypeStyles", explicit);
         play(&mut s);
-        assert_eq!(active_text(&s).char_runs()[0].style.size_pt, 14.0);
-        assert!(s.undo());
-        assert_eq!(s.active().unwrap().doc, before);
+        assert_eq!(s.active().unwrap().doc.text_styles.character, styled.text_styles.character);
+        assert_eq!(active_text(&s).char_runs()[0].style.size_pt, 14.0, "the text keeps its size");
     }
 }
 

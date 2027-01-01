@@ -9,7 +9,6 @@ use craft::ui::canvas::PixelRect as RasterRect;
 use photocraft_algo::camera_raw::DevelopInputs;
 use photocraft_algo::histogram::RgbHistogram;
 
-use super::open::raw_stage;
 use super::proxy::{ProxyBase, ProxyJob};
 use super::*;
 
@@ -25,7 +24,7 @@ fn base(retoned: Arc<Mutex<Option<proxy::Retoned>>>) -> ProxyBase {
     ProxyBase {
         proxy: Arc::new(proxy),
         selection: None,
-        raw_curve: Some(Arc::new(vec![[0.01, 0.01], [0.05, 0.12], [0.3, 0.6], [1.0, 1.0]])),
+        raw_curve: Some(Arc::new(photocraft_io::raw::RawStage { curve: vec![[0.01, 0.01], [0.05, 0.12], [0.3, 0.6], [1.0, 1.0]], white_balance: None })),
         float: false,
         size: (w, h),
         full_w: w,
@@ -33,6 +32,7 @@ fn base(retoned: Arc<Mutex<Option<proxy::Retoned>>>) -> ProxyBase {
         source_key: crate::camera_raw_gpu::source_key(),
         inputs: DevelopInputs::default(),
         retoned,
+        toned: Arc::default(),
     }
 }
 
@@ -42,12 +42,15 @@ fn settings(f: impl FnOnce(&mut CameraRaw)) -> CameraRaw {
     s
 }
 
-/// The develop as every job made it before the re-tone was kept: a fresh copy of the proxy re-toned, then the rest.
+/// The develop as every job made it before the re-tone was kept: a fresh copy of the proxy re-toned, Exposure included
+/// as Open applies it before the curve, then the rest.
 fn reference(base: &ProxyBase, p: &CameraRaw) -> Vec<[f32; 4]> {
     let (w, h) = base.size;
     let mut px = base.proxy.to_vec();
-    photocraft_io::raw::retone(&mut px, w, h, base.raw_curve.as_ref().unwrap(), raw_stage(p));
+    let tone = photocraft_io::raw::Tone { shadows: p.shadows, highlights: p.highlights, clarity: p.clarity, texture: p.texture, dehaze: p.dehaze };
+    photocraft_io::raw::retone_with_gains(&mut px, w, h, &base.raw_curve.as_ref().unwrap().curve, [p.exposure.exp2(); 3], tone);
     let mut rest = p.clone();
+    rest.exposure = 0.0;
     (rest.shadows, rest.highlights, rest.clarity, rest.texture, rest.dehaze) = (0.0, 0.0, 0.0, 0.0, 0.0);
     photocraft_algo::camera_raw::develop(&mut px, w, h, &rest, &base.inputs, false);
     px
@@ -59,20 +62,83 @@ fn reference(base: &ProxyBase, p: &CameraRaw) -> Vec<[f32; 4]> {
 fn the_retoned_proxy_is_kept_while_the_raw_stage_stays() {
     let kept = Arc::new(Mutex::new(None));
     let base = base(kept.clone());
-    let lifted = |exposure: f32| settings(|s| (s.shadows, s.exposure) = (60.0, exposure));
-    let (first, key) = base.retoned(raw_stage(&lifted(0.2)));
-    let (again, same_key) = base.retoned(raw_stage(&lifted(0.7)));
-    assert!(Arc::ptr_eq(&first, &again) && key == same_key, "another exposure keeps the re-tone and its upload");
-    let (other, other_key) = base.retoned(raw_stage(&settings(|s| s.shadows = 20.0)));
+    let lifted = |contrast: f32| settings(|s| (s.shadows, s.exposure, s.contrast) = (60.0, 0.2, contrast));
+    let (first, key) = base.retoned(&lifted(10.0));
+    let (again, same_key) = base.retoned(&lifted(30.0));
+    assert!(Arc::ptr_eq(&first, &again) && key == same_key, "another contrast keeps the re-tone and its upload");
+    let (other, other_key) = base.retoned(&settings(|s| (s.shadows, s.exposure) = (60.0, 0.5)));
     assert!(!Arc::ptr_eq(&first, &other) && other_key != key, "a raw-stage change re-tones again");
-    let (neutral, neutral_key) = base.retoned(raw_stage(&settings(|s| s.exposure = 0.5)));
+    let (neutral, neutral_key) = base.retoned(&settings(|s| s.contrast = 50.0));
     assert!(Arc::ptr_eq(&neutral, &base.proxy) && neutral_key == base.source_key, "neutral raw-stage sliders use the proxy itself");
-    for p in [lifted(0.2), lifted(0.7), settings(|s| (s.highlights, s.saturation) = (-40.0, 25.0))] {
+    for p in [lifted(10.0), lifted(30.0), settings(|s| s.exposure = -1.5), settings(|s| (s.highlights, s.saturation) = (-40.0, 25.0))] {
         let frame = ProxyJob { base: base.clone(), params: p.clone() }.run();
         let expected = reference(&base, &p);
         assert_eq!(frame.px, expected, "the kept re-tone develops the same pixels");
         assert_eq!(RgbHistogram::from_rgba(&frame.px).channels, RgbHistogram::from_rgba(&expected).channels);
     }
+}
+
+/// The CPU develop keeps its picture before the colour stages: with every stage on, a later stage's change reuses it, and
+/// a change of any setting before them or of the source pixels does not. The pixels are always those of one whole develop.
+#[test]
+fn the_toned_proxy_is_kept_while_the_light_and_tone_settings_stay() {
+    let full = settings(|s| {
+        (s.temperature, s.tint, s.exposure, s.shadow_tint, s.dehaze) = (15.0, -10.0, 0.6, 20.0, 25.0);
+        (s.calibration_hue[0], s.calibration_sat[1]) = (20.0, 30.0);
+        (s.highlights, s.shadows, s.contrast, s.whites, s.blacks) = (-40.0, 50.0, 25.0, 40.0, -20.0);
+        (s.texture, s.clarity, s.vibrance, s.saturation) = (30.0, 40.0, 20.0, 30.0);
+        (s.curve_lights, s.hsl_hue[1], s.grade_shadows.sat) = (20.0, 20.0, 15.0);
+        (s.sharpen_amount, s.noise_luminance, s.noise_color) = (60.0, 30.0, 30.0);
+        (s.vignette_amount, s.grain_amount) = (-30.0, 25.0);
+    });
+    let change = |f: fn(&mut CameraRaw)| {
+        let mut s = full.clone();
+        f(&mut s);
+        s
+    };
+    let later = [change(|s| s.saturation = -20.0), change(|s| s.sharpen_amount = 10.0), change(|s| s.grain_amount = 0.0)];
+    let earlier = [
+        change(|s| s.temperature = 0.0),
+        change(|s| s.tint = 0.0),
+        change(|s| s.exposure = 0.0),
+        change(|s| s.shadow_tint = 0.0),
+        change(|s| s.calibration_hue[0] = 0.0),
+        change(|s| s.calibration_sat[1] = 0.0),
+        change(|s| s.dehaze = 0.0),
+        change(|s| s.highlights = 0.0),
+        change(|s| s.shadows = 0.0),
+        change(|s| s.contrast = 0.0),
+        change(|s| s.whites = 0.0),
+        change(|s| s.blacks = 0.0),
+        change(|s| s.texture = 0.0),
+        change(|s| s.clarity = 0.0),
+    ];
+    let mut base = base(Arc::default());
+    base.raw_curve = None;
+    let run = |base: &ProxyBase, p: &CameraRaw| {
+        let (w, h) = base.size;
+        let mut expected = base.proxy.to_vec();
+        photocraft_algo::camera_raw::develop(&mut expected, w, h, p, &base.inputs, base.float);
+        assert_eq!(ProxyJob { base: base.clone(), params: p.clone() }.run().px, expected, "one whole develop's pixels: {p:?}");
+        base.toned.lock().unwrap().as_ref().unwrap().picture()
+    };
+    base.float = true;
+    run(&base, &full);
+    base.float = false;
+    let kept = run(&base, &full);
+    for p in &later {
+        assert!(Arc::ptr_eq(&kept, &run(&base, p)), "a later stage's change keeps the picture");
+    }
+    let mut last = kept;
+    for p in earlier.iter().chain([&full]) {
+        let now = run(&base, p);
+        assert!(!Arc::ptr_eq(&last, &now), "an earlier stage's change makes a new one: {p:?}");
+        last = now;
+    }
+    let kept = last;
+    base.proxy = Arc::new(base.proxy.iter().map(|q| [q[1], q[2], q[0], q[3]]).collect());
+    base.source_key = crate::camera_raw_gpu::source_key();
+    assert!(!Arc::ptr_eq(&kept, &run(&base, &full)), "other source pixels make a new one");
 }
 
 /// The scope's counts are not made for a frame no scope asked for; once the workspace asks, the next develop counts
@@ -87,7 +153,7 @@ fn scope_counts_are_made_only_when_a_scope_asks() {
     let st = app.session.active().unwrap();
     let layer = st.active_layer.unwrap();
     let surface = st.doc.layer(layer).unwrap().surface().unwrap().clone();
-    super::convert::open_pixels(&mut app, &ctx, layer, surface, CameraRaw::default(), super::open::Coverage::None, Target::NewFilter).unwrap();
+    super::convert::open_pixels(&mut app, &ctx, layer, surface, CameraRaw::default(), super::open::Coverage::None, Target::NewFilter(json!("pixels"))).unwrap();
     let source = app.raw.as_ref().unwrap().source.clone();
     let visible = RasterRect::new(0, 0, 64, 48);
     let warm = settings(|s| s.exposure = 0.5);

@@ -35,9 +35,18 @@ pub const BRUSH_IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "ps
 /// group (as File › Open does), an image file becomes a new brush preset with that image as its tip.
 pub fn import_brushes(app: &mut PhotocraftApp) -> Result<Value, String> {
     let exts: Vec<&str> = std::iter::once("abr").chain(BRUSH_IMAGE_EXTS.iter().copied()).collect();
-    app.pick_file_bytes_filtered(&exts, |app, name, bytes| match open(app, &name, &bytes) {
-        Some(r) => r.map(|()| Value::Null),
-        None => import_brush_image(app, &name, &bytes),
+    app.pick_file_filtered_with_path(&exts, |app, file| match file {
+        crate::file_dialog::PickedFile::Path(path) if ext(&path) == "abr" => {
+            open_path(app, &path).ok_or_else(|| tl!("Choose a brush file (.abr).").to_string())??;
+            Ok(Value::Null)
+        }
+        file => {
+            let (name, bytes) = file.read()?;
+            match open(app, &name, &bytes) {
+                Some(r) => r.map(|()| Value::Null),
+                None => import_brush_image(app, &name, &bytes),
+            }
+        }
     })
 }
 
@@ -74,6 +83,57 @@ pub(crate) fn import_gradients_dialog(app: &mut PhotocraftApp) {
     }
 }
 
+/// Properties panel menu › Save Levels Preset… (#25709): asks where to write, gets the file's bytes from
+/// `levels.presets.save` for the Levels layer `layer` and lays them at the chosen path through the app's writer.
+/// The answer is settled in the document the menu was opened in, whichever is active by then.
+pub(crate) fn save_levels_preset(app: &mut PhotocraftApp, layer: photocraft_doc::LayerId) -> Result<Value, String> {
+    let suggested = format!("Levels.{}", photocraft_engine::presets::levels::EXT);
+    let doc = app.active_doc_id()?;
+    app.pick_save(&suggested, move |app, path| {
+        let mut asked = json!({"layer": layer.0});
+        if let Some(name) = std::path::Path::new(&path).file_stem().map(|stem| stem.to_string_lossy().trim().to_string()).filter(|stem| !stem.is_empty()) {
+            asked["name"] = json!(name);
+        }
+        let saved = app.with_document(doc, |app| app.run(photocraft_engine::presets::levels::SAVE, asked))?;
+        let bytes = saved["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("the preset command returned no bytes")?;
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, &bytes)?;
+        app.ui.status_error = false;
+        let template = "Saved Levels preset {name} to {file}";
+        app.ui.status =
+            crate::i18n::fmt(tl!(template), &[("name", saved["name"].as_str().unwrap_or_default()), ("file", &crate::file_open::display_name(&path))]);
+        Ok(json!({"path": path, "name": saved["name"]}))
+    })
+}
+
+/// Properties panel menu › Load Levels Preset… (#25709): asks for a Levels preset file and runs
+/// `levels.presets.load` for the Levels layer `layer`, in the document the menu was opened in. A file the command
+/// refuses (damaged, another colour mode, larger than a preset can be) leaves the layer as it was; the refusal goes
+/// to the status bar as an error.
+pub(crate) fn load_levels_preset(app: &mut PhotocraftApp, layer: photocraft_doc::LayerId) -> Result<Value, String> {
+    use photocraft_engine::presets::levels::{EXT, LOAD, MAX_FILE_BYTES};
+    let doc = app.active_doc_id()?;
+    // The picker reads no more than a preset can hold: an oversized file is refused before it is read.
+    app.pick_file_bytes_limited(&[EXT], MAX_FILE_BYTES, move |app, picked| {
+        let (name, bytes) = picked?;
+        let mut asked = source(&name, &bytes);
+        asked["layer"] = json!(layer.0);
+        let loaded = app.with_document(doc, |app| {
+            let loaded = app.run(LOAD, asked)?;
+            app.live_adjust = None;
+            Ok(loaded)
+        })?;
+        app.ui.status_error = false;
+        // A preset without a name, loaded from bytes (the browser), has no file stem from the engine: use the picked
+        // file's, else the default name Save gives.
+        let stem = std::path::Path::new(&name).file_stem().map(|stem| stem.to_string_lossy().trim().to_string()).filter(|stem| !stem.is_empty());
+        let preset = loaded["name"].as_str().filter(|preset| !preset.is_empty()).map(str::to_owned).or(stem).unwrap_or_else(|| "Levels".to_owned());
+        let template = "Loaded Levels preset {name} from {file}";
+        app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &preset), ("file", &crate::file_open::display_name(&name))]);
+        Ok(loaded)
+    })
+}
+
 /// Command params for the file: a real path keeps the journal small; browser files arrive as bytes.
 fn source(name: &str, bytes: &[u8]) -> Value {
     #[cfg(not(target_arch = "wasm32"))]
@@ -95,6 +155,39 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
         "kys" | "psp" => return Some(crate::kys_import::open_bytes(app, name, bytes).map(|_| ())),
         _ => return None,
     };
+    let p = source(name, bytes);
+    Some(open_with_params(app, name, cmd, what, p))
+}
+
+/// Import a native `.abr` path from the picker or an open-file route.
+pub(crate) fn open_path(app: &mut PhotocraftApp, name: &str) -> Option<Result<(), String>> {
+    if ext(name) != "abr" {
+        return None;
+    }
+    Some(native_abr_params(name).and_then(|params| open_with_params(app, name, "brush.presets.importAbr", "brushes", params)))
+}
+
+/// Check the file before asking about an existing group.
+fn native_abr_params(name: &str) -> Result<Value, String> {
+    use photocraft_engine::cmd::preset_import_cmds::MAX_ABR_FILE_BYTES;
+
+    let path = std::path::Path::new(name);
+    let params = if path.is_absolute() {
+        // The engine reads absolute paths on the worker and applies the same limit.
+        photocraft_format::read::open_regular_file(path).and_then(|(_, len)| {
+            if len > MAX_ABR_FILE_BYTES {
+                return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, format!("file too large ({len} bytes, limit {MAX_ABR_FILE_BYTES} bytes)")));
+            }
+            Ok(json!({"path": name}))
+        })
+    } else {
+        // Keep the original byte snapshot for relative opens, including while Replace is pending.
+        photocraft_format::read::read_file_limited(path, MAX_ABR_FILE_BYTES).map(|bytes| source(name, &bytes))
+    };
+    params.map_err(|error| format!("{name}: {error}"))
+}
+
+fn open_with_params(app: &mut PhotocraftApp, name: &str, cmd: &'static str, what: &'static str, mut p: Value) -> Result<(), String> {
     // Trimmed like the engine trims `group`, so the clash check sees the name the import uses.
     let mut stem = std::path::Path::new(name)
         .file_stem()
@@ -108,21 +201,20 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
         stem.truncate(stem.floor_char_boundary(photocraft_io::abr_map::MAX_GROUP_NAME_BYTES));
         stem.truncate(stem.trim_end().len());
     }
-    let mut p = source(name, bytes);
     p["group"] = json!(stem);
     if what == "brushes" {
         p["select"] = json!(true);
     }
     // A group of the same name with the user's presets: ask before importing (#10640).
     if matches!(what, "brushes" | "gradients") {
-        let held = crate::preset_group_prompt::Held { cmd, what, stem, params: p };
-        return Some(match crate::preset_group_prompt::intercept(app, held) {
+        let held = crate::preset_group_prompt::Held { cmd, what, stem, params: p, dropped: crate::file_open::in_preset_drop() };
+        return match crate::preset_group_prompt::intercept(app, held) {
             Ok(Some(held)) => run_import(app, held.cmd, held.what, &held.stem, held.params),
             Ok(None) => Ok(()),
             Err(e) => Err(e),
-        });
+        };
     }
-    Some(run_import(app, cmd, what, &stem, p))
+    run_import(app, cmd, what, &stem, p)
 }
 
 /// Run the import command for a preset file and report it in the status bar.
@@ -133,6 +225,13 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
             app.ui.status_error = false;
             let template = "Importing {what} from {file}…";
             app.ui.status = crate::i18n::fmt(tl!(template), &[("what", tl!(what)), ("file", stem)]);
+            // A dropped file's brushes are reported without showing the panel when the job ends.
+            if what == "brushes"
+                && crate::file_open::in_preset_drop()
+                && let Some(job) = crate::jobs_ui::pending_job(&r)
+            {
+                app.jobs.dropped_brush_imports.push(job);
+            }
             return;
         }
         let n = r.get("count").and_then(Value::as_u64).unwrap_or(0);
@@ -154,7 +253,9 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
             app.ui.status = imported.clone();
             crate::notices::io_warnings(app, &imported, &warnings);
             // Show them: Brush Settings › Brushes tab.
-            let _ = show_panel(app, "brushes", Some(true));
+            if !crate::file_open::in_preset_drop() {
+                let _ = show_panel(app, "brushes", Some(true));
+            }
         } else {
             app.ui.status = match warnings.first() {
                 Some(warning) => {
@@ -164,7 +265,7 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
                 None => imported,
             };
         }
-        if what == "styles" {
+        if what == "styles" && !crate::file_open::in_preset_drop() {
             let _ = show_panel(app, "styles", Some(true));
         }
     })
@@ -253,6 +354,120 @@ mod tests {
         press(&mut app, "Replace");
         assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit 2")), (2, 2));
         assert_eq!(size(&app), Some(9.0), "the file's own brush replaced the edited one");
+        assert!(prompt(&app).is_none());
+    }
+
+    /// #30935: opening or dropping a styles file a second time adds the group "d 2" and leaves the
+    /// first "d" as it is, without asking.
+    #[test]
+    fn opening_a_styles_file_again_adds_a_numbered_group() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let data = app.run("style.presets.exportAsl", json!({"group": "Text Effects"})).unwrap()["data"].as_str().unwrap().to_string();
+        let asl = photocraft_engine::paint::tile::b64_decode(&data).unwrap();
+        let styles = |app: &PhotocraftApp, g: &str| app.session.presets().styles.iter().find(|x| x.name == g).map(|x| x.items.len());
+        open(&mut app, "d.asl", &asl).unwrap().unwrap();
+        let first = styles(&app, "d").unwrap();
+        assert!(first > 0 && styles(&app, "d 2").is_none());
+        open(&mut app, "d.asl", &asl).unwrap().unwrap();
+        assert!(app.ui.status.ends_with("from d into “d 2”"), "{}", app.ui.status);
+        assert_eq!((styles(&app, "d"), styles(&app, "d 2")), (Some(first), Some(first)));
+        assert!(!app.ui.status_error);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn import_brushes_imports_a_small_native_abr_through_its_selected_path() {
+        use craft::host::{PickKind, Picked, ScriptedFiles};
+        use craft_psd::abr::{AbrSample, LegacyBrush, LegacyTip, write_v12};
+
+        let dir = tempfile::tempdir().unwrap();
+        let small = dir.path().join("Small.abr");
+        let brush = LegacyBrush {
+            name: "Tip".into(),
+            spacing: 25,
+            anti_alias: true,
+            tip: LegacyTip::Sampled(AbrSample { id: String::new(), width: 2, height: 2, depth: 8, data: vec![0, 64, 128, 255] }),
+        };
+        std::fs::write(&small, write_v12(2, &[brush], true).unwrap()).unwrap();
+        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![small.clone()])]));
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files: Some(files.clone()), ..Default::default() });
+        import_brushes(&mut app).unwrap();
+        assert_eq!(files.requests().last().map(|request| request.kind), Some(PickKind::Open));
+        app.poll_file_dialog();
+        let preset = app.session.tools.presets.iter().find(|preset| preset.group == "Small" && preset.name == "Tip").expect("sampled ABR preset");
+        let tip = preset.brush.tip.bitmap().expect("imported sampled tip");
+        assert_eq!((tip.width, tip.height), (2, 2));
+        assert_eq!(tip.data.len(), 4);
+        assert!(tip.data.contains(&0) && tip.data.contains(&65535), "the imported samples reach the stored tip");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn missing_native_abr_reports_an_error_before_a_job_or_replace_prompt() {
+        use craft_psd::abr::{LegacyBrush, LegacyTip, write_v12};
+
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("Missing.abr");
+        let missing_with_clash = dir.path().join("Kit.abr");
+        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![missing_with_clash.clone()])]));
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files: Some(files), ..Default::default() });
+        let brush = LegacyBrush {
+            name: String::new(),
+            spacing: 25,
+            anti_alias: true,
+            tip: LegacyTip::Computed { diameter: 9, hardness: 100, angle: 0, roundness: 100 },
+        };
+        let bytes = write_v12(2, &[brush], true).unwrap();
+        open(&mut app, "Kit.abr", &bytes).unwrap().unwrap();
+        let kit_presets =
+            |app: &PhotocraftApp| app.session.tools.presets.iter().filter(|preset| !preset.builtin && preset.group == "Kit").cloned().collect::<Vec<_>>();
+        let original_kit = kit_presets(&app);
+        assert_eq!(original_kit.len(), 1);
+        app.background_jobs = true;
+
+        let error = app.open_path(&missing.to_string_lossy()).expect_err("File Open reports the missing file immediately");
+        assert!(error.starts_with(&format!("{}: ", missing.display())), "{error}");
+        assert!(app.session.active_job().is_none(), "File Open does not schedule an import");
+        assert!(prompt(&app).is_none());
+
+        import_brushes(&mut app).unwrap();
+        app.poll_file_dialog();
+        assert!(app.ui.status_error && app.ui.status.starts_with(&format!("{}: ", missing_with_clash.display())), "{}", app.ui.status);
+        assert!(prompt(&app).is_none(), "the missing source cannot ask to replace the existing group");
+        assert!(app.session.active_job().is_none(), "the picker does not schedule an import");
+        assert_eq!(kit_presets(&app), original_kit, "the selected failure does not change the existing brush group");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_abr_retains_relative_source_bytes_and_passes_absolute_paths() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let relative = std::path::Path::new(dir.path().file_name().unwrap()).join("Kit.abr");
+        let absolute = std::env::current_dir().unwrap().join(&relative);
+        let bytes = [0, 2, 0, 0];
+        std::fs::write(&relative, bytes).unwrap();
+
+        let params = native_abr_params(relative.to_str().unwrap()).unwrap();
+        assert_eq!(params, json!({"data": "AAIAAA=="}));
+        let params = native_abr_params(absolute.to_str().unwrap()).unwrap();
+        assert_eq!(params, json!({"path": absolute.to_str().unwrap()}));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn oversized_native_abr_is_rejected_before_an_import_job() {
+        use photocraft_engine::cmd::preset_import_cmds::MAX_ABR_FILE_BYTES;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Oversized.abr");
+        // Extending a new file leaves a hole, so the test only needs its reported length.
+        std::fs::File::create(&path).unwrap().set_len(MAX_ABR_FILE_BYTES + 1).unwrap();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = true;
+
+        let error = app.open_path(&path.to_string_lossy()).expect_err("File Open reports the size error immediately");
+        assert!(error.starts_with(&format!("{}: file too large", path.display())), "{error}");
+        assert!(app.session.active_job().is_none());
         assert!(prompt(&app).is_none());
     }
 

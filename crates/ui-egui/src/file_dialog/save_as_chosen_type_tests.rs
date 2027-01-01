@@ -39,6 +39,29 @@ fn layered_app(path: &str) -> (Box<PhotocraftApp>, Arc<ScriptedFiles>, WrittenFi
     (app, files, written)
 }
 
+/// A single-layer plain raster document with real `photocraft_io::export` wired.
+fn flat_app(path: &str) -> (Box<PhotocraftApp>, Arc<ScriptedFiles>, WrittenFiles) {
+    let files = Arc::new(ScriptedFiles::held());
+    let written: WrittenFiles = Default::default();
+    let w = written.clone();
+    let services = Services {
+        export: Some(Box::new(|doc, target, settings| {
+            let opts = settings.io_options();
+            photocraft_io::export(doc, target, &opts).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string())
+        })),
+        write: Some(Box::new(move |dest, bytes| {
+            w.borrow_mut().push((dest.to_string(), bytes.to_vec()));
+            Ok(())
+        })),
+        files: Some(files.clone()),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "plain.png"})).unwrap();
+    app.session.active_mut().unwrap().path = Some(path.into());
+    (app, files, written)
+}
+
 fn last_request(files: &ScriptedFiles) -> PickRequest {
     files.requests().pop().expect("a save dialog is open")
 }
@@ -197,11 +220,13 @@ fn filter_index(request: &PickRequest, ext: &str) -> usize {
 
 #[test]
 fn mismatched_selected_options_format_falls_back_to_destination_extension() {
-    for selected_ext in ["jpg", "tif", "dds", "tga"] {
-        let (mut app, files, written) = layered_app("/pics/one.psd");
+    for selected_ext in ["jpg", "tif", "dds", "tga", "pdf"] {
+        // `file.saveAs` omits flat types on layered documents (#26060); `file.save` on a flat-suffixed
+        // layered document still opens the dialog with `Listed::All` so those types can be chosen.
+        let (mut app, files, written) = layered_app("/pics/source.png");
         let ctx = app.ctx().clone();
 
-        menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+        menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
         let request = last_request(&files);
         let idx = filter_index(&request, selected_ext);
         files.answer(Picked::Saved { path: PathBuf::from("/pics/four.png"), file_type: Some(idx) }).unwrap();
@@ -256,14 +281,11 @@ fn recorded_save_as_step_preserves_chosen_format_on_replay() {
 
 #[test]
 fn lossy_copy_with_mismatched_filter_refuses_to_overwrite_layered_source() {
-    let (mut app, files, written) = layered_app("/pics/one.psd");
-    let ctx = app.ctx().clone();
-
-    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
-    let request = last_request(&files);
-    let png_idx = filter_index(&request, "png");
-    files.answer(Picked::Saved { path: PathBuf::from("/pics/one.psd"), file_type: Some(png_idx) }).unwrap();
-    app.poll_file_dialog();
+    // `file.saveAs` omits flat types on layered documents (#26060); exercise the same dialog-completion
+    // guard directly so a mismatched PNG override can never overwrite the layered source.
+    let (mut app, _files, written) = layered_app("/pics/one.psd");
+    let err = app.save_picked("/pics/one.psd".into(), Some("png"), crate::FormatChoices::default());
+    assert!(err.is_err(), "lossy PNG copy must be refused over layered source one.psd");
 
     assert!(written.borrow().is_empty(), "lossy PNG copy must not overwrite layered source one.psd");
     let st = app.session.active().unwrap();
@@ -435,7 +457,8 @@ fn lossy_png_save_cannot_clobber_layered_psd_stored_at_png_path() {
     let (mut app, files, written) = layered_app("/pics/four.png");
     let ctx = app.ctx().clone();
 
-    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    // `file.saveAs` omits flat types on layered documents (#26060); `file.save` opens `Listed::All`.
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
     let request = last_request(&files);
     let png_idx = filter_index(&request, "png");
     files.answer(Picked::Saved { path: PathBuf::from("/pics/four.png"), file_type: Some(png_idx) }).unwrap();
@@ -446,14 +469,11 @@ fn lossy_png_save_cannot_clobber_layered_psd_stored_at_png_path() {
 
 #[test]
 fn lossy_options_format_on_own_psd_path_refuses_instead_of_silently_overwriting_as_psd() {
-    let (mut app, files, written) = layered_app("/pics/one.psd");
-    let ctx = app.ctx().clone();
-
-    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
-    let request = last_request(&files);
-    let jpg_idx = filter_index(&request, "jpg");
-    files.answer(Picked::Saved { path: PathBuf::from("/pics/one.psd"), file_type: Some(jpg_idx) }).unwrap();
-    app.poll_file_dialog();
+    // `file.saveAs` omits flat types on layered documents (#26060); exercise the same dialog-completion
+    // guard directly so a mismatched JPEG override cannot silently overwrite one.psd as PSD.
+    let (mut app, _files, written) = layered_app("/pics/one.psd");
+    let err = app.save_picked("/pics/one.psd".into(), Some("jpg"), crate::FormatChoices::default());
+    assert!(err.is_err(), "selecting JPEG onto own one.psd must be refused");
 
     assert!(written.borrow().is_empty(), "selecting JPEG onto own one.psd must not silently overwrite one.psd as PSD");
 }
@@ -500,4 +520,109 @@ fn chosen_pcraft_type_with_mismatched_filename_preserves_destination_name_in_man
     assert_eq!(writes[0].0, "/pics/four.png");
     let manifest_doc = photocraft_format::load_from_bytes(&writes[0].1).expect("written bytes are a valid .pcraft bundle");
     assert_eq!(manifest_doc.name, "four.png", "saved .pcraft manifest must store the actual destination name, not four.pcraft");
+}
+
+#[test]
+fn plain_save_pdf_check_uses_chosen_format_extension() {
+    let (mut app, _files, written) = flat_app("/pics/own.png");
+    let r = app.replay_save(
+        "file.save",
+        &json!({
+            "format": "pdf",
+            "pdfStandard": "x4-2008",
+            "pdfOutputProfile": "working-cmyk",
+            "pdfBleedMm": 0.0,
+            "pdfConvert": false
+        }),
+    );
+    assert!(r.is_ok(), "PDF standard with format=pdf on own.png must be accepted: {r:?}");
+    let writes = written.borrow();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].0, "/pics/own.png");
+    assert!(writes[0].1.starts_with(b"%PDF-"), "wrote PDF bytes");
+    drop(writes);
+
+    let (mut app, _files, written) = flat_app("/pics/own.pdf");
+    let err = app.replay_save("file.save", &json!({"format": "psd", "pdfStandard": "x4-2008"}));
+    assert!(err.is_err(), "PDF standard with format=psd on own.pdf must be refused rather than dropped");
+    assert!(written.borrow().is_empty());
+}
+
+#[test]
+fn content_credentials_mismatched_format_refuses_to_overwrite_own_pcraft() {
+    let (mut app, _files, written) = layered_app("/pics/one.pcraft");
+    app.run("prefs.set", json!({"path": "historyLog.contentCredentials.document", "value": "all"})).unwrap();
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "one.pcraft"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/pics/one.pcraft".into());
+    assert!(app.session.active().unwrap().doc.content_credentials);
+
+    // Direct format override (`format_path.is_some()`): refused for PSD.
+    let err = app.save_picked("/pics/one.pcraft".into(), Some("psd"), crate::FormatChoices::default());
+    assert!(err.is_err(), "credential-losing PSD override must not overwrite own .pcraft");
+    assert!(written.borrow().is_empty());
+
+    // Options-dialog fallback (`tif` without TIFF choices): also refused instead of falling back onto own .pcraft.
+    let err = app.save_picked("/pics/one.pcraft".into(), Some("tif"), crate::FormatChoices::default());
+    assert!(err.is_err(), "credential-losing TIFF override must not overwrite own .pcraft");
+    assert!(written.borrow().is_empty());
+
+    // Plain document with Content Credentials: `format=psd` still loses credentials and refuses to overwrite .pcraft.
+    let (mut app, _files, written) = flat_app("/pics/plain.pcraft");
+    app.run("prefs.set", json!({"path": "historyLog.contentCredentials.document", "value": "all"})).unwrap();
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "plain.pcraft"})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/pics/plain.pcraft".into());
+    assert!(app.session.active().unwrap().doc.content_credentials);
+    let err = app.save_picked("/pics/plain.pcraft".into(), Some("psd"), crate::FormatChoices::default());
+    assert!(err.is_err(), "credential-losing PSD override must not overwrite plain .pcraft");
+    assert!(written.borrow().is_empty());
+}
+
+#[test]
+fn note_merged_image_tracks_chosen_format_extension() {
+    let (mut app, files, written) = layered_app("/pics/one.psd");
+    let ctx = app.ctx().clone();
+    // Save As `/pics/four.png` with PSD format selected and Maximize Compatibility off.
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({"maximizeCompatibility": false})).unwrap();
+    files.answer(Picked::Saved { path: PathBuf::from("/pics/four.png"), file_type: Some(0) }).unwrap();
+    app.poll_file_dialog();
+
+    let writes = written.borrow();
+    assert_eq!(writes.len(), 1);
+    assert!(writes[0].1.starts_with(b"8BPS"));
+    assert_eq!(app.session.active().unwrap().doc.file_encoding.psd_merged_image, Some(false), "PSD written at four.png must record its merged-image choice");
+    drop(writes);
+
+    // Overwriting four.png with non-PSD `format_path` must not clobber the recorded PSD choice.
+    let doc = app.session.active().unwrap().doc.id;
+    app.note_merged_image(
+        doc,
+        crate::app::files::SaveTarget { path: "/pics/four.psd", location: None, format_path: Some("/pics/four.png") },
+        true,
+        true,
+        false,
+    );
+    assert_eq!(app.session.active().unwrap().doc.file_encoding.psd_merged_image, Some(false), "non-PSD format_path must not alter psd_merged_image");
+
+    // Background save path preserves `settings.format_path` on `SaveJob`.
+    let (mut app, _files, _written) = layered_app("/pics/one.psd");
+    app.background_jobs = true;
+    let save: crate::SaveFileFn = std::sync::Arc::new(|doc, path, settings, _ctl| {
+        let target = settings.format_path.as_deref().unwrap_or(path);
+        photocraft_io::export(doc, target, &settings.io_options()).map(|r| r.warnings).map_err(|e| e.to_string())
+    });
+    let settings = crate::ExportSettings { psd_maximize_compatibility: false, format_path: Some("/pics/bg.psd".into()), ..Default::default() };
+    crate::jobs_ui::start_save(&mut app, "/pics/bg.png".into(), None, settings, false, save, false).unwrap();
+    let ctx = app.ctx().clone();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.saving() && std::time::Instant::now() < deadline {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!app.saving(), "background save finished");
+    assert_eq!(
+        app.session.active().unwrap().doc.file_encoding.psd_merged_image,
+        Some(false),
+        "background save with format_path=.psd must record its merged-image choice"
+    );
 }

@@ -1,15 +1,27 @@
 //! The Properties panel: an `Inspector` over the active layer (or the document), whose body is the
 //! controls of what is targeted: a mask, the document, an adjustment, an artboard, a frame or a layer.
+//! An adjustment with no editable settings can show a brief note while retaining its header and actions.
 
 use craft::behavior::IconId;
+use craft::behavior::{DisplayOrder, ItemSource, SelectionChange};
+use craft::ui::contract::{CollectionEvent, ShowCollection as _};
+use craft::ui::menu::PanelRow;
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::env::{Label, ThemeScope};
+use craft::ui::style::StyleCx;
+use craft::ui::tabs::{Tab, TabKind, TabStrip};
+use std::borrow::Cow;
+use std::sync::Arc;
 
+use photocraft_algo::transform::Homography;
 use photocraft_doc::{Layer, LayerContent, LayerId};
 #[cfg(test)]
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::app::framework::SourceStates;
 
 pub(super) mod adjustments;
 
@@ -17,9 +29,53 @@ pub(super) mod adjustments;
 pub(super) mod masks_flyout;
 
 #[cfg(test)]
+#[path = "color_balance_layer_flyout_tests.rs"]
+mod color_balance_layer_flyout_tests;
+
+#[cfg(test)]
+#[path = "photo_filter_layer_flyout_tests.rs"]
+mod photo_filter_layer_flyout_tests;
+
+#[cfg(test)]
+#[path = "posterize_layer_properties_flyout_tests.rs"]
+mod posterize_layer_properties_flyout_tests;
+
+/// The Properties panel menu's own rows, before the dock's: the mask entries while a pixel mask is targeted, else the
+/// entries of a Levels (#25709), Vibrance (#19661), Color Balance (#25611), Photo Filter (#25851) or Posterize (#25890) layer.
+pub(super) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    let rows = masks_flyout::panel_rows(app);
+    if rows.is_empty() { adjustments::flyout_rows(app) } else { rows }
+}
+
+/// The menu's entries of every selection state, for the shortcut list: the mask entries, then the adjustment layers'.
+pub(super) fn shortcut_rows() -> Vec<PanelRow> {
+    let mut rows = masks_flyout::shortcut_rows();
+    rows.extend(adjustments::shortcut_rows());
+    rows
+}
+
+/// The states of the menu's own entries.
+pub(super) fn flyout_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    masks_flyout::artboard_states(app).unwrap_or_else(|| adjustments::source_states(app, name))
+}
+
+/// Runs a fired entry of the menu; `false` for another command.
+pub(super) fn run_flyout(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    masks_flyout::run_fired(app, ctx, command) || adjustments::run_fired(app, ctx, command)
+}
+
+#[cfg(test)]
 mod combine_shapes_tests;
 #[cfg(test)]
 mod smart_interpolation_tests;
+
+#[cfg(test)]
+#[path = "embedded_smart_object_header_tests.rs"]
+mod embedded_smart_object_header_tests;
+
+#[cfg(test)]
+#[path = "properties_frame_header_tests.rs"]
+mod frame_header_tests;
 
 #[cfg(test)]
 #[path = "properties_combine_shapes_visibility_tests.rs"]
@@ -30,8 +86,59 @@ mod combine_shapes_visibility_tests;
 mod transform_union_tests;
 
 #[cfg(test)]
+#[path = "properties_mixed_selection_page_tests.rs"]
+mod mixed_selection_page_tests;
+
+#[cfg(test)]
 #[path = "properties_type_size_in_box_tests.rs"]
 mod type_size_in_box_tests;
+
+#[cfg(test)]
+#[path = "properties_type_size_typed_box_tests.rs"]
+mod type_size_typed_box_tests;
+
+/// The page a selection of several layers shows (#25385).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MixedPage {
+    /// The active layer's page, as for one layer.
+    Active,
+    /// No Properties.
+    Empty,
+    /// The page of this layer alone, not the active one.
+    Layer(LayerId),
+}
+
+/// The page for `selected`, the pairs the reference application was measured on: two smart objects, a smart object
+/// beside a pixel layer and a type layer beside a pixel layer show none; a live shape beside a pixel layer shows the
+/// shape's own page. Other selections (more layers, a hidden layer, the Background, a group) keep the active layer's page.
+fn mixed_page(doc: &photocraft_doc::Document, selected: &[LayerId]) -> MixedPage {
+    if selected.len() != 2 {
+        return MixedPage::Active;
+    }
+    let (mut raster, mut text, mut smart, mut live) = (0, 0, 0, Vec::new());
+    for id in selected {
+        let Some(l) = doc.layer(*id) else { return MixedPage::Active };
+        if !doc.path_of(*id).is_some_and(|p| doc.shown_at(&p)) || l.frame.is_some() || l.artboard().is_some() || doc.is_background(*id) {
+            return MixedPage::Active;
+        }
+        match &l.content {
+            LayerContent::Raster(_) => raster += 1,
+            LayerContent::Text(_) => text += 1,
+            LayerContent::Smart(_) => smart += 1,
+            LayerContent::Shape(sh) if sh.live.is_some() => live.push(*id),
+            _ => return MixedPage::Active,
+        }
+    }
+    match (raster, text, smart, live.as_slice()) {
+        (0, 0, 2, []) | (1, 0, 1, []) | (1, 1, 0, []) => MixedPage::Empty,
+        (1, 0, 0, [shape]) => MixedPage::Layer(*shape),
+        _ => MixedPage::Active,
+    }
+}
+
+#[cfg(test)]
+#[path = "properties_flyout_vibrance_tests.rs"]
+mod properties_flyout_vibrance_tests;
 
 /// What the panel's body shows, from what is targeted.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,9 +153,42 @@ enum Body {
     Layer,
 }
 
-/// Icon for a layer kind (the same glyphs as the Layers panel's kind filter).
-fn kind_icon(content: &LayerContent) -> IconId {
+/// The two pages of an adjustment layer whose Properties have Adjustment and Mask tabs ([`tabbed_title`]).
+struct InvertPages;
+
+impl DisplayOrder<usize> for InvertPages {
+    fn len(&self) -> usize {
+        2
+    }
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < 2).then_some(*key)
+    }
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(invert_tab_face(at).0))
+    }
+}
+
+impl ItemSource<usize> for InvertPages {}
+
+/// The Properties title of an adjustment layer shown with Adjustment and Mask tabs, as in the reference application:
+/// the kind's name, never the layer's (Invert #25677, Posterize #25888). `None` for every other layer.
+fn tabbed_title(content: &LayerContent) -> Option<&'static str> {
     match content {
+        LayerContent::Adjustment(photocraft_doc::Adjustment::Invert) => Some(tl!("Invert")),
+        LayerContent::Adjustment(photocraft_doc::Adjustment::Posterize { .. }) => Some(tl!("Posterize")),
+        _ => None,
+    }
+}
+
+/// Icon for a layer kind (the same glyphs as the Layers panel's kind filter).
+fn kind_icon(layer: &Layer) -> IconId {
+    if layer.frame.is_some() {
+        return IconId::new("frame_placeholder");
+    }
+    match &layer.content {
         LayerContent::Adjustment(_) | LayerContent::Filter(_) => IconId::new("adjustments"),
         LayerContent::Group(_) => IconId::new("folder"),
         LayerContent::Fill(_) => IconId::new("paint_bucket"),
@@ -60,13 +200,14 @@ fn kind_icon(content: &LayerContent) -> IconId {
 }
 
 /// "Type Layer", "Curves", "Artboard"…
-fn kind_label(layer: &Layer) -> String {
+fn kind_label(layer: &Layer, metadata: &photocraft_doc::Metadata) -> String {
     if layer.frame.is_some() {
         return tl!("Frame").into();
     }
     match &layer.content {
-        LayerContent::Adjustment(a) => a.label().to_string(),
+        LayerContent::Adjustment(a) => a.layer_label().to_string(),
         LayerContent::Group(g) if g.artboard.is_some() => "Artboard".to_string(),
+        LayerContent::Smart(smart) if photocraft_io::linked::is_embedded(metadata, &smart.source) => "Embedded Smart Object".into(),
         other => format!("{} Layer", other.kind_name()),
     }
 }
@@ -81,6 +222,30 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // runs none of its content.
     if !body(app, ui) {
         app.properties_hidden = app.properties_hidden.saturating_add(2);
+        // A selection made while a mask, the document or another layer kind shows is not Auto-Select Parameter's to
+        // answer later, when a Vibrance editor next draws (#19661).
+        adjustments::answer_selection(app, ui.ctx());
+    }
+}
+
+/// Before the frame's passes: the Properties panel has not been asked for yet (see [`shown`]).
+pub(crate) fn frame_start(ctx: &egui::Context) {
+    adjustments::set_shown(ctx, false);
+}
+
+/// The dock asked for the Properties panel's body in a pass of this frame: it is in front, and no dock the shell hides
+/// holds it. The body itself may replay (it is a memoized view) or be measured, so this is not the body's own run.
+pub(crate) fn shown(ctx: &egui::Context) {
+    adjustments::set_shown(ctx, true);
+}
+
+/// After the frame's passes: when no pass asked for the Properties panel (another tab is in front, Home is up, or the
+/// shell hid its dock: Tab, Shift+Tab, Full Screen), a selection made now is answered without a focus move, as a later
+/// reopening of the panel is not a selection (#19661). A dock the shell reveals for the pointer at the window edge asks
+/// for the panel, so a selection made there still moves the focus.
+pub(crate) fn frame_end(app: &PhotocraftApp, ctx: &egui::Context) {
+    if !adjustments::was_shown(ctx) {
+        adjustments::answer_selection(app, ctx);
     }
 }
 
@@ -92,20 +257,49 @@ fn is_plain_kind(content: &LayerContent) -> bool {
 /// The panel's inspector; whether it shows an adjustment layer's controls.
 fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let inspector = Inspector::new(tl!("Properties")).empty(tl!("No properties"));
-    let Some(st) = app.session.active() else {
+    let Some((st, kind_label)) = app.session.active().map(|st| (st, move |layer: &Layer| self::kind_label(layer, &st.doc.metadata))) else {
         inspector.show(ui, |_, _| {});
         return false;
     };
+    // While the Pattern Fill dialog for a new layer is open, the panel shows that layer, as the reference application
+    // does (#25825). It exists only at OK, so its page has no controls to edit until then.
+    if let Some(listed) = crate::pattern_fill_ui::listed(app).filter(|l| l.doc.id == st.doc.id)
+        && let Some(l) = listed.doc.layer(listed.layer)
+    {
+        let target = (st.doc.id, Some(l.id), app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer, Some(l.id));
+        inspector.target(target).header(l.name.clone()).icon(IconSpec::svg(kind_icon(l))).kind(tl!(&kind_label(l)).to_string()).show(ui, |_, _| {});
+        return false;
+    }
     let doc = st.doc.clone();
     let active = st.active_layer;
     let selected = st.selected_layers().len();
+    // The Layers panel's mask targets belong to the active layer: while one of its masks is targeted, the panel shows
+    // that mask as before, not another layer's page (a selection with a mask targeted was not measured).
+    let mask_targeted =
+        active.and_then(|id| doc.layer(id)).is_some_and(|l| crate::mask_props_ui::targeted(app, l) || crate::mask_props_ui::vector_targeted(app, l));
+    let page = if mask_targeted { MixedPage::Active } else { mixed_page(&doc, st.selected_layers()) };
+    if page == MixedPage::Empty {
+        // Path components selected with Path Selection keep their Transform: the paths they belong to do not depend on
+        // the layers (#13296). The inspector draws its body only with a target; without one it says No properties.
+        let inspector = if crate::layer_props_ui::component_box(app).is_some() { inspector.target(doc.id) } else { inspector };
+        inspector.show(ui, |ui, _| {
+            crate::layer_props_ui::components_transform(app, ui);
+        });
+        return false;
+    }
     let combine = selected > 1 && st.selected_layers().iter().any(|id| doc.layer(*id).is_none_or(|l| !is_plain_kind(&l.content)));
-    let target = (doc.id, active, app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer);
-    let layer = active.and_then(|id| doc.layer(id));
+    let layer = match page {
+        MixedPage::Layer(id) => doc.layer(id),
+        _ => active.and_then(|id| doc.layer(id)),
+    };
+    // The shown layer keys the inspector too: it is not the active one on a live shape's page, and a value typed there must not carry over to another shape.
+    let target = (doc.id, active, app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer, layer.map(|l| l.id));
     // Photoshop shows the Document properties when nothing or the Background layer is selected,
     // with Align and Distribute above them when the Background is one of several (#4608).
     let shown = match layer {
         Some(l) if crate::mask_props_ui::targeted(app, l) => Body::Mask,
+        // New Invert and Posterize layers open on Adjustment even if creation supplied a vector mask.
+        Some(l) if tabbed_title(&l.content).is_some() && app.ui.properties_layer == Some(l.id.0) => Body::Layer,
         Some(l) if crate::mask_props_ui::vector_targeted(app, l) => Body::VectorMask,
         _ if crate::doc_props_ui::shows_document(&doc, active) => Body::Document,
         _ => Body::Layer,
@@ -114,9 +308,18 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let mut inspector = inspector.target(target);
     // The Document properties are headed by the document, as production's panel is.
     inspector = match layer {
-        Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l)).to_string()),
+        Some(l) if shown != Body::Document && tabbed_title(&l.content).is_some() => {
+            inspector.header(tabbed_title(&l.content).unwrap_or_default()).icon(IconSpec::svg(kind_icon(l))).kind(tl!("Adjustment"))
+        }
+        Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(l))).kind(tl!(&kind_label(l)).to_string()),
         _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
     };
+    // An Invert layer's two pages: their tabs stand in the header row, beside the title (#25754). The page is kept
+    // by the inspector's target, as the body's own state is: another target of the same layer opens on Adjustment.
+    let page_id = egui::Id::unique(("invert-properties-tabs", target));
+    if shown == Body::Layer && layer.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))) {
+        inspector = inspector.title_room(invert_tabs_room(ui)).title_control(move |ui, _, room| invert_tabs(ui, room, page_id));
+    }
     inspector.show(ui, |ui, _| {
         if combine && matches!(shown, Body::Document | Body::Layer) {
             crate::layer_props_ui::combine_shapes(app, ui);
@@ -136,8 +339,8 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
             Body::VectorMask => crate::mask_props_ui::vector_properties(app, ui, layer),
             Body::Document => document_body(app, ui, selected),
             Body::Layer => {
-                let several = several_layers_box(app);
-                layer_body(app, ui, layer, components, several);
+                let several = if page == MixedPage::Active { several_layers_box(app) } else { None };
+                layer_body(app, ui, layer, components, several, page_id);
             }
         }
     });
@@ -152,10 +355,46 @@ fn document_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: usize) {
     crate::doc_props_ui::properties(app, ui);
 }
 
+/// The upright box around `corners`; `None` without any, or when one is not finite.
+fn corners_box(corners: impl IntoIterator<Item = (f64, f64)>) -> Option<[f64; 4]> {
+    // `f64::min` and `f64::max` skip a NaN, so each corner is checked before it joins the box: a mapping that does
+    // not hold (a collapsed box) shows the box's own bounds, not the zero-size remainder of the corners that did.
+    corners
+        .into_iter()
+        .map(|(x, y)| (x.is_finite() && y.is_finite()).then_some([x, y, x, y]))
+        .try_fold(None, |acc: Option<[f64; 4]>, c| {
+            let c = c?;
+            Some(Some(acc.map_or(c, |a| [a[0].min(c[0]), a[1].min(c[1]), a[2].max(c[2]), a[3].max(c[3])])))
+        })
+        .flatten()
+}
+
+/// The frames of what a transform of `layer` moves: its own, or those of the layers in a group, whose joined frame may
+/// have corners that hold no layer, as [x0, y0, x1, y1]. A pixel selection limits only a layer moved by itself: a group
+/// moves whole. A layer moved by itself has the frame its own Transform section shows (a shape's path, without the
+/// pixels its stroke adds), so opening the box changes no value before a drag; the layers in a group keep their pixels'
+/// bounds, as the closed readout of a group does.
+fn leaf_frames(doc: &photocraft_doc::Document, layer: &Layer, in_group: bool, out: &mut Vec<[f64; 4]>) {
+    use photocraft_engine::transform_cmds as tc;
+    match layer.children().filter(|_| layer.frame.is_none()) {
+        Some(children) => children.iter().for_each(|child| leaf_frames(doc, child, true, out)),
+        None if in_group => {
+            let b = tc::whole_layer_bounds(doc, layer);
+            out.extend((!b.is_empty()).then(|| [b.x0, b.y0, b.x1, b.y1].map(f64::from)));
+        }
+        None => {
+            let b = tc::transform_bounds(doc, layer);
+            let f = if layer.surface().is_some() { crate::layer_props_ui::frame(layer, b) } else { [b.x0, b.y0, b.x1, b.y1].map(f64::from) };
+            out.extend(Some(f).filter(|f| f[2] > f[0] && f[3] > f[1]));
+        }
+    }
+}
+
 /// The box the Transform section shows while several layers are selected (#17862), [x0, y0, x1, y1]: with a transform
-/// box open over them, the bounds of the box as it is now, so the values follow a drag; otherwise the frames of the
-/// layers one box would move joined, the box Free Transform opens on them. `None` with one layer selected, which shows
-/// its own frame as before, and when the layers have nothing to frame.
+/// box open over them, the whole-pixel bounds of the layers as the box places them now, so the values follow a drag
+/// and leave out corners of the box that hold no layer (#19064); this maps their frames and resamples nothing. Otherwise
+/// the frames of the layers one box would move joined, the box Free Transform opens on them. `None` with one layer
+/// selected, which shows its own frame as before, and when the layers have nothing to frame.
 fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
     use photocraft_engine::transform_cmds as tc;
     let st = app.session.active()?;
@@ -168,12 +407,19 @@ fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
         && t.target.is_none()
         && t.path.is_none()
     {
-        let q = t.session.quad();
-        let (xs, ys) = (q.map(|p| p.x), q.map(|p| p.y));
-        let lo = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
-        let hi = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
-        let bb = [lo(xs), lo(ys), hi(xs), hi(ys)];
-        return bb.iter().all(|v| v.is_finite()).then_some(bb);
+        let quad = t.quad_array();
+        let content = Homography::rect_to_quad(t.rect_array(), quad).and_then(|h| {
+            let mut frames = Vec::new();
+            t.layers.iter().filter_map(|&id| st.doc.layer(LayerId(id))).for_each(|l| leaf_frames(&st.doc, l, false, &mut frames));
+            let corners: Vec<_> = frames.iter().flat_map(|&[x0, y0, x1, y1]| [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]).collect();
+            // A corner behind the horizon of a box dragged inside out maps far off or mirrored: the box's bounds show then.
+            let side = h.front_side(t.rect_array());
+            if corners.iter().any(|&(x, y)| h.w(x, y) * side <= 0.0) {
+                return None;
+            }
+            corners_box(corners.into_iter().map(|(x, y)| h.apply(x, y)))
+        });
+        return content.or_else(|| corners_box(quad.into_iter().map(|[x, y]| (x, y)))).map(|b| b.map(f64::round));
     }
     let doc = st.doc.clone();
     let ids = tc::box_targets(&doc, &tc::selection_targets(st));
@@ -197,9 +443,16 @@ fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
 
 /// The controls of the active layer by kind. A frame comes before the kind sections. `components`: the Transform
 /// of selected path components is already shown, in place of the layer's. `several`: [`several_layers_box`].
-fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>) {
+/// `invert_page`: where the header's tabs keep an Invert layer's page.
+fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>, invert_page: egui::Id) {
     if let LayerContent::Adjustment(adj) = &layer.content {
-        adjustment_controls(app, ui, layer.id, adj);
+        if matches!(adj, photocraft_doc::Adjustment::Invert) {
+            invert_properties(app, ui, layer, adj, invert_page);
+        } else if tabbed_title(&layer.content).is_some() {
+            tabbed_adjustment_properties(app, ui, layer, adj);
+        } else {
+            adjustment_controls(app, ui, layer.id, adj);
+        }
     } else if layer.artboard().is_some() {
         crate::artboard_ui::properties(app, ui, layer);
     } else if layer.frame.is_some() {
@@ -210,10 +463,98 @@ fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, compone
     }
 }
 
+/// The page of an Invert layer's Properties: 0, its adjustment page, until the Mask tab is picked.
+fn invert_page(ctx: &egui::Context, id: egui::Id) -> usize {
+    ctx.data(|data| data.get_temp::<usize>(id)).unwrap_or(0).min(1)
+}
+
+/// The width the header's title row keeps for an Invert layer's two icon tabs: a tool button's face, the control
+/// height the interface font may have grown, and the tight gap each, the most an icon tab's pitch takes.
+fn invert_tabs_room(ui: &egui::Ui) -> f32 {
+    StyleCx::with_scoped(ui, &ThemeScope::new(), |cx| 2.0 * (cx.control().height + cx.tokens.space.gap.tight))
+}
+
+/// The name and the icon of an Invert layer's tab for `page`: its adjustment page, or its mask page.
+fn invert_tab_face(page: usize) -> (&'static str, IconId) {
+    if page == 0 { (tl!("Adjustment"), IconId::new("adjustments")) } else { (tl!("Mask"), IconId::new("layer_mask")) }
+}
+
+/// An Invert layer's Adjustment and Mask tabs, as icon tabs in `room`, the room the header's title row keeps beside
+/// the title (#25754), centred in the row's height. The tabs keep their names for assistive technology and as tooltips.
+fn invert_tabs(ui: &mut egui::Ui, room: egui::Rect, page_id: egui::Id) {
+    let mut page = invert_page(ui.ctx(), page_id);
+    // A strip starts at the top of its room and is one control high: a rect of that height, centred in the row.
+    let height = StyleCx::with_scoped(ui, &ThemeScope::new(), |cx| cx.control().height);
+    let rect = egui::Rect::from_center_size(room.center(), egui::vec2(room.width(), height));
+    // A child of the row: the strip takes no room in the header's flow.
+    let mut strip_ui = ui.new_child(egui::UiBuilder::new().id_salt(page_id).max_rect(rect));
+    let strip = TabStrip::new(Label::from(tl!("Invert properties"))).kind(TabKind::Icon).shown(page).show_items(&mut strip_ui, &InvertPages, &mut |key, _| {
+        let (label, icon) = invert_tab_face(*key);
+        Tab::new(Label::from(label)).icon(icon)
+    });
+    for event in strip.response.events {
+        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+            && let Some(key) = keys.into_iter().last()
+        {
+            page = key.min(1);
+        }
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(page_id, page));
+}
+
+/// Invert's adjustment page has no controls, while its mask page reuses the regular mask editor. The header's tabs
+/// ([`invert_tabs`]) pick the page, kept at `page_id`.
+fn invert_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, adj: &photocraft_doc::Adjustment, page_id: egui::Id) {
+    let page = invert_page(ui.ctx(), page_id);
+    // These layers' editors are no Vibrance editor: a selection made while one shows is not Auto-Select Parameter's.
+    adjustments::answer_selection(app, ui.ctx());
+    if page == 0 {
+        crate::adjust_editors::layer_editor(app, ui, layer.id, adj);
+    } else if layer.mask.is_none() && layer.vector_mask.is_some() {
+        crate::mask_props_ui::vector_properties(app, ui, layer);
+    } else {
+        crate::mask_props_ui::properties(app, ui, layer);
+    }
+    ui.add_space(6.0);
+    super::adjustment_bottom_row::row(app, ui, layer.id, adj);
+}
+
+/// The Adjustment and Mask tabs of a Posterize layer: the Adjustment page is the kind's editor, the Mask page the regular
+/// mask editor.
+fn tabbed_adjustment_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, adj: &photocraft_doc::Adjustment) {
+    let tab_id = ui.scope_id().with(("posterize-properties-tabs", layer.id.0));
+    let mut page = ui.ctx().data(|data| data.get_temp::<usize>(tab_id)).unwrap_or(0).min(1);
+    let strip = TabStrip::new(Label::from(tl!("Posterize properties")))
+        .kind(TabKind::Text)
+        .shown(page)
+        .show_items(ui, &InvertPages, &mut |key, _| Tab::new(Label::from(if *key == 0 { tl!("Adjustment") } else { tl!("Mask") })));
+    for event in strip.response.events {
+        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+            && let Some(key) = keys.into_iter().last()
+        {
+            page = key.min(1);
+        }
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(tab_id, page));
+    // These layers' editors are no Vibrance editor: a selection made while one shows is not Auto-Select Parameter's.
+    adjustments::answer_selection(app, ui.ctx());
+    if page == 0 {
+        crate::adjust_editors::layer_editor(app, ui, layer.id, adj);
+    } else if layer.mask.is_none() && layer.vector_mask.is_some() {
+        crate::mask_props_ui::vector_properties(app, ui, layer);
+    } else {
+        crate::mask_props_ui::properties(app, ui, layer);
+    }
+    ui.add_space(6.0);
+    super::adjustment_bottom_row::row(app, ui, layer.id, adj);
+}
+
 /// An adjustment layer's controls: its editor, then the row of icon buttons (clip, view previous state, reset,
 /// visibility, delete) the reference application ends them with (#18411).
 fn adjustment_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &photocraft_doc::Adjustment) {
+    let mark = adjustments::widget_mark(ui);
     crate::adjust_editors::layer_editor(app, ui, id, adj);
+    adjustments::auto_select_field(app, ui, adj, mark);
     ui.add_space(6.0);
     super::adjustment_bottom_row::row(app, ui, id, adj);
 }
@@ -226,6 +567,17 @@ mod tests {
     use photocraft_doc::LayerId;
 
     use super::*;
+
+    /// #25754: each Invert tab shows an icon the app has, and the two pages do not share one.
+    #[test]
+    fn the_invert_tabs_show_two_different_registered_icons() {
+        crate::icons::register();
+        let ((adjustment, adjustment_icon), (mask, mask_icon)) = (invert_tab_face(0), invert_tab_face(1));
+        for (name, icon) in [(adjustment, &adjustment_icon), (mask, &mask_icon)] {
+            assert!(craft::ui::primitives::has_icon(icon), "the {name} tab's icon {icon:?} is registered");
+        }
+        assert_ne!(adjustment_icon, mask_icon, "the {adjustment} and {mask} tabs show different icons");
+    }
 
     /// #4608: with the Background one of several selected layers (and the active one), Properties
     /// shows the Document properties as before, with Align and Distribute above them, and its buttons
@@ -247,7 +599,7 @@ mod tests {
         let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |_cc| app);
         crate::panel_docking::show_panel(h.state_mut(), "properties", Some(true)).unwrap();
         h.run_steps(8);
-        assert!(h.query_by_label("Align Horizontal Centers").is_none(), "one layer: Document properties only");
+        assert!(h.query_by_label("Align horizontal centers").is_none(), "one layer: Document properties only");
         // The Background is still the active layer once Block joins the selection.
         h.state_mut().run("layer.select", json!({"layer": block, "mode": "add"})).unwrap();
         h.state_mut().run("layer.select", json!({"layer": bg, "mode": "add"})).unwrap();
@@ -262,7 +614,7 @@ mod tests {
         crate::menus::invoke(h.state_mut(), &ctx, "ui.dock", json!({"action": {"ResizeGroup": {"panel": "properties", "height": 300.0}}})).unwrap();
         h.run_steps(4);
         let pane = h.get_by_role_and_label(Role::TabPanel, "Properties").rect();
-        let align = h.get_by_role_and_label(Role::Button, "Align Horizontal Centers");
+        let align = h.get_by_role_and_label(Role::Button, "Align horizontal centers");
         assert!(pane.contains_rect(align.rect()), "the actual Align button {:?} must be inside the visible Properties pane {pane:?}", align.rect());
         align.click();
         h.run_steps(4);
