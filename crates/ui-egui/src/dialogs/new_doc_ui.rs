@@ -315,9 +315,22 @@ pub(crate) fn to_options(settings: &DocumentSettings) -> DocumentOptions {
         "transparent" => BackgroundContents::Transparent,
         "backgroundColor" => settings.background_color.map_or(BackgroundContents::BackgroundColor, BackgroundContents::Custom),
         "white" => BackgroundContents::White,
-        hex => crate::color_picker_ui::parse_hex(hex).map_or(BackgroundContents::White, BackgroundContents::Custom),
+        hex => card_background_rgb(hex).map_or(BackgroundContents::White, BackgroundContents::Custom),
     };
     options
+}
+
+/// The colour of a card's hex background: `#rrggbb`, or `#rrggbbaa` as `file.new` accepts it, whose alpha the dialog has no field for (the RGB is kept).
+fn card_background_rgb(hex: &str) -> Option<[f32; 3]> {
+    let digits = hex.trim().trim_start_matches('#');
+    if digits.len() != 8 {
+        return crate::color_picker_ui::parse_hex(digits);
+    }
+    // `parse_hex` reads six digits only, so the alpha pair is checked here and then dropped.
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    crate::color_picker_ui::parse_hex(digits.get(..6)?)
 }
 
 #[cfg(test)]

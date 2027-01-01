@@ -116,6 +116,21 @@ fn preset_sets_size_resolution_and_create_params_drop_ui_keys() {
     assert_eq!(to_options(&following).background, BackgroundContents::BackgroundColor);
 }
 
+/// `file.new` accepts `#rrggbbaa`, so a scripted creation can leave such a card in Recent: it opens on that colour's RGB, not White.
+#[test]
+fn a_recent_card_with_an_eight_digit_background_keeps_its_rgb() {
+    let base: DocumentSettings = serde_json::from_value(to_settings(&DocumentOptions::default())).unwrap();
+    let card = |background: &str| DocumentSettings { background: background.into(), ..base.clone() };
+    let custom = |background: &str| to_options(&card(background)).background;
+    let red = BackgroundContents::Custom([1.0, 0.0, 0.0]);
+    assert_eq!(custom("#ff0000"), red);
+    assert_eq!(custom("#ff000080"), red);
+    assert_eq!(custom("ff000080"), red);
+    assert_eq!(custom("#ff00008"), BackgroundContents::White, "seven digits are no colour");
+    assert_eq!(custom("#ff0000+0"), BackgroundContents::White, "a sign is no hex digit");
+    assert_eq!(custom("#ff0000é"), BackgroundContents::White, "a split character is no colour");
+}
+
 /// #4789: the swatch beside Background Contents opens the Color Picker; its colour becomes the new document's
 /// background.
 #[test]
