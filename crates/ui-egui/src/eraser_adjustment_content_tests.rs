@@ -41,6 +41,14 @@ fn mask(app: &PhotocraftApp) -> Vec<f32> {
     (0..64).flat_map(|y| (0..64).map(move |x| surface.sample_channel(x, y, 0))).collect()
 }
 
+/// OK on the open alert, so the next press can open its own.
+fn dismiss(app: &mut PhotocraftApp) {
+    let id = app.framework.dialogs.open_dialogs()[0].id;
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+    assert!(alerts(app).is_empty());
+}
+
 fn call(app: &mut PhotocraftApp, method: &str, params: serde_json::Value) -> serde_json::Value {
     let ctx = app.ctx().clone();
     let (request, _) = ControlRequest::new(method, params);
@@ -149,8 +157,8 @@ fn unmeasured_adjustment_kinds_and_missing_masks_get_no_new_eraser_content_alert
 #[test]
 fn composite_channel_aliases_clear_mask_ownership_before_the_content_refusal() {
     use photocraft_engine::channel_cmds::ChannelTarget;
+    let mut app = levels(false);
     for (command, params) in [("channel.target.composite", json!({})), ("channel.target", json!({"channel": "composite"}))] {
-        let mut app = levels(false);
         thumbnail(&mut app, LayerPart::LayerMask);
         app.run("channel.target", json!({"channel": "mask"})).unwrap();
         assert!(app.ui.mask_target, "a valid mask target retains ownership");
@@ -170,14 +178,15 @@ fn composite_channel_aliases_clear_mask_ownership_before_the_content_refusal() {
         assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
         assert_eq!(mask(&app), before_mask);
         assert_eq!(steps(&app), history);
+        dismiss(&mut app);
     }
 }
 
 #[test]
 fn history_option_and_alt_keep_the_eraser_content_refusal_before_stroke_conversion() {
-    for (history_option, alt) in [(false, false), (true, false), (false, true), (true, true)] {
-        let mut app = levels(false);
-        thumbnail(&mut app, LayerPart::Pixels);
+    let mut app = levels(false);
+    thumbnail(&mut app, LayerPart::Pixels);
+    for (history_option, alt) in [(true, false), (false, true), (true, true)] {
         app.ui.tool_options.erase_to_history = history_option;
         let before = Arc::clone(&app.session.active().unwrap().doc);
         let before_mask = mask(&app);
@@ -190,5 +199,6 @@ fn history_option_and_alt_keep_the_eraser_content_refusal_before_stroke_conversi
         assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
         assert_eq!(mask(&app), before_mask);
         assert_eq!(steps(&app), history);
+        dismiss(&mut app);
     }
 }

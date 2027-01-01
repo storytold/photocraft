@@ -1172,7 +1172,8 @@ impl CanvasTool for MoveRun<'_> {
                     if run.moved {
                         crate::move_ui::finish(app, f64::from(dx), f64::from(dy));
                     } else {
-                        app.move_preview = None;
+                        // A click: its render, still running, is kept for a drag that follows.
+                        crate::move_ui::discard_preview(app);
                     }
                 } else if !run.moved {
                     // The piece never moved: Undo isn't spent putting it back.
@@ -1371,6 +1372,9 @@ mod move_cursor_cross_tests;
 #[cfg(test)]
 #[path = "move_drag_cursor_tests.rs"]
 mod move_drag_cursor_tests;
+#[cfg(test)]
+#[path = "move_empty_selected_area_alert_tests.rs"]
+mod move_empty_selected_area_alert_tests;
 #[cfg(test)]
 #[path = "../move_locked_drag_guides_tests.rs"]
 mod move_locked_drag_guides_tests;

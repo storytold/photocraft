@@ -3097,7 +3097,7 @@ fn take_slice(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, tool: Tool, do
     if !matches!(tool, Tool::Slice | Tool::SliceSelect) {
         return true;
     }
-    if app.session.file_menu.slices_locked {
+    if app.session.slices_locked() {
         return false;
     }
     let Some(number) = crate::slice_ui::slice_at(app, doc) else { return false };
@@ -3313,6 +3313,7 @@ fn pasted_char_style_json(style: &photocraft_doc::text::CharStyle) -> serde_json
         "size": style.size_pt,
         "color": [rgb[0], rgb[1], rgb[2], style.color.alpha],
         "tracking": style.tracking,
+        "tsume": f64::from(style.tsume) * 100.0,
         "baselineShift": style.baseline_shift_pt,
         "horizontalScale": style.horizontal_scale * 100.0,
         "verticalScale": style.vertical_scale * 100.0,
@@ -3352,7 +3353,7 @@ fn pasted_char_style_json(style: &photocraft_doc::text::CharStyle) -> serde_json
         FontBaseline::Subscript => "subscript",
         FontBaseline::Normal => "normal",
     });
-    for key in ["size", "tracking", "leading", "baselineShift", "horizontalScale", "verticalScale", "kerning"] {
+    for key in ["size", "tracking", "tsume", "leading", "baselineShift", "horizontalScale", "verticalScale", "kerning"] {
         let Some(value) = obj.get(key).cloned() else { continue };
         let probe = json!({ key: value });
         let refused = photocraft_engine::type_cmds::check_size_tracking(&probe).is_err() || photocraft_engine::type_cmds::check_kerning(&probe).is_err();
@@ -3820,6 +3821,9 @@ mod make_selection_labels_tests;
 mod make_selection_history_tests;
 
 #[cfg(test)]
+mod work_path_tolerance_tests;
+
+#[cfg(test)]
 mod fill_path_preserve_tests;
 
 #[cfg(test)]
@@ -3830,6 +3834,9 @@ mod clipping_path_reopen_tests;
 
 #[cfg(test)]
 mod fill_path_anti_alias_tests;
+
+#[cfg(test)]
+mod make_selection_remembered_tests;
 
 #[cfg(test)]
 mod fill_path_remembered_tests;

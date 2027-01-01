@@ -22,6 +22,23 @@ fn convolution_rows_match_explicit_zero_padding() {
     }
 }
 
+/// Both the direct kernel and the wide box passes must leave full mask coverage exact, even
+/// after the running window has crossed a painted region.
+#[test]
+fn gaussian_preserves_white_outside_the_reach_of_a_mask_stroke() {
+    let canvas = Rect::new(0, 0, 160, 128);
+    let mut mask = Surface::with_default(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), &[1.0]);
+    mask.fill_rect(Rect::new(10, 10, 30, 30), &[0.2]);
+    for radius in [12.0, 5.0, 3.0, 0.7] {
+        let params = FilterParams::GaussianBlur { radius };
+        let blurred = crate::apply_in(&mask, &params, canvas, canvas, None, canvas);
+        assert!(blurred.sample_channel(30, 20, 0) < 1.0);
+        for (x, y) in [(100, 20), (20, 100), (100, 100)] {
+            assert_eq!(blurred.sample_channel(x, y, 0), 1.0, "radius {radius} at {x},{y}");
+        }
+    }
+}
+
 /// #8544, rendered: Gaussian Blur at 0.1–0.3 px through the filter itself (the direct-kernel
 /// path) visibly softens a hard edge, more with each step, as the kernel predicts.
 #[test]
@@ -182,7 +199,7 @@ fn box_gaussian_matches_exact_kernel() {
     let out = Rect::new(0, 0, 120, 8);
     let k = gaussian_kernel(12.0);
     let exact = conv_sep(&img, out, &k, &k, true);
-    let fast = box_passes(&img, out, true, &boxes_for_gauss(12.0, 3));
+    let fast = box_passes(&img, out, true, &boxes_for_gauss(12.0, 3), true);
     let err = exact.iter().zip(&fast).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
     assert!(err < 0.02, "max error {err}");
     assert_eq!(boxes_for_gauss(10.0, 3).len(), 3);
@@ -307,7 +324,7 @@ fn box_passes_keep_partial_strips_aligned_when_the_row_count_changes() {
     let reach = boxes.iter().map(|w| (w / 2) as i32).sum();
     for src in [out.inflate(reach), Rect::new(-2, 0, STRIP, 11)] {
         let surface = noisy(PixelFormat::RGBA32F, src, 1637);
-        let got = box_passes(&Image::read(&surface, src), out, true, &boxes);
+        let got = box_passes(&Image::read(&surface, src), out, true, &boxes, true);
         let want = direct_boxes(&Image::read_clamped(&surface, out.inflate(reach), src), out, &boxes, true);
         assert_eq!(got.len(), want.len());
         for (i, (a, b)) in got.iter().zip(&want).enumerate() {
@@ -527,7 +544,7 @@ fn line_passes_stop_between_passes_when_cancelled() {
         let mut s = Scratch::new(0, 0);
         s.line.extend_from_slice(&line);
         let mut dst = vec![0.0f32; len * w];
-        line_passes(&mut dst, w, &radii, &mut s, ctl);
+        line_passes(&mut dst, w, &radii, &mut s, false, ctl);
         dst
     };
     assert!(run(&Interrupt::NONE).iter().all(|v| *v > 0.0));
@@ -553,13 +570,13 @@ fn box_blur_honours_a_cancel_at_every_check() {
     };
     let Some(boxes) = box_widths(&FilterParams::GaussianBlur { radius: 12.0 }) else { panic!("box passes") };
     let out = Rect::new(-5, 3, 155, 80);
-    let want = box_blur(src, &read, out, n, true, &boxes, &Interrupt::NONE).unwrap();
+    let want = box_blur(src, &read, out, (n, true), &boxes, true, &Interrupt::NONE).unwrap();
     let checks = AtomicUsize::new(0);
     let count = || {
         checks.fetch_add(1, Ordering::SeqCst);
         false
     };
-    let got = box_blur(src, &read, out, n, true, &boxes, &Interrupt::cancel_only(&count)).unwrap();
+    let got = box_blur(src, &read, out, (n, true), &boxes, true, &Interrupt::cancel_only(&count)).unwrap();
     assert_eq!(got.len(), want.len());
     for ((ta, a), (tb, b)) in got.iter().zip(&want) {
         assert_eq!(ta, tb);
@@ -569,7 +586,7 @@ fn box_blur_honours_a_cancel_at_every_check() {
     for k in (0..total).step_by((total / 40).max(1)) {
         let seen = AtomicUsize::new(0);
         let cancel = || seen.fetch_add(1, Ordering::SeqCst) >= k;
-        assert!(box_blur(src, &read, out, n, true, &boxes, &Interrupt::cancel_only(&cancel)).is_none(), "cancelled at check {k}");
+        assert!(box_blur(src, &read, out, (n, true), &boxes, true, &Interrupt::cancel_only(&cancel)).is_none(), "cancelled at check {k}");
     }
 }
 
