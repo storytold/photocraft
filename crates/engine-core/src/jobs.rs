@@ -2166,6 +2166,8 @@ impl Session {
             // too large to analyse.
             || id == "levels.presets.load"
             || id == "levels.auto"
+            // A Match Color whose statistics file went away between the check before the drop and the match's own read (#25768).
+            || (id == crate::adjust_cmds::MATCH_COLOR_ID && params.get("source").is_some_and(Value::is_string))
         {
             self.active.and_then(|index| {
                 self.docs

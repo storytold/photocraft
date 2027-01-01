@@ -200,6 +200,179 @@ fn from_opponent([l, a, b]: [f32; 3]) -> [f32; 3] {
     mat3_mul(&XYZ_D50_TO_SRGB, xyz).map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
 }
 
+/// A mean and a deviation, as one stored set of six values holds them.
+type StatisticsSet = ([f32; 3], [f32; 3]);
+
+impl LabStats {
+    /// The Lab mean then deviation as a statistics file stores them: six big-endian `f32`.
+    fn to_bytes(self) -> [u8; 24] {
+        Self::set_to_bytes(self.mean, self.std)
+    }
+
+    /// The cone-opponent mean then deviation, stored in the same way in the block after the thumbnail.
+    fn opponent_to_bytes(self) -> [u8; 24] {
+        Self::set_to_bytes(self.opponent_mean, self.opponent_std)
+    }
+
+    fn set_to_bytes(mean: [f32; 3], std: [f32; 3]) -> [u8; 24] {
+        let mut out = [0u8; 24];
+        for (slot, value) in out.as_chunks_mut::<4>().0.iter_mut().zip(mean.into_iter().chain(std)) {
+            *slot = value.to_be_bytes();
+        }
+        out
+    }
+
+    /// Reads [`Self::set_to_bytes`]. `Ok(None)` is the all-NaN block of a set that was not measured; values that are
+    /// not finite, or a negative deviation, are an error.
+    fn set_from_bytes(bytes: &[u8]) -> Result<Option<StatisticsSet>, LabStatsFileError> {
+        if bytes.len() != 24 {
+            return Err(LabStatsFileError::Truncated);
+        }
+        let mut v = [0.0f32; 6];
+        for (value, chunk) in v.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *value = f32::from_be_bytes(*chunk);
+        }
+        if v.iter().all(|x| x.is_nan()) {
+            return Ok(None);
+        }
+        if v.iter().any(|x| !x.is_finite()) || v[3..].iter().any(|x| *x < 0.0) {
+            return Err(LabStatsFileError::BadStatistics);
+        }
+        Ok(Some(([v[0], v[1], v[2]], [v[3], v[4], v[5]])))
+    }
+
+    /// Reads [`Self::to_bytes`]; the cone-opponent statistics are zero until the file's extra block gives them.
+    fn from_bytes(bytes: &[u8]) -> Result<Option<Self>, LabStatsFileError> {
+        Ok(Self::set_from_bytes(bytes)?.map(|(mean, std)| LabStats { mean, std, opponent_mean: [0.0; 3], opponent_std: [0.0; 3] }))
+    }
+}
+
+/// Why bytes are not an image statistics file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabStatsFileError {
+    /// The file does not start with the statistics header.
+    NotStatistics,
+    /// The file ends before its statistics or its thumbnail do.
+    Truncated,
+    /// A statistic is not a finite number, or a deviation is negative.
+    BadStatistics,
+    /// The thumbnail block is missing or its length does not fit the file.
+    BadThumbnail,
+    /// What follows the thumbnail is not a whole cone-opponent block that agrees with the statistics before it.
+    BadExtraBlock,
+}
+
+impl std::fmt::Display for LabStatsFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotStatistics => "not an image statistics file",
+            Self::Truncated => "the statistics file is cut short",
+            Self::BadStatistics => "the statistics file holds values that are not statistics",
+            Self::BadThumbnail => "the statistics file's thumbnail block is damaged",
+            Self::BadExtraBlock => "the statistics file's block after the thumbnail is damaged",
+        })
+    }
+}
+
+impl std::error::Error for LabStatsFileError {}
+
+/// Match Color's image statistics file (`.sta`): the statistics of the whole source layer and of the source
+/// selection, so a look can be matched again after the source document is closed.
+///
+/// Layout: the six header bytes [`Self::HEADER`], 48 bytes of statistics (two sets of six big-endian `f32`:
+/// whole layer, then selection; each the Lab mean then the Lab deviation), the tag `TIFF`, a big-endian `u32`
+/// length and that many bytes of thumbnail (a TIFF image, kept as given). A source without a selection stores
+/// NaN for the second set.
+///
+/// After the thumbnail this application adds an extra block, so that a match from the file equals a match from the
+/// live source: the tag `COPP`, one flags byte ([`Self::EIGHT_BIT`], [`Self::EIGHT_BIT_RGB`]) and the cone-opponent
+/// statistics of the two sets in the same form as the Lab ones (53 bytes). A file without the block still reads, as
+/// a source that matches with the Lab transfer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LabStatsFile {
+    /// Statistics of the whole source layer.
+    pub whole: LabStats,
+    /// Statistics inside the source's selection; `None` when it had none.
+    pub selection: Option<LabStats>,
+    /// The thumbnail block's bytes.
+    pub thumbnail: Vec<u8>,
+    /// The source document has 8 bits per channel: a match may use the measured transfer from a picked source.
+    /// `false` for a file without the extra block.
+    pub eight_bit: bool,
+    /// The source document is 8-bit RGB, the only format the measured Color Intensity and Neutralize paths apply to.
+    /// `false` for a file without the extra block.
+    pub eight_bit_rgb: bool,
+}
+
+impl LabStatsFile {
+    /// The bytes every statistics file starts with.
+    pub const HEADER: [u8; 6] = [0, 1, 0, 2, 0, 3];
+    const THUMBNAIL_TAG: &[u8; 4] = b"TIFF";
+    const OPPONENT_TAG: &[u8; 4] = b"COPP";
+    /// The flags byte's bit for a source of 8 bits per channel.
+    const EIGHT_BIT: u8 = 1;
+    /// The flags byte's bit for an 8-bit RGB source.
+    const EIGHT_BIT_RGB: u8 = 2;
+
+    /// The statistics a match uses: the selection's when asked for and stored, else the whole layer's, as a live
+    /// source without a selection answers.
+    pub fn stats(&self, use_selection: bool) -> LabStats {
+        self.selection.filter(|_| use_selection).unwrap_or(self.whole)
+    }
+
+    /// The file's bytes, with the extra block. `None` when the thumbnail is too long for the block's 32-bit length.
+    pub fn to_bytes(&self) -> Option<Vec<u8>> {
+        let length = u32::try_from(self.thumbnail.len()).ok()?;
+        let unmeasured = [f32::NAN.to_be_bytes(); 6].concat();
+        let mut out = Vec::with_capacity(115 + self.thumbnail.len());
+        out.extend_from_slice(&Self::HEADER);
+        out.extend_from_slice(&self.whole.to_bytes());
+        out.extend_from_slice(&self.selection.map_or(unmeasured.clone(), |set| set.to_bytes().to_vec()));
+        out.extend_from_slice(Self::THUMBNAIL_TAG);
+        out.extend_from_slice(&length.to_be_bytes());
+        out.extend_from_slice(&self.thumbnail);
+        out.extend_from_slice(Self::OPPONENT_TAG);
+        out.push(if self.eight_bit { Self::EIGHT_BIT } else { 0 } | if self.eight_bit_rgb { Self::EIGHT_BIT_RGB } else { 0 });
+        out.extend_from_slice(&self.whole.opponent_to_bytes());
+        out.extend_from_slice(&self.selection.map_or(unmeasured, |set| set.opponent_to_bytes().to_vec()));
+        Some(out)
+    }
+
+    /// Reads [`Self::to_bytes`], or the same file without its extra block; anything else is an error.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, LabStatsFileError> {
+        let rest = bytes.strip_prefix(&Self::HEADER).ok_or(LabStatsFileError::NotStatistics)?;
+        let (whole, rest) = rest.split_at_checked(24).ok_or(LabStatsFileError::Truncated)?;
+        let (selection, rest) = rest.split_at_checked(24).ok_or(LabStatsFileError::Truncated)?;
+        let mut whole = LabStats::from_bytes(whole)?.ok_or(LabStatsFileError::BadStatistics)?;
+        let mut selection = LabStats::from_bytes(selection)?;
+        let rest = rest.strip_prefix(Self::THUMBNAIL_TAG).ok_or(LabStatsFileError::BadThumbnail)?;
+        let (length, rest) = rest.split_at_checked(4).ok_or(LabStatsFileError::BadThumbnail)?;
+        let length = length.iter().fold(0usize, |n, byte| (n << 8) | usize::from(*byte));
+        let (thumbnail, extra) = rest.split_at_checked(length).ok_or(LabStatsFileError::BadThumbnail)?;
+        let (mut eight_bit, mut eight_bit_rgb) = (false, false);
+        if !extra.is_empty() {
+            let damaged = LabStatsFileError::BadExtraBlock;
+            let extra = extra.strip_prefix(Self::OPPONENT_TAG).ok_or(damaged)?;
+            let (&flags, extra) = extra.split_first().ok_or(damaged)?;
+            let (whole_set, selection_set) = extra.split_at_checked(24).ok_or(damaged)?;
+            if flags & !(Self::EIGHT_BIT | Self::EIGHT_BIT_RGB) != 0 || (flags & Self::EIGHT_BIT_RGB != 0 && flags & Self::EIGHT_BIT == 0) {
+                return Err(damaged);
+            }
+            eight_bit = flags & Self::EIGHT_BIT != 0;
+            eight_bit_rgb = flags & Self::EIGHT_BIT_RGB != 0;
+            let (mean, std) = LabStats::set_from_bytes(whole_set)?.ok_or(damaged)?;
+            (whole.opponent_mean, whole.opponent_std) = (mean, std);
+            // A set is stored in both spaces or in neither.
+            match (selection.as_mut(), LabStats::set_from_bytes(selection_set)?) {
+                (Some(set), Some((mean, std))) => (set.opponent_mean, set.opponent_std) = (mean, std),
+                (None, None) => {}
+                _ => return Err(damaged),
+            }
+        }
+        Ok(LabStatsFile { whole, selection, thumbnail: thumbnail.to_vec(), eight_bit, eight_bit_rgb })
+    }
+}
+
 /// Statistics for Match Color (pixels weighted by alpha × optional mask).
 pub fn lab_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<LabStats> {
     // Lab in 0..3, the log cone-opponent space in 3..6.

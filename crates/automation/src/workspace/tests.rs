@@ -1304,6 +1304,8 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("type.paragraphStyle.load", serde_json::json!({"path": "/outside/Styles.psd"})),
         ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets"})),
         ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets", "listOnly": true})),
+        ("image.adjustments.matchColor", serde_json::json!({"source": "/outside/look.sta"})),
+        ("image.adjustments.matchColor", serde_json::json!({"source": 0, "saveStatistics": "/outside/look.sta"})),
         ("shadowsHighlights.presets.save", serde_json::json!({"path": "/outside/Untitled.SHH"})),
         ("shadowsHighlights.presets.load", serde_json::json!({"path": "/outside/Untitled.SHH"})),
     ] {
@@ -1330,6 +1332,8 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("tool.presets.save", serde_json::json!({})),
         ("layer.layerStyle.contours.save", serde_json::json!({"names": ["a"]})),
         ("curves.presets.load", serde_json::json!({"data": "QUJD"})),
+        ("image.adjustments.matchColor", serde_json::json!({"source": 0, "saveStatistics": true})),
+        ("image.adjustments.matchColor", serde_json::json!({"statisticsData": "QUJD"})),
         ("curves.presets.save", serde_json::json!({"curves": {"points": [[0, 0], [255, 255]]}})),
         ("levels.presets.load", serde_json::json!({"data": "QUJD"})),
         ("levels.presets.save", serde_json::json!({"name": "Punchy"})),
@@ -1419,6 +1423,9 @@ fn registry_filesystem_path_params_are_classified() {
         "input": "/outside/photocraft-input",
         "output": "/outside/photocraft-output",
         "paths": ["/outside/photocraft-probe.psd"],
+        // Match Color's statistics file: read through a textual `source`, written through `saveStatistics`.
+        "source": "/outside/photocraft-probe.sta",
+        "saveStatistics": "/outside/photocraft-probe.sta",
     });
     let preference_probe = serde_json::json!({"path": ".scriptEvents", "value": {}});
     let unclassified: Vec<_> = photocraft_engine::command_specs()

@@ -1091,6 +1091,9 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "tool.presets.save" => params.get("path").is_some(),
         // ABR, GRD and SHH treat a null path as a request for data, just like an omitted path.
         "brush.presets.exportAbr" | "gradient.presets.exportGrd" | "shadowsHighlights.presets.save" => params.get("path").is_some_and(|path| !path.is_null()),
+        // Match Color reads a statistics file named by a textual `source` and writes one to a textual
+        // `saveStatistics`; `statisticsData` and `saveStatistics: true` carry the bytes instead.
+        "image.adjustments.matchColor" => params.get("source").is_some_and(Value::is_string) || params.get("saveStatistics").is_some_and(Value::is_string),
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.
         "edit.keyboardShortcuts" => {
             params.get("path").is_some() || ["importKys", "exportKys", "summarize"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some())
