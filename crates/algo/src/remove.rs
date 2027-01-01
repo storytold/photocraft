@@ -10,9 +10,10 @@
 //! Buffers are interleaved `w × h × ch` normalised floats (any model/depth) with `w × h` masks;
 //! deterministic.
 
-use crate::nonlocal::{Params, complete_with};
+use crate::nonlocal::{Params, complete_with_direction};
 use crate::poisson::membrane_fill_with;
 use photocraft_raster::{Cancelled, Interrupt};
+use std::collections::VecDeque;
 
 /// `mask` plus everything it encloses: the cells from which no path of unmasked cells (4-connected)
 /// reaches the grid's border. A mask of the wrong length is returned unchanged.
@@ -124,6 +125,31 @@ const MIN_TILE: usize = 256;
 /// by row, each with a margin of six times its thickness (at least 48 pixels): each tile sees the
 /// ones before it as filled, so the fill runs on across tile edges.
 pub fn remove_with(w: usize, h: usize, ch: usize, img: &[f32], hole: &[bool], seed: u64, ctl: &Interrupt) -> Result<Vec<f32>, Cancelled> {
+    remove_with_strokes((w, h), ch, img, hole, &[], seed, ctl)
+}
+
+/// Borrowed image and hole mask passed to internal helpers.
+struct Canvas<'a> {
+    w: usize,
+    h: usize,
+    ch: usize,
+    img: &'a [f32],
+    hole: &'a [bool],
+}
+
+/// Like [`remove_with`], using the stroke polylines (in the same pixel coordinates as `img`) to
+/// guide structure continuation along each stroke's direction so edges and lines carry straight
+/// through the hole instead of shifting or disappearing. Single-point strokes, closed loops, and
+/// empty stroke lists fall back to undirected completion.
+pub fn remove_with_strokes(
+    (w, h): (usize, usize),
+    ch: usize,
+    img: &[f32],
+    hole: &[bool],
+    strokes: &[&[(f32, f32)]],
+    seed: u64,
+    ctl: &Interrupt,
+) -> Result<Vec<f32>, Cancelled> {
     let n = w.saturating_mul(h);
     if ch == 0 || hole.len() != n || img.len() != n.saturating_mul(ch) {
         return Ok(img.to_vec());
@@ -140,7 +166,8 @@ pub fn remove_with(w: usize, h: usize, ch: usize, img: &[f32], hole: &[bool], se
     let tile = (8 * thickness).max(MIN_TILE);
     let area = (bx1 - bx0) * (by1 - by0);
     if count as f64 >= SPARSE * area as f64 || (bx1 - bx0).max(by1 - by0) <= 2 * tile {
-        return fill(w, h, ch, img, hole, seed, ctl);
+        let canvas = Canvas { w, h, ch, img, hole };
+        return fill(&canvas, strokes, thickness, seed, ctl);
     }
     let margin = (6 * thickness).max(48);
     let mut out = img.to_vec();
@@ -156,9 +183,12 @@ pub fn remove_with(w: usize, h: usize, ch: usize, img: &[f32], hole: &[bool], se
         let ww = x1 - x0;
         let sub_img: Vec<f32> = (y0..y1).flat_map(|y| out[(y * w + x0) * ch..(y * w + x1) * ch].iter().copied()).collect();
         let sub_hole: Vec<bool> = (y0..y1).flat_map(|y| left[y * w + x0..y * w + x1].iter().copied()).collect();
+        let shifted: Vec<Vec<(f32, f32)>> = strokes.iter().map(|st| st.iter().map(|&(px, py)| (px - x0 as f32, py - y0 as f32)).collect()).collect();
+        let sub_strokes: Vec<&[(f32, f32)]> = shifted.iter().map(Vec::as_slice).collect();
         let cancel = || ctl.cancelled();
         let progress = |f: f32| ctl.progress((k as f32 + f) / origins.len() as f32);
-        let filled = fill(ww, y1 - y0, ch, &sub_img, &sub_hole, seed.wrapping_add(k as u64), &Interrupt::new(&cancel, &progress))?;
+        let canvas = Canvas { w: ww, h: y1 - y0, ch, img: &sub_img, hole: &sub_hole };
+        let filled = fill(&canvas, &sub_strokes, thickness, seed.wrapping_add(k as u64), &Interrupt::new(&cancel, &progress))?;
         for y in ty0..ty1 {
             for x in tx0..tx1 {
                 let i = y * w + x;
@@ -174,11 +204,253 @@ pub fn remove_with(w: usize, h: usize, ch: usize, img: &[f32], hole: &[bool], se
 }
 
 /// Complete one hole, or diffuse it when there is no fully-known patch to copy from.
-fn fill(w: usize, h: usize, ch: usize, img: &[f32], hole: &[bool], seed: u64, ctl: &Interrupt) -> Result<Vec<f32>, Cancelled> {
-    match complete_with(w, h, ch, img, hole, &Params { seed, ..Params::default() }, ctl)? {
+fn fill(c: &Canvas<'_>, strokes: &[&[(f32, f32)]], thickness: usize, seed: u64, ctl: &Interrupt) -> Result<Vec<f32>, Cancelled> {
+    let dir = build_direction_field(c, strokes, thickness);
+    match complete_with_direction((c.w, c.h), c.ch, c.img, c.hole, &Params { seed, ..Params::default() }, dir.as_deref(), ctl)? {
         Some(out) => Ok(out),
-        None => membrane_fill_with(w, h, ch, img, hole, ctl),
+        None => membrane_fill_with(c.w, c.h, c.ch, c.img, c.hole, ctl),
     }
+}
+
+/// Sample the channel-mean intensity of `c` at `(fx, fy)` if it is in bounds and outside `hole`.
+fn sample_known_luma(c: &Canvas<'_>, fx: f32, fy: f32) -> Option<f32> {
+    let x = fx.round() as i32;
+    let y = fy.round() as i32;
+    if x < 0 || y < 0 || x as usize >= c.w || y as usize >= c.h {
+        return None;
+    }
+    let idx = y as usize * c.w + x as usize;
+    if c.hole[idx] {
+        return None;
+    }
+    let base = idx * c.ch;
+    let sum: f32 = c.img[base..base + c.ch].iter().sum();
+    Some(sum / c.ch as f32)
+}
+
+/// Refine a straight stroke's unit tangent `u` by aligning the known 1D cross-stroke profiles just
+/// outside its two hole ends. A hand-drawn stroke that drifts a few degrees off a straight edge or
+/// thin line snaps onto the exact edge/line axis; flat or noisy ends keep `u` unchanged.
+fn refine_chord_direction(c: &Canvas<'_>, mid: (f32, f32), u: (f32, f32), thickness: usize, max_dev: f32) -> (f32, f32) {
+    let n = (-u.1, u.0);
+    let corridor = max_dev + thickness as f32 + 6.0;
+    let (mut s_min, mut s_max) = (f32::INFINITY, f32::NEG_INFINITY);
+    for (i, &m) in c.hole.iter().enumerate() {
+        if !m {
+            continue;
+        }
+        let dx = (i % c.w) as f32 - mid.0;
+        let dy = (i / c.w) as f32 - mid.1;
+        if (dx * n.0 + dy * n.1).abs() <= corridor {
+            let s = dx * u.0 + dy * u.1;
+            s_min = s_min.min(s);
+            s_max = s_max.max(s);
+        }
+    }
+    if !s_min.is_finite() || !s_max.is_finite() || s_max <= s_min + 2.0 {
+        return u;
+    }
+    let s_a = s_min - 3.0;
+    let s_b = s_max + 3.0;
+    let span = s_b - s_a;
+    let e_a = (mid.0 + s_a * u.0, mid.1 + s_a * u.1);
+    let e_b = (mid.0 + s_b * u.0, mid.1 + s_b * u.1);
+    let half_w = (thickness as i32 + 6).clamp(8, 48);
+    let len = (2 * half_w + 1) as usize;
+    let mut prof_a = Vec::with_capacity(len);
+    let mut prof_b = Vec::with_capacity(len);
+    for k in -half_w..=half_w {
+        let kf = k as f32;
+        prof_a.push(sample_known_luma(c, e_a.0 + kf * n.0, e_a.1 + kf * n.1));
+        prof_b.push(sample_known_luma(c, e_b.0 + kf * n.0, e_b.1 + kf * n.1));
+    }
+    let grad_energy = |p: &[Option<f32>]| -> f32 {
+        let (mut s, mut cnt) = (0.0f32, 0usize);
+        for pair in p.windows(2) {
+            if let (Some(v0), Some(v1)) = (pair[0], pair[1]) {
+                let g = v1 - v0;
+                s += g * g;
+                cnt += 1;
+            }
+        }
+        if cnt == 0 { 0.0 } else { s / cnt as f32 }
+    };
+    if grad_energy(&prof_a) < 0.002 || grad_energy(&prof_b) < 0.002 {
+        return u;
+    }
+    let max_shift = (half_w / 2).min((span * 0.25) as i32).clamp(1, 16);
+    let eval_shift = |shift: i32| -> Option<f32> {
+        let (mut sum_a, mut sum_b, mut cnt) = (0.0f32, 0.0f32, 0usize);
+        for (k, &pa) in prof_a.iter().enumerate() {
+            let kb = k as i32 + shift;
+            if kb < 0 || kb as usize >= len {
+                continue;
+            }
+            if let (Some(a), Some(b)) = (pa, prof_b[kb as usize]) {
+                sum_a += a;
+                sum_b += b;
+                cnt += 1;
+            }
+        }
+        if cnt < 8 {
+            return None;
+        }
+        let (mean_a, mean_b) = (sum_a / cnt as f32, sum_b / cnt as f32);
+        let (mut val_err, mut grad_err, mut gcnt) = (0.0f32, 0.0f32, 0usize);
+        for (k, &pa) in prof_a.iter().enumerate() {
+            let kb = k as i32 + shift;
+            if kb < 0 || kb as usize >= len {
+                continue;
+            }
+            let kbu = kb as usize;
+            if let (Some(a), Some(b)) = (pa, prof_b[kbu]) {
+                let dv = (a - mean_a) - (b - mean_b);
+                val_err += dv * dv;
+                if k + 1 < len
+                    && kbu + 1 < len
+                    && let (Some(a1), Some(b1)) = (prof_a[k + 1], prof_b[kbu + 1])
+                {
+                    let dg = (a1 - a) - (b1 - b);
+                    grad_err += dg * dg;
+                    gcnt += 1;
+                }
+            }
+        }
+        let g_term = if gcnt == 0 { 0.0 } else { grad_err / gcnt as f32 };
+        Some(g_term + 0.25 * (val_err / cnt as f32))
+    };
+    let Some(zero_cost) = eval_shift(0) else { return u };
+    let (mut best_shift, mut best_cost) = (0i32, zero_cost);
+    for shift in -max_shift..=max_shift {
+        if let Some(cost) = eval_shift(shift)
+            && cost < best_cost
+        {
+            best_cost = cost;
+            best_shift = shift;
+        }
+    }
+    if best_shift == 0 || best_cost >= 0.75 * zero_cost {
+        return u;
+    }
+    let rx = span * u.0 + best_shift as f32 * n.0;
+    let ry = span * u.1 + best_shift as f32 * n.1;
+    let rlen = rx.hypot(ry);
+    if rlen > 1e-4 { (rx / rlen, ry / rlen) } else { u }
+}
+
+/// Build a per-pixel unit stroke tangent field over `c.w × c.h` from `strokes`. Returns `None` when
+/// no stroke has a clear open direction (empty, single dots, or closed loops).
+fn build_direction_field(c: &Canvas<'_>, strokes: &[&[(f32, f32)]], thickness: usize) -> Option<Vec<(f32, f32)>> {
+    let (w, h) = (c.w, c.h);
+    if strokes.is_empty() || w == 0 || h == 0 {
+        return None;
+    }
+    let n = w * h;
+    let mut dir = vec![(0.0f32, 0.0f32); n];
+    let mut dist = vec![u32::MAX; n];
+    let mut queue = VecDeque::new();
+    let mut seeded = false;
+
+    for &raw in strokes {
+        let pts: Vec<(f32, f32)> = raw.iter().copied().filter(|(x, y)| x.is_finite() && y.is_finite()).collect();
+        if pts.len() < 2 {
+            continue;
+        }
+        let mut cum = Vec::with_capacity(pts.len());
+        cum.push(0.0f32);
+        for seg in pts.windows(2) {
+            let l = (seg[1].0 - seg[0].0).hypot(seg[1].1 - seg[0].1);
+            cum.push(cum.last().copied().unwrap_or(0.0) + l);
+        }
+        let total_len = cum.last().copied().unwrap_or(0.0);
+        if total_len < 4.0 {
+            continue;
+        }
+        let first = pts[0];
+        let last = pts[pts.len() - 1];
+        let chord = (last.0 - first.0).hypot(last.1 - first.1);
+        // Closed loops and tight scribbles have no single continuation direction.
+        if chord < 0.4 * total_len {
+            continue;
+        }
+        let chord_u = ((last.0 - first.0) / chord, (last.1 - first.1) / chord);
+        let chord_n = (-chord_u.1, chord_u.0);
+        let max_dev = pts.iter().map(|p| ((p.0 - first.0) * chord_n.0 + (p.1 - first.1) * chord_n.1).abs()).fold(0.0f32, f32::max);
+        let is_straight = max_dev <= (1.5 * thickness as f32).max(12.0);
+        let straight_u = if is_straight {
+            let mid = ((first.0 + last.0) * 0.5, (first.1 + last.1) * 0.5);
+            refine_chord_direction(c, mid, chord_u, thickness, max_dev)
+        } else {
+            chord_u
+        };
+
+        // Resample the stroke at ~2 px steps (capped at 2048 samples) to seed the field.
+        let step = (total_len / 2048.0).max(2.0);
+        let n_samples = ((total_len / step).ceil() as usize).max(1);
+        let sigma = (3.0 * thickness as f32).max(48.0);
+        let inv_2s2 = 0.5 / (sigma * sigma);
+        let mut seg_idx = 0usize;
+        for k in 0..=n_samples {
+            let s = (k as f32 * step).min(total_len);
+            while seg_idx + 1 < pts.len() - 1 && cum[seg_idx + 1] < s {
+                seg_idx += 1;
+            }
+            let seg_len = (cum[seg_idx + 1] - cum[seg_idx]).max(1e-6);
+            let frac = ((s - cum[seg_idx]) / seg_len).clamp(0.0, 1.0);
+            let px = pts[seg_idx].0 + frac * (pts[seg_idx + 1].0 - pts[seg_idx].0);
+            let py = pts[seg_idx].1 + frac * (pts[seg_idx + 1].1 - pts[seg_idx].1);
+            let ix = px.round() as i32;
+            let iy = py.round() as i32;
+            if ix < 0 || iy < 0 || ix as usize >= w || iy as usize >= h {
+                continue;
+            }
+            let u = if is_straight {
+                straight_u
+            } else {
+                let (mut tx, mut ty) = (0.0f32, 0.0f32);
+                for j in 0..pts.len() - 1 {
+                    let s_mid = 0.5 * (cum[j] + cum[j + 1]);
+                    let ds = s_mid - s;
+                    let wt = (-ds * ds * inv_2s2).exp();
+                    tx += wt * (pts[j + 1].0 - pts[j].0);
+                    ty += wt * (pts[j + 1].1 - pts[j].1);
+                }
+                let tlen = tx.hypot(ty);
+                if tlen > 1e-4 { (tx / tlen, ty / tlen) } else { chord_u }
+            };
+            let idx = iy as usize * w + ix as usize;
+            if dist[idx] != 0 {
+                dist[idx] = 0;
+                dir[idx] = u;
+                queue.push_back(idx);
+                seeded = true;
+            }
+        }
+    }
+
+    if !seeded {
+        return None;
+    }
+    // Propagate each stroke sample's tangent to the hole and its target patch ring.
+    let max_dist = (thickness + 16) as u32;
+    while let Some(idx) = queue.pop_front() {
+        let d = dist[idx];
+        if d >= max_dist {
+            continue;
+        }
+        let u = dir[idx];
+        let (x, y) = (idx % w, idx / w);
+        let nd = d + 1;
+        let neighbours = [(x > 0).then(|| idx - 1), (x + 1 < w).then(|| idx + 1), (y > 0).then(|| idx - w), (y + 1 < h).then(|| idx + w)];
+        for nb in neighbours.into_iter().flatten() {
+            if nd < dist[nb] {
+                dist[nb] = nd;
+                dir[nb] = u;
+                queue.push_back(nb);
+            }
+        }
+    }
+    Some(dir)
 }
 
 #[cfg(test)]
@@ -284,5 +556,133 @@ mod tests {
         assert_eq!(remove_with(3, 2, 2, &img, &[false; 6], 1, &Interrupt::NONE).unwrap(), img);
         assert!(close_loops(0, 0, &[]).is_empty());
         assert_eq!(dilate(3, 3, &[true], 1), vec![true]);
+    }
+
+    /// Distance from `(x, y)` to a polyline segment list.
+    fn polyline_dist(pts: &[(f32, f32)], x: f32, y: f32) -> f32 {
+        let mut best = f32::INFINITY;
+        for seg in pts.windows(2) {
+            let (ax, ay) = seg[0];
+            let (bx, by) = seg[1];
+            let (dx, dy) = (bx - ax, by - ay);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 > 0.0 { (((x - ax) * dx + (y - ay) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+            best = best.min((x - (ax + t * dx)).hypot(y - (ay + t * dy)));
+        }
+        best
+    }
+
+    /// #6554: a 6 px dark horizontal line on a smoothly varying background crossed by a wobbly
+    /// stroke continues through the middle of the hole instead of being erased to background.
+    #[test]
+    fn wobbly_stroke_continues_thin_dark_line_through_hole() {
+        let (w, h, ch) = (300, 160, 1);
+        let line_y = 80usize;
+        // Smooth cloud-like background (0.55..0.85) with a 6 px black line at y = 77..=82.
+        let img: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                if (line_y - 3..line_y + 3).contains(&y) {
+                    0.0
+                } else {
+                    0.70 + 0.12 * (x as f32 * 0.035).sin() * (y as f32 * 0.04).cos() + 0.05 * (x as f32 * 0.015 + y as f32 * 0.02).cos()
+                }
+            })
+            .collect();
+        // Same relative geometry as the #6554 repro: [[250,190],[300,206],[350,194]], size 30.
+        let stroke = [(100.0f32, 70.0), (150.0, 86.0), (200.0, 74.0)];
+        let hole = grid(w, h, |x, y| polyline_dist(&stroke, x as f32, y as f32) <= 15.0);
+
+        let undirected = remove_with(w, h, ch, &img, &hole, 0x0052_e30e, &Interrupt::NONE).unwrap();
+        let directed = remove_with_strokes((w, h), ch, &img, &hole, &[&stroke], 0x0052_e30e, &Interrupt::NONE).unwrap();
+
+        let center_x = 150usize;
+        let line_band = |buf: &[f32]| -> f32 { (line_y - 2..=line_y + 1).map(|y| buf[y * w + center_x]).sum::<f32>() / 4.0 };
+        let bg_band = |buf: &[f32]| -> f32 {
+            let above: f32 = (line_y - 12..line_y - 6).map(|y| buf[y * w + center_x]).sum::<f32>() / 6.0;
+            let below: f32 = (line_y + 6..line_y + 12).map(|y| buf[y * w + center_x]).sum::<f32>() / 6.0;
+            0.5 * (above + below)
+        };
+        let dir_line = line_band(&directed);
+        let dir_bg = bg_band(&directed);
+        let undir_line = line_band(&undirected);
+        assert!(dir_line < 0.20, "directed fill should continue the dark line through the hole centre (got {dir_line:.3})");
+        assert!(dir_bg > 0.50, "background above/below the line should stay bright (got {dir_bg:.3})");
+        assert!(dir_line < undir_line - 0.25, "directed fill ({dir_line:.3}) should preserve the line far better than undirected ({undir_line:.3})");
+    }
+
+    /// #6554: painting along a vertical dark-to-light edge (both on the edge and offset onto the
+    /// light side) keeps the edge position accurate instead of shifting it by several pixels.
+    #[test]
+    fn stroke_along_vertical_edge_preserves_edge_position() {
+        let (w, h, ch) = (180, 260, 1);
+        let edge_x = 90usize;
+        let img: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                if x < edge_x {
+                    0.04
+                } else {
+                    // Subtle vertical wood-grain texture on the bright side.
+                    let grain = 0.04 * (x as f32 * 0.6).sin() + 0.02 * (y as f32 * 0.15 + x as f32 * 0.2).cos();
+                    (0.75 + grain).clamp(0.0, 1.0)
+                }
+            })
+            .collect();
+
+        let measure_edge = |buf: &[f32]| -> (f32, f32) {
+            let (mut sum_off, mut max_off, mut n) = (0.0f32, 0.0f32, 0usize);
+            for y in 60..200 {
+                if let Some(x) = (edge_x - 20..edge_x + 20).find(|&x| buf[y * w + x] >= 0.40) {
+                    let off = (x as f32 - edge_x as f32).abs();
+                    sum_off += off;
+                    max_off = max_off.max(off);
+                    n += 1;
+                }
+            }
+            (sum_off / n.max(1) as f32, max_off)
+        };
+
+        for (label, sx) in [("on-edge", edge_x as f32), ("offset-onto-light", (edge_x + 10) as f32)] {
+            let stroke = [(sx, 40.0f32), (sx, 220.0)];
+            let hole = grid(w, h, |x, y| polyline_dist(&stroke, x as f32, y as f32) <= 10.0);
+            let undirected = remove_with(w, h, ch, &img, &hole, 0x0052_e30e, &Interrupt::NONE).unwrap();
+            let directed = remove_with_strokes((w, h), ch, &img, &hole, &[&stroke], 0x0052_e30e, &Interrupt::NONE).unwrap();
+            let (u_mean, _u_max) = measure_edge(&undirected);
+            let (d_mean, d_max) = measure_edge(&directed);
+            assert!(d_mean < 1.0, "{label}: directed mean edge offset {d_mean:.2} px should stay under 1 px");
+            assert!(d_max <= 2.0, "{label}: directed max edge offset {d_max:.2} px should stay within 2 px");
+            assert!(d_mean < u_mean, "{label}: directed mean ({d_mean:.2} px) should beat undirected ({u_mean:.2} px)");
+        }
+    }
+
+    /// Single-point, closed-loop, out-of-bounds, and non-finite strokes fall back cleanly to
+    /// undirected completion, and directed completion is deterministic for a given seed.
+    #[test]
+    fn degenerate_and_loop_strokes_fall_back_and_directed_is_deterministic() {
+        let (w, h, ch) = (64, 64, 1);
+        let img: Vec<f32> = (0..w * h).map(|i| if i % w < 32 { 0.1 } else { 0.8 }).collect();
+        let hole = grid(w, h, |x, y| (24..40).contains(&x) && (24..40).contains(&y));
+        let base = remove_with(w, h, ch, &img, &hole, 42, &Interrupt::NONE).unwrap();
+
+        let dot = [(32.0f32, 32.0)];
+        let loop_stroke: Vec<(f32, f32)> = (0..=16)
+            .map(|k| {
+                let a = k as f32 * std::f32::consts::TAU / 16.0;
+                (32.0 + 8.0 * a.cos(), 32.0 + 8.0 * a.sin())
+            })
+            .collect();
+        let bad = [(f32::NAN, 10.0), (f32::INFINITY, 20.0)];
+        let outside = [(-50.0f32, -50.0), (-20.0, -50.0)];
+
+        for fallback in [&dot[..], &loop_stroke[..], &bad[..], &outside[..]] {
+            let got = remove_with_strokes((w, h), ch, &img, &hole, &[fallback], 42, &Interrupt::NONE).unwrap();
+            assert_eq!(got, base, "degenerate/loop stroke should match undirected remove_with");
+        }
+
+        let dir_stroke = [(32.0f32, 24.0), (32.0, 40.0)];
+        let a = remove_with_strokes((w, h), ch, &img, &hole, &[&dir_stroke], 42, &Interrupt::NONE).unwrap();
+        let b = remove_with_strokes((w, h), ch, &img, &hole, &[&dir_stroke], 42, &Interrupt::NONE).unwrap();
+        assert_eq!(a, b, "repeating the same directed stroke must be bit-identical");
     }
 }
