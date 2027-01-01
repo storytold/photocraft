@@ -376,9 +376,11 @@ impl Ex<'_> {
     /// A layer's pixels as PSD channels: the rect its content spans, one encoded plane per
     /// channel, and the warnings to show the user (a rect past what a PSD layer may span, or a
     /// plane that would not encode, writes an empty layer and says why — #8612).
-    /// `stored` is the rect the layer was read with (see `Layer::psd_rect`): kept while the
-    /// pixels fit inside it, so margins of untouched pixels aren't cropped on resave.
-    fn pixel_channels(&self, s: &Surface, stored: Option<photocraft_geom::Rect>, name: &str) -> (PsdRect, Vec<ChannelData>, Vec<String>) {
+    /// Keep the rect read from a PSD while the pixels fit inside it, so untouched
+    /// margins aren't cropped on resave.
+    fn pixel_channels(&self, s: &Surface, layer: &Layer) -> (PsdRect, Vec<ChannelData>, Vec<String>) {
+        let name = &layer.name;
+        let stored = layer.psd_rect;
         let mut warnings = Vec::new();
         let s = if s.format() != self.fmt {
             warnings.push(format!("layer \"{name}\": pixels converted from {:?} to {:?}", s.format(), self.fmt));
@@ -386,7 +388,14 @@ impl Ex<'_> {
         } else {
             s.clone()
         };
-        let content = s.content_bounds();
+        // For a new pixel layer, colour under zero alpha doesn't extend the artwork (#27520).
+        // Keep stored samples for imported records, rendered caches and layers whose effects
+        // can cover the transparent margins. Masks have their own default and bounds below.
+        let content = if stored.is_none() && matches!(layer.content, LayerContent::Raster(_)) && layer.advanced.transparency_shapes {
+            s.covered_bounds()
+        } else {
+            s.content_bounds()
+        };
         if content.is_empty() {
             return (PsdRect::default(), self.empty_channels(), warnings);
         }
@@ -505,7 +514,7 @@ impl Ex<'_> {
     fn record(&mut self, l: &Layer, extra: Vec<TaggedBlock>, pixels: Option<&Surface>) -> LayerRecord {
         let id = self.layer_id(l);
         let (rect, mut channels, warnings) = match pixels {
-            Some(s) => self.pixel_channels(s, l.psd_rect, &l.name),
+            Some(s) => self.pixel_channels(s, l),
             None => (PsdRect::default(), self.empty_channels(), Vec::new()),
         };
         self.warnings.extend(warnings);
