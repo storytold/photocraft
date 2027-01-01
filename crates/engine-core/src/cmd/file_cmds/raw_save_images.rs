@@ -264,12 +264,15 @@ fn map_photo(scratch: &mut Session, curve: impl Fn(f32) -> f32) {
 
 /// The file's bytes in the chosen format, and a note when Limit File Size could not be met (the smallest JPEG is
 /// written then).
-fn encode(scratch: &Session, options: &SaveImagesOptions, ctx: &JobCtx) -> Result<(Vec<u8>, Option<String>)> {
+fn encode(prefs: &Preferences, scratch: &Session, options: &SaveImagesOptions, ctx: &JobCtx) -> Result<(Vec<u8>, Option<String>)> {
     let doc = &scratch.active().ok_or(EngineError::NoDocument)?.doc;
     let ext = options.format.extension();
     let at = |quality: u8| -> Result<Vec<u8>> {
         let params = if options.format == SaveFormat::Jpeg { json!({"quality": quality}) } else { json!({}) };
-        let save = super::SaveOpts::from_params(scratch, &params, RAW_SAVE_IMAGES)?;
+        let mut save = super::SaveOpts::from_params(scratch, &params, RAW_SAVE_IMAGES)?;
+        // The scratch session has default preferences; a PSD follows the user's Disable Compression of PSD and PSB
+        // Files (#25917).
+        save.psd_disable_compression = prefs.file_handling.disable_psd_compression;
         super::encode(doc, ext, save).map(|(bytes, _)| bytes)
     };
     if options.format != SaveFormat::Jpeg || !options.limit_size {
@@ -367,7 +370,14 @@ fn publish(path: &str, _bytes: &[u8], _extension: &str, _leftovers: &mut Vec<Str
 
 /// Saves raw `input`, the `index`th of the save: its path and a note when it has one. Staging files left behind are
 /// added to `leftovers`.
-fn save_one(input: &RawSaveInput, index: usize, options: &SaveImagesOptions, leftovers: &mut Vec<String>, ctx: &JobCtx) -> Result<(String, Option<String>)> {
+fn save_one(
+    prefs: &Preferences,
+    input: &RawSaveInput,
+    index: usize,
+    options: &SaveImagesOptions,
+    leftovers: &mut Vec<String>,
+    ctx: &JobCtx,
+) -> Result<(String, Option<String>)> {
     let (source_folder, folder_name) = input.path.as_deref().map(folder_of).unwrap_or_default();
     let folder = match options.destination {
         SaveDestination::NewLocation => options.folder.clone(),
@@ -389,7 +399,7 @@ fn save_one(input: &RawSaveInput, index: usize, options: &SaveImagesOptions, lef
     let name = options.name_at(&naming, index);
     // The host's join: a folder whose name ends in a backslash on Unix stays that folder.
     let out = if folder.is_empty() { name } else { std::path::Path::new(&folder).join(&name).to_string_lossy().into_owned() };
-    let (bytes, note) = encode(&scratch, options, ctx)?;
+    let (bytes, note) = encode(prefs, &scratch, options, ctx)?;
     photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
     // Past this point the file is written whole, or not at all.
     ctx.check()?;
@@ -404,7 +414,7 @@ fn save_one(input: &RawSaveInput, index: usize, options: &SaveImagesOptions, lef
 /// Saves `inputs` with `options`, one file after the other, reporting progress on `ctx`: `{files, errors: [{file,
 /// error}], warnings: [{file, warning}], nextBegin, stopped}`. A file that fails is reported and the others are still
 /// written; a cancel stops before the next file.
-pub fn save_raw_images(_prefs: &Preferences, inputs: &[RawSaveInput], options: &SaveImagesOptions, ctx: &JobCtx) -> Value {
+pub fn save_raw_images(prefs: &Preferences, inputs: &[RawSaveInput], options: &SaveImagesOptions, ctx: &JobCtx) -> Value {
     let count = inputs.len();
     ctx.checks_items();
     let (mut files, mut errors, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
@@ -416,7 +426,7 @@ pub fn save_raw_images(_prefs: &Preferences, inputs: &[RawSaveInput], options: &
         }
         ctx.progress(index as f32 / count.max(1) as f32, &format!("Saving {} of {count}", index + 1));
         let mut leftovers = Vec::new();
-        match save_one(input, index, options, &mut leftovers, ctx) {
+        match save_one(prefs, input, index, options, &mut leftovers, ctx) {
             Ok((path, note)) => {
                 if let Some(warning) = note {
                     warnings.push(json!({"file": path, "warning": warning}));
