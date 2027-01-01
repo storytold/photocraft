@@ -1468,7 +1468,7 @@ fn adjustment_key_icon(key: &str) -> Option<IconId> {
 /// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, the app's own for Clarity and Dehaze (#22746),
 /// Grain (#1748) and RAW Develop (#1755), which the Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment
 /// kept as imported.
-fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
+pub(super) fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
     match adj {
         Adjustment::Light { .. } => Some(IconId::new(LIGHT_ICON)),
         Adjustment::ClarityDehaze { .. } => Some(IconId::new(CLARITY_DEHAZE_ICON)),
@@ -1660,6 +1660,12 @@ impl LayerThumbDisplay {
 impl<'a> PhotoThumbs<'a> {
     pub(crate) fn new(app: &'a PhotocraftApp, doc: &'a Document) -> Self {
         Self { app, doc, display: LayerThumbDisplay::new(app, doc), paper: ThumbPaper::of(app) }
+    }
+
+    /// The thumbnails for a picture that is not a Layers row's: the transparency grid keeps the theme's cell size at the
+    /// size the picture is asked for, whatever the Layers panel's thumbnail size is.
+    pub(crate) fn without_fit_box(app: &'a PhotocraftApp, doc: &'a Document) -> Self {
+        Self { paper: ThumbPaper { fit: 0.0, ..ThumbPaper::of(app) }, ..Self::new(app, doc) }
     }
 
     fn display_for(&self, surface: &Surface) -> Option<&LayerThumbDisplay> {
