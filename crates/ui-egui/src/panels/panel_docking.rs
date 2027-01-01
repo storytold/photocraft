@@ -2008,11 +2008,12 @@ pub(crate) fn legacy_view(app: &PhotocraftApp) -> Value {
         let laid_out: Vec<usize> = (0..members.len()).filter(|i| layout.contains(&members[*i].to_owned())).collect();
         panels.insert((*key).into(), json!(!laid_out.is_empty()));
         // Plugins and Notes have no legacy index. Preserve the old fallback for rearranged legacy tabs.
-        let front = laid_out.iter().copied().find(|i| selected(layout, &members[*i].to_owned()));
         let unindexed_front = laid_out.iter().any(|i| {
             group_members(layout, &members[*i].to_owned()).iter().any(|panel| registry::STARTS_CLOSED.contains(&panel.as_str()) && selected(layout, panel))
         });
-        if let Some(index) = front.or_else(|| laid_out.first().copied().filter(|_| !unindexed_front)) {
+        if !unindexed_front
+            && let Some(index) = laid_out.iter().copied().find(|i| selected(layout, &members[*i].to_owned())).or_else(|| laid_out.first().copied())
+        {
             tabs.insert((*key).into(), json!(index));
         }
     }

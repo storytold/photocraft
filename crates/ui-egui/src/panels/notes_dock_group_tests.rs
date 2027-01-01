@@ -1,0 +1,131 @@
+//! #31280: Window › Notes opens a two-tab group with Layer Comps and Notes (Notes active), keeping History and
+//! Actions in their own group while preserving saved and legacy layouts.
+
+use craft::behavior::dock::{Action, DockPlacement, PanelPlace};
+use egui::accesskit::Role;
+use egui::vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+use crate::panels::panel_docking::{is_front, is_shown, legacy_view, probe};
+
+fn app() -> Box<PhotocraftApp> {
+    PhotocraftApp::new(photocraft_engine::Session::new(), Default::default())
+}
+
+fn invoke(app: &mut PhotocraftApp, id: &str, params: Value) {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, id, params).unwrap_or_else(|error| panic!("{id}: {error}"));
+}
+
+#[test]
+fn essentials_reset_opens_notes_with_layer_comps_only_and_keeps_history_actions_separate() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = app();
+    invoke(&mut app, "window.workspace.essentials", json!({}));
+    invoke(&mut app, "workspace.reset", json!({}));
+
+    assert_eq!(probe::group_of(&app, "history"), ["history", "actions"]);
+    assert_eq!(probe::group_of(&app, "layerComps"), ["layerComps"]);
+    assert!(!is_shown(&app, "notes"));
+
+    invoke(&mut app, "window.panel.notes", json!({}));
+
+    assert_eq!(probe::group_of(&app, "notes"), ["layerComps", "notes"]);
+    assert_eq!(probe::group_of(&app, "history"), ["history", "actions"]);
+    assert!(is_front(&app, "notes"), "Notes is the active tab");
+    assert!(!is_front(&app, "layerComps"));
+
+    let layout = app.ui.docking.layout();
+    let notes_place = layout.place(&"notes".to_owned()).expect("Notes is docked");
+    assert!(matches!(notes_place, PanelPlace::Dock { .. }));
+    assert!(layout.opens_in_flyout(&"notes".to_owned()), "Notes opens beside the icon column");
+
+    // Verify rendered UI: Layer Comps icon sits above Notes icon, and both flyout tab titles fit without cut-off.
+    app.run("file.new", json!({ "width": 64, "height": 64 })).unwrap();
+    let ctx = app.ctx().clone();
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_context(ctx).with_max_steps(64).build_eframe(move |_| app);
+    h.run_steps(6);
+
+    let comps_tab = h.get_by_role_and_label(Role::Tab, "Layer Comps");
+    let notes_tab = h.get_by_role_and_label(Role::Tab, "Notes");
+    assert_eq!(notes_tab.accesskit_node().is_selected(), Some(true), "Notes tab is active");
+    assert_ne!(comps_tab.accesskit_node().is_selected(), Some(true), "Layer Comps tab is inactive");
+
+    let comps_rect = comps_tab.rect();
+    let notes_rect = notes_tab.rect();
+    assert!(comps_rect.max.x <= notes_rect.min.x + 1.0, "Layer Comps tab sits left of Notes tab without overlap");
+    let font = egui::TextStyle::Small.resolve(&h.ctx.global_style());
+    for (label, rect) in [("Layer Comps", comps_rect), ("Notes", notes_rect)] {
+        let text_width = h.ctx.fonts_mut(|fonts| fonts.layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::WHITE).size().x);
+        assert!(rect.width() >= text_width, "{label} tab ({:.1}pt) must fit its label ({:.1}pt)", rect.width(), text_width);
+    }
+
+    // In the icon column, Layer Comps sits above Notes.
+    let comps_icon = h.get_by_role_and_label(Role::Button, "Layer Comps").rect();
+    let notes_icon = h.get_by_role_and_label(Role::Button, "Notes").rect();
+    assert!(comps_icon.center().y < notes_icon.center().y, "Layer Comps icon is above Notes icon");
+}
+
+#[test]
+fn plugins_still_opens_in_history_and_actions_group() {
+    let mut app = app();
+    invoke(&mut app, "window.panel.plugins", json!({}));
+    assert_eq!(probe::group_of(&app, "plugins"), ["history", "actions", "plugins"]);
+    assert_eq!(probe::group_of(&app, "layerComps"), ["layerComps"]);
+}
+
+#[test]
+fn other_builtin_workspaces_keep_notes_in_the_layer_comps_group() {
+    for workspace in ["coreTools", "photography", "painting", "pixelArt", "graphicAndWeb", "motion"] {
+        let mut app = app();
+        invoke(&mut app, "window.workspace.select", json!({ "name": workspace }));
+        invoke(&mut app, "window.panel.layerComps", json!({ "show": true }));
+        invoke(&mut app, "window.panel.notes", json!({ "show": true }));
+        assert_eq!(probe::group_of(&app, "notes"), ["layerComps", "notes"], "{workspace}: Notes shares the Layer Comps group");
+        assert!(is_front(&app, "notes"), "{workspace}: Notes is active");
+    }
+}
+
+#[test]
+fn saved_and_legacy_layouts_load_unchanged() {
+    // 1. A saved workspace whose History group holds History, Actions, Layer Comps, and Notes loads unchanged.
+    let mut saved_app = app();
+    invoke(&mut saved_app, "window.panel.notes", json!({ "show": true }));
+    crate::panel_docking::apply(
+        &mut saved_app,
+        vec![
+            Action::move_beside("layerComps".to_owned(), "actions".to_owned(), DockPlacement::tab(None)),
+            Action::move_beside("notes".to_owned(), "layerComps".to_owned(), DockPlacement::tab(None)),
+        ],
+    )
+    .unwrap();
+    assert_eq!(probe::group_of(&saved_app, "history"), ["history", "actions", "layerComps", "notes"]);
+    let snapshot = crate::dock::snapshot(&saved_app);
+
+    let mut restored = app();
+    crate::dock::apply(&mut restored, &snapshot);
+    assert_eq!(probe::group_of(&restored, "history"), ["history", "actions", "layerComps", "notes"]);
+
+    // 2. Pre-docking legacy settings (LEGACY_GROUPS) still read history/actions/layerComps indices and hidden tabs.
+    let old = json!({
+        "panels": {
+            "layers": true, "history": true, "properties": true, "color": true, "navigator": true,
+            "toolbar": true, "options_bar": true, "status_bar": true, "brush_settings": false, "brushes": true,
+            "character": false, "toolbar_double": false, "dock": true, "rail": true, "menu_bar": true
+        },
+        "dockTabs": {"properties": 0, "color": 0, "layers": 0, "navigator": 0, "history": 2, "character": 0, "brushes": 0},
+        "dock": {
+            "order": [], "heights": {}, "collapsed": [],
+            "hidden_tabs": {},
+            "tabOrder": {}
+        },
+        "timelineOpen": false
+    });
+    let mut migrated = app();
+    crate::dock::apply(&mut migrated, &old);
+    assert!(is_shown(&migrated, "layerComps"), "legacy history group keeps Layer Comps open");
+    assert_eq!(legacy_view(&migrated)["panels"]["history"], json!(true));
+}
