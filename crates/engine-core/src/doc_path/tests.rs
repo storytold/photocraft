@@ -403,7 +403,7 @@ fn data_sets_and_footage_read_only_followed_files() {
     assert_eq!(centre(&s), BLUE);
 
     // Reload Frame re-reads the current frame of the video layer's footage.
-    s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": d.join("blue.png").to_string_lossy()})).unwrap();
+    s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": d.to_string_lossy()})).unwrap();
     let footage = |s: &mut Session, path: &str| {
         let id = s.active().unwrap().active_layer.unwrap();
         s.edit("Footage", |doc, _| {

@@ -140,9 +140,10 @@ const TOOL_HISTORY_NAMES: [&str; 7] =
 
 /// The names the Pen's per-click path edits record themselves under (#12890): the Work Path is written anchor by
 /// anchor, and each click is the step the reference application names. They belong to the Pen's drawing, like the
-/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. The last three (a handle
-/// dragged alone, an anchor removed, one inserted) were not measured in the reference.
-pub const PEN_STEP_NAMES: [&str; 9] = [
+/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. For the Pen the three after
+/// "Drag Anchor Point" (a handle dragged alone, an anchor removed, one inserted) were not measured in the reference;
+/// "Toggle Corner Point" is the Curvature Pen's (#12752). `shape.edit` takes them as its `stepName`.
+pub const PEN_STEP_NAMES: [&str; 10] = [
     "New Work Path",
     "New Anchor Point",
     "Close Path",
@@ -152,6 +153,7 @@ pub const PEN_STEP_NAMES: [&str; 9] = [
     "Drag Direction Point",
     "Delete Anchor Point",
     "Add Anchor Point",
+    "Toggle Corner Point",
 ];
 
 /// The step Path Selection's drag of a whole saved path or shape layer records (#13290), as the
@@ -171,7 +173,7 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
                 cmd,
                 "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\", \"Make Shape from Path\" or a Pen step name: \
                      \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\", \
-                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\"",
+                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\", \"Toggle Corner Point\"",
             )
         }),
     }
@@ -838,11 +840,40 @@ fn crossing_x(top: (f64, f64), bottom: (f64, f64), centre: f64) -> f64 {
     near.0 + (bottom.0 / 2.0 - top.0 / 2.0) * ratio * 2.0
 }
 
+/// Where Make Selection's last Feather Radius and Anti-aliased are kept: the preferences' `dialogs` map.
+pub const MAKE_SELECTION: &str = "path.toSelection";
+
+/// The Feather Radius and Anti-aliased Make Selection last ran with: 0 and on before the first time.
+pub fn make_selection_values(s: &Session) -> (f64, bool) {
+    let kept = s.prefs().dialogs.get(MAKE_SELECTION);
+    let feather = kept.and_then(|v| v.get("feather")).and_then(Value::as_f64).filter(|n| n.is_finite()).map(|n| n.clamp(0.0, 250.0));
+    let aa = kept.and_then(|v| v.get("antiAlias")).and_then(Value::as_bool);
+    (feather.unwrap_or(0.0), aa.unwrap_or(true))
+}
+
+/// Keep the values a `path.toSelection` call gave; one left out stays as it was.
+fn remember_make_selection(s: &mut Session, p: &Value) {
+    let (feather, aa) = make_selection_values(s);
+    let feather = p.get("feather").and_then(Value::as_f64).unwrap_or(feather);
+    let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(aa);
+    let kept = json!({ "feather": feather, "antiAlias": aa });
+    if s.prefs().dialogs.get(MAKE_SELECTION) != Some(&kept) {
+        s.prefs.edit(|prefs| prefs.dialogs.insert(MAKE_SELECTION.into(), kept));
+    }
+}
+
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
+    // `"remember": false` (the shortcuts, the Paths panel's other loads) neither reads nor stores the kept values.
+    let remember = match p.get("remember") {
+        None => true,
+        Some(Value::Bool(v)) => *v,
+        _ => return Err(bad("path.toSelection", "`remember` must be a boolean")),
+    };
     // Validate before rasterizing or touching selection history. An unchecked feather value
     // could silently become zero (string), or expand into an excessive blur.
     let feather = match p.get("feather") {
+        None if remember => make_selection_values(s).0 as f32,
         None => 0.0,
         Some(v) => v
             .as_f64()
@@ -884,6 +915,9 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
         };
         Ok(doc.selection.is_some())
     })?;
+    if remember && (p.get("feather").is_some() || p.get("antiAlias").is_some()) {
+        remember_make_selection(s, p);
+    }
     Ok(json!({ "selected": selected }))
 }
 
@@ -956,6 +990,7 @@ pub(super) fn path_to_selection_with_mode(s: &mut Session, p: &Value, mode: &str
         _ => json!({}),
     };
     q["mode"] = json!(mode);
+    q["remember"] = json!(false);
     path_to_selection(s, &q)
 }
 
@@ -1335,8 +1370,11 @@ struct CoverageBlend {
 /// Composites `src` × coverage onto a surface over `area` (any pixel format). With `bitmap` (a Bitmap document) Dissolve
 /// is resolved per pixel, as Edit > Fill does: the pixel is painted whole or left, with `src` alpha × coverage × opacity
 /// as the odds. Every pixel that is painted is then snapped to black or white; the others are left as they are.
+/// With locked transparency, Normal mode mixes colour by the source strength and keeps the old alpha
+/// (`composite_atop`, as Edit › Fill does, #29237). Other modes restore the old alpha after compositing.
 fn paint_coverage(surf: &mut photocraft_raster::Surface, area: Rect, cov: &[f32], src: [f32; 4], blend: CoverageBlend) {
     let CoverageBlend { opacity, mode, lock_alpha, bitmap } = blend;
+    let use_atop = lock_alpha && mode == BlendMode::Normal;
     let fmt = surf.format();
     let ch = fmt.channels();
     let width = area.width().max(1) as usize;
@@ -1357,10 +1395,16 @@ fn paint_coverage(surf: &mut photocraft_raster::Surface, area: Rect, cov: &[f32]
             continue;
         }
         let dst = photocraft_raster::to_rgba(&fmt, px);
-        let mut out = photocraft_compose::psblend::composite(mode, dst, [src[0], src[1], src[2], alpha], opacity);
-        if lock_alpha {
-            out[3] = dst[3];
-        }
+        let source = [src[0], src[1], src[2], alpha];
+        let out = if use_atop {
+            photocraft_color::blend::composite_atop(mode, dst, source, opacity)
+        } else {
+            let mut out = photocraft_compose::psblend::composite(mode, dst, source, opacity);
+            if lock_alpha {
+                out[3] = dst[3];
+            }
+            out
+        };
         photocraft_raster::from_rgba_into(&fmt, out, px);
         if bitmap {
             px[0] = if px[0] >= 0.5 { 1.0 } else { 0.0 };
