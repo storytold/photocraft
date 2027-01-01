@@ -324,3 +324,29 @@ fn raising_the_limit_retires_hidden_history_in_every_slot() {
     assert!(h.rollback().is_some(), "the latest record can still be cancelled");
     assert!(!h.can_undo(), "rollback cannot bring back a retired hidden state");
 }
+
+#[test]
+fn at_limit_one_the_hidden_state_is_found_by_its_id_though_it_has_no_row() {
+    let mut h = History::new(1);
+    let mut cur = Arc::new(base());
+    assert_eq!(h.previous_id(), None, "no step recorded yet");
+    let first = h.row_id(0).expect("the current state");
+    edit(&mut h, &mut cur, "Step 1", "F");
+    assert_eq!(h.previous_id(), Some(first), "the state before the step is held hidden");
+    assert!(h.row_of(first).is_none(), "and has no row");
+    assert_eq!(h.state_doc(first, &cur).map(|d| d.name.clone()), Some(base().name));
+    let now = h.row_id(0).expect("the current state");
+    assert_eq!(h.state_doc(now, &cur).map(|d| d.name.clone()), Some("F".to_string()));
+
+    let (doc, _) = h.undo(cur.clone()).expect("Undo");
+    assert_eq!(h.previous_id(), None, "nothing is held before the state Undo came back to");
+    assert!(h.state_doc(now, &doc).is_none(), "the redo state is not a past state");
+
+    // A pinned History Brush source keeps the old eviction: it stays a listed row, not a hidden state.
+    let mut h = History::new(1);
+    let mut cur = Arc::new(base());
+    assert!(h.set_brush_source(0));
+    edit(&mut h, &mut cur, "Step 1", "F");
+    assert_eq!(h.previous_id(), h.row_id(0));
+    assert!(h.previous_id().is_some_and(|id| h.row_of(id).is_some()));
+}

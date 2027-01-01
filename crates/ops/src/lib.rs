@@ -975,6 +975,21 @@ impl History {
         self.redo.iter().rev().position(|s| s.id == id).map(|k| past + 1 + k)
     }
 
+    /// The id of the state before the current one: the last listed past row, or at History States = 1
+    /// the hidden state Undo goes back to (#31119), which has no row. `None` when there is none.
+    pub fn previous_id(&self) -> Option<u64> {
+        self.undo.back().map(|s| s.id).or_else(|| self.hidden_undo.as_ref().filter(|_| self.can_use_hidden_history()).map(|s| s.id))
+    }
+
+    /// Document of the state `id`: that of its History panel row (see [`History::row_doc`]), or the hidden
+    /// state Undo goes back to at History States = 1, which has no row (#31119). `current` is the current document.
+    pub fn state_doc(&self, id: u64, current: &Arc<Document>) -> Option<Arc<Document>> {
+        match self.row_of(id) {
+            Some(row) => self.row_doc(row, current),
+            None => self.hidden_undo.as_ref().filter(|s| s.id == id && self.can_use_hidden_history()).map(|s| s.doc.clone()),
+        }
+    }
+
     /// Document of History panel row `i` (see [`History::row_id`]); `current` is the current
     /// document, which the history does not hold.
     pub fn row_doc(&self, i: usize, current: &Arc<Document>) -> Option<Arc<Document>> {

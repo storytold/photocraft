@@ -743,7 +743,7 @@ pub(crate) fn retarget_show_only_in_step(s: &mut Session, before: Option<(u64, O
     let Some(end) = st.history.row_id(st.history.past_len()) else { return };
     let history = &st.history;
     st.undo_show_only.retain(|kept| kept.end != end && history.row_of(kept.start).is_some() && history.row_of(kept.end).is_some());
-    let shown_before = history.row_of(start).and_then(|row| history.row_doc(row, &st.doc)).and_then(|doc| doc.layer(from).map(|l| l.visible));
+    let shown_before = history.state_doc(start, &st.doc).and_then(|doc| doc.layer(from).map(|l| l.visible));
     let shown = (shown_before, st.doc.layer(to).map(|l| l.visible));
     let after = st.show_only.clone();
     st.undo_show_only.push(crate::doc_state::SoloStep { start, end, before: saved, after, from, to, shown });
