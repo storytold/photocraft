@@ -31,7 +31,7 @@ use craft::ui::table::{Table, sort_rows};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::text::TextField;
 use egui::{Rect, Stroke, StrokeKind, Vec2, vec2};
-use photocraft_engine::variables_cmds::{DATA_SET_NAME_MAX, DataSetNameProblem, data_set_cut_problem, data_set_name, data_set_name_problem};
+use photocraft_engine::variables_cmds::{DATA_SET_NAME_MAX, DataSetNameProblem, data_set_cut_problem, data_set_name};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -310,6 +310,38 @@ fn rename_problem(state: &VariablesState, row: usize) -> Option<DataSetNameProbl
     }
 }
 
+/// The first set of `state` whose name is empty or repeats an earlier set's, compared as the names are stored, when the
+/// dialog gave the set that name: a name `stored` (the document's sets) already has as often is the document's own, as
+/// an import may leave it, and is not refused. Two different names that only the cut makes equal are always refused,
+/// as `image.variables.define` refuses them.
+fn changed_name_problem(state: &VariablesState, stored: &VariablesState) -> Option<DataSetNameProblem> {
+    use std::collections::{HashMap, hash_map::Entry};
+    let mut had: HashMap<&str, usize> = HashMap::new();
+    for set in &stored.data_sets {
+        *had.entry(set.name.as_str()).or_default() += 1;
+    }
+    let mut used: HashMap<&str, usize> = HashMap::new();
+    let mut first: HashMap<&str, &str> = HashMap::new();
+    state.data_sets.iter().enumerate().find_map(|(index, set)| {
+        let given = set.name.as_str();
+        let count = used.entry(given).or_default();
+        *count += 1;
+        let added = *count > had.get(given).copied().unwrap_or(0);
+        let name = data_set_name(given);
+        if name.is_empty() {
+            return added.then_some(DataSetNameProblem::Empty { index });
+        }
+        let earlier = match first.entry(name) {
+            Entry::Vacant(slot) => {
+                slot.insert(given);
+                None
+            }
+            Entry::Occupied(slot) => Some(*slot.get()),
+        };
+        earlier.filter(|earlier| *earlier != given || added).map(|_| DataSetNameProblem::InUse { index, name: name.to_string() })
+    })
+}
+
 impl NameCheck {
     /// Refuses with `problem`: the alert opens, and the Name field takes the focus after it.
     fn refuse(&mut self, problem: &DataSetNameProblem) {
@@ -325,19 +357,20 @@ impl NameCheck {
         self.held = None;
     }
 
-    /// Checks every name, as OK and Apply do, compared as `image.variables.define` stores them. A refusal shows the
-    /// set to rename on the Data Sets page. Without a variable the page has no Name field: sets exactly as the
-    /// document holds them (`stored`, names and values) are left as the dialog found them, and any other sets (an
+    /// Checks the names, as OK and Apply do, compared as `image.variables.define` stores them. A refusal shows the
+    /// set to rename on the Data Sets page. Sets exactly as the document holds them (`stored`, names and values) are
+    /// left as the dialog found them, so an edit of the variables alone is never held back by a name an import
+    /// repeated. Otherwise, with a variable, only a name the dialog added is refused (an empty one, or one another
+    /// set has, see [`changed_name_problem`]); without a variable the page has no Name field, and any other sets (an
     /// automation client's, or with an edited value) are refused for what the command would refuse, so that OK never
     /// closes the dialog over an edit the command then drops.
     fn check_all(&mut self, state: &mut VariablesState, stored: &VariablesState) -> bool {
-        let names = state.data_sets.iter().map(|set| set.name.as_str());
-        let problem = if !state.defs.is_empty() {
-            data_set_name_problem(names.map(data_set_name))
-        } else if state.same_sets_as(stored) {
+        let problem = if state.same_sets_as(stored) {
             None
+        } else if !state.defs.is_empty() {
+            changed_name_problem(state, stored)
         } else {
-            data_set_cut_problem(names)
+            data_set_cut_problem(state.data_sets.iter().map(|set| set.name.as_str()))
         };
         let Some(problem) = problem else { return true };
         state.cur = problem.index();

@@ -389,9 +389,14 @@ fn reset_while_the_field_holds_a_rename_puts_the_opening_names_back() {
 /// A refused OK on the Define page shows the Data Sets page as a click on its tab does: in name order.
 #[test]
 fn a_refused_ok_from_define_shows_the_data_sets_page_in_name_order() {
-    let (mut h, dialog) = page_of(&["Same", "Same"]);
+    let (mut h, dialog) = page();
     let direction = |h: &H, header: &str| h.get_by_role_and_label(Role::ColumnHeader, header).accesskit_node().sort_direction();
     for click in [true, false] {
+        // Names the dialog was given, not the document's own: a repeat the document holds is no refusal (below).
+        let ctx = h.ctx.clone();
+        let sets = json!([{"name": "Same"}, {"name": "Same"}]);
+        h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().unwrap().set_json_field(&ctx, "dataSets", sets).unwrap();
+        h.run_steps(2);
         h.get_by_role_and_label(Role::ColumnHeader, "Value").click();
         h.run_steps(3);
         assert_ne!(direction(&h, "Name"), Some(SortDirection::Ascending), "click {click}: sorted by Value");
@@ -464,4 +469,57 @@ fn a_failed_apply_moves_the_baseline_of_the_unchanged_sets_check() {
     assert!(alert(&h).is_some(), "an alert");
     assert!(h.state().framework.dialogs.get_by_id::<VariablesDialog>(dialog).is_some(), "the dialog is open");
     assert_eq!(saved(&h), ["First", "Second"], "nothing more was saved");
+}
+
+/// A document whose import repeated a name saves an edit that leaves its names alone: OK is not refused for a set nobody
+/// touched, and the repeat stays as the document holds it.
+#[test]
+fn ok_is_not_held_back_by_a_name_an_import_repeated_when_the_names_were_not_edited() {
+    let (mut h, dialog) = page_of(&["Same", "Same", "Other"]);
+    let open = h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().unwrap();
+    // Only the variables are edited: one more, bound to the same layer.
+    let mut more = open.state.defs[0].clone();
+    more.name = "more".into();
+    open.state.defs.push(more);
+    h.run_steps(2);
+    ok(&h).click();
+    h.run_steps(4);
+    assert!(alert(&h).is_none(), "{:?}", alert(&h));
+    assert!(h.state().framework.dialogs.get_by_id::<VariablesDialog>(dialog).is_none(), "the dialog closed");
+    assert_eq!(variables(&h), 2, "the edit of the variables is saved");
+    assert_eq!(saved(&h), ["Same", "Same", "Other"], "the names are as the document held them");
+}
+
+/// Renaming another set saves too; only a name the dialog added is refused: a third "Same", or a name given to no set.
+#[test]
+fn ok_refuses_only_the_names_the_dialog_added_beside_a_repeat_the_document_holds() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, dialog) = page_of(&["Same", "Same", "Other"]);
+    let ctx = h.ctx.clone();
+    for (names, says) in [(["Same", "Same", "Same"], "\u{201c}Same\u{201d} is already in use"), (["Same", "Same", ""], "cannot be empty")] {
+        let sets = json!([{"name": names[0]}, {"name": names[1]}, {"name": names[2]}]);
+        h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().unwrap().set_json_field(&ctx, "dataSets", sets).unwrap();
+        let error = crate::dialogs::testing::confirm(h.state_mut(), dialog).expect_err("a refused OK");
+        assert!(error.contains(says), "{names:?}: {error}");
+        h.run_steps(4);
+        dismiss(&mut h);
+        assert_eq!(saved(&h), ["Same", "Same", "Other"], "{names:?}: nothing was saved");
+    }
+    // The set that is not a repeat is renamed through the field; the repeat stays.
+    h.state_mut()
+        .framework
+        .dialogs
+        .get_mut::<VariablesDialog>()
+        .unwrap()
+        .set_json_field(&ctx, "dataSets", json!([{"name": "Same"}, {"name": "Same"}, {"name": "Other"}]))
+        .unwrap();
+    h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().unwrap().state.cur = 2;
+    h.run_steps(4);
+    rename(&mut h, "Renamed");
+    assert!(alert(&h).is_none(), "{:?}", alert(&h));
+    ok(&h).click();
+    h.run_steps(4);
+    assert!(alert(&h).is_none(), "{:?}", alert(&h));
+    assert!(h.state().framework.dialogs.get_by_id::<VariablesDialog>(dialog).is_none(), "the dialog closed");
+    assert_eq!(saved(&h), ["Same", "Same", "Renamed"]);
 }
