@@ -55,6 +55,34 @@ fn refusal_uses_the_target_layer_and_preserves_last_filter() {
 }
 
 #[test]
+fn missing_layer_is_explained_without_dropping_the_float() {
+    let (mut s, paint, _) = layers();
+    s.execute("layer.select", json!({"layer": paint.0})).unwrap();
+    s.execute(OFFSET, json!({"horizontal": 1})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let st = s.active().unwrap();
+    let (doc, steps, journal) = (st.doc.clone(), st.history.past_len(), s.journal.clone());
+    let missing = LayerId(u64::MAX);
+    let expected = crate::commands::layer_listing(&doc);
+
+    for (id, params) in [
+        (OFFSET, json!({"layer": missing.0})),
+        ("filter.other.minimum", json!({"layer": missing.0})),
+        ("filter.lastFilter", json!({"layer": missing.0})),
+        ("filter.lastFilter", json!({"layer": missing.0, "rasterize": true})),
+    ] {
+        let error = s.start(id, params).unwrap_err();
+        assert!(matches!(&error, crate::EngineError::UnknownLayer { id, known } if *id == missing && *known == expected), "{id}: {error}");
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some());
+        assert!(Arc::ptr_eq(&st.doc, &doc));
+        assert_eq!(st.history.past_len(), steps);
+        assert_eq!(s.journal, journal);
+    }
+}
+
+#[test]
 fn alternate_targets_on_an_empty_layer_still_accept_offset() {
     let (mut s, paint, _) = layers();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
@@ -74,6 +102,7 @@ fn alternate_targets_on_an_empty_layer_still_accept_offset() {
 fn refusal_after_placing_a_piece_restores_the_float() {
     let (mut s, paint, _) = layers();
     s.execute("layer.select", json!({"layer": paint.0})).unwrap();
+    s.execute(OFFSET, json!({"horizontal": 1})).unwrap();
     s.execute("select.all", json!({})).unwrap();
     s.execute("select.float", json!({"dx": 2})).unwrap();
     // Model a drop that couldn't store the piece. Before the drop the source still has paint.
@@ -82,8 +111,10 @@ fn refusal_after_placing_a_piece_restores_the_float() {
     erased.layer_mut(paint).unwrap().surface_mut().unwrap().fill_rect(bounds, &[0.0; 4]);
     let parts = crate::float_cmds::CutParts::new(&erased, paint, false, [1.0; 4], false).unwrap();
     s.active_mut().unwrap().floating.as_mut().unwrap().parts = Arc::new(parts);
-    refused(&mut s, OFFSET, json!({"vertical": 1}));
-    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    for (id, params) in [(OFFSET, json!({"vertical": 1})), ("filter.lastFilter", json!({})), ("filter.lastFilter", json!({"rasterize": true}))] {
+        refused(&mut s, id, params);
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    }
 }
 
 #[test]

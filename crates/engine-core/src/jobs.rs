@@ -2111,7 +2111,8 @@ impl Session {
         // Merge Channels too: it refuses its sources in the command, and closes nothing when it does (#32099).
         let requires_pixels = crate::filters::requires_pixels(id);
         // A cut piece can leave its layer empty only once placed (#30898, #31300).
-        let empty_message = crate::filters::empty_paint_rollback(self, id);
+        // Last Filter redirects to the concrete filter, whose dispatch takes this checkpoint.
+        let empty_message = crate::filters::empty_paint_message(id);
         // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
         let adjustment = matches!(id, crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID);
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
@@ -2606,7 +2607,7 @@ impl Session {
     /// A command that failed on a layer id the document doesn't have says which ids it does have
     /// (#5058): ids are not positions (an opened PNG's Background is not layer 1), and an agent
     /// should not need `document.inspect` to recover.
-    fn explain_missing_layer(&self, e: EngineError) -> EngineError {
+    pub(crate) fn explain_missing_layer(&self, e: EngineError) -> EngineError {
         match (e, self.active()) {
             (EngineError::NoLayer(id), Some(st)) if st.doc.layer(id).is_none() => {
                 EngineError::UnknownLayer { id, known: crate::commands::layer_listing(&st.doc) }

@@ -763,8 +763,8 @@ fn step_on_pixels(id: &str) -> Option<&'static str> {
 
 pub(crate) const BOX_BLUR_ID: &str = "filter.blur.boxBlur";
 
-/// These filters stop when a layer has no paint, including after a floating selection drops.
-fn empty_paint_message(id: &str) -> Option<&'static str> {
+/// The empty-layer refusal for a concrete filter, also used to roll back a floating selection drop.
+pub(crate) fn empty_paint_message(id: &str) -> Option<&'static str> {
     match id {
         "filter.other.minimum" => Some(MINIMUM_EMPTY),
         "filter.other.offset" => Some(OFFSET_EMPTY),
@@ -772,18 +772,11 @@ fn empty_paint_message(id: &str) -> Option<&'static str> {
     }
 }
 
-/// Last Filter dispatches under its own name. Keep the same rollback on a repeated Offset.
-pub(crate) fn empty_paint_rollback(s: &Session, id: &str) -> Option<&'static str> {
-    if id == "filter.lastFilter" && crate::float_cmds::drops_for(s, id) {
-        return last_filter(s).filter(|(filter, _)| filter == "filter.other.offset").map(|_| OFFSET_EMPTY);
-    }
-    empty_paint_message(id)
-}
-
 /// Refuses empty-layer targets before dispatch drops a floating selection (#27243, #30898, #31300).
+/// Missing layers get the same explanation as when the filter runs without a floating selection.
 pub(crate) fn pre_drop_empty_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
     if (id == BOX_BLUR_ID || empty_paint_message(id).is_some()) && crate::float_cmds::drops_for(s, id) {
-        empty_filter_refusal_for(s, id, p)?;
+        empty_filter_refusal_for(s, id, p).map_err(|error| s.explain_missing_layer(error))?;
     }
     Ok(())
 }
