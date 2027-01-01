@@ -86,7 +86,10 @@ fn opacity_codec(reader: Reader, format: &Format) -> NumberCodec {
 /// dialog opened before the first frame reads the fallback env, which knows no region. The mark comes from the
 /// format's separators, as a region's own digits are no marks. A leading `+`, `*` or `/` applies to the Opacity the
 /// dialog held (`+10` over 50 is 60), as the inline slider row's number field did: `start` holds that value as `f64`
-/// bits, which the dialog's builder refreshes each frame; while it is NaN, relative text is no value.
+/// bits, which the dialog's builder refreshes each frame; while it is NaN, relative text is no value. The codec filters
+/// the whole draft, so pasted text meets the same set as typed keys: the decimal mark the format does not write, `%` and
+/// parentheses are dropped from a paste (`2,5` reads 25 where the mark is `.`), as in the Fill and Stroke Opacity row.
+/// Keeping pasted text whole needs a typed-keys-only filter on the form dialog's row, which craft-libs does not offer.
 fn opacity_codec_from(reader: Reader, format: &Format, start: Arc<AtomicU64>) -> NumberCodec {
     let read = NumberCodec::new(reader.decimal(format.separators().0), 0);
     // A fraction can only be pasted, which was not measured: inside the range it rounds without the alert, as before.
