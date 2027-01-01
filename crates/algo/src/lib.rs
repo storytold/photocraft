@@ -2264,6 +2264,8 @@ mod extrude_pyramid_tests;
 #[cfg(test)]
 mod extrude_side_shade_tests;
 #[cfg(test)]
+mod extrude_transparency_tests;
+#[cfg(test)]
 mod filter_gallery_glowing_edges_transparency_tests;
 #[cfg(test)]
 mod filter_gallery_grain_contrast_tests;
@@ -2291,6 +2293,8 @@ mod filter_gallery_texturizer_relief_tests;
 mod high_pass_lab16_neutral_tests;
 #[cfg(test)]
 mod high_pass_small_radius_tests;
+#[cfg(test)]
+mod mezzotint_lab_tests;
 #[cfg(test)]
 mod mezzotint_strokes_tests;
 #[cfg(test)]
