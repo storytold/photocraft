@@ -1705,6 +1705,11 @@ fn smart_sharpen_previews_at_a_factor_that_keeps_its_gaussian() {
     assert_eq!(preview_factor(CMD, &json!({"radius": "x", "reduceNoise": 0}), 4), 4);
     // No reduced preview (k = 1) stays full size.
     assert_eq!(factor(3.0, 0.0, 1), 1);
+    // Where a full-size preview is too slow (the web build), a setting no reduced factor keeps previews at the
+    // factor it was given; one that has a factor keeps it, and k = 1 stays 1.
+    let web = |radius: f64, noise: f64, k: u32| planned_factor(CMD, &json!({"radius": radius, "reduceNoise": noise}), k, false);
+    assert_eq!((web(3.0, 0.0, 2), web(3.0, 0.0, 4), web(6.0, 0.0, 2)), (2, 4, 2));
+    assert_eq!((web(6.0, 0.0, 4), web(12.0, 0.0, 4), web(3.0, 10.0, 4), web(3.0, 0.0, 1)), (4, 3, 4, 1));
 }
 
 /// #32020: a Smart Filter's Smart Sharpen is planned the same way.
@@ -1726,6 +1731,12 @@ fn an_edited_smart_sharpen_filter_previews_at_a_factor_that_keeps_its_gaussian()
     assert_eq!(plan(json!({"radius": 6}), 2), 1);
     assert_eq!(plan(json!({"radius": 6}), 4), 4);
     assert_eq!(plan(json!({"radius": 3, "reduceNoise": 10}), 4), 4);
+    // On the web build (`exact_cells` false) a setting no reduced factor keeps previews at the factor it was given.
+    let web = |params: Value, k: u32| {
+        let edit = json!({"layer": layer.0, "index": 0, "params": params});
+        smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &edit, k, false)
+    };
+    assert_eq!((web(json!({"radius": 3}), 4), web(json!({"radius": 6}), 2), web(json!({"radius": 6}), 4)), (4, 2, 4));
 }
 
 /// #27718: a stored size out of 3 to 300 previews as the size OK runs.

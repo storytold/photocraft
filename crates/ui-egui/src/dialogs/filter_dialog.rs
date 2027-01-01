@@ -363,7 +363,8 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
 
 /// [`preview_factor`], where `exact_cells` is false on a path that cannot afford a full-size preview: Crystallize
 /// (and Color Halftone, for its radius) then keeps the factor it was given when its cell size has no divisor above 1, and the cells are rounded as
-/// they scale, instead of falling back to the full-size copy (#27718).
+/// they scale, instead of falling back to the full-size copy (#27718). Smart Sharpen does the same when no reduced
+/// factor keeps its Gaussian (#32020).
 fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u32 {
     // A filter layer's parameters are nested (`params`), and the proxy would keep the radii of
     // the document's other filter layers in document pixels: full resolution.
@@ -388,7 +389,7 @@ fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u
         _ => k,
     });
     if command == "filter.sharpen.smartSharpen" {
-        return smart_sharpen_factor(params, k);
+        return smart_sharpen_factor(params, k, exact_cells);
     }
     // Minimum and Maximum measure the radius in whole pixels (Squareness rounds it, Roundness
     // floors it, and 0 is the identity), so at k = 4 a typed 1.5 px became 0.375 = 0 proxy px and
@@ -3852,8 +3853,9 @@ pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value
 
 /// The largest factor up to `k` at which Smart Sharpen's preview runs the same Gaussian as OK. Only Radius 3 px with
 /// Reduce Noise 0% is calibrated (#32020), and the proxy divides the radius: 3 px at k = 2 ran as 1.5 px with the old
-/// kernel, and 6 px ran as 3 px with the calibrated one. Factor 1 always agrees.
-fn smart_sharpen_factor(params: &Value, k: u32) -> u32 {
+/// kernel, and 6 px ran as 3 px with the calibrated one. Factor 1 always agrees. Where full size is too slow
+/// (`exact_cells` false), a setting no reduced factor keeps an approximate reduced preview at `k`.
+fn smart_sharpen_factor(params: &Value, k: u32, exact_cells: bool) -> u32 {
     let number = |key: &str| params.get(key).and_then(Value::as_f64).filter(|v| v.is_finite());
     let reduce_noise = number("reduceNoise").map_or(10.0, |v| v as f32).clamp(0.0, 100.0);
     let stored = number("radius");
@@ -3867,7 +3869,7 @@ fn smart_sharpen_factor(params: &Value, k: u32) -> u32 {
             let proxy = stored.map_or(document, |v| run((v / f64::from(d)).max(0.1)));
             photocraft_algo::smart_sharpen_is_calibrated(proxy, reduce_noise) == calibrated
         })
-        .unwrap_or(1)
+        .unwrap_or(if exact_cells { 1 } else { k })
 }
 
 /// Scale the pixel-sized parameters of `command` down by the preview proxy factor `k`, keeping each above its minimum and negative lengths negative.
