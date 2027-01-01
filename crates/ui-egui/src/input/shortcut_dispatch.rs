@@ -1247,7 +1247,9 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
                         pick_tool(app, letter, step, true, f.time, f.source);
                         crate::spring_tools::held_by(app, id, letter);
                     }
-                    // L, W and H stay with an open Perspective Warp, also when the user gave one to a tool alone.
+                    // L, W and H stay with an open Perspective Warp, also when the user gave one to a tool alone. The
+                    // command holds only that main key here: the tool's non-letter further keys are bound on
+                    // `selectOnly` ([`is_own_further_key`]), so they still ask.
                     None if tool_key
                         && crate::tool_shortcuts::main_letter(app, tool).is_some_and(|letter| crate::perspective_ui::keeps_letter(app, letter)) => {}
                     None if !tool_key || !crate::perspective_ui::ask(app, Some(tool)) => crate::tool_memory::select(app, tool),
