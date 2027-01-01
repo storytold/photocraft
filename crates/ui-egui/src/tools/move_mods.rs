@@ -19,6 +19,7 @@
 
 use craft::keymap::Mods;
 use photocraft_doc::DocId;
+use photocraft_engine::presets::PresetsExt;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -230,12 +231,98 @@ pub(crate) fn arrow_key(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mo
     // An open outline keeps ⌘-arrows as it keeps the plain ones: `cmd_nudges` cannot see it.
     let cmd = mods.cmd && !outline_open && crate::hold_keys::cmd_nudges(app);
     if app.ui.tool != Tool::Move && !cmd {
-        return selection_arrow_keys(app, direction, mods, time, outline_open) || brush_arrow_keys(app, direction, mods);
+        return selection_arrow_keys(app, direction, mods, time, outline_open)
+            || clone_nudge_keys(app, direction, mods)
+            || brush_arrow_keys(app, direction, mods);
     }
     let k = if mods.shift { 10.0 } else { screen_pixel_step(app) };
     app.nudge_bundle.now = time;
     nudge(app, f64::from(direction.x) * k, f64::from(direction.y) * k, mods.alt);
     true
+}
+
+/// Degrees one ⌥⇧> press adds to the clone source's angle (#27610).
+const CLONE_TURN_STEP: f64 = 0.25;
+
+/// The Clone Stamp's ⌥⇧ keys (#27610), taken from the frame's raw input before the key route sees them, as Photoshop
+/// takes them whatever has the keyboard but a text field: ⌥⇧-arrows move the clone result one pixel
+/// ([`clone_nudge_keys`]) and ⌥⇧> turns the source a quarter degree. > is the separate `<` `>` key (`IntlBackslash`,
+/// where egui keeps that key's name with Shift) and ⇧. on a US keyboard (egui names no `>` key, so it reports the `.`
+/// key); a German ⇧. types `:` and stays free. Taken here, ⌥⇧. is no Rotate View Right while these keys apply; with any
+/// other tool, or without a pairing, that key keeps rotating the view. The runtime's key route cannot hand these to the
+/// tool: a canvas with nothing focused takes only plain and ⇧ arrows, and the tool's claimed chords do not reach it.
+/// Nothing is taken while a text field has the keyboard, a dialog is open or a stroke runs.
+pub(crate) fn clone_source_keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    if !clone_nudges(app) || ctx.text_edit_focused() || app.dialog_open() || crate::canvas::paint_tool::stroking(app).is_some() {
+        return;
+    }
+    let platform = craft::keymap::Platform::current();
+    raw.events.retain(|event| {
+        let egui::Event::Key { key, pressed: true, modifiers, .. } = event else { return true };
+        let mods = Mods::from_egui(modifiers, platform);
+        if !(mods.alt && mods.shift) || mods.cmd || mods.ctrl {
+            return true;
+        }
+        let direction = match key {
+            egui::Key::ArrowLeft => egui::vec2(-1.0, 0.0),
+            egui::Key::ArrowRight => egui::vec2(1.0, 0.0),
+            egui::Key::ArrowUp => egui::vec2(0.0, -1.0),
+            egui::Key::ArrowDown => egui::vec2(0.0, 1.0),
+            egui::Key::Period | egui::Key::IntlBackslash => return !turn_clone_source(app),
+            _ => return true,
+        };
+        !clone_nudge_keys(app, direction, mods)
+    });
+}
+
+/// Adds [`CLONE_TURN_STEP`] to the current slot's angle through `cloneSource.set`, which keeps the full value (four
+/// presses are exactly 1°) and stops at 360. No History state. Returns true: the key was used.
+fn turn_clone_source(app: &mut PhotocraftApp) -> bool {
+    let rotation = app.session.presets().clone.active().rotation + CLONE_TURN_STEP;
+    if let Err(e) = app.run("cloneSource.set", json!({"rotation": rotation})) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+    true
+}
+
+/// ⌥⇧-arrows with the Clone Stamp (#27610): move the clone result one pixel the arrow's way, as Photoshop does. The
+/// stored offset is source minus destination, so → lowers X by one and ↓ lowers Y by one. In document axes whatever
+/// the view's rotation (the offset is in document pixels). Only while [`clone_nudges`] holds: before the first stroke,
+/// with Aligned off, without a source and with the Healing Brush the keys do what they did before. Through
+/// `cloneSource.set` on the current slot, so no History state. Returns true when the key was used.
+fn clone_nudge_keys(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mods) -> bool {
+    if !clone_nudges(app) || !(mods.alt && mods.shift) || mods.cmd || mods.ctrl {
+        return false;
+    }
+    let Some([x, y]) = app.session.presets().clone.active().offset() else { return false };
+    let step = |v: f32| {
+        if v > 0.0 {
+            1.0
+        } else if v < 0.0 {
+            -1.0
+        } else {
+            0.0
+        }
+    };
+    let (dx, dy) = (step(direction.x), step(direction.y));
+    if dx == 0.0 && dy == 0.0 {
+        return false;
+    }
+    if let Err(e) = app.run("cloneSource.set", json!({"offset": [x - dx, y - dy]})) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+    true
+}
+
+/// Whether the Clone Stamp's ⌥⇧ keys move the clone source now: the Clone Stamp with Aligned on, a source paired by a
+/// stroke (or an offset edit), and no type being edited.
+pub(crate) fn clone_nudges(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::CloneStamp
+        && app.ui.tool_options.clone_aligned
+        && app.ui.text_edit.is_none()
+        && app.session.presets().clone.active().offset().is_some()
 }
 
 /// ← / → with a painting tool: turn the brush tip 1° (⇧ 15°), as Photoshop does; → turns it

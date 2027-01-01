@@ -5,13 +5,14 @@ use craft::behavior::{EditEvent, GestureId, Mixed};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::Text;
+use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup, SliderField};
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{LengthUnits, UnitKind};
 use craft::ui::text::{LinkedFields, NumberField};
 use photocraft_engine::presets::PresetsExt;
+use photocraft_engine::presets::clone_source::{FRAME_OFFSET_MAX, frame_offset};
 use serde_json::{Value, json};
 
 use super::run;
@@ -85,6 +86,29 @@ fn toggle(ui: &mut egui::Ui, label: &str, value: bool) -> Option<bool> {
     let mut on = value;
     let out = ToggleButton::new(label.to_owned(), Bind::bound(&mut on)).show(ui);
     out.events.landed().copied().filter(|&now| now != value)
+}
+
+/// Frame Offset and Lock Frame (#27614), between Reset Transform and the overlay options: kept with the slot, and a
+/// note says they do not change cloning yet (there is no timeline to take a frame from).
+fn frame_rows(app: &mut PhotocraftApp, ui: &mut egui::Ui, slot: &photocraft_engine::presets::clone_source::CloneSource) {
+    let max = f64::from(FRAME_OFFSET_MAX);
+    let mut frames = Some(f64::from(slot.frame_offset));
+    // Locked, the field names the frame itself; the number stays.
+    let label = if slot.lock_frame { tl!("Frame") } else { tl!("Frame Offset") };
+    let field = NumberField::new(label.to_owned(), Bind::bound(&mut frames)).range(-max..=max).tooltip(tl!("Set the frame offset")).show(ui);
+    if let Some(landed) = field.events.landed().copied().flatten() {
+        // Whole frames, rounded as the command rounds them (2.5 is 3).
+        let frames = frame_offset(landed);
+        if frames != slot.frame_offset {
+            edit(app, "cloneSource.set", json!({"frameOffset": frames}), field.events.last().and_then(EditEvent::id));
+        }
+    }
+    let mut lock = slot.lock_frame;
+    Checkbox::new(Bind::bound(&mut lock)).label(tl!("Lock Frame")).tooltip(tl!("Lock source frame")).show(ui);
+    if lock != slot.lock_frame {
+        run(app, "cloneSource.set", json!({"lockFrame": lock}));
+    }
+    Text::new(tl!("Frame Offset and Lock Frame are kept with the source but do not change cloning yet.")).shade(Shade::Muted).show(ui);
 }
 
 /// The `cloneSource` registry body.
@@ -190,6 +214,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if Button::new(tl!("Reset Transform")).show(ui).response().clicked() {
         run(app, "cloneSource.resetTransform", json!({}));
     }
+    frame_rows(app, ui, &slot);
 
     // Overlay options.
     let mut o = cs.overlay.clone();

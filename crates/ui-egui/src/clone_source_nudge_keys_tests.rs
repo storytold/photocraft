@@ -1,0 +1,294 @@
+//! #27610: with the Clone Stamp, Aligned on, a source set and one stroke painted, ⌥⇧-arrows move the clone result one
+//! pixel and ⌥⇧> turns the source a quarter degree. The whole window, real key and pointer events.
+
+use egui::{Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_engine::presets::PresetsExt;
+use photocraft_engine::presets::clone_source::CloneSource;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::guide_cursor_tests::{harness, screen};
+use crate::state::Tool;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+const ALT_SHIFT: Modifiers = Modifiers { alt: true, shift: true, ctrl: false, mac_cmd: false, command: false };
+
+/// The 400 x 300 document of the window with a red dot at (16, 16) and a blue one at (24, 16), an empty layer on top,
+/// the Clone Stamp with a hard 4 px tip and the source at the red dot.
+fn window() -> H {
+    let mut h = harness(Tool::CloneStamp);
+    let app = h.state_mut();
+    app.run("paint.pencil", json!({"points": [[16,16]], "size": 2, "color": "#ff0000"})).unwrap();
+    app.run("paint.pencil", json!({"points": [[24,16]], "size": 2, "color": "#0000ff"})).unwrap();
+    crate::paint_mouse::sync_tool_brush(app);
+    app.run("tools.setBrush", json!({"size": 4, "hardness": 1, "opacity": 1, "flow": 1})).unwrap();
+    crate::retouch_ui::set_source(app, 16.0, 16.0);
+    app.run("layer.new.layer", json!({})).unwrap();
+    h.run_steps(2);
+    h
+}
+
+/// A click of the tool at the document point `at`.
+fn stamp(h: &mut H, at: [f32; 2]) {
+    let p = screen(h, at[0], at[1]);
+    h.event(egui::Event::PointerMoved(p));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+}
+
+/// `window()` with one stroke painted at (40, 40), so the source is paired: offset (-24, -24). The stroke clones only
+/// the red dot.
+fn paired() -> H {
+    let mut h = window();
+    stamp(&mut h, [40.0, 40.0]);
+    assert_eq!(offset(&h), Some([-24.0, -24.0]));
+    assert!(blue(&h).is_empty(), "the pairing stroke cloned no blue");
+    h
+}
+
+/// A key pressed and released as the platform sends it (the physical key too), then the frames that run it.
+fn key(h: &mut H, key: Key, mods: Modifiers) {
+    h.event(egui::Event::ModifiersChanged(mods));
+    h.event(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: mods });
+    h.event(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: mods });
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(3);
+}
+
+/// One Alt+Shift+Right press as raw input, handed to the Clone Stamp's key hook alone; the events it leaves.
+fn hook_leaves(h: &mut H) -> usize {
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::Key { key: Key::ArrowRight, physical_key: Some(Key::ArrowRight), pressed: true, repeat: false, modifiers: ALT_SHIFT });
+    let ctx = h.ctx.clone();
+    crate::move_mods::clone_source_keys(h.state_mut(), &ctx, &mut raw);
+    raw.events.len()
+}
+
+/// The listed offset of the current slot (source minus destination).
+fn offset(h: &H) -> Option<[f64; 2]> {
+    h.state().session.presets().clone.active().offset()
+}
+
+fn slot(h: &H) -> CloneSource {
+    h.state().session.presets().clone.active().clone()
+}
+
+fn view_rotation(h: &H) -> f64 {
+    crate::canvas::testing::view(h.state()).expect("the canvas shows the document").rotation
+}
+
+/// The blue pixels of the painted layer.
+fn blue(h: &H) -> Vec<(i32, i32)> {
+    let st = h.state().session.active().unwrap();
+    let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    let mut pixels: Vec<_> = (0..80)
+        .flat_map(|y| (0..80).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let [r, _, b, a] = surface.rgba(x, y);
+            b > 0.5 && r < 0.5 && a > 0.5
+        })
+        .collect();
+    pixels.sort_by_key(|&(x, y)| (y, x));
+    pixels
+}
+
+/// The blue a 10 px stroke at (48, 40) clones after the key `arrow` (none: no key).
+fn cloned_blue(arrow: Option<Key>) -> Vec<(i32, i32)> {
+    let mut h = paired();
+    if let Some(arrow) = arrow {
+        key(&mut h, arrow, ALT_SHIFT);
+    }
+    h.state_mut().run("tools.setBrush", json!({"size": 10})).unwrap();
+    stamp(&mut h, [48.0, 40.0]);
+    blue(&h)
+}
+
+#[test]
+fn alt_shift_right_lowers_the_listed_x_offset_by_one() {
+    let mut h = paired();
+    for (arrow, want) in [
+        (Key::ArrowRight, [-25.0, -24.0]),
+        (Key::ArrowDown, [-25.0, -25.0]),
+        (Key::ArrowLeft, [-24.0, -25.0]),
+        (Key::ArrowUp, [-24.0, -24.0]),
+        (Key::ArrowUp, [-24.0, -23.0]),
+    ] {
+        key(&mut h, arrow, ALT_SHIFT);
+        assert_eq!(offset(&h), Some(want), "{arrow:?}");
+    }
+    let listed = h.state_mut().run("cloneSource.list", json!({})).unwrap();
+    assert_eq!(listed["sources"][0]["offset"], json!([-24.0, -23.0]));
+}
+
+#[test]
+fn alt_shift_arrows_move_the_next_stroke_by_one_pixel() {
+    // The stroke at (48, 40) samples around (24, 16): the blue dot. After a nudge the same dot lands one pixel over.
+    let plain = cloned_blue(None);
+    assert!(!plain.is_empty(), "the stroke clones the blue dot");
+    for (arrow, (dx, dy)) in [(Key::ArrowRight, (1, 0)), (Key::ArrowLeft, (-1, 0)), (Key::ArrowDown, (0, 1)), (Key::ArrowUp, (0, -1))] {
+        let mut want: Vec<_> = plain.iter().map(|&(x, y)| (x + dx, y + dy)).collect();
+        want.sort_by_key(|&(x, y)| (y, x));
+        assert_eq!(cloned_blue(Some(arrow)), want, "{arrow:?}");
+    }
+}
+
+#[test]
+fn alt_shift_greater_turns_the_source_a_quarter_degree() {
+    for gt in [Key::IntlBackslash, Key::Period] {
+        let mut h = paired();
+        key(&mut h, gt, ALT_SHIFT);
+        assert_eq!(slot(&h).rotation, 0.25, "{gt:?}");
+        for _ in 0..3 {
+            key(&mut h, gt, ALT_SHIFT);
+        }
+        assert_eq!(slot(&h).rotation, 1.0, "{gt:?}: four presses are exactly one degree");
+        assert_eq!(h.state_mut().run("cloneSource.list", json!({})).unwrap()["sources"][0]["rotation"], json!(1.0));
+    }
+    // Alt with the < > key, without Shift, does nothing.
+    let mut h = paired();
+    key(&mut h, Key::IntlBackslash, Modifiers::ALT);
+    assert_eq!(slot(&h).rotation, 0.0);
+}
+
+#[test]
+fn the_rotate_key_belongs_to_the_clone_stamp_only() {
+    let mut h = paired();
+    key(&mut h, Key::Period, ALT_SHIFT);
+    assert_eq!((slot(&h).rotation, view_rotation(&h)), (0.25, 0.0), "Clone Stamp: the source turns, the view does not");
+    key(&mut h, Key::Comma, ALT_SHIFT);
+    assert_eq!((slot(&h).rotation, view_rotation(&h)), (0.25, -15.0), "Alt+Shift+, stays Rotate View Left");
+    for tool in [Tool::Brush, Tool::Healing] {
+        h.state_mut().ui.tool = tool;
+        h.run_steps(2);
+        let before = view_rotation(&h);
+        key(&mut h, Key::Period, ALT_SHIFT);
+        assert_eq!(view_rotation(&h), before + 15.0, "{tool:?}: Rotate View Right");
+        assert_eq!(slot(&h).rotation, 0.25, "{tool:?}: the source stays");
+    }
+}
+
+#[test]
+fn nudges_change_only_the_current_slot_and_add_no_history() {
+    let mut h = paired();
+    h.state_mut().run("cloneSource.set", json!({"index": 3, "source": [5, 5], "select": false})).unwrap();
+    let other = h.state().session.presets().clone.slots[3].clone();
+    let past = h.state().session.active().unwrap().history.past_len();
+    let revision = h.state().session.active().unwrap().revision;
+    key(&mut h, Key::ArrowRight, ALT_SHIFT);
+    key(&mut h, Key::IntlBackslash, ALT_SHIFT);
+    assert_eq!(offset(&h), Some([-25.0, -24.0]));
+    assert_eq!(slot(&h).rotation, 0.25);
+    assert_eq!(h.state().session.presets().clone.slots[3], other, "the other slot is untouched");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), past, "no History state");
+    assert_eq!(h.state().session.active().unwrap().revision, revision, "the document is unchanged");
+}
+
+#[test]
+fn plain_arrows_still_turn_the_brush_tip() {
+    let mut h = paired();
+    h.state_mut().run("tools.setBrush", json!({"brush": {"angle": 0}})).unwrap();
+    key(&mut h, Key::ArrowLeft, Modifiers::NONE);
+    assert_eq!(h.state().session.tools.brush.angle, 1.0);
+    key(&mut h, Key::ArrowRight, Modifiers::SHIFT);
+    assert_eq!(h.state().session.tools.brush.angle, -14.0);
+    assert_eq!(offset(&h), Some([-24.0, -24.0]), "the source stays");
+}
+
+#[test]
+fn alt_shift_arrows_are_left_to_the_move_tool() {
+    // The hook takes the keys for the Clone Stamp only: with the Move tool they go on to its arrow handling
+    // (`move_mods::tests::arrow_key_modifiers_reach_the_move_tool` covers what it does with them).
+    let mut h = paired();
+    h.state_mut().ui.tool = Tool::Move;
+    h.run_steps(2);
+    assert_eq!(hook_leaves(&mut h), 1, "the key is left for the Move tool");
+    assert_eq!(offset(&h), Some([-24.0, -24.0]), "the source stays");
+}
+
+#[test]
+fn nudge_keys_go_to_a_focused_field() {
+    let mut h = paired();
+    key(&mut h, Key::ArrowRight, ALT_SHIFT);
+    assert_eq!(offset(&h), Some([-25.0, -24.0]), "the keys work with nothing focused");
+
+    // With a field of the options bar typing, the keys are the field's.
+    let field = h
+        .query_all_by_role(egui::accesskit::Role::SpinButton)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Opacity"))
+        .expect("the options bar's Opacity field");
+    field.focus();
+    h.run_steps(2);
+    assert!(h.ctx.text_edit_focused(), "the field has the keyboard");
+    key(&mut h, Key::ArrowRight, ALT_SHIFT);
+    key(&mut h, Key::Period, ALT_SHIFT);
+    assert_eq!(offset(&h), Some([-25.0, -24.0]));
+    assert_eq!(slot(&h).rotation, 0.0);
+
+    // And during a type edit.
+    let mut h = paired();
+    h.state_mut().ui.text_edit = Some(crate::state::TextEdit {
+        layer: 0,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "type".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
+    let mods = craft::keymap::Mods { alt: true, shift: true, ..Default::default() };
+    assert!(!crate::move_mods::arrow_key(h.state_mut(), egui::vec2(1.0, 0.0), mods, 0.0, false));
+    assert_eq!(hook_leaves(&mut h), 1, "the key is left for the type edit");
+    assert_eq!(offset(&h), Some([-24.0, -24.0]));
+}
+
+#[test]
+fn without_a_pairing_or_with_healing_brush_the_keys_do_nothing_new() {
+    // Before the first stroke with a new source.
+    let mut h = window();
+    let before = slot(&h);
+    key(&mut h, Key::ArrowRight, ALT_SHIFT);
+    assert_eq!(slot(&h), before, "before the first stroke");
+    key(&mut h, Key::Period, ALT_SHIFT);
+    assert_eq!((slot(&h).rotation, view_rotation(&h)), (0.0, 15.0), "before the first stroke: Rotate View Right, as before");
+
+    // Aligned off.
+    let mut h = paired();
+    h.state_mut().ui.tool_options.clone_aligned = false;
+    let before = slot(&h);
+    key(&mut h, Key::ArrowRight, ALT_SHIFT);
+    key(&mut h, Key::IntlBackslash, ALT_SHIFT);
+    assert_eq!(slot(&h), before, "Aligned off");
+
+    // The Healing Brush.
+    let mut h = paired();
+    h.state_mut().ui.tool = Tool::Healing;
+    h.run_steps(2);
+    let before = slot(&h);
+    key(&mut h, Key::ArrowRight, ALT_SHIFT);
+    key(&mut h, Key::IntlBackslash, ALT_SHIFT);
+    assert_eq!(slot(&h), before, "Healing Brush");
+
+    // With Ctrl or Command.
+    let mut h = paired();
+    let before = slot(&h);
+    key(&mut h, Key::ArrowRight, ALT_SHIFT | Modifiers::COMMAND);
+    key(&mut h, Key::ArrowRight, ALT_SHIFT | Modifiers::CTRL);
+    assert_eq!(slot(&h), before, "with Command or Ctrl");
+
+    // No source at all.
+    let mut h = paired();
+    h.state_mut().run("cloneSource.set", json!({"clear": true})).unwrap();
+    let before = slot(&h);
+    key(&mut h, Key::ArrowRight, ALT_SHIFT);
+    assert_eq!(slot(&h), before, "no source");
+    key(&mut h, Key::Period, ALT_SHIFT);
+    assert_eq!((slot(&h).rotation, view_rotation(&h)), (0.0, 15.0), "no source: Rotate View Right, as before");
+}
