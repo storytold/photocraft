@@ -82,8 +82,8 @@ fn amount_of(p: &Value) -> f32 {
 }
 
 /// Refuse a relative scale whose buffers together would pass the memory budget, before any is
-/// allocated: each rectangle alone can fit while the source, the carved and resampled results and
-/// their blend do not. Saturating arithmetic: an overflow is a refusal.
+/// allocated: each rectangle alone can fit while the source, the carved and resampled results, the
+/// width pass and its transpose (when the height changes) and their blend do not. Saturating arithmetic: an overflow is a refusal.
 fn check_working_set(region: Rect, dst: Rect, format: PixelFormat, p: &Value, amount: f32) -> Result<()> {
     let bpp = format.bytes_per_pixel() as u64;
     let px = |r: Rect| u64::from(r.width()).saturating_mul(u64::from(r.height()));
@@ -98,6 +98,17 @@ fn check_working_set(region: Rect, dst: Rect, format: PixelFormat, p: &Value, am
     if carves {
         // The carve's working copy of the source, and its result.
         total = total.saturating_add(src).saturating_add(out);
+        if region.height() != dst.height() {
+            // The height pass: the width pass's result (new width at the old height) and its
+            // transpose are both live, and the final transpose needs another result-sized buffer.
+            let wide_px = u64::from(dst.width()).saturating_mul(u64::from(region.height()));
+            let wide = wide_px.saturating_mul(bpp);
+            total = total.saturating_add(wide.saturating_mul(2)).saturating_add(out);
+            if protects {
+                // The resampled protection plane and its transpose, 4 bytes per pixel each.
+                total = total.saturating_add(wide_px.saturating_mul(8));
+            }
+        }
     }
     if resamples {
         total = total.saturating_add(out);

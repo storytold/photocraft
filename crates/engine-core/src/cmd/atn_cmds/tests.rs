@@ -5613,6 +5613,24 @@ fn content_aware_transform_refuses_an_area_whose_buffers_together_pass_the_budge
 }
 
 #[test]
+fn content_aware_transform_counts_the_width_pass_when_it_widens_and_shortens() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 250, "height": 1500})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 250, 1500), &[0.8, 0.6, 0.5, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let cmd = "edit.contentAwareScale";
+    let revision = s.active().unwrap().revision;
+    // The source and the result fit the test budget; the 1000 x 1500 px width pass and its transpose do not.
+    let error = s.execute(cmd, json!({"scaleX": 400, "scaleY": 25, "reference": "topLeft", "amount": 100})).unwrap_err();
+    assert!(error.to_string().contains("too large"), "{error}");
+    assert_eq!(s.active().unwrap().revision, revision);
+}
+
+#[test]
 fn content_aware_transform_refuses_a_selection_without_layer_pixels_before_editing() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
