@@ -205,3 +205,87 @@ fn a_group_shadow_reaches_the_compositor_window_around_fitted_children() {
     assert!(bounds.y0 < pixels.y0 - photocraft_compose::effects::local_margin(&parent));
     assert_eq!(bounds.intersect(&window), bounds);
 }
+
+fn shape_with(layer: &mut Layer, path: photocraft_doc::vector::Path) {
+    use photocraft_doc::{Color, Fill, ShapeLayer};
+    layer.content = LayerContent::Shape(ShapeLayer { path, fill: Some(Fill::Solid(Color::rgb(1.0, 0.0, 0.0))), ..Default::default() });
+}
+
+/// Anchors (450,240) and (530,240) with handles at y = 40: the curve peaks at y = 90.
+fn handle_path() -> photocraft_doc::vector::Path {
+    use photocraft_doc::vector::{Knot, Path, Subpath};
+    use photocraft_geom::Point;
+    let (a, b) = (Point::new(450.0, 240.0), Point::new(530.0, 240.0));
+    let knots = vec![Knot::smooth(a, a, Point::new(450.0, 40.0)), Knot::smooth(b, Point::new(530.0, 40.0), b)];
+    Path::new(vec![Subpath { closed: true, knots, op: Default::default() }])
+}
+
+/// The rectangle [100,100,200,200] minus [150,50,250,150], which paints only inside the first.
+fn subtracted_path() -> photocraft_doc::vector::Path {
+    use photocraft_doc::vector::{Path, PathOp, Subpath};
+    let hole = Subpath { op: PathOp::Subtract, ..Subpath::polygon(&[(150.0, 50.0), (250.0, 50.0), (250.0, 150.0), (150.0, 150.0)]) };
+    Path::new(vec![Subpath::polygon(&[(100.0, 100.0), (200.0, 100.0), (200.0, 200.0), (100.0, 200.0)]), hole])
+}
+
+#[test]
+fn a_handle_outside_the_curve_does_not_grow_a_zero_spread_slice() {
+    let (mut layer, _) = shadow_layer(10.0, 5.0);
+    shape_with(&mut layer, handle_path());
+    assert_eq!(layer_bounds(&layer), Rect::new(445, 90, 535, 255));
+}
+
+#[test]
+fn a_subtracted_subpath_does_not_grow_a_zero_spread_slice() {
+    let (mut layer, _) = shadow_layer(10.0, 5.0);
+    shape_with(&mut layer, subtracted_path());
+    assert_eq!(layer_bounds(&layer), Rect::new(95, 100, 205, 215));
+}
+
+#[test]
+fn a_shape_in_a_stroked_group_is_measured_by_what_it_paints() {
+    use photocraft_doc::{FxCommon, FxPaint, StrokeFx, StrokePosition};
+    let stroke = Effect::Stroke(StrokeFx {
+        common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        size: 2.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Color(photocraft_color::Color::rgb(1.0, 0.0, 0.0)),
+        overprint: false,
+        fill: Default::default(),
+    });
+    for (path, painted) in [(handle_path(), Rect::new(450, 90, 530, 240)), (subtracted_path(), Rect::new(100, 100, 200, 200))] {
+        let (mut child, _) = shadow_layer(10.0, 5.0);
+        shape_with(&mut child, path);
+        let mut group = Layer::group("Group", vec![child.clone()]);
+        group.effects.enabled = true;
+        group.effects.items.push(stroke.clone());
+        let expected = photocraft_compose::effects::output_bounds(&child, painted).inflate(photocraft_compose::effects::margin(&group));
+        assert_eq!(layer_bounds(&group), expected);
+    }
+}
+
+#[test]
+fn a_far_global_light_shadow_in_a_stroked_group_reaches_only_its_side() {
+    use photocraft_doc::{FxCommon, FxPaint, StrokeFx, StrokePosition};
+    let (mut child, pixels) = shadow_layer(1000.0, 5.0);
+    let Effect::DropShadow(shadow) = &mut child.effects.items[0] else { panic!("a drop shadow") };
+    shadow.use_global_light = true;
+    let shadow = shadow.clone();
+    let mut group = Layer::group("Group", vec![child.clone()]);
+    group.effects.enabled = true;
+    group.effects.items.push(Effect::Stroke(StrokeFx {
+        common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        size: 2.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Color(photocraft_color::Color::rgb(1.0, 0.0, 0.0)),
+        overprint: false,
+        fill: Default::default(),
+    }));
+    let light = photocraft_doc::GlobalLight { angle: 90.0, ..Default::default() };
+    let offset = photocraft_compose::effects::DropShadowOffset::new(&shadow, &light).unwrap();
+    let child_bounds = pixels.inflate(photocraft_compose::effects::local_margin(&child)).union(&offset.footprint(&shadow, pixels));
+    let bounds = slice_bounds(&group, &light, Reach::Standalone);
+    assert_eq!(bounds, child_bounds.inflate(photocraft_compose::effects::margin(&group)));
+    // The shadow falls downward: the top stays a margin above the pixels, not a distance.
+    assert!(bounds.y0 > pixels.y0 - 2 * photocraft_compose::effects::margin(&group));
+    assert!(bounds.y1 > pixels.y1 + 1000);
+}
