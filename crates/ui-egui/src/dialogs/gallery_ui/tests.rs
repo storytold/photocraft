@@ -364,6 +364,18 @@ fn preview_matches_the_result_inside_a_selection() {
     }
 }
 
+/// A Move-tool drag leaves the piece floating with the selection at its old place; OK drops the piece first, so the
+/// patterns and frames count from the rectangle it drops to.
+#[test]
+fn a_floating_piece_moves_the_reference_bounds_with_it() {
+    let mut app = photo_app();
+    app.run("select.rect", json!({"x": 13, "y": 27, "width": 96, "height": 80})).unwrap();
+    app.run("select.float", json!({"dx": 20, "dy": 10})).unwrap();
+    assert!(photocraft_engine::float_cmds::floating(app.session.active().unwrap()).is_some(), "the piece floats");
+    open(&mut app).unwrap();
+    assert_eq!(source_of(&app).bounds, Rect::new(33, 37, 129, 117));
+}
+
 #[test]
 fn reduce_averages_blocks_weighted_by_alpha() {
     let mut s = Surface::new(photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::F32, true));

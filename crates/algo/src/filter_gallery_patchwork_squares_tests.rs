@@ -235,13 +235,14 @@ fn hidden_colour_that_is_not_finite_stays_out_of_the_average() {
 fn windows_at_the_ends_of_the_coordinate_range_have_their_squares() {
     // The squares are counted from the origin. The first square of a window at the start of the range
     // begins before the smallest `i32`, and the last one at the end of it ends past the largest.
-    for x0 in [i32::MIN, i32::MAX - 12] {
+    // Bounds that start below zero put the end of the range more than an `i32` from their corner.
+    for (x0, corner) in [(i32::MIN, 0), (i32::MAX - 12, 0), (i32::MAX - 12, -100), (i32::MIN, 100)] {
         let rect = Rect::new(x0, 0, x0 + 12, 12);
-        let ctx = Ctx { bounds: Rect::new(0, 0, 12, 12), mode: ColorMode::Rgb, alpha: true };
+        let ctx = Ctx { bounds: Rect::new(corner, 0, corner + 12, 12), mode: ColorMode::Rgb, alpha: true };
         let mut img = Image::new(rect, 4);
         img.data.iter_mut().for_each(|v| *v = 0.5);
         let out = crate::artistic_fx::run(&[patchwork(0.0)], &img, rect, &ctx);
-        assert!(out.iter().step_by(4).all(|&v| v > 0.6 && v < 1.0), "window at {x0}");
+        assert!(out.iter().step_by(4).all(|&v| v > 0.6 && v < 1.0), "window at {x0}, bounds at {corner}");
     }
 }
 

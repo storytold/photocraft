@@ -669,15 +669,18 @@ pub(crate) fn preparation_bytes(effects: &[GalleryEffect], w: u64, h: u64) -> u6
 /// `bounds` averages only the part inside it. Pixels count by the alpha of `alpha` (the source,
 /// when it has an alpha channel), so the hidden colour of transparent ones stays out, unless the
 /// whole square is transparent.
-fn patch_averages(win: &Win, alpha: Option<&Image>, bounds: Rect, size: i32) -> (Vec<Px>, i32, i32, usize) {
+fn patch_averages(win: &Win, alpha: Option<&Image>, bounds: Rect, size: i32) -> (Vec<Px>, i64, i64, usize) {
     let (ox, oy) = (bounds.x0, bounds.y0);
-    let (bx0, by0) = (win.r.x0.saturating_sub(ox).div_euclid(size), win.r.y0.saturating_sub(oy).div_euclid(size));
-    let (bx1, by1) = ((win.r.x1 - 1).saturating_sub(ox).div_euclid(size), (win.r.y1 - 1).saturating_sub(oy).div_euclid(size));
-    // The edges of square `b` along an axis, held to the window's `lo..hi`; a window near the end of
-    // the `i32` range has squares whose far edge does not fit, so the arithmetic is widened.
-    let span = |b: i32, origin: i32, lo: i32, hi: i32| {
-        let (s, o) = (i64::from(size), i64::from(origin));
-        let (a, z) = ((o + i64::from(b) * s).max(i64::from(lo)), (o + (i64::from(b) + 1) * s).min(i64::from(hi)));
+    // Coordinates from the corner are widened: a window near the end of the `i32` range, with a
+    // corner below zero, lies further from it than an `i32` holds.
+    let s = i64::from(size);
+    let from = |v: i32, origin: i32| (i64::from(v) - i64::from(origin)).div_euclid(s);
+    let (bx0, by0) = (from(win.r.x0, ox), from(win.r.y0, oy));
+    let (bx1, by1) = (from(win.r.x1 - 1, ox), from(win.r.y1 - 1, oy));
+    // The edges of square `b` along an axis, held to the window's `lo..hi`.
+    let span = |b: i64, origin: i32, lo: i32, hi: i32| {
+        let o = i64::from(origin);
+        let (a, z) = ((o + b * s).max(i64::from(lo)), (o + (b + 1) * s).min(i64::from(hi)));
         (a as i32, z as i32)
     };
     let mut avg = Vec::new();
@@ -1610,15 +1613,16 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
 
 /// Patchwork's relief, lit from the top: a dark groove along every horizontal grid line, a bright
 /// rim just below it and a faint fall-off down the rest of the square. `rel` is Relief in 0..=1.
-fn patch_relief(col: Px, (x, y): (i32, i32), size: f32, rel: f32) -> Px {
+fn patch_relief(col: Px, (x, y): (i64, i64), size: f32, rel: f32) -> Px {
     if rel <= 0.0 {
         return col;
     }
     // Half the groove's width; the rim below is as wide as the whole groove.
     let half = (size * 0.11).max(0.6);
     // The square and the row inside it come from the integer pixel, as the squares themselves do.
-    let v = y.rem_euclid(size as i32) as f32 + 0.5;
-    let strength = rel * (0.8 + 0.4 * hash01(x.div_euclid(size as i32), y.div_euclid(size as i32), 0, 231));
+    let side = i64::from(size as i32);
+    let v = y.rem_euclid(side) as f32 + 0.5;
+    let strength = rel * (0.8 + 0.4 * hash01(x.div_euclid(side) as i32, y.div_euclid(side) as i32, 0, 231));
     let (shading, lit) = if v.min(size - v) < half {
         (-1.25 * strength, false)
     } else if v < 3.0 * half {
@@ -1636,7 +1640,7 @@ fn patch_relief(col: Px, (x, y): (i32, i32), size: f32, rel: f32) -> Px {
     let peak = col[0].max(col[1]).max(col[2]);
     // The small constant keeps the fade continuous at black, where the saturation is 0 / 0.
     let sat = clamp01((peak - col[0].min(col[1]).min(col[2])) / (peak.max(0.0) + 0.002));
-    let lift = if lit { 0.5 * rel * hash01(x, y, 1, 231) * (1.0 - clamp01(peak)).powi(3) * (1.0 - sat) } else { 0.0 };
+    let lift = if lit { 0.5 * rel * hash01(x as i32, y as i32, 1, 231) * (1.0 - clamp01(peak)).powi(3) * (1.0 - sat) } else { 0.0 };
     // A color already over 1 (32-bit float) is never scaled up: its brightest channel stays within
     // its own value, so huge values cannot overflow.
     let scale = (1.0 + shading).clamp(0.0, if peak > 1.0 { 1.0 } else { f32::MAX });
@@ -1806,22 +1810,23 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
             // The grid starts at the corner of the selection (the canvas's without one).
             let (ox, oy) = (ctx.bounds.x0, ctx.bounds.y0);
             let (avg, bx0, by0, cols) = patch_averages(win, alpha, ctx.bounds, size as i32);
+            let side = i64::from(size as i32);
             // The line between squares gets wider and darker as they grow.
             let (line, depth) = (size / 6.0, size * 0.012);
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                // Counted from that corner.
-                let (x, y) = (x.saturating_sub(ox), y.saturating_sub(oy));
+                // Counted from that corner, widened so that it cannot saturate.
+                let (x, y) = (i64::from(x) - i64::from(ox), i64::from(y) - i64::from(oy));
                 // The square comes from the integer pixel, as `patch_averages` cuts the window: a float
                 // centre cannot hold `x + 0.5` far from the origin and could land in the next square.
-                let (bx, by) = (x.div_euclid(size as i32), y.div_euclid(size as i32));
+                let (bx, by) = (x.div_euclid(side), y.div_euclid(side));
                 let c = avg[(by - by0) as usize * cols + (bx - bx0) as usize];
                 // The distance to the grid line comes from the integer pixel as well: its centre is
                 // half a pixel into it, however far the window lies from the origin.
-                let (u, v) = (x.rem_euclid(size as i32) as f32 + 0.5, y.rem_euclid(size as i32) as f32 + 0.5);
+                let (u, v) = (x.rem_euclid(side) as f32 + 0.5, y.rem_euclid(side) as f32 + 0.5);
                 let near = u.min(size - u).min(v.min(size - v));
                 // Squares of one colour still differ by a few levels.
-                let jitter = (hash01(bx, by, 1, 231) - 0.5) * 0.02;
+                let jitter = (hash01(bx as i32, by as i32, 1, 231) - 0.5) * 0.02;
                 let k = (1.0 + jitter) * (1.0 - depth * (1.0 - near / line).max(0.0));
                 win.c[i] = patch_relief(map(patch_lift(c), |v| v * k), (x, y), size, rel);
             }
