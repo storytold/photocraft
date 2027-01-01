@@ -504,6 +504,13 @@ impl ColorState {
         crate::silent_path::revision()
     }
 
+    /// The last write time and length of the ICC file the working space of `mode` names; `None` for a built-in and for
+    /// a file that is missing or doesn't answer. Reads no profile: a caller that caches what [`Self::working`] gave
+    /// takes this and [`Self::working_space_revision`] into its key, both read before calling `working`.
+    pub fn working_space_stamp(&self, mode: ColorMode) -> Option<(std::time::SystemTime, u64)> {
+        self.file_stamp(mode_space(mode), self.working_space_spec(mode)?)
+    }
+
     /// The working profile of a mode from Color Settings (the built-in default when the
     /// setting does not resolve or cannot be both an RGB source and editing destination).
     pub fn working(&self, mode: ColorMode) -> Arc<Profile> {

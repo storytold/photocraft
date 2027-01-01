@@ -672,9 +672,13 @@ fn view_key(v: &ChannelView, look: Look) -> u64 {
 }
 
 /// The grayscale views measured in #30113. A Quick Mask or layer mask, a spot over the image
-/// and a single colour component keep their own display rules.
+/// and a single colour component keep their own display rules; `None` too while the plain composite shows.
 fn solo_gray<'a>(doc: &'a Document, view: &ChannelView) -> Option<&'a AlphaChannel> {
-    if doc.depth != photocraft_color::SampleType::U8 || view.shown_layer_mask(doc).is_some() || (doc.quick_mask.is_some() && !view.quick_mask_hidden) {
+    if shows_composite(doc, view)
+        || doc.depth != photocraft_color::SampleType::U8
+        || view.shown_layer_mask(doc).is_some()
+        || (doc.quick_mask.is_some() && !view.quick_mask_hidden)
+    {
         return None;
     }
     if let Some(ink) = lone_ink(doc) {
@@ -691,7 +695,18 @@ fn solo_gray<'a>(doc: &'a Document, view: &ChannelView) -> Option<&'a AlphaChann
     (visible.next().is_none() && channel.spot.is_none()).then_some(channel)
 }
 
-/// One lookup per channel sample, with the most recent profile pair shared across canvas tiles and frames.
+/// What a display's kept [`GrayRamp`] was built from, all of it known without reading the working Gray profile.
+#[derive(Clone, PartialEq)]
+struct RampKey {
+    gray: Option<String>,
+    /// Changes when the profile file the setting names is replaced or appears.
+    stamp: Option<(std::time::SystemTime, u64)>,
+    /// Changes when that file's server stops or starts answering.
+    revision: u64,
+    monitor: u64,
+}
+
+/// One lookup per channel sample, kept for each display and shared across canvas tiles and frames.
 struct GrayRamp {
     profiles: (u64, u64),
     levels: [Color32; 256],
@@ -700,16 +715,26 @@ struct GrayRamp {
 impl GrayRamp {
     fn of(app: &PhotocraftApp, display: Option<u32>) -> Option<std::sync::Arc<Self>> {
         let color = app.session.color();
-        let gray = color.working(ColorMode::Grayscale);
-        let monitor = color.monitor_for(display.or(color.main_display));
-        let profiles = (gray.content_hash(), monitor.content_hash());
-        let id = egui::Id::unique("channel_view.gray_ramp");
-        if let Some(ramp) = app.ctx().data(|d| d.get_temp::<std::sync::Arc<Self>>(id)).filter(|r| r.profiles == profiles) {
-            return Some(ramp);
+        let display = display.or(color.main_display);
+        // The engine keeps each display's resolved monitor profile, so asking every time reads no file.
+        let monitor = color.monitor_for(display);
+        // The stamp and then the revision are read before `working` resolves the profile.
+        let key = RampKey {
+            gray: color.working_space_spec(ColorMode::Grayscale).map(str::to_owned),
+            stamp: color.working_space_stamp(ColorMode::Grayscale),
+            revision: color.working_space_revision(),
+            monitor: monitor.content_hash(),
+        };
+        let id = egui::Id::unique(("channel_view.gray_ramp", display));
+        if let Some((kept, ramp)) = app.ctx().data(|d| d.get_temp::<(RampKey, Option<std::sync::Arc<Self>>)>(id))
+            && kept == key
+        {
+            return ramp;
         }
-        let ramp = std::sync::Arc::new(Self::new(&gray, &monitor)?);
-        app.ctx().data_mut(|d| d.insert_temp(id, ramp.clone()));
-        Some(ramp)
+        // A refused transform is kept too, so it doesn't read the profile again every frame.
+        let ramp = Self::new(&color.working(ColorMode::Grayscale), &monitor).map(std::sync::Arc::new);
+        app.ctx().data_mut(|d| d.insert_temp(id, (key, ramp.clone())));
+        ramp
     }
 
     fn new(gray: &craft::cms::Profile, monitor: &craft::cms::Profile) -> Option<Self> {
@@ -832,4 +857,32 @@ fn working_gray_changes_solo_alpha_and_single_ink_tones_without_editing_the_chan
         assert_eq!(view(&app).1, gamma);
         assert_eq!(stored(&app), before);
     }
+}
+
+#[test]
+fn a_replaced_working_gray_file_changes_the_solo_channel_tones() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gray.icc");
+    let write = |id: &str| std::fs::write(&file, craft::cms::Builtin::from_id(id).unwrap().profile().to_bytes().as_slice()).unwrap();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1, "height": 1})).unwrap();
+    app.run("channel.new", json!({})).unwrap();
+    app.run("channel.target", json!({"channel":0})).unwrap();
+    app.session
+        .edit("levels", |doc, _| {
+            let b = doc.bounds();
+            doc.channels[0].surface.write_region(b, &[0.5]);
+            Ok(())
+        })
+        .unwrap();
+    write("dot-gain-20-compat");
+    app.run("edit.colorSettings", json!({"workingGray": file.to_str().unwrap(), "monitorProfile":"srgb"})).unwrap();
+    let tone = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        preview(app, st, &st.doc, 1).unwrap()[0].r()
+    };
+    let dot = tone(&app);
+    write("gray-gamma-2.2");
+    assert!(tone(&app) < dot);
 }
