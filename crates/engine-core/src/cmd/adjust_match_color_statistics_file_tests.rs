@@ -123,9 +123,18 @@ fn the_file_follows_the_known_layout() {
     assert!(values[6] < values[0] && values[8] < 0.0 && values[8] < values[2], "{values:?}");
     assert_eq!(bytes[54..58], *b"TIFF");
     let length = u32::from_be_bytes([bytes[58], bytes[59], bytes[60], bytes[61]]) as usize;
-    assert_eq!(length, bytes.len() - 62);
+    // The thumbnail is followed by the extra block: its tag, the flags of an 8-bit RGB source, and the
+    // cone-opponent statistics of both sets.
+    let extra = 62 + length;
+    assert_eq!(bytes.len(), extra + 53);
+    assert_eq!(bytes[extra..extra + 4], *b"COPP");
+    assert_eq!(bytes[extra + 4], 3, "8-bit and 8-bit RGB");
+    let opponent: Vec<f32> = bytes[extra + 5..].chunks(4).map(|v| f32::from_be_bytes([v[0], v[1], v[2], v[3]])).collect();
+    assert!(opponent.iter().all(|v| v.is_finite()), "both sets are stored: {opponent:?}");
+    assert!(opponent[3..6].iter().any(|v| *v > 0.01), "the whole layer's spread: {opponent:?}");
+    assert!(opponent[9..].iter().all(|v| v.abs() < 1e-3), "flat selection: {opponent:?}");
     assert_eq!(bytes[62..66], *b"II\x2a\0", "a little-endian TIFF");
-    let thumbnail = photocraft_io::import("thumbnail.tif", &bytes[62..]).unwrap().document;
+    let thumbnail = photocraft_io::import("thumbnail.tif", &bytes[62..extra]).unwrap().document;
     assert_eq!((thumbnail.size.width, thumbnail.size.height), (128, 64));
     let px = photocraft_compose::flatten(&thumbnail).into_px();
     assert!(px.iter().all(|p| *p == px[0]), "the thumbnail is one flat colour");
@@ -139,8 +148,14 @@ fn a_missing_or_damaged_file_is_an_error_and_changes_nothing() {
     not_a_number[6..10].copy_from_slice(&f32::NAN.to_be_bytes());
     let mut wrong_header = good.clone();
     wrong_header[0] = 9;
-    let mut short_thumbnail = good.clone();
-    short_thumbnail.pop();
+    let length = u32::from_be_bytes([good[58], good[59], good[60], good[61]]) as usize;
+    let short_thumbnail = good[..62 + length - 1].to_vec();
+    // The extra block is all or nothing: cut in it, or disagreeing with the statistics before it.
+    let cut_extra = good[..good.len() - 1].to_vec();
+    let mut unknown_flag = good.clone();
+    unknown_flag[62 + length + 4] = 0x80;
+    let mut no_selection_set = good.clone();
+    no_selection_set[62 + length + 5 + 24..].fill(0xff);
     // A file in the layout another application writes: its statistics are not decoded, so it is refused.
     let mut foreign = good[..54].to_vec();
     foreign.extend_from_slice(b"TIFF\0\0\0\x08II\x2a\0\x08\0\0\0");
@@ -155,6 +170,9 @@ fn a_missing_or_damaged_file_is_an_error_and_changes_nothing() {
         ("cut in the statistics", json!({"statisticsData": b64(&good[..40])})),
         ("cut before the thumbnail", json!({"statisticsData": b64(&good[..54])})),
         ("cut in the thumbnail", json!({"statisticsData": b64(&short_thumbnail)})),
+        ("cut in the extra block", json!({"statisticsData": b64(&cut_extra)})),
+        ("an unknown flag in the extra block", json!({"statisticsData": b64(&unknown_flag)})),
+        ("a selection set missing from the extra block", json!({"statisticsData": b64(&no_selection_set)})),
         ("NaN statistics", json!({"statisticsData": b64(&not_a_number)})),
         ("wrong header", json!({"statisticsData": b64(&wrong_header)})),
         ("another application's file", json!({"statisticsData": b64(&foreign)})),
@@ -166,6 +184,17 @@ fn a_missing_or_damaged_file_is_an_error_and_changes_nothing() {
         assert_eq!((session.active().unwrap().doc.clone(), session.active().unwrap().revision), before, "{case} changes nothing");
     }
     assert_ne!(matched(target_only(), json!({"statisticsData": b64(&good)})), pixels(&target_only()), "the undamaged file applies");
+}
+
+#[test]
+fn a_file_without_the_extra_block_still_reads_and_matches_with_the_lab_transfer() {
+    let good = bytes_of(&saved(true));
+    let length = u32::from_be_bytes([good[58], good[59], good[60], good[61]]) as usize;
+    let old = photocraft_paint::tile::b64_encode(&good[..62 + length]);
+    let live = matched(target_only(), json!({"statisticsData": saved(true)}));
+    let lab = matched(target_only(), json!({"statisticsData": old}));
+    assert_ne!(lab, pixels(&target_only()), "the match changes the target");
+    assert_ne!(lab, live, "without the block the opponent-space transfer is not available");
 }
 
 /// A session whose one document is the source with its blue half cut out and moved two pixels left, still floating.

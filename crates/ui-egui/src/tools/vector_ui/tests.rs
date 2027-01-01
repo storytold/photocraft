@@ -179,7 +179,7 @@ fn paths_context_menu_uses_the_clicked_row_and_dispatches_commands() {
     assert!(app.session.active().unwrap().doc.selection.is_some());
     assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some("path.toSelection"));
 
-    app.run("path.set", json!({"name": "First copy 1", "path": path})).unwrap();
+    app.run("path.set", json!({"name": "First copy", "path": path})).unwrap();
     let (id, duplicate) = command_params(&app, PathsCommands::DuplicatePath, &PathRef::Saved(0)).expect("Duplicate applies to a saved path");
     assert_eq!(id, "path.set");
     assert_eq!(duplicate["name"], "First copy 2", "duplicate must not overwrite an existing path");
@@ -503,9 +503,8 @@ fn path_mode_custom_shape_hole_leaves_the_work_path_under_it() {
     assert_eq!(work_covered(&app, 170, 130), 1.0, "the ring");
 }
 
-/// Every built-in custom shape drawn alone in Path mode covers what the shape does, joined into
-/// one component or, where that would change its area (the Crescent Moon's cut reaches past
-/// the disc), kept as it is.
+/// Every built-in custom shape drawn alone in Path mode covers what the shape does, as one
+/// component, so every path operation takes it (the Crescent Moon's cut reached past its disc, #33431).
 #[test]
 fn path_mode_custom_shapes_keep_their_area() {
     let mut app = app();
@@ -517,6 +516,7 @@ fn path_mode_custom_shapes_keep_their_area() {
             app.ui.presets_ui.custom_shape = shape.name.clone();
             shape_drag(&mut app, Tool::CustomShape, [10.0, 10.0], [190.0, 190.0]);
             let work = app.session.active().unwrap().doc.work_path.clone().expect("a work path");
+            assert!(work.subpaths.iter().skip(1).all(|s| s.op == photocraft_doc::PathOp::Join), "{}: one component", shape.name);
             let want = photocraft_engine::presets::shapes::fit(&shape.path, [10.0, 10.0, 180.0, 180.0], false);
             let (a, b) = (photocraft_vector::path_coverage(&work, rect), photocraft_vector::path_coverage(&want, rect));
             let off = a.iter().zip(&b).filter(|(a, b)| (*a - *b).abs() > 0.5).count();
@@ -564,7 +564,9 @@ fn one_pixel_line_fills_one_pixel_row() {
         [((10.4, 23.2), (70.3, 23.2), photocraft_geom::Rect::new(10, 22, 70, 23)), ((33.4, 8.6), (33.4, 50.2), photocraft_geom::Rect::new(32, 9, 33, 50))]
     {
         let mut app = app();
-        app.ui.tool = Tool::Line;
+        crate::tool_memory::select(&mut app, Tool::Line);
+        // The fill's own rows: without the tool's starting stroke.
+        app.ui.tool_options.stroke_width = 0.0;
         app.ui.tool_options.line_weight = 1.0;
         let none = egui::Modifiers::NONE;
         tool_event(&mut app, ToolEvent::Down { x: x0, y: y0, pressure: 1.0 }, none);
@@ -861,8 +863,8 @@ fn failed_stale_pen_commit_preserves_the_draft_until_retry() {
     }
 }
 
-/// A draft under two anchors is no path, so a new document takes none of it along. The Pen's first anchor is a step of
-/// its own in the document it was drawn on (#12890); the Curvature Pen keeps its draft until the finish.
+/// A draft under two anchors is no path, so a new document takes none of it along. The first anchor is a step of its own
+/// in the document it was drawn on (#12890, #12752).
 #[test]
 fn new_document_drops_a_one_anchor_draft() {
     for tool in [Tool::Pen, Tool::CurvaturePen] {
@@ -873,7 +875,7 @@ fn new_document_drops_a_one_anchor_draft() {
         app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
         assert!(app.ui.pen.is_none(), "{tool:?}");
         let one_anchor = app.session.documents()[0].doc.work_path.as_ref().map(|p| p.subpaths[0].knots.len());
-        assert_eq!(one_anchor, (tool == Tool::Pen).then_some(1), "{tool:?}");
+        assert_eq!(one_anchor, Some(1), "{tool:?}");
         assert!(app.session.active().unwrap().doc.work_path.is_none());
     }
 }
@@ -928,7 +930,7 @@ fn stale_pen_commits_to_its_owner_across_document_changes() {
             // #12890: a press in another document writes its Work Path there with its first anchor, so that document
             // holds exactly that one anchor; every other document stays empty.
             let counts = others(&app);
-            if action == "pen" {
+            if matches!(action, "pen" | "curvature") {
                 assert_eq!(counts.as_slice(), &[1], "{tool:?} {action}: the receiving document has the press's one-anchor Work Path");
             } else {
                 assert!(counts.iter().all(|n| *n == 0), "{tool:?} {action}: no other document takes the draft: {counts:?}");
@@ -940,10 +942,9 @@ fn stale_pen_commits_to_its_owner_across_document_changes() {
             let index = app.session.documents().iter().position(|d| d.doc.id == owner).unwrap();
             assert!(app.session.set_active(index));
             assert!(app.session.undo());
-            // #12890: the Pen's clicks were steps of its own, so one Undo leaves the path with the anchors before the
-            // last; the Curvature Pen still commits the whole path in one step, which Undo takes back entire.
+            // #12890, #12752: the clicks were steps of their own, so one Undo leaves the anchors before the last.
             let anchors = app.session.active().map_or(0, |st| st.doc.work_path.as_ref().map_or(0, |p| p.subpaths.iter().map(|s| s.knots.len()).sum::<usize>()));
-            assert_eq!(anchors, usize::from(tool == Tool::Pen) * 2, "{tool:?} {action}");
+            assert_eq!(anchors, 2, "{tool:?} {action}");
             assert!(app.session.redo());
             assert!(app.session.active().unwrap().doc.work_path.is_some());
         }
@@ -1132,6 +1133,7 @@ fn shape_bar_harness(tool: Tool) -> egui_kittest::Harness<'static, Box<Photocraf
     let mut app = app();
     app.ui.tool_options.shape_fill_color = [1.0, 0.0, 0.0, 1.0];
     app.ui.tool_options.shape_stroke_color = [0.0, 0.0, 1.0, 1.0];
+    app.ui.tool_options.stroke_width = 0.0; // the shape starts without a stroke
     shape_drag(&mut app, Tool::Rectangle, [20.0, 20.0], [120.0, 100.0]);
     let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1100.0, 48.0)).build_ui_state(
         move |ui, app: &mut Box<PhotocraftApp>| {

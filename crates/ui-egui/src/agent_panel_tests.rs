@@ -26,7 +26,7 @@ fn launched(switch: AgentSwitch, dir: &std::path::Path, saved: Option<Value>) ->
             crate::panel_docking::load_at_launch(&mut app, saved);
         }
         app.services.agent_switch = Some(switch);
-        app.services.agent_link = Some(AgentLink::new(Some(dir), "PhotoCraft test"));
+        app.services.agent_link = Some(AgentLink::new(Some(dir), "PhotoCraft test").jobs(std::sync::Arc::new(craft::host::InlineJobs)));
         app.services.agent_automation = Some(Box::new(|_: &AgentSettings| (crate::AutomationServices::default(), None)));
         // The tools are never reached here: no request is sent.
         app.services.agent_tools = Some(crate::AgentToolsService { serve: Box::new(|_, _| {}), instructions: "" });
@@ -120,6 +120,28 @@ fn the_panel_is_off_until_agents_may_use_photocraft() {
     h.run_steps(4);
     assert!(h.query_by_label_contains(OFF).is_none());
     assert!(h.query_by_label("Message to the agent").is_some(), "the conversation shows");
+}
+
+/// #35237: a window whose control server couldn't start has no agent link, and no setting helps. The panel and the
+/// Agents page (with and without the AI-MCP flag) say why instead of asking the person to allow agents.
+#[test]
+fn a_window_without_a_link_says_why_instead_of_asking_to_allow_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    for flag in [true, false] {
+        let mut h = harness(AgentSwitch::fixed(flag, true), dir.path());
+        h.state_mut().services.agent_link = None;
+        h.state_mut().services.agent_link_problem = Some(crate::CONTROL_SERVER_FAILED);
+        if flag {
+            open_panel(&mut h).unwrap();
+            assert!(h.query_by_label_contains(crate::CONTROL_SERVER_FAILED).is_some(), "the panel says why");
+            assert!(h.query_by_label_contains(OFF).is_none() && h.query_by_label("Open AI Integrations").is_none());
+            open_panel(&mut h).unwrap();
+        }
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "edit.preferences.integrations", json!({})).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_label_contains(crate::CONTROL_SERVER_FAILED).is_some(), "the Agents page says why, flag {flag}");
+    }
 }
 
 #[test]

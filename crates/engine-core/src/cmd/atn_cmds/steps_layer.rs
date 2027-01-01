@@ -223,7 +223,7 @@ pub(super) fn clear_to(id: &str, p: &Value) -> Option<Descriptor> {
 
 pub(super) fn delete_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
-        "edit.clear" => desc("null"),
+        "edit.clear" if jbool(p, "wholeLayer") != Some(true) => desc("null"),
         "layer.delete" => desc("null").with("null", layer_ref(p)?),
         "layer.layerMask.delete" => desc("null").with("null", target_ref("Chnl")),
         "layer.smartFilter.deleteFilterMask" => desc("null")
@@ -387,8 +387,15 @@ pub(super) fn duplicate_from(d: &Descriptor) -> Mapped {
             }
             step("image.duplicate", Value::Object(p))
         }
+        Some("Chnl") => super::steps_make::save_selection_new_from(d, r),
         _ => Mapped::Unsupported { harmless: false },
     }
+}
+
+/// Whether the step `id` with `p` is a Duplicate Layer that puts the copy into an artboard of the same document (#27140).
+/// An Actions file can't hold that artboard, so the step has no Photoshop equivalent.
+pub fn duplicate_targets_artboard(id: &str, p: &Value) -> bool {
+    id == "layer.duplicate" && ["artboard", "artboardId"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()))
 }
 
 pub(super) fn duplicate_to(id: &str, p: &Value) -> Option<Descriptor> {
@@ -400,6 +407,13 @@ pub(super) fn duplicate_to(id: &str, p: &Value) -> Option<Descriptor> {
     // the original on playback.
     if id == "layer.duplicate" && jbool(p, "inPlace") == Some(true) {
         return None;
+    }
+    // Nor can a step hold the artboard a copy goes into yet: a plain one would leave the copy beside the original.
+    if duplicate_targets_artboard(id, p) {
+        return None;
+    }
+    if id == "select.saveSelection" {
+        return super::steps_make::save_selection_to(p, "new");
     }
     let mut d = match id {
         "layer.duplicate" => desc("null").with("null", layer_ref(p)?),

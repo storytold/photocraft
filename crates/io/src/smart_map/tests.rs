@@ -1284,7 +1284,7 @@ fn blur_family_matches_photoshop_shapes() {
     let fltr = |c: &str, p: J| item_for_filter(&sf(c, p)).unwrap().get("Fltr").cloned();
     assert_eq!(fltr("filter.blur.surfaceBlur", json!({})), Some(Value::Descriptor(surface_blur(5.0, 15))));
     assert_eq!(fltr("filter.blur.smartBlur", json!({})), Some(Value::Descriptor(smart_blur(3.0, 25.0, "SBQH", "SBMN"))));
-    assert_eq!(fltr("filter.blur.radialBlur", json!({"centerX": 0.5, "centerY": 0.5})), Some(Value::Descriptor(radial_blur(10, "Spn ", "Gd  "))));
+    assert_eq!(fltr("filter.blur.radialBlur", json!({})), Some(Value::Descriptor(radial_blur(10, "Spn ", "Gd  "))));
 }
 
 /// `d` with `key` set to `v` (replacing the measured value).
@@ -1361,8 +1361,6 @@ fn blur_family_malformed_is_kept_verbatim() {
         ("filter.blur.smartBlur", json!({"mode": 3})),
         ("filter.blur.radialBlur", json!({"method": "twirl"})),
         ("filter.blur.radialBlur", json!({"quality": ["best"]})),
-        ("filter.blur.radialBlur", json!({"centerX": 0.25})),
-        ("filter.blur.radialBlur", json!({"centerY": 1.0})),
         // A centre, or a value, that is there but can't be written as Photoshop would open it.
         ("filter.blur.radialBlur", json!({"centerX": "middle"})),
         ("filter.blur.radialBlur", json!({"centerY": true})),
@@ -1474,7 +1472,7 @@ fn stylize_and_pixelate_filters_open_from_photoshop_shapes() {
     // Photoshop's ranges, and a non-number as the default.
     assert_eq!(
         fltr("filter.stylize.traceContour", json!({})),
-        Some(Value::Descriptor(Descriptor::new("TrcC").with("Lvl ", Value::Integer(128)).with("Edg ", enumv("CntE", "Lwr "))))
+        Some(Value::Descriptor(Descriptor::new("TrcC").with("Lvl ", Value::Integer(128)).with("Edg ", enumv("CntE", "Upr "))))
     );
     assert_eq!(fltr("filter.pixelate.crystallize", json!({})), Some(Value::Descriptor(Descriptor::new("Crst").with("ClSz", Value::Integer(10)))));
     assert_eq!(fltr("filter.pixelate.pointillize", json!({})), Some(Value::Descriptor(Descriptor::new("Pntl").with("ClSz", Value::Integer(5)))));
@@ -1488,7 +1486,7 @@ fn stylize_and_pixelate_filters_open_from_photoshop_shapes() {
         Some(Value::Descriptor(Descriptor::new("TrcC").with("Lvl ", Value::Integer(0)).with("Edg ", enumv("CntE", "Upr "))))
     );
     assert_eq!(
-        fltr("filter.stylize.traceContour", json!({"level": 255.4})),
+        fltr("filter.stylize.traceContour", json!({"level": 255.4, "edge": "lower"})),
         Some(Value::Descriptor(Descriptor::new("TrcC").with("Lvl ", Value::Integer(255)).with("Edg ", enumv("CntE", "Lwr "))))
     );
     let crst = |v: i32| Some(Value::Descriptor(Descriptor::new("Crst").with("ClSz", Value::Integer(v))));
@@ -1499,8 +1497,8 @@ fn stylize_and_pixelate_filters_open_from_photoshop_shapes() {
     assert_eq!(fltr("filter.pixelate.pointillize", json!({"cellSize": "big"})), pntl(5));
     assert_eq!(fltr("filter.pixelate.pointillize", json!({"cellSize": null})), pntl(5));
     assert_eq!(fltr("filter.stylize.traceContour", json!({"level": -40, "edge": "upper"})), trcc(0, "Upr "));
-    assert_eq!(fltr("filter.stylize.traceContour", json!({"level": 255.5})), trcc(255, "Lwr "));
-    assert_eq!(fltr("filter.stylize.traceContour", json!({"level": [128]})), trcc(128, "Lwr "));
+    assert_eq!(fltr("filter.stylize.traceContour", json!({"level": 255.5})), trcc(255, "Upr "));
+    assert_eq!(fltr("filter.stylize.traceContour", json!({"level": [128]})), trcc(128, "Upr "));
 }
 
 #[test]
@@ -1712,8 +1710,7 @@ fn filter_gallery_without_psd_equivalent_is_reported() {
 fn unwritable_filters_are_reported_not_fatal() {
     let stack = FilterStack {
         filters: vec![
-            // Shear's curve isn't mapped to Photoshop's grid yet.
-            sf("filter.distort.shear", json!({"amount": 40})),
+            sf("filter.unknown", json!({})),
             sf("filter.blur.gaussianBlur", json!({"radius": 2.0})),
             sf(UNSUPPORTED_FILTER, json!({"psd": "zz"})),
             sf("image.adjustments.levels", json!({"cyan": {"gamma": 2.0}})),

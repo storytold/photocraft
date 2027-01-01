@@ -3,7 +3,7 @@
 //! and 32-bit documents. The scaling itself is the framework's (`CurvesPanel::field_levels`, craft-libs
 //! `curve_field_levels`); these check that PhotoCraft turns it on for 16-bit documents only, in both places.
 
-use egui::{Key, Modifiers, vec2};
+use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -15,26 +15,15 @@ use crate::PhotocraftApp;
 /// The top of a 16-bit document's values.
 const DEEP: f64 = 32768.0;
 
-/// The whole app over one `depth`-bit RGB document; `curves_layer` gives it a Curves adjustment layer with points at
-/// 0, 64 and 255, shown in Properties.
+/// Properties and the dialogs over one `depth`-bit RGB document; `curves_layer` gives it a Curves adjustment layer with
+/// points at 0, 64 and 255, shown in Properties.
 fn app(depth: u32, curves_layer: bool) -> Harness<'static, Box<PhotocraftApp>> {
-    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut s = photocraft_engine::Session::new();
-        s.execute("file.new", json!({"width": 96, "height": 64, "mode": "rgb", "depth": depth})).unwrap();
-        if curves_layer {
-            s.execute("layer.newAdjustmentLayer.curves", json!({"points": [[0, 0], [64, 64], [255, 255]]})).unwrap();
-        }
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default());
-        // Room for the whole Curves editor in Properties without scrolling.
-        crate::panel_docking::apply(&mut app, vec![craft::behavior::dock::Action::resize_group("properties".to_owned(), Some(560.0))]).unwrap();
-        app
-    });
-    let ctx = h.ctx.clone();
-    let (request, _) = crate::control::ControlRequest::new("ui.set", json!({"dock": {"collapsed": ["color"]}}));
-    crate::control::handle(h.state_mut(), &ctx, &request);
-    h.run_steps(8);
-    h
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 96, "height": 64, "mode": "rgb", "depth": depth})).unwrap();
+    if curves_layer {
+        s.execute("layer.newAdjustmentLayer.curves", json!({"points": [[0, 0], [64, 64], [255, 255]]})).unwrap();
+    }
+    super::ui_tests::panel_over(s)
 }
 
 /// Clicks the graph's point `name` ("Point 2 of 3"), which selects it.
@@ -69,33 +58,26 @@ fn dialog_with_middle_selected(depth: u32) -> Harness<'static, Box<PhotocraftApp
     h
 }
 
-/// Image › Adjustments › Curves: level 64 reads 64 in an 8-bit and a 32-bit document, and 64 / 255 of 32768 in a
-/// 16-bit one.
-#[test]
-fn the_dialog_reads_the_fields_in_16_bit_values_only_in_a_16_bit_document() {
-    for depth in [8, 32] {
-        let h = dialog_with_middle_selected(depth);
-        for label in ["Input", "Output"] {
-            assert_eq!(field(&h, label), 64.0, "{depth}-bit {label} reads the level");
-        }
-    }
-    let h = dialog_with_middle_selected(16);
-    for label in ["Input", "Output"] {
-        let shown = field(&h, label);
-        assert!((shown - 64.0 * DEEP / 255.0).abs() <= 0.5, "16-bit {label}: level 64 reads {shown}");
-    }
-}
-
-/// The dialog follows the document's depth while it is open: a depth change from the control channel or automation,
+/// Image › Adjustments › Curves reads level 64 as 64 in 8-bit and 32-bit documents and as 64 / 255 of 32768 in a 16-bit
+/// one, and follows the document's depth while it is open: a depth change from the control channel or automation,
 /// with the target layer unchanged, switches the fields' scale without reopening the dialog.
 #[test]
 fn the_dialog_follows_a_depth_change_while_it_is_open() {
-    let mut h = dialog_with_middle_selected(8);
-    assert_eq!(field(&h, "Input"), 64.0, "8-bit Input reads the level");
-    h.state_mut().session.execute("image.mode.bits16", json!({})).expect("the document turns 16-bit");
-    h.run_steps(4);
-    let shown = field(&h, "Input");
-    assert!((shown - 64.0 * DEEP / 255.0).abs() <= 0.5, "after the move to 16-bit, level 64 reads {shown}");
+    for depth in [8, 32] {
+        assert_eq!(field(&dialog_with_middle_selected(depth), "Input"), 64.0, "opened on a {depth}-bit document");
+    }
+    let mut h = dialog_with_middle_selected(16);
+    for (mode, deep) in [("", true), ("image.mode.bits8", false), ("image.mode.bits16", true), ("image.mode.bits32", false)] {
+        if !mode.is_empty() {
+            h.state_mut().session.execute(mode, json!({})).expect("the document changes its depth");
+            h.run_steps(4);
+        }
+        let want = if deep { 64.0 * DEEP / 255.0 } else { 64.0 };
+        for label in ["Input", "Output"] {
+            let shown = field(&h, label);
+            assert!((shown - want).abs() <= 0.5, "{label} after {mode:?}: level 64 reads {shown}, not {want}");
+        }
+    }
 }
 
 /// A Curves layer's Properties in a 16-bit document: the field reads 16-bit values, and a typed 16-bit value moves the

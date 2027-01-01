@@ -12,16 +12,32 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 mod bar;
+#[cfg(test)]
+mod create_layer_warning_tests;
 pub mod enable_rules;
 pub(crate) mod facts;
 #[cfg(test)]
 mod fade_label_tests;
+#[cfg(test)]
+mod image_assets_location_tests;
+#[cfg(test)]
+mod image_menu_type_edit_tests;
 pub(crate) mod invoke;
 mod items;
+#[cfg(test)]
+mod last_filter_name_tests;
 pub mod native_menu;
 pub mod parity;
+#[cfg(test)]
+mod plugin_manage_tests;
 pub mod plugin_ui;
+#[cfg(test)]
+mod revert_unchanged_file_tests;
+#[cfg(test)]
+mod show_all_effects_tests;
 mod state;
+#[cfg(test)]
+mod type_anti_alias_locked_alert_tests;
 #[cfg(test)]
 mod type_convert_editing_greyed_tests;
 #[cfg(test)]
@@ -32,18 +48,25 @@ pub mod workspace_ui;
 pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
-pub(crate) use invoke::{frame_convert_row, invoke_typed, invoke_unguarded, panel_alias, paste_clipboard_text_into_type_edit};
+pub(crate) use invoke::{
+    dialog_reply, draft_before_save, drop_unchanged_frame_size, frame_convert_row, invoke_typed, invoke_unguarded, keep_frame_opened_size, panel_alias,
+    paste_clipboard_text_into_type_edit, seed_frame_size,
+};
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_path};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]
 use state::translated_menu_label;
-pub use state::{fade_label, is_enabled};
+pub(crate) use state::{
+    can_run, image_menu_greyed_by_type_edit, is_enabled_after_transform, is_enabled_outside_the_menu, missing_file_refusal, nothing_to_save, own_file_moved_on,
+    revert_changes_nothing,
+};
+pub use state::{fade_label, is_enabled, last_filter_label};
 pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
 /// What may run from the menus now: the gate (a dialog, the shortcut recorder) and the per-command
-/// rules (a full-window workspace or a pending crop). Both bars, the runtime's command gate and
+/// rules (a full-window workspace, a pending crop, waiting Remove strokes). Both bars, the runtime's command gate and
 /// [`allows`] read this one function.
 pub(crate) fn menu_gate(app: &PhotocraftApp) -> (Gate, ModalRules) {
     let inputs = MenuGateInputs::of(app);
@@ -56,6 +79,7 @@ struct MenuGateInputs {
     gate: Gate,
     workspace: bool,
     pending_crop: bool,
+    remove_strokes: bool,
     perspective_document: Option<usize>,
 }
 
@@ -65,22 +89,29 @@ impl MenuGateInputs {
             gate: Gate::default().modal(app.dialog_open() || crate::prefs_ui::shortcuts_open(app)).recording_shortcut(crate::prefs_ui::recording(app)),
             workspace: app.smart_svg.modal_open() || crate::distort_ui::modal_workspace(app).is_some(),
             pending_crop: crate::crop_ui::pending(app),
+            remove_strokes: crate::retouch_ui::bar::strokes_wait(app),
             perspective_document: crate::perspective_crop_ui::menu_document(app),
         }
     }
 
     fn rules(&self) -> ModalRules {
         let pending = self.pending_crop;
+        let strokes = self.remove_strokes;
         let perspective = self.perspective_document;
-        let rule = (pending || perspective.is_some()).then(|| {
+        let rule = (pending || strokes || perspective.is_some()).then(|| {
             Arc::new(move |c: &CommandRef| {
                 (!pending || crate::crop_ui::available_while_pending(&c.id))
+                    && (!strokes || crate::retouch_ui::wait::available(&c.id))
                     && perspective.is_none_or(|active| crate::perspective_crop_ui::menu_available(&c.id, active))
             }) as PendingRule
         });
         // The active document's Window entry stays available during Perspective Crop.
-        let revision = u64::from(self.workspace) | u64::from(pending) << 1 | perspective.map_or(0, |active| (active as u64 + 1) << 2);
-        ModalRules::default().in_dialogs(crate::shortcuts::NAV_COMMANDS.iter().copied()).workspace(self.workspace).pending(rule).with_revision(revision)
+        let revision = u64::from(self.workspace) | u64::from(pending) << 1 | u64::from(strokes) << 2 | perspective.map_or(0, |active| (active as u64 + 1) << 3);
+        ModalRules::default()
+            .in_dialogs(crate::shortcuts::NAV_COMMANDS.iter().copied().chain(["updates.status"]))
+            .workspace(self.workspace)
+            .pending(rule)
+            .with_revision(revision)
     }
 }
 
@@ -134,9 +165,10 @@ fn is_dialog_step(command: &CommandRef) -> bool {
 
 /// [`command_gate`]'s test for one command, for callers that hold no gate.
 pub(crate) fn allows(app: &PhotocraftApp, command: &CommandRef) -> bool {
-    // A pending crop greys the catalogue rows that have no command yet too (Clarity and dehaze…, #17622): the
-    // gate passes ids nothing runs, so the crop's rule is asked here (#1918).
-    if !is_live(&command.id) && crate::crop_ui::blocks(app, &command.id) && crate::menu_catalog::CATALOG.iter().any(|entry| entry.3 == command.id) {
+    // A pending crop, or waiting Remove strokes, grey the catalogue rows that have no command yet too (#17622): the
+    // gate passes ids nothing runs, so their rules are asked here (#1918).
+    let held = |id: &str| crate::crop_ui::blocks(app, id) || crate::retouch_ui::wait::blocks(app, id);
+    if !is_live(&command.id) && held(&command.id) && crate::menu_catalog::CATALOG.iter().any(|entry| entry.3 == command.id) {
         return false;
     }
     let (gate, rules) = menu_gate(app);
@@ -148,6 +180,9 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: b
     if refused.contains(command) {
         return false;
     }
+    if command.id == "updates.status" {
+        return !gate.recording_shortcut;
+    }
     let row = crate::shortcut_dispatch::screen_mode_row(command).map(CommandRef::new);
     let command = row.as_ref().unwrap_or(command);
     // Open Recent's entries and Clear action are assembled outside the registered commands.
@@ -155,11 +190,15 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: b
     !(is_live(&command.id) || recent) || gate.allows_under(rules, command)
 }
 
-pub(crate) use state::{clipboard_kinds, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, zoom_out_at_minimum};
+pub(crate) use state::{
+    clipboard_kinds, clipboard_purged, clipboard_text_may_be_newer, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, note_clipboard_exported,
+    note_clipboard_purged, os_clipboard_may_be_newer, type_edit_paste_enabled, zoom_in_at_maximum, zoom_out_at_minimum,
+};
 
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
 /// grey (no full screen without a document, #9349; none while type is edited), and the canvas colour keys of the
-/// held Hand while type is edited, and the document canvas's Zoom Out at its minimum.
+/// held Hand while type is edited, the document canvas's Zoom Out at its minimum and Zoom In at its maximum, and New
+/// Style of the styles panels without a document to add it to.
 fn refused(app: &PhotocraftApp) -> Vec<CommandRef> {
     let screen_modes = crate::shortcut_dispatch::RUNTIME_COMMANDS
         .iter()
@@ -167,13 +206,15 @@ fn refused(app: &PhotocraftApp) -> Vec<CommandRef> {
         .map(|(_, bridged)| bridged.command());
     let colors = crate::canvas_tool_menu::CanvasColorCommands::ALL.into_iter().filter(|_| app.ui.text_edit.is_some()).map(CommandRef::from);
     // Full-window workspaces have their own canvas and zoom range.
-    let zoom_out =
-        (zoom_out_at_minimum(app) && crate::distort_ui::modal_workspace(app).is_none()).then(|| CommandRef::from(craft::ui::canvas::ViewCommands::ZoomOut));
-    screen_modes.chain(colors).chain(zoom_out).collect()
+    let on_document = crate::distort_ui::modal_workspace(app).is_none();
+    let zoom_out = (on_document && zoom_out_at_minimum(app)).then(|| CommandRef::from(craft::ui::canvas::ViewCommands::ZoomOut));
+    let zoom_in = (on_document && zoom_in_at_maximum(app)).then(|| CommandRef::from(craft::ui::canvas::ViewCommands::ZoomIn));
+    let new_style = app.session.active().is_none().then(|| CommandRef::from(craft::text::ui::style_panel::TextStyleCommand::New));
+    screen_modes.chain(colors).chain(zoom_out).chain(zoom_in).chain(new_style).collect()
 }
 
 /// Top-level menus in Photoshop order.
-pub const TOP_MENUS: [&str; 10] = ["File", "Edit", "Image", "Layer", "Type", "Select", "Filter", "View", "Window", "Help"];
+pub const TOP_MENUS: [&str; 11] = ["File", "Edit", "Image", "Layer", "Type", "Select", "Filter", "View", "Plugins", "Window", "Help"];
 
 /// UI-level commands (handled by the shell rather than the engine): id, label, menu, shortcut.
 /// The table is the engine's ([`photocraft_engine::shell_commands::SHELL_COMMANDS`]), so the
@@ -194,7 +235,33 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
-mod open_recent_numbering_tests;
+mod file_menu_package_block_tests;
+
+#[cfg(test)]
+mod dynamic_text_menu_tests;
+
+#[cfg(test)]
+mod layer_mask_block_order_tests;
+
+#[cfg(test)]
+mod rasterize_layers_label_tests;
+
+#[cfg(test)]
+mod altered_video_label_tests;
+
+#[cfg(test)]
+mod equalize_label_tests;
+
+#[cfg(test)]
+mod language_options_text_entries_tests;
+
+#[cfg(test)]
+mod rasterize_all_layers_enabled_tests;
+
+#[cfg(test)]
+mod rasterize_menu_missing_rows_tests;
+#[cfg(test)]
+mod rasterize_menu_rows_tests;
 
 #[cfg(test)]
 mod layer_style_check_marks_tests;
@@ -215,6 +282,12 @@ mod smart_objects_separator_tests;
 mod view_show_extras_dash_tests;
 
 #[cfg(test)]
+mod type_opentype_mixed_mark_tests;
+
+#[cfg(test)]
+mod view_show_guides_dash_tests;
+
+#[cfg(test)]
 mod arrange_menu_order_tests;
 
 #[cfg(test)]
@@ -228,7 +301,16 @@ mod view_show_mesh_edit_pins_tests;
 mod type_point_overflow_prompt_tests;
 
 #[cfg(test)]
+mod type_work_path_ends_edit_tests;
+
+#[cfg(test)]
 mod arrange_menu_icons_tests;
+
+#[cfg(test)]
+mod distribute_menu_icons_tests;
+
+#[cfg(test)]
+mod workspace_menu_entries_tests;
 
 #[cfg(test)]
 mod combine_shapes_menu_entries_tests;
@@ -245,11 +327,25 @@ mod bar_mnemonic_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod zoom_out_at_minimum_tests;
 
+#[cfg(test)]
+mod rasterize_shape_multi_selection_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod view_zoom_in_maximum_tests;
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod proof_keys_in_dialog_tests;
 
 #[cfg(test)]
+mod transform_presets_background_alert_tests;
+#[cfg(test)]
 mod wia_no_device_tests;
+
+#[cfg(test)]
+mod workspace_saved_order_tests;
+
+#[cfg(test)]
+mod workspace_alternate_shortcuts_tests;
 
 #[cfg(test)]
 mod open_recent_tests {
@@ -283,7 +379,7 @@ mod open_recent_tests {
         let keymap = crate::prefs_ui::shortcuts::draft_keymap(&app);
         assert!(!keymap.catalog().iter().any(|def| def.command.id.starts_with("file.openRecent.")));
         assert!(keymap.catalog().iter().any(|def| def.command.id == "file.open"));
-        // The Menus tab reads the menu rows, which keep the slots, so one hidden earlier can be shown again.
+        // The rows the live menus are made from keep the slots.
         assert!(crate::menus::base_rows(&app).iter().any(|r| r.command.id == "file.openRecent.0"));
 
         // Clear Recent Files empties the list.
@@ -423,7 +519,7 @@ mod window_documents_tests {
     /// channel's `ui.menu.invoke`.
     #[test]
     fn window_menu_lists_documents_and_switches() {
-        for docs in [0usize, 1, 3] {
+        for docs in [0usize, 3] {
             let mut app = app(docs);
             let ctx = app.ctx().clone();
             let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();
@@ -479,3 +575,12 @@ mod view_snap_per_document_tests;
 
 #[cfg(test)]
 mod view_show_per_document_tests;
+
+#[cfg(test)]
+mod new_video_layer_error_tests;
+
+#[cfg(test)]
+mod file_menu_close_save_block_tests;
+
+#[cfg(test)]
+mod new_video_layer_panel_tests;

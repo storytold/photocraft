@@ -18,6 +18,7 @@ const FRAME: &str = "layer.new.frameFromLayers";
 
 fn fixture() -> (Box<PhotocraftApp>, LayerId, LayerId) {
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     app.run("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
     let background = active_layer(&app);
     app.run("layer.new.layer", json!({"name": "Red"})).unwrap();
@@ -91,6 +92,23 @@ fn a_locked_or_hidden_name_menu_drops_only_the_inapplicable_actions() {
     assert_clean(&rows);
 }
 
+/// #27146: with nothing it can merge into, Merge Down is left out and its key changes nothing.
+#[test]
+fn a_pixel_name_menu_above_a_hidden_layer_leaves_out_merge_down_and_the_key_does_nothing() {
+    let (mut app, pixel, background) = fixture();
+    app.run("layer.setProps", json!({"layer": background.0, "visible": false})).unwrap();
+    let (rows, _) = menu(&app, &target(pixel));
+    assert_eq!(entry(&rows, "layer.mergeDown"), None);
+    assert_clean(&rows);
+
+    let (before, steps) = (app.session.active().unwrap().doc.clone(), app.session.active().unwrap().history.past_len());
+    let ctx = app.ctx().clone();
+    crate::shortcut_dispatch::dispatch(&mut app, &ctx, "layer.mergeLayers");
+    let st = app.session.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&before, &st.doc), "the layers stay");
+    assert_eq!(st.history.past_len(), steps);
+}
+
 #[test]
 fn a_background_name_menu_omits_layer_only_actions_and_label_color() {
     let (mut app, _, background) = fixture();
@@ -98,9 +116,11 @@ fn a_background_name_menu_omits_layer_only_actions_and_label_color() {
     let (rows, colors) = menu(&app, &target(background));
     assert_eq!(rows.first().and_then(Entry::value).map(String::as_str), Some("layer.new.layerFromBackground"));
     assert_eq!(entry(&rows, "layer.new.layerFromBackground"), Some(true));
-    for id in [BLENDING, "layer.mergeDown", "layer.layerMask.revealAll", "layer.createClippingMask", FRAME] {
+    for id in [BLENDING, "layer.mergeDown", "layer.createClippingMask", FRAME] {
         assert_eq!(entry(&rows, id), None, "{id} does not apply to the Background");
     }
+    // The Background takes a layer mask (#30511): the command turns it into Layer 0 with the mask.
+    assert_eq!(entry(&rows, "layer.layerMask.revealAll"), Some(true), "Reveal All applies to the Background");
     assert_eq!(entry(&rows, "layer.duplicate"), Some(true));
     assert!(!colors, "the Background name menu has no label color submenu");
     let main_menu = crate::menus::menu_rows(&app);
@@ -206,6 +226,7 @@ fn copy_css_closes_a_single_layers_name_menu_with_the_layer_menus_state() {
     }
 
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     app.run("file.new", json!({"width": 120, "height": 80, "background": "white"})).unwrap();
     let background = active(&app);
     app.run("layer.new.layer", json!({"name": "Red"})).unwrap();
@@ -274,6 +295,7 @@ fn picking_copy_css_copies_the_clicked_layers_css() {
     use crate::PhotocraftApp;
 
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({"name": "First"})).unwrap();
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
