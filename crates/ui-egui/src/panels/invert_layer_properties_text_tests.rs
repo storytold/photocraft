@@ -206,3 +206,28 @@ fn an_invert_layer_whose_mask_is_deleted_on_its_page_goes_back_to_adjustment() {
     h.run_steps(3);
     assert!(invert_tab(&h, "Adjustment").accesskit_node().is_selected() == Some(true), "the new mask leaves the settings on Adjustment");
 }
+
+/// #34495: the Mask tab is forgotten too when the layer loses its mask while it is a kind without tabs.
+#[test]
+fn an_invert_layer_that_lost_its_mask_as_another_kind_opens_on_adjustment() {
+    let mut h = app_harness("invert", "rgb", 8);
+    let id = layer(&h).0;
+    invert_tab(&h, "Mask").click();
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Density").next().is_some(), "the Mask page is open");
+
+    h.state_mut().run("layer.replaceAdjustment", json!({"layer": id.0, "kind": "levels"})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_role(egui::accesskit::Role::Tab).count(), 0, "Levels has no tabs");
+    h.state_mut().run("layer.layerMask.delete", json!({"layer": id.0})).unwrap();
+    h.run_steps(3);
+
+    h.state_mut().run("layer.replaceAdjustment", json!({"layer": id.0, "kind": "invert"})).unwrap();
+    h.state_mut().run("layer.layerMask.revealAll", json!({"layer": id.0})).unwrap();
+    // The new mask is targeted; the layer's own thumbnail brings its settings back.
+    h.state_mut().run("channel.target.composite", json!({})).unwrap();
+    h.state_mut().ui.mask_target = false;
+    h.run_steps(3);
+    assert!(invert_tab(&h, "Adjustment").accesskit_node().is_selected() == Some(true), "the layer's settings open on Adjustment");
+    assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "and show the Adjustment page");
+}
