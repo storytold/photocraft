@@ -25,6 +25,9 @@ struct OpenSteps {
     /// Changes the open session can step back through, and forward through.
     back: usize,
     forward: usize,
+    /// A change the session stepped back from set the text: typing was undone. An antialiasing or
+    /// path change made when the text was created is not typing.
+    typed: bool,
     /// A background job is computing from the current state; Undo waits for it too.
     busy: bool,
 }
@@ -34,7 +37,8 @@ fn open_steps(app: &PhotocraftApp) -> Option<OpenSteps> {
     let st = app.session.active()?;
     let busy = app.session.active_job().is_some();
     let (back, forward) = if busy { (0, 0) } else { st.type_steps.available(&ed.session, st.coalesce.as_deref()) };
-    Some(OpenSteps { created: ed.created, mask: ed.mask, back, forward, busy })
+    let typed = !busy && forward > 0 && st.type_steps.forward_sets_text(&st.doc, LayerId(ed.layer));
+    Some(OpenSteps { created: ed.created, mask: ed.mask, back, forward, typed, busy })
 }
 
 /// Whether the open session has a change for `id` (Undo or Redo) to step through.
@@ -55,9 +59,10 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, Stri
         // #31118: a new text whose typing was all undone has nothing left to take back. Undo
         // does nothing there instead of leaving the edit and removing the text layer; the
         // document history is not reached until the text is committed. (A new text in which
-        // nothing was typed yet, a reopened existing text and a Type Mask, which ends its session on
-        // Undo (#13097, #33252), keep today's fall-through.)
-        if steps.created && !steps.mask && !steps.busy && direction == "back" && steps.forward > 0 {
+        // nothing was typed yet, even when its antialiasing step was undone, a reopened existing
+        // text and a Type Mask, which ends its session on Undo (#13097, #33252), keep today's
+        // fall-through.)
+        if steps.created && !steps.mask && !steps.busy && direction == "back" && steps.typed {
             return Some(Ok(json!({"stepped": false})));
         }
         return None;
@@ -90,7 +95,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match direction {
         "back" if steps.back > 0 => Some(true),
         "forward" if steps.forward > 0 => Some(true),
-        "back" if steps.created && !steps.mask && steps.forward > 0 => Some(false),
+        "back" if steps.created && !steps.mask && steps.typed => Some(false),
         _ => None,
     }
 }

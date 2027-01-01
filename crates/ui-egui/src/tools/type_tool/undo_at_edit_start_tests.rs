@@ -97,6 +97,52 @@ fn undo_at_the_start_of_a_new_text_changes_nothing_and_redo_brings_the_typing_ba
     assert_eq!(text(&h, id), None, "one Undo takes the new layer back");
 }
 
+/// A new text made with an antialiasing other than Sharp has the antialiasing as its first session step.
+fn new_smooth_text(h: &mut H) -> u64 {
+    h.state_mut().ui.tool_options.type_aa = "smooth".into();
+    new_text(h)
+}
+
+#[test]
+fn undo_removes_a_new_smooth_text_nothing_was_typed_in() {
+    let mut h = harness();
+    let id = new_smooth_text(&mut h);
+    let placeholder = text(&h, id).expect("the placeholder text");
+
+    // The first Undo takes the antialiasing step back and keeps the text open.
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(text(&h, id).as_deref(), Some(placeholder.as_str()));
+    assert!(h.state().ui.text_edit.as_ref().is_some_and(|ed| ed.layer == id), "the text stays open");
+
+    // Nothing was typed: Undo is live and goes to the history, which removes the new layer.
+    assert!(crate::menus::is_enabled(h.state(), "edit.undo"), "Undo is not greyed when nothing was typed");
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(text(&h, id), None, "Undo takes the untyped new text back");
+}
+
+#[test]
+fn undo_at_the_start_of_a_new_smooth_text_changes_nothing_once_its_typing_is_undone() {
+    let mut h = harness();
+    let id = new_smooth_text(&mut h);
+    let placeholder = text(&h, id).expect("the placeholder text");
+    typed(&mut h, "abc");
+
+    // The typing, then the antialiasing step, are taken back.
+    for _ in 0..8 {
+        if text(&h, id).as_deref() == Some(placeholder.as_str()) && !crate::menus::is_enabled(h.state(), "edit.undo") {
+            break;
+        }
+        press(&mut h, Modifiers::COMMAND, Key::Z);
+    }
+    assert_eq!(text(&h, id).as_deref(), Some(placeholder.as_str()));
+    assert!(!crate::menus::is_enabled(h.state(), "edit.undo"), "Undo is greyed once the typing is undone");
+    let before_states = states(&h);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(states(&h), before_states, "the document history is unchanged");
+    assert!(h.state().ui.text_edit.as_ref().is_some_and(|ed| ed.layer == id), "the edit stays open");
+    assert_eq!(text(&h, id).as_deref(), Some(placeholder.as_str()), "the layer is kept");
+}
+
 #[test]
 fn redo_uses_document_history_when_the_new_text_has_no_session_step() {
     let mut h = harness();

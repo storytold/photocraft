@@ -78,6 +78,13 @@ impl TypeSteps {
         if self.key.as_deref() == Some(key) && latest == Some(key) { (self.back.len(), self.forward.len()) } else { (0, 0) }
     }
 
+    /// Whether a change the session stepped back from gives text layer `layer` another text than
+    /// it has in `current`: typing was taken back, and not only a style or an antialiasing change.
+    pub fn forward_sets_text(&self, current: &Document, layer: LayerId) -> bool {
+        let now = text_of(current, layer);
+        now.is_some() && self.forward.iter().any(|u| text_of(&u.doc, layer).is_some_and(|t| Some(t) != now))
+    }
+
     /// The session's keystrokes folded into the journal entry at `at`.
     pub(crate) fn folded_into(&mut self, at: usize) {
         self.folded = Some(at);
@@ -100,6 +107,14 @@ impl TypeSteps {
     /// Whether no change is kept.
     pub(crate) fn is_empty(&self) -> bool {
         self.back.is_empty() && self.forward.is_empty()
+    }
+}
+
+/// The text of text layer `layer` in `doc`.
+fn text_of(doc: &Document, layer: LayerId) -> Option<&str> {
+    match &doc.layer(layer)?.content {
+        photocraft_doc::LayerContent::Text(t) => Some(t.text.as_str()),
+        _ => None,
     }
 }
 
