@@ -2224,3 +2224,6 @@ mod new_artboard_size_fields_tests;
 
 #[cfg(test)]
 mod twirl_grid_preview_tests;
+
+#[cfg(test)]
+mod svg_open_dialog_tests;

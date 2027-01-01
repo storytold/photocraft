@@ -903,8 +903,8 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 /// The document canvas for a drawing: its size in px, scaled down to [`MAX_SIDE`] when needed.
 struct Canvas {
     size: Size,
-    /// Drawing units → canvas pixels (1 unless the page has a physical size or the drawing had to shrink).
-    scale: f32,
+    /// Drawing units → canvas pixels `(sx, sy)` (1 unless the page has a physical size, was scaled, or had to shrink).
+    scale: (f32, f32),
 }
 
 fn canvas(tree: &usvg::Tree, warnings: &mut Vec<String>) -> Canvas {
@@ -927,7 +927,28 @@ fn page_at(tree: &usvg::Tree, unit: f32, want: f32, warnings: &mut Vec<String>) 
         warnings.push(format!("SVG: the {:.0} × {:.0} px drawing was scaled down to fit {MAX_SIDE} px", w * want, h * want));
     }
     let side = |v: f32| ((v * scale).round() as u32).clamp(1, MAX_SIDE);
-    Canvas { size: Size::new(side(w), side(h)), scale: scale * unit }
+    let s = scale * unit;
+    Canvas { size: Size::new(side(w), side(h)), scale: (s, s) }
+}
+
+/// [`page_at`] for a policy that may name an explicit pixel size (stretching when its aspect ratio
+/// differs from the drawing's own, #30190), still held to [`MAX_SIDE`] with the same warning.
+fn page_for(tree: &usvg::Tree, unit: f32, policy: &Policy, warnings: &mut Vec<String>) -> Canvas {
+    let Some((rw, rh)) = policy.size.filter(|&(w, h)| w > 0 && h > 0) else {
+        return page_at(tree, unit, policy.scale, warnings);
+    };
+    let (w, h) = ((tree.size().width() * unit).max(1.0), (tree.size().height() * unit).max(1.0));
+    let limit = MAX_SIDE as f32;
+    let (req_w, req_h) = (rw as f32, rh as f32);
+    let fit = (limit / req_w).min(limit / req_h).min(1.0);
+    if fit < 1.0 {
+        warnings.push(format!("SVG: the {:.0} × {:.0} px drawing was scaled down to fit {MAX_SIDE} px", req_w, req_h));
+    }
+    let side = |v: f32| ((v * fit).round() as u32).clamp(1, MAX_SIDE);
+    let (out_w, out_h) = (side(req_w), side(req_h));
+    let sx = (out_w as f32 / w) * unit;
+    let sy = (out_h as f32 / h) * unit;
+    Canvas { size: Size::new(out_w, out_h), scale: (sx, sy) }
 }
 
 /// Opens an SVG as a document of shape layers (see the module docs for what is rasterised).
@@ -941,15 +962,23 @@ pub fn import_svg_with_group_depth(name: &str, bytes: &[u8], max_group_depth: us
     on_svg_stack(|| import_svg_inner(name, bytes, max_group_depth, None, false))
 }
 
-/// [`import_svg_with_group_depth`] with the caller's import settings, [`ImportOptions::svg_unit_pixels`] and
-/// [`ImportOptions::svg_scale`] included.
+/// [`import_svg_with_group_depth`] with the caller's import settings, [`ImportOptions::svg_unit_pixels`],
+/// [`ImportOptions::svg_scale`], [`ImportOptions::svg_size`] and [`ImportOptions::svg_resolution`] included.
 pub(crate) fn import_svg_with_options(name: &str, bytes: &[u8], opts: &ImportOptions) -> Result<ImportResult, IoError> {
     on_svg_stack(|| {
         let mut parsed = parse(bytes)?;
         if opts.svg_unit_pixels {
             parsed.page_scale = 1.0;
         }
-        import_parsed_with_limits(name, parsed, opts.max_group_depth, None, false, MAX_PIXEL_BYTES, Policy { scale: opts.svg_scale, ..Policy::WARN })
+        import_parsed_with_limits(
+            name,
+            parsed,
+            opts.max_group_depth,
+            None,
+            false,
+            MAX_PIXEL_BYTES,
+            Policy { scale: opts.svg_scale, size: opts.svg_size, resolution: opts.svg_resolution, ..Policy::WARN },
+        )
     })
 }
 
@@ -1067,7 +1096,7 @@ pub fn import_svg_bounded_shapes(name: &str, bytes: &[u8], max_cached_pixels: u6
             Some(max_cached_pixels),
             false,
             MAX_PIXEL_BYTES,
-            Policy { omission: OmissionPolicy::Warn, editable_gradients: true, scale: 1.0 },
+            Policy { omission: OmissionPolicy::Warn, editable_gradients: true, scale: 1.0, size: None, resolution: None },
         )
     })
 }
@@ -1182,11 +1211,15 @@ struct Policy {
     editable_gradients: bool,
     /// The drawing opens at this × its own size (#8910; File › Open asks): 1 is its own size.
     scale: f32,
+    /// Explicit target pixel size (non-uniform scaling when aspect ratio differs, #30190).
+    size: Option<(u32, u32)>,
+    /// Resolution (pixels/inch) for the opened document (#30190).
+    resolution: Option<f32>,
 }
 
 impl Policy {
-    const WARN: Self = Self { omission: OmissionPolicy::Warn, editable_gradients: false, scale: 1.0 };
-    const REJECT: Self = Self { omission: OmissionPolicy::Reject, editable_gradients: false, scale: 1.0 };
+    const WARN: Self = Self { omission: OmissionPolicy::Warn, editable_gradients: false, scale: 1.0, size: None, resolution: None };
+    const REJECT: Self = Self { omission: OmissionPolicy::Reject, editable_gradients: false, scale: 1.0, size: None, resolution: None };
 }
 
 /// Convert a parsed tree into a document. With `max_cached_pixels`, a canvas over the budget is
@@ -1210,7 +1243,7 @@ fn import_parsed_with_limits(
     if fontless_text {
         warnings.push("SVG: the text needs a font and none is installed, so it was dropped".to_string());
     }
-    let cv = page_at(&tree, page_scale, policy.scale, &mut warnings);
+    let cv = page_for(&tree, page_scale, &policy, &mut warnings);
     let nodes = count_nodes(tree.root(), max_cached_pixels.is_some());
     let over_cache_budget = if let Some(budget) = max_cached_pixels {
         let area = cv.size.area();
@@ -1235,7 +1268,9 @@ fn import_parsed_with_limits(
     let collapse = nodes > MAX_NODES || over_cache_budget;
     let cv = if collapse && cv.size.area() > MAX_RASTER_PIXELS {
         let k = ((MAX_RASTER_PIXELS as f64 / cv.size.area() as f64).sqrt() * 0.999) as f32;
-        let fit = page_at(&tree, page_scale, cv.scale / page_scale * k, &mut Vec::new());
+        let fit_w = ((cv.size.width as f32 * k).round() as u32).clamp(1, MAX_SIDE);
+        let fit_h = ((cv.size.height as f32 * k).round() as u32).clamp(1, MAX_SIDE);
+        let fit = page_for(&tree, page_scale, &Policy { size: Some((fit_w, fit_h)), ..Policy::WARN }, &mut Vec::new());
         warnings.push(format!(
             "SVG: a drawing opened as one pixel layer renders at most {} MP; opened at {} × {} px instead of {} × {} px",
             MAX_RASTER_PIXELS / 1_000_000,
@@ -1250,10 +1285,13 @@ fn import_parsed_with_limits(
     };
     // The cost is judged at the scale that is rendered, after a single pixel layer has been
     // fitted, and before any layer is allocated.
-    check_filter_cost(&tree, cv.scale)?;
+    check_filter_cost_xy(&tree, cv.scale.0, cv.scale.1)?;
     let mut doc = Document::new(name, cv.size, ColorMode::Rgb, SampleType::U8);
+    if let Some(dpi) = policy.resolution.filter(|r| r.is_finite() && *r > 0.0) {
+        doc.resolution_dpi = dpi;
+    }
     let fmt = doc.pixel_format();
-    let global = tiny_skia::Transform::from_scale(cv.scale, cv.scale);
+    let global = tiny_skia::Transform::from_scale(cv.scale.0, cv.scale.1);
     let max_group_depth = (max_group_depth != 0).then_some(max_group_depth.clamp(1, MAX_GROUP_DEPTH));
     let mut conv = Conv {
         fmt,
@@ -1347,7 +1385,7 @@ fn rasterize_bounded_mode(bytes: &[u8], scale: f32, max_decoded_pixels: u64, str
         let tree = if strict { complete_raster_tree(parsed)? } else { parsed.tree };
         if chain != 0 {
             let cv = canvas(&tree, &mut Vec::new());
-            let k = cv.scale * scale.clamp(1.0 / 64.0, 64.0);
+            let k = cv.scale.0 * scale.clamp(1.0 / 64.0, 64.0);
             let width = ((tree.size().width() * k).ceil() as u32).max(1);
             let height = ((tree.size().height() * k).ceil() as u32).max(1);
             check_scratch_surfaces(u64::from(width) * u64::from(height), chain, max_decoded_pixels)
@@ -1361,7 +1399,7 @@ fn rasterize_bounded_mode(bytes: &[u8], scale: f32, max_decoded_pixels: u64, str
 /// buffer at the origin. Rendering checks filter cost and peak pixel bytes at that scale.
 fn rasterize_tree(tree: &usvg::Tree, scale: f32) -> Result<photocraft_compose::Buffer, IoError> {
     let cv = canvas(tree, &mut Vec::new());
-    let pixmap = render(tree, cv.scale * scale.clamp(1.0 / 64.0, 64.0))?;
+    let pixmap = render(tree, cv.scale.0 * scale.clamp(1.0 / 64.0, 64.0))?;
     let rect = Rect::new(0, 0, pixmap.width() as i32, pixmap.height() as i32);
     let px = pixmap.pixels().iter().map(|p| rgba(p.demultiply())).collect();
     Ok(photocraft_compose::Buffer { rect, px })
@@ -1378,7 +1416,7 @@ fn rasterize_rgba8_with_pixel_limit(bytes: &[u8], max_pixels: u64) -> Result<(u3
     on_svg_stack(|| {
         let tree = complete_raster_tree(parse(bytes)?)?;
         let cv = canvas(&tree, &mut Vec::new());
-        let (w, h) = (f64::from(tree.size().width() * cv.scale), f64::from(tree.size().height() * cv.scale));
+        let (w, h) = (f64::from(tree.size().width() * cv.scale.0), f64::from(tree.size().height() * cv.scale.1));
         // The largest k ≤ 1 with (w·k + 2)(h·k + 2) ≤ the limit: `render` rounds each side up, and
         // f32 rounding can add one more pixel.
         let max = max_pixels as f64;
@@ -1388,7 +1426,7 @@ fn rasterize_rgba8_with_pixel_limit(bytes: &[u8], max_pixels: u64) -> Result<(u3
             let (a, b) = (w * h, 2.0 * (w + h));
             (-b + (b * b - 4.0 * a * (4.0 - max)).sqrt()) / (2.0 * a)
         };
-        let pixmap = render(&tree, cv.scale * fit as f32)?;
+        let pixmap = render(&tree, cv.scale.0 * fit as f32)?;
         let px = pixmap
             .pixels()
             .iter()
@@ -1547,7 +1585,12 @@ fn filter_cost(root: &usvg::Group, base: tiny_skia::Transform, rec: usize, visit
 
 /// An error when the drawing's filters are too costly to render at `scale` (see [`filter_cost`]).
 fn check_filter_cost(tree: &usvg::Tree, scale: f32) -> Result<(), IoError> {
-    draw::check_filter_cost(tree, tiny_skia::Transform::from_scale(scale, scale), 2_000_000_000, 10_000_000, 200)
+    check_filter_cost_xy(tree, scale, scale)
+}
+
+/// [`check_filter_cost`] for independent X and Y scale factors.
+fn check_filter_cost_xy(tree: &usvg::Tree, sx: f32, sy: f32) -> Result<(), IoError> {
+    draw::check_filter_cost(tree, tiny_skia::Transform::from_scale(sx, sy), 2_000_000_000, 10_000_000, 200)
         .map_err(|refusal| IoError::Svg(format!("the drawing's filters are too costly to render: {}", refusal.message)))
 }
 
@@ -1929,11 +1972,11 @@ impl Conv {
         };
         // What resvg shifts the node by before drawing it.
         let shift = node.abs_layer_bounding_box()?;
-        let k = self.global.sx;
-        let x0 = ((bb.x() * k).floor() as i32).max(self.canvas.x0);
-        let y0 = ((bb.y() * k).floor() as i32).max(self.canvas.y0);
-        let x1 = ((bb.right() * k).ceil() as i32).min(self.canvas.x1);
-        let y1 = ((bb.bottom() * k).ceil() as i32).min(self.canvas.y1);
+        let (kx, ky) = (self.global.sx, self.global.sy);
+        let x0 = ((bb.x() * kx).floor() as i32).max(self.canvas.x0);
+        let y0 = ((bb.y() * ky).floor() as i32).max(self.canvas.y0);
+        let x1 = ((bb.right() * kx).ceil() as i32).min(self.canvas.x1);
+        let y1 = ((bb.bottom() * ky).ceil() as i32).min(self.canvas.y1);
         if x1 <= x0 || y1 <= y0 {
             return None;
         }
@@ -1961,7 +2004,7 @@ impl Conv {
             self.note_omission("raster-alloc", "SVG: a rasterised element could not be allocated".to_string());
             return None;
         };
-        let canvas = tiny_skia::Transform::from_row(k, 0.0, 0.0, k, -(x0 as f32), -(y0 as f32));
+        let canvas = tiny_skia::Transform::from_row(kx, 0.0, 0.0, ky, -(x0 as f32), -(y0 as f32));
         let ts = canvas.pre_concat(parent).pre_translate(shift.x(), shift.y());
         // The shared renderer charges this element's scratch buffers on top of already retained layers.
         let Some(rendered) = guarded(|| draw::render_node(node, ts, &mut pixmap, self.retained_pixel_bytes, MAX_PEAK_PIXEL_BYTES)) else {

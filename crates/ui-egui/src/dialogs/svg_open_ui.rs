@@ -17,7 +17,7 @@
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogId, dialog_id};
-use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use photocraft_engine::jobs::{OpenSource, SourceFingerprint};
 use serde::Deserialize;
@@ -29,10 +29,21 @@ use crate::dialogs::params::{self, ParamFamily};
 /// The Open SVG dialog's key. It is no command: OK is judged for automation as `file.open` of its file
 /// ([`command`]).
 pub const KEY: &str = "file.open.svg";
-/// The drawing's own size in px, kept in the dialog's values beside Width and Height. Automation can't set them: they
-/// are no row.
+/// Default opening resolution in pixels/inch (#30190).
+pub const DEFAULT_RESOLUTION: f64 = 300.0;
+/// One SVG unit is 1/72 inch, so natural size = `svg_size * resolution / 72`.
+const BASE_RESOLUTION: f64 = 72.0;
+/// Largest Width or Height the dialog accepts in pixels (#30190).
+pub const MAX_DIALOG_SIDE: f64 = 32_000.0;
+/// Resolution limits in pixels/inch (#30190).
+pub const MIN_RESOLUTION: f64 = 1.0;
+pub const MAX_RESOLUTION: f64 = 29_999.999;
+/// The drawing's own size in px (at 72 ppi) and current physical size in inches, kept in the
+/// dialog's values beside Width, Height and Resolution. Automation can't set them: they are no row.
 const NATURAL_WIDTH: &str = "naturalWidth";
 const NATURAL_HEIGHT: &str = "naturalHeight";
+const PHYS_WIDTH: &str = "physWidth";
+const PHYS_HEIGHT: &str = "physHeight";
 /// The job that reads a drawing's size before the dialog opens.
 pub const MEASURE_JOB: &str = "file.open.svgSize";
 
@@ -72,19 +83,22 @@ pub(crate) fn waiting_batches(app: &PhotocraftApp) -> Vec<u64> {
     app.svg_measures.iter().filter_map(|m| m.slot).chain(app.svg_waiting.iter().filter_map(|w| w.slot)).chain(open).map(|o| o.batch).collect()
 }
 
-/// Does opening the file at `path` from File › Open or a drop ask for its size?
-pub fn asks(path: &str) -> bool {
-    cfg!(not(target_arch = "wasm32")) && std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz"))
+/// Whether `path` has an `.svg` or `.svgz` extension.
+pub fn is_svg_path(path: &str) -> bool {
+    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz"))
 }
 
-/// Ask for the size of the SVG at `path` (its tab going to `slot`), then open it. A file already
-/// open is shown instead. With background jobs on, the drawing's size is read on a worker and
-/// the dialog opens when it lands ([`on_measure_event`]).
+/// Does opening the file at `path` from File › Open, startup or a drop ask for its size?
+pub fn asks(path: &str) -> bool {
+    cfg!(not(target_arch = "wasm32")) && is_svg_path(path)
+}
+
+/// Ask for the size and resolution of the SVG at `path` (its tab going to `slot`), then open it.
+/// An SVG that is already open asks again and opens a second document (#30190). With background
+/// jobs on, the drawing's size is read on a worker and the dialog opens when it lands
+/// ([`on_measure_event`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn ask(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>) -> Result<(), String> {
-    if app.show_if_open(path) {
-        return Ok(());
-    }
     measure(app, path, slot, false)
 }
 
@@ -177,73 +191,143 @@ fn open_dialog(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>, natu
     }
 }
 
-/// Opens the dialog for `waiting`: Width and Height start at the drawing's own size.
+/// Opens the dialog for `waiting`: Width and Height start at the drawing's size at 300 ppi, with
+/// Constrain Proportions on every time (#30190).
 fn show(app: &mut PhotocraftApp, waiting: Waiting, changed: bool) {
     let Waiting { path, slot, natural: (w, h), source } = waiting;
-    let (width, height) = (f64::from(w.round().max(1.0)), f64::from(h.round().max(1.0)));
+    let (nw, nh) = (f64::from(w), f64::from(h));
+    let (pw, ph) = (nw / BASE_RESOLUTION, nh / BASE_RESOLUTION);
+    let width = (pw * DEFAULT_RESOLUTION).round().clamp(1.0, MAX_DIALOG_SIDE);
+    let height = (ph * DEFAULT_RESOLUTION).round().clamp(1.0, MAX_DIALOG_SIDE);
     let mut fields = DialogFields::new();
     fields.set("width", width);
     fields.set("height", height);
-    fields.set(NATURAL_WIDTH, f64::from(w));
-    fields.set(NATURAL_HEIGHT, f64::from(h));
+    fields.set("resolution", DEFAULT_RESOLUTION);
+    fields.set("constrain", true);
+    fields.set(NATURAL_WIDTH, nw);
+    fields.set(NATURAL_HEIGHT, nh);
+    fields.set(PHYS_WIDTH, pw);
+    fields.set(PHYS_HEIGHT, ph);
     let captured = json!({"path": path, "source": source, "slot": slot});
     let name = crate::file_open::display_name(&path);
-    let max = f64::from(photocraft_io::svg::MAX_SIDE);
     params::open_param_unsaved(app, KEY, fields, captured, move |fields: &mut DialogFields| {
         let mut rows = Vec::new();
         if changed {
             rows.push(Param::content_line("changed", changed_message()));
         }
         rows.push(Param::read_only_text("file", tl!("File:"), Label::from(name.clone())));
-        // Proportions are kept: Width and Height move together.
-        rows.push(Param::number("width", tl!("Width (px):"), width, 1.0, 0).bounds(Some(1.0), Some(max)).whole_only().on_change(follow_width));
-        rows.push(Param::number("height", tl!("Height (px):"), height, 1.0, 0).bounds(Some(1.0), Some(max)).whole_only().on_change(follow_height));
-        ParamDialog::command(KEY, tl!("Open SVG"), rows).values(Bind::bound(fields))
+        rows.push(Param::number("width", tl!("Width (px):"), width, 1.0, 0).bounds(Some(1.0), Some(MAX_DIALOG_SIDE)).whole_only().on_change(follow_width));
+        rows.push(Param::number("height", tl!("Height (px):"), height, 1.0, 0).bounds(Some(1.0), Some(MAX_DIALOG_SIDE)).whole_only().on_change(follow_height));
+        rows.push(
+            Param::number("resolution", tl!("Resolution (pixels/inch):"), DEFAULT_RESOLUTION, 1.0, 3)
+                .bounds(Some(MIN_RESOLUTION), Some(MAX_RESOLUTION))
+                .on_change(follow_resolution),
+        );
+        rows.push(Param::new("constrain", tl!("Constrain Proportions"), ParamKind::bool(true)).on_change(follow_constrain));
+        rows.push(Param::read_only_text("imageSize", tl!("Image Size:"), Label::from(image_size_text(fields))));
+        ParamDialog::command(KEY, tl!("Open SVG"), rows).values(Bind::bound(fields)).opens_on_field(true)
     });
 }
 
 /// The other side of the drawing for one side of `side` px: kept in proportion, a whole pixel and
-/// at least 1 px: how the dialog fills the other field in.
-fn derived(side: f32, n_other: f32, n_this: f32) -> f32 {
-    (side * n_other / n_this).round().max(1.0)
+/// clamped to `1..=MAX_DIALOG_SIDE`.
+fn derived(side: f64, n_other: f64, n_this: f64) -> f64 {
+    (side * n_other / n_this).round().clamp(1.0, MAX_DIALOG_SIDE)
 }
 
-fn natural(f: &DialogFields) -> Option<(f32, f32)> {
-    let get = |key: &str| f.number(key).filter(|v| v.is_finite() && *v > 0.0).map(|v| v as f32);
+fn natural(f: &DialogFields) -> Option<(f64, f64)> {
+    let get = |key: &str| f.number(key).filter(|v| v.is_finite() && *v > 0.0);
     get(NATURAL_WIDTH).zip(get(NATURAL_HEIGHT))
 }
 
-/// Height follows a changed Width.
+fn physical(f: &DialogFields) -> Option<(f64, f64)> {
+    let get = |key: &str| f.number(key).filter(|v| v.is_finite() && *v > 0.0);
+    get(PHYS_WIDTH).zip(get(PHYS_HEIGHT))
+}
+
+fn resolution_of(f: &DialogFields) -> f64 {
+    f.number("resolution").filter(|v| v.is_finite() && *v >= MIN_RESOLUTION).unwrap_or(DEFAULT_RESOLUTION)
+}
+
+fn is_constrained(f: &DialogFields) -> bool {
+    f.bool("constrain").unwrap_or(true)
+}
+
+/// Uncompressed flat RGB8 image size readout (`width * height * 3` bytes, formatted like `"305.4K"`).
+pub(crate) fn image_size_bytes(f: &DialogFields) -> u64 {
+    let w = f.number("width").filter(|v| v.is_finite() && *v >= 1.0).map_or(1u64, |v| v.round() as u64);
+    let h = f.number("height").filter(|v| v.is_finite() && *v >= 1.0).map_or(1u64, |v| v.round() as u64);
+    w.saturating_mul(h).saturating_mul(3)
+}
+
+fn image_size_text(f: &DialogFields) -> String {
+    crate::chrome_ui::fmt_bytes(image_size_bytes(f))
+}
+
+/// Height follows a changed Width when Constrain Proportions is on; physical size tracks the typed size.
 fn follow_width(f: &mut DialogFields) {
-    if let (Some((nw, nh)), Some(w)) = (natural(f), f.number("width").filter(|w| w.is_finite())) {
-        f.set("height", f64::from(derived(w as f32, nh, nw)));
+    let Some(w) = f.number("width").filter(|v| v.is_finite() && *v >= 1.0) else { return };
+    let w = w.round().clamp(1.0, MAX_DIALOG_SIDE);
+    let res = resolution_of(f);
+    f.set(PHYS_WIDTH, w / res);
+    if is_constrained(f)
+        && let Some((nw, nh)) = natural(f)
+    {
+        let h = derived(w, nh, nw);
+        f.set("height", h);
+        f.set(PHYS_HEIGHT, h / res);
     }
 }
 
-/// Width follows a changed Height.
+/// Width follows a changed Height when Constrain Proportions is on; physical size tracks the typed size.
 fn follow_height(f: &mut DialogFields) {
-    if let (Some((nw, nh)), Some(h)) = (natural(f), f.number("height").filter(|h| h.is_finite())) {
-        f.set("width", f64::from(derived(h as f32, nw, nh)));
+    let Some(h) = f.number("height").filter(|v| v.is_finite() && *v >= 1.0) else { return };
+    let h = h.round().clamp(1.0, MAX_DIALOG_SIDE);
+    let res = resolution_of(f);
+    f.set(PHYS_HEIGHT, h / res);
+    if is_constrained(f)
+        && let Some((nw, nh)) = natural(f)
+    {
+        let w = derived(h, nw, nh);
+        f.set("width", w);
+        f.set(PHYS_WIDTH, w / res);
     }
 }
 
-/// The scale the dialog's Width and Height ask for. They must be sizes of at least 1 px that some
-/// scale opens the drawing at (each side rounded to a whole pixel, as the import does), so the
-/// dialog's own defaults and the other side it fills in are always accepted. The scale is the one
-/// of Width or Height when it gives both sizes, else one in the middle of the scales that do.
-fn scale(f: &DialogFields) -> Result<f32, String> {
-    let (nw, nh) = natural(f).ok_or("the drawing's size is unknown")?;
-    let side = |k: &str| f.number(k).filter(|v| v.is_finite() && *v >= 1.0).map(|v| v.round() as f32);
-    let (w, h) = side("width").zip(side("height")).ok_or_else(|| tl!("Width and Height must be at least 1 px").to_string())?;
-    // The canvas side the import makes of a drawing side `n` at scale `k`.
-    let opens = |k: f32| k.is_finite() && k > 0.0 && (nw * k).round().max(1.0) == w && (nh * k).round().max(1.0) == h;
-    // The scales whose rounding gives each side; a side of 1 px is also the floor of smaller ones.
-    let range = |s: f32, n: f32| (if s <= 1.0 { 0.0 } else { (s - 0.5) / n }, (s + 0.5) / n);
-    let ((lw, hw), (lh, hh)) = (range(w, nw), range(h, nh));
-    [w / nw, h / nh, (lw.max(lh) + hw.min(hh)) / 2.0]
-        .into_iter()
-        .find(|&k| opens(k))
-        .ok_or_else(|| tl!("Width and Height must keep the drawing's proportions").to_string())
+/// Changing Resolution scales Width and Height from the current physical size (typed or natural).
+fn follow_resolution(f: &mut DialogFields) {
+    let Some(res) = f.number("resolution").filter(|v| v.is_finite() && *v > 0.0) else { return };
+    let Some((pw, ph)) = physical(f) else { return };
+    f.set("width", (pw * res).round().clamp(1.0, MAX_DIALOG_SIDE));
+    f.set("height", (ph * res).round().clamp(1.0, MAX_DIALOG_SIDE));
+}
+
+/// Turning Constrain Proportions on again keeps Height and recomputes Width from the file's aspect ratio.
+fn follow_constrain(f: &mut DialogFields) {
+    if !is_constrained(f) {
+        return;
+    }
+    let Some((nw, nh)) = natural(f) else { return };
+    let Some(h) = f.number("height").filter(|v| v.is_finite() && *v >= 1.0) else { return };
+    let h = h.round().clamp(1.0, MAX_DIALOG_SIDE);
+    let w = derived(h, nw, nh);
+    let res = resolution_of(f);
+    f.set("width", w);
+    f.set(PHYS_WIDTH, w / res);
+    f.set(PHYS_HEIGHT, h / res);
+}
+
+/// Validates and extracts `(width, height, resolution)` from the dialog fields.
+fn chosen(f: &DialogFields) -> Result<(u32, u32, f32), String> {
+    let side =
+        |k: &str| f.number(k).filter(|v| v.is_finite() && *v >= 1.0 && *v <= MAX_DIALOG_SIDE).map(|v| (v.round() as u32).clamp(1, MAX_DIALOG_SIDE as u32));
+    let (w, h) = side("width").zip(side("height")).ok_or_else(|| tl!("Width and Height must be between 1 and 32000 px").to_string())?;
+    let res = f
+        .number("resolution")
+        .filter(|v| v.is_finite() && *v >= MIN_RESOLUTION && *v <= MAX_RESOLUTION)
+        .map(|v| v as f32)
+        .ok_or_else(|| tl!("Resolution must be between 1 and 29999.999 pixels/inch").to_string())?;
+    Ok((w, h, res))
 }
 
 /// The family of the Open SVG dialog: OK is held until its sizes and its file are judged.
@@ -277,15 +361,11 @@ pub(crate) fn command(app: &PhotocraftApp) -> Option<(String, Value)> {
     Some(("file.open".to_string(), json!({"path": opened.path})))
 }
 
-/// Refuses OK for sizes that open the drawing at no scale, and for a file that changed since its size was read: that
-/// one is read again and asks again.
+/// Refuses OK for out-of-range sizes/resolution, and for a file that changed since its size was read:
+/// that one is read again and asks again.
 fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let Some(opened) = opened(app) else { return Err(Label::from("no file to open")) };
-    scale(&result.fields).map_err(Label::from)?;
-    // Opened meanwhile: OK shows it.
-    if app.show_if_open(&opened.path) {
-        return Ok(());
-    }
+    chosen(&result.fields).map_err(Label::from)?;
     let measured = opened.source.as_deref();
     if version(&opened.path).ok().is_none_or(|now| measured != Some(stamp(&now).as_str())) {
         // Changed or gone since its size was read: the sizes on show aren't this file's.
@@ -300,7 +380,7 @@ fn cancel(app: &mut PhotocraftApp, _ctx: &egui::Context, _id: DialogId) {
     crate::jobs_ui::end_batch(app);
 }
 
-/// OK: opens the file at the chosen scale, if it is still the version whose size was read.
+/// OK: opens the file at the chosen size and resolution, if it is still the version whose size was read.
 fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let Some(Opened { path, source, slot }) = opened(app) else { return };
     let outcome = open(app, &path, source.as_deref(), slot, &result);
@@ -311,11 +391,7 @@ fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
 }
 
 fn open(app: &mut PhotocraftApp, path: &str, measured: Option<&str>, slot: Option<DropSlot>, result: &ParamResult) -> Result<(), String> {
-    let k = scale(&result.fields)?;
-    // Opened meanwhile: show it.
-    if app.show_if_open(path) {
-        return Ok(());
-    }
+    let (w, h, res) = chosen(&result.fields)?;
     let Some(source) = version(path).ok().filter(|now| measured == Some(stamp(now).as_str())) else {
         // Changed again since the check: ask again.
         app.svg_remeasure.push((path.to_string(), slot));
@@ -323,7 +399,7 @@ fn open(app: &mut PhotocraftApp, path: &str, measured: Option<&str>, slot: Optio
     };
     // The open itself refuses any other version, should the file change from here on.
     app.session.svg_open_source = Some(source);
-    let r = app.open_svg_scaled(path, k, slot);
+    let r = app.open_svg_sized(path, (w, h), res, slot);
     app.session.svg_open_source = None;
     r.map(|_| ())
 }
@@ -354,45 +430,38 @@ pub(crate) fn pump(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 mod tests {
     use super::*;
 
-    fn fields(natural: (f64, f64), size: (f64, f64)) -> DialogFields {
+    fn fields(natural: (f64, f64), size: (f64, f64), resolution: f64, constrain: bool) -> DialogFields {
         let mut f = DialogFields::new();
         f.set(NATURAL_WIDTH, natural.0);
         f.set(NATURAL_HEIGHT, natural.1);
+        f.set(PHYS_WIDTH, size.0 / resolution);
+        f.set(PHYS_HEIGHT, size.1 / resolution);
         f.set("width", size.0);
         f.set("height", size.1);
+        f.set("resolution", resolution);
+        f.set("constrain", constrain);
         f
     }
 
     #[test]
-    fn width_and_height_set_the_scale_and_svg_files_ask() {
-        let mut f = fields((20.0, 10.0), (80.0, 40.0));
-        assert_eq!(scale(&f), Ok(4.0));
-        // A missing, hostile or too small side is an error, not a silent 1×.
-        for bad in [f64::NAN, 0.0, -5.0] {
+    fn chosen_validates_bounds_and_svg_files_ask() {
+        let mut f = fields((100.0, 60.0), (417.0, 250.0), 300.0, true);
+        assert_eq!(chosen(&f), Ok((417, 250, 300.0)));
+        assert_eq!(image_size_text(&f), "305.4K");
+        for bad in [f64::NAN, 0.0, -5.0, 32_001.0] {
             f.set("width", bad);
-            assert!(scale(&f).is_err(), "{bad}");
+            assert!(chosen(&f).is_err(), "width {bad}");
         }
-        f.set("width", "x");
-        assert!(scale(&f).is_err());
-        f.remove("width");
-        assert!(scale(&f).is_err());
-        // Width and Height that don't keep the proportions are refused; whole-pixel rounding isn't.
-        assert!(scale(&fields((20.0, 10.0), (80.0, 10.0))).is_err());
-        assert!(scale(&fields((3.0, 7.0), (10.0, 23.0))).is_ok(), "23 is 23.33 rounded");
-        // A thin drawing: the dialog lifts the side that rounds to 0 to 1 px, and opens at that.
-        let thin = fields((1000.0, 10.0), (10.0, f64::from(derived(10.0, 10.0, 1000.0))));
-        assert_eq!(thin.number("height"), Some(1.0));
-        assert_eq!(scale(&thin), Ok(0.01));
-        // The side the dialog derived is the one that is kept: Height 10 of a 3 × 7 drawing fills
-        // in Width 4, and the drawing opens at 4 × 10, not 4 × 9.
-        let k = scale(&fields((3.0, 7.0), (f64::from(derived(10.0, 3.0, 7.0)), 10.0))).unwrap();
-        assert_eq!(((3.0 * k).round(), (7.0 * k).round()), (4.0, 10.0));
-        // The defaults of a drawing with fractional sides open it as it is: 640.49 × 640.51 shows
-        // 640 × 641, which scale 1 gives and neither side's own scale does.
-        let k = scale(&fields((640.49, 640.51), (640.0, 641.0))).unwrap();
-        assert_eq!(((640.49 * k).round(), (640.51 * k).round()), (640.0, 641.0));
-        assert!(scale(&DialogFields::new()).is_err());
+        f.set("width", 417.0);
+        for bad in [f64::NAN, 0.0, -1.0, 30_000.0] {
+            f.set("resolution", bad);
+            assert!(chosen(&f).is_err(), "resolution {bad}");
+        }
+        f.set("resolution", MAX_RESOLUTION);
+        assert!(chosen(&f).is_ok());
+        assert!(chosen(&DialogFields::new()).is_err());
         assert_eq!(asks("/a/Icon.SVG"), cfg!(not(target_arch = "wasm32")));
+        assert_eq!(asks("/a/icon.svgz"), cfg!(not(target_arch = "wasm32")));
         assert!(!asks("/a/icon.png"));
     }
 

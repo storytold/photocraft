@@ -157,6 +157,8 @@ impl PhotocraftApp {
         let import = self.services.import.as_ref().ok_or("no importer configured")?;
         let opts = photocraft_io::ImportOptions {
             svg_scale: self.session.svg_open_scale.unwrap_or(1.0),
+            svg_size: self.session.svg_open_size,
+            svg_resolution: self.session.svg_open_resolution,
             keep_raw: self.session.prefs().raw_defaults.open_in_camera_raw,
             ..photocraft_engine::jobs::import_options(self.session.prefs())
         };

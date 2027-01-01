@@ -432,6 +432,20 @@ impl PhotocraftApp {
         r
     }
 
+    /// Open the SVG at `path` at `size` px and `resolution` ppi (the Open SVG dialog's answer, #30190),
+    /// its tab at `slot`.
+    pub fn open_svg_sized(&mut self, path: &str, size: (u32, u32), resolution: f32, slot: Option<DropSlot>) -> Result<Vec<String>, String> {
+        if size.0 == 0 || size.1 == 0 || !(resolution.is_finite() && resolution > 0.0) {
+            return Err(format!("{} × {} px at {resolution} ppi is not a size an SVG can open at", size.0, size.1));
+        }
+        self.session.svg_open_size = Some(size);
+        self.session.svg_open_resolution = Some(resolution);
+        let r = self.open_path_placed(path, None, slot);
+        self.session.svg_open_size = None;
+        self.session.svg_open_resolution = None;
+        r
+    }
+
     /// Read and open the file at `path` (see [`open_file`](Self::open_file)).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_path(&mut self, path: &str) -> Result<Vec<String>, String> {
@@ -514,11 +528,18 @@ impl PhotocraftApp {
         let batch = crate::jobs_ui::begin_batch(self);
         let mut opened = 0;
         for (seq, abs) in paths.iter().enumerate() {
+            let order = crate::jobs_ui::OpenOrder { batch, seq };
+            // An SVG asks for its size and resolution first (#30190), even when already open.
+            if crate::svg_open_ui::asks(abs) {
+                if let Err(e) = crate::svg_open_ui::ask(self, abs, Some(order)) {
+                    self.open_failed_in_batch(abs, &e, Some(order));
+                }
+                continue;
+            }
             // Not a member of the set: its tab is already in place.
             if self.show_if_open(abs) {
                 continue;
             }
-            let order = crate::jobs_ui::OpenOrder { batch, seq };
             // The order travels with the open: a background tab, an inline document, or a memory
             // prompt that is answered later all place the file at its place in the set.
             match self.open_path_placed(abs, None, Some(order)) {
@@ -538,7 +559,13 @@ impl PhotocraftApp {
     /// Show the document already open from the file at `path`, or its tab while it is still
     /// opening in the background, as Photoshop does, rather than open a second copy bound to the
     /// same file (#6598). True when there was one.
+    ///
+    /// An SVG/SVGZ is never short-circuited here (#30190): reopening it asks for a new size and
+    /// opens a second document.
     pub(crate) fn show_if_open(&mut self, path: &str) -> bool {
+        if crate::svg_open_ui::is_svg_path(path) {
+            return false;
+        }
         let canon = canonical(path);
         let same = |p: &str| same_file(p, path, canon.as_deref());
         if let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(same)) {
