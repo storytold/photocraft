@@ -117,6 +117,28 @@ fn stamp_outlines_midtones_against_lighter_neighbors_and_keeps_flats_clean() {
 }
 
 #[test]
+fn stamp_keeps_the_opaque_side_of_a_transparency_edge_background() {
+    let (w, h) = (128, 64);
+    let bounds = Rect::new(0, 0, w, h);
+    let cutout = rgb_surface(w, h, |x, _| if x < w / 2 { [0.0; 4] } else { [1.0; 4] });
+
+    // A lower Balance at maximum Smoothness also exercises the colour fill in tiles far from the edge.
+    for (balance, smoothness) in [(25.0, 1.0), (25.0, 5.0), (25.0, 50.0), (5.0, 50.0)] {
+        let tiled = render_with(&cutout, bounds, balance, smoothness, [0.0; 3], [1.0; 3], 16);
+        let untiled = render_with(&cutout, bounds, balance, smoothness, [0.0; 3], [1.0; 3], 256);
+        for (i, (pixel, untiled)) in tiled.as_chunks::<4>().0.iter().zip(untiled.as_chunks::<4>().0).enumerate() {
+            let x = i % w as usize;
+            assert_eq!(pixel, untiled, "tile changed pixel at x={x}, balance={balance}, smoothness={smoothness}");
+            if x < w as usize / 2 {
+                assert_eq!(pixel[3], 0.0, "Stamp changed transparent alpha at x={x}, smoothness={smoothness}");
+            } else {
+                assert_eq!(*pixel, [1.0; 4], "opaque side must stay Background at x={x}, smoothness={smoothness}");
+            }
+        }
+    }
+}
+
+#[test]
 fn stamp_checker_shrinks_and_balance_extremes_and_grayscale_work() {
     let checker = rgb_surface(SIDE, SIDE, |x, y| {
         let v = if ((x / 8) + (y / 8)) % 2 == 0 { 0.0 } else { 1.0 };
