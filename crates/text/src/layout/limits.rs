@@ -171,10 +171,11 @@ impl Para<'_> {
     }
 
     /// Whether the paragraph's own minimum spacing is one the every-line composer may leave to its fixed allowance: always
-    /// for text that isn't justified; for justified text only the minimum of a new paragraph. Any other minimum (one that
-    /// forbids squeezing, or lets more words fit) is what [`Self::break_squeezed`] and [`Self::fit_to_limits`] keep to.
+    /// for text that isn't justified; for justified text only the desired and minimum spacing of a new paragraph (the
+    /// minimum alone isn't enough: what it allows in px depends on the desired spacing the words are shaped with). Any
+    /// other is what [`Self::break_squeezed`] and [`Self::fit_to_limits`] keep to.
     pub(super) fn minimum_suits_composer(&self) -> bool {
-        !self.ps.align.is_justified() || self.least == Reach::default_least()
+        !self.ps.align.is_justified() || (self.least == Reach::default_least() && self.ps.desired_spacing() == ParagraphStyle::default().desired_spacing())
     }
 
     fn may_fit(&self) -> bool {

@@ -136,6 +136,23 @@ fn a_justified_every_line_paragraph_keeps_to_its_own_minimum() {
     assert!(word < -0.01, "the word spaces were not squeezed: {word}");
 }
 
+/// The minimum is compared by what it allows, not by its distance from the desired spacing: a word spacing of 30 / 50 /
+/// 133 % has the same change to its minimum as the default 80 / 100 / 133 %, but lets a different share of the space go.
+#[test]
+fn a_justified_every_line_paragraph_with_another_desired_spacing_breaks_by_its_minimum() {
+    let custom = style([0.3, 0.5, 1.33], [0.0; 3], [1.0; 3]);
+    let every_line = ParagraphStyle { every_line_composer: true, ..custom.clone() };
+    let mut engine = TextEngine::new();
+    let mut lines = |style: &ParagraphStyle, width: f32| {
+        let shape = TextShape::Box { x: 0.0, y: 0.0, width, height: 2000.0 };
+        let l = engine.layout(&TextLayer { shape, ..layer(TEXT, 0.0, style.clone()) }, 72.0);
+        l.lines.iter().map(|line| line.range.clone()).collect::<Vec<_>>()
+    };
+    for width in (200..440).step_by(3).map(|w| w as f32) {
+        assert_eq!(lines(&every_line, width), lines(&custom, width), "breaks at {width}");
+    }
+}
+
 /// Words stretch to their maximum first, then letters, then glyphs; past every maximum the words take the rest.
 #[test]
 fn a_line_stretches_words_then_letters_then_glyphs() {

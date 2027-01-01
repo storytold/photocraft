@@ -1124,9 +1124,9 @@ impl<'a> Para<'a> {
     /// every-line composer. Hyphenated text keeps greedy breaking, and so does text with tabs
     /// (their widths settle after breaking); the single-line composer fills each line as far as it
     /// goes. Text that hangs its punctuation is broken by that, not by the composer. So does justified
-    /// text whose minimum word, letter or glyph spacing is not a new paragraph's: the composer's
-    /// fixed allowance for tightening word spaces knows nothing of it, so such a paragraph keeps
-    /// the breaks and the fit its own minimum gives (`limits`).
+    /// text whose desired or minimum word, letter or glyph spacing is not a new paragraph's: the
+    /// composer's fixed allowance for tightening word spaces knows nothing of them, so such a
+    /// paragraph keeps the breaks and the fit its own minimum gives (`limits`).
     pub(super) fn composes_every_line(&self) -> bool {
         self.avail.is_some()
             && self.env.area.is_none()

@@ -24,7 +24,7 @@
 //! without spaces (CJK ideographs, kana, Bopomofo and Yi with their punctuation and full-width
 //! forms, Thai, Lao, Khmer and Myanmar), and when the replayed breaks don't come out as planned.
 //! The caller keeps paragraphs with tabs on greedy breaking too, and justified paragraphs whose
-//! minimum word, letter or glyph spacing is not a new paragraph's: they break by their own
+//! desired or minimum word, letter or glyph spacing is not a new paragraph's: they break by their own
 //! minimum instead (`limits`).
 
 use std::collections::HashSet;
