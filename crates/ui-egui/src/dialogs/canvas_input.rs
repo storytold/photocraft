@@ -112,8 +112,12 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
             return Some(DialogPick::ParamDropper);
         }
     }
-    // Fill and Stroke both use the Eyedropper to pick the Foreground while on top.
-    if dialogs.get_by_id::<HostedParamDialog>(top).and_then(|dialog| dialog.key()).is_some_and(|key| super::fill_ui::owns(key) || super::stroke_ui::owns(key)) {
+    // Fill, Stroke and Fill Path use the Eyedropper to pick the Foreground while on top (#29263).
+    if dialogs
+        .get_by_id::<HostedParamDialog>(top)
+        .and_then(|dialog| dialog.key())
+        .is_some_and(|key| super::fill_ui::owns(key) || super::stroke_ui::owns(key) || key == "path.fill")
+    {
         return Some(DialogPick::FillForeground);
     }
     // PLAN: `pattern_fill_ui::drag_target(app)` takes the hosted dialog (dialogs-w60), not the base's field map.
@@ -124,12 +128,21 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
     super::filter_preview_ui::locator(app).is_some().then_some(DialogPick::Locator)
 }
 
-/// The tool the toolbar and the options bar show as current: the Eyedropper while Fill or Stroke is open, since a click on the
+/// The tool the toolbar and the options bar show as current: the Eyedropper while Fill, Stroke or Fill Path is open, since a click on the
 /// image then picks the Foreground colour with it (#14654), and while Replace Color is open, whose droppers sample the
-/// image (#26058); otherwise the selected tool. The selected tool itself stays as it is, so work in progress with it (a
+/// image (#26058), and the Hand tool while a filter dialog with the on-canvas preview locator is open (#30821); otherwise
+/// the selected tool. The selected tool itself stays as it is, so work in progress with it (a
 /// path being drawn with the Pen, a lasso outline) is not ended by the dialog, and shows again once it closes.
 pub(crate) fn shown_tool(app: &PhotocraftApp) -> Tool {
-    if armed(app) == Some(DialogPick::FillForeground) || replace_color_open(app) { Tool::Eyedropper } else { app.ui.tool }
+    if replace_color_open(app) {
+        return Tool::Eyedropper;
+    }
+    match armed(app) {
+        Some(DialogPick::FillForeground) => Tool::Eyedropper,
+        // A click on the image centres the filter dialog's preview, as the Hand tool's view does (#30821).
+        Some(DialogPick::Locator) => Tool::Hand,
+        _ => app.ui.tool,
+    }
 }
 
 /// Whether Replace Color is open, also under a dialog it opened (the Result swatch's Color Picker).
@@ -162,7 +175,8 @@ pub(crate) enum DropperTool {
 /// dropper is armed the Eyedropper is the active tool (the toolbar and the options bar show it), and the tool it
 /// replaced is remembered for [`disarm_dropper`] to put back (#16746). A gesture of the tool that runs when the picker
 /// opens (a Move drag) keeps its tool to its release, so the switch waits for it: the picker's taker calls this once
-/// per pass. Never while type is being edited, since another tool would commit the edit. The switch happens at most
+/// per pass. Never while type is being edited, since another tool would commit the edit, nor while a Pen path or a
+/// lasso or Outline Fill outline is open between clicks, which another tool would finish or drop. The switch happens at most
 /// once per arm, and a tool the user chooses meanwhile stands ([`tool_chosen`]).
 pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
     let Some(dialog) = app.dialog_dropper.as_ref().map(|(dialog, _)| *dialog) else { return };
@@ -179,10 +193,13 @@ pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
         }
         None => {}
     }
-    if app.ui.text_edit.is_some() || crate::canvas::tools::in_gesture(app) {
+    // A Pen path or a lasso outline open between clicks ends with its tool, so it keeps the tool as a type edit does.
+    let pen_draft = app.ui.pen.as_ref().is_some_and(|p| !p.draft.knots.is_empty());
+    let outline_open = app.canvas_tools.selection.outline_open() || app.canvas_tools.outline_fill.outline_open();
+    if app.ui.text_edit.is_some() || pen_draft || outline_open || crate::canvas::tools::in_gesture(app) {
         return;
     }
-    if !matches!(crate::color_picker_ui::target(app, dialog), Some(PickTarget::Foreground | PickTarget::Background)) {
+    if !samples_with_the_eyedropper(crate::color_picker_ui::target(app, dialog)) {
         return;
     }
     if app.ui.tool == Tool::Eyedropper {
@@ -196,6 +213,17 @@ pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
     app.stylus.tool_before_eraser = None;
     crate::tool_memory::set_tool_and_sync_stroke(app, Tool::Eyedropper);
     crate::tool_memory::ended_by_tool(app);
+}
+
+/// Whether the picker for `target` makes the Eyedropper the active tool and samples with its Sample setting: the
+/// foreground and background colours (#16746), a Solid Color fill layer's, changing it or creating one, and a shape's
+/// solid fill opened through Layer Content Options… (#27184). The other pickers keep their tool and sample every layer.
+fn samples_with_the_eyedropper(target: Option<&PickTarget>) -> bool {
+    match target {
+        Some(PickTarget::Foreground | PickTarget::Background | PickTarget::SolidFill { .. } | PickTarget::NewSolidFill { .. }) => true,
+        Some(PickTarget::Shape(shape)) => shape.thumbnail,
+        _ => false,
+    }
 }
 
 /// Is the armed dropper the foreground or background Color Picker's (not a dialog's, like Fill's)?
@@ -337,9 +365,11 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
         return true;
     }
     // The foreground and background pickers sample with the Eyedropper's Sample Size and Sample, as the tool itself
-    // (#16746); the other pickers sample every layer, the composite when the native read has nothing.
+    // (#16746), and so do the Solid Color fill pickers (#27184); the other pickers sample every layer, the composite when
+    // the native read has nothing.
     let toolbar = matches!(crate::color_picker_ui::target(app, id), Some(PickTarget::Foreground | PickTarget::Background));
-    let source = if toolbar { options.source } else { craft::color_ui::ui::SampleSource::All };
+    let eyedropper = samples_with_the_eyedropper(crate::color_picker_ui::target(app, id));
+    let source = if eyedropper { options.source } else { craft::color_ui::ui::SampleSource::All };
     // A Lab document's pixel is taken as its stored L, a and b, without rounding it through 8-bit RGB first (#19720).
     if crate::color_picker_ui::lab_document(app)
         && let Some(lab) = crate::canvas::sampling::native_lab(app, at, options.size, source)
@@ -355,7 +385,7 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     }
     let native = crate::canvas::sampling::native_color(app, at, options.size, source);
     let fallback = |app: &mut PhotocraftApp| {
-        if toolbar { crate::canvas::sampling::sample_color(app, at, options.size, source).map(Srgba::from_rgb_array) } else { sampled(app, at) }
+        if eyedropper { crate::canvas::sampling::sample_color(app, at, options.size, source).map(Srgba::from_rgb_array) } else { sampled(app, at) }
     };
     let Some(color) = native.map(|(rgb, _)| Srgba::from_rgb_array(rgb)).or_else(|| fallback(app)) else {
         return true;
