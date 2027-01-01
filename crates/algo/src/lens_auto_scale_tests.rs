@@ -120,3 +120,21 @@ fn degenerate_frames_keep_the_users_scale() {
         assert!(s == 100.0, "{frame:?}: {s}");
     }
 }
+
+#[test]
+fn equal_fringe_sliders_keep_profile_only_auto_scale() {
+    let profile = super::LensProfile { name: "CA test".into(), ca_red: 0.02, ca_blue: -0.02, ..Default::default() };
+    let base = LensCorrection { profile: Some(profile.clone()), ..Default::default() };
+    let base_scale = auto_scale(&base, FRAME, ColorMode::Rgb);
+    assert_eq!(base_scale, 100.0, "profile-only Auto Scale stays based on green");
+
+    // When all three fringe sliders match, the manual red/blue offsets cancel to zero.
+    for v in [50.0, -50.0] {
+        let equal = LensCorrection { profile: Some(profile.clone()), red_cyan: v, green_magenta: v, blue_yellow: v, ..Default::default() };
+        assert_eq!(auto_scale(&equal, FRAME, ColorMode::Rgb), base_scale, "equal sliders {v}");
+    }
+
+    // A non-zero effective manual offset still enlarges Auto Scale to keep red/blue inside.
+    let non_zero = LensCorrection { profile: Some(profile), green_magenta: -100.0, ..Default::default() };
+    assert!(auto_scale(&non_zero, FRAME, ColorMode::Rgb) > base_scale);
+}

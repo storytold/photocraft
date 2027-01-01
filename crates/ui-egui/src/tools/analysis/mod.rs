@@ -51,6 +51,8 @@ mod sampler_shift_tests;
 
 #[cfg(test)]
 mod log_row_menu_tests;
+#[cfg(test)]
+mod log_row_number_tests;
 
 #[cfg(test)]
 mod data_points_submenu_tests;
@@ -79,6 +81,9 @@ mod note_selection_per_document_tests;
 #[cfg(test)]
 #[path = "../notes_panel_layout_tests.rs"]
 mod notes_panel_layout_tests;
+#[cfg(test)]
+#[path = "../notes_panel_text_box_tests.rs"]
+mod notes_panel_text_box_tests;
 
 #[cfg(test)]
 #[path = "../count_options_bar_tests.rs"]
@@ -107,6 +112,10 @@ mod note_options_edit_tests;
 #[cfg(test)]
 #[path = "../note_undo_selection_tests.rs"]
 mod note_undo_selection_tests;
+
+#[cfg(test)]
+#[path = "../notes_panel_refresh_tests.rs"]
+mod notes_panel_refresh_tests;
 
 /// The registry ids of the two panels the menu items toggle.
 pub(crate) const MEASUREMENT_LOG: &str = "measurementLog";
