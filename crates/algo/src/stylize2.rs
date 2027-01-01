@@ -217,33 +217,11 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
     let (x0, y0) = extrude_grid_origin(b, cs);
     let cell_rect = |gx: i32, gy: i32| Rect::new(x0 + gx * cs, y0 + gy * cs, x0 + (gx + 1) * cs, y0 + (gy + 1) * cs);
     let incomplete = |r: &Rect| r.intersect(&b) != *r;
-    // Average colour and height of a cell (cached for the last cell queried per pixel row).
+    // Average colour and height of a cell (cached per row, or for the whole call from 16 px cells up).
     let cell_info = |gx: i32, gy: i32| -> ([f32; MAXC], f32) {
         let r = cell_rect(gx, gy).intersect(&b);
-        let mut acc = [0.0f32; MAXC];
-        let mut cnt = 0.0;
         // Sparse sampling keeps big cells cheap; the average only colours faces.
-        let step = (cs / 8).max(1);
-        let mut yy = r.y0;
-        while yy < r.y1 {
-            let mut xx = r.x0;
-            while xx < r.x1 {
-                let a = if ctx.alpha { src.get(xx, yy, n - 1) } else { 1.0 };
-                for (c, v) in acc.iter_mut().enumerate().take(n) {
-                    let s = src.get(xx, yy, c);
-                    *v += if ctx.alpha && c < n - 1 { s * a } else { s };
-                }
-                cnt += 1.0;
-                xx += step;
-            }
-            yy += step;
-        }
-        if cnt > 0.0 {
-            for v in acc.iter_mut().take(n) {
-                *v /= cnt;
-            }
-        }
-        crate::fxutil::unpremul_px(&mut acc[..n], ctx.alpha);
+        let acc = extrude::cell_average(src, ctx, r, cs);
         let h = if spec.level_based { level_height(ctx, &acc[..n]) } else { hash01(gx, gy, 21, spec.seed) };
         (acc, h)
     };
@@ -253,32 +231,23 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
         for c in 0..cc {
             px[c] = if sub { 1.0 - (1.0 - col[c]) * k } else { col[c] * k }.clamp(0.0, 1.0);
         }
-        if ctx.alpha {
-            px[n - 1] = col[n - 1];
-        }
     };
-    type CellInfo = ((i32, i32), ([f32; MAXC], f32));
-    let mut cache: Vec<CellInfo> = Vec::with_capacity(32);
+    // From 16 px up the average samples sparsely and may rescan the whole cell (see `cell_average`), which is too
+    // costly to repeat on every pixel row: those cells are kept for the whole call. Smaller cells are cheap and
+    // only kept for the current row.
+    let keep_all = cs >= 16;
+    let mut cache: std::collections::HashMap<(i32, i32), ([f32; MAXC], f32)> = std::collections::HashMap::new();
     let w = out.width() as usize;
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = (out.x0 + (i % w) as i32, out.y0 + (i / w) as i32);
+        // Before the bounds check: a row may start outside the bounds.
+        if i % w == 0 && !keep_all {
+            cache.clear();
+        }
         if !b.contains(x, y) {
             continue;
         }
-        if i % w == 0 {
-            cache.clear();
-        }
-        let mut info = |gx: i32, gy: i32| -> ([f32; MAXC], f32) {
-            if let Some((_, v)) = cache.iter().find(|(k, _)| *k == (gx, gy)) {
-                return *v;
-            }
-            let v = cell_info(gx, gy);
-            if cache.len() >= 64 {
-                cache.remove(0);
-            }
-            cache.push(((gx, gy), v));
-            v
-        };
+        let mut info = |gx: i32, gy: i32| -> ([f32; MAXC], f32) { *cache.entry((gx, gy)).or_insert_with(|| cell_info(gx, gy)) };
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
         let (gx, gy) = ((x - x0).div_euclid(cs), (y - y0).div_euclid(cs));
         match spec.kind {
@@ -288,6 +257,9 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                     continue;
                 }
                 let (col, h) = info(gx, gy);
+                if extrude::empty(ctx, &col[..n]) {
+                    continue;
+                }
                 let depth = if spec.depth.is_finite() { spec.depth.clamp(0.0, 255.0) } else { 0.0 };
                 let height = h * depth;
                 let (mx, my) = (r.x0 as f32 + cs as f32 / 2.0, r.y0 as f32 + cs as f32 / 2.0);
@@ -312,8 +284,8 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                         if spec.mask_incomplete && incomplete(&r) {
                             continue;
                         }
-                        let h = info(cx, cy).1;
-                        if best.is_some_and(|bb| bb.0 >= h) {
+                        let (col, h) = info(cx, cy);
+                        if best.is_some_and(|bb| bb.0 >= h) || extrude::empty(ctx, &col[..n]) {
                             continue;
                         }
                         // Front face offset grows with height and distance from the centre.
@@ -361,9 +333,7 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                         // Image texture shifted with the face.
                         let (sx, sy) = ((fx - (mx - bcx) * off).floor() as i32, (fy - (my - bcy) * off).floor() as i32);
                         let (sx, sy) = (sx.clamp(r.x0, r.x1 - 1), sy.clamp(r.y0, r.y1 - 1));
-                        for (c, v) in px.iter_mut().enumerate() {
-                            *v = src.get(sx, sy, c);
-                        }
+                        extrude::front(src, ctx, (sx, sy), &col, px);
                     }
                 } else {
                     shade(px, &col, extrude::face_shade(face));
