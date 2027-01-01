@@ -118,3 +118,89 @@ fn an_action_with_one_history_state_takes_its_sheet_back_in_one_undo() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.active().unwrap().doc.layers.len(), 1, "the white sheet");
 }
+
+/// With a sheet per folder a stop can leave the last one blank. It stays open and unsaved like the others.
+#[test]
+fn a_blank_sheet_left_by_a_cancel_is_unsaved() {
+    let dir = tmp("contact_sheet_blank_last");
+    for folder in ["one", "two"] {
+        std::fs::create_dir_all(format!("{dir}/{folder}")).unwrap();
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 24, "height": 24, "background": "#808080"})).unwrap();
+        crate::file_cmds::save_doc(&s.active().unwrap().doc, &format!("{dir}/{folder}/a.png"), None).unwrap();
+    }
+    let mut params = params(&dir);
+    params["groupByFolder"] = json!(true);
+    let mut s = crate::session();
+    let ctx = JobCtx::new();
+    // A check for each folder and one before each file: the fourth is before the second folder's file.
+    ctx.cancel_at_check(4);
+    s.set_inline_job_ctx(Some(ctx));
+    let reply = s.execute(CMD, params).unwrap();
+    s.set_inline_job_ctx(None);
+    assert_eq!(sheets(&s, &reply).iter().map(|sheet| count(sheet).0).collect::<Vec<_>>(), [1, 0], "{reply}");
+    assert!(s.documents().iter().all(|st| st.is_dirty()));
+}
+
+/// A cancel that comes while the white sheet of a folder without readable files is being made still counts.
+#[test]
+fn a_cancel_during_the_last_sheet_is_reported() {
+    let dir = tmp("contact_sheet_late_cancel");
+    std::fs::write(format!("{dir}/a.png"), "not an image").unwrap();
+    let mut s = crate::session();
+    let ctx = JobCtx::new();
+    // The folder, the file and the end of the run are three checks: the next is the one after the white sheet.
+    ctx.cancel_at_check(4);
+    s.set_inline_job_ctx(Some(ctx));
+    let reply = s.execute(CMD, params(&dir)).unwrap();
+    s.set_inline_job_ctx(None);
+    assert_eq!((&reply["cancelled"], &reply["pages"]), (&json!(true), &json!(1)), "{reply}");
+    assert!(s.documents().iter().all(|st| st.is_dirty()));
+}
+
+/// A document opened while the sheets are made can have the number of one of them. Undo still works on the sheet.
+#[test]
+fn a_sheet_whose_number_is_taken_keeps_its_history() {
+    let dir = folder("contact_sheet_number_taken");
+    let mut other = crate::session();
+    let reply = other.execute(CMD, params(&dir)).unwrap();
+    let last = reply["documents"].as_array().unwrap().last().unwrap().as_u64().unwrap() as usize;
+    let sheet = other.documents()[last].doc.clone();
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.edit("Number", |doc, _| {
+        doc.id = sheet.id;
+        Ok(())
+    })
+    .unwrap();
+    let made = std::mem::take(&mut other.docs).into_iter().nth(last).map(craft_tracked::Tracked::into_inner).unwrap();
+    let index = contact_sheet_add(&mut s, made);
+    let id = s.documents()[index].doc.id;
+    assert_ne!(id, sheet.id);
+    let layers = s.documents()[index].doc.layers.len();
+    s.execute("edit.undo", json!({})).unwrap();
+    let st = &s.documents()[index];
+    assert!(st.doc.layers.len() < layers && st.doc.id == id, "the last caption is taken back");
+}
+
+/// A run that was stopped is no step of the action being recorded: played back, it would go through the whole folder.
+#[test]
+fn a_stopped_run_is_not_recorded() {
+    let dir = folder("contact_sheet_stop_recorded");
+    for stop in [false, true] {
+        let mut s = crate::session();
+        s.execute("actions.record", json!({"name": "Sheet"})).unwrap();
+        let fonts = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Started::Job(job) = s.start(CMD, params(&dir)).unwrap() else { panic!("a job") };
+        assert!(!stop || s.cancel_job(job));
+        drop(fonts);
+        while s.has_jobs() {
+            s.poll_jobs();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        s.execute("actions.stop", json!({})).unwrap();
+        let steps = s.execute("actions.get", json!({"action": "Sheet"})).unwrap()["steps"].as_array().unwrap().len();
+        assert_eq!(steps, usize::from(!stop));
+    }
+}

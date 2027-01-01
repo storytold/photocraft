@@ -14,7 +14,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
-use photocraft_doc::{Document, LayerId};
+use photocraft_doc::{DocId, Document, LayerId};
 
 mod tiles;
 
@@ -303,6 +303,13 @@ impl Default for History {
 }
 
 impl History {
+    /// Gives every held state the document number `id`, for a document that takes another number with its history.
+    pub fn renumber_document(&mut self, id: DocId) {
+        for state in self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone) {
+            Arc::make_mut(&mut state.doc).id = id;
+        }
+    }
+
     /// Initialize history with the supplied document as its starting state and no active action visibility capture.
     pub fn new(max_states: usize) -> Self {
         Self {

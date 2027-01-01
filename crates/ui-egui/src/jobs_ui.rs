@@ -297,6 +297,8 @@ pub struct JobsUi {
     /// Channel loads started in the Channels panel: they warn when nothing ends up more than half selected (#29168),
     /// if their document is still the one shown.
     pub(crate) panel_channel_loads: Vec<JobId>,
+    /// The Contact Sheet II runs started in its dialog, with the values the dialog keeps once one has succeeded.
+    pub(crate) contact_sheets: Vec<(JobId, crate::dialogs::contact_sheet_ui::Kept)>,
     /// Interactive Batch output folders awaiting the jobs that were given those destinations.
     pub(crate) batch_folder_jobs: Vec<(JobId, craft::ui::patterns::form_dialogs::FieldValue)>,
     /// Opened Files can pause for an error decision without creating a worker job.
@@ -1264,6 +1266,15 @@ pub(crate) fn on_events(app: &mut PhotocraftApp, ctx: &egui::Context, events: Ve
     }
 }
 
+/// Keeps the values of the Contact Sheet II dialog that started the job of `e`, once it succeeded.
+fn end_contact_sheet_job(app: &mut PhotocraftApp, ctx: &egui::Context, e: &JobEvent, stopped: bool) {
+    let Some(index) = app.jobs.contact_sheets.iter().position(|(id, _)| *id == e.id) else { return };
+    let (_, kept) = app.jobs.contact_sheets.remove(index);
+    if matches!(e.outcome, JobOutcome::Done(_)) && !stopped {
+        crate::dialogs::contact_sheet_ui::keep(app, ctx, kept);
+    }
+}
+
 /// Ends a Batch folder job: the output folder of a completed one goes back into the dialog.
 fn end_batch_folder_job(app: &mut PhotocraftApp, ctx: &egui::Context, e: &JobEvent) {
     if let Some(index) = app.jobs.batch_folder_jobs.iter().position(|(id, _)| *id == e.id) {
@@ -1297,6 +1308,7 @@ fn job_warnings(app: &mut PhotocraftApp, command: &str, result: &Value) {
         crate::notices::io_result_warnings(app, result, tl!("Gradient Map"));
     }
     if command == CONTACT_SHEET {
+        crate::filter_dialog::report_file_errors(app, command, result);
         crate::dialogs::contact_sheet_ui::landed(app, result);
     }
 }
@@ -1307,6 +1319,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     crate::adjust_preview::job_ended(app, e.id);
     let cancelled_batch = stopped_with_report(&e);
     end_batch_folder_job(app, ctx, &e);
+    end_contact_sheet_job(app, ctx, &e, cancelled_batch);
     let loads = app.jobs.panel_channel_loads.len();
     app.jobs.panel_channel_loads.retain(|id| *id != e.id);
     let panel_channel_load = app.jobs.panel_channel_loads.len() < loads;

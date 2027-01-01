@@ -919,6 +919,29 @@ pub fn run<T: Send + 'static>(
 ) -> Result<Value> {
     // The job reads the active document it captured; only that document's pixels gate it.
     let source = s.active().map(|d| d.doc.clone());
+    run_on(s, label, lock_document, source, work, apply)
+}
+
+/// [`run`] for work that reads no open document: unreadable pixels of the active one do not stop it. The work checks the
+/// pixels it makes itself ([`JobCtx::checks_items`]).
+pub(crate) fn run_apart<T: Send + 'static>(
+    s: &mut Session,
+    label: &str,
+    work: impl FnOnce(&JobCtx) -> Result<T> + Send + 'static,
+    apply: impl FnOnce(&mut Session, T) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
+    run_on(s, label, false, None, work, apply)
+}
+
+/// [`run`] for work whose pixels come from `source`.
+fn run_on<T: Send + 'static>(
+    s: &mut Session,
+    label: &str,
+    lock_document: bool,
+    source: Option<Arc<photocraft_doc::Document>>,
+    work: impl FnOnce(&JobCtx) -> Result<T> + Send + 'static,
+    apply: impl FnOnce(&mut Session, T) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
     let work = move |ctx: &JobCtx| -> Result<T> {
         photocraft_compose::discard_unreadable_pixel_caches();
         let health = || source.as_deref().map_or(Ok(()), photocraft_doc::Document::scratch_health).map_err(EngineError::Other);
@@ -2827,7 +2850,9 @@ impl Session {
             // The step is automation's when the job's own request was gated, not the caller
             // polling it now, and only for the recording that owns it: a foreign recording does
             // not get the step.
-            self.after_command(command, params.clone(), *journal, *automation && !foreign, Some(nested_from), pre_selected.as_deref(), before);
+            // A Contact Sheet II that was stopped is no step: played back, it would go through the whole folder.
+            let stopped = command.as_str() == crate::automate_cmds::CONTACT_SHEET && matches!(&r, Ok(reply) if reply["cancelled"] == json!(true));
+            self.after_command(command, params.clone(), *journal && !stopped, *automation && !foreign, Some(nested_from), pre_selected.as_deref(), before);
             if foreign && let Some((start, _)) = self.recording.target.as_mut() {
                 *start = self.journal.len();
             }

@@ -3472,6 +3472,18 @@ fn held_settings(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) ->
         .collect()
 }
 
+/// All that `command`'s dialog remembers, if anything.
+pub(crate) fn remembered_form(ctx: &egui::Context, command: &str) -> Option<DialogFields> {
+    use craft::ui::runtime::memory::{SaveKey, saved_value};
+    saved_value::<Option<DialogFields>>(ctx, &SaveKey::named(super::params::memory_scope(command)))
+}
+
+/// Makes `command`'s dialog remember `fields`, as [`remembered_form`] gave them.
+pub(crate) fn remember_form(ctx: &egui::Context, command: &str, fields: Option<DialogFields>) {
+    use craft::ui::runtime::memory::{SaveKey, set_saved_value};
+    set_saved_value::<Option<DialogFields>>(ctx, &SaveKey::named(super::params::memory_scope(command)), fields);
+}
+
 /// What `command`'s dialog remembers for `field`, if anything.
 fn saved_field(ctx: &egui::Context, command: &str, field: &str) -> Option<FieldValue> {
     use craft::ui::runtime::memory::{SaveKey, saved_value};

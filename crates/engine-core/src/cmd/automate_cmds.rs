@@ -1239,6 +1239,12 @@ fn contact_sheet_finish(s: &mut Session, flatten: bool) -> Result<()> {
     Ok(())
 }
 
+/// Whether Contact Sheet II runs as a job that a cancel stops. A script bound to New Document sees each sheet as it is made,
+/// and an action that makes one history state joins the steps of its documents: those sheets are made in the session itself.
+pub fn contact_sheet_stoppable(s: &Session) -> bool {
+    !event_has_scripts(s, "newDocument") && s.action_history.is_none()
+}
+
 /// Contact Sheet II as a background job (#30910): the sheets are made in a session of the worker's own, set up as `s` is,
 /// and become `s`'s documents when the run ends, also one that failed or was cancelled on the way.
 fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1247,9 +1253,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     if groups.iter().all(Vec::is_empty) {
         return Err(bad(cmd, "no images to place"));
     }
-    // A script bound to New Document sees each sheet as it is made, and an action that makes one history state joins the
-    // steps of its documents: those sheets are made in `s` itself.
-    if event_has_scripts(s, "newDocument") || s.action_history.is_some() {
+    if !contact_sheet_stoppable(s) {
         return contact_sheet_run(s, p, &groups, &crate::jobs::JobCtx::default());
     }
     let p = p.clone();
@@ -1261,13 +1265,20 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         sheets.tools = tools;
         sheets.authorize = authorize;
         sheets.file_menu.firing = true;
+        // The sheets are all it reads and makes, so unreadable pixels of another open document are no matter.
+        ctx.checks_items();
         let reply = contact_sheet_run(&mut sheets, &p, &groups, ctx);
         let made: Vec<crate::DocState> = std::mem::take(&mut sheets.docs).into_iter().map(craft_tracked::Tracked::into_inner).collect();
-        Ok((made, reply))
+        made.iter().try_for_each(|sheet| sheet.doc.scratch_health()).map_err(EngineError::Other)?;
+        Ok((made, reply, ctx.clone()))
     };
-    crate::jobs::run(s, "Contact Sheet II", false, work, |s, (made, reply)| {
+    crate::jobs::run_apart(s, "Contact Sheet II", work, |s, (made, reply, ctx)| {
         let documents: Vec<usize> = made.into_iter().map(|sheet| contact_sheet_add(s, sheet)).collect();
         let mut reply = reply?;
+        // Also one that came while the last sheet was being made.
+        if ctx.cancelled() {
+            reply["cancelled"] = json!(true);
+        }
         // A cancel can leave the last sheet without an image: it was made by this run and counts as unsaved like the others.
         if reply.get("cancelled").is_some() {
             for index in &documents {
@@ -1282,10 +1293,18 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Adds a sheet another session made, with its history; returns its index.
-fn contact_sheet_add(s: &mut Session, sheet: crate::DocState) -> usize {
+fn contact_sheet_add(s: &mut Session, mut sheet: crate::DocState) -> usize {
     let index = s.add_unsaved_document(photocraft_doc::Document::clone(&sheet.doc));
-    // An ID already open here gives the added document another one, which the sheet's history would not have.
-    if let Some(added) = s.active_mut().filter(|added| added.doc.id == sheet.doc.id) {
+    if let Some(added) = s.active_mut() {
+        // A document opened meanwhile can have the sheet's number: the sheet takes another one, and its history with it.
+        let id = added.doc.id;
+        if sheet.doc.id != id {
+            std::sync::Arc::make_mut(sheet.doc_mut()).id = id;
+            sheet.history.renumber_document(id);
+            for snapshot in sheet.snapshots_mut() {
+                std::sync::Arc::make_mut(&mut snapshot.doc).id = id;
+            }
+        }
         *added = sheet;
     }
     index
@@ -1293,8 +1312,11 @@ fn contact_sheet_add(s: &mut Session, sheet: crate::DocState) -> usize {
 
 /// Whether to stop before image `next` (from 0) of `total`: the run was cancelled. Else reports the image as the progress.
 fn contact_sheet_stops(ctx: &crate::jobs::JobCtx, next: usize, total: usize) -> bool {
-    ctx.progress(next as f32 / total as f32, &format!("{} / {total}", next + 1));
-    ctx.cancelled()
+    let stops = ctx.cancelled();
+    if !stops {
+        ctx.progress(next as f32 / total as f32, &format!("{} / {total}", next + 1));
+    }
+    stops
 }
 
 /// Makes the sheets for `groups` in `s`. A cancel of `ctx` stops before the next image; the sheets made so far stay.

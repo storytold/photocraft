@@ -42,7 +42,11 @@ const KEPT_TEXT: [&str; 2] = ["input", "font"];
 /// The rows of the dialog. They open with the values of the last OK (#13695); a fresh dialog has no folder chosen
 /// (#13692): not the working folder, nor that of the document in front.
 pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
-    let rows = build(&app.session.prefs().dialogs.get(COMMAND).cloned().unwrap_or_default());
+    let mut rows = build(&app.session.prefs().dialogs.get(COMMAND).cloned().unwrap_or_default());
+    // Esc stops nothing while a script sees each sheet.
+    if !photocraft_engine::automate_cmds::contact_sheet_stoppable(&app.session) {
+        rows.retain(|row| row.key != "stopNote");
+    }
     // The caption size row is the dialog's own, which the form's memory leaves out: it opens with the last OK's.
     let Some(size) = app.ctx().data(|data| data.get_temp::<f64>(last_font_size_id())) else { return rows };
     rows.into_iter().map(|row| if row.key == "fontSize" { row.opens_with(FieldValue::Number(size)) } else { row }).collect()
@@ -105,20 +109,42 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     Err(Label::from(message))
 }
 
-/// The `ParamFamily::run` of the dialog: runs the command and, when it succeeded, keeps [`KEPT_TEXT`] for the next
-/// open and the next launch. Cancel never reaches here, and a failed run keeps the values from before.
+/// What the dialog opens with next once its run has succeeded: [`KEPT_TEXT`], the caption size, and the values its form
+/// remembers itself.
+pub(crate) struct Kept {
+    text: Map<String, Value>,
+    size: Option<f64>,
+    form: Option<DialogFields>,
+}
+
+/// Keeps `kept` for the next open and the next launch.
+pub(crate) fn keep(app: &mut PhotocraftApp, ctx: &egui::Context, kept: Kept) {
+    if let Some(size) = kept.size {
+        ctx.data_mut(|data| data.insert_temp(last_font_size_id(), size));
+    }
+    crate::filter_dialog::remember_form(ctx, COMMAND, kept.form);
+    app.session.prefs.edit(|p| {
+        p.dialogs.insert(COMMAND.into(), Value::Object(kept.text));
+    });
+}
+
+/// The `ParamFamily::run` of the dialog: runs the command and, when it succeeded, [`keep`]s its values. A run that goes on as
+/// a job leaves them with it until it ends. Cancel never reaches here, and a failed or stopped run keeps the values from before.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
-    let kept: Map<String, Value> = KEPT_TEXT.iter().filter_map(|key| result.fields.text(key).map(|v| ((*key).to_owned(), json!(v)))).collect();
+    let text: Map<String, Value> = KEPT_TEXT.iter().filter_map(|key| result.fields.text(key).map(|v| ((*key).to_owned(), json!(v)))).collect();
     let size = font_size(&result.fields);
+    let before = crate::filter_dialog::remembered_form(ctx, COMMAND);
     match crate::filter_dialog::run_command(app, ctx, COMMAND, result) {
         Ok(reply) => {
             landed(app, &reply);
-            if let Some(size) = size {
-                ctx.data_mut(|data| data.insert_temp(last_font_size_id(), size));
+            let kept = Kept { text, size, form: crate::filter_dialog::remembered_form(ctx, COMMAND) };
+            match crate::jobs_ui::pending_job(&reply) {
+                Some(job) => {
+                    crate::filter_dialog::remember_form(ctx, COMMAND, before);
+                    app.jobs.contact_sheets.push((job, kept));
+                }
+                None => keep(app, ctx, kept),
             }
-            app.session.prefs.edit(|p| {
-                p.dialogs.insert(COMMAND.into(), Value::Object(kept));
-            })
         }
         Err(error) => crate::notices::error(app, error),
     }
