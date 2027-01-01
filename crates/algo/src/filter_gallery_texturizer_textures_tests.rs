@@ -8,18 +8,23 @@ use crate::{FilterParams, GalleryEffect, GalleryFilter, apply_tiled};
 const B: Rect = Rect::new(-16, -16, 272, 264);
 const W: usize = 288;
 
+/// The sheet counted from the document origin: its pattern starts at the corner of the bounds.
 fn sheet(kind: &str, scale: f32, light: &str, tile: i32) -> Vec<f32> {
-    sheet_at(B, kind, scale, light, tile)
+    sheet_in(B, Rect::new(0, 0, B.x1, B.y1), kind, scale, light, tile)
 }
 
 fn sheet_at(area: Rect, kind: &str, scale: f32, light: &str, tile: i32) -> Vec<f32> {
+    sheet_in(area, area, kind, scale, light, tile)
+}
+
+fn sheet_in(area: Rect, bounds: Rect, kind: &str, scale: f32, light: &str, tile: i32) -> Vec<f32> {
     let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, true));
     s.fill_rect(area, &[0.5, 0.6]);
     let mut e = GalleryEffect::new(GalleryFilter::Texturizer);
     e.set("scaling", scale);
     assert!(e.set_choice("texture", kind));
     assert!(e.set_choice("light", light));
-    let out = apply_tiled(&s, &FilterParams::FilterGallery { effects: vec![e] }, area, area, None, tile, Some(area)).read_region(area);
+    let out = apply_tiled(&s, &FilterParams::FilterGallery { effects: vec![e] }, area, bounds, None, tile, Some(area)).read_region(area);
     out.as_chunks::<2>()
         .0
         .iter()

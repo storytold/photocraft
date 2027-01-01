@@ -25,13 +25,24 @@ fn patchwork(square_size: f32) -> GalleryEffect {
 /// Runs a stack over `area` of the picture `pic` (the filter's bounds are `area` as well);
 /// returns the interleaved RGBA of `area`.
 fn run_in(effects: Vec<GalleryEffect>, pic: Rect, area: Rect, px: impl Fn(i32, i32) -> [f32; 4]) -> Vec<f32> {
+    run_with(effects, pic, area, area, px)
+}
+
+/// [`run_in`] over the whole picture on a canvas that starts at the origin, so the squares are
+/// counted from there and not from the corner of the picture.
+fn run_on_canvas(effects: Vec<GalleryEffect>, pic: Rect, px: impl Fn(i32, i32) -> [f32; 4]) -> Vec<f32> {
+    run_with(effects, pic, pic, Rect::new(0, 0, pic.x1, pic.y1), px)
+}
+
+/// Runs a stack over `area` of the picture `pic` with the filter bounds `bounds`.
+fn run_with(effects: Vec<GalleryEffect>, pic: Rect, area: Rect, bounds: Rect, px: impl Fn(i32, i32) -> [f32; 4]) -> Vec<f32> {
     let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
     for y in pic.y0..pic.y1 {
         for x in pic.x0..pic.x1 {
             s.write_pixel(x, y, &px(x, y));
         }
     }
-    apply_tiled(&s, &FilterParams::FilterGallery { effects }, area, area, None, 256, Some(pic)).read_region(area)
+    apply_tiled(&s, &FilterParams::FilterGallery { effects }, area, bounds, None, 256, Some(pic)).read_region(area)
 }
 
 /// The first channel at document position `(x, y)` of `out`, which covers `area`.
@@ -120,17 +131,17 @@ fn transparent_pixels_do_not_darken_a_square() {
 
 #[test]
 fn a_picture_away_from_the_origin_keeps_the_grid_and_the_edge_average() {
-    // 5 px squares from the origin: the picture starts at column 12, three columns into the
-    // square that begins at 10. Those columns are two black and one white, a third on average.
+    // 7 px squares are counted from the corner of the picture at column 12, so the last one begins at
+    // column 54 and holds three columns: two black and one white, a third on average.
     let third = 1.0 / 3.0;
     let pic = Rect::new(12, 12, 12 + W as i32, 12 + W as i32);
-    let out = run_in(vec![patchwork(0.0)], pic, pic, |x, _| match x {
-        12 | 13 => [0.0, 0.0, 0.0, 1.0],
-        14 => [1.0, 1.0, 1.0, 1.0],
+    let out = run_in(vec![patchwork(2.0)], pic, pic, |x, _| match x {
+        54 | 55 => [0.0, 0.0, 0.0, 1.0],
+        56 => [1.0, 1.0, 1.0, 1.0],
         _ => [0.5, 0.5, 0.5, 1.0],
     });
-    let expected = run_in(vec![patchwork(0.0)], pic, pic, |x, _| if x < 15 { [third, third, third, 1.0] } else { [0.5, 0.5, 0.5, 1.0] });
-    for x in [12, 13] {
+    let expected = run_in(vec![patchwork(2.0)], pic, pic, |x, _| if x < 54 { [0.5, 0.5, 0.5, 1.0] } else { [third, third, third, 1.0] });
+    for x in [55, 56] {
         let (got, want) = (red_at(&out, pic, x, 17), red_at(&expected, pic, x, 17));
         assert!((got - want).abs() < 0.01, "column {x}: {got} {want}");
     }
@@ -138,18 +149,19 @@ fn a_picture_away_from_the_origin_keeps_the_grid_and_the_edge_average() {
 
 #[test]
 fn bounds_smaller_than_the_picture_limit_the_average() {
-    // Inside the bounds that start at column 12 the square that begins at 10 holds the same three
-    // columns; the white columns 10 and 11 lie outside them and must not count.
+    // The bounds cover columns 12 to 39, and 5 px squares are counted from their corner: the last
+    // square begins at 37 and holds three of them, two black and one white. The white columns 40
+    // and 41 lie outside the bounds and must not count.
     let third = 1.0 / 3.0;
     let pic = Rect::new(0, 0, W as i32, W as i32);
     let area = Rect::new(12, 12, 40, 40);
     let out = run_in(vec![patchwork(0.0)], pic, area, |x, _| match x {
-        10 | 11 | 14 => [1.0, 1.0, 1.0, 1.0],
-        12 | 13 => [0.0, 0.0, 0.0, 1.0],
+        39..=41 => [1.0, 1.0, 1.0, 1.0],
+        37 | 38 => [0.0, 0.0, 0.0, 1.0],
         _ => [0.5, 0.5, 0.5, 1.0],
     });
-    let expected = run_in(vec![patchwork(0.0)], pic, area, |x, _| if (12..15).contains(&x) { [third, third, third, 1.0] } else { [0.5, 0.5, 0.5, 1.0] });
-    for x in [12, 13] {
+    let expected = run_in(vec![patchwork(0.0)], pic, area, |x, _| if (37..40).contains(&x) { [third, third, third, 1.0] } else { [0.5, 0.5, 0.5, 1.0] });
+    for x in [37, 38] {
         let (got, want) = (red_at(&out, area, x, 17), red_at(&expected, area, x, 17));
         assert!((got - want).abs() < 0.01, "column {x}: {got} {want}");
     }
@@ -181,7 +193,7 @@ fn a_picture_far_from_the_origin_still_gets_its_squares() {
     let x0 = 1 << 23;
     let pic = Rect::new(x0, 0, x0 + 30, 12);
     let white = |x: i32| x.div_euclid(5) % 2 == 0;
-    let out = run_in(vec![patchwork(0.0)], pic, pic, |x, _| if white(x) { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] });
+    let out = run_on_canvas(vec![patchwork(0.0)], pic, |x, _| if white(x) { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] });
     for x in pic.x0..pic.x1 {
         let v = red_at(&out, pic, x, 6);
         assert_eq!(v > 0.5, white(x), "column {x}: {v}");
@@ -194,7 +206,7 @@ fn the_grid_line_is_found_far_from_the_origin() {
     // line (5 px squares: its half width is 5/6), so both are darker than the square's middle.
     let x0 = 1 << 23;
     let pic = Rect::new(x0, 0, x0 + 30, 12);
-    let out = run_in(vec![patchwork(0.0)], pic, pic, |_, _| [0.5, 0.5, 0.5, 1.0]);
+    let out = run_on_canvas(vec![patchwork(0.0)], pic, |_, _| [0.5, 0.5, 0.5, 1.0]);
     // The squares start at x0 + 2 (8388610 is a multiple of 5).
     for first in [x0 + 2, x0 + 7, x0 + 12] {
         let middle = red_at(&out, pic, first + 2, 6);
@@ -221,15 +233,16 @@ fn hidden_colour_that_is_not_finite_stays_out_of_the_average() {
 
 #[test]
 fn windows_at_the_ends_of_the_coordinate_range_have_their_squares() {
-    // The first square of a window at the start of the range begins before the smallest `i32`, and
-    // the last one at the end of it ends past the largest.
-    for x0 in [i32::MIN, i32::MAX - 12] {
+    // The squares are counted from the origin. The first square of a window at the start of the range
+    // begins before the smallest `i32`, and the last one at the end of it ends past the largest.
+    // Bounds that start below zero put the end of the range more than an `i32` from their corner.
+    for (x0, corner) in [(i32::MIN, 0), (i32::MAX - 12, 0), (i32::MAX - 12, -100), (i32::MIN, 100)] {
         let rect = Rect::new(x0, 0, x0 + 12, 12);
-        let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: true };
+        let ctx = Ctx { bounds: Rect::new(corner, 0, corner + 12, 12), mode: ColorMode::Rgb, alpha: true };
         let mut img = Image::new(rect, 4);
         img.data.iter_mut().for_each(|v| *v = 0.5);
         let out = crate::artistic_fx::run(&[patchwork(0.0)], &img, rect, &ctx);
-        assert!(out.iter().step_by(4).all(|&v| v > 0.6 && v < 1.0), "window at {x0}");
+        assert!(out.iter().step_by(4).all(|&v| v > 0.6 && v < 1.0), "window at {x0}, bounds at {corner}");
     }
 }
 
