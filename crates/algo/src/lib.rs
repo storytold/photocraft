@@ -19,6 +19,8 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 #[cfg(test)]
+mod add_noise_dither_tests;
+#[cfg(test)]
 mod add_noise_strength_tests;
 pub mod art_history;
 mod artistic;
@@ -30,6 +32,8 @@ pub mod camera_raw;
 pub mod channel_noise;
 #[cfg(test)]
 mod clouds_tiling_tests;
+#[cfg(test)]
+mod color_halftone_grid_origin_tests;
 #[cfg(test)]
 mod color_halftone_lab_tests;
 pub mod color_to_alpha;
@@ -56,13 +60,21 @@ pub mod features;
 #[cfg(test)]
 mod filter_gallery_diffuse_glow_tests;
 #[cfg(test)]
+mod filter_gallery_displacement_colors_tests;
+#[cfg(test)]
 mod filter_gallery_glass_tests;
+#[cfg(test)]
+mod filter_gallery_glass_textures_tests;
 #[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
 #[cfg(test)]
 mod filter_gallery_sketch_tone_tests;
 #[cfg(test)]
+mod filter_gallery_sprayed_strokes_tests;
+#[cfg(test)]
 mod filter_gallery_stained_glass_cells_tests;
+#[cfg(test)]
+mod filter_gallery_torn_edges_tests;
 mod fxutil;
 mod gallery;
 pub mod hdr;
@@ -73,6 +85,8 @@ mod image;
 pub mod inpaint;
 pub mod lcp;
 pub mod lens;
+#[cfg(test)]
+mod lens_blur_iris_tests;
 #[cfg(test)]
 mod lens_blur_noise_tests;
 mod lens_flare;
@@ -133,6 +147,8 @@ mod stylize2;
 pub mod tone;
 pub mod transform;
 pub mod trap;
+#[cfg(test)]
+mod tree_tilt_tests;
 pub mod vanishing;
 pub mod vectorscope;
 mod video;
@@ -140,7 +156,7 @@ pub mod warp;
 pub mod wideangle;
 
 pub use artistic::{GALLERY_CATEGORIES, GalleryEffect, GalleryFilter, GalleryParam, GalleryParamKind};
-pub use distort::MAX_WAVE_GENERATORS;
+pub use distort::{MAX_WAVE_GENERATORS, twirl_point};
 pub use image::{Edge, Image};
 pub use params_ext::*;
 
@@ -991,8 +1007,8 @@ fn lens_blur_kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx, le
     )
 }
 
-/// Runs `f`, a filter applied to one of the document's colour channels alone, so that High Pass
-/// in a 16-bit Lab document keeps adding 0.5 to a and b (#30324).
+/// Runs `f` on a single colour channel. High Pass in 16-bit Lab keeps adding 0.5 to a and b
+/// (#30324) and Add Noise in 8-bit RGB keeps its single-channel rounding (#27282).
 pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
     sharpen::with_one_channel(f)
 }
@@ -1014,12 +1030,12 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::unsharp(src, out, ctx, *amount, *radius, *threshold),
         FilterParams::SmartSharpen { amount, radius, reduce_noise } => sharpen::smart(src, out, ctx, *amount, *radius, *reduce_noise),
         FilterParams::HighPass { radius } => sharpen::high_pass(src, out, ctx, *radius),
-        FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed),
+        FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed, false),
         FilterParams::Median { radius } => noise::median(src, out, *radius, None),
         FilterParams::MedianLocked { radius } => noise::median_locked(src, out, *radius, ctx.alpha),
         FilterParams::DustAndScratches { radius, threshold } => noise::median(src, out, *radius, Some((*threshold, ctx))),
-        FilterParams::Minimum { radius, preserve } => min_max_ink(src, out, ctx, *radius, false, *preserve),
-        FilterParams::Maximum { radius, preserve } => min_max_ink(src, out, ctx, *radius, true, *preserve),
+        FilterParams::Minimum { radius, preserve } => min_max_ink(src, out, ctx, *radius, false, *preserve, None),
+        FilterParams::Maximum { radius, preserve } => min_max_ink(src, out, ctx, *radius, true, *preserve, None),
         FilterParams::Offset { horizontal, vertical, undefined } => other::offset(src, out, ctx, *horizontal, *vertical, *undefined),
         FilterParams::Mosaic { cell_size } => stylize::mosaic(src, out, ctx, *cell_size),
         FilterParams::Emboss { angle, height, amount } => stylize::emboss(src, out, ctx, *angle, *height, *amount),
@@ -1176,7 +1192,15 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
 /// On a layer with transparency only the pixels that are not fully transparent count for the
 /// colour, and the opacity goes the other way: Minimum grows the opaque area and Maximum shrinks
 /// it (#30886, #30771).
-fn min_max_ink(src: &Image, out: Rect, ctx: &Ctx, radius: f32, max: bool, preserve: Preserve) -> Vec<f32> {
+///
+/// In 32-bit documents Minimum uses the square for Roundness too, with radius rounded half up and
+/// at least 1 (#30890).
+fn min_max_ink(src: &Image, out: Rect, ctx: &Ctx, radius: f32, max: bool, preserve: Preserve, sample: Option<photocraft_color::SampleType>) -> Vec<f32> {
+    let (radius, preserve) = if !max && preserve == Preserve::Roundness && sample == Some(photocraft_color::SampleType::F32) {
+        (radius.max(1.0), Preserve::Squareness)
+    } else {
+        (radius, preserve)
+    };
     let n = src.ch.max(1);
     let cc = if ctx.alpha { n - 1 } else { n };
     let ink = fxutil::subtractive(ctx);
@@ -1701,6 +1725,7 @@ fn apply_tiled_with_impl(
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
+    let dither_noise = rgb_document && fmt.mode == ColorMode::Rgb && fmt.sample == photocraft_color::SampleType::U8 && !sharpen::one_channel();
     // Prepare the immutable sample transforms once for all output tiles. If the
     // optional table allocation fails, use the existing sampler; only a real
     // cancellation returns None. Source reads keep their upstream semantics.
@@ -1853,6 +1878,9 @@ fn apply_tiled_with_impl(
                     Some(other2::blur_kernel_u8(src, *t, &ctx, transparency_locked))
                 }
                 FilterParams::HighPass { radius } if ab_mid.is_some() => Some(sharpen::high_pass_with(src, *t, &ctx, radius, ab_mid)),
+                FilterParams::AddNoise { amount, distribution, monochromatic, seed } => {
+                    Some(noise::add(src, *t, &ctx, amount, distribution, monochromatic, seed, dither_noise))
+                }
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
                 // Only 8-bit Custom in an RGB document rounds in whole numbers, and a kernel is told
                 // neither the depth nor the document's mode (Indexed and Multichannel layers are RGB too).
@@ -1876,6 +1904,7 @@ fn apply_tiled_with_impl(
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
+                FilterParams::Minimum { radius, preserve } => Some(min_max_ink(src, *t, &ctx, radius, false, preserve, Some(fmt.sample))),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {
@@ -2150,6 +2179,9 @@ mod wind_step_edge_tests;
 mod wind_stagger_tests;
 
 #[cfg(test)]
+mod filter_gallery_crosshatch_lines_tests;
+
+#[cfg(test)]
 mod fragment_result_tests;
 
 /// The current upstream sampler through the identical source/selection/tile pipeline.
@@ -2226,6 +2258,9 @@ mod selected_alpha_tests {
 }
 
 #[cfg(test)]
+mod artistic_underpainting_tests;
+
+#[cfg(test)]
 mod artistic_film_grain_tests;
 #[cfg(test)]
 mod artistic_highlights_tests;
@@ -2256,6 +2291,8 @@ mod extrude_pyramid_tests;
 #[cfg(test)]
 mod extrude_side_shade_tests;
 #[cfg(test)]
+mod extrude_transparency_tests;
+#[cfg(test)]
 mod filter_gallery_glowing_edges_transparency_tests;
 #[cfg(test)]
 mod filter_gallery_grain_contrast_tests;
@@ -2274,7 +2311,13 @@ mod filter_gallery_patchwork_squares_tests;
 #[cfg(test)]
 mod filter_gallery_photocopy_tests;
 #[cfg(test)]
+mod filter_gallery_spatter_colors_tests;
+#[cfg(test)]
 mod filter_gallery_stained_glass_light_tests;
+
+#[cfg(test)]
+mod filter_gallery_texturizer_textures_tests;
+
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
 #[cfg(test)]
@@ -2282,7 +2325,11 @@ mod high_pass_lab16_neutral_tests;
 #[cfg(test)]
 mod high_pass_small_radius_tests;
 #[cfg(test)]
+mod mezzotint_lab_tests;
+#[cfg(test)]
 mod mezzotint_strokes_tests;
+#[cfg(test)]
+mod minimum_32_bit_tests;
 #[cfg(test)]
 mod minimum_maximum_transparency_tests;
 #[cfg(test)]
@@ -2307,6 +2354,8 @@ mod reduce_noise_feather_tests;
 mod reduce_noise_jpeg_tests;
 #[cfg(test)]
 mod reduce_noise_sharpen_tests;
+#[cfg(test)]
+mod reduce_noise_strength_tests;
 #[cfg(test)]
 mod ripple_pattern_tests;
 #[cfg(test)]

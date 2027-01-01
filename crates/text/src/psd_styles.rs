@@ -22,7 +22,7 @@ use photocraft_doc::text_styles::{ParagraphStyleDef, StyleAttrs, apply_attrs, ch
 use photocraft_doc::{TextLayer, TextStyles};
 
 use crate::engine_data::Value as E;
-use crate::psd::{char_style, engine_data, para_style, paragraph_properties, parse_tysh, postscript_for, style_sheet_data, write_tysh};
+use crate::psd::{LineSets, char_style, engine_data, para_style, paragraph_properties, parse_tysh, postscript_for, style_sheet_data, write_tysh};
 
 /// Style sheets read from one type layer.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,6 +53,8 @@ pub struct PsdStyleSheets {
     pub run_char_lens: Vec<usize>,
     /// Per `ParagraphRun` entry: the paragraph sheet index it refers to, if any.
     pub run_para: Vec<Option<usize>>,
+    /// Per `ParagraphRun` entry: its length in UTF-8 bytes of the layer text (`Txt2` can split an entry's paragraphs).
+    pub run_para_lens: Vec<usize>,
 }
 
 fn k_of(dpi: f32) -> f32 {
@@ -205,9 +207,9 @@ fn set_attrs(sheet: &E, fonts: &[String], k: f32) -> Option<StyleAttrs> {
 
 /// The paragraph attributes the style of the named `sheet` sets, as [`SET_ATTRS`] and [`MORE_ATTRS`]
 /// name them; `None` for a sheet without the first.
-fn set_para_attrs(sheet: &E, k: f32) -> Option<StyleAttrs> {
+fn set_para_attrs(sheet: &E, sets: &LineSets, k: f32) -> Option<StyleAttrs> {
     let props = E::dict();
-    let mut set = named_attrs(sheet, &para_attrs(&para_style(&[], sheet.get("Properties").unwrap_or(&props), k)))?;
+    let mut set = named_attrs(sheet, &para_attrs(&para_style(&[], sheet.get("Properties").unwrap_or(&props), sets, k)))?;
     set.extend(valid_attrs(sheet.get(MORE_ATTRS), all_para_attrs).into_iter().filter(|(a, _)| not_in_properties(a)));
     Some(set)
 }
@@ -250,19 +252,36 @@ fn named_char_sheet(name: &str, attrs: &StyleAttrs, mut style: CharStyle, fonts:
     E::Dict(vec![("Name".into(), E::String(name.into())), ("Parent".into(), E::Int(0)), ("StyleSheetData".into(), data), (SET_ATTRS.into(), E::Array(set))])
 }
 
-/// The named sheet of the paragraph style `def`, whose resolved paragraph attributes are `style` and
-/// whose character attributes are in the character sheet `char_sheet`.
-fn named_para_sheet(def: &ParagraphStyleDef, style: &ParagraphStyle, char_sheet: usize, k: f32) -> E {
+/// The named sheet of the paragraph style `def`, whose character attributes are in the character sheet `char_sheet`. `props` are
+/// the EngineData properties of its resolved paragraph attributes, with their kinsoku and mojikumi sets said by the sheets' lists.
+fn named_para_sheet(def: &ParagraphStyleDef, char_sheet: usize, props: E) -> E {
     let set = def.para_attrs.keys().filter(|a| !not_in_properties(a)).map(|a| E::String(a.clone())).collect();
     let more = json_dict(def.para_attrs.iter().filter(|(a, _)| not_in_properties(a)));
     E::Dict(vec![
         ("Name".into(), E::String(def.name.clone())),
         ("DefaultStyleSheet".into(), E::Int(char_sheet as i64)),
         ("Parent".into(), E::Int(0)),
-        ("Properties".into(), paragraph_properties(style, k)),
+        ("Properties".into(), props),
         (SET_ATTRS.into(), E::Array(set)),
         (MORE_ATTRS.into(), more),
     ])
+}
+
+/// The EngineData properties of the paragraph style `d`, its kinsoku and mojikumi sets said by `sets`. A style without a set of its
+/// own keeps inheriting the kept normal sheet's, whose properties are `normal`.
+fn style_properties(styles: &TextStyles, d: &ParagraphStyleDef, sets: &mut LineSets, normal: Option<&E>, k: f32) -> E {
+    let mut p = styles.resolve_para(Some(d.id));
+    let (kinsoku, mojikumi) = sets.of(|key| normal.and_then(|n| n.get(key)));
+    let own = |key: &str| d.para_attrs.contains_key(key) || styles.basic.para_attrs.contains_key(key);
+    if !own("kinsoku") {
+        p.kinsoku = kinsoku;
+    }
+    if !own("mojikumi") {
+        p.mojikumi = mojikumi;
+    }
+    let mut props = paragraph_properties(&p, k);
+    sets.set(&mut props, &p, &[normal]);
+    props
 }
 
 /// Reads the style sheets of a `TySh` block. None when it has no engine data.
@@ -280,7 +299,8 @@ pub fn read_style_sheets(tysh: &[u8], dpi: f32) -> Option<PsdStyleSheets> {
     let base_data = sset.get(normal_c).and_then(|s| s.get("StyleSheetData"));
     let normal_char = char_style(&[], base_data.unwrap_or(&empty), &fonts, k);
     let base_props = pset.get(normal_p).and_then(|s| s.get("Properties"));
-    let normal_para = para_style(&[], base_props.unwrap_or(&empty), k);
+    let sets = LineSets::read(Some(res));
+    let normal_para = para_style(&[], base_props.unwrap_or(&empty), &sets, k);
     let mut out = PsdStyleSheets { normal_char, normal_para, basic: basic_attrs(res), ..Default::default() };
     for (i, s) in sset.iter().enumerate() {
         if i == normal_c || s.get(PARAGRAPH_SHEET).is_some() {
@@ -300,8 +320,8 @@ pub fn read_style_sheets(tysh: &[u8], dpi: f32) -> Option<PsdStyleSheets> {
         let dss = s.get("DefaultStyleSheet").and_then(E::as_i64).and_then(sheet_index).filter(|i| *i != normal_c);
         let char_sheet = dss.and_then(|d| sset.get(d));
         let cs = char_sheet.map(|d| char_style(&[base_data], d.get("StyleSheetData").unwrap_or(&empty), &fonts, k));
-        out.para_sheets.push((i, name, para_style(&[base_props], props, k), cs));
-        out.para_attrs.push(set_para_attrs(s, k));
+        out.para_sheets.push((i, name, para_style(&[base_props], props, &sets, k), cs));
+        out.para_attrs.push(set_para_attrs(s, &sets, k));
         out.para_char_attrs.push(char_sheet.and_then(|d| set_attrs(d, &fonts, k)));
     }
     let snames = names(res.get("StyleSheetSet"));
@@ -313,6 +333,8 @@ pub fn read_style_sheets(tysh: &[u8], dpi: f32) -> Option<PsdStyleSheets> {
     }
     if let Some(a) = e.path(&["EngineDict", "ParagraphRun", "RunArray"]).and_then(E::as_array) {
         out.run_para = a.iter().map(|r| reference(r.get("ParagraphSheet"), &pnames, normal_p)).collect();
+        let ed_text = e.path(&["EngineDict", "Editor", "Text"]).and_then(E::as_str).unwrap_or("");
+        out.run_para_lens = crate::psd::utf16_to_byte_lengths(ed_text, &crate::psd::arr_f(e.path(&["EngineDict", "ParagraphRun", "RunLengthArray"])));
     }
     Some(out)
 }
@@ -370,13 +392,15 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
             let st = styles.resolve_char(None, Some(d.id), crate::fonts::DEFAULT_FAMILY);
             sset.push(named_char_sheet(&d.name, &d.attrs, st, &mut fonts, k));
         }
+        let mut sets = LineSets::read(Some(rd));
+        let normal_props = keep_p.as_ref().and_then(|s| s.get("Properties")).cloned();
         let mut pset: Vec<E> = vec![keep_p.unwrap_or_else(E::dict)];
         if let Some(normal) = pset.first_mut().filter(|p| p.get("DefaultStyleSheet").is_some()) {
             normal.set("DefaultStyleSheet", E::Int(0));
         }
         para_char_sheets.clear();
         for d in &styles.paragraph {
-            let p = styles.resolve_para(Some(d.id));
+            let props = style_properties(styles, d, &mut sets, normal_props.as_ref(), k);
             // After the character styles: the runs count those from 1.
             let char_sheet = if d.char_attrs.is_empty() { 0 } else { sset.len() };
             if char_sheet != 0 {
@@ -386,7 +410,7 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
                 sset.push(sheet);
             }
             para_char_sheets.push(char_sheet);
-            pset.push(named_para_sheet(d, &p, char_sheet, k));
+            pset.push(named_para_sheet(d, char_sheet, props));
         }
         for (key, _) in crate::psd::OPENTYPE_KEYS {
             let on = |s: &E| s.get("StyleSheetData").and_then(|d| d.get(key)).and_then(E::as_bool) == Some(true);
@@ -394,6 +418,7 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
                 sheet_features.push((key.to_string(), E::Bool(false)));
             }
         }
+        sets.store(rd);
         rd.set("StyleSheetSet", E::Array(sset));
         rd.set("ParagraphSheetSet", E::Array(pset));
         rd.set("TheNormalStyleSheet", E::Int(0));
@@ -454,22 +479,57 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
         }
     }
     let paras = layer.paragraph_runs();
+    let para_lens = crate::psd::utf16_to_byte_lengths(&ed_text, &crate::psd::arr_f(e.path(&["EngineDict", "ParagraphRun", "RunLengthArray"])));
+    // The sheets a paragraph inherits from now: its style's, then the normal one.
+    let resources = e.get("ResourceDict").or_else(|| e.get("DocumentResources"));
+    let mut sets = LineSets::read(resources);
+    let sheets: Vec<Option<E>> = resources
+        .and_then(|r| r.get("ParagraphSheetSet"))
+        .and_then(E::as_array)
+        .map(|a| a.iter().map(|s| s.get("Properties").cloned()).collect())
+        .unwrap_or_default();
     if let Some(E::Array(a)) = e.get_mut("EngineDict").and_then(|d| d.get_mut("ParagraphRun")).and_then(|r| r.get_mut("RunArray")) {
+        let (mut start, mut next, mut end) = (0usize, 0usize, 0usize);
         for (i, r) in a.iter_mut().enumerate() {
+            // The model paragraph the entry starts in: the model can have more of them (see `run_para_lens`).
+            while end <= start && next < paras.len() {
+                end = end.saturating_add(paras.get(next).map_or(0, |p| p.len));
+                next += 1;
+            }
+            start = start.saturating_add(para_lens.get(i).copied().unwrap_or(0));
+            let para = next.checked_sub(1).and_then(|i| paras.get(i));
             if let Some(sheet) = r.get_mut("ParagraphSheet") {
                 remove_key(sheet, "Parent");
                 remove_key(sheet, "Name");
-                let ix = para_ix(paras.get(i).and_then(|p| p.style.style_sheet));
-                if let Some(ix) = ix {
+                let parent = para_ix(para.and_then(|p| p.style.style_sheet));
+                if let Some(ix) = parent {
                     sheet.set("Parent", E::Int(ix));
                 }
                 // It goes before the paragraph style's own, and the character sheets have new indices.
-                let char_sheet = ix.and_then(|ix| para_char_sheets.get(usize::try_from(ix - 1).ok()?)).copied().unwrap_or(0);
+                let char_sheet = parent.and_then(|ix| para_char_sheets.get(usize::try_from(ix - 1).ok()?)).copied().unwrap_or(0);
                 sheet.set("DefaultStyleSheet", E::Int(char_sheet as i64));
-                if let Some(p) = paras.get(i) {
+                if let Some(p) = para {
                     fill_missing(sheet, "Properties", paragraph_properties(&p.style, k));
+                    let own = parent.and_then(|ix| usize::try_from(ix).ok()).and_then(|ix| sheets.get(ix));
+                    let base = [own, sheets.first()].map(|s| s.and_then(Option::as_ref));
+                    if let Some(props) = sheet.get_mut("Properties") {
+                        sets.set(props, &p.style, &base);
+                    }
                 }
             }
+        }
+    }
+    for key in ["ResourceDict", "DocumentResources"] {
+        if let Some(rd) = e.get_mut(key) {
+            sets.store(rd);
+        }
+    }
+    if e.get("ResourceDict").is_none() && e.get("DocumentResources").is_none() {
+        // The paragraphs' indices need their lists somewhere: a template without a resource dictionary gets one for them.
+        let mut rd = E::dict();
+        sets.store(&mut rd);
+        if matches!(&rd, E::Dict(items) if !items.is_empty()) {
+            e.set("DocumentResources", rd);
         }
     }
     let raw = crate::engine_data::write(&e);
@@ -537,6 +597,63 @@ mod tests {
         let plain = write_style_sheets(&out, &layer, &TextStyles::default(), 72.0).unwrap();
         assert!(!has_named_sheets(&plain));
         assert!(read_style_sheets(&plain, 72.0).unwrap().run_char.iter().all(Option::is_none));
+    }
+
+    /// #31542: the block's sets can split a paragraph run of the file, so entries and model paragraphs pair up by their place,
+    /// and a style without a set of its own goes on inheriting the normal sheet's.
+    #[test]
+    fn a_split_paragraph_run_keeps_the_later_paragraphs_styles() {
+        let mut styles = TextStyles::default();
+        let centered = diff_attrs(&ParagraphStyle { align: TextAlign::Center, ..Default::default() }, &ParagraphStyle::default());
+        styles.paragraph.push(ParagraphStyleDef { id: 2, name: "Centered".into(), para_attrs: centered, ..Default::default() });
+        let run = |len, style| photocraft_doc::text::ParagraphRun { len, style };
+        let weak = ParagraphStyle { kinsoku: photocraft_doc::text::Kinsoku::JisWeak, ..Default::default() };
+        let mut layer = TextLayer { text: "One\nTwo\nSix".into(), ..Default::default() };
+        layer.paragraphs = vec![run(8, weak.clone()), run(3, styles.resolve_para(Some(2)))];
+        let tysh = crate::psd::build_tysh(&layer, 72.0, None).unwrap();
+        layer.paragraphs = vec![run(4, weak), run(4, ParagraphStyle::default()), run(3, styles.resolve_para(Some(2)))];
+        let sheets = read_style_sheets(&write_style_sheets(&tysh, &layer, &styles, 72.0).unwrap(), 72.0).unwrap();
+        assert_eq!((sheets.run_para, sheets.run_para_lens.len()), (vec![None, Some(1)], 2));
+
+        // The normal sheet has a set.
+        let mut t = parse_tysh(&tysh).unwrap();
+        let mut e = engine_data(&t.text).unwrap();
+        for key in ["ResourceDict", "DocumentResources"] {
+            let Some(E::Array(set)) = e.get_mut(key).and_then(|r| r.get_mut("ParagraphSheetSet")) else { panic!("sheets") };
+            set[0].get_mut("Properties").unwrap().set("Kinsoku", E::Int(1));
+        }
+        t.text.items.iter_mut().find(|(k, _)| k.is("EngineData")).unwrap().1 = craft_psd::descriptor::Value::RawData(crate::engine_data::write(&e));
+        let sheets = read_style_sheets(&write_style_sheets(&write_tysh(&t).unwrap(), &layer, &styles, 72.0).unwrap(), 72.0).unwrap();
+        assert_eq!(sheets.para_sheets[0].2.kinsoku, sheets.normal_para.kinsoku);
+        assert_eq!(sheets.normal_para.kinsoku, photocraft_doc::text::Kinsoku::JisWeak);
+    }
+
+    /// #31542: the sets a style takes from Basic Paragraph are in its properties, so they read back with the style.
+    #[test]
+    fn a_style_keeps_the_sets_it_takes_from_basic_paragraph() {
+        use photocraft_doc::text::{Kinsoku, Mojikumi};
+        let mut styles = TextStyles::default();
+        let sets = ParagraphStyle { kinsoku: Kinsoku::JisWeak, mojikumi: Mojikumi::Set2, ..Default::default() };
+        styles.basic.para_attrs = diff_attrs(&sets, &ParagraphStyle::default());
+        let centered = diff_attrs(&ParagraphStyle { align: TextAlign::Center, ..Default::default() }, &ParagraphStyle::default());
+        styles.paragraph.push(ParagraphStyleDef { id: 2, name: "Centered".into(), para_attrs: centered, ..Default::default() });
+        let own = diff_attrs(&ParagraphStyle { kinsoku: Kinsoku::JisMaximum, ..Default::default() }, &ParagraphStyle::default());
+        styles.paragraph.push(ParagraphStyleDef { id: 3, name: "Own".into(), para_attrs: own, ..Default::default() });
+        let layer = TextLayer {
+            text: "One".into(),
+            paragraphs: vec![photocraft_doc::text::ParagraphRun { len: 3, style: styles.resolve_para(Some(2)) }],
+            ..Default::default()
+        };
+        let tysh = crate::psd::build_tysh(&layer, 72.0, None).unwrap();
+        let read = read_style_sheets(&write_style_sheets(&tysh, &layer, &styles, 72.0).unwrap(), 72.0).unwrap();
+        let named = |i: usize| read.para_attrs[i].as_ref().unwrap();
+        // Basic Paragraph's own entry holds them, and the style's properties say them.
+        let basic = &read.basic.as_ref().unwrap().0;
+        assert!(basic.contains_key("kinsoku") && basic.contains_key("mojikumi"), "{basic:?}");
+        assert_eq!((read.para_sheets[0].2.kinsoku.clone(), read.para_sheets[0].2.mojikumi.clone()), (Kinsoku::JisWeak, Mojikumi::Set2));
+        // A set of its own is its own, not Basic Paragraph's.
+        assert_eq!(read.para_sheets[1].2.kinsoku, Kinsoku::JisMaximum);
+        assert!(named(1).contains_key("kinsoku"));
     }
 
     #[test]
