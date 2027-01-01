@@ -116,6 +116,7 @@ fn load(path: &Path) -> Result<Vec<Step>> {
         return Err(CliError::Other("command file exceeds 8 MiB budget".into()));
     }
     let text = std::str::from_utf8(&bytes).map_err(|_| CliError::Other("command file must be UTF-8".into()))?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut steps = Vec::new();
     let mut captures = HashMap::new();
     for (index, line) in text.lines().enumerate() {
@@ -344,6 +345,20 @@ mod tests {
         assert_eq!(save_images_stop("file.rawSaveImages", &cancelled).as_deref(), Some("Save Images was cancelled"));
         assert_eq!(save_images_stop("file.rawSaveImages", &json!({"files": ["a.png"]})), None);
         assert_eq!(save_images_stop("filter.blur.gaussianBlur", &cancelled), None);
+    }
+
+    /// Some Windows editors and shells start every UTF-8 file with a byte order mark.
+    #[test]
+    fn a_byte_order_mark_is_accepted_only_at_the_start_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("script.jsonl");
+        std::fs::write(&path, "\u{feff}{\"command\":\"first\"}\r\n{\"command\":\"second\"}\r\n").unwrap();
+        let steps = load(&path).unwrap();
+        assert_eq!(steps.iter().map(|step| (step.line, step.command.as_str())).collect::<Vec<_>>(), [(1, "first"), (2, "second")]);
+
+        std::fs::write(&path, "{\"command\":\"first\"}\n\u{feff}{\"command\":\"second\"}\n").unwrap();
+        let error = load(&path).err().unwrap().to_string();
+        assert!(error.contains("line 2"), "{error}");
     }
 
     #[test]
