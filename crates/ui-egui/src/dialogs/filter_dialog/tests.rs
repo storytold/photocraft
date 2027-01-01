@@ -2927,3 +2927,75 @@ fn ok_on_an_empty_layer_shows_the_translated_deinterlace_refusal() {
     assert!(app.ui.status_error);
     assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step");
 }
+
+// #31520: Path Blur's Centered Blur checkbox is greyed while the filter has no path, and keeps its value.
+
+fn path_blur_app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app
+}
+
+/// Whether the Centered Blur row takes input in the dialog `id`, and the values it sends.
+fn path_blur_centered_row(app: &mut PhotocraftApp, id: DialogId) -> (bool, Value) {
+    let spec = photocraft_engine::commands::find(PATH_BLUR).unwrap();
+    let row = params(app, PATH_BLUR, spec.params).into_iter().find(|p| p.key == "centered").expect("the Centered Blur row");
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog").fields().clone();
+    (row.enabled(&fields), command_params(PATH_BLUR, &fields))
+}
+
+fn path_blur_recorded(value: Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+#[test]
+fn path_blur_new_dialog_takes_centered_blur() {
+    let mut app = path_blur_app();
+    let id = open(&mut app, PATH_BLUR).unwrap();
+    let (enabled, sent) = path_blur_centered_row(&mut app, id);
+    assert!(enabled, "a new Path Blur has its one path");
+    assert_eq!(sent["centered"], json!(true));
+}
+
+#[test]
+fn path_blur_smart_filter_without_paths_greys_centered_blur_and_keeps_its_value() {
+    let mut app = path_blur_app();
+    let id = open_smart_edit(&mut app, PATH_BLUR, &path_blur_recorded(json!({"paths": [], "centered": false})), Value::Null).unwrap();
+    let (enabled, sent) = path_blur_centered_row(&mut app, id);
+    assert!(!enabled, "no path, nothing to centre");
+    assert_eq!(sent["centered"], json!(false), "the recorded value stays");
+    assert_eq!(sent["paths"], json!([]));
+    assert_eq!(params_of(sent.as_object().unwrap())["paths"], json!([]));
+    assert!(params_of(sent.as_object().unwrap()).get(PATH_BLUR_HAS_PATHS).is_none(), "the private flag is not a parameter");
+}
+
+#[test]
+fn path_blur_smart_filter_with_a_path_or_flat_params_takes_centered_blur() {
+    let mut app = path_blur_app();
+    let path = json!({"points": [[0.2, 0.5], [0.8, 0.5]], "speed": 30.0, "taper": 0.0});
+    for saved in [json!({"paths": [path], "centered": false}), json!({"centered": false}), json!({"speed": 20})] {
+        let id = open_smart_edit(&mut app, PATH_BLUR, &path_blur_recorded(saved.clone()), Value::Null).unwrap();
+        let (enabled, _) = path_blur_centered_row(&mut app, id);
+        assert!(enabled, "{saved}");
+    }
+}
+
+#[test]
+fn path_blur_centered_checkbox_shows_centered_blur_label_with_centered_key() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = path_blur_app();
+    let spec = photocraft_engine::commands::find(PATH_BLUR).unwrap();
+    let row = params(&mut app, PATH_BLUR, spec.params).into_iter().find(|p| p.key == "centered").expect("the Centered Blur row");
+    assert_eq!(row.label.as_str(), "Centered Blur");
+
+    let id = open(&mut app, PATH_BLUR).unwrap();
+    let mut h = harness(app, egui::vec2(1000.0, 760.0));
+    h.run_steps(4);
+    let checkbox = h.query_all_by_role(Role::CheckBox).find(|node| node.accesskit_node().label().as_deref() == Some("Centered Blur"));
+    assert!(checkbox.is_some(), "Path Blur dialog should render a 'Centered Blur' checkbox");
+
+    let sent = command_params(PATH_BLUR, &fields_of(h.state(), id));
+    assert_eq!(sent["centered"], json!(true), "the parameter key remains 'centered'");
+}

@@ -25,16 +25,20 @@ pub(super) struct Streak {
     steep: bool,
     /// How far the streak moves across that axis for one pixel along it.
     slope: f32,
-    /// Half its length along that axis, ends included.
-    half: f32,
+    /// Step along that axis opposite the path direction (`-1` or `+1`) for a one-sided streak; `0` when centred.
+    back: i32,
+    /// Reach from the pixel centre along that axis, ends included: half the streak when centred, the full streak plus
+    /// half of [`ENDS`] when one-sided.
+    reach: f32,
     /// The light at a distance of `d` pixels is `exp(-fade * d)`.
     fade: f32,
 }
 
 impl Streak {
-    /// A streak of `len` px in the direction `(dx, dy)`, which need not have the length 1, with a `taper` of 0 to 1. `None`
-    /// for one too short to change the pixel.
-    pub(super) fn new((dx, dy): (f32, f32), len: f32, taper: f32) -> Option<Self> {
+    /// A streak of `len` px in the direction `(dx, dy)`, which need not have the length 1, with a `taper` of 0 to 1.
+    /// When `centered` is false, each pixel's light is smeared forward along `(dx, dy)` instead of both ways.
+    /// `None` for one too short to change the pixel.
+    pub(super) fn new((dx, dy): (f32, f32), len: f32, taper: f32, centered: bool) -> Option<Self> {
         let length = dx.hypot(dy);
         if !(length >= 1e-6 && length.is_finite() && len.is_finite()) {
             return None;
@@ -42,9 +46,16 @@ impl Streak {
         let steep = dy.abs() > dx.abs();
         let (along, across) = if steep { (dy, dx) } else { (dx, dy) };
         let len = len * along.abs() / length;
-        let half = (len + ENDS) / 2.0;
-        // Up to half a pixel on either side it stays on the pixel itself.
-        (half > 0.5).then(|| Self { steep, slope: across / along, half, fade: TAPER * taper / len })
+        let reach = if centered { (len + ENDS) / 2.0 } else { len + ENDS / 2.0 };
+        let back = if centered {
+            0
+        } else if along >= 0.0 {
+            -1
+        } else {
+            1
+        };
+        // Up to half a pixel from the pixel centre it stays on the pixel itself.
+        (reach > 0.5).then(|| Self { steep, slope: across / along, back, reach, fade: TAPER * taper / len })
     }
 
     /// Adds the streak of the pixel `(x, y)` to `acc`, premultiplied when the source has alpha, and returns the sum of its
@@ -53,17 +64,22 @@ impl Streak {
         // The light at a distance of `d` pixels, and on the next `d` pixels from a place where it is 1.
         let light = |d: f32| (-self.fade * d).exp();
         let over = |d: f32| if self.fade > 0.0 { -(-self.fade * d).exp_m1() / self.fade } else { d };
-        let mut total = 2.0 * over(self.half.min(0.5));
+        let mut total = if self.back == 0 { 2.0 * over(self.reach.min(0.5)) } else { over(ENDS / 2.0) + over(self.reach.min(0.5)) };
         self.sample::<N>(acc, source, at, 0, total);
-        let last = (self.half + 0.5).floor() as i32;
+        let last = (self.reach + 0.5).floor() as i32;
         let (mut whole, fall) = (light(0.5) * over(1.0), light(1.0));
         for d in 1..=last {
             // The streak ends somewhere on the last pixel.
             let start = d as f32 - 0.5;
-            let weight = if d == last { light(start) * over(self.half - start) } else { whole };
-            self.sample::<N>(acc, source, at, d, weight);
-            self.sample::<N>(acc, source, at, -d, weight);
-            total += 2.0 * weight;
+            let weight = if d == last { light(start) * over(self.reach - start) } else { whole };
+            if self.back == 0 {
+                self.sample::<N>(acc, source, at, d, weight);
+                self.sample::<N>(acc, source, at, -d, weight);
+                total += 2.0 * weight;
+            } else {
+                self.sample::<N>(acc, source, at, self.back * d, weight);
+                total += weight;
+            }
             whole *= fall;
         }
         total
