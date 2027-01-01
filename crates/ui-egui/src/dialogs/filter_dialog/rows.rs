@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 const DE_INTERLACE: &str = "filter.video.deInterlace";
+const OFFSET: &str = "filter.other.offset";
 const POLAR_COORDINATES: &str = "filter.distort.polarCoordinates";
 const INDEXED_COLOR: &str = "image.mode.indexedColor";
 pub(crate) const COLOR_TABLE: &str = "image.mode.colorTable";
@@ -71,6 +72,7 @@ const LUT_PICKED: &str = "lutPicked";
 pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut Vec<Param>) {
     match command {
         POLAR_COORDINATES => polar_coordinates(params),
+        OFFSET => offset(params),
         INDEXED_COLOR => indexed_color(app, params),
         COLOR_TABLE => color_table(params),
         LENS_BLUR => lens_blur(app, params),
@@ -773,6 +775,16 @@ fn de_interlace(params: &mut [Param]) {
     if let Some(p) = row(params, "createBy") {
         let options = vec![option("duplication", tl!("Duplication")), option("interpolation", tl!("Interpolation"))];
         *p = Param::new("createBy", Label::from(tl!("Create New Fields By")), ParamKind::radio(options, Some("interpolation".to_owned())));
+    }
+}
+
+/// Offset's Undefined Areas as three radio buttons, background first and wrap around last, all showing at once (#31297).
+/// The `undefinedAreas` values stay, so actions, smart filters and `ui.dialog.set` read as before.
+fn offset(params: &mut [Param]) {
+    let option = |id: &str, label: &'static str| (id.to_owned(), Label::from(label));
+    if let Some(p) = row(params, "undefinedAreas") {
+        let options = vec![option("transparent", tl!("Transparent")), option("repeat", tl!("Repeat Edge Pixels")), option("wrap", tl!("Wrap Around"))];
+        *p = Param::new("undefinedAreas", Label::from(tl!("Undefined Areas")), ParamKind::radio(options, Some("wrap".to_owned()))).stacked_options();
     }
 }
 

@@ -1312,6 +1312,8 @@ mod new_brush_remember_tests;
 #[cfg(test)]
 mod new_brush_tip_thumbnail_tests;
 #[cfg(test)]
+mod offset_undefined_areas_tests;
+#[cfg(test)]
 mod shear_scripted_values_tests;
 
 #[cfg(test)]
