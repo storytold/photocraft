@@ -306,6 +306,20 @@ fn handle_end_shift_drag_draws_locked_handle_while_dragging() {
         assert_eq!(steps(&app), n + 1, "subpath {s}: one history step");
     }
 
+    // Regression: when the locked handle equals its pre-drag position (subpath 2: (500,200) -> (500,170)
+    // locks back to (500,200), whereas the overlay's shorter-offset turn draws (530,170)), the preview
+    // still replaces the overlay's paint and keeps the drawn handle at (500,200).
+    let mut app = self::app(Tool::ConvertPoint);
+    testing::click(&mut app, [600.0, 100.0], Modifiers::COMMAND);
+    testing::press(&mut app, [500.0, 200.0], Modifiers::SHIFT);
+    testing::move_to(&mut app, [500.0, 185.0], Modifiers::SHIFT);
+    testing::move_to(&mut app, [500.0, 170.0], Modifiers::SHIFT);
+    let shapes = painted_shapes(&mut app);
+    assert!(paints_mark_at(&shapes, testing::to_screen(&app, [500.0, 200.0])), "handle stays drawn at pre-drag locked (500,200)");
+    assert!(!paints_mark_at(&shapes, testing::to_screen(&app, [530.0, 170.0])), "overlay's shorter-offset (530,170) is not drawn");
+    testing::release(&mut app, [500.0, 170.0], Modifiers::SHIFT);
+    assert!(close(knot(&app, 2, 1).in_ctrl, p(500.0, 200.0)), "committed handle stays at (500,200)");
+
     // Direct Selection ⌥⇧ handle drag (#16597): live preview matches the x-keeping step, not the overlay's shorter-offset turn.
     let mut app = self::app(Tool::DirectSelection);
     let both = Modifiers { shift: true, ..Modifiers::ALT };

@@ -276,7 +276,8 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
     if let (Some(slot), Some(mut preview_paths), Some(change)) = (slot, base_paths, &output.change) {
         let events = &output.edit.events;
         let began = events.iter().any(|e| matches!(e, craft::behavior::EditEvent::Begin { .. }));
-        let dragged = !events.iter().any(|e| matches!(e, craft::behavior::EditEvent::Set { .. })) && (app.ui.direct_selection.editing.is_some() || began);
+        let dragged = !events.iter().any(|e| matches!(e, craft::behavior::EditEvent::Set { .. } | craft::behavior::EditEvent::Cancel { .. }))
+            && (app.ui.direct_selection.editing.is_some() || began);
         let began_mods = if began { mods } else { app.ui.direct_selection.editing_mods };
         let frame = craft::ui::runtime::pointer::frame(ui.ctx());
         let press_at = frame
@@ -286,9 +287,8 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
             .or(app.ui.direct_selection.press_at);
         let pointer_move = press_at.zip(frame.pick_pos.map(|p| view.to_doc(p))).map(|(press, now)| now - press);
         let lock = crate::direct_select::edits::ShiftLock { tool: app.ui.tool, began_mods, shift: mods.shift, dragged, pointer_move };
-        if let Some(locked) = crate::direct_select::edits::locked_edit(app, change, &refs, lock)
-            && locked.apply_all(&mut preview_paths)
-        {
+        if let Some(locked) = crate::direct_select::edits::locked_edit(app, change, &refs, lock) {
+            let _ = locked.apply_all(&mut preview_paths);
             let _ = slot.take_after(ui.ctx());
             let preview_selection = output.select.as_ref().unwrap_or(&selection);
             let _ = BezierOverlay::display("Paths preview", &preview_paths, preview_selection)
