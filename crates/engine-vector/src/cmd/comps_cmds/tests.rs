@@ -907,3 +907,26 @@ fn half_pixel_free_transforms_of_a_shape_there_and_back_leave_the_comp_nothing_t
     s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
     assert_eq!(bounds(&s, shape).x0, before.x0, "the comp moved the shape back");
 }
+
+#[test]
+fn a_shape_hanging_past_the_left_and_top_edge_is_restored_by_the_comp() {
+    let (mut s, _, _) = session(8);
+    let shape =
+        s.execute("shape.create", json!({"kind": "rect", "rect": [-20, -15, 50, 40], "fill": "#ff0000"})).unwrap()["layer"].as_u64().map(LayerId).unwrap();
+    let origin = |s: &Session| {
+        let shape = doc(s).layer(shape).and_then(|l| match &l.content {
+            photocraft_doc::LayerContent::Shape(sh) => Some(sh),
+            _ => None,
+        });
+        shape.and_then(|sh| sh.path.curve_bounds()).map(|(x0, y0, _, _)| (x0.round() as i32, y0.round() as i32))
+    };
+    let before = origin(&s).unwrap();
+    let comp = s.execute("layerComp.new", json!({})).unwrap()["comp"].clone();
+
+    // The canvas clips what is drawn, so the drawn top-left stays at 0 while the shape moves.
+    s.execute("edit.transform", json!({"layer": shape.0, "dx": 10, "dy": 7})).unwrap();
+    assert_eq!(origin(&s), Some((before.0 + 10, before.1 + 7)), "the shape moved");
+
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    assert_eq!(origin(&s), Some(before), "the comp moved the shape back");
+}
