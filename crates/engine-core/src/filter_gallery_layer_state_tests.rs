@@ -64,6 +64,22 @@ fn the_named_target_decides_and_the_catalogue_needs_no_pixels() {
 }
 
 #[test]
+fn the_catalogue_answers_for_a_named_empty_layer_while_a_piece_floats() {
+    let (mut s, painted, empty) = session();
+    s.execute("layer.select", json!({"layer": painted.0})).unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 2, "dy": 0})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    // An edit of the empty layer is still refused before the piece drops.
+    let mut params = stack();
+    params["layer"] = json!(empty.0);
+    refused(&mut s, GALLERY, params);
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "a refused edit leaves the piece floating");
+    let list = s.execute(GALLERY, json!({"list": true, "layer": empty.0})).unwrap();
+    assert_eq!(list["filters"].as_array().unwrap().len(), GalleryFilter::ALL.len());
+}
+
+#[test]
 fn masks_channels_and_smart_filters_still_run() {
     let (mut s, ..) = session();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
