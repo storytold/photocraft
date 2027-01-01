@@ -200,19 +200,24 @@ fn a_grayscale_document_keeps_the_field_for_exact() {
     assert_eq!(colors_text(&h).as_deref(), Some("216"));
 }
 
-/// An image too large to read is opaque where it has a Background; without one it may have clear pixels.
+/// An image too large to read is opaque where it has a Background whose pixels are opaque; without one, or with the
+/// Background's locks on a transparent layer, it may have clear pixels.
 #[test]
 fn a_large_image_is_opaque_with_a_background() {
     let side = (crate::proxy::PREVIEW_PIXELS as f64).sqrt() as u32 + 1;
-    for (background, opaque) in [("white", true), ("transparent", false)] {
+    for (background, locked, opaque) in [("white", false, true), ("transparent", false, false), ("transparent", true, false)] {
         let mut h = harness(&FOUR);
         h.state_mut().run("file.new", json!({"width": side, "height": side, "background": background})).unwrap();
+        if locked {
+            h.state_mut().run("layer.setProps", json!({"locks": {"transparency": true, "position": true}})).unwrap();
+            assert!(h.state().session.active().unwrap().doc.background().is_some(), "the locks make it a Background");
+        }
         let id = open_indexed(&mut h);
-        assert_eq!(greyed(&h, "Matte"), opaque, "{background}");
+        assert_eq!(greyed(&h, "Matte"), opaque, "{background} {locked}");
         set(&mut h, id, "palette", json!("web"));
-        assert_eq!(colors_text(&h).is_some(), opaque, "{background}");
+        assert_eq!(colors_text(&h).is_some(), opaque, "{background} {locked}");
         set(&mut h, id, "palette", json!("exact"));
-        assert_eq!(colors_text(&h), None, "{background}");
+        assert_eq!(colors_text(&h), None, "{background} {locked}");
     }
 }
 

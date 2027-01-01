@@ -355,13 +355,18 @@ impl IndexedImage {
 }
 
 /// The active document as the conversion reads it. The colours of a Grayscale one are not counted: the conversion can turn
-/// its grays into other RGB values. Past [`INDEXED_COUNT_BUDGET`] the image is not read: it is known to be opaque only
-/// through a visible Background, and `None` otherwise. An Indexed document's Background can hold clear pixels.
+/// its grays into other RGB values. Past [`INDEXED_COUNT_BUDGET`] the image is not flattened: it is known to be opaque only
+/// through a visible Background whose own pixels are all opaque (its locks do not say so), and `None` otherwise. An
+/// Indexed document's Background can hold clear pixels.
 fn indexed_image(app: &PhotocraftApp) -> Option<IndexedImage> {
     use photocraft_algo::quantize::{Forced, PaletteKind, build_palette};
     let doc = app.session.active()?.doc.as_ref();
     if u64::from(doc.size.width) * u64::from(doc.size.height) > INDEXED_COUNT_BUDGET {
-        let opaque = doc.mode != photocraft_color::ColorMode::Indexed && doc.background().is_some_and(|layer| layer.visible);
+        // The locks alone do not make the layer opaque, so its pixels are read (stopping at the first clear one).
+        let opaque = doc.mode != photocraft_color::ColorMode::Indexed
+            && doc
+                .background()
+                .is_some_and(|layer| layer.visible && layer.surface().is_some_and(|s| !s.format().alpha || photocraft_io::opaque_surface(s, doc.bounds())));
         return opaque.then_some(IndexedImage { colors: None, clear: false, clear_matted: false, transparent: false, partial: false });
     }
     let px = photocraft_compose::flatten(doc).into_px();
