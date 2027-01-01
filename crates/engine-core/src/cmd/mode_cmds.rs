@@ -426,36 +426,72 @@ fn with_released_movement_locks<R>(l: &mut Layer, f: impl FnOnce(&mut Layer) -> 
 
 // ---------- flatten helpers ----------
 
-/// The flattened image as straight RGBA (hard-edged over white when `opaque`), or `cmd`'s refusal of a
-/// canvas past the compositor's limit (whose flatten would be empty, not the canvas's size) or
-/// whose four floats a pixel are past the working-memory budget.
-fn composite(doc: &Document, opaque: bool, cmd: &str) -> Result<Vec<[f32; 4]>> {
-    crate::file_cmds::check_flattenable(doc, cmd)?;
-    // The flattened image (four floats a pixel), the layer's pixels made from it (its channels
-    // as floats, up to four, reserved at once) while it is still held, and the palette index of
-    // each pixel; beside them the 8-bit surface they are written to, charged by its whole tiles.
-    let surface = photocraft_raster::tile_storage_bytes(doc.bounds(), &storage_format(ColorMode::Indexed));
-    crate::allocation::check_dense_with(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + 1, surface, "Indexed Color")?;
-    let mut px = crate::image_cmds::flatten_whole(doc, cmd)?.into_px();
-    // In place: a second copy beside the flatten would double the budget charged.
+/// Refuses an Indexed Color conversion whose tiled output layer plus index surface would exceed
+/// [`crate::allocation::MAX_LAYER_BYTES`] before rendering any band.
+fn check_indexed_budget(bounds: Rect) -> Result<()> {
+    let layer_bytes = photocraft_raster::tile_storage_bytes(bounds, &storage_format(ColorMode::Indexed));
+    let index_bytes = photocraft_raster::tile_storage_bytes(bounds, &PixelFormat::GRAY8);
+    let total = layer_bytes.saturating_add(index_bytes);
+    if total > crate::allocation::MAX_LAYER_BYTES {
+        return Err(EngineError::Other(format!(
+            "Indexed Color would need {} MB of tiles for a {} x {} px area (limit {} MB); the document was not changed",
+            total >> 20,
+            bounds.width(),
+            bounds.height(),
+            crate::allocation::MAX_LAYER_BYTES >> 20,
+        )));
+    }
+    Ok(())
+}
+
+/// Applies Indexed Color's per-pixel pre-processing (opaque hard-edge over white, default-gray
+/// profile conversion, and matte blending) to one compositor band in place.
+fn prepare_indexed_band(
+    px: &mut [[f32; 4]],
+    opaque: bool,
+    gray_transform: Option<&craft_cms::Transform>,
+    matte: Option<[f32; 3]>,
+    transparency: bool,
+    cmd: &str,
+) -> Result<()> {
     // No blending: from half alpha up a pixel keeps its full colour, below it is white (#29061).
     if opaque {
-        for p in &mut px {
+        for p in px.iter_mut() {
             if p[3] < 0.5 {
                 p[..3].fill(1.0);
             }
             p[3] = 1.0;
         }
     }
-    Ok(px)
+    if let Some(transform) = gray_transform {
+        let mut rgb = [0.0; 16];
+        for pixel in px.iter_mut() {
+            transform.eval(&pixel[..1], &mut rgb).map_err(|e| bad(cmd, e.to_string()))?;
+            pixel[..3].copy_from_slice(&rgb[..3]);
+        }
+    }
+    if let Some(matte) = matte {
+        for pixel in px.iter_mut() {
+            let alpha = pixel[3].clamp(0.0, 1.0);
+            if alpha == 1.0 {
+                continue;
+            }
+            if !transparency || alpha > 0.0 {
+                for (channel, background) in pixel[..3].iter_mut().zip(matte) {
+                    *channel = *channel * alpha + background * (1.0 - alpha);
+                }
+                pixel[3] = 1.0;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Replace the document's layers by one 8-bit layer holding `px` in `mode`'s storage format.
+#[cfg(test)]
 fn single_layer(doc: &mut Document, active: &mut Option<LayerId>, mode: ColorMode, px: &[[f32; 4]], name: &str, background: bool) {
     let fmt = storage_format(mode);
-    // Reuse one format-sized pixel buffer instead of allocating a Vec for every pixel.
     let mut pixel = vec![0.0; fmt.channels()];
-    // Its whole size at once: a growing Vec can hold up to twice what it needs.
     let mut data = Vec::with_capacity(px.len().saturating_mul(fmt.channels()));
     for q in px {
         photocraft_raster::from_rgba_into(&fmt, *q, &mut pixel);
@@ -603,6 +639,11 @@ fn white_first(colors: &mut [[u8; 3]], indices: &mut [u8]) {
 }
 
 fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
+    indexed_color_in_bands(s, p, 0)
+}
+
+/// Convert with the requested compositor band height (zero chooses its normal budget).
+fn indexed_color_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> {
     const CMD: &str = "image.mode.indexedColor";
     let kind = PaletteKind::from_id(str_or(p, "palette", "selective"))
         .ok_or_else(|| bad(CMD, "palette: exact|systemMac|systemWindows|web|uniform|perceptual|selective|adaptive"))?;
@@ -626,96 +667,164 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let default_gray = settings.working_gray == craft_cms::Builtin::DotGain20Compat.id();
     let options = TransformOptions { intent: settings.intent(), bpc: settings.bpc, ..Default::default() };
     let view_before = crate::channel_cmds::view_before_step(s);
-    let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
+    let edit = move |doc: &mut Document, active: &mut Option<LayerId>, job: &crate::jobs::JobCtx| {
         crate::channel_cmds::admit_mode(doc, ColorMode::Indexed)?;
+        let bounds = doc.bounds();
+        check_indexed_budget(bounds)?;
         let mut matte = matte;
-        let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
+        let opaque = !transparency && matte.is_none();
         // The composite repeats the stored gray sample. Convert it to the RGB space
         // used by Indexed Color before building the palette or blending a matte.
+        let mut gray_transform = None;
+        let mut new_icc_profile = None;
         if doc.mode == ColorMode::Grayscale && default_gray {
             let source = crate::color_cmds::document_profile(doc);
             if source.same_colors(craft_cms::Builtin::DotGain20Compat.profile()) {
                 let destination = crate::color_cmds::working_profile(ColorMode::Rgb);
                 let transform = craft_cms::cached(&source, &destination, options).map_err(|e| bad(CMD, e.to_string()))?;
-                let mut rgb = [0.0; 16];
                 // Tool swatches were resolved in the document's gray profile.
                 if tool_matte && let Some(color) = matte.as_mut() {
+                    let mut rgb = [0.0; 16];
                     transform.eval(&color[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
                     color.copy_from_slice(&rgb[..3]);
                 }
-                for pixel in &mut px {
-                    transform.eval(&pixel[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
-                    pixel[..3].copy_from_slice(&rgb[..3]);
-                }
                 if doc.icc_profile.is_some() {
-                    doc.icc_profile = Some(destination.to_bytes());
+                    new_icc_profile = Some(destination.to_bytes());
                 }
+                gray_transform = Some(transform);
             }
         }
-        if let Some(matte) = matte {
-            for pixel in &mut px {
-                let alpha = pixel[3].clamp(0.0, 1.0);
-                if alpha == 1.0 {
-                    continue;
+
+        // Pass 1: accumulate palette colours and detect clear pixels band by band without holding
+        // the whole composite. Fixed palettes with transparency off need no scan (no clear pixel
+        // can survive opaque/matte compositing).
+        let mut builder = quantize::PaletteBuilder::new(kind, colors, forced);
+        if transparency || builder.needs_histogram() {
+            enum Pass1Stop {
+                Done,
+                Error(EngineError),
+            }
+            let pass1 = photocraft_compose::try_render_bands(doc, bounds, band_rows, |mut band| -> std::result::Result<(), Pass1Stop> {
+                job.check().map_err(Pass1Stop::Error)?;
+                prepare_indexed_band(&mut band.px, opaque, gray_transform.as_deref(), matte, transparency, CMD).map_err(Pass1Stop::Error)?;
+                builder.feed(&band.px).map_err(|err| {
+                    Pass1Stop::Error(match err {
+                        quantize::PaletteError::TooManyColors(msg) => bad(CMD, msg),
+                        quantize::PaletteError::Allocation(e) => crate::allocation::error("Indexed Color", &e.to_string()),
+                    })
+                })?;
+                if !builder.needs_more_bands() {
+                    return Err(Pass1Stop::Done);
                 }
-                if !transparency || alpha > 0.0 {
-                    for (channel, background) in pixel[..3].iter_mut().zip(matte) {
-                        *channel = *channel * alpha + background * (1.0 - alpha);
-                    }
-                    pixel[3] = 1.0;
+                Ok(())
+            });
+            match pass1 {
+                Ok(()) | Err(photocraft_compose::RenderBandsError::Sink(Pass1Stop::Done)) => {}
+                Err(photocraft_compose::RenderBandsError::Allocation(e)) => {
+                    return Err(crate::allocation::error("Indexed Color", &e.to_string()));
                 }
+                Err(photocraft_compose::RenderBandsError::Sink(Pass1Stop::Error(e))) => return Err(e),
             }
         }
-        let has_clear = transparency && px.iter().any(|q| q[3] < 0.5);
-        // With no clear pixel there is no transparent entry, and every pixel is on the solid side
-        // of the half-way split: make it solid, as it would be next to a clear one (#29062).
-        // Only measured for 8-bit images; other depths keep their alpha.
-        if transparency && !has_clear && doc.depth == SampleType::U8 {
-            for pixel in &mut px {
-                pixel[3] = 1.0;
-            }
-        }
-        let mut pal = quantize::build_palette(&px, kind, if has_clear { colors.saturating_sub(1).max(2) } else { colors }, forced).map_err(|e| bad(CMD, e))?;
+        job.check()?;
+        let has_clear = transparency && builder.has_clear();
+        let pal_match = builder.finish(if has_clear { colors.saturating_sub(1).max(2) } else { colors }).map_err(|e| bad(CMD, e))?;
         // Exact must reserve one palette slot for clear pixels.
-        if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
+        if kind == PaletteKind::Exact && has_clear && pal_match.len() >= 256 {
             return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
         }
-        let transparent = (has_clear && pal.len() < 256).then_some(pal.len());
-        let w = doc.size.width as usize;
-        // The transparent entry joins the table after mapping, so no opaque pixel can take it.
-        let mut indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
-        quantize::order_forced(&mut pal, &mut indices, kind, forced);
+        let transparent = (has_clear && pal_match.len() < 256).then_some(pal_match.len());
+        // Reorder the final colour table after computing the index remap; quantization matches
+        // against `pal_match` so tie-breaking on halfway pixels stays identical (#27172).
+        let mut final_pal = pal_match.clone();
+        let mut index_remap: [u8; 256] = std::array::from_fn(|i| i as u8);
+        quantize::order_forced(&mut final_pal, &mut index_remap, kind, forced);
         // Uniform keeps its order where it was not measured: with clear pixels, and with too few colours for a cube.
         if kind == PaletteKind::Web || (kind == PaletteKind::Uniform && colors >= 8 && !has_clear) {
-            // Only now: a pixel halfway between two entries takes the one listed first, so sorting the palette
-            // before the match would change pixels (#27172).
-            white_first(&mut pal, &mut indices);
+            white_first(&mut final_pal, &mut index_remap);
         }
         if transparent.is_some() {
-            // A clear pixel is stored as [0, 0, 0, 0], which can equal a black matte entry's colour.
-            // Record index 0 for it, never the transparent entry, so Color Table can tell it from a
-            // pixel it cleared itself (those are recorded on the transparent entry). The appended
-            // entry is never index 0: the opaque palette is not empty.
-            for (index, q) in indices.iter_mut().zip(&px) {
-                if q[3] <= 0.0 {
-                    *index = 0;
+            // It holds the matte colour, which shows wherever transparency is ignored.
+            final_pal.push(matte.map_or([255; 3], |m| m.map(|v| (v * 255.0).round() as u8)));
+        }
+
+        // Pass 2: quantize and dither band by band into the tiled output and index surfaces.
+        let w = doc.size.width as usize;
+        let mut quantizer = quantize::QuantizeStrips::try_new(w, &pal_match, dither, amount, transparent)
+            .map_err(|e| crate::allocation::error("Indexed Color", &e.to_string()))?;
+        let fmt = storage_format(ColorMode::Indexed);
+        let n = fmt.channels();
+        let mut out_surf = Surface::new(fmt);
+        let mut indices_surf = Surface::new(PixelFormat::GRAY8);
+        let mut band_indices: Vec<u8> = Vec::new();
+        let mut data: Vec<f32> = Vec::new();
+        let mut pixel = vec![0.0f32; n];
+        let flatten_soft_alpha = transparency && !has_clear && doc.depth == SampleType::U8;
+        photocraft_compose::try_render_bands(doc, bounds, band_rows, |mut band| -> Result<()> {
+            job.check()?;
+            prepare_indexed_band(&mut band.px, opaque, gray_transform.as_deref(), matte, transparency, CMD)?;
+            // With no clear pixel there is no transparent entry, and every pixel is on the solid side
+            // of the half-way split: make it solid, as it would be next to a clear one (#29062).
+            // Only measured for 8-bit images; other depths keep their alpha.
+            if flatten_soft_alpha {
+                for p in &mut band.px {
+                    p[3] = 1.0;
                 }
             }
-            // It holds the matte colour, which shows wherever transparency is ignored.
-            pal.push(matte.map_or([255; 3], |m| m.map(|v| (v * 255.0).round() as u8)));
+            let px_len = band.px.len();
+            if band_indices.len() < px_len {
+                band_indices
+                    .try_reserve_exact(px_len - band_indices.len())
+                    .map_err(|_| crate::allocation::error("Indexed Color", "not enough memory for index band"))?;
+            }
+            band_indices.resize(px_len, 0);
+            quantizer.quantize_strip_into(&mut band.px, &mut band_indices);
+            for (index, q) in band_indices.iter_mut().zip(&band.px) {
+                if transparent.is_some() && q[3] <= 0.0 {
+                    // A clear pixel is stored as [0, 0, 0, 0], which can equal a black matte entry's colour.
+                    // Record index 0 for it, never the transparent entry, so Color Table can tell it from a
+                    // pixel it cleared itself (those are recorded on the transparent entry). The appended
+                    // entry is never index 0: the opaque palette is not empty.
+                    *index = 0;
+                } else {
+                    *index = index_remap[usize::from(*index)];
+                }
+            }
+            let data_len = px_len.checked_mul(n).ok_or_else(|| crate::allocation::error("Indexed Color", "band size overflowed"))?;
+            if data.capacity() < data_len {
+                data.clear();
+                data.try_reserve_exact(data_len).map_err(|_| crate::allocation::error("Indexed Color", "not enough memory for output band"))?;
+            }
+            data.clear();
+            for q in &band.px {
+                photocraft_raster::from_rgba_into(&fmt, *q, &mut pixel);
+                data.extend_from_slice(&pixel);
+            }
+            out_surf.try_write_region(band.rect, &data).map_err(|e| crate::allocation::error("Indexed Color", &e.to_string()))?;
+            out_surf.prune_in(band.rect);
+            indices_surf.try_write_interleaved(band.rect, &band_indices).map_err(|e| crate::allocation::error("Indexed Color", &e.to_string()))?;
+            indices_surf.prune_in(band.rect);
+            Ok(())
+        })
+        .map_err(|err| match err {
+            photocraft_compose::RenderBandsError::Allocation(e) => crate::allocation::error("Indexed Color", &e.to_string()),
+            photocraft_compose::RenderBandsError::Sink(e) => e,
+        })?;
+
+        if let Some(icc) = new_icc_profile {
+            doc.icc_profile = Some(icc);
         }
         // With or without a transparent entry, the one layer has the Background traits.
-        single_layer(doc, active, ColorMode::Indexed, &px, if transparent.is_some() { "Index" } else { "Background" }, true);
+        single_layer_surface(doc, active, ColorMode::Indexed, out_surf, if transparent.is_some() { "Index" } else { "Background" }, true);
         if transparent.is_some()
             && let Some(layer) = doc.layers.first_mut()
         {
             layer.locks.artboard = true;
         }
-        doc.color_table = Some(ColorTable { colors: pal.clone(), transparent: transparent.map(|t| t as u8) });
+        doc.color_table = Some(ColorTable { colors: final_pal.clone(), transparent: transparent.map(|t| t as u8) });
         // Each pixel's index is known here: keep it for Color Table (#14342).
-        let bounds = doc.bounds();
-        doc.color_indices = doc.layers.first().and_then(|l| ColorIndices::new(l.id, l.surface()?, bounds, &indices));
-        Ok(json!({"colors": pal.len(), "transparentIndex": transparent}))
+        doc.color_indices = doc.layers.first().and_then(|l| Some(ColorIndices { layer: l.id, pixels: l.surface()?.clone(), indices: indices_surf }));
+        Ok(json!({"colors": final_pal.len(), "transparentIndex": transparent}))
     };
     crate::jobs::edit_job_then(s, "Indexed Color", edit, move |s, reply| {
         crate::channel_cmds::keep_inactive_row_for_undo(s, view_before);
@@ -1359,3 +1468,7 @@ mod gray_to_indexed_brightness_tests;
 #[cfg(test)]
 #[path = "mode_indexed_index_layer_palettes_tests.rs"]
 mod mode_indexed_index_layer_palettes_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_banded_tests.rs"]
+mod mode_indexed_banded_tests;

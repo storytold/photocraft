@@ -190,8 +190,17 @@ pub fn order_forced(pal: &mut [Rgb8], indices: &mut [u8], kind: PaletteKind, for
     }
 }
 
+/// Error returned while building an Indexed Color palette incrementally across bands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaletteError {
+    /// The image violates the palette's colour limit (for example Exact with > 256 colours).
+    TooManyColors(String),
+    /// Working memory could not be reserved for the histogram.
+    Allocation(photocraft_raster::AllocationError),
+}
+
 /// Unique 8-bit colours with counts (opaque pixels only), sorted by colour.
-fn histogram(px: &[[f32; 4]]) -> Vec<(Rgb8, u32)> {
+fn try_histogram(px: &[[f32; 4]]) -> Result<Vec<(Rgb8, u32)>, photocraft_raster::AllocationError> {
     // Pack each opaque pixel into one u32 (r, g, b from the top, so the numeric order is the
     // `[u8; 3]` order), sort the plain integers and count the runs. This replaces a SipHash
     // `HashMap` insert per pixel: counts are integers, so any order of work gives the same
@@ -201,28 +210,86 @@ fn histogram(px: &[[f32; 4]]) -> Vec<(Rgb8, u32)> {
         let [r, g, b] = rgb8(p);
         u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
     };
+    let opaque_count = px.iter().filter(|p| p[3] >= 0.5).count();
+    let bytes = opaque_count.checked_mul(std::mem::size_of::<u32>()).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+    let mut keys = Vec::new();
+    keys.try_reserve_exact(opaque_count).map_err(|_| photocraft_raster::AllocationError::NotEnoughMemory { bytes })?;
+    keys.extend(px.iter().filter(|p| p[3] >= 0.5).map(pack));
     #[cfg(not(target_arch = "wasm32"))]
-    let keys = {
+    {
         use rayon::prelude::*;
-        let mut keys: Vec<u32> = px.par_iter().filter(|p| p[3] >= 0.5).map(pack).collect();
         keys.par_sort_unstable();
-        keys
-    };
+    }
     #[cfg(target_arch = "wasm32")]
-    let keys = {
-        let mut keys: Vec<u32> = px.iter().filter(|p| p[3] >= 0.5).map(pack).collect();
-        keys.sort_unstable();
-        keys
-    };
+    keys.sort_unstable();
     let mut out: Vec<(Rgb8, u32)> = Vec::new();
     for k in keys {
         let c = [(k >> 16) as u8, (k >> 8) as u8, k as u8];
         match out.last_mut() {
             Some((last, n)) if *last == c => *n = n.saturating_add(1),
-            _ => out.push((c, 1)),
+            _ => {
+                out.try_reserve(1).map_err(|_| photocraft_raster::AllocationError::NotEnoughMemory {
+                    bytes: out.len().saturating_add(1).saturating_mul(std::mem::size_of::<(Rgb8, u32)>()),
+                })?;
+                out.push((c, 1));
+            }
         }
     }
-    out
+    Ok(out)
+}
+
+#[cfg(test)]
+fn histogram(px: &[[f32; 4]]) -> Vec<(Rgb8, u32)> {
+    try_histogram(px).unwrap_or_default()
+}
+
+/// Merges two colour histograms sorted by `Rgb8`, summing counts with saturation.
+fn merge_histograms(acc: &mut Vec<(Rgb8, u32)>, band: Vec<(Rgb8, u32)>) -> Result<(), photocraft_raster::AllocationError> {
+    if band.is_empty() {
+        return Ok(());
+    }
+    if acc.is_empty() {
+        *acc = band;
+        return Ok(());
+    }
+    let (mut i, mut j, mut merged_len) = (0usize, 0usize, 0usize);
+    while i < acc.len() && j < band.len() {
+        match acc[i].0.cmp(&band[j].0) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
+        }
+        merged_len += 1;
+    }
+    merged_len += (acc.len() - i) + (band.len() - j);
+    let bytes = merged_len.checked_mul(std::mem::size_of::<(Rgb8, u32)>()).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(merged_len).map_err(|_| photocraft_raster::AllocationError::NotEnoughMemory { bytes })?;
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < acc.len() && j < band.len() {
+        match acc[i].0.cmp(&band[j].0) {
+            std::cmp::Ordering::Less => {
+                out.push(acc[i]);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push(band[j]);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                out.push((acc[i].0, acc[i].1.saturating_add(band[j].1)));
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out.extend_from_slice(&acc[i..]);
+    out.extend_from_slice(&band[j..]);
+    *acc = out;
+    Ok(())
 }
 
 /// Widest axis of `b` and its split score (weighted extent), or `None` for a box that cannot
@@ -403,94 +470,175 @@ fn lab_points(hist: &[(Rgb8, u32)]) -> Vec<([f32; 3], u32)> {
     hist.iter().map(lab).collect()
 }
 
+/// Accumulates pixel bands to build an Indexed Color palette without holding the whole image.
+pub struct PaletteBuilder {
+    kind: PaletteKind,
+    forced: Forced,
+    needs_hist: bool,
+    has_clear: bool,
+    /// Sorted unique colours with saturated counts (for Exact, at most 256 colours with count 1).
+    hist: Vec<(Rgb8, u32)>,
+}
+
+impl PaletteBuilder {
+    /// Creates a builder for `kind` and `forced`. `max_colors` is the maximum colour count that
+    /// may be requested at [`Self::finish`] (used to skip histogram work when forced colours
+    /// already fill the palette).
+    pub fn new(kind: PaletteKind, max_colors: usize, forced: Forced) -> Self {
+        let max_colors = max_colors.clamp(2, 256);
+        let room = max_colors.saturating_sub(forced_colors(forced).len());
+        let needs_hist = kind == PaletteKind::Exact || (room > 0 && matches!(kind, PaletteKind::Adaptive | PaletteKind::Perceptual | PaletteKind::Selective));
+        Self { kind, forced, needs_hist, has_clear: false, hist: Vec::new() }
+    }
+
+    /// Whether any fed pixel had alpha < 0.5.
+    pub fn has_clear(&self) -> bool {
+        self.has_clear
+    }
+
+    /// Whether this palette kind needs pixel colour counts (as opposed to fixed/uniform palettes
+    /// or computed palettes already filled by forced colours).
+    pub fn needs_histogram(&self) -> bool {
+        self.needs_hist
+    }
+
+    /// Whether additional bands can still change the palette or `has_clear`. Fixed palettes
+    /// (and computed palettes already filled by forced colours) can stop once a clear pixel is
+    /// seen.
+    pub fn needs_more_bands(&self) -> bool {
+        self.needs_hist || !self.has_clear
+    }
+
+    /// Feeds one horizontal band of straight RGBA pixels (0..=1).
+    pub fn feed(&mut self, px: &[[f32; 4]]) -> Result<(), PaletteError> {
+        if self.kind == PaletteKind::Exact {
+            let mut last: Option<Rgb8> = None;
+            for p in px {
+                if p[3] < 0.5 {
+                    self.has_clear = true;
+                    continue;
+                }
+                let c = rgb8(p);
+                if last == Some(c) {
+                    continue;
+                }
+                last = Some(c);
+                if let Err(pos) = self.hist.binary_search_by_key(&c, |&(rgb, _)| rgb) {
+                    if self.hist.len() >= 256 {
+                        return Err(PaletteError::TooManyColors("the image has more than 256 colours; Exact needs 256 or fewer".into()));
+                    }
+                    self.hist.insert(pos, (c, 1));
+                }
+            }
+            return Ok(());
+        }
+        if !self.has_clear && px.iter().any(|p| p[3] < 0.5) {
+            self.has_clear = true;
+        }
+        if self.needs_hist {
+            let band_hist = try_histogram(px).map_err(PaletteError::Allocation)?;
+            merge_histograms(&mut self.hist, band_hist).map_err(PaletteError::Allocation)?;
+        }
+        Ok(())
+    }
+
+    /// Finalises the palette for `colors` (2..=256). Forced colours are included first and count
+    /// toward it, matching [`build_palette`].
+    pub fn finish(self, colors: usize) -> Result<Vec<Rgb8>, String> {
+        let colors = colors.clamp(2, 256);
+        let mut pal = forced_colors(self.forced);
+        let room = colors.saturating_sub(pal.len());
+        let computed: Vec<Rgb8> = match self.kind {
+            PaletteKind::Exact => {
+                if self.hist.len() > 256 {
+                    return Err(format!("the image has {} colours; Exact needs 256 or fewer", self.hist.len()));
+                }
+                // Forced entries absent from the image still consume palette slots.
+                let required = self.hist.len() + pal.iter().filter(|color| !self.hist.iter().any(|(existing, _)| existing == *color)).count();
+                if required > 256 {
+                    return Err(format!("the image and forced colours need {required} entries; Exact needs 256 or fewer"));
+                }
+                self.hist.iter().map(|h| h.0).collect()
+            }
+            PaletteKind::SystemMac => mac_palette(),
+            PaletteKind::SystemWindows => windows_palette(),
+            PaletteKind::Web => web_palette(),
+            // Too few colours for a cube. An image with clear pixels keeps the start of the cube of eight.
+            PaletteKind::Uniform if colors < 8 && !self.has_clear => uniform_palette(colors),
+            // The cube holds its own black and white: a forced colour adds nothing (#27172). Those the cube has only come
+            // first, so a pixel halfway between two entries takes the same one as before.
+            PaletteKind::Uniform if colors >= 8 && !self.has_clear => {
+                let cube = uniform_palette(colors);
+                pal.retain(|c| cube.contains(c));
+                cube
+            }
+            // Not measured, so the forced colours stay first and count: clear pixels.
+            PaletteKind::Uniform => uniform_palette(room.max(8)),
+            PaletteKind::Adaptive => {
+                if room == 0 {
+                    Vec::new()
+                } else if self.hist.len() <= room {
+                    self.hist.iter().map(|h| h.0).collect()
+                } else {
+                    let pts: Vec<([f32; 3], u32)> = self.hist.iter().map(|(c, n)| (c.map(f32::from), *n)).collect();
+                    let mut centers = median_cut(&pts, room);
+                    kmeans(&pts, &mut centers, 2);
+                    centers.iter().map(|c| c.map(|v| v.round().clamp(0.0, 255.0) as u8)).collect()
+                }
+            }
+            PaletteKind::Perceptual | PaletteKind::Selective => {
+                if room == 0 {
+                    Vec::new()
+                } else if self.hist.len() <= room {
+                    self.hist.iter().map(|h| h.0).collect()
+                } else {
+                    let pts = lab_points(&self.hist);
+                    let mut centers = median_cut(&pts, room);
+                    kmeans(&pts, &mut centers, 4);
+                    let mut v: Vec<Rgb8> = centers.iter().map(|c| lab_to_rgb8(*c)).collect();
+                    if self.kind == PaletteKind::Selective {
+                        // Favour web-safe colours: snap entries within ~10 levels of one.
+                        for c in &mut v {
+                            let snap = c.map(|x| ((f32::from(x) / 51.0).round() * 51.0) as u8);
+                            if c.iter().zip(snap).all(|(a, b)| a.abs_diff(b) <= 10) {
+                                *c = snap;
+                            }
+                        }
+                    }
+                    v
+                }
+            }
+        };
+        // System (Windows) holds mid grey twice; no other palette repeats a colour.
+        let repeats = |c: Rgb8| self.kind == PaletteKind::SystemWindows && c == [128; 3];
+        for c in computed {
+            if pal.len() >= 256 {
+                break;
+            }
+            if repeats(c) || !pal.contains(&c) {
+                pal.push(c);
+            }
+        }
+        if matches!(self.kind, PaletteKind::Adaptive | PaletteKind::Perceptual | PaletteKind::Selective | PaletteKind::Uniform) {
+            pal.truncate(colors.max(forced_colors(self.forced).len()));
+        }
+        if pal.is_empty() {
+            pal.push([0, 0, 0]);
+        }
+        Ok(pal)
+    }
+}
+
 /// Builds the palette for `px`. `colors` is the requested count (2..=256) for the computed
 /// kinds; forced colours are included first and count toward it. A Uniform cube takes none that it lacks, unless `colors`
 /// is below 8, too few for a cube, or `px` has clear pixels.
 pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: Forced) -> Result<Vec<Rgb8>, String> {
-    let colors = colors.clamp(2, 256);
-    let mut pal = forced_colors(forced);
-    let room = colors.saturating_sub(pal.len());
-    // Fixed palettes, or computed palettes already filled by forced colours, need no scan.
-    // Exact still counts every colour to enforce its 256-colour limit.
-    let hist = if kind == PaletteKind::Exact || (room > 0 && matches!(kind, PaletteKind::Adaptive | PaletteKind::Perceptual | PaletteKind::Selective)) {
-        histogram(px)
-    } else {
-        Vec::new()
-    };
-    let computed: Vec<Rgb8> = match kind {
-        PaletteKind::Exact => {
-            if hist.len() > 256 {
-                return Err(format!("the image has {} colours; Exact needs 256 or fewer", hist.len()));
-            }
-            // Forced entries absent from the image still consume palette slots.
-            let required = hist.len() + pal.iter().filter(|color| !hist.iter().any(|(existing, _)| existing == *color)).count();
-            if required > 256 {
-                return Err(format!("the image and forced colours need {required} entries; Exact needs 256 or fewer"));
-            }
-            hist.iter().map(|h| h.0).collect()
-        }
-        PaletteKind::SystemMac => mac_palette(),
-        PaletteKind::SystemWindows => windows_palette(),
-        PaletteKind::Web => web_palette(),
-        // Too few colours for a cube. An image with clear pixels keeps the start of the cube of eight.
-        PaletteKind::Uniform if colors < 8 && px.iter().all(|p| p[3] >= 0.5) => uniform_palette(colors),
-        // The cube holds its own black and white: a forced colour adds nothing (#27172). Those the cube has only come
-        // first, so a pixel halfway between two entries takes the same one as before.
-        PaletteKind::Uniform if colors >= 8 && !px.iter().any(|p| p[3] < 0.5) => {
-            let cube = uniform_palette(colors);
-            pal.retain(|c| cube.contains(c));
-            cube
-        }
-        // Not measured, so the forced colours stay first and count: clear pixels.
-        PaletteKind::Uniform => uniform_palette(room.max(8)),
-        PaletteKind::Adaptive => {
-            if hist.len() <= room {
-                hist.iter().map(|h| h.0).collect()
-            } else {
-                let pts: Vec<([f32; 3], u32)> = hist.iter().map(|(c, n)| (c.map(f32::from), *n)).collect();
-                let mut centers = median_cut(&pts, room);
-                kmeans(&pts, &mut centers, 2);
-                centers.iter().map(|c| c.map(|v| v.round().clamp(0.0, 255.0) as u8)).collect()
-            }
-        }
-        PaletteKind::Perceptual | PaletteKind::Selective => {
-            if hist.len() <= room {
-                hist.iter().map(|h| h.0).collect()
-            } else {
-                let pts = lab_points(&hist);
-                let mut centers = median_cut(&pts, room);
-                kmeans(&pts, &mut centers, 4);
-                let mut v: Vec<Rgb8> = centers.iter().map(|c| lab_to_rgb8(*c)).collect();
-                if kind == PaletteKind::Selective {
-                    // Favour web-safe colours: snap entries within ~10 levels of one.
-                    for c in &mut v {
-                        let snap = c.map(|x| ((f32::from(x) / 51.0).round() * 51.0) as u8);
-                        if c.iter().zip(snap).all(|(a, b)| a.abs_diff(b) <= 10) {
-                            *c = snap;
-                        }
-                    }
-                }
-                v
-            }
-        }
-    };
-    // System (Windows) holds mid grey twice; no other palette repeats a colour.
-    let repeats = |c: Rgb8| kind == PaletteKind::SystemWindows && c == [128; 3];
-    for c in computed {
-        if pal.len() >= 256 {
-            break;
-        }
-        if repeats(c) || !pal.contains(&c) {
-            pal.push(c);
-        }
-    }
-    if matches!(kind, PaletteKind::Adaptive | PaletteKind::Perceptual | PaletteKind::Selective | PaletteKind::Uniform) {
-        pal.truncate(colors.max(forced_colors(forced).len()));
-    }
-    if pal.is_empty() {
-        pal.push([0, 0, 0]);
-    }
-    Ok(pal)
+    let mut builder = PaletteBuilder::new(kind, colors, forced);
+    builder.feed(px).map_err(|err| match err {
+        PaletteError::TooManyColors(msg) => msg,
+        PaletteError::Allocation(err) => err.to_string(),
+    })?;
+    builder.finish(colors)
 }
 
 /// 8×8 Bayer threshold in -0.5..0.5.
@@ -510,6 +658,69 @@ fn hash01(x: usize, y: usize, seed: u32) -> f32 {
     (h & 0xffff) as f32 / 65535.0
 }
 
+/// Maps an image to `pal` in horizontal strips (whole rows, top to bottom), carrying global row
+/// coordinates for Pattern/Noise dithers and Floyd–Steinberg error rows for Diffusion so the
+/// result is bit-for-bit identical to [`quantize`] on the whole image.
+pub struct QuantizeStrips<'a> {
+    w: usize,
+    pal: &'a [Rgb8],
+    lookup: Nearest,
+    dither: Dither,
+    amount: f32,
+    spread: f32,
+    transparent: Option<usize>,
+    /// Global row index of the next strip's first row.
+    y: usize,
+    /// Floyd–Steinberg ping-pong error rows (`cur` and `next`, each `w + 2` wide).
+    err: Vec<[f32; 3]>,
+}
+
+impl<'a> QuantizeStrips<'a> {
+    /// Creates a strip quantizer for width `w`, allocating diffusion error rows fallibly.
+    pub fn try_new(w: usize, pal: &'a [Rgb8], dither: Dither, amount: f32, transparent: Option<usize>) -> Result<Self, photocraft_raster::AllocationError> {
+        let lookup = Nearest::new(pal.iter().map(|c| c.map(f32::from)));
+        let amount = amount.clamp(0.0, 1.0);
+        // Typical palette spacing sets the ordered/noise dither amplitude.
+        let spread = (1.0 / (pal.len() as f32).cbrt().max(1.0)).min(0.5) * amount;
+        let mut err = Vec::new();
+        if dither == Dither::Diffusion && w > 0 {
+            let len = w.checked_add(2).and_then(|n| n.checked_mul(2)).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+            let bytes = len.checked_mul(std::mem::size_of::<[f32; 3]>()).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+            err.try_reserve_exact(len).map_err(|_| photocraft_raster::AllocationError::NotEnoughMemory { bytes })?;
+            err.resize(len, [0.0; 3]);
+        }
+        Ok(Self { w, pal, lookup, dither, amount, spread, transparent, y: 0, err })
+    }
+
+    /// Quantizes the next horizontal strip in place and writes its palette indices into `idx`.
+    /// `px` and `idx` must cover whole rows of width `w`.
+    pub fn quantize_strip_into(&mut self, px: &mut [[f32; 4]], idx: &mut [u8]) {
+        let lookup = &self.lookup;
+        let params = StripQuantizeParams {
+            w: self.w,
+            y0: self.y,
+            pal: self.pal,
+            dither: self.dither,
+            amount: self.amount,
+            spread: self.spread,
+            transparent: self.transparent,
+        };
+        quantize_strip_with(px, idx, &params, &mut self.err, |c| lookup.find(c.map(|v| v * 255.0)));
+        let h = px.len().min(idx.len()).checked_div(self.w).unwrap_or(0);
+        self.y = self.y.saturating_add(h);
+    }
+}
+
+struct StripQuantizeParams<'a> {
+    w: usize,
+    y0: usize,
+    pal: &'a [Rgb8],
+    dither: Dither,
+    amount: f32,
+    spread: f32,
+    transparent: Option<usize>,
+}
+
 /// Maps every opaque pixel to its palette entry (in place) with the chosen dither; returns the
 /// index per pixel. Pixels with alpha < ½ become index `transparent` (and alpha 0) when given;
 /// otherwise alpha is kept. `amount` (0..=1) scales diffusion / pattern / noise strength.
@@ -527,14 +738,35 @@ fn quantize_with(
     transparent: Option<usize>,
     nearest: impl Fn([f32; 3]) -> usize + Sync,
 ) -> Vec<u8> {
-    let h = px.len().checked_div(w).unwrap_or(0);
     let mut idx = vec![0u8; px.len()];
-    // Typical palette spacing sets the ordered/noise dither amplitude.
-    let spread = (1.0 / (pal.len() as f32).cbrt().max(1.0)).min(0.5) * amount.clamp(0.0, 1.0);
+    let amount = amount.clamp(0.0, 1.0);
+    let spread = (1.0 / (pal.len() as f32).cbrt().max(1.0)).min(0.5) * amount;
+    let mut err = if dither == Dither::Diffusion && w > 0 { vec![[0.0f32; 3]; 2 * (w + 2)] } else { Vec::new() };
+    let params = StripQuantizeParams { w, y0: 0, pal, dither, amount, spread, transparent };
+    quantize_strip_with(px, &mut idx, &params, &mut err, nearest);
+    idx
+}
+
+fn quantize_strip_with(
+    px: &mut [[f32; 4]],
+    idx: &mut [u8],
+    params: &StripQuantizeParams<'_>,
+    err: &mut [[f32; 3]],
+    nearest: impl Fn([f32; 3]) -> usize + Sync,
+) {
+    let StripQuantizeParams { w, y0, pal, dither, amount, spread, transparent } = *params;
+    let len = px.len().min(idx.len());
+    let px = &mut px[..len];
+    let idx = &mut idx[..len];
+    let h = len.checked_div(w).unwrap_or(0);
+    if w == 0 || h == 0 {
+        return;
+    }
     // None / Pattern / Noise dither have no cross-pixel dependency: map every pixel in parallel.
     // (Diffusion propagates error between pixels, so it stays serial below.)
     if dither != Dither::Diffusion {
-        crate::photo_util::par_rows2(&mut idx, px, w, |y, idxrow, pxrow| {
+        crate::photo_util::par_rows2(idx, px, w, |local_y, idxrow, pxrow| {
+            let y = y0 + local_y;
             for (x, (ip, p)) in idxrow.iter_mut().zip(pxrow.iter_mut()).enumerate() {
                 let pv = *p;
                 if pv[3] < 0.5 {
@@ -544,6 +776,7 @@ fn quantize_with(
                         continue;
                     }
                     if pv[3] <= 0.0 {
+                        *ip = 0;
                         continue;
                     }
                 }
@@ -556,22 +789,22 @@ fn quantize_with(
                 let c = c.map(|v| v.clamp(0.0, 1.0));
                 let k = nearest(c);
                 *ip = k as u8;
-                let e = pal[k].map(|v| f32::from(v) / 255.0);
+                let e = pal.get(k).copied().unwrap_or([0; 3]).map(|v| f32::from(v) / 255.0);
                 *p = [e[0], e[1], e[2], if transparent.is_some() { 1.0 } else { pv[3] }];
             }
         });
-        return idx;
+        return;
     }
-    let mut err = vec![[0.0f32; 3]; 2 * (w + 2)];
-    for y in 0..h {
-        if dither == Dither::Diffusion {
-            // Rows ping-pong: `cur` is row y, `next` row y + 1 (offset by one for x = -1).
-            let (cur, next) = err.split_at_mut(w + 2);
-            cur.copy_from_slice(next);
-            next.iter_mut().for_each(|e| *e = [0.0; 3]);
-        }
+    if err.len() < 2 * (w + 2) {
+        return;
+    }
+    for local_y in 0..h {
+        // Rows ping-pong: `cur` is row y, `next` row y + 1 (offset by one for x = -1).
+        let (cur, next) = err.split_at_mut(w + 2);
+        cur.copy_from_slice(&next[..w + 2]);
+        next[..w + 2].iter_mut().for_each(|e| *e = [0.0; 3]);
         for x in 0..w {
-            let i = y * w + x;
+            let i = local_y * w + x;
             let p = px[i];
             if p[3] < 0.5 {
                 if let Some(t) = transparent {
@@ -580,45 +813,29 @@ fn quantize_with(
                     continue;
                 }
                 if p[3] <= 0.0 {
+                    idx[i] = 0;
                     continue;
                 }
             }
             let mut c = [p[0], p[1], p[2]];
-            match dither {
-                Dither::None => {}
-                Dither::Diffusion => {
-                    for k in 0..3 {
-                        c[k] += err[x + 1][k];
-                    }
-                }
-                Dither::Pattern => {
-                    let t = bayer8(x, y) * spread;
-                    c = c.map(|v| v + t);
-                }
-                Dither::Noise => {
-                    let t = (hash01(x, y, 7) - 0.5) * spread;
-                    c = c.map(|v| v + t);
-                }
+            for k in 0..3 {
+                c[k] += err[x + 1][k];
             }
             let c = c.map(|v| v.clamp(0.0, 1.0));
             let k = nearest(c);
             idx[i] = k as u8;
-            let e = pal[k].map(|v| f32::from(v) / 255.0);
-            if dither == Dither::Diffusion {
-                let a = amount.clamp(0.0, 1.0);
-                let d: [f32; 3] = std::array::from_fn(|q| (c[q] - e[q]) * a);
-                let (cur, next) = err.split_at_mut(w + 2);
-                for q in 0..3 {
-                    cur[x + 2][q] += d[q] * 7.0 / 16.0;
-                    next[x][q] += d[q] * 3.0 / 16.0;
-                    next[x + 1][q] += d[q] * 5.0 / 16.0;
-                    next[x + 2][q] += d[q] / 16.0;
-                }
+            let e = pal.get(k).copied().unwrap_or([0; 3]).map(|v| f32::from(v) / 255.0);
+            let d: [f32; 3] = std::array::from_fn(|q| (c[q] - e[q]) * amount);
+            let (cur, next) = err.split_at_mut(w + 2);
+            for q in 0..3 {
+                cur[x + 2][q] += d[q] * 7.0 / 16.0;
+                next[x][q] += d[q] * 3.0 / 16.0;
+                next[x + 1][q] += d[q] * 5.0 / 16.0;
+                next[x + 2][q] += d[q] / 16.0;
             }
             px[i] = [e[0], e[1], e[2], if transparent.is_some() { 1.0 } else { p[3] }];
         }
     }
-    idx
 }
 
 /// Image › Mode › Bitmap methods.
@@ -922,6 +1139,9 @@ mod quantize_windows_table_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+#[path = "quantize_banded_tests.rs"]
+mod banded_tests;
 #[cfg(test)]
 #[path = "quantize_uniform_levels_tests.rs"]
 mod uniform_levels_tests;
