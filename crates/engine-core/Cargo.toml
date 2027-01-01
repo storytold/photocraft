@@ -63,6 +63,9 @@ semver = "1"
 # Find and Replace Text's Ignore Accents: canonical decomposition and the combining-mark table
 # (MIT OR Apache-2.0; the 0.1.26 already in the tree).
 unicode-normalization = "0.1"
+# Percent-encoding for canonical custom RGB working-space spec names
+# (MIT OR Apache-2.0; the 2.3 already in the tree).
+percent-encoding = "2"
 
 # Chrono reads the browser clock and time-zone offset through its existing JS bindings.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

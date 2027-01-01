@@ -291,3 +291,103 @@ fn generated_profile_uses_our_own_copyright_text() {
     assert!(!parsed.copyright.is_empty());
     assert!(parsed.copyright.contains("CC0-1.0"));
 }
+
+#[test]
+fn custom_rgb_spec_string_is_stored_in_canonical_form() {
+    let mut s = crate::session();
+    let obj_reply = s
+        .execute(
+            CMD,
+            json!({
+                "workingRgb": {
+                    "name": "A/B:C",
+                    "gamma": 1.80,
+                    "white": [0.3127, 0.3290],
+                    "red": [0.6400, 0.3300],
+                    "green": [0.2100, 0.7100],
+                    "blue": [0.1500, 0.0600],
+                }
+            }),
+        )
+        .unwrap();
+    let canonical = obj_reply["settings"]["workingRgb"].as_str().unwrap().to_string();
+    assert!(!canonical.contains('/'));
+    assert!(!canonical.contains(':'));
+
+    // Reset, then pass a non-canonical spec string (reordered fields, raw `/` and `:`, extra decimals).
+    let mut s2 = crate::session();
+    let raw_spec = "custom-rgb;gamma=1.804;blue=0.15004,0.06004;name=A%2fB:C;white=0.31274,0.32904;red=0.64004,0.33004;green=0.21004,0.71004";
+    let str_reply = s2.execute(CMD, json!({"workingRgb": raw_spec})).unwrap();
+    assert_eq!(str_reply["settings"]["workingRgb"].as_str(), Some(canonical.as_str()));
+    assert_eq!(str_reply["working"]["rgb"], "A/B:C");
+    assert_eq!(str_reply["customRgb"]["gamma"], 1.8);
+
+    // Invalid percent escape is rejected.
+    let bad_escape = "custom-rgb;name=Bad%2G;gamma=1.80;white=0.3127,0.3290;red=0.6400,0.3300;green=0.2100,0.7100;blue=0.1500,0.0600";
+    assert!(s2.execute(CMD, json!({"workingRgb": bad_escape})).is_err());
+
+    // Passing a non-canonical custom monitorProfile with "Monitor Color" canonicalizes both
+    // monitorProfile and workingRgb so a subsequent query preserves the preset.
+    let mut s3 = crate::session();
+    let mc = s3.execute(CMD, json!({"preset": "Monitor Color", "monitorProfile": raw_spec})).unwrap();
+    assert_eq!(mc["preset"], "Monitor Color");
+    assert_eq!(mc["settings"]["monitorProfile"].as_str(), Some(canonical.as_str()));
+    assert_eq!(mc["settings"]["workingRgb"].as_str(), Some(canonical.as_str()));
+    let query = s3.execute(CMD, json!({})).unwrap();
+    assert_eq!(query["preset"], "Monitor Color");
+}
+
+#[test]
+fn working_rgb_null_is_ignored_while_invalid_types_are_refused() {
+    let mut s = crate::session();
+    s.execute(CMD, json!({"workingRgb": "display-p3"})).unwrap();
+    let before = s.color().settings.clone();
+
+    let reply = s.execute(CMD, json!({"workingRgb": Value::Null})).unwrap();
+    assert_eq!(reply["settings"]["workingRgb"], "display-p3");
+    assert_eq!(s.color().settings, before);
+
+    for bad in [json!(42), json!(true), json!([])] {
+        assert!(s.execute(CMD, json!({"workingRgb": bad})).is_err(), "{bad} must be refused");
+        assert_eq!(s.color().settings, before);
+    }
+}
+
+#[test]
+fn custom_rgb_working_profile_is_cached_and_refreshed_on_change() {
+    let mut s = crate::session();
+    s.execute(CMD, json!({"workingRgb": example_json()})).unwrap();
+    let first = s.color().working(ColorMode::Rgb);
+    let second = s.color().working(ColorMode::Rgb);
+    assert!(Arc::ptr_eq(&first, &second), "repeated working() calls should return the cached Arc<Profile>");
+
+    let mut updated = example_json();
+    updated["gamma"] = json!(2.20);
+    s.execute(CMD, json!({"workingRgb": updated})).unwrap();
+    let third = s.color().working(ColorMode::Rgb);
+    assert!(!Arc::ptr_eq(&first, &third), "changing custom RGB spec must refresh the cached profile");
+    assert_eq!(third.description, "Example Wide 1.8");
+}
+
+#[test]
+fn thin_nearly_collinear_primary_triangle_is_refused() {
+    let mut s = crate::session();
+    // Non-zero area (|area2| = 6e-5 < 1e-4) with white strictly inside the sliver.
+    let err = s
+        .execute(
+            CMD,
+            json!({
+                "workingRgb": {
+                    "name": "Sliver",
+                    "gamma": 1.8,
+                    "white": [0.3500, 0.3501],
+                    "red": [0.2000, 0.2000],
+                    "green": [0.3500, 0.3502],
+                    "blue": [0.5000, 0.5000],
+                }
+            }),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("primaries") && err.contains("red") && err.contains("green") && err.contains("blue"), "unexpected error: {err}");
+}

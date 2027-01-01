@@ -457,6 +457,7 @@ pub struct ColorState {
     pub main_display: Option<u32>,
     display_cache: Mutex<HashMap<DisplayKey, Arc<Transform>>>,
     working_cmyk: Mutex<Option<WorkingCmyk>>,
+    custom_rgb_profile: Mutex<Option<(String, Arc<Profile>)>>,
     /// What keeps a silent file of the RGB, CMYK and Gray working space being asked again while the setting names it.
     /// Each with the path it was taken for.
     held: [Mutex<Option<(String, crate::silent_path::Hold)>>; 3],
@@ -563,11 +564,28 @@ impl ColorState {
         }
     }
 
+    fn cached_custom_rgb_profile(&self, spec: &str) -> Option<Arc<Profile>> {
+        let mut cached = self.custom_rgb_profile.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_spec, profile)) = cached.as_ref()
+            && cached_spec == spec
+        {
+            return Some(Arc::clone(profile));
+        }
+        let custom = CustomRgb::from_spec(spec).ok()?;
+        let profile = Arc::new(custom.build_profile().ok()?);
+        *cached = Some((spec.to_owned(), Arc::clone(&profile)));
+        Some(profile)
+    }
+
     fn configured_working_profile(&self, mode: ColorMode, spec: &str) -> Option<Arc<Profile>> {
         let space = mode_space(mode);
         // A file on a server that is off counts as missing until it answers.
         if !self.working_file_answers(space, spec) {
             return None;
+        }
+        if space == ColorSpace::Rgb && is_custom_rgb_spec(spec) {
+            let profile = self.cached_custom_rgb_profile(spec)?;
+            return (profile.pcs_to_device(self.settings.intent()).is_ok() && profile.device_to_pcs(self.settings.intent()).is_ok()).then_some(profile);
         }
         resolve_profile(spec, None, Some(mode)).ok().filter(|p| {
             p.color_space == space
@@ -1272,9 +1290,17 @@ pub const MAX_CUSTOM_RGB_GAMMA: f64 = 3.00;
 /// Uses `;` rather than `:` or `/` so automation path checks never mistake it for a filesystem path.
 const CUSTOM_RGB_PREFIX: &str = "custom-rgb;";
 
+/// Minimum twice-area (`|det|`) of the CIE xy primary triangle, refusing collinear or
+/// nearly-collinear primaries that yield an ill-conditioned RGB-to-XYZ matrix (sRGB is ~0.224).
+const MIN_CUSTOM_RGB_PRIMARY_AREA2: f64 = 1e-4;
+
+/// Characters percent-encoded in a canonical `custom-rgb;` name (everything except RFC 3986
+/// unreserved ASCII: `A-Z`, `a-z`, `0-9`, `-`, `_`, `.`, `~`).
+const CUSTOM_RGB_NAME_ENCODE_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
+
 /// A custom working RGB space defined by a name, a single gamma for all three channels
 /// (`0.75..=3.00`, two decimals), a white point chromaticity `(x, y)` and red, green, blue
-/// primary chromaticities (`0..=1`, four decimals, `x + y <= 1`) (#28191).
+/// primary chromaticities (`0..=1`, `y > 0`, four decimals, `x + y <= 1`) (#28191).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomRgb {
@@ -1290,53 +1316,24 @@ fn is_custom_rgb_spec(spec: &str) -> bool {
     spec.starts_with(CUSTOM_RGB_PREFIX)
 }
 
-fn percent_encode_name(name: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(name.len());
-    for byte in name.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            out.push('%');
-            out.push(char::from(HEX[usize::from(byte >> 4)]));
-            out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-        }
-    }
-    out
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn percent_decode_name(encoded: &str) -> std::result::Result<String, String> {
+fn decode_custom_rgb_name(encoded: &str) -> std::result::Result<String, String> {
     let bytes = encoded.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
-        match bytes.get(i).copied() {
-            Some(b'%') => {
-                let hi = bytes.get(i + 1).copied().and_then(hex_nibble);
-                let lo = bytes.get(i + 2).copied().and_then(hex_nibble);
-                let (Some(hi), Some(lo)) = (hi, lo) else {
-                    return Err(format!("custom RGB `name` has invalid escape in `{encoded}`"));
-                };
-                out.push((hi << 4) | lo);
-                i += 3;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
+            let valid = bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit) && bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit);
+            if !valid {
+                return Err(format!("custom RGB `name` has invalid escape in `{encoded}`"));
             }
-            Some(b) => {
-                out.push(b);
-                i += 1;
-            }
-            None => break,
+            i += 3;
+        } else {
+            i += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| format!("custom RGB `name` is not valid UTF-8 in `{encoded}`"))
+    percent_encoding::percent_decode_str(encoded)
+        .decode_utf8()
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|_| format!("custom RGB `name` is not valid UTF-8 in `{encoded}`"))
 }
 
 fn validate_custom_rgb_point(label: &str, xy: [f64; 2]) -> std::result::Result<[f64; 2], String> {
@@ -1412,9 +1409,9 @@ impl CustomRgb {
             }
         }
         let area2 = (green[0] - red[0]) * (blue[1] - red[1]) - (green[1] - red[1]) * (blue[0] - red[0]);
-        if !area2.is_finite() || area2.abs() < 1e-9 {
+        if !area2.is_finite() || area2.abs() < MIN_CUSTOM_RGB_PRIMARY_AREA2 {
             return Err(format!(
-                "custom RGB primaries red ({:.4}, {:.4}), green ({:.4}, {:.4}), blue ({:.4}, {:.4}) are collinear",
+                "custom RGB primaries red ({:.4}, {:.4}), green ({:.4}, {:.4}), blue ({:.4}, {:.4}) are collinear or form a degenerate triangle",
                 red[0], red[1], green[0], green[1], blue[0], blue[1]
             ));
         }
@@ -1475,7 +1472,7 @@ impl CustomRgb {
     pub fn to_spec(&self) -> String {
         format!(
             "{CUSTOM_RGB_PREFIX}name={};gamma={:.2};white={:.4},{:.4};red={:.4},{:.4};green={:.4},{:.4};blue={:.4},{:.4}",
-            percent_encode_name(&self.name),
+            percent_encoding::utf8_percent_encode(&self.name, CUSTOM_RGB_NAME_ENCODE_SET),
             self.gamma,
             self.white[0],
             self.white[1],
@@ -1499,7 +1496,7 @@ impl CustomRgb {
                 return Err(format!("malformed custom RGB field `{part}`"));
             };
             match k {
-                "name" if name.is_none() => name = Some(percent_decode_name(v)?),
+                "name" if name.is_none() => name = Some(decode_custom_rgb_name(v)?),
                 "gamma" if gamma.is_none() => gamma = Some(v.parse::<f64>().map_err(|_| format!("custom RGB `gamma` ({v}) is not a number"))?),
                 "white" if white.is_none() => white = Some(parse_point_spec("white", v)?),
                 "red" if red.is_none() => red = Some(parse_point_spec("red", v)?),
@@ -2710,12 +2707,17 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
             });
         }
     };
+    let str_of = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
+    let monitor_profile = match str_of("monitorProfile") {
+        Some(v) if is_custom_rgb_spec(&v) => Some(CustomRgb::from_spec(&v).map_err(|msg| EngineError::BadParams { cmd: cmd.into(), msg })?.to_spec()),
+        other => other,
+    };
     let setup = match preset {
         Some(name) if name != CUSTOM_SETTINGS => {
             // "Monitor Color" follows a Monitor Profile changed in the same call.
             let mut from = next.clone();
-            if let Some(m) = p.get("monitorProfile").and_then(Value::as_str) {
-                from.monitor_profile = m.to_string();
+            if let Some(m) = &monitor_profile {
+                from.monitor_profile = m.clone();
             }
             s.color().preset_settings(&from, name)
         }
@@ -2724,9 +2726,12 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(setup) = &setup {
         next = setup.clone();
     }
-    let str_of = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
     match p.get("workingRgb") {
-        None => {}
+        None | Some(Value::Null) => {}
+        Some(Value::String(v)) if is_custom_rgb_spec(v) => {
+            let custom = CustomRgb::from_spec(v).map_err(|msg| EngineError::BadParams { cmd: cmd.into(), msg })?;
+            next.working_rgb = custom.to_spec();
+        }
         Some(Value::String(v)) => next.working_rgb = v.clone(),
         Some(v @ Value::Object(_)) => {
             let custom = CustomRgb::from_json(v).map_err(|msg| EngineError::BadParams { cmd: cmd.into(), msg })?;
@@ -2746,7 +2751,7 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(v) = str_of("workingGray") {
         next.working_gray = v;
     }
-    if let Some(v) = str_of("monitorProfile") {
+    if let Some(v) = monitor_profile {
         next.monitor_profile = v;
     }
     for (k, slot) in [("policyRgb", &mut next.policy_rgb), ("policyCmyk", &mut next.policy_cmyk), ("policyGray", &mut next.policy_gray)] {
@@ -2961,7 +2966,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "edit.colorSettings",
             "Color Settings…",
             ["Edit"],
-            r##"{"preset":"Custom|Europe General Purpose 3|Europe Prepress 3|Europe Web/Internet 2|Monitor Color|Japan Color for Newspaper|Japan General Purpose 2|Japan Magazine Advertisement Color|Japan Prepress 2|Japan Web/Internet|North America General Purpose 2|North America Newspaper|North America Prepress 2|North America Web/Internet","workingRgb":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020"|{"name":str,"gamma":0.75..3.00,"white":[x,y],"red":[x,y],"green":[x,y],"blue":[x,y]},"workingCmyk":"coated-cmyk|coated-fogra39","workingGray":"dot-gain-20-compat|sgray|gray-gamma-2.2","policyRgb":"preserve|convert|off","policyCmyk":"preserve|convert|off","policyGray":"preserve|convert|off","askOnMismatch":bool=true,"askOnPaste":bool=true,"askOnMissing":bool=false,"intent":"relative|perceptual|saturation|absolute","blendTextGamma":1.0..3.0|bool=1.45,"blendTextGammaOn":bool=true,"spotDotGain":0..49=20,"desaturateMonitorColors":0..100|bool=20,"desaturateMonitorColorsOn":bool=false,"bpc":bool=true,"dither":bool=true,"monitorProfile":"auto|srgb|display-p3|adobe-rgb-compat|prophoto-compat|rec2020","reset":bool=false} (preset = the Settings menu: a named setup sets the working spaces, policies, Ask boxes and intent, Black Point Compensation and Dither on and Blend Text Colors Using Gamma 1.45, then the other params change those values; the reply's `preset` is that name while the values still match it, else Custom, as after any change made without `preset`; workingRgb also accepts a custom RGB object (name, gamma 0.75..3.00 with two decimals, white/red/green/blue chromaticities [x,y] or {"x":x,"y":y} in 0..1 with four decimals and x+y<=1, white inside the primary triangle), which builds an RGB display profile whose description is the name and is read back in `customRgb`; desaturateMonitorColors = Desaturate Monitor Colors By: a whole percent the canvas display is desaturated by while desaturateMonitorColorsOn is set (a number also sets it), document pixels and exports unchanged; spotDotGain = the Spot working space: the dot gain, in % at a 50 % dot, that spot channel previews add, as Photoshop's Spot menu (Dot Gain 10–30 %, or a custom value); working spaces and the monitor profile also accept .icc paths, including profiles copied into the app's Profiles folder by edit.importProfile; monitor `auto` = the main display's profile when the platform provides it, else sRGB; the reply's `monitorStatus` says which profile is in use and why: source auto|manual|fallback, reason)"##,
+            r##"{"preset":"Custom|Europe General Purpose 3|Europe Prepress 3|Europe Web/Internet 2|Monitor Color|Japan Color for Newspaper|Japan General Purpose 2|Japan Magazine Advertisement Color|Japan Prepress 2|Japan Web/Internet|North America General Purpose 2|North America Newspaper|North America Prepress 2|North America Web/Internet","workingRgb":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020"|{"name":str,"gamma":0.75..3.00,"white":[x,y],"red":[x,y],"green":[x,y],"blue":[x,y]},"workingCmyk":"coated-cmyk|coated-fogra39","workingGray":"dot-gain-20-compat|sgray|gray-gamma-2.2","policyRgb":"preserve|convert|off","policyCmyk":"preserve|convert|off","policyGray":"preserve|convert|off","askOnMismatch":bool=true,"askOnPaste":bool=true,"askOnMissing":bool=false,"intent":"relative|perceptual|saturation|absolute","blendTextGamma":1.0..3.0|bool=1.45,"blendTextGammaOn":bool=true,"spotDotGain":0..49=20,"desaturateMonitorColors":0..100|bool=20,"desaturateMonitorColorsOn":bool=false,"bpc":bool=true,"dither":bool=true,"monitorProfile":"auto|srgb|display-p3|adobe-rgb-compat|prophoto-compat|rec2020","reset":bool=false} (preset = the Settings menu: a named setup sets the working spaces, policies, Ask boxes and intent, Black Point Compensation and Dither on and Blend Text Colors Using Gamma 1.45, then the other params change those values; the reply's `preset` is that name while the values still match it, else Custom, as after any change made without `preset`; workingRgb also accepts a custom RGB object (non-blank name, gamma 0.75..3.00 with two decimals, white/red/green/blue chromaticities [x,y] or {"x":x,"y":y} in 0..1 with y>0, four decimals and x+y<=1, non-degenerate primary triangle with white strictly inside) or the canonical `custom-rgb;...` spec string returned in `settings.workingRgb`, which builds an RGB display profile whose description is the name and is read back in `customRgb`; desaturateMonitorColors = Desaturate Monitor Colors By: a whole percent the canvas display is desaturated by while desaturateMonitorColorsOn is set (a number also sets it), document pixels and exports unchanged; spotDotGain = the Spot working space: the dot gain, in % at a 50 % dot, that spot channel previews add, as Photoshop's Spot menu (Dot Gain 10–30 %, or a custom value); working spaces and the monitor profile also accept .icc paths, including profiles copied into the app's Profiles folder by edit.importProfile; monitor `auto` = the main display's profile when the platform provides it, else sRGB; the reply's `monitorStatus` says which profile is in use and why: source auto|manual|fallback, reason)"##,
             always,
             color_settings,
             true,
