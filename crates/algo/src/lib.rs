@@ -1246,14 +1246,14 @@ pub fn output_area(params: &FilterParams, content: Rect, bounds: Rect, selection
 /// selection coverage (channel 0 of `selection`); Dust & Scratches takes any coverage as full.
 /// Returns the new surface.
 pub fn apply(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect, selection: Option<&Surface>) -> Surface {
-    apply_tiled(surface, params, area, bounds, selection, auto_tile(params, bounds), None)
+    apply_tiled(surface, params, area, bounds, selection, surface_auto_tile(surface, params, bounds), None)
 }
 
 /// [`apply`] for a layer in a document: neighbourhood filters repeat the edge pixels of `extent`
 /// (the canvas plus any off-canvas pixels the layer has) instead of reading transparency beyond
 /// it, and the output is clipped to `extent`, as Photoshop does at the canvas edge.
 pub fn apply_in(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect, selection: Option<&Surface>, extent: Rect) -> Surface {
-    apply_tiled(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent))
+    apply_tiled(surface, params, area.intersect(&extent), bounds, selection, surface_auto_tile(surface, params, bounds), Some(extent))
 }
 
 /// [`apply_in`] that can be cancelled (checked before each tile) and reports progress per tile
@@ -1317,7 +1317,7 @@ pub fn try_apply_in_with(
     if let Some(result) = checked_native_filter(surface, params, area, bounds, selection, Some(extent), ctl) {
         return result;
     }
-    apply_tiled_with(surface, params, area, bounds, selection, auto_tile(params, bounds), Some(extent), ctl)
+    apply_tiled_with(surface, params, area, bounds, selection, surface_auto_tile(surface, params, bounds), Some(extent), ctl)
         .ok_or_else(|| if ctl.cancelled() { ApplyError::Cancelled } else { ApplyError::WorkingData })
 }
 
@@ -1356,7 +1356,8 @@ pub fn try_apply_preview_in_with(
     if !params.supports_fast_preview() {
         return try_apply_in_with(surface, params, area, bounds, selection, extent, ctl);
     }
-    apply_tiled_with_impl(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent), ctl, ApplyQuality::FastPreview)
+    let tile = surface_auto_tile(surface, params, bounds);
+    apply_tiled_with_impl(surface, params, area.intersect(&extent), bounds, selection, tile, Some(extent), ctl, ApplyQuality::FastPreview)
         .ok_or_else(|| if ctl.cancelled() { ApplyError::Cancelled } else { ApplyError::WorkingData })
 }
 
@@ -1404,12 +1405,18 @@ fn auto_tile(params: &FilterParams, bounds: Rect) -> i32 {
 /// Samples one tile's source window may hold (see the check in [`apply_tiled_with_impl`]).
 const WINDOW_SAMPLE_LIMIT: usize = 512 * 1024 * 1024;
 
+/// The automatic tile of a run on `surface`: [`auto_tile`], narrowed for a Filter Gallery stack by [`fit_gallery_tile`]. Only
+/// the entry points that choose the tile themselves use it; a tile a caller passes to [`apply_tiled`] is never changed.
+fn surface_auto_tile(surface: &Surface, params: &FilterParams, bounds: Rect) -> i32 {
+    fit_gallery_tile(params, bounds, surface.format().channels(), auto_tile(params, bounds))
+}
+
 /// The automatic `tile` of a Filter Gallery stack, narrowed so that its source window (the tile grown by the stack's reach on
 /// every side, at `channels` plus the working samples per pixel) stays inside [`WINDOW_SAMPLE_LIMIT`]. A stack of wide Neon
-/// Glows reaches further than a full 2048 px tile can carry. Any other tile, and a stack whose reach leaves no room, is returned
-/// as it is.
+/// Glows reaches further than a full 2048 px tile can carry. Any other filter, and a stack whose reach leaves no room, keeps
+/// `tile`.
 fn fit_gallery_tile(params: &FilterParams, bounds: Rect, channels: usize, tile: i32) -> i32 {
-    if !matches!(params, FilterParams::FilterGallery { .. }) || tile != auto_tile(params, bounds) {
+    if !matches!(params, FilterParams::FilterGallery { .. }) {
         return tile;
     }
     let Halo::Radius(reach) = params.halo_for(bounds) else { return tile };
@@ -1720,7 +1727,6 @@ fn apply_tiled_with_impl(
     let tile =
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
-    let tile = fit_gallery_tile(params, bounds, fmt.channels(), tile);
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.

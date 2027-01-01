@@ -242,5 +242,10 @@ fn a_full_stack_of_wide_neon_glows_fits_the_window_limit() {
     assert!(tile > 0 && tile < auto, "the tile must narrow for a reach of {reach}, got {tile} of {auto}");
     let samples = (tile as usize + 2 * reach).pow(2) * (4 + 12);
     assert!(samples <= crate::WINDOW_SAMPLE_LIMIT, "a tile's window must fit the limit, holds {samples}");
-    assert_eq!(crate::fit_gallery_tile(&params, BOUNDS, 4, 16), 16, "a tile chosen by the caller stays");
+    let row = Rect::new(0, 0, auto, 1);
+    let source = rgb_surface(auto, 1, |_, _| [1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(crate::surface_auto_tile(&source, &params, BOUNDS), tile, "the automatic entry points run the narrowed tile");
+    // A tile the caller passes stays as it is, even when its number equals the automatic one: its window is refused, not narrowed.
+    let explicit = crate::apply_tiled_with(&source, &params, row, row, None, auto, Some(row), &photocraft_raster::Interrupt::NONE);
+    assert!(explicit.is_none(), "an explicit tile of {auto} px must not be narrowed");
 }
