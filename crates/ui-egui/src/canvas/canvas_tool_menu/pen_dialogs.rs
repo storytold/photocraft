@@ -189,8 +189,19 @@ fn stroke_params(_: &PhotocraftApp) -> Vec<Param> {
     vec![tool, Param::new("simulatePressure", tl!("Simulate Pressure").to_string(), ParamKind::bool(false))]
 }
 
-/// Opens at the document's stored flatness (#29185), rounded to one decimal. A stored value further than one PSD
+/// The id of the Clipping Path dialog's None entry. No saved path has an empty name, so a path called "None", "work"
+/// or "layer" is never mistaken for it.
+const NO_CLIPPING_PATH: &str = "";
+
+/// The field of the blank Flatness row shown with None; no command reads it.
+const BLANK_FLATNESS: &str = "flatnessOfNone";
+
+/// Path lists None and every saved path in panel order, never the Work Path (#29184). Flatness opens at the document's
+/// stored flatness (#29185), rounded to one decimal. A stored value further than one PSD
 /// 16.16 step from that decimal, or outside 0.2 to 100, opens at 0.
+///
+/// With None, Flatness is greyed and blank: a greyed number row still shows its number, so a greyed empty row stands
+/// in for it, and the number row keeps its value for when a path is picked again.
 fn clipping_params(app: &PhotocraftApp) -> Vec<Param> {
     // A PSD truncates flatness to 16.16 fixed point, so a saved and reopened 2.3 reads a little under 2.3.
     const PSD_STEP: f64 = 1.0 / 65536.0;
@@ -199,7 +210,27 @@ fn clipping_params(app: &PhotocraftApp) -> Vec<Param> {
         .map(|f| (f, (f * 10.0).round() / 10.0))
         .filter(|&(f, shown)| (shown - f).abs() <= PSD_STEP && (0.2..=100.0).contains(&shown))
         .map_or(0.0, |(_, shown)| shown);
-    vec![number("flatness", "Flatness:", (0.0, 100.0), flatness, 1)]
+    let names: Vec<String> = app.session.active().map(|st| st.doc.paths.iter().map(|p| p.name.clone()).collect()).unwrap_or_default();
+    // Path names are the user's own text: they are not translated.
+    let mut options = vec![(NO_CLIPPING_PATH.to_string(), tl!("None").to_string().into())];
+    options.extend(names.iter().map(|name| (name.clone(), name.clone().into())));
+    vec![
+        plain("path", "Path:", ParamKind::choice(options, Some(NO_CLIPPING_PATH.into()))),
+        number("flatness", "Flatness:", (0.0, 100.0), flatness, 1).visible_when_in("path", names),
+        plain(BLANK_FLATNESS, "Flatness:", ParamKind::text("")).disabled().visible_when("path", NO_CLIPPING_PATH),
+    ]
+}
+
+/// The path the Clipping Path dialog opens on: the clipping path, else the targeted path `name` when it is a saved one
+/// (`saved` says a "layer" is), else None. The Work Path and a layer's own path can't be the clipping path.
+fn clipping_start(app: &PhotocraftApp, name: &str, saved: bool) -> String {
+    let Some(st) = app.session.active() else { return NO_CLIPPING_PATH.into() };
+    let is_saved = |n: &str| st.doc.paths.iter().any(|p| p.name == n);
+    if let Some(clip) = st.doc.clipping_path.as_ref().filter(|c| is_saved(&c.name)) {
+        return clip.name.clone();
+    }
+    let targets_saved = saved || !matches!(name, "" | "work" | "layer");
+    if targets_saved && is_saved(name) { name.into() } else { NO_CLIPPING_PATH.into() }
 }
 
 fn transform_params(_: &PhotocraftApp) -> Vec<Param> {
@@ -261,6 +292,12 @@ pub(crate) fn open_make_selection(app: &mut PhotocraftApp, name: &str, saved: bo
     open_with(app, "path.toSelection", name, None, saved, Some(operation));
 }
 
+/// The Clipping Path dialog (#29184). It needs no path to act on: `targeted`, the saved path the opener targets if it
+/// targets one, is only where the Path list starts while the document has no clipping path.
+pub(crate) fn open_clipping(app: &mut PhotocraftApp, targeted: Option<&str>) {
+    open_with(app, "path.clippingPath.set", targeted.unwrap_or(NO_CLIPPING_PATH), None, targeted.is_some(), None);
+}
+
 /// The key of the subpaths a dialog acts on, as their indices joined by commas; absent for the whole path.
 const SUBPATHS: &str = "subpaths";
 
@@ -286,6 +323,8 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
         }
         // The shape's name is typed; the path it is defined from rides along.
         "edit.defineCustomShape" => fields.set("path", name),
+        // The path is chosen in the dialog; the targeted one is only where its list starts.
+        "path.clippingPath.set" => fields.set("path", clipping_start(app, name, saved)),
         _ => fields.set("name", name),
     }
     if let Some(subpaths) = subpaths {
@@ -343,6 +382,23 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
         "path.stroke" => result.remember(ctx),
         _ => {}
     }
+    if result.key == "path.toSelection" {
+        warn_make_selection(app);
+    }
+}
+
+/// The "Don't show again" key of Make Selection's "No pixels are selected." warning.
+pub(crate) const MAKE_SELECTION_NO_PIXELS_PREF: &str = "makeSelection.noPixelsSelected";
+
+/// What Make Selection says once its dialog has closed (#29274): a result with nothing selected, or with no canvas
+/// pixel more than half selected, whose edges do not show. It judges the selection that is left, so a Subtract that
+/// leaves a visible selection says nothing. The selection and its History step stay.
+fn warn_make_selection(app: &mut PhotocraftApp) {
+    if app.session.active().is_some_and(|st| st.doc.selection.is_none()) {
+        let _ = crate::dialogs::alerts::warning_once(app, tl!("No pixels are selected."), MAKE_SELECTION_NO_PIXELS_PREF);
+    } else if photocraft_engine::vector_cmds::no_pixel_above_half(&app.session) {
+        crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
+    }
 }
 
 /// OK held in a dialog of this family: runs the command, so a refusal keeps the dialog open with
@@ -358,6 +414,10 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
         let message = tl!("You must specify a name for the shape.");
         crate::dialogs::alerts::show(app, Alert::new(tl!("Shape Name"), message));
         return Err(Label::from(message));
+    }
+    // None in the Clipping Path dialog removes the clipping path, with the same step as a set (#29184).
+    if result.key == "path.clippingPath.set" && params.get("name").and_then(Value::as_str) == Some(NO_CLIPPING_PATH) {
+        return app.run("path.clippingPath.clear", json!({})).map(drop).map_err(Label::from);
     }
     // A second shape of a taken name keys both shapes by group and position: the Shapes panel's selection and the
     // Custom Shape tool's shape get their shapes' new keys, as after a panel rename (#14291).
@@ -439,7 +499,7 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
             fill
         }
         "path.stroke" => json!({"name": name, "tool": f.text("tool").unwrap_or("brush"), "simulatePressure": f.bool("simulatePressure").unwrap_or(false)}),
-        "path.clippingPath.set" => json!({"name": name, "flatness": num("flatness", 0.0)}),
+        "path.clippingPath.set" => json!({"name": f.text("path").unwrap_or(NO_CLIPPING_PATH), "flatness": num("flatness", 0.0)}),
         "path.transform" => json!({
             "name": name,
             "translateX": num("translateX", 0.0),
@@ -457,7 +517,7 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
         let subpaths: Vec<u64> = list.split(',').filter_map(|i| i.trim().parse().ok()).collect();
         params[SUBPATHS] = json!(subpaths);
     }
-    if f.bool("saved") == Some(true) {
+    if f.bool("saved") == Some(true) && key != "path.clippingPath.set" {
         params["saved"] = json!(true);
     }
     Some(params)

@@ -47,15 +47,14 @@ fn without_a_saved_path_clipping_path_stays_greyed() {
     assert_eq!(states(&mut app()), (true, false));
 }
 
+/// Clipping Path… chooses its path in its dialog (#29184), so only New Guides From Shape needs one here.
 #[test]
-fn choosing_either_row_with_no_path_selected_says_why() {
-    for command in ["path.clippingPath.set", "view.newGuidesFromShape"] {
-        let mut app = saved_path();
-        assert!(open_here(&mut app, Tool::Pen, [10.0, 10.0]));
-        let ctx = app.ctx().clone();
-        choose(&mut app, &ctx, command);
-        assert_eq!((app.ui.status_error, app.ui.status.as_str()), (true, NO_PATH), "{command}");
-    }
+fn choosing_new_guides_from_shape_with_no_path_selected_says_why() {
+    let mut app = saved_path();
+    assert!(open_here(&mut app, Tool::Pen, [10.0, 10.0]));
+    let ctx = app.ctx().clone();
+    choose(&mut app, &ctx, "view.newGuidesFromShape");
+    assert_eq!((app.ui.status_error, app.ui.status.as_str()), (true, NO_PATH));
 }
 
 /// Over a shape layer the menu's path is the layer's own, which can't be the clipping path: no dialog opens for it, not
