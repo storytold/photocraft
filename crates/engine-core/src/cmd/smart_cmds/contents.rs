@@ -733,7 +733,7 @@ pub fn suggested_file_name(doc: &Document, id: LayerId, file_name: &str, bytes: 
 /// The exporter's extension for a file name with a dot. An extensionless destination
 /// keeps the stored bytes, even though the exporter also accepts bare format names.
 fn contents_extension(path: &str) -> Option<String> {
-    let name = path.rsplit(['/', '\\']).next()?;
+    let name = std::path::Path::new(path).file_name()?.to_str()?;
     name.contains('.').then(|| {
         let ext = photocraft_io::extension(name);
         match ext.as_str() {
@@ -745,17 +745,14 @@ fn contents_extension(path: &str) -> Option<String> {
 }
 
 /// Decodes and exports smart-object contents in the format of `path`'s extension. Relative
-/// links use the contents' recorded origin when available, or the parent document's path.
-fn export_source_to_path(
-    s: &Session,
-    parent: DocId,
-    contents_id: SmartContentsId,
-    name: &str,
-    bytes: &Arc<Vec<u8>>,
-    path: &str,
-) -> Result<(usize, Vec<String>)> {
+/// links use the contents' recorded origin when available. Only contents made from layers fall
+/// back to the parent document's path, which their links were written against; placed contents
+/// without a recorded origin (it is session-only) get no base, so their relative links are
+/// refused rather than resolved beside an unrelated document.
+fn export_source_to_path(s: &Session, parent: DocId, sm: &SmartObject, name: &str, bytes: &Arc<Vec<u8>>, path: &str) -> Result<(usize, Vec<String>)> {
     let (contents, mut warnings) = decode_source_with_warnings(name, bytes)?;
-    let document_path = s.smart_origin(parent, contents_id, bytes).map(Into::into).or_else(crate::doc_path::current);
+    let origin = s.smart_origin(parent, sm.contents_id, bytes);
+    let document_path = if sm.from_layers { origin.map(Into::into).or_else(crate::doc_path::current) } else { origin.map(Into::into) };
     let opts = photocraft_io::ExportOptions { document_path, read_linked_files: s.authorize.is_none(), ..Default::default() };
     let r = photocraft_io::export(&contents, path, &opts).map_err(|e| other(format!("can't export the contents as {}: {e}", base_name(path))))?;
     crate::file_cmds::write_file(path, &r.bytes)?;
@@ -776,7 +773,7 @@ pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
         crate::file_cmds::write_file(path, &bytes)?;
         return Ok(json!({"path": path, "fileName": name, "bytes": bytes.len(), "converted": false}));
     }
-    let (written, warnings) = export_source_to_path(s, doc.id, smart(doc, id)?.contents_id, &name, &bytes, path)?;
+    let (written, warnings) = export_source_to_path(s, doc.id, smart(doc, id)?, &name, &bytes, path)?;
     Ok(json!({"path": path, "fileName": name, "bytes": written, "converted": true, "warnings": warnings}))
 }
 
@@ -791,7 +788,7 @@ pub(super) fn convert_to_linked(s: &mut Session, p: &Value) -> Result<Value> {
     let (name, bytes) = contents_of(doc, id)?;
     let convert = photocraft_format::is_pcraft(&bytes) && contents_extension(&path).is_some_and(|ext| ext != photocraft_format::EXTENSION);
     let export_warnings = if convert {
-        export_source_to_path(s, doc.id, smart(doc, id)?.contents_id, &name, &bytes, &path)?.1
+        export_source_to_path(s, doc.id, smart(doc, id)?, &name, &bytes, &path)?.1
     } else {
         crate::file_cmds::write_file(&path, &bytes)?;
         Vec::new()

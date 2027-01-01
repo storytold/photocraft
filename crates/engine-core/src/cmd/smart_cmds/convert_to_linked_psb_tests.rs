@@ -327,6 +327,69 @@ fn converted_nested_relative_link_resolves_against_source_document() {
 }
 
 #[test]
+fn placed_nested_relative_link_without_origin_ignores_parent_document() {
+    let dir = temp_dir("placed-no-origin");
+    let source_dir = dir.path().join("source");
+    let parent_dir = dir.path().join("parent");
+    std::fs::create_dir(&source_dir).unwrap();
+    std::fs::create_dir(&parent_dir).unwrap();
+    let png = |color: [u8; 3]| {
+        let img = photocraft_codecs::Image::from_u8(8, 8, photocraft_codecs::ChannelLayout::Rgb, color.repeat(64)).unwrap();
+        photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &Default::default()).unwrap()
+    };
+    let art = source_dir.join("nested.png");
+    std::fs::write(&art, png([220, 40, 30])).unwrap();
+    let unrelated = png([30, 40, 220]);
+    std::fs::write(parent_dir.join("nested.png"), &unrelated).unwrap();
+
+    let mut inner = crate::session();
+    inner.execute("file.new", json!({"width": 24, "height": 24})).unwrap();
+    let inner_id = layer_id(&inner.execute("file.placeLinked", json!({"path": art.to_str().unwrap()})).unwrap());
+    let source = source_dir.join("inner.pcraft");
+    inner.saved_to(source.to_str().unwrap().to_owned());
+    inner.execute("layer.smartObjects.relinkToFile", json!({"layer": inner_id.0, "path": "nested.png"})).unwrap();
+    let contents = photocraft_format::save_to_bytes(&inner.active().unwrap().doc, &Default::default()).unwrap();
+    std::fs::write(&source, contents).unwrap();
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 24, "height": 24})).unwrap();
+    s.saved_to(parent_dir.join("parent.pcraft").to_str().unwrap().to_owned());
+    let id = layer_id(&s.execute("file.placeEmbedded", json!({"path": source.to_str().unwrap(), "smartObject": true})).unwrap());
+    // Origins last for the session only: a reopened parent has none.
+    s.smart_origins.clear();
+    for (command, name) in [(TO_LINKED, "linked.psb"), ("layer.smartObjects.exportContents", ".psb")] {
+        let out = parent_dir.join(name);
+        s.execute(command, json!({"layer": id.0, "path": out.to_str().unwrap()})).unwrap();
+        let disk = std::fs::read(&out).unwrap();
+        assert!(disk.starts_with(PSB_MAGIC), "{command} should export PSB");
+        let opened = super::decode_source(name, &disk).unwrap();
+        for layer in &opened.layers {
+            if matches!(layer.content, LayerContent::Smart(_)) {
+                let (_, embedded) = super::contents_of(&opened, layer.id).unwrap();
+                assert_ne!(*embedded, unrelated, "{command} must not embed the parent's unrelated file");
+            }
+        }
+        if command == TO_LINKED {
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+    }
+}
+
+#[test]
+fn backslash_is_a_filename_character_on_unix() {
+    // Only where `/` is the separator is a backslash part of the file name.
+    if std::path::MAIN_SEPARATOR != '/' {
+        return;
+    }
+    let dir = temp_dir("backslash-name");
+    let (mut s, id) = make_converted_single("SO-Pixel", "rgb", 8, 72.0);
+    // One file name with a dot and a backslash: the exporter still picks PNG from it.
+    let out = dir.path().join("art.v1\\png");
+    s.execute("layer.smartObjects.exportContents", json!({"layer": id.0, "path": out.to_str().unwrap()})).unwrap();
+    assert!(std::fs::read(&out).unwrap().starts_with(b"\x89PNG"));
+}
+
+#[test]
 fn placed_nested_relative_link_uses_recorded_origin_for_both_exports() {
     let dir = temp_dir("placed-rel-link");
     let source_dir = dir.path().join("source");
