@@ -134,14 +134,16 @@ fn the_action_steps_turned_crop_unlocks_the_background() {
 }
 
 #[test]
-fn content_aware_with_delete_off_keeps_the_background() {
-    // Not measured in the reference: the Background stays, and the fill goes on it, as before.
+fn content_aware_with_delete_off_unlocks_the_background() {
+    // Layer 0 is transparent in the new area and the active layer is synthesised there (#28487).
     let mut s = doc();
-    let mut p = json!({"x": 0, "y": 0, "width": 90, "height": 50, "contentAware": true});
+    let mut p = json!({"x": 0, "y": 0, "width": 84, "height": 50, "contentAware": true});
     p["deleteCroppedPixels"] = json!(false);
     s.execute("image.crop", p).unwrap();
-    assert_eq!(size(&s), (90, 50));
-    assert_eq!(d(&s).background().map(|l| l.name.as_str()), Some("Background"));
+    assert_eq!(size(&s), (84, 50));
+    assert_layer_0(&s, "contentAware");
+    assert_eq!(content(&s, 0), Rect::new(0, 0, 80, 50), "Layer 0 is not extended");
+    assert_eq!(content(&s, 1), Rect::new(0, 0, 84, 50), "Quads is synthesised");
 }
 
 #[test]
@@ -200,7 +202,7 @@ fn reveal_all_keeps_the_background() {
     assert_eq!(size(&s), (90, 50));
     let bg = d(&s).background().expect("Reveal All keeps the Background");
     assert_eq!(bg.name, "Background");
-    assert_eq!(bg.surface().unwrap().rgba(85, 25), MAGENTA, "the extension takes the background colour, as before");
+    assert_eq!(bg.surface().unwrap().rgba(85, 25), [1.0; 4], "Reveal All extends the Background in white");
 }
 
 /// `doc()` with Quads reaching 10 px past the right edge, so Reveal All has something to reveal.

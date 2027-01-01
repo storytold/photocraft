@@ -17,9 +17,9 @@ use photocraft_engine::presets::gradients::{GradientPreset, StopColor};
 use serde_json::{Value, json};
 
 /// The tag of a preset stop that follows the foreground colour.
-const FOREGROUND: u64 = 1;
+const FOREGROUND: u64 = u64::MAX - 1;
 /// The tag of a preset stop that follows the background colour.
-const BACKGROUND: u64 = 2;
+const BACKGROUND: u64 = u64::MAX;
 /// How close two channels are for a stop to count as unchanged.
 const SAME: f32 = 1e-6;
 
@@ -273,6 +273,19 @@ mod tests {
         Fill::gradient(stops, 45.0, 2.0, DocStyle::Radial, true)
     }
 
+    /// A layer's stops are tagged by place, which must not read as a preset's live foreground and background (#26182):
+    /// the swatch of a red to yellow layer is red to yellow whatever the tool colours are.
+    #[test]
+    fn a_fill_layers_stops_are_not_shown_as_the_tool_colours() {
+        let layer = Fill::gradient(vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(1.0, 1.0, 0.0))], 0.0, 1.0, DocStyle::Linear, false);
+        let shown = sampler([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]);
+        let stops = of_fill(&layer);
+        assert_eq!((shown(&stops, 0.0), shown(&stops, 1.0)), (Srgba::rgb(1.0, 0.0, 0.0), Srgba::rgb(1.0, 1.0, 0.0)));
+        let preset = of_preset(&GradientPreset::foreground_to_background(), [0.0, 0.0, 1.0, 1.0], [0.0, 1.0, 0.0, 1.0]);
+        let live = sampler([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!((live(&preset, 0.0), live(&preset, 1.0)), (Srgba::rgb(1.0, 0.0, 0.0), Srgba::rgb(0.0, 0.0, 1.0)), "a preset's tags stay live");
+    }
+
     /// A stop dragged past its neighbour keeps its document colour, and the midpoints follow the stops.
     #[test]
     fn a_moved_stop_keeps_its_colour_and_a_picked_one_becomes_rgb() {
@@ -482,5 +495,44 @@ mod tests {
         assert_eq!(src.stops.iter().map(|s| s.0).collect::<Vec<_>>(), [0.0, 0.25, 1.0]);
         assert_eq!(src.stops[1].1, Color::rgb(0.0, 1.0, 0.0), "the moved stop keeps its colour");
         assert_eq!(stops, photocraft_io::gradient_bake::bake_interpolation(&src));
+    }
+
+    /// #27126: moving a colour stop in the shape editor leaves a Smooth fade alone, also through a save. A shape stores the
+    /// shared ramp; one read from a fill layer with a vector mask has the fill layer's curve.
+    #[test]
+    fn a_colour_stop_moved_in_a_shape_leaves_its_fade_alone() {
+        use photocraft_doc::effects::GradientInterpolation;
+        use photocraft_io::{blocks, gradient_bake, vector_map};
+        let colours = vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (0.5, Color::rgb(0.0, 1.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))];
+        let mut src = GradientInterpolation::new("smooth", 0.0, colours);
+        src.opacity_stops = vec![(0.0, 1.0), (1.0, 0.0)];
+        let mut made = Fill::gradient(gradient_bake::bake_interpolation(&src), 0.0, 1.0, DocStyle::Linear, false);
+        if let Fill::Gradient { opacity_stops, interpolation, .. } = &mut made {
+            *opacity_stops = gradient_bake::bake_interpolation_opacity(&src).unwrap();
+            *interpolation = Some(Box::new(src));
+        }
+        let own = vector_map::fill_from_vscg(&vector_map::vscg_bytes(&made)).unwrap();
+        let (key, data) = blocks::write_fill(&made);
+        let of_a_layer = blocks::parse_fill(&key, &data).unwrap();
+        let ramp = |f: &Fill| if let Fill::Gradient { opacity_stops, .. } = f { opacity_stops.clone() } else { panic!("not a gradient: {f:?}") };
+        assert_ne!(ramp(&own), ramp(&of_a_layer));
+        for fill in [own, of_a_layer] {
+            let mut value = fill_value(&fill);
+            value.stops.color[1].location = 0.25;
+            let edited = apply_value(&fill, &value);
+            assert_ne!(edited, fill);
+            assert_eq!(ramp(&edited), ramp(&fill));
+
+            let mut s = photocraft_engine::Session::new();
+            s.execute("file.new", json!({"width": 64, "height": 32})).unwrap();
+            let paint = crate::shape_paint_ui::paint_param(&edited);
+            s.execute("shape.create", json!({"kind": "rect", "rect": [4, 4, 56, 24], "fill": paint})).unwrap();
+            let psd = photocraft_io::export(&s.active().unwrap().doc, "shape.psd", &Default::default()).unwrap();
+            let back = photocraft_io::import("shape.psd", &psd.bytes).unwrap().document;
+            let shape = back.layers.iter().find_map(|l| if let photocraft_doc::LayerContent::Shape(sh) = &l.content { sh.fill.as_ref() } else { None });
+            let (got, want) = (ramp(shape.expect("the shape comes back")), ramp(&edited));
+            let same = |(a, b): (&(f32, f32), &(f32, f32))| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+            assert!(got.len() == want.len() && got.iter().zip(&want).all(same), "{got:?}, was {want:?}");
+        }
     }
 }

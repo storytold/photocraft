@@ -101,6 +101,8 @@ pub struct CharStyle {
     pub color: Color,
     /// Letter spacing in 1/1000 em.
     pub tracking: f32,
+    /// Tsume: the share (0 to 1) of the blank on both sides of a character that is taken away (#32330).
+    pub tsume: f32,
     /// Baseline-to-baseline distance in points; `None` = auto (paragraph `auto_leading` × size).
     pub leading_pt: Option<f32>,
     /// Positive raises the text.
@@ -153,6 +155,7 @@ impl Default for CharStyle {
             size_pt: 12.0,
             color: Color::BLACK,
             tracking: 0.0,
+            tsume: 0.0,
             leading_pt: None,
             baseline_shift_pt: 0.0,
             horizontal_scale: 1.0,
@@ -215,6 +218,73 @@ pub enum TextDirection {
     Rtl,
 }
 
+/// The longest name, in bytes, of a kinsoku or mojikumi set of a file ([`Kinsoku::Other`], [`Mojikumi::Other`]): a PSD does not
+/// read a longer one back, as it would be copied into every paragraph that uses it.
+pub const MAX_SET_NAME: usize = 128;
+
+/// The set of characters a paragraph keeps off the start and end of a line (kinsoku). Kept with the
+/// text; the layout does not apply it yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum Kinsoku {
+    #[default]
+    None,
+    JisWeak,
+    JisMaximum,
+    /// A set of a file that is none of the above, by its name there.
+    Other(String),
+}
+
+/// The table a paragraph takes the spacing of its Japanese text from (mojikumi). Kept with the
+/// text; the layout does not apply it yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum Mojikumi {
+    #[default]
+    None,
+    Set1,
+    Set2,
+    Set3,
+    Set4,
+    /// A table of a file that is none of the above, by its name there.
+    Other(String),
+}
+
+/// The least, wanted and most spacing of a paragraph's text, as shares of the normal spacing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct SpacingRange {
+    pub minimum: f32,
+    pub desired: f32,
+    pub maximum: f32,
+}
+
+impl SpacingRange {
+    /// Word spacing (shares of the font's space) of a new paragraph, and its limits.
+    pub const WORD: Self = Self::new(0.8, 1.0, 1.33);
+    pub const WORD_LIMITS: (f32, f32) = (0.0, 10.0);
+    /// Letter spacing (shares of the font's space, added after each character).
+    pub const LETTER: Self = Self::new(0.0, 0.0, 0.0);
+    pub const LETTER_LIMITS: (f32, f32) = (-1.0, 5.0);
+    /// Glyph scaling (shares of the glyphs' width).
+    pub const GLYPH: Self = Self::new(1.0, 1.0, 1.0);
+    pub const GLYPH_LIMITS: (f32, f32) = (0.5, 2.0);
+
+    pub const fn new(minimum: f32, desired: f32, maximum: f32) -> Self {
+        Self { minimum, desired, maximum }
+    }
+
+    /// Whether the values are in order and inside `limits`.
+    pub fn is_valid(&self, (least, most): (f32, f32)) -> bool {
+        least <= self.minimum && self.minimum <= self.desired && self.desired <= self.maximum && self.maximum <= most
+    }
+}
+
+/// The spacing a paragraph's unjustified lines are set with: the desired value of each range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DesiredSpacing {
+    pub word: f32,
+    pub letter: f32,
+    pub glyph: f32,
+}
+
 /// Paragraph style (Photoshop's Paragraph panel).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default)]
@@ -229,12 +299,50 @@ pub struct ParagraphStyle {
     pub auto_leading: f32,
     pub direction: TextDirection,
     pub hyphenate: bool,
+    /// Roman hanging punctuation: in box text, the punctuation mark at either end of a line stands
+    /// outside the text edge and takes no room when lines are broken (#31472).
+    pub hanging_punctuation: bool,
+    /// A word hyphenates when it has more letters than this. The reference shows one less.
+    pub hyphenate_word_size: u32,
+    /// Fewest letters before the hyphen.
+    pub hyphenate_after_first: u32,
+    /// Fewest letters after the hyphen.
+    pub hyphenate_before_last: u32,
+    /// Most lines in a row that end in a hyphen; 0 = no limit.
+    pub hyphenate_limit: u32,
+    /// A word hyphenates only when its line would otherwise be left with more space than this, in
+    /// document pixels at any resolution, as the reference compares it. Unused in justified text.
+    pub hyphenation_zone: f32,
+    /// Whether words that start with a capital hyphenate.
+    pub hyphenate_capitalized: bool,
     /// Applied paragraph style (id in [`crate::TextStyles`]); `None` = Basic Paragraph.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style_sheet: Option<u32>,
     /// Bulleted or numbered list item (#6725); `None` = not a list item. Always serialized, so
     /// `list` is a paragraph attribute that styles can set and clear.
     pub list: Option<ListStyle>,
+    pub kinsoku: Kinsoku,
+    pub mojikumi: Mojikumi,
+    /// Word spacing (#29156), in shares of the font's space.
+    pub word_spacing: SpacingRange,
+    /// Letter spacing, in shares of the font's space.
+    pub letter_spacing: SpacingRange,
+    /// Glyph scaling, in shares of the glyphs' width.
+    pub glyph_scaling: SpacingRange,
+}
+
+impl ParagraphStyle {
+    /// The desired word and letter spacing and glyph scaling, inside their limits whatever a file says.
+    pub fn desired_spacing(&self) -> DesiredSpacing {
+        let desired = |range: SpacingRange, default: SpacingRange, (least, most): (f32, f32)| {
+            if range.desired.is_finite() { range.desired.clamp(least, most) } else { default.desired }
+        };
+        DesiredSpacing {
+            word: desired(self.word_spacing, SpacingRange::WORD, SpacingRange::WORD_LIMITS),
+            letter: desired(self.letter_spacing, SpacingRange::LETTER, SpacingRange::LETTER_LIMITS),
+            glyph: desired(self.glyph_scaling, SpacingRange::GLYPH, SpacingRange::GLYPH_LIMITS),
+        }
+    }
 }
 
 impl Default for ParagraphStyle {
@@ -249,8 +357,20 @@ impl Default for ParagraphStyle {
             auto_leading: 1.2,
             direction: TextDirection::Auto,
             hyphenate: false,
+            hanging_punctuation: false,
+            hyphenate_word_size: 6,
+            hyphenate_after_first: 2,
+            hyphenate_before_last: 2,
+            hyphenate_limit: 0,
+            hyphenation_zone: 36.0,
+            hyphenate_capitalized: true,
             style_sheet: None,
             list: None,
+            kinsoku: Kinsoku::None,
+            mojikumi: Mojikumi::None,
+            word_spacing: SpacingRange::WORD,
+            letter_spacing: SpacingRange::LETTER,
+            glyph_scaling: SpacingRange::GLYPH,
         }
     }
 }
@@ -483,6 +603,10 @@ pub struct TextWarp {
     pub vertical_distortion: f32,
     /// Horizontal (true) or vertical warp axis.
     pub horizontal: bool,
+    /// A Cylinder's (`warpCylinder`) seven `warpValues` in text space: left, bottom, right, top, the
+    /// top and bottom ellipses' depths and the wrap. Empty for every other style.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<f64>,
 }
 
 /// How Dynamic Text lays the type out: Block fits it to its box; Circle, Arch and Bow set it on
@@ -517,8 +641,9 @@ pub enum DynamicPosition {
 
 /// Dynamic Text settings of a type layer, as a PSD stores them in its type descriptor. The
 /// spacings are the fractions the file holds (1 = 100 %), so they survive a save unchanged.
-/// Nothing lays Circle, Arch or Bow type out yet: a layer keeps the pixels its file has until
-/// it is edited, and one the file has no pixels for is drawn as ordinary type.
+/// The text engine fits Block type to its text box or shape. Nothing lays Circle, Arch or Bow
+/// type out yet: a layer keeps the pixels its file has until it is edited, and one the file has
+/// no pixels for is drawn as ordinary type.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default)]
 pub struct DynamicText {
@@ -542,7 +667,7 @@ impl Default for DynamicText {
 impl DynamicText {
     pub const WORD_SPACING_MIN: f32 = 0.0;
     pub const WORD_SPACING_MAX: f32 = 3.0;
-    pub const LINE_SPACING_MIN: f32 = -0.5;
+    pub const LINE_SPACING_MIN: f32 = 0.0;
     pub const LINE_SPACING_MAX: f32 = 2.0;
 
     /// `layout` with the settings a new conversion gets: 100 % word spacing, 25 % line spacing,

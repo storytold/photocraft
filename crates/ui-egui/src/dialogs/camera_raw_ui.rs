@@ -44,7 +44,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::camera_raw_gpu::CameraRawGpu;
-use crate::dialogs::camera_raw_detail_ui::DetailPreview;
+use crate::dialogs::camera_raw_detail_ui::{DetailPreview, FirstPass, MAX_DEVELOP_PIXELS};
 use crate::dialogs::camera_raw_scope_ui as scope_ui;
 use crate::dialogs::shared_picture::SharedPicture;
 
@@ -59,11 +59,12 @@ mod sidecar;
 pub use filmstrip::HeldRaw;
 pub use menu::menu;
 pub use open::{
-    REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, wants_open_dialog,
-    without_develop_note,
+    REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, queue_open_dialog_with_file,
+    wants_open_dialog, without_develop_note,
 };
 use open::{Target, non_defaults};
-use proxy::{ProxyBase, ProxyJob, Retoned};
+pub(crate) use open::{document_ready, holds_open_raw};
+use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
 
@@ -166,6 +167,33 @@ impl RasterSource for AfterRaster {
     }
 }
 
+/// The before picture: the undeveloped proxy. While it is shown the workspace reads no other picture, so each pass
+/// that asks for its revision also collects the refinement and starts the one that waits, as [`AfterRaster`] does.
+struct BeforeRaster {
+    picture: Arc<SharedPicture>,
+    detail: Arc<Mutex<DetailPreview>>,
+}
+
+impl RasterSource for BeforeRaster {
+    fn size(&self) -> PixelSize {
+        RasterSource::size(&*self.picture)
+    }
+
+    fn revision(&self) -> Revision {
+        // The refinement of the settings the after picture shows is not waiting for the view to return to it.
+        self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).refresh();
+        RasterSource::revision(&*self.picture)
+    }
+
+    fn damage(&self, since: Revision) -> Option<PixelRect> {
+        RasterSource::damage(&*self.picture, since)
+    }
+
+    fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
+        RasterSource::read(&*self.picture, region, factor, out);
+    }
+}
+
 /// What [`PcRawSource::new`] is built from.
 pub(crate) struct SourceInit {
     pub(crate) proxy: Vec<[f32; 4]>,
@@ -175,6 +203,7 @@ pub(crate) struct SourceInit {
     pub(crate) full_size: (usize, usize),
     pub(crate) block: usize,
     pub(crate) float: bool,
+    pub(crate) gray: bool,
     pub(crate) display: Arc<photocraft_engine::display_color::CanvasDisplay>,
     pub(crate) gpu: Option<CameraRawGpu>,
     pub(crate) encoding_gamma: f32,
@@ -199,9 +228,10 @@ pub(crate) struct PcRawSource {
     pub(crate) full_w: usize,
     pub(crate) full_h: usize,
     float: bool,
-    /// The open-time dialog's camera tone curve: Shadows / Highlights act on the raw data there, in linear light before
-    /// this curve, and the preview undoes it to show the same.
-    raw_curve: Mutex<Option<Arc<Vec<[f32; 2]>>>>,
+    gray: bool,
+    /// The open-time dialog's camera tone curve: Exposure, white balance and Shadows / Highlights act on the raw data
+    /// there, in linear light before this curve, and the preview undoes it to show the same.
+    raw_curve: Mutex<Option<Arc<photocraft_io::raw::RawStage>>>,
     display: Arc<photocraft_engine::display_color::CanvasDisplay>,
     pub(crate) gpu: Option<CameraRawGpu>,
     /// Names [`Self::proxy`] for the GPU pass's upload cache.
@@ -212,10 +242,13 @@ pub(crate) struct PcRawSource {
     pub(crate) scope_transform: Arc<craft::cms::Transform>,
     pub(crate) before_histogram: RgbHistogram,
     pub(crate) detail: Arc<Mutex<DetailPreview>>,
-    before: Arc<SharedPicture>,
+    before: BeforeRaster,
     after: AfterRaster,
     /// The last develop's result; the jobs fill it before they return.
     developed: Arc<Mutex<Option<Arc<Developed>>>>,
+    /// The develop jobs queued or running, each counted before its request reaches the refinement: the develop at screen
+    /// size waits while one may still show its settings' frame. The refinement counts them after
+    /// ([`DetailPreview::proxies`]): it does not wait for the job of the request that starts it.
     running: Arc<AtomicUsize>,
     /// Develops started so far: the order of the results.
     issued: AtomicU64,
@@ -227,6 +260,8 @@ pub(crate) struct PcRawSource {
     developing: Arc<Mutex<InFlight>>,
     /// The open-time dialog's re-toned proxy, kept across jobs.
     retoned: Arc<Mutex<Option<Retoned>>>,
+    /// The CPU develop's proxy before the colour stages, kept across jobs.
+    toned: Arc<Mutex<Option<Toned>>>,
     /// Whether the workspace asked for the scope since the last request: the next job then counts it.
     scope_asked: AtomicBool,
     /// Proxy develops run so far, for the tests.
@@ -239,6 +274,9 @@ pub(crate) struct PcRawSource {
     block: u32,
     /// Wakes the UI when a refinement lands.
     ctx: egui::Context,
+    /// The source at the last screen size: the side of the blocks it averaged, its pixels and the generation the after
+    /// picture shows at this size ([`Self::screen_pass`]).
+    screen: Arc<Mutex<Option<(usize, ProxyBase, u64)>>>,
 }
 
 /// The proxy develop in progress: a request with the same settings waits for its frame, and newer settings wait while its
@@ -260,13 +298,28 @@ impl PcRawSource {
 
     /// A source over `init`; its pictures are empty until the first develop lands.
     pub(crate) fn new(init: SourceInit) -> Self {
-        let SourceInit { proxy, selection, proxy_size, full_size, block, float, display, gpu, encoding_gamma, lab_transform, scope_transform, detail, ctx } =
-            init;
+        let SourceInit {
+            proxy,
+            selection,
+            proxy_size,
+            full_size,
+            block,
+            float,
+            gray,
+            display,
+            gpu,
+            encoding_gamma,
+            lab_transform,
+            scope_transform,
+            detail,
+            ctx,
+        } = init;
         let size = PixelSize::new(full_size.0 as u32, full_size.1 as u32);
         // Before (Y) is the undeveloped proxy, shown through the document's display.
-        let before = SharedPicture::new(size);
-        before.replace(image(&proxy, proxy_size.0, proxy_size.1, &display), block as u32);
+        let picture = SharedPicture::new(size);
+        picture.replace(image(&proxy, proxy_size.0, proxy_size.1, &display), block as u32);
         let detail = Arc::new(Mutex::new(detail));
+        let before = BeforeRaster { picture, detail: detail.clone() };
         let picture = SharedPicture::new(size);
         let after = AfterRaster { picture, detail: detail.clone(), display: display.clone() };
         PcRawSource {
@@ -278,6 +331,7 @@ impl PcRawSource {
             full_w: full_size.0,
             full_h: full_size.1,
             float,
+            gray,
             raw_curve: Mutex::new(None),
             display,
             gpu,
@@ -295,6 +349,7 @@ impl PcRawSource {
             generation: Arc::default(),
             developing: Arc::default(),
             retoned: Arc::default(),
+            toned: Arc::default(),
             scope_asked: AtomicBool::new(false),
             #[cfg(test)]
             proxy_develops: Arc::default(),
@@ -302,13 +357,15 @@ impl PcRawSource {
             before_preview_publish: Mutex::new(None),
             block: block as u32,
             ctx,
+            screen: Arc::default(),
         }
     }
 
     /// Gives the open-time dialog's camera tone curve to the proxy develop and the refinement.
-    pub(crate) fn set_raw_curve(&self, curve: Option<Arc<Vec<[f32; 2]>>>) {
+    pub(crate) fn set_raw_curve(&self, curve: Option<Arc<photocraft_io::raw::RawStage>>) {
         self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).raw_curve = curve.clone();
         *self.raw_curve.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = curve;
+        *self.screen.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         // The same settings develop differently now.
         *self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
@@ -341,6 +398,7 @@ impl PcRawSource {
             source_key: self.source_key,
             inputs: self.inputs,
             retoned: self.retoned.clone(),
+            toned: self.toned.clone(),
         }
     }
 
@@ -369,6 +427,100 @@ impl PcRawSource {
     fn needs_detail(&self, request: &RawPreviewRequest) -> bool {
         request.zoom > self.pw as f64 / self.full_w.max(1) as f64
     }
+
+    /// The develop of the whole picture at the size on screen, shown in place of the proxy until the refinement lands:
+    /// the refinement runs it first, or it runs beside a refinement that goes on without it ([`DetailPreview::want`],
+    /// which also ends it). Each of its pixels averages a block that is a power of two wide and no coarser than
+    /// the screen. `None` where the refinement alone is about as fast: for a small visible part or neutral settings. Also
+    /// `None` for an area over the refinement's limit ([`MAX_DEVELOP_PIXELS`]), which this would have to read whole.
+    fn screen_pass(&self, request: &RawPreviewRequest, generation: u64, detail: &DetailPreview) -> Option<FirstPass> {
+        let mut block = 1usize;
+        while (block * 2) as f64 * request.zoom <= 1.0 {
+            block *= 2;
+        }
+        let (w, h) = (self.full_w.div_ceil(block), self.full_h.div_ceil(block));
+        let visible = u64::from(request.visible.width().unsigned_abs()) * u64::from(request.visible.height().unsigned_abs());
+        let pays = (w as u64 * h as u64).saturating_mul(2) <= visible && !request.settings.is_identity();
+        let oversized = (self.full_w as u64).saturating_mul(self.full_h as u64) > MAX_DEVELOP_PIXELS;
+        if block == 1 || block >= self.block as usize || !pays || oversized {
+            return None;
+        }
+        let (source, area, coverage) = detail.input();
+        let (base, screen, settings) = (self.proxy_base(), self.screen.clone(), request.settings.clone());
+        let (running, developed, picture) = (self.running.clone(), self.developed.clone(), self.after.picture.clone());
+        let (display, gray, ctx) = (self.display.clone(), self.gray, self.ctx.clone());
+        let latest = self.generation.clone();
+        Some(Box::new(move |stopped| {
+            // Newer settings end this pass even before the refinement hears of them.
+            let stop = || stopped() || latest.load(Ordering::Relaxed) != generation;
+            let stop: &dyn Fn() -> bool = &stop;
+            let current = |slot: &Option<Arc<Developed>>| slot.as_ref().is_some_and(|d| d.generation == generation);
+            let slot = || developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The proxy of these settings shows first.
+            loop {
+                let idle = running.load(Ordering::Relaxed) == 0;
+                if current(&slot()) {
+                    break;
+                }
+                if idle || stop() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if stop() {
+                return;
+            }
+            let base = {
+                let mut kept = screen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if kept.as_ref().is_none_or(|(b, ..)| *b != block) {
+                    let centre = |n: usize, origin: i32, size: usize| origin + (n * block + block / 2).min(size - 1) as i32;
+                    let selection = match base.selection {
+                        Some(_) => {
+                            let mut samples = Vec::with_capacity(w * h);
+                            for row in 0..h {
+                                if stop() {
+                                    return;
+                                }
+                                let y = centre(row, area.y0, area.height() as usize);
+                                samples.extend((0..w).map(|x| coverage.at(centre(x, area.x0, area.width() as usize), y)));
+                            }
+                            Some(Arc::new(samples))
+                        }
+                        None => None,
+                    };
+                    let Some(proxy) = convert::box_average_until(&source, area, block, stop) else { return };
+                    let proxy = Arc::new(proxy);
+                    let source_key = crate::camera_raw_gpu::source_key();
+                    let gpu = base.gpu.as_ref().map(CameraRawGpu::for_screen);
+                    // Its own caches: the preview's kept pictures belong to the proxy's pixels and are not replaced by this
+                    // develop's, nor this one's by the preview's.
+                    let (retoned, toned) = (Arc::default(), Arc::default());
+                    *kept = Some((block, ProxyBase { proxy, selection, size: (w, h), source_key, retoned, toned, gpu, ..base }, 0));
+                }
+                match kept.as_ref() {
+                    Some((_, base, shown)) if *shown != generation => base.clone(),
+                    _ => return,
+                }
+            };
+            if stop() {
+                return;
+            }
+            // The GPU's develop runs to its end: a frame no longer wanted is not converted.
+            let Some(mut frame) = ProxyJob { base, params: settings }.run_until(stop).filter(|_| !stop()) else { return };
+            if gray {
+                to_gray(&mut frame.px);
+            }
+            let image = proxy::display_pixels(&frame.px, w, h, &display);
+            let slot = slot();
+            if current(&slot) && !stop() {
+                picture.replace(image, block as u32);
+                if let Some((_, _, shown)) = screen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
+                    *shown = generation;
+                }
+                ctx.request_repaint();
+            }
+        }))
+    }
 }
 
 impl PcRawSource {
@@ -387,17 +539,27 @@ impl PcRawSource {
             }
             self.generation.load(Ordering::Relaxed)
         };
-        {
+        // Counted before the refinement starts, whose develop at screen size waits for this job's frame.
+        let running = Running::start(&self.running);
+        let proxy_running = {
             let mut detail = self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // New settings, whether or not the view needs a refinement: a later zoom does not count as a change.
+            if generation == order {
+                detail.changed = web_time::Instant::now();
+            }
             if self.needs_detail(request) {
                 let visible = detail.to_document(request.visible);
+                detail.first = self.screen_pass(request, generation, &detail);
                 detail.want(&self.ctx, order, &request.settings, &self.inputs, visible);
             } else {
                 detail.unwant();
             }
-        }
+            // Counted after: a zoom or a pan with rested settings refines at once, and later refinements wait for this job.
+            Running::start(&detail.proxies)
+        };
         let wants_scope = self.scope_asked.swap(false, Ordering::Relaxed);
         let job = self.proxy_job(&request.settings);
+        let gray = self.gray;
         let settings = request.settings.clone();
         let picture = self.after.picture.clone();
         let developed = self.developed.clone();
@@ -414,9 +576,8 @@ impl PcRawSource {
         let proxy_develops = self.proxy_develops.clone();
         #[cfg(test)]
         let before_preview_publish = self.before_preview_publish.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        let running = Running::start(&self.running);
         move |cancel: &Cancel| {
-            let _running = running;
+            let _running = (running, proxy_running);
             let done = |developed: &Developed| {
                 let label = if developed.backend == "gpu" { "GPU" } else { "CPU" };
                 PreviewDone::new(Duration::from_secs_f64(developed.render_ms.max(0.0) / 1000.0)).backend(label)
@@ -471,7 +632,7 @@ impl PcRawSource {
             // Newer settings may develop while this frame is published.
             drop(running_develop);
             let frame = frame?;
-            let Some(frame) = frame.filter(|_| !stale()) else {
+            let Some(mut frame) = frame.filter(|_| !stale()) else {
                 return Err("RAW Develop preview cancelled".to_string());
             };
             let label = if frame.backend == "gpu" { "GPU" } else { "CPU" };
@@ -479,6 +640,11 @@ impl PcRawSource {
             // A newer develop is shown already: this frame is neither counted nor converted.
             if superseded(&developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
                 return Ok(PreviewDone::new(Duration::from_secs_f64(frame.ms.max(0.0) / 1000.0)).backend(label));
+            }
+            // The full-resolution develop writes back through the source format. Apply the same
+            // conversion to the RGBA proxy before its histogram and display, even for colour edits.
+            if gray {
+                to_gray(&mut frame.px);
             }
             let histogram_start = crate::gpu_canvas::now_ms();
             let after_histogram = RgbHistogram::from_rgba(&frame.px);
@@ -542,7 +708,7 @@ impl RawDevelopSource for PcRawSource {
     }
 
     fn before(&self) -> &dyn RasterSource {
-        &*self.before
+        &self.before
     }
 
     fn develop(&self, request: &RawPreviewRequest) -> Job<PreviewDone, String> {
@@ -586,8 +752,18 @@ impl RawDevelopSource for PcRawSource {
     }
 }
 
+/// Gives each pixel the gray a Grayscale source stores.
+fn to_gray(px: &mut [[f32; 4]]) {
+    for pixel in px {
+        let level = photocraft_color::convert::rgb_to_gray([pixel[0], pixel[1], pixel[2]]);
+        pixel[..3].fill(level);
+    }
+}
+
 /// App state beside the hosted workspace while RAW Develop is open.
 pub(crate) struct RawSession {
+    /// The document the preview was made from: a filter's OK writes only there.
+    pub(crate) document: photocraft_doc::DocId,
     /// The layer the filter applies to.
     pub(crate) layer: LayerId,
     pub(crate) target: Target,
@@ -691,7 +867,7 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Value {
         "histogram": histogram,
         "smartFilter": match session.target {
             Target::SmartFilter(index) => Some(index),
-            Target::NewFilter | Target::OpenRaw => None,
+            Target::NewFilter(_) | Target::OpenRaw => None,
         },
         "openingRaw": session.raw_open.as_ref().map(|r| json!({"name": r.name, "path": r.path, "demosaic": workspace_demosaic(hosted).unwrap_or(r.demosaic).id()})),
         "sourceSize": [source.full_w, source.full_h],
@@ -715,6 +891,12 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Value {
         out.entry("samplerReadouts").or_insert(json!([]));
     }
     result
+}
+
+/// Show Image Processor's sole temporary first raw through the ordinary import workspace.
+pub(crate) fn open_processor_raw(app: &mut PhotocraftApp, document: photocraft_doc::DocId, name: &str, path: &str, warnings: &[String]) -> Result<(), String> {
+    queue_open_dialog(app, document, name, Some(path), None, warnings)?;
+    filmstrip::open_held(app, &app.ctx().clone(), 0)
 }
 
 /// The result pump (a `TAKERS` row): answers the workspace's events, files a held OK, and ends a cancelled session.
@@ -772,11 +954,12 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     // PLAN: raws opened after the workspace opened are not in its filmstrip: the workspace has no call to add a tile
     // (owner: dialogs-w17).
     if app.raw.as_ref().is_some_and(|s| s.target == Target::OpenRaw) {
+        filmstrip::read_thumb_stages(app, ctx);
         filmstrip::sync_pictures(app, ctx);
         save_images::sync_progress(app);
     }
     if let Some(result) = hosted_mut(app).and_then(Hosted::take_ok) {
-        let outcome = finish(app, &result);
+        let outcome = crate::dialogs::image_processor_ui::first_raw::finish(app, &result).unwrap_or_else(|| finish(app, &result));
         if let Some(hosted) = hosted_mut(app) {
             hosted.answer_ok(outcome.as_ref().map(|_| ()).map_err(|e| Label::from(e.clone())));
         }
@@ -784,6 +967,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     }
     match app.framework.dialogs.take::<Hosted>() {
         Some(DialogResult::Cancel) => {
+            crate::dialogs::image_processor_ui::first_raw::cancel(app);
             open::cancel(app);
             reply.get_or_insert(Ok(json!({"cancelled": true})));
         }
@@ -791,6 +975,8 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         Some(_) => app.raw = None,
         None => {}
     }
+    // Whatever the dialog opened or closed moved the focus: a set of files picked together gets its last pick back.
+    crate::jobs_ui::settle_raw_batches(app);
     reply
 }
 
@@ -821,7 +1007,12 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
         filmstrip::sync_marks(app);
     }
     let session = app.raw.as_ref().ok_or(tl!("RAW Develop isn't open"))?;
-    let (layer, target, original) = (session.layer, session.target, session.original.clone());
+    // A file that finished opening behind the workspace can be the active document now. The open-time dialog
+    // is not bound: its filmstrip switches the active document itself.
+    if session.target != Target::OpenRaw && app.session.active().is_none_or(|st| st.doc.id != session.document) {
+        return Err(tl!("RAW Develop belongs to a different document").to_string());
+    }
+    let (layer, target, original) = (session.layer, session.target.clone(), session.original.clone());
     let raw = session.raw_open.clone();
     let settings = &result.settings;
     let reply = match (result.finish, target) {
@@ -848,8 +1039,9 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
                 filmstrip::open_all(app, settings, &raw, &original, (&result.selected, tiles))?
             }
         }
-        (_, Target::NewFilter) => {
+        (_, Target::NewFilter(destination)) => {
             let mut p = command_params(settings);
+            p["target"] = destination;
             p["layer"] = json!(layer.0);
             app.run("filter.cameraRaw", p)?
         }
@@ -907,3 +1099,6 @@ mod apply_previous_tests;
 
 #[cfg(test)]
 mod save_images_tests;
+
+#[cfg(test)]
+mod global_default_tests;

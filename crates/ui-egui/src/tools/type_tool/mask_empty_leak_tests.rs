@@ -159,6 +159,25 @@ fn a_query_or_a_colour_pick_keeps_an_empty_mask_open() {
     }
 }
 
+/// A switch on the Search panel's Preferences page (`prefs.set` of `search.*`) keeps an empty mask open; another
+/// preference, or one mixed with it, still ends it.
+#[test]
+fn a_search_preference_keeps_an_empty_mask_open_and_another_ends_it() {
+    for (tool, paragraph) in cases() {
+        let what = format!("{tool:?}, paragraph={paragraph}");
+        let mut app = new_app(tool);
+        empty_mask(&mut app, paragraph);
+        let (layers_now, states) = (layers(&app), history(&app));
+        app.run("prefs.set", json!({"path": "search.quickSelect", "value": true})).unwrap();
+        app.run("prefs.set", json!({"values": {"search.locationCoachMarks": false, "search.quickSelect": false}})).unwrap();
+        assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{what}: the mask session is still open");
+        assert_eq!(layers(&app), layers_now, "{what}: the working layer stays");
+        assert_eq!(history(&app), states, "{what}: no state changed");
+        app.run("prefs.set", json!({"values": {"search.quickSelect": true, "unitsAndRulers.rulers": "pixels"}})).unwrap();
+        assert!(app.ui.text_edit.is_none(), "{what}: a mixed set ends the mask");
+    }
+}
+
 /// `actions.play` isn't journaled but plays document edits as one "Action" state, so it ends the
 /// empty mask first like any other command that changes the document.
 #[test]
@@ -238,5 +257,86 @@ fn a_style_toggle_in_an_empty_mask_still_leaves_no_layer_behind() {
         let now = history(&app);
         assert_eq!(now[..states.len()], states[..], "{what}: the earlier states are kept: {now:?}");
         assert_eq!(now.len(), states.len() + 1, "{what}: one state added: {now:?}");
+    }
+}
+
+/// #28285: a Load that replaces a style of the document records a step, so the empty mask ends before it and leaves no
+/// working layer behind.
+#[test]
+fn a_load_that_replaces_styles_ends_an_empty_mask() {
+    for (tool, paragraph) in cases() {
+        let what = format!("{tool:?}, paragraph={paragraph}");
+        let mut app = new_app(tool);
+        app.run("type.characterStyle.new", json!({"name": "Big", "attrs": {"size": 48}, "fromSelection": false})).unwrap();
+        app.run("type.saveDefaultTypeStyles", json!({})).unwrap();
+        app.run("type.create", json!({"x": 500, "y": 300, "text": "Own"})).unwrap();
+        app.ui.tool = tool;
+        let (before, states) = (layers(&app), history(&app));
+        empty_mask(&mut app, paragraph);
+        app.run("type.loadDefaultTypeStyles", json!({"character": "replace"})).unwrap();
+        assert!(app.ui.text_edit.is_none(), "{what}: the mask ends");
+        assert_eq!(layers(&app), before, "{what}: no working layer stays behind");
+        let now = history(&app);
+        assert_eq!((&now[..states.len()], now.len()), (&states[..], states.len() + 1), "{what}: only the load's step is added: {now:?}");
+    }
+}
+
+/// #27923: Save and Load Default Type Styles record no step, so they leave the empty mask open,
+/// and ending it, by Cancel or by another command, keeps the loaded styles.
+#[test]
+fn default_type_styles_leave_an_empty_mask_open() {
+    for ((tool, paragraph), cancel) in cases().flat_map(|case| [(case, true), (case, false)]) {
+        let what = format!("{tool:?}, paragraph={paragraph}, cancel={cancel}");
+        let mut app = new_app(tool);
+        app.run("type.characterStyle.new", json!({"name": "Big", "attrs": {"size": 48}, "fromSelection": false})).unwrap();
+        app.run("type.saveDefaultTypeStyles", json!({})).unwrap();
+        app.run("file.new", json!({"width": 800, "height": 400})).unwrap();
+        app.sync_views();
+        let ctx = app.ctx().clone();
+        let load = |app: &mut PhotocraftApp| crate::menus::invoke(app, &ctx, "type.loadDefaultTypeStyles", json!({})).unwrap();
+        empty_mask(&mut app, paragraph);
+        let r = load(&mut app);
+        assert_eq!(r["reason"], "noTypeLayer", "{what}: the working layer is not the document's: {r}");
+        super::cancel(&mut app);
+        app.run("type.create", json!({"x": 500, "y": 300, "text": "Own"})).unwrap();
+        let before = layers(&app);
+        app.ui.tool = tool;
+        empty_mask(&mut app, paragraph);
+        let r = load(&mut app);
+        assert_eq!(r["loaded"], true, "{what}: {r}");
+        app.run("type.saveDefaultTypeStyles", json!({})).unwrap();
+        // "Big" exists now. A Replace that is refused or meets no existing name records no step either (#28285).
+        app.automation_input = true;
+        assert!(app.run("type.loadDefaultTypeStyles", json!({"paragraph": "replace"})).is_err(), "{what}");
+        app.run("type.loadDefaultTypeStyles", json!({"paragraph": "replace", "character": "skip"})).unwrap();
+        app.automation_input = false;
+        assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{what}: the mask stays open");
+        if cancel {
+            super::cancel(&mut app);
+            assert_eq!(layers(&app), before, "{what}: cancelling still takes the working layer away");
+        } else {
+            app.run("layer.new.layer", json!({})).unwrap();
+            assert!(app.ui.text_edit.is_none() && layers(&app).iter().filter(|(_, text)| *text).count() == 1, "{what}: the working layer goes");
+        }
+        let styles = &app.session.active().unwrap().doc.text_styles.character;
+        assert_eq!(styles.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Big"], "{what}: the loaded style stays");
+    }
+}
+
+/// Moving a document tab, as docking a floating window does, only reorders the open documents: an empty mask stays open.
+#[test]
+fn moving_a_document_tab_keeps_an_empty_mask_open() {
+    for (tool, paragraph) in cases() {
+        let what = format!("{tool:?}, paragraph={paragraph}");
+        let mut app = new_app(tool);
+        app.run("file.new", json!({"width": 800, "height": 400})).unwrap();
+        app.session.set_active(0);
+        app.sync_views();
+        empty_mask(&mut app, paragraph);
+        let states = history(&app);
+        app.run("document.move", json!({"document": 0, "to": 1})).unwrap();
+        assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{what}: the mask session stays open");
+        assert_eq!(mask_text(&app).as_deref(), Some(""), "{what}: with no text in it");
+        assert_eq!(history(&app), states, "{what}: no History step");
     }
 }

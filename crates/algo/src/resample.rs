@@ -71,7 +71,7 @@ fn keys(method: Resample, s: f64) -> Kernel {
     Kernel::Keys { a, stretch: stretch / s }
 }
 
-fn keys_weight(x: f64, a: f64) -> f64 {
+pub(crate) fn keys_weight(x: f64, a: f64) -> f64 {
     let x = x.abs();
     if x < 1.0 {
         (a + 2.0) * x * x * x - (a + 3.0) * x * x + 1.0
@@ -277,8 +277,10 @@ fn spread(w: &mut [f64], lo: i64, a: i64, b: i64, v: f64) {
 fn weights(o: i32, scale: f64, kernel: Kernel, edge: Option<(i32, i32)>, content: (i32, i32)) -> (i32, Vec<f64>) {
     match kernel {
         Kernel::Nearest => {
-            let u = (o as f64 + 0.5) / scale - 0.5;
-            ((u + 0.5).floor() as i32, vec![1.0])
+            // The source pixel under the centre, `floor((o + 0.5) / scale)`; the nudge keeps a
+            // centre exactly on a pixel boundary (which a rounded `scale` puts a hair below it)
+            // on the later pixel, as `cover` does.
+            (((o as f64 + 0.5) / scale + 1e-9).floor() as i32, vec![1.0])
         }
         Kernel::Bilinear if scale < 0.5 => {
             let (a, b) = cover(o, scale);
@@ -400,6 +402,12 @@ pub fn resize_surface(s: &Surface, sx: f64, sy: f64, filter: Resample) -> Surfac
 /// whether its transparent pixels are stored white or black. Inside the canvas nothing changes.
 pub fn resize_surface_in_canvas(s: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Rect) -> Surface {
     resize(s, sx, sy, filter, Some(canvas))
+}
+
+/// [`resize_surface_in_canvas`] (or, with no canvas, [`resize_surface`]) that stops between groups
+/// of bands once `ctl` is cancelled; its result is then not the resized image.
+pub(crate) fn resize_until(s: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Option<Rect>, ctl: &photocraft_raster::Interrupt) -> Surface {
+    resize_controlled(s, (sx, sy), filter, canvas, READ_BUDGET, ctl, false)
 }
 
 /// Image Size and Fit Image's raster-layer resize. In the measured RGBA8 half-size bicubic
@@ -535,18 +543,21 @@ fn preserve_details(mut out: Surface, src: Option<(&Surface, Option<Rect>)>, fil
     if let Some((src, canvas)) = dering_src {
         dering(&mut out, src, sx, sy, canvas);
     }
-    let (amount, radius) = match dering_src {
-        Some(_) => (PD_AMOUNT, (PD_RADIUS * sx.max(sy)) as f32),
-        None => (30.0, 0.6 * sx.max(sy) as f32),
-    };
+    let p = preserve_details_filter(sx, sy, dering_src.is_some());
     let dst = out.covered_bounds();
-    let p = crate::FilterParams::UnsharpMask { amount, radius, threshold: 0.0 };
     let area = crate::output_area(&p, dst, dst, None);
     out = crate::apply(&out, &p, area, dst, None);
     if let Some((src, canvas)) = dering_src {
         dering(&mut out, src, sx, sy, canvas);
     }
     out
+}
+
+// Share exact sharpening parameters with support admission; `has_dering_source` keeps
+// the existing source-less callers on their original amount and radius.
+fn preserve_details_filter(sx: f64, sy: f64, has_dering_source: bool) -> crate::FilterParams {
+    let (amount, radius) = if has_dering_source { (PD_AMOUNT, (PD_RADIUS * sx.max(sy)) as f32) } else { (30.0, 0.6 * sx.max(sy) as f32) };
+    crate::FilterParams::UnsharpMask { amount, radius, threshold: 0.0 }
 }
 
 /// Preserve Details' Unsharp Mask amount (%) in the measured case and radius (per unit of
@@ -894,6 +905,22 @@ fn resize_pass(s: &Surface, bounds: Rect, pass: Pass, canvas: Option<Rect>, budg
     out
 }
 
+/// Conservative support of stored pixels after the same passes as [`resize_surface_in_canvas`].
+/// Canvas edges affect sample reads, not the pass destination (`PassState::new`). Include
+/// Preserve Details' final sharpening halo, which can store pixels outside that destination.
+/// No pixels or file data are copied; intermediate rounding is retained for every pass.
+pub fn resize_output_bounds(source: &Surface, sx: f64, sy: f64, filter: Resample) -> Rect {
+    let mut bounds = source.covered_bounds();
+    for pass in plan(filter, sx, sy) {
+        bounds = scaled_rect(bounds, pass.sx, pass.sy);
+    }
+    if sharpens(filter, sx, sy) {
+        let params = preserve_details_filter(sx, sy, derings(source.format(), filter, sx, sy));
+        bounds = crate::output_area(&params, bounds, bounds, None);
+    }
+    bounds
+}
+
 /// [`resize_surface`] (or, with a canvas, [`resize_surface_in_canvas`]) in resumable steps, for a
 /// caller that cannot block, such as the web build with no threads: [`ResizeSteps::step`] computes
 /// bands of output rows until the caller says to stop, and returns the surface once they are all
@@ -998,12 +1025,17 @@ pub fn translate_surface(s: &Surface, dx: i32, dy: i32) -> Surface {
     s.translated(dx, dy, s.content_bounds())
 }
 
-/// Keeps only the pixels inside `keep` (others become the default pixel).
+/// Keeps only the pixels inside `keep` (others become the default pixel). Tiles wholly inside are shared, not copied, and
+/// a missing tile stays missing.
 pub fn crop_surface(s: &Surface, keep: Rect) -> Surface {
     let mut out = Surface::with_default(s.format(), &s.default_pixel());
-    let r = s.content_bounds().intersect(&keep);
-    if !r.is_empty() {
-        out.write_interleaved(r, &s.to_interleaved(r));
+    for (at, tile) in s.tiles() {
+        let part = at.rect().intersect(&keep);
+        if part == at.rect() {
+            out.put_tiles([(*at, std::sync::Arc::clone(tile))]);
+        } else if !part.is_empty() {
+            out.write_interleaved(part, &s.to_interleaved(part));
+        }
     }
     out
 }

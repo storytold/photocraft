@@ -4,6 +4,8 @@
 //! Add Anchor Point. The drag is the overlay's (`PathEdit::PullAnchor`, storytold/craft-libs#2285),
 //! mapped in `direct_select/edits.rs` (`add_and_pull`).
 
+use craft::keymap::{Key, Mods};
+use craft::ui::runtime::windows::{Released, WindowHost};
 use egui::Modifiers;
 use photocraft_doc::Knot;
 use photocraft_geom::Point;
@@ -115,6 +117,34 @@ fn alt_during_the_drag_breaks_the_pair_so_only_the_out_handle_follows() {
     let k = knot_at(&saved(&app), [100.0, 400.0]);
     assert_knot(&k, [100.0, 400.0], [40.0, 440.0], [160.0, 400.0]);
     assert_eq!((steps(&app), undo_label(&app).as_deref()), (n + 1, Some("Add Anchor Point")));
+}
+
+/// #33082: Space held during the drag moves the new anchor with its handles, also when the button comes up first.
+#[test]
+fn space_during_the_drag_moves_the_anchor_with_its_handles() {
+    for space_up_first in [true, false] {
+        let mut app = square();
+        let n = steps(&app);
+        down(&mut app, [300.0, 400.0]);
+        to(&mut app, [340.0, 400.0], Modifiers::NONE);
+        let window = WindowHost::of(&testing::ctx(&app));
+        window.inject_key(egui::ViewportId::ROOT, Key::Space, Mods::NONE, true);
+        testing::frame(&mut app);
+        to(&mut app, [340.0, 440.0], Modifiers::NONE);
+        let end = if space_up_first {
+            window.inject_release(egui::ViewportId::ROOT, None, Released::Key(Key::Space));
+            testing::frame(&mut app);
+            to(&mut app, [352.0, 440.0], Modifiers::NONE);
+            352.0
+        } else {
+            340.0
+        };
+        up(&mut app, [end, 440.0], Modifiers::NONE);
+        window.end_injection();
+        let k = knot_at(&saved(&app), [300.0, 440.0]);
+        assert_knot(&k, [300.0, 440.0], [end, 440.0], [600.0 - end, 440.0]);
+        assert_eq!((steps(&app), undo_label(&app).as_deref()), (n + 1, Some("Add Anchor Point")));
+    }
 }
 
 #[test]

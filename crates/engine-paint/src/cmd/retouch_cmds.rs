@@ -17,7 +17,7 @@ use photocraft_algo::retouch::{ToneRange, dodge_burn, local_sharpen, sponge};
 use photocraft_color::{BlendMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, LayerContent, LayerId};
 use photocraft_geom::Rect;
-use photocraft_paint::retouch::{Footprint, Region, Smudge, alpha_index, apply_coverage, apply_dab_stroke, restore_coverage};
+use photocraft_paint::retouch::{Footprint, Region, Smudge, alpha_index, apply_coverage, apply_dab_stroke_at_press, restore_coverage};
 use photocraft_paint::{BrushSettings, Stroke, StrokePoint};
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use rayon::prelude::*;
@@ -41,6 +41,7 @@ pub(crate) use patch::admit_refusal as patch_admit_refusal;
 pub use patch::check as patch_check;
 pub use patch::preview as patch_preview;
 pub use patch::{EMPTY_AREA as PATCH_EMPTY_AREA, INDEXED as PATCH_INDEXED, LOCKED as PATCH_LOCKED};
+pub(crate) use remove::refuse_indexed as remove_indexed_refusal;
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
@@ -110,7 +111,17 @@ pub(crate) fn reject_huge_stroke(cmd: &str, stroke: &Stroke) -> Result<()> {
 /// Refuse a dab stroke whose rendered extent plus `halo` exceeds `max` pixels, before the dense
 /// working copy is read. [`reject_huge_stroke`] only sees the input points.
 pub(crate) fn reject_huge_extent(cmd: &str, stroke: &Stroke, halo: i32, max: u64) -> Result<()> {
-    if photocraft_paint::retouch::dab_stroke_area(stroke, halo) > max {
+    reject_huge_area(cmd, photocraft_paint::retouch::dab_stroke_area(stroke, halo), max)
+}
+
+/// [`reject_huge_extent`] for the dabs `apply_dab_stroke_at_press` lays.
+pub(crate) fn reject_huge_extent_at_press(cmd: &str, stroke: &Stroke, halo: i32, max: u64) -> Result<()> {
+    reject_huge_area(cmd, photocraft_paint::retouch::dab_stroke_area_at_press(stroke, halo), max)
+}
+
+/// Refuse a rendered extent of `area` pixels above `max`.
+pub(crate) fn reject_huge_area(cmd: &str, area: u64, max: u64) -> Result<()> {
+    if area > max {
         return Err(bad(cmd, format!("stroke too large (at most {max} px)")));
     }
     Ok(())
@@ -243,10 +254,10 @@ fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<Laye
 
 /// [`parse_brush`], and with `timed` each point's time as well: the `timeMs` element of the
 /// `[x, y, pressure, tiltX, tiltY, rotation, timeMs]` shape `paint.stroke` documents. Only a Dodge
-/// stroke with Airbrush build-up on takes it (#12682), and the Eraser's Erase to History with
-/// Airbrush build-up on RGB/8 layer pixels (#18659, see [`history_eraser_takes_time`]) - every
-/// other retouching stroke is laid by distance along its path, without a timestamp, as it has
-/// always been.
+/// or Burn stroke with Airbrush build-up on takes it (#12682, #12665), and the Eraser's Erase to
+/// History with Airbrush build-up on RGB/8 layer pixels (#18659, see
+/// [`history_eraser_takes_time`]) - every other retouching stroke is laid by distance along its
+/// path, without a timestamp, as it has always been.
 fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(Stroke, Option<LayerId>)> {
     let points = p.get("points").and_then(Value::as_array).ok_or_else(|| bad(cmd, "missing `points`"))?;
     // A History Brush stroke carries the brush it was pressed with (`"brush"`, deep-merged onto the
@@ -264,9 +275,15 @@ fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(
     if !crate::brush_cmds::has_smoothing(cmd) {
         brush.smoothing.enabled = false;
     }
+    // Before the Block's square replaces the tip: it can be smaller than any brush (#28498).
+    crate::brush_defs::validate_brush(&brush, cmd)?;
     // The Eraser's Erase to History in Pencil or Block mode paints back through that hard tip.
     if flag(p, "eraseToHistory", false) && (flag(p, "pencil", false) || flag(p, "block", false)) {
         brush = crate::brush_cmds::pencil_shape(brush, p)?;
+        // The block isn't smoothed, as in `paint.pencil`: it follows the pointer to the release (#28496).
+        if flag(p, "block", false) {
+            brush.smoothing.enabled = false;
+        }
     }
     let timed = timed || (brush.build_up && history_eraser_takes_time(s, p, cmd));
     let pts: Vec<StrokePoint> = points
@@ -289,7 +306,6 @@ fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(
         return Err(bad(cmd, "`points` is empty"));
     }
     crate::brush_cmds::check_coords(&pts, cmd)?;
-    crate::brush_defs::validate_brush(&brush, cmd)?;
     if crate::channel_cmds::is_channel_target(p) {
         return Ok((Stroke { brush, points: pts }, None));
     }
@@ -332,15 +348,54 @@ fn run_stroke_then(
 ) -> Result<Rect> {
     let dmg = s.edit(label, |doc, _| {
         let pre = doc.clone();
-        let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
-        // No prune: retouching only rewrites pixels inside the stroke, and scanning every tile of a
-        // large layer would dominate the cost of a dab.
-        let dmg = f(&pre, surf, pre.selection.as_ref(), lock)?;
+        let dmg = stroke_on(doc, &pre, id, p, f)?;
         after(&pre, doc, dmg);
         Ok(dmg)
     })?;
     s.hint_damage(dmg);
     Ok(dmg)
+}
+
+/// `f` on the targeted surface of `doc`; `pre` is the document before the stroke.
+fn stroke_on(
+    doc: &mut Document,
+    pre: &Document,
+    id: Option<LayerId>,
+    p: &Value,
+    f: impl FnOnce(&Document, &mut Surface, Option<&Surface>, bool) -> Result<Rect>,
+) -> Result<Rect> {
+    let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
+    // No prune: retouching only rewrites pixels inside the stroke, and scanning every tile of a
+    // large layer would dominate the cost of a dab.
+    f(pre, surf, pre.selection.as_ref(), lock)
+}
+
+/// [`run_stroke`] as a background job ([`crate::jobs`]), for the strokes that take long to compute.
+/// `finish` makes the command's result of the damaged area once the stroke is in the document.
+fn run_stroke_job(
+    s: &mut Session,
+    label: &str,
+    id: Option<LayerId>,
+    p: &Value,
+    f: impl FnOnce(&Document, &mut Surface, Option<&Surface>, bool) -> Result<Rect> + Send + 'static,
+    finish: impl FnOnce(&mut Session, Rect) -> Value + Send + 'static,
+) -> Result<Value> {
+    // A target that can't be painted is refused at once, not when the job ends.
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    crate::channel_cmds::target_surface(&mut (*st.doc).clone(), id, p)?;
+    let p = p.clone();
+    crate::jobs::edit_job_then(
+        s,
+        label,
+        move |doc, _, _| {
+            let pre = doc.clone();
+            stroke_on(doc, &pre, id, &p, f)
+        },
+        move |s, dmg| {
+            s.hint_damage(dmg);
+            Ok(finish(s, dmg))
+        },
+    )
 }
 
 fn damage_json(r: Rect) -> Value {
@@ -364,7 +419,9 @@ mod heal;
 mod sampling;
 
 pub(crate) use crate::content_sampling::{SampleLayers, composite_region};
-pub use clone::{LiveRetouch, clone_destination_preview, clone_preview, clone_preview_periodic, healing_preview, healing_preview_periodic};
+pub use clone::{
+    LiveRetouch, clone_destination_preview, clone_preview, clone_preview_periodic, healing_preview, healing_preview_periodic, healing_preview_with_options,
+};
 use clone::{blend_param, clamp_samples, clone_stamp};
 pub(crate) use dab::DabEffect;
 #[cfg(test)]
@@ -374,6 +431,8 @@ use dab::dab_cmd;
 pub use heal::history_mode as history_brush_mode;
 #[cfg(test)]
 use heal::proximity_source_patch;
+pub(crate) use heal::spot_healing_admit;
+pub use heal::spot_healing_mode_supported;
 pub use heal::{
     HISTORY_BRUSH_CANVAS_SIZE, HISTORY_BRUSH_GROUP, HISTORY_BRUSH_LACKS_LAYER, HISTORY_BRUSH_LOCKED, HISTORY_BRUSH_MISSING_CHANNEL,
     HISTORY_BRUSH_MISSING_LAYER, HISTORY_BRUSH_NO_SOURCE, history_brush_greyed_modes, history_brush_refusal,
@@ -445,7 +504,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","source":[sx,sy] | "offset":[dx,dy],"aligned":bool=false,"sampleLayer":"current|currentAndBelow|all"="current","mode":"normal|…"="normal","wrap":bool=false (View › Pattern Preview: the stroke goes on across the canvas edges) → {"damage","offset","aligned","nextSource"}"#
+                r#","source":[sx,sy] | "offset":[dx,dy],"sourceMode":"sampled|pattern"="sampled" (pattern: the texture comes from "pattern", not from a sampled point; source/offset are then unused),"pattern":id|name? (with sourceMode "pattern": the document's, else the library's; an unknown one is an error),"aligned":bool=false,"sampleLayer":"current|currentAndBelow|all"="current","ignoreAdjustments":bool=false (skip adjustment layers when sampling the composite),"mode":"normal|…"="normal","wrap":bool=false (View › Pattern Preview: the stroke goes on across the canvas edges) → {"damage","offset","aligned","nextSource"}"#
             ),
             enabled: has_pixel_layer,
             run: healing_brush,
@@ -456,7 +515,9 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Spot Healing Brush",
             menu: &[],
             shortcut: None,
-            params: brush_params!(r#","type":"contentAware|createTexture|proximityMatch"="contentAware","sampleAllLayers":bool=false"#),
+            params: brush_params!(
+                r#","type":"contentAware|createTexture|proximityMatch"="contentAware","mode":"normal|replace|multiply|screen|darken|lighten|color|luminosity"="normal","sampleAllLayers":bool=false"#
+            ),
             enabled: has_pixel_layer,
             run: spot_healing,
             journal: true,
@@ -466,7 +527,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Patch",
             menu: &[],
             shortcut: None,
-            params: r#"{"offset":[dx,dy] (how far the selection was dragged; not needed with "pattern"),"pattern":id? (Use Pattern: heal the selection in place with this tiled pattern as the texture, as a Source patch; refused with "contentAware":true),"mode":"source|destination"="source","transparent":bool=false (Normal Patch option; does not change pixels yet),"diffusion":1..7=5 (Normal Patch; accepted as a whole number, preserving the current pixels at every level),"contentAware":bool=false (fill the selection content-aware from the dragged-to place; a background job),"structure":1..7=4 (content-aware: 3..7 copy the middle exactly, 1..2 re-synthesise more of it),"color":0..10=0 (content-aware: how far the copy's level adapts to the selection's surroundings),"sampleAllLayers":bool=false (content-aware),"layer":id?=active,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target} → {"damage","offset","pattern"?}"#,
+            params: r#"{"offset":[dx,dy] (how far the selection was dragged; not needed with "pattern"),"pattern":id? (Use Pattern: heal the selection in place with this tiled pattern as the texture, as a Source patch; refused with "contentAware":true),"mode":"source|destination"="source","transparent":bool=false (Normal Patch option; does not change pixels yet),"diffusion":1..7=5 (Normal Patch; accepted as a whole number, preserving the current pixels at every level),"contentAware":bool=false (fill the whole selection from its surroundings in a background job),"structure":1..7=4 (content-aware: accepted but has no effect on the fill),"color":0..10=0 (content-aware: how far the copy's level adapts to the selection's surroundings),"sampleAllLayers":bool=false (content-aware),"layer":id?=active,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target} → {"damage","offset","pattern"?}"#,
             enabled: patch::enabled,
             run: patch::patch,
             journal: true,
@@ -487,7 +548,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","strokes":[[[x,y,pressure?],…]|{"points":[…],"size"?,"hardness"?,"spacing"?,"pressureSize"?:bool,"subtract"?},…]? (several strokes removed together, as one job and one undo step, each with its own size, hardness, spacing and pressure-size choice when given; "subtract":bool=false on an entry takes its footprint back out of the hole, as the options bar's Subtract from brushed area and an Alt-drag send it (#12543); else "points"),"closeLoops":bool=true (a stroke around an object removes what it encloses),"sampleAllLayers":bool=false,"newLayer":bool=false (the fill goes to a new layer above the target, which stays as it was; always on for a Smart Object layer) → {"damage","layer"? (a new edits layer; with "smartObject":true when it holds edits taken from a Smart Object layer, which kept its own pixels)} (a background job)"#
+                r#","strokes":[[[x,y,pressure?],…]|{"points":[…],"size"?,"hardness"?,"spacing"?,"pressureSize"?:bool,"subtract"?},…]? (several strokes removed together, as one job and one undo step, each with its own size, hardness, spacing and pressure-size choice when given; "subtract":bool=false on an entry takes its footprint back out of the hole, as the options bar's Subtract from brushed area and an Alt-drag send it (#12543); else "points"),"closeLoops":bool=true (a stroke around an object removes what it encloses),"sampleAllLayers":bool=false,"newLayer":bool=false (the fill goes to a new layer above the target, which stays as it was, and comes from the visible picture where the target is see-through; always on for a Smart Object layer) → {"damage","layer"? (a new edits layer; with "smartObject":true when it holds edits taken from a Smart Object layer, which kept its own pixels)} (a background job)"#
             ),
             enabled: remove::enabled,
             run: remove::remove,
@@ -499,7 +560,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","range":"shadows|midtones|highlights"="midtones","exposure":1..100=50,"protectTones":bool=true (with the bar's Airbrush on, points may carry a time as `paint.stroke` does: `[x,y,pressure,tiltX,tiltY,rotation,timeMs]`)"#
+                r#","range":"shadows|midtones|highlights"="midtones","exposure":1..100=50,"protectTones":bool=true (no effect in 32-bit RGB documents),"altSwap":bool=false (a stroke the Burn tool swapped to with Alt held; with the bar's Airbrush on, points may carry a time as `paint.stroke` does: `[x,y,pressure,tiltX,tiltY,rotation,timeMs]`)"#
             ),
             enabled: has_pixel_layer,
             run: |s, p| dab_cmd(s, p, "paint.dodge"),
@@ -510,7 +571,9 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Burn",
             menu: &[],
             shortcut: None,
-            params: brush_params!(r#","range":"shadows|midtones|highlights"="midtones","exposure":1..100=50,"protectTones":bool=true"#),
+            params: brush_params!(
+                r#","range":"shadows|midtones|highlights"="midtones","exposure":1..100=50,"protectTones":bool=true,"altSwap":bool=false (a stroke the Dodge tool swapped to with Alt held; with the bar's Airbrush on, points may carry a time as `paint.stroke` does: `[x,y,pressure,tiltX,tiltY,rotation,timeMs]`)"#
+            ),
             enabled: has_pixel_layer,
             run: |s, p| dab_cmd(s, p, "paint.burn"),
             journal: true,
@@ -542,7 +605,9 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Sharpen",
             menu: &[],
             shortcut: None,
-            params: brush_params!(r#","strength":1..100=50,"protectDetail":bool=true,"sampleAllLayers":bool=false"#),
+            params: brush_params!(
+                r#","strength":1..100=50,"protectDetail":bool=true,"sampleAllLayers":bool=false,"mode":"normal|darken|lighten|hue|saturation|color|luminosity"="normal" (how the sharpened value combines with the pixel)"#
+            ),
             enabled: has_pixel_layer,
             run: |s, p| dab_cmd(s, p, "paint.sharpen"),
             journal: true,
@@ -565,7 +630,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","mode":"normal|dissolve|…|behind (paints the source beneath the layer's pixels, only where it is transparent)"="normal","state":row (a History panel row, as history.setSource: 0 = oldest state, then the current one, then the greyed redo states),"snapshot":id (a history.newSnapshot id; default: the History panel's source, else the oldest held state; a source of another canvas size is an error),"eraseToHistory":bool=false (a layer missing from a source state that holds a single layer paints that layer's own pixels, or a shape's solid colour, else white, outside its shape too, as the Eraser's Erase to History does, instead of an error),"pencil":bool=false and "block":bool=false with "zoom" (with eraseToHistory: the hard aliased tip or the square, as paint.pencil's),"brush":{…}? (BrushSettings fields, deep-merged onto the session brush as paint.stroke's: the brush the stroke was pressed with, so a tool picked mid-stroke changes nothing; with eraseToHistory and brush-mode buildUp, points may be [x,y,pressure,0,0,0,timeMs] to build up at stationary RGB/8 layer pixels)"#
+                r#","mode":"normal|dissolve|…|behind (paints the source beneath the layer's pixels, only where it is transparent)"="normal","state":row (a History panel row, as history.setSource: 0 = oldest state, then the current one, then the greyed redo states),"snapshot":id (a history.newSnapshot id; default: the History panel's source, else the oldest held state; a source of another canvas size is an error),"eraseToHistory":bool=false (a layer missing from a source state that holds a single layer paints that layer's own pixels, or a shape's solid colour, else white, outside its shape too, as the Eraser's Erase to History does, instead of an error),"pencil":bool=false and "block":bool=false with "zoom" and "displayScale" (with eraseToHistory: the hard aliased tip or the square, as paint.pencil's),"brush":{…}? (BrushSettings fields, deep-merged onto the session brush as paint.stroke's: the brush the stroke was pressed with, so a tool picked mid-stroke changes nothing; with eraseToHistory and brush-mode buildUp, points may be [x,y,pressure,0,0,0,timeMs] to build up at stationary RGB/8 layer pixels)"#
             ),
             enabled: heal::history_brush_enabled,
             run: history_brush,
@@ -577,7 +642,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","state":row (a History panel row, as history.setSource),"snapshot":id (a history.newSnapshot id; default: the History panel's source, as paint.historyBrush; a source of another canvas size or colour mode is an error),"style":"tightShort|tightMedium|tightLong|looseMedium|looseLong|dab|tightCurl|looseCurl"="tightShort","area":0..500=50,"tolerance":0..100=0,"opacity":0..100=100 (overrides the common 1..100: how strongly the history state is painted; 0 changes nothing; no flow, mode is Normal),"pressureOpacity":bool=false (hard RGB/8 pixel strokes: multiply opacity by point pressure, or by 1 for mouse input),"pressureSize":bool=false (RGB/8 pixel strokes: multiply each dab's diameter by its point's pressure)"#
+                r#","state":row (a History panel row, as history.setSource),"snapshot":id (a history.newSnapshot id; default: the History panel's source, as paint.historyBrush; a source of another canvas size or colour mode is an error),"style":"tightShort|tightMedium|tightLong|looseMedium|looseLong|dab|tightCurl|looseCurl"="tightShort","area":0..500=50,"tolerance":0..100=0,"opacity":0..100=100 (overrides the common 1..100: how strongly the history state is painted; 0 changes nothing; no flow, mode is Normal),"seed":0..4294967295=0 (the random series the strokes are drawn from: the same seed paints the same strokes, for one `state` row; the tool sends a new one with every press),"pressureOpacity":bool=false (hard RGB/8 pixel strokes: multiply opacity by point pressure, or by 1 for mouse input),"pressureSize":bool=false (RGB/8 pixel strokes: multiply each dab's diameter, and the length of each generated stroke, by its point's pressure),"pasteboardState":bool=true (false: a stroke that changes no pixel adds no History state; for a pointer that stayed beside the canvas)"#
             ),
             enabled: art_history::enabled,
             run: art_history::run,
@@ -588,6 +653,15 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod spot_healing_mode_tests;
+
+#[cfg(test)]
+mod heal_ignore_adjustments_tests;
+
+#[cfg(test)]
+mod live_dab_tilt_tests;
 
 #[cfg(test)]
 mod clone_source_layer_tests;
@@ -612,3 +686,16 @@ mod remove_history_name_tests;
 
 #[cfg(test)]
 mod dodge_airbrush_tests;
+
+#[cfg(test)]
+mod burn_airbrush_tests;
+
+#[cfg(test)]
+mod burn_build_up_tests;
+
+#[cfg(test)]
+mod dodge_build_up_tests;
+
+#[cfg(test)]
+#[path = "../eraser_block_history_smoothing_tests.rs"]
+mod eraser_block_history_smoothing_tests;

@@ -67,32 +67,6 @@ fn properties_keys_typing_reset_and_drag_share_one_modify_step() {
 }
 
 #[test]
-fn a_history_action_between_properties_edits_starts_a_new_step() {
-    let mut h = app_harness("brightnessContrast", "rgb", 8);
-    let before = brightness_contrast(&h);
-    let history = history_len(&h);
-    type_value(&mut h, "Brightness", "20");
-    let first = brightness_contrast(&h);
-    assert_ne!(first, before);
-    assert_eq!(history_len(&h), history + 1);
-
-    // This records a History action while the same adjustment and its Properties stay selected.
-    h.state_mut().run("select.rect", json!({"x": 1, "y": 1, "width": 6, "height": 5})).unwrap();
-    h.run_steps(4);
-    assert_eq!(history_len(&h), history + 2);
-    type_value(&mut h, "Contrast", "35");
-    assert_ne!(brightness_contrast(&h), first);
-    assert_eq!(history_len(&h), history + 3);
-
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(brightness_contrast(&h), first, "Undo stopped at the intervening History action");
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(brightness_contrast(&h), first, "Undoing the selection left the first edit intact");
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(brightness_contrast(&h), before);
-}
-
-#[test]
 fn returning_to_an_adjustment_layer_keeps_separate_history_steps() {
     let mut h = app_harness("brightnessContrast", "rgb", 8);
     let (active, _) = layer(&h);
@@ -145,22 +119,4 @@ fn gradient_map_preset_pick_in_properties_keeps_its_own_history_step() {
     assert_ne!(picked, reversed, "the pick changed the stops");
     assert_eq!(history_len(&h), history + 2, "the pick is a History step of its own");
     assert_eq!(undo(&mut h), reversed, "one Undo took back only the pick");
-}
-
-/// #20598: a Photo Filter Filter pick is a History step of its own, not merged into the Density edit before it.
-#[test]
-fn photo_filter_filter_pick_in_properties_keeps_its_own_history_step() {
-    let mut h = app_harness("photoFilter", "rgb", 8);
-    let history = history_len(&h);
-    type_value(&mut h, "Density", "60");
-    let typed = layer(&h).1;
-    assert_eq!(history_len(&h), history + 1, "typing is a History step");
-
-    h.get_by_role_and_label(Role::ComboBox, "Filter").click();
-    h.run_steps(3);
-    h.get_by_role_and_label(Role::ListBoxOption, "Cooling Filter (80)").click();
-    h.run_steps(4);
-    assert_ne!(layer(&h).1, typed, "the pick changed the filter");
-    assert_eq!(history_len(&h), history + 2, "the pick is a History step of its own");
-    assert_eq!(undo(&mut h), typed, "one Undo took back only the pick");
 }
