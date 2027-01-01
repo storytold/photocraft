@@ -383,6 +383,16 @@ fn indexed_color(params: &mut Vec<Param>) {
         ("noise", Label::from(tl!("Noise"))),
     ]);
     relist(params, "dither", dither, &[1]);
+    if let Some(pos) = params.iter().position(|p| p.key == "preserveExactColors") {
+        let label = Label::from(tl!("Preserve Exact Colors"));
+        params[pos].label = label.clone();
+        params[pos] = params[pos].clone().visible_when_in("dither", ["diffusion", "none", "pattern"]).enabled_when("dither", "diffusion").disabled_value(false);
+        // Noise shows the greyed checkbox ticked while Diffusion's own value stays remembered behind it.
+        params.insert(
+            pos + 1,
+            Param::new("__preserveExactColorsNoise", label, ParamKind::bool(true)).visible_when("dither", "noise").disabled().not_remembered(),
+        );
+    }
     let Some(at) = params.iter().position(|p| p.key == MATTE) else { return };
     relist(params, MATTE, matte_options(), &[]);
     // The choice schema supplies defaults and remembers the selection. The drawn row handles the picker transaction.
