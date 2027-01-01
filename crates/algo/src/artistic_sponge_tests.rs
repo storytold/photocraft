@@ -120,3 +120,33 @@ fn sponge_keeps_float_output_finite_for_large_and_mixed_sign_samples() {
         assert!(out.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)), "{color:?} at Definition {definition}");
     }
 }
+
+#[test]
+fn large_finite_highlights_leave_no_residual_across_tiles() {
+    let f32_rgb = || Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
+    let mut black = f32_rgb();
+    black.fill_rect(B, &[0.; 3]);
+    let mut columns = f32_rgb();
+    columns.fill_rect(B, &[0.; 3]);
+    columns.fill_rect(Rect::new(10, 0, 11, 96), &[(1u32 << 30) as f32; 3]);
+    columns.fill_rect(Rect::new(11, 0, 12, 96), &[(1u32 << 29) as f32; 3]);
+    let mut patch = f32_rgb();
+    patch.fill_rect(B, &[0.5; 3]);
+    patch.fill_rect(Rect::new(0, 0, 10, 30), &[3e7; 3]);
+    let control = draw(&black, 2., 12., 5., 128);
+    let mut flat = f32_rgb();
+    flat.fill_rect(B, &[0.5; 3]);
+    let flat_control = draw(&flat, 2., 12., 5., 128);
+
+    for (s, reference) in [(&columns, &control), (&patch, &flat_control)] {
+        let wide = draw(s, 2., 12., 5., 128);
+        assert_eq!(wide, draw(s, 2., 12., 5., 27));
+        // Far from the highlights the result is the control's, whatever the tile.
+        for y in 0..96 {
+            for x in 40..128 {
+                let i = (y * 128 + x) * 3;
+                assert_eq!(wide[i..i + 3], reference[i..i + 3], "pixel ({x}, {y})");
+            }
+        }
+    }
+}

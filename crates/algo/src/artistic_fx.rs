@@ -1054,12 +1054,15 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
             }
             bleed_into_hidden(&mut win.c, hidden, w, h, r as i32 + 1);
             // Average the colour and both luminance moments in the same footprint. Keep both
-            // moments in f64 so a finite F32 sample's square fits and its mean stays precise.
+            // moments in f64. The running sums keep rounding error from large squares after the
+            // samples leave the window, and a tile boundary would then show. Limit the
+            // luminance to +-1024 first: a spread that large already saturates the contrast, and
+            // the squares (at most 2^20) add and drop out of the sums exactly.
             let mut moments: Vec<_> = win
                 .c
                 .iter()
                 .map(|p| {
-                    let l = 0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2]);
+                    let l = (0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2])).clamp(-1024.0, 1024.0);
                     [l, l * l]
                 })
                 .collect();
