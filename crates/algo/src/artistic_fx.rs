@@ -1065,6 +1065,99 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
     true
 }
 
+const INK_MAX_RADIUS: usize = 25;
+
+/// Replaces one occurrence of the outgoing sample, keeping the window sorted.
+fn slide_ink_median(sorted: &mut [f32], outgoing: f32, incoming: f32) {
+    if outgoing.to_bits() == incoming.to_bits() {
+        return;
+    }
+    let old = sorted.partition_point(|v| v.total_cmp(&outgoing).is_lt());
+    let new = sorted.partition_point(|v| v.total_cmp(&incoming).is_lt());
+    if old < new {
+        sorted.copy_within(old + 1..new, old);
+        sorted[new - 1] = incoming;
+    } else {
+        sorted.copy_within(new..old, new + 1);
+        sorted[new] = incoming;
+    }
+}
+
+/// Picks the median along the rising diagonal, then applies the local tone adjustment.
+fn ink_strokes(src: &[Px], win: &mut Win, r: usize, di: f32, li: f32) {
+    let (w, h) = (win.w, win.h);
+    let radius = r as isize;
+    let sample = |x: usize, y: usize, offset: isize| {
+        let xx = x.saturating_add_signed(offset).min(w - 1);
+        let yy = y.saturating_add_signed(-offset).min(h - 1);
+        src[yy * w + xx]
+    };
+    let tone = |p: Px| {
+        let l = lum(&p);
+        let (lt, dk) = (smoothstep(0.5, 1.0, l) * li, smoothstep(0.5, 0.0, l) * di * 0.8);
+        map(p, |v| (v + (1.0 - v) * lt) * (1.0 - dk))
+    };
+    if r <= 1 {
+        // A one- or three-sample window costs less to select directly.
+        par_rows(&mut win.c, w, 1, |y, row| {
+            for (x, p) in row.iter_mut().enumerate() {
+                let center = src[y * w + x];
+                let median = if r == 0 {
+                    center
+                } else {
+                    let a = sample(x, y, -1);
+                    let b = sample(x, y, 1);
+                    std::array::from_fn(|c| *[a[c], center[c], b[c]].select_nth_unstable_by(1, f32::total_cmp).1)
+                };
+                *p = tone(median);
+            }
+        });
+        return;
+    }
+
+    // Split the output into disjoint row bands for native parallelism. Each band can still
+    // read from the entire source, so only the window edges clamp samples.
+    let band_rows = h.min(64);
+    par_rows(&mut win.c, w, band_rows, |band, rows| {
+        let band_y = band * band_rows;
+        let last_row = rows.len() / w - 1;
+        // Start on the left or bottom edge of the band, then visit each rising diagonal.
+        for diagonal in 0..w + last_row {
+            let start_x = diagonal.saturating_sub(last_row);
+            let start_y = diagonal.min(last_row);
+            let mut samples = [[0.0; 2 * INK_MAX_RADIUS + 1]; 3];
+            for (j, offset) in (-radius..=radius).enumerate() {
+                let p = sample(start_x, band_y + start_y, offset);
+                for c in 0..3 {
+                    samples[c][j] = p[c];
+                }
+            }
+            let mut sorted = samples.each_mut().map(|channel| &mut channel[..=2 * r]);
+            let len = (w - start_x).min(start_y + 1);
+            if len == 1 {
+                let median = std::array::from_fn(|c| *sorted[c].select_nth_unstable_by(r, f32::total_cmp).1);
+                rows[start_y * w + start_x] = tone(median);
+                continue;
+            }
+            for channel in &mut sorted {
+                channel.sort_unstable_by(f32::total_cmp);
+            }
+            for step in 0..len {
+                let x = start_x + step;
+                let y = start_y - step;
+                if step != 0 {
+                    let outgoing = sample(x, band_y + y, -radius - 1);
+                    let incoming = sample(x, band_y + y, radius);
+                    for c in 0..3 {
+                        slide_ink_median(sorted[c], outgoing[c], incoming[c]);
+                    }
+                }
+                rows[y * w + x] = tone(std::array::from_fn(|c| sorted[c][r]));
+            }
+        }
+    });
+}
+
 /// Brush Strokes filters.
 fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
     let g = |k: &str| e.get(k);
@@ -1133,14 +1226,21 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
         }
         F::InkOutlines => {
             let (di, li) = (g("darkIntensity") / 50.0, g("lightIntensity") / 50.0);
-            let l = win.lum();
-            let edge = grad_mag(&l, w, h);
-            line_blur3(&mut win.c, w, h, (1, 1), (g("strokeLength") / 2.0) as usize);
-            for i in 0..win.c.len() {
-                let ink = clamp01(edge[i] * 5.0) * di * 1.5;
-                let (lt, dk) = (smoothstep(0.5, 1.0, l[i]) * li, smoothstep(0.5, 0.0, l[i]) * di * 0.8);
-                win.c[i] = map(win.c[i], |v| (v + (1.0 - v) * lt) * (1.0 - dk) * (1.0 - clamp01(ink)));
-            }
+            let r = ((g("strokeLength") / 2.0) as usize).min(INK_MAX_RADIUS);
+            let src = win.c.clone();
+            ink_strokes(&src, win, r, di, li);
+            // Outline each channel on both sides of the new edge and keep
+            // a thinner trace of the original border where the stroke moved.
+            unsharp(win, 1.2, 2.4);
+            par_rows(&mut win.c, w, 1, |y, row| {
+                for (x, p) in row.iter_mut().enumerate() {
+                    *p = std::array::from_fn(|c| {
+                        let at = |x: usize, y: usize| src[y * w + x][c];
+                        let sum = at(x.saturating_sub(1), y) + at((x + 1).min(w - 1), y) + at(x, y.saturating_sub(1)) + at(x, (y + 1).min(h - 1));
+                        clamp01(p[c] + 0.5 * (at(x, y) - 0.25 * sum))
+                    });
+                }
+            });
         }
         F::Spatter => {
             // Smoothness smooths the random displacement: a larger feature size and, as with any
@@ -1898,6 +1998,37 @@ mod tests {
             }
         }
         s
+    }
+
+    #[test]
+    fn ink_stroke_medians_clamp_at_window_edges_and_cross_row_bands() {
+        for (w, h) in [(31, 137), (1, 53), (53, 1)] {
+            let src: Vec<Px> = (0..w * h)
+                .map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    [(x * 7 + y * 3) % 23, (x * 3 + y * y) % 7, (x + y * 2) % 13].map(|v| v as f32 / 32.0)
+                })
+                .collect();
+            let mut win = Win { r: Rect::new(0, 0, w as i32, h as i32), w, h, c: vec![[0.0; 3]; w * h] };
+            for r in [0, 1, 2, INK_MAX_RADIUS] {
+                ink_strokes(&src, &mut win, r, 0.0, 0.0);
+                for (i, p) in win.c.iter().enumerate() {
+                    let (x, y) = (i % w, i / w);
+                    let expected: Px = std::array::from_fn(|c| {
+                        let mut channel: Vec<_> = (0..=2 * r)
+                            .map(|j| {
+                                let xx = (x + j).saturating_sub(r).min(w - 1);
+                                let yy = (y + r).saturating_sub(j).min(h - 1);
+                                src[yy * w + xx][c]
+                            })
+                            .collect();
+                        channel.sort_unstable_by(f32::total_cmp);
+                        channel[r]
+                    });
+                    assert_eq!(*p, expected, "{w}x{h} at ({x}, {y}), radius {r}");
+                }
+            }
+        }
     }
 
     #[test]

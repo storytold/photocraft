@@ -2145,6 +2145,9 @@ mod zigzag_mapping_tests;
 mod wave_generator_sum_tests;
 
 #[cfg(test)]
+mod filter_gallery_ink_outlines_strokes_tests;
+
+#[cfg(test)]
 mod wave_wrap_seam_tests;
 
 #[cfg(test)]
