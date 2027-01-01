@@ -1559,7 +1559,7 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
     let size = f64p(p, "size").unwrap_or_else(|| f64::from(s.tools.brush.size));
     let journal = s.journal.len();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    let r = crate::analysis_cmds::compound(s, "Stroke Path", |s| {
+    let r = crate::analysis_cmds::compound_if(s, "Stroke Path", |s| {
         // The stroke follows the path alone: Paint Symmetry must not mirror it.
         let symmetry = s.active_mut().and_then(|st| st.symmetry.take());
         // Each subpath's stroke is a step of its own until the compound ends: it moves the History rows a `state`
@@ -1570,6 +1570,9 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
         {
             st.pinned_source = Some(source);
         }
+        // Whether any subpath made a history state: a stroke that paints nothing (no pixel to change, or none the
+        // tolerance lets through off the canvas) adds none, and then the step must not drop the redo states.
+        let mut made_state = false;
         let painted = lines.iter().try_for_each(|pl| {
             let pts = if art_history { art_history_points(&pl.pts, pl.closed, simulate, size) } else { stroke_points(&pl.pts, pl.closed, simulate) };
             if pts.is_empty() {
@@ -1577,16 +1580,22 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
             }
             let mut call = params.clone();
             call.insert("points".into(), Value::Array(pts.iter().map(|q| json!([q.x, q.y, q.pressure])).collect()));
-            s.execute(cmd, Value::Object(call)).map(drop)
+            let state = s.active().map(|st| st.history.current_id());
+            s.execute(cmd, Value::Object(call))?;
+            made_state |= s.active().map(|st| st.history.current_id()) != state;
+            Ok::<(), EngineError>(())
         });
         if let Some(st) = s.active_mut() {
             st.pinned_source = None;
             st.symmetry = symmetry;
         }
-        painted
+        painted.map(|()| (made_state, made_state))
     });
     s.journal.truncate(journal);
-    r?;
+    // No subpath made a state: the document and its history are as they were, with nothing to report.
+    if !r? {
+        return Ok(json!({ "damage": Value::Null }));
+    }
     // One subpath keeps its command's damage; several are one span, which `Session::dispatch`
     // reports. The result says what changed either way.
     let dmg = s.active().and_then(|st| crate::layer_multi_cmds::step_damage(&before, &st.doc).or(Some(st.doc.bounds()))).unwrap_or(Rect::EMPTY);

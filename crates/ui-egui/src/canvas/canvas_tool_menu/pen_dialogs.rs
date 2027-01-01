@@ -390,6 +390,16 @@ pub(crate) fn stroke(app: &mut PhotocraftApp, mut params: Value) -> Result<(), S
         let brush = &app.session.tools.brush;
         fields.entry("size").or_insert_with(|| json!(brush.size));
         fields.entry("hardness").or_insert_with(|| json!(brush.hardness * 100.0));
+        // The footprint comes from the tip too: its picture, Roundness, Angle and flips. Only these go in the
+        // command's brush, which the command lays over the live brush it replays with.
+        if let Some(tip) = photocraft_engine::brush_cmds::recorded_settings(brush).as_object() {
+            let tip: serde_json::Map<String, Value> = tip
+                .iter()
+                .filter(|(k, _)| ["tip", "tipName", "roundness", "angle", "flipX", "flipY", "spacingEnabled"].contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            fields.entry("brush").or_insert(Value::Object(tip));
+        }
     }
     let result = app.run("path.stroke", params);
     *app.session.tools.brush = live;

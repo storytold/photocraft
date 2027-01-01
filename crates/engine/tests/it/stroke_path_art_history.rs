@@ -163,3 +163,61 @@ fn stroke_path_art_history_caps_long_simulated_paths_and_propagates_refusals() {
     let schema = photocraft_engine::commands::find("path.stroke").unwrap().params;
     assert!(schema.contains("artHistoryBrush"), "path.stroke schema should list artHistoryBrush: {schema}");
 }
+
+/// A stroke that paints nothing makes no History state, so it keeps the states Undo left to Redo.
+#[test]
+fn a_stroke_path_art_history_stroke_that_paints_nothing_keeps_the_redo_states() {
+    let mut s = setup_session(8);
+    s.execute("path.set", json!({"path": {"subpaths": [{"closed": false, "knots": [[50, 100], [350, 100]]}]}})).unwrap();
+    s.execute("edit.fill", json!({"color": "#2030c0"})).unwrap();
+    let filled = doc(&s).layers[0].surface().unwrap().rgba(200, 100);
+    assert!(s.undo());
+    let (past, revision) = (s.active().unwrap().history.past_len(), s.active().unwrap().revision);
+    let r = s.execute("path.stroke", json!({"tool": "artHistoryBrush", "size": 20, "opacity": 0, "seed": 7})).unwrap();
+    assert!(r["damage"].is_null(), "nothing changed: {r}");
+    let st = s.active().unwrap();
+    assert_eq!((st.history.past_len(), st.revision), (past, revision), "no state, no change");
+    assert!(st.history.can_redo(), "the redo states survive");
+    assert!(s.redo());
+    assert_eq!(doc(&s).layers[0].surface().unwrap().rgba(200, 100), filled, "Redo brings the fill back");
+}
+
+/// A stroke on a tolerance that holds every pixel back keeps its unchanged state.
+#[test]
+fn a_stroke_path_art_history_stroke_held_back_by_tolerance_adds_its_state() {
+    let mut s = setup_session(8);
+    s.execute("path.set", json!({"path": {"subpaths": [{"closed": false, "knots": [[50, 100], [350, 100]]}]}})).unwrap();
+    let past = s.active().unwrap().history.past_len();
+    s.execute("path.stroke", json!({"tool": "artHistoryBrush", "size": 20, "tolerance": 100, "seed": 7})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1);
+}
+
+/// The pixels of the band the strokes paint, row by row.
+fn band(s: &Session) -> Vec<[f32; 4]> {
+    let surf = doc(s).layers[0].surface().unwrap();
+    (0..200).flat_map(|y| (30..370).map(move |x| (x, y))).map(|(x, y)| surf.rgba(x, y)).collect()
+}
+
+/// A recorded Stroke Path keeps the tip it painted with: replayed under a round live brush it paints the same
+/// footprint as the flattened tip, which differs from the round one's.
+#[test]
+fn a_recorded_stroke_path_art_history_stroke_replays_with_its_tip() {
+    let path = json!({"path": {"subpaths": [{"closed": false, "knots": [[60, 100], [340, 100]]}]}});
+    let stroke = |live: serde_json::Value, recorded: Option<serde_json::Value>| {
+        let mut s = setup_session(8);
+        s.execute("path.set", path.clone()).unwrap();
+        s.execute("tools.setBrush", json!({"brush": live})).unwrap();
+        let mut p = json!({"tool": "artHistoryBrush", "size": 30, "hardness": 100, "area": 20, "seed": 7});
+        if let Some(brush) = recorded {
+            p["brush"] = brush;
+        }
+        s.execute("path.stroke", p).unwrap();
+        band(&s)
+    };
+    let flat = json!({"roundness": 0.2, "angle": 90.0});
+    let painted = stroke(flat.clone(), None);
+    let replayed = stroke(json!({"roundness": 1.0, "angle": 0.0}), Some(flat));
+    let round = stroke(json!({"roundness": 1.0, "angle": 0.0}), None);
+    assert_ne!(painted, round, "the flattened tip paints another footprint than the round one");
+    assert_eq!(replayed, painted, "the recorded tip paints what the live one did");
+}
