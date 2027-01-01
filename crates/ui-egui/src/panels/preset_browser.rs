@@ -2535,17 +2535,52 @@ fn gradient_move_params(
     Some(json!({"action": "move", "preset": raw_name, "to": raw_group, "index": index}))
 }
 
-/// The `move` of a Patterns reorder of one pattern: into the folder the drop lands in (`mv.parent`, else the last folder
-/// row above the landing row), at the place among that folder's own patterns. A top folder draws its subgroups, with
-/// their patterns, before its own patterns, so the rows below its row are not all its own: only the rows for ids the
-/// folder lists itself count towards the index.
+/// The folder a Patterns reorder that reports no folder (`mv.parent` is `None` in the Grid view, whose drops do not name
+/// one) lands in, when the rows alone cannot say: the last folder row above the landing row is a subgroup, or a folder
+/// that draws subgroups, and its own patterns stand after the subgroups' rows. The pattern beside the landing place says
+/// it: the one that follows it (it lands before that one, in its folder), else the one that precedes it (it lands
+/// after that one). `None` leaves the last folder row above the landing row to decide.
+fn pattern_landing_folder(library: &[photocraft_engine::presets::Group<String>], head: &[&PresetKey], next: Option<&&PresetKey>) -> Option<PresetKey> {
+    let PresetKey::Group(header) = head.iter().rev().find(|row| matches!(row, PresetKey::Group(_)))? else { return None };
+    let draws_subgroups = header.contains(SUBGROUP_SEP) || library.iter().any(|top| &top.name == header && !top.subgroups.is_empty());
+    if !draws_subgroups {
+        return None;
+    }
+    let beside = match next {
+        Some(PresetKey::Item(id)) => id,
+        _ => match head.last()? {
+            PresetKey::Item(id) => id,
+            _ => return None,
+        },
+    };
+    // A pattern two folders list is placed by the folder row above the landing row when it is one of them.
+    let holders: Vec<String> = library
+        .iter()
+        .flat_map(|top| {
+            let own = top.items.contains(beside).then(|| top.name.clone());
+            let subs = top.subgroups.iter().filter(|sub| sub.items.contains(beside)).map(|sub| format!("{}{SUBGROUP_SEP}{}", top.name, sub.name));
+            own.into_iter().chain(subs)
+        })
+        .collect();
+    let holder = holders.iter().find(|holder| *holder == header).or(holders.first())?;
+    Some(PresetKey::Group(holder.clone()))
+}
+
+/// The `move` of a Patterns reorder of one pattern: into the folder the drop lands in (`mv.parent`, else the folder
+/// [`pattern_landing_folder`] finds, else the last folder row above the landing row), at the place among that folder's
+/// own patterns. A top folder draws its subgroups, with their patterns, before its own patterns, so the rows below its
+/// row are not all its own: only the rows for ids the folder lists itself count towards the index.
 fn pattern_move_params(library: &[photocraft_engine::presets::Group<String>], mv: &ReorderMove<PresetKey>, rows: &[PresetKey]) -> Option<Value> {
     let PresetKey::Item(key) = &mv.key else { return None };
     let remaining: Vec<&PresetKey> = rows.iter().filter(|row| !mv.keys.contains(row)).collect();
     let at = mv.to.min(remaining.len());
     let head = &remaining[..at];
-    let folder = match &mv.parent {
-        Some(PresetKey::Group(_)) => remaining.iter().position(|row| Some(*row) == mv.parent.as_ref()).filter(|&place| place < at)?,
+    let landing = match &mv.parent {
+        None => pattern_landing_folder(library, head, remaining.get(at)),
+        Some(parent) => Some(parent.clone()),
+    };
+    let folder = match &landing {
+        Some(PresetKey::Group(_)) => remaining.iter().position(|row| Some(*row) == landing.as_ref()).filter(|&place| place < at)?,
         Some(_) => return None,
         None => head.iter().rposition(|row| matches!(row, PresetKey::Group(_)))?,
     };

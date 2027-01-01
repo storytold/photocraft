@@ -530,3 +530,21 @@ fn a_folder_without_subgroups_counts_every_row_below_it() {
     let params = pattern_move_params(&library, &mv, &rows).expect("a move");
     assert_eq!((params["to"].as_str(), params["index"].as_u64()), (Some("Basics"), Some(1)));
 }
+
+#[test]
+fn a_reorder_that_reports_no_folder_keeps_a_direct_pattern_out_of_the_last_subgroup() {
+    // The Grid view reports no `parent`: the landing place's neighbour says where the pattern lands.
+    let rows = subgroup_rows();
+    // `b` before `a`.
+    let mv = ReorderMove::new(PresetKey::Item("b".into()), vec![PresetKey::Item("b".into())], 4, false);
+    let params = pattern_move_params(&subgroup_library(), &mv, &rows).expect("a move");
+    assert_eq!((params["to"].as_str(), params.get("parent"), params["index"].as_u64()), (Some("Legacy"), None, Some(0)));
+    // `a` after `b`: the last place of the folder's own patterns.
+    let mv = ReorderMove::new(PresetKey::Item("a".into()), vec![PresetKey::Item("a".into())], 5, false);
+    let params = pattern_move_params(&subgroup_library(), &mv, &rows).expect("a move");
+    assert_eq!((params["to"].as_str(), params["index"].as_u64()), (Some("Legacy"), Some(1)));
+    // `b` before `s2`: into the subgroup, between its patterns.
+    let mv = ReorderMove::new(PresetKey::Item("b".into()), vec![PresetKey::Item("b".into())], 3, false);
+    let params = pattern_move_params(&subgroup_library(), &mv, &rows).expect("a move");
+    assert_eq!((params["to"].as_str(), params["parent"].as_str(), params["index"].as_u64()), (Some("Halftones"), Some("Legacy"), Some(1)));
+}
