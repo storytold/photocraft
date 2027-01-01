@@ -31,6 +31,14 @@ their existing size; Alt/Option copies a layer dropped on a frame row. Frame > F
 changes the clipping boundary. A shape or type layer's context menu offers Convert to Frame,
 with name and dimensions; its outline becomes an empty frame, including custom-shape holes.
 
+When drawing a frame around a layer or moving a layer into an existing frame converts it to a Smart
+Object, its Visibility variable follows it. Pixel Replacement and Text Replacement variables are
+removed along with their data set values. Copying a layer into a frame keeps the source layer's
+variables. Frame from Layers removes the variables and data set values of all layers moved into the
+Smart Object contents. Replacing a frame's image, with `replace` on Set Content or by placing a
+file into the filled frame, removes the replaced image's variables and data set values, unless the
+layer becoming the image carries them. Undo restores the removed variables and values.
+
 ## Engine and persistence
 
 `layer.new.frame`, `layer.new.frameFromLayers`, `layer.frame.set`, `layer.frame.convert`,

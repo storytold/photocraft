@@ -1,17 +1,24 @@
 //! #13927: Replace Existing Data Sets off appends, and "Data Set N" counts places in the list.
 
 use super::*;
+use photocraft_doc::TextLayer;
 
 /// A document with two text variables, `Title` and `Badge`.
 fn session_with_variables() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
-    let layer = s.active().unwrap().doc.layers[0].id;
+    let [title, badge] = ["title", "badge"].map(|name| Layer::new(name, LayerContent::Text(TextLayer { text: "Old".into(), ..Default::default() })));
+    let (title_id, badge_id) = (title.id, badge.id);
+    s.edit("setup", |doc, _| {
+        doc.layers.extend([title, badge]);
+        Ok(())
+    })
+    .unwrap();
     s.execute(
         "image.variables.define",
         json!({"defs": [
-            {"name": "Title", "layer": layer.0, "type": "textReplacement"},
-            {"name": "Badge", "layer": layer.0, "type": "textReplacement"},
+            {"name": "Title", "layer": title_id.0, "type": "textReplacement"},
+            {"name": "Badge", "layer": badge_id.0, "type": "textReplacement"},
         ]}),
     )
     .unwrap();

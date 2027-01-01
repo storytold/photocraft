@@ -10,7 +10,9 @@ use std::sync::Arc;
 use photocraft_algo::resample::{Resample, resize_surface, translate_surface};
 use photocraft_doc::text::{ParagraphRun, TextRun};
 use photocraft_doc::variables::Value as VarValue;
-use photocraft_doc::{DataSet, DataValue, Document, Layer, LayerContent, LayerId, PixelAlign, PixelMethod, SmartSource, VarKind, VariableDef, Variables};
+use photocraft_doc::{
+    Adjustment, DataSet, DataValue, Document, Fill, Layer, LayerContent, LayerId, PixelAlign, PixelMethod, SmartSource, VarKind, VariableDef, Variables,
+};
 use photocraft_geom::{Affine, Rect};
 use serde_json::{Value, json};
 
@@ -148,12 +150,25 @@ pub(crate) fn bound_layers(doc: &Document) -> HashSet<LayerId> {
 }
 
 /// Drops the variables of the layers in `bound` (from [`bound_layers`]) that the edit removed, and the data set values
-/// that named them, as deleting a layer does in the reference application (#26707). A variable whose layer was
-/// already missing before the edit is not the delete's to drop. The layer deletes call this inside their own edit,
-/// so Undo brings both back.
+/// that named them. This covers deleted layers (#26707) and layers moved into a frame's smart object contents.
+/// A variable whose layer was already missing before the edit is kept. Undo brings back both definitions and values.
 pub(crate) fn drop_unbound(doc: &mut Document, bound: &HashSet<LayerId>) {
-    let (gone, kept): (Vec<VariableDef>, Vec<VariableDef>) =
-        std::mem::take(&mut doc.variables.defs).into_iter().partition(|d| bound.contains(&d.layer) && doc.layer(d.layer).is_none());
+    let removed: HashSet<LayerId> = bound.iter().copied().filter(|&id| doc.layer(id).is_none()).collect();
+    drop_variables_of(doc, &removed);
+}
+
+/// Drops the variables bound to the layers in `layers`, and the data set values that named them. The layer deletes
+/// (through [`drop_unbound`]) and Background from Layer call this inside their own edit, so Undo brings both back.
+pub(crate) fn drop_variables_of(doc: &mut Document, layers: &HashSet<LayerId>) {
+    if !layers.is_empty() {
+        drop_variables_where(doc, |d| layers.contains(&d.layer));
+    }
+}
+
+/// Drops the variables `goes` picks, and the data set values that named them. Smart object conversions call this
+/// inside their own edit.
+pub(crate) fn drop_variables_where(doc: &mut Document, goes: impl Fn(&VariableDef) -> bool) {
+    let (gone, kept): (Vec<VariableDef>, Vec<VariableDef>) = std::mem::take(&mut doc.variables.defs).into_iter().partition(|d| goes(d));
     doc.variables.defs = kept;
     if gone.is_empty() {
         return;
@@ -175,34 +190,99 @@ fn drop_values_of(vars: &mut Variables, mut gone: HashSet<String>) {
     }
 }
 
+/// The Background layer and the types a layer kind has no checkbox for take no such variable; a layer holds one variable
+/// per type (#26715). The kinds this was not measured for (gradient and pattern fills, adjustments other than Levels,
+/// artboards, frames, video layers) still take every type; a filter layer every type but text, which it can't hold.
+fn check_type(doc: &Document, layer: &Layer, kind: &VarKind, defs: &[VariableDef]) -> std::result::Result<(), String> {
+    let label = match kind {
+        VarKind::Visibility => "Visibility",
+        VarKind::PixelReplacement { .. } => "Pixel Replacement",
+        VarKind::TextReplacement => "Text Replacement",
+    };
+    let name = &layer.name;
+    if doc.is_background(layer.id) {
+        return Err(format!("the Background layer `{name}` can't have a {label} variable"));
+    }
+    let unmeasured = layer.frame.is_some() || layer.video.is_some();
+    let (pixels, text) = match &layer.content {
+        _ if unmeasured => (true, true),
+        LayerContent::Raster(_) | LayerContent::Fill(Fill::Solid(_)) | LayerContent::Shape(_) => (true, false),
+        LayerContent::Text(_) => (false, true),
+        LayerContent::Adjustment(Adjustment::Levels { .. }) | LayerContent::Smart(_) => (false, false),
+        LayerContent::Group(g) if g.artboard.is_none() && g.frame_stroke.is_none() => (false, false),
+        LayerContent::Filter(_) => (true, false),
+        _ => (true, true),
+    };
+    let offered = match kind {
+        VarKind::Visibility => true,
+        VarKind::PixelReplacement { .. } => pixels,
+        VarKind::TextReplacement => text,
+    };
+    if !offered {
+        return Err(format!("the {} layer `{name}` can't have a {label} variable", layer.content.kind_name()));
+    }
+    if defs.iter().any(|d| d.layer == layer.id && std::mem::discriminant(&d.kind) == std::mem::discriminant(kind)) {
+        return Err(format!("the layer `{name}` already has a {label} variable"));
+    }
+    Ok(())
+}
+
 // --------------------------------------------------------------------------- commands
 
-fn define(s: &mut Session, p: &Value) -> Result<Value> {
-    let defs_in = p.get("defs").and_then(Value::as_array).ok_or_else(|| bad("image.variables.define", "need `defs`"))?;
-    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+const DEFINE: &str = "image.variables.define";
+
+/// The refusals of `image.variables.define` that read the document only: the definitions as they would be stored
+/// (a variable the document holds for a deleted layer is left out, #26707) and the data sets, when given. Dispatch
+/// asks this through [`admit_define`] before a floating selection drops, so a refused definition leaves the piece
+/// floating with no History step; the command checks again.
+fn check_define(doc: &Document, p: &Value) -> Result<(Vec<VariableDef>, Option<Vec<DataSet>>)> {
+    let defs_in = p.get("defs").and_then(Value::as_array).ok_or_else(|| bad(DEFINE, "need `defs`"))?;
     let mut defs = Vec::with_capacity(defs_in.len());
     for d in defs_in {
-        let name = d.get("name").and_then(Value::as_str).ok_or_else(|| bad("image.variables.define", "a def needs `name`"))?;
-        let layer = LayerId(d.get("layer").and_then(Value::as_u64).ok_or_else(|| bad("image.variables.define", "a def needs `layer`"))?);
-        if doc.layer(layer).is_none() {
+        let name = d.get("name").and_then(Value::as_str).ok_or_else(|| bad(DEFINE, "a def needs `name`"))?;
+        let layer = LayerId(d.get("layer").and_then(Value::as_u64).ok_or_else(|| bad(DEFINE, "a def needs `layer`"))?);
+        let Some(bound) = doc.layer(layer) else {
             // A variable the document still holds for a deleted layer (an older file) comes back from a client, renamed
             // or not: it goes instead of failing the whole define (#26707). A layer no variable was bound to stays an error.
             if doc.variables.defs.iter().any(|e| e.layer == layer) {
                 continue;
             }
             return Err(EngineError::NoLayer(layer));
-        }
-        let kind = parse_kind(d).ok_or_else(|| bad("image.variables.define", "a def needs a valid `type`"))?;
+        };
+        let kind = parse_kind(d).ok_or_else(|| bad(DEFINE, "a def needs a valid `type`"))?;
+        check_type(doc, bound, &kind, &defs).map_err(|e| bad(DEFINE, e))?;
         if defs.iter().any(|e: &VariableDef| e.name == name) {
-            return Err(bad("image.variables.define", format!("duplicate variable `{name}`")));
+            return Err(bad(DEFINE, format!("duplicate variable `{name}`")));
         }
         defs.push(VariableDef { name: name.to_string(), layer, kind });
     }
+    let sets = p.get("dataSets").map(|_| parse_data_sets(p, DEFINE)).transpose()?;
+    Ok((defs, sets))
+}
+
+/// What `image.variables.define` would refuse in `p` for the active document, if anything, without defining: the
+/// check the command makes. The Variables dialog asks it for an Apply that follows no edit, which defines nothing and
+/// so would otherwise apply a data set over definitions Define refuses.
+pub fn definitions_problem(s: &Session, p: &Value) -> Result<()> {
+    check_define(&s.active().ok_or(EngineError::NoDocument)?.doc, p).map(|_| ())
+}
+
+/// `admit` hook: a definition [`check_define`] refuses is refused before a floating selection drops, so the piece
+/// stays floating and the refusal adds no History step.
+pub(crate) fn admit_define(s: &Session, id: &str, p: &Value) -> Result<()> {
+    match s.active() {
+        Some(st) if id == DEFINE => check_define(&st.doc, p).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+fn define(s: &mut Session, p: &Value) -> Result<Value> {
+    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let (defs, sets) = check_define(&doc, p)?;
     // The values of a variable held for a deleted layer go with it, so a later variable of that name does not take
     // them up (#26707).
     let stale: HashSet<String> = doc.variables.defs.iter().filter(|d| doc.layer(d.layer).is_none()).map(|d| d.name.clone()).collect();
     // The dialog edits both pages at once: its OK is one command, so one history state.
-    let sets = p.get("dataSets").map(|_| parse_data_sets(p, "image.variables.define")).transpose()?;
     edit_vars(s, |v| {
         v.defs = defs;
         if let Some(sets) = sets {
@@ -1363,6 +1443,9 @@ mod locked_text_layer_tests;
 
 #[cfg(test)]
 mod missing_file_tests;
+
+#[cfg(test)]
+mod layer_kind_rules_tests;
 
 #[cfg(test)]
 mod apply_history_name_tests;

@@ -291,7 +291,10 @@ fn new_frame(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let gid = crate::layer_place::insert_new(doc, content.or(*active), g, crate::layer_place::Place::AutoEditable);
         if let Some(child) = child {
-            doc.remove(child.id).ok_or(EngineError::NoLayer(child.id))?;
+            let source = doc.remove(child.id).ok_or(EngineError::NoLayer(child.id))?;
+            if !matches!(source.content, LayerContent::Smart(_)) {
+                crate::smart_cmds::drop_converted_layer_variables(doc, &source);
+            }
             doc.layer_mut(gid).and_then(Layer::children_mut).ok_or(EngineError::NoLayer(gid))?.push(child);
         }
         crate::layer_multi_cmds::check_group_depth(doc, "New Frame")?;
@@ -399,6 +402,7 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
             refresh(&mut frame);
             let gid = frame.id;
             *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = frame;
+            crate::variables_cmds::drop_variables_where(doc, |d| d.layer == id);
             crate::layer_multi_cmds::check_group_depth(doc, "Add Frame to Layers")?;
             *active = Some(gid);
             Ok(gid)
@@ -453,6 +457,7 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let mut image = crate::smart_cmds::layers_to_smart(doc, &name, children)?;
         image.blend = blend;
+        let bound = crate::variables_cmds::bound_layers(doc);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if let Some(children) = l.children_mut() {
             *children = vec![image];
@@ -460,6 +465,7 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         l.frame = Some(Box::new(f));
         l.blend = blend;
         refresh(l);
+        crate::variables_cmds::drop_unbound(doc, &bound);
         Ok(())
     });
     match r {
@@ -625,15 +631,19 @@ fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     Ok(info(s.active().and_then(|st| st.doc.layer(id)).ok_or(EngineError::NoLayer(id))?))
 }
-/// Insert/replace the image, preserving the container's identity and placement.
+/// Insert/replace the image, preserving the container's identity and placement. The variables of the replaced image
+/// (and of the layers inside it) go with it, with their data set values, in the caller's edit; a layer that is the new
+/// image keeps its own.
 pub fn put_content(doc: &mut Document, id: LayerId, layer: Layer) -> Result<()> {
     check_lock(doc, id)?;
+    let bound = crate::variables_cmds::bound_layers(doc);
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     if l.frame.is_none() {
         return Err(bad("not a frame"));
     }
     let children = l.children_mut().ok_or_else(|| bad("frame is not a container"))?;
     *children = vec![layer];
+    crate::variables_cmds::drop_unbound(doc, &bound);
     Ok(())
 }
 /// Refuse an occupied frame before command dispatch can settle a floating selection.
@@ -666,7 +676,10 @@ fn set_content(s: &mut Session, p: &Value) -> Result<Value> {
             child = child.duplicate();
         } else {
             child.id = source;
-            doc.remove(source).ok_or(EngineError::NoLayer(source))?;
+            let original = doc.remove(source).ok_or(EngineError::NoLayer(source))?;
+            if !matches!(original.content, LayerContent::Smart(_)) {
+                crate::smart_cmds::drop_converted_layer_variables(doc, &original);
+            }
         }
         let child_id = child.id;
         put_content(doc, id, child)?;

@@ -283,3 +283,45 @@ fn a_type_layer_with_a_text_variable_is_refused() {
     assert_eq!(r["converted"], json!(true));
     assert_eq!(s.active().unwrap().doc.variables.defs[0].layer.0, r["to"].as_u64().unwrap(), "the variable follows");
 }
+
+/// The conversion deletes a Pixel Replacement variable of a pixel, shape or fill layer and its data set values: a drop
+/// that would make it is refused, whether the filters are copied or moved, and the definitions and values stay as they
+/// were. A pixel layer with a Visibility variable still converts, and the variable follows.
+#[test]
+fn a_pixel_layer_with_a_pixel_variable_is_refused() {
+    let kinds: [(&str, MakeLayer); 3] = [
+        ("pixel", painted_layer),
+        ("shape", |s| new_layer(s, "shape.create", json!({"kind": "rect", "rect": [4, 4, 12, 12], "fill": "#3366cc"}))),
+        ("fill", |s| new_layer(s, "layer.newFillLayer.solidColor", json!({"color": "#336633"}))),
+    ];
+    for (kind, make) in kinds {
+        for copy in [true, false] {
+            let case = format!("{kind}, copy {copy}");
+            let (mut s, a) = filtered_smart();
+            let target = make(&mut s);
+            s.execute(
+                "image.variables.define",
+                json!({
+                    "defs": [{"name": "badge", "layer": target.0, "type": "pixelReplacement"}],
+                    "dataSets": [{"name": "one", "values": [{"variable": "badge", "kind": "pixels", "value": "badge.png"}]}],
+                }),
+            )
+            .unwrap();
+            let variables = s.active().unwrap().doc.variables.clone();
+            let steps_before = steps(&s);
+            let err = s.execute("layer.smartFilter.transfer", json!({"from": a.0, "to": target.0, "copy": copy})).unwrap_err();
+            assert!(err.to_string().contains("badge"), "{case}: the refusal names the variable: {err}");
+            let st = s.active().unwrap();
+            assert!(!matches!(st.doc.layer(target).unwrap().content, LayerContent::Smart(_)), "{case}: not converted");
+            assert_eq!(st.doc.variables, variables, "{case}: definitions and values are intact");
+            assert_eq!(filters(&s, a), [OFFSET], "{case}: Smart A keeps its filter");
+            assert_eq!(steps(&s), steps_before, "{case}: no undo step");
+        }
+    }
+
+    let (mut s, a) = filtered_smart();
+    let target = painted_layer(&mut s);
+    s.execute("image.variables.define", json!({"defs": [{"name": "badge", "layer": target.0, "type": "visibility"}]})).unwrap();
+    let r = s.execute("layer.smartFilter.transfer", json!({"from": a.0, "to": target.0, "copy": true})).unwrap();
+    assert_eq!(s.active().unwrap().doc.variables.defs[0].layer.0, r["to"].as_u64().unwrap(), "the Visibility variable follows");
+}
