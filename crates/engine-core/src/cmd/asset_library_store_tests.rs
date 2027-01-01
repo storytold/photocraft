@@ -644,7 +644,7 @@ fn a_graphic_keeps_the_colors_of_paint_that_goes_by_the_canvas() {
     check_graphic(&mut s, (13, 7));
 }
 
-/// Alone or with others, a hidden layer is taken like one that is not.
+/// A graphic of hidden layers alone shows them. Beside a layer that shows they are kept hidden, or they could cover it.
 #[test]
 fn hidden_layers_are_in_a_graphic() {
     let (mut s, _) = start(&MemBackend::default());
@@ -660,6 +660,12 @@ fn hidden_layers_are_in_a_graphic() {
         run(&mut s, "layer.setProps", json!({"layer": layer, "visible": false}));
     }
     assert_eq!([size(&mut s, &both), size(&mut s, &both[..1])], sizes);
+
+    run(&mut s, "layer.setProps", json!({"layer": both[1], "visible": true}));
+    let item = add(&mut s, &library, json!({"type": "graphic", "layers": both}));
+    let graphic = graphic_document(&s, &library, &item).unwrap();
+    assert_eq!(graphic.layers.iter().map(|l| (l.name.as_str(), l.visible)).collect::<Vec<_>>(), [("Box", false), ("Hello", true)]);
+    assert!(graphic.size == size(&mut s, &both[1..]) && graphic.size != sizes[0], "it is cropped to what shows");
 }
 
 /// A Color Overlay the layer has already takes the color, and is blended as before.

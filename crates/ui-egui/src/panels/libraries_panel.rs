@@ -595,7 +595,7 @@ fn use_rows(ui: &mut Ui, session: &Session, kind: Kind) -> Option<Use> {
 /// The rows of the + button's menu: what the active layer has. → the `type` of `library.add` of the one that ran.
 fn add_rows(ui: &mut Ui, session: &Session, layer: Option<&photocraft_doc::Layer>) -> Option<&'static str> {
     let conv = SwatchConv::new(session);
-    let elements = elements(session, layer);
+    let elements = elements(session, layer, &photocraft_engine::layer_multi_cmds::selected(session));
     let mut ran = None;
     for (element, color) in &elements {
         let (label, icon) = match element {
