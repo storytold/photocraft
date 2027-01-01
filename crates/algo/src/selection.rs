@@ -2059,7 +2059,8 @@ impl ColorMatcher {
 
     /// The matcher for the wand's opacity rule on a layer: a visible pixel is compared with the
     /// visible colours by colour alone, so the result is the union of what each single colour
-    /// would select. A fully transparent pixel matches only a transparent colour.
+    /// would select when the colours and the queried pixels are on the same grid, as the 8-bit
+    /// levels of the wand. A fully transparent pixel matches only a transparent colour.
     pub fn ignoring_opacity(mut self) -> Self {
         self.any_opacity = true;
         self

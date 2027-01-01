@@ -153,6 +153,26 @@ fn another_seed_colour_never_removes_pixels_a_single_colour_selected() {
 }
 
 #[test]
+fn another_seed_colour_keeps_the_wand_precision_on_deep_layers() {
+    let blue = [0.0, 0.0, 1.0];
+    for (depth, red, neighbour) in [(16, [0.4, 0.0, 0.0], [0.4015, 0.0, 0.0]), (32, [1.2, 0.0, 0.0], [1.5, 0.0, 0.0])] {
+        let mut s = strip(depth, &[red, neighbour, [0.0; 3], [0.0; 3], blue]);
+        for cmd in ["select.grow", "select.similar"] {
+            s.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+            s.execute(cmd, json!({"tolerance": 0, "antiAlias": true})).unwrap();
+            let single = super::current_mask(&s.active().unwrap().doc).1;
+            assert_eq!(single[1], 1.0, "{cmd} at {depth} bits");
+            s.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+            s.execute("select.rect", json!({"x": 4, "y": 0, "width": 1, "height": 1, "mode": "add"})).unwrap();
+            s.execute(cmd, json!({"tolerance": 0, "antiAlias": true})).unwrap();
+            let both = super::current_mask(&s.active().unwrap().doc).1;
+            assert_eq!(both[1], 1.0, "{cmd} at {depth} bits");
+            assert_eq!(both[4], 1.0, "{cmd} at {depth} bits");
+        }
+    }
+}
+
+#[test]
 fn a_group_with_a_shown_gray_mask_still_reports_the_unapplied_smoothing() {
     let mut s = strip(8, &[[0.0; 3], [0.5; 3]]);
     let rect = json!({"x":0,"y":0,"width":1,"height":1});

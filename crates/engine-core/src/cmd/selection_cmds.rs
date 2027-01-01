@@ -906,20 +906,28 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
         keep_wand_colors(px.as_flattened_mut(), 4, 3, colors);
     }
     let (_, mut m) = current_mask(&s.active().ok_or(EngineError::NoDocument)?.doc);
-    let matcher =
-        sel::ColorMatcher::new(px.iter().zip(&m).filter_map(|(q, v)| (*v >= 0.5).then_some(*q)), tol).map_err(|message| EngineError::Other(message.into()))?;
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    let distance = wand_distance(s);
+    let any_opacity = !all_layers && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).is_some());
+    let native = if anti_alias { wand_native_surface(s, all_layers) } else { None };
+    // An anti-aliased RGB selection on a layer measures colour and opacity as the wand does, on
+    // 8-bit levels, whatever the number of seed colours, so another seed colour never removes
+    // pixels a single one selected (also on 16- and 32-bit layers, where the stored values are
+    // finer than a level or reach past the wand's 0..1 range).
+    let wand_levels = anti_alias && any_opacity && native.is_none();
+    let selected = px.iter().zip(&m).filter_map(|(q, v)| (*v >= 0.5).then_some(*q));
+    let matcher = if wand_levels {
+        let max_diff = (tolerance + 1e-3).floor().max(0.0);
+        sel::ColorMatcher::new(selected.map(level_colour), max_diff / 255.0).map(sel::ColorMatcher::ignoring_opacity)
+    } else {
+        sel::ColorMatcher::new(selected, tol)
+    }
+    .map_err(|message| EngineError::Other(message.into()))?;
     // Similar at the highest tolerance was not measured.
     let matcher = if contiguous { matcher.apart_from_transparent() } else { matcher };
     if matcher.is_empty() {
         return Err(EngineError::Other("selection is empty".into()));
     }
-    let (w, h) = (area.width() as usize, area.height() as usize);
-    let distance = wand_distance(s);
-    let any_opacity = !all_layers && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).is_some());
-    let native = if anti_alias { wand_native_surface(s, all_layers) } else { None };
-    // An anti-aliased RGB selection on a layer measures opacity as the wand does whatever the
-    // number of seed colours, so another seed colour never removes pixels a single one selected.
-    let matcher = if anti_alias && any_opacity && native.is_none() { matcher.ignoring_opacity() } else { matcher };
     let colors = selected_wand_colors(s);
     let bound = if native.is_some() { sel::WandBound::Below } else { sel::WandBound::AtMost };
     let sample = |i: usize| {
@@ -950,6 +958,7 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
     let wand_region = fringe.as_ref().filter(|f| native.is_none() && f.is_single_colour());
     let hit = |q: [f32; 4]| match wand_region {
         Some(fringe) => fringe.region_contains(rgba_levels(q)),
+        None if wand_levels => matcher.matches(level_colour(q)),
         None => matcher.matches(q),
     };
     let mut out = crate::allocation::filled(m.len(), 0.0f32, "growing a selection")?;
@@ -1032,6 +1041,11 @@ const GRAY_VIEW_ANTI_ALIAS_WARNING: &str = "antiAlias was not applied: a gray la
 fn rgba_levels(q: [f32; 4]) -> [u8; 5] {
     let [r, g, b, a] = q.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
     [r, g, b, 0, a]
+}
+
+/// A sampled pixel rounded to the wand's 8-bit levels, as 0..1 values.
+fn level_colour(q: [f32; 4]) -> [f32; 4] {
+    q.map(|v| f32::from((v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8) / 255.0)
 }
 
 fn lasso(s: &mut Session, p: &Value) -> Result<Value> {
