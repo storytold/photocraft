@@ -1810,15 +1810,7 @@ impl PresetStoreExt for Session {
             }
         }
         warnings.extend(type_styles::write_kept_in_memory(self));
-        // The stored Adjustments presets, with the changes made before the store was attached made again on them.
-        let library = crate::cmd::adjustment_presets_cmds::library_mut(self);
-        let changed = library.attach(adjustment_presets);
-        let rev = library.revision();
-        if let Some(st) = self.preset_store_mut()
-            && !changed
-        {
-            st.adjustment_rev = rev;
-        }
+        adjustment_presets::attach(self, adjustment_presets);
         prune_missing_action_set_preferences(self);
         self.brush_presets_changed();
         self.sync_preset_store();

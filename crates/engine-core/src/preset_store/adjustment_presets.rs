@@ -2,7 +2,8 @@
 //! own presets, groups, renames and deletions. A missing file is the built-ins alone. A file that can't be read
 //! whole is left on disk as it is, the built-ins are shown, and it is never written that session.
 
-use super::{PresetBackend, PresetStore, missing_file};
+use super::{PresetBackend, PresetStore, PresetStoreExt, missing_file};
+use crate::Session;
 use crate::cmd::adjustment_presets_cmds::{AdjustmentLibrary, decode_file, encode_file};
 
 /// The Adjustments panel's preset library.
@@ -18,6 +19,19 @@ pub(super) fn load(backend: &dyn PresetBackend) -> Result<Option<AdjustmentLibra
         Err(e) => return Err(format!("adjustment presets: {ADJUSTMENT_PRESETS_FILE} skipped: {e}")),
     };
     decode_file(&bytes).map(Some).map_err(|e| format!("adjustment presets: {ADJUSTMENT_PRESETS_FILE} skipped, your own adjustment presets are not shown: {e}"))
+}
+
+/// Puts the stored library in the session, with the changes made before the store was attached made again on it.
+/// Only those make the next sync write the file.
+pub(super) fn attach(s: &mut Session, stored: Option<AdjustmentLibrary>) {
+    let library = crate::cmd::adjustment_presets_cmds::library_mut(s);
+    let changed = library.attach(stored);
+    let rev = library.revision();
+    if let Some(st) = s.preset_store_mut()
+        && !changed
+    {
+        st.adjustment_rev = rev;
+    }
 }
 
 impl PresetStore {
