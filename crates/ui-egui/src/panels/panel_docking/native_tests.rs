@@ -707,11 +707,19 @@ fn the_info_hand_hint_in_its_own_window_follows_the_canvas_windows_keys_and_pres
 fn libraries_are_read_again_when_their_own_window_comes_to_the_front() {
     use photocraft_engine::preset_store::{LIBRARIES_DIR, MemBackend, PresetBackend, PresetStoreExt, open};
     let files = MemBackend::default();
-    let mut app = app_with_document();
-    app.session.attach_preset_store(open(Box::new(files.clone())));
-    show_panel(&mut app, "libraries", Some(true)).unwrap();
-    let mut desktop = Desktop::new(app);
+    let store = open(Box::new(files.clone()));
+    // On the harness's context, as the panel asks the app's for the focus.
+    let app = move |ctx: egui::Context| {
+        let mut session = photocraft_engine::Session::new();
+        session.attach_preset_store(store);
+        let mut app = PhotocraftApp::with_context(ctx, session, Default::default());
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        show_panel(&mut app, "libraries", Some(true)).unwrap();
+        app
+    };
+    let mut desktop = Desktop::built(app, None);
     let panel = desktop.float_and_focus("libraries");
+    desktop.h.state_mut().run("window.panel.activate", json!({"panel": "libraries"})).unwrap();
     desktop.steps(4);
     // The user is in the other program, then comes back to this window and not to the main one.
     desktop.host.borrow_mut().focus = Some(ViewportId::from_hash_of("another program"));
