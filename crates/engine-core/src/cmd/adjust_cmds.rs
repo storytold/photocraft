@@ -610,6 +610,62 @@ pub(crate) fn exposure_mode_refusal(s: &Session) -> std::result::Result<(), Stri
     Ok(())
 }
 
+pub(crate) const PHOTO_FILTER_ID: &str = "image.adjustments.photoFilter";
+
+pub(crate) fn photo_filter_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, PHOTO_FILTER_ID, Value::Null);
+    photo_filter_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Photo Filter checks the layer named by the call even when another layer is active (#25861).
+/// The Grayscale refusal applies at 8 and 16 bits per channel.
+/// The shared filter-mask check still decides whether a smart object's filter mask is editable.
+pub(crate) fn photo_filter_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::{ColorMode, SampleType};
+    const UNAVAILABLE: &str = "The command \"Photo Filter\" is not currently available.";
+    let d = s.active()?;
+    if matches!(
+        (d.doc.mode, d.doc.depth),
+        (ColorMode::Grayscale, SampleType::U8 | SampleType::U16) | (ColorMode::Indexed | ColorMode::Multichannel | ColorMode::Bitmap, _)
+    ) {
+        return Some(Err(UNAVAILABLE.into()));
+    }
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask => Some(Err(UNAVAILABLE.into())),
+        Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let layer = crate::commands::layer_param(s, p).ok();
+            if d.selected_layers().len() > 1
+                || layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| {
+                    let locks = d.doc.effective_locks(l.id);
+                    locks.pixels || locks.all || (!l.visible && matches!(l.content, LayerContent::Raster(_)))
+                })
+            {
+                return Some(Err(UNAVAILABLE.into()));
+            }
+            Some(adjustable_layer_ok(s, layer))
+        }
+    }
+}
+
+/// Check for visible pixels only when applying, so opening a menu never scans a layer.
+pub(crate) fn photo_filter_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        && !has_visible_pixels_in(surface, doc.bounds(), true)?
+    {
+        return Err(EngineError::Other("Could not complete the Photo Filter command because the active layer is empty.".into()));
+    }
+    Ok(())
+}
+
 /// Image › Adjustments › Hue/Saturation's id.
 pub(crate) const HUE_SATURATION_ID: &str = "image.adjustments.hueSaturation";
 /// The reference application's alert for Hue/Saturation on a document or target it refuses.
@@ -1090,10 +1146,95 @@ pub(crate) fn threshold_enabled_with(s: &Session, p: &Value) -> Option<std::resu
     Some(if refused { Err(THRESHOLD_UNAVAILABLE.into()) } else { has_adjustable(s) })
 }
 
+/// Whether the command targets a layer's own pixels in every colour channel.
+fn targets_whole_pixels(s: &Session, p: &Value) -> bool {
+    crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && matches!(crate::color_channels::target(s, p), Ok(None))
+}
+
+pub(crate) fn desaturate(s: &mut Session, p: &Value) -> Result<Value> {
+    use photocraft_color::{ColorMode, SampleType};
+    let rgb8 = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U8 && d.doc.selection.is_none());
+    if !rgb8 || !targets_whole_pixels(s, p) {
+        return crate::cmd::destructive_adjust(s, "Desaturate", super::table::image::image_menu::desaturate_adjustment(), p, Vec::new(), None);
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let p = p.clone();
+    crate::jobs::edit_job(
+        s,
+        "Desaturate",
+        move |doc, _, _| {
+            let surface = crate::commands::paint_surface(doc, id, &p)?;
+            desaturate_surface(surface, ColorMode::Rgb).map_err(DesaturateError::into_engine)
+        },
+        |()| Value::Null,
+    )
+}
+
+/// Why [`desaturate_surface`] stopped.
+enum DesaturateError {
+    /// The sparse-allocation budget refused the edit; nothing was written.
+    Refused(String),
+    /// A tile could not be allocated or read.
+    Failed(EngineError),
+}
+
+impl DesaturateError {
+    fn into_engine(self) -> EngineError {
+        match self {
+            Self::Refused(why) => EngineError::Other(why),
+            Self::Failed(e) => e,
+        }
+    }
+}
+
+/// Whole-layer Desaturate and its smart-filter rendering must agree at the byte midpoint.
+fn desaturate_surface(surface: &mut Surface, mode: photocraft_color::ColorMode) -> std::result::Result<(), DesaturateError> {
+    use photocraft_color::{ColorMode, SampleType};
+    let format = surface.format();
+    if format.mode != ColorMode::Rgb || format.sample != SampleType::U8 {
+        return crate::pixels::adjust_surface(surface, &super::table::image::image_menu::desaturate_adjustment(), None, mode).map_err(DesaturateError::Refused);
+    }
+    let default = surface.default_bytes();
+    let neutral = default[0] == default[1] && default[1] == default[2];
+    let bounds = surface.content_bounds();
+    let mut tiles: Vec<_> = surface.tiles().map(|(coord, _)| *coord).filter(|coord| !coord.rect().intersect(&bounds).is_empty()).collect();
+    // A coloured default needs the gaps filled, but only inside the original bounds. Over the
+    // budget, a clear default leaves the gaps invisible: only the stored tiles change.
+    if !neutral {
+        match crate::pixels::check_adjustment_tile_budget(bounds, tiles.len(), &format) {
+            Ok(()) => tiles = bounds.tiles().collect(),
+            Err(why) if !surface.default_is_clear() => return Err(DesaturateError::Refused(why)),
+            Err(_) => {}
+        }
+    }
+    for coord in tiles {
+        let tile = surface.try_tile_mut(coord).map_err(|e| DesaturateError::Failed(EngineError::Other(e.to_string())))?;
+        let rect = coord.rect();
+        let area = rect.intersect(&bounds);
+        let stride = photocraft_geom::TILE_SIZE as usize * format.bytes_per_pixel();
+        let offset = (area.x0 - rect.x0) as usize * format.bytes_per_pixel();
+        let length = area.width() as usize * format.bytes_per_pixel();
+        for row in tile.bytes_mut().chunks_exact_mut(stride).skip((area.y0 - rect.y0) as usize).take(area.height() as usize) {
+            for pixel in row[offset..offset + length].chunks_exact_mut(format.bytes_per_pixel()) {
+                let gray = desaturated_byte(pixel[0], pixel[1], pixel[2]);
+                pixel[..3].fill(gray);
+            }
+        }
+    }
+    Ok(())
+}
+
+// Integer division rounds an odd sum down, independently of Hue/Saturation.
+fn desaturated_byte(red: u8, green: u8, blue: u8) -> u8 {
+    let low = red.min(green).min(blue);
+    let high = red.max(green).max(blue);
+    ((u16::from(low) + u16::from(high)) / 2) as u8
+}
+
 /// Whether Threshold with `p` works on a layer's own pixels in every colour channel, the target
 /// its refusals were measured on.
 fn threshold_edits_whole_pixels(s: &Session, p: &Value) -> bool {
-    crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && matches!(crate::color_channels::target(s, p), Ok(None))
+    targets_whole_pixels(s, p)
 }
 
 /// Why Threshold with `p` (its target filled in) must stop before it edits anything (#26665):
@@ -1233,11 +1374,14 @@ pub(crate) fn hdr_toning_mode_refusal(mode: photocraft_color::ColorMode) -> Opti
 
 /// Image › Adjustments run as a smart filter (`image.adjustments.<kind>` recorded on a smart
 /// object): the adjustment applied to a copy of `surf`. `None` for kinds or params it can't run.
+/// `masked` is whether a filter mask limits the filter: Desaturate then keeps the Hue/Saturation
+/// path instead of the rounded-down midpoint.
 pub(crate) fn adjust_as_filter(
     kind: &str,
     p: &Value,
     surf: &Surface,
     histogram_mask: Option<&photocraft_doc::LayerMask>,
+    masked: bool,
     icc: Option<&std::sync::Arc<Vec<u8>>>,
 ) -> Result<Option<Surface>> {
     // A Color Lookup filter re-reads its LUT `file`, a path stored in the document: followed only
@@ -1261,8 +1405,18 @@ pub(crate) fn adjust_as_filter(
         })?;
     } else if kind == "desaturate" {
         let mode = surf.format().mode;
-        if crate::pixels::adjust_surface(&mut out, &super::table::image::image_menu::desaturate_adjustment(), None, mode).is_err() {
-            return Ok(None);
+        if masked {
+            // Partly covered pixels keep the existing Hue/Saturation result, as a selection does for the command.
+            if crate::pixels::adjust_surface(&mut out, &super::table::image::image_menu::desaturate_adjustment(), None, mode).is_err() {
+                return Ok(None);
+            }
+        } else {
+            // A budget refusal leaves the filter unsupported; allocation and read failures are errors.
+            match desaturate_surface(&mut out, mode) {
+                Ok(()) => {}
+                Err(DesaturateError::Refused(_)) => return Ok(None),
+                Err(DesaturateError::Failed(e)) => return Err(e),
+            }
         }
     } else if kind == "equalize" {
         // A smart object's placed surface is in the document's pixel format, so its depth is the document's.
@@ -1859,7 +2013,7 @@ fn auto_bw_sample(rgba: &[[f32; 4]]) -> Vec<[f32; 3]> {
 }
 
 /// Hides `id` and everything composited above it. Returns whether `id` is in `layers`.
-fn hide_from(layers: &mut [Layer], id: photocraft_doc::LayerId) -> bool {
+pub(crate) fn hide_from(layers: &mut [Layer], id: photocraft_doc::LayerId) -> bool {
     let mut found = false;
     for l in layers.iter_mut() {
         if found || l.id == id {
@@ -1924,6 +2078,10 @@ fn black_white_auto(s: &mut Session, p: &Value) -> Result<Value> {
 mod hdr_toning_enabled_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "desaturate_rounding_tests.rs"]
+mod desaturate_rounding_tests;
 
 #[cfg(test)]
 mod selective_color_rounding_tests;

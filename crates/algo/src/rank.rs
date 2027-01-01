@@ -499,8 +499,8 @@ mod tests {
         }
     }
     #[test]
-    /// Require the midpoint disc rank to match the established native Median across modes and depths.
-    fn median50_matches_existing_native_median_all_models_depths() {
+    /// Check the disc against direct sorting and the square against native Median across modes and depths.
+    fn median50_matches_disc_oracle_and_native_square_median_all_models_depths() {
         let r = Rect::new(-3, -4, 12, 11);
         let out = Rect::new(0, 0, 9, 8);
         for mode in [
@@ -517,10 +517,14 @@ mod tests {
                 let s = source(mode, depth, r);
                 let src = Image::read(&s, r);
                 for radius in [1, 2, 3] {
-                    let p = params(radius, Neighborhood::Disc, 50., 50.);
+                    let disc = params(radius, Neighborhood::Disc, 50., 50.);
+                    let got = apply_with(&s, &disc, out, r, None, &Interrupt::NONE).unwrap().read_region(out);
+                    assert_eq!(got, oracle(&s, &disc, out, r), "disc {mode:?} {depth:?} radius{radius}");
+
+                    let square = params(radius, Neighborhood::Square, 50., 50.);
+                    let got = apply_with(&s, &square, out, r, None, &Interrupt::NONE).unwrap().read_region(out);
                     let expected = crate::noise::median(&src, out, f32::from(radius), None);
-                    let got = apply_with(&s, &p, out, r, None, &Interrupt::NONE).unwrap().read_region(out);
-                    assert_eq!(got, expected, "{mode:?} {depth:?} radius{radius}");
+                    assert_eq!(got, expected, "square {mode:?} {depth:?} radius{radius}");
                 }
             }
         }

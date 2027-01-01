@@ -745,6 +745,35 @@ fn a_truncated_gif_import_is_reported_as_salvaged() {
     assert_eq!(r["warnings"].as_array().unwrap().len(), 1, "{r}");
 }
 
+#[test]
+fn reload_frame_keeps_the_edited_frames_when_the_frame_count_matches() {
+    let dir = tmpdir("reload-keeps");
+    let path = format!("{dir}/anim.gif");
+    write_gif(&path, 8, 8, &[([0, 255, 0], 5), ([0, 0, 255], 5)]);
+    let mut s = session();
+    s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": path})).unwrap();
+    // Paint the displayed first frame blue.
+    {
+        let st = s.active_mut().unwrap();
+        let id = st.active_layer.unwrap();
+        let doc = std::sync::Arc::make_mut(st.doc_mut());
+        let LayerContent::Raster(display) = &mut doc.layer_mut(id).unwrap().content else { panic!("video display") };
+        display.write_pixel(0, 0, &[0.0, 0.0, 1.0, 1.0]);
+    }
+    let red_of = |s: &Session, original: bool| {
+        let st = s.active().unwrap();
+        let v = st.doc.layer(st.active_layer.unwrap()).unwrap().video.clone().unwrap();
+        let frames = if original { v.original_frames.unwrap() } else { v.frames };
+        frames.iter().map(|f| f.pixel(0, 0)[0].round()).collect::<Vec<_>>()
+    };
+    // Only the frame at the playhead is reloaded: its footage is the file's new frame and the
+    // paint on it stays; the other frame keeps its footage and edits.
+    write_gif(&path, 8, 8, &[([255, 255, 255], 5), ([255, 255, 255], 5)]);
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(red_of(&s, false), [0.0, 0.0], "the painted frame (blue, no red) stays; the other frame is untouched");
+    assert_eq!(red_of(&s, true), [1.0, 0.0], "only the footage of the frame at the playhead is the file's new frame");
+}
+
 // ------------------------------------------------------------------ animated WebP footage (#1198)
 
 /// An animated WebP of solid `w`x`h` frames: one `(colour, duration in ms)` each, every frame a
@@ -881,6 +910,17 @@ fn work_area(s: &Session) -> (usize, usize, usize) {
     (t.work_start, t.work_end, t.duration)
 }
 
+/// These tests exercise later edits on an existing short clip, below the minimum
+/// length of a new blank video layer.
+pub(super) fn short_blank(s: &mut Session, frames: usize) {
+    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let st = s.active_mut().unwrap();
+    let id = st.active_layer.unwrap();
+    let doc = std::sync::Arc::make_mut(st.doc_mut());
+    doc.layer_mut(id).unwrap().video.as_mut().unwrap().frames.truncate(frames);
+    doc.timeline = Some(Timeline::new(frames, 30.0));
+}
+
 #[test]
 fn video_edits_keep_a_narrowed_work_area() {
     // #4170: a video edit pushed the work-area end to the full duration.
@@ -890,8 +930,7 @@ fn video_edits_keep_a_narrowed_work_area() {
         ("layer.videoLayers.interpretFootage", json!({"fps": 24})),
     ] {
         let mut s = session();
-        s.execute("timeline.create", json!({"duration": 30, "fps": 30})).unwrap();
-        s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+        short_blank(&mut s, 30);
         s.execute("timeline.setProps", json!({"workStart": 2, "workEnd": 10})).unwrap();
         assert_eq!(work_area(&s), (2, 10, 30));
         paint(&mut s);
@@ -903,8 +942,7 @@ fn video_edits_keep_a_narrowed_work_area() {
 #[test]
 fn a_full_work_area_grows_with_the_duration() {
     let mut s = session();
-    s.execute("timeline.create", json!({"duration": 30, "fps": 30})).unwrap();
-    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    short_blank(&mut s, 30);
     assert_eq!(work_area(&s), (0, 30, 30));
     s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
     assert_eq!(work_area(&s), (0, 31, 31));
@@ -1028,8 +1066,8 @@ fn moving_a_video_layer_moves_every_frame() {
     use photocraft_doc::LayerContent;
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
-    let r = s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
-    let id = LayerId(r["layer"].as_u64().unwrap());
+    short_blank(&mut s, 1);
+    let id = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
     s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
     // A dot on every frame, at a different place on each.
