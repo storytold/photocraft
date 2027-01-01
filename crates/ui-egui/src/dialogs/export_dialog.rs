@@ -892,10 +892,14 @@ fn export_document(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>
             .map_err(|e| e.to_string())?;
     }
     let fmt = s_fmt(f);
+    let transparency = f.get("transparency").and_then(Value::as_bool).unwrap_or(true);
+    if fmt == "pnm" && doc.depth == SampleType::F32 && transparency {
+        return Err(tl!("Netpbm cannot preserve transparency for 32-bit output").to_string());
+    }
     if f.get("smallerFile").and_then(Value::as_bool) == Some(true) && fmt != "png" {
         return Err("Smaller File applies only to PNG export".into());
     }
-    if !f.get("transparency").and_then(Value::as_bool).unwrap_or(true) || fmt == "jpg" {
+    if !transparency || fmt == "jpg" {
         session.execute("layer.flattenImage", json!({})).map_err(|e| e.to_string())?;
     }
     // An old compact preset or recorded step may still request the unsupported combination.

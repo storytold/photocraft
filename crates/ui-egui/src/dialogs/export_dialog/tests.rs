@@ -45,6 +45,15 @@ fn alpha_capable_flat_formats_expose_transparency_and_honor_it() {
     }
 }
 
+#[test]
+fn netpbm_float_transparency_is_rejected_before_encoding() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4, "depth": 32, "background": "transparent"})).unwrap();
+    let fields = Map::from_iter([(String::from("format"), json!("pnm")), (String::from("scale"), json!(100)), (String::from("transparency"), json!(true))]);
+    let error = default_export_document(&app.session.active().unwrap().doc, &fields, None).unwrap_err();
+    assert!(error.contains("Netpbm") && error.contains("32-bit"), "unexpected error: {error}");
+}
+
 use super::*;
 use photocraft_engine::color_cmds::ColorExt;
 
