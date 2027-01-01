@@ -620,14 +620,15 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
 /// `pattern.duplicate`: the Pattern Fill dialog's "Create a new preset from this pattern" runs it.
 pub const DUPLICATE: &str = "pattern.duplicate";
 
-/// A new id for the `n`th candidate copy of the pattern `source`. A pattern's own id comes from its name and
-/// pixels, which a copy repeats, so a copy's id comes from the source's id and a counter instead: the same on every
-/// run, so a recorded or scripted copy reads the same.
-fn copy_id(source: &str, n: u32) -> String {
+/// A new id for the `n`th candidate copy of the pattern `source`, made at `nanos` since the Unix epoch. A pattern's
+/// own id comes from its name and pixels, which a copy repeats, so a copy's id comes from the source's id, the time
+/// and a counter instead: it differs between runs and machines, so one copy never takes the id of another person's
+/// copy or of a saved pattern whose file could not be read. The reply of the command names it.
+fn copy_id(source: &str, nanos: u128, n: u32) -> String {
     use std::hash::{DefaultHasher, Hash as _, Hasher as _};
     let half = |salt: u8| {
         let mut h = DefaultHasher::new();
-        (salt, source, n).hash(&mut h);
+        (salt, source, nanos, n).hash(&mut h);
         h.finish()
     };
     let (h1, h2) = (half(1), half(2));
@@ -635,17 +636,21 @@ fn copy_id(source: &str, n: u32) -> String {
 }
 
 /// Adds a copy of a pattern at the end of the library: the same name and pixels under a new id, which no library
-/// pattern, saved pattern or open document's pattern has. Documents are not changed, so it is no History step and
-/// a dialog's Cancel keeps the copy.
+/// pattern, saved pattern (one whose file could not be read included) or open document's pattern has. Documents are
+/// not changed, so it is no History step and a dialog's Cancel keeps the copy.
 fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     let key = p.get("pattern").and_then(Value::as_str).filter(|k| !k.trim().is_empty()).ok_or_else(|| bad(DUPLICATE, "missing `pattern` (id or name)"))?;
     let mut pat = resolve_or_named(s, key, &json!({})).map_err(|e| bad(DUPLICATE, e))?;
+    let nanos = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let taken = |id: &str| {
         s.patterns.items.iter().any(|q| q.id == id)
             || s.patterns.stored.contains_key(id)
+            || s.preset_store().is_some_and(|st| st.lists_pattern(id))
             || s.documents().iter().any(|d| d.doc.patterns.iter().any(|q| q.id == id))
     };
-    let id = (1..=1024).map(|n| copy_id(&pat.id, n)).find(|id| !taken(id)).ok_or_else(|| bad(DUPLICATE, "could not make a new pattern id"))?;
+    // The candidates differ by the time and the counter, so the first one is free in practice; the search has no
+    // smaller limit than the counter's.
+    let id = (1..=u32::MAX).map(|n| copy_id(&pat.id, nanos, n)).find(|id| !taken(id)).ok_or_else(|| bad(DUPLICATE, "could not make a new pattern id"))?;
     pat.id = id.clone();
     let out = info(&pat, (pat.width, pat.height), false, true);
     s.patterns.items.push(pat);
@@ -1093,6 +1098,39 @@ mod tests {
     fn pixel(s: &Session, x: i32, y: i32) -> [f32; 4] {
         let b = photocraft_compose::render(&s.active().unwrap().doc, Rect::new(x, y, x + 1, y + 1));
         b.px[0]
+    }
+
+    /// The active layer's pixels, the selection, the number of History steps and the floating piece's offset.
+    fn float_state(s: &Session) -> (Surface, Option<Surface>, usize, Option<(i32, i32)>) {
+        let st = s.active().unwrap();
+        let pixels = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().clone();
+        (pixels, st.doc.selection.clone(), st.history.past_len(), crate::float_cmds::floating(st).map(|f| f.offset))
+    }
+
+    /// #25819: `pattern.duplicate` only changes the pattern library. A floating selection keeps floating, and the
+    /// pixels, selection and History stay as they were, whether the copy is made or refused.
+    #[test]
+    fn a_copy_leaves_a_floating_selection_floating_and_adds_no_history_step() {
+        let mut s = session(8);
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.edit("patch", |doc, a| {
+            doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().write_region(Rect::new(0, 0, 8, 8), &[0.8, 0.2, 0.1, 1.0].repeat(64));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
+        s.execute("select.float", json!({"dx": 10, "dy": 5})).unwrap();
+        let before = float_state(&s);
+        assert_eq!(before.3, Some((10, 5)), "the moved piece floats");
+        let library = s.patterns.items.len();
+
+        s.execute(DUPLICATE, json!({"pattern": "Bricks"})).unwrap();
+        assert_eq!(s.patterns.items.len(), library + 1, "the copy is added");
+        assert!(float_state(&s) == before, "the copy dropped the piece or changed the pixels, selection or History");
+
+        assert!(s.execute(DUPLICATE, json!({"pattern": "No such pattern"})).is_err(), "an unknown pattern is refused");
+        assert_eq!(s.patterns.items.len(), library + 1, "a refused copy adds nothing");
+        assert!(float_state(&s) == before, "a refused copy dropped the piece or changed the pixels, selection or History");
     }
 
     #[test]

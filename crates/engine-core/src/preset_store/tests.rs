@@ -958,6 +958,48 @@ fn corrupt_pattern_files_are_skipped_and_kept() {
     assert_eq!(std::fs::read(dir.0.join(PATTERNS_FILE)).unwrap(), b"{", "an unreadable index is never overwritten");
 }
 
+/// #25819: a copy of a pattern never takes the id of an earlier copy whose file could not be read (the index still
+/// lists it), so the new copy is written and comes back after a restart, and the unreadable file stays as it was.
+#[test]
+fn a_copy_made_while_an_earlier_copys_file_is_unreadable_survives_a_restart() {
+    let dir = TempDir::new("patterns-copy-unreadable");
+    let (mut s, _) = session(&dir);
+    define_pattern(&mut s, "Grit", "#202020", 8);
+    let first = s.execute("pattern.duplicate", json!({"pattern": "Grit"})).unwrap()["pattern"].as_str().unwrap().to_string();
+    let file = dir.0.join(patterns::file_name_for_test(&first));
+    std::fs::write(&file, b"not a pattern").unwrap();
+
+    let (mut t, w) = session(&dir);
+    assert!(w.iter().any(|w| w.contains("Grit")), "{w:?}");
+    assert_eq!(user_patterns(&t), [("Grit".to_string(), 8)], "the unreadable copy is not in the library");
+    assert!(!t.patterns.items.iter().any(|p| p.id == first));
+    assert!(t.preset_store().unwrap().lists_pattern(&first), "the index still lists it");
+    assert!(!t.preset_store().unwrap().lists_pattern("no-such-pattern"));
+    let second = t.execute("pattern.duplicate", json!({"pattern": "Grit"})).unwrap()["pattern"].as_str().unwrap().to_string();
+    assert_ne!(second, first, "the new copy is not the unreadable one");
+    assert!(t.patterns.items.iter().any(|p| p.id == second));
+
+    let (u, w) = session(&dir);
+    assert!(w.iter().all(|w| !w.contains("Couldn't save")), "{w:?}");
+    assert_eq!(user_patterns(&u), [("Grit".to_string(), 8), ("Grit".to_string(), 8)], "the new copy was saved");
+    assert!(u.patterns.items.iter().any(|p| p.id == second));
+    assert_eq!(std::fs::read(&file).unwrap(), b"not a pattern", "the unreadable file is left alone");
+    let index = std::fs::read_to_string(dir.0.join(PATTERNS_FILE)).unwrap();
+    assert!(index.contains(&first) && index.contains(&second), "{index}");
+}
+
+/// #25819: copies of one pattern are not limited to a fixed number; each gets its own id.
+#[test]
+fn a_pattern_can_be_copied_more_than_a_thousand_times() {
+    let mut s = crate::session();
+    let mut ids = std::collections::HashSet::new();
+    for _ in 0..1100 {
+        let id = s.execute("pattern.duplicate", json!({"pattern": "Bricks"})).unwrap()["pattern"].as_str().unwrap().to_string();
+        assert!(ids.insert(id), "a copy took the id of another copy");
+    }
+    assert_eq!(s.patterns.items.iter().filter(|p| p.name == "Bricks").count(), 1101);
+}
+
 /// Imported and defined patterns survive a restart: one file each, written once, plus the index;
 /// a rename rewrites only the index, a delete removes the file.
 #[test]
