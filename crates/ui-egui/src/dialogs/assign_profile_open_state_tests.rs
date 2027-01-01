@@ -228,8 +228,8 @@ fn ok_on_working_after_the_working_space_changed_is_refused() {
 }
 
 /// Documents the specification does not cover (32-bit Gray, Duotone) keep opening on the choice
-/// last confirmed on one of them, as they did before. An OK on a measured document that only keeps its own
-/// profile does not erase it; a profile the user picked there is remembered for them, as before.
+/// last confirmed on one of them, as they did before. An OK on a measured document does not erase it, and a profile
+/// picked there does not replace it: that pick is in the dialog's per-model memory (#14234), which 32-bit Gray reads.
 #[test]
 fn documents_outside_the_specification_keep_the_remembered_choice() {
     let mut app = app_with(Some("image.mode.grayscale"));
@@ -238,8 +238,8 @@ fn documents_outside_the_specification_keep_the_remembered_choice() {
     let (id, _) = opens_on(&mut app);
     app.framework.dialogs.set_json_field(&ctx, id, "profile", json!("sgray")).unwrap();
     confirm(&mut app, id);
-    let others = |app: &mut PhotocraftApp, expected: &str, why: &str| {
-        for mode in ["image.mode.bits32", "image.mode.duotone"] {
+    let others = |app: &mut PhotocraftApp, bits32: &str, duotone: &str, why: &str| {
+        for (mode, expected) in [("image.mode.bits32", bits32), ("image.mode.duotone", duotone)] {
             new_document(app, Some("image.mode.grayscale"));
             if mode == "image.mode.duotone" {
                 app.run(mode, json!({"type": "duotone", "inks": [{"name": "Black"}, {"name": "Orange", "color": "#ff8000"}]})).unwrap();
@@ -255,13 +255,19 @@ fn documents_outside_the_specification_keep_the_remembered_choice() {
     new_document(&mut app, Some("image.mode.grayscale"));
     let (id, _) = opens_on(&mut app);
     confirm(&mut app, id);
-    others(&mut app, "sgray", "opens on the choice last confirmed on such a document");
-    // A profile picked on a measured document is an explicit choice, remembered as before.
+    others(&mut app, "sgray", "sgray", "opens on the choice last confirmed on such a document");
+    // A profile picked on a measured Gray document is that model's pick, which 32-bit Gray opens on; Duotone keeps its choice.
     new_document(&mut app, Some("image.mode.grayscale"));
     let (id, _) = opens_on(&mut app);
     app.framework.dialogs.set_json_field(&ctx, id, "profile", json!("dot-gain-20-compat")).unwrap();
     confirm(&mut app, id);
-    others(&mut app, "dot-gain-20-compat", "opens on the profile picked on a measured document");
+    others(&mut app, "dot-gain-20-compat", "sgray", "a pick on a measured Gray document is not Duotone's choice");
+    // A pick on an RGB document leaves both alone.
+    new_document(&mut app, None);
+    let (id, _) = opens_on(&mut app);
+    app.framework.dialogs.set_json_field(&ctx, id, "profile", json!("adobe-rgb-compat")).unwrap();
+    confirm(&mut app, id);
+    others(&mut app, "dot-gain-20-compat", "sgray", "an RGB pick leaves the choices of the other models alone");
 }
 
 /// An sRGB tag with another creation date has the description and colours of the entry the dialog opens on, but other

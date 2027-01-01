@@ -3230,17 +3230,18 @@ fn assign_profile_restrict(options: &mut Vec<(String, Label)>, allowed: &[String
 
 /// Remembers the choices of the confirmed Assign Profile dialog. On a document whose `profile` row follows the
 /// document the row is not remembered, so the framework would replace the saved values with a map without it and
-/// wipe the choice a Duotone or 32-bit Gray document opens on (#14233). The choice saved before is put back then,
-/// unless the user picked another entry than the one the dialog opened on: an explicit choice is remembered, as it was
-/// before the opening followed the document. The document's own entry (a profile the menu does not list) is not a choice
-/// to carry to other documents.
+/// wipe the choice a Duotone or 32-bit Gray document opens on (#14233). The choice saved before is put back then: a
+/// pick on such a document lives in the per-model memory of the dialog, and is not a choice for the documents this
+/// memory serves. Only a dialog that did not open on its document's own profile (a Duotone or 32-bit Gray document)
+/// remembers its pick here, as it did before the opening followed the document. The document's own entry (a profile
+/// the menu does not list) is not a choice to carry to other documents.
 fn remember_assign_profile(ctx: &egui::Context, result: &ParamResult, captured: &Value) {
     use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
     let key = SaveKey::named(super::params::memory_scope(&result.key));
     let before = saved_value::<Option<DialogFields>>(ctx, &key).and_then(|saved| saved.get("profile").cloned());
     result.remember(ctx);
     let opened_on = captured.get(ASSIGN_PROFILE_OPENED_ON).and_then(Value::as_str);
-    let chosen = result.fields.text("profile").filter(|id| !id.is_empty() && !matches!(*id, "document" | "embedded") && Some(*id) != opened_on);
+    let chosen = result.fields.text("profile").filter(|id| opened_on.is_none() && !id.is_empty() && !matches!(*id, "document" | "embedded"));
     let keep = match chosen {
         Some(id) => Some(FieldValue::Text(id.to_owned())),
         None => before,
