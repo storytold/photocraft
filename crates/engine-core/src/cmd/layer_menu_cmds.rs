@@ -1110,7 +1110,8 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"from": from.0, "to": to.0}))
 }
 
-/// Effects drawn beneath the layer (they become separate layers below it, unclipped).
+/// Effects drawn beneath the layer (they become separate layers below it, clipped only when the
+/// layer is).
 fn is_below(e: &Effect) -> bool {
     match e {
         Effect::DropShadow(_) | Effect::OuterGlow(_) => true,
@@ -1137,6 +1138,16 @@ fn effect_common_mut(e: &mut Effect) -> Option<&mut photocraft_doc::FxCommon> {
 /// full opacity) into a pixel layer named like Photoshop's ("<layer>'s Drop Shadow"), carrying the
 /// effect's blend mode and opacity. Shadows/glows/outer strokes go below the layer; inner effects
 /// and overlays go above it, clipped to it. The layer keeps its pixels and loses its effects.
+///
+/// The picture stays the same when the layer's Opacity or Fill is below 100 % (#30527): the layer's
+/// Opacity dims its effects but its Fill does not, so a layer below the source carries the source's
+/// Opacity as its own Fill (the effect's own opacity stays its Opacity), and when the source has a
+/// Fill below 100 % its clipped layers blend one by one (Blend Clipped Layers as Group off), which
+/// takes the source's Opacity but not its Fill, as the effects did. For the modes where Fill changes
+/// the blend (`fill_is_special`), a layer below takes the source's Opacity in its Opacity instead.
+/// The grouping is left on when the source's Opacity is below 100 %, when layers were already
+/// clipped to the source, or when it has a Blend If range or excluded channels. A Dissolve layer
+/// below keeps the effect's own Opacity only; a layer below a clipped source is clipped too.
 fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
@@ -1194,6 +1205,18 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
             nl.blend = blend;
             nl.opacity = opacity;
             if is_below(&e) {
+                // For the modes where Fill changes the blend rather than coverage, the source's
+                // Opacity goes into the layer's Opacity instead. Dissolve picks its pixels by the
+                // layer's Opacity times Fill, so either would thin the effect out rather than fade
+                // it: a Dissolve layer keeps the effect's own Opacity only.
+                if photocraft_color::blend::fill_is_special(blend) {
+                    nl.opacity = opacity * l.opacity;
+                } else if blend != BlendMode::Dissolve {
+                    nl.fill_opacity = l.opacity;
+                }
+                // Below a clipped source it stays in the source's clipping group, so the source
+                // keeps its base.
+                nl.clipped = l.clipped;
                 below.push(nl);
             } else {
                 nl.clipped = true;
@@ -1209,9 +1232,18 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
         let (&at, parent) = path.split_last().ok_or_else(|| other("bad layer path"))?;
         let sib =
             if parent.is_empty() { &mut doc.layers } else { doc.layer_at_mut(parent).and_then(|t| t.children_mut()).ok_or_else(|| other("bad layer path"))? };
-        let src = &mut sib[at];
+        // Layers the user already clipped to the source keep their grouped look.
+        let user_clipped = sib.get(at + 1).is_some_and(|c| c.clipped);
+        let src = sib.get_mut(at).ok_or_else(|| other("bad layer path"))?;
         src.effects.items.clear();
         src.effects.psd_raw = None;
+        // Grouped, the source's Fill would dim its clipped layers too; effects are not dimmed by it.
+        // Left on when the user already clipped layers to the source, when the source has a Blend
+        // If range or excluded channels (ungrouped, the effect layers would escape them), and when
+        // its Opacity is below 100 % (ungrouped, the clipped layers would take it twice).
+        if !above.is_empty() && src.fill_opacity < 1.0 && src.opacity >= 1.0 && !user_clipped && src.blend_if.is_default() && src.excluded_channels == 0 {
+            src.advanced.blend_clipped = false;
+        }
         for nl in above {
             sib.insert(at + 1, nl);
         }
