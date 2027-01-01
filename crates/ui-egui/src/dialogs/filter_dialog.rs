@@ -34,7 +34,6 @@ pub(crate) mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) mod emboss_angle;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
-mod frame_pictures;
 pub(crate) mod rows;
 pub(crate) mod warp_text_styles;
 pub(crate) use color_settings_presets::{
@@ -42,6 +41,7 @@ pub(crate) use color_settings_presets::{
     text_gamma_rows as color_settings_text_gamma_rows,
 };
 pub(crate) use rows::{REPLACE_COLOR, SAMPLE_TOOL, installed_choices as installed_profile_choices, replace_color_sample};
+mod frame_pictures;
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const MATCH_COLOR_SELECTIONS: &str = "__matchColorSelections";
