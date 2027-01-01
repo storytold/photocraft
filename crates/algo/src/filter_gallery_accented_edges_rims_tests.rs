@@ -111,6 +111,29 @@ fn a_rim_reaches_the_canvas_border_after_a_cutout() {
 }
 
 #[test]
+fn the_last_coordinates_of_a_document_work() {
+    // A step in a 16 px area gives the same rim wherever the area lies, also where the padded window would pass i32::MAX.
+    let run = |area: Rect, smoothness: f32| {
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+        s.fill_rect(area, &[0.2]);
+        s.fill_rect(Rect::new(area.x0 + 8, area.y0, area.x1, area.y1), &[0.8]);
+        let mut e = GalleryEffect::new(GalleryFilter::AccentedEdges);
+        e.set("smoothness", smoothness);
+        let params = FilterParams::FilterGallery { effects: vec![e] };
+        apply_tiled(&s, &params, area, area, None, 256, Some(area)).read_region(area)
+    };
+    for smoothness in [1.0, 5.0, 15.0] {
+        let home = run(Rect::new(0, 0, 16, 16), smoothness);
+        assert!(home.iter().any(|&v| v != 0.2 && v != 0.8), "smoothness {smoothness}: a rim");
+        for start in [i32::MIN, i32::MAX - 16] {
+            for area in [Rect::new(0, start, 16, start + 16), Rect::new(start, 0, start + 16, 16)] {
+                assert_eq!(run(area, smoothness), home, "{area:?}, smoothness {smoothness}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_rim_does_not_darken_what_is_brighter_than_white() {
     let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
     s.fill_rect(Rect::new(0, 0, 40, 80), &[2.0, 1.0, 0.5]);

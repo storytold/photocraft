@@ -1085,15 +1085,18 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
             if w == 0 || h == 0 {
                 return true;
             }
-            let padded = win.r.inflate(radius as i32);
-            let (pw, ph) = (padded.width() as usize, padded.height() as usize);
+            // The padded image is in local coordinates, so that a window at the last
+            // document coordinates (where `Rect::inflate` saturates) keeps its full margin.
+            let (pw, ph) = (w + 2 * radius, h + 2 * radius);
+            let padded = Rect::new(0, 0, pw as i32, ph as i32);
             let mut data = Vec::with_capacity(pw * ph);
-            for y in padded.y0..padded.y1 {
-                let row = (y.clamp(win.r.y0, win.r.y1 - 1) - win.r.y0) as usize * w;
-                data.extend((padded.x0..padded.x1).map(|x| brightness(&win.c[row + (x.clamp(win.r.x0, win.r.x1 - 1) - win.r.x0) as usize])));
+            for y in 0..ph {
+                let row = y.saturating_sub(radius).min(h - 1) * w;
+                data.extend((0..pw).map(|x| brightness(&win.c[row + x.saturating_sub(radius).min(w - 1)])));
             }
             let peaks = Image { rect: padded, ch: 1, data };
-            let smoothed = crate::noise::median(&peaks, win.r, radius as f32, None);
+            let inner = Rect::new(radius as i32, radius as i32, (radius + w) as i32, (radius + h) as i32);
+            let smoothed = crate::noise::median(&peaks, inner, radius as f32, None);
             let ranges = window_range(smoothed.as_chunks::<1>().0, w, h, width);
             // A ramp rising one level per pixel gains about 7 levels at the default
             // width and brightness, 13 at full brightness (#28528).
