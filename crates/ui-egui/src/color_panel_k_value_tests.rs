@@ -111,6 +111,17 @@ fn cmyk_and_lab_documents_read_red_as_58() {
         let mut h = color_tab(app("dot-gain-20-compat", Some(json!({"mode": mode}))));
         assert_k(&mut h, [255, 0, 0], 58.0, mode);
     }
+    // A colour that keeps the inks it was typed with in CMYK Sliders reads the same K.
+    let mut app = app("dot-gain-20-compat", Some(json!({"mode": "cmyk"})));
+    app.run("tools.setColors", json!({"foreground": [1.0, 0.0, 0.0], "foregroundCmyk": [0.0, 1.0, 1.0, 0.0]})).unwrap();
+    assert!(app.session.tools.picked_role_cmyk(0).is_some(), "the foreground keeps its inks");
+    let h = color_tab(app);
+    let k = h
+        .query_all_by_role(Role::Slider)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l == "Gray"))
+        .and_then(|n| n.accesskit_node().numeric_value())
+        .expect("the K value");
+    assert!((k - 58.0).abs() <= 1.0, "CMYK document, red with inks: K {k}, want 58");
 }
 
 /// Pins behaviour the change must keep: an RGB document reads the weighted sum.

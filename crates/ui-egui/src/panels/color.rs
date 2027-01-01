@@ -96,10 +96,11 @@ fn color_view(props: &mut ColorProps<'_>, ui: &mut egui::Ui) {
     let role = usize::from(before.background);
     let mut active = if before.background { Well::Secondary } else { Well::Primary };
     let mut panel = ColorPanel::new(Bind::bound(&mut props.state), props.colors).dynamic_tracks(props.dynamic).cmyk(&props.converter);
-    if let Some(inks) = props.inks[role] {
-        panel = panel.edited(Some(PickedColor::in_model(props.colors[role], crate::color_picker_ui::inks_model(inks))));
-    } else if let Some(k) = props.k[role].filter(|_| before.mode == ColorPanelMode::GrayscaleSlider) {
+    // The K row reads the gray profile's K, also for a colour that keeps CMYK inks; the other views keep the inks.
+    if let Some(k) = props.k[role].filter(|_| before.mode == ColorPanelMode::GrayscaleSlider) {
         panel = panel.edited(Some(PickedColor::in_model(props.colors[role], ModelValues::new("gray", &[k]))));
+    } else if let Some(inks) = props.inks[role] {
+        panel = panel.edited(Some(PickedColor::in_model(props.colors[role], crate::color_picker_ui::inks_model(inks))));
     }
     if let Some([fg, bg]) = props.wells {
         // The wells draw the greys; the cubes, the wheel and the rows keep editing the stored colours (#27642).
