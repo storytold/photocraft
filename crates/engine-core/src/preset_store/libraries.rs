@@ -544,7 +544,14 @@ fn move_kept(kept: &MemBackend, store: &dyn PresetBackend) -> Outcome<()> {
             if file.item.is_none() {
                 store.write(file, &kept.read(file)?)?;
             } else if !store.deleted(&file.library)? {
-                store.write_item(file, &kept.read(file)?)?;
+                // `write_item` takes the file back when the library was deleted after the check above. Then there is nothing
+                // to move, and the file must not wait for the next try. Only a library that is gone counts: any other error,
+                // also one of reading its file, keeps the file.
+                if let Err(e) = store.write_item(file, &kept.read(file)?)
+                    && !store.deleted(&file.library)?
+                {
+                    return Err(e);
+                }
             }
             kept.remove(file)
         })();

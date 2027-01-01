@@ -231,7 +231,9 @@ fn a_library_that_is_deleted_while_it_moves_into_the_store_leaves_nothing_there(
     let mut s = crate::session();
     let library = create(&mut s, "Mine");
     add(&mut s, &library, json!({"type": "color"}));
-    s.attach_preset_store(open(Box::new(DeletedMeanwhile { files: files.clone(), left: 0.into() })));
+    // Nothing is left waiting for the next try: the first one has no warning either.
+    let warnings = s.attach_preset_store(open(Box::new(DeletedMeanwhile { files: files.clone(), left: 0.into() })));
+    assert!(warnings.is_empty(), "{warnings:?}");
     assert!(libraries(&mut s).is_empty());
     assert!(files.list().unwrap().iter().all(|(name, _)| library_file_limit(name).is_none()), "{:?}", files.list());
 }
