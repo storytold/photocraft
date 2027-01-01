@@ -738,6 +738,19 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
     }
 }
 
+/// Frame from Layers' rows: a Name that asks for a name while empty (#30566) and plain pixel
+/// fields without sliders (#17323).
+fn frame_from_layers_row(command: &str, p: Param) -> Param {
+    if command != "layer.new.frameFromLayers" {
+        return p;
+    }
+    match p.key.as_str() {
+        "name" => p.hint(tl!("Enter a frame name")),
+        "width" | "height" => Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels),
+        _ => p,
+    }
+}
+
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
@@ -828,13 +841,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             {
                 return row;
             }
-            if command == "layer.new.frameFromLayers" && p.key == "name" {
-                p = p.hint(tl!("Enter a frame name"));
-            }
-            // Frame from Layers uses plain pixel fields without sliders (#17323).
-            if command == "layer.new.frameFromLayers" && matches!(p.key.as_str(), "width" | "height") {
-                p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
-            }
+            p = frame_from_layers_row(command, p);
             // The naming form opens ready to replace its fixed UI suggestion. Scripting
             // defaults and name validation remain the engine's existing behavior.
             if command == "edit.defineCustomShape" && p.key == "name" {
