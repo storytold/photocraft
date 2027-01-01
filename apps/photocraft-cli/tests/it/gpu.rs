@@ -6,7 +6,7 @@ use std::process::Command;
 use serde_json::Value;
 
 fn bin() -> Command {
-    let mut cmd = Command::new(crate::binary());
+    let mut cmd = crate::command();
     cmd.env_remove("PHOTOCRAFT_CONTROL_PORT");
     cmd.env_remove("PHOTOCRAFT_CONTROL_TOKEN");
     cmd.env_remove("PHOTOCRAFT_CONTROL_TOKEN_FILE");
@@ -137,6 +137,12 @@ fn mcp_bridge_rejects_explicit_gpu_flags_and_ignores_env() {
     assert_eq!(o.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&o.stderr);
     assert!(stderr.contains("configure rendering on the desktop app"), "{stderr}");
+
+    // The app a bridge reaches has its own fonts too.
+    let o = bin().args(["mcp", "--bridge", "127.0.0.1:50000", "--no-system-fonts"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("--no-system-fonts requires headless MCP mode"), "{stderr}");
 
     // An invalid PHOTOCRAFT_GPU value is ignored in bridge mode: the desktop process controls
     // rendering, so the bridge must not validate the variable or reject the request for it.

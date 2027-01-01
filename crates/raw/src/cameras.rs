@@ -1,8 +1,9 @@
 //! Camera profiles measured by PhotoCraft, for raw formats that carry no colour description of
 //! their own (DNG does; Nikon NEF does not).
 //!
-//! Clean-room: every number here comes from our own measurements of the camera's output, never
-//! from another converter's tables. A profile gives the image area inside the sensor data (the
+//! Clean-room: every number here comes from our own measurements of the camera's output (and, for
+//! the default curve of a DNG that states none, of how a reference application renders a linear
+//! ramp), never from another converter's tables. A profile gives the image area inside the sensor data (the
 //! camera's own JPEG crop), the saturation level, a ForwardMatrix (white-balanced camera → XYZ D50,
 //! DNG semantics) and a default tone curve (like DNG ProfileToneCurve).
 //!
@@ -141,6 +142,42 @@ const PROFILES: &[Profile] = &[Profile {
 /// * **D800E** (2 files): the camera's JPEG sits 8 x 6 pixels in from the left
 ///   and top of the 7424 x 4924 sensor data (56 and 4 pixels of margin on the
 ///   right and bottom), the same corner as the D4.
+/// * **D800** (3 raw.pixls.us files: 12-bit lossy, 14-bit lossless and 14-bit
+///   uncompressed NEF): the same 7424 x 4924 data and the same 8 x 6 corner
+///   (normalized cross-correlation 0.994–0.995 there, the `raw_image_area`
+///   example of `photocraft-io`). Uncropped, its masked border showed as a
+///   magenta stripe on the right (#10120).
+/// * **More Nikon bodies**, one or two raw.pixls.us files each, measured the
+///   same way (the NCC of the best offset, then of the best one at least 2
+///   pixels away): D3200 at (8, 6) in 6080 x 4012 (0.984, 0.970); D3300 at
+///   (8, 8) in 6016 x 4016 (0.987, 0.984; the D3400 and D3500 record the same
+///   area in their CropArea); D600 (0.993, 0.972) and D610 (0.966, 0.933) at
+///   (8, 6) in 6080 x 4028; D700 at (14, 6) in 4288 x 2844 (0.981, 0.945); D750
+///   at (8, 8) in 6032 x 4032 (two files: 0.930 and 0.926, 0.917 and 0.913);
+///   D810 at (12, 8) in 7380 x 4928 (0.984, 0.950); D7000 at (8, 8) in
+///   4992 x 3280 (two files: 0.960, 0.955); D7200 at (8, 8) in 6016 x 4016
+///   (two files: 0.987, 0.984); Df at (8, 6) in 4992 x 3292, the D4's corner
+///   on the D4's sensor (two files: 0.949 and 0.944, 0.945 and 0.941). Each
+///   area is the size of the camera's JPEG. The D7100 and D5200 are left out:
+///   their files gave different offsets or no clear best one.
+/// * **D5500 and D5600** (two raw.pixls.us files each): (8, 8) in 6016 x 4016,
+///   the D3300's area (D5500: 0.876 against 0.867, 0.879 against 0.870; D5600:
+///   0.939 against 0.894, 0.936 against 0.907). The D5500's lead is narrow, but
+///   both files agree, and an independent alignment on the full-size planes
+///   found the same corner for both bodies.
+/// * **Older Nikon bodies**, measured the same way: D3 at (16, 6) and D3S at
+///   (14, 6) in 4288 x 2844 (three files each: 0.978–0.980 against 0.974–0.976,
+///   0.962–0.966 against 0.887–0.909); D3X at (16, 6) in 6080 x 4044 (two
+///   files: 0.983 and 0.997 against 0.973 and 0.995); D300 (two files: 0.981
+///   against 0.978) and D300S (three: 0.980–0.982 against 0.963–0.967) at
+///   (16, 10) in 4352 x 2868. One file each: D40 at (16, 10) (0.990, 0.978),
+///   D50 at (14, 8) (0.973, 0.933), D70 at (16, 6) (0.985, 0.980) and D70s at
+///   (16, 8) (0.986, 0.967) in 3040 x 2014; D40X (0.988, 0.980), D60 (0.962,
+///   0.895) and D3000 (0.981, 0.974) at (14, 8) and D200 at (16, 12) (0.986,
+///   0.965) in 3904 x 2616; D3100 at (24, 6) in 4672 x 3084 (0.993, 0.983);
+///   COOLPIX A at (8, 8) in 4992 x 3280 (0.989, 0.964). A single file pins the
+///   offset to the even grid it is searched on: where its two scores are close,
+///   it may be 2 pixels off, which still leaves the rest of the border out.
 /// * **D5100** (3 files): 8 x 8 pixels in from the left and top of the
 ///   4992 x 3280 sensor data, giving the camera JPEG's 4928 x 3264 frame.
 /// * **ILCE-7** (2 files): 12 x 12 pixels in from the left and top of the
@@ -162,17 +199,122 @@ struct ImageArea {
 }
 
 const IMAGE_AREAS: &[ImageArea] = &[
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D3", size: (4288, 2844), crop: (16, 6, 4256, 2832) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D3S", size: (4288, 2844), crop: (14, 6, 4256, 2832) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D3X", size: (6080, 4044), crop: (16, 6, 6048, 4032) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D40", size: (3040, 2014), crop: (16, 10, 3008, 2000) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D40X", size: (3904, 2616), crop: (14, 8, 3872, 2592) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D50", size: (3040, 2014), crop: (14, 8, 3008, 2000) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D60", size: (3904, 2616), crop: (14, 8, 3872, 2592) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D70", size: (3040, 2014), crop: (16, 6, 3008, 2000) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D70s", size: (3040, 2014), crop: (16, 8, 3008, 2000) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D200", size: (3904, 2616), crop: (16, 12, 3872, 2592) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D300", size: (4352, 2868), crop: (16, 10, 4288, 2848) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D300S", size: (4352, 2868), crop: (16, 10, 4288, 2848) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D3000", size: (3904, 2616), crop: (14, 8, 3872, 2592) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D3100", size: (4672, 3084), crop: (24, 6, 4608, 3072) },
+    ImageArea { make: "NIKON CORPORATION", model: "COOLPIX A", size: (4992, 3280), crop: (8, 8, 4928, 3264) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D3200", size: (6080, 4012), crop: (8, 6, 6016, 4000) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D3300", size: (6016, 4016), crop: (8, 8, 6000, 4000) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D5500", size: (6016, 4016), crop: (8, 8, 6000, 4000) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D5600", size: (6016, 4016), crop: (8, 8, 6000, 4000) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D600", size: (6080, 4028), crop: (8, 6, 6016, 4016) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D610", size: (6080, 4028), crop: (8, 6, 6016, 4016) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D700", size: (4288, 2844), crop: (14, 6, 4256, 2832) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D750", size: (6032, 4032), crop: (8, 8, 6016, 4016) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D810", size: (7380, 4928), crop: (12, 8, 7360, 4912) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D7000", size: (4992, 3280), crop: (8, 8, 4928, 3264) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D7200", size: (6016, 4016), crop: (8, 8, 6000, 4000) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON Df", size: (4992, 3292), crop: (8, 6, 4928, 3280) },
     ImageArea { make: "NIKON CORPORATION", model: "NIKON D90", size: (4352, 2868), crop: (10, 10, 4288, 2848) },
     ImageArea { make: "NIKON CORPORATION", model: "NIKON D5100", size: (4992, 3280), crop: (8, 8, 4928, 3264) },
+    ImageArea { make: "NIKON CORPORATION", model: "NIKON D800", size: (7424, 4924), crop: (8, 6, 7360, 4912) },
     ImageArea { make: "NIKON CORPORATION", model: "NIKON D800E", size: (7424, 4924), crop: (8, 6, 7360, 4912) },
     ImageArea { make: "SONY", model: "ILCE-7", size: (6048, 4024), crop: (12, 12, 6000, 4000) },
     ImageArea { make: "SONY", model: "ILCE-6000", size: (6048, 4024), crop: (12, 12, 6000, 4000) },
 ];
 
+/// What a DNG without a tone curve of its own shows for a neutral grey (#28599): `[in, out]`, as measured in the
+/// reference application on a linear ramp. `in` is the grey's own 8-bit value (sRGB curve, 255 for diffuse white), `out`
+/// the 8-bit value shown.
+const DEFAULT_TONE_STEPS: &[(f64, f64)] = &[
+    (23.0, 14.0),
+    (46.0, 46.0),
+    (70.0, 86.0),
+    (93.0, 126.0),
+    (116.0, 163.0),
+    (139.0, 192.0),
+    (162.0, 212.0),
+    (185.0, 226.0),
+    (209.0, 236.0),
+    (232.0, 242.0),
+    (255.0, 246.0),
+];
+/// The same above diffuse white, where `in` is linear light: how many times diffuse white.
+const DEFAULT_TONE_HIGHLIGHTS: &[(f64, f64)] = &[(2.0, 252.8), (4.0, 254.6), (8.0, 255.0)];
+
+/// The tone curve of a DNG that states none, as [`Sensor::tone_curve`]: a smooth monotone curve through the measured
+/// points, which leaves room for highlights up to three stops above diffuse white.
+fn default_tone_curve() -> Vec<[f32; 2]> {
+    let steps = DEFAULT_TONE_STEPS.iter().map(|(v, out)| (v / 255.0, out / 255.0));
+    let highlights = DEFAULT_TONE_HIGHLIGHTS.iter().map(|(v, out)| (srgb_encode(*v), out / 255.0));
+    // Both axes on the sRGB scale, where the points are evenly spread.
+    let points: Vec<(f64, f64)> = std::iter::once((0.0, 0.0)).chain(steps).chain(highlights).collect();
+    let slopes = monotone_slopes(&points);
+    let mut curve = vec![[0.0, 0.0]];
+    for (p, m) in points.windows(2).zip(slopes.windows(2)) {
+        let ((x0, y0), (x1, y1)) = (p[0], p[1]);
+        let h = x1 - x0;
+        for i in 1..=DEFAULT_TONE_KNOTS {
+            let t = f64::from(i) / f64::from(DEFAULT_TONE_KNOTS);
+            let (t2, t3) = (t * t, t * t * t);
+            let y = (2.0 * t3 - 3.0 * t2 + 1.0) * y0 + (t3 - 2.0 * t2 + t) * h * m[0] + (3.0 * t2 - 2.0 * t3) * y1 + (t3 - t2) * h * m[1];
+            curve.push([srgb_decode(x0 + t * h) as f32, srgb_decode(y) as f32]);
+        }
+    }
+    curve
+}
+
+/// Knots of [`default_tone_curve`] between two measured points: what [`crate::develop::tone`] interpolates between knots then stays within a
+/// tenth of an 8-bit value of the smooth curve.
+const DEFAULT_TONE_KNOTS: u32 = 16;
+
+/// The slope at each of `points` for a cubic through them that rises wherever they do (Fritsch and Carlson's limit,
+/// with harmonic means).
+fn monotone_slopes(points: &[(f64, f64)]) -> Vec<f64> {
+    let secant: Vec<f64> = points.windows(2).map(|p| (p[1].1 - p[0].1) / (p[1].0 - p[0].0)).collect();
+    (0..points.len())
+        .map(|i| match (i.checked_sub(1).and_then(|i| secant.get(i)), secant.get(i)) {
+            (Some(a), Some(b)) if a * b > 0.0 => 2.0 * a * b / (a + b),
+            (Some(_), Some(_)) => 0.0,
+            (Some(a), None) | (None, Some(a)) => *a,
+            (None, None) => 0.0,
+        })
+        .collect()
+}
+
+/// The sRGB curve, continued above 1.
+fn srgb_encode(v: f64) -> f64 {
+    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
+fn srgb_decode(v: f64) -> f64 {
+    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Applies what is known about the camera that made `s` ([`apply_measured`]), then gives a DNG that still has no tone
+/// curve the default one. Other raws without a measured tone keep their plain rendering.
+pub(crate) fn apply(s: &mut Sensor, bits: u32) {
+    apply_measured(s, bits);
+    if s.format == crate::RawFormat::Dng && s.tone_curve.is_empty() {
+        s.tone_curve = default_tone_curve();
+    }
+}
+
 /// Applies the measured profile of the camera that made `s`, when there is one,
 /// and its measured image area when the profile is not measured yet. `bits` is the depth of
 /// the stored samples (the profile's saturation level depends on it).
-pub(crate) fn apply(s: &mut Sensor, bits: u32) {
+fn apply_measured(s: &mut Sensor, bits: u32) {
     let (Some(make), Some(model)) = (s.make.as_deref(), s.model.as_deref()) else { return };
     let (make, model) = (make.trim(), model.trim());
     if let Some(a) = IMAGE_AREAS.iter().find(|a| a.make == make && a.model == model && a.size == (s.width, s.height) && s.crop == s.active) {
@@ -216,6 +358,7 @@ mod tests {
             height,
             samples: 1,
             data: Vec::new(),
+            float_data: None,
             cfa: None,
             linearization: None,
             black: BlackLevels::uniform(0.0),
@@ -227,6 +370,8 @@ mod tests {
             orientation: 1,
             baseline_exposure: 0.0,
             gain_maps: Vec::new(),
+            polynomials: Vec::new(),
+            warps: Vec::new(),
             tone_curve: Vec::new(),
             black_point: 0.0,
             warnings: vec!["NEF: black level not recorded in a documented tag; assumed 0".into()],
@@ -307,6 +452,22 @@ mod tests {
         assert!(s.color.calibrations.is_empty() && s.tone_curve.is_empty());
         assert_eq!(s.white, [16383.0; 3]);
 
+        // The D800 crops like the D800E (#10120), and the other measured Nikon bodies to their
+        // camera JPEG's size.
+        for (model, w, h, crop) in [
+            ("NIKON D800", 7424, 4924, Rect::new(8, 6, 7360, 4912)),
+            ("NIKON D810", 7380, 4928, Rect::new(12, 8, 7360, 4912)),
+            ("NIKON D750", 6032, 4032, Rect::new(8, 8, 6016, 4016)),
+            ("NIKON D5500", 6016, 4016, Rect::new(8, 8, 6000, 4000)),
+            ("NIKON D5600", 6016, 4016, Rect::new(8, 8, 6000, 4000)),
+            ("NIKON D700", 4288, 2844, Rect::new(14, 6, 4256, 2832)),
+            ("NIKON Df", 4992, 3292, Rect::new(8, 6, 4928, 3280)),
+        ] {
+            let mut s = nef(model, w, h);
+            apply(&mut s, 14);
+            assert_eq!(s.crop, crop, "{model}");
+        }
+
         let mut s = sensor("SONY", "ILCE-7", 6048, 4024);
         apply(&mut s, 14);
         assert_eq!(s.crop, Rect::new(12, 12, 6000, 4000));
@@ -328,7 +489,7 @@ mod tests {
         let mut s = nef("NIKON D800E", 2496, 1646);
         apply(&mut s, 14);
         assert_eq!(s.crop, Rect::new(0, 0, 2496, 1646));
-        let mut s = nef("NIKON D800", 7424, 4924);
+        let mut s = nef("NIKON D810", 7424, 4924);
         apply(&mut s, 14);
         assert_eq!(s.crop, Rect::new(0, 0, 7424, 4924));
     }
@@ -365,12 +526,22 @@ mod tests {
 
     #[test]
     fn other_cameras_and_sizes_are_left_alone() {
-        for (model, w, h) in [("NIKON D4S", 4992, 3292), ("NIKON D4", 2496, 1646), ("NIKON D800", 7424, 4924)] {
+        for (model, w, h) in [("NIKON D4S", 4992, 3292), ("NIKON D4", 2496, 1646), ("NIKON D810", 7424, 4924)] {
             let mut s = nef(model, w, h);
             apply(&mut s, 14);
             assert_eq!(s.crop, Rect::new(0, 0, w, h), "{model} {w}x{h}");
             assert!(s.tone_curve.is_empty() && s.color.calibrations.is_empty() && s.white == [16383.0; 3]);
             assert_eq!(s.warnings.len(), 1);
+        }
+    }
+
+    /// A crop only applies to data of exactly the measured size, so a table entry that lies inside
+    /// its own size can never reach past the sensor data.
+    #[test]
+    fn every_measured_crop_lies_inside_its_sensor_data() {
+        let entries = IMAGE_AREAS.iter().map(|a| (a.model, a.size, a.crop)).chain(PROFILES.iter().map(|p| (p.model, p.size, p.crop)));
+        for (model, (sw, sh), (x, y, w, h)) in entries {
+            assert!(w > 0 && h > 0 && x + w <= sw && y + h <= sh, "{model}: {w}x{h} at ({x}, {y}) in {sw}x{sh}");
         }
     }
 

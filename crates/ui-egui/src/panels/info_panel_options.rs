@@ -5,6 +5,8 @@
 //! Readout, each with one Mode dropdown; the panel shows the first readout on the left and the
 //! second on the right. The options are kept between launches, apart from the saved workspace.
 
+use craft::ui::contract::{Bind, Entry, Show as _};
+use craft::ui::pickers::Select;
 use serde::{Deserialize, Serialize};
 
 use crate::PhotocraftApp;
@@ -125,33 +127,32 @@ pub fn restore_options(app: &mut PhotocraftApp) {
     }
 }
 
-/// The Info panel's menu, shared by docked and floating panels: Panel Options… opens the dialog.
-pub fn panel_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    if ui.button(tl!("Panel Options…")).clicked() {
-        app.ui.info_panel_dialog = Some(app.ui.info_panel.clone());
-        ui.close();
-    }
-}
-
 /// One Color Readout group box: its title, then Mode: and the dropdown.
-fn readout_group(ui: &mut egui::Ui, id: &str, title: &str, mode: &mut Readout) {
-    let t = crate::theme::Tokens::get(ui.ctx());
-    crate::widgets::section_label(ui, title);
-    egui::Frame::new().stroke(egui::Stroke::new(1.0, t.field_border)).inner_margin(8).show(ui, |ui| {
+fn readout_group(ui: &mut egui::Ui, title: &str, mode: &mut Readout) {
+    ui.label(egui::RichText::new(tl!(title)).strong());
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    egui::Frame::new().stroke(stroke).inner_margin(8).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(tl!("Mode:"));
-            let options: Vec<(Readout, &str)> = Readout::ALL.iter().map(|r| (*r, r.label())).collect();
-            crate::widgets::dropdown_wheel_grouped(ui, id, tl!(title), mode, &options, 150.0, |r| r.starts_group());
+            // Actual Color, Proof Color | Grayscale … Lab Color | Total Ink, Opacity.
+            let mut entries = Vec::new();
+            for r in Readout::ALL {
+                if r.starts_group() {
+                    entries.push(Entry::separator());
+                }
+                entries.push(Entry::new(r, tl!(r.label()).to_owned()));
+            }
+            Select::new(tl!(title).to_owned(), Bind::bound(mode), &entries).show(ui);
         });
     });
 }
 
 /// The body of the Panel Options dialog: the First and Second Color Readout group boxes.
 fn options_body(ui: &mut egui::Ui, opts: &mut InfoPanelState) {
-    readout_group(ui, "info-first-readout", "First Color Readout", &mut opts.first);
+    readout_group(ui, "First Color Readout", &mut opts.first);
     ui.add_space(8.0);
-    readout_group(ui, "info-second-readout", "Second Color Readout", &mut opts.second);
+    readout_group(ui, "Second Color Readout", &mut opts.second);
 }
 
 /// Show the pending Info panel Panel Options dialog as a modal; OK applies and saves the
@@ -159,7 +160,7 @@ fn options_body(ui: &mut egui::Ui, opts: &mut InfoPanelState) {
 pub fn show_dialog(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(mut opts) = app.ui.info_panel_dialog.take() else { return };
     let mut confirmed = false;
-    let mut cancelled = ctx.input_mut(|i| i.consume_key(i.modifiers, egui::Key::Escape));
+    let mut cancelled = crate::window_keys::take_escape(ctx);
     egui::Modal::new(egui::Id::unique("info-panel-options-modal")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.horizontal(|ui| {
@@ -201,6 +202,7 @@ mod tests {
     use super::*;
     use egui::vec2;
     use egui_kittest::{Harness, kittest::Queryable};
+    use photocraft_engine::prefs::SavedPrefsExt;
     use serde_json::json;
 
     /// The defaults are Photoshop's; old or malformed saved options keep them.
@@ -259,15 +261,15 @@ mod tests {
     /// edited copy, Cancel or Escape drops it.
     #[test]
     fn panel_options_dialog_applies_on_ok_and_drops_on_cancel() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        let ctx = app.ctx().clone();
+        let info = crate::panels::registry::entry("info").unwrap();
+        let craft::ui::menu::PanelRow::Command(command) = (info.rows)(&app)[0].clone() else { panic!("Panel Options… is the first row") };
+        assert!(crate::panels::registry::run_fired(&mut app, &ctx, &command));
+        assert_eq!(app.ui.info_panel_dialog, Some(InfoPanelState::default()), "the menu opens the dialog");
         let app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-        let mut h = Harness::builder().with_size(vec2(260.0, 200.0)).build_ui_state(|ui, app: &mut PhotocraftApp| panel_menu(app, ui), app);
-        h.run_steps(2);
-        h.get_by_label("Panel Options…").click();
-        h.run_steps(2);
-        assert_eq!(h.state().ui.info_panel_dialog, Some(InfoPanelState::default()), "the menu opens the dialog");
-        let app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-        let mut h = Harness::builder().with_size(vec2(640.0, 480.0)).build_ui_state(|ui, app: &mut PhotocraftApp| show_dialog(app, ui.ctx()), app);
-        PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::Pro);
+        let mut h = Harness::builder().with_size(vec2(640.0, 480.0)).build_ui_state(|ui, app: &mut Box<PhotocraftApp>| show_dialog(app, ui.ctx()), app);
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
         h.run_steps(2);
         assert!(h.query_by_label("Info Panel Options").is_none(), "no dialog until asked");
         h.state_mut().ui.info_panel_dialog = Some(h.state().ui.info_panel.clone());
@@ -307,18 +309,22 @@ mod tests {
         app.run("file.new", json!({"width": 32, "height": 32, "background": "transparent"})).unwrap();
         app.run("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10})).unwrap();
         app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        // A tool that deselects on an idle Escape, so the dialog's ownership of Escape is what keeps the selection.
+        app.ui.tool = crate::state::Tool::Eyedropper;
         let before = app.run("document.inspect", json!({})).unwrap();
         let revision = app.session.active().unwrap().revision;
         let journal = app.session.journal.len();
         let saved = app.session.prefs_to_json();
         let mut h = Harness::builder().with_size(vec2(640.0, 480.0)).build_ui_state(
-            |ui, app: &mut PhotocraftApp| {
+            |ui, app: &mut Box<PhotocraftApp>| {
                 crate::shortcuts::handle(app, ui.ctx());
                 show_dialog(app, ui.ctx());
+                // The frame's order: Escape reaches the window's intents last, once the dialogs had their chance at it.
+                crate::shortcuts::escape_keys(app, ui.ctx());
             },
             app,
         );
-        PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::Pro);
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
         h.state_mut().ui.info_panel_dialog = Some(h.state().ui.info_panel.clone());
         h.run_steps(2);
         // A draft change in the open dialog must not let menu shortcuts act on the document behind it.
@@ -340,6 +346,10 @@ mod tests {
             assert_eq!(h.state().session.active().unwrap().revision, revision);
             assert_eq!(h.state().session.journal.len(), journal);
             assert_eq!(h.state().session.prefs_to_json(), saved);
+            // The commands those keys run are refused while the options are open: the runtime's gate reads this.
+            for id in ["edit.undo", "image.imageRotation.90cw"] {
+                assert!(!crate::menus::allows(h.state(), &craft::ui::runtime::commands::CommandRef::new(id)), "{id} is blocked");
+            }
         }
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
@@ -352,9 +362,10 @@ mod tests {
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
         assert!(h.state().session.active().unwrap().doc.selection.is_none());
-        h.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
-        h.event(egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
-        h.run_steps(2);
+        for id in ["edit.undo", "image.imageRotation.90cw"] {
+            assert!(crate::menus::allows(h.state(), &craft::ui::runtime::commands::CommandRef::new(id)), "{id} runs again");
+        }
+        h.state_mut().run("edit.undo", json!({})).unwrap();
         assert!(h.state().session.active().unwrap().doc.selection.is_some(), "Undo still restores the selection");
     }
 }

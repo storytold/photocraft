@@ -5,7 +5,7 @@ use photocraft_doc::{Document, LayerContent, SmartSource, Surface};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, craft_ui_macros::PlainData)]
 pub(crate) struct Tiles {
     refs: HashMap<usize, (u128, usize)>,
     bytes: u128,
@@ -63,6 +63,18 @@ impl Tiles {
     /// different byte length, so a tile-count estimate must not underestimate its memory.
     pub(crate) fn fits(&self, current: &Document, budget: usize) -> bool {
         self.bytes <= budget as u128 && self.bytes_with(current) <= budget as u128
+    }
+
+    /// Bytes of the allocations of `doc` that no retained state holds and that are not in `seen`,
+    /// which gets them.
+    pub(crate) fn bytes_besides(&self, doc: &Document, seen: &mut HashSet<usize>) -> usize {
+        let mut total = 0usize;
+        blocks(doc, |ptr, len| {
+            if !self.refs.contains_key(&ptr) && seen.insert(ptr) {
+                total = total.saturating_add(len);
+            }
+        });
+        total
     }
 
     pub(crate) fn bytes_with(&self, current: &Document) -> u128 {

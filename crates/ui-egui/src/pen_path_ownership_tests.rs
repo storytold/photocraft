@@ -5,11 +5,12 @@ use photocraft_doc::{LayerContent, Path};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::canvas::{ToolEvent, tool_event};
+use crate::canvas::{ToolEvent, testing, tool_event};
 use crate::state::Tool;
 use crate::vector_ui;
+use craft::draw::ui::VectorMode;
 
-fn app(tool: Tool) -> PhotocraftApp {
+fn app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
     app.ui.tool = tool;
@@ -50,7 +51,11 @@ fn selected_work_and_saved_paths_append_pen_and_curvature_components_once() {
             let (original, other) = (path(&app, name), path(&app, if name == "work" { "Saved drawing" } else { "work" }));
             let n = steps(&app);
             draft(&mut app);
-            assert_eq!(steps(&app), n, "placing anchors is not a history step");
+            // #12890, #12752: the pens draw live into the Work Path, one step per click; a selected saved path still
+            // keeps the draft until the finish.
+            let live = name == "work";
+            let clicks = usize::from(live) * 2;
+            assert_eq!(steps(&app), n + clicks, "placing anchors: {tool:?} {name}");
             vector_ui::pen_commit(&mut app, false);
             let after = path(&app, name);
             assert_eq!(after.subpaths.len(), 2, "{tool:?}: {name}");
@@ -59,10 +64,14 @@ fn selected_work_and_saved_paths_append_pen_and_curvature_components_once() {
             assert_eq!(anchors, [[30.0, 60.0], [130.0, 60.0]]);
             assert_eq!(path(&app, if name == "work" { "Saved drawing" } else { "work" }), other);
             assert_eq!(app.ui.selected_path.as_deref(), Some(name));
-            assert_eq!(steps(&app), n + 1);
-            app.run("edit.undo", json!({})).unwrap();
+            assert_eq!(steps(&app), n + clicks + usize::from(!live), "one step for the finish, unless the clicks were them");
+            for _ in 0..clicks + usize::from(!live) {
+                app.run("edit.undo", json!({})).unwrap();
+            }
             assert_eq!(path(&app, name), original);
-            app.run("edit.redo", json!({})).unwrap();
+            for _ in 0..clicks + usize::from(!live) {
+                app.run("edit.redo", json!({})).unwrap();
+            }
             assert_eq!(path(&app, name), after);
         }
     }
@@ -81,7 +90,9 @@ fn deselected_work_path_is_replaced_without_touching_saved_paths() {
     assert_eq!(after.subpaths.len(), 1);
     assert_eq!(after.subpaths[0].knots[0].anchor.y, 60.0);
     assert_eq!(path(&app, "Saved drawing"), saved);
-    assert_eq!(steps(&app), n + 1);
+    // #12890: the two clicks are two steps of their own and the finish adds none.
+    assert_eq!(steps(&app), n + 2);
+    app.run("edit.undo", json!({})).unwrap();
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(path(&app, "work"), before);
 }
@@ -93,11 +104,11 @@ fn captured_path_and_shape_mode_do_not_follow_later_ui_selection() {
         seed(&mut app, "work", 20.0);
         seed(&mut app, "Saved drawing", 40.0);
         app.ui.selected_path = Some("Saved drawing".into());
-        app.ui.tool_options.vector_mode = if shape { "shape" } else { "path" }.into();
+        app.ui.tool_options.vector_mode = if shape { VectorMode::Shape } else { VectorMode::Path };
         let (work, saved, n) = (path(&app, "work"), path(&app, "Saved drawing"), steps(&app));
         click(&mut app, 30.0, 60.0);
         app.ui.selected_path = Some("work".into());
-        app.ui.tool_options.vector_mode = if shape { "path" } else { "shape" }.into();
+        app.ui.tool_options.vector_mode = if shape { VectorMode::Path } else { VectorMode::Shape };
         app.ui.vector_mask_target = true;
         click(&mut app, 130.0, 60.0);
         vector_ui::pen_commit(&mut app, false);
@@ -111,7 +122,8 @@ fn captured_path_and_shape_mode_do_not_follow_later_ui_selection() {
             assert_eq!(path(&app, "Saved drawing").subpaths.len(), 2);
             assert_eq!(app.ui.selected_path.as_deref(), Some("Saved drawing"));
         }
-        assert_eq!(steps(&app), n + 1);
+        // A Shape draft made its layer on the first anchor and edited it for the second (#12909).
+        assert_eq!(steps(&app), n + if shape { 2 } else { 1 });
     }
 }
 
@@ -119,16 +131,24 @@ fn captured_path_and_shape_mode_do_not_follow_later_ui_selection() {
 fn captured_pen_paint_preserves_float_colour_and_alpha_after_toolbar_changes() {
     for closed in [false, true] {
         let mut app = app(Tool::Pen);
-        app.ui.tool_options.vector_mode = "shape".into();
+        // The fixture writes the tool directly: bring in the Pen's own stroke before setting it.
+        app.sync_views();
+        app.ui.tool_options.vector_mode = VectorMode::Shape;
         app.ui.tool_options.shape_fill = true;
         app.ui.tool_options.stroke_width = 3.0;
         let foreground = [0.12345, 0.34567, 0.56789, 0.375];
         let background = [0.76543, 0.54321, 0.32109, 0.625];
+        // A closed shape takes the tool's own Fill and Stroke colours (#6695); an open one is
+        // stroked with the foreground.
         app.session.tools.foreground = foreground;
         app.session.tools.background = background;
+        app.ui.tool_options.shape_fill_color = foreground;
+        app.ui.tool_options.shape_stroke_color = background;
         click(&mut app, 30.0, 60.0);
         app.session.tools.foreground = [1.0; 4];
         app.session.tools.background = [0.0; 4];
+        app.ui.tool_options.shape_fill_color = [1.0; 4];
+        app.ui.tool_options.shape_stroke_color = [0.0; 4];
         click(&mut app, 130.0, 60.0);
         if closed {
             click(&mut app, 90.0, 130.0);
@@ -137,8 +157,10 @@ fn captured_pen_paint_preserves_float_colour_and_alpha_after_toolbar_changes() {
         let st = app.session.active().unwrap();
         let LayerContent::Shape(shape) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("expected Pen shape") };
         let paint = |c: [f32; 4]| photocraft_doc::Fill::Solid(photocraft_doc::Color::rgba(c[0], c[1], c[2], c[3]));
-        assert_eq!(shape.fill, closed.then(|| paint(foreground)));
-        assert_eq!(shape.stroke.as_ref().unwrap().paint, paint(if closed { background } else { foreground }));
+        // The layer is made on the first click with the fill, open or not (#12909).
+        assert_eq!(shape.fill, Some(paint(foreground)));
+        // Open and closed shapes both take the captured stroke paint.
+        assert_eq!(shape.stroke.as_ref().unwrap().paint, paint(background));
     }
 }
 
@@ -169,12 +191,11 @@ fn stale_drafts_are_cancelled_before_tool_switch_or_pointer_input() {
             }
             let (current, n) = (app.session.active().unwrap().doc.clone(), steps(&app));
             app.ui.tool = Tool::Brush;
-            vector_ui::finish_pen_if_left(&mut app);
+            testing::frame(&mut app);
             assert!(app.ui.pen.is_none(), "{tool:?}: {change}");
-            vector_ui::pen_move(&mut app, 160.0, 80.0, false);
-            vector_ui::curvature_move(&mut app, 160.0, 80.0);
-            vector_ui::pen_up(&mut app);
-            vector_ui::curvature_up(&mut app);
+            app.ui.tool = tool;
+            testing::move_to(&mut app, [160.0, 80.0], Modifiers::NONE);
+            testing::release(&mut app, [160.0, 80.0], Modifiers::NONE);
             vector_ui::pen_commit(&mut app, false);
             assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &current));
             assert_eq!(steps(&app), n);
@@ -185,35 +206,39 @@ fn stale_drafts_are_cancelled_before_tool_switch_or_pointer_input() {
 
 #[test]
 fn sync_views_and_input_apis_discard_unowned_or_closed_document_drafts() {
-    for entry in ["sync", "move", "up", "commit", "undo", "toggle", "down"] {
-        let mut app = app(Tool::CurvaturePen);
-        draft(&mut app);
-        app.session.close(0).unwrap();
-        match entry {
-            "sync" => app.sync_views(),
-            "move" => vector_ui::curvature_move(&mut app, 160.0, 80.0),
-            "up" => vector_ui::curvature_up(&mut app),
-            "commit" => {
-                vector_ui::pen_commit(&mut app, false);
+    for tool in [Tool::Pen, Tool::CurvaturePen] {
+        for entry in ["sync", "press", "commit", "undo"] {
+            let mut app = app(tool);
+            draft(&mut app);
+            // Another document stays open, so the canvas still has a view to take input from.
+            app.session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
+            app.session.close(0).unwrap();
+            match entry {
+                "sync" => app.sync_views(),
+                "press" => {
+                    testing::press(&mut app, [160.0, 80.0], Modifiers::NONE);
+                    testing::release(&mut app, [160.0, 80.0], Modifiers::NONE);
+                }
+                "commit" => {
+                    vector_ui::pen_commit(&mut app, false);
+                }
+                "undo" => {
+                    assert!(!vector_ui::remove_last(&mut app), "a closed document has no current draft point to undo");
+                }
+                _ => panic!("unknown stale-draft entry fixture: {entry}"),
             }
-            "undo" => {
-                assert!(!vector_ui::pen_undo_last_point(&mut app), "a closed document has no current draft point to undo");
+            // The press may start a new draft in the open document, never carry on the closed one's two anchors.
+            let anchors = app.ui.pen.as_ref().map_or(0, |p| p.draft.knots.len());
+            assert!(anchors <= 1, "{tool:?}: {entry}");
+            let work = app.session.active().unwrap().doc.work_path.clone();
+            if entry == "press" {
+                // #12890, #12752: the one anchor is the Work Path at once, in the document it was drawn in.
+                assert_eq!(work.as_ref().map_or(0, |p| p.subpaths[0].knots.len()), 1, "{entry}");
+            } else {
+                assert!(work.is_none(), "{tool:?}: {entry}");
             }
-            "toggle" => vector_ui::curvature_toggle(&mut app, 30.0, 60.0),
-            "down" => vector_ui::curvature_down(&mut app, 160.0, 80.0),
-            _ => panic!("unknown stale-draft entry fixture: {entry}"),
         }
-        assert!(app.ui.pen.is_none(), "{entry}");
     }
-    let mut app = app(Tool::Pen);
-    draft(&mut app);
-    let restored = serde_json::from_value(serde_json::to_value(app.ui.pen.as_ref().unwrap()).unwrap()).unwrap();
-    app.ui.pen = Some(restored);
-    let n = steps(&app);
-    vector_ui::pen_commit(&mut app, false);
-    assert!(app.ui.pen.is_none());
-    assert!(app.session.active().unwrap().doc.work_path.is_none());
-    assert_eq!(steps(&app), n);
 }
 
 #[test]
@@ -250,6 +275,164 @@ fn same_named_saved_paths_do_not_share_selection_or_drafts_across_tabs() {
     assert_eq!(committed.subpaths.len(), first.subpaths.len() + 1);
     assert_eq!(committed.subpaths[0], first.subpaths[0]);
     assert_eq!(committed.subpaths.last().unwrap().knots[0].anchor.y, 60.0);
+}
+
+/// #33419: a switch to another document and back leaves the Curvature Pen drawing the same path, also after its first
+/// anchor, which is no path yet. Until the next press the path is in its document, where a save finds it.
+#[test]
+fn the_curvature_pen_carries_on_after_a_document_switch() {
+    let points = [(30.0, 120.0), (70.0, 60.0), (110.0, 120.0), (150.0, 60.0), (180.0, 120.0)];
+    let drawn = |switch_after: Option<usize>| {
+        let mut app = app(Tool::CurvaturePen);
+        for (i, (x, y)) in points.into_iter().enumerate() {
+            if switch_after == Some(i) {
+                there_and_back(&mut app, |_| {});
+                if i > 1 {
+                    assert_eq!(path(&app, "work").subpaths[0].knots.len(), i);
+                }
+            }
+            click(&mut app, x, y);
+        }
+        vector_ui::pen_commit(&mut app, false);
+        (path(&app, "work"), steps(&app))
+    };
+    let uninterrupted = drawn(None);
+    assert_eq!(uninterrupted.0.subpaths[0].knots.len(), points.len());
+    for switch_after in [1, 3] {
+        assert_eq!(drawn(Some(switch_after)), uninterrupted, "after {switch_after} anchors");
+    }
+}
+
+/// Shows a second document, runs `meanwhile` on the first one, and goes back to it.
+fn there_and_back(app: &mut PhotocraftApp, meanwhile: impl FnOnce(&mut PhotocraftApp)) {
+    app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    testing::frame(app);
+    assert!(app.ui.pen.is_none(), "the other document has no path being drawn");
+    app.run("document.activate", json!({"document": 0})).unwrap();
+    meanwhile(app);
+    testing::frame(app);
+}
+
+/// #33419: where the drawing can't be carried on (its path changed, or a key or another tool ended it), the next path joins the
+/// one that was being drawn instead of replacing it.
+#[test]
+fn a_click_after_a_document_switch_never_replaces_the_curvature_path() {
+    for end in ["edit", "escape", "tool"] {
+        let mut app = app(Tool::CurvaturePen);
+        draft(&mut app);
+        there_and_back(&mut app, |app| {
+            if end == "edit" {
+                seed(app, "work", 20.0);
+            }
+        });
+        match end {
+            "escape" => testing::key(&mut app, egui::Key::Escape, Modifiers::NONE),
+            "tool" => {
+                app.ui.tool = Tool::Move;
+                testing::frame(&mut app);
+                app.ui.tool = Tool::CurvaturePen;
+            }
+            _ => {}
+        }
+        let original = path(&app, "work").subpaths[0].clone();
+        click(&mut app, 60.0, 150.0);
+        click(&mut app, 160.0, 150.0);
+        vector_ui::pen_commit(&mut app, false);
+        let joined = path(&app, "work");
+        assert_eq!(joined.subpaths.iter().map(|s| s.knots.len()).collect::<Vec<_>>(), [2, 2], "ended by {end}");
+        assert_eq!(joined.subpaths[0], original, "the original subpath is unchanged, ended by {end}");
+    }
+}
+
+/// #33419: Space let go and the primary button pressed in one pass: the canvas judges the press before the pass, with the
+/// Hand still held from the last one, yet the click is the Curvature Pen's and carries the path on, as without a switch.
+#[test]
+fn a_click_in_the_pass_that_lets_go_of_space_does_not_replace_the_curvature_path() {
+    let space = |pressed| egui::Event::Key { key: egui::Key::Space, physical_key: Some(egui::Key::Space), pressed, repeat: false, modifiers: Modifiers::NONE };
+    let drawn = |switch: bool| {
+        let mut app = app(Tool::CurvaturePen);
+        draft(&mut app);
+        if !switch {
+            click(&mut app, 60.0, 150.0);
+            click(&mut app, 160.0, 150.0);
+            vector_ui::pen_commit(&mut app, false);
+            return (path(&app, "work"), steps(&app));
+        }
+        there_and_back(&mut app, |_| {});
+        testing::shown(&mut app);
+        let pos = testing::to_screen(&app, [60.0, 150.0]);
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        testing::raw_frame(&mut app, vec![egui::Event::PointerMoved(pos), space(true)]);
+        assert!(app.canvas_tools.momentary.held().is_some(), "the Hand is held");
+        testing::raw_frame(&mut app, vec![space(false), button(true)]);
+        testing::raw_frame(&mut app, vec![button(false)]);
+        click(&mut app, 160.0, 150.0);
+        vector_ui::pen_commit(&mut app, false);
+        (path(&app, "work"), steps(&app))
+    };
+    let uninterrupted = drawn(false);
+    assert_eq!(uninterrupted.0.subpaths.len(), 1);
+    assert_eq!(drawn(true), uninterrupted);
+}
+
+#[test]
+fn a_press_with_space_down_goes_to_the_hand_and_leaves_the_curvature_path_waiting() {
+    let mut app = app(Tool::CurvaturePen);
+    draft(&mut app);
+    there_and_back(&mut app, |_| {});
+    let original = path(&app, "work");
+    let n = steps(&app);
+    testing::shown(&mut app);
+    let pos = testing::to_screen(&app, [60.0, 150.0]);
+    let space = |pressed| egui::Event::Key { key: egui::Key::Space, physical_key: Some(egui::Key::Space), pressed, repeat: false, modifiers: Modifiers::NONE };
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    testing::raw_frame(&mut app, vec![egui::Event::PointerMoved(pos), space(true), button(true)]);
+    testing::raw_frame(&mut app, vec![button(false)]);
+    assert!(app.ui.pen.is_none(), "the Hand took the press");
+    assert_eq!(path(&app, "work"), original);
+    assert_eq!(steps(&app), n);
+}
+
+/// #33419: a Hand held by a key of its own is no stale Space hold: a press while it is down is the Hand's, and the
+/// Curvature Pen's path stays in the document, where a save finds it.
+#[test]
+fn a_press_with_a_rebound_hand_key_down_leaves_the_curvature_path_waiting() {
+    let mut app = app(Tool::CurvaturePen);
+    app.run("edit.keyboardShortcuts", json!({"set": {"tools.temporary.hand": "Q"}})).unwrap();
+    draft(&mut app);
+    there_and_back(&mut app, |_| {});
+    let original = path(&app, "work");
+    let n = steps(&app);
+    testing::shown(&mut app);
+    let pos = testing::to_screen(&app, [60.0, 150.0]);
+    let key = |pressed| egui::Event::Key { key: egui::Key::Q, physical_key: Some(egui::Key::Q), pressed, repeat: false, modifiers: Modifiers::NONE };
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    testing::raw_frame(&mut app, vec![egui::Event::PointerMoved(pos), key(true)]);
+    assert!(app.canvas_tools.momentary.held().is_some(), "the rebound key holds the Hand");
+    testing::raw_frame(&mut app, vec![button(true)]);
+    testing::raw_frame(&mut app, vec![button(false)]);
+    assert!(app.ui.pen.is_none(), "the Hand took the press");
+    assert_eq!(path(&app, "work"), original);
+    assert_eq!(steps(&app), n);
+}
+
+/// #33419: the Paths panel's "layer" is the layer's own path (a targeted vector mask) unless it was recorded as the saved
+/// path of that name, so a press carries a draft of the saved "layer" on only while that one is selected.
+#[test]
+fn a_targeted_vector_mask_is_not_the_saved_path_called_layer_when_the_curvature_path_resumes() {
+    for saved in [true, false] {
+        let mut app = app(Tool::CurvaturePen);
+        app.run("path.set", json!({"name": "layer", "saved": true, "path": {"subpaths": [{"closed": false, "knots": [[10.0, 20.0], [90.0, 20.0]]}]}})).unwrap();
+        app.ui.selected_path = Some("layer".into());
+        app.ui.selected_path_saved = true;
+        draft(&mut app);
+        there_and_back(&mut app, |_| {});
+        app.ui.selected_path = Some("layer".into());
+        app.ui.selected_path_saved = saved;
+        vector_ui::resume_interrupted(&mut app, true);
+        assert_eq!(app.ui.pen.is_some(), saved, "saved: {saved}");
+        assert_eq!(app.ui.selected_path_saved, saved, "the selection stays as it was, saved: {saved}");
+    }
 }
 
 #[test]
@@ -299,26 +482,35 @@ fn failed_pen_and_curvature_commits_keep_the_exact_draft_and_do_not_retry_each_f
     for tool in [Tool::Pen, Tool::CurvaturePen] {
         let mut app = app(tool);
         click(&mut app, 30.0, 60.0);
-        click(&mut app, 1e40, 60.0);
+        click(&mut app, 130.0, 60.0);
+        // A point no path can hold: the canvas never delivers one, so the draft is edited as Direct Selection would.
+        let knot = &mut app.ui.pen.as_mut().unwrap().draft.knots[1];
+        knot.anchor.x = 1e40;
+        knot.in_ctrl.x = 1e40;
+        knot.out_ctrl.x = 1e40;
+        vector_ui::host::release_draft(&mut app);
         let (before, original, n) = (app.session.active().unwrap().doc.clone(), app.ui.pen.clone().unwrap(), steps(&app));
         vector_ui::pen_commit(&mut app, false);
         let failed = app.ui.pen.as_ref().expect("invalid geometry leaves an editable draft");
-        assert_eq!(failed.knots, original.knots);
-        assert_eq!(failed.unlinked, original.unlinked);
+        assert_eq!(failed.draft, original.draft);
         assert_eq!(failed.owner, original.owner);
         assert!(failed.commit_failed && app.ui.status_error);
         assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
         assert_eq!(steps(&app), n);
         app.ui.tool = Tool::Brush;
         let journal = app.session.journal.len();
-        vector_ui::finish_pen_if_left(&mut app);
+        testing::frame(&mut app);
         assert_eq!(app.session.journal.len(), journal, "tool switch must not continually retry a failing commit");
         assert!(vector_ui::path_to_selection(&mut app, Value::Null).is_err(), "a failed draft cannot select an unrelated path");
-        app.ui.pen.as_mut().unwrap().knots[1] = [[130.0, 60.0]; 3];
+        let knot = &mut app.ui.pen.as_mut().unwrap().draft.knots[1];
+        knot.anchor.x = 130.0;
+        knot.in_ctrl.x = 130.0;
+        knot.out_ctrl.x = 130.0;
         vector_ui::pen_commit(&mut app, false);
         assert!(app.ui.pen.is_none());
         assert_eq!(path(&app, "work").subpaths[0].knots[1].anchor.x, 130.0);
-        assert_eq!(steps(&app), n + 1);
+        // #12890, #12752: the two clicks were steps of their own and the retried finish adds none.
+        assert_eq!(steps(&app), n);
     }
 }
 
@@ -329,10 +521,11 @@ fn ordinary_tool_switch_commits_the_owned_draft_once() {
         draft(&mut app);
         let n = steps(&app);
         app.ui.tool = Tool::Brush;
-        vector_ui::finish_pen_if_left(&mut app);
-        vector_ui::finish_pen_if_left(&mut app);
+        testing::frame(&mut app);
+        testing::frame(&mut app);
         assert_eq!(path(&app, "work").subpaths[0].knots.len(), 2);
-        assert_eq!(steps(&app), n + 1);
+        // #12890, #12752: the clicks were one step each; switching to another tool ends the draft without adding one.
+        assert_eq!(steps(&app), n);
         assert!(app.ui.pen.is_none());
     }
 }
@@ -424,13 +617,13 @@ fn freeform_finish_uses_its_captured_saved_path_and_rejects_foreign_documents() 
     let points = [[30.0, 60.0, 1.0], [80.0, 60.0, 1.0], [130.0, 60.0, 1.0]];
     let (original, work, n) = (path(&app, "Saved drawing"), path(&app, "work"), steps(&app));
     app.ui.selected_path = Some("work".into());
-    app.ui.tool_options.vector_mode = "shape".into();
+    app.ui.tool_options.vector_mode = VectorMode::Shape;
     vector_ui::freeform_finish_owned(&mut app, &points, &[], owner);
     assert_eq!(path(&app, "Saved drawing").subpaths.len(), 2);
     assert_eq!(path(&app, "Saved drawing").subpaths[0], original.subpaths[0]);
     assert_eq!(path(&app, "work"), work);
     assert_eq!(steps(&app), n + 1);
-    app.ui.tool_options.vector_mode = "path".into();
+    app.ui.tool_options.vector_mode = VectorMode::Path;
     let owner = vector_ui::capture_pen_owner(&app).unwrap();
     app.session.execute("file.new", json!({"width":200,"height":200})).unwrap();
     let (source, n) = (app.session.active().unwrap().doc.clone(), steps(&app));

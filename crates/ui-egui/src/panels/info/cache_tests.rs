@@ -1,6 +1,8 @@
 //! Cache regressions shared by every selected Info readout, including extra channels.
 
 use super::*;
+use craft::color_ui::ui::SampleSize;
+use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::{Harness, kittest::Queryable};
 use photocraft_color::SampleType;
@@ -29,7 +31,7 @@ fn document(mode: ColorMode, depth: SampleType) -> Document {
 }
 
 /// Attach one synthetic document to a fresh session so the cache tests start without stored preferences.
-fn app(doc: Document) -> PhotocraftApp {
+fn app(doc: Document) -> Box<PhotocraftApp> {
     let mut session = photocraft_engine::Session::new();
     session.add_document(doc, None);
     PhotocraftApp::new(session, crate::Services::default())
@@ -153,7 +155,7 @@ fn caches_keep_hits_and_refresh_for_existing_inputs() {
     let mut app = app(document(ColorMode::Rgb, SampleType::U8));
     assert_eq!(pointer_sample(&mut app, (0, 0)).unwrap()[3], 0.0);
     assert!((pointer_sample(&mut app, (1, 0)).unwrap()[3] - 0.5).abs() < 0.01);
-    app.ui.tool_options.eyedropper_size = 5;
+    app.ui.tool_options.eyedropper.size = SampleSize::Avg5;
     assert!((pointer_sample(&mut app, (0, 0)).unwrap()[3] - 0.5).abs() < 0.01);
     assert_eq!(channel_percent(&mut app, (0, 0)), vec![0, 100], "channels stay one-pixel samples");
     let channels = pointer_channels(&mut app, (0, 0));
@@ -194,10 +196,10 @@ fn caches_follow_channel_tabs_and_empty_sessions() {
 }
 
 /// Check the percentage paired with the requested label, rather than an unrelated colour row.
-fn assert_row(h: &Harness<'_, PhotocraftApp>, label: &str, value: &str) {
-    let label = h.get_by_label(label).rect();
+fn assert_row(h: &Harness<'_, Box<PhotocraftApp>>, label: &str, value: &str) {
+    let label = h.query_all_by_role_and_label(Role::Label, label).next().expect("the row key").rect();
     assert!(
-        h.query_all_by_label(value).any(|n| {
+        h.query_all_by_role_and_label(Role::Label, value).any(|n| {
             let rect = n.rect();
             rect.left() >= label.right() && (rect.center().y - label.center().y).abs() < 1.0
         }),
@@ -220,7 +222,7 @@ fn cached_readouts_refresh_after_reopening() {
     let builder = Harness::builder().with_size(vec2(340.0, 320.0)).with_pixels_per_point(2.0);
     let builder = if directory.is_some() { builder.wgpu() } else { builder };
     let mut h = builder.build_ui_state(|ui, app| info_panel(app, ui), app);
-    PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
     h.run_steps(3);
     assert_row(&h, "Op:", "0%");
     if let Some(dir) = &directory {
