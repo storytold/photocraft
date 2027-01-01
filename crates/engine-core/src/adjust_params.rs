@@ -1290,6 +1290,17 @@ fn solve_gray_midpoint(b: f32, w: f32, x: f32, target: f32, lo: f32, hi: f32) ->
     (left + right) * 0.5
 }
 
+/// The 8-bit level a colour value falls on: the table entry the compositor reads for it.
+fn eight_bit_index(value: f32) -> usize {
+    (value.clamp(0.0, 1.0) * 255.0).round() as usize
+}
+
+/// Whether channel outputs, read as the whole levels the compositor writes, differ by at most one.
+fn saved_levels_agree(outputs: &[f32; 3]) -> bool {
+    let levels = outputs.map(|o| (o * 255.0).round());
+    levels.iter().fold(0.0f32, |m, &l| m.max(l)) - levels.iter().fold(255.0f32, |m, &l| m.min(l)) <= 1.0
+}
+
 /// Insert a gray-pick midpoint strictly between a two-point channel's end points without
 /// overwriting either end point or flattening the channel when the end points are too close.
 fn try_insert_gray_midpoint(curve: &mut Vec<CurvePoint>, input: f32) -> Option<f32> {
@@ -1745,15 +1756,61 @@ fn curves_end_point_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [
                         common_hi = common_hi.min(max_out);
                     }
                     let target = if common_lo <= common_hi { rgb_luma(post).clamp(common_lo, common_hi) } else { (common_lo + common_hi) * 0.5 };
-                    for (i, (curve, &(b, w))) in per_channel.iter_mut().zip(bounds.iter()).enumerate() {
+                    // Choose the midpoints on the hundredth-level grid the serializer keeps. One grid step
+                    // can move a narrow channel's output by about a level, so try several neighbours of
+                    // each solved input and take the combination whose saved curves agree best at the
+                    // sample. When a common output exists but the saved curves miss it by more than a
+                    // level, leave the channels unchanged.
+                    type Candidate = (Option<f32>, Vec<CurvePoint>, f32);
+                    let step = 1.0 / 255.0 / CURVE_COORDINATE_PRECISION;
+                    let output_at =
+                        |curve: &[CurvePoint], x: f32| photocraft_compose::adjust::curve_samples::<256>(curve).get(eight_bit_index(x)).copied().unwrap_or(0.0);
+                    let candidates: [Vec<Candidate>; 3] = std::array::from_fn(|i| {
+                        let unchanged = || (None, per_channel[i].clone(), output_at(&per_channel[i], sample[i]));
+                        let (b, w) = bounds[i];
                         let (lo, hi) = (b + margin, w - margin);
-                        if lo <= hi {
-                            let input = if sample[i] <= b || sample[i] >= w {
-                                (b + (w - b) * CURVES_GRAY_MID_OUTPUT).clamp(lo, hi)
-                            } else {
-                                solve_gray_midpoint(b, w, sample[i], target, lo, hi)
-                            };
-                            midpoints[i] = try_insert_gray_midpoint(curve, input);
+                        if lo > hi {
+                            return vec![unchanged()];
+                        }
+                        let input = if sample[i] <= b || sample[i] >= w {
+                            (b + (w - b) * CURVES_GRAY_MID_OUTPUT).clamp(lo, hi)
+                        } else {
+                            solve_gray_midpoint(b, w, sample[i], target, lo, hi)
+                        };
+                        let grid = serialized_curve_level(input) / 255.0;
+                        let mut placed: Vec<Candidate> = (-8i32..=8)
+                            .filter_map(|k| {
+                                let mut candidate = per_channel[i].clone();
+                                let mid = try_insert_gray_midpoint(&mut candidate, serialized_curve_level(grid + k as f32 * step) / 255.0)?;
+                                let output = output_at(&candidate, sample[i]);
+                                Some((Some(mid), candidate, output))
+                            })
+                            .collect();
+                        if placed.is_empty() {
+                            placed.push(unchanged());
+                        }
+                        placed
+                    });
+                    let mut best: Option<(f32, f32, [usize; 3])> = None;
+                    for (r, red) in candidates[0].iter().enumerate() {
+                        for (g, green) in candidates[1].iter().enumerate() {
+                            for (b, blue) in candidates[2].iter().enumerate() {
+                                let outs = [red.2, green.2, blue.2];
+                                let spread = outs.iter().fold(0.0f32, |m, &o| m.max(o)) - outs.iter().fold(1.0f32, |m, &o| m.min(o));
+                                let miss: f32 = outs.iter().map(|o| (o - target).abs()).sum();
+                                if best.is_none_or(|(s, m, _)| spread < s - 1e-6 || ((spread - s).abs() <= 1e-6 && miss < m)) {
+                                    best = Some((spread, miss, [r, g, b]));
+                                }
+                            }
+                        }
+                    }
+                    if let Some((_, _, picked)) =
+                        best.filter(|(_, _, picked)| common_lo > common_hi || saved_levels_agree(&std::array::from_fn(|i| candidates[i][picked[i]].2)))
+                    {
+                        for (i, (curve, &k)) in per_channel.iter_mut().zip(&picked).enumerate() {
+                            let (mid, candidate, _) = &candidates[i][k];
+                            *curve = candidate.clone();
+                            midpoints[i] = *mid;
                         }
                     }
                 } else {
@@ -1768,8 +1825,9 @@ fn curves_end_point_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [
                             let raw_input = first.input + (last.input - first.input) * t;
                             let lo = first.input + margin;
                             let hi = last.input - margin;
-                            let input = if lo <= hi { raw_input.clamp(lo, hi) } else { (first.input + last.input) * 0.5 };
-                            midpoints[i] = try_insert_gray_midpoint(curve, input);
+                            if lo <= hi {
+                                midpoints[i] = try_insert_gray_midpoint(curve, raw_input.clamp(lo, hi));
+                            }
                         }
                     }
                 }

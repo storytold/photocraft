@@ -384,3 +384,32 @@ fn gray_pick_can_neutralize_a_sample_clipped_at_one_channel_endpoint() {
         assert!(eval_curve_at(curve, 128) <= 1.0, "gray sample should match the clipped channel: {curve:?}");
     }
 }
+
+#[test]
+fn gray_pick_on_chromatic_sample_keeps_a_midpoint_only_when_end_points_leave_a_level_each_side() {
+    // Each gap would be 0.75 level, less than the one-level margin on both sides of the midpoint.
+    let base = json!({
+        "red": [[128, 0], [129.5, 255]],
+        "green": [[128, 0], [129.5, 255]],
+        "blue": [[128, 0], [129.5, 255]]
+    });
+    let gray = curves_eyedropper(&base, CurvesEyedropper::NeutralGray, [30.0 / 255.0, 60.0 / 255.0, 90.0 / 255.0], ColorMode::Rgb).unwrap();
+    for curve in curve_channels(&gray) {
+        assert_eq!(curve.len(), 2, "channel too narrow for the margin stays straight: {curve:?}");
+    }
+}
+
+#[test]
+fn gray_pick_on_narrow_channels_keeps_the_sample_neutral_after_serialization() {
+    let base = json!({
+        "red": [[197, 0], [203.84, 255]],
+        "green": [[197, 0], [203.86, 255]],
+        "blue": [[197, 0], [199.38, 255]]
+    });
+    let gray = curves_eyedropper(&base, CurvesEyedropper::NeutralGray, [199.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    // The saved form is what the destructive dialog applies.
+    let saved = from_params("curves", &to_params(&gray), None, ColorMode::Rgb).unwrap();
+    let outs = std::array::from_fn::<f32, 3, _>(|c| (photocraft_compose::adjust::curve_samples::<256>(&curve_channels(&saved)[c])[199] * 255.0).round());
+    let spread = outs[0].max(outs[1]).max(outs[2]) - outs[0].min(outs[1]).min(outs[2]);
+    assert!(spread <= 1.0, "saved curves must map the gray sample within one level, got {outs:?}");
+}
