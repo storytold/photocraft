@@ -1464,15 +1464,15 @@ pub const FRAME_STYLES: [&str; 16] = [
 pub struct FrameSpec {
     /// 1-based design (see [`FRAME_STYLES`]).
     pub frame: u32,
-    /// Distance of the frame from the canvas edge, % of the shorter side (0–30).
+    /// Distance of the frame from the canvas edge (1–100).
     pub margin: f32,
     /// Ornament size 1–100.
     pub size: f32,
-    /// Ornament spacing / density 1–100 (higher = denser).
+    /// Ornament spacing / density 1–200 (higher = denser).
     pub arrangement: f32,
-    /// Number of parallel lines for line designs (1–5).
+    /// Number of parallel lines for line designs (1–30).
     pub lines: u32,
-    /// Line / vine thickness 1–100.
+    /// Line / vine thickness 1–200.
     pub thickness: f32,
     /// 0–100 %: fade the ornaments towards the inside.
     pub fade: f32,
@@ -1486,11 +1486,11 @@ impl Default for FrameSpec {
     fn default() -> Self {
         FrameSpec {
             frame: 1,
-            margin: 4.0,
-            size: 50.0,
-            arrangement: 50.0,
-            lines: 1,
-            thickness: 30.0,
+            margin: 14.0,
+            size: 20.0,
+            arrangement: 1.0,
+            lines: 15,
+            thickness: 5.0,
             fade: 0.0,
             vine_color: [64.0 / 255.0, 84.0 / 255.0, 35.0 / 255.0, 1.0],
             flower_color: [0.0, 88.0 / 255.0, 220.0 / 255.0, 1.0],
@@ -1559,6 +1559,8 @@ struct FrameLayout {
     count: usize,
     step: f32,
     lines: usize,
+    /// Distance between parallel lines; shrunk so the whole stack stays inside the frame area.
+    pitch: f32,
     vine: [f32; 4],
     fl: [f32; 4],
     lf: [f32; 4],
@@ -1575,10 +1577,12 @@ fn wave_off(s: f32, amp: f32, wl: f32) -> f32 {
 impl FrameLayout {
     fn new(spec: &FrameSpec, canvas: Rect) -> Self {
         let short = (canvas.width().min(canvas.height()) as f32).max(8.0);
-        let margin = short * spec.margin.clamp(0.0, 30.0) / 100.0;
+        let margin = short * (0.04 + 0.0022 * spec.margin.clamp(1.0, 100.0));
         let unit = short * (0.008 + spec.size.clamp(1.0, 100.0) / 100.0 * 0.05);
-        let thick = (unit * 0.04 + short * 0.00012 * spec.thickness.clamp(1.0, 100.0)).max(0.6);
-        let spacing = unit * (4.0 - 3.2 * spec.arrangement.clamp(1.0, 100.0) / 100.0);
+        let thick = (unit * 0.04 + short * 0.00012 * spec.thickness.clamp(1.0, 200.0)).max(0.6);
+        // 1–100 keeps its original spacing; 101–200 continues towards denser ornaments.
+        let arrangement = spec.arrangement.clamp(1.0, 200.0);
+        let spacing = if arrangement <= 100.0 { unit * (4.0 - 3.2 * arrangement / 100.0) } else { unit * (0.8 - 0.4 * (arrangement - 100.0) / 100.0) };
         let inset = margin + unit;
         let b = Border {
             x0: canvas.x0 as f32 + inset,
@@ -1586,6 +1590,21 @@ impl FrameLayout {
             w: (canvas.width() as f32 - 2.0 * inset).max(1.0),
             h: (canvas.height() as f32 - 2.0 * inset).max(1.0),
         };
+        let style = FRAME_STYLES[(spec.frame.clamp(1, FRAME_STYLES.len() as u32) - 1) as usize];
+        let lines = spec.lines.clamp(1, 30) as usize;
+        // Half the room for the line stack around the border. Each side keeps the stroke's own
+        // half-width and the wave or zigzag displacement clear. Outward it stops short of the canvas
+        // edge by a part of the margin, so a larger margin still moves the outer line away from the
+        // edge. Inward it stops short of the centre, where opposite sides must not meet; a double
+        // line also keeps its inner rule (offset by 0.6 units, drawn 0.6 as thick) open.
+        let stroke = if style == "rope" { thick.max(unit * 0.45) } else { thick };
+        let sway = if matches!(style, "waves" | "zigzag") { unit * 0.4 } else { 0.0 };
+        let half = b.w.min(b.h) / 2.0;
+        let inward_stroke = if style == "doubleLine" { thick.max(unit * 0.6 + thick * 0.6) } else { stroke + sway };
+        let inward = half - inward_stroke - unit * 0.2;
+        let outward = inset - stroke - sway - margin * 0.2;
+        let reach = outward.min(inward).max(0.0);
+        let pitch = if lines > 1 { (thick * 4.0).min(reach / ((lines - 1) as f32 / 2.0)) } else { thick * 4.0 };
         let total = b.len();
         let count = (total / spacing).round().max(4.0) as usize;
         Self {
@@ -1596,11 +1615,12 @@ impl FrameLayout {
             total,
             count,
             step: total / count as f32,
-            lines: spec.lines.clamp(1, 5) as usize,
+            lines,
+            pitch,
             vine: spec.vine_color,
             fl: spec.flower_color,
             lf: spec.leaf_color,
-            style: FRAME_STYLES[(spec.frame.clamp(1, FRAME_STYLES.len() as u32) - 1) as usize],
+            style,
         }
     }
 
@@ -1714,7 +1734,7 @@ impl FrameLayout {
     fn rule_styles(&self, out: &mut Vec<Prim>) {
         let (b, unit, thick, step, vine) = (&self.b, self.unit, self.thick, self.step, self.vine);
         for li in 0..self.lines {
-            let off = (li as f32 - (self.lines - 1) as f32 / 2.0) * thick * 4.0;
+            let off = (li as f32 - (self.lines - 1) as f32 / 2.0) * self.pitch;
             let n = (self.total / 2.0).ceil().max(8.0) as usize;
             let mut prev: Option<(f32, f32)> = None;
             for k in 0..=n {
@@ -1763,6 +1783,10 @@ impl FrameLayout {
     fn inner_rule(&self, out: &mut Vec<Prim>, off: f32) {
         let (b, unit) = (&self.b, self.unit);
         let inner = Border { x0: b.x0 + unit * 0.6 + off, y0: b.y0 + unit * 0.6 + off, w: b.w - 2.0 * (unit * 0.6 + off), h: b.h - 2.0 * (unit * 0.6 + off) };
+        // A line whose inner rectangle has collapsed has no inner rule.
+        if inner.w <= 0.0 || inner.h <= 0.0 {
+            return;
+        }
         for e in 0..4 {
             let (p, _, _) = inner.at([0.0, inner.w, inner.w + inner.h, 2.0 * inner.w + inner.h][e]);
             let (q, _, _) = inner.at([inner.w, inner.w + inner.h, 2.0 * inner.w + inner.h, inner.len() - 0.001][e]);
