@@ -140,6 +140,7 @@ fn replace_footage_loads_numbered_series_filters_unrelated_files_sets_30fps_with
         std::sync::Arc::make_mut(st.doc_mut()).timeline = None;
     }
     let steps_before = s.active().unwrap().history.past_len();
+    let blank_frames = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().frames.len();
 
     let out = s.execute("layer.videoLayers.replaceFootage", json!({"path": seq1})).unwrap();
     assert_eq!(out["frames"], 3);
@@ -163,7 +164,7 @@ fn replace_footage_loads_numbered_series_filters_unrelated_files_sets_30fps_with
     assert!(s.undo());
     let after_undo = s.active().unwrap();
     let video = after_undo.doc.layer(id).unwrap().video.as_ref().unwrap();
-    assert_eq!(video.frames.len(), 1);
+    assert_eq!(video.frames.len(), blank_frames);
     assert_eq!(video.fps, 12.0);
     assert_eq!(video.source, photocraft_doc::VideoSource::Blank);
 }
@@ -304,6 +305,7 @@ fn series_past_frame_limit_returns_error_and_leaves_document_unchanged() {
     let (mut s, id) = video_layer_session(8, 8);
     let before = s.active().unwrap();
     let (doc_before, steps_before) = (before.doc.clone(), before.history.past_len());
+    let blank_frames = before.doc.layer(id).unwrap().video.as_ref().unwrap().frames.len();
 
     {
         let _limit = limits::Scoped::max_footage_frames(2);
@@ -313,7 +315,7 @@ fn series_past_frame_limit_returns_error_and_leaves_document_unchanged() {
     let after = s.active().unwrap();
     assert!(std::sync::Arc::ptr_eq(&after.doc, &doc_before));
     assert_eq!(after.history.past_len(), steps_before);
-    assert_eq!(after.doc.layer(id).unwrap().video.as_ref().unwrap().frames.len(), 1);
+    assert_eq!(after.doc.layer(id).unwrap().video.as_ref().unwrap().frames.len(), blank_frames);
 
     // Exact limit succeeds.
     {

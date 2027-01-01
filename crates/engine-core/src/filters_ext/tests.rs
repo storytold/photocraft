@@ -636,3 +636,24 @@ fn clouds_refuse_seeds_out_of_range() {
         assert_eq!(pixels(&s), before, "{id}");
     }
 }
+
+/// Only new ZigZag runs round their inputs. Re-rendering a saved smart filter still reads its fractions (#32476).
+#[test]
+fn zigzag_runs_and_records_the_whole_values_without_changing_saved_filters() {
+    const ID: &str = "filter.distort.zigZag";
+    for amount in [12.5_f64, -12.5] {
+        let fractional = json!({"amount": amount, "ridges": 2.5});
+        let whole = json!({"amount": amount.round(), "ridges": 3});
+        let mut actual = session();
+        let mut expected = session();
+        actual.execute(ID, fractional.clone()).unwrap();
+        expected.execute(ID, whole.clone()).unwrap();
+        assert_eq!(pixels(&actual), pixels(&expected));
+        let (_, recorded) = crate::filters::last_filter(&actual).unwrap();
+        for key in ["amount", "ridges"] {
+            assert_eq!(recorded[key].as_f64(), whole[key].as_f64());
+        }
+        let Some(FilterParams::ZigZag { amount: saved, ridges, .. }) = params_for(ID, &fractional) else { panic!("saved ZigZag") };
+        assert_eq!((saved, ridges), (amount as f32, 2.5));
+    }
+}
