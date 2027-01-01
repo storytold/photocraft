@@ -55,7 +55,7 @@ fn invalid_output_is_refused_with_valid_list_and_changes_nothing() {
     let steps_before = before.history.past_len();
     let docs_before = s.documents().len();
 
-    for bad_value in [json!("bogus"), json!(""), json!("mask"), json!(42), json!(true)] {
+    for bad_value in [json!("bogus"), json!(""), json!("mask"), json!(42), json!(true), json!(null)] {
         let err = s.execute("select.focusArea", json!({"output": bad_value})).unwrap_err();
         let msg = err.to_string();
         assert!(matches!(err, EngineError::BadParams { .. }), "{bad_value}: {msg}");
@@ -298,6 +298,27 @@ fn layers_without_pixels_copy_nothing_with_or_without_a_selection() {
 
             let r = s.execute("select.focusArea", json!({"output": output})).unwrap();
             assert_eq!(r["changed"], false, "adjustment layer with_selection={with_selection} output={output}");
+            assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc_before), "output={output}: doc changed");
+            assert_eq!(s.active().unwrap().history.past_len(), steps_before, "output={output}: history changed");
+            assert_eq!(s.documents().len(), docs_before, "output={output}: doc count changed");
+        }
+    }
+}
+
+#[test]
+fn no_active_layer_fails_for_layer_outputs_even_when_nothing_is_found() {
+    let makers: [fn() -> Session; 2] = [flat_document, || sharp_document("rgb", 8)];
+    for make in makers {
+        for output in ["layerMask", "newLayer", "newLayerWithMask", "newDocument", "newDocumentWithMask"] {
+            let mut s = make();
+            s.execute("select.deselectLayers", json!({})).unwrap();
+            assert!(s.active().unwrap().active_layer.is_none());
+            let doc_before = s.active().unwrap().doc.clone();
+            let steps_before = s.active().unwrap().history.past_len();
+            let docs_before = s.documents().len();
+
+            let err = s.execute("select.focusArea", json!({"output": output})).unwrap_err();
+            assert!(err.to_string().contains("no active layer"), "output={output}: {err}");
             assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc_before), "output={output}: doc changed");
             assert_eq!(s.active().unwrap().history.past_len(), steps_before, "output={output}: history changed");
             assert_eq!(s.documents().len(), docs_before, "output={output}: doc count changed");

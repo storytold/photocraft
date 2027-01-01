@@ -1278,6 +1278,10 @@ fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
     let (range, noise) = (f(p, "range", 0.5).clamp(0.0, 1.0), f(p, "noise", 0.0).clamp(0.0, 1.0));
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let selected = d.doc.selection.is_some();
+    // Every output but the selection lands on the active layer: without one it fails, found area or not.
+    if output != "selection" && !d.active_layer.is_some_and(|id| d.doc.layer(id).is_some()) {
+        return Err(EngineError::Other("no active layer".into()));
+    }
     let empty = || d.active_layer.and_then(|id| d.doc.layer(id)).and_then(Layer::surface).is_some_and(|surf| surf.content_bounds().is_empty());
     // The active layer's own pixels decide, hidden or not (#27012). A targeted layer mask or channel, and an empty layer
     // with a selection, were not measured and keep the composite unless `sampleAllLayers` says otherwise.
@@ -1381,11 +1385,12 @@ fn refine_strokes(p: &Value) -> Result<Vec<matting::EdgeStroke>> {
 
 const OUTPUT_VALUES_ERR: &str = "output must be selection|layerMask|newLayer|newLayerWithMask|newDocument|newDocumentWithMask";
 
-/// The `output` of `p`. A string that is not one of the six values is refused. A non-string is refused too, unless
-/// `non_string_is_default`: `select.refineEdge` has always run such a value with its default output.
+/// The `output` of `p`. A string that is not one of the six values is refused. A non-string, `null` included, is
+/// refused too, unless `non_string_is_default`: `select.refineEdge` has always run such a value with its default
+/// output. Only an absent `output` takes the default otherwise.
 fn parse_output<'a>(cmd: &str, p: &'a Value, default: &'a str, non_string_is_default: bool) -> Result<&'a str> {
     let output = match p.get("output") {
-        None | Some(Value::Null) => default,
+        None => default,
         Some(v) => match v.as_str() {
             Some(o) => o,
             None if non_string_is_default => default,
@@ -1575,7 +1580,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.focusArea",
             "Focus Area…",
             ["Select"],
-            r##"{"range":0..1=0.5,"noise":0..1=0,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace","output":"selection|layerMask|newLayer|newLayerWithMask|newDocument|newDocumentWithMask"="selection"} (mode applies to selection output only: the other outputs use the found area as it is, not combined with or limited to the current selection, and layerMask, newLayer and newLayerWithMask clear that selection. newLayer, newLayerWithMask, newDocument and newDocumentWithMask copy the active layer's pixels: when it has none of its own or is empty they find nothing to copy and leave document, selection and history unchanged, with or without a selection. Samples the active layer, hidden or not. By default the composite is read instead when the layer has no pixels of its own (an artboard, frame, adjustment or fill layer, or a group while a selection exists), when a selection exists and the layer is empty, or while a layer mask or channel is targeted. Without a selection, a plain group selects nothing and adds one Focus Area history step for selection output, and an empty layer is sampled as it is, finds nothing and leaves selection and history unchanged)"##,
+            r##"{"range":0..1=0.5,"noise":0..1=0,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace","output":"selection|layerMask|newLayer|newLayerWithMask|newDocument|newDocumentWithMask"="selection"} (mode applies to selection output only: the other outputs use the found area as it is, not combined with or limited to the current selection, and layerMask, newLayer and newLayerWithMask clear that selection. newLayer, newLayerWithMask, newDocument and newDocumentWithMask copy the active layer's pixels: when it has none of its own or is empty they find nothing to copy and leave document, selection and history unchanged, with or without a selection. Every output but selection needs an active layer and fails with none, found area or not. A null or other non-string output is refused. Samples the active layer, hidden or not. By default the composite is read instead when the layer has no pixels of its own (an artboard, frame, adjustment or fill layer, or a group while a selection exists), when a selection exists and the layer is empty, or while a layer mask or channel is targeted. Without a selection, a plain group selects nothing and adds one Focus Area history step for selection output, and an empty layer is sampled as it is, finds nothing and leaves selection and history unchanged)"##,
             has_focus_area_mode,
             focus_area
         ),
