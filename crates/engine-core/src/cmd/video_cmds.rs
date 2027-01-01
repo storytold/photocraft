@@ -351,6 +351,9 @@ pub(crate) fn visit_frames(v: &mut VideoData, content: Option<u64>, f: &mut dyn 
     };
     let painted: Vec<bool> = v.frames.iter().zip(originals).enumerate().map(|(i, (frame, original))| painted_frame(v, i, frame, original)).collect();
     let before: Vec<u64> = originals.iter().map(Surface::generation).collect();
+    for (i, &kept) in painted.iter().enumerate() {
+        v.mark_painted(i, kept);
+    }
     let shown = content.and_then(|generation| v.frames.iter().position(|frame| frame.generation() == generation));
     for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
         f(frame, false);
@@ -1229,8 +1232,12 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         if let Some(footage) = original.get_mut(at) {
             *footage = fresh.clone();
         }
-        if unpainted && let Some(shown) = v.frames.get_mut(at) {
-            *shown = interpret_frame(&fresh, alpha, matte);
+        if unpainted {
+            if let Some(shown) = v.frames.get_mut(at) {
+                *shown = interpret_frame(&fresh, alpha, matte);
+            }
+        } else {
+            v.mark_painted(at, true);
         }
         // Other frames can still carry alpha after reloading from an opaque source.
         v.has_alpha |= has_alpha;

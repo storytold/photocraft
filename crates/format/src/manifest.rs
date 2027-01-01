@@ -219,9 +219,10 @@ pub struct VideoDataM {
     /// Matte colour for premultiplied footage (missing in older files = black).
     #[serde(default)]
     pub matte: [u8; 3],
-    /// Whether alpha was detected on footage import, replacement, or reload (missing in older files = false).
-    #[serde(default)]
-    pub has_alpha: bool,
+    /// Whether alpha was detected on footage import, replacement, or reload
+    /// (missing in older files = derived from stored footage on open).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_alpha: Option<bool>,
     /// Frames Interpret Footage found painted (missing in older files = none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub painted: Vec<bool>,

@@ -522,3 +522,73 @@ fn a_refused_interpretation_leaves_a_moved_floating_selection_floating() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Narrowing from 16-bit to 8-bit can make a painted frame equal its narrowed original;
+/// `visit_frames` must preserve the painted mark so a later alpha change does not overwrite it.
+#[test]
+fn narrowing_depth_conversion_preserves_painted_status_when_pixels_match_original() {
+    let dir = tmpdir("narrow-painted");
+    write_half_rgba_png(&format!("{dir}/frame_001.png"), 4, 2, [100, 0, 0, 128]);
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 2, "background": "white"})).unwrap();
+    s.execute("image.mode.bits16", json!({})).unwrap();
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir.clone()})).unwrap()["layer"].as_u64().unwrap());
+
+    // Paint a tiny 16-bit delta that differs in 16-bit but rounds back to the same 8-bit sample.
+    s.edit("paint", |doc, _| {
+        let surf = crate::pixels_mut(doc.layer_mut(id).unwrap())?;
+        let mut rgba = surf.rgba(0, 0);
+        rgba[0] += 1.0 / 32768.0;
+        let px = photocraft_raster::from_rgba(&surf.format(), rgba);
+        surf.fill_rect(Rect::new(0, 0, 2, 2), &px);
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.is_enabled("layer.videoLayers.restoreFrame"), "16-bit paint differs from original");
+
+    s.execute("image.mode.bits8", json!({})).unwrap();
+    assert!(s.is_enabled("layer.videoLayers.restoreFrame"), "painted mark survives narrowing to 8-bit");
+    let before = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(0, 0);
+
+    // Switching to Premultiplied must keep the painted frame instead of demultiplying it.
+    s.execute("layer.videoLayers.interpretFootage", json!({"alpha": "premultiplied", "matte": "#000000"})).unwrap();
+    let after = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(0, 0);
+    assert_eq!(after, before, "painted frame is not overwritten after narrowing + interpretation change");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Reload Frame preserves detected paint even when the rewritten source file now matches the painted pixels.
+#[test]
+fn reload_frame_preserves_painted_status_when_reloaded_footage_matches_paint() {
+    let dir = tmpdir("reload-coincide");
+    let f1 = format!("{dir}/frame_001.png");
+    write_half_rgba_png(&f1, 4, 2, [100, 0, 0, 128]);
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 2, "background": "white"})).unwrap();
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": f1.clone()})).unwrap()["layer"].as_u64().unwrap());
+
+    // Paint left half to [80, 0, 0, 128] under Straight.
+    s.edit("paint", |doc, _| {
+        let surf = crate::pixels_mut(doc.layer_mut(id).unwrap())?;
+        let px = photocraft_raster::from_rgba(&surf.format(), [80.0 / 255.0, 0.0, 0.0, 128.0 / 255.0]);
+        surf.fill_rect(Rect::new(0, 0, 2, 2), &px);
+        Ok(())
+    })
+    .unwrap();
+
+    // Rewrite source file to match the painted pixels and Reload Frame.
+    write_half_rgba_png(&f1, 4, 2, [80, 0, 0, 128]);
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert!(s.is_enabled("layer.videoLayers.restoreFrame"), "frame stays marked painted after reload");
+
+    // Switching to Premultiplied with black matte must keep the painted red sample (80), not demultiply it to ~159.
+    s.execute("layer.videoLayers.interpretFootage", json!({"alpha": "premultiplied", "matte": "#000000"})).unwrap();
+    let red = (s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(0, 0)[0] * 255.0).round() as u8;
+    assert_eq!(red, 80, "reloaded painted frame must not be overwritten by later interpretation change");
+
+    // Restore Frame clears the mark and applies the current Premultiplied interpretation to the reloaded footage.
+    s.execute("layer.videoLayers.restoreFrame", json!({})).unwrap();
+    let restored_red = (s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(0, 0)[0] * 255.0).round() as u8;
+    assert!(restored_red.abs_diff(159) <= 1, "Restore Frame demultiplies reloaded footage: got {restored_red}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

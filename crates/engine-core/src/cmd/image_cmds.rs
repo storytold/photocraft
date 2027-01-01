@@ -2282,6 +2282,9 @@ pub(crate) fn change_depth(doc: &mut Document, depth: SampleType) {
 
 /// [`change_depth`] with the working profile Color Settings holds for the document's mode.
 fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms::Profile) {
+    // Flush any unstored paint on a video layer's displayed frame into its stack so `visit_frames`
+    // records its painted mark before narrowing can collapse it onto the original footage.
+    crate::video_cmds::store(doc);
     let current = doc.depth;
     // 32-bit documents hold linear light (as Photoshop's do: grey 128 becomes 0.2159, measured
     // in Photoshop 27.11), so the colour samples cross the document's tone curve when the

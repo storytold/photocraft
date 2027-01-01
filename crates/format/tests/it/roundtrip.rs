@@ -1347,6 +1347,62 @@ fn video_layer_frames_survive_roundtrip() {
     assert!(px[0][0] > 0.9 && px[0][2] < 0.1, "frame 2 is reddish: {:?}", px[0]);
 }
 
+/// Older `.pcraft` bundles saved before `has_alpha` existed omit the field; loading them derives
+/// `has_alpha` from stored footage so the Interpret Footage alpha controls stay available.
+#[test]
+fn legacy_video_without_has_alpha_derives_alpha_from_footage() {
+    use photocraft_doc::{Timeline, VideoData, VideoSource};
+    use photocraft_geom::Rect;
+
+    let strip_has_alpha = |bytes: &[u8]| -> Vec<u8> {
+        let r = photocraft_format::zip::ZipReader::new(bytes).unwrap();
+        let mut z = photocraft_format::zip::ZipWriter::new();
+        for e in &r.entries {
+            let mut data = r.read(e, usize::MAX).unwrap();
+            if e.name == "manifest.json" {
+                let mut m: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                let mut removed = false;
+                for layer in m["document"]["layers"].as_array_mut().unwrap() {
+                    if let Some(video) = layer.get_mut("video").and_then(serde_json::Value::as_object_mut) {
+                        removed |= video.remove("has_alpha").is_some();
+                    }
+                }
+                assert!(removed, "expected video.has_alpha in saved manifest");
+                data = serde_json::to_vec(&m).unwrap();
+            }
+            z.add(&e.name, &data).unwrap();
+        }
+        z.finish().unwrap()
+    };
+
+    for (label, alpha, source, expect_has_alpha) in [
+        ("transparent footage", 0.5, VideoSource::File { path: "/tmp/alpha.png".into() }, true),
+        ("opaque footage", 1.0, VideoSource::File { path: "/tmp/opaque.png".into() }, false),
+        ("blank video layer", 0.0, VideoSource::Blank, false),
+    ] {
+        let mut doc = Document::new("LegacyVid", photocraft_geom::Size { width: 4, height: 2 }, ColorMode::Rgb, SampleType::U8);
+        doc.timeline = Some(Timeline::new(1, 24.0));
+        let fmt = doc.pixel_format();
+        let mut frame = photocraft_raster::Surface::new(fmt);
+        if alpha > 0.0 {
+            frame.fill_rect(Rect::new(0, 0, 4, 2), &photocraft_raster::from_rgba(&fmt, [0.4, 0.0, 0.0, alpha]));
+        }
+        let mut vd = VideoData::new(vec![frame.clone()], 24.0);
+        if !matches!(source, VideoSource::Blank) {
+            vd.original_frames = Some(vec![frame]);
+        }
+        vd.source = source;
+        let mut l = Layer::raster("Clip", fmt);
+        l.video = Some(vd);
+        doc.layers.push(l);
+
+        let bytes = strip_has_alpha(&save_to_bytes(&doc, &SaveOptions::default()).unwrap());
+        let back = load_from_bytes(&bytes).unwrap();
+        let v = back.layers.last().unwrap().video.as_ref().expect("video survived");
+        assert_eq!(v.has_alpha, expect_has_alpha, "{label}");
+    }
+}
+
 /// Issue #1101: serde_json writes NaN and the infinities as `null`, which the manifest's float
 /// fields refuse on load, so such a document saved "successfully" and never opened again. The
 /// save is refused instead, naming the value; finite documents are unaffected.
