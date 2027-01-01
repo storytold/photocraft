@@ -115,6 +115,27 @@ fn a_gradient_that_runs_into_the_border_stays_paper() {
 }
 
 #[test]
+fn a_hard_step_near_the_border_stays_paper() {
+    // A step 10 px from a border, on either side and either way round, on both axes.
+    for (line, dark) in [
+        (Rect::new(10, 0, 96, 96), true),
+        (Rect::new(0, 0, 86, 96), true),
+        (Rect::new(0, 10, 96, 96), true),
+        (Rect::new(0, 0, 96, 86), true),
+        (Rect::new(10, 0, 96, 96), false),
+        (Rect::new(0, 86, 96, 96), false),
+    ] {
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+        s.fill_rect(B, &[if dark { 0.0 } else { 1.0 }]);
+        s.fill_rect(line, &[if dark { 1.0 } else { 0.0 }]);
+        let out = charcoal(&s, 1.0, 5.0, 50.0, false, 96);
+        assert!(out == charcoal(&s, 1.0, 5.0, 50.0, false, 17));
+        let inked = out.iter().position(|&v| v < 1.0).map(|i| (i % 96, i / 96));
+        assert_eq!(inked, None, "step {line:?} (dark first: {dark}) has ink");
+    }
+}
+
+#[test]
 fn infinite_and_nan_channels_leave_finite_pixels() {
     let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
     s.fill_rect(B, &[0.5; 3]);
