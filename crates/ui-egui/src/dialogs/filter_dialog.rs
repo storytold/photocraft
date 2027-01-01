@@ -1396,6 +1396,171 @@ fn remember_custom_kernel(ctx: &egui::Context, fields: &DialogFields) {
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
+const TWIRL: &str = "filter.distort.twirl";
+const TWIRL_ANGLE: &str = "angle";
+const TWIRL_MIN: f64 = -999.0;
+const TWIRL_MAX: f64 = 999.0;
+
+/// The alert Twirl's Angle row left in this pass: an emptied entry or an out-of-range value (#32305, #32306).
+#[derive(Clone)]
+enum TwirlAlert {
+    Emptied(craft::ui::text::RangeAlert, Env),
+    OutOfRange(craft::ui::text::RangeAlert, Env),
+}
+
+fn twirl_alert_id() -> egui::Id {
+    egui::Id::unique("pc-twirl-angle-alert")
+}
+
+fn twirl_pending_emptied_id() -> egui::Id {
+    egui::Id::unique("pc-twirl-angle-pending-emptied")
+}
+
+/// Whether `command` is Twirl (or its New Filter Layer).
+pub(crate) fn is_twirl(command: &str) -> bool {
+    filter_of(command) == TWIRL
+}
+
+/// Clears any deferred emptied-field alert once no Twirl dialog is open.
+pub(crate) fn clear_twirl_pending_alert(ctx: &egui::Context) {
+    let _ = ctx.data_mut(|d| d.remove_temp::<Option<(craft::ui::text::RangeAlert, Env)>>(twirl_pending_emptied_id()));
+}
+
+/// Takes the alert Twirl's Angle row left in this pass, once, titled `"Twirl"` with plain `-999` and `999` limits.
+pub(crate) fn take_twirl_alert(ctx: &egui::Context) -> Option<Alert<'static>> {
+    match ctx.data_mut(|d| d.remove_temp::<Option<TwirlAlert>>(twirl_alert_id())).flatten()? {
+        TwirlAlert::Emptied(mut alert, env) => {
+            alert.whole = true;
+            alert.unit = None;
+            alert.unit_kind = None;
+            alert.decimals = 0..=0;
+            Some(Alert::invalid_entry(tl!("Twirl"), &alert, &env))
+        }
+        TwirlAlert::OutOfRange(alert, env) => {
+            let words = env.words::<craft::ui::text::TextWords>();
+            let low = env.units().number_ungrouped(*alert.range.start(), 0..=0);
+            let high = env.units().number_ungrouped(*alert.range.end(), 0..=0);
+            let message = words.range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+            Some(Alert::new(tl!("Twirl"), message))
+        }
+    }
+}
+
+/// A scripted/control-channel value for Twirl's Angle row, refused outside `-999..=999`.
+fn set_twirl_angle(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let angle = value.as_f64().filter(|v| (TWIRL_MIN..=TWIRL_MAX).contains(v)).ok_or_else(|| format!("{key} takes a number from -999 to 999"))?;
+    fields.set(key, FieldValue::Number(angle));
+    Ok(())
+}
+
+/// Restores the Angle of the last confirmed or scripted Twirl run (#32310).
+fn restore_twirl_angle(ctx: &egui::Context, command: &str, fields: &mut DialogFields) {
+    if !is_twirl(command) {
+        return;
+    }
+    let key = SaveKey::named(super::params::memory_scope(command));
+    if let Some(angle) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key).and_then(|s| s.number(TWIRL_ANGLE)).filter(|v| (TWIRL_MIN..=TWIRL_MAX).contains(v)) {
+        fields.set(TWIRL_ANGLE, angle);
+    }
+}
+
+/// Keeps the Angle of a confirmed Twirl dialog beside any other saved values: custom rows are not saved by the form's memory.
+fn remember_twirl_angle(ctx: &egui::Context, command: &str, fields: &DialogFields) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    let Some(angle) = fields.number(TWIRL_ANGLE) else { return };
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    saved.set(TWIRL_ANGLE, angle);
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+}
+
+/// Records Twirl's range or emptied-field alert for [`take_twirl_alert`], deferring an emptied alert while a pointer
+/// button is held so clicking Cancel closes Twirl cleanly while clicking OK still holds OK and alerts (#32305).
+fn record_twirl_alert(
+    ui: &egui::Ui,
+    enter: bool,
+    out_of_range: Option<craft::ui::text::RangeAlert>,
+    emptied: Option<craft::ui::text::RangeAlert>,
+) -> bool {
+    let pointer_down = ui.input(|input| input.pointer.any_down());
+    let pending = ui.ctx().data_mut(|d| {
+        if pointer_down {
+            d.get_temp::<Option<(craft::ui::text::RangeAlert, Env)>>(twirl_pending_emptied_id()).flatten()
+        } else {
+            d.remove_temp::<Option<(craft::ui::text::RangeAlert, Env)>>(twirl_pending_emptied_id()).flatten()
+        }
+    });
+    if let Some(alert) = out_of_range {
+        ui.ctx().data_mut(|d| {
+            d.remove_temp::<Option<(craft::ui::text::RangeAlert, Env)>>(twirl_pending_emptied_id());
+            d.insert_temp(twirl_alert_id(), Some(TwirlAlert::OutOfRange(alert, Env::of(ui))));
+        });
+        return false;
+    }
+    if !enter
+        && let Some(alert) = emptied
+    {
+        if pointer_down {
+            ui.ctx().data_mut(|d| d.insert_temp(twirl_pending_emptied_id(), Some((alert, Env::of(ui)))));
+        } else {
+            ui.ctx().data_mut(|d| d.insert_temp(twirl_alert_id(), Some(TwirlAlert::Emptied(alert, Env::of(ui)))));
+        }
+        return true;
+    }
+    if !pointer_down
+        && let Some((alert, env)) = pending
+    {
+        ui.ctx().data_mut(|d| d.insert_temp(twirl_alert_id(), Some(TwirlAlert::Emptied(alert, env))));
+        return true;
+    }
+    pointer_down && pending.is_some()
+}
+
+/// Replaces Twirl's Angle range row with a custom `SliderField` row inside [`builder`] so clearing Angle and leaving it
+/// (Tab, focus loss, or OK) shows the `"Twirl"` invalid-entry alert before the previous value returns (#32305), while
+/// [`params`] keeps its linear `ParamKind::Range` for slider-scale checks and scripted [`remember_run`].
+fn twirl_angle_row(command: &str, params: Vec<Param>) -> Vec<Param> {
+    if !is_twirl(command) {
+        return params;
+    }
+    params
+        .into_iter()
+        .map(|p| {
+            let ParamKind::Range { min, max, default, .. } = p.kind else { return p };
+            if p.key != TWIRL_ANGLE {
+                return p;
+            }
+            let label = p.label.clone();
+            Param::custom(TWIRL_ANGLE, label.clone(), move |ui, fields, cx| {
+                use craft::ui::contract::Props as _;
+                let value = fields.number(TWIRL_ANGLE).filter(|v| v.is_finite()).unwrap_or(default).clamp(min, max);
+                let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+                let shown = craft::ui::form::SliderField::new(label.clone(), Bind::given(value).reset(default), min..=max)
+                    .layout(craft::ui::form::SliderFieldLayout::Stacked)
+                    .after_slider(craft::ui::form::AfterSlider::FocusNumber)
+                    .unit_kind(UnitKind::Degrees)
+                    .step(1.0)
+                    .caption_access_key('A', None)
+                    .id_salt(TWIRL_ANGLE)
+                    .reset_dot(true)
+                    .show(ui);
+                cx.gesture(&shown.edit.events);
+                let out_of_range = shown.out_of_range.clone();
+                let emptied_alert = record_twirl_alert(ui, enter, out_of_range.clone(), shown.emptied.clone());
+                cx.unparsed(shown.edit.unparsed || out_of_range.is_some() || emptied_alert);
+                if let Some(v) = shown.edit.value().copied().filter(|v| v.is_finite()) {
+                    fields.set(TWIRL_ANGLE, v.clamp(min, max));
+                }
+                shown.edit.response
+            })
+            .full_width()
+            .access_key('A')
+            .opens_with(default)
+            .on_set(set_twirl_angle)
+        })
+        .collect()
+}
+
 /// Remembers successful dialog choices in the same order as the generic form and Fade-specific memories.
 fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result: &ParamResult) {
     if command == "image.applyImage" {
@@ -1417,6 +1582,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if filter_of(command) == emboss_angle::COMMAND {
         emboss_angle::remember(ctx, command, &result.fields);
+    }
+    if is_twirl(command) {
+        remember_twirl_angle(ctx, command, &result.fields);
     }
     if command == MATCH_COLOR {
         super::match_color_amounts::remember(ctx, &result.fields);
@@ -1714,6 +1882,7 @@ fn builder(
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
     // frame, so the folder is scanned again only after Load… (or another import) changed it.
+    let params = twirl_angle_row(command, params);
     let listed = Mutex::new((photocraft_engine::installed_profiles::changes(), params));
     let fade_opened = (command == super::fade_modes::COMMAND).then(|| fade_opening(app, command, &reset));
     let fade_state = Arc::new(Mutex::new(FadeResetState::default()));
@@ -2224,6 +2393,7 @@ fn open_as(
     {
         fields.set("angle", angle);
     }
+    restore_twirl_angle(app.ctx(), command, &mut fields);
     // Match Color opens with the amounts of the last confirmed one. Not in `reset`: Alt + Reset gives the defaults.
     if command == MATCH_COLOR {
         super::match_color_amounts::restore(app.ctx(), &mut fields);
