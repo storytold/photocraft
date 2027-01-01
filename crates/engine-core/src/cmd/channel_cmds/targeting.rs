@@ -1246,10 +1246,45 @@ pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> 
     }
 }
 
+/// The slot of the first alpha channel in Grayscale and Indexed, kept in an action's channel-slot steps: 4, or 3 for a
+/// step recorded before the one channel took slot 3 (#27556).
+const ALPHA_FROM: &str = "_alphaFrom";
+
+fn set_alpha_from(id: &str, p: &mut Value, slot: usize) {
+    if !id.starts_with("channel.target.slot") && !id.starts_with("channel.load.slot") {
+        return;
+    }
+    if p.is_null() {
+        *p = json!({});
+    }
+    if let Some(object) = p.as_object_mut() {
+        object.entry(ALPHA_FROM).or_insert(json!(slot));
+    }
+}
+
+/// Marks a new action step of a channel-slot command as numbered the way [`slot_target`] numbers now.
+pub(crate) fn note_slot_numbering(id: &str, p: &mut Value) {
+    set_alpha_from(id, p, 4);
+}
+
+/// Gives a stored channel-slot step without the mark the numbering it was recorded with.
+pub(crate) fn supply_slot_numbering(id: &str, p: &mut Value) {
+    set_alpha_from(id, p, 3);
+}
+
+/// [`slot_target`] for a command with `p`: an older action step still reaches the alpha channel it was recorded for.
+pub(super) fn played_slot_target(doc: &Document, slot: usize, p: &Value) -> Option<ChannelTarget> {
+    let older = p.get(ALPHA_FROM).and_then(Value::as_u64) == Some(3) && numbers_single_row_from_3(doc);
+    match slot.checked_sub(3) {
+        Some(index) if older => (index < doc.channels.len()).then_some(ChannelTarget::Alpha(index)),
+        _ => slot_target(doc, slot),
+    }
+}
+
 /// ⌘2 composite, ⌘3… colour channels then alpha channels (Photoshop CC defaults).
-pub(super) fn target_slot(s: &mut Session, slot: usize) -> Result<Value> {
+pub(super) fn target_slot(s: &mut Session, slot: usize, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let Some(t) = slot_target(doc, slot) else {
+    let Some(t) = played_slot_target(doc, slot, p) else {
         return Err(EngineError::Other(format!("no channel for {SLOT_KEY}{slot}")));
     };
     target(s, t);

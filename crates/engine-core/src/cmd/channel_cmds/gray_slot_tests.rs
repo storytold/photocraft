@@ -2,6 +2,8 @@
 //! for the keys that target a channel and for those that load one.
 
 use super::*;
+use crate::actions_cmds::{Action, ActionList, ActionStep, ActionsExt, ActionsFile};
+use crate::prefs::{LegacyChannelLayout, legacy_channel_slot};
 
 const MODES: [&str; 2] = ["grayscale", "indexed"];
 
@@ -108,5 +110,102 @@ fn the_unmeasured_single_row_modes_keep_slot_3_for_the_first_alpha_channel() {
         doc.mode = mode;
         assert_eq!(targeting::slot_target(&doc, 2), Some(ChannelTarget::Composite), "{mode:?}");
         assert_eq!(targeting::slot_target(&doc, 3), Some(ChannelTarget::Alpha(0)), "{mode:?}");
+    }
+}
+
+/// Keeps `steps` as an action, saves and loads the list as `actions.json` does, and plays it.
+fn play_saved(s: &mut Session, steps: Vec<ActionStep>) -> Value {
+    s.actions_mut().list.push(Action::new("Saved", steps)).unwrap();
+    reload_and_play(s)
+}
+
+fn reload_and_play(s: &mut Session) -> Value {
+    let text = s.actions().list.to_file().to_json().unwrap();
+    s.actions_mut().list = ActionList::load(ActionsFile::from_json(&text).unwrap()).0;
+    let last = s.actions().list.actions().len() - 1;
+    s.execute("actions.play", json!({"action": last})).unwrap()
+}
+
+/// Alpha 1 selects the top half, Alpha 2 the left half, the white image everything.
+fn two_alphas(mode: &str) -> Session {
+    let mut s = document(mode, 2);
+    s.edit("Fixture", |doc, _| {
+        doc.channels[0].surface.fill_rect(Rect::new(0, 0, 20, 5), &[1.0]);
+        doc.channels[1].surface.fill_rect(Rect::new(0, 0, 10, 10), &[1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+/// Whether the top right and the bottom left are selected.
+fn halves(s: &Session) -> (bool, bool) {
+    (selected(s, 15, 2) > 0.5, selected(s, 5, 7) > 0.5)
+}
+
+/// A step saved before #27556 has no mark: slot 3 was the first alpha channel then, and still is for that step.
+#[test]
+fn an_older_action_reaches_the_channels_it_was_recorded_for() {
+    for mode in MODES {
+        for params in [json!({}), Value::Null] {
+            for (slot, alpha, half) in [(3, 0, (true, false)), (4, 1, (false, true))] {
+                let mut s = two_alphas(mode);
+                let played = play_saved(&mut s, vec![ActionStep::new(format!("channel.target.slot{slot}"), params.clone())]);
+                assert!(played.get("failed").is_none(), "{mode}: {played}");
+                assert_eq!(target(&s), ChannelTarget::Alpha(alpha), "{mode} slot {slot}");
+                let played = play_saved(&mut s, vec![ActionStep::new(format!("channel.load.slot{slot}"), params.clone())]);
+                assert!(played.get("failed").is_none(), "{mode}: {played}");
+                assert_eq!(halves(&s), half, "{mode} load {slot}");
+            }
+        }
+        let mut s = document(mode, 0);
+        let played = play_saved(&mut s, vec![ActionStep::new("channel.target.slot3", json!({}))]);
+        assert_eq!(played["failed"]["step"], 0, "{mode}: there was no alpha channel to reach: {played}");
+    }
+}
+
+#[test]
+fn an_action_recorded_or_inserted_now_keeps_the_new_numbers() {
+    for mode in MODES {
+        let mut s = two_alphas(mode);
+        s.execute("actions.record", json!({"name": "New"})).unwrap();
+        press(&mut s, "channel.target.slot4").unwrap();
+        press(&mut s, "channel.load.slot4").unwrap();
+        s.execute("actions.stop", json!({})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        press(&mut s, "channel.target.composite").unwrap();
+        let played = reload_and_play(&mut s);
+        assert!(played.get("failed").is_none(), "{mode}: {played}");
+        assert_eq!((target(&s), halves(&s)), (ChannelTarget::Alpha(0), (true, false)), "{mode}");
+
+        s.execute("actions.insert", json!({"action": "New", "id": "channel.target.slot3"})).unwrap();
+        let played = reload_and_play(&mut s);
+        assert!(played.get("failed").is_none(), "{mode}: {played}");
+        assert_eq!(target(&s), ChannelTarget::Composite, "{mode}: the inserted step");
+    }
+}
+
+/// The numbers of the other modes didn't move, so an old and a new step reach the same channel there.
+#[test]
+fn an_action_reaches_the_same_rgb_channel_with_either_numbering() {
+    for params in [json!({}), json!({"_alphaFrom": 4})] {
+        let mut s = two_alphas("rgb");
+        for (slot, expected) in [(3, ChannelTarget::Color(0)), (6, ChannelTarget::Alpha(0))] {
+            let played = play_saved(&mut s, vec![ActionStep::new(format!("channel.target.slot{slot}"), params.clone())]);
+            assert!(played.get("failed").is_none(), "{played}");
+            assert_eq!(target(&s), expected, "{params} slot {slot}");
+        }
+        play_saved(&mut s, vec![ActionStep::new("channel.load.slot6", params.clone())]);
+        assert_eq!(halves(&s), (true, false), "{params}");
+    }
+}
+
+#[test]
+fn a_legacy_digit_past_9_has_no_slot() {
+    for layout in [LegacyChannelLayout::Color, LegacyChannelLayout::Gray] {
+        assert_eq!(legacy_channel_slot(layout, 9), Some(11), "{layout:?}");
+        for digit in [10, usize::MAX - 1, usize::MAX] {
+            assert_eq!(legacy_channel_slot(layout, digit), None, "{layout:?} {digit}");
+        }
     }
 }

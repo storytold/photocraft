@@ -236,11 +236,11 @@ pub fn legacy_channel_layout(mode: photocraft_color::ColorMode) -> Option<Legacy
 /// ⌘1 is the composite in Grayscale, where the composite is the one colour channel; slot 3 is that channel too, so
 /// ⌘2, the first alpha channel, is slot 4 (#27556). `None` past ⌘9.
 pub fn legacy_channel_slot(layout: LegacyChannelLayout, digit: usize) -> Option<usize> {
-    let slot = match (layout, digit) {
-        (_, 0) | (LegacyChannelLayout::Gray, 1) => 2,
-        (_, n) => n + 2,
-    };
-    (digit <= 9).then_some(slot)
+    match (layout, digit) {
+        (_, 0) | (LegacyChannelLayout::Gray, 1) => Some(2),
+        (_, n @ 1..=9) => Some(n + 2),
+        _ => None,
+    }
 }
 
 /// The legacy key of `slot` in `layout`, as an error or the Channels panel names it: the digit, or `` ` `` for a
