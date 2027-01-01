@@ -207,9 +207,10 @@ pub struct VideoDataM {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_frames: Option<Vec<SurfaceM>>,
     pub source: photocraft_doc::VideoSource,
-    /// Whether `source` was imported as an expanded numbered image series (missing in older files = false).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub source_series: bool,
+    /// The first frame number (digits) when `source` was imported as an expanded numbered image
+    /// series (missing in older files = none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_series: Option<String>,
     pub fps: f32,
     #[serde(default)]
     pub show_altered: bool,

@@ -220,6 +220,7 @@ fn gaps_and_duplicate_frame_numbers_return_errors_without_editing_the_document()
     let before = (s.active().unwrap().doc.layers.len(), s.active().unwrap().history.past_len());
     let err = s.execute(NEW, json!({"path": gap_dir.path().join("seq_001.png")})).unwrap_err().to_string();
     assert!(err.contains("gap"), "{err}");
+    assert!(err.starts_with(&format!("`{}`", gap_dir.path().join("seq_001.png").display())), "the footage alert needs the picked file first: {err}");
     assert_eq!((s.active().unwrap().doc.layers.len(), s.active().unwrap().history.past_len()), before);
     assert!(s.active().unwrap().doc.timeline.is_none());
 
@@ -229,6 +230,7 @@ fn gaps_and_duplicate_frame_numbers_return_errors_without_editing_the_document()
     write_png(&dup_dir.path().join("seq_01.png"), 8, 8, "#00ff00");
     let err = s.execute(NEW, json!({"path": dup_dir.path().join("seq_1.png")})).unwrap_err().to_string();
     assert!(err.contains("duplicate"), "{err}");
+    assert!(err.starts_with(&format!("`{}`", dup_dir.path().join("seq_1.png").display())), "the footage alert needs the picked file first: {err}");
     assert_eq!((s.active().unwrap().doc.layers.len(), s.active().unwrap().history.past_len()), before);
     assert!(s.active().unwrap().doc.timeline.is_none());
 }
@@ -272,6 +274,67 @@ fn reload_frame_reloads_every_frame_of_a_numbered_series() {
     s.execute("timeline.setFrame", json!({"frame": 2})).unwrap();
     s.execute(RELOAD, json!({})).unwrap();
     assert_eq!(frame_channels(&s), [2, 0, 1]);
+}
+
+#[test]
+fn reload_frame_follows_frame_numbers_when_files_are_added_or_removed_before_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = |n: u32| dir.path().join(format!("seq_{n:03}.png"));
+    write_png(&f(1), 8, 8, "#ff0000");
+    write_png(&f(2), 8, 8, "#00ff00");
+    write_png(&f(3), 8, 8, "#0000ff");
+
+    let mut s = session(8, 8);
+    let r = s.execute(NEW, json!({"path": f(3)})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let frame_channels = |s: &Session| {
+        let v = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+        v.frames.iter().map(|f| dominant_channel(f.pixel(0, 0))).collect::<Vec<_>>()
+    };
+
+    // A file added before the first does not shift the frames: frame 0 is still seq_001.
+    write_png(&f(0), 8, 8, "#00ff00");
+    write_png(&f(1), 8, 8, "#0000ff");
+    s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
+    s.execute(RELOAD, json!({})).unwrap();
+    assert_eq!(frame_channels(&s), [2, 1, 2]);
+    std::fs::remove_file(f(0)).unwrap();
+
+    // The first file is gone: the others still have no gap, but frame 0 has no file. Nothing changes.
+    std::fs::remove_file(f(1)).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    for frame in [0, 1, 2] {
+        s.execute("timeline.setFrame", json!({"frame": frame})).unwrap();
+        let err = s.execute(RELOAD, json!({})).unwrap_err().to_string();
+        assert!(err.contains("first frame"), "{err}");
+        assert!(err.starts_with(&format!("`{}`", f(3).display())), "{err}");
+    }
+    assert_eq!(frame_channels(&s), [2, 1, 2]);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
+#[test]
+fn reload_frame_errors_without_changes_when_the_series_folder_cannot_be_listed() {
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("frames");
+    std::fs::create_dir(&dir).unwrap();
+    let f = |n: u32| dir.join(format!("seq_{n:03}.png"));
+    write_png(&f(1), 8, 8, "#ff0000");
+    write_png(&f(2), 8, 8, "#00ff00");
+    write_png(&f(3), 8, 8, "#0000ff");
+    let mut s = session(8, 8);
+    let r = s.execute(NEW, json!({"path": f(3)})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let steps = s.active().unwrap().history.past_len();
+
+    // The folder is moved away, so it can no longer be listed.
+    std::fs::rename(&dir, parent.path().join("moved")).unwrap();
+    s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
+    let err = s.execute(RELOAD, json!({})).unwrap_err().to_string();
+    assert!(err.contains("could not list"), "{err}");
+    let v = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert_eq!(dominant_channel(v.frames[0].pixel(0, 0)), 0, "frame 0 is still seq_001, not the picked seq_003");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
 }
 
 #[test]
@@ -379,6 +442,7 @@ fn series_past_the_frame_limit_returns_an_error_without_changing_the_document() 
 
     let err = s.execute(NEW, json!({"path": dir.path().join("seq_001.png")})).unwrap_err().to_string();
     assert!(err.contains("more than 3 frames"), "{err}");
+    assert!(err.starts_with(&format!("`{}`", dir.path().join("seq_001.png").display())), "the footage alert needs the picked file first: {err}");
 
     let after = s.active().unwrap();
     assert_eq!(after.doc.layers.len(), layers);
@@ -386,64 +450,48 @@ fn series_past_the_frame_limit_returns_an_error_without_changing_the_document() 
     assert!(after.doc.timeline.is_none());
 }
 
+/// A listing entry whose file-type check can be made to fail.
+struct FakeEntry {
+    path: std::path::PathBuf,
+    stat_fails: bool,
+}
+
+impl super::SeriesEntry for FakeEntry {
+    fn path(&self) -> std::path::PathBuf {
+        self.path.clone()
+    }
+
+    fn is_regular_file(&self) -> std::io::Result<bool> {
+        if self.stat_fails { Err(std::io::Error::other("stat failed")) } else { Ok(true) }
+    }
+}
+
 #[test]
 fn series_discovery_warns_on_unreadable_dir_and_errors_on_entry_or_file_type_failures() {
     let dir = std::path::Path::new("unreadable_dir");
     let picked = dir.join("seq_001.png");
+    let query = super::SeriesQuery { picked: &picked, dir, prefix: b"seq_", ext: Some(std::ffi::OsStr::new("png")), max_frames: 100 };
 
     // read_dir failure keeps the picked file and reports a discovery warning.
-    let (files, warning) = super::collect_series(
-        &picked,
-        dir,
-        b"seq_",
-        Some(std::ffi::OsStr::new("png")),
-        100,
-        Err::<Vec<std::io::Result<std::path::PathBuf>>, _>(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")),
-        |p| p.file_name().unwrap().to_os_string(),
-        |p| p.clone(),
-        |_, _| Ok(true),
-    )
-    .unwrap();
+    let (files, warning) =
+        super::collect_series(&query, Err::<Vec<std::io::Result<FakeEntry>>, _>(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"))).unwrap();
     assert_eq!(files, vec![picked.clone()]);
     let warning = warning.expect("read_dir failure must produce a discovery warning");
     assert!(warning.contains("unreadable_dir"), "{warning}");
 
     // Per-entry listing error propagates instead of silently skipping entries.
-    let entries: Vec<std::io::Result<std::path::PathBuf>> = vec![Ok(picked.clone()), Err(std::io::Error::other("entry io error"))];
-    let err = super::collect_series(
-        &picked,
-        dir,
-        b"seq_",
-        Some(std::ffi::OsStr::new("png")),
-        100,
-        Ok(entries),
-        |p| p.file_name().unwrap().to_os_string(),
-        |p| p.clone(),
-        |_, _| Ok(true),
-    )
-    .unwrap_err()
-    .to_string();
+    let entries: Vec<std::io::Result<FakeEntry>> =
+        vec![Ok(FakeEntry { path: picked.clone(), stat_fails: false }), Err(std::io::Error::other("entry io error"))];
+    let err = super::collect_series(&query, Ok(entries)).unwrap_err().to_string();
     assert!(err.contains("entry io error"), "{err}");
+    assert!(err.starts_with(&format!("`{}`", picked.display())), "{err}");
 
     // file_type() failure on a matching sibling propagates instead of silently skipping it.
-    let sibling = dir.join("seq_002.png");
-    let entries: Vec<std::io::Result<std::path::PathBuf>> = vec![Ok(picked.clone()), Ok(sibling.clone())];
-    let err = super::collect_series(
-        &picked,
-        dir,
-        b"seq_",
-        Some(std::ffi::OsStr::new("png")),
-        100,
-        Ok(entries),
-        |p| p.file_name().unwrap().to_os_string(),
-        |p| p.clone(),
-        |_, path| {
-            if path == sibling { Err(std::io::Error::other("stat failed")) } else { Ok(true) }
-        },
-    )
-    .unwrap_err()
-    .to_string();
+    let entries: Vec<std::io::Result<FakeEntry>> =
+        vec![Ok(FakeEntry { path: picked.clone(), stat_fails: false }), Ok(FakeEntry { path: dir.join("seq_002.png"), stat_fails: true })];
+    let err = super::collect_series(&query, Ok(entries)).unwrap_err().to_string();
     assert!(err.contains("stat failed"), "{err}");
+    assert!(err.starts_with(&format!("`{}`", picked.display())), "{err}");
 }
 
 #[cfg(unix)]
@@ -493,7 +541,7 @@ fn reload_frame_does_not_expand_siblings_for_single_file_or_replaced_multipage_s
     let id = LayerId(blank["layer"].as_u64().unwrap());
     let r = s.execute(REPLACE, json!({"path": &p2})).unwrap();
     assert_eq!(r["frames"], 2);
-    assert!(!s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().source_series);
+    assert!(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().source_series.is_none());
 
     // Rewrite pages_002.tif with a single blue page.
     write_multipage_tiff(&p2, 8, 8, &[[0, 0, 255]]);
@@ -512,13 +560,13 @@ fn reload_frame_does_not_expand_siblings_for_single_file_or_replaced_multipage_s
     assert_eq!(s.active().unwrap().history.past_len(), before_steps);
 
     // Case 2: New Video Layer from File on a 2-page numbered TIFF beside pages_001.tif also
-    // marks source_series = false and keeps single-file reload behavior.
+    // has no series first number and keeps single-file reload behavior.
     write_multipage_tiff(&p2, 8, 8, &[[0, 255, 0], [0, 0, 255]]);
     let mut s2 = session(8, 8);
     let r2 = s2.execute(NEW, json!({"path": &p2})).unwrap();
     assert_eq!(r2["frames"], 2);
     let id2 = LayerId(r2["layer"].as_u64().unwrap());
-    assert!(!s2.active().unwrap().doc.layer(id2).unwrap().video.as_ref().unwrap().source_series);
+    assert!(s2.active().unwrap().doc.layer(id2).unwrap().video.as_ref().unwrap().source_series.is_none());
 
     write_multipage_tiff(&p2, 8, 8, &[[0, 0, 255]]);
     s2.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
@@ -527,7 +575,7 @@ fn reload_frame_does_not_expand_siblings_for_single_file_or_replaced_multipage_s
     s2.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
     assert!(s2.execute(RELOAD, json!({})).is_err());
 
-    // Case 3: Replacing footage on a layer originally created from an image sequence clears source_series.
+    // Case 3: Replacing footage on a layer originally created from an image sequence clears its series first number.
     let seq_dir = tempfile::tempdir().unwrap();
     let f1 = seq_dir.path().join("seq_001.png");
     let f2 = seq_dir.path().join("seq_002.png");
@@ -536,11 +584,11 @@ fn reload_frame_does_not_expand_siblings_for_single_file_or_replaced_multipage_s
     let mut s3 = session(8, 8);
     let r3 = s3.execute(NEW, json!({"path": &f1})).unwrap();
     let id3 = LayerId(r3["layer"].as_u64().unwrap());
-    assert!(s3.active().unwrap().doc.layer(id3).unwrap().video.as_ref().unwrap().source_series);
+    assert_eq!(s3.active().unwrap().doc.layer(id3).unwrap().video.as_ref().unwrap().source_series.as_deref(), Some("001"));
     s3.execute(REPLACE, json!({"path": &f2})).unwrap();
-    assert!(!s3.active().unwrap().doc.layer(id3).unwrap().video.as_ref().unwrap().source_series);
+    assert!(s3.active().unwrap().doc.layer(id3).unwrap().video.as_ref().unwrap().source_series.is_none());
 
-    // Case 4: Reloading a layer already marked source_series keeps series mode even if the
+    // Case 4: Reloading a layer that has a series first number keeps series mode even if the
     // picked file later gains extra pages (frame 0 still reloads from seq_001.tif).
     let tif_dir = tempfile::tempdir().unwrap();
     let t1 = tif_dir.path().join("seq_001.tif");
@@ -550,7 +598,7 @@ fn reload_frame_does_not_expand_siblings_for_single_file_or_replaced_multipage_s
     let mut s4 = session(8, 8);
     let r4 = s4.execute(NEW, json!({"path": &t2})).unwrap();
     let id4 = LayerId(r4["layer"].as_u64().unwrap());
-    assert!(s4.active().unwrap().doc.layer(id4).unwrap().video.as_ref().unwrap().source_series);
+    assert_eq!(s4.active().unwrap().doc.layer(id4).unwrap().video.as_ref().unwrap().source_series.as_deref(), Some("001"));
 
     // Rewrite seq_001.tif to blue and seq_002.tif to a 2-page TIFF (green, red).
     write_multipage_tiff(&t1, 8, 8, &[[0, 0, 255]]);
