@@ -118,3 +118,25 @@ fn the_colour_stored_under_transparency_does_not_tint_the_visible_edge() {
         assert!(a == grain(&black, kind, 40.0, 63), "{kind}: tile seam");
     }
 }
+
+#[test]
+fn near_maximum_colours_with_mixed_visibility_stay_finite() {
+    let area = Rect::new(0, 0, 32, 32);
+    let mut source = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    for y in 0..32 {
+        for x in 0..32 {
+            // Rows of three visible pixels out of every five, plus one column on the fourth row.
+            let visible = y % 5 < 3 || (y % 5 == 3 && x == 13);
+            let pixel = if visible { [f32::MAX, 1.0, 1.0, 1.0] } else { [0.0; 4] };
+            source.fill_rect(Rect::new(x, y, x + 1, y + 1), &pixel);
+        }
+    }
+    for kind in ["horizontal", "vertical"] {
+        let mut effect = GalleryEffect::new(GalleryFilter::Grain);
+        assert!(effect.set_choice("grainType", kind));
+        effect.set("intensity", 20.0);
+        let params = FilterParams::FilterGallery { effects: vec![effect] };
+        let out = apply_tiled(&source, &params, area, area, None, 32, Some(area)).read_region(area);
+        assert!(out.iter().all(|v| v.is_finite()), "{kind}: a channel is not finite");
+    }
+}

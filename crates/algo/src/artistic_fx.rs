@@ -1670,8 +1670,11 @@ fn visible_blur(c: &[Px], hidden: &[bool], (w, h): (usize, usize), sigma: f32) -
     blur3(&mut colors, w, h, sigma);
     blur1(&mut weight, w, h, sigma);
     // The running sums leave a rounding residue where no visible pixel is in reach.
+    // The colour and weight planes are rounded on their own, so for near-maximum colours their f32
+    // quotient can pass the f32 range: divide in f64 and keep the result finite.
+    let finite = f64::from(f32::MAX);
     for ((q, &v), p) in colors.iter_mut().zip(&weight).zip(c) {
-        *q = if v > 1e-6 { map(*q, |t| t / v) } else { *p };
+        *q = if v > 1e-6 { map(*q, |t| (f64::from(t) / f64::from(v)).clamp(-finite, finite) as f32) } else { *p };
     }
     colors
 }
