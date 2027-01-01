@@ -836,6 +836,11 @@ The response and `ui.inspect.cameraRaw` contain:
   `blue`, `samples`, `transparent`, `invalid`, per-channel `underflow` / `overflow`, and exact
   endpoint counters `shadows` (≤0) / `highlights` (≥1). Counts describe the bounded preview
   proxy in its RGB sample domain, not full-resolution or ICC display-gamut statistics.
+- `loadedSettings`: the outcome of the latest `ui.loadSettings` pick once it has completed
+  (`applied`, `ignored`, and for a settings file made for an older process version also
+  `olderProcessVersion` and `warning`); `null` until then, after a cancelled or failed pick, and
+  in a newly opened dialog. The pick itself answers at once, so read it from a later
+  `ui.inspect` or workspace request.
 - `previewRevision` (advances only when the proxy is re-developed), `renderMs`, `histogramMs`
   (CPU only; zero on WebAssembly).
 - `curveState` (`selected`, `drag`) and `curveRect: [left, top, right, bottom] | null` (null while

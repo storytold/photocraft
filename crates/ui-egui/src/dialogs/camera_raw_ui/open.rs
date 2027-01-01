@@ -92,7 +92,7 @@ pub(super) fn take_older_process_version_once(app: &mut PhotocraftApp, raw: &mut
 /// both `raw` and any matching filmstrip entry as warned.
 pub(super) fn warn_older_process_version_once(app: &mut PhotocraftApp, raw: &mut RawOpen) {
     if let Some((file, version)) = take_older_process_version_once(app, raw) {
-        super::sidecar::post_older_process_version_warning(app, &file, &version);
+        super::sidecar::post_batched_older_process_version_warning(app, &file, &version);
     }
 }
 
@@ -109,16 +109,22 @@ fn opened_status_with_older_version(raw: &RawOpen) -> String {
     }
 }
 
+/// Whether `warnings` hold an import warning beyond the routine notes saying how the raw was
+/// developed (with the default settings, or again in RAW Develop): those alone keep the neutral
+/// "Opened" status.
+fn has_actionable_import_warnings(warnings: &[String]) -> bool {
+    warnings.iter().any(|w| !w.contains(photocraft_io::raw::DEVELOPED_NOTE) && !w.contains(photocraft_io::raw::TUNED_DEVELOPED_NOTE))
+}
+
 /// Updates the status bar after an immediate or redeveloped RAW open finishes, preserving any
 /// error reported during `finish_open_raw` / `commit_open_raw` and appending the older-version
-/// note while keeping warning tone when non-routine import warnings are present.
-fn apply_opened_older_version_status(app: &mut PhotocraftApp, raw: &RawOpen, has_import_warnings: bool, notices_before: usize, status_before: &str) {
+/// note to the import warnings' status (keeping its warning tone) when `has_import_warnings`.
+fn apply_opened_older_version_status(app: &mut PhotocraftApp, raw: &RawOpen, has_import_warnings: bool, notices_before: usize) {
     let reported_error = app.ui.notices.get(notices_before..).is_some_and(|slice| slice.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad));
     if reported_error {
         return;
     }
-    let reported_warning = has_import_warnings || (app.ui.status_error && app.ui.status != status_before);
-    if reported_warning {
+    if has_import_warnings {
         if let Some((_, version)) = &raw.older_process_version {
             let note = super::sidecar::older_process_version_note(version);
             if app.ui.status.is_empty() {
@@ -625,7 +631,7 @@ pub fn opened_without_dialog(
         raw.original_from_sidecar = true;
         if let Some(version) = &report.older_process_version {
             raw.older_process_version = Some((file.clone(), version.clone()));
-            super::sidecar::post_older_process_version_warning(app, &file, version);
+            super::sidecar::post_batched_older_process_version_warning(app, &file, version);
             raw.older_process_version_warned = true;
         }
         loaded
@@ -636,9 +642,8 @@ pub fn opened_without_dialog(
     if auto_tone && let Some(px) = app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).and_then(|l| l.surface()).map(|s| sample_pixels(s, 512)) {
         photocraft_algo::camera_raw::auto_tone(&px, &mut params);
     }
-    let has_import_warnings = !without_develop_note(warnings).is_empty();
+    let has_import_warnings = has_actionable_import_warnings(warnings);
     let notices_before = app.ui.notices.len();
-    let status_before = app.ui.status.clone();
     let r = if params.is_identity() && raw.crop.is_none() {
         let defaults = app.session.prefs().raw_defaults.clone();
         finish_open_raw(app, index, params, None, &raw, &defaults)
@@ -650,7 +655,7 @@ pub fn opened_without_dialog(
             let pending = v.get("pending").and_then(Value::as_bool) == Some(true)
                 || v.get("filter").and_then(|f| f.get("pending")).and_then(Value::as_bool) == Some(true);
             if !pending && raw.older_process_version.is_some() {
-                apply_opened_older_version_status(app, &raw, has_import_warnings, notices_before, &status_before);
+                apply_opened_older_version_status(app, &raw, has_import_warnings, notices_before);
             }
         }
         Err(e) => {
@@ -764,7 +769,9 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
     match &e.outcome {
         photocraft_engine::jobs::JobOutcome::Done(v) => {
             let notices_before = app.ui.notices.len();
-            let status_before = app.ui.status.clone();
+            let imported: Vec<String> =
+                v.get("warnings").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect());
+            let has_import_warnings = has_actionable_import_warnings(&imported);
             match finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults) {
                 Ok(ref res) => {
                     if pending.remember {
@@ -772,7 +779,7 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
                     }
                     let filter_pending = res.get("filter").and_then(|f| f.get("pending")).and_then(Value::as_bool) == Some(true);
                     if !filter_pending {
-                        apply_opened_older_version_status(app, &pending.raw, false, notices_before, &status_before);
+                        apply_opened_older_version_status(app, &pending.raw, has_import_warnings, notices_before);
                     }
                 }
                 Err(err) => crate::notices::error(app, format!("{}: {err}", e.label)),

@@ -603,8 +603,9 @@ fn preview_document(name: &str, raw: &[u8], mut img: Image, note: String) -> Res
 /// a preview fallback): what the open-time Camera Raw dialog looks for.
 pub const DEVELOPED_NOTE: &str = "developed with default settings";
 
-// Unlike DEVELOPED_NOTE, a tuned develop must not trigger the default-open workflow.
-const TUNED_DEVELOPED_NOTE: &str = "developed in RAW Develop";
+/// In the import note of a raw developed again with RAW Develop's settings. Unlike
+/// [`DEVELOPED_NOTE`], a tuned develop must not trigger the default-open workflow.
+pub const TUNED_DEVELOPED_NOTE: &str = "developed in RAW Develop";
 const CAMERA_MATCH_REQUESTED: &str = "camera matching requested";
 pub const CAMERA_MATCH_UNAVAILABLE: &str = "Camera matching is unavailable for this raw. Used factory rendering.";
 

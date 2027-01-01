@@ -2337,6 +2337,82 @@ fn opened_without_dialog_preserves_import_warnings_and_conversion_errors() {
     }
 }
 
+/// Several RAWs that open without the dialog in one pass, each with an older-version sidecar, keep
+/// every warning through the notice display pass (the toast queue shows at most three cards).
+#[test]
+fn older_process_version_warnings_of_no_dialog_opens_survive_the_toast_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, dng) = raw_app();
+    app.session.prefs.edit(|p| p.raw_defaults.open_in_camera_raw = false);
+    let versions = ["5.0", "6.7", "10.0", "11.0", "15.3"];
+    for (idx, version) in versions.iter().enumerate() {
+        let raw_path = dir.path().join(format!("IMG_070{idx}.cr2")).to_string_lossy().into_owned();
+        let xmp = format!(
+            concat!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#,
+                r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+                r#"<rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" "#,
+                r#"crs:ProcessVersion="{version}" crs:Exposure2012="+0.50"/>"#,
+                r#"</rdf:RDF></x:xmpmeta>"#
+            ),
+            version = version
+        );
+        std::fs::write(&raw_path, &dng).unwrap();
+        std::fs::write(sidecar_path(&raw_path), xmp).unwrap();
+        app.open_file(&raw_path, &dng).unwrap();
+    }
+    assert!(
+        app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Warn && n.title.contains("older version")).count() <= 1,
+        "one pass posts one older-version notice: {:?}",
+        app.ui.notices
+    );
+    frame(&mut app);
+    let ctx = app.ctx().clone();
+    let displayed = crate::notices::shown(&app, &ctx);
+    let warn_text: Vec<String> = displayed
+        .iter()
+        .filter(|(_, _, tone)| *tone == craft::theme::variant::Tone::Warn)
+        .flat_map(|(title, lines, _)| std::iter::once(title.clone()).chain(lines.iter().cloned()))
+        .collect();
+    for (idx, version) in versions.iter().enumerate() {
+        let sidecar_name = format!("IMG_070{idx}.xmp");
+        let hits = warn_text.iter().filter(|t| t.contains(&sidecar_name) && t.contains(version)).count();
+        assert_eq!(hits, 1, "expected {sidecar_name} ({version}) exactly once in displayed notices: {displayed:?}");
+    }
+}
+
+/// A background re-develop that only adds the routine "developed in RAW Develop" note, for a raw
+/// without an older-version sidecar, still ends with the neutral "Opened" status.
+#[test]
+fn routine_redevelop_note_keeps_the_neutral_opened_status() {
+    let xmp = concat!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#,
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"<rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" "#,
+        r#"crs:Exposure2012="+0.50"/>"#,
+        r#"</rdf:RDF></x:xmpmeta>"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, dng) = raw_app();
+    app.session.prefs.edit(|p| p.raw_defaults.open_in_camera_raw = false);
+    app.background_jobs = true;
+    let raw_path = dir.path().join("IMG_0800.cr2").to_string_lossy().into_owned();
+    std::fs::write(&raw_path, &dng).unwrap();
+    std::fs::write(sidecar_path(&raw_path), xmp).unwrap();
+    app.open_file(&raw_path, &dng).unwrap();
+    let ctx = app.ctx().clone();
+    for _ in 0..3000 {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.raw_redevelop.is_empty(), "background raw open jobs did not finish");
+    assert!(!app.ui.status_error, "a routine develop note is not a warning: {}", app.ui.status);
+    assert!(app.ui.status.contains("IMG_0800.cr2"), "{}", app.ui.status);
+}
+
 #[path = "sidecar_choice_tests.rs"]
 mod sidecar_choice_tests;
 

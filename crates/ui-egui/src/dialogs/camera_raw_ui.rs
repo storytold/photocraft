@@ -13,7 +13,10 @@
 //! Control channel: `ui.menu.invoke {"id":"filter.cameraRaw","params":{"ui":{"set":{…},
 //! "commit":true | "cancel":true}}}`; the reply describes the dialog ([`describe`]). `{"ui":{"saveSettings":true}}`
 //! and `{"ui":{"loadSettings":true}}` run Save Settings… / Load Settings… (Camera Raw `.xmp` settings files, see
-//! [`photocraft_io::camera_raw_xmp`]) through the file dialog. The settings menu's fields (`syncSettings`,
+//! [`photocraft_io::camera_raw_xmp`]) through the file dialog, which answers at once: the pick's outcome (`applied`,
+//! `ignored`, and `olderProcessVersion` with `warning` for a file made for an older process version) is the reply's
+//! `loadedSettings` once the pick completes, `null` before that, after a cancelled or failed pick, and in a new
+//! session. The settings menu's fields (`syncSettings`,
 //! `copySettings`, `pasteSettings`, `resetToOpen`, `resetToDefault`, `applyPrevious`) go in `set`; Open and Done keep
 //! the shown raw's settings for Apply Previous Settings. Save Images (`saveImages`, `saveOptions`, `saveImagesSave`,
 //! `saveAsJpeg`, …) saves the selected raws through [`save_images`], the engine's `file.rawSaveImages` writer, as a
