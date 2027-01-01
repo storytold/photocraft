@@ -20,6 +20,8 @@ fn direction(id: &str) -> Option<&'static str> {
 struct OpenSteps {
     /// The edit made its layer (a new text), so the layer belongs to the session.
     created: bool,
+    /// The edit is a Type Mask: it has no layer of its own, and Undo at its start ends the session.
+    mask: bool,
     /// Changes the open session can step back through, and forward through.
     back: usize,
     forward: usize,
@@ -32,7 +34,7 @@ fn open_steps(app: &PhotocraftApp) -> Option<OpenSteps> {
     let st = app.session.active()?;
     let busy = app.session.active_job().is_some();
     let (back, forward) = if busy { (0, 0) } else { st.type_steps.available(&ed.session, st.coalesce.as_deref()) };
-    Some(OpenSteps { created: ed.created, back, forward, busy })
+    Some(OpenSteps { created: ed.created, mask: ed.mask, back, forward, busy })
 }
 
 /// Whether the open session has a change for `id` (Undo or Redo) to step through.
@@ -53,8 +55,9 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, Stri
         // #31118: a new text whose typing was all undone has nothing left to take back. Undo
         // does nothing there instead of leaving the edit and removing the text layer; the
         // document history is not reached until the text is committed. (A new text in which
-        // nothing was typed yet, and a reopened existing text, keep today's fall-through.)
-        if steps.created && !steps.busy && direction == "back" && steps.forward > 0 {
+        // nothing was typed yet, a reopened existing text and a Type Mask, which ends its session on
+        // Undo (#13097, #33252), keep today's fall-through.)
+        if steps.created && !steps.mask && !steps.busy && direction == "back" && steps.forward > 0 {
             return Some(Ok(json!({"stepped": false})));
         }
         return None;
@@ -87,7 +90,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match direction {
         "back" if steps.back > 0 => Some(true),
         "forward" if steps.forward > 0 => Some(true),
-        "back" if steps.created && steps.forward > 0 => Some(false),
+        "back" if steps.created && !steps.mask && steps.forward > 0 => Some(false),
         _ => None,
     }
 }
