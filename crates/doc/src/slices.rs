@@ -101,6 +101,11 @@ impl SliceKind {
 pub struct Slice {
     /// Stable id (PSD `sliceID`), unique within the document.
     pub id: u32,
+    /// History snapshots share this allocation. A new slice can reuse the numeric id,
+    /// but gets its own allocation. Only pointer identity distinguishes instances:
+    /// the unit value keeps content equality and file round trips unchanged.
+    #[serde(skip)]
+    pub instance: std::sync::Arc<()>,
     pub group_id: u32,
     pub origin: SliceOrigin,
     /// The layer a layer-based slice follows.

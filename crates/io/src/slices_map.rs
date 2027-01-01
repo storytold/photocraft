@@ -30,6 +30,7 @@ pub fn slices_from_psd(raw: Option<&[u8]>, doc: &Document) -> Slices {
             let layer = s.layer_id.and_then(|p| by_psd_id.get(&p).copied()).filter(|_| s.origin == 1);
             Slice {
                 id: s.id,
+                instance: Default::default(),
                 group_id: s.group_id,
                 // A layer-based slice whose layer is gone keeps its rect as a user slice.
                 origin: if s.origin == 1 && layer.is_some() { SliceOrigin::Layer } else { SliceOrigin::User },

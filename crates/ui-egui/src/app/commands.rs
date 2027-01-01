@@ -1179,6 +1179,7 @@ impl PhotocraftApp {
             (None, None) => true,
             _ => false,
         };
+        crate::slice_ui::sync_selection(self, same_document);
         if !same_document {
             self.ui.selected_path = None;
             self.ui.selected_path_saved = false;
