@@ -129,6 +129,15 @@ fn proof_setup_checks_custom_when_no_fixed_entry_matches() {
     app.run("view.proofSetup", json!({"profile": "working-cmyk"})).unwrap();
     assert_only_checked(&app, Some("view.proofSetup.workingCmyk"), "working-cmyk default options");
 
+    // The aliases that resolve to the same working CMYK profile check Working CMYK too, but only with default options.
+    for alias in ["workingCmyk", "working", "default"] {
+        app.run("view.proofSetup", json!({"profile": "srgb"})).unwrap();
+        app.run("view.proofSetup", json!({"profile": alias})).unwrap();
+        assert_only_checked(&app, Some("view.proofSetup.workingCmyk"), alias);
+        app.run("view.proofSetup", json!({"profile": alias, "bpc": false})).unwrap();
+        assert_only_checked(&app, Some("view.proofSetup.custom"), &format!("{alias} bpc off"));
+    }
+
     // Non-default options on an RGB preset also check Custom….
     app.run("view.proofSetup", json!({"profile": "internetStandardRgb", "intent": "perceptual"})).unwrap();
     assert_only_checked(&app, Some("view.proofSetup.custom"), "internetStandardRgb with perceptual intent");

@@ -92,7 +92,8 @@ impl ProofSetup {
                 match self.preset {
                     Some(ProofPreset::InternetStandardRgb) if self.name == "srgb" => "view.proofSetup.internetStandardRgb",
                     Some(ProofPreset::MonitorRgb) if self.name == "srgb" => "view.proofSetup.monitorRgb",
-                    None if matches!(self.name.as_str(), "working-cmyk" | "workingCmyk") => Self::DEFAULT_MENU_ITEM,
+                    // `proof_setup` resolves `working` and `default` in CMYK mode, so they name the working CMYK too.
+                    None if matches!(self.name.as_str(), "working-cmyk" | "workingCmyk" | "working" | "default") => Self::DEFAULT_MENU_ITEM,
                     _ => "view.proofSetup.custom",
                 }
             }
