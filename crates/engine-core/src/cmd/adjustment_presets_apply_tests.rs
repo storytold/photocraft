@@ -67,6 +67,8 @@ fn pixel(s: &Session, x: i32, y: i32) -> [f32; 3] {
 
 #[test]
 fn the_recipes_are_well_formed() {
+    // `commands::find` reads the registry, which is empty until this crate's commands are installed.
+    crate::install().unwrap();
     assert!((12..=18).contains(&PRESETS.len()));
     for (i, preset) in PRESETS.iter().enumerate() {
         assert!(GROUPS.contains(&preset.group), "{}: its group is listed", preset.id);
@@ -332,4 +334,50 @@ fn each_tile_picture_shows_its_preset_on_the_sample() {
     }
     assert_eq!(thumbnail(None, 0).unwrap().len(), 4, "a side of 0 is one pixel");
     assert_eq!(thumbnail(None, u32::MAX).unwrap().len(), 512 * 512 * 4, "a huge side is capped");
+}
+
+/// A document of `mode` with a moved floating piece: the selection's pixels cut from the Background and moved.
+fn with_floating_piece(mode: &str) -> Session {
+    let mut s = session(mode, 8);
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 6, "dy": 3})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    s
+}
+
+/// Whether the call left the floating piece floating, and the document (pixels, selection) and the history as they were.
+fn assert_still_floating(s: &Session, before: &crate::DocState, call: &str) {
+    let after = s.active().unwrap();
+    let (piece, kept) = (crate::float_cmds::floating(before).unwrap(), crate::float_cmds::floating(after).expect(call));
+    assert_eq!((kept.layer, kept.offset, kept.moved), (piece.layer, piece.offset, piece.moved), "{call}: the piece floats where it was");
+    assert!(std::sync::Arc::ptr_eq(&kept.parts, &piece.parts), "{call}");
+    assert!(std::sync::Arc::ptr_eq(&after.doc, &before.doc), "{call}: pixels and selection are unchanged");
+    assert_eq!(after.history.past_len(), before.history.past_len(), "{call}: no History step");
+    assert_eq!(after.history.entries().last(), before.history.entries().last(), "{call}");
+}
+
+/// A refused Apply (an unknown or missing id, a preset the document does not take) is refused before the floating
+/// piece drops, so the piece floats on and nothing changes.
+#[test]
+fn a_refused_apply_leaves_a_floating_piece_floating() {
+    let mut s = with_floating_piece("rgb");
+    let before = s.active().unwrap().clone();
+    assert!(matches!(apply(&mut s, "tone.nope"), Err(EngineError::BadParams { .. })));
+    assert_still_floating(&s, &before, "an unknown preset");
+    assert!(matches!(s.execute(APPLY, json!({})), Err(EngineError::BadParams { .. })));
+    assert_still_floating(&s, &before, "no preset");
+
+    let mut s = with_floating_piece("grayscale");
+    let before = s.active().unwrap().clone();
+    assert!(matches!(apply(&mut s, "tone.openShadows"), Err(EngineError::Disabled(..))));
+    assert_still_floating(&s, &before, "a preset written for RGB");
+}
+
+/// Listing the presets only reads the document: a floating piece floats on.
+#[test]
+fn listing_leaves_a_floating_piece_floating() {
+    let mut s = with_floating_piece("rgb");
+    let before = s.active().unwrap().clone();
+    s.execute(LIST, json!({})).unwrap();
+    assert_still_floating(&s, &before, "the list");
 }

@@ -258,12 +258,28 @@ fn build(preset: &Preset, mode: ColorMode, depth: SampleType, mut name_of: impl 
     Ok(Layer::group(preset.title(), children))
 }
 
-fn apply(s: &mut Session, p: &Value) -> Result<Value> {
+/// The preset `p` names, if the active document takes it: a missing or unknown id is a params error, a preset the
+/// document does not take is refused as disabled.
+fn admitted(s: &Session, p: &Value) -> Result<&'static Preset> {
     let id = p.get("preset").and_then(Value::as_str).ok_or_else(|| bad("give \"preset\": a preset id (see adjustment.presets.list)"))?;
     let preset = find(id).ok_or_else(|| bad(format!("no preset `{id}` (see adjustment.presets.list)")))?;
     if let Some(reason) = unavailable(s, preset) {
         return Err(EngineError::Disabled(APPLY.into(), reason));
     }
+    Ok(preset)
+}
+
+/// The `admit` hook: Apply's refusals of the preset are asked before dispatch drops a floating selection, so a refused
+/// call leaves the piece floating, the pixels and the selection as they were and adds no History step.
+pub(crate) fn admit_apply(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != APPLY {
+        return Ok(());
+    }
+    admitted(s, p).map(|_| ())
+}
+
+fn apply(s: &mut Session, p: &Value) -> Result<Value> {
+    let preset = admitted(s, p)?;
     let view_before = crate::channel_cmds::view_before_step(s);
     let label = format!("Applied Preset {}", preset.title());
     let (group, layers) = s.edit(&label, |doc, active| {

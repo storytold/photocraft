@@ -232,6 +232,7 @@ pub fn register(install: &mut Install) {
 
     // store
     hooks.admit.push(crate::presets::styles::admit_apply);
+    hooks.admit.push(crate::cmd::adjustment_presets_cmds::admit_apply);
     hooks.check_params.push(|s, id, p| if id == "file.new" { crate::document_preset_cmds::validate_new_params(s, p) } else { Ok(()) });
     hooks.after_command.push(|s, _, _| s.sync_preset_store());
     // Clone sources set in a closing document are emptied (#27622). One in an open document keeps
