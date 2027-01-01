@@ -151,11 +151,24 @@ pub(crate) fn drop_on_canvas(app: &mut PhotocraftApp, name: &str, at: egui::Pos2
     }
     let Some(pixel) = super::preset_browser::canvas_pixel(app, at) else { return };
     // A drop that changes nothing says why in the status bar.
-    if let Some(reply) = run(app, "swatches.apply", json!({"swatch": name, "at": pixel}))
-        && reply["layer"].is_null()
+    if let Some(reply) = run(app, "swatches.apply", json!({"swatch": name, "at": pixel})) {
+        if reply["layer"].is_null() {
+            app.ui.status = crate::i18n::fmt(tl!("The swatch was not applied: {reason}"), &[("reason", &drop_reason(&reply["reason"]))]);
+            app.ui.status_error = false;
+        } else {
+            clear_refusal(app);
+        }
+    }
+}
+
+/// A drop that goes through takes an earlier refusal out of the status bar; any other message stays.
+pub(crate) fn clear_refusal(app: &mut PhotocraftApp) {
+    let template = tl!("The swatch was not applied: {reason}");
+    if let Some((prefix, _)) = template.split_once("{reason}")
+        && !prefix.is_empty()
+        && app.ui.status.starts_with(prefix)
     {
-        app.ui.status = crate::i18n::fmt(tl!("The swatch was not applied: {reason}"), &[("reason", &drop_reason(&reply["reason"]))]);
-        app.ui.status_error = false;
+        app.ui.status.clear();
     }
 }
 

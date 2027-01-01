@@ -48,3 +48,14 @@ fn only_a_shape_row_takes_a_swatch_and_the_drop_colours_it() {
     let channel = photocraft_engine::channel_cmds::ChannelView { target: photocraft_engine::channel_cmds::ChannelTarget::Color(0), ..view.clone() };
     assert!(!drop.taken(&doc, &channel, shape, LayerPosition::Into), "a channel targeted");
 }
+
+#[test]
+fn a_drop_that_goes_through_clears_an_earlier_refusal_and_only_that() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.ui.status = crate::i18n::fmt(tl!("The swatch was not applied: {reason}"), &[("reason", "a selection is active")]);
+    super::swatches_ui::clear_refusal(&mut app);
+    assert!(app.ui.status.is_empty());
+    app.ui.status = "Saved.".into();
+    super::swatches_ui::clear_refusal(&mut app);
+    assert_eq!(app.ui.status, "Saved.");
+}

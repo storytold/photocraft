@@ -446,7 +446,13 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
         }
         LayersEvent::Menu { target, command, .. } => menu_pick(app, ctx, &target, &command, actions),
         // A swatch dropped on a shape layer's row colours that layer (#32157).
-        LayersEvent::HostDrop { payload, target, position, copy, .. } => actions.extend(host_drop(&doc, &view, &payload, target, position, copy)),
+        LayersEvent::HostDrop { payload, target, position, copy, .. } => {
+            let drop = host_drop(&doc, &view, &payload, target, position, copy);
+            if drop.is_some() {
+                super::swatches_ui::clear_refusal(app);
+            }
+            actions.extend(drop);
+        }
         _ => {}
     }
 }
