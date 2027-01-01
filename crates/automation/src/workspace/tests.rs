@@ -1736,6 +1736,8 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
             | "paint.symmetryFromPath"
             // The `path` form of Outline Fill fills an inline vector path, as shape.create takes it.
             | "paint.outlineFill"
+            // The parameter text names the Stroke Path command that sends `brush` and `pressureTaper`.
+            | "paint.artHistoryBrush"
             // "New Symmetry Path" and "Transform Path" name History steps; a path symmetry's
             // source is a document path (#17381).
             | "paint.setSymmetry"
