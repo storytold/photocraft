@@ -1,11 +1,13 @@
 //! RAW Develop's Save Images (`file.rawSaveImages`) writes the develop settings used to render a JPEG into the
 //! JPEG's XMP (#27691), preserving the raw's other XMP fields, marking them already applied so opening the JPEG
-//! shows its saved pixels without re-applying them, and leaving non-JPEG formats untouched.
+//! shows its saved pixels without re-applying them, and leaving non-JPEG formats untouched. It keeps the original
+//! packet if the merge fails or the merged packet exceeds JPEG's APP1 limit.
 
 use std::path::Path;
 
 use photocraft_algo::camera_raw::CameraRaw;
-use photocraft_io::camera_raw_xmp::{CRS_NS, load};
+use photocraft_codecs::web::jpeg_xmp_fits;
+use photocraft_io::camera_raw_xmp::{CRS_NS, load, merge_applied};
 use photocraft_raw::testgen::{DngSpec, Val, mosaic, scene};
 use serde_json::{Value, json};
 
@@ -104,6 +106,27 @@ fn jpeg_saved_with_exposure_and_contrast_writes_crs_fields_and_keeps_raw_xmp() {
     assert_eq!(xmp_prop(xmp, EXIF_NS, "GPSLatitude").as_deref(), Some("37,46.494000N"), "{xmp}");
     assert_eq!(xmp_prop(xmp, DC_NS, "creator").as_deref(), Some("Jane Photographer"), "{xmp}");
     assert_eq!(xmp_prop(xmp, DC_NS, "rights").as_deref(), Some("Copyright 2026"), "{xmp}");
+}
+
+#[test]
+fn jpeg_keeps_raw_xmp_when_adding_settings_would_exceed_app1_limit() {
+    let resolution = 300;
+    let dpi = Some(resolution as f32);
+    // Pad the synthetic packet before its closing xpacket instruction, as raw XMP can be padded.
+    let xmp = RAW_XMP.replace("<?xpacket end", &format!("{}<?xpacket end", " ".repeat(65_000 - RAW_XMP.len())));
+    assert!(jpeg_xmp_fits(&xmp, dpi), "the original packet fits");
+    let merged = merge_applied(Some(&xmp), &CameraRaw::default(), None);
+    assert!(!jpeg_xmp_fits(&merged, dpi), "adding develop settings exceeds the limit");
+
+    let dir = tempfile::tempdir().unwrap();
+    let raw = dir.path().join("near-limit.dng");
+    std::fs::write(&raw, dng_with_xmp(Some(xmp.as_bytes()))).unwrap();
+    let report = save(json!([{"path": raw}]), json!({"format": "jpeg", "resolution": resolution})).unwrap();
+    assert_eq!(report["errors"], json!([]), "{report}");
+
+    let doc = import_doc(&dir.path().join("near-limit.jpg"));
+    let saved = doc.metadata.xmp.as_deref().expect("saved JPEG keeps the original XMP");
+    assert!(saved == xmp, "saved XMP differs from the original");
 }
 
 #[test]

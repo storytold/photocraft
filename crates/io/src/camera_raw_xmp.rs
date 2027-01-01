@@ -353,7 +353,9 @@ pub fn save_sidecar(params: &CameraRaw, crop: Option<Crop>, marks: &Marks) -> St
 /// Builds the Camera Raw settings for a rendered image whose pixels already carry the develop
 /// adjustments (`crs:AlreadyApplied="True"`) and merges them into `existing` XMP if present,
 /// keeping all non-`crs:` fields of `existing` intact. When `existing` is `None`, returns a new
-/// XMP packet; when `existing` is not well-formed XMP, returns `existing` unchanged.
+/// XMP packet. On any merge error, returns `existing` unchanged without adding settings. This
+/// includes malformed XML, a missing `rdf:RDF` in `existing`, complexity limits exceeded by a
+/// packet, errors while building the merged packet, and failure to read back the written settings.
 pub fn merge_applied(existing: Option<&str>, params: &CameraRaw, crop: Option<Crop>) -> String {
     let mut settings = build_settings(params, crop, &Marks::default());
     settings.set("AlreadyApplied", "True");

@@ -220,9 +220,12 @@ fn develop(input: &RawSaveInput, bytes: &[u8], options: &SaveImagesOptions, ctx:
         && options.metadata == SaveMetadata::All
         && let Some(state) = scratch.active_mut()
     {
-        let doc = Arc::make_mut(state.doc_mut());
+        let doc = state.doc();
         let xmp = photocraft_io::camera_raw_xmp::merge_applied(doc.metadata.xmp.as_deref(), &input.settings, input.crop);
-        doc.metadata.xmp = Some(Arc::from(xmp));
+        // Keep the original packet for encoding if the merged packet would be dropped.
+        if photocraft_codecs::web::jpeg_xmp_fits(&xmp, Some(doc.resolution_dpi)) {
+            Arc::make_mut(state.doc_mut()).metadata.xmp = Some(Arc::from(xmp));
+        }
     }
     Ok(scratch)
 }
