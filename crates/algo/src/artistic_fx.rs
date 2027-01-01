@@ -44,23 +44,38 @@ impl Win {
     fn sample(&self, x: f32, y: f32) -> Px {
         let fx = (x - 0.5 - self.r.x0 as f32).clamp(0.0, (self.w - 1) as f32);
         let fy = (y - 0.5 - self.r.y0 as f32).clamp(0.0, (self.h - 1) as f32);
-        self.bilinear(fx, fy)
-    }
-    /// Bilinear sample displaced from integer pixel `(x, y)` by `(dx, dy)`, clamped to `clip`
-    /// when given (intersected with the window) and otherwise to the window.
-    fn sample_shifted(&self, x: i32, y: i32, dx: f32, dy: f32, clip: Option<Rect>) -> Px {
-        let (x0, y0, x1, y1) = match clip.map(|c| c.intersect(&self.r)).filter(|c| !c.is_empty()) {
-            Some(c) => ((c.x0 - self.r.x0) as f32, (c.y0 - self.r.y0) as f32, (c.x1 - 1 - self.r.x0) as f32, (c.y1 - 1 - self.r.y0) as f32),
-            None => (0.0, 0.0, (self.w - 1) as f32, (self.h - 1) as f32),
-        };
-        let fx = ((x - self.r.x0) as f32 + dx).clamp(x0, x1.max(x0));
-        let fy = ((y - self.r.y0) as f32 + dy).clamp(y0, y1.max(y0));
-        self.bilinear(fx, fy)
-    }
-    fn bilinear(&self, fx: f32, fy: f32) -> Px {
         let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
         let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
-        let (ax, ay) = (fx - x0 as f32, fy - y0 as f32);
+        self.bilinear([x0, x1], [y0, y1], fx - x0 as f32, fy - y0 as f32)
+    }
+    /// Bilinear sample displaced from integer pixel `(x, y)` by `(dx, dy)`. All taps stay
+    /// within the hard selection rectangle where it overlaps the window.
+    fn sample_shifted(&self, x: i32, y: i32, dx: f32, dy: f32, clip: Option<Rect>) -> Px {
+        let (ox, oy) = clip.map_or((0, 0), |c| (c.x0, c.y0));
+        let r = clip.map(|c| c.intersect(&self.r)).filter(|c| !c.is_empty()).unwrap_or(self.r);
+        let axis = |p: i32, shift: f32, origin: i32, window: i32, lo: i32, hi: i32| {
+            // Keep the usual pixel-center rounding where f32 can still distinguish half pixels.
+            const HALF_PIXEL_LIMIT: f32 = (1_u32 << (f32::MANTISSA_DIGITS - 1)) as f32;
+            let center = (i64::from(p) - i64::from(origin)) as f32 + 0.5;
+            let displaced = center + shift;
+            let (tap, weight) = if center.abs().max(displaced.abs()) < HALF_PIXEL_LIMIT {
+                let pos = displaced - 0.5;
+                let base = pos.floor();
+                (i64::from(origin) + base as i64, pos - base)
+            } else {
+                // Split the displacement before adding it to the exact integer pixel position.
+                let base = shift.floor();
+                (i64::from(p) + base as i64, shift - base)
+            };
+            let index = |i: i64| (i.clamp(i64::from(lo), i64::from(hi) - 1) - i64::from(window)) as usize;
+            // Translate the integer taps only, so the tile origin cannot change the weight.
+            ([index(tap), index(tap + 1)], weight)
+        };
+        let (xs, ax) = axis(x, dx, ox, self.r.x0, r.x0, r.x1);
+        let (ys, ay) = axis(y, dy, oy, self.r.y0, r.y0, r.y1);
+        self.bilinear(xs, ys, ax, ay)
+    }
+    fn bilinear(&self, [x0, x1]: [usize; 2], [y0, y1]: [usize; 2], ax: f32, ay: f32) -> Px {
         let g = |xx: usize, yy: usize| self.c[yy * self.w + xx];
         let top = mix(g(x0, y0), g(x1, y0), ax);
         let bot = mix(g(x0, y1), g(x1, y1), ax);
@@ -360,7 +375,7 @@ fn texture(kind: &str, x: f32, y: f32, s: f32) -> f32 {
 /// Basket weave of threads `p` px wide with `noise` irregularity.
 fn weave(x: f32, y: f32, p: f32, noise: f32) -> f32 {
     let (cx, cy) = ((x / p).floor() as i32, (y / p).floor() as i32);
-    let over_h = (cx + cy).rem_euclid(2) == 0;
+    let over_h = (cx ^ cy) & 1 == 0;
     let (u, v) = (x.rem_euclid(p) / p, y.rem_euclid(p) / p);
     // A thread is a rounded ridge across its cell.
     let ridge = if over_h { (v * PI).sin() } else { (u * PI).sin() };
@@ -782,7 +797,8 @@ pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) 
     run_in(effects, src, out, ctx, None)
 }
 
-/// Runs a stack of effects over `out`, clamping Distort source lookups to `sel` when given.
+/// Runs a stack of effects over `out`. For a fully selected rectangle `sel`, Glass and Ocean
+/// Ripple sample within it and Glass starts its texture at its top-left corner.
 pub(crate) fn run_in(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx, sel: Option<Rect>) -> Vec<f32> {
     let n = src.ch;
     let r = src.rect;
@@ -883,9 +899,9 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
     cover.iter().any(|a| *a < 1.0).then_some(cover)
 }
 
-/// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]), clamping
-/// Distort source lookups to `sel` when given. Each category handles its own filters and reports whether the effect
-/// was one of them.
+/// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]).
+/// Glass and Ocean Ripple use `sel` when a hard rectangular selection is present. Each category handles
+/// its own filters and reports whether the effect was one of them.
 fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>, sel: Option<Rect>) {
     let handled = apply_artistic(e, win)
         || apply_brush_strokes(e, win)
@@ -1302,8 +1318,8 @@ fn glass_shifts(e: &GalleryEffect, r: Rect, origin: (i32, i32)) -> Vec<(f32, f32
     // The grid goes `margin` pixels beyond `r` on every side, also where the coordinates of a document end.
     let margin = gs(blur) as usize + step;
     let (w, h) = (r.width() as usize + 2 * margin, r.height() as usize + 2 * margin);
-    let place = |start: i32, i: usize| (i64::from(start) - margin as i64 + i as i64) as f32;
-    let raw: Vec<f32> = (0..w * h).map(|i| texture(kind, place(r.x0 - origin.0, i % w), place(r.y0 - origin.1, i / w), scale)).collect();
+    let place = |start: i32, origin: i32, i: usize| (i64::from(start) - i64::from(origin) - margin as i64 + i as i64) as f32;
+    let raw: Vec<f32> = (0..w * h).map(|i| texture(kind, place(r.x0, origin.0, i % w), place(r.y0, origin.1, i / w), scale)).collect();
     let mut soft = raw.clone();
     if blur >= 0.3 {
         blur1(&mut soft, w, h, blur);

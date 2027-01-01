@@ -1636,6 +1636,38 @@ fn gallery_working_samples(params: &FilterParams) -> usize {
     }
 }
 
+/// Finds the fully selected rectangle for Glass or Ocean Ripple, if any.
+/// The outer `None` stops the filter on cancellation or a failed mask read.
+fn gallery_selection_rect(params: &FilterParams, selection: Option<&Surface>, ctl: &photocraft_raster::Interrupt) -> Option<Option<Rect>> {
+    let (FilterParams::FilterGallery { effects }, Some(sel)) = (params, selection) else { return Some(None) };
+    if !effects.iter().any(|e| matches!(e.filter, GalleryFilter::Glass | GalleryFilter::OceanRipple)) || !sel.default_pixel().first().is_some_and(|&v| v <= 0.0)
+    {
+        return Some(None);
+    }
+    if let Some(rect) = sel.readable_solid_selection() {
+        return Some(Some(rect));
+    }
+    let rect = sel.content_bounds();
+    sel.scratch_health().ok()?;
+    if rect.is_empty() || rect.tile_count() > sel.tile_count() as u64 {
+        return Some(None);
+    }
+    // Older masks and masks built by other tools may lack the solid-fill proof.
+    // Keep the read bounded to one tile, even for sparse selections.
+    for tile in rect.tiles() {
+        if ctl.cancelled() {
+            return None;
+        }
+        let coverage = sel.try_read_region(rect.intersect(&tile.rect())).ok()?;
+        let full = coverage.chunks_exact(sel.channels()).all(|px| px[0] >= 1.0);
+        photocraft_raster::scratch::give(coverage);
+        if !full {
+            return Some(None);
+        }
+    }
+    Some(Some(rect))
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Dispatch checked whole-domain filters or bounded native tiles, publishing a result only after successful processing
 /// and cancellation checks.
@@ -1735,7 +1767,7 @@ fn apply_tiled_with_impl(
             return None;
         }
     }
-    let sel_bounds = selection.filter(|sel| !crate::selection::default_selected(sel)).map(Surface::content_bounds).filter(|r| !r.is_empty());
+    let sel_bounds = gallery_selection_rect(params, selection, ctl)?;
     let shared = (halo == Halo::Bounds).then(|| global_source(surface, params, area, bounds));
     // A Filter Gallery stack with a Cutout traces the whole image once; tiles only fill it in.
     let gallery = match (params, &shared) {
