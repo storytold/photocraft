@@ -1432,8 +1432,6 @@ fn shortcut_row(app: &PhotocraftApp, entry: Entry<String>) -> MenuRow<String> {
     }
 }
 
-const GRAIN_GLYPH: IconId = IconId::new("grip");
-
 /// The direct entries used by the existing row-menu tests that exercise no submenus, with or without a shortcut.
 #[cfg(test)]
 pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<Entry<String>> {
@@ -1446,40 +1444,23 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
         .collect()
 }
 
-/// The glyph of Clarity and Dehaze, which the Adjustments panel's kinds don't have yet: the catalog's contrast
-/// glyph, for the local contrast it adds (#22746).
-pub(super) const CLARITY_DEHAZE_ICON: &str = "contrast";
-
-/// Light's glyph (#6543).
-pub(super) const LIGHT_ICON: &str = "sun";
-
-/// The glyph of the `layer.newAdjustmentLayer.{key}` command in the footer's menu: the panel kind's, or the app's own
-/// for Clarity and Dehaze and Grain; none for a kind the menu leaves out.
+/// The glyph of the `layer.newAdjustmentLayer.{key}` command in the footer's menu: the panel kind's; none for a kind the
+/// menu leaves out.
 fn adjustment_key_icon(key: &str) -> Option<IconId> {
-    match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
-        Some(kind) => Some(kind.icon()),
-        None if key == "light" => Some(IconId::new(LIGHT_ICON)),
-        None if key == "clarityDehaze" => Some(IconId::new(CLARITY_DEHAZE_ICON)),
-        None if key == "grain" => Some(GRAIN_GLYPH),
-        None => None,
-    }
+    AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key).map(AdjustmentKind::icon)
 }
 
-/// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, the app's own for Clarity and Dehaze (#22746),
-/// Grain (#1748) and RAW Develop (#1755), which the Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment
-/// kept as imported.
+/// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, the app's own for RAW Develop (#1755), which
+/// the Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment kept as imported.
 fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
     match adj {
-        Adjustment::Light { .. } => Some(IconId::new(LIGHT_ICON)),
-        Adjustment::ClarityDehaze { .. } => Some(IconId::new(CLARITY_DEHAZE_ICON)),
         Adjustment::RawDevelop { .. } => Some(IconId::new("camera")),
-        Adjustment::Grain { .. } => Some(GRAIN_GLYPH),
         _ => adjustment_kind(adj).map(AdjustmentKind::icon),
     }
 }
 
-/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for Clarity and Dehaze, Grain and
-/// RAW Develop, which the Adjustments panel doesn't offer.
+/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for RAW Develop, which the
+/// Adjustments panel doesn't offer.
 pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
     Some(match adj {
         Adjustment::BrightnessContrast { .. } => AdjustmentKind::BrightnessContrast,
@@ -1498,11 +1479,10 @@ pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
         Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
         Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
         Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
-        Adjustment::Light { .. }
-        | Adjustment::ClarityDehaze { .. }
-        | Adjustment::Grain { .. }
-        | Adjustment::RawDevelop { .. }
-        | Adjustment::Unsupported { .. } => return None,
+        Adjustment::Light { .. } => AdjustmentKind::Light,
+        Adjustment::ClarityDehaze { .. } => AdjustmentKind::ClarityDehaze,
+        Adjustment::Grain { .. } => AdjustmentKind::Grain,
+        Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
     })
 }
 

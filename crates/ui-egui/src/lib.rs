@@ -1060,6 +1060,8 @@ struct InputTarget {
 }
 
 #[cfg(test)]
+mod adjustments_panel_order_tests;
+#[cfg(test)]
 mod alpha_channel_swatch_pair_tests;
 #[cfg(test)]
 mod artboard_add_mode_tests;
