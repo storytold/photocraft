@@ -1537,8 +1537,7 @@ fn gallery_glass_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u6
 
 /// What a Filter Gallery stack with a Cutout or Dark Strokes works in beside its whole-image source (see
 /// [`artistic_fx::Prepared`]): first the effects up to the last Cutout or Dark Strokes run over that whole
-/// image, then each worker runs the effects after the last Cutout (the whole stack when there is none) over
-/// its own window. The two never overlap, so the larger one counts. A phase with no effects to run charges
+/// image, then each worker runs the effects after that last one over its own window. The two never overlap, so the larger one counts. A phase with no effects to run charges
 /// nothing.
 fn gallery_cutout_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u64, threads: u64) -> u64 {
     let FilterParams::FilterGallery { effects } = params else { return 0 };
@@ -1546,8 +1545,7 @@ fn gallery_cutout_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u
     let per_pixel = (gallery_working_samples(params) as u64).saturating_mul(4);
     let image = bounds.union(&area).size().area();
     let before = if last_global == 0 { 0 } else { image.saturating_mul(per_pixel) };
-    let start = effects.iter().rposition(|e| e.filter == GalleryFilter::Cutout).map_or(0, |c| c.saturating_add(1));
-    let rest = effects.get(start..).unwrap_or_default();
+    let rest = effects.get(last_global.saturating_add(1)..).unwrap_or_default();
     let after = if rest.is_empty() {
         0
     } else {

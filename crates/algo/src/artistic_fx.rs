@@ -895,9 +895,13 @@ pub(crate) fn is_global(effects: &[GalleryEffect]) -> bool {
 
 /// A stack with a Cutout or Dark Strokes, prepared once for all tiles over the whole image: up to
 /// the last global effect it computes any Cutout trace and each Dark Strokes' `(black, white)` tone
-/// points; each tile then only fills in from the last Cutout (or the source) and runs the rest.
+/// points. When the last global effect is a Dark Strokes, the whole-image pixels after it are kept and
+/// each tile only crops them and runs the effects after it. When it is a Cutout, each tile fills in from
+/// that Cutout's trace and runs the rest.
 pub(crate) struct Prepared {
     traced: Option<cutout::Traced>,
+    /// The whole image after the last global effect, when that is a Dark Strokes.
+    whole: Option<Vec<Px>>,
     rest: Vec<GalleryEffect>,
     dark_points: Vec<Option<(f32, f32)>>,
 }
@@ -931,16 +935,22 @@ impl Prepared {
                     dark_strokes_strokes(e, &mut win);
                     let pts = dark_strokes_points(&win.c, &hidden, e);
                     all_dark_points[i] = Some(pts);
-                    if i < last_global {
-                        dark_strokes_stretch(&mut win.c, pts);
-                    }
+                    // The last one stretches the kept plane too, so the tiles start after it.
+                    dark_strokes_stretch(&mut win.c, pts);
                 }
                 _ => apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref()),
             }
         }
+        if effects.get(last_global).is_some_and(|e| e.filter == F::DarkStrokes) {
+            // No global effect follows, so the tiles need no tone points.
+            let rest = effects.get(last_global + 1..).unwrap_or_default().to_vec();
+            let dark_points = vec![None; rest.len()];
+            return Some(Prepared { traced: None, whole: Some(win.c), rest, dark_points });
+        }
         let start = last_cutout.map_or(0, |c| c + 1);
         Some(Prepared {
             traced,
+            whole: None,
             rest: effects.get(start..).unwrap_or_default().to_vec(),
             dark_points: all_dark_points.get(start..).unwrap_or_default().to_vec(),
         })
@@ -953,9 +963,20 @@ impl Prepared {
         if w == 0 || h == 0 {
             return src.crop(out);
         }
-        let pixels = match &self.traced {
-            Some(traced) => traced.render(cutout_rect(r)),
-            None => src.crop(r).chunks_exact(src.ch).map(|px| rgb(rgba(ctx, px))).collect(),
+        let pixels = match (&self.whole, &self.traced) {
+            (Some(whole), _) => {
+                // The kept plane covers `src.rect`, row by row.
+                let sw = src.rect.width() as usize;
+                let (x0, x1) = ((r.x0 - src.rect.x0) as usize, (r.x1 - src.rect.x0) as usize);
+                (r.y0..r.y1)
+                    .flat_map(|y| {
+                        let row = (y - src.rect.y0) as usize * sw;
+                        whole.get(row + x0..row + x1).unwrap_or_default().iter().copied()
+                    })
+                    .collect()
+            }
+            (None, Some(traced)) => traced.render(cutout_rect(r)),
+            (None, None) => src.crop(r).chunks_exact(src.ch).map(|px| rgb(rgba(ctx, px))).collect(),
         };
         let mut win = Win { r, w, h, c: pixels };
         let alpha = ctx.alpha.then_some(src);
@@ -1437,12 +1458,12 @@ fn dark_strokes_stretch(c: &mut [Px], (bp, wp): (f32, f32)) {
             *p = [0.0; 3];
             continue;
         }
-        if m >= 1.0 - 1e-6 {
+        if m >= 1.0 {
             continue;
         }
         // With no span left, the tone both points sit on is the one most of the layer shares: it stays as it
         // is, and only the tones below it go black and the ones above it white.
-        let new_m = if span > 1e-6 {
+        let new_m = if span > 0.0 {
             clamp01((m - bp) / span)
         } else if m < bp.min(wp) {
             0.0
@@ -1514,14 +1535,13 @@ fn glass_scratch_bytes(effects: &[GalleryEffect], w: u64, h: u64) -> u64 {
 
 /// What the Glass effects of a stack hold at once, for the admission of a run with `workers` tiles in flight. A stack without a
 /// global effect runs Glass on each worker's `side` x `side` source window. Otherwise, effects up to the last global effect run
-/// over the whole `w` x `h` image once during preparation, and effects after the last Cutout (or the whole stack when there is
-/// no Cutout) replay on each worker's window grown by their reach.
+/// over the whole `w` x `h` image once during preparation, and effects after the last global effect (a Dark Strokes keeps the
+/// whole-image pixels, a Cutout keeps its trace) replay on each worker's window grown by their reach.
 pub(crate) fn glass_bytes(effects: &[GalleryEffect], global: Option<(u64, u64)>, side: u64, workers: u64) -> u64 {
     let Some(((w, h), last_global)) = global.zip(effects.iter().rposition(|e| matches!(e.filter, F::Cutout | F::DarkStrokes))) else {
         return glass_scratch_bytes(effects, side, side).saturating_mul(workers);
     };
-    let start = effects.iter().rposition(|e| e.filter == F::Cutout).map_or(0, |c| c + 1);
-    let rest = effects.get(start..).unwrap_or_default();
+    let rest = effects.get(last_global + 1..).unwrap_or_default();
     let window = side.saturating_add(2 * reach(rest).max(0) as u64);
     glass_scratch_bytes(effects.get(..last_global).unwrap_or_default(), w, h).max(glass_scratch_bytes(rest, window, window).saturating_mul(workers))
 }

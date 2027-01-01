@@ -317,8 +317,8 @@ fn dark_strokes_ignores_transparent_hidden_pixels_keeps_endpoint_shares_and_acco
     let glass_only = working_bytes(&FilterParams::FilterGallery { effects: vec![glass] }, big, big, 4);
     assert!(glass_ds > glass_only && glass_ds - ds_bytes >= 4096 * 4096 * 40, "glass_ds={glass_ds}, ds_bytes={ds_bytes}");
 
-    // Effects before Dark Strokes run over the whole image during preparation, Cutout or not: admission charges that pass
-    // and the effects' windows for the tiles, as it does for a stack with a Cutout.
+    // Effects before Dark Strokes run over the whole image once during preparation, Cutout or not, and the tiles start after
+    // the last Dark Strokes: admission charges that pass.
     let stack = |effects: Vec<GalleryEffect>| working_bytes(&FilterParams::FilterGallery { effects }, big, big, 4);
     let glowing = GalleryEffect::new(GalleryFilter::GlowingEdges);
     let ds = GalleryEffect::new(GalleryFilter::DarkStrokes);
@@ -326,4 +326,39 @@ fn dark_strokes_ignores_transparent_hidden_pixels_keeps_endpoint_shares_and_acco
     let glowing_ds = stack(vec![glowing, ds.clone()]);
     assert!(pencil_ds >= ds_bytes + 4096 * 4096 * 48 - 4096 * 4096 * 28, "pencil_ds={pencil_ds}, ds_bytes={ds_bytes}");
     assert!(glowing_ds >= ds_bytes + 4096 * 4096 * 20, "glowing_ds={glowing_ds}, ds_bytes={ds_bytes}");
+}
+
+#[test]
+fn dark_strokes_stretches_distinct_tone_points_however_close() {
+    // Tone points a hair apart still stretch linearly, and a tone just below white is not exempt as white.
+    let row = Rect::new(0, 0, 3, 1);
+    let stretch = |tones: [f32; 3]| {
+        let mut s = Surface::new(PixelFormat::RGBA32F);
+        let data: Vec<f32> = tones.iter().flat_map(|&v| [v, v, v, 1.0]).collect();
+        s.write_region(row, &data);
+        let out = apply_in(&s, &dark_strokes(5.0, 2.0, 2.0), row, row, None, row).read_region(row);
+        [out[0], out[4], out[8]]
+    };
+    let tiny = stretch([0.0, 2e-7, 4e-7]);
+    assert!((tiny[1] - 0.5).abs() < 0.05 && (tiny[2] - 1.0).abs() < 1e-3, "tiny span left unstretched: {tiny:?}");
+    let near_white = stretch([0.999_998_8, 0.999_999_05, 1.0]);
+    assert!((near_white[1] - 0.2).abs() < 0.05, "tone just below white was skipped: {near_white:?}");
+}
+
+#[test]
+fn dark_strokes_stack_is_tile_independent_with_a_cutout_before_and_effects_around() {
+    let s = test_surface(256);
+    let bounds = Rect::new(0, 0, 256, 256);
+    let mut ds = GalleryEffect::new(GalleryFilter::DarkStrokes);
+    ds.values.insert("blackIntensity".into(), 6.0);
+    for effects in [
+        vec![GalleryEffect::new(GalleryFilter::DryBrush), ds.clone()],
+        vec![GalleryEffect::new(GalleryFilter::Cutout), GalleryEffect::new(GalleryFilter::DryBrush), ds.clone()],
+        vec![GalleryEffect::new(GalleryFilter::Cutout), ds.clone(), GalleryEffect::new(GalleryFilter::DryBrush)],
+    ] {
+        let stack = FilterParams::FilterGallery { effects };
+        let whole = apply_tiled(&s, &stack, bounds, bounds, None, 256, None);
+        let tiled = apply_tiled(&s, &stack, bounds, bounds, None, 32, None);
+        assert_eq!(whole.read_region(bounds), tiled.read_region(bounds));
+    }
 }
