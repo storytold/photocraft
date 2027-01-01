@@ -258,7 +258,10 @@ pub(crate) use crate::menu_catalog::{DEFAULT_SCALE, SET_SCALE};
 const RECORD: &str = "image.analysis.recordMeasurements";
 /// Measurement Log › Auto Display Panel (#30798): `{"on": bool}` sets it, no params switch it.
 pub(crate) const AUTO_DISPLAY: &str = "measurementLog.autoDisplayPanel";
-const AUTO_DISPLAY_PARAMS: &str = "measurementLog.autoDisplayPanel takes {\"on\": true or false}, or nothing to switch it";
+/// The refusal of `measurementLog.autoDisplayPanel` for params it does not take, in the UI language.
+fn auto_display_params() -> String {
+    tl!("measurementLog.autoDisplayPanel takes {\"on\": true or false}, or nothing to switch it").to_string()
+}
 
 /// Menu ids implemented by this module rather than engine command specs.
 pub fn handles(id: &str) -> bool {
@@ -318,8 +321,8 @@ fn set_auto_display(app: &mut PhotocraftApp, params: &Value) -> Result<Value, St
     let on = match params {
         Value::Null => !app.ui.analysis.log_auto_display,
         Value::Object(p) if p.is_empty() => !app.ui.analysis.log_auto_display,
-        Value::Object(p) if p.len() == 1 => p.get("on").and_then(Value::as_bool).ok_or_else(|| AUTO_DISPLAY_PARAMS.to_owned())?,
-        _ => return Err(AUTO_DISPLAY_PARAMS.to_owned()),
+        Value::Object(p) if p.len() == 1 => p.get("on").and_then(Value::as_bool).ok_or_else(auto_display_params)?,
+        _ => return Err(auto_display_params()),
     };
     app.ui.analysis.log_auto_display = on;
     Ok(json!({"on": on}))
