@@ -158,10 +158,14 @@ impl Camera {
             WideModel::Perspective => {
                 // Barrel-like radial compression: enlarges the centre and squeezes towards the
                 // corners, leaving the four corners transparent at Scale 100.
+                // Clamp `r_ref / f` so very short focal lengths saturate smoothly instead of
+                // blowing up centre magnification and squeezing the outer frame into a thin rim.
                 const C: f64 = 0.60;
                 const REF_FRAC: f64 = 0.935;
-                let r_raw = |rr: f64| f * (C * (rr / f).atan()).tan() / C;
+                const MAX_REF_RATIO: f64 = 4.0;
                 let r_ref = (REF_FRAC * 0.5 * self.size[0].hypot(self.size[1])).max(1e-9);
+                let f = f.max(r_ref / MAX_REF_RATIO);
+                let r_raw = |rr: f64| f * (C * (rr / f).atan()).tan() / C;
                 let s = r_ref / r_raw(r_ref);
                 s * r_raw(r)
             }

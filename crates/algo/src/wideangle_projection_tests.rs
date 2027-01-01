@@ -260,6 +260,33 @@ fn constraints_straighten_level_and_upright_on_top_of_base_projection() {
 }
 
 #[test]
+fn perspective_short_focal_length_keeps_centre_magnification_bounded() {
+    let frame = Rect::new(0, 0, 800, 600);
+    let c = [400.0, 300.0];
+    for focal_mm in [1.0, 0.01] {
+        let p = params(WideModel::Perspective, focal_mm, 1.0, vec![]);
+        let cam = Camera::new(&p, frame);
+
+        // Centre magnification near the optical axis stays bounded instead of blowing up as f -> 0.
+        let near = cam.base_project(WideModel::Perspective, [c[0] + 1.0, c[1]]);
+        let centre_mag = (near[0] - c[0]).hypot(near[1] - c[1]);
+        assert!(centre_mag.is_finite() && centre_mag > 1.0 && centre_mag <= 2.5, "focal={focal_mm} mm: centre_mag={centre_mag:.3}");
+
+        // A point 100 px from the centre is not pushed into a thin rim near the frame boundary.
+        let mid = cam.base_project(WideModel::Perspective, [c[0] + 100.0, c[1]]);
+        let mid_r = (mid[0] - c[0]).hypot(mid[1] - c[1]);
+        assert!(mid_r.is_finite() && mid_r < 250.0, "focal={focal_mm} mm: r=100 mapped to {mid_r:.2}");
+
+        // The solved mesh remains finite and preserves the bounded centre magnification.
+        let mesh = solve(&p, frame);
+        assert!(mesh.verts.iter().all(|(o, s)| o.iter().chain(s).all(|v| v.is_finite())));
+        let mapped = mesh.map(frame, [c[0] + 10.0, c[1]]);
+        let mesh_mag = (mapped[0] - c[0]).hypot(mapped[1] - c[1]) / 10.0;
+        assert!(mesh_mag <= 2.5, "focal={focal_mm} mm: mesh centre magnification {mesh_mag:.3}");
+    }
+}
+
+#[test]
 fn full_spherical_and_auto_without_constraints_remain_identity() {
     let frame = Rect::new(0, 0, 800, 600);
     for model in [WideModel::Auto, WideModel::FullSpherical] {
