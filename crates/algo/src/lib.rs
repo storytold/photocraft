@@ -293,6 +293,10 @@ pub enum FilterParams {
     },
     Mosaic {
         cell_size: f32,
+        /// Where the cell grid starts: the canvas origin with a selection (#31132). `None`: the
+        /// top-left of the working bounds. The averaging is still limited to those bounds.
+        #[serde(skip)]
+        grid_origin: Option<(i32, i32)>,
     },
     /// Angle degrees, height px, amount %.
     Emboss {
@@ -648,7 +652,7 @@ impl FilterParams {
             | FilterParams::Minimum { radius, .. }
             | FilterParams::Maximum { radius, .. } => Halo::Radius((radius.max(0.0).ceil() as i32).saturating_add(1)),
             FilterParams::MotionBlur { distance, .. } => Halo::Radius(((distance.abs() / 2.0).ceil() as i32).saturating_add(2)),
-            FilterParams::Mosaic { cell_size } => Halo::Radius((cell_size.max(1.0).ceil() as i32).saturating_add(1)),
+            FilterParams::Mosaic { cell_size, .. } => Halo::Radius((cell_size.max(1.0).ceil() as i32).saturating_add(1)),
             FilterParams::Emboss { height, .. } => Halo::Radius((height.abs().ceil() as i32).saturating_add(2)),
             FilterParams::FindEdges => Halo::Radius(1),
             FilterParams::AddNoise { .. } | FilterParams::Solarize | FilterParams::Invert | FilterParams::Desaturate => Halo::Radius(0),
@@ -722,16 +726,22 @@ impl FilterParams {
         matches!(self, FilterParams::Fibers { .. } | FilterParams::Clouds { difference: false, .. })
     }
 
+    /// Starts Mosaic's cell grid at `(x, y)` (the canvas origin, #31132) while the working bounds
+    /// still limit what each cell averages. Other filters are unchanged.
+    pub fn set_grid_origin(&mut self, x: i32, y: i32) {
+        if let FilterParams::Mosaic { grid_origin, .. } = self {
+            *grid_origin = Some((x, y));
+        }
+    }
+
     /// Whether the filter places and sizes its pattern by the canvas even with a selection
-    /// (Clouds, Fibers, Mosaic, #31132), or limits its working area to the canvas (Average). The
-    /// output area is still clipped to the selection; Average also weights its mean by that
-    /// coverage, and Mosaic averages whole canvas-anchored cells.
+    /// (Clouds, Fibers), or limits its working area to the canvas (Average). The output
+    /// area is still clipped to the selection; Average also weights its mean by that coverage.
     pub fn sizes_by_canvas(&self) -> bool {
         matches!(
             self,
             FilterParams::Clouds { .. }
                 | FilterParams::Fibers { .. }
-                | FilterParams::Mosaic { .. }
                 | FilterParams::SetAlpha { .. }
                 | FilterParams::AlphaCurve { .. }
                 | FilterParams::AlphaToColor
@@ -911,7 +921,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::Minimum { radius, preserve } => min_max_ink(src, out, ctx, *radius, false, *preserve),
         FilterParams::Maximum { radius, preserve } => min_max_ink(src, out, ctx, *radius, true, *preserve),
         FilterParams::Offset { horizontal, vertical, undefined } => other::offset(src, out, ctx, *horizontal, *vertical, *undefined),
-        FilterParams::Mosaic { cell_size } => stylize::mosaic(src, out, ctx, *cell_size),
+        FilterParams::Mosaic { cell_size, grid_origin } => stylize::mosaic(src, out, ctx, *cell_size, *grid_origin),
         FilterParams::Emboss { angle, height, amount } => stylize::emboss(src, out, ctx, *angle, *height, *amount),
         FilterParams::FindEdges => stylize::find_edges(src, out, ctx),
         FilterParams::Solarize => stylize::solarize(src, out, ctx),

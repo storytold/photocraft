@@ -434,8 +434,8 @@ fn native_and_measured_defaults_stay_distinct_through_playback() {
     use photocraft_algo::FilterParams;
     let mosaic = load_items(vec![code_item("Msc ", desc("null"))]);
     let measured = &mosaic.actions().list.actions()[0].steps[0].params;
-    assert!(matches!(crate::filters::params_for("filter.pixelate.mosaic",&json!({})),Some(FilterParams::Mosaic{cell_size}) if cell_size==10.0));
-    assert!(matches!(crate::filters::params_for("filter.pixelate.mosaic",measured),Some(FilterParams::Mosaic{cell_size}) if cell_size==2.0));
+    assert!(matches!(crate::filters::params_for("filter.pixelate.mosaic",&json!({})),Some(FilterParams::Mosaic{cell_size,..}) if cell_size==10.0));
+    assert!(matches!(crate::filters::params_for("filter.pixelate.mosaic",measured),Some(FilterParams::Mosaic{cell_size,..}) if cell_size==2.0));
     let trace = load_items(vec![code_item("TrcC", desc("null"))]);
     let measured = &trace.actions().list.actions()[0].steps[0].params;
     assert!(matches!(crate::filters_ext::params_for("filter.stylize.traceContour", &json!({})), Some(FilterParams::TraceContour { upper: false, .. })));

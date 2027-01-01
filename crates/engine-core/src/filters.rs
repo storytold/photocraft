@@ -147,7 +147,7 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
         "filter.other.minimum" => FilterParams::Minimum { radius: f(p, "radius", 1.0).clamp(0.2, 500.0), preserve: preserve(p) },
         "filter.other.maximum" => FilterParams::Maximum { radius: f(p, "radius", 1.0).clamp(0.2, 500.0), preserve: preserve(p) },
         "filter.other.offset" => FilterParams::Offset { horizontal: i(p, "horizontal", 0), vertical: i(p, "vertical", 0), undefined: undefined(p) },
-        "filter.pixelate.mosaic" => FilterParams::Mosaic { cell_size: f(p, "cellSize", 10.0).clamp(2.0, 200.0) },
+        "filter.pixelate.mosaic" => FilterParams::Mosaic { cell_size: f(p, "cellSize", 10.0).clamp(2.0, 200.0), grid_origin: None },
         "filter.stylize.emboss" => FilterParams::Emboss {
             angle: f(p, "angle", 135.0).clamp(-180.0, 180.0),
             height: f(p, "height", 3.0).clamp(1.0, 100.0),
@@ -201,7 +201,8 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
 /// the filter's params (an ambient path the session may not read): the caller must surface the
 /// error rather than render unfiltered pixels.
 ///
-/// With a selection, Mosaic takes its grid from `canvas`.
+/// With a selection, Mosaic starts its cell grid at `canvas`'s origin; a cell cut by the selection
+/// averages only its selected part.
 pub fn apply_filter_to_surface(
     id: &str,
     params: &Value,
@@ -257,7 +258,9 @@ pub(crate) fn apply_filter_to_surface_in(
         Ok(()) => {}
     }
     let sel_bounds = selection.map(photocraft_raster::Surface::content_bounds);
-    let bounds = if selection.is_some() && matches!(fp, FilterParams::Mosaic { .. }) { canvas } else { bounds };
+    if selection.is_some() {
+        fp.set_grid_origin(canvas.x0, canvas.y0);
+    }
     let content = surf.content_bounds();
     let area = pixel_filter_area(surf, &fp, content, bounds, sel_bounds);
     let frame = if id == "filter.distort.displace" && params["__mockupSurface"] == true {
@@ -530,11 +533,13 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             };
             let selection = doc.selection.clone();
             let sel_bounds = selection.as_ref().map(photocraft_raster::Surface::content_bounds);
-            // Distortions centre on the selection when there is one, else the canvas. Clouds,
-            // Fibers and Mosaic place and size their pattern by the canvas either way; the
-            // selection masks them (#31132).
+            // Distortions centre on the selection when there is one, else the canvas. Clouds and
+            // Fibers place and size their pattern by the canvas either way; the selection masks
+            // them. Mosaic starts its cells at the canvas origin but averages only within the
+            // selection (#31132).
             let doc_bounds = doc.bounds();
             let bounds = if fp.sizes_by_canvas() { doc_bounds } else { sel_bounds.filter(|b| !b.is_empty()).unwrap_or(doc_bounds) };
+            fp.set_grid_origin(doc_bounds.x0, doc_bounds.y0);
             // Neighbourhood filters repeat edge pixels at the canvas edge (or past it, where the
             // layer has off-canvas pixels) instead of fading in transparency, as Photoshop does.
             if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, Some(layer), &p)? {

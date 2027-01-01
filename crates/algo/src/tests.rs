@@ -252,7 +252,7 @@ fn all_filters() -> Vec<FilterParams> {
         FilterParams::Minimum { radius: 2.5, preserve: Preserve::Roundness },
         FilterParams::Maximum { radius: 3.0, preserve: Preserve::Roundness },
         FilterParams::Offset { horizontal: 7, vertical: -3, undefined: UndefinedAreas::Wrap },
-        FilterParams::Mosaic { cell_size: 6.0 },
+        FilterParams::Mosaic { cell_size: 6.0, grid_origin: None },
         FilterParams::Emboss { angle: 135.0, height: 2.0, amount: 100.0 },
         FilterParams::FindEdges,
         FilterParams::Solarize,
@@ -688,7 +688,7 @@ fn offset_wrap_repeat_transparent() {
 #[test]
 fn mosaic_cells_are_uniform() {
     let s = pattern(SampleType::F32, R);
-    let m = run(&s, &FilterParams::Mosaic { cell_size: 5.0 });
+    let m = run(&s, &FilterParams::Mosaic { cell_size: 5.0, grid_origin: None });
     assert_eq!(m.pixel(0, 0), m.pixel(4, 4));
     assert_ne!(m.pixel(4, 4), m.pixel(5, 4));
 }

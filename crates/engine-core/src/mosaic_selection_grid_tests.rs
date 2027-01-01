@@ -1,6 +1,6 @@
-//! #31132: Mosaic anchors its cells at the document origin even with a selection: a selection only
-//! limits which pixels the filter writes, not where the cells start. A cell cut by the selection
-//! is averaged over the whole cell (the mean of the document grid cell).
+//! #31132: Mosaic anchors its cells at the document origin even with a selection: a selection
+//! limits which pixels the filter writes and averages, not where the cells start. A cell cut by
+//! the selection averages only its selected part, so unselected colours never leak into it.
 
 use std::sync::Arc;
 
@@ -122,6 +122,42 @@ fn the_direct_run_and_the_smart_filter_route_give_the_same_pixels() {
         assert_eq!(direct, smart, "the direct run and the smart filter route agree on every pixel (cache only: {cache_only})");
         assert_eq!(smart[2 * 120 + 65], MEAN, "the straddling cell takes the canvas-cell mean");
     }
+}
+
+#[test]
+fn a_cell_cut_by_the_selection_averages_only_its_selected_pixels() {
+    // x 60..=63, y 0..=11 is the grey part of the mixed cell x 60..=71: the unselected orange
+    // columns x 64..=71 must not leak into its average, on the direct and the cache-only route.
+    let select = |s: &mut Session, paint: LayerId| {
+        s.execute("layer.select", json!({"layer": paint.0})).unwrap();
+        s.execute("select.rect", json!({"x": 60, "y": 0, "width": 4, "height": 12})).unwrap();
+    };
+    let (mut s, paint) = session();
+    select(&mut s, paint);
+    run(&mut s, json!({"cellSize": 12}));
+    let direct: Vec<[u8; 4]> = (0..40).flat_map(|y| (0..120).map(move |x| (x, y))).map(|(x, y)| pixel(&s, paint, x, y)).collect();
+    for y in 0..12 {
+        for x in 60..64 {
+            assert_eq!(pixel(&s, paint, x, y), GREY, "({x},{y}) selected grey stays grey");
+        }
+        assert_eq!(pixel(&s, paint, 64, y), ORANGE, "({},{y}) unselected stays orange", 64);
+    }
+
+    let (mut s, paint) = session();
+    select(&mut s, paint);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let smart_layer = s.active().unwrap().active_layer.unwrap();
+    s.edit("Make linked source unavailable", |doc, _| {
+        let photocraft_doc::LayerContent::Smart(sm) = &mut doc.layer_mut(smart_layer).unwrap().content else {
+            panic!("expected a Smart Object");
+        };
+        sm.source = photocraft_doc::SmartSource::Linked { path: String::new() };
+        Ok(())
+    })
+    .unwrap();
+    run(&mut s, json!({"cellSize": 12}));
+    let cached: Vec<[u8; 4]> = (0..40).flat_map(|y| (0..120).map(move |x| (x, y))).map(|(x, y)| pixel(&s, smart_layer, x, y)).collect();
+    assert_eq!(direct, cached, "the cache-only route averages the selected part of a cut cell too");
 }
 
 #[test]

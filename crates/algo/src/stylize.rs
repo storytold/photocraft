@@ -57,10 +57,11 @@ pub(crate) fn desaturate(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     res
 }
 
-/// Mosaic cells anchored at the canvas origin: each cell becomes its (premultiplied) average over
-/// the part of the cell inside the canvas. A selection only masks the output (#31132): a cell
-/// partly selected takes the mean of the whole cell.
-pub(crate) fn mosaic(src: &Image, out: Rect, ctx: &Ctx, cell: f32) -> Vec<f32> {
+/// Mosaic: each cell becomes its (premultiplied) average over the part of the cell inside
+/// `ctx.bounds`. The cell grid starts at `origin`, else at the top-left of those bounds. With a
+/// selection the grid starts at the canvas origin while `ctx.bounds` are the selection's, so a
+/// cell cut by the selection averages only its selected part (#31132).
+pub(crate) fn mosaic(src: &Image, out: Rect, ctx: &Ctx, cell: f32, origin: Option<(i32, i32)>) -> Vec<f32> {
     let n = src.ch;
     let width = out.width() as usize;
     let height = out.height() as usize;
@@ -73,15 +74,16 @@ pub(crate) fn mosaic(src: &Image, out: Rect, ctx: &Ctx, cell: f32) -> Vec<f32> {
     let Some(len) = row_stride.checked_mul(height) else { return Vec::new() };
     let mut res = vec![0.0f32; len];
     let mut acc = vec![0.0f32; n];
-    let cx0 = (out.x0 - b.x0).div_euclid(cs);
-    let cx1 = (out.x1 - 1 - b.x0).div_euclid(cs);
-    let cy0 = (out.y0 - b.y0).div_euclid(cs);
-    let cy1 = (out.y1 - 1 - b.y0).div_euclid(cs);
+    let (ox, oy) = origin.unwrap_or((b.x0, b.y0));
+    let cx0 = (out.x0 - ox).div_euclid(cs);
+    let cx1 = (out.x1 - 1 - ox).div_euclid(cs);
+    let cy0 = (out.y0 - oy).div_euclid(cs);
+    let cy1 = (out.y1 - 1 - oy).div_euclid(cs);
 
     // Average each cell once per tile, rather than once per output scanline.
     for cy in cy0..=cy1 {
         for cx in cx0..=cx1 {
-            let cell_rect = Rect::new(b.x0 + cx * cs, b.y0 + cy * cs, b.x0 + (cx + 1) * cs, b.y0 + (cy + 1) * cs);
+            let cell_rect = Rect::new(ox + cx * cs, oy + cy * cs, ox + (cx + 1) * cs, oy + (cy + 1) * cs);
             let r = cell_rect.intersect(&b);
             acc.fill(0.0);
             let mut count = 0.0;

@@ -75,7 +75,7 @@ fn mosaic_matches_legacy_for_partial_cells_and_offset_bounds() {
                     ] {
                         for size in [0.0, 1.0, 1.5, 2.0, 7.0, 13.0, 50.0, 80.0, 180.0] {
                             let expected = legacy_mosaic(&src, output, &ctx, size);
-                            let got = stylize::mosaic(&src, output, &ctx, size);
+                            let got = stylize::mosaic(&src, output, &ctx, size, None);
                             assert_eq!(got.len(), expected.len());
                             assert!(
                                 got.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()),
@@ -102,7 +102,7 @@ fn mosaic_preserves_depth_color_alpha_and_tile_independence() {
                 let src = Image::read(&input, b);
                 let ctx = Ctx { bounds: b, mode, alpha };
                 for cell_size in [6.0, 13.0, 50.0, 180.0] {
-                    let params = FilterParams::Mosaic { cell_size };
+                    let params = FilterParams::Mosaic { cell_size, grid_origin: None };
                     let mut expected = Surface::new(fmt);
                     expected.write_region(b, &legacy_mosaic(&src, b, &ctx, cell_size));
                     let bytes = expected.to_interleaved(b);
@@ -128,7 +128,7 @@ fn mosaic_handles_zero_channels() {
     let src = Image { rect, ch: 0, data: Vec::new() };
     for alpha in [false, true] {
         let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha };
-        assert!(stylize::mosaic(&src, rect, &ctx, 2.0).is_empty());
+        assert!(stylize::mosaic(&src, rect, &ctx, 2.0, None).is_empty());
     }
 }
 
@@ -147,7 +147,7 @@ fn mosaic_row_reads_preserve_hdr_alpha_and_partial_source_bits() {
             let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha };
             for cell in [2.0, 4.0, 10.0, 50.0, 180.0] {
                 let expected = legacy_mosaic(&src, bounds, &ctx, cell);
-                let got = stylize::mosaic(&src, bounds, &ctx, cell);
+                let got = stylize::mosaic(&src, bounds, &ctx, cell, None);
                 assert_eq!(got.len(), expected.len());
                 assert!(got.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()));
             }
@@ -167,7 +167,7 @@ fn mosaic_24mp_release_comparison() {
         let expected = legacy_mosaic(&src, rect, &ctx, cell);
         let old_ms = start.elapsed().as_secs_f64() * 1000.0;
         let start = Instant::now();
-        let got = stylize::mosaic(&src, rect, &ctx, cell);
+        let got = stylize::mosaic(&src, rect, &ctx, cell, None);
         let new_ms = start.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(expected.len(), got.len());
         assert!(expected.iter().zip(&got).all(|(a, b)| a.to_bits() == b.to_bits()));
