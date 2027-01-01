@@ -708,13 +708,21 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(cmd, format!("more than one layer comp would be written to `{name}`: turn the index on, or rename a comp")));
         }
     }
+    // Capture scratch health and read-error generation before the comp loop: positional comps move
+    // layers via `translate_layer`, which returns nothing, so a failed tile read during `apply_comp`
+    // can turn into placeholder pixels before any encoder sees the copy.
+    let guard = artboard_cmds::ScratchGuard::new(&doc)?;
+    // Apply comps sequentially onto one working copy so each exported file matches the sequence
+    // applied to the live document afterwards, even when a later comp leaves a restore option off.
+    let mut working = (*doc).clone();
     let mut files = Vec::new();
     let mut warnings = Vec::new();
     for ((_, c), name) in matching.iter().copied().zip(&names) {
-        let mut one = (*doc).clone();
-        apply_comp(&mut one, c, false);
-        one.last_applied_comp = Some(c.id);
-        one.layout_comp = None;
+        apply_comp(&mut working, c, false);
+        guard.check()?;
+        working.last_applied_comp = Some(c.id);
+        working.layout_comp = None;
+        let mut one = working.clone();
         options.apply(&mut one, ext);
         let path = join(&dir, name);
         let warned = match png_kind {
