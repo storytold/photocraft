@@ -8,10 +8,15 @@ use crate::{FilterParams, LensType, apply_tiled};
 
 /// The Movie Prime flare at 100 % on a black `width` × `height` image, as RGB in 0 to 1.
 fn movie(width: i32, height: i32, tile: i32) -> Vec<f32> {
+    movie_at(width, height, tile, 100.0)
+}
+
+/// The Movie Prime flare at `brightness` on a black `width` × `height` image, as RGB in 0 to 1.
+fn movie_at(width: i32, height: i32, tile: i32, brightness: f32) -> Vec<f32> {
     let b = Rect::new(0, 0, width, height);
     let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
     s.fill_rect(b, &[0.0; 3]);
-    let params = FilterParams::LensFlare { lens: LensType::MoviePrime, brightness: 100.0, center_x: 0.3, center_y: 0.3 };
+    let params = FilterParams::LensFlare { lens: LensType::MoviePrime, brightness, center_x: 0.3, center_y: 0.3 };
     apply_tiled(&s, &params, b, b, None, tile, Some(b)).read_region(b)
 }
 
@@ -89,11 +94,11 @@ fn the_main_diagonal_has_no_gaps_or_bright_fragments_on_either_side_of_the_core(
 fn a_large_image_keeps_the_measured_streaks_and_rays() {
     use crate::lens_flare_data::MOVIE_PRIME;
     let (w, h) = (1024usize, 768usize);
+    let unit = w as f32 / 800.0;
+    // The horizontal streak through the flare centre at 100 %, in a column the other elements do not reach.
     let out = movie(1024, 768, 1024);
     let level = MOVIE_PRIME.iter().find(|l| l.brightness == 100.0).unwrap();
-    // The horizontal streak through the flare centre, in a column the other elements do not reach.
     let s = &level.streaks[0];
-    let unit = w as f32 / 800.0;
     let (x, y) = (700, (0.3 * h as f32) as usize);
     let table_peak = s.rgb[2] * 255.0;
     let got_peak = peak(&out, w, x, y);
@@ -102,6 +107,21 @@ fn a_large_image_keeps_the_measured_streaks_and_rays() {
     let table_light = table_peak * s.width * unit * std::f32::consts::PI.sqrt();
     let got_light = (y - 8..=y + 8).map(|j| blue(&out, w, x, j)).sum::<f32>();
     assert!((got_light - table_light).abs() < 0.04 * table_light, "light {got_light} of {table_light}");
+    // The main diagonal at 200 % and 300 % is narrower than a pixel at this size, yet is drawn as measured: it carries
+    // the light the table measured.
+    for brightness in [200.0f32, 300.0] {
+        let out = movie_at(1024, 768, 1024, brightness);
+        let level = MOVIE_PRIME.iter().find(|l| l.brightness == brightness).unwrap();
+        let s = &level.streaks[1];
+        assert!(s.width * unit < 1.0);
+        let light = (s.width * unit * std::f32::consts::PI.sqrt() * s.rgb[2] * 255.0).min(255.0);
+        let (sin, cos) = s.angle.to_radians().sin_cos();
+        // Light across the diagonal, summed over the rows it crosses.
+        let r = 150.0 * unit;
+        let (rx, ry) = ((0.3 * w as f32 + r * cos) as usize, (0.3 * h as f32 + r * sin) as usize);
+        let got = (ry - 8..=ry + 8).map(|j| blue(&out, w, rx, j)).sum::<f32>();
+        assert!(got > 0.5 * light, "{brightness} %: {got} of {light}");
+    }
     // The bright ray beside the main diagonal is still drawn (it is a measured part of the flare here).
     let ray = level.rays.iter().find(|r| r.angle == 43.81).unwrap();
     let (sin, cos) = ray.angle.to_radians().sin_cos();
