@@ -774,7 +774,28 @@ pub(crate) fn raw_working_bytes_with_limit(doc: &Document, layer: LayerId, p: &V
         if has_selection { (fmt.channels() as u64) * 3 * (std::mem::size_of::<f32>() as u64) + (fmt.bytes_per_pixel() as u64) * 2 } else { 0 };
     let bytes_per_px = 64u64.max(blend_bytes_per_px);
     let develop_bytes = (len as u64).checked_mul(bytes_per_px).ok_or_else(|| raw_too_large(area))?;
-    develop_bytes.checked_add(channel_bytes).ok_or_else(|| raw_too_large(area))
+    // `write_region` allocates or copies every intersected tile in full, not just the pixels of
+    // `area`: the developed surface holds one such set of tiles and, when a selection blends, the
+    // blended output another. The per-pixel figures above count only the area's own pixels, so add
+    // the rest of those tiles (a 1×65536 strip touches 256 whole tiles).
+    let tile_copies = if has_selection { 2 } else { 1 };
+    let tile_overage_bytes = tile_covered_pixels(area)
+        .and_then(|px| px.checked_sub(len as u64))
+        .and_then(|extra_px| extra_px.checked_mul(fmt.bytes_per_pixel() as u64))
+        .and_then(|bytes| bytes.checked_mul(tile_copies))
+        .ok_or_else(|| raw_too_large(area))?;
+    develop_bytes.checked_add(tile_overage_bytes).and_then(|bytes| bytes.checked_add(channel_bytes)).ok_or_else(|| raw_too_large(area))
+}
+
+/// Pixels of the whole tiles `area` intersects (0 for an empty `area`).
+fn tile_covered_pixels(area: Rect) -> Option<u64> {
+    if area.is_empty() {
+        return Some(0);
+    }
+    let t = i64::from(photocraft_geom::TILE_SIZE);
+    let span = |lo: i32, hi: i32| (i64::from(hi) - 1).div_euclid(t) - i64::from(lo).div_euclid(t) + 1;
+    let tiles = u64::try_from(span(area.x0, area.x1)).ok()?.checked_mul(u64::try_from(span(area.y0, area.y1)).ok()?)?;
+    tiles.checked_mul((t * t) as u64)
 }
 
 /// [`raw_working_bytes_with_limit`] with the current platform's `isize::MAX` single-allocation limit.

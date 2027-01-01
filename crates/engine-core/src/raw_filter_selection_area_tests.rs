@@ -44,6 +44,12 @@ fn grey_session(depth: u8, background_only: bool) -> Session {
     s
 }
 
+/// The RAW reservation for a develop area of `px` pixels that touches `tiles` whole 256×256 tiles:
+/// `per_px` bytes for each pixel, plus `copies` sets of the tiles' pixels beyond the area at `bpp`.
+fn reservation(px: u64, tiles: u64, per_px: u64, bpp: u64, copies: u64) -> u64 {
+    px * per_px + (tiles * 256 * 256 - px) * bpp * copies
+}
+
 fn active_surface(s: &Session) -> Surface {
     let st = s.active().unwrap();
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().clone()
@@ -342,7 +348,8 @@ fn off_canvas_disjoint_selection_on_small_document_reserves_actual_develop_area(
             let st = s.active().unwrap();
             let layer = st.active_layer.unwrap();
             let no_sel = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, false).unwrap();
-            assert_eq!(no_sel, 64u64 * 64u64 * 64u64, "depth {depth}: unselected canvas reserves 64 B/px");
+            let bpp = st.doc.pixel_format().bytes_per_pixel() as u64;
+            assert_eq!(no_sel, reservation(64 * 64, 1, 64, bpp, 1), "depth {depth}: unselected canvas reserves 64 B/px plus its whole tile");
             let ident = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, true).unwrap();
             assert_eq!(ident, 0, "depth {depth}: identity run on a pixel layer reserves 0 bytes");
         }
@@ -358,7 +365,9 @@ fn off_canvas_disjoint_selection_on_small_document_reserves_actual_develop_area(
 
         let st = s.active().unwrap();
         let layer = st.active_layer.unwrap();
-        let expected_bytes = 16385u64 * 16385u64 * expected_bytes_per_px;
+        // 16385 px span 65 tiles per axis; the selection blend keeps two sets of them.
+        let bpp = st.doc.pixel_format().bytes_per_pixel() as u64;
+        let expected_bytes = reservation(16385 * 16385, 65 * 65, expected_bytes_per_px, bpp, 2);
         let reserved = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, false).unwrap();
         assert_eq!(reserved, expected_bytes, "depth {depth}: working reservation must reflect the 16385×16385 develop area");
 
@@ -423,7 +432,8 @@ fn large_sparse_canvas_with_small_selection_reserves_only_selection_area_for_pix
         let st = s.active().unwrap();
         let layer = st.active_layer.unwrap();
         let bytes = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, false).unwrap();
-        assert_eq!(bytes, 48u64 * 48u64 * 64u64, "pixel layer reserves only the 48×48 selection");
+        let bpp = st.doc.pixel_format().bytes_per_pixel() as u64;
+        assert_eq!(bytes, reservation(48 * 48, 1, 64, bpp, 2), "pixel layer reserves only the 48×48 selection and its one tile, twice");
     }
 
     s.execute(RAW, json!({"vignetteAmount": -100})).unwrap();
@@ -441,7 +451,12 @@ fn large_sparse_canvas_with_small_selection_reserves_only_selection_area_for_pix
     let expected_channel = 65536u64 * 65536u64 * (mask_fmt.channels() as u64 * 4 + mask_fmt.bytes_per_pixel() as u64);
     let mask_params = json!({"target": "mask"});
     let reserved = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &mask_params, true, false).unwrap();
-    assert_eq!(reserved, expected_channel + 48u64 * 48u64 * 64u64, "channel path reserves full-canvas materialisation plus selection develop");
+    let mask_bpp = mask_fmt.bytes_per_pixel() as u64;
+    assert_eq!(
+        reserved,
+        expected_channel + reservation(48 * 48, 1, 64, mask_bpp, 2),
+        "channel path reserves full-canvas materialisation plus selection develop"
+    );
     let mask_err = crate::lens_cmds::raw_working_bytes_with_limit(&st.doc, layer, &mask_params, true, false, i32::MAX as usize).unwrap_err();
     assert!(mask_err.to_string().contains("working memory"), "full-canvas channel materialisation exceeds 32-bit allocation cap: {mask_err}");
 }
@@ -496,7 +511,7 @@ fn empty_bounds_some_selection_reserves_rgba_f32_blend_peak() {
         let st = s.active().unwrap();
         let layer = st.active_layer.unwrap();
         let reserved = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, false).unwrap();
-        assert_eq!(reserved, 64u64 * 64u64 * 80u64, "Some empty-bounds selection on RGBA f32 reserves 80 B/px for selection blend");
+        assert_eq!(reserved, reservation(64 * 64, 1, 80, 16, 2), "Some empty-bounds selection on RGBA f32 reserves 80 B/px for selection blend");
     }
 
     // Smart Objects do not blend via `blend_selection_area`, so they stay at 64 B/px.
@@ -504,5 +519,28 @@ fn empty_bounds_some_selection_reserves_rgba_f32_blend_peak() {
     let st = s.active().unwrap();
     let layer = st.active_layer.unwrap();
     let smart_reserved = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, false).unwrap();
-    assert_eq!(smart_reserved, 64u64 * 64u64 * 64u64, "Smart Object with Some empty-bounds selection stays at 64 B/px");
+    assert_eq!(smart_reserved, reservation(64 * 64, 1, 64, 16, 1), "Smart Object with Some empty-bounds selection stays at 64 B/px and one set of tiles");
+}
+
+#[test]
+fn thin_selection_reserves_every_intersected_whole_tile_for_the_float_blend() {
+    // A 1×65536 selection over RGBA f32 pixels touches 256 tiles of 256×256 pixels: the developed
+    // surface and the blended output each hold them in full (~512 MiB), far more than the
+    // selection's 65536 pixels suggest.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64, "depth": 32, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("seed 1×65536 selection", |doc, _| {
+        let mut sel = Surface::new(photocraft_color::PixelFormat::GRAY8);
+        sel.write_pixel(0, 0, &[1.0]);
+        sel.write_pixel(0, 65535, &[1.0]);
+        doc.selection = Some(sel);
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let reserved = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, false).unwrap();
+    assert_eq!(reserved, reservation(65536, 256, 80, 16, 2));
+    assert!(reserved >= 512 << 20, "both sets of 256 whole tiles are reserved: {reserved}");
 }
