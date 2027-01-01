@@ -512,6 +512,25 @@ impl Session {
         self.next_held_open
     }
 
+    /// Keeps the identity of the file an open's import decoded, until the shell takes it
+    /// ([`Self::take_source_file`]); returns its id. The shell takes one for every open result that names it, so only
+    /// the newest few are kept: an open result that is never handled cannot grow the list.
+    pub(crate) fn keep_source_file(&mut self, identity: photocraft_io::FileIdentity) -> u64 {
+        const KEPT: usize = 64;
+        self.next_source_file = self.next_source_file.wrapping_add(1);
+        if self.source_files.len() >= KEPT {
+            self.source_files.remove(0);
+        }
+        self.source_files.push((self.next_source_file, identity));
+        self.next_source_file
+    }
+
+    /// Takes the identity [`Self::keep_source_file`] kept under `id`; `None` when it is not there (already taken).
+    pub fn take_source_file(&mut self, id: u64) -> Option<photocraft_io::FileIdentity> {
+        let i = self.source_files.iter().position(|(kept, _)| *kept == id)?;
+        Some(self.source_files.remove(i).1)
+    }
+
     /// Whether a document held back for its prompt already has `name`.
     pub(crate) fn held_open_named(&self, name: &str) -> bool {
         self.held_opens.iter().any(|(_, d, _)| d.name == name)

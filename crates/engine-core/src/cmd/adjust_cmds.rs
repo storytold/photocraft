@@ -610,6 +610,62 @@ pub(crate) fn exposure_mode_refusal(s: &Session) -> std::result::Result<(), Stri
     Ok(())
 }
 
+pub(crate) const PHOTO_FILTER_ID: &str = "image.adjustments.photoFilter";
+
+pub(crate) fn photo_filter_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, PHOTO_FILTER_ID, Value::Null);
+    photo_filter_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Photo Filter checks the layer named by the call even when another layer is active (#25861).
+/// The Grayscale refusal applies at 8 and 16 bits per channel.
+/// The shared filter-mask check still decides whether a smart object's filter mask is editable.
+pub(crate) fn photo_filter_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::{ColorMode, SampleType};
+    const UNAVAILABLE: &str = "The command \"Photo Filter\" is not currently available.";
+    let d = s.active()?;
+    if matches!(
+        (d.doc.mode, d.doc.depth),
+        (ColorMode::Grayscale, SampleType::U8 | SampleType::U16) | (ColorMode::Indexed | ColorMode::Multichannel | ColorMode::Bitmap, _)
+    ) {
+        return Some(Err(UNAVAILABLE.into()));
+    }
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask => Some(Err(UNAVAILABLE.into())),
+        Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let layer = crate::commands::layer_param(s, p).ok();
+            if d.selected_layers().len() > 1
+                || layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| {
+                    let locks = d.doc.effective_locks(l.id);
+                    locks.pixels || locks.all || (!l.visible && matches!(l.content, LayerContent::Raster(_)))
+                })
+            {
+                return Some(Err(UNAVAILABLE.into()));
+            }
+            Some(adjustable_layer_ok(s, layer))
+        }
+    }
+}
+
+/// Check for visible pixels only when applying, so opening a menu never scans a layer.
+pub(crate) fn photo_filter_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        && !has_visible_pixels_in(surface, doc.bounds(), true)?
+    {
+        return Err(EngineError::Other("Could not complete the Photo Filter command because the active layer is empty.".into()));
+    }
+    Ok(())
+}
+
 /// Image › Adjustments › Hue/Saturation's id.
 pub(crate) const HUE_SATURATION_ID: &str = "image.adjustments.hueSaturation";
 /// The reference application's alert for Hue/Saturation on a document or target it refuses.
