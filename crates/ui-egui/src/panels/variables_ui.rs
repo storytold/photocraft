@@ -259,6 +259,10 @@ pub struct VariablesDialog {
     renaming: Option<(usize, String)>,
     /// The file picker this opening of the dialog waits for; an answer for any other request is dropped.
     picking: Option<Picking>,
+    /// The position of the chosen variable's definition on the Define page, so that a rename of it (through a name
+    /// another definition has, or through no name at all) keeps the choice. Used only while the definition there
+    /// still has the chosen name.
+    chosen_def: Option<usize>,
 }
 
 /// The value a file picker was opened for: the request's own number, the row with the name it had, and the variable.
@@ -272,7 +276,17 @@ struct Picking {
 
 impl VariablesDialog {
     fn new(state: VariablesState, layers: Vec<(u64, String, bool)>) -> Self {
-        VariablesDialog { opening: Some(state.clone()), state, layers, ask: None, preview: false, importing: None, renaming: None, picking: None }
+        VariablesDialog {
+            opening: Some(state.clone()),
+            state,
+            layers,
+            ask: None,
+            preview: false,
+            importing: None,
+            renaming: None,
+            picking: None,
+            chosen_def: None,
+        }
     }
 }
 
@@ -362,7 +376,7 @@ fn description(ui: &mut egui::Ui, text: &'static str, picture: Option<Vec2>) {
     }
 }
 
-fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut VariablesState) {
+fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut VariablesState, chosen_def: &mut Option<usize>) {
     let mut help = tl!("Variables let each data set control a layer's visibility, text or replacement pixels.");
     let mut picture = None;
     let layer_entries: Vec<Entry<u64>> = layers.iter().map(|(id, name, _)| Entry::new(*id, label(name))).collect();
@@ -372,9 +386,10 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
     let VariablesState { defs, variable, .. } = state;
     // The chosen variable's definition, when this pass renames it.
     let mut renamed = None;
-    // The chosen variable is the definition at this position when the pass starts; no other definition takes the
-    // choice along by passing through its name.
-    let chosen_at = (!variable.is_empty()).then(|| defs.iter().position(|def| def.name == *variable)).flatten();
+    // The chosen variable is the definition at the remembered position while it still has the chosen name, else the
+    // first one of that name; no other definition takes the choice along by passing through its name.
+    let remembered = chosen_def.filter(|at| defs.get(*at).is_some_and(|def| def.name == *variable));
+    let chosen_at = remembered.or_else(|| (!variable.is_empty()).then(|| defs.iter().position(|def| def.name == *variable)).flatten());
     for (i, def) in defs.iter_mut().enumerate() {
         with_env(
             ui,
@@ -425,15 +440,20 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
             },
         );
     }
-    // The Data Sets page keeps showing the variable it showed, under its new name. A variable still of the chosen
-    // name is the chosen one: another one typed through that name, and renamed on, does not take the choice along.
-    if let Some(def) = renamed.and_then(|i| defs.get(i))
-        && !defs.iter().any(|def| def.name == *variable)
-    {
+    // The Data Sets page keeps showing the variable it showed, under its new name, also while another definition
+    // has the old or the new name, and while the name is empty.
+    if let Some(def) = renamed.and_then(|i| defs.get(i)) {
         variable.clone_from(&def.name);
     }
+    *chosen_def = chosen_at;
     if let Some(i) = remove {
         state.defs.remove(i);
+        // The definitions after the removed one moved up; a removed chosen definition leaves no choice to follow.
+        *chosen_def = match *chosen_def {
+            Some(at) if at == i => None,
+            Some(at) if at > i => Some(at - 1),
+            other => other,
+        };
     }
     if Button::new(label(tl!("Add Variable"))).show(ui).clicked() {
         let n = state.defs.len() + 1;
@@ -738,7 +758,7 @@ impl StackDialog for VariablesDialog {
     /// The Data Sets page files what it asks of the app in `ask` for [`take`]. A click is the pass's own input, so
     /// a second pass of the frame does not file it again.
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
-        let VariablesDialog { state, layers, ask, preview, opening, renaming, picking, .. } = self;
+        let VariablesDialog { state, layers, ask, preview, opening, renaming, picking, chosen_def, .. } = self;
         let rows = state.data_sets.len();
         // The Data Sets page has the reference application's button column: OK, Cancel, Prev, Next, Import…, Apply
         // and the Preview check box under them.
@@ -769,7 +789,7 @@ impl StackDialog for VariablesDialog {
             if layers.is_empty() {
                 Notice::new(Tone::Info, label(tl!("Open a document to define variables."))).layout(NoticeLayout::Centred).show(ui);
             } else if state.page == Page::Define {
-                define_page(ui, layers, state);
+                define_page(ui, layers, state, chosen_def);
             } else {
                 asked = data_sets_page(ui, state, renaming);
             }

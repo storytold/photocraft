@@ -23,6 +23,8 @@ fn harness() -> (H, Arc<ScriptedFiles>, u64) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     // The labels the tests look for are English; don't follow the system locale.
     app.session.prefs.edit(|p| p.interface.language = "en".into());
+    // Alt with a letter is a shortcut off macOS only: the tests that press it run the same on every host.
+    craft::ui::testing::windows::set_os(app.ctx(), craft::host::target::Os::Linux);
     app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
     let layer = app.session.active().unwrap().active_layer.unwrap().0;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
@@ -604,6 +606,11 @@ fn importing_the_same_rows_again_shows_them_over_a_file_chosen_meanwhile() {
     assert_eq!(value(&mut h, &id, "Photo"), json!(other.to_str().unwrap()), "the picker's file shows while the import dialog is open");
     import_file(&mut h, &import, &csv);
     assert_eq!(value(&mut h, &id, "Photo"), imported, "the page shows the imported value again");
+    click(&mut h, "OK");
+    assert!(!h.state().dialog_open());
+    let saved = serde_json::to_value(&h.state().session.active().unwrap().doc.variables.data_sets[0]).unwrap();
+    let photo = saved["values"].as_array().unwrap().iter().find(|v| v["variable"] == json!("Photo")).map(|v| v["value"].clone());
+    assert_eq!(photo, Some(imported), "OK saves the imported value, not the file the picker gave meanwhile");
 }
 
 /// The letters the page underlines on its own controls work with Alt: D goes to the Data Set field, M to the Name
@@ -680,4 +687,44 @@ fn typing_another_variable_through_the_chosen_name_leaves_the_choice() {
     let fields = inspect(&mut h, &id);
     assert_eq!(fields["defs"][0]["name"], "Pho", "the first variable was typed through the name of the second");
     assert_eq!(fields["variable"], "Ph", "the second variable stays the chosen one");
+}
+
+/// The Define page's Name field of the variable at `at`, focused.
+fn focus_name(h: &mut H, at: usize) {
+    h.get_all_by_label("Name").nth(at).expect("the Define page has a Name field per variable").focus();
+    h.run_steps(2);
+}
+
+/// Typing into the chosen variable's Name field while another variable has the name it passes through keeps the
+/// choice on the chosen variable, and so does clearing the name and typing another.
+#[test]
+fn renaming_the_chosen_variable_through_another_name_keeps_it_chosen() {
+    let (mut h, _files, layer) = harness();
+    let id = open(&mut h);
+    set(&mut h, &id, "defs", json!([{"name": "P", "layer": layer, "type": "textReplacement"}, {"name": "Ph", "layer": layer, "type": "visibility"}]));
+    set(&mut h, &id, "dataSets", json!([row("One")]));
+    set(&mut h, &id, "variable", json!("P"));
+    set(&mut h, &id, "page", json!("define"));
+    focus_name(&mut h, 0);
+    for letter in ["h", "o"] {
+        h.event(egui::Event::Text(letter.into()));
+        h.run_steps(3);
+    }
+    let fields = inspect(&mut h, &id);
+    assert_eq!(fields["defs"][0]["name"], "Pho");
+    assert_eq!(fields["variable"], "Pho", "the chosen variable stays chosen after passing through the name of the other one");
+
+    // Clear the name and type another one.
+    for _ in 0..3 {
+        h.key_press(egui::Key::Backspace);
+        h.run_steps(3);
+    }
+    assert_eq!(inspect(&mut h, &id)["defs"][0]["name"], "", "the name is cleared");
+    h.event(egui::Event::Text("Q".into()));
+    h.run_steps(3);
+    let fields = inspect(&mut h, &id);
+    assert_eq!(fields["defs"][0]["name"], "Q");
+    assert_eq!(fields["variable"], "Q", "the chosen variable stays chosen after its name was cleared");
+    set(&mut h, &id, "page", json!("dataSets"));
+    assert!(h.query_by_role_and_label(Role::MultilineTextInput, "Q").is_some(), "the Data Sets page shows the chosen variable's editor");
 }

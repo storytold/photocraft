@@ -13,10 +13,11 @@ fn page(ty: &str) -> H {
     PhotocraftApp::setup_context(&ctx, Default::default());
     let def = VarDef { name: "Cover".into(), layer: 1, ty: ty.into(), method: "fit".into(), align: "center".into(), clip: false };
     let layers = [(1, "Artwork".to_owned(), false)];
+    let mut chosen_def = None;
     let mut h = Harness::builder()
         .with_context(ctx)
         .with_size(vec2(1400.0, 420.0))
-        .build_ui_state(move |ui, state| define_page(ui, &layers, state), VariablesState { defs: vec![def], ..Default::default() });
+        .build_ui_state(move |ui, state| define_page(ui, &layers, state, &mut chosen_def), VariablesState { defs: vec![def], ..Default::default() });
     h.run_steps(3);
     h
 }
