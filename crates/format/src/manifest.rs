@@ -208,6 +208,9 @@ pub struct VideoDataM {
     pub original_frames: Option<Vec<SurfaceM>>,
     pub source: photocraft_doc::VideoSource,
     pub fps: f32,
+    /// Whether `fps` was explicitly set through Interpret Footage (missing in older files = false).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rate_interpreted: bool,
     #[serde(default)]
     pub show_altered: bool,
     /// Timeline frame the clip starts at (missing in older files = 0).

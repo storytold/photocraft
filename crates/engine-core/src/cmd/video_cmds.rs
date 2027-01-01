@@ -269,10 +269,15 @@ fn kept_answer(key: (u64, u64), ask: impl FnOnce() -> bool) -> bool {
     answer
 }
 
-/// The commands that read the frames' pixels to refuse, which a floating piece can change as it drops (Reload Frame
-/// may find a tile it can't read). When one is refused after the drop, `dispatch` puts the piece back.
-pub(crate) const PIXEL_CHECKED_IDS: [&str; 4] =
-    ["layer.videoLayers.duplicateFrame", "layer.videoLayers.restoreFrame", "layer.videoLayers.restoreAllFrames", "layer.videoLayers.reloadFrame"];
+/// The commands that may refuse after a floating piece drops (pixel checks, file reload, or frame
+/// visibility/clip bounds). When one is refused after the drop, `dispatch` puts the piece back.
+pub(crate) const PIXEL_CHECKED_IDS: [&str; 5] = [
+    "layer.videoLayers.insertBlankFrame",
+    "layer.videoLayers.duplicateFrame",
+    "layer.videoLayers.restoreFrame",
+    "layer.videoLayers.restoreAllFrames",
+    "layer.videoLayers.reloadFrame",
+];
 
 /// Insert Blank Frame and Delete Frame: not on footage, whose frames are the file's.
 fn change_frames_enabled(s: &Session) -> std::result::Result<(), String> {
@@ -406,12 +411,26 @@ fn edit_video_and_seek(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoDa
         let at = v.frame_at(timeline.as_ref());
         let was_end = v.start.saturating_add(v.frames.len());
         let seek = f(v, at)?;
-        let (start, n) = (v.start, v.frames.len());
+        let (start, n, fps, rate_interpreted) = (v.start, v.frames.len(), v.fps, v.rate_interpreted);
         if let Some(t) = &mut doc.timeline {
-            if let Some(frame) = seek {
-                t.current = start.saturating_add(frame);
-            }
             make_room_for_clip(t, start, n, was_end)?;
+            if let Some(frame) = seek {
+                let mut offset = if rate_interpreted { VideoData::document_offset(frame, fps, t.fps) } else { frame };
+                // The last footage frame is already shown from offset `n` onward via the past-end fallback.
+                if frame + 1 == n {
+                    offset = offset.min(n);
+                }
+                t.current = start.saturating_add(offset).min(t.duration.saturating_sub(1));
+            }
+        }
+        if let Some(frame) = seek
+            && doc.timeline.is_some()
+        {
+            let shown =
+                doc.layer(id).and_then(|l| l.video.as_ref()).and_then(|v| v.frame_at(doc.timeline.as_ref()).map(|at| at.min(v.frames.len().saturating_sub(1))));
+            if shown != Some(frame) {
+                return Err(EngineError::Other(format!("frame {} is outside the clip's visible range at {fps} fps", frame + 1)));
+            }
         }
         sync(doc);
         Ok(n)
@@ -919,6 +938,7 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
     let mut out = edit_video(s, "Replace Footage", move |v| {
         if let Some(rate) = fps {
             v.fps = rate;
+            v.rate_interpreted = false;
         }
         v.original_frames = Some(frames.clone());
         v.frames = frames;
@@ -936,6 +956,7 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
     edit_video(s, "Interpret Footage", move |v| {
         if let Some(f) = fps {
             v.fps = f;
+            v.rate_interpreted = true;
         }
         Ok(())
     })
@@ -1383,3 +1404,7 @@ mod replace_footage_enabled_tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_flat_psd_tests.rs"]
 mod render_video_flat_psd_tests;
+
+#[cfg(test)]
+#[path = "video_cmds/interpret_rate_tests.rs"]
+mod interpret_rate_tests;

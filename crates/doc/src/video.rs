@@ -30,6 +30,10 @@ pub struct VideoData {
     pub original_frames: Option<Vec<Surface>>,
     pub source: VideoSource,
     pub fps: f32,
+    /// Whether `fps` was explicitly applied via Layer › Video Layers › Interpret Footage.
+    /// Stored rates from imported files, blank layers, and older `.pcraft` files stay 1:1 until
+    /// interpreted.
+    pub rate_interpreted: bool,
     /// Show the altered (painted) frames rather than the original footage.
     pub show_altered: bool,
     /// Timeline frame the clip starts at; the layer shows nothing before it.
@@ -38,7 +42,7 @@ pub struct VideoData {
 
 impl VideoData {
     pub fn new(frames: Vec<Surface>, fps: f32) -> Self {
-        VideoData { frames, original_frames: None, source: VideoSource::Blank, fps, show_altered: true, start: 0 }
+        VideoData { frames, original_frames: None, source: VideoSource::Blank, fps, rate_interpreted: false, show_altered: true, start: 0 }
     }
     pub fn len(&self) -> usize {
         self.frames.len()
@@ -46,10 +50,56 @@ impl VideoData {
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
-    /// How far into the clip the playhead is, which can be past its last frame. `None` before the clip starts. Without a
-    /// timeline the clip is at its first frame.
+    /// Footage frame index at the playhead, or `None` before the clip starts. Without a timeline
+    /// the clip is at its first frame. When the layer's rate has been explicitly interpreted below
+    /// the timeline's, document frames within the clip map proportionally to footage frames; past
+    /// the clip's end it keeps the existing past-end fallback to the last footage frame.
     pub fn frame_at(&self, timeline: Option<&Timeline>) -> Option<usize> {
-        timeline.map_or(Some(0), |t| t.current.checked_sub(self.start))
+        let Some(t) = timeline else { return Some(0) };
+        let offset = t.current.checked_sub(self.start)?;
+        if !self.rate_interpreted || offset >= self.frames.len() {
+            return Some(offset);
+        }
+        Some(Self::footage_frame(offset, self.fps, t.fps))
+    }
+
+    /// Map `offset` document frames into a clip at `clip_fps` on a `timeline_fps` timeline to a
+    /// footage frame index. Rates at or above the timeline's (and unusable rates) map 1:1.
+    pub fn footage_frame(offset: usize, clip_fps: f32, timeline_fps: f32) -> usize {
+        if !clip_fps.is_finite() || clip_fps <= 0.0 || !timeline_fps.is_finite() || timeline_fps <= 0.0 || clip_fps >= timeline_fps {
+            return offset;
+        }
+        let mapped = (offset as f64 * f64::from(clip_fps) / f64::from(timeline_fps)).floor();
+        if !mapped.is_finite() || mapped >= usize::MAX as f64 {
+            usize::MAX
+        } else if mapped <= 0.0 {
+            0
+        } else {
+            mapped as usize
+        }
+    }
+
+    /// First document-frame offset into the clip that displays `footage_frame` at `clip_fps` on a
+    /// `timeline_fps` timeline. Rates at or above the timeline's (and unusable rates) map 1:1.
+    pub fn document_offset(footage_frame: usize, clip_fps: f32, timeline_fps: f32) -> usize {
+        if !clip_fps.is_finite() || clip_fps <= 0.0 || !timeline_fps.is_finite() || timeline_fps <= 0.0 || clip_fps >= timeline_fps {
+            return footage_frame;
+        }
+        let mapped = (footage_frame as f64 * f64::from(timeline_fps) / f64::from(clip_fps)).ceil();
+        if !mapped.is_finite() || mapped >= usize::MAX as f64 {
+            usize::MAX
+        } else if mapped <= 0.0 {
+            0
+        } else {
+            let mut off = mapped as usize;
+            while off > 0 && Self::footage_frame(off - 1, clip_fps, timeline_fps) >= footage_frame {
+                off -= 1;
+            }
+            while Self::footage_frame(off, clip_fps, timeline_fps) < footage_frame && off < usize::MAX {
+                off += 1;
+            }
+            off
+        }
     }
 }
 
@@ -61,6 +111,7 @@ impl PartialEq for VideoData {
             && self.original_frames.as_ref().map(Vec::len) == o.original_frames.as_ref().map(Vec::len)
             && self.source == o.source
             && self.fps == o.fps
+            && self.rate_interpreted == o.rate_interpreted
             && self.show_altered == o.show_altered
             && self.start == o.start
     }
