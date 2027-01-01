@@ -9,6 +9,7 @@ use crate::image::Image;
 
 pub(crate) mod exact;
 pub(crate) mod preview;
+pub(crate) mod weak_edges;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod fft;
@@ -44,22 +45,28 @@ pub(crate) fn unsharp(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f3
 }
 
 pub(crate) fn smart(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32) -> Vec<f32> {
-    smart_with(src, out, ctx, amount, radius, reduce_noise, &Interrupt::NONE).unwrap_or_default()
-}
-
-pub(crate) fn smart_with(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, reduce_noise: f32, ctl: &Interrupt) -> Option<Vec<f32>> {
-    exact::run_with(src, out, ctx, radius, ctl, smart_combine(amount, reduce_noise))
-}
-
-pub(crate) fn smart_combine(amount: f32, reduce_noise: f32) -> impl Fn(f32, f32) -> f32 {
-    let k = amount / 100.0;
-    let nr = (reduce_noise / 100.0).clamp(0.0, 1.0);
-    move |o, b| {
-        let d = o - b;
-        // Suppress small (noise-level) differences.
-        let keep = 1.0 - nr * (-(d.abs() * 40.0)).exp();
-        o + k * d * keep
+    let mut data = smart_with(src, out, ctx, amount, radius, &Interrupt::NONE).unwrap_or_default();
+    let settings = weak_edges::Settings { amount, radius, noise: reduce_noise };
+    // Like a sharpening that is rejected, Reduce Noise that would hold too much gives no result.
+    if !weak_edges::hold_back(&mut data, &weak_edges::Pixels::Window(src), out, ctx, settings, &Interrupt::NONE) {
+        return Vec::new();
     }
+    data
+}
+
+/// How far a Gaussian blur of `sigma` reads.
+pub(crate) fn blur_reach(sigma: f32) -> i32 {
+    ((sigma.max(0.0) * 3.0).ceil() as i32).saturating_add(1)
+}
+
+/// Smart Sharpen before its Reduce Noise ([`weak_edges::hold_back`]).
+pub(crate) fn smart_with(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, ctl: &Interrupt) -> Option<Vec<f32>> {
+    exact::run_with(src, out, ctx, radius, ctl, smart_combine(amount))
+}
+
+pub(crate) fn smart_combine(amount: f32) -> impl Fn(f32, f32) -> f32 {
+    let k = amount / 100.0;
+    move |o, b| o + k * (o - b)
 }
 
 std::thread_local! {
