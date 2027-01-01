@@ -70,6 +70,7 @@ const LUT_PICKED: &str = "lutPicked";
 pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut Vec<Param>) {
     match command {
         POLAR_COORDINATES => polar_coordinates(params),
+        super::shear_curve_grid::COMMAND => shear(params),
         INDEXED_COLOR => indexed_color(app, params),
         LENS_BLUR => lens_blur(app, params),
         MATCH_COLOR => match_color(app, params),
@@ -737,6 +738,22 @@ fn de_interlace(params: &mut [Param]) {
         let options = vec![option("duplication", tl!("Duplication")), option("interpolation", tl!("Interpolation"))];
         *p = Param::new("createBy", Label::from(tl!("Create New Fields By")), ParamKind::radio(options, Some("interpolation".to_owned())));
     }
+}
+
+/// Shear: the grid with the curve in place of Amount, which stays a value for scripts and old smart filters and seeds
+/// the curve (#31924), and Undefined Areas as a titled group of two radio buttons, wrapping first (#31930). The
+/// `undefinedAreas` values stay, so actions, smart filters and `ui.dialog.set` read as before.
+fn shear(params: &mut Vec<Param>) {
+    let option = |id: &str, label: &'static str| (id.to_owned(), Label::from(label));
+    if let Some(p) = row(params, "undefinedAreas") {
+        let options = vec![option("wrap", tl!("Wrap Around")), option("repeat", tl!("Repeat Edge Pixels"))];
+        *p = Param::new("undefinedAreas", Label::from(tl!("Undefined Areas")), ParamKind::radio(options, Some("wrap".to_owned())));
+    }
+    if let Some(p) = row(params, "amount") {
+        *p = p.clone().shown(false);
+    }
+    params.retain(|p| p.key != super::shear_curve_grid::KEY);
+    params.insert(0, super::shear_curve_grid::row());
 }
 
 /// Polar Coordinates' two conversions as stacked radio buttons with no caption, as the reference shows them (#31640).

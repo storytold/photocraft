@@ -151,6 +151,7 @@ pub mod wideangle;
 
 pub use artistic::{GALLERY_CATEGORIES, GalleryEffect, GalleryFilter, GalleryParam, GalleryParamKind};
 pub use distort::MAX_WAVE_GENERATORS;
+pub use distort2::ShearCurve;
 pub use image::{Edge, Image};
 pub use params_ext::*;
 
@@ -2329,6 +2330,8 @@ mod reduce_noise_strength_tests;
 mod ripple_pattern_tests;
 #[cfg(test)]
 mod shear_curve_interpolation_tests;
+#[cfg(test)]
+mod shear_curve_tests;
 #[cfg(test)]
 mod shear_height_scale_tests;
 #[cfg(test)]
