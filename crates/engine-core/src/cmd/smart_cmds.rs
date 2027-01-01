@@ -404,6 +404,12 @@ pub(crate) fn selected_embedded(s: &Session, p: &Value) -> Result<Vec<LayerId>> 
     }
     Ok(ids)
 }
+/// What Convert to Linked into `folder` refuses before it writes anything: the targets
+/// ([`selected_embedded`]), the folder, each target's file name and its embedded contents.
+pub(crate) fn convert_to_linked_folder_refusal(s: &Session, p: &Value, folder: &str) -> Result<()> {
+    let ids = selected_embedded(s, p)?;
+    contents::check_folder_conversion(s, &ids, folder)
+}
 /// Embed Linked's one layer when `layer` is not given (see `selected_target`): a smart object
 /// linked to a file outside the document.
 fn selected_linked_target(s: &Session, p: &Value) -> Value {
@@ -934,7 +940,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToLinked",
             "Convert to Linked…",
             SO,
-            r##"{"layer":id?,"path":str?,"folder":str?} (with `path`: writes the contents there and links that layer alone, leaving copies that shared its contents embedded; with `folder`: writes each target to its own `<layer name>.<ext>` file in one history step without overwriting existing files; default target: active smart object or top-most selected smart object for `path`, directly selected embedded smart objects for `folder`; with `folder` and no `layer`, a selected group holding Smart Objects is refused; an explicit `layer` with `folder` must be embedded)"##,
+            r##"{"layer":id?,"path":str?,"folder":str?} (with `path`: writes the contents there and links that layer alone, leaving copies that shared its contents embedded; with `folder`: writes each target to its own `<layer name>.<ext>` file in one history step without overwriting existing files, a relative `folder` taken from the working directory and linked by its absolute path, and only embedded contents the document holds are written, never a file on disk; the files written are removed again when the step fails; default target: active smart object or top-most selected smart object for `path`, directly selected embedded smart objects for `folder`; with `folder` and no `layer`, a selected group holding Smart Objects is refused; an explicit `layer` with `folder` must be embedded)"##,
             |s| if mixed_selection(s) { Ok(()) } else { has_smart(s) },
             |s, p| {
                 const CMD: &str = "layer.smartObjects.convertToLinked";
