@@ -2160,6 +2160,9 @@ fn import_extra_channels(import: DecodedImport<'_>, doc: &mut Document, cx: &mut
         }
         photocraft_raster::scratch::give(raw);
         s.prune();
+        // Saved selections, spot plates and Quick Masks can repeat the same full tiles
+        // across the canvas. Share them with the layer masks after correcting spot polarity.
+        s.share_uniform_tiles(&mut cx.uniform);
         let name = names.get(k).cloned().unwrap_or_else(|| format!("Alpha {}", k + 1));
         doc.channels.push(AlphaChannel::new(name, s));
     }
