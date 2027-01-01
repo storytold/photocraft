@@ -193,11 +193,18 @@ fn grain_speckle_keeps_the_tone_boost_and_edge_at_non_default_settings() {
     for (x, got) in run(0.0, 50.0).iter().enumerate() {
         assert!((got - input[x]).abs() < 1e-5, "Intensity 0, Contrast 50, x={x}: {got}");
     }
-    // Other Intensity values leave each pixel as it is or pull it towards the foreground: never brighter.
+    // Other Intensity values pull the pixels the hash picks (a share of Intensity / 10 percent) 85% towards the
+    // foreground, black here, and leave the rest as they are.
     for intensity in [20.0, 41.0, 100.0] {
+        let mut dots = 0;
         for (x, got) in run(intensity, 50.0).iter().enumerate() {
-            assert!(*got <= input[x] + 1e-5, "Intensity {intensity}, x={x}: {got}");
-            assert!((got - input[x]).abs() < 1e-5 || (got - 0.15 * input[x]).abs() < 1e-5, "Intensity {intensity}, x={x}: {got}");
+            let dot = crate::noise::hash01(x as i32, 0, 6, 211) < intensity / 100.0 * 0.1;
+            dots += usize::from(dot);
+            let expected = if dot { 0.15 * input[x] } else { input[x] };
+            assert!((got - expected).abs() < 1e-5, "Intensity {intensity}, x={x}: {got}, expected {expected}");
+        }
+        if intensity > 40.0 {
+            assert!(dots > 0, "Intensity {intensity} picks no dot in this row, so the test cannot tell dots from unchanged input");
         }
     }
 }
