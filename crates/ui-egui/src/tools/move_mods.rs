@@ -223,7 +223,8 @@ fn screen_pixel_step(app: &PhotocraftApp) -> f64 {
 /// px; ⌥ duplicates the layers first. ⌘-arrows (Ctrl off the Mac) do the same from most other
 /// tools, where ⌘ is the temporary Move tool (`hold_keys::cmd_nudges`, #2474). `outline_open` is
 /// the selection tools' open outline, which the app's canvas tools hold out of reach during the
-/// pass. Never while text is edited. Returns true when the key was used.
+/// pass. With the Clone Stamp paired, ⌥⇧-arrows move the clone result ([`clone_nudge_keys`]). Never while text is edited.
+/// Returns true when the key was used.
 pub(crate) fn arrow_key(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mods, time: f64, outline_open: bool) -> bool {
     if app.ui.text_edit.is_some() {
         return false;
