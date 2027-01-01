@@ -1275,7 +1275,8 @@ fn select_subject(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
     let parse_opt = |key: &str, min: f64, max: f64| -> Result<Option<f64>> {
-        match p.get(key) {
+        // A null counts as missing, as for the other optional parameters.
+        match p.get(key).filter(|v| !v.is_null()) {
             None => Ok(None),
             Some(v) => v
                 .as_f64()
@@ -1305,8 +1306,15 @@ fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
             "noise": noise_in.unwrap_or_else(|| round3(focus::EMPTY_AUTO_NOISE)),
         }));
     }
-    if !all_layers && empty_layer {
-        // An empty raster layer has no pixels to select, even when `range`/`noise` would otherwise
+    // Only a layer whose untouched pixels are transparent is blank: a tile-free surface with an opaque default (such as
+    // an imported white Background) still shows that colour over the canvas, so it is measured like any other layer.
+    let transparent_default = d
+        .active_layer
+        .and_then(|id| d.doc.layer(id))
+        .and_then(Layer::surface)
+        .is_some_and(|surf| surf.format().alpha && surf.default_pixel().last().is_none_or(|a| a.is_nan() || *a <= 0.0));
+    if !all_layers && empty_layer && transparent_default {
+        // An empty transparent raster layer has no pixels to select, even when `range`/`noise` would otherwise
         // yield a zero threshold: leave selection and history unchanged and report the used values.
         return Ok(json!({
             "selected": selected,
@@ -1541,7 +1549,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.focusArea",
             "Focus Area…",
             ["Select"],
-            r##"{"range":0..=7.5=auto,"noise":0.002..=0.1=auto,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace"} (range and noise default independently to automatic values computed per image when omitted, and the values used are returned as "range" and "noise"; out-of-range values return an error; samples the active layer, hidden or not. By default the composite is read instead when the layer has no pixels of its own (an artboard, frame, adjustment or fill layer, or a group while a selection exists), when a selection exists and the layer is empty, or while a layer mask or channel is targeted. Without a selection, a plain group selects nothing and adds one Focus Area history step, and an empty layer is sampled as it is, finds nothing and leaves selection and history unchanged)"##,
+            r##"{"range":0..=7.5=auto,"noise":0.002..=0.1=auto,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace"} (range and noise default independently to automatic values computed per image when omitted or null, and the values used are returned as "range" and "noise"; out-of-range values return an error; samples the active layer, hidden or not. By default the composite is read instead when the layer has no pixels of its own (an artboard, frame, adjustment or fill layer, or a group while a selection exists), when a selection exists and the layer is empty, or while a layer mask or channel is targeted. Without a selection, a plain group selects nothing and adds one Focus Area history step, and an empty transparent layer is sampled as it is, finds nothing and leaves selection and history unchanged)"##,
             has_focus_area_mode,
             focus_area
         ),

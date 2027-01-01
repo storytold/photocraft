@@ -3,8 +3,10 @@
 //! Sharpness is measured as local Laplacian energy (the classic "sum of modified Laplacian" /
 //! Laplacian focus measure, Nayar & Nakagawa, "Shape from Focus", PAMI 1994) on a working copy,
 //! normalised by its 99th percentile. `range` (`0.00..=7.50`) lowers the threshold monotonically
-//! as it grows, reaching whole-canvas selection at `7.50`; `noise` (`0.002..=0.100`) widens the
-//! effective focus range so noisier images tolerate more blur. Either parameter can be omitted to
+//! as it grows, reaching whole-canvas selection once the effective range
+//! `range * (1 + 10 * (noise - 0.002))` reaches `7.50` (at `range` `7.50` for any `noise`, earlier
+//! as `noise` rises); `noise` (`0.002..=0.100`) widens the effective focus range so noisier images
+//! tolerate more blur. Either parameter can be omitted to
 //! compute an automatic per-image value independently. The thresholded map is smoothed with a
 //! guided filter (image as guide) so it follows object edges, cleaned, and upsampled with a soft
 //! edge.
@@ -95,9 +97,11 @@ fn auto_range(p25: f32, p99: f32) -> f32 {
 
 /// Maps `(range, noise)` to the normalised sharpness threshold `t`.
 ///
-/// Continuous and strictly decreasing in `range` on `0.0..=7.5`: above `1.0` for very small
-/// effective ranges (selecting nothing), smoothly decreasing across the working range, and `0.0`
-/// once the effective range reaches [`MAX_RANGE`] (selecting the entire canvas).
+/// Works on the effective range `range * (1 + 10 * (noise - 0.002))`. Continuous and strictly
+/// decreasing in `range` until that effective range reaches [`MAX_RANGE`]: above `1.0` for very
+/// small effective ranges (selecting nothing), smoothly decreasing across the working range, and
+/// `0.0` from there on (selecting the entire canvas), so with `noise` above `0.002` the plateau
+/// starts below `range` `7.5`.
 fn threshold(range: f32, noise: f32) -> f32 {
     let r = range.clamp(MIN_RANGE, MAX_RANGE);
     let n = noise.clamp(MIN_NOISE, MAX_NOISE);

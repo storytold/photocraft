@@ -153,14 +153,12 @@ fn out_of_range_and_invalid_values_return_errors_without_clamping() {
     let invalid = [
         json!({"range": -0.01}),
         json!({"range": 7.51}),
-        json!({"range": f64::NAN}),
-        json!({"range": f64::INFINITY}),
+        json!({"range": true}),
         json!({"range": "3.5"}),
         json!({"noise": 0.0}),
         json!({"noise": 0.0019}),
         json!({"noise": 0.101}),
-        json!({"noise": f64::NAN}),
-        json!({"noise": f64::NEG_INFINITY}),
+        json!({"noise": [0.01]}),
         json!({"noise": "0.01"}),
     ];
     for params in invalid {
@@ -177,6 +175,46 @@ fn out_of_range_and_invalid_values_return_errors_without_clamping() {
         let mut s = test_document();
         s.execute("select.focusArea", params.clone()).unwrap_or_else(|e| panic!("{params}: {e}"));
     }
+}
+
+#[test]
+fn null_range_or_noise_counts_as_omitted() {
+    let mut s = test_document();
+    let auto = s.execute("select.focusArea", json!({})).unwrap();
+    let auto_sel = selection_stats(&s);
+    for params in [json!({"range": null}), json!({"noise": null}), json!({"range": null, "noise": null})] {
+        let mut s = test_document();
+        let res = s.execute("select.focusArea", params.clone()).unwrap_or_else(|e| panic!("{params}: {e}"));
+        assert_eq!(res["range"], auto["range"], "{params}: automatic range");
+        assert_eq!(res["noise"], auto["noise"], "{params}: automatic noise");
+        assert_eq!(selection_stats(&s), auto_sel, "{params}: same selection as omitted keys");
+    }
+    // A null next to a given value leaves the given value in force.
+    let mut s = test_document();
+    let res = s.execute("select.focusArea", json!({"range": null, "noise": 0.02})).unwrap();
+    assert_eq!(res["range"], auto["range"]);
+    assert_eq!(res["noise"].as_f64(), Some(0.02));
+}
+
+#[test]
+fn opaque_default_only_layer_is_not_treated_as_empty() {
+    // A tile-free surface with an opaque white default (as an imported Background) reaches the algorithm.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": W, "height": H, "background": "white"})).unwrap();
+    s.edit("tile-free white default", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        *surf = photocraft_raster::Surface::with_default(fmt, &[1.0, 1.0, 1.0, 1.0]);
+        assert!(surf.content_bounds().is_empty(), "fixture starts tile-free");
+        Ok(())
+    })
+    .unwrap();
+    let before_steps = s.active().unwrap().history.past_len();
+    let res = s.execute("select.focusArea", json!({"range": 7.5})).unwrap();
+    assert_eq!(res["selected"], json!(true));
+    assert_eq!(res["changed"], json!(true));
+    assert_eq!(selection_stats(&s), (Some(Rect::new(0, 0, W, H)), (W * H) as usize));
+    assert_eq!(s.active().unwrap().history.past_len(), before_steps + 1);
 }
 
 #[test]
