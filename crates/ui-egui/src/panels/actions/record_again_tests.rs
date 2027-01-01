@@ -440,3 +440,31 @@ fn record_again_pattern_fill_replaces_the_step_and_keeps_its_layer_properties() 
     );
     assert_eq!(step.params["opacity"].as_f64(), Some(0.5));
 }
+
+/// #32026: a Smart Sharpen step stored without an amount plays with 100, so recording it again keeps 100, not the 200 a
+/// fresh dialog opens on.
+#[test]
+fn record_again_keeps_the_amount_an_old_smart_sharpen_step_plays_with() {
+    for (stored, amount) in [(json!({"radius": 3}), 100.0), (json!({"radius": 3, "amount": 65}), 65.0)] {
+        let mut h = harness("filter.sharpen.smartSharpen", stored.clone());
+        h.state_mut().run("edit.fill", json!({"color": "#808080"})).unwrap();
+        let dialog = open(&mut h);
+        assert_eq!(number(&h, dialog, "amount"), Some(amount), "{stored}");
+        assert_eq!(set_field(&mut h, dialog, "radius", json!(5))["ok"], true);
+        confirm(&mut h, dialog).unwrap();
+        let params = &h.state().session.actions().list.action(0).unwrap().steps[0].params;
+        assert_eq!((params["amount"].as_f64(), params["radius"].as_f64()), (Some(amount), Some(5.0)), "{stored}");
+    }
+}
+
+/// #32026: an Insert Menu Item step stores no settings, so its editor opens on the fresh dialog's 200, as playing it does.
+#[test]
+fn record_again_opens_a_smart_sharpen_menu_item_on_the_fresh_amount() {
+    let mut h = harness(photocraft_engine::atn_cmds::MENU_ITEM, json!({"id": "filter.sharpen.smartSharpen", "eventKind": "name"}));
+    h.state_mut().run("edit.fill", json!({"color": "#808080"})).unwrap();
+    let dialog = open(&mut h);
+    assert_eq!(number(&h, dialog, "amount"), Some(200.0));
+    confirm(&mut h, dialog).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert_eq!((step.command.as_str(), step.params["amount"].as_f64()), ("filter.sharpen.smartSharpen", Some(200.0)));
+}

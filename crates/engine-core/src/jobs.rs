@@ -2310,6 +2310,9 @@ impl Session {
                 supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&self.tools)));
             }
         }
+        // Written into the params that are both run and journaled, so a recorded step plays what it ran. Playback has named
+        // the older amount of a step stored without one before it gets here (`playback_params`).
+        crate::filters::supply_sharpen_amount(id, &mut params, crate::filters::NEW_SHARPEN_AMOUNT);
         // A new Color Balance layer's omitted checkbox takes the session choice, written into the params that are both run and
         // journaled so a recorded step repeats what it created. Action playback and batches keep their own default (checked); a script's steps take the session choice like direct commands.
         if id == "layer.newAdjustmentLayer.colorBalance"

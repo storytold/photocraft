@@ -29,8 +29,15 @@ pub fn target(s: &Session, p: &Value) -> Result<RecordAgainTarget> {
     let step = index(p, "step", COMMAND)?.ok_or_else(|| bad(COMMAND, "select a step"))?;
     let ActionStep { command: id, params } =
         s.actions().list.action(action).and_then(|a| a.steps.get(step)).ok_or_else(|| bad(COMMAND, "step is out of range"))?;
-    let (command, mut params) =
-        if id == crate::atn_cmds::MENU_ITEM { (crate::atn_cmds::menu_item_command(params)?.to_string(), json!({})) } else { (id.clone(), params.clone()) };
+    let (command, mut params) = if id == crate::atn_cmds::MENU_ITEM {
+        // A menu item stores no settings: its editor opens as the menu command's own dialog does.
+        (crate::atn_cmds::menu_item_command(params)?.to_string(), json!({}))
+    } else {
+        let mut params = params.clone();
+        // The editor of a step stored without an amount opens on the 100 it plays with (#32026).
+        crate::filters::supply_stored_sharpen_amount(id, &mut params);
+        (id.clone(), params)
+    };
     if command.starts_with("actions.") || !crate::commands::find(&command).is_some_and(|c| c.journal) {
         return Err(bad(COMMAND, "the selected step has no editable engine command"));
     }

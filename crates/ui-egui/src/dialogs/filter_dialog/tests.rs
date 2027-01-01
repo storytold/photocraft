@@ -2178,6 +2178,22 @@ fn clouds_dialog_previews_only_a_chosen_seed() {
     assert!(previewing(&app, id), "Fibers previews at seed 0");
 }
 
+/// #32026: a fresh Smart Sharpen dialog opens on 200 %; the editor of a filter recorded without an amount opens on the
+/// 100 it renders with, and one that has an amount keeps it.
+#[test]
+fn editing_a_smart_sharpen_smart_filter_opens_on_the_amount_it_renders_with() {
+    const SMART_SHARPEN: &str = "filter.sharpen.smartSharpen";
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    for (recorded, expected) in [(json!({"radius": 3}), 100.0), (json!({"radius": 3, "amount": 65}), 65.0)] {
+        let id = open_smart_edit(&mut app, SMART_SHARPEN, recorded.as_object().unwrap(), Value::Null).unwrap();
+        assert_eq!(field_json(&app, id, "amount").as_f64(), Some(expected), "{recorded}");
+        cancel(&mut app, id);
+    }
+    let fresh = open(&mut app, SMART_SHARPEN).unwrap();
+    assert_eq!(field_json(&app, fresh, "amount").as_f64(), Some(200.0));
+}
+
 /// Editing a Clouds smart filter recorded with seed 0 (or none) keeps its preview: OK stores seed 0
 /// as it is and the object re-renders the same fixed clouds, which the preview shows.
 /// #31994: a Smart Blur filter recorded without a quality renders as High, so its editor opens on High;

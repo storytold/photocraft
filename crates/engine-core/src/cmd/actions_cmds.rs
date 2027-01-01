@@ -173,6 +173,8 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         // Record Again runs the step as its playback will (#27341).
         crate::filters::supply_halftone_defaults(&mut p);
     }
+    // A step stored without an amount, from when 100 was Smart Sharpen's default, still plays with it (#32026).
+    crate::filters::supply_stored_sharpen_amount(id, &mut p);
     if id == "layer.smartFilter.blendingOptions" {
         // `null` params mean none, as `{}` does.
         if p.is_null() {

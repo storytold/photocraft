@@ -98,6 +98,31 @@ pub(crate) fn floor_new_maximum_radius(id: &str, params: &mut Value, old: Option
     }
 }
 
+pub(crate) const SMART_SHARPEN: &str = "filter.sharpen.smartSharpen";
+/// The Amount a new Smart Sharpen runs with when the call names none: the dialog's default (#32026).
+pub(crate) const NEW_SHARPEN_AMOUNT: f32 = 200.0;
+/// The Amount of a smart filter or an action step stored without one, from when 100 was the default.
+pub(crate) const STORED_SHARPEN_AMOUNT: f32 = 100.0;
+
+/// Names `amount` in the params of a Smart Sharpen, or of a new Smart Sharpen filter layer, that leave it out, so what
+/// runs, what a smart filter stores and what an action records agree. Any other command is left as it is.
+pub(crate) fn supply_sharpen_amount(id: &str, params: &mut Value, amount: f32) {
+    if id != SMART_SHARPEN && id.strip_prefix(crate::filter_layer::NEW_PREFIX) != SMART_SHARPEN.strip_prefix("filter.") {
+        return;
+    }
+    if params.is_null() {
+        *params = json!({});
+    }
+    if let Value::Object(m) = params {
+        m.entry("amount").or_insert_with(|| json!(amount));
+    }
+}
+
+/// The params an action step stored without a Smart Sharpen amount plays with, also for the editor that opens on the step.
+pub(crate) fn supply_stored_sharpen_amount(id: &str, params: &mut Value) {
+    supply_sharpen_amount(id, params, STORED_SHARPEN_AMOUNT);
+}
+
 /// One-step presets (no dialog): the history step they record (their own name, not the generic
 /// algorithm's) and the fixed parameters, tuned to match the reference app's fixed-strength filters.
 fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
@@ -187,7 +212,8 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
             threshold: f(p, "threshold", 0.0).clamp(0.0, 255.0),
         },
         "filter.sharpen.smartSharpen" => FilterParams::SmartSharpen {
-            amount: f(p, "amount", 100.0).clamp(1.0, 500.0),
+            // A new run always names its amount (`supply_sharpen_amount`): this is for a filter stored without one.
+            amount: f(p, "amount", STORED_SHARPEN_AMOUNT).clamp(1.0, 500.0),
             radius: f(p, "radius", 1.0).clamp(0.1, 64.0),
             reduce_noise: f(p, "reduceNoise", 10.0).clamp(0.0, 100.0),
         },
@@ -1310,7 +1336,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.sharpen.smartSharpen",
             "Smart Sharpen…",
             ["Filter", "Sharpen"],
-            r##"{"amount":1..500=100,"radius":0.1..64=1,"reduceNoise":0..100=10}"##
+            r##"{"amount":1..500=200,"radius":0.1..64=1,"reduceNoise":0..100=10}"##
         ),
         filter_cmd!(
             "filter.noise.addNoise",
