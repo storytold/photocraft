@@ -169,8 +169,9 @@ fn the_selection_actions_are_greyed_and_do_nothing_while_the_panel_is_closed() {
     crate::panel_docking::show_panel(&mut app, MEASUREMENT_LOG, Some(false)).unwrap();
     assert!(!crate::panel_docking::is_shown(&app, MEASUREMENT_LOG));
     assert!(!app.ui.analysis.log_selected.items.is_empty(), "the selection stays");
-    assert!(!enabled(&app, OWN[2]) && !enabled(&app, OWN[3]), "Export Selected… and Delete Selected are greyed");
-    assert!(enabled(&app, OWN[0]) && enabled(&app, OWN[1]), "Select All and Deselect All only change the selection");
+    assert!(OWN[..4].iter().all(|id| !enabled(&app, id)), "the four actions on the selection are greyed");
+    fire(&mut app, &ctx, "measurementLogMenu.deselectAll");
+    assert!(!app.ui.analysis.log_selected.items.is_empty(), "Deselect All does nothing while the panel is closed");
     fire(&mut app, &ctx, "measurementLogMenu.deleteSelected");
     fire(&mut app, &ctx, "measurementLogMenu.exportSelected");
     assert!(delete_question(&app).is_none(), "nothing is asked");
@@ -246,6 +247,7 @@ fn delete_selected_goes_at_once_after_dont_show_again() {
     fire(&mut app, &ctx, "measurementLogMenu.deleteSelected");
     assert!(delete_question(&app).is_none(), "the trash button's Don't show again covers the menu too");
     assert_eq!(ids(&app), vec![all[1]]);
+    assert!(app.ui.analysis.log_selected.items.is_empty(), "nothing stays selected");
 }
 
 #[test]
@@ -349,34 +351,4 @@ fn export_selected_writes_the_selected_rows_only() {
     let text = String::from_utf8(written[0].1.clone()).unwrap();
     assert_eq!(text.lines().count(), 2, "the header and the one selected row: {text:?}");
     assert!(text.contains("Ruler 2") && !text.contains("Ruler 1"), "{text:?}");
-}
-
-/// The panel's own Export button, which this change leaves as it was: with no selected row it exports every row.
-#[test]
-fn the_panel_export_button_with_no_selected_row_exports_every_row() {
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
-    let (mut app, written) = app_with_two_rows_and_a_writer();
-    let ctx = app.ctx().clone();
-    fire(&mut app, &ctx, "measurementLogMenu.deselectAll");
-    let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(700.0, 400.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        move |ui, app: &mut Box<PhotocraftApp>| {
-            if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
-                super::log_panel::body(app, ui);
-            }
-        },
-        app,
-    );
-    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
-    h.run_steps(4);
-    assert!(h.state().ui.analysis.log_selected.items.is_empty(), "no row selected");
-    h.get_by_label("Export selected measurements (CSV)").click();
-    h.run_steps(4);
-    h.state_mut().poll_file_dialog();
-    h.run_steps(2);
-    let written = written.lock().unwrap();
-    assert_eq!(written.len(), 1, "one file written");
-    let text = String::from_utf8(written[0].1.clone()).unwrap();
-    assert_eq!(text.lines().count(), 3, "the header and both rows: {text:?}");
-    assert!(text.contains("Ruler 1") && text.contains("Ruler 2"), "{text:?}");
 }

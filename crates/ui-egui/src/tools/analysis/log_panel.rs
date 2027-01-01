@@ -31,9 +31,6 @@ const DATA_POINTS_SUBMENU: &str = "measurementLogMenu.selectDataPoints";
 /// name.
 const OWN: [&str; 4] = [SELECT_ALL, DESELECT_ALL, EXPORT_SELECTED, DELETE_SELECTED];
 
-/// The two that act on the selected rows.
-const SELECTION_ACTIONS: [&str; 2] = [EXPORT_SELECTED, DELETE_SELECTED];
-
 /// The rows of the Measurement Log panel menu, before the dock's own rows: Set Measurement Scale and Select Data Points
 /// submenus, Record Measurements, then the log's own actions. New entries go in between the separators.
 pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
@@ -80,7 +77,7 @@ fn menu_bits(app: &PhotocraftApp) -> u32 {
         checked(SET_SCALE),
         checked(SELECT_DATA_POINTS),
         !app.session.analysis.log.is_empty(),
-        crate::panel_docking::is_shown(app, MEASUREMENT_LOG),
+        crate::panel_docking::is_front(app, MEASUREMENT_LOG),
     ]
     .iter()
     .enumerate()
@@ -88,7 +85,8 @@ fn menu_bits(app: &PhotocraftApp) -> u32 {
 }
 
 /// The state of each command of the menu. The log's own actions are enabled while the log has rows, whatever is selected
-/// (as measured in the reference); Export Selected… and Delete Selected also need the panel to be in the workspace.
+/// (as measured in the reference); the four that act on the selection also need the panel to be showing (the active tab of
+/// an expanded group, or open in a flyout).
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<SourceStates> {
     let bits = menu_bits(app);
     derived_states(app, name, &bits, || {
@@ -105,10 +103,8 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
         };
         let mut states =
             vec![analysis(DEFAULT_SCALE, 0, Some(4)), analysis(SET_SCALE, 1, Some(5)), analysis(SELECT_DATA_POINTS, 2, Some(6)), analysis(RECORD, 3, None)];
-        states.extend(OWN.map(|id| {
-            let on = bit(7) && (bit(8) || !SELECTION_ACTIONS.contains(&id));
-            (CommandRef::new(id), CommandState::new().enabled(on))
-        }));
+        // They act on a selection that outlives a hidden panel, so they wait for the panel to show.
+        states.extend(OWN.map(|id| (CommandRef::new(id), CommandState::new().enabled(bit(7) && bit(8)))));
         states
     })
 }
@@ -118,11 +114,16 @@ fn selected_rows(app: &PhotocraftApp) -> Vec<u64> {
     app.ui.analysis.log_selected.items.iter().copied().filter(|id| app.session.analysis.log.iter().any(|row| row.id == *id)).collect()
 }
 
-/// The rows Export Selected… and Delete Selected act on: the selected rows that are still in the log, while the panel is
-/// in the workspace. The selection outlives a closed panel, so a shortcut bound to either must not reach rows the user
-/// cannot see.
+/// Whether the panel shows, as a person sees it: the selection outlives a closed or hidden panel, so a shortcut bound to
+/// an action on it must not reach rows the user cannot see.
+fn panel_showing(app: &PhotocraftApp) -> bool {
+    crate::panel_docking::is_front(app, MEASUREMENT_LOG)
+}
+
+/// The rows Export Selected… and Delete Selected act on: the selected rows that are still in the log, while the panel
+/// shows.
 fn actionable_rows(app: &PhotocraftApp) -> Vec<u64> {
-    if crate::panel_docking::is_shown(app, MEASUREMENT_LOG) { selected_rows(app) } else { Vec::new() }
+    if panel_showing(app) { selected_rows(app) } else { Vec::new() }
 }
 
 /// Runs a fired command of the menu's own; `false` for any other, the Image › Analysis entries included, which run
@@ -132,6 +133,7 @@ fn actionable_rows(app: &PhotocraftApp) -> Vec<u64> {
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     let id = command.id.as_str();
     let result = match id {
+        SELECT_ALL | DESELECT_ALL if !panel_showing(app) => Ok(()),
         SELECT_ALL => {
             let ids: Vec<u64> = app.session.analysis.log.iter().map(|row| row.id).collect();
             app.ui.analysis.log_selected = Selection::new(ids.clone(), ids.last().copied(), ids.first().copied());
