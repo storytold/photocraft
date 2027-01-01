@@ -630,12 +630,15 @@ impl LayerStyleSource<'_> {
         if opacity <= 0.0 {
             return ColorImage::new([sw, sh], px);
         }
+        let part = shown.intersect(&content_rect);
+        if part.is_empty() {
+            return ColorImage::new([sw, sh], px);
+        }
         let masks = self.stationary_masks();
         let doc = |v: i32| ((f64::from(v) + 0.5) / plan.scale).floor() as i32;
         let doc_xs: Vec<i32> = (0..sw).map(|j| doc(shown.x0.saturating_add(j as i32))).collect();
         let col_bounds = self.columns.map(|(l, r)| (l * plan.scale, r * plan.scale));
         let cw = content_rect.width() as usize;
-        let part = shown.intersect(&content_rect);
         let x_start = (part.x0 - shown.x0).max(0) as usize;
         let x_end = (part.x1 - shown.x0).max(0).min(sw as i32) as usize;
         let src_x_offset = (part.x0 - content_rect.x0).max(0) as usize;

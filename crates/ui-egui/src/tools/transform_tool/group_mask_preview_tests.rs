@@ -509,4 +509,12 @@ fn gpu_masked_group_preview_reuses_cached_textures_while_resizing() {
     let _ = harness.render().expect("render");
     let (_, mask_uploads_after, _) = stats(harness.state()).unwrap_or((0, 0, 0));
     assert_eq!(mask_uploads_after, 2, "mask edit under open box re-uploads stationary mask");
+
+    // Ending Free Transform must drop cached GPU textures so VRAM is not retained after exit.
+    commit(harness.state_mut());
+    assert!(harness.state().transform_preview.is_none());
+    let empty = harness.state().gpu_render_state.as_ref().and_then(|rs| {
+        rs.renderer.read().callback_resources.get::<super::super::gpu_mask::GpuMaskResources>().map(super::super::gpu_mask::GpuMaskResources::is_empty)
+    });
+    assert_eq!(empty, Some(true), "committing Free Transform must release cached GPU mask preview textures");
 }

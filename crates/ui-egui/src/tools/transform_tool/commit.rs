@@ -107,6 +107,13 @@ fn waits_for_prompt(app: &PhotocraftApp) -> bool {
 }
 
 pub fn commit(app: &mut PhotocraftApp) {
+    commit_inner(app);
+    if app.transform_preview.is_none() {
+        super::gpu_mask::clear(app);
+    }
+}
+
+fn commit_inner(app: &mut PhotocraftApp) {
     if committing(app).is_some() {
         return;
     }
@@ -618,6 +625,7 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
         return;
     }
     // The session ends here; a box opened later in this frame starts without a Properties click's hold (#18645).
+    super::gpu_mask::clear(app);
     app.properties_transform_holds_enter = false;
     let document = pv.doc.id;
     let landed = matches!(e.outcome, JobOutcome::Done(_));
@@ -688,6 +696,7 @@ fn end_left_box(app: &mut PhotocraftApp) {
         app.properties_transform_holds_enter = false;
         app.ui.transform = None;
         app.transform_preview = None;
+        super::gpu_mask::clear(app);
     } else if switched_document {
         commit_in_home(app, preview_doc_id);
     } else if moving_layers(t).iter().any(|id| st.doc.layer(*id).is_none()) || st.doc.layer(layer).is_none() {
@@ -1085,6 +1094,7 @@ pub fn cancel(app: &mut PhotocraftApp) {
         t
     });
     let preview = app.transform_preview.take();
+    super::gpu_mask::clear(app);
     if let (Some(t), Some(pv)) = (transform, preview)
         && t.made.is_some()
     {

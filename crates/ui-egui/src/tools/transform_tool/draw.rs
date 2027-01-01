@@ -84,7 +84,10 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         pv.warp_grid.sync(app.ui.transform.as_ref().and_then(|t| t.session.warp()));
     }
     let shown = {
-        let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return SessionShown::default() };
+        let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else {
+            super::gpu_mask::clear(app);
+            return SessionShown::default();
+        };
         // A tab can switch after the frame's `end_if_left` check, while the old box still exists: the
         // document the box belongs to is the only one that shows its preview.
         if pv.doc.id != doc {

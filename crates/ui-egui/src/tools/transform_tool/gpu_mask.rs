@@ -328,9 +328,34 @@ impl GpuMaskResources {
         }));
     }
 
+    fn has_cached(&self) -> bool {
+        self.layer.is_some() || self.mask.is_some() || self.bind_group.is_some()
+    }
+
     #[cfg(test)]
     pub(crate) fn stats(&self) -> (u64, u64, u64) {
         (self.layer_uploads, self.mask_uploads, self.draws)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.has_cached()
+    }
+}
+
+/// Drops the cached moving-layer and stationary-mask GPU textures when Free Transform ends,
+/// cancels, or switches documents so VRAM is not retained after the session closes.
+pub(super) fn clear(app: &PhotocraftApp) {
+    let Some(rs) = app.gpu_render_state.as_ref() else { return };
+    let needs_clear = rs.renderer.read().callback_resources.get::<GpuMaskResources>().is_some_and(GpuMaskResources::has_cached);
+    if !needs_clear {
+        return;
+    }
+    let mut renderer = rs.renderer.write();
+    if let Some(res) = renderer.callback_resources.get_mut::<GpuMaskResources>() {
+        res.layer = None;
+        res.mask = None;
+        res.bind_group = None;
     }
 }
 
@@ -572,7 +597,7 @@ pub(super) fn try_show(
     let (need_layer, need_mask, cached_mask_dims) = {
         let mut renderer = rs.renderer.write();
         if renderer.callback_resources.get::<GpuMaskResources>().is_none() {
-            let res = GpuMaskResources::new(&rs.device, rs.target_format, health);
+            let res = health.guard(Some(&rs.device), || GpuMaskResources::new(&rs.device, rs.target_format, health.clone()))?;
             renderer.callback_resources.insert(res);
         }
         let res = renderer.callback_resources.get_mut::<GpuMaskResources>()?;
