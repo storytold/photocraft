@@ -404,6 +404,21 @@ fn proof_colors_still_apply_on_top() {
 }
 
 #[test]
+fn a_duotone_does_not_keep_the_grayscale_table_without_gamut_warning() {
+    // Both modes share a canvas display, but only the duotone can be flagged (#30837).
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "mode": "rgb", "depth": 8})).unwrap();
+    s.execute("view.gamutWarning", json!({"on": true})).unwrap();
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    let gray = s.active().unwrap().doc.clone();
+    s.execute("image.mode.duotone", json!({"type": "monotone"})).unwrap();
+    let duotone = s.active().unwrap().doc.clone();
+    let color = s.color();
+    assert_eq!(color.canvas_display(&gray).unwrap().key, color.canvas_display(&duotone).unwrap().key, "one canvas display");
+    assert_ne!(color.display_signature(&gray), color.display_signature(&duotone), "the canvas table is rebuilt");
+}
+
+#[test]
 fn parallel_linear_encodes_match_the_scalar_curve() {
     // Several parallel pieces, a ragged last one, and HDR, negative and NaN values.
     let n: usize = 3 * 16 * 1024 + 77;

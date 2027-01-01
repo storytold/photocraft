@@ -710,7 +710,8 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if id == "view.proofColors" || id == "view.gamutWarning" {
         let Some(d) = app.session.active() else { return Some(false) };
         let pv = app.session.color().proof(d.doc.id);
-        return Some(if id == "view.proofColors" { pv.enabled } else { pv.gamut_warning });
+        let warns = pv.gamut_warning && photocraft_engine::color_cmds::has_gamut_warning(d.doc.mode);
+        return Some(if id == "view.proofColors" { pv.enabled } else { warns });
     }
     if let Some(rest) = id.strip_prefix("window.workspace.") {
         let set = &app.workspaces.set;
