@@ -2680,11 +2680,20 @@ pub(crate) fn session_proof(s: &Session, id: DocId) -> ProofView {
     if !file {
         return s.color().proof(id);
     }
-    // The chosen new-document setup keeps its kind, intent, BPC and paper options; only the profile it names, which
-    // would be read from the file, is the built-in one.
-    let mut setup = s.color().proofs.default.clone().unwrap_or_default();
-    setup.profile = ProofSetup::default().profile;
-    ProofView { setup, gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() }
+    ProofView { setup: session_default_proof(s), gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() }
+}
+
+/// [`ColorState::default_proof`] for a command. Automation can't read a working CMYK stored as a profile file: the setup
+/// new documents start with then keeps its kind, intent, BPC and paper options, and only its profile, which would be read
+/// from the file, is the built-in one.
+pub(crate) fn session_default_proof(s: &Session) -> ProofSetup {
+    if s.authorize.is_some() && s.color().default_proof_follows_working_cmyk() && s.color().working_reads_file(None, ColorMode::Cmyk) {
+        let mut setup = s.color().proofs.default.clone().unwrap_or_default();
+        setup.profile = ProofSetup::default().profile;
+        setup
+    } else {
+        s.color().default_proof()
+    }
 }
 
 /// Gives the document the proofing state a command starts from ([`session_proof`]), when it has none.

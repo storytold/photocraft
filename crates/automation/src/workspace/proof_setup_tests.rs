@@ -106,3 +106,26 @@ fn a_new_document_keeps_the_chosen_proof_kind_while_the_working_cmyk_is_a_profil
         }
     }
 }
+
+#[test]
+fn choosing_a_proof_kind_keeps_the_chosen_options_while_the_working_cmyk_is_a_profile_file() {
+    let outside = tempfile::Builder::new().prefix("photocraft-proof-options-").tempdir().unwrap();
+    let path = outside.path().join("cmyk.icc");
+    std::fs::write(&path, craft_cms::Builtin::CoatedFogra39.profile().to_bytes().as_slice()).unwrap();
+    let path = path.to_string_lossy().into_owned();
+
+    for gate in [authorize_engine_step, authorize_desktop_engine_step] {
+        let mut session = photocraft_engine::Session::new();
+        session.authorize = Some(gate);
+        // Chosen while the working CMYK is built in; the setting becomes a file afterwards.
+        session
+            .execute("view.proofSetup", serde_json::json!({"profile": "working-cmyk", "intent": "perceptual", "bpc": false, "simulatePaper": true}))
+            .unwrap();
+        session.color_mut().settings.working_cmyk = path.clone();
+        session.execute("view.proofSetup.workingCyanPlate", serde_json::json!({})).unwrap();
+        session.execute("view.proofSetup.legacyMacintoshRgb", serde_json::json!({})).unwrap();
+        let setup = session.color().default_proof();
+        assert_eq!(setup.kind, photocraft_engine::proof_sim::ProofKind::LegacyMacintoshRgb);
+        assert_eq!((setup.intent.id(), setup.bpc, setup.simulate_paper), ("perceptual", false, true));
+    }
+}
