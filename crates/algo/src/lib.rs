@@ -24,6 +24,8 @@ mod add_noise_dither_tests;
 mod add_noise_strength_tests;
 pub mod art_history;
 mod artistic;
+#[cfg(test)]
+mod artistic_colored_pencil_tests;
 mod artistic_fx;
 pub mod average;
 mod blur;
