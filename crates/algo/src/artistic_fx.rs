@@ -1405,6 +1405,59 @@ fn photocopy_tone(p: &Px) -> f32 {
     channel_mean(p)
 }
 
+/// Conté Crayon: tones mapped to the foreground, a neutral mid grey and the background, displaced by the paper texture.
+fn conte_crayon(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) {
+    let g = |k: &str| e.get(k);
+    let (w, h) = (win.w, win.h);
+    let (fg, bg) = (rgb(e.foreground), rgb(e.background));
+    let (fl, bl) = (g("foregroundLevel"), g("backgroundLevel"));
+    let (tex, sc, rel, inv) = (e.choice("texture"), (g("scaling") / 100.0).clamp(0.5, 2.0), g("relief") / 50.0, e.flag("invert"));
+    let lt = light_dir(e.choice("light"));
+    let (fg_end, mid_lo, mid_hi, bg_start) = conte_crayon_limits(fl, bl);
+    // Average in f64 so even the largest finite RGB samples have a finite tone.
+    let mut tone: Vec<f32> = win.c.iter().map(|p| ((f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2])) / 3.0) as f32).collect();
+    // Exclude non-finite tones along with hidden colours. Bound the finite tones so a huge
+    // sample cannot erase ordinary tones from the running sum when it enters and leaves.
+    let cover = (hidden.contains(&true) || tone.iter().any(|v| !v.is_finite()))
+        .then(|| tone.iter().enumerate().map(|(i, v)| if hidden.get(i).copied().unwrap_or(false) || !v.is_finite() { 0.0 } else { 1.0 }).collect::<Vec<_>>());
+    for v in &mut tone {
+        *v = if v.is_finite() { v.clamp(-1e3, 1e3) } else { 0.0 };
+    }
+    blur_covered(&mut tone, cover.as_deref(), (w, h), 0.9);
+    let (bx, by) = (i64::from(ctx.bounds.x0), i64::from(ctx.bounds.y0));
+    let mid = [0.5, 0.5, 0.5];
+    let (w_img, amp) =
+        if rel > 0.0 { (1.0 - 0.94 * rel.powf(1.6), 0.38 * (rel / 0.08).min(1.0).powf(0.65) + 0.26 * ((rel - 0.08) / 0.92).max(0.0)) } else { (1.0, 0.0) };
+    let inv_sign = if inv { -1.0 } else { 1.0 };
+    for i in 0..win.c.len() {
+        let (x, y) = win.xy(i);
+        let (px, py) = ((i64::from(x) - bx) as f32 + 0.5, (i64::from(y) - by) as f32 + 0.5);
+        let mut h_tex = texture(tex, px, py, sc);
+        if inv {
+            h_tex = 1.0 - h_tex;
+        }
+        let h_lit = if amp > 0.0 {
+            let gx = (texture(tex, px + 1.0, py, sc) - texture(tex, px - 1.0, py, sc)) * 0.5;
+            let gy = (texture(tex, px, py + 1.0, sc) - texture(tex, px, py - 1.0, sc)) * 0.5;
+            h_tex - (gx * lt.0 + gy * lt.1) * inv_sign * 0.8
+        } else {
+            h_tex
+        };
+        let t = tone[i] * w_img + 0.27 * (1.0 - w_img) + (h_lit - 0.5) * amp;
+        win.c[i] = if t <= fg_end {
+            fg
+        } else if t < mid_lo {
+            mix(fg, mid, (t - fg_end) / (mid_lo - fg_end).max(1e-5))
+        } else if t <= mid_hi {
+            mid
+        } else if t < bg_start {
+            mix(mid, bg, (t - mid_hi) / (bg_start - mid_hi).max(1e-5))
+        } else {
+            bg
+        };
+    }
+}
+
 /// Sketch filters (foreground is ink, background is paper).
 fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
@@ -1458,58 +1511,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) ->
                 win.c[i] = grey(smoothstep(0.05, 0.95, v));
             }
         }
-        F::ConteCrayon => {
-            let (fl, bl) = (g("foregroundLevel"), g("backgroundLevel"));
-            let (tex, sc, rel, inv) = (e.choice("texture"), (g("scaling") / 100.0).clamp(0.5, 2.0), g("relief") / 50.0, e.flag("invert"));
-            let lt = light_dir(e.choice("light"));
-            let (fg_end, mid_lo, mid_hi, bg_start) = conte_crayon_limits(fl, bl);
-            // Average in f64 so even the largest finite RGB samples have a finite tone.
-            let mut tone: Vec<f32> = win.c.iter().map(|p| ((f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2])) / 3.0) as f32).collect();
-            // Exclude non-finite tones along with hidden colours. Bound the finite tones so a huge
-            // sample cannot erase ordinary tones from the running sum when it enters and leaves.
-            let cover = (hidden.contains(&true) || tone.iter().any(|v| !v.is_finite())).then(|| {
-                tone.iter().enumerate().map(|(i, v)| if hidden.get(i).copied().unwrap_or(false) || !v.is_finite() { 0.0 } else { 1.0 }).collect::<Vec<_>>()
-            });
-            for v in &mut tone {
-                *v = if v.is_finite() { v.clamp(-1e3, 1e3) } else { 0.0 };
-            }
-            blur_covered(&mut tone, cover.as_deref(), (w, h), 0.9);
-            let (bx, by) = (i64::from(ctx.bounds.x0), i64::from(ctx.bounds.y0));
-            let mid = [0.5, 0.5, 0.5];
-            let (w_img, amp) = if rel > 0.0 {
-                (1.0 - 0.94 * rel.powf(1.6), 0.38 * (rel / 0.08).min(1.0).powf(0.65) + 0.26 * ((rel - 0.08) / 0.92).max(0.0))
-            } else {
-                (1.0, 0.0)
-            };
-            let inv_sign = if inv { -1.0 } else { 1.0 };
-            for i in 0..win.c.len() {
-                let (x, y) = win.xy(i);
-                let (px, py) = ((i64::from(x) - bx) as f32 + 0.5, (i64::from(y) - by) as f32 + 0.5);
-                let mut h_tex = texture(tex, px, py, sc);
-                if inv {
-                    h_tex = 1.0 - h_tex;
-                }
-                let h_lit = if amp > 0.0 {
-                    let gx = (texture(tex, px + 1.0, py, sc) - texture(tex, px - 1.0, py, sc)) * 0.5;
-                    let gy = (texture(tex, px, py + 1.0, sc) - texture(tex, px, py - 1.0, sc)) * 0.5;
-                    h_tex - (gx * lt.0 + gy * lt.1) * inv_sign * 0.8
-                } else {
-                    h_tex
-                };
-                let t = tone[i] * w_img + 0.27 * (1.0 - w_img) + (h_lit - 0.5) * amp;
-                win.c[i] = if t <= fg_end {
-                    fg
-                } else if t < mid_lo {
-                    mix(fg, mid, (t - fg_end) / (mid_lo - fg_end).max(1e-5))
-                } else if t <= mid_hi {
-                    mid
-                } else if t < bg_start {
-                    mix(mid, bg, (t - mid_hi) / (bg_start - mid_hi).max(1e-5))
-                } else {
-                    bg
-                };
-            }
-        }
+        F::ConteCrayon => conte_crayon(e, win, hidden, ctx),
         F::GraphicPen => {
             let r = (g("strokeLength") / 2.0) as usize;
             let bal = g("lightDarkBalance") / 100.0;
