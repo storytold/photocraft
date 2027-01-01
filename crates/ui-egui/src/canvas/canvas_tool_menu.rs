@@ -2585,7 +2585,10 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         if command == "filter.lastFilter"
             && let Some((filter, _)) = photocraft_engine::filters::last_filter(&app.session)
         {
-            return crate::menus::is_enabled(app, &filter) && !crate::enable_rules::selection_menu_layer_blocks(app, menu.tool, &filter);
+            // Tree's own rule greys it on a Smart Object without the params it was saved with; Last Filter's reads them, so
+            // a saved `newLayer: true` keeps the row enabled there, as in the Filter menu (#32280).
+            let rule = if filter == "filter.render.tree" { "filter.lastFilter" } else { filter.as_str() };
+            return crate::menus::is_enabled(app, rule) && !crate::enable_rules::selection_menu_layer_blocks(app, menu.tool, &filter);
         }
         if crate::enable_rules::selection_menu_layer_blocks(app, menu.tool, command) {
             return false;
