@@ -164,3 +164,22 @@ fn halftone_pattern_tones_contrast_white_screen_alpha_and_grayscale() {
     let (_, glo, ghi) = stats(&gvals);
     assert!(glo > 0.25 && ghi < 0.70 && ghi - glo > 0.02, "grayscale midtone should show gentle screen: {glo}..{ghi}");
 }
+
+#[test]
+fn circle_and_line_change_gradually_through_the_contrast_range() {
+    // A Contrast step of 0.1 changes no pixel much, at either end and around the default 5: the
+    // kept Contrast 0 and 50 tone mapping must not jump to the soft screen one step away.
+    let b64 = Rect::new(0, 0, 64, 64);
+    let tones = [0.2f32, 105.0 / 255.0, 0.5, 0.8, 1.0];
+    for pat in ["circle", "line"] {
+        for tone in tones {
+            let flat = rgb_surface(64, 64, |_, _| [tone, tone, tone, 1.0]);
+            let pix = |c: f32| render_with(&flat, b64, 1.0, c, pat, 256);
+            for (from, to) in [(0.0, 0.1), (4.9, 5.0), (5.0, 5.1), (25.0, 25.1), (49.9, 50.0)] {
+                let (a, b) = (pix(from), pix(to));
+                let worst = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+                assert!(worst < 0.1, "{pat} tone {tone}: Contrast {from} to {to} moves a pixel by {worst}");
+            }
+        }
+    }
+}

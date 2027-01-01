@@ -604,8 +604,14 @@ fn halftone_curve(contrast: f32) -> (f32, f32) {
         (1.16 + 70.0 * t.powf(2.2), 0.354 * t.powf(0.35))
     }
 }
+/// How much of Circle's and Line's previous tone mapping shows at a clamped Contrast: all of it at
+/// 0 and at 50, none at the default 5, a straight ramp between.
+fn halftone_previous_weight(contrast: f32) -> f32 {
+    if contrast <= 5.0 { 1.0 - contrast / 5.0 } else { (contrast - 5.0) / 45.0 }
+}
 /// For each tone (0 = paper, 1 = solid ink), find the legacy threshold offset that keeps
-/// average ink equal to the tone. Circle and Line use this curve at the Contrast endpoints.
+/// average ink equal to the tone. Circle and Line use this curve in full at the Contrast endpoints
+/// and mix it with the soft screen in between (`halftone_previous_weight`).
 fn halftone_offsets(gain: f32) -> Vec<f32> {
     let half = 0.5 / gain.max(1e-3);
     let cover = |tau: f32| {
@@ -1481,9 +1487,13 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let con = g("contrast").clamp(0.0, 50.0);
             let (gain, pivot) = halftone_curve(con);
             let ty = e.choice("patternType");
-            let legacy = (matches!(ty, "circle" | "line") && matches!(con, 0.0 | 50.0)).then(|| {
+            // Circle and Line follow their previous tone mapping at the two ends of Contrast and
+            // the soft-screen curve at the default 5; in between the two mixes by `weight`, which
+            // is 1 at 0 and at 50, so that Contrast never jumps from one look to the other.
+            let weight = halftone_previous_weight(con);
+            let legacy = (matches!(ty, "circle" | "line") && weight > 0.0).then(|| {
                 let gain = 0.5 + con * 0.6;
-                (gain, halftone_offsets(gain))
+                (weight, gain, halftone_offsets(gain))
             });
             let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
             blur1(&mut l, w, h, cell * 0.15);
@@ -1509,15 +1519,20 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                         k as f32 / dots.len().max(1) as f32
                     }
                 };
-                win.c[i] = if let Some((gain, offsets)) = &legacy {
+                let soft = || {
+                    let base = l[i] * (0.735 + 0.185 * spot);
+                    clamp01(pivot + (base - pivot) * gain)
+                };
+                win.c[i] = if let Some((weight, gain, offsets)) = &legacy {
                     let tone = clamp01(1.0 - l[i]) * (offsets.len() - 1) as f32;
                     let (k, f) = (tone.floor() as usize, tone.fract());
                     let at = |j| offsets.get(j).copied().unwrap_or(offsets[offsets.len() - 1]);
                     let level = at(k) + (at(k + 1) - at(k)) * f;
-                    mix(bg, fg, clamp01(0.5 + (level - spot) * gain))
+                    let previous = clamp01(0.5 + (level - spot) * gain);
+                    let ink = if *weight >= 1.0 { previous } else { (1.0 - soft()) * (1.0 - weight) + previous * weight };
+                    mix(bg, fg, ink)
                 } else {
-                    let base = l[i] * (0.735 + 0.185 * spot);
-                    mix(fg, bg, clamp01(pivot + (base - pivot) * gain))
+                    mix(fg, bg, soft())
                 };
             }
         }
