@@ -382,6 +382,9 @@ fn shape_path_language_parses() {
         assert!(!g.items.is_empty(), "{}", g.name);
         for sh in g.items {
             assert!(names.insert(sh.name.clone()), "duplicate built-in shape {}", sh.name);
+            for sub in &sh.path.subpaths {
+                assert!(!sub.closed || sub.knots.len() >= 2, "{} has a closed contour with no segments", sh.name);
+            }
             let cov = super::shapes::thumbnail(&sh.path, 32);
             assert!(cov.iter().sum::<f32>() > 20.0, "{} is empty", sh.name);
         }

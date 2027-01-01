@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn extra_presets_fill_the_drag_box_when_stretched() {
+    for shape in library::groups().into_iter().flat_map(|group| group.items) {
+        let fitted = fit(&shape.path, [0.0, 0.0, 100.0, 100.0], false);
+        let (left, top, right, bottom) = fitted.curve_bounds().unwrap();
+        assert!(right - left >= 99.9 && bottom - top >= 99.9, "{} leaves a margin inside the drag box", shape.name);
+    }
+}
+
+#[test]
+fn gift_and_infinity_have_two_transparent_cutouts() {
+    let groups = library::groups();
+    for (name, x, y) in [("Gift", 27_usize, 21_usize), ("Infinity", 25, 50)] {
+        let shape = groups.iter().flat_map(|g| &g.items).find(|s| s.name == name).unwrap();
+        let pixels = photocraft_vector::path_coverage(&shape.path, Rect::new(0, 0, 100, 100));
+        for column in [x, 99 - x] {
+            assert!(pixels[y * 100 + column] < 0.01, "{name} cutout at {column} is filled");
+            assert!(pixels[(y + 16) * 100 + column] > 0.99, "{name} missing fill below cutout at {column}");
+        }
+    }
+}
+
+#[test]
 fn every_builtin_resolves_to_the_stored_outline_by_name_and_position() {
     let s = crate::session();
     for (gi, group) in s.presets().shapes.iter().enumerate() {
