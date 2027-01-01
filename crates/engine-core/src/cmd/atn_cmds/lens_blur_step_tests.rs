@@ -136,17 +136,42 @@ fn malformed_lens_blur_steps_round_trip_without_guessing() {
 }
 
 #[test]
+fn out_of_range_settings_import_as_their_limits_and_play() {
+    let d = desc("null")
+        .with("BkDp", D::Integer(300))
+        .with("BkIc", D::Integer(150))
+        .with("BkSb", D::Double(200.0))
+        .with("BkSt", D::Integer(300))
+        .with("BkNa", D::Integer(-5))
+        .with("BkIb", D::Double(150.0));
+    let loaded = load(Some(d.clone()));
+    assert!(loaded.unsupported.is_empty());
+    let params = json!({"focalDistance":255,"bladeCurvature":100,"brightness":100,"threshold":255,"noise":0,"radius":100});
+    assert_eq!(loaded.actions[0].steps[0].params, params);
+    check_playback(Some(d), params);
+}
+
+#[test]
 fn lossy_lens_blur_exports_are_reported() {
     for p in [
         json!({"depthMap":"channel","depthChannel":"Depth"}),
         json!({"depthMap":"channel","depthChannel":2147483648_u64}),
         json!({"depthChannel":0}),
         json!({"rotation":1.5}),
+        json!({"focalDistance":12.5}),
         json!({"seed":7}),
         json!({"target":"mask"}),
+        json!({"radius":15,"shape":"hexagon","bladeCurvature":0,"rotation":0,"depthMap":"none","focalDistance":0,"invert":false,
+            "brightness":0,"threshold":255,"noise":0,"distribution":"uniform","monochromatic":false,"seed":12345}),
     ] {
         let action = Action { name: "Focus".into(), steps: vec![ActionStep::new(COMMAND, p.clone())], ..Default::default() };
-        assert!(export("Filters", &[&action], &[], false).is_err(), "{p}");
+        let bytes = export("Filters", &[&action], &[], false).unwrap().0;
+        let file = atn::parse(&bytes).unwrap();
+        assert_ne!(file.actions[0].items[0].event, AtnEvent::Code(*b"Bokh"), "{p}");
+        let back = import(&bytes).unwrap();
+        assert!(back.unsupported.is_empty(), "{p}");
+        assert_eq!(back.actions[0].steps[0].command, COMMAND);
+        assert_eq!(back.actions[0].steps[0].params, p);
         assert_eq!(export("Filters", &[&action], &[], true).unwrap().1.len(), 1);
     }
 }

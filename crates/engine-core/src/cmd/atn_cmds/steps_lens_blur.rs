@@ -54,10 +54,20 @@ fn params(d: &Descriptor) -> Option<Value> {
     if d.items.len() != encoded.items.len() || !encoded.items.iter().all(|item| d.items.contains(item)) {
         return None;
     }
-    if let Some(radius) = p.get("radius") {
-        p["radius"] = json!(radius.as_f64()?.clamp(0.0, 100.0));
+    // Playback refuses a value outside the command's schema, so limit each ranged setting to the
+    // bounds the command itself applies. Rotation is left as recorded.
+    for (key, max) in [("radius", 100.0), ("bladeCurvature", 100.0), ("brightness", 100.0), ("noise", 100.0), ("focalDistance", 255.0), ("threshold", 255.0)] {
+        if let Some(value) = p.get(key) {
+            p[key] = if value.is_f64() { json!(value.as_f64()?.clamp(0.0, max)) } else { json!(value.as_i64()?.clamp(0, max as i64)) };
+        }
     }
     Some(p)
+}
+
+/// Steps the Lens Blur event can't write exactly (a seed, a channel given by name, a fractional
+/// rotation, ...) are saved as PhotoCraft's own event, which keeps every setting, not refused.
+pub(super) fn refused_stays_native(id: &str) -> bool {
+    id == COMMAND
 }
 
 pub(super) fn to(_: &str, p: &Value) -> Option<Descriptor> {
