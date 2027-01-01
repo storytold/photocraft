@@ -1022,10 +1022,18 @@ pub(crate) fn texture_from_path(path: &str) -> Result<Arc<algo::TextureHeights>>
 pub(crate) fn resolve_gallery_textures(effects: &mut [algo::GalleryEffect]) -> Result<()> {
     for e in effects {
         if let (Some(path), None) = (e.texture_file.as_deref(), &e.loaded_texture) {
-            e.loaded_texture = Some(texture_from_path(path)?);
+            e.loaded_texture = Some(texture_in_document(path)?);
         }
     }
     Ok(())
+}
+
+/// [`texture_from_path`] of a `textureFile` as a smart filter re-render finds it: followed only as
+/// [`crate::doc_path::resolve`] allows, so a relative path names the same file when the command runs and when the
+/// filter renders again.
+pub(crate) fn texture_in_document(path: &str) -> Result<Arc<algo::TextureHeights>> {
+    let file = crate::doc_path::resolve(path).map_err(|why| crate::doc_path::refusal("the texture", path, why))?;
+    texture_from_path(&file.to_string_lossy())
 }
 
 /// [`resolve_gallery_textures`] for a smart filter's re-render: the paths are stored in the document, so they are
@@ -1035,8 +1043,7 @@ pub(crate) fn resolve_gallery_textures(effects: &mut [algo::GalleryEffect]) -> R
 pub(crate) fn read_stored_textures(effects: &mut [algo::GalleryEffect]) {
     for e in effects {
         if let (Some(path), None) = (e.texture_file.as_deref(), &e.loaded_texture) {
-            let file = crate::doc_path::resolve(path).ok();
-            e.loaded_texture = file.and_then(|file| texture_from_path(&file.to_string_lossy()).ok());
+            e.loaded_texture = texture_in_document(path).ok();
         }
     }
 }

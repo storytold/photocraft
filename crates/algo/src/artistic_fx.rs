@@ -1464,7 +1464,7 @@ pub(crate) fn glass_bytes(effects: &[GalleryEffect], global: Option<(u64, u64)>,
 /// the default settings in #28702. They still scale linearly with Distortion.
 fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
     let (distortion, smoothness, scale) = (e.get("distortion"), e.get("smoothness"), (e.get("scaling") / 100.0).clamp(0.5, 2.0));
-    let kind = glass_kind(e);
+    let (kind, source) = (glass_kind(e), tex(e));
     let (step, blur) = glass_step_and_blur(e);
     let (gain, scale) = if kind == "frosted" {
         // Frost is no finer than a pixel, so below 100 % only the shift shrinks.
@@ -1495,7 +1495,7 @@ fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
             let (u, v) = (x / scale, y / scale);
             0.5 * (vnoise(u, v / 3.5, 114) + vnoise(u / 3.5, v, 115))
         } else {
-            texture(tex(e), x, y, scale)
+            texture(source, x, y, scale)
         }
     };
     let raw: Vec<f32> = (0..w * h).map(|i| height(place(r.x0, i % w), place(r.y0, i / w))).collect();

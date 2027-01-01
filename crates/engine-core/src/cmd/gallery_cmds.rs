@@ -146,7 +146,7 @@ pub(crate) fn check_new_textures(command: &str, previous: &Value, new: &Value) -
     let paths = |p: &Value| -> Vec<String> { effects_of(command, p).into_iter().filter_map(|e| e.texture_file).collect() };
     let before = paths(previous);
     for path in paths(new).iter().filter(|path| !before.contains(path)) {
-        crate::filters_ext::texture_from_path(path)?;
+        crate::filters_ext::texture_in_document(path)?;
     }
     Ok(())
 }

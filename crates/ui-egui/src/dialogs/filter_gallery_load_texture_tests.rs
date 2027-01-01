@@ -436,6 +436,11 @@ fn the_row_names_the_loaded_file_and_a_built_in_choice_drops_it() {
     assert!(command(&h)["effects"][0]["params"].get("textureFile").is_none_or(|f| f == ""), "{}", command(&h));
     h.run_steps(2);
     assert!(h.query_by_label("stripes.psd").is_none(), "the name goes with the file");
+    // A file automation sets goes the same way.
+    set_params(&mut h, json!({"textureFile": stripes}));
+    assert_eq!(command(&h)["effects"][0]["params"]["textureFile"], json!(stripes));
+    set_params(&mut h, json!({"texture": "burlap"}));
+    assert!(command(&h)["effects"][0]["params"].get("textureFile").is_none(), "{}", command(&h));
 }
 
 #[test]

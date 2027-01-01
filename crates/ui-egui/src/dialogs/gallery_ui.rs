@@ -176,8 +176,17 @@ fn texture_row() -> Param {
     .on_set(set_texture_file)
 }
 
-/// Automation sets the texture file as text, as the file dialog's answer does.
+/// Automation sets the texture file as text, as the file dialog's answer does, and ties it to the Texture list's value
+/// the same way, so picking another texture in the list drops it.
 fn set_texture_file(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    if key == TEXTURE_FILE {
+        match (&value, fields.get("texture").cloned()) {
+            (Value::String(text), Some(list)) if !text.is_empty() => fields.set(TEXTURE_FOR, list),
+            _ => {
+                fields.remove(TEXTURE_FOR);
+            }
+        }
+    }
     match value {
         Value::String(text) => fields.set(key, text),
         Value::Null => {
