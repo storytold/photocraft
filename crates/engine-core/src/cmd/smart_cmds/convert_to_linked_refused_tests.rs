@@ -1,8 +1,8 @@
-//! #26924: Convert to Linked is enabled in any document that contains a smart object, refuses
-//! non-embedded layers (linked smart objects, pixel layers, Background, groups without smart
-//! objects) with a reason and without writing a file or adding a history state, keeps PSD
-//! embedded placed layers convertible, and still converts the embedded smart object in a mixed
-//! selection.
+//! #26924: Convert to Linked is enabled in a document that contains a smart object when a measured
+//! case is selected (a single linked smart object, pixel layer, Background or group without a smart
+//! object), refuses those with a reason and without writing a file or adding a history state,
+//! keeps PSD embedded placed layers convertible, and still converts the embedded smart object in a
+//! mixed selection. Unmeasured selections keep today's greyed state.
 
 use std::sync::Arc;
 
@@ -243,4 +243,43 @@ fn mixed_selection_with_embedded_smart_object_converts_the_embedded_one() {
     assert_eq!(sm_emb.source, SmartSource::Linked { path: out_b.to_str().unwrap().into() });
     let LayerContent::Smart(sm_lnk) = &s2.active().unwrap().doc.layer(linked2).unwrap().content else { panic!("smart") };
     assert_eq!(sm_lnk.source, SmartSource::Linked { path: linked2_path.to_str().unwrap().into() });
+}
+
+/// Not measured in the reference: a type layer, a group holding a smart object and several layers
+/// none of them an embedded smart object keep today's greyed state (the active layer must be a smart
+/// object), with a reason that does not claim the selection holds no smart object.
+#[test]
+fn unmeasured_selections_stay_greyed_in_a_document_with_a_smart_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("unmeasured.pcraft");
+    let mut s = session();
+    let embedded = embedded_smart(&mut s);
+
+    let pixel_a = painted_layer(&mut s);
+    let pixel_b = painted_layer(&mut s);
+    select(&mut s, &[pixel_a, pixel_b]);
+    assert!(!s.is_enabled(TO_LINKED), "two pixel layers selected");
+    assert!(s.execute(TO_LINKED, json!({"path": out.to_str().unwrap()})).is_err());
+
+    s.execute("type.create", json!({"text": "Hi", "size": 14, "x": 4, "y": 20})).unwrap();
+    let text = s.active().unwrap().active_layer.unwrap();
+    select(&mut s, &[text]);
+    assert!(!s.is_enabled(TO_LINKED), "type layer active");
+
+    select(&mut s, &[embedded]);
+    let group = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    for selection in [vec![group], vec![group, pixel_a]] {
+        select(&mut s, &selection);
+        assert!(!s.is_enabled(TO_LINKED), "group holding a smart object active");
+        let err = s.execute(TO_LINKED, json!({"path": out.to_str().unwrap()})).unwrap_err().to_string();
+        assert!(!err.contains("none of the selected layers"), "{err}");
+    }
+    assert!(!out.exists());
+
+    // Naming the group with `layer` while an embedded smart object is active: the gate judges that group, so it stays greyed too.
+    let other_embedded = embedded_smart(&mut s);
+    select(&mut s, &[other_embedded]);
+    let err = s.execute(TO_LINKED, json!({"layer": group.0, "path": out.to_str().unwrap()})).unwrap_err().to_string();
+    assert!(!err.contains("none of the selected layers"), "{err}");
+    assert!(!out.exists());
 }

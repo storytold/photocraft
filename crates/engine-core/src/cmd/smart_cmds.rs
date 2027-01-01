@@ -267,6 +267,24 @@ pub fn convert_to_linked_selection(s: &Session) -> Option<std::result::Result<La
     let refusal = if d.selected_layers().len() != 1 || active_is_group { ConvertToLinkedRefusal::NoneEmbedded } else { ConvertToLinkedRefusal::NotEmbedded };
     Some(Err(refusal))
 }
+/// Convert to Linked… is enabled in a document with a smart object for the cases measured in the
+/// reference application (#26924): an embedded smart object among the selection, and a single
+/// selected linked smart object, pixel layer (Background included) or group without a smart object,
+/// which the command refuses with a reason. A type or other layer, a group holding a smart object and
+/// several layers none of them an embedded smart object were not measured and keep today's rule: the
+/// active layer must be a smart object.
+fn can_convert_to_linked(s: &Session) -> std::result::Result<(), String> {
+    has_any_smart(s)?;
+    if mixed_selection(s) || matches!(convert_to_linked_selection(s), Some(Ok(_))) {
+        return Ok(());
+    }
+    if let Some([l]) = selected_layers(s)?.as_deref()
+        && (is_smart(l) || l.is_group() || matches!(l.content, LayerContent::Raster(_)))
+    {
+        return Ok(());
+    }
+    has_smart(s)
+}
 fn convert_to_linked_target(s: &Session, p: &Value) -> Result<LayerId> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     if p.get("layer").is_some_and(|v| !v.is_null()) {
@@ -956,7 +974,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert to Linked…",
             SO,
             r##"{"layer":id?,"path":str} (writes the contents there and links that layer alone: copies that shared its contents stay as they are; default: the active layer when it is an embedded smart object, else the top-most selected embedded smart object)"##,
-            has_any_smart,
+            can_convert_to_linked,
             |s, p| {
                 let target = convert_to_linked_target(s, p)?;
                 let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
