@@ -200,6 +200,23 @@ fn reticulation_edge_lines_colors_tiling_and_grayscale() {
         }
     }
 
+    // The colour stored under transparency must not draw a rim around the shape, and tiles must agree on it.
+    let (shape_x, shape_y) = (20..44, 20..44);
+    let on_clear = |hidden: f32| {
+        rgb_surface(64, 64, |x, y| if shape_x.contains(&x) && shape_y.contains(&y) { [0.5, 0.5, 0.5, 1.0] } else { [hidden, hidden, hidden, 0.0] })
+    };
+    let (black, gray) = (on_clear(0.0), on_clear(0.5));
+    let visible = |x: usize, y: usize| shape_x.contains(&(x as i32)) && shape_y.contains(&(y as i32));
+    let hide_16 = render_with(&black, b64, (0.0, 40.0, 5.0), ([0.0; 3], [1.0; 3]), 16);
+    let hide_256 = render_with(&black, b64, (0.0, 40.0, 5.0), ([0.0; 3], [1.0; 3]), 256);
+    let other_256 = render_with(&gray, b64, (0.0, 40.0, 5.0), ([0.0; 3], [1.0; 3]), 256);
+    for (idx, ((p16, p256), q)) in hide_16.as_chunks::<4>().0.iter().zip(hide_256.as_chunks::<4>().0).zip(other_256.as_chunks::<4>().0).enumerate() {
+        if visible(idx % 64, idx / 64) {
+            assert!((p256[0] - q[0]).abs() < 1e-4, "hidden colour changed the result at {idx}");
+            assert!((p16[0] - p256[0]).abs() < 1e-4, "tile mismatch beside transparency at {idx}");
+        }
+    }
+
     // An extreme finite sample must not leave a blur residue that depends on the tile.
     for peak in [1e20f32, -1e20] {
         let mut big = rgb_surface(64, 64, |_, _| [0.5, 0.5, 0.5, 1.0]);
