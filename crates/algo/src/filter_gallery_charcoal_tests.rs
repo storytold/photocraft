@@ -97,6 +97,24 @@ fn fine_detail_at_the_image_border_is_found_like_inside_it() {
 }
 
 #[test]
+fn a_gradient_that_runs_into_the_border_stays_paper() {
+    // Across, down, diagonal, and curved so that it is steeper at one border than the other.
+    let ramps: [fn(f32, f32) -> f32; 4] = [|x, _| x / 95.0, |_, y| y / 95.0, |x, y| (x + y) / 190.0, |x, y| (x * x + y * y) / 18050.0];
+    for (n, ramp) in ramps.into_iter().enumerate() {
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+        for y in 0..96 {
+            for x in 0..96 {
+                s.fill_rect(Rect::new(x, y, x + 1, y + 1), &[ramp(x as f32, y as f32)]);
+            }
+        }
+        let out = charcoal(&s, 1.0, 5.0, 50.0, false, 96);
+        assert!(out == charcoal(&s, 1.0, 5.0, 50.0, false, 17));
+        let inked = out.iter().position(|&v| v < 1.0).map(|i| (i % 96, i / 96));
+        assert_eq!(inked, None, "ramp {n} has ink");
+    }
+}
+
+#[test]
 fn infinite_and_nan_channels_leave_finite_pixels() {
     let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
     s.fill_rect(B, &[0.5; 3]);

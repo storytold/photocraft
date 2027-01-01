@@ -1384,36 +1384,39 @@ fn charcoal_radius(e: &GalleryEffect) -> usize {
     (e.get("charcoalThickness") * 1.5).round() as usize
 }
 
-/// The two samples `r` away from `p` on one axis, as indices into a window of `len` pixels that
-/// starts at `origin`. Beside the edge of `frame` (start, end) a sample that would leave it is
-/// mirrored to the other side of the pixel, so a feature at the image border still has
-/// contrasting neighbours; a frame too small for either side leaves the pixel itself.
-fn charcoal_sides(p: usize, r: usize, origin: i64, len: usize, frame: (i64, i64)) -> (usize, usize) {
+/// How far the tone at `p` stands out from the two samples `r` away on one axis, a line of `len`
+/// window pixels that starts at `origin` and is read by `tone`: positive only when both samples are
+/// lighter or both are darker. Beside the edge of `frame` (start, end) a sample that would leave it
+/// is mirrored to the other side of the pixel, so a feature at the image border still has
+/// contrasting neighbours. That one sample counts only if the border pixel is not across the pixel's
+/// tone from it, and only as far as the change towards it is not a steady slope, so a gradient that
+/// runs into the border has no detail there. A frame too small for either side gives zero.
+fn charcoal_contrast(p: usize, r: usize, origin: i64, len: usize, frame: (i64, i64), tone: impl Fn(usize) -> f32) -> f32 {
     let at = origin + p as i64;
-    let (below, above) = (at - r as i64, at + r as i64);
-    let (a, b) = if at < frame.0 || at >= frame.1 {
-        (below, above)
-    } else {
-        let (below_in, above_in) = (below >= frame.0, above < frame.1);
-        (
-            if below_in {
-                below
-            } else if above_in {
-                above
-            } else {
-                at
-            },
-            if above_in {
-                above
-            } else if below_in {
-                below
-            } else {
-                at
-            },
-        )
-    };
-    let index = |v: i64| (v - origin).clamp(0, len as i64 - 1) as usize;
-    (index(a), index(b))
+    let r = r as i64;
+    let inside = |v: i64| v >= frame.0 && v < frame.1;
+    let read = |v: i64| tone((v - origin).clamp(0, len as i64 - 1) as usize);
+    let t = tone(p);
+    let (below, above) = (inside(at - r), inside(at + r));
+    if !inside(at) || (below && above) {
+        let (a, b) = (read(at - r), read(at + r));
+        return (a.min(b) - t).max(t - a.max(b));
+    }
+    if !(below || above) {
+        return 0.0;
+    }
+    let (toward, border) = if above { (1, frame.0) } else { (-1, frame.1 - 1) };
+    // In f64 no difference of two finite tones overflows.
+    let t = f64::from(t);
+    let sample = f64::from(read(at + toward * r));
+    if (f64::from(read(border)) - t) * (sample - t) < 0.0 {
+        return 0.0;
+    }
+    // The border pixel itself has nothing behind it to show a slope, so compare the two halves of
+    // the way to the sample (for the nearest sample, the two steps inwards): equal on a ramp.
+    let middle = f64::from(read(at + toward * (r / 2).max(1)));
+    let far = f64::from(read((at + toward * r.max(2)).clamp(frame.0, frame.1 - 1)));
+    (sample - t).abs().min((far - 2.0 * middle + t).abs()) as f32
 }
 
 /// Sketch filters (foreground is ink, background is paper).
@@ -1478,19 +1481,13 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) ->
             let origin = (win.r.x0 as i64, win.r.y0 as i64);
             for i in 0..win.c.len() {
                 let (x, y) = (i % w, i / w);
-                // The two samples r away on either side, on the row and on the column.
-                let pairs = |r: usize| {
-                    let (xa, xb) = charcoal_sides(x, r, origin.0, w, frame_x);
-                    let (ya, yb) = charcoal_sides(y, r, origin.1, h, frame_y);
-                    [(tone[y * w + xa], tone[y * w + xb]), (tone[ya * w + x], tone[yb * w + x])]
-                };
                 // A light or dark feature has contrasting neighbours on both sides.
                 // Flats, ramps and isolated steps have no such fine detail.
                 let mut detail = 0.0_f32;
                 for r in [1, 2, 4, CHARCOAL_DETAIL] {
-                    for (a, b) in pairs(r) {
-                        detail = detail.max(a.min(b) - tone[i]).max(tone[i] - a.max(b));
-                    }
+                    let row = charcoal_contrast(x, r, origin.0, w, frame_x, |x| tone[y * w + x]);
+                    let column = charcoal_contrast(y, r, origin.1, h, frame_y, |y| tone[y * w + x]);
+                    detail = detail.max(row).max(column);
                 }
                 let fine = smoothstep(0.01, 0.2, detail);
                 let mut ink = 0.0;
