@@ -216,15 +216,26 @@ impl DichromatGamut {
     }
 
     /// Out-of-gamut mask for RGBA pixels: `255` where alpha > 0 and RGB is out of gamut, `0`
-    /// elsewhere. Returns the number of flagged pixels.
+    /// elsewhere. Returns the number of flagged pixels among the first `min(px.len(), mask.len())`
+    /// pixels. On native targets, processing at least 16,384 pixels uses the Rayon pool.
     pub fn mask_rgba(&self, px: &[[f32; 4]], mask: &mut [u8]) -> usize {
-        let mut count = 0;
-        for (p, m) in px.iter().zip(mask.iter_mut()) {
-            let hit = p[3] > 0.0 && self.out_of_gamut(&[p[0], p[1], p[2]]);
-            *m = if hit { 255 } else { 0 };
-            count += usize::from(hit);
+        let run = |px: &[[f32; 4]], mask: &mut [u8]| {
+            let mut count = 0;
+            for (p, m) in px.iter().zip(mask.iter_mut()) {
+                let hit = p[3] > 0.0 && self.out_of_gamut(&[p[0], p[1], p[2]]);
+                *m = if hit { 255 } else { 0 };
+                count += usize::from(hit);
+            }
+            count
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if px.len().min(mask.len()) >= 16 * 1024 {
+            use rayon::prelude::*;
+
+            const CHUNK_PIXELS: usize = 4 * 1024;
+            return px.par_chunks(CHUNK_PIXELS).zip(mask.par_chunks_mut(CHUNK_PIXELS)).map(|(px, mask)| run(px, mask)).sum();
         }
-        count
+        run(px, mask)
     }
 }
 

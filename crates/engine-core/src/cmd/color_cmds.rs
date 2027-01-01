@@ -1956,11 +1956,11 @@ pub(crate) fn mode_step_label(mode: ColorMode) -> &'static str {
 
 // ------------------------------------------------------------------ gamut
 
-/// Out-of-gamut mask of the document composite against `setup`'s profile: one byte per
-/// canvas pixel (255 = out of gamut, transparent pixels never are), plus the count. Judged in the
-/// composite profile of the mode, as the free [`composite_profile`] describes it; a session judges
-/// in [`ColorState::composite_profile`] instead, the space the canvas shows ([`ColorState::gamut_mask`],
-/// #14224).
+/// Out-of-gamut mask of the document composite: one byte per canvas pixel (255 = out of gamut,
+/// transparent pixels never are), plus the count. The check uses
+/// [`DichromatGamut`](crate::proof_sim::DichromatGamut) for colour blindness setups and `setup`'s profile for other setups.
+/// The source is the mode's [`composite_profile`]. A session uses [`ColorState::composite_profile`],
+/// the space the canvas shows ([`ColorState::gamut_mask`], #14224).
 pub fn gamut_mask(doc: &Document, setup: &ProofSetup, threshold: f32) -> Result<(Vec<u8>, usize)> {
     if proofs_own_inks(doc, &document_profile(doc), setup) {
         return Ok(in_gamut(doc));
@@ -1970,6 +1970,7 @@ pub fn gamut_mask(doc: &Document, setup: &ProofSetup, threshold: f32) -> Result<
 
 /// Whether `setup` proofs a CMYK document in the document's own profile: every ink it holds is one the proof prints, so
 /// the gamut warning flags nothing, whatever the RGB composite on the display looks like (#30836).
+/// Always false for colour blindness proofs.
 fn proofs_own_inks(doc: &Document, own: &Profile, setup: &ProofSetup) -> bool {
     !matches!(setup.kind, crate::proof_sim::ProofKind::Protanopia | crate::proof_sim::ProofKind::Deuteranopia)
         && doc.mode == ColorMode::Cmyk
@@ -2426,6 +2427,8 @@ fn proof_colors(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn gamut_warning(s: &mut Session, p: &Value) -> Result<Value> {
+    use crate::proof_sim::ProofKind;
+
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
     // Resolved before anything changes, so a refused or unreadable override leaves the warning as it was.
@@ -2439,12 +2442,16 @@ fn gamut_warning(s: &mut Session, p: &Value) -> Result<Value> {
     let (on, threshold) = (pv.gamut_warning, pv.gamut_threshold);
     if let Some(profile) = other {
         setup.profile = profile;
-        setup.kind = crate::proof_sim::ProofKind::Profile;
+        setup.kind = ProofKind::Profile;
     }
     let (_, count) = s.color().gamut_mask(&doc, &setup, threshold)?;
     // 64 bits: a document may hold more pixels than a 32-bit `usize` (wasm) counts.
     let total = u64::from(doc.size.width) * u64::from(doc.size.height);
-    Ok(json!({ "on": on, "profile": setup.profile.description, "threshold": threshold, "outOfGamut": count, "fraction": count as f64 / total.max(1) as f64 }))
+    let (key, target) = match setup.kind {
+        ProofKind::Protanopia | ProofKind::Deuteranopia => ("kind", setup.kind.id()),
+        _ => ("profile", setup.profile.description.as_str()),
+    };
+    Ok(json!({ "on": on, (key): target, "threshold": threshold, "outOfGamut": count, "fraction": count as f64 / total.max(1) as f64 }))
 }
 
 /// Edit › Color Settings: read or change working spaces, policies and conversion options.

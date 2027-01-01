@@ -1,8 +1,10 @@
 //! #30840: Gamut Warning under Color Blindness proof views flags colours the dichromat view
 //! cannot represent rather than colours a CMYK press cannot print.
 
+use craft_cms::Builtin;
 use serde_json::json;
 
+use super::{DichromatGamut, ProofKind};
 use crate::Session;
 use crate::color_cmds::ColorExt;
 
@@ -139,6 +141,9 @@ fn flags_are_identical_with_proof_colors_on_or_off_and_independent_of_prior_cmyk
     for cmd in ["view.proofSetup.colorBlindnessProtanopia", "view.proofSetup.colorBlindnessDeuteranopia"] {
         let mut s_fogra = flat_doc([224, 172, 140], 1.0);
         s_fogra.execute("view.proofSetup", json!({"profile": "coated-fogra39"})).unwrap();
+        let profile_warning = s_fogra.execute("view.gamutWarning", json!({"on": true})).unwrap();
+        assert!(profile_warning.get("profile").is_some());
+        assert!(profile_warning.get("kind").is_none());
         s_fogra.execute(cmd, json!({})).unwrap();
         let on_fogra = s_fogra.execute("view.gamutWarning", json!({"on": true})).unwrap();
         let lut_on_fogra = lut_flags(&s_fogra, 9);
@@ -158,6 +163,35 @@ fn flags_are_identical_with_proof_colors_on_or_off_and_independent_of_prior_cmyk
         let lut_on_coated = lut_flags(&s_coated, 9);
         assert_eq!(on_fogra["outOfGamut"], on_coated["outOfGamut"], "{cmd}: count depends on prior CMYK profile");
         assert_eq!(lut_on_fogra, lut_on_coated, "{cmd}: canvas LUT flags depend on prior CMYK profile");
+
+        let kind = cmd.strip_prefix("view.proofSetup.").unwrap();
+        for reply in [&on_fogra, &off_fogra, &on_coated] {
+            assert_eq!(reply["kind"], kind);
+            assert!(reply.get("profile").is_none());
+        }
+        let overridden = s_coated.execute("view.gamutWarning", json!({"on": true, "profile": "coated-fogra39"})).unwrap();
+        assert_eq!(overridden, profile_warning);
+        assert_eq!(s_coated.execute("view.gamutWarning", json!({"on": true})).unwrap(), on_coated);
+    }
+}
+
+#[test]
+fn dichromat_mask_matches_per_pixel_check_across_parallel_threshold() {
+    const LIMIT: usize = 16 * 1024;
+    let samples = [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0], [1.0, 1.0, 0.0, 0.5], [0.0, 0.0, 1.0, 1.0], [0.5, 0.5, 0.5, 1.0]];
+    let pixels: Vec<_> = samples.into_iter().cycle().take(LIMIT + 3).collect();
+    for (source, kind) in [(Builtin::Srgb, ProofKind::Protanopia), (Builtin::DisplayP3, ProofKind::Deuteranopia)] {
+        let check = DichromatGamut::for_kind(source.profile(), kind, craft_cms::gamut::DEFAULT_THRESHOLD).unwrap().unwrap();
+        let flags = samples.map(|[r, g, b, a]| if a > 0.0 && check.out_of_gamut(&[r, g, b]) { 255 } else { 0 });
+        let expected: Vec<_> = flags.into_iter().cycle().take(pixels.len()).collect();
+        for (src_len, mask_len) in [(0, 3), (3, 0), (LIMIT - 1, LIMIT - 1), (LIMIT, LIMIT), (LIMIT + 1, LIMIT + 3), (LIMIT + 3, LIMIT + 2)] {
+            let mut mask = vec![7; mask_len];
+            let n = src_len.min(mask_len);
+            let count = check.mask_rgba(&pixels[..src_len], &mut mask);
+            assert_eq!(mask[..n], expected[..n], "{kind:?}, {src_len} pixels and {mask_len} mask bytes");
+            assert!(mask[n..].iter().all(|&byte| byte == 7));
+            assert_eq!(count, expected[..n].iter().filter(|&&byte| byte == 255).count());
+        }
     }
 }
 
