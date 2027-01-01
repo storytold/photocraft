@@ -336,6 +336,39 @@ fn cancel_after_a_change_without_a_history_state_keeps_it_unsaved() {
     }
 }
 
+/// A change of the layer selection between Apply and the dialog's result moves the document's revision, but is no
+/// change of the document: Cancel still takes the Apply back, and a second Apply with OK is still one state.
+#[test]
+fn a_layer_selection_after_apply_does_not_stop_cancel_or_split_the_state() {
+    let select_another = |f: &mut Fixture| {
+        let session = &mut f.h.state_mut().session;
+        let active = session.active().unwrap().active_layer;
+        let other = session.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l.id).find(|id| Some(*id) != active).expect("another layer");
+        let revision = session.active().unwrap().revision;
+        session.select_layer(other).unwrap();
+        assert_ne!(session.active().unwrap().revision, revision, "the selection moves the revision");
+    };
+    let mut f = fixture();
+    let before = history(&f.h);
+    let id = applied(&mut f);
+    select_another(&mut f);
+    control(&mut f.h, "ui.dialog.cancel", json!({"dialog": id}));
+    assert_eq!(pixel(&mut f.h), json!(WHITE), "the pixels are back");
+    assert!(badge_visible(&f.h), "Badge is shown again");
+    assert_eq!(history(&f.h), before, "the history is as before the dialog");
+
+    let mut f = fixture();
+    let before = history(&f.h);
+    let id = applied(&mut f);
+    select_another(&mut f);
+    apply(&mut f.h, &id, 1);
+    select_another(&mut f);
+    control(&mut f.h, "ui.dialog.confirm", json!({"dialog": id}));
+    let mut expected = before;
+    expected.push("Edit Variables".to_string());
+    assert_eq!(history(&f.h), expected, "one state for both Apply clicks and OK");
+}
+
 /// OK after such a change adds a state of its own: undoing it keeps the change.
 #[test]
 fn ok_after_a_change_without_a_history_state_does_not_undo_it() {

@@ -801,8 +801,9 @@ struct Step {
     key: String,
     /// The document the first Apply changed.
     doc: u64,
-    /// That document's revision as the dialog's latest command left it. Another revision is a change that was not
-    /// the dialog's, also one that made no history state (a new timeline, Content Credentials).
+    /// That document's revision as the dialog's latest command left it, without the changes that leave the document as
+    /// it is (`DocState::document_revision`: a layer selection, a type layer redrawn for its font). Another revision
+    /// is a change that was not the dialog's, also one that made no history state (a new timeline, Content Credentials).
     revision: u64,
     /// That document's saved revision while the dialog has made no unsaved change in a document that had none: Cancel
     /// leaves it saved again, unless a save moved the revision since.
@@ -829,7 +830,7 @@ fn step_doc<'a>(app: &'a PhotocraftApp, step: &Step) -> Option<&'a photocraft_en
 
 /// Whether the dialog's one state is still the active document's last one, and nothing else changed the document.
 fn is_last(app: &PhotocraftApp, step: &Step) -> bool {
-    step_doc(app, step).is_some_and(|st| st.revision == step.revision && st.coalesce.as_deref() == Some(step.key.as_str()))
+    step_doc(app, step).is_some_and(|st| st.document_revision() == step.revision && st.coalesce.as_deref() == Some(step.key.as_str()))
 }
 
 /// The saved revision of `step`'s document, when it is the active one.
@@ -858,7 +859,7 @@ fn resumed_step(app: &PhotocraftApp) -> Option<Step> {
         step.split = true;
         step.key = new_key(st);
         if st.doc.id.0 == step.doc {
-            step.revision = st.revision;
+            step.revision = st.document_revision();
         }
     }
     Some(step)
@@ -873,7 +874,7 @@ fn run_keyed(app: &mut PhotocraftApp, id: &str, mut params: Value, step: Option<
     params["coalesce"] = json!(step.key);
     let unsaved_since = step.saved.is_some() && saved_at(app, step) == step.saved;
     let ran = app.run(id, params).map(drop);
-    if let Some(revision) = step_doc(app, step).map(|st| st.revision) {
+    if let Some(revision) = step_doc(app, step).map(|st| st.document_revision()) {
         step.revision = revision;
     }
     if unsaved_since && let Some(saved) = saved_at(app, step) {
@@ -891,7 +892,7 @@ fn next_step(app: &PhotocraftApp) -> Option<Step> {
     Some(Step {
         key: new_key(st),
         doc: st.doc.id.0,
-        revision: st.revision,
+        revision: st.document_revision(),
         saved: st.at_saved_revision().then_some(st.saved_revision),
         writes: st.own_file_writes,
         path: st.path.clone(),
