@@ -234,6 +234,37 @@ fn apply_with_a_refused_name_raises_the_alert() {
     assert!(app.session.active().unwrap().doc.variables.defs.is_empty());
 }
 
+/// A document saved before the name rules can still hold a refused name. Apply with no edit sends no definition, so
+/// it applies the data set with no alert; an Apply after an edit defines the variables and is refused.
+#[test]
+fn an_unedited_apply_works_for_a_document_with_an_older_name() {
+    let (mut app, layer) = app_with_dialog();
+    app.run("image.variables.define", json!({"defs": [{"name": "headline", "layer": layer, "type": "visibility"}]})).unwrap();
+    app.run("image.variables.dataSets", json!({"dataSets": [{"name": "One", "values": [{"variable": "headline", "kind": "visibility", "value": false}]}]}))
+        .unwrap();
+    app.session
+        .edit("older file", |doc, _| {
+            doc.variables.defs[0].name = "a b".into();
+            doc.variables.data_sets[0].values[0].variable = "a b".into();
+            Ok(())
+        })
+        .unwrap();
+    let ctx = egui::Context::default();
+    app.framework.dialogs.take::<VariablesDialog>();
+    menu(&mut app, "image.variables.dataSets", &json!({})).unwrap().unwrap();
+    app.framework.dialogs.get_mut::<VariablesDialog>().unwrap().apply = Some(0);
+    take(&mut app, &ctx);
+    assert!(alerts(&app).is_empty(), "no name alert: {:?}", alerts(&app));
+    assert!(app.ui.status.is_empty(), "{}", app.ui.status);
+    assert_eq!(app.session.active().unwrap().doc.variables.active, Some(0), "the data set is applied");
+
+    let dialog = app.framework.dialogs.get_mut::<VariablesDialog>().unwrap();
+    dialog.state.defs[0].clip = true;
+    dialog.apply = Some(0);
+    take(&mut app, &ctx);
+    assert_eq!(alerts(&app), [INVALID_NAME], "an edited Apply defines the variables and is refused");
+}
+
 /// Two same-type names that are equal once cut to 255 characters would be refused by the engine as a duplicate after
 /// the dialog had closed: OK is refused here instead, the dialog stays open and nothing is saved. The same name twice
 /// is refused alike.

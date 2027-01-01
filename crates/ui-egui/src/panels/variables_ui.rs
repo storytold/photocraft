@@ -884,17 +884,21 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
 
 /// Saves the edited definitions and data sets as one "Edit Variables" history state, then applies
 /// `index` when given. OK adds its state even when nothing changed; an Apply that follows no edit
-/// adds only its own. A name longer than the engine keeps is cut in the data sets' values as in the
+/// adds only its own. The names are checked only when the save defines variables, so an Apply with no
+/// edit still applies the data set of a document that holds an older name. A name longer than the engine keeps is cut in the data sets' values as in the
 /// definitions, so the values still find their variable (#26717).
 fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>) -> Result<(), String> {
-    // The names are checked as typed, before the cut: a space past the 255th character is still refused.
-    if let Some(problem) = state.name_problem() {
-        return Err(problem);
-    }
+    let typed = state;
     let state = state.with_stored_names();
     let saved = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
     let edited = saved.is_none_or(|saved| saved.defs != state.defs || saved.data_sets != state.data_sets);
     if index.is_none() || edited {
+        // The names are checked as typed, before the cut: a space past the 255th character is still refused.
+        // Only a save that defines variables is checked: an Apply with no edit sends no definition, so a
+        // document that still holds an older name applies its data set.
+        if let Some(problem) = typed.name_problem() {
+            return Err(problem);
+        }
         app.run("image.variables.define", state.params())?;
     }
     if let Some(index) = index {
@@ -929,7 +933,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
                 }
             }
             // A refused name is shown as the name alert, as on OK (#26717).
-            Err(error) if state.name_problem().is_some() => {
+            Err(error) if state.name_problem().as_ref() == Some(&error) => {
                 crate::dialogs::alerts::show(app, craft::ui::dialog::Alert::new(tl!("Variables"), error));
             }
             Err(error) => app.ui.status = error,
