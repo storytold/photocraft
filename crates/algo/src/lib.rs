@@ -1401,6 +1401,29 @@ fn auto_tile(params: &FilterParams, bounds: Rect) -> i32 {
     }
 }
 
+/// Samples one tile's source window may hold (see the check in [`apply_tiled_with_impl`]).
+const WINDOW_SAMPLE_LIMIT: usize = 512 * 1024 * 1024;
+
+/// The automatic `tile` of a Filter Gallery stack, narrowed so that its source window (the tile grown by the stack's reach on
+/// every side, at `channels` plus the working samples per pixel) stays inside [`WINDOW_SAMPLE_LIMIT`]. A stack of wide Neon
+/// Glows reaches further than a full 2048 px tile can carry. Any other tile, and a stack whose reach leaves no room, is returned
+/// as it is.
+fn fit_gallery_tile(params: &FilterParams, bounds: Rect, channels: usize, tile: i32) -> i32 {
+    if !matches!(params, FilterParams::FilterGallery { .. }) || tile != auto_tile(params, bounds) {
+        return tile;
+    }
+    let Halo::Radius(reach) = params.halo_for(bounds) else { return tile };
+    let per_pixel = channels.saturating_add(gallery_working_samples(params)).max(1) as u64;
+    let side = (WINDOW_SAMPLE_LIMIT as u64 / per_pixel).isqrt();
+    let room = side.saturating_sub(2 * u64::from(reach.max(0).unsigned_abs()));
+    if room == 0 {
+        return tile;
+    }
+    // Whole multiples of 32 px where there is room for one.
+    let room = if room >= 32 { room / 32 * 32 } else { room };
+    tile.min(room.min(i32::MAX as u64) as i32)
+}
+
 /// [`working_bytes`] for a run through [`apply_in`] / [`apply_in_with`]: they clip `area` to
 /// `extent` before tiling, so admission counts only the tiles (and workers) the run really
 /// processes, not the halo-inflated [`output_area`] around the canvas (#11493).
@@ -1434,7 +1457,7 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
         let vertical = (h + margin).saturating_mul(2 * band.min(strip * threads));
         return band_bytes.saturating_mul(3).saturating_add(horizontal.max(vertical).saturating_mul(pixel));
     }
-    let tile = auto_tile(params, bounds).max(1) as u64;
+    let tile = fit_gallery_tile(params, bounds, channels, auto_tile(params, bounds)).max(1) as u64;
     // Each worker holds one tile's windows at a time, so no more workers than tiles hold them
     // at once (a 24 MP image at a 1024 px tile has 24 tiles, fewer than 32 threads).
     let tiles = u64::from(area.width()).div_ceil(tile).saturating_mul(u64::from(area.height()).div_ceil(tile)).max(1);
@@ -1697,6 +1720,7 @@ fn apply_tiled_with_impl(
     let tile =
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
+    let tile = fit_gallery_tile(params, bounds, fmt.channels(), tile);
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.
@@ -1731,7 +1755,7 @@ fn apply_tiled_with_impl(
         // Reject hostile source-window sizes before Image::read allocates them.
         // Ordinary filter parameters and automatic tiles fit these bounds.
         let too_many_tiles = checked_sharpen && tile_count > 1_048_576;
-        if read_samples > 512 * 1024 * 1024 || read_samples.checked_mul(std::mem::size_of::<f32>())? > isize::MAX as usize || too_many_tiles {
+        if read_samples > WINDOW_SAMPLE_LIMIT || read_samples.checked_mul(std::mem::size_of::<f32>())? > isize::MAX as usize || too_many_tiles {
             return None;
         }
     }

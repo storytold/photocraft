@@ -470,6 +470,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::DryBrush | F::Fresco => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
         F::FilmGrain | F::ChalkCharcoal | F::Reticulation | F::Grain | F::MosaicTiles | F::Texturizer => 0,
         F::RoughPastels => gs(0.6 + 1.2) + ((2.0 + g("strokeLength")) / 2.0) as i32 + 3,
+        // Black on white at Glow Brightness 0 is solid Foreground and reads no neighbour.
+        F::NeonGlow if neon_glow_black_on_white(e) && g("glowBrightness") <= 0.0 => 0,
         F::NeonGlow => gs(neon_glow_sigma(g("glowSize"), neon_glow_black_on_white(e))),
         F::DiffuseGlow => gs(GLOW_SOFTNESS) + gs(glow_spread(g("glowAmount"))),
         F::PaintDaubs => kuwahara_reach(daubs_radius(e)) + gs(1.5) + 1,
@@ -867,10 +869,11 @@ fn finish(win: &Win, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     res
 }
 
-/// The alpha of the pixels in `r`, which Diffuse Glow needs: the colour stored in a transparent pixel must not glow into the
-/// others. `None` if there is no such effect or everything is opaque.
+/// The alpha of the pixels in `r`, which Diffuse Glow and the black-on-white Neon Glow need: the colour stored in a transparent
+/// pixel must not glow into the others. `None` if there is no such effect or everything is opaque.
 fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Option<Vec<f32>> {
-    if !ctx.alpha || effects.iter().all(|e| e.filter != F::DiffuseGlow) {
+    let needs_cover = |e: &GalleryEffect| e.filter == F::DiffuseGlow || (e.filter == F::NeonGlow && neon_glow_black_on_white(e));
+    if !ctx.alpha || !effects.iter().any(needs_cover) {
         return None;
     }
     // An alpha that is no number counts as transparent: the running sums of the blur would carry it on.
@@ -882,7 +885,7 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
 /// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
 /// handles its own filters and reports whether the effect was one of them.
 fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
-    let handled = apply_artistic(e, win)
+    let handled = apply_artistic(e, win, cover)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
         || apply_sketch(e, win, ctx)
@@ -890,7 +893,11 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
 
-fn apply_neon_glow(e: &GalleryEffect, win: &mut Win) {
+/// The tones Neon Glow compares stay between black and 1000, as Diffuse Glow's do: a 32-bit pixel can hold any finite value,
+/// and beside an extreme one the running sums of the blur would lose the small values, so the edge would depend on the tile.
+const NEON_GLOW_TONE_MAX: f32 = 1e3;
+
+fn apply_neon_glow(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) {
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
     let size = e.get("glowSize");
@@ -917,12 +924,13 @@ fn apply_neon_glow(e: &GalleryEffect, win: &mut Win) {
             .iter()
             .map(|p| {
                 let v = ((f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2])) / 3.0) as f32;
-                if v.is_finite() { v } else { 0.0 }
+                if v.is_finite() { v.clamp(0.0, NEON_GLOW_TONE_MAX) } else { 0.0 }
             })
             .collect();
         let blurred = if sigma > 0.0 {
+            // Each pixel counts as much as its alpha, so the colour hidden in a transparent one is no edge.
             let mut m = avg.clone();
-            blur1(&mut m, w, h, sigma);
+            blur_covered(&mut m, cover, (w, h), sigma);
             Some(m)
         } else {
             None
@@ -954,7 +962,7 @@ fn apply_neon_glow(e: &GalleryEffect, win: &mut Win) {
 }
 
 /// Artistic filters: the painterly looks of the gallery.
-fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
+fn apply_artistic(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let bg = rgb(e.background);
@@ -1004,7 +1012,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
                 win.c[i] = highlights(grainy, v, area, inten);
             }
         }
-        F::NeonGlow => apply_neon_glow(e, win),
+        F::NeonGlow => apply_neon_glow(e, win, cover),
         F::PaintDaubs => {
             let ty = e.choice("brushType");
             kuwahara(win, daubs_radius(e));

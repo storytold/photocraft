@@ -190,3 +190,57 @@ fn neon_glow_keeps_extreme_f32_colours_finite() {
         assert!(result.iter().all(|v| v.is_finite()), "finite input should produce finite output at size {size}");
     }
 }
+
+#[test]
+fn neon_glow_ignores_the_colour_hidden_under_transparent_pixels() {
+    let bounds = Rect::new(0, 0, 32, 4);
+    let with_hidden = |hidden: f32| rgb_surface(32, 4, |x, _| if x < 16 { [1.0, 1.0, 1.0, 1.0] } else { [hidden, hidden, hidden, 0.0] });
+    for size in [-5.0, 5.0] {
+        let white = render_with(&with_hidden(1.0), bounds, size, 15.0, [0.0, 0.0, 1.0], 32);
+        let black = render_with(&with_hidden(0.0), bounds, size, 15.0, [0.0, 0.0, 1.0], 32);
+        for (i, (a, b)) in white.as_chunks::<4>().0.iter().zip(black.as_chunks::<4>().0).enumerate() {
+            if a[3] > 0.0 {
+                assert_eq!(a, b, "the visible pixel {i} at size {size} must not depend on the colour under transparent ones");
+            }
+        }
+    }
+}
+
+#[test]
+fn neon_glow_does_not_depend_on_tiles_beside_an_extreme_highlight() {
+    let bounds = Rect::new(0, 0, SIDE, 1);
+    let row = rgb_surface(SIDE, 1, |x, _| {
+        let v = if x == 0 { 2f32.powi(80) } else { 1.0 };
+        [v, v, v, 1.0]
+    });
+    let whole = render_with(&row, bounds, 5.0, 15.0, [0.0, 0.0, 1.0], 256);
+    let tiled = render_with(&row, bounds, 5.0, 15.0, [0.0, 0.0, 1.0], 16);
+    let worst = whole.iter().zip(&tiled).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(worst < 1e-3, "an extreme highlight must not make the glow depend on the tiles, worst diff={worst}");
+}
+
+/// 32 Neon Glows of the largest size are the most the gallery accepts; their reach must still fit one tile's source window.
+#[test]
+fn a_full_stack_of_wide_neon_glows_fits_the_window_limit() {
+    let mut e = GalleryEffect::new(GalleryFilter::NeonGlow);
+    e.foreground = [0.0, 0.0, 0.0, 1.0];
+    e.background = [1.0, 1.0, 1.0, 1.0];
+    e.set("glowSize", 24.0);
+    let stack = |brightness: f32| {
+        let mut e = e.clone();
+        e.set("glowBrightness", brightness);
+        vec![e; 32]
+    };
+    assert_eq!(crate::artistic_fx::reach(&stack(0.0)), 0, "solid Foreground reads no neighbour");
+
+    // The guard counts a tile's whole window, wherever the image ends, so the tile must leave room for the reach.
+    let effects = stack(15.0);
+    let reach = crate::artistic_fx::reach(&effects) as usize;
+    let params = FilterParams::FilterGallery { effects };
+    let auto = crate::auto_tile(&params, BOUNDS);
+    let tile = crate::fit_gallery_tile(&params, BOUNDS, 4, auto);
+    assert!(tile > 0 && tile < auto, "the tile must narrow for a reach of {reach}, got {tile} of {auto}");
+    let samples = (tile as usize + 2 * reach).pow(2) * (4 + 12);
+    assert!(samples <= crate::WINDOW_SAMPLE_LIMIT, "a tile's window must fit the limit, holds {samples}");
+    assert_eq!(crate::fit_gallery_tile(&params, BOUNDS, 4, 16), 16, "a tile chosen by the caller stays");
+}
