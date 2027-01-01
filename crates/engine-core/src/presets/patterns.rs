@@ -410,10 +410,12 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
                 let i = s.presets().pattern_groups.iter().position(|x| x.name == g).ok_or_else(|| bad(CMD, format!("no group \"{g}\"")))?;
                 s.presets_mut().pattern_groups.remove(i)
             };
-            let deleted = gone.item_count();
             let gone_ids: HashSet<String> = gone.all_items().into_iter().cloned().collect();
             let still_used: HashSet<String> = s.presets().pattern_groups.iter().flat_map(|gr| gr.all_items()).cloned().collect();
+            // The count is what leaves the library: a pattern another remaining group lists stays, and an id the library does not hold was never there.
+            let before = s.patterns.items.len();
             s.patterns.items.retain(|q| !gone_ids.contains(&q.id) || still_used.contains(&q.id));
+            let deleted = before - s.patterns.items.len();
             json!({"group": g, "deleted": deleted})
         }
         "move" => {
@@ -740,6 +742,23 @@ fn build_legacy_set() -> Vec<(&'static str, Vec<Pattern>)> {
     vec![("Geometric", geometric), ("Weaves", weaves), ("Surfaces", surfaces), ("Halftones", halftones)]
 }
 
+/// Copies of the set `append_legacy` derives ids for that [`is_legacy_pattern`] still recognises.
+const LEGACY_COPIES_RECOGNISED: u32 = 256;
+
+/// Whether `pattern` is one of the patterns `pattern.presets.appendLegacy` adds: a template's name and its id, or the id
+/// a later append derived for it. A pattern the user named alike is not (its id differs), and a panel shows it as typed.
+pub fn is_legacy_pattern(pattern: &Pattern) -> bool {
+    legacy_templates()
+        .iter()
+        .flat_map(|(_, list)| list)
+        .any(|t| t.name == pattern.name && (t.id == pattern.id || (2..=LEGACY_COPIES_RECOGNISED).any(|copy| derived_id(&t.id, copy) == pattern.id)))
+}
+
+/// The patterns `pattern.presets.appendLegacy` adds, as its first append names them.
+pub fn legacy_patterns() -> Vec<Pattern> {
+    legacy_templates().iter().flat_map(|(_, list)| list.iter().cloned()).collect()
+}
+
 fn legacy_templates() -> &'static Vec<(&'static str, Vec<Pattern>)> {
     static LEGACY: OnceLock<Vec<(&'static str, Vec<Pattern>)>> = OnceLock::new();
     LEGACY.get_or_init(build_legacy_set)
@@ -775,12 +794,15 @@ fn append_legacy(s: &mut Session, _: &Value) -> Result<Value> {
         }
         subgroups.push(Group::new(sub_name, ids));
     }
-    let mut group = Group::new(LEGACY_GROUP, Vec::new());
+    // A repeat append takes a name of its own ("Legacy Patterns 2", ...), so the panel and the group commands, which
+    // address a folder by its name, reach each copy and never the first one of the same name.
+    let name = super::unique_name_by(LEGACY_GROUP, |n| s.presets().pattern_groups.iter().any(|g| g.name == n));
+    let mut group = Group::new(name.as_str(), Vec::new());
     group.subgroups = subgroups;
     s.presets_mut().pattern_groups.push(group);
     presets_changed(s);
     let total: usize = s.presets().pattern_groups.iter().map(Group::item_count).sum();
-    Ok(json!({"group": LEGACY_GROUP, "groups": s.presets().pattern_groups.len(), "patterns": total}))
+    Ok(json!({"group": name, "groups": s.presets().pattern_groups.len(), "patterns": total}))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -841,7 +863,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Append Legacy Patterns",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {"group","groups","patterns"}"##,
+            params: r##"{} → {"group" (the appended group's name: "Legacy Patterns", then "Legacy Patterns 2"... when that name is taken),"groups","patterns"}"##,
             enabled: always,
             run: append_legacy,
             journal: true,

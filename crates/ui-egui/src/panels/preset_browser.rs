@@ -2535,6 +2535,34 @@ fn gradient_move_params(
     Some(json!({"action": "move", "preset": raw_name, "to": raw_group, "index": index}))
 }
 
+/// The `move` of a Patterns reorder of one pattern: into the folder the drop lands in (`mv.parent`, else the last folder
+/// row above the landing row), at the place among that folder's own patterns. A top folder draws its subgroups, with
+/// their patterns, before its own patterns, so the rows below its row are not all its own: only the rows for ids the
+/// folder lists itself count towards the index.
+fn pattern_move_params(library: &[photocraft_engine::presets::Group<String>], mv: &ReorderMove<PresetKey>, rows: &[PresetKey]) -> Option<Value> {
+    let PresetKey::Item(key) = &mv.key else { return None };
+    let remaining: Vec<&PresetKey> = rows.iter().filter(|row| !mv.keys.contains(row)).collect();
+    let at = mv.to.min(remaining.len());
+    let head = &remaining[..at];
+    let folder = match &mv.parent {
+        Some(PresetKey::Group(_)) => remaining.iter().position(|row| Some(*row) == mv.parent.as_ref()).filter(|&place| place < at)?,
+        Some(_) => return None,
+        None => head.iter().rposition(|row| matches!(row, PresetKey::Group(_)))?,
+    };
+    let PresetKey::Group(group) = head[folder] else { return None };
+    let (to, parent) = panel_group_parts(PATTERNS, group);
+    let destination = match &parent {
+        Some(parent) => library.iter().find(|top| &top.name == parent)?.subgroups.iter().find(|sub| sub.name == to)?,
+        None => library.iter().find(|top| top.name == to)?,
+    };
+    let index = if destination.subgroups.is_empty() {
+        head.len() - folder - 1
+    } else {
+        head[folder + 1..].iter().filter(|row| matches!(row, PresetKey::Item(id) if destination.items.contains(id))).count()
+    };
+    Some(with_qualifier(merged(json!({"action": "move", "to": to, "index": index}), item_ref(PATTERNS, key, false)), None, parent))
+}
+
 /// Whether the gradient reorder `mv` moves a preset of a Legacy Gradients subgroup or lands in one (#17550): such a
 /// move names the subgroup ([`act`]), where [`gradient_move_params`] knows only the top groups.
 fn subgroup_move(mv: &ReorderMove<PresetKey>, rows: &[PresetKey]) -> bool {
@@ -2610,6 +2638,18 @@ fn secondary_click(ctx: &egui::Context) -> bool {
 /// rows the browser showed, which the events' positions count in.
 fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names: &[String], rows: &[PresetKey], events: Vec<PresetEvent<PresetKey>>) {
     for event in events {
+        if panel.id == PATTERNS.id
+            && let PresetEvent::Reorder(edit) = &event
+            && let Some(mv) = edit.value()
+            && matches!(mv.key, PresetKey::Item(_))
+        {
+            if matches!(edit.phase(), Some(craft::behavior::GesturePhase::Commit) | None)
+                && let Some(params) = pattern_move_params(&app.session.presets().pattern_groups, mv, rows)
+            {
+                run(app, "pattern.presets.edit", params);
+            }
+            continue;
+        }
         if panel.id == GRADIENTS.id
             && let PresetEvent::Reorder(edit) = &event
             && let Some(mv) = edit.value()

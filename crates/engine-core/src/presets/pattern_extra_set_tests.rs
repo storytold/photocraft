@@ -103,18 +103,40 @@ fn append_legacy_twice_adds_independent_groups_and_delete_group_preserves_other(
     let ids: HashSet<&str> = s.patterns.items.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(ids.len(), s.patterns.items.len(), "library pattern IDs remain unique");
 
-    // Deleting the first appended group removes only its own patterns; the second remains intact.
+    // A repeat append takes a name of its own, so a group command reaches the copy it names and no other.
+    let names: Vec<&str> = groups.iter().rev().take(2).map(|g| g["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Legacy Patterns 2", LEGACY_GROUP]);
+
+    // Deleting the second copy removes only its own patterns; the first stays intact.
+    let first_pattern = s.presets().pattern_groups[base_groups.len()].subgroups[0].items[0].clone();
+    let del2 = s.execute("pattern.presets.edit", json!({"action": "deleteGroup", "group": "Legacy Patterns 2"})).unwrap();
+    assert_eq!(del2["deleted"], extra_count);
+    let after_second_delete = listed_groups(&mut s);
+    assert_eq!(total_patterns(&after_second_delete), base_count + extra_count);
+    assert_eq!(after_second_delete.last().unwrap()["name"], LEGACY_GROUP);
+    assert!(s.presets().pattern_groups.last().unwrap().all_items().contains(&&first_pattern));
+
+    // Appending again reuses the freed name; deleting the first copy restores the base library.
+    let again = s.execute("pattern.presets.appendLegacy", json!({})).unwrap();
+    assert_eq!(again["group"], "Legacy Patterns 2");
+    s.execute("pattern.presets.edit", json!({"action": "deleteGroup", "group": "Legacy Patterns 2"})).unwrap();
     let del1 = s.execute("pattern.presets.edit", json!({"action": "deleteGroup", "group": LEGACY_GROUP})).unwrap();
     assert_eq!(del1["deleted"], extra_count);
-    let after_first_delete = listed_groups(&mut s);
-    assert_eq!(total_patterns(&after_first_delete), base_count + extra_count);
-    assert_eq!(after_first_delete.last().unwrap()["name"], LEGACY_GROUP);
-
-    // Deleting the second appended group restores the base library.
-    let del2 = s.execute("pattern.presets.edit", json!({"action": "deleteGroup", "group": LEGACY_GROUP})).unwrap();
-    assert_eq!(del2["deleted"], extra_count);
     assert_eq!(total_patterns(&listed_groups(&mut s)), base_count);
     assert_eq!(s.patterns.items.len(), base_count);
+}
+
+#[test]
+fn delete_group_counts_only_the_patterns_it_removes_from_the_library() {
+    let mut s = crate::session();
+    s.execute("pattern.presets.appendLegacy", json!({})).unwrap();
+    let kept = s.presets().pattern_groups.last().unwrap().subgroups[0].items[0].clone();
+    // A second group lists one of the patterns too, so deleting the Legacy group keeps it in the library.
+    s.presets_mut().pattern_groups.insert(0, Group::new("Shared", vec![kept.clone()]));
+    let extra_count: usize = EXPECTED_SUBGROUPS.iter().map(|(_, n)| *n).sum();
+    let del = s.execute("pattern.presets.edit", json!({"action": "deleteGroup", "group": LEGACY_GROUP})).unwrap();
+    assert_eq!(del["deleted"], extra_count - 1);
+    assert!(s.patterns.items.iter().any(|p| p.id == kept));
 }
 
 #[test]

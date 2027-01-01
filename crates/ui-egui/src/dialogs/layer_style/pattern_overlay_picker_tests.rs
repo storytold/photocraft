@@ -240,3 +240,23 @@ fn built_in_folders_and_patterns_are_drawn_translated_but_keyed_by_their_stored_
     assert!(shown.iter().any(|row| !row.is_group() && row.label == "Points" && row.key == dots));
     assert!(shown.iter().any(|row| row.is_group() && row.key == "folder/0/Geometric"));
 }
+
+/// A folder that holds only subgroups (the Legacy Patterns set) shows as a folder with its subgroups one level
+/// deeper, as the Patterns panel draws it; none of its patterns is offered as a loose one, and an overlay that names no
+/// pattern starts on the first of them.
+#[test]
+fn a_folder_of_subgroups_shows_them_and_its_patterns_are_not_loose() {
+    let mut app = app_with_patterns();
+    let mut cloth = Group::new("Cloth", vec!["tile-3".to_string()]);
+    cloth.subgroups = vec![Group::new("Weaves", vec!["tile-4".to_string()])];
+    let mut legacy = Group::new("Legacy", Vec::new());
+    legacy.subgroups = vec![Group::new("Halftones", vec!["tile-5".to_string()])];
+    app.session.presets_mut().pattern_groups = vec![cloth, legacy];
+    let rows = rows(&app);
+    assert_eq!(groups(&rows), ["Cloth", "Weaves", "Legacy", "Halftones"], "each folder and subgroup is a header");
+    assert_eq!(children(&rows, "Weaves"), [("Canvas".to_string(), 2)], "a subgroup's pattern is below it");
+    assert_eq!(children(&rows, "Halftones"), [("Unfiled".to_string(), 2)]);
+    assert_eq!(loose(&rows), ["Plain", "Stripes", "Dots"], "only the patterns in no folder or subgroup are loose");
+    let first = rows.iter().find(|row| !row.is_group()).expect("a pattern row");
+    assert_eq!(first.key, "tile-4", "the subgroup's patterns come before the folder's own");
+}

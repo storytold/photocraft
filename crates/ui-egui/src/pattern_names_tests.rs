@@ -41,3 +41,21 @@ fn english_shows_the_stored_names() {
     assert_eq!(pattern_label(&builtin("Paper Noise")), "Paper Noise");
     assert_eq!(group_label("Textures"), "Textures");
 }
+
+#[test]
+fn the_legacy_set_folders_and_patterns_are_translated_too() {
+    const LEGACY: &str = "\tLegacy Patterns\tAnciens motifs\n\tWeaves\tTissages\n\tTartan\tTartan écossais\n";
+    let templates = photocraft_engine::presets::patterns::legacy_patterns();
+    let tartan = templates.iter().find(|pattern| pattern.name == "Tartan").expect("a legacy pattern").clone();
+    with_language(fixture_lang("fr", LEGACY), || {
+        assert_eq!(group_label("Legacy Patterns"), "Anciens motifs");
+        assert_eq!(group_label("Legacy Patterns 2"), "Anciens motifs 2", "a later append keeps its number");
+        assert_eq!(group_label("Weaves"), "Tissages");
+        assert_eq!(pattern_label(&tartan), "Tartan écossais");
+        // A pattern of the user's own with the name is shown as typed.
+        let mut own = tartan.clone();
+        own.id = "mine".to_string();
+        assert_eq!(pattern_label(&own), "Tartan");
+        assert_eq!(group_label("Legacy Patterns Two"), "Legacy Patterns Two");
+    });
+}

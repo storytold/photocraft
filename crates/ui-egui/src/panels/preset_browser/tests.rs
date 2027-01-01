@@ -478,3 +478,55 @@ fn a_new_style_stands_after_the_groups_and_can_be_dragged_into_one() {
     assert_eq!(app.session.presets().styles[0].items[0].name, outside[0].0);
     assert_eq!(styles_outside(&app), outside[1..]);
 }
+
+// A Patterns reorder lands in the folder the drop names (`ReorderMove::parent`), at its place among that folder's own
+// patterns: a folder draws its subgroups, with their patterns, before its own patterns, so the last folder row above
+// the landing row is not always the folder the pattern lands in.
+
+fn subgroup_library() -> Vec<photocraft_engine::presets::Group<String>> {
+    let mut legacy = photocraft_engine::presets::Group::new("Legacy", vec!["a".to_string(), "b".to_string()]);
+    legacy.subgroups = vec![photocraft_engine::presets::Group::new("Halftones", vec!["s1".to_string(), "s2".to_string()])];
+    vec![legacy]
+}
+
+fn subgroup_rows() -> Vec<PresetKey> {
+    let sub = format!("Legacy{SUBGROUP_SEP}Halftones");
+    vec![
+        PresetKey::Group("Legacy".into()),
+        PresetKey::Group(sub),
+        PresetKey::Item("s1".into()),
+        PresetKey::Item("s2".into()),
+        PresetKey::Item("a".into()),
+        PresetKey::Item("b".into()),
+    ]
+}
+
+#[test]
+fn a_direct_pattern_dragged_before_another_stays_in_its_folder() {
+    let rows = subgroup_rows();
+    // `b` before `a`: the rows left are Legacy, Halftones, s1, s2, a, so `a` is at 4.
+    let mv = ReorderMove::new(PresetKey::Item("b".into()), vec![PresetKey::Item("b".into())], 4, false).in_group(Some(PresetKey::Group("Legacy".into())));
+    let params = pattern_move_params(&subgroup_library(), &mv, &rows).expect("a move");
+    assert_eq!(params["to"], "Legacy", "not the subgroup above the row");
+    assert!(params.get("parent").is_none());
+    assert_eq!(params["index"], 0, "only the folder's own patterns count");
+}
+
+#[test]
+fn a_pattern_dropped_into_a_subgroup_names_it() {
+    let rows = subgroup_rows();
+    let sub = PresetKey::Group(format!("Legacy{SUBGROUP_SEP}Halftones"));
+    // `b` between `s1` and `s2`.
+    let mv = ReorderMove::new(PresetKey::Item("b".into()), vec![PresetKey::Item("b".into())], 3, false).in_group(Some(sub));
+    let params = pattern_move_params(&subgroup_library(), &mv, &rows).expect("a move");
+    assert_eq!((params["to"].as_str(), params["parent"].as_str(), params["index"].as_u64()), (Some("Halftones"), Some("Legacy"), Some(1)));
+}
+
+#[test]
+fn a_folder_without_subgroups_counts_every_row_below_it() {
+    let library = vec![photocraft_engine::presets::Group::new("Basics", vec!["x".to_string(), "y".to_string()])];
+    let rows = vec![PresetKey::Group("Basics".into()), PresetKey::Item("x".into()), PresetKey::Item("y".into())];
+    let mv = ReorderMove::new(PresetKey::Item("y".into()), vec![PresetKey::Item("y".into())], 2, false).in_group(Some(PresetKey::Group("Basics".into())));
+    let params = pattern_move_params(&library, &mv, &rows).expect("a move");
+    assert_eq!((params["to"].as_str(), params["index"].as_u64()), (Some("Basics"), Some(1)));
+}
