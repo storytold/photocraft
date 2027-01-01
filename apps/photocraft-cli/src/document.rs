@@ -128,11 +128,12 @@ fn write_brief_info(out: &mut dyn Write, doc: &Value) -> Result {
 
 /// `[x, y, width, height]` of a layer for `info --brief`: its own bounds, or for a group (which
 /// has no pixels of its own) the union of its children's, hidden ones included, as `layer.list`
-/// measures it. Fill and adjustment layers, and empty groups, have none.
+/// measures it. Fill and adjustment layers, empty groups, and layers whose bounds are empty (zero
+/// width or height, such as a type layer of only whitespace) have none, and add nothing to a group.
 fn brief_bounds(layer: &Value) -> Option<[i64; 4]> {
     if let Some(arr) = layer["bounds"].as_array() {
         let n: Vec<i64> = arr.iter().filter_map(Value::as_i64).collect();
-        return <[i64; 4]>::try_from(n).ok();
+        return <[i64; 4]>::try_from(n).ok().filter(|b| b[2] > 0 && b[3] > 0);
     }
     let children = layer["children"].as_array()?;
     children.iter().filter_map(brief_bounds).reduce(|a, b| {
@@ -540,6 +541,20 @@ mod brief_info_tests {
         let mut buf = Vec::new();
         write_brief_info(&mut buf, doc).unwrap();
         String::from_utf8(buf).unwrap()
+    }
+
+    #[test]
+    fn a_group_unions_its_children_and_ignores_empty_bounds() {
+        let group = json!({"kind": "Group", "bounds": null, "children": [
+            {"kind": "Type", "bounds": [0, 0, 0, 0]},
+            {"kind": "Type", "bounds": [40, 80, 100, 30]},
+            {"kind": "Pixel", "bounds": [10, 100, 20, 60], "visible": false},
+            {"kind": "Pixel", "bounds": null},
+        ]});
+        assert_eq!(brief_bounds(&group), Some([10, 80, 130, 80]));
+        assert_eq!(brief_bounds(&json!({"bounds": [0, 0, 0, 0]})), None);
+        let only_empty = json!({"bounds": null, "children": [{"bounds": [0, 0, 0, 0]}, {"bounds": [5, 5, 10, 0]}]});
+        assert_eq!(brief_bounds(&only_empty), None);
     }
 
     #[test]

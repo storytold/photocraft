@@ -3033,6 +3033,10 @@ fn info_brief_prints_size_mode_and_one_line_per_layer() {
             "--params",
             r#"{"name":"Title","text":"Hello","x":40,"y":120,"size":36}"#,
             "--cmd",
+            "type.create",
+            "--params",
+            r#"{"name":"Subtitle","text":"World","x":300,"y":20,"size":24}"#,
+            "--cmd",
             "layer.setProps",
             "--params",
             r#"{"layer":"Empty","visible":false}"#,
@@ -3045,8 +3049,8 @@ fn info_brief_prints_size_mode_and_one_line_per_layer() {
     assert!(brief.len() * 3 < full.len(), "brief ({} bytes) should be much shorter than full info ({} bytes)", brief.len(), full.len());
 
     let lines: Vec<&str> = brief.lines().collect();
-    // 1 header line + 4 layers (Card, nested Title, Empty, Background)
-    assert_eq!(lines.len(), 5, "expected header + 4 layer lines, got:\n{brief}");
+    // 1 header line + 5 layers (Card, nested Title and Subtitle, Empty, Background)
+    assert_eq!(lines.len(), 6, "expected header + 5 layer lines, got:\n{brief}");
     assert!(lines[0].starts_with("640x360 Rgb 8-bit"), "header: {}", lines[0]);
 
     let layer_lines = &lines[1..];
@@ -3057,7 +3061,18 @@ fn info_brief_prints_size_mode_and_one_line_per_layer() {
         assert!(trimmed.contains("visible=true") || trimmed.contains("visible=false"), "missing visible: {line}");
     }
     assert!(layer_lines.iter().any(|l| l.starts_with("  #") && l.contains(r#"Type "Title""#) && l.contains("visible=true")), "{brief}");
-    assert!(layer_lines.iter().any(|l| l.contains(r#"Group "Card""#) && !l.contains("bounds=none") && l.contains("visible=true")), "{brief}");
+    // The group's bounds are the union of both children's.
+    let bounds_of = |name: &str| -> [i64; 4] {
+        let line = layer_lines.iter().find(|l| l.contains(name)).unwrap_or_else(|| panic!("no {name} line: {brief}"));
+        let inner = line.split("bounds=[").nth(1).and_then(|s| s.split(']').next()).unwrap_or_else(|| panic!("no bounds on {line}"));
+        let n: Vec<i64> = inner.split(',').map(|v| v.parse().unwrap()).collect();
+        n.try_into().unwrap()
+    };
+    let (a, b) = (bounds_of(r#"Type "Title""#), bounds_of(r#"Type "Subtitle""#));
+    let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
+    let (x1, y1) = ((a[0] + a[2]).max(b[0] + b[2]), (a[1] + a[3]).max(b[1] + b[3]));
+    let card = format!("bounds=[{x0},{y0},{},{}] visible=true", x1 - x0, y1 - y0);
+    assert!(layer_lines.iter().any(|l| l.contains(r#"Group "Card""#) && l.contains(&card)), "expected {card}: {brief}");
     assert!(layer_lines.iter().any(|l| l.contains(r#"Pixel "Empty""#) && l.contains("bounds=none") && l.contains("visible=false")), "{brief}");
     assert!(layer_lines.iter().any(|l| l.contains(r#"Pixel "Background""#) && l.contains("bounds=[0,0,640,360]") && l.contains("visible=true")), "{brief}");
 
