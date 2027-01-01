@@ -621,14 +621,14 @@ fn angle_field(ui: &mut egui::Ui, row: TransformRow, rect: Rect) {
 }
 
 /// A live line's Flip Horizontal and Flip Vertical buttons (#13265); the command id of the one
-/// clicked. The framework has no flip icon: the swap arrows stand in for it.
+/// clicked.
 fn flip_buttons(ui: &mut egui::Ui) -> Option<&'static str> {
     Row::new()
         .show(ui, |ui, _| {
             let mut clicked = None;
             for (icon, label, id) in [
-                ("swap_horizontal", tl!("Flip Horizontal"), "edit.transform.flipHorizontal"),
-                ("swap_vertical", tl!("Flip Vertical"), "edit.transform.flipVertical"),
+                ("flip_horizontal", tl!("Flip Horizontal"), "edit.transform.flipHorizontal"),
+                ("flip_vertical", tl!("Flip Vertical"), "edit.transform.flipVertical"),
             ] {
                 if IconButton::new(IconId::new(icon)).label(label).tooltip(label).show(ui).clicked() {
                     clicked = Some(id);

@@ -8,6 +8,10 @@
 
 use egui::accesskit::Role;
 use egui::vec2;
+use egui::{Rect, Shape, TextureId};
+use craft::behavior::IconId;
+use craft::ui::buttons::IconButton;
+use craft::ui::contract::{Props as _, Show as _};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::{LayerContent, LayerId, LiveShape};
@@ -92,6 +96,64 @@ fn type_into(h: &mut H, label: &str, text: &str) {
 /// Whether the button labelled `label` is shown.
 fn has_button(h: &H, label: &str) -> bool {
     h.query_all_by_role(Role::Button).any(|n| n.accesskit_node().label().as_deref() == Some(label))
+}
+
+
+/// An icon's painted atlas cell: its texture and the UV region the mesh samples. Icons share packed
+/// atlas pages, so the texture alone does not tell two icons apart.
+type Glyph = (TextureId, [u32; 4]);
+
+fn glyph_of(mesh: &egui::Mesh) -> Glyph {
+    let uv = mesh.vertices.iter().fold(Rect::NOTHING, |r, v| r.union(Rect::from_min_max(v.uv, v.uv)));
+    (mesh.texture_id, [uv.min.x, uv.min.y, uv.max.x, uv.max.y].map(f32::to_bits))
+}
+
+fn icon_texture(shape: &Shape, button: Rect, found: &mut Vec<(f32, Glyph)>) {
+    match shape {
+        Shape::Vec(shapes) => shapes.iter().for_each(|shape| icon_texture(shape, button, found)),
+        Shape::PaintChunk(shapes) => shapes.iter().for_each(|shape| icon_texture(&shape.shape, button, found)),
+        Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() && button.contains_rect(mesh.calc_bounds()) => {
+            found.push((mesh.calc_bounds().center().distance(button.center()), glyph_of(mesh)));
+        }
+        _ => {}
+    }
+}
+
+/// The glyph actually painted inside the button labelled `label`.
+fn painted_glyph(h: &Harness<'_, ()>, label: &str) -> Glyph {
+    let button = h.query_all_by_role(Role::Button).find(|n| n.accesskit_node().label().as_deref() == Some(label)).unwrap_or_else(|| panic!("the {label} button"));
+    let rect = button.rect();
+    let mut found = Vec::new();
+    for shape in &h.output().shapes {
+        icon_texture(&shape.shape, rect, &mut found);
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.into_iter().next().map(|(_, glyph)| glyph).unwrap_or_else(|| panic!("the {label} button paints a glyph"))
+}
+
+#[test]
+fn the_flip_buttons_paint_flip_glyphs_not_swap_arrows() {
+    // Render the real control beside reference buttons for the two flip glyphs and the two
+    // swap-arrow glyphs it used before, in one pass so the atlas cells are comparable.
+    let mut h = Harness::builder().with_size(vec2(480.0, 200.0)).build_ui(|ui| {
+        let _ = super::flip_buttons(ui);
+        ui.horizontal(|ui| {
+            for (icon, label) in [
+                ("flip_horizontal", "reference flip_horizontal"),
+                ("flip_vertical", "reference flip_vertical"),
+                ("swap_horizontal", "reference swap_horizontal"),
+                ("swap_vertical", "reference swap_vertical"),
+            ] {
+                let _ = IconButton::new(IconId::new(icon)).label(label.to_string()).tooltip(label.to_string()).show(ui);
+            }
+        });
+    });
+    h.run_steps(4);
+    assert_eq!(painted_glyph(&h, "Flip Horizontal"), painted_glyph(&h, "reference flip_horizontal"), "Flip Horizontal paints the flip glyph");
+    assert_eq!(painted_glyph(&h, "Flip Vertical"), painted_glyph(&h, "reference flip_vertical"), "Flip Vertical paints the flip glyph");
+    assert_ne!(painted_glyph(&h, "Flip Horizontal"), painted_glyph(&h, "reference swap_horizontal"), "Flip Horizontal is not the swap arrow");
+    assert_ne!(painted_glyph(&h, "Flip Vertical"), painted_glyph(&h, "reference swap_vertical"), "Flip Vertical is not the swap arrow");
+    assert_ne!(painted_glyph(&h, "Flip Horizontal"), painted_glyph(&h, "Flip Vertical"), "the two flips paint different glyphs");
 }
 
 fn click_button(h: &mut H, label: &str) {
