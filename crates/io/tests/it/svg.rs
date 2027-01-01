@@ -788,6 +788,23 @@ fn filters_too_costly_to_render_are_refused_not_run() {
     assert!(svg::rasterize(small.as_bytes(), 40.0).is_err());
 }
 
+/// A drawing much thinner than a pixel is stretched to one as a tile: its filters are judged at that size too.
+#[test]
+fn a_filter_costly_only_in_a_stretched_tile_is_refused() {
+    let drawing = |radius: u32| {
+        format!(
+            "<svg {NS} width=\"0.01\" height=\"600\"><filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"2\" height=\"600\">\
+             <feMorphology operator=\"dilate\" radius=\"{radius}\"/></filter><rect width=\"2\" height=\"600\" filter=\"url(#f)\"/></svg>"
+        )
+    };
+    let tile = |radius: u32| svg::rasterize_tile(drawing(radius).as_bytes(), 1.0, 24_000_000, true);
+    assert!(svg::rasterize(drawing(50).as_bytes(), 1.0).is_ok(), "cheap at its own size");
+    // Just over the budget, so a regression fails in seconds, not hours.
+    let e = tile(50).err().expect("refused");
+    assert!(e.to_string().contains("limit") || e.to_string().contains("cost"), "{e}");
+    assert!(tile(1).is_ok());
+}
+
 /// Patterns that fill and stroke with the next one double resvg's work at every level: past the
 /// check's element budget the drawing is refused, not walked (or rendered) for hours.
 #[test]

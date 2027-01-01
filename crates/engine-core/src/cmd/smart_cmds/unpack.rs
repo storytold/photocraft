@@ -352,6 +352,9 @@ pub(super) fn convert_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
     if smart_ids.is_empty() { Ok(vec![layer_param(s, p)?]) } else { Ok(smart_ids) }
 }
 
+/// What Convert to Layers says of a tiled object: its contents are unpacked once, where the object is.
+const TILING_LOST: &str = "the copies of a tiled smart object are not converted, only the object itself";
+
 pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let retain = retain_filters(p)?;
     let retain_transforms = match p.get("retainTransforms") {
@@ -397,6 +400,9 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
                 out
             }
             None => {
+                if sm.tiled().is_some() && !warnings.iter().any(|w| w == TILING_LOST) {
+                    warnings.push(TILING_LOST.into());
+                }
                 let (mut layers, brought, canvas) = contents(s, doc, src, intent, bpc)?;
                 for pattern in brought {
                     if !patterns.iter().any(|p| p.id == pattern.id) {

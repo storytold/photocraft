@@ -118,3 +118,12 @@ Help › Performance Report… times PhotoCraft on the user's computer and write
 description of what it makes.
 
 No trademark list or register was searched for these words. This is a naming record, not a legal determination.
+
+## Tiling, Tile Across and Tile Down (layer.smartObjects.setTiling)
+
+Properties › Smart Object › **Tiling** fills the canvas with copies of a smart object; **Tile Across** and **Tile Down**
+say how they repeat along its own axes. "Tile" and "tiling" are the ordinary words for repeating a picture over a surface.
+
+Check of 2026-12-31 (standards/naming.md rule 4), by web search: Figma has a Tile fill for images, and Krita's manual says
+its patterns tile. The CSS Backgrounds specification also speaks of tiling a background image. No owner's trademark list or
+register was searched. This is a naming record, not a legal determination.

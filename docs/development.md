@@ -465,7 +465,8 @@ bounds, masks, selection, effects (`effects.items[].kind`), smart filters (`smar
 object sources (`smartSource`: `embedded` with its file name, or `linked` with a file path or, for a
 PSD placed layer, the `Idnt` uuid its duplicates share), shared contents (`smartContents`: an `id`
 every copy of the same contents has, and the number of `instances`; Replace Contents changes them
-all and lists them in its result), type
+all and lists them in its result), a smart object's tiling (`smartTiling`: `across`, `down`, whether
+the copies are `shown`, and the `box` of the object itself, as `bounds` has the copies), type
 text, adjustment settings, channels and history, so agents can verify what they did without a
 screenshot. `crates/automation/tests/it/agent_tasks.rs` is the reference: ten realistic edit tasks
 (title card, colour grade, undo/redo, editable smart blur, masks, saved selections, align,

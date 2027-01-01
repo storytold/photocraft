@@ -713,6 +713,10 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     for ((_, c), name) in matching.iter().copied().zip(&names) {
         let mut one = (*doc).clone();
         apply_comp(&mut one, c, false);
+        // Built outside an edit: tiled objects the comp moved cover the canvas again here.
+        for object in crate::smart_cmds::tiling::redraw_changed(&doc, &mut one, &photocraft_engine_core::jobs::JobCtx::new())? {
+            warnings.push(format!("{}: {object}", c.name));
+        }
         one.last_applied_comp = Some(c.id);
         one.layout_comp = None;
         options.apply(&mut one, ext);
@@ -761,7 +765,10 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     // A run that fails while writing returns before this point and leaves the document and its history as they were.
     let ids: Vec<u32> = matching.iter().map(|(_, c)| c.id).collect();
     for id in ids {
-        apply(s, id, APPLY_LABEL)?;
+        // The files are written: a comp the open document can't take is no failure of the export.
+        if let Err(e) = apply(s, id, APPLY_LABEL) {
+            warnings.push(e.to_string());
+        }
     }
     Ok(json!({"files": files, "warnings": warnings}))
 }

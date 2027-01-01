@@ -19,11 +19,25 @@ fn read_file(path: &str) -> Option<Vec<u8>> {
     if path.is_empty() {
         return None;
     }
+    photocraft_format::read_file(&allowed_file(path)?).ok()
+}
+
+/// The file `path` stands for, when the session the work is done for may read it.
+fn allowed_file(path: &str) -> Option<std::path::PathBuf> {
     // The gate judges the file that would be opened: a relative path means the folder of the
     // document being worked on (or of the file an Edit Contents document was embedded from).
     let file = crate::doc_path::resolve(path).ok()?;
     crate::jobs::authorize_render_command("layer.smartObjects.updateModifiedContent", &json!({"path": file.to_string_lossy()})).ok()?;
-    photocraft_format::read_file(&file).ok()
+    Some(file)
+}
+
+/// Whether the session the work is done for may see `src`'s contents: pixels kept from an earlier render of a linked file
+/// need the same permission as reading it.
+pub(super) fn may_show(meta: &Metadata, src: &SmartSource) -> bool {
+    match src {
+        SmartSource::Embedded { .. } => true,
+        SmartSource::Linked { path } => is_embedded(meta, src) || (!path.is_empty() && allowed_file(path).is_some()),
+    }
 }
 
 /// The source file of a smart object: embedded bytes, the PSD's embedded linked-layer data (PSD
@@ -222,7 +236,12 @@ pub(crate) fn restore_unrendered<E>(
         if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content)
             && sm.cache.is_none()
         {
-            sm.cache = Some(fallback(&cache, photocraft_algo::warp::placement_interp(sm.sampling(), cache.format()))?);
+            // The copies of a tiled object already fill the canvas: moved along, they would only leave a gap, and bent they
+            // would show what no object does. An edit that leaves it like that is refused (`tiling::follow_edit`).
+            sm.cache = Some(match sm.tiling {
+                Some(_) => cache,
+                None => fallback(&cache, photocraft_algo::warp::placement_interp(sm.sampling(), cache.format()))?,
+            });
         }
     }
     Ok(())
@@ -520,6 +539,47 @@ pub(super) fn svg_source_image_in(bytes: &[u8], doc: &Document, scale: f64) -> R
     Ok(image)
 }
 
+/// An SVG source rendered at about `scale` times its own size to be repeated ([`photocraft_io::svg::rasterize_tile`]), in the
+/// document's colours, and how many of its pixels make up a unit of the source along each axis. With `omitted` it renders a
+/// drawing whose images can't all be read, tells so there and keeps nothing.
+pub(super) fn svg_tile_image_in(bytes: &[u8], doc: &Document, scale: f64, omitted: Option<&mut Vec<String>>) -> Result<(SourceImage, [f64; 2])> {
+    /// The sizes of the drawings in the source cache, by its keys.
+    static SIZES: Mutex<Vec<(CacheKey, [f64; 2])>> = Mutex::new(Vec::new());
+    let sizes = || SIZES.lock().unwrap_or_else(PoisonError::into_inner);
+    let per_unit = |image: &SourceImage, [w, h]: [f64; 2]| [f64::from(image.bounds.width()) / w, f64::from(image.bounds.height()) / h];
+    let (fmt, strict) = (doc.pixel_format(), omitted.is_none());
+    let mut h = blake3::Hasher::new();
+    h.update(b"svg-tile\0");
+    h.update(bytes);
+    h.update(&scale.to_bits().to_le_bytes());
+    h.update(&crate::color_cmds::document_profile(doc).to_bytes());
+    let key = (*h.finalize().as_bytes(), fmt, None);
+    if strict
+        && let Some(size) = sizes().iter().find(|(k, _)| *k == key).map(|(_, size)| *size)
+        && let Some(image) = cache_get(&key)
+    {
+        let per = per_unit(&image, size);
+        return Ok((image, per));
+    }
+    let tile =
+        photocraft_io::svg::rasterize_tile(bytes, scale as f32, 24_000_000, strict).map_err(|e| other(format!("can't render the SVG smart object: {e}")))?;
+    let rgb = PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
+    let image = convert_svg_source(SourceImage { surface: Arc::new(buffer_to_surface(&tile.pixels, rgb)), bounds: tile.pixels.rect }, doc)?;
+    match omitted {
+        Some(omitted) => omitted.extend(tile.warnings),
+        None => {
+            let mut sizes = sizes();
+            if sizes.len() >= 256 {
+                sizes.remove(0);
+            }
+            sizes.push((key, tile.size));
+            cache_put(key, image.clone());
+        }
+    }
+    let per = per_unit(&image, tile.size);
+    Ok((image, per))
+}
+
 /// Convert an sRGB SVG rendering into the document's profile and pixel format (relative
 /// colorimetric, black-point compensation), keeping its bounds.
 pub(super) fn convert_svg_source(source: SourceImage, doc: &Document) -> Result<SourceImage> {
@@ -532,15 +592,9 @@ pub(super) fn convert_svg_source(source: SourceImage, doc: &Document) -> Result<
     Ok(SourceImage { surface: Arc::new(surface), bounds: source.bounds })
 }
 
-/// The scale a vector source is rasterised at for its placement: the larger axis scale of the
-/// transform in 1/16 steps (so nudges reuse the cache), between 1/16 and 64.
+/// [`SmartObject::vector_scale`].
 pub fn vector_scale(sm: &SmartObject) -> f64 {
-    let [a, b, c, d, ..] = sm.transform.m;
-    let k = (a * a + b * b).sqrt().max((c * c + d * d).sqrt());
-    if !k.is_finite() {
-        return 1.0;
-    }
-    ((k * 16.0).ceil() / 16.0).clamp(1.0 / 16.0, 64.0)
+    sm.vector_scale()
 }
 
 /// The composited source image of `bytes` in pixel format `fmt` (decoded once, then cached).

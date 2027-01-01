@@ -505,6 +505,10 @@ impl Ctx<'_> {
         if let Some(Ok(BlockData::SheetColor(v))) = rec.block(b"lclr").and_then(TaggedBlock::parsed) {
             l.label = blocks::label_from_index(v);
         }
+        // A tiling the layer no longer shows goes, so a later save doesn't take the layer for changed.
+        if matches!(&l.content, LayerContent::Smart(sm) if sm.tiling.is_none()) {
+            l.psd_blocks.retain(|(key, data)| key != &crate::smart_map::TILING_KEY || crate::smart_map::SavedTiling::read(data).is_none());
+        }
         // `lmfx` (multiple instances per kind) supersedes `lfx2` when present;
         // it stays in `psd_blocks`, `lfx2` in `Effects::psd_raw`.
         // Groups store their effects under `lfxs` (same layout as `lfx2`).
@@ -902,7 +906,12 @@ impl Ctx<'_> {
             interpolation: None,
             drawn_interpolation,
             perspective,
+            tiling: None,
         };
+        let canvas = Rect::new(0, 0, self.file.header.width as i32, self.file.header.height as i32);
+        sm.tiling = crate::smart_map::SavedTiling::find(rec.blocks.iter().map(|b| (&b.key, b.data.as_slice())))
+            .filter(|saved| saved.still_shown(&sm, canvas))
+            .map(|saved| saved.tiling);
         crate::smart_map::pin_puppet_meshes(&mut sm);
         LayerContent::Smart(sm)
     }

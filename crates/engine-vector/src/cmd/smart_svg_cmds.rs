@@ -396,6 +396,15 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
         sm.source = source.clone();
         sm.source_size = None;
         sm.vector_preview = vector_preview.clone();
+        // The box of a tiled object is that of its new contents, whose size can be a fraction of a pixel. A stack is drawn
+        // from whole ones.
+        if let Some(tiling) = &mut sm.tiling {
+            let drawn = match sm.stack_mode {
+                Some(_) => [f64::from(size.width), f64::from(size.height)],
+                None => photocraft_io::svg::drawing_size(svg.as_bytes(), MAX_PIXELS).map_err(|error| bad(UPDATE, error.to_string()))?,
+            };
+            (tiling.contents, tiling.version) = (Some(drawn.map(|v| v as f32)), Default::default());
+        }
         replacements.push(replacement);
     }
     // Finish every fallible render before committing any document state.

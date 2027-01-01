@@ -195,6 +195,15 @@ fn can_set_interpolation(s: &Session) -> std::result::Result<(), String> {
     }
     Ok(())
 }
+fn can_set_tiling(s: &Session) -> std::result::Result<(), String> {
+    can_set_interpolation(s)?;
+    can_tile(active_smart(s)?)
+}
+fn can_tile(sm: &SmartObject) -> std::result::Result<(), String> {
+    let bent = sm.perspective.is_some() || sm.warp.as_ref().is_some_and(|w| !w.is_identity());
+    // One that is already set can still be turned off.
+    if bent && sm.tiling.is_none() { Err(tiling::BENT.into()) } else { Ok(()) }
+}
 /// A file embedded in an opened PSD is embedded, though PSD import keeps its uuid as a `Linked` path.
 fn has_linked(s: &Session) -> std::result::Result<(), String> {
     let source = &active_smart(s)?.source;
@@ -642,6 +651,28 @@ pub(crate) fn explicit_convert_enabled(s: &Session, id: &str, p: &Value) -> Opti
     let layer = crate::commands::explicit_layer(s, p).ok().flatten()?;
     Some(base(s).and_then(|_| none_locked(s, &[layer])))
 }
+/// Smart Object Tiling naming its layer is judged on that smart object, not on the active layer.
+pub(crate) fn explicit_tiling_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if id != "layer.smartObjects.setTiling" {
+        return None;
+    }
+    let off = p.get("enabled").and_then(Value::as_bool) == Some(false);
+    let layer = match crate::commands::explicit_layer(s, p) {
+        Ok(Some(layer)) => layer,
+        // Switching it off is no reason to look at the bend.
+        Ok(None) => return off.then(|| can_set_interpolation(s)),
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    let doc = &s.active()?.doc;
+    let judged = match doc.layer(layer).map(|l| &l.content) {
+        Some(LayerContent::Smart(_)) if doc.effective_locks(layer).all => Err("the smart object is locked (Lock All)".into()),
+        Some(LayerContent::Smart(_)) if off => Ok(()),
+        Some(LayerContent::Smart(sm)) => can_tile(sm),
+        None => Err("no such layer".into()),
+        _ => Err("the named layer is not a smart object".into()),
+    };
+    Some(judged)
+}
 /// Replace Contents and Relink to File naming their layer: judged on that smart object and every
 /// instance sharing its contents, not on the active layer, as the run does (#26177).
 pub(crate) fn explicit_replace_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
@@ -695,6 +726,7 @@ mod rendering;
 #[cfg(test)]
 mod reset_transform_noop_tests;
 mod source;
+pub mod tiling;
 
 pub(crate) use contents::on_close;
 pub(crate) use contents::replace_placed_contents;
@@ -798,6 +830,14 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?,"interpolation":"nearest"|"nearestNeighbor"|"bilinear"|"bicubic"} → {layer,interpolation} (the resampling the placement is rendered with; the object re-renders from its source in one undo step; the same value again changes nothing; refused with nothing changed when the object can't be re-rendered or is locked (Lock All); the Properties panel's Interpolation menu for a smart object; #12802)"##,
             can_set_interpolation,
             interpolation::set_interpolation
+        ),
+        spec!(
+            "layer.smartObjects.setTiling",
+            "Smart Object Tiling",
+            &[],
+            r##"{"layer":id?,"enabled":bool=true,"across":"off"|"repeat"|"mirror"?,"down":"off"|"repeat"|"mirror"?} → {layer,tiling:{across,down}|null} (fills the canvas around the object with copies of it, which move, turn and scale with it; `across` and `down` are the object's own axes: "mirror" flips every other copy, "off" makes no copies along that axis; an axis left out keeps its setting, "repeat" at first and after tiling was off; `enabled` false, or "off" on both, shows the object alone again; one undo step, the same tiling again changes nothing; refused with nothing changed for an object with a warp, Distort or Perspective, one that can't be redrawn or is locked (Lock All); the Properties panel's Tiling for a smart object)"##,
+            can_set_tiling,
+            tiling::set_tiling
         ),
         spec!(
             "layer.smartObjects.saveContents",

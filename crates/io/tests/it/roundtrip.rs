@@ -132,6 +132,7 @@ fn text_shape_smart_raw_blocks_survive() {
             interpolation: Default::default(),
             drawn_interpolation: None,
             perspective: None,
+            tiling: None,
         }),
     );
     smart.psd_blocks = vec![(*b"PlLd", Arc::new(vec![0; 4])), (*b"vmsk", Arc::new(vec![5; 8])), (*b"luni", Arc::new(vec![0; 8]))];
@@ -192,6 +193,7 @@ fn smart_object_svgz_vector_block_keeps_unknown_payloads() {
                 interpolation: None,
                 drawn_interpolation: None,
                 perspective: None,
+                tiling: None,
                 source_size: None,
             }),
         );
@@ -232,6 +234,7 @@ fn smart_object_svgz_marker_is_found_behind_an_unknown_payload() {
             interpolation: None,
             drawn_interpolation: None,
             perspective: None,
+            tiling: None,
             source_size: None,
         }),
     );
@@ -271,6 +274,99 @@ fn smart_object_drawing_method_survives_psd() {
         d = roundtrip(&d);
         let Some(LayerContent::Smart(sm)) = d.layers.last().map(|l| &l.content) else { panic!("a smart object") };
         assert_eq!((sm.interpolation, sm.drawn_interpolation), (None, explicit.or(drawn)));
+    }
+}
+
+/// PSD has no field for a smart object's tiling either: a private block keeps it, and goes when the tiling does.
+#[test]
+fn smart_object_tiling_survives_psd() {
+    use photocraft_doc::*;
+    use photocraft_geom::TileRepeat;
+    let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
+    let cache = pattern(d.pixel_format(), photocraft_geom::Rect::new(1, 1, 6, 4), 42, true);
+    let mut sm = SmartObject::new(SmartSource::Linked { path: String::new() }, photocraft_geom::Affine::IDENTITY, Some(cache));
+    sm.psd_raw = Some(std::sync::Arc::new(vec![1u8, 2, 3, 4]));
+    let mut layer = Layer::new("Smart", LayerContent::Smart(sm));
+    layer.psd_blocks = vec![(*b"PlLd", std::sync::Arc::new(vec![0; 4]))];
+    d.layers.push(layer);
+    let mirrored = SmartTiling { across: TileRepeat::Mirror, down: TileRepeat::Off, contents: Some([5.0, 3.0]), ..Default::default() };
+    for tiling in [Some(mirrored), Some(SmartTiling { contents: mirrored.contents, ..Default::default() }), None] {
+        let Some(LayerContent::Smart(sm)) = d.layers.last_mut().map(|l| &mut l.content) else { panic!("a smart object") };
+        sm.tiling = tiling;
+        d = roundtrip(&d);
+        let Some(LayerContent::Smart(sm)) = d.layers.last().map(|l| &l.content) else { panic!("a smart object") };
+        assert_eq!(sm.tiling, tiling);
+    }
+}
+
+/// A program that keeps blocks it doesn't know but moves the layer leaves its own pixels, not copies for the new place.
+#[test]
+fn a_tiled_object_moved_by_another_program_opens_untiled() {
+    use photocraft_doc::*;
+    let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
+    let cache = pattern(d.pixel_format(), photocraft_geom::Rect::new(1, 1, 6, 4), 42, true);
+    let mut sm = SmartObject::new(SmartSource::Linked { path: String::new() }, photocraft_geom::Affine::IDENTITY, Some(cache));
+    sm.psd_raw = Some(std::sync::Arc::new(vec![1u8, 2, 3, 4]));
+    sm.tiling = Some(SmartTiling { contents: Some([5.0, 3.0]), ..Default::default() });
+    let mut layer = Layer::new("Smart", LayerContent::Smart(sm));
+    layer.psd_blocks = vec![(*b"PlLd", std::sync::Arc::new(vec![0; 4]))];
+    d.layers.push(layer);
+    let mut file = export(&d, "x.psd", &ExportOptions::default()).unwrap().bytes;
+    let at = file.windows(8).position(|w| w == b"8BIMpcTl").expect("the block") + 12;
+    // Bounds of its pixels no picture has, the last four numbers of the block, are neither a panic nor a match.
+    let bounds = at + 4 + 80 + 8;
+    let mut hostile = file.clone();
+    for (i, v) in [i32::MIN, i32::MIN, i32::MAX, i32::MAX].into_iter().enumerate() {
+        hostile[bounds + 4 * i..bounds + 4 * i + 4].copy_from_slice(&v.to_be_bytes());
+    }
+    let opened = import("x.psd", &hostile).unwrap().document;
+    assert!(matches!(opened.layers.last().map(|l| &l.content), Some(LayerContent::Smart(sm)) if sm.tiling.is_none()));
+    // Where the first corner was, after the four bytes of the setting and the size of the contents.
+    file[at + 20..at + 28].copy_from_slice(&25.0f64.to_be_bytes());
+    let opened = import("x.psd", &file).unwrap().document;
+    let Some(LayerContent::Smart(sm)) = opened.layers.last().map(|l| &l.content) else { panic!("a smart object") };
+    assert_eq!(sm.tiling, None);
+}
+
+/// Nor does one it drew once where it was, however much of the canvas that covers.
+#[test]
+fn a_tiled_object_drawn_once_by_another_program_opens_untiled() {
+    use photocraft_doc::*;
+    let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
+    let (w, h) = (d.size.width as i32, d.size.height as i32);
+    let cache = |d: &Document, w: i32| Some(pattern(d.pixel_format(), photocraft_geom::Rect::new(0, 0, w, h), 42, true));
+    let mut sm = SmartObject::new(SmartSource::Linked { path: String::new() }, photocraft_geom::Affine::IDENTITY, cache(&d, w));
+    sm.psd_raw = Some(std::sync::Arc::new(vec![1u8, 2, 3, 4]));
+    sm.tiling = Some(SmartTiling { contents: Some([w as f32 * 0.6, h as f32]), ..Default::default() });
+    let mut layer = Layer::new("Smart", LayerContent::Smart(sm));
+    layer.psd_blocks = vec![(*b"PlLd", std::sync::Arc::new(vec![0; 4]))];
+    d.layers.push(layer);
+    let opened = roundtrip(&d);
+    let tiling = |d: &Document| match d.layers.last().map(|l| &l.content) {
+        Some(LayerContent::Smart(sm)) => sm.tiling,
+        _ => panic!("a smart object"),
+    };
+    assert!(tiling(&opened).is_some());
+    // The other program's pixels under the block this one wrote.
+    let block = opened.layers.last().unwrap().psd_blocks.iter().find(|(k, _)| k == b"pcTl").cloned().unwrap();
+    let mut other = opened.clone();
+    let l = other.layers.last_mut().unwrap();
+    if let LayerContent::Smart(sm) = &mut l.content {
+        (sm.tiling, sm.cache) = (None, cache(&d, (f64::from(w) * 0.6).round() as i32));
+    }
+    let mut file = export(&other, "x.psd", &ExportOptions::default()).unwrap().bytes;
+    assert!(!file.windows(4).any(|w| w == b"pcTl"));
+    // In place of a block of the same length the exporter keeps as it is.
+    l_block(&mut other, b"zzTl", &block.1);
+    file = export(&other, "x.psd", &ExportOptions::default()).unwrap().bytes;
+    let at = file.windows(8).position(|w| w == b"8BIMzzTl").expect("the stand-in") + 4;
+    file[at..at + 4].copy_from_slice(b"pcTl");
+    assert_eq!(tiling(&import("x.psd", &file).unwrap().document), None);
+}
+
+fn l_block(d: &mut photocraft_doc::Document, key: &[u8; 4], data: &std::sync::Arc<Vec<u8>>) {
+    if let Some(l) = d.layers.last_mut() {
+        l.psd_blocks.push((*key, data.clone()));
     }
 }
 

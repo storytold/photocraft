@@ -658,7 +658,9 @@ fn reveal_all_enabled(s: &Session) -> std::result::Result<(), String> {
 /// tool shows while a frame is edited.
 pub fn reveal_all_bounds(doc: &Document) -> Rect {
     let canvas = doc.bounds();
-    doc.walk().into_iter().filter_map(|(_, _, l)| l.surface().map(|s| visible_bounds(s, canvas))).fold(canvas, |a, b| a.union(&b))
+    // A tiled smart object's pixels end at the canvas; what lies past it is the object.
+    let bounds = |l: &Layer| crate::smart_cmds::tiling::object_box(l).or_else(|| l.surface().map(|s| visible_bounds(s, canvas)));
+    doc.walk().into_iter().filter_map(|(_, _, l)| bounds(l)).fold(canvas, |a, b| a.union(&b))
 }
 
 /// Bounds of `s`'s pixels outside `canvas` with alpha > 0, as Photoshop's layer bounds (#9379):

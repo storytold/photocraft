@@ -24,6 +24,7 @@ fn a_linked_smart_object_is_not_read_into_the_bytes() {
         interpolation: Default::default(),
         drawn_interpolation: None,
         perspective: None,
+        tiling: None,
         vector_preview: None,
         svgz_as_vector: false,
     };

@@ -4,6 +4,7 @@ use super::source::{
     RasterConversion, SourceImage, buffer_to_surface, cache_get, cache_key, cache_put, convert_svg_source, in_profile, raster_profile, source_bytes,
     source_surface_from_buffer, svg_source_image_in, vector_scale,
 };
+use super::tiling::Raster;
 use super::{
     Affine, Arc, BlendMode, Document, EngineError, Homography, JobCtx, Layer, LayerContent, LayerId, PixelFormat, Rect, Result, Size, SmartFilter, SmartObject,
     SmartSource, Stage, StageKey, Surface, Value, affine_homography, other, placement, stack_cache,
@@ -327,7 +328,8 @@ fn is_vector_svg(sm: &SmartObject, name: &str, bytes: &[u8]) -> bool {
 /// The source placed in document pixels, before any smart filter (uncached test oracle).
 #[cfg(test)]
 pub(super) fn place(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject) -> Result<Surface> {
-    place_with_svg(name, bytes, doc, sm, is_vector_svg(sm, name, bytes), None, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))
+    let source = SourceBytes { name, bytes, is_svg: is_vector_svg(sm, name, bytes) };
+    place_with_svg(&source, doc, sm, None, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale), None)
 }
 
 fn raster_source(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject, is_svg: bool) -> Result<SourceImage> {
@@ -339,20 +341,27 @@ fn raster_source(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject, is_
     }
 }
 
+/// The source placed in document pixels, before any smart filter. `svg` renders a vector one at a scale. With `omitted` a tiled
+/// drawing whose images can't all be read is drawn, and tells so there.
 fn place_with_svg(
-    name: &str,
-    bytes: &[u8],
+    source: &SourceBytes,
     doc: &Document,
     sm: &SmartObject,
-    is_svg: bool,
     prepared: Option<&SourceImage>,
     svg: &mut impl FnMut(&[u8], f64) -> Result<SourceImage>,
+    omitted: Option<&mut Vec<String>>,
 ) -> Result<Surface> {
+    let SourceBytes { name, bytes, is_svg } = *source;
     let fmt = doc.pixel_format();
     // A vector source is rendered at the placement's scale, and the placement is divided by
     // that scale so the rendered pixels land where the source units would.
-    if sm.stack_mode.is_none() && sm.warp.is_none() && is_svg {
+    if sm.stack_mode.is_none() && (sm.warp.is_none() || sm.tiled().is_some()) && is_svg {
         let k = vector_scale(sm);
+        if let Some(tiling) = sm.tiled() {
+            let keep = omitted.is_none().then(|| super::tiling::version(sm, bytes));
+            let (img, per_unit) = super::source::svg_tile_image_in(bytes, doc, k, omitted)?;
+            return super::tiling::place(doc, &img, Some(Raster { scale: k, per_unit }), sm, tiling, keep);
+        }
         let img = svg(bytes, k)?;
         return Ok(match &sm.perspective {
             Some(p) => {
@@ -374,6 +383,9 @@ fn place_with_svg(
         None if is_svg && sm.stack_mode.is_none() => svg(bytes, 1.0)?,
         None => raster_source(name, bytes, doc, sm, is_svg)?,
     };
+    if let Some(tiling) = sm.tiled() {
+        return super::tiling::place(doc, &img, None, sm, tiling, Some(super::tiling::version(sm, bytes)));
+    }
     // The placed stage is unclipped: a large enough placement (an image scaled to fill a huge
     // frame) would otherwise fill memory before any allocation could fail.
     let h = placement(sm);
@@ -503,6 +515,24 @@ pub(super) fn display_source(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Arc<Vec<
 pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
     let (name, bytes) = source_bytes(&doc.metadata, &sm.source)?;
     display_box(doc, sm, &name, &display_source(sm, &bytes))
+}
+
+/// The source image a render of `sm` with a tiling samples, and for a vector source how it is rasterised. `None` when it can't
+/// be read or drawn.
+pub(super) fn source_drawn(doc: &Document, sm: &SmartObject) -> Option<(SourceImage, Option<Raster>)> {
+    let (name, original) = source_bytes(&doc.metadata, &sm.source)?;
+    let bytes = display_source(sm, &original);
+    bytes_drawn(doc, sm, &name, &bytes, is_vector_svg(sm, &name, &bytes))
+}
+
+/// [`source_drawn`] of the `bytes` to display.
+fn bytes_drawn(doc: &Document, sm: &SmartObject, name: &str, bytes: &[u8], is_svg: bool) -> Option<(SourceImage, Option<Raster>)> {
+    if is_svg && sm.stack_mode.is_none() {
+        let k = vector_scale(sm);
+        let (image, per_unit) = super::source::svg_tile_image_in(bytes, doc, k, None).ok()?;
+        return Some((image, Some(Raster { scale: k, per_unit })));
+    }
+    Some((raster_source(name, bytes, doc, sm, is_svg).ok()?, None))
 }
 
 /// What the render of smart object `sm` samples its source with: the box of the source image it draws, the map that
@@ -714,12 +744,14 @@ pub fn render_with_warnings_using(sm: &SmartObject, sources: &mut WarningRenderS
     if !unapplied_filters(sm).is_empty() {
         return Err(other("the smart object has unsupported visible filters"));
     }
-    let mut warnings = Vec::new();
-    let placed = place_with_svg(&name, &bytes, doc, sm, true, None, &mut |_, scale| {
+    let (mut warnings, mut of_tile) = (Vec::new(), Vec::new());
+    let mut image = |_: &[u8], scale: f64| {
         let (image, omitted) = sources.image(&bytes, scale, name_key)?;
         warnings.extend(omitted);
         Ok(image)
-    })?;
+    };
+    let placed = place_with_svg(&SourceBytes { name: &name, bytes: &bytes, is_svg: true }, doc, sm, None, &mut image, Some(&mut of_tile))?;
+    warnings.extend(of_tile);
     Ok((Some(apply_smart_filters_in(Some(doc), &placed, sm, doc.bounds())?), warnings))
 }
 
@@ -796,7 +828,7 @@ fn render_source_with(
         if let Some(stage) = stack_cache::get(&placed_key) {
             return Ok(stage);
         }
-        let surface = place_with_svg(name, bytes, doc, sm, is_svg, prepared, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))?;
+        let surface = place_with_svg(source, doc, sm, prepared, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale), None)?;
         let stage = Stage { extent: canvas.union(&surface.content_bounds()), surface };
         stack_cache::put(placed_key, &stage);
         Ok(stage)
@@ -847,14 +879,14 @@ fn render_source_with(
     })
 }
 
-/// Bytes held by rendered smart filter stages.
+/// Bytes held by rendered smart filter stages and by the drawings kept for moving tiled objects.
 pub fn stack_cache_bytes() -> usize {
-    stack_cache::bytes()
+    stack_cache::bytes() + super::tiling::bytes()
 }
 
-/// Drop every rendered smart filter stage (Edit › Purge › All). Returns the bytes released.
+/// Drop every rendered smart filter stage and kept drawing of a tiled object (Edit › Purge › All). Returns the bytes released.
 pub fn purge_stack_cache() -> usize {
-    stack_cache::purge()
+    stack_cache::purge() + super::tiling::purge()
 }
 
 /// The smart object's pixels below smart filter `index` (the input that filter edits): the placed
@@ -904,7 +936,23 @@ pub(super) fn unapplied_filter_names(filters: &[SmartFilter], enabled: bool) -> 
         .map(|f| f.params.get("name").and_then(Value::as_str).unwrap_or(&f.command))
 }
 
-fn refresh_layer_in(doc: &Document, l: &mut Layer, ctx: &JobCtx) -> Result<bool> {
+/// Notes the size and version of the contents a tiled object was just drawn with, from the same `bytes`: the file on disk, and what is
+/// kept from an earlier drawing of it, may differ.
+fn record_tiled_contents(doc: &Document, sm: &mut SmartObject, name: &str, bytes: &[u8], is_svg: bool) {
+    if sm.tiling.is_some()
+        && let Some((image, raster)) = bytes_drawn(doc, sm, name, bytes, is_svg)
+    {
+        super::tiling::now_shows(doc, sm, &image);
+        let version = super::tiling::version(sm, bytes);
+        if let Some(tiling) = &mut sm.tiling {
+            tiling.version = version;
+            let [w, h] = raster.map_or([1.0; 2], |r| r.per_unit);
+            tiling.contents = Some([(f64::from(image.bounds.x1) / w) as f32, (f64::from(image.bounds.y1) / h) as f32]);
+        }
+    }
+}
+
+pub(super) fn refresh_layer_in(doc: &Document, l: &mut Layer, ctx: &JobCtx) -> Result<bool> {
     let LayerContent::Smart(sm) = &mut l.content else { return Ok(false) };
     ctx.check()?;
     authorize_filters(sm)?;
@@ -929,6 +977,7 @@ fn refresh_layer_in(doc: &Document, l: &mut Layer, ctx: &JobCtx) -> Result<bool>
         super::mockup::retry_pending_calibration(doc, &mut updated, ctx, render)?;
     }
     updated.cache = Some(render(&updated)?);
+    record_tiled_contents(doc, &mut updated, &name, &bytes, is_svg);
     follow_rebased_record(&mut l.psd_blocks, sm.psd_raw.as_ref(), &updated);
     *sm = updated;
     Ok(true)
@@ -1011,6 +1060,7 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -
     super::mockup::retry_pending_calibration(doc, &mut sm, ctx, |obj| render_source(doc, obj, ctx, &name, &bytes, is_svg, prepared.as_ref()))?;
     let pixels = render_source(doc, &sm, ctx, &name, &bytes, is_svg, prepared.as_ref())?;
     sm.cache = Some(pixels);
+    record_tiled_contents(doc, &mut sm, &name, &bytes, is_svg);
     sm.source_size = size;
     let old_raw = smart(doc, id)?.psd_raw.clone();
     if let Some(l) = doc.layer_mut(id) {

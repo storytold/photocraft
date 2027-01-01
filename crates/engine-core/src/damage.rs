@@ -107,6 +107,7 @@ fn smarts_cmp(a: &photocraft_doc::SmartObject, b: &photocraft_doc::SmartObject, 
         && a.transform == b.transform
         && a.smart_filters == b.smart_filters
         && a.stack_mode == b.stack_mode
+        && a.tiling == b.tiling
         && a.perspective == b.perspective
         && a.warp == b.warp
         && match (&a.source, &b.source) {
@@ -979,6 +980,7 @@ pub(crate) fn align_bounds_with(l: &Layer, doc: &Document, paints: &photocraft_c
     let canvas = doc.bounds();
     let r = match &l.content {
         LayerContent::Group(g) => g.children.iter().filter_map(|c| align_bounds_with(c, doc, paints, sample)).fold(Rect::EMPTY, |a, b| a.union(&b)),
+        LayerContent::Smart(_) if let Some(object) = crate::smart_cmds::tiling::object_box(l) => object,
         LayerContent::Shape(sh) => shape_pixel_bounds_with(sh, paints, sample).unwrap_or_else(|| {
             let cached = l.surface().map(|s| s.content_bounds()).unwrap_or(Rect::EMPTY);
             // A fill that shows everywhere covers the canvas, rendered yet or not.

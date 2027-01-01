@@ -60,6 +60,51 @@ impl Interpolation {
     }
 }
 
+/// How a tiled smart object repeats along one of its own axes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum TileRepeat {
+    /// Only the object itself: no copies along this axis.
+    Off,
+    /// Every copy is the object as it is.
+    #[default]
+    Repeat,
+    /// Every other copy is mirrored, so the edges of neighbours always match.
+    Mirror,
+}
+
+impl TileRepeat {
+    /// Every choice, in menu order.
+    pub const ALL: [Self; 3] = [Self::Off, Self::Repeat, Self::Mirror];
+
+    /// The id commands and files use.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Repeat => "repeat",
+            Self::Mirror => "mirror",
+        }
+    }
+
+    /// The choice an [`Self::id`] names.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.id() == id)
+    }
+
+    /// The sample of an axis of `len` samples that position `i` of the endless repetition shows, or `None` past the end of
+    /// one that doesn't repeat. `len` must be positive.
+    pub fn wrap(self, i: i64, len: i64) -> Option<i64> {
+        match self {
+            Self::Off => (0..len).contains(&i).then_some(i),
+            Self::Repeat => Some(i.rem_euclid(len)),
+            Self::Mirror => {
+                let r = i.rem_euclid(len);
+                Some(if i.div_euclid(len) & 1 == 0 { r } else { len - 1 - r })
+            }
+        }
+    }
+}
+
 /// Edge length of a raster tile in pixels.
 pub const TILE_SIZE: i32 = 256;
 

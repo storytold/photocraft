@@ -6,7 +6,7 @@ use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use photocraft_doc::SmartObject;
-use photocraft_geom::Interpolation;
+use photocraft_geom::{Interpolation, TileRepeat};
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -135,4 +135,48 @@ fn a_pixel_layer_has_no_interpolation_menu() {
     app.run("layer.new.layer", json!({})).unwrap();
     let h = harness(app);
     assert!(h.query_by_role_and_label(Role::ComboBox, LABEL).is_none());
+}
+
+/// Tiling is switched on and off in the same section, each time as one History state, and works from the keyboard.
+#[test]
+fn tiling_in_properties_covers_the_canvas_and_takes_it_back() {
+    let (mut app, id) = fixture();
+    // Smaller than the canvas, so there is room for copies.
+    app.run("edit.transform", json!({"scaleX": 20, "scaleY": 20})).unwrap();
+    let mut h = harness(app);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "ui.dock", json!({"action": {"ResizeGroup": {"panel": "properties", "height": 600.0}}})).unwrap();
+    h.run_steps(4);
+    let area = |h: &H| smart(h, id).cache.unwrap().content_bounds();
+    let (alone, states) = (area(&h), history(&h));
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Tile Across").is_none(), "no axes to set while it is off");
+    let toggle = |h: &mut H| {
+        h.get_by_role_and_label(Role::CheckBox, "Tiling").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(6);
+    };
+    toggle(&mut h);
+    assert_eq!(area(&h), h.state().session.active().unwrap().doc.bounds());
+    assert_eq!(history(&h), states + 1);
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Tile Across").is_some() && h.query_by_role_and_label(Role::ComboBox, "Tile Down").is_some());
+    let pick = |h: &mut H, axis: &str, to: &str| {
+        h.get_by_role_and_label(Role::ComboBox, axis).click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::ListBoxOption, to).click();
+        h.run_steps(6);
+    };
+    let axes = |h: &H| smart(h, id).tiling.map(|t| (t.across, t.down));
+    pick(&mut h, "Tile Down", "Mirror");
+    let mirrored = Some((TileRepeat::Repeat, TileRepeat::Mirror));
+    assert_eq!(axes(&h), mirrored);
+    toggle(&mut h);
+    assert_eq!((area(&h), axes(&h), history(&h)), (alone, None, states + 3));
+    toggle(&mut h);
+    assert_eq!(axes(&h), mirrored, "the axes it had");
+    // Off along both axes ends the tiling and takes the menus away; the focus is on what brings them back.
+    pick(&mut h, "Tile Across", "Off");
+    pick(&mut h, "Tile Down", "Off");
+    assert_eq!(axes(&h), None);
+    assert!(h.get_by_role_and_label(Role::CheckBox, "Tiling").is_focused());
 }

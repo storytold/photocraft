@@ -316,7 +316,7 @@ pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -
         .layers
         .iter()
         .filter(|l| ids.contains(&l.id) && !doc.is_background(l.id) && matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)))
-        .filter_map(crate::layer_multi_cmds::layer_bounds)
+        .filter_map(crate::smart_cmds::tiling::layer_bounds)
         .collect();
     if loose.iter().all(|r| canvas.contains_rect(r)) {
         return (0, 0);
@@ -615,7 +615,7 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let visible = l.visible;
         // A hidden group keeps today's measure (not measured in the reference).
-        let own = if visible { shown_children_bounds(l) } else { crate::layer_multi_cmds::layer_bounds(l) };
+        let own = if visible { shown_children_bounds(l) } else { crate::smart_cmds::tiling::layer_bounds(l) };
         // The board covers the visible bounds of every selected layer it takes in (#14560, #14553).
         let bounds = others
             .iter()
@@ -709,20 +709,20 @@ fn right_of(board: Rect) -> Option<Rect> {
     Some(Rect::new(x0, board.y0, x1, board.y1))
 }
 
-/// [`layer_multi_cmds::layer_bounds`](crate::layer_multi_cmds::layer_bounds) of what shows: a
+/// [`tiling::layer_bounds`](crate::smart_cmds::tiling::layer_bounds) of what shows: a
 /// group unions only its visible children, so hidden layers (and a hidden group's children) don't
 /// size the board Artboard from Group makes (#14553).
 fn shown_children_bounds(l: &Layer) -> Option<Rect> {
     match l.children() {
         Some(children) => children.iter().filter(|c| c.visible).filter_map(shown_children_bounds).reduce(|a, b| a.union(&b)),
-        None => crate::layer_multi_cmds::layer_bounds(l),
+        None => crate::smart_cmds::tiling::layer_bounds(l),
     }
 }
 
 /// The layers' union bounds, or the canvas when they have none: the board Artboard from Layers
 /// makes when no size is given.
 fn union_bounds<'a>(layers: impl IntoIterator<Item = &'a Layer>, canvas: Rect) -> Rect {
-    layers.into_iter().filter_map(crate::layer_multi_cmds::layer_bounds).reduce(|a, b| a.union(&b)).unwrap_or(canvas)
+    layers.into_iter().filter_map(crate::smart_cmds::tiling::layer_bounds).reduce(|a, b| a.union(&b)).unwrap_or(canvas)
 }
 
 /// The start of a span `len` long centred on the span `start`, `start + span`: ceil(centre -
@@ -1126,7 +1126,18 @@ pub fn artboard_document(doc: &Document, id: LayerId) -> Result<Option<Document>
     let shift = |v: &[f64], o: i32, len: u32| v.iter().map(|g| g - f64::from(o)).filter(|g| *g > 0.0 && *g < f64::from(len)).collect::<Vec<_>>();
     one.guides.vertical = shift(&doc.guides.vertical, r.x0, r.width());
     one.guides.horizontal = shift(&doc.guides.horizontal, r.y0, r.height());
+    cover_board(doc, &mut one, r)?;
     Ok(Some(one))
+}
+
+/// Draws the copies of the tiled objects in `one`, the file of the board at `board`, for its canvas: it is built outside an
+/// edit. Pixels that can't be drawn anew still cover a board that lies on the canvas.
+fn cover_board(doc: &Document, one: &mut Document, board: Rect) -> Result<()> {
+    let undrawn = crate::smart_cmds::tiling::redraw_changed(doc, one, &crate::jobs::JobCtx::new())?;
+    match undrawn.iter().find(|o| o.shown && !doc.bounds().contains_rect(&board)) {
+        Some(object) => Err(EngineError::Other(object.to_string())),
+        None => Ok(()),
+    }
 }
 
 /// Include Overlapping Areas: what the document stacks above board `id` (at `rect`) that shows on
@@ -1424,6 +1435,7 @@ fn chosen_board_documents(doc: &Document, p: &Value, overlapping: bool) -> Resul
                 shift_for_export(doc, &mut group, dx, dy, Some(doc.bounds()));
                 one.layers.push(group);
             }
+            cover_board(doc, &mut one, r)?;
         }
         out.push((id, one));
     }

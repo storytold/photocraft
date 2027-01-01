@@ -358,6 +358,8 @@ impl Several {
             {
                 preview::render_unfiltered(live, l, unfiltered);
                 preview::show_unfiltered(l, unfiltered);
+                // The texels are of the objects alone: in perspective they show without copies, else the copies are drawn anew.
+                in_place::without_copies(live, l);
             }
         }
         for (id, surf) in lifted {
@@ -381,6 +383,11 @@ impl Several {
             })
             .filter(|bounds| !bounds.is_empty())
             .fold(photocraft_geom::Rect::EMPTY, |rect, bounds| rect.union(&bounds))
+    }
+
+    /// Whether a layer moving whole holds a tiled smart object, whose copies show around the box.
+    fn holds_copies(&self, doc: &Document) -> bool {
+        self.ids.iter().any(|id| !self.lifted.iter().any(|(l, _)| l == id) && doc.layer(*id).is_some_and(in_place::holds_copies))
     }
 
     /// Composite the moving layers over their frame and their styles' reach.

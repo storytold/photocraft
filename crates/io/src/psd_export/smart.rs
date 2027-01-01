@@ -28,6 +28,10 @@ pub(super) fn embed_source_hash(bytes: &[u8]) -> [u8; 32] {
     *blake3::hash(bytes).as_bytes()
 }
 
+/// A drawing's source uuid, the allocation of its native preview (0 without one), its scale and whether a compressed SVG is
+/// drawn as a vector.
+type TileKey = (String, usize, u64, bool);
+
 /// Smart-object state collected while emitting layers, written into the global blocks at the end.
 #[derive(Default)]
 pub(super) struct SmartOut {
@@ -62,6 +66,8 @@ pub(super) struct SmartOut {
     pub(super) docs: std::collections::HashMap<String, Document>,
     /// Source composites (document pixel format, source space) by uuid; `None` = unreadable.
     pub(super) composites: std::collections::HashMap<String, Option<(std::sync::Arc<Surface>, photocraft_geom::Rect)>>,
+    /// The vector drawing last rendered for a tiled object.
+    pub(super) tile: Option<(TileKey, Surface, photocraft_geom::Rect, [f64; 2])>,
     /// Preserved `FEid` items (by placed id).
     pub(super) old_fx: Vec<craft_psd::filter_effects::FilterEffectsItem>,
     /// Placed ids whose preserved `FEid` item stays.

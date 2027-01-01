@@ -44,6 +44,9 @@ pub(super) fn placed_key(bytes: &[u8], fmt: PixelFormat, sm: &SmartObject, canva
         h.update(&v.to_bits().to_le_bytes());
     }
     h.update(format!("{fmt:?}|{:?}|{:?}|{:?}|{:?}|{canvas:?}", sm.warp, sm.perspective, sm.stack_mode, sm.sampling()).as_bytes());
+    if let Some(tiling) = sm.tiled() {
+        h.update(format!("|{:?}|{:?}", tiling.across, tiling.down).as_bytes());
+    }
     *h.finalize().as_bytes()
 }
 

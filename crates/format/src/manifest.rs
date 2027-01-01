@@ -425,6 +425,9 @@ pub enum ContentM {
         /// Distort / Perspective placement (row-major 3×3); absent for affine placements.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         perspective: Option<[f64; 9]>,
+        /// Copies of the object over the canvas; older files have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tiling: Option<photocraft_doc::SmartTiling>,
     },
     /// A filter layer (#11408): its filter's command id and parameters. Builds from before filter
     /// layers can't read this kind, so they refuse a file that holds one.

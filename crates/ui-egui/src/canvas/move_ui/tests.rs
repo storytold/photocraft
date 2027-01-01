@@ -113,6 +113,53 @@ fn dragging_a_shape_past_the_canvas_edge_leaves_no_trail() {
     }
 }
 
+/// The copies of a tiled smart object change over the whole canvas, not only where its pixels were and are: each drag
+/// frame covers the canvas and redraws every pixel that differs from the frame before.
+#[test]
+fn dragging_a_tiled_smart_object_leaves_no_trail_and_no_gap() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 64, "height": 64, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, a| {
+            let surface = doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(20, 20, 30, 34), &[1.0, 0.0, 0.0, 1.0]);
+            surface.fill_rect(Rect::new(24, 20, 30, 28), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    let id = app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.session.execute("layer.smartObjects.setTiling", json!({})).unwrap();
+    let id = photocraft_doc::LayerId(id);
+    app.ui.tool = Tool::Move;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 24.0, y: 30.0, pressure: 1.0 }, m);
+    let mut frames = Vec::new();
+    for x in [32.0, 47.0] {
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x, y: 33.0, pressure: 1.0 }, m);
+        frames.push(super::display_doc(&mut app, 0).unwrap());
+    }
+    let st = app.session.active().unwrap();
+    // `None` redraws everything.
+    let redrawn = super::damage(&app, st.doc.id, st.revision, frames[0].1, frames[1].1);
+    let pixel = |d: &photocraft_doc::Document, x, y| d.layer(id).and_then(|l| l.surface()).unwrap().pixel(x, y);
+    let mut changed = 0;
+    for y in 0..64 {
+        for x in 0..64 {
+            let (before, after) = (pixel(&frames[0].0, x, y), pixel(&frames[1].0, x, y));
+            assert_eq!(after[3], 1.0, "a gap at ({x}, {y})");
+            if before != after {
+                changed += 1;
+                assert!(redrawn.is_none_or(|r| r.contains(x, y)), "({x}, {y}) changed outside the redrawn {redrawn:?}");
+            }
+        }
+    }
+    assert!(changed > 0, "the copies followed the pointer");
+}
+
 /// #9329: an adjustment's mask slides over layers that stay put, so a Move drag of it changes
 /// pixels away from where its bound in place sits. Every pixel that differs between two drag
 /// frames' full composites must be inside the preview's damage (`None` redraws everything).

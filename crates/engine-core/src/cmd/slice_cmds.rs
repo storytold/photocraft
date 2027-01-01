@@ -78,7 +78,8 @@ fn has_layer_for_slice(s: &Session) -> std::result::Result<(), String> {
 
 // ---------- geometry ----------
 
-/// Bounds of a layer's pixels plus its layer effects (groups: the union of their children).
+/// Bounds of a layer's pixels plus its layer effects (groups: the union of their children). A tiled smart object counts
+/// without its copies.
 pub fn layer_bounds(l: &Layer) -> Rect {
     let own = match &l.content {
         LayerContent::Group(g) => match &g.artboard {
@@ -93,7 +94,7 @@ pub fn layer_bounds(l: &Layer) -> Rect {
                 }
             }),
         },
-        _ => photocraft_doc::comps::position_bounds(l),
+        _ => crate::smart_cmds::tiling::object_box(l).unwrap_or_else(|| photocraft_doc::comps::position_bounds(l)),
     };
     if own.is_empty() || !photocraft_compose::effects::has_effects(l) {
         return own;

@@ -1330,17 +1330,44 @@ pub fn rasterize(bytes: &[u8], scale: f32) -> Result<photocraft_compose::Buffer,
 
 /// Render untrusted embedded SVG with intrinsic raster-image and aggregate decode budgets.
 pub fn rasterize_bounded(bytes: &[u8], scale: f32, max_decoded_pixels: u64) -> Result<photocraft_compose::Buffer, IoError> {
-    rasterize_bounded_mode(bytes, scale, max_decoded_pixels, true).map(|(pixels, _)| pixels)
+    rasterize_bounded_mode(bytes, scale, max_decoded_pixels, true, false).map(|(pixels, _, _)| pixels)
+}
+
+/// A drawing rendered as a tile by [`rasterize_tile`].
+pub struct SvgTile {
+    pub pixels: photocraft_compose::Buffer,
+    /// The width and height of the drawing in the pixels of its canvas at scale 1, which can be fractions.
+    pub size: [f64; 2],
+    /// As [`rasterize_bounded_with_warnings`] gives them; empty with `strict`, which refuses an incomplete drawing.
+    pub warnings: Vec<String>,
+}
+
+/// [`rasterize_bounded`] for repeating the drawing: it is stretched by less than a pixel to fill the whole pixels its size
+/// rounds up to, so its edges are not partly covered and copies meet without a seam.
+pub fn rasterize_tile(bytes: &[u8], scale: f32, max_decoded_pixels: u64, strict: bool) -> Result<SvgTile, IoError> {
+    rasterize_bounded_mode(bytes, scale, max_decoded_pixels, strict, true).map(|(pixels, warnings, size)| SvgTile { pixels, size, warnings })
+}
+
+/// [`SvgTile::size`] of a drawing, without rendering it.
+pub fn drawing_size(bytes: &[u8], max_decoded_pixels: u64) -> Result<[f64; 2], IoError> {
+    on_svg_stack(|| parse_bounded_inner(bytes, max_decoded_pixels).map(|(parsed, _)| unrounded_size(&parsed.tree)))
+}
+
+fn unrounded_size(tree: &usvg::Tree) -> [f64; 2] {
+    let unit = f64::from(canvas(tree, &mut Vec::new()).scale);
+    [tree.size().width(), tree.size().height()].map(|v| f64::from(v) * unit)
 }
 
 /// Bounded rendering for commands that report omissions to the user. Unlike the warningless
 /// APIs, this preserves the readable drawing and returns a bounded, count-only warning.
 /// Callers must surface the warnings and must not cache these pixels in strict render caches.
 pub fn rasterize_bounded_with_warnings(bytes: &[u8], scale: f32, max_decoded_pixels: u64) -> Result<(photocraft_compose::Buffer, Vec<String>), IoError> {
-    rasterize_bounded_mode(bytes, scale, max_decoded_pixels, false)
+    rasterize_bounded_mode(bytes, scale, max_decoded_pixels, false, false).map(|(pixels, warnings, _)| (pixels, warnings))
 }
 
-fn rasterize_bounded_mode(bytes: &[u8], scale: f32, max_decoded_pixels: u64, strict: bool) -> Result<(photocraft_compose::Buffer, Vec<String>), IoError> {
+type Rasterized = (photocraft_compose::Buffer, Vec<String>, [f64; 2]);
+
+fn rasterize_bounded_mode(bytes: &[u8], scale: f32, max_decoded_pixels: u64, strict: bool, fill: bool) -> Result<Rasterized, IoError> {
     on_svg_stack(|| {
         let (parsed, chain) = parse_bounded_inner(bytes, max_decoded_pixels)?;
         let warnings = omitted_image_warning(parsed.image_usage).into_iter().collect();
@@ -1353,15 +1380,20 @@ fn rasterize_bounded_mode(bytes: &[u8], scale: f32, max_decoded_pixels: u64, str
             check_scratch_surfaces(u64::from(width) * u64::from(height), chain, max_decoded_pixels)
                 .map_err(|_| IoError::Svg("embedded SVG intermediate images exceed the rendered pixel budget".into()))?;
         }
-        Ok((rasterize_tree(&tree, scale)?, warnings))
+        Ok((rasterize_filling(&tree, scale, fill)?, warnings, unrounded_size(&tree)))
     })
 }
 
 /// Render the whole tree at `scale` (clamped to 1/64–64) times its canvas size into a straight-alpha
 /// buffer at the origin. Rendering checks filter cost and peak pixel bytes at that scale.
 fn rasterize_tree(tree: &usvg::Tree, scale: f32) -> Result<photocraft_compose::Buffer, IoError> {
+    rasterize_filling(tree, scale, false)
+}
+
+/// [`rasterize_tree`], with `fill` as [`render_filling`] has it.
+fn rasterize_filling(tree: &usvg::Tree, scale: f32, fill: bool) -> Result<photocraft_compose::Buffer, IoError> {
     let cv = canvas(tree, &mut Vec::new());
-    let pixmap = render(tree, cv.scale * scale.clamp(1.0 / 64.0, 64.0))?;
+    let pixmap = render_filling(tree, cv.scale * scale.clamp(1.0 / 64.0, 64.0), fill)?;
     let rect = Rect::new(0, 0, pixmap.width() as i32, pixmap.height() as i32);
     let px = pixmap.pixels().iter().map(|p| rgba(p.demultiply())).collect();
     Ok(photocraft_compose::Buffer { rect, px })
@@ -1404,10 +1436,19 @@ fn rasterize_rgba8_with_pixel_limit(bytes: &[u8], max_pixels: u64) -> Result<(u3
 /// `tree` drawn at `k` pixels per SVG unit on a transparent pixmap whose sides round up, refused
 /// when its filters would cost too much at that scale.
 fn render(tree: &usvg::Tree, k: f32) -> Result<tiny_skia::Pixmap, IoError> {
+    render_filling(tree, k, false)
+}
+
+/// [`render`], stretched with `fill` to cover those rounded sides exactly.
+fn render_filling(tree: &usvg::Tree, k: f32, fill: bool) -> Result<tiny_skia::Pixmap, IoError> {
     check_filter_cost(tree, k)?;
     let side = |v: f32| ((v * k).ceil() as u32).max(1);
     let (w, h) = (side(tree.size().width()), side(tree.size().height()));
-    let ts = tiny_skia::Transform::from_scale(k, k);
+    let ts = if fill {
+        tiny_skia::Transform::from_scale(w as f32 / tree.size().width(), h as f32 / tree.size().height())
+    } else {
+        tiny_skia::Transform::from_scale(k, k)
+    };
     guarded(|| draw::render(tree, ts, w, h, 0, MAX_PEAK_PIXEL_BYTES))
         .ok_or_else(|| IoError::Svg("the drawing could not be rendered".into()))?
         .map_err(|r| IoError::Svg(format!("can't rasterise this drawing: {}", r.message)))

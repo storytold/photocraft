@@ -324,6 +324,9 @@ pub fn whole_layer_bounds(doc: &Document, layer: &Layer) -> Rect {
     if let Some(f) = &layer.frame {
         return f.bounds();
     }
+    if let Some(r) = crate::smart_cmds::tiling::object_box(layer) {
+        return r;
+    }
     let content = match &layer.content {
         LayerContent::Group(g) => g.children.iter().map(|c| whole_layer_bounds(doc, c)).fold(Rect::EMPTY, |a, b| a.union(&b)),
         LayerContent::Shape(sh) => photocraft_compose::shape_transform_frame(sh, doc),
@@ -905,7 +908,8 @@ fn check_layer_budget(lift: Option<Lift<'_>>, l: &Layer, h: &Homography, redraw:
             }
             LayerContent::Shape(_) => {}
             LayerContent::Smart(sm) => {
-                if let Some(c) = &sm.cache {
+                // The copies of a tiled object are cut to the canvas, however large the object gets.
+                if let Some(c) = sm.cache.as_ref().filter(|_| sm.tiled().is_none()) {
                     check_budget(c.content_bounds(), h, "smart object", c.format())?;
                 }
                 if let Some(m) = &sm.filter_mask {

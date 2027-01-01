@@ -230,6 +230,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             interpolation: s.interpolation,
             drawn_interpolation: s.drawn_interpolation,
             perspective: s.perspective,
+            tiling: s.tiling,
         },
         LayerContent::Filter(f) => ContentM::Filter { filter: f.clone() },
     };
@@ -675,6 +676,7 @@ impl Loader<'_> {
                 interpolation,
                 drawn_interpolation,
                 perspective,
+                tiling,
             } => LayerContent::Smart(SmartObject {
                 contents_id: self.contents_id(*contents_id, source),
                 source: match source {
@@ -713,6 +715,7 @@ impl Loader<'_> {
                 interpolation: *interpolation,
                 drawn_interpolation: *drawn_interpolation,
                 perspective: perspective.filter(|p| p.iter().all(|v| v.is_finite())),
+                tiling: tiling.and_then(photocraft_doc::SmartTiling::repeating),
             }),
             ContentM::Filter { filter } => LayerContent::Filter(filter.clone()),
         };

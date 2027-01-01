@@ -470,7 +470,9 @@ pub(super) fn prepare_several(
     // one by one too, and the stack is composited with them where the box puts them. Not with a
     // selection (part of a layer moves, part stays): not measured, so the box keeps its one texture.
     // A layer over them that blends with them needs the stack in any case (#27067).
-    let stack = (has_uncovered_over(doc, top) || (lifted.is_empty() && stays_between(doc, &ids))).then(Vec::new);
+    // So does a tiled smart object, whose copies show around the box.
+    let copies = ids.iter().filter_map(|id| doc.layer(*id)).any(super::in_place::holds_copies);
+    let stack = (has_uncovered_over(doc, top) || copies || (lifted.is_empty() && stays_between(doc, &ids))).then(Vec::new);
     let styled = stack.is_some();
     // Opacity, fill, masks and styles are in the composite already.
     let mut unfiltered = Unfiltered::new();
@@ -772,7 +774,12 @@ pub(super) fn render_unfiltered(doc: &Document, layer: &photocraft_doc::Layer, u
         unfiltered.retain(|s| s.id != l.id);
         // A missing linked source can still have a usable cached image. Keep that cache if there
         // are no source pixels to preview, without changing the live document or its filter stack.
-        if let Ok(Some(pixels)) = photocraft_engine::smart_cmds::render_below_filter(doc, smart, 0) {
+        // The box moves a tiled object without its copies; in a group they move with it.
+        let mut alone = smart.clone();
+        if l.id == layer.id {
+            alone.tiling = None;
+        }
+        if let Ok(Some(pixels)) = photocraft_engine::smart_cmds::render_below_filter(doc, &alone, 0) {
             unfiltered.push(SourcePixels { id: l.id, of: smart.clone(), pixels });
         }
     }
@@ -930,7 +937,13 @@ pub(super) fn moving_preview_image(
                     l.clipped = false;
                 }
             }
+            let own = layer.filter(|_| unfiltered.is_empty()).and_then(|l| photocraft_engine::smart_cmds::tiling::own_pixels(doc, l));
             if let Some(l) = solo.layer_mut(id) {
+                // A tiled smart object moves alone: bent, it shows without its copies, and unbent they are drawn in place.
+                if let (Some((own, area)), LayerContent::Smart(sm)) = (own, &mut l.content) {
+                    (sm.cache, sm.tiling) = (Some(own), None);
+                    b = area;
+                }
                 let bounds = unfiltered_bounds(l, unfiltered);
                 if !bounds.is_empty() && !matches!(l.content, LayerContent::Group(_)) {
                     b = bounds;
@@ -1350,6 +1363,12 @@ pub(crate) struct StackSource<'a> {
     doc_revision: u64,
     /// [`super::Several::reduced`].
     kept: &'a std::sync::Mutex<Vec<Arc<Reduced>>>,
+    /// Where the box puts the document, for the moving layers that hold a tiled smart object: their pixels are drawn
+    /// anew, as the copies show around the box. `None` without one, and in perspective, where such an object shows alone.
+    copies: Option<photocraft_geom::Affine>,
+    /// `quad` while the box is still.
+    rest: [Point; 4],
+    unfiltered: &'a [SourcePixels],
     revision: u64,
 }
 
@@ -1367,6 +1386,8 @@ pub(super) struct Reduced {
     doc: Document,
     /// The document under the box.
     under: Document,
+    /// The tiled smart objects' layers are themselves in `doc`, without pixels.
+    copies: bool,
 }
 
 impl<'a> StackSource<'a> {
@@ -1389,7 +1410,16 @@ impl<'a> StackSource<'a> {
         (st.revision, pv.session, view).hash(&mut hasher);
         // Where what stays reaches past the box, the area composited can keep still while the box moves.
         quad.map(|p| (p.x.to_bits(), p.y.to_bits())).hash(&mut hasher);
+        let r = several.rect;
+        let copies = several
+            .holds_copies(&st.doc)
+            .then(|| super::begin::rect_to_quad_affine([r.x0, r.y0, r.x1, r.y1].map(f64::from), quad.map(|p| [p.x, p.y])))
+            .flatten();
+        let at = |x: i32, y: i32| Point::new(f64::from(x), f64::from(y));
         Some(Self {
+            copies,
+            rest: [at(r.x0, r.y0), at(r.x1, r.y0), at(r.x1, r.y1), at(r.x0, r.y1)],
+            unfiltered: several.unfiltered.as_slice(),
             view,
             doc: &st.doc,
             under: &pv.doc,
@@ -1409,7 +1439,8 @@ impl<'a> StackSource<'a> {
     fn reduced(&self, scale: f64) -> Arc<Reduced> {
         let k = super::in_place::reduction(scale);
         let mut kept = self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        kept.retain(|r| r.revision == self.doc_revision && r.view == self.view && Arc::ptr_eq(&r.from, self.under));
+        let copies = self.copies.is_some();
+        kept.retain(|r| r.revision == self.doc_revision && r.view == self.view && r.copies == copies && Arc::ptr_eq(&r.from, self.under));
         if let Some(r) = kept.iter().find(|r| r.k == k || !r.reducible) {
             return Arc::clone(r);
         }
@@ -1417,10 +1448,16 @@ impl<'a> StackSource<'a> {
         let viewed = |doc: &Document| self.view.and_then(|layer| photocraft_engine::select_extra_cmds::active_layer_only(doc, self.doc, layer));
         let mut doc = viewed(self.doc).unwrap_or_else(|| self.doc.clone());
         hide_ids(self.covering, &mut doc.layers);
+        // Before the layers' own pixels are taken out: a document of nothing else reduces.
+        let reduced = k > 1 && super::in_place::reducible(&doc);
         for (id, _) in self.layers {
             let lifted = self.lifted.iter().any(|(l, _)| l == id);
+            let drawn = self.draws(*id);
             if let Some(l) = doc.layer_mut(*id) {
-                if lifted {
+                if drawn {
+                    show_unfiltered(l, self.unfiltered);
+                    super::in_place::as_moving_pixels(l, reduced);
+                } else if lifted {
                     super::in_place::clear_for_moved(l, self.under.layer(*id).and_then(photocraft_doc::Layer::surface), false);
                 } else {
                     in_place(l, photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8));
@@ -1434,7 +1471,7 @@ impl<'a> StackSource<'a> {
             doc = photocraft_compose::proxy::proxy_document(&doc, k);
             under = photocraft_compose::proxy::proxy_document(&under, k);
         }
-        let reduced = Arc::new(Reduced { revision: self.doc_revision, from: Arc::clone(self.under), k, reducible, view: self.view, doc, under });
+        let reduced = Arc::new(Reduced { revision: self.doc_revision, from: Arc::clone(self.under), k, reducible, view: self.view, copies, doc, under });
         // The canvas's scale changes between a drag and rest, and the Navigator has its own.
         if kept.len() >= 3 {
             kept.remove(0);
@@ -1449,15 +1486,32 @@ impl<'a> StackSource<'a> {
         let reduced = self.reduced(scale);
         let (scale, r) = super::in_place::reduced_area(shown, scale, reduced.k);
         let k = f64::from(reduced.k);
-        let whole = bounds_of(self.quad.map(|p| Point::new(p.x / k, p.y / k))).inflate(1);
-        let mut d = reduced.doc.clone();
+        let (mut d, mut quad) = (reduced.doc.clone(), self.quad);
+        let drawn: Vec<LayerId> = self.layers.iter().map(|(id, _)| *id).filter(|id| self.draws(*id)).collect();
+        if let Some(map) = self.copies {
+            let [a, b, c, e, x, y] = map.m;
+            let h = photocraft_algo::transform::Homography([a, c, x, b, e, y, 0.0, 0.0, 1.0]);
+            let put = |d: &mut Document, id: LayerId, map| super::in_place::put_copies(self.doc, id, d, map, reduced.k, r, self.nearest);
+            let moved = drawn.iter().all(|id| super::in_place::move_reduced(&mut d, *id, &h, Some(map), k, self.nearest) && put(&mut d, *id, &map));
+            if !moved {
+                // What can't be drawn stays where it is with all that moves along, as the commit is refused.
+                (d, quad) = (reduced.doc.clone(), self.rest);
+                drawn.iter().for_each(|id| {
+                    put(&mut d, *id, &photocraft_geom::Affine::IDENTITY);
+                });
+            }
+        }
+        let whole = bounds_of(quad.map(|p| Point::new(p.x / k, p.y / k))).inflate(1);
         for (id, textures) in self.layers {
+            if drawn.contains(id) {
+                continue;
+            }
             let lifted = self.lifted.iter().any(|(l, _)| l == id);
-            let source_scale = PreviewMap::quad(self.quad).source_scale(textures.size());
+            let source_scale = PreviewMap::quad(quad).source_scale(textures.size());
             // The moved pixels over `cells`, in pixels `step` times larger than the documents'.
             let sample = |cells: photocraft_geom::Rect, step: i32| -> Option<Vec<[f32; 4]>> {
                 let by = k * f64::from(step);
-                let quad = self.quad.map(|p| Point::new(p.x / by, p.y / by));
+                let quad = quad.map(|p| Point::new(p.x / by, p.y / by));
                 let to_unit = Homography::unit_to_quad(quad)?.inverse()?;
                 let inside = Point::new(quad.iter().map(|p| p.x / 4.0).sum(), quad.iter().map(|p| p.y / 4.0).sum());
                 let level = PreviewTextures::choose((1.0 / by) as f32, source_scale, self.nearest).level;
@@ -1484,6 +1538,12 @@ impl<'a> StackSource<'a> {
         Some((reduced, d, scale, r))
     }
 
+    /// Whether the stack draws layer `id` itself where the box puts it, not its texels: it moves whole and holds a tiled
+    /// smart object.
+    fn draws(&self, id: LayerId) -> bool {
+        self.copies.is_some() && self.doc.layer(id).is_some_and(super::in_place::holds_copies) && !self.lifted.iter().any(|(l, _)| *l == id)
+    }
+
     /// How far past layer `id`'s moved pixels the stack draws styles, at their own size however small the box gets.
     /// A layer moving whole has its own style in its pixels, and the stack draws those of the groups around it; of a
     /// lifted layer it draws both.
@@ -1494,6 +1554,10 @@ impl<'a> StackSource<'a> {
     /// The area to composite when it is more than the box: what stays of a moving layer, or of a group holding one,
     /// past the box shows effects spanning its frame anew. `None` when the box's own rectangle covers it.
     pub(crate) fn widened(&self) -> Option<[Point; 4]> {
+        if self.copies.is_some() {
+            let (w, h) = (f64::from(self.doc.size.width), f64::from(self.doc.size.height));
+            return Some([Point::new(0.0, 0.0), Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)]);
+        }
         let boxed = bounds_of(self.quad);
         if self.stays.is_empty() || boxed.union(&self.stays) == boxed {
             return None;
@@ -1944,6 +2008,10 @@ pub(super) fn contains(l: &photocraft_doc::Layer, id: LayerId) -> bool {
 #[cfg(test)]
 #[path = "blend_above_preview_tests.rs"]
 mod blend_above_preview_tests;
+
+#[cfg(test)]
+#[path = "tiled_preview_tests.rs"]
+mod tiled_preview_tests;
 
 #[cfg(test)]
 #[path = "clip_blend_preview_tests.rs"]

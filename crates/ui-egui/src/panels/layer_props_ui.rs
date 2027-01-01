@@ -9,16 +9,18 @@ use craft::behavior::{ColumnWidth, EditEvent, EditEvents, IconId, Mixed, RulerUn
 use craft::draw::ui::{SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas::{CanvasRulers, RulerText};
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, MemoKey, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Grid, Row};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::sections::Section;
 use photocraft_doc::{Layer, LayerContent, LayerId, LiveShape};
 use photocraft_engine::prefs::Unit;
-use photocraft_geom::Interpolation;
+use photocraft_geom::{Interpolation, TileRepeat};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -789,7 +791,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
         }
         LayerContent::Smart(sm) => {
             let drawn = layer.surface().map_or(sm.sampling(), |s| photocraft_algo::warp::placement_interp(sm.sampling(), s.format()));
-            smart_object_section(app, ui, layer.id, sm.interpolation, drawn);
+            smart_object_section(app, ui, layer.id, sm, drawn);
         }
         _ => {}
     }
@@ -910,13 +912,24 @@ const SMART_INTERPOLATIONS: [(Interpolation, &str, &str); 3] = [
     (Interpolation::Bicubic, "bicubic", "Bicubic"),
 ];
 
+/// The command that sets a smart object's tiling.
+const SMART_TILING: &str = "layer.smartObjects.setTiling";
+
+/// How copies of a tiled smart object repeat along one axis, as (choice, label).
+const TILE_REPEATS: [(TileRepeat, &str); 3] = [(TileRepeat::Off, "Off"), (TileRepeat::Repeat, "Repeat"), (TileRepeat::Mirror, "Mirror")];
+
 /// The Smart Object section: the resampling the placement is rendered with (#12802). The reference application's
 /// Free Transform bar has no Interpolation menu for a smart object, so this is the one place it changes afterwards. A
 /// pick runs `layer.smartObjects.setInterpolation`, which re-renders the object from its source in one undo step;
 /// `current` is the sampler stored on the object. With none stored the menu shows `drawn`, the one the object was drawn
 /// with (the Image Interpolation preference of then, or Bicubic), but no entry is picked, so choosing it is a choice like
 /// any other and is stored. The menu is greyed while Free Transform is open: its Done draws the object anew.
-fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, current: Option<Interpolation>, drawn: Interpolation) {
+///
+/// Below it, Tiling fills the canvas with copies of the object ([`SMART_TILING`]), with a menu for each of its axes while it
+/// is on. Switched on again, it takes the axes it had. A bent object shows no copies, which a note says; its tiling can
+/// only be switched off.
+fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, sm: &photocraft_doc::SmartObject, drawn: Interpolation) {
+    let current = sm.interpolation;
     let entries: Vec<Entry<Option<Interpolation>>> = SMART_INTERPOLATIONS.iter().map(|(i, _, label)| Entry::new(Some(*i), tl!(*label).to_string())).collect();
     let enabled = app.ui.transform.is_none() && app.session.is_enabled(SMART_INTERPOLATION);
     let unpicked = match drawn {
@@ -928,15 +941,63 @@ fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId,
         Interpolation::BicubicAutomatic => "Bicubic Automatic",
     };
     let mut picked = current;
+    let tiling_enabled = app.ui.transform.is_none() && app.session.is_enabled(SMART_TILING);
+    let repeats: Vec<Entry<TileRepeat>> = TILE_REPEATS.iter().map(|(r, label)| Entry::new(*r, tl!(*label).to_string())).collect();
+    let doc = app.session.active().map_or(0, |st| st.doc.id.0);
+    let (axes, focus) = (egui::Id::unique(("smart tiling axes", doc, id.0)), egui::Id::unique(("smart tiling focus", doc, id.0)));
+    let ctx = ui.ctx().clone();
+    let mut on = sm.tiling.is_some();
+    let mut tiling = sm.tiling.unwrap_or_default();
     Section::new(tl!("Smart Object")).show(ui, |ui, _| {
         Field::new(tl!("Interpolation")).enabled(enabled).show(ui, |ui, _| {
             Select::new(tl!("Interpolation"), Bind::bound(&mut picked), &entries).unlisted_label(tl!(unpicked)).enabled(enabled).show(ui);
         });
+        // Off in both menus takes the menus away: the focus goes to what brings them back, also after the closing list
+        // has handed it to its menu.
+        let mut toggle = Checkbox::new(Bind::bound(&mut on)).label(tl!("Tiling")).enabled(tiling_enabled);
+        if sm.tiling.is_none()
+            && let Some(left) = ui.data_mut(|d| d.remove_temp::<u8>(focus))
+        {
+            toggle = toggle.request_focus(FocusRequest::Take);
+            if left > 0 {
+                ui.data_mut(|d| d.insert_temp(focus, left - 1));
+                ui.ctx().request_repaint();
+            }
+        }
+        toggle.show(ui);
+        if sm.tiling.is_some() {
+            let suspended = sm.tiled().is_none();
+            if suspended {
+                let note = ui.label(tl!("Copies are hidden while the object has a warp, Distort or Perspective."));
+                ui.ctx().accesskit_node_builder(note.id, |node| node.set_live(egui::accesskit::Live::Polite));
+            }
+            let tiling_enabled = tiling_enabled && !suspended;
+            for (label, repeat) in [(tl!("Tile Across"), &mut tiling.across), (tl!("Tile Down"), &mut tiling.down)] {
+                Field::new(label).enabled(tiling_enabled).show(ui, |ui, _| {
+                    Select::new(label, Bind::bound(repeat), &repeats).enabled(tiling_enabled).show(ui);
+                });
+            }
+        }
     });
     if picked != current
         && let Some((_, name, _)) = SMART_INTERPOLATIONS.iter().find(|(i, _, _)| Some(*i) == picked)
     {
         run(app, SMART_INTERPOLATION, json!({"layer": id.0, "interpolation": name}));
+    }
+    if let Some(tiling) = sm.tiling {
+        ctx.data_mut(|d| d.insert_temp(axes, tiling));
+    }
+    if on != sm.tiling.is_some() {
+        let mut params = json!({"layer": id.0, "enabled": on});
+        if on && let Some(was) = ctx.data(|d| d.get_temp::<photocraft_doc::SmartTiling>(axes)) {
+            (params["across"], params["down"]) = (json!(was.across.id()), json!(was.down.id()));
+        }
+        run(app, SMART_TILING, params);
+    } else if on && Some(tiling) != sm.tiling {
+        if tiling.repeating().is_none() {
+            ctx.data_mut(|d| d.insert_temp(focus, 2u8));
+        }
+        run(app, SMART_TILING, json!({"layer": id.0, "across": tiling.across.id(), "down": tiling.down.id()}));
     }
 }
 

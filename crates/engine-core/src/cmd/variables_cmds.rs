@@ -306,7 +306,9 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
     {
         return Err(EngineError::Other(format!("Pixel Replacement is not supported for the fill or shape layer “{}”.", l.name)));
     }
-    let target = target_layer.and_then(|l| l.surface()).map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
+    // A tiled smart object's new contents take the place of the object, not of all its copies.
+    let bounds = |l: &Layer| crate::smart_cmds::tiling::object_box(l).or_else(|| l.surface().map(|s| s.content_bounds()));
+    let target = target_layer.and_then(bounds).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
     if target.is_empty() {
         return Ok(());
     }

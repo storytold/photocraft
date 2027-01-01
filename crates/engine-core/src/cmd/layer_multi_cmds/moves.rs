@@ -413,7 +413,7 @@ pub fn set_position(s: &mut Session, p: &Value) -> Result<Value> {
     translate_to(s, &json!({"layer": id.0, "dx": dx, "dy": dy}), Some(&to))?;
     // The move is done: a layer that has no bounds now still reports success.
     let moved =
-        s.active().and_then(|d| d.doc.layer(id)).and_then(crate::layer_multi_cmds::layer_bounds).map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]);
+        s.active().and_then(|d| d.doc.layer(id)).and_then(crate::smart_cmds::tiling::layer_bounds).map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]);
     Ok(json!({"bounds": moved}))
 }
 
@@ -501,7 +501,7 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
         if l.clipped && crate::clip_group::base_of(doc, l.id).is_some() {
             continue;
         }
-        let bounds = crate::layer_multi_cmds::layer_bounds(l);
+        let bounds = crate::smart_cmds::tiling::layer_bounds(l);
         let Some(bounds) = bounds.filter(|b| !b.is_empty()) else { continue };
         let from = doc.artboard_of(l.id);
         let to = if moved {
@@ -805,7 +805,7 @@ fn shift_shown(doc: &Document, l: &mut Layer, dx: i32, dy: i32, wrap: Option<pho
             }
         }
         LayerContent::Shape(sh) => crate::vector_cmds::shift_shape(doc, sh, f64::from(dx), f64::from(dy)),
-        LayerContent::Smart(sm) => crate::smart_cmds::shift_smart(sm, dx, dy),
+        LayerContent::Smart(_) => crate::smart_cmds::tiling::shift_shown(doc, l, dx, dy),
         LayerContent::Group(g) => {
             if let Some(ab) = &mut g.artboard {
                 ab.rect = ab.rect.translate(dx, dy);

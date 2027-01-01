@@ -280,3 +280,20 @@ fn clipped_contents_do_not_render_the_whole_canvas() {
     let contents = crate::smart_cmds::decode_source(&name, &bytes).unwrap();
     assert_eq!((contents.size.width, contents.size.height), (100, 100));
 }
+
+/// The new image takes the place of a tiled object, and its copies follow: it is not fitted to all they cover.
+#[test]
+fn a_tiled_object_is_replaced_at_its_own_size() {
+    let dir = scratch("tiled");
+    let (red, blue) = (png(&dir, "red.png", 100, 100, "#ff0000"), png(&dir, "blue.png", 50, 50, "#0000ff"));
+    let mut s = crate::session();
+    let layer = placed(&mut s, &red, true);
+    s.execute("layer.smartObjects.setTiling", json!({"layer": layer.0})).unwrap();
+    let own = |s: &Session| crate::smart_cmds::tiling::object_box(s.active().unwrap().doc.layer(layer).unwrap());
+    let before = own(&s);
+    define(&mut s, layer, json!({}));
+    sets(&mut s, &[("one", &blue)]);
+    s.execute("image.applyDataSet", json!({"index": 0})).unwrap();
+    assert_eq!((before, own(&s)), (Some(Rect::new(100, 100, 200, 200)), before));
+    assert_eq!(composite_at(&s.active().unwrap().doc, 5, 5), [0, 0, 255, 255]);
+}

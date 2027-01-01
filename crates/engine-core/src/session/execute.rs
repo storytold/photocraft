@@ -613,6 +613,7 @@ impl Session {
         // the menu reads (#26177).
         channel_cmds::mask_target_enabled(self, spec.id, params)
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
+            .or_else(|| smart_cmds::explicit_tiling_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_filter_lock_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_export_enabled(self, spec.id, params))
@@ -742,6 +743,7 @@ impl Session {
         if let Some(id) = filter_mask_layer {
             smart_cmds::refresh_after_filter_mask_edit_in(doc, id, ctx)?;
         }
+        smart_cmds::tiling::follow_edit(before, doc, ctx)?;
         smart_cmds::mockup::refresh_changed_calibration(before, doc, ctx)?;
         ctx.check()
     }
