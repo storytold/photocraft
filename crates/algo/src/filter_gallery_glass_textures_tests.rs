@@ -82,12 +82,17 @@ fn wide_blocks_have_straight_bands_instead_of_small_repeating_tiles() {
 
 #[test]
 fn grayscale_textures_match_across_tile_sizes() {
-    let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
-    for x in 0..192 {
-        s.fill_rect(Rect::new(x, 0, x + 1, 192), &[x as f32 / 192.0]);
-    }
-    for kind in ["blocks", "tinyLens", "canvas"] {
-        let out = render(&s, kind, 192);
-        assert!(out != s.read_region(AREA) && out == render(&s, kind, 39), "{kind}");
+    for vertical in [false, true] {
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+        for i in 0..SIDE as i32 {
+            let stripe = if vertical { Rect::new(0, i, AREA.x1, i + 1) } else { Rect::new(i, 0, i + 1, AREA.y1) };
+            s.fill_rect(stripe, &[i as f32 / SIDE as f32]);
+        }
+        let input = s.read_region(AREA);
+        for kind in ["blocks", "tinyLens", "canvas"] {
+            let out = render(&s, kind, SIDE as i32);
+            assert_ne!(out, input, "{kind}, vertical ramp: {vertical}");
+            assert_eq!(out, render(&s, kind, 39), "{kind}, vertical ramp: {vertical}");
+        }
     }
 }
