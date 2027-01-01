@@ -85,13 +85,16 @@ fn an_exposure_layer_lists_its_entries_in_order_with_separators_and_greying_rule
     assert_eq!(state(&app, &delete), label("Delete Current Preset", false), "greyed for Default and Custom");
     assert_eq!(state(&app, &reset), label("Reset Exposure", false), "greyed at 0 / 0 / 1");
 
-    // Firing the greyed preset entries changes nothing and reports no error.
+    // Firing the greyed preset entries (as automation can) records nothing and says presets are not available.
     let before = history(&app);
     for command in [&save, &load, &delete] {
+        app.ui.status.clear();
+        app.ui.status_error = false;
         fire(&mut app, command);
+        assert!(!app.ui.status.is_empty());
+        assert!(app.ui.status_error);
     }
     assert_eq!(history(&app), before);
-    assert!(app.ui.status.is_empty(), "{}", app.ui.status);
 
     // With the layer's mask targeted, Properties keeps the mask menu rather than the Exposure entries.
     if app.session.active().unwrap().doc.layer(layer).unwrap().mask.is_none() {

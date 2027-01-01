@@ -58,8 +58,8 @@ pub(crate) enum PropertiesCommand {
     /// state).
     #[command(label = "Reset Posterize")]
     ResetPosterize,
-    /// Exposure presets (#9265) are not yet wired; listed greyed in the Properties panel menu (#25646) rather than as
-    /// a silent no-op.
+    /// Exposure presets (#9265) are not yet wired; listed greyed in the Properties panel menu (#25646), and run by id
+    /// they set an error status saying so rather than being a silent no-op.
     #[command(label = "Save Exposure Preset…")]
     SaveExposurePreset,
     #[command(label = "Load Exposure Preset…")]
@@ -311,8 +311,13 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
             }
             true
         }
-        // The greyed preset entries do nothing until Exposure presets (#9265) land.
-        Some(PropertiesCommand::SaveExposurePreset | PropertiesCommand::LoadExposurePreset | PropertiesCommand::DeleteExposurePreset) => true,
+        // The preset entries are greyed in the menu until Exposure presets (#9265) land; run by id (the control
+        // channel or MCP) they say so instead of reporting success with no effect.
+        Some(PropertiesCommand::SaveExposurePreset | PropertiesCommand::LoadExposurePreset | PropertiesCommand::DeleteExposurePreset) => {
+            app.ui.status = tl!("Exposure presets are not available yet.").to_string();
+            app.ui.status_error = true;
+            true
+        }
         None if command.id == RESET => {
             // With no Vibrance layer shown, the command is not the menu's: it goes on to the engine dispatch.
             let Some((id, _)) = vibrance_layer(app) else { return false };
