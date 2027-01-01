@@ -169,3 +169,35 @@ fn blur_more_rounds_a_tie_on_opaque_pixels_as_it_did_before() {
     s.execute("filter.blur.blurMore", json!({})).unwrap();
     assert_eq!(active_pixel_u8(&s, 1, 1), vec![36, 0, 0, 255]);
 }
+
+/// A 3×3 opaque black 32-bit layer in a transparent-layer document.
+fn float_doc_3x3() -> Session {
+    let mut s = new_doc(3, 3, "rgb", 32, true);
+    fill_active(&mut s, Rect::new(0, 0, 3, 3), &[0.0, 0.0, 0.0, 1.0]);
+    s
+}
+
+fn active_pixel(s: &Session, x: i32, y: i32) -> Vec<f32> {
+    let active = s.active().unwrap();
+    let LayerContent::Raster(surf) = &active.doc.layer(active.active_layer.unwrap()).unwrap().content else {
+        panic!("expected raster layer");
+    };
+    surf.pixel(x, y)
+}
+
+#[test]
+fn blur_more_locked_float_samples_that_cancel_leave_black() {
+    // The first four taps weigh 1, 2, 1 and 2: 2^26 · (1 + 2 − 1 − 2) is exactly zero.
+    let big = 2.0_f32.powi(26);
+    for locked in [true, false] {
+        let mut s = float_doc_3x3();
+        for (x, y, v) in [(0, 0, big), (1, 0, big), (2, 0, -big), (0, 1, -big)] {
+            fill_active(&mut s, Rect::new(x, y, x + 1, y + 1), &[v, 0.0, 0.0, 1.0]);
+        }
+        if locked {
+            s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
+        }
+        s.execute("filter.blur.blurMore", json!({})).unwrap();
+        assert_eq!(active_pixel(&s, 1, 1)[0], 0.0, "locked {locked}");
+    }
+}

@@ -73,28 +73,35 @@ fn blur_sample(src: &Image, (x, y): (i32, i32), (dx, dy): (i32, i32), c: usize, 
 /// Blur: the fixed [`BLUR_KERNEL`]. Colour is weighted by alpha, or with transparency `locked`
 /// blurred alone, keeping alpha.
 pub(crate) fn blur_kernel(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
-    blur_with(&BLUR_KERNEL, 8, src, out, ctx, locked)
+    blur_with(&BLUR_KERNEL, 8, false, src, out, ctx, locked)
 }
 
 /// Blur More: the fixed [`BLUR_MORE_KERNEL`]. Shares [`blur_kernel`]'s alpha weighting and lock handling.
 /// `apply` runs Blur More this way only where it was measured, as [`blur_more_kernel_u8`] ([`unmeasured_blur_more`] otherwise).
 pub(crate) fn blur_more_kernel(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
-    blur_with(&BLUR_MORE_KERNEL, 14, src, out, ctx, locked)
+    blur_with(&BLUR_MORE_KERNEL, 14, true, src, out, ctx, locked)
 }
 
-fn blur_with(taps: &[(i32, i32, u8)], denom: u8, src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
+/// The float blur of `taps` over `denom`. Blur keeps its f32 weights (`exact` false). With `exact`
+/// (Blur More) the whole-number weighted samples add up in f64 and are divided once, so that samples
+/// which cancel do cancel, and a fully transparent neighbour is skipped, not multiplied by zero, so a
+/// NaN or infinite colour hidden in it cannot reach a visible pixel.
+fn blur_with(taps: &[(i32, i32, u8)], denom: u8, exact: bool, src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
     let locked = locked && ctx.alpha;
-    let inv64 = f64::from(denom);
+    // Weights that add up to 1, so a large 32-bit value cannot overflow the sum.
+    let k: Vec<(i32, i32, f32)> = taps.iter().map(|&(dx, dy, w)| (dx, dy, f32::from(w) / f32::from(denom))).collect();
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
-        // The whole-number weighted samples add up in f64 and are divided once, so that samples
-        // which cancel do cancel, and a large 32-bit value cannot overflow the sum.
         let sum = |c: usize| -> f32 {
-            let total: f64 = taps.iter().map(|&(dx, dy, w)| f64::from(w) * f64::from(blur_sample(src, (x, y), (dx, dy), c, locked))).sum();
-            (total / inv64) as f32
+            if exact {
+                let total: f64 = taps.iter().map(|&(dx, dy, w)| f64::from(w) * f64::from(blur_sample(src, (x, y), (dx, dy), c, locked))).sum();
+                (total / f64::from(denom)) as f32
+            } else {
+                k.iter().map(|&(dx, dy, w)| w * blur_sample(src, (x, y), (dx, dy), c, locked)).sum()
+            }
         };
         match BlurColor::of(ctx, locked, px[n - 1]) {
             BlurColor::Skip => {}
@@ -106,15 +113,14 @@ fn blur_with(taps: &[(i32, i32, u8)], denom: u8, src: &Image, out: Rect, ctx: &C
             BlurColor::Weighted => {
                 // In f64: rounded f32 sums can divide to just above the largest f32.
                 let at = |dx: i32, dy: i32, c: usize| f64::from(src.get(x + dx, y + dy, c));
-                let alpha: f64 = taps.iter().map(|&(dx, dy, w)| (f64::from(w) / inv64) * at(dx, dy, cc)).sum();
+                let weight = |w: u8| f64::from(w) / f64::from(denom);
+                let alpha: f64 = taps.iter().map(|&(dx, dy, w)| weight(w) * at(dx, dy, cc)).sum();
                 for (c, v) in px.iter_mut().enumerate().take(cc) {
-                    // A fully transparent neighbour has no colour: it is skipped, not multiplied by
-                    // zero, so a NaN or infinite value hidden in it cannot reach a visible pixel.
                     let weighted: f64 = taps
                         .iter()
                         .map(|&(dx, dy, w)| {
                             let a = at(dx, dy, cc);
-                            if a == 0.0 { 0.0 } else { (f64::from(w) / inv64) * a * at(dx, dy, c) }
+                            if exact && a == 0.0 { 0.0 } else { weight(w) * a * at(dx, dy, c) }
                         })
                         .sum();
                     *v = if alpha > 0.0 { (weighted / alpha) as f32 } else { 0.0 };
@@ -529,19 +535,6 @@ mod tests {
             px[3] = 1.0;
         }
         (src, Rect::new(1, 1, 2, 2), Ctx { bounds: b, mode: ColorMode::Rgb, alpha: true })
-    }
-
-    #[test]
-    fn blur_more_locked_float_samples_that_cancel_leave_black() {
-        let (mut src, out, ctx) = blur_more_fixture();
-        // The first four taps weigh 1, 2, 1 and 2: 2^26 · (1 + 2 − 1 − 2) is exactly zero.
-        let big = 2.0_f32.powi(26);
-        for (i, v) in [big, big, -big, -big].into_iter().enumerate() {
-            src.data[i * 4] = v;
-        }
-        for locked in [true, false] {
-            assert_eq!(blur_more_kernel(&src, out, &ctx, locked)[0], 0.0, "locked {locked}");
-        }
     }
 
     #[test]
