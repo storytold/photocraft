@@ -365,8 +365,8 @@ fn show(
     if let Some(leading) = look.leading {
         footer = footer.leading(leading);
     }
-    // Only a style's drag asks about Shift. Reading the press makes a panel run again at every click in the window, and the
-    // other panels replay what they drew (#32114).
+    // Only a style's drag asks about Shift. Reading the press makes a panel run again at every press and release in the
+    // window, not at pointer moves, and the other panels replay what they drew (#32114).
     if panel.id == STYLES.id {
         note_press(ui.ctx());
     }
@@ -2607,11 +2607,16 @@ fn press_shift_id() -> egui::Id {
 
 /// Keeps whether Shift is held as the primary button goes down, or latched in the Modifier Keys panel. The press itself
 /// tells: Shift can follow it in the same frame.
+///
+/// The press state alone tells whether a primary press came: it reacts to presses and releases, not to pointer moves. The
+/// whole frame, which a move changes too, is read only in the pass that has the press.
 fn note_press(ctx: &egui::Context) {
-    let frame = craft::ui::runtime::pointer::frame(ctx);
-    if frame.press.is_some_and(|press| press.button == craft::behavior::PointerButton::Primary) {
-        ctx.data_mut(|data| data.insert_temp(press_shift_id(), frame.press_mods.unwrap_or(frame.mods).shift));
+    let primary = craft::ui::runtime::pointer::press_state(ctx).press.is_some_and(|press| press.button == craft::behavior::PointerButton::Primary);
+    if !primary {
+        return;
     }
+    let frame = craft::ui::runtime::pointer::frame(ctx);
+    ctx.data_mut(|data| data.insert_temp(press_shift_id(), frame.press_mods.unwrap_or(frame.mods).shift));
 }
 
 /// Whether Shift was held as the drag that just ended began: Shift pressed only during the drag does not add (#32114).
