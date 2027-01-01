@@ -654,12 +654,8 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
             overrides.insert(id, keys);
         }
     }
-    let taken: Vec<Chord> = prefs
-        .shortcuts
-        .iter()
-        .filter(|(id, key)| id.starts_with(crate::actions::SHORTCUT_PREFIX) && !key.is_empty())
-        .filter_map(|(_, key)| Chord::parse(key).ok())
-        .collect();
+    let taken: Vec<Chord> =
+        prefs.shortcuts.iter().filter(|(id, _)| id.starts_with(crate::actions::SHORTCUT_PREFIX)).filter_map(|(_, key)| normalized_chord(key)).collect();
     for (tool, mut keys) in own_keys {
         keys.retain(|key| !held_by_action(&taken, key));
         overrides.insert(crate::tool_shortcuts::select_only_id(tool), keys);
@@ -714,6 +710,7 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         }
     }
     load_keys_give_way(app, rows, &mut overrides);
+    file_new_alternate_gives_way(app, rows, &mut overrides);
     legacy_channel_keys(app, rows, &taken, &mut overrides);
     // Disable Shortcuts for Hidden Toolbar Extras: an extra tool has no key, so its flyout row shows none (#12594).
     for tool in crate::tool_shortcuts::keys_off(app) {
@@ -724,6 +721,41 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
     overrides
 }
 
+/// The chord of a saved key as the overrides bind it (`keymap_defs::prefs_overrides`, `Preferences::alternates`):
+/// `None` for a spelling `normalize_shortcut` refuses, though the chord parser reads it (`Ctrl + Alt + N`).
+fn normalized_chord(key: &str) -> Option<Chord> {
+    photocraft_engine::prefs::normalize_shortcut(key).and_then(|key| Chord::parse(&key).ok())
+}
+
+/// The chord a key saved for `id` binds, `None` if it stays unbound. That is [`normalized_chord`], except for a main
+/// key that goes to the runtime as saved: one `overrides` already holds, or one [`legacy_channel_keys`] puts in later.
+fn bound_chord(app: &PhotocraftApp, overrides: &Overrides, id: &str, key: &str) -> Option<Chord> {
+    let held = match runtime_by_id().get(id) {
+        Some(bridged) => overrides.get(&bridged.command().key()),
+        None => overrides.get(id),
+    };
+    let legacy = || {
+        app.session.prefs().shortcuts.get(id).is_some_and(|main| main == key)
+            && legacy_channel_keys_on(app)
+            && photocraft_engine::prefs::replaced_by_legacy_channel_keys(id)
+    };
+    if held.is_some_and(|keys| keys.iter().any(|held| held == key)) || legacy() { Chord::parse(key).ok() } else { normalized_chord(key) }
+}
+
+/// The chords the keys the user saved for the app's commands (main and further keys) bind, with the id each is saved
+/// under: the chords a default key must give way to. A command with parameters is saved under its whole key, and a
+/// Window › <panel> item under its own id, which runs the shell command that has the row (`menus::panel_alias`).
+fn user_given_chords<'a>(app: &'a PhotocraftApp, rows: &[CommandDef], overrides: &Overrides) -> Vec<(&'a String, Chord)> {
+    let prefs = app.session.prefs();
+    let further_keys = prefs.alternate_shortcuts.iter().flat_map(|(id, keys)| keys.iter().map(move |key| (id, key)));
+    let in_app = |id: &str| {
+        let owner = crate::menus::panel_alias(id).unwrap_or(id);
+        is_bridged(id) || rows.iter().any(|row| (id.starts_with(row.command.id.as_str()) && row.command.key() == id) || row.command.id == owner)
+    };
+    let saved = prefs.shortcuts.iter().chain(further_keys).filter(|(id, _)| in_app(id));
+    saved.filter_map(|(id, key)| Some((id, bound_chord(app, overrides, id, key)?))).collect()
+}
+
 /// The default ⌥⌘-digit keys of the channel load commands (#27554) give way to a chord the user assigned to another
 /// command of the app, as the generated keys of [`legacy_channel_keys`] and the zoom variants do: without this both
 /// commands hold the chord and the keymap runs the first in catalog order, so the user's own binding would stop firing.
@@ -731,15 +763,7 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
 /// key of its own keeps it, and its further keys stay as `overrides` has them.
 fn load_keys_give_way(app: &PhotocraftApp, rows: &[CommandDef], overrides: &mut Overrides) {
     let prefs = app.session.prefs();
-    let further_keys = prefs.alternate_shortcuts.iter().flat_map(|(id, keys)| keys.iter().map(move |key| (id, key)));
-    // A command with parameters is saved under its whole key, and a Window › <panel> item under its own id, which runs
-    // the shell command that has the row (`menus::panel_alias`).
-    let in_app = |id: &str| {
-        let owner = crate::menus::panel_alias(id).unwrap_or(id);
-        is_bridged(id) || rows.iter().any(|row| (id.starts_with(row.command.id.as_str()) && row.command.key() == id) || row.command.id == owner)
-    };
-    let given: Vec<(&String, Chord)> =
-        prefs.shortcuts.iter().chain(further_keys).filter(|(id, _)| in_app(id)).filter_map(|(id, key)| Some((id, Chord::parse(key).ok()?))).collect();
+    let given = user_given_chords(app, rows, overrides);
     for row in rows {
         let id = row.command.id.as_str();
         if !id.starts_with("channel.load.slot") || prefs.shortcuts.contains_key(id) {
@@ -754,6 +778,36 @@ fn load_keys_give_way(app: &PhotocraftApp, rows: &[CommandDef], overrides: &mut 
         keys.retain(|key| *key != main);
         overrides.insert(id, keys);
     }
+}
+
+/// File New's default further key (⌥⌘N, #31075) gives way to a chord the user's saved keys bind to another command of
+/// the app, as a main or a further key. The comparison uses the keymap's platform modifiers: File New comes before File Open in
+/// the catalog and would take a chord both hold. New keeps its primary key and any further keys the user saved for it.
+fn file_new_alternate_gives_way(app: &PhotocraftApp, rows: &[CommandDef], overrides: &mut Overrides) {
+    const ID: &str = "file.new";
+    let prefs = app.session.prefs();
+    if prefs.alternate_shortcuts.contains_key(ID) || !rows.iter().any(|row| row.command.id == ID) {
+        return;
+    }
+    let platform = craft::ui::runtime::windows::os_of(app.ctx());
+    let effective_chord = |key: &str| Chord::parse(key).ok().map(|chord| chord.effective(platform));
+    let given = user_given_chords(app, rows, overrides);
+    let conflicts: Vec<_> = photocraft_engine::prefs::default_alternates(ID)
+        .filter_map(effective_chord)
+        .filter(|&chord| given.iter().any(|(other, held)| other.as_str() != ID && held.effective(platform) == chord))
+        .collect();
+    if conflicts.is_empty() {
+        return;
+    }
+    let main = crate::shortcuts::effective_shortcut(app, ID, crate::shortcuts::default_shortcut(ID).as_deref());
+    let mut keys = overrides.get(ID).map_or_else(|| main.iter().cloned().chain(prefs.alternates(ID, main.as_deref())).collect(), <[String]>::to_vec);
+    let mut primary = main.as_deref().and_then(photocraft_engine::prefs::normalize_shortcut).and_then(|key| Chord::parse(&key).ok());
+    keys.retain(|key| {
+        // The overrides put the primary key first, with its spelling normalized.
+        let primary = primary.take();
+        Chord::parse(key).ok().is_none_or(|chord| Some(chord) == primary || !conflicts.contains(&chord.effective(platform)))
+    });
+    overrides.insert(ID, keys);
 }
 
 /// The layout Use Legacy Channel Shortcuts gives the active document's channel keys now: `None` while it is off, with
@@ -1240,8 +1294,9 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         if let Some(tool) = crate::tool_shortcuts::tool(id).or_else(|| keyed_tool().map(crate::panels::tool_commands::tool_of)) {
             match f.phase {
                 // A key the user gave this tool alone selects exactly it (#4086); a letter tools share picks
-                // within them (#14208, #21295).
-                FirePhase::Press => match crate::tool_shortcuts::fired_letter(app, tool) {
+                // within them (#14208, #21295). A pick from Edit › Search or a menu names one tool, so it
+                // selects exactly that tool (#32777).
+                FirePhase::Press if f.source == FireSource::Key => match crate::tool_shortcuts::fired_letter(app, tool) {
                     Some(letter) => {
                         let step = tool_step(app, f);
                         pick_tool(app, letter, step, true, f.time);
@@ -1249,6 +1304,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
                     }
                     None => crate::tool_memory::select(app, tool),
                 },
+                FirePhase::Press => crate::tool_memory::select(app, tool),
                 FirePhase::Release => {
                     crate::spring_tools::command_released(app, id, crate::tool_shortcuts::fired_letter(app, tool).unwrap_or(tool.key()), f.time)
                 }

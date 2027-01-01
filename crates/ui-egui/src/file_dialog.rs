@@ -536,6 +536,22 @@ impl PhotocraftApp {
         then: impl FnOnce(&mut Self, PickedFile) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         let request = self.open_file_request(PickKind::Open, None, extensions);
+        self.pick_path_or_contents(request, then)
+    }
+
+    pub(crate) fn pick_new_video_layer(&mut self, then: impl FnOnce(&mut Self, PickedFile) -> Result<Value, String> + 'static) -> Result<Value, String> {
+        let mut request = filters::footage_filters(PickRequest::new(PickKind::Open, "file"));
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.pick_path_or_contents(request, then)
+    }
+
+    fn pick_path_or_contents(
+        &mut self,
+        request: PickRequest,
+        then: impl FnOnce(&mut Self, PickedFile) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
         self.ask_file(request, move |app, picked| {
             let file = picked_files(picked)?.into_iter().next().ok_or(CANCELLED)?;
             then(app, file)
@@ -722,8 +738,15 @@ impl PhotocraftApp {
         self.ask_file(request, |app, picked| {
             match picked {
                 Picked::Paths(_) => {
-                    // The order the dialog returns, not name order; the last is active.
-                    app.open_paths_in_order(&path_strings(&picked));
+                    // An SVG asks for its size first (#8910); the rest open in the order the dialog returns them,
+                    // the last is active.
+                    let (svgs, rest): (Vec<String>, Vec<String>) = path_strings(&picked).into_iter().partition(|p| crate::svg_open_ui::asks(p));
+                    app.open_paths_in_order(&rest);
+                    for path in svgs {
+                        if let Err(e) = crate::svg_open_ui::ask(app, &path, None) {
+                            app.open_failed(&crate::file_open::display_name(&path), &e);
+                        }
+                    }
                 }
                 Picked::Contents(files) => app.open_contents(files),
                 Picked::Saved { .. } | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return Err(UNEXPECTED.into()),
@@ -1023,6 +1046,9 @@ fn picked_files(picked: Picked) -> Result<Vec<PickedFile>, String> {
 #[cfg(test)]
 #[path = "file_dialog/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod new_video_layer_filter_tests;
 
 #[cfg(test)]
 #[path = "file_dialog/open_as_single_file_tests.rs"]

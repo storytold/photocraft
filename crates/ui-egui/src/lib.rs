@@ -262,6 +262,7 @@ pub use dialogs::snapshot_dialog;
 pub(crate) use dialogs::solid_fill_ui;
 pub use dialogs::stack_dialog;
 pub use dialogs::stroke_ui;
+pub use dialogs::svg_open_ui;
 pub use dialogs::targa_options_ui;
 pub use dialogs::tiff_options_ui;
 pub use dialogs::vp_ui;
@@ -325,6 +326,8 @@ use prefs::pressure_curve_ui;
 pub use services::AgentAutomationFn;
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::AgentToolsService;
+#[cfg(not(target_arch = "wasm32"))]
+pub use services::CONTROL_SERVER_FAILED;
 pub(crate) use services::SAVE_OPTIONS_OPEN;
 #[cfg(test)]
 pub(crate) use services::saved_revision_after_write;
@@ -818,6 +821,12 @@ pub struct PhotocraftApp {
     /// The open-time re-develops (or their Camera Raw steps) running in the background, one per
     /// raw being opened.
     pub(crate) raw_redevelop: Vec<camera_raw_ui::Redevelop>,
+    /// SVGs whose size is being read before the Open SVG dialog opens (#8910).
+    pub(crate) svg_measures: Vec<svg_open_ui::Measure>,
+    /// SVGs whose size is known, waiting for the Open SVG dialog while another is open.
+    pub(crate) svg_waiting: std::collections::VecDeque<svg_open_ui::Waiting>,
+    /// SVGs read again because the file changed since the dialog showed its size.
+    pub(crate) svg_remeasure: Vec<(String, Option<svg_open_ui::DropSlot>)>,
     /// RAW Develop's Save Images while its job runs.
     pub(crate) raw_save: Option<camera_raw_ui::RawSave>,
     /// Filter › Adaptive Wide Angle dialog (wide_angle_ui).
@@ -1069,6 +1078,8 @@ mod bitmap_quick_mask_alert_tests;
 #[cfg(test)]
 mod blur_bar_pressure_size_tests;
 #[cfg(test)]
+mod box_blur_radius_typing_tests;
+#[cfg(test)]
 mod brush_mode_greyed_tests;
 #[cfg(test)]
 mod brush_picker_anchor_tests;
@@ -1100,6 +1111,8 @@ mod character_styles_flyout_tests;
 mod character_styles_rename_tests;
 #[cfg(test)]
 mod crystallize_dialog_last_size_tests;
+#[cfg(test)]
+mod crystallize_mnemonic_tests;
 #[cfg(test)]
 mod custom_pixel_aspect_factor_tests;
 #[cfg(test)]
@@ -1202,6 +1215,8 @@ mod ripple_percent_sign_tests;
 mod ripple_range_alert_tests;
 #[cfg(test)]
 mod shape_blur_dialog_ok_tests;
+#[cfg(test)]
+mod shape_blur_radius_typing_tests;
 #[cfg(test)]
 mod shape_blur_range_alert_tests;
 #[cfg(test)]
@@ -2050,6 +2065,8 @@ mod red_eye_cursor_tests;
 mod red_eye_options_bar_tests;
 #[cfg(test)]
 mod reduce_noise_tooltips_tests;
+#[cfg(test)]
+mod reduce_noise_whole_numbers_tests;
 
 #[cfg(test)]
 mod clone_stamp_indexed_bar_tests;
@@ -2169,7 +2186,12 @@ mod view_pixel_aspect_check_tests;
 #[cfg(test)]
 mod guide_layout_preset_memory_tests;
 #[cfg(test)]
+mod pointillize_range_alert_tests;
+
+#[cfg(test)]
 mod pointillize_dialog_last_size_tests;
+#[cfg(test)]
+mod pointillize_mnemonic_tests;
 #[cfg(test)]
 mod tiles_radio_buttons_tests;
 #[cfg(test)]
@@ -2186,5 +2208,7 @@ mod vanishing_point_settings_kept_tests;
 #[cfg(test)]
 mod guide_layout_preview_color_tests;
 
+#[cfg(test)]
+mod new_artboard_selects_tool_tests;
 #[cfg(test)]
 mod new_artboard_size_fields_tests;

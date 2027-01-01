@@ -10,6 +10,9 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 #[cfg(test)]
+#[path = "file_new_last_settings_tests.rs"]
+mod file_new_last_settings_tests;
+#[cfg(test)]
 #[path = "shortcut_modifier_order_tests.rs"]
 mod shortcut_modifier_order_tests;
 

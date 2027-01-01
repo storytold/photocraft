@@ -1041,12 +1041,16 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) if v.as_str() == Some(FREEFORM_PEN) && p.get("path").is_some() => FREEFORM_PEN,
         // The Line tool's end and side handles (#33235, #33981).
         Some(v) if resizes && v.as_str() == Some(crate::transform_cmds::TRANSFORM_PATH) => crate::transform_cmds::TRANSFORM_PATH,
-        Some(_) => {
-            return Err(bad(
+        // The Curvature Pen's clicks on the shape layer it is drawing (#12752).
+        Some(v) => super::paths::PEN_STEP_NAMES.into_iter().find(|&n| v.as_str() == Some(n)).ok_or_else(|| {
+            bad(
                 CMD,
-                "`stepName` must be \"Drag Paths\", \"Transform Path\" with `scaleLength` or `scaleThickness`, \"Modify Color Fill Layer\" with `fill`, or \"Freeform Pen\" with `path`",
-            ));
-        }
+                format!(
+                    "`stepName` must be \"Drag Paths\", \"Transform Path\" with `scaleLength` or `scaleThickness`, \"Modify Color Fill Layer\" with `fill`, \"Freeform Pen\" with `path`, or a Pen step name: \"{}\"",
+                    super::paths::PEN_STEP_NAMES.join("\", \"")
+                ),
+            )
+        })?,
     };
     let position_locked = s.active().is_some_and(|st| st.doc.effective_locks(id).position);
     let mask_sampling = crate::transform_cmds::mask_sampling(s);

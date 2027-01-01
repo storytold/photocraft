@@ -74,6 +74,24 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
 pub(super) use photocraft_engine::prefs::save_formats::SAVE_FILTERS;
 use photocraft_engine::prefs::save_formats::SaveFormats;
 
+/// New Video Layer can use numbered stills and animated images. Presets and shortcuts
+/// have no frames, and a headerless .raw needs File > Open's Raw Options.
+pub(super) fn footage_filters(req: PickRequest) -> PickRequest {
+    // The native Mac panel combines all types into one restriction, and the web
+    // input combines extensions into one accept list. Leave both unrestricted.
+    if cfg!(any(target_os = "macos", target_arch = "wasm32")) {
+        return req;
+    }
+    footage_types(req)
+}
+
+pub(super) fn footage_types(req: PickRequest) -> PickRequest {
+    OPEN_FILTERS
+        .iter()
+        .filter(|(_, exts)| !exts.iter().any(|ext| matches!(*ext, "abr" | "grd" | "asl" | "pat" | "aco" | "act" | "ase" | "kys" | "raw")))
+        .fold(req.filter("All Formats", &["*"]), |req, (name, exts)| req.filter(*name, exts))
+}
+
 /// Save a Copy has measured type lists for these mode/depth combinations.
 #[derive(Clone, Copy)]
 pub(super) enum SaveCopyFormats {

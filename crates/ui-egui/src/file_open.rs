@@ -6,6 +6,7 @@
 //! file, remembers its path (File › Save writes back to it) and adds it to Open Recent. Failures
 //! are shown as modal alerts and in the status bar; import warnings as a notice.
 
+use crate::svg_open_ui::DropSlot;
 use crate::{PhotocraftApp, notices};
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, HostedAlert, StackDialog};
 use craft::ui::runtime::drag::OsFile;
@@ -406,6 +407,18 @@ impl PhotocraftApp {
         untitled_name(tl!("Untitled"), |n| self.session.documents().iter().any(|d| d.doc.name == n) || self.jobs.opens.iter().any(|o| o.name == n))
     }
 
+    /// Open the SVG at `path` drawn at `scale` × its own size (the Open SVG dialog's answer and
+    /// `file.open`'s `svgScale`, #8910), its tab at `slot`.
+    pub fn open_svg_scaled(&mut self, path: &str, scale: f32, slot: Option<DropSlot>) -> Result<Vec<String>, String> {
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(format!("{scale} is not a size an SVG can open at"));
+        }
+        self.session.svg_open_scale = Some(scale);
+        let r = self.open_path_placed(path, None, slot);
+        self.session.svg_open_scale = None;
+        r
+    }
+
     /// Read and open the file at `path` (see [`open_file`](Self::open_file)).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_path(&mut self, path: &str) -> Result<Vec<String>, String> {
@@ -415,7 +428,7 @@ impl PhotocraftApp {
     /// [`Self::open_path`] for a file dropped on a tab slot or opened as one of a set: the slot
     /// and order survive an inline memory/profile prompt and the document's final placement.
     #[cfg(not(target_arch = "wasm32"))]
-    fn open_path_placed(&mut self, path: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<Vec<String>, String> {
+    pub(crate) fn open_path_placed(&mut self, path: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<Vec<String>, String> {
         if self.show_if_open(path) {
             return Ok(Vec::new());
         }
@@ -442,6 +455,13 @@ impl PhotocraftApp {
             return Ok(Vec::new());
         }
         let bytes = photocraft_format::read_file(std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
+        // The Open SVG dialog opens only the version it measured (#8910), checked after the read
+        // here and by the worker's own open above.
+        if let Some(expected) = self.session.svg_open_source.take()
+            && !expected.matches_source(&photocraft_engine::jobs::OpenSource::Path(path.to_string()))
+        {
+            return Err(photocraft_engine::EngineError::SourceChanged { name: display_name(path) }.to_string());
+        }
         self.open_file_placed(path, &bytes, slot, order)
     }
 
@@ -452,7 +472,7 @@ impl PhotocraftApp {
 
     /// The web has no filesystem paths: a drop read by the shell arrives as bytes.
     #[cfg(target_arch = "wasm32")]
-    fn open_path_placed(&mut self, path: &str, _slot: Option<usize>, _order: Option<crate::jobs_ui::OpenOrder>) -> Result<Vec<String>, String> {
+    pub(crate) fn open_path_placed(&mut self, path: &str, _slot: Option<usize>, _order: Option<crate::jobs_ui::OpenOrder>) -> Result<Vec<String>, String> {
         Err(format!("cannot open paths on the web: {path}"))
     }
 
@@ -676,7 +696,18 @@ impl PhotocraftApp {
         // Away from the tab strip the files are a set opened together, like File › Open's: a
         // file that opens sooner than one before it still gets its tab after it. On the strip
         // each file carries its own slot instead.
-        let batch = slot.is_none().then(|| crate::jobs_ui::begin_batch(self));
+        // A waiting SVG has no tab yet, so a set dropped on the tab strip with one in it places each member as
+        // it opens, by its order in the set and the tabs still open then (#8910).
+        let batch = match slot {
+            None => Some(crate::jobs_ui::begin_batch(self)),
+            Some(at)
+                if files.iter().any(|(_, f)| f.path.as_deref().filter(|p| p.is_absolute()).and_then(|p| p.to_str()).is_some_and(crate::svg_open_ui::asks)) =>
+            {
+                slot = None;
+                Some(crate::jobs_ui::begin_drop_batch(self, at))
+            }
+            Some(_) => None,
+        };
         for (seq, (name, f)) in files.into_iter().enumerate() {
             let source = f.path.as_deref().filter(|path| path.is_absolute()).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
             let route = to.route(&name);
@@ -812,13 +843,20 @@ impl PhotocraftApp {
     /// Open one dropped file; with `slot`, its tab goes there (at once, or when a held prompt is
     /// answered), otherwise to its place (`order`) among the files dropped with it. True when it
     /// took the slot.
-    fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<bool, String> {
+    fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<DropSlot>) -> Result<bool, String> {
         let (docs, opens) = (self.session.documents().len(), self.jobs.opens.len());
         let held = self.held_opens.len() + self.held_memory_prompts.len();
+        let _drop_scope = PresetDropScope::enter(true);
         // The slot travels with the open through the inline document, a background tab and a
         // memory/profile prompt, so no separate move here can land on another document.
         if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
-            self.open_path_placed(&path_text(path, false)?, slot, order)?;
+            let path = path_text(path, false)?;
+            // A dropped SVG asks for its size first (#8910), carrying its order to the open.
+            if crate::svg_open_ui::asks(&path) {
+                crate::svg_open_ui::ask(self, &path, order)?;
+                return Ok(false);
+            }
+            self.open_path_placed(&path, slot, order)?;
         } else if let Some(bytes) = &f.bytes {
             self.open_bytes_placed(name, bytes, None, slot, order)?;
         } else {
@@ -1243,6 +1281,51 @@ fn same_file(p: &str, path: &str, canon: Option<&std::path::Path>) -> bool {
     p == path || canon.is_some_and(|c| std::path::Path::new(p) == c || canonical(p).is_some_and(|q| q == c))
 }
 
+thread_local! {
+    static IN_PRESET_DROP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// True while handling a dropped preset file so panel-showing calls leave open panels and front tabs unchanged.
+pub(crate) fn in_preset_drop() -> bool {
+    IN_PRESET_DROP.with(std::cell::Cell::get)
+}
+
+/// Marks the code run while it lives as handling (`true`) or not handling (`false`) a file drop; the
+/// previous mark returns when it is dropped.
+pub(crate) struct PresetDropScope(bool);
+
+impl PresetDropScope {
+    pub(crate) fn enter(dropped: bool) -> Self {
+        Self(IN_PRESET_DROP.with(|flag| flag.replace(dropped)))
+    }
+}
+
+impl Drop for PresetDropScope {
+    fn drop(&mut self) {
+        IN_PRESET_DROP.with(|flag| flag.set(self.0));
+    }
+}
+
+impl PhotocraftApp {
+    /// Open a file the browser read after it was dropped (the web shell's inbox): presets import as
+    /// for [`Self::open_dropped`], without opening or focusing their panels.
+    pub(crate) fn open_dropped_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
+        let _drop_scope = PresetDropScope::enter(true);
+        self.open_bytes(name, bytes)
+    }
+
+    /// Open the files the web shell read after they were dropped outside the tab strip.
+    pub(crate) fn drain_inbox(&mut self) {
+        let arrived: Vec<(String, Vec<u8>)> =
+            self.services.inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
+        for (name, bytes) in arrived {
+            if let Err(e) = self.open_dropped_bytes(&name, &bytes) {
+                self.open_failed(&name, &e);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod auto_update_tests;
@@ -1256,5 +1339,8 @@ mod tests;
 #[cfg(test)]
 mod web_drop_pane_tests;
 
+#[cfg(test)]
+#[path = "file_drop_preset_panels_tests.rs"]
+mod file_drop_preset_panels_tests;
 #[cfg(test)]
 mod unreadable_alert_tests;
