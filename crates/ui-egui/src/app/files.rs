@@ -188,11 +188,12 @@ impl PhotocraftApp {
         (slot, order): (Option<usize>, Option<crate::jobs_ui::OpenOrder>),
     ) -> Result<Vec<String>, String> {
         let import = self.services.import.as_ref().ok_or("no importer configured")?;
-        let mut opts = photocraft_io::ImportOptions {
+        let opts = photocraft_io::ImportOptions {
+            pdf,
+            svg_scale: self.session.svg_open_scale.unwrap_or(1.0),
             keep_raw: self.session.prefs().raw_defaults.open_in_camera_raw,
             ..photocraft_engine::jobs::import_options(self.session.prefs())
         };
-        opts.pdf = pdf;
         let pdf_page = pdf_untitled(name, bytes, &opts);
         // A PSD and a magic-detected TIFF both go through the typed IO path: only it carries
         // `PsdApprovalRequired` (and, for a PSD, the structured damaged flag), so a layered
@@ -801,6 +802,7 @@ impl PhotocraftApp {
         let mut settings = ExportSettings {
             image_previews: previews,
             psd_maximize_compatibility: maximize,
+            psd_disable_compression: file_handling.disable_psd_compression,
             pcraft_full_composite: file_handling.pcraft_full_composite,
             // Save and Save As say when a document's Content Credentials could not be attached (#16838); Save a Copy
             // turns this off (`ParkedSave::settings`, `write_copy`).

@@ -796,6 +796,45 @@ fn a_mixed_drop_keeps_its_slot_when_one_pdf_is_cancelled() {
 }
 
 #[test]
+fn dropped_svg_and_pdf_share_the_slot_across_profile_cancellation() {
+    use craft::ui::runtime::drag::OsFile;
+
+    let dir = tempfile::tempdir().unwrap();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>"#;
+    let paths = [dir.path().join("a.pdf"), dir.path().join("b.svg")];
+    std::fs::write(&paths[0], pdf(&[(8.0, 6.0, "0 0 8 6 re f"); 2])).unwrap();
+    std::fs::write(&paths[1], svg).unwrap();
+    for pdf_first in [false, true] {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        app.open_bytes("original.svg", svg).unwrap();
+        let files = paths
+            .iter()
+            .map(|path| {
+                let mut file = OsFile::default();
+                file.name = path.file_name().unwrap().to_string_lossy().into_owned();
+                file.path = Some(path.clone());
+                file
+            })
+            .collect();
+        app.open_dropped(&ctx, files, crate::file_open::DropTo::Slot(0));
+        let pdf_id = id(&app);
+        let svg_id = craft::ui::dialog::dialog_id(crate::svg_open_ui::KEY);
+        set(&mut app, "pages", json!([1, 2]));
+        let (first, last) = if pdf_first { (pdf_id, svg_id) } else { (svg_id, pdf_id) };
+        confirm(&mut app, first).unwrap();
+        app.run("edit.colorSettings", json!({"askOnMismatch": true, "policyRgb": "preserve"})).unwrap();
+        app.open_bytes("profile.png", &crate::profile_open_tests::adobe_png()).unwrap();
+        let profile = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id != last).unwrap().id;
+        crate::dialogs::testing::cancel(&mut app, profile).unwrap();
+        confirm(&mut app, last).unwrap();
+        let names: Vec<_> = app.session.documents().iter().map(|d| d.doc.name.as_str()).collect();
+        assert_eq!(names, ["a-2.pdf", "a-1.pdf", "b.svg", "original.svg"]);
+        assert!(app.jobs.batches.is_empty());
+    }
+}
+
+#[test]
 fn profile_cancellation_preserves_the_drop_slot_for_remaining_pdf_choices() {
     let mut app = app();
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>"#;

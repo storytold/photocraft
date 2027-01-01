@@ -313,9 +313,9 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
         app.jobs.opens.clear();
         app.jobs.open_bytes.clear();
         app.jobs.pdf_reads.clear();
-        crate::jobs_ui::cancel_batches_except_pdf_dialogs(app);
         // Files still queued behind the job limit (#23908) belong to the cancelled request too.
         app.jobs.pending_opens.clear();
+        crate::jobs_ui::cancel_batches_except_dialogs(app);
         app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &name)]);
         app.ui.status_error = false;
         return Ok(json!({"cancelled": dropped}));
