@@ -840,6 +840,7 @@ fn an_unrelated_open_in_the_background_does_not_delay_the_filmstrip() {
         let path = dir.path().join(name);
         std::fs::write(&path, bytes).unwrap();
         let guess = RawGuess::of_path(path.to_str().unwrap());
+        guess.ask();
         assert!(guess.wait_settled(std::time::Duration::from_secs(30)));
         let job = photocraft_engine::jobs::JobId(900 + app.jobs.opens.len() as u64);
         OpenTab { job, name: name.into(), path: None, error_source: None, slot: None, order: None, may_be_raw: guess }
@@ -872,6 +873,7 @@ fn a_raw_opening_under_a_tiff_name_holds_the_filmstrip() {
     let other = dir.path().join("two.tif");
     std::fs::write(&other, &dng).unwrap();
     let guess = RawGuess::of_path(other.to_str().unwrap());
+    guess.ask();
     assert!(guess.wait_settled(std::time::Duration::from_secs(30)));
     let job = photocraft_engine::jobs::JobId(900);
     app.jobs.opens.push(OpenTab { job, name: "two.tif".into(), path: None, error_source: None, slot: None, order: None, may_be_raw: guess });

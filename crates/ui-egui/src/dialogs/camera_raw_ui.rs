@@ -797,10 +797,14 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
 /// Whether an open that can still contribute another raw to the filmstrip is pending: a background open, or one
 /// queued behind the job limit, whose contents could be a raw's (`jobs_ui::RawGuess`; the filename says nothing, and
 /// a file not yet read counts), or a raw held for an open prompt. Opens of other files don't hold the dialog back.
+/// Asking is what has a TIFF read whole to tell a raw (`RawGuess::ask`), so it is asked of every open at once, and
+/// only here, where a raw is waiting: a plain TIFF opened with nothing on the shelf is never read a second time.
 fn files_still_opening(app: &PhotocraftApp) -> bool {
-    app.jobs.opens.iter().any(|o| o.may_be_raw.may_be_raw())
-        || app.jobs.pending_opens.iter().any(|p| p.may_be_raw.may_be_raw())
-        || crate::open_prompt::raw_waiting(app)
+    let opens = app.jobs.opens.iter().map(|o| o.may_be_raw.ask());
+    let queued = app.jobs.pending_opens.iter().map(|p| p.may_be_raw.ask());
+    // No short circuit between the guesses: each one is asked.
+    let unsettled = opens.chain(queued).fold(false, |any, may| any | may);
+    unsettled || crate::open_prompt::raw_waiting(app)
 }
 
 /// Closes RAW Develop without acting on it: a request that opened it and was then refused.

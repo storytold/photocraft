@@ -5,7 +5,9 @@
 //! filename, so the guess reads the file the same way (`photocraft_io::raw::is_raw`): the first bytes settle every
 //! format but TIFF, whose raws (DNG, NEF, ARW, …) differ from a plain TIFF only in their tags, so a TIFF is read
 //! whole. A file still queued behind the job limit is read for its first bytes only: its TIFF is read whole once its
-//! open has a job, so the queue holds no file in memory beside the open-job limit. The reads run on two worker
+//! open has a job, so the queue holds no file in memory beside the open-job limit. A TIFF is read whole only once
+//! the filmstrip asks for the answer ([`RawGuess::ask`]: a raw waits on RAW Develop's shelf), so opening a plain TIFF
+//! with no raw waiting reads nothing beside the open itself. The reads run on two worker
 //! threads, one for first bytes and one for whole TIFFs: a slow or unavailable disk stalls the guess, never the
 //! window, and at most one TIFF is in memory at a time. A guess whose open has ended (every holder dropped it) is
 //! skipped, and a TIFF's read stops between chunks, so a queued guess of an open that is gone costs the others
@@ -23,8 +25,8 @@ const PENDING: u8 = 0;
 const MAYBE_RAW: u8 = 1;
 /// The file's contents are not a raw's.
 const NOT_RAW: u8 = 2;
-/// A TIFF that may be a raw, whose whole read waits for its open to start (it is queued behind the job limit).
-/// Counts as a possible raw, like [`MAYBE_RAW`].
+/// A TIFF that may be a raw, whose whole read waits for its open to start (it is queued behind the job limit) and
+/// for the filmstrip to ask for the answer. Counts as a possible raw, like [`MAYBE_RAW`].
 const DEFERRED: u8 = 3;
 
 /// How many bytes of a file's start settle every raw format that isn't a TIFF.
@@ -46,32 +48,46 @@ struct Inner {
     /// Whether a TIFF may be read whole now. A file queued behind the job limit has not been given a job slot yet,
     /// so it reads no more than its first bytes: a TIFF waits as [`DEFERRED`] until its open starts.
     whole_tiff: AtomicBool,
+    /// Whether the answer is wanted: nothing waits on a raw yet until the filmstrip asks ([`RawGuess::ask`]), so a
+    /// TIFF is not read whole before that.
+    asked: AtomicBool,
+    /// The file the guess is about; empty when there is none.
+    #[cfg(not(target_arch = "wasm32"))]
+    path: String,
 }
 
 impl RawGuess {
-    fn with(state: u8, whole_tiff: bool) -> Self {
-        Self(Arc::new(Inner { state: AtomicU8::new(state), whole_tiff: AtomicBool::new(whole_tiff) }))
+    fn with(state: u8, whole_tiff: bool, asked: bool, path: &str) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        let _ = path;
+        Self(Arc::new(Inner {
+            state: AtomicU8::new(state),
+            whole_tiff: AtomicBool::new(whole_tiff),
+            asked: AtomicBool::new(asked),
+            #[cfg(not(target_arch = "wasm32"))]
+            path: path.to_string(),
+        }))
     }
 
     /// An open that can't queue a raw: its bytes are not one's, or it has none (a smart object, a PSD prompt).
     pub fn not_raw() -> Self {
-        Self::with(NOT_RAW, true)
+        Self::with(NOT_RAW, true, true, "")
     }
 
     /// An open that is, or may be, a raw.
     pub fn maybe_raw() -> Self {
-        Self::with(MAYBE_RAW, true)
+        Self::with(MAYBE_RAW, true, true, "")
     }
 
-    /// The guess for the file at `path`, answered later by the worker thread. A path that can't be handed to the
-    /// worker stays a possible raw.
+    /// The guess for the file at `path`, answered later by the worker thread: a TIFF is read whole only once
+    /// [`Self::ask`] is called. A path that can't be handed to the worker stays a possible raw.
     pub fn of_path(path: &str) -> Self {
         Self::request(path, true)
     }
 
     /// The guess for a file queued behind the job limit: only its first bytes are read, so the queue holds no file
-    /// in memory outside the open-job limit. A TIFF stays a possible raw until [`Self::start_whole_read`] is called
-    /// for it, when its open has a job.
+    /// in memory outside the open-job limit. A TIFF stays a possible raw until both [`Self::start_whole_read`] (its
+    /// open has a job) and [`Self::ask`] have been called for it.
     pub fn of_queued_path(path: &str) -> Self {
         Self::request(path, false)
     }
@@ -79,7 +95,7 @@ impl RawGuess {
     fn request(path: &str, whole_tiff: bool) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(worker) = worker() {
-            let guess = Self::with(PENDING, whole_tiff);
+            let guess = Self::with(PENDING, whole_tiff, false, path);
             if worker.send((path.to_string(), guess.clone())).is_ok() {
                 return guess;
             }
@@ -88,23 +104,40 @@ impl RawGuess {
         Self::maybe_raw()
     }
 
-    /// The open of the file at `path` has started: a TIFF, whose whole read was held back while it was queued, is
-    /// read now. Without a worker the file stays a possible raw.
-    pub fn start_whole_read(&self, path: &str) {
+    /// The open of the file has started: a TIFF, whose whole read was held back while it was queued, may be read
+    /// once the answer is asked for. Without a worker the file stays a possible raw.
+    pub fn start_whole_read(&self) {
         self.0.whole_tiff.store(true, Ordering::SeqCst);
-        // Either this or the worker (which stores `DEFERRED` and then looks at the flag) wins the swap and sends it on.
-        if self.0.state.compare_exchange(DEFERRED, PENDING, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-            self.read_whole_tiff(path);
+        self.read_whole_tiff_if_due();
+    }
+
+    /// Asks whether the open may queue a raw, because one waits for it: a TIFF is read whole now (once its open has
+    /// started) to tell. Gives [`Self::may_be_raw`]'s answer.
+    pub fn ask(&self) -> bool {
+        self.0.asked.store(true, Ordering::SeqCst);
+        self.read_whole_tiff_if_due();
+        self.may_be_raw()
+    }
+
+    /// Sends a TIFF held back as [`DEFERRED`] to the whole-file worker once its open has started and its answer has
+    /// been asked for. Each of the three steps that complete those conditions (the worker's head read, the start, the
+    /// ask) stores its own fact and then calls this, so the last one sees them all; the swap lets exactly one send it.
+    fn read_whole_tiff_if_due(&self) {
+        let inner = &self.0;
+        if inner.whole_tiff.load(Ordering::SeqCst)
+            && inner.asked.load(Ordering::SeqCst)
+            && inner.state.compare_exchange(DEFERRED, PENDING, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+        {
+            self.read_whole_tiff();
         }
     }
 
-    /// Hands the TIFF at `path` to the worker that reads whole files.
-    fn read_whole_tiff(&self, path: &str) {
+    /// Hands the TIFF to the worker that reads whole files.
+    fn read_whole_tiff(&self) {
         #[cfg(not(target_arch = "wasm32"))]
-        if tiff_worker().is_some_and(|queue| queue.send((path.to_string(), self.clone())).is_ok()) {
+        if tiff_worker().is_some_and(|queue| queue.send((self.0.path.clone(), self.clone())).is_ok()) {
             return;
         }
-        let _ = path;
         self.set(MAYBE_RAW);
     }
 
@@ -170,20 +203,12 @@ fn worker() -> Option<&'static Queue> {
         .get_or_init(|| {
             spawn("raw-guess", |path, guess| match classify_head(path) {
                 Head::Settled(state) => guess.set(state),
-                // A TIFF is read whole by the second worker, once its open has a job; without that worker the file stays
-                // a possible raw.
+                // A TIFF is read whole by the second worker, once its open has a job and its answer is asked for;
+                // without that worker the file stays a possible raw. The open may have started, or the answer been
+                // asked for, before the state is stored: the check after it sees that.
                 Head::Tiff => {
-                    if guess.0.whole_tiff.load(Ordering::SeqCst) {
-                        guess.read_whole_tiff(path);
-                    } else {
-                        guess.set(DEFERRED);
-                        // The open may have started between the check and the store.
-                        if guess.0.whole_tiff.load(Ordering::SeqCst)
-                            && guess.0.state.compare_exchange(DEFERRED, PENDING, Ordering::SeqCst, Ordering::SeqCst).is_ok()
-                        {
-                            guess.read_whole_tiff(path);
-                        }
-                    }
+                    guess.set(DEFERRED);
+                    guess.read_whole_tiff_if_due();
                 }
             })
         })

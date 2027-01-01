@@ -1546,6 +1546,7 @@ fn guess_may_be_raw(dir: &std::path::Path, name: &str, bytes: &[u8]) -> bool {
     let path = dir.join(name);
     std::fs::write(&path, bytes).unwrap();
     let guess = super::RawGuess::of_path(path.to_str().unwrap());
+    guess.ask();
     assert!(guess.wait_settled(std::time::Duration::from_secs(30)), "the guess was never answered");
     guess.may_be_raw()
 }
@@ -1654,9 +1655,12 @@ fn a_queued_tiff_is_read_whole_only_once_its_open_starts() {
     };
     let (_, guess) = queued("queued.png", &png);
     assert!(!guess.may_be_raw());
-    let (path, guess) = queued("queued.tif", &tiff);
+    let (_, guess) = queued("queued.tif", &tiff);
     assert!(guess.may_be_raw(), "a queued TIFF is not read whole");
-    guess.start_whole_read(&path);
+    guess.start_whole_read();
     assert!(guess.wait_settled(std::time::Duration::from_secs(30)));
-    assert!(!guess.may_be_raw(), "the started open reads the TIFF and finds it plain");
+    assert!(guess.may_be_raw(), "nothing waits on a raw, so the started open's TIFF is not read");
+    assert!(guess.ask(), "the answer is not there yet");
+    assert!(guess.wait_settled(std::time::Duration::from_secs(30)));
+    assert!(!guess.may_be_raw(), "once asked, the TIFF of the started open is read and found plain");
 }

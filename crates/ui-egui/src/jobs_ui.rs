@@ -407,11 +407,13 @@ pub(crate) fn start_open_guessed(
             // A path is guessed once the engine took the job, so a refusal at the job limit reads nothing.
             let may_be_raw = match source_path {
                 Some(p) => match guess {
-                    // The open has its job now: a queued TIFF may be read whole.
+                    // The open has its job now: a queued TIFF may be read whole, once a raw waits on the answer.
                     Some(guess) => {
-                        guess.start_whole_read(&p);
+                        guess.start_whole_read();
                         guess
                     }
+                    // Read whole only once RAW Develop has a raw waiting (`RawGuess::ask`), so a plain TIFF opened
+                    // with nothing on the shelf is not read a second time.
                     None => RawGuess::of_path(&p),
                 },
                 None if bytes_are_raw => RawGuess::maybe_raw(),
