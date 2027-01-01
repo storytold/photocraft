@@ -142,6 +142,13 @@ fn conte_crayon_textures_scaling_relief_invert_selection_and_tiling() {
     let orig_out = render_with(&big, orig_b, make_effect(11.0, 7.0, "brick", 100.0, 4.0, false, bw), 256);
     let sel_diff = sel_out.iter().zip(&orig_out).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     assert!(sel_diff < 1e-4, "selection texture must start at selection top-left corner, diff={sel_diff}");
+    for (x, y) in [(1 << 23, 0), (0, -(1 << 24))] {
+        let shifted = Rect::new(x, y, x + 64, y + 64);
+        let mut far = Surface::new(big.format());
+        far.fill_rect(shifted, &[100.0 / 255.0, 100.0 / 255.0, 100.0 / 255.0, 1.0]);
+        let out = render_with(&far, shifted, make_effect(11.0, 7.0, "brick", 100.0, 4.0, false, bw), 16);
+        assert_eq!(out, orig_out, "the texture must keep its phase at origin ({x},{y})");
+    }
 
     // Tile independence & Grayscale document.
     let step = rgb_surface(SIDE, SIDE, |x, _| {
@@ -166,6 +173,21 @@ fn conte_crayon_textures_scaling_relief_invert_selection_and_tiling() {
     let bottom_out = render_with(&patch, pbounds, e_bottom, 256);
     assert!(diff(&canvas_def, &bottom_out) > 0.01, "Light control should affect textured relief");
 
+    // Inside the first brick, the slope at row 1 faces Top and the slope at row 10 faces Bottom.
+    let columns = 4..20;
+    let brightness = |out: &[f32], row: usize| columns.clone().map(|x| out[(row * 128 + x) * 4]).sum::<f32>() / columns.len() as f32;
+    for invert in [false, true] {
+        let mut effect = make_effect(11.0, 7.0, "brick", 100.0, 4.0, invert, bw);
+        let top = render_with(&patch, pbounds, effect.clone(), 256);
+        assert!(effect.set_choice("light", "bottom"));
+        let bottom = render_with(&patch, pbounds, effect, 256);
+        let (top_facing, bottom_facing) = if invert { (10, 1) } else { (1, 10) };
+        let top_gain = brightness(&top, top_facing) - brightness(&bottom, top_facing);
+        let bottom_gain = brightness(&bottom, bottom_facing) - brightness(&top, bottom_facing);
+        assert!(top_gain > 0.01, "Top must brighten the slope it faces (Invert: {invert}, gain: {top_gain})");
+        assert!(bottom_gain > 0.01, "Bottom must brighten the slope it faces (Invert: {invert}, gain: {bottom_gain})");
+    }
+
     // Hidden RGB under zero alpha must not alter adjacent opaque pixels or source alpha.
     let b64 = Rect::new(0, 0, 64, 64);
     let hidden_black = rgb_surface(64, 64, |x, _| if x < 32 { [0.0, 0.0, 0.0, 0.0] } else { [145.0 / 255.0, 145.0 / 255.0, 145.0 / 255.0, 1.0] });
@@ -184,5 +206,43 @@ fn conte_crayon_textures_scaling_relief_invert_selection_and_tiling() {
             assert_eq!(pb[3], 0.0);
             assert_eq!(pg[3], 0.0);
         }
+    }
+}
+
+#[test]
+fn conte_crayon_blur_excludes_non_finite_tones_and_hidden_rgb() {
+    let bounds = Rect::new(0, 0, 32, 16);
+    let mut surface = rgb_surface(32, 16, |_, _| [0.4, 0.4, 0.4, 1.0]);
+    let effect = || make_effect(11.0, 7.0, "canvas", 100.0, 0.0, false, ([0.0, 0.0, 0.0, 1.0], [1.0; 4]));
+    for with_hidden in [false, true] {
+        surface.write_pixel(15, 7, &[0.4, 0.4, 0.4, 1.0]);
+        if with_hidden {
+            surface.write_pixel(16, 7, &[1.0, 1.0, 1.0, 0.0]);
+        }
+        let expected = render_with(&surface, bounds, effect(), 32);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            surface.write_pixel(15, 7, &[0.4, bad, 0.4, 1.0]);
+            for tile in [16, 32] {
+                let out = render_with(&surface, bounds, effect(), tile);
+                assert!(out.iter().zip(&expected).all(|(a, b)| (a - b).abs() < 1e-5), "tone {bad}, tile {tile}, hidden RGB present: {with_hidden}");
+            }
+        }
+    }
+}
+
+#[test]
+fn conte_crayon_blur_keeps_extreme_finite_tones_local() {
+    let bounds = Rect::new(0, 0, 32, 1);
+    let mut surface = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
+    surface.fill_rect(bounds, &[0.4; 3]);
+    let effect = || make_effect(11.0, 7.0, "canvas", 100.0, 0.0, false, ([0.0, 0.0, 0.0, 1.0], [1.0; 4]));
+    let clean = render_with(&surface, bounds, effect(), 32);
+    for extreme in [-2e38, 2e38] {
+        surface.write_pixel(15, 0, &[extreme; 3]);
+        let out = render_with(&surface, bounds, effect(), 32);
+        let neighbor = 16 * 3;
+        assert!((out[neighbor] - clean[neighbor]) * extreme.signum() > 0.1, "finite tone {extreme} should affect the adjacent pixel");
+        assert!(out[20 * 3..].iter().zip(&clean[20 * 3..]).all(|(a, b)| (a - b).abs() < 1e-5), "finite tone {extreme} should leave distant pixels alone");
+        assert_eq!(out, render_with(&surface, bounds, effect(), 16), "finite tone {extreme} must render the same across a tile boundary");
     }
 }

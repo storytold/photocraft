@@ -1463,10 +1463,18 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) ->
             let (tex, sc, rel, inv) = (e.choice("texture"), (g("scaling") / 100.0).clamp(0.5, 2.0), g("relief") / 50.0, e.flag("invert"));
             let lt = light_dir(e.choice("light"));
             let (fg_end, mid_lo, mid_hi, bg_start) = conte_crayon_limits(fl, bl);
-            let mut l: Vec<f32> = win.c.iter().map(channel_mean).collect();
-            let vis_cover: Option<Vec<f32>> = hidden.contains(&true).then(|| hidden.iter().map(|&h| if h { 0.0 } else { 1.0 }).collect());
-            blur_covered(&mut l, vis_cover.as_deref(), (w, h), 0.9);
-            let (bx, by) = (ctx.bounds.x0 as f32, ctx.bounds.y0 as f32);
+            // Average in f64 so even the largest finite RGB samples have a finite tone.
+            let mut tone: Vec<f32> = win.c.iter().map(|p| ((f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2])) / 3.0) as f32).collect();
+            // Exclude non-finite tones along with hidden colours. Bound the finite tones so a huge
+            // sample cannot erase ordinary tones from the running sum when it enters and leaves.
+            let cover = (hidden.contains(&true) || tone.iter().any(|v| !v.is_finite())).then(|| {
+                tone.iter().enumerate().map(|(i, v)| if hidden.get(i).copied().unwrap_or(false) || !v.is_finite() { 0.0 } else { 1.0 }).collect::<Vec<_>>()
+            });
+            for v in &mut tone {
+                *v = if v.is_finite() { v.clamp(-1e3, 1e3) } else { 0.0 };
+            }
+            blur_covered(&mut tone, cover.as_deref(), (w, h), 0.9);
+            let (bx, by) = (i64::from(ctx.bounds.x0), i64::from(ctx.bounds.y0));
             let mid = [0.5, 0.5, 0.5];
             let (w_img, amp) = if rel > 0.0 {
                 (1.0 - 0.94 * rel.powf(1.6), 0.38 * (rel / 0.08).min(1.0).powf(0.65) + 0.26 * ((rel - 0.08) / 0.92).max(0.0))
@@ -1476,7 +1484,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) ->
             let inv_sign = if inv { -1.0 } else { 1.0 };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let (px, py) = (x as f32 + 0.5 - bx, y as f32 + 0.5 - by);
+                let (px, py) = ((i64::from(x) - bx) as f32 + 0.5, (i64::from(y) - by) as f32 + 0.5);
                 let mut h_tex = texture(tex, px, py, sc);
                 if inv {
                     h_tex = 1.0 - h_tex;
@@ -1484,11 +1492,11 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) ->
                 let h_lit = if amp > 0.0 {
                     let gx = (texture(tex, px + 1.0, py, sc) - texture(tex, px - 1.0, py, sc)) * 0.5;
                     let gy = (texture(tex, px, py + 1.0, sc) - texture(tex, px, py - 1.0, sc)) * 0.5;
-                    h_tex + (gx * lt.0 + gy * lt.1) * inv_sign * 0.8
+                    h_tex - (gx * lt.0 + gy * lt.1) * inv_sign * 0.8
                 } else {
                     h_tex
                 };
-                let t = l[i] * w_img + 0.27 * (1.0 - w_img) + (h_lit - 0.5) * amp;
+                let t = tone[i] * w_img + 0.27 * (1.0 - w_img) + (h_lit - 0.5) * amp;
                 win.c[i] = if t <= fg_end {
                     fg
                 } else if t < mid_lo {
