@@ -10,7 +10,7 @@ use crate::{PhotocraftApp, Services, panel_docking};
 #[test]
 fn only_replace_footage_opens_the_timeline_panel() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("frame.png").to_string_lossy().into_owned();
+    let path = dir.path().join("frame1.png").to_string_lossy().into_owned();
     let files = Arc::new(ScriptedFiles::held());
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services { files: Some(files.clone()), ..Default::default() });
     app.run("file.new", json!({"width": 32, "height": 32, "background": "#ff0000"})).unwrap();
