@@ -319,7 +319,12 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     // Window › Agent docks at the foot of the expanded column (`full_layout`); it lays out and scrolls its own
     // conversation.
     panel(crate::agent_panel::PANEL, || tl!("Agent").to_string(), "robot", 160.0, crate::agent_panel::body),
-    floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body),
+    PanelEntry {
+        rows: crate::tools::analysis::log_panel::panel_rows,
+        states: crate::tools::analysis::log_panel::source_states,
+        run: crate::tools::analysis::log_panel::run_fired,
+        ..floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body)
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]

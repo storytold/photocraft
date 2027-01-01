@@ -8,17 +8,40 @@ use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Entry, Props as _, 
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::Row as LayoutRow;
 use craft::ui::list::ListRow;
-use craft::ui::menu::Menu;
+use craft::ui::menu::{Menu, PanelRow};
+use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::table::Table;
 use photocraft_engine::analysis_cmds;
 use serde_json::{Value, json};
 
-use super::export_log;
+use super::{AUTO_DISPLAY, export_log};
 use crate::PhotocraftApp;
+use crate::app::framework::{SourceStates, derived_states};
 
 /// The first column, which holds the row numbers (#30792). Its header has no text and no tooltip, as measured.
 const NUMBER: &str = "rowNumber";
+
+/// The panel menu's own row, before the dock's: Auto Display Panel (#30798).
+pub(crate) fn panel_rows(_: &PhotocraftApp) -> Vec<PanelRow> {
+    vec![PanelRow::Labelled(Label::from(tl!("Auto Display Panel").to_owned()), CommandRef::new(AUTO_DISPLAY))]
+}
+
+/// Auto Display Panel is checked while Record Measurements opens the panel. It is a setting, so it needs no document.
+pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<SourceStates> {
+    let on = app.ui.analysis.log_auto_display;
+    derived_states(app, name, &on, || vec![(CommandRef::new(AUTO_DISPLAY), CommandState::new().checked(on))])
+}
+
+/// Runs the panel menu's own row; `false` for any other command.
+pub(crate) fn run_fired(app: &mut PhotocraftApp, _: &egui::Context, command: &CommandRef) -> bool {
+    let ours = command.id == AUTO_DISPLAY;
+    if ours {
+        let switched = super::set_auto_display(app, &Value::Null);
+        super::status_on_err(app, switched);
+    }
+    ours
+}
 
 /// One log row as the table shows it: the row id, the row number and the text of each data point column.
 struct Row {
