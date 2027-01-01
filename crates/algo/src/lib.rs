@@ -2176,6 +2176,9 @@ mod wind_blast_tests;
 mod wind_step_edge_tests;
 
 #[cfg(test)]
+mod filter_gallery_chrome_tests;
+
+#[cfg(test)]
 mod wind_stagger_tests;
 
 #[cfg(test)]
