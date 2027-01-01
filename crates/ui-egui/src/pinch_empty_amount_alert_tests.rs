@@ -173,3 +173,29 @@ fn scripted_fraction_is_kept_as_set() {
     h.run_steps(2);
     assert_eq!(value(&h, id, "amount"), Some(12.5));
 }
+
+#[test]
+fn confirming_a_smart_filter_edit_leaves_the_menu_dialogs_amount() {
+    let (mut h, id) = open(PINCH);
+    h.state_mut().run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    set(&mut h, id, "amount", 20.0);
+    h.get_by_label("OK").click();
+    h.run_steps(6);
+    assert!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none(), "the menu dialog closed");
+
+    let layer = h.state().session.active().unwrap().active_layer.unwrap();
+    let target = crate::smart_filter_dialog::target(h.state(), layer, 0).expect("Pinch is a smart filter");
+    let recorded = json!({"amount": 20});
+    let edit = crate::filter_dialog::open_smart_edit(h.state_mut(), PINCH, recorded.as_object().unwrap(), target).unwrap();
+    h.run_steps(4);
+    set(&mut h, edit, "amount", -80.0);
+    h.get_by_label("OK").click();
+    h.run_steps(6);
+    assert!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(edit).is_none(), "the smart filter edit closed");
+    let stored = crate::smart_filter_dialog::target(h.state(), layer, 0).unwrap();
+    assert_eq!(stored["filter"]["params"]["amount"], json!(-80.0), "the smart filter took the edit: {stored}");
+
+    let reopened = crate::filter_dialog::open(h.state_mut(), PINCH).unwrap();
+    h.run_steps(4);
+    assert_eq!(value(&h, reopened, "amount"), Some(20.0), "the menu dialog keeps the Amount last confirmed from the menu");
+}

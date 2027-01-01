@@ -1483,10 +1483,11 @@ pub(crate) fn is_pinch(command: &str) -> bool {
 }
 
 /// Keeps the Amount of a confirmed Pinch for the next opening: its row is custom (#31637), so
-/// the framework's dialog memory does not save it.
-fn remember_pinch_amount(ctx: &egui::Context, command: &str, fields: &DialogFields) {
+/// the framework's dialog memory does not save it. Only a dialog that remembers its values keeps it: a smart filter's or
+/// filter layer's own edit holds its target in `captured` and leaves the menu dialog's Amount as it was.
+fn remember_pinch_amount(ctx: &egui::Context, command: &str, captured: &Value, fields: &DialogFields) {
     use craft::ui::runtime::memory::{saved_value, set_saved_value};
-    if !is_pinch(command) {
+    if !is_pinch(command) || !captured.is_null() {
         return;
     }
     let Some(amount) = fields.number(PINCH_AMOUNT).filter(|v| v.is_finite()) else { return };
@@ -1711,7 +1712,6 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     if command == CUSTOM_FILTER {
         remember_custom_kernel(ctx, &result.fields);
     }
-    remember_pinch_amount(ctx, command, &result.fields);
     if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
     }
@@ -3800,6 +3800,7 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         remember_successful_dialog_options(ctx, &cmd, result);
+        remember_pinch_amount(ctx, &cmd, captured, &result.fields);
         // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
         if token.is_some() && command == rows::SHAPE_BLUR && captured.is_null() {
             remember_recorded_shape_blur(app, ctx, result);
