@@ -441,6 +441,69 @@ fn very_wide_thin_document_still_traces_edges() {
 }
 
 #[test]
+fn very_wide_thin_proxy_document_keeps_short_axis_samples() {
+    // 300,000 x 60 (18 MP) reduces from a proxy. Capped only by the long side the proxy factor would
+    // be 73 and leave a single row; the cap keeps at least 10 rows so the vertical edge is found.
+    let mut doc = Document::new("proxy-thin", Size::new(300_000, 60), ColorMode::Rgb, SampleType::U8);
+    let mut surf = Surface::new(PixelFormat::RGBA8);
+    for x0 in (0..300_000).step_by(30_000) {
+        let rgb = if x0 < 150_000 { [0.0, 0.0, 0.0] } else { [1.0, 1.0, 1.0] };
+        fill_rgb_rect(&mut surf, Rect::new(x0, 0, x0 + 30_000, 60), rgb);
+    }
+    doc.layers.push(Layer::new("Background", LayerContent::Raster(surf)));
+    let mut s = session_with_doc(doc);
+
+    let q = s.execute("path.detectEdge", json!({ "point": [150_000, 30], "tolerance": 4 })).unwrap();
+    assert_eq!(q["found"], json!(true), "proxy-reduced wide thin document must still detect its vertical edge");
+
+    let hit = s.execute("path.traceEdge", json!({ "point": [150_000, 30], "tolerance": 4 })).unwrap();
+    assert_eq!(hit["found"], json!(true));
+    let wp = s.active().unwrap().doc.work_path.as_ref().unwrap();
+    let lines = vector::flatten_path(wp, 0.2);
+    assert!(!lines.is_empty());
+    // The reduction bins are about 24 document pixels wide (proxy factor 6, 50,000 -> 2,048).
+    let max_x_err = lines.iter().flat_map(|pl| &pl.pts).map(|&(x, _)| (x - 150_000.0).abs()).fold(0.0f64, f64::max);
+    assert!(max_x_err <= 25.0, "wide-thin proxy edge deviated from x=150000 by {max_x_err:.3} px");
+
+    // A miss far from the edge changes nothing.
+    let miss = s.execute("path.detectEdge", json!({ "point": [100_000, 30], "tolerance": 4 })).unwrap();
+    assert_eq!(miss["found"], json!(false));
+}
+
+#[test]
+fn trace_edge_on_moved_floating_piece_is_one_history_step() {
+    let mut doc = Document::new("float-one-step", Size::new(260, 220), ColorMode::Rgb, SampleType::U8);
+    let mut bg = Surface::new(PixelFormat::RGBA8);
+    fill_rgb_rect(&mut bg, doc.bounds(), [1.0, 1.0, 1.0]);
+    doc.layers.push(Layer::new("Background", LayerContent::Raster(bg)));
+
+    let mut fg = Surface::new(PixelFormat::RGBA8);
+    fill_rgb_rect(&mut fg, Rect::new(40, 40, 120, 120), [0.0, 0.0, 0.0]);
+    let fg_layer = Layer::new("Shape", LayerContent::Raster(fg));
+    let fg_id = fg_layer.id;
+    doc.layers.push(fg_layer);
+
+    let mut s = session_with_doc(doc);
+    s.select_layer(fg_id).unwrap();
+    s.execute("select.rect", json!({ "x": 40, "y": 40, "width": 80, "height": 80 })).unwrap();
+    s.execute("select.float", json!({ "dx": 60, "dy": 40 })).unwrap();
+    let past = s.active().unwrap().history.past_len();
+
+    let hit = s.execute("path.traceEdge", json!({ "point": [100, 120], "tolerance": 4 })).unwrap();
+    assert_eq!(hit["found"], json!(true));
+    assert!(s.active().unwrap().floating.is_none());
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1, "the drop and the traced path are one History step");
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("New Traced Path"));
+
+    // One Undo takes back the path and the move together.
+    assert!(s.undo());
+    assert!(s.active().unwrap().doc.work_path.is_none());
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+    let probe = s.execute("path.detectEdge", json!({ "point": [40, 80], "tolerance": 4 })).unwrap();
+    assert_eq!(probe["found"], json!(true), "Undo must put the piece back at its cut position");
+}
+
+#[test]
 fn downsampled_two_nearby_edges_does_not_snap_to_wrong_edge() {
     // 16384 x 64 uses an 8x averaged thumbnail (2048 x 8). Place a thin 1-pixel vertical white
     // line at x = 8184 (which averages to 1/8 brightness and disappears in the reduced buffer)

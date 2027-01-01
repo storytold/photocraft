@@ -2123,13 +2123,20 @@ fn detect_edge_subpath(doc: &Document, params: &EdgeCmdParams) -> Option<Subpath
     // wide/tall documents still trace cleanly.
     const MIN_REDUCED_SIDE: u32 = 10;
 
+    // Large documents are reduced from a downsampled proxy (about twice the reduced size), as
+    // `photocraft_compose::thumbnail_proxy` does, but the proxy factor is also capped so the proxy
+    // keeps at least `MIN_REDUCED_SIDE` samples on the short axis (a 300,000 x 60 document would
+    // otherwise shrink to a single row and lose every edge that runs along the long side).
+    let proxy_k = (doc_w.max(doc_h) / HUGE_EDGE_MAX_SIDE.saturating_mul(2)).min(doc_w.min(doc_h) / MIN_REDUCED_SIDE);
+    let proxy = (!full_res && proxy_k >= 2 && doc.size.area() > photocraft_compose::PROXY_THUMBNAIL_PIXELS && photocraft_compose::proxy::proxy_faithful(doc))
+        .then(|| photocraft_compose::proxy::proxy_document(doc, proxy_k));
+
     let (buf, coord_map) = if full_res {
         (photocraft_compose::render(doc, canvas), ReducedCoordMap::FullRes)
-    } else if let Some(proxy) = photocraft_compose::thumbnail_proxy(doc, HUGE_EDGE_MAX_SIDE) {
+    } else if let Some(proxy) = proxy {
         let (tw, th) = photocraft_compose::thumbnail_size(doc, HUGE_EDGE_MAX_SIDE);
         let proxy_b = proxy.bounds();
         let (tw, th) = (tw.max(proxy_b.width().min(MIN_REDUCED_SIDE)), th.max(proxy_b.height().min(MIN_REDUCED_SIDE)));
-        let proxy_k = doc_w.max(doc_h).max(1) / HUGE_EDGE_MAX_SIDE.saturating_mul(2);
         let buf = photocraft_compose::render_reduced(&proxy, tw, th);
         let map = ReducedCoordMap::ProxyAveraged {
             proxy_factor: f64::from(proxy_k.max(1)),
@@ -2201,6 +2208,22 @@ pub(super) fn path_detect_edge(s: &Session, p: &Value) -> Result<Value> {
     }))
 }
 
+/// Drops any floating piece, then appends `subpath` to the Work Path. Returns whether the Work Path
+/// was the painting symmetry before the edit (so the caller lets the symmetry follow it).
+fn commit_traced_subpath(s: &mut Session, subpath: &Subpath) -> Result<bool> {
+    const CMD: &str = "path.traceEdge";
+    crate::float_cmds::drop_floating(s)?;
+    let follows = crate::symmetry_cmds::follows_path(s, "work");
+    s.edit("New Traced Path", |doc, _| {
+        let mut merged = doc.work_path.clone().unwrap_or_else(|| Path { subpaths: Vec::new(), fill_rule: FillRule::NonZero, inverted: false });
+        merged.subpaths.push(subpath.clone());
+        vector::flatten::validate_path(&merged).map_err(|e| bad(CMD, e))?;
+        doc.work_path = Some(merged);
+        Ok(())
+    })?;
+    Ok(follows)
+}
+
 /// Traces the connected edge near `point` and adds it to the Work Path in one History step
 /// `"New Traced Path"`. A miss changes nothing and adds no step.
 pub(super) fn path_trace_edge(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2221,17 +2244,18 @@ pub(super) fn path_trace_edge(s: &mut Session, p: &Value) -> Result<Value> {
     pre_merged.subpaths.push(subpath.clone());
     vector::flatten::validate_path(&pre_merged).map_err(|e| bad(CMD, e))?;
 
-    // Drop any active floating selection only once we have a valid traced edge to commit.
-    crate::float_cmds::drop_floating(s)?;
-    let follows = crate::symmetry_cmds::follows_path(s, "work");
-
-    s.edit("New Traced Path", |doc, _| {
-        let mut merged = doc.work_path.clone().unwrap_or_else(|| Path { subpaths: Vec::new(), fill_rule: FillRule::NonZero, inverted: false });
-        merged.subpaths.push(subpath.clone());
-        vector::flatten::validate_path(&merged).map_err(|e| bad(CMD, e))?;
-        doc.work_path = Some(merged);
-        Ok(())
-    })?;
+    // Drop any active floating selection only once we have a valid traced edge to commit. The drop
+    // (a "Move" step when the piece was moved) and the new path share one History step, so one Undo
+    // takes back both. A caller's own `coalesce` key is kept and its step is not renamed.
+    let previous_key = s.coalesce_request.take();
+    let own_key = previous_key.is_none();
+    s.coalesce_request = Some(previous_key.clone().unwrap_or_else(|| crate::extra_cmds::step_key(s, "traceEdge")));
+    let committed = commit_traced_subpath(s, &subpath);
+    s.coalesce_request = previous_key;
+    let follows = committed?;
+    if own_key && let Some(st) = s.active_mut() {
+        st.history.set_current_label("New Traced Path");
+    }
 
     if follows {
         crate::symmetry_cmds::follow_path_edit(s, "work");
