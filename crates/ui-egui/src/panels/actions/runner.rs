@@ -210,7 +210,7 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
     } else if command == "layer.new.artboard" {
         // The form of the menu entry, not the generic settings of the command: it has the Width and Height rows a
         // recorded step's size goes to (#25788).
-        crate::menus::view_cmds::dialogs::new_artboard_recorded_editor(app)
+        crate::menus::view_cmds::dialogs::new_artboard_recorded_editor(app, values)
     } else if command == crate::menus::view_cmds::dialogs::LAYER_COMPS_TO_FILES {
         Ok(crate::menus::view_cmds::dialogs::layer_comps_recorded_editor(app, &label_of(command), values))
     } else if crate::sizing::is_sizing(command) {

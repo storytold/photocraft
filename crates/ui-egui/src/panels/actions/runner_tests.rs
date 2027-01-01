@@ -1391,6 +1391,39 @@ fn record_again_on_a_dialog_recorded_new_artboard_step_keeps_its_board() {
     assert_eq!(recorded_board_rect(&app), step["rect"], "the step, recorded again, plays the same board");
 }
 
+/// The Artboard tool records `takeBackground`, `exactFit` and its background; the New Artboard form has no rows for
+/// those keys, so Record Again and a paused playback keep them as they were, a custom colour included (#25788).
+#[test]
+fn a_tool_recorded_new_artboard_step_keeps_its_own_keys_through_the_form() {
+    let step = json!({"rect": [220, 10, 60, 40], "takeBackground": true, "exactFit": true, "background": "custom", "color": "#ff0000"});
+    let kept = |again: &Value| ["takeBackground", "exactFit", "background", "color"].map(|key| again[key].clone());
+    let setup = || {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+        let mut action = new_action("Tool", vec![("layer.new.artboard".into(), step.clone())]);
+        action.dialogs.insert(0);
+        add_action(&mut app, action);
+        app
+    };
+
+    let mut app = setup();
+    let id = crate::actions::record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    crate::canvas::testing::frame(&mut app);
+    answer_ok(&mut app, id).unwrap();
+    assert_eq!(kept(&pairs(&app, 0)[0].1), kept(&step), "Record Again saved the step with its own keys");
+
+    let mut app = setup();
+    let v = play(&mut app, &json!({"action": "Tool"})).unwrap();
+    let id = v["paused"]["dialog"].as_u64().unwrap_or_else(|| panic!("the step stops at its dialog: {v}"));
+    crate::canvas::testing::frame(&mut app);
+    answer_ok(&mut app, id).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    let board = doc.artboards()[0].2.rect;
+    assert_eq!((board.x0, board.width()), (220, 60), "the board is the recorded one");
+    assert_eq!(doc.size.width, 280, "exactFit grew the canvas just far enough");
+    assert!(doc.background().is_none(), "takeBackground took the Background in");
+}
+
 /// Image Size and Canvas Size steps with the dialog toggle on stop at their dialog, filled with the recorded size (#24997).
 #[test]
 fn a_dialog_toggled_sizing_step_shows_its_dialog() {

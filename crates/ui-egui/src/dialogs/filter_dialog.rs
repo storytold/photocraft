@@ -598,8 +598,10 @@ const PATTERN_LAYER_PROPERTIES: [&str; 5] = ["name", "labelColor", "mode", "opac
 /// background still makes that artboard. A Convert to Frame step can name the layer it converts. Equalize's editor asks
 /// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381). An imported Flame
 /// step hides the recorded descriptor it is saved back from. A Pattern Fill step keeps the layer properties it recorded.
-/// A New Artboard step keeps its `nestLayers` and the position of its board (`x` and `y`, or the corner of its `rect`),
-/// which its form has no rows for (#25788).
+/// A New Artboard step keeps its `nestLayers`, `takeBackground`, `exactFit` and `color` (the Artboard tool's step has
+/// them) and the position of its board (`x` and `y`, or the corner of its `rect`), which its form has no rows for
+/// (#25788). Its custom background is a choice of the form only for a step that has one
+/// (`new_artboard_recorded_editor`).
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
     if command == crate::equalize_ui::COMMAND {
         return ["layer", "target"]
@@ -609,7 +611,7 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
     }
     let hidden: &[&str] = match command {
         "layer.new.artboardFromLayers" => &["background", "color"],
-        "layer.new.artboard" => &["nestLayers"],
+        "layer.new.artboard" => &["nestLayers", "takeBackground", "exactFit", "color"],
         "layer.frame.convert" => &["layer"],
         "filter.render.flame" => &[photocraft_engine::atn_cmds::FLAME_SOURCE],
         PATTERN_FILL_CREATE => &PATTERN_LAYER_PROPERTIES,

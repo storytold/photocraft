@@ -385,7 +385,8 @@ recorded from the dialog, which sends a size and no position, is journaled with
 the rectangle the board took, so it saves. The dialog's OK also nests the layers
 the board meets (`nestLayers`), unless the active layer is inside an artboard, and
 the editor of a recorded step (a paused action or Record Again) keeps the step's own
-`nestLayers` and the corner of its board instead of setting it. The measured event has no key for nesting: a step
+`nestLayers`, `takeBackground`, `exactFit` and `color` and the corner of its board instead of setting them (a custom
+background is a Custom choice of that editor). The measured event has no key for nesting: a step
 that nests saves PhotoCraft's own boolean `nestLayers` = true beside
 `artboardRect`, and only that key makes a loaded step nest. An event without it,
 as every one saved before, makes an empty board; `nestLayers` = false is the same
