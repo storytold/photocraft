@@ -195,6 +195,10 @@ fn open_form_values(
 /// form's builder runs at each): a row takes one `visible_when` condition, so a row shown by two values is shown by a
 /// shell key that combines them.
 fn derive(id: &str, fields: &mut DialogFields) {
+    if id == "select.saveSelection" && fields.text("channel").is_some_and(|channel| channel != "new") {
+        // OK must not send a name typed before switching to an existing channel.
+        fields.set("name", FieldValue::Text(String::new()));
+    }
     if id == "layer.new.artboard" {
         crate::dialogs::filter_dialog::artboard_from_layers_preset::derive(fields);
     }
@@ -1731,8 +1735,8 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         chans.extend(photocraft_engine::channel_cmds::color_names(mode).iter().map(|n| n.to_string()));
     }
     chans.extend(d.channels.iter().map(|c| c.name.clone()));
-    // Save Selection's destinations: the alpha channels in panel order, then New, which stays preselected (#31821).
-    let alphas: Vec<String> = d.channels.iter().map(|c| c.name.clone()).chain(std::iter::once("new".to_string())).collect();
+    // Opening values that are not row defaults.
+    let mut opening = DialogFields::new();
     // The active layer's transparency, and its mask only when it has one.
     let layer = st.active_layer.and_then(|l| d.layer(l));
     let mut load = chans.clone();
@@ -1746,11 +1750,16 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
     let operation =
         || opts(&[("new", tl!("New")), ("replace", tl!("Replace")), ("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
     let rows = match id {
-        "select.saveSelection" => vec![
-            choice("channel", tl!("Channel"), channels(&alphas), "new"),
-            Param::new("name", tl!("Name"), ParamKind::text("")),
-            choice("operation", tl!("Operation"), operation(), "new"),
-        ],
+        "select.saveSelection" => {
+            // The destinations: the alpha channels in panel order, then New, which stays preselected (#31821).
+            let (destinations, selectors) = save_selection_destinations(d);
+            opening.set(DESTINATION_SELECTORS, FieldValue::Json(Value::Object(selectors)));
+            vec![
+                choice("channel", tl!("Channel"), destinations, "new"),
+                Param::new("name", tl!("Name"), ParamKind::text("")).enabled_when("channel", "new").disabled_value(""),
+                choice("operation", tl!("Operation"), operation(), "new"),
+            ]
+        }
         "select.loadSelection" => {
             // A group's transparency (not an artboard's) loads nothing as a selection (#17050), so Load Selection
             // doesn't offer it; Apply Image and Calculations keep it as a source.
@@ -1855,7 +1864,7 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         let rows = sources.with_rows(&rows, &mut fields);
         Some((rows, fields))
     } else {
-        Some((rows, DialogFields::new()))
+        Some((rows, opening))
     }
 }
 
@@ -2147,6 +2156,50 @@ fn apply_image_layer_selector(id: &str) -> Value {
 /// The channel selector an Apply Image Channel option sends: `{"alpha": index}` for an [`ALPHA_AT`] id, else the id.
 fn apply_image_channel_selector(id: &str) -> Value {
     id.strip_prefix(ALPHA_AT).and_then(|i| i.parse::<u64>().ok()).map_or_else(|| json!(id), |i| json!({"alpha": i}))
+}
+
+/// The hidden Save Selection field that maps a destination id to the command's `channel` selector, for each id that is
+/// not itself that selector.
+const DESTINATION_SELECTORS: &str = "__destinationSelectors";
+
+/// Save Selection's destination options, the alpha channels and then New, with the [`DESTINATION_SELECTORS`] map.
+///
+/// A channel's id is its name, so a script sets it by name, and the name is what the command gets and an Action
+/// records. A name the command would read as New or as a built-in channel goes as `{"name": …}`. An alpha named `new`
+/// and a later one of a repeated name cannot have their name as id: theirs is [`ALPHA_AT`] and the index, lengthened
+/// until no channel has that name. Only the later one of a repeated name needs its position, `{"alpha": index}`.
+fn save_selection_destinations(doc: &photocraft_doc::Document) -> (Vec<(String, Label)>, serde_json::Map<String, Value>) {
+    use photocraft_engine::channel_cmds::{ChanRef, parse_ref};
+    let mut options = Vec::new();
+    let mut selectors = serde_json::Map::new();
+    for (i, channel) in doc.channels.iter().enumerate() {
+        let name = channel.name.as_str();
+        let first = doc.channels.iter().position(|c| c.name == name) == Some(i);
+        let mut id = channel.name.clone();
+        if !first || name == "new" {
+            id = format!("{ALPHA_AT}{i}");
+            while doc.channels.iter().any(|c| c.name == id) {
+                id.push('#');
+            }
+        }
+        if !first {
+            selectors.insert(id.clone(), json!({"alpha": i}));
+        } else if name == "new" || parse_ref(&json!(name), doc) != Some(ChanRef::Alpha(i)) {
+            selectors.insert(id.clone(), json!({"name": name}));
+        }
+        options.push((id, Label::from(channel.name.clone())));
+    }
+    options.extend(channels(&["new".to_string()]));
+    (options, selectors)
+}
+
+/// Save Selection's destination as the command takes it: the selector [`DESTINATION_SELECTORS`] holds for the chosen
+/// id, else the id itself (New, or an alpha's plain name).
+pub(crate) fn save_selection_params(map: &mut serde_json::Map<String, Value>) {
+    let selectors = map.remove(DESTINATION_SELECTORS);
+    if let Some(selector) = map.get("channel").and_then(Value::as_str).and_then(|id| selectors.as_ref()?.get(id)).cloned() {
+        map.insert("channel".into(), selector);
+    }
 }
 
 /// A selector as a dialog field: a plain id as text, an explicit selector as JSON.
@@ -3016,20 +3069,17 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 })
             }))
         }
-        "layer.videoLayers.newVideoLayerFromFile" | "layer.videoLayers.replaceFootage" => {
+        "layer.videoLayers.newVideoLayerFromFile" => {
             let doc = match app.active_doc_id() {
                 Ok(doc) => doc,
                 Err(e) => return Some(Err(e)),
             };
             let cmd = id.to_string();
-            let replaces = cmd == "layer.videoLayers.replaceFootage";
-            Some(app.pick_file_filtered_with_path(&[], move |app, file| {
+            Some(app.pick_new_video_layer(move |app, file| {
                 let (PickedFile::Path(path) | PickedFile::Contents(path, _)) = file;
                 // Before the switch to `doc`, which ends a Pen path being drawn in another tab.
                 check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
-                // Only a new layer refuses a still image outside a numbered series.
-                if !replaces
-                    && (app.ui.text_edit.is_some() || app.ui.pen.is_some())
+                if (app.ui.text_edit.is_some() || app.ui.pen.is_some())
                     && let Some(target) = app.session.documents().iter().find(|st| st.doc.id == doc)
                 {
                     let checked = photocraft_engine::video_cmds::check_picked_series(&app.session, &path, target.doc.pixel_format());
@@ -3037,13 +3087,34 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 }
                 app.with_document(doc, |app| {
                     let r = app.run_typed(&cmd, json!({"path": path}));
-                    footage_imported(app, &path, r.as_ref().ok(), replaces);
+                    footage_imported(app, &path, r.as_ref().ok(), false);
+                    r.map_err(|e| app.footage_read_failed(&path, &e))
+                })
+            }))
+        }
+        "layer.videoLayers.replaceFootage" => {
+            let doc = match app.active_doc_id() {
+                Ok(doc) => doc,
+                Err(e) => return Some(Err(e)),
+            };
+            let cmd = id.to_string();
+            Some(app.pick_footage(move |app, file| {
+                let path = match file {
+                    crate::file_dialog::PickedFile::Path(path) => {
+                        check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
+                        path
+                    }
+                    crate::file_dialog::PickedFile::Contents(name, _) => name,
+                };
+                app.with_document(doc, |app| {
+                    let r = app.run_typed(&cmd, json!({"path": path}));
+                    footage_imported(app, &path, r.as_ref().ok(), true);
                     r.map_err(|e| app.footage_read_failed(&path, &e))
                 })
             }))
         }
         "view.newGuideLayout" => Some(crate::guide_layout_ui::open(app).map(opened).ok_or_else(|| "no document".into())),
-        "type.warpText" => Some(crate::dialogs::open_command_dialog(app, id, label).map(opened)),
+        "type.warpText" => Some(crate::dialogs::warp_text_faux_bold_prompt::open(app, label).map(opened)),
         "file.scripts.loadFilesIntoStack" => Some(Ok(json!({"dialog": crate::stack_dialog::open(app).value().to_string()}))),
         // Merge to HDR Pro starts with its source dialog; its OK opens the settings form (#14010). The web build keeps
         // the settings form: its picker answers with file contents, which the source list (paths) cannot hold.

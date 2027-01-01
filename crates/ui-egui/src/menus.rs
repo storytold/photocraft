@@ -233,6 +233,9 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
+mod file_menu_package_block_tests;
+
+#[cfg(test)]
 mod dynamic_text_menu_tests;
 
 #[cfg(test)]
@@ -253,6 +256,8 @@ mod language_options_text_entries_tests;
 #[cfg(test)]
 mod rasterize_all_layers_enabled_tests;
 
+#[cfg(test)]
+mod rasterize_menu_missing_rows_tests;
 #[cfg(test)]
 mod rasterize_menu_rows_tests;
 
