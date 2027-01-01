@@ -842,3 +842,45 @@ fn recorded_editor_shows_kept_disabled_source_and_input_list_and_picking_folder_
     assert!(h.query_by_label("2 files (Recorded)").is_some(), "recorded input list must be visible under Choose…");
     assert_eq!(params(&h, id)["input"], json!(["a.png", "b.png"]));
 }
+
+#[test]
+fn recorded_editor_reset_preserves_kept_source_and_set_and_source_switch_drops_kept_input() {
+    let (_temp, _input, output) = source(false);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.actions_mut().list.push(Action::new("Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))])).unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    let mut h = harness_for_app(app);
+
+    // Kept disabled source ("open" with 0 docs) and kept non-string set (42).
+    let stored = json!({"source": "open", "set": 42, "output": output, "action": "Invert", "format": "png"});
+    let id = recorded_editor(&mut h, &stored);
+    assert_eq!(params(&h, id)["source"], json!("open"));
+    assert_eq!(params(&h, id)["set"], json!(42));
+
+    // Change both rows away from their kept sentinels, then Alt+Reset the dialog.
+    set(&mut h, id, "source", json!("folder"));
+    set(&mut h, id, "set", json!(""));
+    assert_eq!(params(&h, id)["source"], json!("folder"));
+    assert!(params(&h, id).get("set").is_none());
+
+    h.get_by_label("Cancel").click_modifiers(egui::Modifiers::ALT);
+    h.run_steps(5);
+
+    let after_reset = params(&h, id);
+    assert_eq!(after_reset["source"], json!("open"), "Reset must restore kept source, not leak sentinel: {after_reset}");
+    assert_eq!(after_reset["set"], json!(42), "Reset must restore kept set, not leak sentinel: {after_reset}");
+    assert!(
+        after_reset.as_object().unwrap().values().all(|value| value.as_str() != Some(super::BATCH_KEPT_CHOICE)),
+        "internal sentinel must never appear in command params: {after_reset}"
+    );
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+
+    // Switching Source away from Folder drops a kept input list so it is not sent with Opened Files.
+    let mut h_with_doc = harness(None);
+    let id = recorded_editor(&mut h_with_doc, &json!({"input": ["a.png", "b.png"], "output": output, "action": "Invert", "format": "png"}));
+    assert_eq!(params(&h_with_doc, id)["input"], json!(["a.png", "b.png"]));
+    set(&mut h_with_doc, id, "source", json!("open"));
+    assert_eq!(params(&h_with_doc, id)["source"], json!("open"));
+    assert!(params(&h_with_doc, id).get("input").is_none(), "switching Source to Opened Files must drop kept input list");
+}

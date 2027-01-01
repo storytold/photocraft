@@ -1164,6 +1164,7 @@ fn batch_folder_row(app: &PhotocraftApp) -> Param {
         if !folder {
             for key in BATCH_SOURCE_KEYS {
                 fields.remove(key);
+                fields.remove(&batch_kept_key(key));
             }
         }
         source_row_body(ui, |ui| {
@@ -1366,6 +1367,9 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
     if recorded.is_some() {
         fields.set(BATCH_RECORDED_FORMAT, FieldValue::Bool(true));
     }
+    if let Some(kept_set) = recorded.and_then(|values| values.get("set")).filter(|set| !set.is_null() && !set.is_string()) {
+        fields.set(batch_kept_key("set"), FieldValue::Json(kept_set.clone()));
+    }
     let disabled = source_disabled(app);
     let mut source_options = opts(&[("folder", tl!("Folder")), ("import", tl!("Import")), ("open", tl!("Opened Files"))]);
     let mut source_open = "folder";
@@ -1376,6 +1380,7 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
             source_options.insert(0, (BATCH_KEPT_CHOICE.to_owned(), batch_kept_source_label(kept_source)));
             source_disabled_opts.push(BATCH_KEPT_CHOICE);
             source_open = BATCH_KEPT_CHOICE;
+            fields.set(batch_kept_key("source"), FieldValue::Json(kept_source.clone()));
         }
     }
     rows.extend([
@@ -1383,7 +1388,10 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
         // import plug-in, Opened Files only while a document is open (#13668). Changing the source
         // takes the Source options with it where it is written, before OK can read them; the folder
         // row's own sweep catches the same keys on the way to the screen.
-        choice("source", tl!("Source"), source_options, source_open).disabled_options(source_disabled_opts).resets(BATCH_SOURCE_KEYS),
+        choice("source", tl!("Source"), source_options, source_open)
+            .disabled_options(source_disabled_opts)
+            .resets(BATCH_SOURCE_KEYS)
+            .resets(BATCH_SOURCE_KEYS.iter().map(|key| batch_kept_key(key))),
     ]);
     // Choose… and the folder it answered, then the four Source check boxes: one row each, so the form
     // gives every control its own room and a Source of Opened Files leaves the whole group out.
@@ -1422,6 +1430,8 @@ pub(crate) fn batch_set_params(map: &mut serde_json::Map<String, Value>) {
     if map.get("set").and_then(Value::as_str) == Some(NO_SET) {
         map.remove("set");
     }
+    // Defense-in-depth: the internal kept-choice sentinel must never escape into command params.
+    map.retain(|_, value| value.as_str() != Some(BATCH_KEPT_CHOICE));
 }
 
 /// Resolve the Batch form against its final set, action, and source at submission time. The
@@ -1663,17 +1673,17 @@ fn batch_kept_input_label(value: &Value) -> Label {
 }
 
 fn batch_other_kept_summary(fields: &DialogFields) -> Option<String> {
-    const OTHER_KEYS: [(&str, &str); 8] = [
-        ("overrideOpen", "Override Action \"Open\" Commands"),
-        ("includeSubfolders", "Include All Subfolders"),
-        ("suppressOpenOptions", "Suppress File Open Options Dialogs"),
-        ("suppressWarnings", "Suppress Color Profile Warnings"),
-        ("output", "Output Folder"),
-        ("naming", "File Naming"),
-        ("startingSerial", "Starting Serial Number"),
-        ("quality", "Quality"),
+    let other_keys = [
+        ("overrideOpen", tl!("Override Action \"Open\" Commands")),
+        ("includeSubfolders", tl!("Include All Subfolders")),
+        ("suppressOpenOptions", tl!("Suppress File Open Options Dialogs")),
+        ("suppressWarnings", tl!("Suppress Color Profile Warnings")),
+        ("output", tl!("Output Folder")),
+        ("naming", tl!("File Naming")),
+        ("startingSerial", tl!("Starting Serial Number")),
+        ("quality", tl!("Quality")),
     ];
-    let parts: Vec<String> = OTHER_KEYS
+    let parts: Vec<String> = other_keys
         .into_iter()
         .filter_map(|(key, name)| {
             let value = batch_kept_value(fields, key)?;
@@ -1681,7 +1691,7 @@ fn batch_other_kept_summary(fields: &DialogFields) -> Option<String> {
                 Value::String(text) if !text.is_empty() => text.clone(),
                 other => other.to_string(),
             };
-            Some(format!("{}: {shown}", tl!(name)))
+            Some(format!("{name}: {shown}"))
         })
         .collect();
     if parts.is_empty() { None } else { Some(parts.join(", ")) }
