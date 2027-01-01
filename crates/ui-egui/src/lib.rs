@@ -1968,6 +1968,8 @@ mod export_data_sets_missing_image_tests;
 #[cfg(test)]
 mod export_quality_tests;
 #[cfg(test)]
+mod layer_comps_new_dialog_tests;
+#[cfg(test)]
 mod layer_comps_to_files_destination_tests;
 #[cfg(test)]
 mod layer_comps_to_files_index_dialog_tests;
