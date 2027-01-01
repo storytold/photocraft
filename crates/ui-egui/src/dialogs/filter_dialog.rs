@@ -2903,6 +2903,134 @@ pub(crate) fn validate_match_color_destination(app: &PhotocraftApp, command: &st
     Ok(())
 }
 
+fn lens_blur_range_scope_key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique(("lens blur range scope", ctx.viewport_id()))
+}
+
+fn lens_blur_range_focus_key(ctx: &egui::Context, id: DialogId) -> egui::Id {
+    egui::Id::unique(("lens blur range focus", ctx.viewport_id(), id))
+}
+
+pub(super) fn clear_lens_blur_range_focus(ctx: &egui::Context, id: DialogId) {
+    let scope = lens_blur_range_scope_key(ctx);
+    let focus = lens_blur_range_focus_key(ctx, id);
+    ctx.data_mut(|d| {
+        d.remove::<(u64, egui::Id)>(scope);
+        d.remove::<LensBlurRangeFocus>(focus);
+    });
+}
+
+/// Record the form's scope so only Lens Blur's own text fields can receive the focus back.
+pub(super) fn note_lens_blur_range_scope(ui: &egui::Ui) {
+    let ctx = ui.ctx();
+    if !craft::ui::runtime::measure::active(ctx)
+        && let Some(scope) = craft::ui::runtime::focus::open_scope(ctx)
+    {
+        let key = lens_blur_range_scope_key(ctx);
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| d.insert_temp(key, (pass, scope)));
+    }
+}
+
+#[derive(Clone, Default)]
+struct LensBlurRangeFocus {
+    opening: u64,
+    field: Option<egui::Id>,
+    /// The text field that had the keyboard when a row was first edited: a row always belongs to the same field, so a
+    /// commit that comes after a click into another field still names the right one. An edit made while another
+    /// control (a slider) has the keyboard, or by a wheel turn, is not recorded.
+    rows: Vec<(String, egui::Id)>,
+    /// A click may move focus after the old row drew. Its commit can arrive on the following pass.
+    left: Option<(egui::Id, u64)>,
+    prompt: Option<(u64, Option<egui::Id>)>,
+}
+
+/// Several Lens Blur fields can already be at a limit, including the field that raised the alert.
+/// Match the form's localized bounds so a clamp that changed no value still names the right range.
+/// `edited` are the rows the pass changed: the prompt gives focus back to the field that edited the row, else to the one
+/// that had the keyboard or had just lost it.
+pub(super) fn lens_blur_range_alert(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, alert: Option<Alert<'static>>, edited: &[String]) {
+    use craft::ui::dialog::{PromptChoice, StandardPrompt};
+    use craft::ui::runtime::focus;
+
+    let Some(opening) = app.framework.dialogs.open_serial_by_id::<HostedParamDialog>(id) else { return };
+    let key = lens_blur_range_focus_key(ctx, id);
+    let mut state = ctx
+        .data(|d| d.get_temp::<LensBlurRangeFocus>(key))
+        .filter(|state| state.opening == opening)
+        .unwrap_or(LensBlurRangeFocus { opening, ..Default::default() });
+    if let Some((prompt, field)) = state.prompt {
+        if let Some(prompt) = app.framework.dialogs.get_by_open_serial::<StandardPrompt>(prompt) {
+            let parent = prompt.id();
+            if let Some(alert) = alert {
+                super::alerts::show_under(app, alert, Some(parent));
+            }
+            return;
+        }
+        if app.framework.dialogs.stack().is_top(id) {
+            state.prompt = None;
+            if let Some(field) = field {
+                ctx.memory_mut(|m| m.request_focus(field));
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    let pass = ctx.cumulative_pass_nr();
+    let scope_key = lens_blur_range_scope_key(ctx);
+    let scope = ctx.data(|d| d.get_temp::<(u64, egui::Id)>(scope_key)).filter(|(shown, _)| *shown == pass);
+    let field = scope.and_then(|(_, scope)| {
+        let in_scope = focus::focus_in_scope(ctx, scope) == Some(true);
+        let rec = focus::focused_rec(ctx).filter(|_| in_scope);
+        // A slider or another control that has the keyboard edited the row, not the text field focused before it. So did
+        // a wheel turn over a slider: the wheel goes to the control under the pointer and leaves the focus where it was.
+        let wheeled = ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO || i.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. })));
+        let on_control = wheeled || rec.as_ref().is_some_and(|rec| !rec.stop.text);
+        let focused = rec.filter(|rec| rec.stop.text).map(|rec| rec.stop.root);
+        // The first edit of a row comes from the field that has the keyboard, so the row's commit later names that field.
+        if let Some(owner) = state.field.filter(|_| !on_control) {
+            for row in edited {
+                if state.rows.iter().all(|(known, _)| known != row) {
+                    state.rows.push((row.clone(), owner));
+                }
+            }
+        }
+        let editor = edited.iter().find_map(|row| state.rows.iter().find(|(known, _)| known == row).map(|(_, field)| *field));
+        let field = editor.or(state.left.filter(|(_, left)| pass.saturating_sub(*left) <= 1).map(|(field, _)| field)).or(state.field).or(focused);
+        if state.field != focused {
+            state.left = state.field.map(|field| (field, pass));
+            state.field = focused;
+        }
+        field
+    });
+
+    if let Some(alert) = alert {
+        let env = Env::of_root(ctx);
+        let raised = HostedAlert::new(alert);
+        let original = raised.json_fields();
+        let prompt = [(100.0, Some(UnitKind::Pixels)), (100.0, None), (255.0, None), (360.0, None)].into_iter().find_map(|(max, unit)| {
+            let mut bounds = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=max);
+            bounds.whole = true;
+            bounds.unit_kind = unit;
+            (HostedAlert::new(Alert::range(tl!("PhotoCraft"), &bounds, &env)).json_fields() == original).then(|| {
+                let text = super::contact_sheet_ui::value_message(&env, &bounds.range);
+                StandardPrompt::custom(text).title(tl!("Lens Blur")).icon(IconId::new("error")).button(PromptChoice::Proceed, tl!("OK"))
+            })
+        });
+        if let Some(prompt) = prompt
+            && let Ok(prompt) = super::alerts::open_prompt_under(app, prompt, Some(id))
+        {
+            state.prompt = app.framework.dialogs.open_serial_by_id::<StandardPrompt>(prompt).map(|serial| (serial, field));
+            state.field = None;
+        } else {
+            // Seed, unrelated alerts and alerts that cannot open a standard prompt keep their original message.
+            super::alerts::show_hosted_under(app, raised, None);
+        }
+        state.left = None;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, state));
+}
+
 /// Lens Blur's Depth Map Source names an alpha channel by its index in the document the dialog opened on (`captured`):
 /// if another document became active since (the control channel can switch it under the dialog), that index would pick
 /// a channel of the other document, so preview and OK refuse it. The other sources do not name a channel.

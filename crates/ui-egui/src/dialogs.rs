@@ -366,8 +366,12 @@ pub(crate) mod params {
         };
         let remembers = save.is_some();
         let canvas = app.session.active_index().map(|idx| CanvasHost::primary(app, idx).canvas_id());
+        let lens_blur = key == filter_dialog::rows::LENS_BLUR;
         let dialog = HostedParamDialog::new(app.ctx(), key, fields, move |fields| {
             let mut dialog = build(fields).history(true);
+            if lens_blur {
+                dialog = dialog.below(|ui, _| filter_dialog::note_lens_blur_range_scope(ui));
+            }
             if let Some(save) = &save {
                 dialog = dialog.remember(save.clone());
             }
@@ -376,6 +380,12 @@ pub(crate) mod params {
                 None => dialog,
             }
         });
+        let dialog = if lens_blur {
+            let id = dialog_id(key);
+            dialog.on_close_values(move |ctx, _, _| filter_dialog::clear_lens_blur_range_focus(ctx, id))
+        } else {
+            dialog
+        };
         let dialog = if key == "edit.assignProfile" { filter_dialog::assign_profile_host(app, dialog) } else { dialog };
         // Color Settings remembers its Preview box across opens (#14230).
         let dialog = if key == "edit.colorSettings" { filter_dialog::color_settings_host(app, dialog) } else { dialog };
@@ -633,8 +643,11 @@ pub(crate) mod params {
                 let message = contact_sheet_ui::value_message_with_decimals(&env, &(0.1..=100.0), 1..=1);
                 range = Some(craft::ui::dialog::Alert::new(tl!("Smart Blur"), message));
             }
-            // These filters' alerts carry their name and plain limits, from the rows that were edited last.
-            if let Some(command) = key.as_deref().filter(|command| filter_dialog::words_range_alerts(command)) {
+            if key.as_deref() == Some(filter_dialog::rows::LENS_BLUR) {
+                let edited = dialog.take_edited();
+                filter_dialog::lens_blur_range_alert(app, ctx, id, range.take(), &edited);
+            } else if let Some(command) = key.as_deref().filter(|command| filter_dialog::words_range_alerts(command)) {
+                // These filters' alerts carry their name and plain limits, from the rows that were edited last.
                 let edited = filter_dialog::rows_in_hand(ctx, id, dialog.take_edited());
                 if range.is_some() {
                     let env = craft::ui::runtime::env::Env::of_root(ctx);

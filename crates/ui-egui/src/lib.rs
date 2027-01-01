@@ -2155,6 +2155,9 @@ mod pattern_stamp_reset_defaults_tests;
 mod lens_blur_shape_menu_tests;
 
 #[cfg(test)]
+mod lens_blur_range_alert_tests;
+
+#[cfg(test)]
 mod lens_blur_depth_fields_tests;
 
 #[cfg(test)]
