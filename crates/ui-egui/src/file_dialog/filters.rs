@@ -14,7 +14,7 @@ pub(super) const OPEN_EXTS: &[&str] = &[
     "tga", "ico", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "pfm", "pcx", "dds", "xpm", "fits", "fit", "fts", "dpx", "cin", "dcm", "dicom",
     "dc3", "iff", "lbm", "ilbm", "heic", "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf", "abr", "grd", "asl", "svg",
     "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "raw", "eps", "apng", "jpe", "jfif", "icb", "vda", "vst", "sr2", "3fr", "fff",
-    "pat", "jp2", "j2k", "j2c", "jpf", "jpx", "jls", "pdf",
+    "pat", "jp2", "j2k", "j2c", "jpf", "jpx", "jls", "pdf", "atn",
 ];
 const SVG_EXTS: &[&str] = &["svg", "svgz"];
 
@@ -69,6 +69,7 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("Patterns", &["pat"]),
     ("Swatches", &["aco", "act", "ase"]),
     ("Keyboard Shortcuts", &["kys"]),
+    ("Actions", &["atn"]),
 ];
 
 /// The All Formats extensions that show every file. Without a desktop portal, Linux and the BSDs
@@ -86,7 +87,7 @@ pub(super) fn footage_request(native_macos: bool) -> PickRequest {
     }
     OPEN_FILTERS
         .iter()
-        .filter(|(_, exts)| !exts.iter().any(|ext| matches!(*ext, "abr" | "grd" | "asl" | "pat" | "aco" | "act" | "ase" | "kys" | "raw")))
+        .filter(|(_, exts)| !exts.iter().any(|ext| matches!(*ext, "abr" | "grd" | "asl" | "pat" | "aco" | "act" | "ase" | "kys" | "atn" | "raw")))
         .fold(PickRequest::open("file").filter("All Formats", EVERY_FILE), |req, (name, exts)| req.filter(*name, exts))
 }
 
@@ -107,7 +108,7 @@ pub(super) fn footage_filters(req: PickRequest) -> PickRequest {
 pub(super) fn footage_types(req: PickRequest) -> PickRequest {
     OPEN_FILTERS
         .iter()
-        .filter(|(_, exts)| !exts.iter().any(|ext| matches!(*ext, "abr" | "grd" | "asl" | "pat" | "aco" | "act" | "ase" | "kys" | "raw")))
+        .filter(|(_, exts)| !exts.iter().any(|ext| matches!(*ext, "abr" | "grd" | "asl" | "pat" | "aco" | "act" | "ase" | "kys" | "atn" | "raw")))
         .fold(req.filter("All Formats", &["*"]), |req, (name, exts)| req.filter(*name, exts))
 }
 

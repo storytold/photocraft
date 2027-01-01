@@ -11,7 +11,7 @@ fn the_type_list_starts_unrestricted_and_excludes_presets_and_unsupported_media(
     for ext in ["gif", "webp", "tif", "psd", "png", "cin", "exr", "dng"] {
         assert!(offers(ext), "{ext}");
     }
-    for ext in ["abr", "grd", "asl", "pat", "aco", "act", "ase", "kys", "raw", "mov", "mp4", "wav"] {
+    for ext in ["abr", "grd", "asl", "pat", "aco", "act", "ase", "kys", "atn", "raw", "mov", "mp4", "wav"] {
         assert!(!offers(ext), "{ext}");
     }
 }

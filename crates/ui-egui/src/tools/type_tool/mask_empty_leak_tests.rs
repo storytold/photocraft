@@ -340,3 +340,43 @@ fn moving_a_document_tab_keeps_an_empty_mask_open() {
         assert_eq!(history(&app), states, "{what}: no History step");
     }
 }
+
+/// Loading actions, as a dropped `.atn` file does, only adds to the Actions library: an empty mask stays open through a
+/// valid file and a damaged one, with its working layer and History as they were.
+#[test]
+fn dropping_an_action_file_keeps_an_empty_mask_open() {
+    use craft::ui::runtime::drag::OsFile;
+    use craft_psd::atn::{AtnAction, AtnEvent, AtnFile, AtnItem};
+    use craft_psd::descriptor::UnicodeString;
+    use photocraft_engine::actions_cmds::ActionsExt as _;
+
+    let valid = craft_psd::atn::write(&AtnFile {
+        name: UnicodeString::new_nul("Dropped"),
+        actions: vec![AtnAction {
+            name: UnicodeString::new_nul("Invert One"),
+            items: vec![AtnItem { event: AtnEvent::Code(*b"Invr"), dictionary: "Invert".into(), ..Default::default() }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .unwrap();
+    for (tool, paragraph) in cases() {
+        for (bytes, ok) in [(valid.clone(), true), (b"not an actions file".to_vec(), false)] {
+            let what = format!("{tool:?}, paragraph={paragraph}, valid={ok}");
+            let mut app = new_app(tool);
+            empty_mask(&mut app, paragraph);
+            let (states, before, edit) = (history(&app), layers(&app), app.ui.text_edit.as_ref().map(|ed| (ed.layer, ed.mask)));
+            let mut file = OsFile::default();
+            file.name = "set.atn".into();
+            file.bytes = Some(bytes.into());
+            let ctx = app.ctx().clone();
+            app.open_dropped(&ctx, vec![file], crate::file_open::DropTo::Window);
+            assert_eq!(app.ui.status_error, !ok, "{what}: {}", app.ui.status);
+            assert_eq!(app.session.actions().list.sets().len(), usize::from(ok), "{what}");
+            assert_eq!(app.ui.text_edit.as_ref().map(|ed| (ed.layer, ed.mask)), edit, "{what}: the mask session stays open");
+            assert_eq!(mask_text(&app).as_deref(), Some(""), "{what}: with no text in it");
+            assert_eq!(history(&app), states, "{what}: no History step");
+            assert_eq!(layers(&app), before, "{what}: the working layer stays");
+        }
+    }
+}

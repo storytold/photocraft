@@ -10,7 +10,6 @@ use craft::ui::style::{ComponentStyle, StyleCx};
 use egui::{Rect, Response, Vec2};
 
 use super::PhotocraftApp;
-use crate::file_open::DropTo;
 
 /// The style of the drop target: it paints nothing; the framework draws the drop mark around its rect.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -99,7 +98,10 @@ pub(super) fn open(app: &mut PhotocraftApp, ctx: &egui::Context, files: OsFiles)
     // The files go to the document the canvas shows there, which the drop activates, as a press does: on a pane of
     // Window › Arrange's n-up or Tile arrangement that pane's view; on the single canvas while the active document
     // floats, the docked view it shows.
-    if matches!(to, DropTo::Canvas { .. })
+    // Only files that are placed need the document under the drop: preset files alone (an action set) leave the active
+    // document, and a Free Transform open in it, as they are.
+    let names: Vec<String> = files.files.iter().map(crate::file_open::dropped_name).collect();
+    if to.places_any(names.iter().map(String::as_str))
         && let Some(p) = at
         && activate_shown(app, p)
     {

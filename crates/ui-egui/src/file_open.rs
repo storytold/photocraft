@@ -48,6 +48,13 @@ impl DropTo {
     pub(crate) fn route(self, name: &str) -> DropRoute {
         if matches!(self, DropTo::Canvas { .. }) && !crate::preset_files_ui::is_preset_file(name) { DropRoute::Place } else { DropRoute::Open }
     }
+
+    /// Whether any of the files called `names` is placed in the document under the drop. A drop of
+    /// preset files alone (an `.atn` set, a brush file) places nothing, so it leaves the active
+    /// document, and a Free Transform open in it, alone.
+    pub(crate) fn places_any<'a>(self, names: impl IntoIterator<Item = &'a str>) -> bool {
+        names.into_iter().any(|name| self.route(name) == DropRoute::Place)
+    }
 }
 
 /// What happens to one dropped file, by [`DropTo::route`].
@@ -245,7 +252,7 @@ pub(crate) fn with_missing_fonts_of(doc: &photocraft_doc::Document, mut warnings
 }
 
 /// A dropped file's name ("dropped" when it has none).
-fn dropped_name(f: &OsFile) -> String {
+pub(crate) fn dropped_name(f: &OsFile) -> String {
     if f.name.is_empty() { "dropped".into() } else { f.name.clone() }
 }
 
@@ -372,7 +379,7 @@ impl PhotocraftApp {
         slot: Option<usize>,
         order: Option<crate::jobs_ui::OpenOrder>,
     ) -> Result<Vec<String>, String> {
-        // Brushes/gradients go to the preset libraries (no document, no Open Recent entry).
+        // Presets go to their libraries (no document, no Open Recent entry).
         if let Some(r) = crate::preset_files_ui::open(self, path, bytes) {
             return r.map(|()| Vec::new());
         }
@@ -445,10 +452,11 @@ impl PhotocraftApp {
         if self.show_if_open(path) {
             return Ok(Vec::new());
         }
-        self.doc_watch.reading(path);
-        // Documents opening in the background are read on the worker too (a 2 GB PSB read
-        // would block the window). ABR imports use their own bounded reader below.
         let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if ext == "atn" {
+            return crate::panels::actions::files::load_dropped_path(self, path).map(|()| Vec::new());
+        }
+        self.doc_watch.reading(path);
         // The native ABR importer bounds both its background absolute-path read
         // and the byte snapshot retained for a relative path.
         if ext == "abr"
@@ -456,6 +464,8 @@ impl PhotocraftApp {
         {
             return result.map(|()| Vec::new());
         }
+        // Documents opening in the background are read on the worker too (a 2 GB PSB read
+        // would block the window).
         if self.background_jobs && !crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) {
             crate::jobs_ui::start_open(
                 self,
@@ -671,9 +681,9 @@ impl PhotocraftApp {
         notices::error(self, msg);
     }
 
-    /// Files dropped onto the window, routed by `to` ([`DropTo`]). Preset files (brushes,
-    /// gradients) always go to their libraries. A native drop carries an absolute path, read in
-    /// bounded reads (#375); a drop without a path carries its bytes.
+    /// Files dropped onto the window, routed by `to` ([`DropTo`]). Preset files such as brushes,
+    /// gradients and action sets go to their libraries. A native drop carries an absolute path,
+    /// read in bounded reads (#375). A drop without a path carries its bytes.
     ///
     /// Files dropped together to be opened are taken in name order ([`natural_cmp`]: `page_2`
     /// before `page_10`), not the order the OS happens to list them in, and their tabs keep that
@@ -767,15 +777,17 @@ impl PhotocraftApp {
     /// [`Services::place_inbox`](crate::Services::place_inbox) and the rest through
     /// [`Services::inbox`](crate::Services::inbox). The pointer comes from
     /// [`cursor_pos`](Self::cursor_pos). As with a desktop canvas drop, a Free
-    /// Transform still open is applied first (#4833). A canvas drop activates the document that
-    /// canvas shows, so the active document is the one the files are placed in.
+    /// Transform still open is applied first (#4833). A canvas drop that places a file activates
+    /// the document that canvas shows, so the active document is the one the files are placed in; a drop of preset files
+    /// alone (an action set) leaves the active document as it is.
     pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String]) -> (Vec<bool>, Option<CanvasDropTarget>) {
         let at = self.cursor_pos(ctx);
         let mut to = self.drop_to(ctx, at);
         // The files go to the document the canvas shows there, which the drop activates, as on the desktop
         // (`canvas::window_drop::open`): on a pane of an n-up or Tile arrangement that pane's document; on the single
         // canvas while the active document floats, the docked document it shows (#24251).
-        if matches!(to, DropTo::Canvas { .. })
+        // A drop of preset files alone (an action set) places nothing, so it leaves the active document alone.
+        if to.places_any(names.iter().map(String::as_str))
             && let Some(p) = at
             && crate::canvas::window_drop::activate_shown(self, p)
         {

@@ -1,6 +1,7 @@
-//! Load Actions… and Save Actions…: the `.atn` file dialogs of the Actions panel.
+//! Load Actions…, Save Actions…, and dropped `.atn` files in the Actions panel.
 
 use photocraft_engine::actions_cmds::ActionsExt;
+use photocraft_engine::cmd::preset_import_cmds::MAX_FILE_BYTES;
 use serde_json::{Value, json};
 
 use craft::host::{PickRequest, Picked};
@@ -52,14 +53,77 @@ pub(super) fn load_source(app: &mut PhotocraftApp, name: &str, params: Value) ->
     Ok(r)
 }
 
+/// Refuses library changes while recording or playing, as Load Actions… does.
+fn refuse_while_busy(app: &PhotocraftApp) -> Result<(), String> {
+    if app.session.recording.target.is_some() || app.session.recording.playing > 0 || super::playback::pending(app) {
+        return Err(tl!("Stop recording or playback before changing the Actions library.").into());
+    }
+    Ok(())
+}
+
+/// A free numbered set name when `wanted` matches an existing name after trimming.
+/// `None` keeps the file's own name.
+fn free_set_name(existing: &[&str], wanted: &str) -> Option<String> {
+    let taken = |name: &str| existing.iter().any(|other| other.trim() == name.trim());
+    if !taken(wanted) {
+        return None;
+    }
+    // `actions.load` trims `set` and clips it to 1024 chars (`MAX_NAME_CHARS`), so leave room for
+    // the `" N"` suffix when a long name is at the limit.
+    let base = wanted.trim();
+    for n in 2u32.. {
+        let suffix = format!(" {n}");
+        let head: String = base.chars().take(1024usize.saturating_sub(suffix.len())).collect();
+        let candidate = format!("{}{suffix}", head.trim_end());
+        if !taken(&candidate) {
+            return Some(candidate.trim().to_owned());
+        }
+    }
+    None
+}
+
+/// Load a dropped `.atn` file into a set of its own and show the Actions panel (#30928).
+/// A set name that matches an existing name after trimming gets a numbered suffix.
+pub(crate) fn load_dropped(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Result<(), String> {
+    refuse_while_busy(app)?;
+    load_drop_bytes(app, name, bytes)
+}
+
+/// Check the Actions library and the file size before reading a native `.atn` path.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn load_dropped_path(app: &mut PhotocraftApp, path: &str) -> Result<(), String> {
+    refuse_while_busy(app)?;
+    let bytes = photocraft_format::read::read_file_limited(std::path::Path::new(path), MAX_FILE_BYTES).map_err(|error| format!("{path}: {error}"))?;
+    load_drop_bytes(app, path, &bytes)
+}
+
+fn load_drop_bytes(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(crate::i18n::fmt(
+            tl!("{file}: file too large ({size} bytes, limit {limit} bytes)"),
+            &[("file", name), ("size", &bytes.len().to_string()), ("limit", &MAX_FILE_BYTES.to_string())],
+        ));
+    }
+    // Load the bytes whose name we checked, even if another writer replaces the native file.
+    // `keepShortcuts`: a dropped set never takes a function key from an action the library holds.
+    let mut params = json!({"data": photocraft_engine::paint::tile::b64_encode(bytes), "replace": false, "keepShortcuts": true});
+    if let Ok(imported) = photocraft_engine::atn_cmds::import(bytes)
+        && let Some(free) = free_set_name(&app.session.actions().list.sets(), &imported.set)
+    {
+        params["set"] = json!(free);
+    }
+    load_source(app, name, params)?;
+    // Home covers the dock while it is shown, so the Actions panel the load brought forward would stay unseen.
+    app.ui.chrome.dismiss_home(app.session.documents().len());
+    Ok(())
+}
+
 /// Load every chosen action file in order, retaining failures and unsupported-step warnings.
 pub(super) fn load_dialog(app: &mut PhotocraftApp) -> Result<Value, String> {
     // The panel menu greys this row while a recording or a paced playback holds the library (see
     // [`super::menu::states`]); a keyboard, shortcut or control-channel route says so before the
     // picker opens, since `actions.load` only refuses after it has read the chosen file.
-    if app.session.recording.target.is_some() || app.session.recording.playing > 0 || super::playback::pending(app) {
-        return Err(tl!("Stop recording or playback before changing the Actions library.").into());
-    }
+    refuse_while_busy(app)?;
     let mut request = PickRequest::open_many("actions").filter("Actions", &["atn"]);
     if let Some(dir) = crate::file_dialog::last_used_dir(&app.ui.recent_files) {
         request = request.directory(dir);

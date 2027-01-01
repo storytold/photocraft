@@ -3,9 +3,10 @@
 //! library through `brush.presets.importAbr`, gradients (`.grd`) to the Gradients panel through
 //! `gradient.presets.importGrd`, layer styles (`.asl`) to the Styles panel through
 //! `style.presets.importAsl`, swatches (`.aco`, `.act`, `.ase`) to the Swatches panel through
-//! `swatches.import`, patterns (`.pat`) to the Patterns panel through `pattern.import`, keyboard
-//! shortcut sets (`.kys`) to Edit › Keyboard Shortcuts through
-//! [`crate::kys_import`], instead of opening as documents. Import Brushes… also takes an image
+//! `swatches.import`, patterns (`.pat`) to the Patterns panel through `pattern.import`, and
+//! keyboard shortcut sets (`.kys`) to Edit › Keyboard Shortcuts through [`crate::kys_import`].
+//! Action sets (`.atn`) go to the Actions panel through `actions.load` with `replace: false` and
+//! `keepShortcuts: true`, so no action loses its function key (see `crate::panels::actions::files::load_dropped`). Import Brushes… also takes an image
 //! file, which becomes a brush tip through `brush.presets.importImage` (TOOL-213-12).
 
 use serde_json::{Value, json};
@@ -13,11 +14,12 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::panel_docking::show_panel;
 
-/// Extensions handled here rather than by the document importer (`.aco`/`.act`/`.ase` swatches go to
-/// the Swatches panel through [`crate::swatches_ui::import_bytes`]).
+/// Extensions handled as presets instead of documents. Swatches (`.aco`/`.act`/`.ase`) go to
+/// the Swatches panel through [`crate::swatches_ui::import_bytes`], and `.atn` sets go to the
+/// Actions panel.
 /// `.psp` is Photoshop's live `Keyboard Shortcuts.psp` (the same XML as a `.kys`); other `.psp`
 /// settings files are refused with a clear message.
-pub const PRESET_EXTS: &[&str] = &["abr", "grd", "asl", "pat", "aco", "act", "ase", "kys", "psp"];
+pub const PRESET_EXTS: &[&str] = &["abr", "grd", "asl", "pat", "aco", "act", "ase", "kys", "psp", "atn"];
 
 fn ext(name: &str) -> String {
     std::path::Path::new(name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
@@ -153,6 +155,7 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
         "pat" => ("pattern.import", "patterns"),
         "aco" | "act" | "ase" => return Some(crate::swatches_ui::import_bytes(app, name, bytes, false).map(|_| ())),
         "kys" | "psp" => return Some(crate::kys_import::open_bytes(app, name, bytes).map(|_| ())),
+        "atn" => return Some(crate::panels::actions::files::load_dropped(app, name, bytes)),
         _ => return None,
     };
     let p = source(name, bytes);

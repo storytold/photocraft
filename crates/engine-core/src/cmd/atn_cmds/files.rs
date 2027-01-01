@@ -46,6 +46,12 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(bad(cmd, "`replace` must be true or false")),
     };
+    // Whether a function key an action already holds stays with it: the file's action then goes without that key.
+    let keep_shortcuts = match p.get("keepShortcuts") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad(cmd, "`keepShortcuts` must be true or false")),
+    };
     let steps = imp.actions.iter().fold(0usize, |total, a| total.saturating_add(a.steps.len()));
     // The file names its set even when it holds no action (Photoshop saves an empty set): the list
     // keeps it as an empty folder, like one New Set made, and `replace` drops the set's actions.
@@ -142,11 +148,25 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
     let names: Vec<String> = merged.added.iter().map(|&index| s.actions().list.actions()[index].name.clone()).collect();
     // Keys go by the file's action order, each to its own action's id, so two actions of one name
     // keep their own keys (#26172).
+    let (held, held_alternates) = {
+        let prefs = s.prefs();
+        (prefs.shortcuts.clone(), prefs.alternate_shortcuts.clone())
+    };
     let keys: Vec<(String, String, String)> = function_keys
         .into_iter()
         .filter_map(|(index, key)| {
             let row = *merged.added.get(index)?;
             Some((names.get(index)?.clone(), crate::actions_cmds::play_shortcut_id(s.actions().list.actions(), row)?, key))
+        })
+        // A key another action holds, as its main key or an alternate, stays with it; the action holding it
+        // under this very id takes it again.
+        .filter(|(_, id, key)| {
+            let wanted = crate::prefs::normalize_shortcut(key);
+            let same = |v: &String| v == key || (wanted.is_some() && crate::prefs::normalize_shortcut(v) == wanted);
+            let prefix = crate::actions_cmds::PLAY_SHORTCUT_PREFIX;
+            !keep_shortcuts
+                || !(held.iter().any(|(other, v)| other != id && other.starts_with(prefix) && same(v))
+                    || held_alternates.iter().any(|(other, vs)| other != id && other.starts_with(prefix) && vs.iter().any(same)))
         })
         .collect();
     if !keys.is_empty() {
