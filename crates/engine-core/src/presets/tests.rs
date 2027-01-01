@@ -386,7 +386,7 @@ fn shape_path_language_parses() {
             assert!(cov.iter().sum::<f32>() > 20.0, "{} is empty", sh.name);
         }
     }
-    assert!(names.len() >= 94, "only {} built-in shapes parsed", names.len());
+    assert!(names.len() >= 234, "only {} built-in shapes parsed", names.len());
 }
 
 #[test]

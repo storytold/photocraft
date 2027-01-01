@@ -19,6 +19,10 @@ use crate::vector_cmds::path_json;
 use crate::{EngineError, Result, Session};
 
 mod csh;
+mod library;
+
+#[cfg(test)]
+mod selection_tests;
 
 #[cfg(test)]
 #[path = "custom_shape_layer_name_tests.rs"]
@@ -217,7 +221,7 @@ pub fn builtin() -> Vec<Group<ShapePreset>> {
         list.into_iter().filter_map(|(n, src)| parse(&src).ok().map(|path| ShapePreset { name: n.into(), path, id: None })).collect()
     };
     let s = |x: &str| x.to_string();
-    vec![
+    let mut groups = vec![
         Group::new(
             "Symbols",
             mk(vec![
@@ -307,145 +311,9 @@ pub fn builtin() -> Vec<Group<ShapePreset>> {
                 ("Rabbit", s("O 50 72 26 M 34 52 C 22 30 24 2 34 2 C 44 2 46 30 44 50 Z M 66 52 C 78 30 76 2 66 2 C 56 2 54 30 56 50 Z")),
             ]),
         ),
-        Group::new(
-            "Geometry",
-            mk(vec![
-                ("Pentagon", s("M 50 2 L 98 37 80 94 20 94 2 37 Z")),
-                ("Hexagon", s("M 25 7 L 75 7 100 50 75 93 25 93 0 50 Z")),
-                ("Octagon", s("M 30 2 L 70 2 98 30 98 70 70 98 30 98 2 70 2 30 Z")),
-                ("Trapezoid", s("M 23 14 L 77 14 100 86 0 86 Z")),
-                ("Parallelogram", s("M 28 14 L 100 14 72 86 0 86 Z")),
-                ("Right Triangle", s("M 4 4 L 96 96 4 96 Z")),
-                ("Semicircle", s("M 0 75 C 0 47.386 22.386 25 50 25 C 77.614 25 100 47.386 100 75 Z")),
-                ("Quarter Circle", s("M 4 4 C 55 4 96 45 96 96 L 4 96 Z")),
-                ("Arch", s("M 8 96 L 8 46 C 8 23 27 4 50 4 C 73 4 92 23 92 46 L 92 96 72 96 72 46 C 72 17 28 17 28 46 L 28 96 Z")),
-                ("Hourglass", s("M 12 4 L 88 4 88 17 60 50 88 83 88 96 12 96 12 83 40 50 12 17 Z")),
-            ]),
-        ),
-        Group::new(
-            "Badges and Banners",
-            mk(vec![
-                ("Shield", s("M 50 2 Q 70 15 92 15 C 92 63 84 81 50 99 C 16 81 8 63 8 15 Q 30 15 50 2 Z")),
-                ("Bookmark", s("M 17 2 L 83 2 83 98 50 76 17 98 Z")),
-                ("Pennant", s("M 6 3 L 16 3 98 32 16 61 16 97 6 97 Z")),
-                ("Ribbon Banner", s("M 0 22 L 100 22 83 50 100 78 0 78 17 50 Z")),
-                ("Price Tag", s("M 4 4 L 49 4 98 53 53 98 4 49 Z ! O 24 24 8")),
-                (
-                    "Ticket",
-                    s(
-                        "M 2 18 L 98 18 98 39 C 82 39 82 61 98 61 L 98 82 2 82 2 61 C 18 61 18 39 2 39 Z ! M 64 26 L 71 26 71 40 64 40 Z ! M 64 46 L 71 46 71 54 64 54 Z ! M 64 60 L 71 60 71 74 64 74 Z",
-                    ),
-                ),
-                ("Medal", s("M 25 52 L 10 96 30 87 40 99 50 66 60 99 70 87 90 96 75 52 Z O 50 36 34 ! O 50 36 21")),
-                ("Crown", s("M 2 20 L 27 41 50 6 73 41 98 20 86 74 14 74 Z M 15 81 L 85 81 85 93 15 93 Z")),
-                ("Hanging Sign", s("M 45 5 L 55 5 91 39 98 39 98 94 2 94 2 39 9 39 Z ! M 50 17 L 27 39 73 39 Z")),
-                ("Label", s("M 0 50 L 19 20 81 20 100 50 81 80 19 80 Z")),
-            ]),
-        ),
-        Group::new(
-            "Interface",
-            mk(vec![
-                ("Home", s("M 1 46 L 50 3 99 46 85 46 85 95 61 95 61 61 39 61 39 95 15 95 15 46 Z")),
-                ("Map Pin", s("M 50 99 C 41 87 12 59 12 39 C 12 18 29 1 50 1 C 71 1 88 18 88 39 C 88 59 59 87 50 99 Z ! O 50 39 15")),
-                ("Search", s("M 54 65 L 65 54 99 88 88 99 Z O 38 38 36 ! O 38 38 23")),
-                ("Lock", s("M 12 41 L 22 41 22 30 C 22 0 78 0 78 30 L 78 41 88 41 88 96 12 96 Z ! M 35 41 L 65 41 65 30 C 65 14 35 14 35 30 Z ! O 50 66 9")),
-                ("Profile", s("O 50 26 23 M 6 95 C 6 68 28 54 50 54 C 72 54 94 68 94 95 Z")),
-                ("Envelope", s("M 2 22 L 50 57 98 22 98 85 2 85 Z M 6 15 L 94 15 50 47 Z")),
-                ("Folder", s("M 2 13 L 40 13 52 26 98 26 98 87 2 87 Z")),
-                (
-                    "Trash Can",
-                    s(
-                        "M 8 14 L 35 14 35 4 65 4 65 14 92 14 92 26 8 26 Z M 16 33 L 84 33 78 97 22 97 Z ! M 34 44 L 44 44 44 84 34 84 Z ! M 56 44 L 66 44 66 84 56 84 Z",
-                    ),
-                ),
-                ("Menu", s("M 4 12 L 96 12 96 30 4 30 Z M 4 41 L 96 41 96 59 4 59 Z M 4 70 L 96 70 96 88 4 88 Z")),
-                ("Cursor", s("M 9 2 L 91 51 56 58 76 91 60 99 40 66 19 94 Z")),
-            ]),
-        ),
-        Group::new(
-            "Media",
-            mk(vec![
-                ("Play", s("M 16 3 L 96 50 16 97 Z")),
-                ("Pause", s("M 13 7 L 41 7 41 93 13 93 Z M 59 7 L 87 7 87 93 59 93 Z")),
-                ("Fast Forward", s("M 2 13 L 50 46 50 13 100 50 50 87 50 54 2 87 Z")),
-                ("Rewind", s("M 98 13 L 50 46 50 13 0 50 50 87 50 54 98 87 Z")),
-                ("Music Note", s("M 30 17 L 88 3 88 71 76 71 76 26 42 34 42 82 30 82 Z O 25 82 17 O 71 71 17")),
-                ("Camera", s("M 2 25 L 24 25 33 11 67 11 76 25 98 25 98 89 2 89 Z ! O 50 56 24 O 50 56 14")),
-                ("Video Camera", s("M 2 19 L 62 19 62 81 2 81 Z M 70 36 L 98 19 98 81 70 64 Z")),
-                ("Headphones", s("M 3 54 C 3 26 23 5 50 5 C 77 5 97 26 97 54 L 97 93 69 93 69 51 84 51 C 82 7 18 7 16 51 L 31 51 31 93 3 93 Z")),
-                ("Speaker", s("M 4 33 L 25 33 59 7 59 93 25 67 4 67 Z M 72 23 Q 96 50 72 77 L 81 86 Q 115 50 81 14 Z")),
-                (
-                    "Equalizer",
-                    s(
-                        "M 2 33 L 16 33 16 67 2 67 Z M 23 14 L 37 14 37 86 23 86 Z M 43 24 L 57 24 57 76 43 76 Z M 63 2 L 77 2 77 98 63 98 Z M 84 37 L 98 37 98 63 84 63 Z",
-                    ),
-                ),
-            ]),
-        ),
-        Group::new(
-            "Outdoors",
-            mk(vec![
-                ("Mountain Range", s("M 0 91 L 36 9 60 59 74 30 100 91 Z ! M 36 34 L 24 61 36 55 49 61 Z")),
-                ("Tent", s("M 2 91 L 45 18 39 8 47 3 50 9 53 3 61 8 55 18 98 91 67 91 50 49 33 91 Z")),
-                (
-                    "Lighthouse",
-                    s(
-                        "M 50 2 L 76 21 24 21 Z M 32 27 L 68 27 68 45 76 45 76 53 69 53 78 87 88 87 88 97 12 97 12 87 22 87 31 53 24 53 24 45 32 45 Z ! M 43 33 L 57 33 57 45 43 45 Z ! M 38 62 L 62 62 65 73 35 73 Z",
-                    ),
-                ),
-                (
-                    "Flame",
-                    s(
-                        "M 42 2 Q 74 21 67 51 Q 80 44 80 32 C 99 65 83 93 59 98 Q 72 80 48 58 Q 51 71 40 79 Q 33 86 40 98 C 9 87 5 60 23 35 L 30 51 Q 49 32 42 2 Z",
-                    ),
-                ),
-                ("Sailboat", s("M 2 72 L 98 72 80 93 20 93 Z M 45 4 L 45 64 5 64 Z M 53 14 L 92 64 53 64 Z")),
-                (
-                    "Cactus",
-                    s(
-                        "M 39 98 L 39 68 Q 6 68 6 40 L 6 31 Q 6 14 23 24 L 23 40 Q 23 51 39 51 L 39 15 C 39 0 61 0 61 15 L 61 62 Q 77 62 77 51 L 77 42 C 77 31 94 31 94 42 L 94 51 Q 94 79 61 79 L 61 98 Z",
-                    ),
-                ),
-                (
-                    "Umbrella",
-                    s(
-                        "M 2 53 Q 6 13 45 11 L 45 2 55 2 55 11 Q 94 13 98 53 Q 76 43 55 53 L 55 80 C 55 104 20 104 20 80 L 31 80 C 31 90 44 90 44 80 L 44 53 Q 23 43 2 53 Z",
-                    ),
-                ),
-                ("Compass", s("M 50 0 L 62 38 100 50 62 62 50 100 38 62 0 50 38 38 Z ! O 50 50 8")),
-                ("Mushroom", s("M 2 54 C 2 27 24 5 50 5 C 76 5 98 27 98 54 Z ! O 30 34 8 ! O 54 21 7 ! O 72 39 9 M 36 61 L 64 61 72 95 28 95 Z")),
-                ("Rainbow", s("M 1 75 C 1 10 99 10 99 75 L 87 75 C 87 26 13 26 13 75 Z M 20 75 C 20 35 80 35 80 75 L 68 75 C 68 51 32 51 32 75 Z")),
-            ]),
-        ),
-        Group::new(
-            "Games",
-            mk(vec![
-                ("Spade", s("M 50 1 C 39 17 5 36 5 56 C 5 80 29 87 44 71 L 33 98 67 98 56 71 C 71 87 95 80 95 56 C 95 36 61 17 50 1 Z")),
-                ("Club", s("O 50 26 24 O 26 57 24 O 74 57 24 M 44 40 L 56 40 56 76 67 98 33 98 44 76 Z")),
-                ("Dice", s("M 5 5 L 95 5 95 95 5 95 Z ! O 25 25 9 ! O 75 25 9 ! O 50 50 9 ! O 25 75 9 ! O 75 75 9")),
-                ("Chess Pawn", s("O 50 23 21 M 35 38 L 65 38 71 49 61 49 Q 61 65 79 80 L 21 80 Q 39 65 39 49 L 29 49 Z M 16 86 L 84 86 84 98 16 98 Z")),
-                (
-                    "Chess Rook",
-                    s("M 12 5 L 29 5 29 20 42 20 42 5 58 5 58 20 71 20 71 5 88 5 88 35 72 45 77 79 23 79 28 45 12 35 Z M 14 85 L 86 85 86 97 14 97 Z"),
-                ),
-                ("Sword", s("M 50 1 L 57 12 61 58 83 58 83 69 57 69 57 85 62 85 62 97 38 97 38 85 43 85 43 69 17 69 17 58 39 58 43 12 Z")),
-                ("Gem", s("M 0 36 L 21 11 79 11 100 36 50 94 Z ! M 22 36 L 32 21 45 21 35 36 Z")),
-                (
-                    "Puzzle Piece",
-                    s(
-                        "M 5 25 L 35 25 C 18 0 68 0 51 25 L 76 25 76 50 C 100 33 100 83 76 66 L 76 95 51 95 C 68 70 18 70 35 95 L 5 95 5 66 C 30 83 30 33 5 50 Z",
-                    ),
-                ),
-                ("Target", s("O 50 50 49 ! O 50 50 38 O 50 50 30 ! O 50 50 19 O 50 50 11")),
-                (
-                    "Trophy",
-                    s(
-                        "M 22 5 L 78 5 78 14 99 14 Q 99 53 70 54 Q 66 64 57 67 L 57 82 76 82 76 96 24 96 24 82 43 82 43 67 Q 34 64 30 54 Q 1 53 1 14 L 22 14 Z ! M 11 24 Q 14 40 26 43 L 22 24 Z ! M 89 24 Q 86 40 74 43 L 78 24 Z",
-                    ),
-                ),
-            ]),
-        ),
-    ]
+    ];
+    groups.extend(library::groups());
+    groups
 }
 
 /// Edit › Define Custom Shape results, in the order defined.
@@ -469,10 +337,50 @@ pub fn all_groups(s: &Session) -> Vec<Group<ShapePreset>> {
     g
 }
 
-fn lookup(s: &Session, name: &str, group: Option<&str>, cmd: &str) -> Result<ShapePreset> {
-    let groups = all_groups(s);
-    let (gi, ii) = find(&groups, name, group).ok_or_else(|| bad(cmd, format!("no shape \"{name}\" (see shape.presets.list)")))?;
-    Ok(groups[gi].items[ii].clone())
+/// Resolve against the same logical groups as `all_groups` without copying their paths.
+/// Explicitly naming Custom Shapes gives defined shapes priority over a library of that name.
+fn by_name(s: &Session, name: &str, group: Option<&str>) -> Option<(usize, usize)> {
+    let library = &s.presets().shapes;
+    let defined = || s.edit_state.custom_shapes.iter().position(|item| item.name == name).map(|i| (library.len(), i));
+    match group {
+        Some(CUSTOM_GROUP) => defined().or_else(|| find(library, name, group)),
+        Some(_) => find(library, name, group),
+        None => find(library, name, None).or_else(defined),
+    }
+}
+
+fn shape_at(s: &Session, (gi, ii): (usize, usize)) -> Option<(&str, &Path)> {
+    let library = &s.presets().shapes;
+    if gi == library.len() {
+        let shape = s.edit_state.custom_shapes.get(ii)?;
+        Some((&shape.name, &shape.path))
+    } else {
+        let shape = library.get(gi)?.items.get(ii)?;
+        Some((&shape.name, &shape.path))
+    }
+}
+
+/// Defined shapes occupy the first positions of their group even when a library
+/// has the same group name. Keep their logical index after the library.
+fn at_position(s: &Session, group: &str, position: usize) -> Option<(usize, usize)> {
+    let groups = &s.presets().shapes;
+    let defined = if group == CUSTOM_GROUP { s.edit_state.custom_shapes.len() } else { 0 };
+    if position < defined { Some((groups.len(), position)) } else { shape_at_position(groups, group, position - defined, false) }
+}
+
+/// Resolve a tool selection for preview. A stale position falls back to the first
+/// exact name, matching the tool's retry when it places a shape.
+pub fn selected_preset(s: &Session, name: &str, position: Option<(&str, usize)>) -> Option<ShapePreset> {
+    let (gi, ii) = position
+        .and_then(|(group, index)| at_position(s, group, index))
+        .filter(|&at| shape_at(s, at).is_some_and(|(actual, _)| actual == name))
+        .or_else(|| by_name(s, name, None))?;
+    if gi == s.presets().shapes.len() {
+        let shape = s.edit_state.custom_shapes.get(ii)?;
+        Some(ShapePreset { name: shape.name.clone(), path: shape.path.clone(), id: None })
+    } else {
+        s.presets().shapes.get(gi)?.items.get(ii).cloned()
+    }
 }
 
 /// The `preset` param as given: Define Custom Shape keeps a name's leading and trailing spaces, so a name is not
@@ -539,33 +447,27 @@ pub fn shape_position(groups: &[Group<ShapePreset>], gi: usize, ii: usize, has_c
 /// `preset` must be the name at `position`, so a position that went stale is refused rather than another shape used.
 /// `None` without `position` or `preset`.
 fn locate(s: &Session, p: &Value, cmd: &str) -> Result<Option<(usize, usize)>> {
-    let groups = all_groups(s);
-    let has_custom = has_custom_shapes(s);
+    let groups = &s.presets().shapes;
     let name = preset_name(p);
     let Some(position) = p.get("position") else {
         let Some(name) = name else { return Ok(None) };
-        let found = match group_param(&groups, p) {
-            Some(group) => {
-                let named = named_groups(&groups, group, has_custom);
-                // The name as given in every group of that name, then the trimmed name.
-                let first = |name: &str| named.iter().find_map(|&gi| Some((gi, groups.get(gi)?.items.iter().position(|i| i.name == name)?)));
-                first(name).or_else(|| first(name.trim()))
-            }
-            None => find(&groups, name, None).or_else(|| find(&groups, name.trim(), None)),
-        };
+        let group = group_param(groups, p);
+        let found = by_name(s, name, group).or_else(|| by_name(s, name.trim(), group));
         return found.map(Some).ok_or_else(|| bad(cmd, format!("no shape \"{name}\" (see shape.presets.list)")));
     };
     let position = position.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`position` must be a whole number from 0"))?;
-    let group = group_param(&groups, p).ok_or_else(|| bad(cmd, "`position` needs the shape's `group`"))?;
-    if !groups.iter().any(|g| g.name == group) {
+    let group = group_param(groups, p).ok_or_else(|| bad(cmd, "`position` needs the shape's `group`"))?;
+    let known = (group == CUSTOM_GROUP && has_custom_shapes(s)) || groups.iter().any(|g| g.name == group);
+    if !known {
         return Err(bad(cmd, format!("no shape group \"{group}\" (see shape.presets.list)")));
     }
-    let (gi, ii) = shape_at_position(&groups, group, position, has_custom).ok_or_else(|| bad(cmd, format!("group \"{group}\" has no shape {position}")))?;
-    let shape = groups.get(gi).and_then(|g| g.items.get(ii)).ok_or_else(|| bad(cmd, format!("group \"{group}\" has no shape {position}")))?;
-    if let Some(name) = name.filter(|n| *n != shape.name) {
-        return Err(bad(cmd, format!("shape {position} of \"{group}\" is \"{}\", not \"{name}\"", shape.name)));
+    let missing = || bad(cmd, format!("group \"{group}\" has no shape {position}"));
+    let at = at_position(s, group, position).ok_or_else(missing)?;
+    let (actual, _) = shape_at(s, at).ok_or_else(missing)?;
+    if let Some(name) = name.filter(|n| *n != actual) {
+        return Err(bad(cmd, format!("shape {position} of \"{group}\" is \"{actual}\", not \"{name}\"")));
     }
-    Ok(Some((gi, ii)))
+    Ok(Some(at))
 }
 
 /// IDs select the actual installed asset. A missing ID never falls through to a colliding name.
@@ -583,7 +485,10 @@ pub(crate) fn filter_path(s: &Session, p: &Value) -> Result<Path> {
         return Ok(found.path.clone());
     }
     let name = p.get("shapeName").and_then(Value::as_str).ok_or_else(|| bad(CMD, "a custom shape needs shapeId or shapeName"))?;
-    Ok(lookup(s, name, None, CMD)?.path)
+    by_name(s, name, None)
+        .and_then(|at| shape_at(s, at))
+        .map(|(_, path)| path.clone())
+        .ok_or_else(|| bad(CMD, format!("no shape \"{name}\" (see shape.presets.list)")))
 }
 
 /// Coverage (0..1) of `path` fitted into a `size`² swatch with a small margin.
@@ -637,8 +542,7 @@ fn can_place(s: &Session) -> std::result::Result<(), String> {
 fn place(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.presets.place";
     can_place(s).map_err(|why| bad(CMD, why))?;
-    let (gi, ii) = locate(s, p, CMD)?.ok_or_else(|| bad(CMD, "missing `preset` (or `group` and `position`)"))?;
-    let shape = all_groups(s).swap_remove(gi).items.swap_remove(ii);
+    let (preset, outline) = locate(s, p, CMD)?.and_then(|at| shape_at(s, at)).ok_or_else(|| bad(CMD, "missing `preset` (or `group` and `position`)"))?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let (w, h) = (d.doc.size.width as f64, d.doc.size.height as f64);
     let keep = p.get("keepAspect").and_then(Value::as_bool).unwrap_or(true);
@@ -658,7 +562,7 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
             [(w - side) / 2.0, (h - side) / 2.0, side, side]
         }
     };
-    let mut path = fit(&shape.path, rect, keep);
+    let mut path = fit(outline, rect, keep);
     // A lone Join is the preset's whole outline. It has no preceding contour to join, so when
     // adding the preset as a component, let shape.create apply the requested operation to it.
     if p.get("addTo").and_then(Value::as_u64).is_some()
@@ -671,8 +575,8 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
     // A preset name already ending in a number is used as is: that case wasn't measured.
     let name = match str_param(p, "name") {
         Some(n) => n.to_string(),
-        None if shape.name.rsplit_once(' ').is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => shape.name.clone(),
-        None => d.doc.next_layer_name(&shape.name),
+        None if preset.rsplit_once(' ').is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => preset.to_string(),
+        None => d.doc.next_layer_name(preset),
     };
     let mut q = json!({"kind": "path", "path": path_json(&path), "name": name});
     for k in ["fill", "stroke", "useAlignedRendering", "addTo", "op", "historyName"] {
@@ -680,8 +584,9 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
             q[k] = v.clone();
         }
     }
+    let preset = json!(preset);
     let mut r = super::call(s, "shape.create", q)?;
-    r["preset"] = json!(shape.name);
+    r["preset"] = preset;
     Ok(r)
 }
 

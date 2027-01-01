@@ -265,9 +265,12 @@ pub(crate) fn panel_key(app: &PhotocraftApp, panel: &str) -> u64 {
         "patterns" => (patterns_stamp(&app.session.patterns), app.services.preset_store.is_some()).hash(&mut hasher),
         "styles" => patterns_stamp(&app.session.patterns).hash(&mut hasher),
         "shapes" => {
-            let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
-            let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session));
-            groups.iter().zip(&keys).flat_map(|(group, keys)| group.items.iter().zip(keys)).for_each(|(shape, key)| shape_key(key, shape).hash(&mut hasher));
+            // The preset revision above covers the entire library. Only shapes defined
+            // in the edit state can change independently of that revision.
+            for shape in &app.session.edit_state.custom_shapes {
+                shape.name.hash(&mut hasher);
+                outline_hash(&shape.path).hash(&mut hasher);
+            }
         }
         "toolPresets" => app.ui.tool.hash(&mut hasher),
         _ => {}
@@ -1130,9 +1133,12 @@ pub(crate) fn shape_image(shape: &photocraft_engine::presets::shapes::ShapePrese
 /// The texture cache key of a shape's raster: its panel key ([`shape_keys`]) and a hash of its outline, so another shape
 /// that takes over the key (a delete moves the shapes after it up a place) draws its own picture.
 fn shape_key(key: &str, shape: &ShapePreset) -> PictureKey {
+    ("shape", key.to_string(), outline_hash(&shape.path))
+}
+
+fn outline_hash(path: &photocraft_doc::Path) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    let path = &shape.path;
     (std::mem::discriminant(&path.fill_rule), path.inverted, path.subpaths.len()).hash(&mut h);
     for sp in &path.subpaths {
         (sp.closed, std::mem::discriminant(&sp.op), sp.knots.len()).hash(&mut h);
@@ -1143,7 +1149,7 @@ fn shape_key(key: &str, shape: &ShapePreset) -> PictureKey {
             k.smooth.hash(&mut h);
         }
     }
-    ("shape", key.to_string(), h.finish())
+    h.finish()
 }
 
 /// The swatch of `shape` under its panel `key`, named by its name.
@@ -1249,11 +1255,13 @@ pub(crate) fn shape_at(groups: &[photocraft_engine::presets::Group<ShapePreset>]
 
 /// The shape the Custom Shape tool draws: the one the Shapes panel or the picker chose last ([`shape_at`]).
 pub(crate) fn chosen_shape(app: &PhotocraftApp) -> Option<ShapePreset> {
-    let mut groups = photocraft_engine::presets::shapes::all_groups(&app.session);
-    let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
-    let (gi, ii) = shape_at(&groups, has_custom, app.ui.presets_ui.shape())?;
-    let group = groups.get_mut(gi)?;
-    (ii < group.items.len()).then(|| group.items.swap_remove(ii))
+    let key = app.ui.presets_ui.shape();
+    if !key.contains(SHAPE_KEY_SEP) {
+        return photocraft_engine::presets::shapes::selected_preset(&app.session, key, None);
+    }
+    let r = shape_ref(key, true);
+    let position = r["group"].as_str().zip(r["position"].as_u64().and_then(|n| usize::try_from(n).ok()));
+    photocraft_engine::presets::shapes::selected_preset(&app.session, r["preset"].as_str().unwrap_or(key), position)
 }
 
 /// The shape name in the panel `key`.
@@ -1287,6 +1295,27 @@ fn item_ref(panel: PresetPanel, key: &str, with_position: bool) -> Value {
     with_qualifier(json!({"preset": preset}), subgroup, None)
 }
 
+mod shape_keywords;
+
+/// Both shape browsers put a group's items directly after its header.
+/// Defined shapes have depth zero and keep only their own search terms.
+fn add_shape_keywords<K>(rows: &mut [PresetRow<K>]) {
+    let mut group = "";
+    for row in rows {
+        if row.is_group() {
+            group = &row.label;
+        } else if row.depth > 0 {
+            row.keywords.extend(shape_keywords::for_shape(group, &row.label).iter().copied().map(String::from));
+        }
+    }
+}
+
+fn shape_panel_rows(inputs: &PanelInputs<Vec<Swatch>>, env: &Env) -> Vec<PresetRow<PresetKey>> {
+    let mut rows = panel_rows(inputs, env);
+    add_shape_keywords(&mut rows);
+    rows
+}
+
 /// A Shapes panel thumbnail: the shape's raster, inset from the tile's edge.
 fn shape_thumb(inputs: &PanelInputs<Vec<Swatch>>, cx: &ContentPainterCx, rect: Rect, info: ThumbInfo<'_, PresetKey>) {
     if let PresetKey::Item(key) = info.key
@@ -1301,7 +1330,8 @@ fn shape_thumb(inputs: &PanelInputs<Vec<Swatch>>, cx: &ContentPainterCx, rect: R
 pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (folders, top, swatches) = shapes_panel_data(&app.session);
     let names = names_of(&folders);
-    let source = panel_source(PanelInputs::new(&app.ui.presets_ui, SHAPES, folders, swatches).top(top), shape_thumb);
+    let inputs = PanelInputs::new(&app.ui.presets_ui, SHAPES, folders, swatches).top(top);
+    let source = PresetSource::new(inputs, PresetFns::new(shape_panel_rows).thumb(shape_thumb));
     let zone = canvas_zone(app);
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, SHAPES, &source, Look::default());
     apply(app, ui.ctx(), SHAPES, &names, &keys, events);
@@ -1485,6 +1515,7 @@ fn shape_rows((groups, top): &(Vec<(String, Vec<Swatch>)>, Vec<Swatch>), _: &Env
         rows.extend(shapes.iter().map(|shape| row(shape, 1)));
     }
     rows.extend(top.iter().map(|shape| row(shape, 0)));
+    add_shape_keywords(&mut rows);
     rows
 }
 
