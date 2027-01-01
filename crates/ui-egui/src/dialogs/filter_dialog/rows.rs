@@ -143,9 +143,16 @@ fn tiles(params: &mut [Param]) {
 fn lens_correction(params: &mut [Param]) {
     for p in params.iter_mut() {
         p.label = Label::from(match p.key.as_str() {
-            "correctDistortion" => tl!("Geometric Distortion"),
-            "correctCA" => tl!("Chromatic Aberration"),
-            "correctVignette" => tl!("Vignette"),
+            "correctDistortion" | "correctCA" | "correctVignette" => {
+                // The three corrections come from a lens profile: greyed while Profile is None (#30706). They keep
+                // their values, so a greyed row still shows what OK sends.
+                *p = p.clone().enabled_when_in("profile", ["auto", "generic"]);
+                match p.key.as_str() {
+                    "correctDistortion" => tl!("Geometric Distortion"),
+                    "correctCA" => tl!("Chromatic Aberration"),
+                    _ => tl!("Vignette"),
+                }
+            }
             "autoScale" => tl!("Auto Scale Image"),
             "edge" => tl!("Edge"),
             "distortion" => tl!("Remove Distortion"),
