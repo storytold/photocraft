@@ -32,8 +32,18 @@ const FIELDS: [Field; 10] = [
 
 /// The dialog of `command` over a small grey picture, or that of a smart filter with it.
 fn open(command: &str, smart: bool) -> (App, DialogId) {
+    open_in_region(command, smart, "en-US")
+}
+
+fn open_in_region(command: &str, smart: bool, region: &str) -> (App, DialogId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.use_en_us_number_region_in_raw_ui();
+    if region == "en-US" {
+        app.use_en_us_number_region_in_raw_ui();
+    } else {
+        app.framework.use_number_region(region);
+        let input = craft::ui::runtime::frame::FrameInput::new(Default::default()).host(std::sync::Arc::clone(app.framework.host()));
+        craft::ui::runtime::frame::set_input(app.ctx(), input);
+    }
     app.run("file.new", json!({"width": 60, "height": 40, "background": "#808080"})).unwrap();
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
@@ -81,6 +91,23 @@ fn sentence(asks: &str, [low, high]: [i32; 2]) -> String {
     format!("{asks} between {low} and {high} is required. Closest value inserted.")
 }
 
+#[test]
+fn add_noise_alert_gives_plain_hundredths_in_the_number_region() {
+    for (region, limits) in [("en-US", "0.10 and 400.00"), ("de-DE", "0,10 and 400,00")] {
+        for smart in [false, true] {
+            for (typed, kept) in [("0", 0.1), ("5000", 400.0)] {
+                let (mut h, id) = open_in_region("filter.noise.addNoise", smart, region);
+                let amount = h.get_by_role_and_label(Role::SpinButton, "Amount");
+                assert!(amount.accesskit_node().value().unwrap_or_default().contains('%'));
+                type_into(&mut h, "Amount", typed);
+                let message = format!("A number between {limits} is required. Closest value inserted.");
+                assert_eq!(alerts(&h), [("Add Noise".to_string(), message)], "{region} {typed} smart={smart}");
+                assert_eq!(value(&h, id, "amount"), Some(kept));
+            }
+        }
+    }
+}
+
 /// Unsharp Mask's Radius takes tenths, so its limits have a decimal, without digit groups.
 #[test]
 fn a_field_with_a_decimal_gives_its_limits_with_one() {
@@ -112,6 +139,29 @@ fn the_alert_names_the_filter_and_the_limits_of_the_field() {
                 assert_eq!(alerts(&h), [(name.to_string(), sentence(asks, limits))], "{what}");
                 assert_eq!(value(&h, id, key), Some(f64::from(kept)), "{what}");
             }
+        }
+    }
+}
+
+#[test]
+fn reduce_noise_reports_the_edited_range_even_with_several_fields_at_their_limit() {
+    for (caption, key, high) in [
+        ("Strength", "strength", 10),
+        ("Preserve Details", "preserveDetails", 100),
+        ("Reduce Color Noise", "reduceColorNoise", 100),
+        ("Sharpen Details", "sharpenDetails", 100),
+    ] {
+        for smart in [false, true] {
+            let (mut h, id) = open("filter.noise.reduceNoise", smart);
+            if smart {
+                // Neither the value nor the set of fields at a limit tells which field prompted the alert.
+                let (other, limit) = if key == "strength" { ("preserveDetails", 100) } else { ("strength", 10) };
+                set(&mut h, id, other, limit);
+                set(&mut h, id, key, high);
+            }
+            type_into(&mut h, caption, "999");
+            assert_eq!(alerts(&h), [("Reduce Noise".to_string(), sentence("An integer", [0, high]))], "{caption}, smart: {smart}");
+            assert_eq!(value(&h, id, key), Some(f64::from(high)));
         }
     }
 }

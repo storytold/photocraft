@@ -91,62 +91,79 @@ pub(crate) fn canvas_key(app: &PhotocraftApp) -> (Option<PreviewRequest>, Option
     (request, shown)
 }
 
+/// What [`ensure_filter_preview`] gives the canvas: the preview texture to draw, or `None` for the document itself.
+type ShownPreview = Option<(u32, u64, [u32; 2])>;
+
+/// The open dialog with its Preview box on, whichever family hosts it: its dialog id and the command and parameters
+/// its preview runs (its key is the command). `None` when no dialog previews or its values can't run.
+fn preview_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, String, serde_json::Value)> {
+    if let Some(request) = adjust_request(app) {
+        return Some(request);
+    }
+    let (id, key, dialog_fields, fields) = {
+        let d = app.framework.dialogs.get::<HostedParamDialog>()?;
+        let key = d.key()?.to_owned();
+        // Justification draws its preview through the font preview, and its key is no command.
+        if !d.is_previewing() || crate::type_tool::justification_dialog::owns(&key) {
+            return None;
+        }
+        // The values OK runs: a document choice is its index, a colour its hex.
+        let serde_json::Value::Object(mut fields) = crate::filter_dialog::command_params(&key, d.fields()) else { return None };
+        // Duotone Options previews the inks OK keeps (#29009).
+        crate::dialogs::duotone_dialog::preview_params(app, &key, d.fields(), &mut fields);
+        (d.id(), key, d.fields().clone(), fields)
+    };
+    // Previews edit what the command will: a targeted layer mask included (#780).
+    let target = crate::dialogs::params::captured(app, &key);
+    crate::filter_dialog::validate_match_color_destination(app, &key, &target, &fields).ok()?;
+    crate::filter_dialog::validate_lens_blur_document(app, &key, &target, fields.get("depthMap").and_then(serde_json::Value::as_str)).ok()?;
+    let (cmd, params) = if crate::smart_filter_dialog::owns(&key) {
+        crate::smart_filter_dialog::blend_command(app, &target, &dialog_fields).ok()?
+    } else if crate::smart_filter_dialog::is_target(&target) {
+        crate::smart_filter_dialog::params_command(app, &target, &key, crate::filter_dialog::params_of(&fields)).ok()?
+    } else if crate::filter_layer_dialog::is_target(&target) {
+        crate::filter_layer_dialog::params_command(app, &target, crate::filter_dialog::params_of(&fields)).ok()?
+    } else if key == crate::dialogs::calculations_ui::COMMAND {
+        // Calculations previews the result channel as a grey image over the whole canvas, not the
+        // (unchanged) post-OK document: the values run as their New Document result (#14530).
+        crate::dialogs::calculations_ui::preview_request(app, &fields)?
+    } else {
+        (key.clone(), app.with_mask_target(&key, crate::filter_dialog::params_of(&fields)))
+    };
+    Some((id, cmd, params))
+}
+
+/// The checks before a live preview of view `idx`: the request to preview, or what the canvas shows instead (a held
+/// committed preview, or nothing).
+fn checked_request(app: &mut PhotocraftApp, idx: usize, ctx: &egui::Context) -> Result<(craft::ui::dialog::DialogId, String, serde_json::Value), ShownPreview> {
+    // Alt+P toggles the Calculations dialog's Preview box: the pinned framework draws the box but keys no
+    // shortcut to it, and the canvas pass is where a live preview is asked for (#14530).
+    crate::dialogs::calculations_ui::preview_shortcut(app, ctx);
+    if let Some(held) = committed_filter_preview(app, idx) {
+        return Err(held);
+    }
+    // Command dialogs always edit the active document. Never show their preview in another tab.
+    if app.session.active_index() != Some(idx) || crate::adjust_preview::on_layer(app, idx) {
+        return Err(None);
+    }
+    let (id, cmd, params) = preview_request(app).ok_or(None)?;
+    // A dialog that keeps its opening document (a Warp Text that removes Faux Bold) previews nowhere else: its OK is
+    // refused there, so the canvas must not show what it would do (#32432).
+    crate::dialogs::params::check_frame_dialog(app, id).map_err(|_| None)?;
+    crate::actions::authorize_panel_preview(app, id, &cmd, &params).map_err(|_| None)?;
+    Ok((id, cmd, params))
+}
+
 /// Live preview for an open filter dialog: run the filter on the proxy and upload it. With
 /// background jobs (the desktop app) it computes on one background worker
 /// (`filter_preview_worker`); otherwise (web, tests, `PHOTOCRAFT_INLINE_JOBS`) it keeps the
 /// deterministic inline path (#1676), which also lets headless/CPU tests inspect previews
 /// without a GPU texture.
-pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &egui::Context) -> Option<(u32, u64, [u32; 2])> {
-    // Alt+P toggles the Calculations dialog's Preview box: the pinned framework draws the box but keys no
-    // shortcut to it, and the canvas pass is where a live preview is asked for (#14530).
-    crate::dialogs::calculations_ui::preview_shortcut(app, ctx);
-    if let Some(held) = committed_filter_preview(app, idx) {
-        return held;
-    }
-    // Command dialogs always edit the active document. Never show their preview in another tab.
-    if app.session.active_index() != Some(idx) {
-        return None;
-    }
-    if crate::adjust_preview::on_layer(app, idx) {
-        return None;
-    }
-    // The open dialog with its Preview box on, whichever family hosts it; its key is the command.
-    let (id, cmd, params) = if let Some(request) = adjust_request(app) {
-        request
-    } else {
-        let (id, key, dialog_fields, fields) = {
-            let d = app.framework.dialogs.get::<HostedParamDialog>()?;
-            let key = d.key()?.to_owned();
-            // Justification draws its preview through the font preview, and its key is no command.
-            if !d.is_previewing() || crate::type_tool::justification_dialog::owns(&key) {
-                return None;
-            }
-            // The values OK runs: a document choice is its index, a colour its hex.
-            let serde_json::Value::Object(mut fields) = crate::filter_dialog::command_params(&key, d.fields()) else { return None };
-            // Duotone Options previews the inks OK keeps (#29009).
-            crate::dialogs::duotone_dialog::preview_params(app, &key, d.fields(), &mut fields);
-            (d.id(), key, d.fields().clone(), fields)
-        };
-        // Previews edit what the command will: a targeted layer mask included (#780).
-        let target = crate::dialogs::params::captured(app, &key);
-        crate::filter_dialog::validate_match_color_destination(app, &key, &target, &fields).ok()?;
-        crate::filter_dialog::validate_lens_blur_document(app, &key, &target, fields.get("depthMap").and_then(serde_json::Value::as_str)).ok()?;
-        let (cmd, params) = if crate::smart_filter_dialog::owns(&key) {
-            crate::smart_filter_dialog::blend_command(app, &target, &dialog_fields).ok()?
-        } else if crate::smart_filter_dialog::is_target(&target) {
-            crate::smart_filter_dialog::params_command(app, &target, &key, crate::filter_dialog::params_of(&fields)).ok()?
-        } else if crate::filter_layer_dialog::is_target(&target) {
-            crate::filter_layer_dialog::params_command(app, &target, crate::filter_dialog::params_of(&fields)).ok()?
-        } else if key == crate::dialogs::calculations_ui::COMMAND {
-            // Calculations previews the result channel as a grey image over the whole canvas, not the
-            // (unchanged) post-OK document: the values run as their New Document result (#14530).
-            crate::dialogs::calculations_ui::preview_request(app, &fields)?
-        } else {
-            (key.clone(), app.with_mask_target(&key, crate::filter_dialog::params_of(&fields)))
-        };
-        (id, cmd, params)
+pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &egui::Context) -> ShownPreview {
+    let (id, cmd, params) = match checked_request(app, idx, ctx) {
+        Ok(request) => request,
+        Err(shown) => return shown,
     };
-    crate::actions::authorize_panel_preview(app, id, &cmd, &params).ok()?;
     // A dialog automation drove previews only what the policy lets it confirm: the preview reads
     // the same files (a Displace map, a Color Lookup file) and the client can screenshot it.
     let refused =
@@ -167,7 +184,9 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     // While every ink is targeted the view's target names the first alone, but these filters run on all of them, or on
     // a layer with pixels (#27246). The one ink of a document without another channel is that target.
     let only_ink = st.doc.is_multichannel_inks_only() && !photocraft_engine::channel_cmds::uses_multichannel_shortcuts(&st.doc);
-    let every_ink = st.channel_view.all_inks && !only_ink && photocraft_engine::channel_cmds::INK_FILTERS.contains(&cmd.as_str());
+    let every_ink = st.channel_view.all_inks
+        && photocraft_engine::channel_cmds::is_ink_filter(&cmd)
+        && (!only_ink || photocraft_engine::channel_cmds::ink_tone_filter(&cmd));
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,

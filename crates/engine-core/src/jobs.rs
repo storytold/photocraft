@@ -1557,8 +1557,10 @@ impl Session {
         let test_memory_scope = photocraft_io::memory::TestMemoryScope::capture();
         enum WorkResult {
             // The import, whether it is damaged, the native RAW source kept for the opening
-            // preset, and what its Document Fonts folder gave.
-            Decoded(Box<(photocraft_io::ImportResult, bool)>, Option<Vec<u8>>, crate::document_fonts::Activation),
+            // preset, what its Document Fonts folder gave, and the identity of the file it decoded
+            // (a path's, read from the handle the import read; `None` for bytes, or a file that
+            // changed while it was read).
+            Decoded(Box<(photocraft_io::ImportResult, bool)>, Option<Vec<u8>>, crate::document_fonts::Activation, Option<photocraft_io::FileIdentity>),
             PreflightNeeded { required: u64, soft_limit: u64, hard_limit: u64, available_ram: Option<u64>, source: OpenSource, fingerprint: SourceFingerprint },
         }
         self.start_job_with_spawn(
@@ -1592,7 +1594,7 @@ impl Session {
                         ctx.progress(0.02, "Decoding");
                         let res = ctx.stage(0.02, 0.95, "Decoding", |ctl| photocraft_io::import_for_open_with(&name_w, &bytes, &opts, ctl));
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported), None, Default::default()),
+                            Ok(imported) => WorkResult::Decoded(Box::new(imported), None, Default::default(), None),
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // The buffer cannot change while it is decoded, so the identity
                                 // captured before reading is still exact.
@@ -1620,7 +1622,7 @@ impl Session {
                             import_path(&name_w, &p, &opts, expected_fingerprint.as_ref(), ctl, &mut opened, confirm_damage.then_some(&mut raw_source))
                         });
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported), raw_source, fonts),
+                            Ok(imported) => WorkResult::Decoded(Box::new(imported), raw_source, fonts, opened),
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // This identity is the one read from the handle that was
                                 // estimated, and the verified import refused a handle that is
@@ -1683,18 +1685,28 @@ impl Session {
                         "uncertainCapacityWarning": uncertain_capacity,
                     }))
                 }
-                WorkResult::Decoded(imported, raw_source, document_fonts) => {
+                WorkResult::Decoded(imported, raw_source, document_fonts, source_file) => {
                     let (mut r, damaged) = *imported;
                     r.warnings.extend(document_fonts.warnings);
                     let document_fonts = document_fonts.families;
                     crate::file_cmds::tag_exr_colorspace(s, &name_a, &mut r.document);
                     crate::file_cmds::raw_defaults(s, &r.warnings, &mut r.document);
                     let raw = r.warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
+                    // Only an interactive raw open reaches the Camera Raw dialog, which reads the identity.
+                    let source_file = source_file.filter(|_| raw && confirm_damage).map(|identity| s.keep_source_file(identity));
+                    let with_source_file = |mut result: Value| {
+                        if let Some(id) = source_file {
+                            result["sourceFile"] = json!(id);
+                        }
+                        result
+                    };
                     let damaged = confirm_damage && damaged;
                     let question = s.color().open_question(&r.document).filter(|_| !raw);
                     if damaged || question.is_some() {
                         let held = s.hold_open(r.document, r.source_read_only);
-                        return Ok(json!({"held": held, "name": name_a, "warnings": r.warnings, "color": question, "damaged": damaged, "documentFonts": document_fonts}));
+                        return Ok(with_source_file(
+                            json!({"held": held, "name": name_a, "warnings": r.warnings, "color": question, "damaged": damaged, "documentFonts": document_fonts}),
+                        ));
                     }
                     let (index, color) = s.open_document(r.document, None);
                     let id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
@@ -1702,7 +1714,7 @@ impl Session {
                         st.source_read_only = r.source_read_only;
                         st.opening_raw_source = raw_source.map(Arc::new);
                     }
-                    Ok(json!({"document": index, "docId": id.0, "name": name_a, "warnings": r.warnings, "color": color, "documentFonts": document_fonts}))
+                    Ok(with_source_file(json!({"document": index, "docId": id.0, "name": name_a, "warnings": r.warnings, "color": color, "documentFonts": document_fonts})))
                 }
             },
         )
@@ -2128,6 +2140,8 @@ impl Session {
             // Checked Contract can also refuse an enlarged mask after the piece drops.
             || (id == "select.modify.contract" && params.get("applyAtCanvasBounds").and_then(Value::as_bool) == Some(true))
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
+            // A new Background can need a working profile that automation may not read (#28328).
+            || id == "file.new"
             || id == "image.trim"
             || id == "channel.merge"
             || requires_pixels
@@ -2484,13 +2498,16 @@ impl Session {
         if let Some(st) = self.active_mut() {
             st.channel_view.all_inks = false;
         }
+        let ink_filter = crate::channel_cmds::is_ink_filter(id);
+        let previous = std::mem::replace(&mut self.filtering_all_inks, ink_filter);
         let result = self.run_on_inks(id, &params, inks, &key, &mut last);
+        self.filtering_all_inks = previous;
         match result {
             Ok(()) => {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
                     st.channel_view.all_inks = true;
                 }
-                if crate::channel_cmds::INK_FILTERS.contains(&id) {
+                if ink_filter {
                     let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
                     self.journal_inks_as_one_step(journal_mark, own_key);
                     // Fade holds the last ink alone: fading it would shift the colours (#27246).
@@ -3001,6 +3018,10 @@ mod zigzag_multichannel_tests;
 #[cfg(test)]
 #[path = "trace_contour_multichannel_tests.rs"]
 mod trace_contour_multichannel_tests;
+
+#[cfg(test)]
+#[path = "stylize_multichannel_tests.rs"]
+mod stylize_multichannel_tests;
 
 #[cfg(test)]
 #[path = "emboss_multichannel_tests.rs"]

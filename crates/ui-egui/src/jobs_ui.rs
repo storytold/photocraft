@@ -296,6 +296,9 @@ pub struct JobsUi {
     /// Channel loads started in the Channels panel: they warn when nothing ends up more than half selected (#29168),
     /// if their document is still the one shown.
     pub(crate) panel_channel_loads: Vec<JobId>,
+    /// Background brush imports (`brush.presets.importAbr`) that started from a file drop: they report in the status
+    /// bar but leave the panels alone. Taken when the job ends, however it ends.
+    pub(crate) dropped_brush_imports: Vec<JobId>,
     /// Interactive Batch output folders awaiting the jobs that were given those destinations.
     pub(crate) batch_folder_jobs: Vec<(JobId, craft::ui::patterns::form_dialogs::FieldValue)>,
     /// Opened Files can pause for an error decision without creating a worker job.
@@ -365,6 +368,15 @@ fn show_unseen(app: &mut PhotocraftApp) {
         && crate::panels::history::current_key(app).as_ref() == Some(&key)
     {
         app.ui.history_reveal = Some(key);
+    }
+}
+
+impl JobsUi {
+    /// Forget that job `id` was a brush import started from a file drop; true when it was one.
+    pub(crate) fn take_dropped_brush_import(&mut self, id: JobId) -> bool {
+        let before = self.dropped_brush_imports.len();
+        self.dropped_brush_imports.retain(|job| *job != id);
+        self.dropped_brush_imports.len() < before
     }
 }
 
@@ -1288,6 +1300,8 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     let loads = app.jobs.panel_channel_loads.len();
     app.jobs.panel_channel_loads.retain(|id| *id != e.id);
     let panel_channel_load = app.jobs.panel_channel_loads.len() < loads;
+    // Taken however the import ended; only a finished one decides below whether Brushes is shown.
+    let dropped_brush_import = app.jobs.take_dropped_brush_import(e.id);
     let copies = app.jobs.alerting_copies.len();
     app.jobs.alerting_copies.retain(|id| *id != e.id);
     let alerting_copy = app.jobs.alerting_copies.len() < copies;
@@ -1401,8 +1415,8 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             app.ui.status = imported.clone();
             app.ui.status_error = false;
             crate::notices::io_result_warnings(app, &v, &imported);
-            // The import's result is in the Brushes panel.
-            let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
+            // The import's result is in the Brushes panel (unless dropped onto the app).
+            let _ = (!dropped_brush_import).then(|| crate::panels::panel_docking::show_panel(app, "brushes", Some(true)));
         }
         JobOutcome::Done(ref result) if matches!(e.command.as_str(), "file.print" | "file.printOneCopy") => {
             app.sync_views();
@@ -1547,7 +1561,10 @@ fn finish_open_bytes(
     }
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    // The file the import decoded, read from its own handle: a raw's filmstrip thumbnail reads its stage only from it.
+    let file = v.get("sourceFile").and_then(Value::as_u64).and_then(|id| app.session.take_source_file(id));
     let held = |doc, read_only, question, policy_applied, smart_origins| crate::open_prompt::Held {
+        file: file.clone(),
         doc,
         read_only,
         damage_pending: v.get("damaged").and_then(Value::as_bool).unwrap_or(false),
@@ -1592,14 +1609,15 @@ fn finish_open_bytes(
     if let Some(slot) = tab_slot(app, document, slot, order) {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
-    after_open(app, document, name, path, &warnings, bytes.as_ref())?;
+    after_open(app, document, name, path, &warnings, bytes.as_ref(), file)?;
     keep_last_active(app, order);
     Ok(())
 }
 
 /// What every open does for its admitted document: remember where it came from, say
 /// so, show the import warnings (a raw opens in Camera Raw first, developed from `path` or
-/// `bytes`) and fire the "Open Document" script events.
+/// `bytes`) and fire the "Open Document" script events. `file` is the file at `path` as the import read it, when it
+/// did (`None`: it read bytes, or the file changed while it was read).
 pub(crate) fn after_open(
     app: &mut PhotocraftApp,
     document: DocId,
@@ -1607,6 +1625,7 @@ pub(crate) fn after_open(
     path: Option<&str>,
     warnings: &[String],
     bytes: Option<&Arc<Vec<u8>>>,
+    file: Option<photocraft_io::FileIdentity>,
 ) -> Result<(), String> {
     let index = app.session.documents().iter().position(|st| st.doc.id == document).ok_or("the opened document is missing")?;
     app.session.set_active(index);
@@ -1638,7 +1657,7 @@ pub(crate) fn after_open(
     app.ui.status_error = false;
     // A raw opens in Camera Raw first; the dialog says how it was developed.
     if crate::camera_raw_ui::wants_open_dialog(app, warnings) {
-        crate::camera_raw_ui::queue_open_dialog(app, document, name, path, bytes, warnings)?;
+        crate::camera_raw_ui::queue_open_dialog_with_file(app, document, name, path, bytes, file, warnings)?;
         notices::io_warnings(app, &opened, &crate::camera_raw_ui::without_develop_note(warnings));
     } else {
         notices::io_warnings(app, &opened, warnings);

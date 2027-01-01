@@ -44,6 +44,7 @@ pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 pub(crate) const RADIAL_BLUR: &str = "filter.blur.radialBlur";
 const MEZZOTINT: &str = "filter.pixelate.mezzotint";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
+pub(crate) const HSB_HSL: &str = "filter.other.hsbHsl";
 const DIFFUSE: &str = "filter.stylize.diffuse";
 const EXTRUDE: &str = "filter.stylize.extrude";
 const TRACE_CONTOUR: &str = "filter.stylize.traceContour";
@@ -77,6 +78,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
+        HSB_HSL => hsb_hsl(params),
         DIFFUSE => diffuse(params),
         EXTRUDE => extrude(params),
         DE_INTERLACE => de_interlace(params),
@@ -213,6 +215,17 @@ fn trace_contour(params: &mut [Param]) {
     };
     let options = vec![("lower".to_owned(), Label::from(tl!("Lower"))), ("upper".to_owned(), Label::from(tl!("Upper")))];
     *p = Param::new("edge", Label::from(tl!("Edge")), ParamKind::radio(options, default));
+}
+
+/// Both groups show RGB first, but the initial output order is HSB (#30241).
+fn hsb_hsl(params: &mut [Param]) {
+    for (key, label, default) in [("inputMode", tl!("Input mode"), "rgb"), ("rowOrder", tl!("Row order"), "hsb")] {
+        if let Some(p) = row(params, key) {
+            let options =
+                vec![("rgb".to_owned(), Label::from(tl!("RGB"))), ("hsb".to_owned(), Label::from(tl!("HSB"))), ("hsl".to_owned(), Label::from(tl!("HSL")))];
+            *p = Param::new(key, Label::from(label), ParamKind::radio(options, Some(default.to_owned())));
+        }
+    }
 }
 
 // --- Diffuse ---------------------------------------------------------------------------------------------------
@@ -1088,9 +1101,24 @@ fn hdr_toning(params: &mut Vec<Param>) {
 
 // --- Radial Blur -----------------------------------------------------------------------------------------------
 
-/// Radial Blur's centre is one point row, shown for both methods (Spin and Zoom). `centerX` and `centerY` stay the
-/// command's keys; the family splits the point back into them.
+/// Radial Blur's Method and Quality are two titled groups of radio buttons, "Blur Method" over "Quality", so all five
+/// choices show and each is one click away (#30134). The `method` and `quality` values stay, and each group opens on
+/// the default of the choice row it replaces, so actions, smart filters and `ui.dialog.set` read as before.
+///
+/// The centre is one point row, shown for both methods (Spin and Zoom). `centerX` and `centerY` stay the command's
+/// keys; the family splits the point back into them.
 fn radial_blur(params: &mut Vec<Param>) {
+    let option = |id: &str, label: &'static str| (id.to_owned(), Label::from(label));
+    let methods = vec![option("spin", tl!("Spin")), option("zoom", tl!("Zoom"))];
+    let qualities = vec![option("draft", tl!("Draft")), option("good", tl!("Good")), option("best", tl!("Best"))];
+    for (key, title, options) in [("method", tl!("Blur Method"), methods), ("quality", tl!("Quality"), qualities)] {
+        let Some(p) = row(params, key) else { continue };
+        let default = match &p.kind {
+            ParamKind::Choice { default, .. } => default.clone(),
+            _ => None,
+        };
+        *p = Param::new(key, Label::from(title), ParamKind::radio(options, default));
+    }
     let at = params.iter().position(|p| p.key == "centerX").unwrap_or(params.len());
     params.retain(|p| !matches!(p.key.as_str(), "centerX" | "centerY"));
     // Point rows store percentages. The command uses fractions, with the same midpoint.
@@ -1110,10 +1138,16 @@ fn mezzotint(params: &mut [Param]) {
     let Some(p) = row(params, "type") else { return };
     let ParamKind::Choice { options, .. } = &p.kind else { return };
     let starts: Vec<usize> = options.iter().enumerate().filter(|(_, (id, _))| MEZZOTINT_GROUP_STARTS.contains(&id.as_str())).map(|(i, _)| i).collect();
+    // Type has initial focus. Enter on the closed list still applies the dialog (#30874).
+    *p = p.clone().choice_submits_on_enter(true);
     for index in starts {
         *p = p.clone().separated_at(index);
     }
 }
+
+#[cfg(test)]
+#[path = "../../radial_blur_radio_groups_tests.rs"]
+mod radial_blur_radio_groups_tests;
 
 #[cfg(test)]
 #[path = "replace_color_swatch_tests.rs"]

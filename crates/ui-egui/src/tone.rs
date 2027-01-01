@@ -29,9 +29,8 @@ pub struct Histograms {
     /// Photoshop's histogram cache level of a composite histogram: 1 when every document pixel
     /// was counted, `n` when a proxy 2^(n-1) times smaller stood in; 0 for a gray plane's.
     pub level: u32,
-    /// Every pixel the count kept — with a selection, those the mask covers ≥ ½ — regardless of
-    /// transparency, at the counted resolution (exact at level 1). This is what the panel's
-    /// Pixels statistic reports; the bins hold only the visible pixels.
+    /// The panel's Pixels statistic at the counted resolution (exact at level 1). Selected Layer
+    /// counts only visible pixels. Entire Image includes transparent ones too.
     pub pixel_count: u64,
 }
 
@@ -272,8 +271,8 @@ fn proxy_factor(doc: &Document, level: u32) -> u32 {
 
 /// Bins of the composited image below (`BelowLayer`), up to (`UpTo`) or of one layer alone
 /// (`Layer`), in `space`, then luminosity in the last of `h`, counting the whole input or only
-/// the selected pixels per `scope`; `pixels` counts every pixel the count kept, transparent ones
-/// included. Returns the cache level counted (see [`cache_level`]): 1 when every document pixel
+/// the selected pixels per `scope`. Only Selected Layer excludes transparent pixels from the
+/// total. Returns the cache level counted (see [`cache_level`]): 1 when every document pixel
 /// was counted, higher when a downsampled proxy stood in (like Photoshop's histogram cache
 /// levels). A masked count samples the mask in document space and stays exact (level 1).
 ///
@@ -317,6 +316,7 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
     if region.is_empty() {
         return level;
     }
+    let visible_only = matches!((source, scope), (HistSource::Layer(_), HistScope::Selection));
     let _ = photocraft_compose::render_bands(&d, region, 0, |band| -> Result<(), ()> {
         // Selection coverage per band pixel (≥ ½ counts), sampled from the mask in document
         // coordinates: each band pixel is one document pixel at `rect` + index (a masked
@@ -331,7 +331,7 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
             let count = |px: &[[f32; 4]], mask: Option<&[bool]>| {
                 let mut part = vec![[0u32; 256]; h.len()];
                 let mut n = 0u64;
-                count_pixels(px, mask, space, &mut part, &mut n);
+                count_pixels(px, mask, space, visible_only, &mut part, &mut n);
                 (part, n)
             };
             match sel_pass.as_deref() {
@@ -348,7 +348,7 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         let (part, n) = {
             let mut part = vec![[0u32; 256]; h.len()];
             let mut n = 0u64;
-            count_pixels(&band.px, sel_pass.as_deref(), space, &mut part, &mut n);
+            count_pixels(&band.px, sel_pass.as_deref(), space, visible_only, &mut part, &mut n);
             (part, n)
         };
         *pixels = pixels.saturating_add(n);
@@ -381,9 +381,8 @@ pub const LUMINOSITY: [f32; 3] = [0.30, 0.59, 0.11];
 /// Counts straight-alpha composite pixels into `h` (one histogram per channel of `space`, then
 /// luminosity when `h` has room for it); transparent pixels stay out of the bins. `sel`, when
 /// given, keeps only the pixels whose mask coverage is ≥ ½ (the Histogram panel's
-/// [`HistScope::Selection`]); `n` counts every kept pixel — the transparent ones too, which is
-/// what the panel's Pixels statistic reports.
-fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, h: &mut [[u32; 256]], n: &mut u64) {
+/// [`HistScope::Selection`]). Only the total depends on `visible_only`, never the bins.
+fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, visible_only: bool, h: &mut [[u32; 256]], n: &mut u64) {
     let bin = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as usize;
     let lum_at = match space {
         ToneSpace::Rgb => 4,
@@ -399,7 +398,9 @@ fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, h: &mut
         if sel.is_some_and(|s| !s.get(i).copied().unwrap_or(true)) {
             continue;
         }
-        *n = n.saturating_add(1);
+        if !visible_only || p[3] > 0.0 {
+            *n = n.saturating_add(1);
+        }
         // Skips NaN alpha too.
         if p[3].is_nan() || p[3] <= 0.0 {
             continue;
@@ -586,6 +587,10 @@ pub fn keep_after_commit(app: &mut PhotocraftApp, layer: LayerId, before: Option
         }
     }
 }
+
+#[cfg(test)]
+#[path = "panels/histogram_layer_pixels_tests.rs"]
+mod histogram_layer_pixels_tests;
 
 #[cfg(test)]
 mod tests {
