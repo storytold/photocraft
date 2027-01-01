@@ -25,6 +25,8 @@ mod add_noise_strength_tests;
 pub mod art_history;
 mod artistic;
 mod artistic_fx;
+#[cfg(test)]
+mod artistic_poster_edges_tests;
 pub mod average;
 mod blur;
 mod blur2;
@@ -67,6 +69,8 @@ mod filter_gallery_glass_tests;
 mod filter_gallery_glass_textures_tests;
 #[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
+#[cfg(test)]
+mod filter_gallery_reticulation_tests;
 #[cfg(test)]
 mod filter_gallery_sketch_tone_tests;
 #[cfg(test)]
@@ -128,6 +132,8 @@ mod render2_flame_candle_tests;
 mod render2_flame_direction_tests;
 #[cfg(test)]
 mod render2_flame_strength_tests;
+#[cfg(test)]
+mod render2_flame_various_angle_tests;
 pub mod resample;
 pub mod resize_noise;
 pub mod retouch;
@@ -913,7 +919,8 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::Fragment => r(4.0),
         FilterParams::Mezzotint { .. } | FilterParams::HsbHsl { .. } | FilterParams::ColorToAlpha { .. } | FilterParams::NtscColors => Halo::Radius(0),
         FilterParams::Diffuse { .. } => r(1.0),
-        FilterParams::Extrude { size, depth, .. } => r(stylize2::extrude_reach(*depth) + size.clamp(2.0, 255.0) * 3.0 + 1.0),
+        FilterParams::Extrude { kind: ExtrudeType::Blocks, .. } => Halo::Bounds,
+        FilterParams::Extrude { size, .. } => r(size.clamp(2.0, 255.0) * 3.0 + 1.0),
         FilterParams::OilPaint { stylization, cleanliness, .. } => r(oil::reach(*stylization, *cleanliness)),
         FilterParams::Tiles { .. } => Halo::Bounds,
         FilterParams::TraceContour { .. } => r(1.0),
@@ -2158,6 +2165,9 @@ fn restore_unselected(data: &mut [f32], t: Rect, sel: &Surface, orig: &Image) {
 const RESULT_BUDGET: usize = 256 << 20;
 
 #[cfg(test)]
+mod artistic_plastic_wrap_tests;
+
+#[cfg(test)]
 mod wave_sine_shape_tests;
 
 #[cfg(test)]
@@ -2171,6 +2181,9 @@ mod wave_generator_sum_tests;
 
 #[cfg(test)]
 mod wave_wrap_seam_tests;
+
+#[cfg(test)]
+mod filter_gallery_craquelure_tests;
 
 #[cfg(test)]
 mod wave_triangle_square_tests;
@@ -2293,6 +2306,8 @@ mod extrude_grid_tests;
 #[cfg(test)]
 mod extrude_level_height_tests;
 #[cfg(test)]
+mod extrude_projection_tests;
+#[cfg(test)]
 mod extrude_pyramid_tests;
 #[cfg(test)]
 mod extrude_side_shade_tests;
@@ -2330,6 +2345,8 @@ mod filter_gallery_texturizer_relief_tests;
 mod high_pass_lab16_neutral_tests;
 #[cfg(test)]
 mod high_pass_small_radius_tests;
+#[cfg(test)]
+mod lens_flare_prime35_tests;
 #[cfg(test)]
 mod mezzotint_lab_tests;
 #[cfg(test)]
@@ -2374,6 +2391,9 @@ mod shear_height_scale_tests;
 mod spherize_edge_tests;
 #[cfg(test)]
 mod tiles_grid_tests;
+
+#[cfg(test)]
+mod artistic_watercolor_tests;
 
 #[cfg(test)]
 mod clouds_cmyk_tests;
