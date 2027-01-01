@@ -314,13 +314,17 @@ impl GradientEditorDialog {
     }
 
     /// `stops` with the live stops `live` (from [`resolve_words`](Self::resolve_words)) tagged again, each in the
-    /// exact colour it follows.
+    /// exact colour it follows: the stop at the word's location in the colour the word resolved to, so a fixed stop
+    /// of another colour at the same location stays fixed.
     fn tag_live(&self, mut stops: GradientStops, live: &[(f64, u64)]) -> GradientStops {
         let Some((fg, bg)) = self.colors else { return stops };
         let mut taken = vec![false; stops.color.len()];
         for (t, tag) in live {
             let shown = if *tag == crate::gradient_ui::stops::FOREGROUND { fg } else { bg };
-            let near = |s: &ColorStop| (f64::from(s.location) - t).abs() < 1e-5;
+            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let near = |s: &ColorStop| {
+                (f64::from(s.location) - t).abs() < 1e-5 && [s.color.r, s.color.g, s.color.b].map(q) == [shown[0], shown[1], shown[2]].map(q)
+            };
             if let Some(i) = stops.color.iter().enumerate().position(|(i, s)| !taken[i] && s.tag == 0 && near(s)) {
                 taken[i] = true;
                 stops.color[i].tag = *tag;
@@ -372,6 +376,10 @@ impl StackDialog for GradientEditorDialog {
         let colors = self.colors;
         let sampler = colors.map(|(fg, bg)| crate::gradient_ui::stops::sampler(fg, bg));
         let shown = form.show(ui, |ui, _form, draft| {
+            // A live stop an undo in the dialog brought back shows the current colour before anything is picked.
+            if let Some((fg, bg)) = colors {
+                draft.stops = crate::gradient_ui::stops::recolour_live(&draft.stops, fg, bg);
+            }
             let mut editor = GradientEditor::new(tl!("Gradient stops").to_string(), Bind::bound(&mut draft.stops));
             if let Some(sampler) = &sampler {
                 editor = editor.sampler(sampler);
@@ -385,7 +393,8 @@ impl StackDialog for GradientEditorDialog {
                 .opacity_midpoints(false)
                 .color_popover(true)
                 .show(ui);
-            // A colour picked in the popover for a live stop keeps the stop's link; it is that colour from now on.
+            // A different colour picked in the popover for a live stop drops the stop's link: it is that colour from
+            // now on.
             if let Some((fg, bg)) = colors {
                 draft.stops = crate::gradient_ui::stops::unlink_recoloured(&draft.stops, fg, bg);
             }

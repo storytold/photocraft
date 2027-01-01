@@ -351,6 +351,20 @@ fn ok_without_an_edit_keeps_a_gradient_automation_chose_meanwhile() {
 }
 
 #[test]
+fn an_edit_is_not_stored_over_a_gradient_automation_chose_meanwhile() {
+    let mut h = app();
+    click_preview(&mut h);
+    set_stops(&mut h, edited());
+    h.state_mut().run("gradient.presets.stop", json!({"action": "set", "stops": [[0, "#112233"], [1, "#445566"]]})).unwrap();
+    let chosen = tool_stops(&h);
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog()).unwrap();
+    h.run_steps(3);
+    assert_eq!(tool_stops(&h), chosen, "the edit is not mixed into the other gradient");
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("was not stored"), "{:?}", h.state().ui.status);
+}
+
+#[test]
 fn save_as_preset_names_the_saved_preset_in_the_status_bar() {
     let mut h = app();
     let names = |h: &H| h.state().session.presets().gradients.iter().flat_map(|g| g.items.iter().map(|p| p.name.clone())).collect::<Vec<_>>();
@@ -379,6 +393,18 @@ fn automation_keeps_a_stop_live_by_its_word_and_fixes_one_given_a_colour() {
     h.run_steps(3);
     let colours: Vec<StopColor> = tool_stops(&h).iter().map(|(_, c)| *c).collect();
     assert_eq!((colours[0], colours[2]), (StopColor::Foreground, StopColor::Background), "both ends stay live: {colours:?}");
+    assert!(same_stops(&tool_stops(&h)[1..2], &[(0.5, rgb(0xff0000))]), "the stop between stays fixed: {colours:?}");
+
+    // A fixed stop before a live one at the same location keeps its colour, and the live one its link.
+    click_preview(&mut h);
+    let hard = json!([[0, "#ff0000"], [0, "foreground"], [1, "background"]]);
+    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog(), "stops", hard).unwrap();
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog()).unwrap();
+    h.run_steps(3);
+    let hard = tool_stops(&h);
+    assert!(hard.iter().any(|(t, c)| *t == 0.0 && *c == StopColor::Foreground), "the live stop at 0: {hard:?}");
+    let fixed: Vec<(f32, StopColor)> = hard.iter().filter(|(_, c)| matches!(c, StopColor::Rgb(_))).copied().collect();
+    assert!(same_stops(&fixed, &[(0.0, rgb(0xff0000))]), "the red stop at 0: {hard:?}");
 
     // The colour the foreground shows, given as a colour, is a fixed stop.
     click_preview(&mut h);

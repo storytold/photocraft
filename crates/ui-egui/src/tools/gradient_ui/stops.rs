@@ -135,7 +135,8 @@ pub(crate) fn of_preset(preset: &GradientPreset, fg: [f32; 4], bg: [f32; 4]) -> 
 }
 
 /// `stops` with the foreground and background links dropped from every stop whose colour is no longer the colour the
-/// link showed (`fg` or `bg`): a colour picked for a live stop is kept as that colour.
+/// link showed (`fg` or `bg`) in 8 bits: a colour picked for a live stop is kept as that colour, while a colour that
+/// only went through a conversion keeps the link.
 pub(crate) fn unlink_recoloured(stops: &GradientStops, fg: [f32; 4], bg: [f32; 4]) -> GradientStops {
     let mut out = stops.clone();
     for s in &mut out.color {
@@ -145,7 +146,8 @@ pub(crate) fn unlink_recoloured(stops: &GradientStops, fg: [f32; 4], bg: [f32; 4
             _ => continue,
         };
         let c = s.color;
-        if [c.r, c.g, c.b].iter().zip(&shown).any(|(a, b)| (a - b).abs() > SAME) {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        if [c.r, c.g, c.b].map(q) != [shown[0], shown[1], shown[2]].map(q) {
             s.tag = 0;
         }
     }
