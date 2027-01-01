@@ -145,7 +145,7 @@ fn amount_is_live_only_with_diffusion() {
     // Reset leaves the greyed Amount empty: the defaults hold no value for it.
     let spec = photocraft_engine::commands::find(CMD).unwrap();
     let rows = super::filter_dialog::params(h.state_mut(), CMD, spec.params);
-    let reset = super::filter_dialog::reset_values(&rows, &DialogFields::new());
+    let reset = super::filter_dialog::reset_values(CMD, &rows, &DialogFields::new());
     assert!(super::filter_dialog::rows::INDEXED_AMOUNT_OFF.iter().all(|key| !reset.contains(key)) && reset.contains("amount"));
 }
 

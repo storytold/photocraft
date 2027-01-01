@@ -27,6 +27,7 @@ mod glyph_alternates;
 mod host;
 pub(crate) mod hyphenation_dialog;
 pub(crate) mod insertion_style;
+pub(crate) mod justification_dialog;
 mod keyboard_return;
 pub(crate) mod language_options;
 mod layout;
@@ -188,6 +189,8 @@ mod paragraph_panel_caret_scope_tests;
 #[cfg(test)]
 mod paragraph_panel_commit_key_tests;
 #[cfg(test)]
+mod paragraph_panel_field_tooltip_tests;
+#[cfg(test)]
 mod paragraph_panel_list_buttons_tests;
 #[cfg(test)]
 mod paragraph_panel_negative_space_tests;
@@ -292,3 +295,6 @@ mod mask_overlay_colour_tests;
 
 #[cfg(test)]
 mod traditional_points_tests;
+
+#[cfg(test)]
+mod caret_style_after_backspace_tests;
