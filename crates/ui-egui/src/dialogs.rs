@@ -514,7 +514,11 @@ pub(crate) mod params {
                     // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
                     // values OK runs.
                     // Duotone Options runs with its kept inks marked, so the step is checked as it will run.
-                    let fields = if result.key == super::duotone_dialog::COMMAND { super::duotone_dialog::fields_as_run(app, &result.fields) } else { result.fields.clone() };
+                    let fields = if result.key == super::duotone_dialog::COMMAND {
+                        super::duotone_dialog::fields_as_run(app, &result.fields)
+                    } else {
+                        result.fields.clone()
+                    };
                     let params = crate::filter_dialog::command_params(&result.key, &fields);
                     let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, &result.key, params);
                     // Refuse blank Define Pattern and Brush Preset names before checking the step.

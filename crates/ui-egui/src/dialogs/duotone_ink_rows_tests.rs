@@ -438,3 +438,27 @@ fn the_preview_shows_nothing_ok_would_refuse() {
     set(&mut h, id, "ink3Name", json!("Blue"));
     assert!(super::preview_params(h.state(), CMD, &fields(&h, id), &mut params));
 }
+
+/// A colour as a read of the fields gives it, `[r, g, b]`, and a curve with one point (what the Duotone Curve dialog can
+/// leave) can be written back.
+#[test]
+fn a_value_read_from_the_fields_can_be_written_back() {
+    let (mut h, id) = harness();
+    let ctx = h.ctx.clone();
+    let mut try_set = |key: &str, value: Value| h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value);
+    assert!(try_set("ink1Color", json!([0.1, 0.2, 0.3])).is_ok());
+    assert!(try_set("ink1Color", json!([0.1, 2.0, 0.3])).is_err(), "past 1");
+    assert!(try_set("ink1Curve", json!([[0, 0]])).is_ok(), "one point is a straight curve");
+}
+
+/// A refused OK gives a client that confirms the dialog the reason, as the alert shows it.
+#[test]
+fn a_refused_ok_tells_a_client_why() {
+    let (mut h, id) = harness();
+    set(&mut h, id, "type", json!("tritone"));
+    let ctx = h.ctx.clone();
+    let reason = crate::dialogs::confirm(h.state_mut(), &ctx, id);
+    h.run_steps(3);
+    let reason = reason.expect_err("ink 3 has no colour");
+    assert!(reason.contains("Ink 3") && reason.contains("color"), "{reason}");
+}

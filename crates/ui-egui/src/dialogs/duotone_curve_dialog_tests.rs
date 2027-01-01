@@ -340,7 +340,9 @@ fn every_point_is_set_by_keyboard_and_named_by_its_gray() {
     for gray in GRAYS {
         assert!(h.query_by_label(&format!("{gray}: Ink at {gray}% gray")).is_some(), "{gray}");
     }
-    assert!(h.get_by_label_contains("Duotone curve graph").accesskit_node().label().unwrap_or_default().contains("100% gray: 100% ink"));
+    let graph = h.get_by_label_contains("Duotone curve graph");
+    assert!(graph.accesskit_node().description().unwrap_or_default().contains("100% gray: 100% ink"), "the points are the description");
+    assert_eq!(graph.accesskit_node().label().as_deref(), Some("Duotone curve graph"), "and the name is short");
     // From the 0 field, Tab walks the fields; typing sets the point.
     for _ in 0..3 {
         h.key_press(egui::Key::Tab);
@@ -393,4 +395,32 @@ fn a_click_on_the_gray_bar_adds_no_point() {
     press(&mut h, under, true);
     press(&mut h, under, false);
     assert_eq!(curve(&h), before);
+}
+
+/// OK without an edit hands back the row's own points, also those between columns and two in one column.
+#[test]
+fn ok_without_an_edit_keeps_points_between_columns() {
+    let (mut h, id) = harness();
+    let ctx = h.ctx.clone();
+    let curve = json!([[0.0, 0.0], [17.0, 40.0], [23.0, 60.0], [100.0, 100.0]]);
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "ink1Curve", curve.clone()).unwrap();
+    h.run_steps(3);
+    open_curve(&mut h, 1);
+    confirm_curve(&mut h);
+    assert_eq!(serde_json::to_value(options(&h, id).get("ink1Curve")).unwrap(), curve, "the points are as the row had them");
+}
+
+/// A Duotone Curve dialog for a row the type drops closes with it, instead of an OK that sets nothing.
+#[test]
+fn the_curve_dialog_closes_when_the_type_drops_its_row() {
+    let (mut h, id) = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "type", json!("tritone")).unwrap();
+    h.run_steps(3);
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "ink3Color", json!("#336699")).unwrap();
+    open_curve(&mut h, 3);
+    assert!(curve_open(&h));
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "type", json!("monotone")).unwrap();
+    h.run_steps(3);
+    assert!(!curve_open(&h), "the row is gone");
 }

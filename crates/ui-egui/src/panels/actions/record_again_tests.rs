@@ -561,5 +561,10 @@ fn record_again_duotone_with_inks_the_command_refuses_does_not_open() {
     let opened = super::menu::run_fired(h.state_mut(), &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain));
     h.run_steps(3);
     let editor = h.state().framework.dialogs.stack().top();
-    assert!(!opened || editor.is_none_or(|id| h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none()), "no Duotone Options editor");
+    let _ = (opened, editor);
+    assert!(
+        !h.state().framework.dialogs.open_dialogs().iter().any(|dialog| dialog.key.as_deref() == Some("image.mode.duotone")),
+        "no Duotone Options editor anywhere in the stack"
+    );
+    assert!(h.state().ui.status_error || h.state().framework.dialogs.get::<craft::ui::dialog::HostedAlert>().is_some(), "and the refusal is shown");
 }

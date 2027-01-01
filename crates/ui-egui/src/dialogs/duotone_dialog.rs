@@ -34,8 +34,8 @@ const TYPES: [&str; INKS] = ["monotone", "duotone", "tritone", "quadtone"];
 /// The gradient bar's row.
 const GRADIENT: &str = "inkGradient";
 
-/// The gradient bar's widest, in points: about the width of the label column and an ink row.
-const GRADIENT_WIDTH: f32 = 400.0;
+/// The gradient bar's widest, in control heights (`interact_size.y`): about the width of the label column and an ink row.
+const GRADIENT_WIDTH: f32 = 16.5;
 
 /// Set on the result when OK keeps the inks the dialog opened with, so the command keeps the document's own (finer
 /// colours, the PSD's ink data) instead of the rows' 8-bit copies. Dropped before the command runs.
@@ -133,6 +133,11 @@ fn color_of(value: &FieldValue) -> Option<[f32; 3]> {
         FieldValue::Rgba([r, g, b, _]) => Some([*r, *g, *b]),
         FieldValue::Text(text) => crate::color_picker_ui::parse_hex(text),
         FieldValue::Json(Value::String(text)) => crate::color_picker_ui::parse_hex(text),
+        // As a read of the fields gives a colour the picker wrote: `[r, g, b]` in 0–1.
+        FieldValue::Json(Value::Array(parts)) if parts.len() == 3 => {
+            let part = |i: usize| parts[i].as_f64().filter(|v| (0.0..=1.0).contains(v)).map(|v| v as f32);
+            Some([part(0)?, part(1)?, part(2)?])
+        }
         _ => None,
     }
 }
@@ -240,7 +245,8 @@ pub(crate) fn rows() -> Vec<Param> {
                 }
                 let ink = row(fields, i);
                 ui.horizontal(|ui| {
-                    let fill = if on { SwatchFill::Image(curve_thumbnail(&ink.ink(), 24)) } else { SwatchFill::Neutral };
+                    let fill =
+                        if on { SwatchFill::Image(curve_thumbnail(&ink.ink(), ui.spacing().interact_size.y.round() as usize)) } else { SwatchFill::Neutral };
                     let thumb = Swatch::with_fill(ink_label(tl!("Ink {n} Curve"), i), fill).id_salt(("duotone-curve", i)).enabled(on).show(ui);
                     if on && thumb.clicked {
                         cx.request_action(curve_key(i));
@@ -269,8 +275,9 @@ pub(crate) fn rows() -> Vec<Param> {
         Param::custom(GRADIENT, "", |ui, fields, _cx| {
             let colors = gradient(fields, 64);
             // As wide as the rows above it; the form would otherwise stretch to whatever room it is given.
-            let width = ui.available_width().clamp(64.0, GRADIENT_WIDTH);
-            let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 18.0), egui::Sense::hover());
+            let unit = ui.spacing().interact_size.y;
+            let width = ui.available_width().clamp(unit * 2.7, unit * GRADIENT_WIDTH);
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(width, unit * 0.75), egui::Sense::hover());
             let painter = ui.painter_at(rect);
             let step = rect.width() / colors.len().max(1) as f32;
             for (k, [r, g, b]) in colors.iter().enumerate() {
@@ -388,11 +395,12 @@ fn refusal(app: &PhotocraftApp, fields: &DialogFields) -> Option<String> {
     missing(fields, &opened_inks(app, fields))
 }
 
-/// The family's OK check: see [`refusal`]. The alert is the message; the dialog shows it nowhere else.
+/// The family's OK check: see [`refusal`]. The message is the alert's and the refused OK's reason, so a client that
+/// confirms the dialog reads it too.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let Some(message) = refusal(app, &result.fields) else { return Ok(()) };
-    crate::dialogs::alerts::show_under(app, Alert::new(tl!("Duotone Options"), message), Some(result.id));
-    Err(Label::from(String::new()))
+    crate::dialogs::alerts::show_under(app, Alert::new(tl!("Duotone Options"), message.clone()), Some(result.id));
+    Err(Label::from(message))
 }
 
 /// The values OK runs: `fields`, marked to keep the document's own inks when the rows are the ones it opened with.
@@ -432,6 +440,10 @@ pub(crate) fn preview_params(app: &PhotocraftApp, command: &str, fields: &Dialog
 /// its type ([`opening_inks`]), so OK unchanged leaves `inks` out again. Rows a later change of Type adds stay empty.
 /// The dialog has no field for `inks` itself. A step whose `inks` the command would refuse does not open.
 pub(crate) fn recorded_rows(app: &PhotocraftApp, fields: &mut DialogFields, values: &Map<String, Value>) -> Result<(), String> {
+    // A step without `type` is the command's default, Duotone, not the dialog's remembered type.
+    if !values.contains_key("type") {
+        fields.set("type", FieldValue::Text("duotone".into()));
+    }
     let n = live(fields);
     let inks = match values.get("inks") {
         Some(inks) => {
@@ -465,6 +477,8 @@ pub(crate) fn reconcile(app: &mut PhotocraftApp) {
             }
         }
     }
+    // A Duotone Curve dialog open for a row the type dropped closes with it: its OK could only report success.
+    super::duotone_curve_dialog::close_for_dropped_row(app, live);
 }
 
 /// The document a Duotone Options dialog is about, read from its captured value: the dialog closes with it.
@@ -480,7 +494,7 @@ pub(crate) fn captured_document(app: &PhotocraftApp, captured: Value) -> Value {
 }
 
 /// Sets a row's value from outside the row (automation): refused for a row past the type, a colour that is not
-/// `#rrggbb`, a name that is not text, and a curve that is not at least two `[gray, ink]` points in 0–100; `null`
+/// `#rrggbb`, a name that is not text, and a curve that is not a list of `[gray, ink]` points in 0–100; `null`
 /// clears the value.
 pub(crate) fn set_ink_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
     let (i, part) = (1..=INKS)
@@ -494,10 +508,11 @@ pub(crate) fn set_ink_field(fields: &mut DialogFields, key: &str, value: Value) 
         return Ok(());
     }
     match part {
-        "Color" if color_of(&FieldValue::Json(value.clone())).is_none() => return Err(format!("`{key}` is a color as #rrggbb, or null")),
+        "Color" if color_of(&FieldValue::Json(value.clone())).is_none() => return Err(format!("`{key}` is a color as #rrggbb or [r, g, b] in 0–1, or null")),
         "Name" if !value.is_string() => return Err(format!("`{key}` is text, or null")),
         "Curve" => {
-            let points = value.as_array().filter(|points| points.len() >= 2).ok_or_else(|| format!("`{key}` is a list of at least two [gray, ink] points, or null"))?;
+            // Fewer than two points is a straight curve, as the command reads it (the Duotone Curve dialog can leave one).
+            let points = value.as_array().ok_or_else(|| format!("`{key}` is a list of [gray, ink] points, or null"))?;
             let valid = points.iter().all(|p| {
                 let pair = p.as_array().filter(|pair| pair.len() == 2);
                 pair.is_some_and(|pair| pair.iter().all(|v| v.as_f64().is_some_and(|v| (0.0..=100.0).contains(&v))))
