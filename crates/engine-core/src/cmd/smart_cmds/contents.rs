@@ -324,7 +324,8 @@ fn checked_folder_child(folder_path: &std::path::Path, layer_name: &str, candida
 
 /// Convert to Linked for several embedded smart objects into `folder` in one history step (#26919).
 /// Validates every selected layer's name and reads its contents before writing any file; existing
-/// files are never overwritten (duplicates receive `-1`, `-2`, ... via atomic exclusive creation).
+/// files are never overwritten: each file is staged, synced and published exclusively, with
+/// `-1`, `-2`, ... suffixes for collisions.
 /// Each converted layer gets its own file and a fresh `contents_id`, even when copies previously
 /// shared contents.
 pub(super) fn convert_to_linked_folder(s: &mut Session, ids: &[LayerId], folder: &str) -> Result<Value> {
@@ -345,7 +346,7 @@ pub(super) fn convert_to_linked_folder(s: &mut Session, ids: &[LayerId], folder:
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use std::io::Write as _;
+        use std::io::ErrorKind;
 
         struct ValidatedLinkedLayer {
             id: LayerId,
@@ -392,8 +393,8 @@ pub(super) fn convert_to_linked_folder(s: &mut Session, ids: &[LayerId], folder:
             validated.push(ValidatedLinkedLayer { id, layer_name: layer_name.to_string(), stem: stem.to_string(), ext, bytes });
         }
 
-        // Phase 2: atomically create each file with O_CREAT|O_EXCL so existing files are never
-        // overwritten, retrying with -1, -2, ... only on AlreadyExists.
+        // Phase 2: publish each synced file without replacing an existing entry. Check for
+        // collisions before staging the bytes, and let exclusive publication settle races.
         let mut used_names = std::collections::HashSet::<String>::new();
         let mut written_files: Vec<std::path::PathBuf> = Vec::with_capacity(validated.len());
         let mut plan: Vec<(LayerId, String)> = Vec::with_capacity(validated.len());
@@ -405,7 +406,7 @@ pub(super) fn convert_to_linked_folder(s: &mut Session, ids: &[LayerId], folder:
 
         for ValidatedLinkedLayer { id, layer_name, stem, ext, bytes } in validated {
             let mut suffix: Option<usize> = None;
-            let (candidate, full_path, mut file) = loop {
+            let (key, full_path) = loop {
                 let candidate = match (suffix, ext.as_deref()) {
                     (None, Some(ext)) => format!("{stem}.{ext}"),
                     (Some(n), Some(ext)) => format!("{stem}-{n}.{ext}"),
@@ -421,9 +422,19 @@ pub(super) fn convert_to_linked_folder(s: &mut Session, ids: &[LayerId], folder:
                 };
                 let key = candidate.to_lowercase();
                 if !used_names.contains(&key) {
-                    match std::fs::OpenOptions::new().write(true).create_new(true).open(&full_path) {
-                        Ok(file) => break (candidate, full_path, file),
-                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    match std::fs::symlink_metadata(&full_path) {
+                        Ok(_) => {}
+                        Err(err) if err.kind() == ErrorKind::NotFound => match photocraft_format::write_export_noreplace(&full_path, &bytes) {
+                            Ok(()) => break (key, full_path),
+                            Err(err) if !err.published && err.error.kind() == ErrorKind::AlreadyExists => {}
+                            Err(err) => {
+                                if err.published {
+                                    written_files.push(full_path.clone());
+                                }
+                                cleanup(&written_files);
+                                return Err(other(format!("{}: {err}", full_path.display())));
+                            }
+                        },
                         Err(err) => {
                             cleanup(&written_files);
                             return Err(other(format!("{}: {err}", full_path.display())));
@@ -442,12 +453,7 @@ pub(super) fn convert_to_linked_folder(s: &mut Session, ids: &[LayerId], folder:
                 };
             };
             written_files.push(full_path.clone());
-            if let Err(err) = file.write_all(&bytes).and_then(|()| file.flush()) {
-                drop(file);
-                cleanup(&written_files);
-                return Err(other(format!("{}: {err}", full_path.display())));
-            }
-            used_names.insert(candidate.to_lowercase());
+            used_names.insert(key);
             plan.push((id, full_path.to_string_lossy().into_owned()));
         }
 

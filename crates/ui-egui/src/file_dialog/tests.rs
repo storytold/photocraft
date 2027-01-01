@@ -1244,6 +1244,76 @@ fn convert_to_linked_asks_where_to_write_the_contents() {
 }
 
 #[test]
+fn convert_to_linked_with_two_linked_smart_objects_asks_to_save_the_active_one() {
+    let (mut app, files, _, [a, b]) = smart_app();
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    for (layer, name) in [(a, "first.pcraft"), (b, "second.pcraft")] {
+        let path = dir.path().join(name);
+        app.run("layer.smartObjects.convertToLinked", json!({"layer": layer, "path": path.to_str().unwrap()})).unwrap();
+    }
+    app.run("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
+    assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+    let before = ids_sources(&app, [a, b]);
+
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.convertToLinked", json!({})).unwrap();
+    assert_eq!(last_request(&files).kind, PickKind::Save);
+    let new_path = dir.path().join("new.pcraft").to_string_lossy().into_owned();
+    answer(&files, chose(&new_path));
+    app.poll_file_dialog();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(smart_source(&app, a), before[0]);
+    assert_eq!(smart_source(&app, b), photocraft_doc::SmartSource::Linked { path: new_path });
+}
+
+#[test]
+fn convert_to_linked_folder_refuses_a_changed_selection() {
+    let (mut app, files, _, [a, b]) = smart_app();
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let c = app.run("layer.duplicate", json!({"layer": b})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.select", json!({"layer": a, "mode": "replace"})).unwrap();
+    app.run("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
+    let before = [a, b, c].map(|id| smart_source(&app, id));
+    let steps_before = app.session.active().unwrap().history.past_len();
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.convertToLinked", json!({})).unwrap();
+    assert_eq!(last_request(&files).kind, PickKind::Folder);
+
+    app.run("layer.select", json!({"layer": a, "mode": "replace"})).unwrap();
+    app.run("layer.select", json!({"layer": c, "mode": "add"})).unwrap();
+    answer(&files, Picked::Paths(vec![dir.path().to_path_buf()]));
+    app.poll_file_dialog();
+    assert!(app.ui.status_error && app.ui.status.contains("The selection for Convert to Linked changed"), "{}", app.ui.status);
+    assert_eq!([a, b, c].map(|id| smart_source(&app, id)), before);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps_before);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn convert_to_linked_folder_answer_uses_the_requesting_document() {
+    let (mut app, files, _, [a, b]) = smart_app();
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    app.run("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
+    let original = app.active_doc_id().unwrap();
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.convertToLinked", json!({})).unwrap();
+    assert_eq!(last_request(&files).kind, PickKind::Folder);
+
+    app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let other = app.active_doc_id().unwrap();
+    assert_ne!(original, other);
+    answer(&files, Picked::Paths(vec![dir.path().to_path_buf()]));
+    app.poll_file_dialog();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(app.active_doc_id().unwrap(), other);
+    app.refocus(original).unwrap();
+    for id in [a, b] {
+        let photocraft_doc::SmartSource::Linked { path } = smart_source(&app, id) else { panic!("the original target must be linked") };
+        assert!(std::path::Path::new(&path).is_file());
+    }
+}
+
+#[test]
 fn quick_export_selected_layers_writes_separate_pngs_with_one_prompt() {
     let (mut app, files, written) = app();
     app.services.write_new = app.services.write.take();

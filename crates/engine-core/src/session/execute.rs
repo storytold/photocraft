@@ -601,6 +601,13 @@ impl Session {
                 None => Err("no such layer".into()),
             };
         }
+        // Judge the folder form by its targets before a floating selection can drop.
+        if spec.id == "layer.smartObjects.convertToLinked"
+            && params.get("folder").and_then(Value::as_str).is_some_and(|folder| !folder.is_empty())
+            && params.get("path").is_none_or(Value::is_null)
+        {
+            return smart_cmds::selected_embedded(self, params).map(|_| ()).map_err(|e| e.to_string());
+        }
         // Delete Layer naming its layer is judged on that layer's locks, not on the selection's (#30489).
         if spec.id == "layer.delete" {
             return commands::delete_refusal(self, params);

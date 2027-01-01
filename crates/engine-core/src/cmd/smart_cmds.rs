@@ -378,10 +378,18 @@ fn selected_linked(s: &Session, p: &Value) -> Option<Vec<LayerId>> {
 fn is_embedded_smart(meta: &Metadata, l: &Layer) -> bool {
     matches!(&l.content, LayerContent::Smart(sm) if photocraft_io::linked::is_embedded(meta, &sm.source))
 }
+/// Embedded targets for the menu's folder picker, top-most first. The picker requires several
+/// selected layers, at least one embedded Smart Object and no selected group holding Smart Objects.
+pub fn convert_to_linked_folder_targets(s: &Session) -> Option<Vec<LayerId>> {
+    if s.active()?.selected_layers().len() <= 1 {
+        return None;
+    }
+    selected_embedded(s, &Value::Null).ok()
+}
 /// Convert to Linked into a folder: `layer` when explicitly given (must be an embedded smart
-/// object), otherwise every selected embedded smart object, top-most first, skipping pixel layers
-/// and already-linked smart objects (#26919).
-fn selected_embedded(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+/// object), otherwise the directly selected embedded smart objects, top-most first. A selected
+/// group holding Smart Objects refuses conversion of the selection (#26919).
+pub(crate) fn selected_embedded(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let meta = &d.doc.metadata;
     if p.get("layer").is_some_and(|v| !v.is_null()) {
@@ -389,10 +397,8 @@ fn selected_embedded(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
         let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         return if is_embedded_smart(meta, layer) { Ok(vec![id]) } else { Err(other("the layer is not an embedded smart object")) };
     }
-    let ids: Vec<LayerId> = match selected_layers(s).map_err(other)? {
-        Some(layers) => layers.iter().rev().filter(|l| is_embedded_smart(meta, l)).map(|l| l.id).collect(),
-        None => d.active_layer.and_then(|id| d.doc.layer(id)).filter(|l| is_embedded_smart(meta, l)).map(|l| vec![l.id]).unwrap_or_default(),
-    };
+    let layers = selected_layers(s).map_err(other)?.ok_or_else(|| other("a selected group holds Smart Objects"))?;
+    let ids: Vec<LayerId> = layers.iter().rev().filter(|l| is_embedded_smart(meta, l)).map(|l| l.id).collect();
     if ids.is_empty() {
         return Err(other("no embedded smart object selected"));
     }
@@ -928,7 +934,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToLinked",
             "Convert to Linked…",
             SO,
-            r##"{"layer":id?,"path":str?,"folder":str?} (with `path`: writes the contents there and links that layer alone, leaving copies that shared its contents embedded; with `folder`: writes each selected embedded smart object to its own `<layer name>.<ext>` file in that folder in one history step without overwriting existing files, skipping pixel layers and already-linked smart objects; default target: active smart object or top-most selected smart object for `path`, all selected embedded smart objects for `folder`)"##,
+            r##"{"layer":id?,"path":str?,"folder":str?} (with `path`: writes the contents there and links that layer alone, leaving copies that shared its contents embedded; with `folder`: writes each target to its own `<layer name>.<ext>` file in one history step without overwriting existing files; default target: active smart object or top-most selected smart object for `path`, directly selected embedded smart objects for `folder`; with `folder` and no `layer`, a selected group holding Smart Objects is refused; an explicit `layer` with `folder` must be embedded)"##,
             |s| if mixed_selection(s) { Ok(()) } else { has_smart(s) },
             |s, p| {
                 const CMD: &str = "layer.smartObjects.convertToLinked";

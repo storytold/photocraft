@@ -298,15 +298,12 @@ fn invalid_layer_names_fail_atomically_and_write_nothing_anywhere() {
             let out_dir = parent_dir.path().join("chosen");
             std::fs::create_dir(&out_dir).unwrap();
 
-            let valid = add_embedded_smart(&mut s, "ValidLayer", [0.2, 0.7, 0.3, 1.0]);
-            let invalid = add_embedded_smart(&mut s, "Placeholder", [0.7, 0.2, 0.3, 1.0]);
-            rename_layer_direct(&mut s, invalid, bad_name);
-
-            if invalid_first {
-                select_layers(&mut s, &[valid, invalid]);
-            } else {
-                select_layers(&mut s, &[invalid, valid]);
-            }
+            let lower = add_embedded_smart(&mut s, "Lower", [0.2, 0.7, 0.3, 1.0]);
+            let upper = add_embedded_smart(&mut s, "Upper", [0.7, 0.2, 0.3, 1.0]);
+            // Conversion validates from the top of the stack, regardless of click order.
+            rename_layer_direct(&mut s, if invalid_first { upper } else { lower }, bad_name);
+            select_layers(&mut s, &[lower, upper]);
+            assert_eq!(s.active().unwrap().selected_layers(), &[lower, upper]);
 
             let doc_before = s.active().unwrap().doc.clone();
             let steps_before = history_count(&s);
@@ -321,6 +318,33 @@ fn invalid_layer_names_fail_atomically_and_write_nothing_anywhere() {
             assert_eq!(std::fs::read_dir(parent_dir.path()).unwrap().count(), 1, "nothing written outside chosen folder for {bad_name:?}");
         }
     }
+}
+
+#[test]
+fn a_selected_group_with_a_smart_object_refuses_folder_conversion_of_the_selection() {
+    let mut s = new_session();
+    let out = tempfile::tempdir().unwrap();
+    let a = add_embedded_smart(&mut s, "A", [0.8, 0.2, 0.1, 1.0]);
+    let b = add_embedded_smart(&mut s, "B", [0.1, 0.2, 0.8, 1.0]);
+    let inner = add_embedded_smart(&mut s, "Inner", [0.2, 0.8, 0.1, 1.0]);
+    let group = layer_id(&s.execute("layer.groupLayers", json!({"layer": inner.0})).unwrap());
+
+    let before = s.active().unwrap().doc.layers.clone();
+    let steps_before = history_count(&s);
+    for selection in [[a, b, group], [group, b, a]] {
+        select_layers(&mut s, &selection);
+        assert!(super::convert_to_linked_folder_targets(&s).is_none());
+        let err = s.execute(TO_LINKED, json!({"folder": out.path().to_str().unwrap()})).unwrap_err().to_string();
+        assert!(err.contains("a selected group holds Smart Objects"), "{err}");
+        assert_eq!(s.active().unwrap().doc.layers, before);
+        assert_eq!(history_count(&s), steps_before);
+        assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+    }
+
+    let reply = s.execute(TO_LINKED, json!({"layer": a.0, "folder": out.path().to_str().unwrap()})).unwrap();
+    assert_eq!(reply["instances"], json!([a.0]));
+    assert!(linked_path(&s, a).is_some());
+    assert!(linked_path(&s, b).is_none() && linked_path(&s, inner).is_none());
 }
 
 #[test]

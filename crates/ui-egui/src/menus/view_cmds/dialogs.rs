@@ -3058,19 +3058,28 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             }
             let st = app.session.active()?;
             let doc = st.doc.id;
-            if st.selected_layers().len() > 1 {
+            if let Some(targets) = photocraft_engine::smart_cmds::convert_to_linked_folder_targets(&app.session) {
+                if cfg!(target_arch = "wasm32") {
+                    return Some(Err(tl!("Linked files are unavailable on the web").to_string()));
+                }
+                let selection = st.selected_layers().to_vec();
                 let title = tl!("Choose a folder for the linked Smart Objects").to_string();
                 return Some(app.ask_folder_titled(title, move |app, folder| {
-                    app.with_document(doc, |app| match app.run("layer.smartObjects.convertToLinked", json!({"folder": folder})) {
-                        Ok(value) => {
-                            crate::notices::io_result_warnings(app, &value, tl!("Converted to linked Smart Objects"));
-                            Ok(value)
+                    let result = app.with_document(doc, |app| {
+                        let st = app.session.active().ok_or("no document")?;
+                        if st.selected_layers() != selection
+                            || photocraft_engine::smart_cmds::convert_to_linked_folder_targets(&app.session).as_deref() != Some(targets.as_slice())
+                        {
+                            return Err(tl!("The selection for Convert to Linked changed. Run the command again.").to_string());
                         }
-                        Err(err) => {
-                            crate::dialogs::alerts::alert(app, &err);
-                            Err(err)
-                        }
-                    })
+                        let value = app.run("layer.smartObjects.convertToLinked", json!({"folder": folder}))?;
+                        crate::notices::io_result_warnings(app, &value, tl!("Converted to linked Smart Objects"));
+                        Ok(value)
+                    });
+                    if let Err(err) = &result {
+                        crate::dialogs::alerts::alert(app, err);
+                    }
+                    result
                 }));
             }
             let layer = st.active_layer?;
