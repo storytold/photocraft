@@ -556,6 +556,23 @@ pub(crate) mod params {
         }
     }
 
+    /// Only Threshold's bounds lose their unit. Radius can be at its limit at the same time (#32142).
+    fn surface_blur_alert(ctx: &egui::Context, alert: craft::ui::dialog::Alert<'static>) -> Option<craft::ui::dialog::Alert<'static>> {
+        use craft::ui::dialog::{Alert, HostedAlert, StackDialog};
+        let env = craft::ui::runtime::env::Env::of_root(ctx);
+        let message = |alert| HostedAlert::new(alert).json_fields().and_then(|v| v.get("message")?.as_str().map(str::to_owned));
+        let mut bounds = craft::ui::text::RangeAlert::new(0.0, 2.0, 2.0..=255.0);
+        bounds.whole = true;
+        bounds.unit = Some(tl!("levels").into());
+        let text = message(alert)?;
+        Some(if Some(&text) == message(Alert::range(tl!("PhotoCraft"), &bounds, &env)).as_ref() {
+            bounds.unit = None;
+            Alert::range(tl!("PhotoCraft"), &bounds, &env)
+        } else {
+            Alert::new(tl!("PhotoCraft"), text)
+        })
+    }
+
     /// Answers the dialogs' requests of this pass: colours through a Color Picker child, paths through the host's file
     /// service, the eyedropper through the canvas, listings and footer buttons through the family. Each request is filed
     /// by the pass that took the input, so a second pass of the frame answers nothing twice.
@@ -660,21 +677,7 @@ pub(crate) mod params {
             } else if matches!(key.as_deref(), Some("filter.blur.surfaceBlur" | "layer.newFilterLayer.blur.surfaceBlur"))
                 && let Some(alert) = range.take()
             {
-                // Only Threshold's bounds lose their unit. Radius can be at its limit at the same time (#32142).
-                use craft::ui::dialog::{Alert, HostedAlert, StackDialog};
-                let env = craft::ui::runtime::env::Env::of_root(ctx);
-                let message = |alert| HostedAlert::new(alert).json_fields().and_then(|v| v.get("message")?.as_str().map(str::to_owned));
-                let mut bounds = craft::ui::text::RangeAlert::new(0.0, 2.0, 2.0..=255.0);
-                bounds.whole = true;
-                bounds.unit = Some(tl!("levels").into());
-                if let Some(text) = message(alert) {
-                    range = Some(if Some(&text) == message(Alert::range(tl!("PhotoCraft"), &bounds, &env)).as_ref() {
-                        bounds.unit = None;
-                        Alert::range(tl!("PhotoCraft"), &bounds, &env)
-                    } else {
-                        Alert::new(tl!("PhotoCraft"), text)
-                    });
-                }
+                range = surface_blur_alert(ctx, alert);
             } else if let Some(alert) = range.take() {
                 range = cell_size_alert(app, ctx, id, key.as_deref(), alert);
             }
