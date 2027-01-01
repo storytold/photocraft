@@ -20,9 +20,12 @@
 use photocraft_doc::text::{CharStyle, ParagraphStyle};
 use photocraft_doc::text_styles::{ParagraphStyleDef, StyleAttrs, apply_attrs, char_attrs, para_attrs};
 use photocraft_doc::{TextLayer, TextStyles};
+use serde_json::{Number, Value};
 
 use crate::engine_data::Value as E;
-use crate::psd::{LineSets, char_style, engine_data, para_style, paragraph_properties, parse_tysh, postscript_for, style_sheet_data, write_tysh};
+use crate::psd::{
+    LineSets, char_style, engine_data, para_style, paragraph_properties, parse_tysh, postscript_for, round_stored_pt, style_sheet_data, write_tysh,
+};
 
 /// Style sheets read from one type layer.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -148,10 +151,37 @@ fn names_a_face(attrs: &StyleAttrs) -> bool {
     attrs.get("postscript_name").and_then(|v| v.as_str()).is_some_and(|ps| !ps.is_empty())
 }
 
+/// Length attributes that are stored multiplied by the resolution factor.
+const SCALED_PT_ATTRS: [&str; 8] =
+    ["size_pt", "leading_pt", "baseline_shift_pt", "first_line_indent_pt", "start_indent_pt", "end_indent_pt", "space_before_pt", "space_after_pt"];
+
+/// Basic Paragraph attributes with scaled lengths rounded the way runs are read back.
+fn stored_basic_attrs(attrs: &StyleAttrs, k: f32) -> StyleAttrs {
+    if k == 1.0 {
+        return attrs.clone();
+    }
+    attrs
+        .iter()
+        .map(|(name, value)| {
+            let rounded = if SCALED_PT_ATTRS.contains(&name.as_str()) && value.as_i64().is_none() && value.as_u64().is_none() {
+                value.as_f64().and_then(|v| Number::from_f64(round_stored_pt(f64::from(v as f32)))).map(Value::Number)
+            } else {
+                None
+            };
+            (name.clone(), rounded.unwrap_or_else(|| value.clone()))
+        })
+        .collect()
+}
+
 /// The value of [`BASIC_PARAGRAPH_ATTRS`] for `basic`, `None` when it sets nothing.
-fn basic_entry(basic: &ParagraphStyleDef) -> Option<E> {
+fn basic_entry(basic: &ParagraphStyleDef, k: f32) -> Option<E> {
     let set = !basic.para_attrs.is_empty() || !basic.char_attrs.is_empty();
-    set.then(|| E::Dict(vec![("Paragraph".into(), json_dict(&basic.para_attrs)), ("Character".into(), json_dict(&basic.char_attrs))]))
+    set.then(|| {
+        E::Dict(vec![
+            ("Paragraph".into(), json_dict(&stored_basic_attrs(&basic.para_attrs, k))),
+            ("Character".into(), json_dict(&stored_basic_attrs(&basic.char_attrs, k))),
+        ])
+    })
 }
 
 /// What [`basic_entry`] wrote into the resource dictionary `res`: the paragraph and the character attributes.
@@ -425,7 +455,7 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
         rd.set("TheNormalParagraphSheet", E::Int(0));
         let fontset = crate::psd::font_set(&fonts, rd.get("FontSet"));
         rd.set("FontSet", fontset);
-        match basic_entry(&styles.basic) {
+        match basic_entry(&styles.basic, k) {
             Some(entry) => rd.set(BASIC_PARAGRAPH_ATTRS, entry),
             None => remove_key(rd, BASIC_PARAGRAPH_ATTRS),
         }

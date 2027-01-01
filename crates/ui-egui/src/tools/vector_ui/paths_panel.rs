@@ -343,7 +343,12 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
         }
         PathsEvent::Menu { key, command, .. } => {
             let params = match command.as_str() {
-                MAKE_SYMMETRY_PATH => name_of(&doc, &key).map(|name| json!({"name": name})),
+                MAKE_SYMMETRY_PATH => {
+                    if let Some(name) = name_of(&doc, &key) {
+                        crate::symmetry_ui::make_from_panel(app, &name);
+                    }
+                    None
+                }
                 DISABLE_SYMMETRY_PATH => Some(json!({})),
                 _ => None,
             };

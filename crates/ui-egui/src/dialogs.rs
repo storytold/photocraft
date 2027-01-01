@@ -846,6 +846,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     flatten_hidden_alert::answer,
     merge_spot_prompt::answer,
     purge_prompt::answer,
+    restore_all_frames_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
     convert_profile_smart_alert::answer,
@@ -1343,6 +1344,8 @@ pub mod color_range_ui;
 pub(crate) mod color_settings_dialog;
 #[cfg(test)]
 mod color_settings_policy_greying_tests;
+#[cfg(test)]
+mod color_table_menu_labels_tests;
 pub mod color_table_ui;
 pub(crate) mod conditional_mode_change_dialog;
 pub(crate) mod contact_sheet_ui;
@@ -1605,5 +1608,6 @@ mod mezzotint_last_type_tests;
 #[cfg(test)]
 mod purge_confirmation_tests;
 pub(crate) mod purge_prompt;
+pub(crate) mod restore_all_frames_prompt;
 #[cfg(test)]
 mod wind_scripted_values_tests;

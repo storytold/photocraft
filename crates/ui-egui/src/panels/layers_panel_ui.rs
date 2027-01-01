@@ -175,7 +175,12 @@ impl<'a> LayerEntries<'a> {
             let content = &layer.content;
             let kind = match id {
                 FRAME_FROM_LAYERS => !group && !matches!(content, Content::Adjustment(_) | Content::Text(_) | Content::Shape(_)),
-                MASK_ALL_OBJECTS => matches!(content, Content::Raster(_) | Content::Smart(_) | Content::Adjustment(_)),
+                // The panel flyout omits this entry on the Background (#31439)
+                // even though the main Layer menu can now run it there.
+                MASK_ALL_OBJECTS => {
+                    matches!(content, Content::Raster(_) | Content::Smart(_) | Content::Adjustment(_))
+                        && self.app.session.active().is_some_and(|st| !st.doc.is_background(layer.id))
+                }
                 RASTERIZE_STYLE => !group,
                 // An empty or hidden plain group has nothing to copy, as in its row menu.
                 photocraft_engine::layer_css_cmds::ID | photocraft_engine::layer_svg_cmds::ID => {

@@ -36,6 +36,18 @@ fn has_layer(s: &Session) -> Enabled {
     active_layer(s).map(|_| ())
 }
 
+fn can_mask_all_objects(s: &Session) -> Enabled {
+    let layer = active_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if matches!(d.doc.mode, ColorMode::Indexed | ColorMode::Bitmap) {
+        return Err("Mask All Objects is unavailable in Indexed Color and Bitmap modes".into());
+    }
+    if layer.is_group() || d.selected_layers().len() > 1 {
+        return Err("Mask All Objects needs one layer other than a group or artboard".into());
+    }
+    Ok(())
+}
+
 fn has_raster(s: &Session) -> Enabled {
     let l = active_layer(s)?;
     if matches!(l.content, LayerContent::Raster(_)) {
@@ -1564,7 +1576,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection_layer,
             hide_selection
         ),
-        spec!("layer.maskAllObjects", "Mask All Objects", ["Layer"], r##"{"layer":id?}"##, has_layer, mask_all_objects),
+        spec!("layer.maskAllObjects", "Mask All Objects", ["Layer"], r##"{"layer":id?}"##, can_mask_all_objects, mask_all_objects),
         spec!("layer.matting.defringe", "Defringe…", ["Layer", "Matting"], r##"{"width":1..200=1}"##, can_matte, matting_defringe),
         spec!("layer.matting.removeBlackMatte", "Remove Black Matte", ["Layer", "Matting"], "{}", can_remove_matte, |s, _| remove_matte(s, false)),
         spec!("layer.matting.removeWhiteMatte", "Remove White Matte", ["Layer", "Matting"], "{}", can_remove_matte, |s, _| remove_matte(s, true)),

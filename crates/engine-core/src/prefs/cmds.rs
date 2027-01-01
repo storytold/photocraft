@@ -59,6 +59,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "findReplaceLocked",
     "findReplaceEnd",
     "symmetry.unsupportedTool",
+    "symmetry.unsupportedTool.path",
     "toolPresets.new.brushPreset",
     "image.mode.grayscale.discard",
     "image.mode.grayscale.discardChannels",

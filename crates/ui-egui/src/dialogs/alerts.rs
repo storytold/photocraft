@@ -81,6 +81,8 @@ fn alert_once_under(app: &mut PhotocraftApp, title: &str, message: impl Into<Str
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .dont_show_again()
         .tag(AlertOnce { pref });
+    // Escape answers OK to the message that announces a transform box (#31596). The other messages close as before.
+    let prompt = if pref == crate::symmetry_ui::UNSUPPORTED_PATH_PREF { prompt.escape(PromptChoice::Proceed) } else { prompt };
     open_prompt_under(app, prompt, parent).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
 }
 
@@ -310,6 +312,10 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     let Some(AlertOnce { pref }) = answer.take_tag::<AlertOnce>() else { return false };
     if answer.skip {
         remember_skip(app, pref);
+    }
+    // The one of these alerts that something waits for: the box over a new symmetry path (#31596).
+    if pref == crate::symmetry_ui::UNSUPPORTED_PATH_PREF {
+        crate::symmetry_ui::open_panel_box(app);
     }
     true
 }
