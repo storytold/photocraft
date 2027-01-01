@@ -128,22 +128,23 @@ fn a_clear_pixel_counts_the_same_wherever_it_is() {
 /// it covers (#29024).
 #[test]
 fn a_floating_selection_counts_where_it_drops() {
-    for (colors, background, counted) in [(256, "#ff0000", 257), (257, "#000000", 256)] {
+    for (colors, background, counted) in [(256, [0.0, 0.0, 1.0, 1.0], 257), (257, [0.0, 0.0, 0.0, 1.0], 256)] {
         let mut s = crate::session();
-        s.execute("file.new", json!({"width": colors, "height": 1, "mode": "rgb", "depth": 8})).unwrap();
+        s.execute("file.new", json!({"width": 257, "height": 1, "mode": "rgb", "depth": 8})).unwrap();
         s.edit("fixture", |doc, _| {
             let surface = doc.layers[0].surface_mut().unwrap();
-            for i in 0..colors {
-                surface.write_pixel(i, 0, &[(i % 256) as f32 / 255.0, (i / 256) as f32, 0.0, 1.0]);
+            for x in 0..257 {
+                let i = x % colors;
+                surface.write_pixel(x, 0, &[(i % 256) as f32 / 255.0, (i / 256) as f32, 0.0, 1.0]);
             }
             Ok(())
         })
         .unwrap();
-        s.execute("color.setBackground", json!({"color": background})).unwrap();
+        s.tools.background = background;
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
-        // Off the canvas for 256 colours; onto the last pixel for 257, where the black hole adds no colour.
-        let dx = if colors == 256 { 0 } else { 256 };
-        s.execute("select.float", json!({"dx": dx, "dy": if dx == 0 { 1 } else { 0 }})).unwrap();
+        // For 256 colours the black pixel leaves the canvas, and its hole is a new colour. For 257 it lands on the last one.
+        let (dx, dy) = if colors == 256 { (0, 1) } else { (256, 0) };
+        s.execute("select.float", json!({"dx": dx, "dy": dy})).unwrap();
         let steps = s.active().unwrap().history.past_len();
         assert_eq!(image_colors(&s).map(|c| c.count()), Some(counted), "{colors} colours");
         let st = s.active().unwrap();
