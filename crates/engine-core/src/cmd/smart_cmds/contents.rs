@@ -73,15 +73,23 @@ pub(super) fn set_source(
     set_shared_source(s, id, label, keep_psd, new, None, alone)
 }
 
-/// The name of `source`'s file without its extension, as Replace Contents matches it against layer
+/// The name of `source`'s file without its extension, as Replace Contents and Relink to File match it against layer
 /// names; `None` when it is empty.
-fn source_stem(meta: &Metadata, source: &SmartSource) -> Option<String> {
+fn source_stem(meta: &Metadata, source: &SmartSource, relinking: bool) -> Option<String> {
     let name = match source {
         // Already a bare file name, so a `\` or `/` in it is part of the name.
         SmartSource::Embedded { file_name, .. } => file_name.clone(),
-        // A PSD's file is addressed by uuid and named in its linked-layer blocks. A path on disk
-        // may come from another system, so it is split at both separators.
-        SmartSource::Linked { path } => photocraft_io::linked::linked_file_name(meta, path).unwrap_or_else(|| base_name(path)),
+        // PSD UUIDs have their own names. For a relink, use the same decoded file name as
+        // the renderer. Keep the stored name for unresolved links and for Replace Contents.
+        SmartSource::Linked { path } => photocraft_io::linked::linked_file_name(meta, path)
+            .or_else(|| {
+                if !relinking {
+                    return None;
+                }
+                let file = crate::doc_path::resolve(path).ok()?;
+                Some(file.file_name()?.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| base_name(path)),
     };
     let stem = name.rsplit_once('.').map(|(stem, _)| stem).filter(|stem| !stem.is_empty()).unwrap_or(&name);
     (!stem.is_empty()).then(|| stem.to_string())
@@ -94,21 +102,27 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
     let keep_placement = fit == Some(Fit::None);
     // Only Replace Contents supplies a fit, including the keep-placement option.
     let replacing = fit.is_some();
+    // Relink changes the shared link. Convert to Linked makes an independent instance.
+    let relinking = !alone && matches!(new, SmartSource::Linked { .. });
     let fit = fit.filter(|f| *f != Fit::None);
     let ctx = s.inline_edit_ctx();
     let (parent, contents_id, changed, remaining, warnings) = s.edit(label, |doc, _| {
         let contents_id = smart(doc, id)?.contents_id;
         let changed = if alone { vec![id] } else { instances(doc, contents_id) };
         let mut warnings = std::collections::BTreeSet::new();
-        let replacement = if replacing { source_stem(&doc.metadata, &new) } else { None };
+        let replacement = if replacing || relinking { source_stem(&doc.metadata, &new, relinking) } else { None };
         for &instance in &changed {
             if !keep_psd {
                 restate_psd_placement(doc, instance)?;
             }
             let sm = smart(doc, instance)?;
             let new_name = replacement.as_ref().and_then(|stem| {
-                let old = source_stem(&doc.metadata, &sm.source)?;
+                let old = source_stem(&doc.metadata, &sm.source, relinking)?;
                 let suffix = doc.layer(instance)?.name.strip_prefix(&old)?;
+                // Only Replace Contents carries a suffix. An embedded PSD file can have a Linked UUID.
+                if relinking && (!suffix.is_empty() || photocraft_io::linked::is_embedded(&doc.metadata, &sm.source)) {
+                    return None;
+                }
                 Some(format!("{stem}{suffix}"))
             });
             let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
@@ -938,7 +952,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         None => (None, Arc::new(encode_source(&child)?)),
     };
     // Drawn anew from the new contents, so with the preference of now (#28338).
-    let preference = photocraft_geom::Interpolation::parse(s.prefs().general.image_interpolation.name());
+    let preference = photocraft_geom::Interpolation::parse_all(s.prefs().general.image_interpolation.name());
     let prev = s.active;
     let used = s.use_order();
     s.active = Some(parent);
@@ -952,6 +966,12 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         let mut warnings = Vec::new();
         for id in ids {
             warnings.extend(unreadable_warp_note(doc, id)?);
+            // Its masks move from the box it was drawn in (the object as it is now, kept here) onto the one the preference of
+            // now draws the new contents in, once the fit below has set their placement.
+            let method = smart(doc, id)?.interpolation.unwrap_or(preference);
+            let framed = doc.layer(id).ok_or(EngineError::NoLayer(id))?.frame.is_some();
+            let mut previous = smart(doc, id)?.clone();
+            previous.cache = None;
             for told in unapplied_filters(smart(doc, id)?).iter().map(|name| unapplied_filter_warning(name)) {
                 if !warnings.contains(&told) {
                     warnings.push(told);
@@ -959,10 +979,13 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             }
             let old = parent_frame(doc, smart(doc, id)?, link.opened_size);
             let sm = smart_mut(doc, id)?;
+            // The fit that took the new contents' units onto the old ones, for the masks' map below.
+            let mut fit = Affine::IDENTITY;
             if let Some(m) = old.and_then(|frame| fit_map(frame, new, Fit::Contents))
                 && !already_fitted(&m)
                 && m.inverse().is_some()
             {
+                fit = m;
                 // Contents still as large as they were opened: only the PSD's stored size differs.
                 if sm.psd_raw.is_some() && child.size == link.opened_size {
                     restate_units(sm, &m, new);
@@ -980,6 +1003,9 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             sm.drawn_interpolation = Some(preference);
             sm.source_size = None;
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
+            let map = if framed { None } else { crate::transform_cmds::box_map(doc, &previous, smart(doc, id)?, &fit, method) };
+            let fmt = doc.pixel_format();
+            crate::transform_cmds::follow_box_map(fmt, doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?, map, method)?;
             refresh_or_fail(doc, id)?;
         }
         Ok(warnings)
@@ -1064,3 +1090,7 @@ mod replace_layer_name_tests;
 #[cfg(test)]
 #[path = "export_contents_converted_layer_tests.rs"]
 mod export_contents_converted_layer_tests;
+
+#[cfg(test)]
+#[path = "relink_layer_name_tests.rs"]
+mod relink_layer_name_tests;

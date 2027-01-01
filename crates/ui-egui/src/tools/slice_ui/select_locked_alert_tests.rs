@@ -86,3 +86,35 @@ fn an_unlocked_click_opens_no_alert() {
     click(&mut app, 150.0, 120.0);
     assert!(alerts(&app).is_empty(), "no alert without the lock: {:?}", alerts(&app));
 }
+
+/// The first press on another window's document comes while the document before is still the active one (#30832).
+#[test]
+fn a_press_on_another_document_goes_by_that_documents_lock() {
+    use crate::canvas::document_display::CanvasHost;
+    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+    for locked in [0, 1] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        for document in 0..2 {
+            app.run("file.new", json!({"width": 200, "height": 160})).unwrap();
+            app.run("view.lockSlices", json!({"on": document == locked})).unwrap();
+        }
+        app.session.set_active(0);
+        app.ui.tool = Tool::SliceSelect;
+        app.sync_views();
+        let view = &mut app.ui.views[1];
+        (view.zoom, view.center) = (1.0, [100.0, 80.0]);
+        view.clear_pending();
+        let view = view.clone();
+        let ctx = app.ctx().clone();
+        let (rect, pos) = (Rect::from_min_size(Pos2::ZERO, vec2(200.0, 160.0)), Pos2::new(150.0, 120.0));
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        for events in [vec![Event::PointerMoved(pos)], vec![], vec![button(true)], vec![button(false)]] {
+            let mut output = ctx.run_ui(RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| {
+                crate::canvas::canvas_view(&mut app, ui, CanvasHost::main(1), rect, view.clone(), true);
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(app.session.active_index(), Some(0), "the press alone does not switch here");
+        assert_eq!(alerts(&app).len(), locked, "document {locked} is locked, the press is on document 1");
+    }
+}

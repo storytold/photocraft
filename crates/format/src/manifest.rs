@@ -182,6 +182,8 @@ pub struct NamedPathM {
 
 /// [`photocraft_doc::ColorIndices`]: the layer (by id) and its pixels' indices. Saved only while
 /// they hold for the layer as saved, so the layer's own pixels are the recorded ones on open.
+/// Indices that no longer held are saved as an empty map of another format than gray 8-bit: the
+/// marker of lost indices ([`photocraft_doc::ColorIndices::unknown`]), which holds for no pixels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ColorIndicesM {
     pub layer: u64,

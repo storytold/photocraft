@@ -368,3 +368,59 @@ fn exporting_contents_to_another_format_asks_first() {
     room.set(None);
     s.execute("layer.smartObjects.exportContents", json!({"path": path("out.psb")})).unwrap();
 }
+
+/// Contract that follows a lasso past the canvas reads a window of several canvases, so it asks
+/// the gate first and, refused, leaves the selection and history as they were.
+#[test]
+fn contract_of_an_enlarged_window_that_does_not_fit_leaves_the_selection_alone() {
+    let room = Room::new(None);
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    // A thin strip across the canvas, and a thin one down it: Add keeps the first outside the second.
+    s.execute("select.lasso", json!({"points": [[-1000, 100], [1400, 100], [1400, 110], [-1000, 110]]})).unwrap();
+    s.execute("select.lasso", json!({"points": [[100, -1000], [110, -1000], [110, 1300], [100, 1300]], "mode": "add"})).unwrap();
+    let bounds = |s: &Session| s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    let before = (state(&s), bounds(&s));
+
+    // 75 MiB lies between the old three-mask estimate and the four-mask budget.
+    for available in [75, 16] {
+        room.set(Some(headroom::RESERVE + available * MIB));
+        for radius in [1, 2] {
+            let err = s.execute("select.modify.contract", json!({"radius": radius, "applyAtCanvasBounds": true})).unwrap_err().to_string();
+            assert!(err.contains("Not enough memory to contract the selection"), "{err}");
+            assert_eq!((state(&s), bounds(&s)), before);
+        }
+    }
+
+    // Unchecked reads the canvas alone, which fits.
+    s.execute("select.modify.contract", json!({"radius": 1, "applyAtCanvasBounds": false})).unwrap();
+    s.execute("history.undo", json!({})).unwrap();
+    assert_eq!(bounds(&s), before.1);
+
+    room.set(Some(headroom::RESERVE + 96 * MIB));
+    s.execute("select.modify.contract", json!({"radius": 1, "applyAtCanvasBounds": true})).unwrap();
+    assert_ne!(bounds(&s), before.1);
+}
+
+/// The drop moves the selection across the canvas edge, where checked Contract needs a larger mask.
+#[test]
+fn contract_that_does_not_fit_restores_the_floating_selection() {
+    let room = Room::new(None);
+    let mut s = new_doc();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": -15})).unwrap();
+    let bounds = |s: &Session| s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    let before = (state(&s), bounds(&s));
+    let contract = json!({"radius": 1, "applyAtCanvasBounds": true});
+
+    room.set(Some(headroom::RESERVE));
+    let err = s.execute("select.modify.contract", contract.clone()).unwrap_err().to_string();
+    assert!(err.contains("Not enough memory to contract the selection"), "{err}");
+    assert_eq!((state(&s), bounds(&s)), before);
+    assert!(s.active().unwrap().floating.is_some());
+
+    room.set(None);
+    s.execute("select.modify.contract", contract).unwrap();
+    assert!(s.active().unwrap().floating.is_none());
+    assert!(bounds(&s).x0 < 0);
+}
