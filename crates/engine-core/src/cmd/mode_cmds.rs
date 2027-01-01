@@ -1190,9 +1190,10 @@ fn raw_ink_count(raw: &[u8]) -> Option<usize> {
     craft_psd::duotone::DuotoneView::parse(raw).map(|v| v.ink_count())
 }
 
-/// The Duotone Options dialog sends every row it shows: colours as `#rrggbb`, curves to a tenth of a percent. An ink
-/// that is the one the command uses without `inks` (the document's own, then the built-in ones) to that precision keeps
-/// that ink's exact colour and curve, so a change of type or of another row does not round the inks left alone.
+/// The Duotone Options dialog sends every row it shows: colours as `#rrggbb`, curves to a tenth of a percent. Of an ink
+/// at an index, the colour that equals the colour the command uses without `inks` there (the document's own, then the
+/// built-in ones) to a byte keeps that exact colour, and the curve that equals that curve to a tenth of a percent keeps
+/// that exact curve, each on its own, so a change of type or of another row does not round what is left alone.
 fn keep_unchanged(inks: &mut [DuotoneInk], own: &[DuotoneInk]) {
     let mut base = own.to_vec();
     base.extend(default_inks(4).into_iter().skip(base.len()));
