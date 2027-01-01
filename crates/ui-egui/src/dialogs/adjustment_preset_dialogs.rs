@@ -17,11 +17,8 @@ use crate::PhotocraftApp;
 const NAME: &str = "adjustmentPresets.name";
 
 /// The name dialog's result handler.
-pub(crate) const NAME_FAMILY: super::params::ParamFamily = super::params::ParamFamily {
-    check: Some(check_name),
-    document: Some(name_document),
-    ..super::params::ParamFamily::new(|key| key == NAME, run_name)
-};
+pub(crate) const NAME_FAMILY: super::params::ParamFamily =
+    super::params::ParamFamily { check: Some(check_name), document: Some(name_document), ..super::params::ParamFamily::new(|key| key == NAME, run_name) };
 
 /// The document New Preset keeps layers of: the dialog closes with it. The other namings belong to no document.
 fn name_document(captured: &Value) -> Option<DocId> {
@@ -43,10 +40,10 @@ pub(crate) enum Naming {
 /// may name other presets now.
 const STALE: &str = "The presets finished loading while this dialog was open. Open it again.";
 
-/// Whether a dialog opened while the library was `attached` holds ids that may name other entries now: ids made
-/// before the stored presets loaded are made anew when they load.
-fn stale(app: &PhotocraftApp, attached: bool) -> bool {
-    !attached && library(&app.session).is_attached()
+/// Whether a dialog opened when the library had `generation` holds ids that may name other entries now: ids made
+/// before the stored presets loaded are made anew when they load. Built-in ids keep their meaning.
+fn stale(app: &PhotocraftApp, generation: u64, ids: &[Option<String>]) -> bool {
+    library(&app.session).generation() as u64 != generation && ids.iter().flatten().any(|id| id.starts_with("own.") || id.starts_with("group."))
 }
 
 /// Opens the name dialog; `default` is the name it offers, selected.
@@ -58,14 +55,7 @@ pub(crate) fn ask_name(app: &mut PhotocraftApp, naming: Naming, default: String)
             (if *group { tl!("Rename Group") } else { tl!("Rename Preset") }, json!({"action": "rename", "id": id}), false, tl!("OK"))
         }
     };
-    // Only a dialog that holds an id can go stale when the stored presets load: one with no group named (first in the
-    // first group, or at the top level) finds its place when it is answered.
-    let holds_id = match &naming {
-        Naming::Preset { group } => group.is_some(),
-        Naming::Group { parent } => parent.is_some(),
-        Naming::Rename { .. } => true,
-    };
-    captured["attached"] = json!(library(&app.session).is_attached() || !holds_id);
+    captured["generation"] = json!(library(&app.session).generation());
     captured["offered"] = json!(default.as_str());
     // New Preset keeps the layers selected now, in this document.
     if matches!(naming, Naming::Preset { .. })
@@ -105,12 +95,12 @@ fn check_name(_app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Labe
 /// built-in keeps following the interface language.
 fn run_name(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let captured = super::params::captured(app, NAME);
-    if stale(app, captured["attached"].as_bool().unwrap_or(true)) {
+    let name = result.fields.text("name").unwrap_or_default().trim().to_owned();
+    let id_of = |key: &str| captured.get(key).and_then(Value::as_str).map(str::to_owned);
+    if stale(app, captured["generation"].as_u64().unwrap_or(0), &[id_of("group"), id_of("parent"), id_of("id")]) {
         alerts::report_error(app, tl!(STALE));
         return;
     }
-    let name = result.fields.text("name").unwrap_or_default().trim().to_owned();
-    let id_of = |key: &str| captured.get(key).and_then(Value::as_str).map(str::to_owned);
     if captured["action"] == "rename" && captured["offered"].as_str() == Some(name.as_str()) {
         return;
     }
@@ -154,8 +144,8 @@ pub(crate) fn made_id() -> egui::Id {
 struct Doomed {
     id: String,
     group: bool,
-    /// Whether the stored presets had loaded when the question was asked.
-    attached: bool,
+    /// The library's generation when the question was asked.
+    generation: u64,
 }
 
 /// Asks before the preset or group `id`, named `name`, is deleted.
@@ -169,7 +159,7 @@ pub(crate) fn ask_delete(app: &mut PhotocraftApp, id: String, name: &str, group:
         .title(title.to_owned())
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-        .tag(Doomed { id, group, attached: library(&app.session).is_attached() });
+        .tag(Doomed { id, group, generation: library(&app.session).generation() as u64 });
     match alerts::open_prompt(app, prompt) {
         Ok(_) => announce(app.ctx(), question, Politeness::Assertive),
         Err(_) => alerts::report_error(app, tl!("Answer the open question first, then delete again.")),
@@ -182,7 +172,7 @@ pub(crate) fn answer_delete(app: &mut PhotocraftApp, ctx: &egui::Context, answer
     if answer.choice != PromptChoice::Proceed {
         return true;
     }
-    if stale(app, doomed.attached) {
+    if stale(app, doomed.generation, &[Some(doomed.id.clone())]) {
         alerts::report_error(app, tl!(STALE));
         return true;
     }

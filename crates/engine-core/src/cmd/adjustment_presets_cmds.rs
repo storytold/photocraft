@@ -28,7 +28,7 @@ use crate::{EngineError, Result, Session};
 mod library;
 pub use library::{
     AdjustmentLibrary, Body, DELETE, LibGroup, LibPreset, MAX_GROUP_DEPTH, MAX_NAME_CHARS, MAX_STEPS, NEW_GROUP, OwnStep, PICTURE_SIDE, RENAME, SAVE,
-    decode_picture, library, save_refusal, savable, without_preset_store,
+    decode_picture, library, savable, save_refusal, without_preset_store,
 };
 pub(crate) use library::{decode_file, encode_file, library_mut};
 
@@ -243,7 +243,13 @@ impl<'a> Recipe<'a> {
 
     /// The name of a step's kind, as its layer is named.
     fn kind_label(&self, step: &OwnStep, mode: ColorMode) -> String {
-        self.adjustment(step, mode).map_or_else(|_| step.kind.clone(), |adj| adj.layer_label().to_string())
+        // The name depends on the kind alone: a step with no settings gives it without decoding a Color Lookup's table.
+        let named = if self.engine_params {
+            crate::adjust_params::from_params(&step.kind, &json!({}), None, mode)
+        } else {
+            crate::adjust_params::from_command_params(&step.kind, &json!({}), None, mode)
+        };
+        named.map_or_else(|_| step.kind.clone(), |adj| adj.layer_label().to_string())
     }
 }
 
@@ -383,8 +389,11 @@ fn listed_group(s: &Session, group: &LibGroup) -> Value {
         .iter()
         .map(|preset| {
             let reason = unavailable_preset(s, preset);
-            let layers: Vec<Value> =
-                Recipe::of(&preset.body).steps.iter().map(|step| json!({"kind": step.kind, "params": listed_params(step), "mode": blend_name(step.blend)})).collect();
+            let layers: Vec<Value> = Recipe::of(&preset.body)
+                .steps
+                .iter()
+                .map(|step| json!({"kind": step.kind, "params": listed_params(step), "mode": blend_name(step.blend)}))
+                .collect();
             json!({
                 "id": preset.id, "name": preset.name, "own": preset.builtin().is_none(), "layers": layers,
                 "available": reason.is_none(), "reason": reason, "hasPicture": preset.picture().is_some(),

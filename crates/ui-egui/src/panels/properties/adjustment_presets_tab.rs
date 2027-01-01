@@ -25,7 +25,8 @@ use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::tile_grid::{CaptionPlace, GridEvent, Tile, TileGrid, TileGroup};
 use photocraft_color::ColorMode;
 use photocraft_engine::cmd::adjustment_presets_cmds::{
-    APPLY, GROUPS, LibGroup, LibPreset, NEW_GROUP, Preset, SAVE, decode_picture, layer_commands, layer_label, library, save_refusal, savable, thumbnail, unavailable_preset,
+    APPLY, GROUPS, LibGroup, LibPreset, NEW_GROUP, Preset, SAVE, decode_picture, layer_commands, layer_label, library, savable, save_refusal, thumbnail,
+    unavailable_preset,
 };
 use serde_json::json;
 
@@ -242,6 +243,14 @@ fn set_picked(ctx: &egui::Context, picked: Option<Picked>) {
     ctx.data_mut(|data| data.insert_temp(picked_id(), picked));
 }
 
+/// Drops the pick when it is a preset.
+fn clear_preset_pick(ctx: &egui::Context) {
+    let preset = ctx.data(|data| data.get_temp::<Option<Picked>>(picked_id())).flatten().is_some_and(|picked| matches!(picked, Picked::Preset(_)));
+    if preset {
+        set_picked(ctx, None);
+    }
+}
+
 /// The group a new preset or group goes in: the selected group, or the selected preset's.
 fn target_group(app: &PhotocraftApp, picked: Option<&Picked>) -> Option<String> {
     match picked? {
@@ -262,6 +271,8 @@ fn pruned_closed(app: &PhotocraftApp, ctx: &egui::Context) -> BTreeMap<String, b
     }
     let mut closed = saved_value::<BTreeMap<String, bool>>(ctx, &CLOSED);
     let library = library(&app.session);
+    // Before the load the states of the groups made since are the ones kept for this session.
+    closed.extend(ctx.data(|data| data.get_temp::<BTreeMap<String, bool>>(early_closed_id())).unwrap_or_default());
     if library.is_attached() {
         let mut held = std::collections::HashSet::new();
         ids(&library.groups, &mut held);
@@ -274,10 +285,17 @@ fn pruned_closed(app: &PhotocraftApp, ctx: &egui::Context) -> BTreeMap<String, b
     closed
 }
 
+/// Records that the group is closed or open. While the stored presets load, an id the panel or a command made may name
+/// another group once they do, so its state is kept for this session only, and moves to the group's new id at the load.
 fn set_closed(ctx: &egui::Context, id: &str, closed: bool) {
-    let mut map = saved_value::<BTreeMap<String, bool>>(ctx, &CLOSED);
-    map.insert(id.to_owned(), closed);
-    set_saved_value(ctx, &CLOSED, map);
+    let waiting = ctx.data(|data| data.get_temp::<bool>(waiting_id())).unwrap_or(false);
+    if waiting && (id.starts_with("own.") || id.starts_with("group.")) {
+        ctx.data_mut(|data| data.get_temp_mut_or_default::<BTreeMap<String, bool>>(early_closed_id()).insert(id.to_owned(), closed));
+    } else {
+        let mut map = saved_value::<BTreeMap<String, bool>>(ctx, &CLOSED);
+        map.insert(id.to_owned(), closed);
+        set_saved_value(ctx, &CLOSED, map);
+    }
     ctx.request_repaint();
 }
 
@@ -356,13 +374,10 @@ fn holders(groups: &[LibGroup], id: &str) -> Option<Vec<String>> {
 /// or group went in opens, with the groups that hold it, so it shows.
 fn take_made(app: &PhotocraftApp, ctx: &egui::Context) {
     let Some(made) = ctx.data_mut(|data| data.remove_temp::<Option<Made>>(made_id())).flatten() else { return };
-    // The groups whose closed state this writes: before the stored presets load their ids may name other groups then.
-    let mut written = Vec::new();
     let picked = match made.command {
         SAVE => Picked::Preset(made.id),
         NEW_GROUP => {
             set_closed(ctx, &made.id, true);
-            written.push(made.id.clone());
             Picked::Group(made.id)
         }
         _ => return,
@@ -371,11 +386,7 @@ fn take_made(app: &PhotocraftApp, ctx: &egui::Context) {
         let groups = &library(&app.session).groups;
         for holder in holders(groups, group).unwrap_or_default().iter().chain(std::iter::once(group)) {
             set_closed(ctx, holder, false);
-            written.push(holder.clone());
         }
-    }
-    if !library(&app.session).is_attached() {
-        ctx.data_mut(|data| data.get_temp_mut_or_default::<Vec<String>>(unloaded_closed_id()).extend(written));
     }
     set_picked(ctx, Some(picked));
 }
@@ -391,30 +402,51 @@ fn greyed_reason(app: &PhotocraftApp, preset: &LibPreset) -> Option<String> {
 }
 
 /// Ids made before the stored presets loaded are made anew when they load, and the stored presets may use them for
-/// other entries: what the panel keeps by id (the selection, the pictures) starts over then.
+/// other entries: what the panel keeps by id (the selection, the pictures, a menu, the states of groups made since, a
+/// group or preset just made) starts over or moves to the new id then. A session with no store to load keeps its ids.
 fn forget_ids_on_load(app: &PhotocraftApp, ctx: &egui::Context) {
-    let id = egui::Id::unique("photocraft.adjustments.presets.attached");
-    let attached = library(&app.session).is_attached();
-    if ctx.data(|data| data.get_temp::<bool>(id)).is_some_and(|before| before != attached) {
+    let id = egui::Id::unique("photocraft.adjustments.presets.generation");
+    let library = library(&app.session);
+    let generation = library.generation();
+    ctx.data_mut(|data| data.insert_temp(waiting_id(), !library.is_attached()));
+    if ctx.data(|data| data.get_temp::<u32>(id)).is_some_and(|before| before != generation) {
         set_picked(ctx, None);
         ctx.data_mut(|data| {
             data.remove::<HashMap<String, Option<egui::TextureHandle>>>(pictures_id());
-            // A menu open across the load names an id the stored presets may use for another group.
             data.insert_temp::<Option<GroupMenu>>(group_menu_id(), None);
+            data.insert_temp::<Option<String>>(tile_menu_id(), None);
         });
-        // The closed states written before the load were for ids the stored presets may hold for other groups.
-        let before_load = ctx.data_mut(|data| data.remove_temp::<Vec<String>>(unloaded_closed_id())).unwrap_or_default();
-        if !before_load.is_empty() {
+        // A group or preset just made keeps its selection under its new id.
+        if let Some(made) = ctx.data_mut(|data| data.remove_temp::<Option<Made>>(made_id())).flatten() {
+            let moved = library.remapped(&made.id).map(|new| Made { id: new, group: made.group.as_deref().and_then(|group| library.remapped(group)), ..made });
+            ctx.data_mut(|data| data.insert_temp(made_id(), moved));
+        }
+        // The states of the groups made before the load go to their new ids; the stored groups keep theirs.
+        let early = ctx.data_mut(|data| data.remove_temp::<BTreeMap<String, bool>>(early_closed_id())).unwrap_or_default();
+        if !early.is_empty() {
             let mut closed = saved_value::<BTreeMap<String, bool>>(ctx, &CLOSED);
-            closed.retain(|id, _| !before_load.contains(id));
+            for (old, state) in early {
+                if let Some(new) = library.remapped(&old) {
+                    closed.insert(new, state);
+                }
+            }
             set_saved_value(ctx, &CLOSED, closed);
         }
     }
-    ctx.data_mut(|data| data.insert_temp(id, attached));
+    ctx.data_mut(|data| data.insert_temp(id, generation));
 }
 
-fn unloaded_closed_id() -> egui::Id {
+fn waiting_id() -> egui::Id {
+    egui::Id::unique("photocraft.adjustments.presets.waiting")
+}
+
+fn early_closed_id() -> egui::Id {
     egui::Id::unique("photocraft.adjustments.presets.closedBeforeLoad")
+}
+
+/// The preset a tile menu was opened on, so a menu left open across the load does not act on another preset.
+fn tile_menu_id() -> egui::Id {
+    egui::Id::unique("photocraft.adjustments.presets.tileMenu")
 }
 
 fn pictures_id() -> egui::Id {
@@ -443,8 +475,14 @@ fn buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui, picked: Option<&Picked>) 
             }
         }
         if group.clicked() {
-            let name = first_free_name(app, tl!("Group"));
-            ask_name(app, Naming::Group { parent: target_group(app, picked) }, name);
+            // A full library or a loading one that keeps no more changes is said now, not after a name is typed.
+            if let Some(reason) = library(&app.session).refusal(NEW_GROUP) {
+                app.ui.status = reason;
+                app.ui.status_error = true;
+            } else {
+                let name = first_free_name(app, tl!("Group"));
+                ask_name(app, Naming::Group { parent: target_group(app, picked) }, name);
+            }
         }
         if delete.clicked()
             && let Some(picked) = picked
@@ -576,9 +614,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 let header = out.headers.iter().find(|(at, _)| at == group).map(|(_, rect)| *rect);
                 // Only a click reaches the "…": a pick by the keyboard toggles the group wherever the pointer rests.
                 let clicked = ctx.input(|input| input.pointer.primary_released());
-                let on_more = header
-                    .zip(ctx.input(|input| input.pointer.interact_pos()))
-                    .filter(|(rect, at)| clicked && more_rect(*rect).contains(*at));
+                let on_more = header.zip(ctx.input(|input| input.pointer.interact_pos())).filter(|(rect, at)| clicked && more_rect(*rect).contains(*at));
                 if let Some((rect, _)) = on_more {
                     set_picked(&ctx, Some(Picked::Group(id.clone())));
                     ctx.data_mut(|data| data.insert_temp(group_menu_id(), Some(GroupMenu { group: id, at: more_rect(rect).left_bottom() })));
@@ -616,8 +652,9 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     for event in out.response.events {
         match event {
             // A cleared selection clears the pick, so Delete has no target the user dropped.
-            CollectionEvent::Selection { change: SelectionChange::Clear, .. } => set_picked(&ctx, None),
-            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } if keys.is_empty() => set_picked(&ctx, None),
+            // (a header pick made in this pass stays: only a preset pick is dropped).
+            CollectionEvent::Selection { change: SelectionChange::Clear, .. } => clear_preset_pick(&ctx),
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } if keys.is_empty() => clear_preset_pick(&ctx),
             CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 if let Some(item) = keys.into_iter().last().and_then(|key| shown.items.get(key)) {
                     set_picked(&ctx, Some(Picked::Preset(item.id.clone())));
@@ -626,6 +663,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             CollectionEvent::ContextMenu(request) => {
                 if let Some(item) = shown.items.get(request.key) {
                     set_picked(&ctx, Some(Picked::Preset(item.id.clone())));
+                    ctx.data_mut(|data| data.insert_temp::<Option<String>>(tile_menu_id(), Some(item.id.clone())));
                 }
             }
             CollectionEvent::Activate(key) => {
@@ -647,7 +685,8 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
     // A tile's menu shows while the grid reports its request.
-    if let Some(item) = out.response.menu.as_ref().and_then(|request| shown.items.get(request.key)) {
+    let menu_for = ctx.data(|data| data.get_temp::<Option<String>>(tile_menu_id())).flatten();
+    if let Some(item) = out.response.menu.as_ref().and_then(|request| shown.items.get(request.key)).filter(|item| menu_for.as_ref() == Some(&item.id)) {
         let picked = Picked::Preset(item.id.clone());
         let entries = menu_entries();
         if let Some(row) = Menu::context(tl!("Preset"), &out.response.response).pick(ui, &entries).picked {

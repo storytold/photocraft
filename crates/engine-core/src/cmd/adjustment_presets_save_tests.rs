@@ -2,11 +2,11 @@
 //! a preset, `adjustment.presets.newGroup` adds a group, `adjustment.presets.rename` and `adjustment.presets.delete`
 //! change presets and groups, built-in ones too; the library persists in the preset store.
 
-use photocraft_color::BlendMode;
+use photocraft_color::{BlendMode, ColorMode};
 use photocraft_doc::{Adjustment, Layer, LayerContent};
 use serde_json::{Value, json};
 
-use super::{APPLY, DELETE, LIST, NEW_GROUP, RENAME, SAVE, decode_picture, library, save_refusal};
+use super::{APPLY, DELETE, LIST, NEW_GROUP, RENAME, SAVE, decode_picture, library, save_refusal, without_preset_store};
 use crate::preset_store::{ADJUSTMENT_PRESETS_FILE, MemBackend, PresetStoreExt, open};
 use crate::{EngineError, Session};
 
@@ -746,4 +746,57 @@ fn a_photo_filter_density_with_more_digits_than_the_panel_writes_is_saved_as_it_
     new_doc(&mut s, "rgb");
     let applied = s.execute(APPLY, json!({"preset": made["id"]})).unwrap();
     assert_eq!(adjustment(&children(&s, applied["group"].as_u64().unwrap())[0]), &source);
+}
+
+/// A store's load makes the ids made before it anew, and says where each went; a session with no store never does.
+#[test]
+fn a_store_load_counts_as_a_new_generation_and_says_where_an_early_group_went() {
+    let mem = MemBackend::default();
+    let (mut s, _) = attached(&mem);
+    s.execute(NEW_GROUP, json!({"name": "Stored"})).unwrap();
+
+    let mut early = crate::session();
+    let before = library(&early).generation();
+    let early_group = early.execute(NEW_GROUP, json!({"name": "Early"})).unwrap()["id"].as_str().unwrap().to_string();
+    early.attach_preset_store(open(Box::new(mem.clone())));
+    assert_ne!(library(&early).generation(), before);
+    let now = library(&early).remapped(&early_group).expect("made again");
+    assert_eq!(library(&early).group(&now).unwrap().name, "Early");
+    assert_eq!(library(&early).remapped("tone").as_deref(), Some("tone"), "a built-in keeps its id");
+
+    let mut none = crate::session();
+    without_preset_store(&mut none);
+    assert_eq!(library(&none).generation(), 0, "no store loads, no id is made anew");
+}
+
+/// A layer whose group is hidden is hidden too, though its own eye is on.
+#[test]
+fn a_shown_layer_in_a_hidden_group_is_not_saved_and_the_refusal_says_the_layers_are_hidden() {
+    let mut s = rgb();
+    let out = s.execute(APPLY, json!({"preset": "tone.punch"})).unwrap();
+    let inner = out["layers"][0].as_u64().unwrap();
+    s.execute("layer.setProps", json!({"layer": out["group"], "visible": false})).unwrap();
+    let err = s.execute(SAVE, json!({"name": "Hidden", "layers": [inner]})).unwrap_err().to_string();
+    assert!(err.contains("hidden"), "{err}");
+}
+
+/// The panel's tenth of a percent does not give every density back; Save finds a value that does, or refuses.
+#[test]
+fn photo_filter_densities_save_or_are_refused_never_applied_as_something_else() {
+    let mut s = rgb();
+    let filter = add(&mut s, "photoFilter", json!({"filter": "warming85"}));
+    let doc_id = s.active().unwrap().doc.id;
+    for n in 1..400u32 {
+        let wanted = n as f32 * 0.002_501;
+        let doc = std::sync::Arc::make_mut(s.document_mut(doc_id).unwrap().doc_mut());
+        if let LayerContent::Adjustment(Adjustment::PhotoFilter { density, .. }) = &mut doc.layer_mut(photocraft_doc::LayerId(filter)).unwrap().content {
+            *density = wanted;
+        }
+        let source = adjustment(layer(&s, filter)).clone();
+        let Ok(made) = s.execute(SAVE, json!({"name": format!("D{n}"), "layers": [filter]})) else { continue };
+        let preset = library(&s).preset(made["id"].as_str().unwrap()).unwrap().1.clone();
+        let super::library::Body::Own { steps, .. } = &preset.body else { panic!("own") };
+        let back = crate::adjust_params::from_params(&steps[0].kind, &steps[0].params, None, ColorMode::Rgb).unwrap();
+        assert_eq!(back, source, "density {wanted}");
+    }
 }

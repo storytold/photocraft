@@ -307,15 +307,19 @@ fn shift_f10_opens_a_tile_menu_by_the_tile() {
     h.get_by_role_and_label(Role::Tab, "Presets").focus();
     h.run_steps(4);
     // Past the New Group button, into the grid, onto its first tile, then to the last: far from the grid's top left.
-    for key in [Key::Tab, Key::Tab, Key::ArrowDown, Key::End] {
+    for key in [Key::Tab, Key::Tab, Key::ArrowDown] {
         tap(&mut h, key);
     }
+    let first_name = tiles(&h).first().cloned().unwrap();
+    let first = h.get_by_role_and_label(Role::ListItem, &first_name).rect();
+    tap(&mut h, Key::End);
     let last = tiles(&h).last().cloned().unwrap();
     let tile = h.get_by_role_and_label(Role::ListItem, &last).rect();
     h.key_press_modifiers(Modifiers::SHIFT, Key::F10);
     h.run_steps(4);
     let menu = h.get_by_role_and_label(Role::MenuItem, "Rename…").rect();
-    assert!(tile.expand(60.0).contains(menu.min) && tile.min.y > 150.0, "the menu row {menu:?} hangs by the tile {tile:?}");
+    assert!(tile.min.y > first.max.y + 60.0, "the tile {tile:?} is well below the first {first:?}");
+    assert!(tile.expand(60.0).contains(menu.min) && !first.expand(60.0).contains(menu.min), "the menu row {menu:?} hangs by the tile {tile:?}");
 }
 
 /// A group the library no longer holds has no entry left in the closed-groups map, so an id made anew later starts open.
@@ -331,6 +335,37 @@ fn deleting_a_group_drops_its_closed_entry() {
     assert!(super::saved_value::<std::collections::BTreeMap<String, bool>>(&h.ctx, &super::CLOSED).contains_key(&id));
     run(&mut h, "adjustment.presets.delete", json!({"id": id}));
     assert!(!super::saved_value::<std::collections::BTreeMap<String, bool>>(&h.ctx, &super::CLOSED).contains_key(&id));
+}
+
+/// A group made before the stored presets load keeps its closed state under its new id, and the stored group that
+/// had the old id keeps the one it had.
+#[test]
+fn a_group_made_before_the_load_keeps_its_closed_state_and_the_stored_one_is_not_touched() {
+    use photocraft_engine::preset_store::{MemBackend, PresetStoreExt as _, open};
+    use std::collections::BTreeMap;
+    let mem = MemBackend::default();
+    let mut stored = photocraft_engine::Session::new();
+    stored.attach_preset_store(open(Box::new(mem.clone())));
+    let kept = stored.execute("adjustment.presets.newGroup", json!({"name": "Stored"})).unwrap()["id"].as_str().unwrap().to_owned();
+
+    let mut h = app("rgb");
+    h.run_steps(2);
+    // What the last session saved for the stored group.
+    super::set_saved_value(&h.ctx, &super::CLOSED, BTreeMap::from([(kept.clone(), true)]));
+    h.run_steps(2);
+    let early = run(&mut h, "adjustment.presets.newGroup", json!({"name": "Early"}))["id"].as_str().unwrap().to_owned();
+    assert_eq!(early, kept);
+    h.run_steps(2);
+    super::set_closed(&h.ctx, &early, false);
+    h.run_steps(2);
+    let warnings = h.state_mut().session.attach_preset_store(open(Box::new(mem.clone())));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    h.run_steps(4);
+    let now = photocraft_engine::cmd::adjustment_presets_cmds::library(&h.state().session).remapped(&early).unwrap();
+    assert_ne!(now, kept);
+    let closed = super::saved_value::<BTreeMap<String, bool>>(&h.ctx, &super::CLOSED);
+    assert_eq!(closed.get(&now), Some(&false), "the group made before the load stays open");
+    assert_eq!(closed.get(&kept), Some(&true), "the stored group keeps the state it had");
 }
 
 /// Save's refusal of the selected layers comes before the name dialog.

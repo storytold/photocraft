@@ -158,11 +158,24 @@ pub struct AdjustmentLibrary {
     attached: bool,
     /// The changes made before that, with the ids they made.
     pending: Vec<(Op, Vec<String>)>,
+    /// How many stores were attached: a store's load makes the ids made before it anew ([`Self::remapped`]).
+    generation: u32,
+    /// The ids made before the last attach, with the ids they have now.
+    remap: HashMap<String, String>,
 }
 
 impl Default for AdjustmentLibrary {
     fn default() -> Self {
-        AdjustmentLibrary { groups: seed_groups(&BTreeSet::new()), next_id: 1, rev: 0, deleted_builtins: BTreeSet::new(), attached: false, pending: Vec::new() }
+        AdjustmentLibrary {
+            groups: seed_groups(&BTreeSet::new()),
+            next_id: 1,
+            rev: 0,
+            deleted_builtins: BTreeSet::new(),
+            attached: false,
+            pending: Vec::new(),
+            generation: 0,
+            remap: HashMap::new(),
+        }
     }
 }
 
@@ -375,11 +388,20 @@ impl AdjustmentLibrary {
         Ok(made)
     }
 
+    /// Why a Save or New Group would be refused whatever it names: the library is full, or the store is still loading
+    /// and the changes that wait for it are as many as it keeps.
+    pub fn refusal(&self, cmd: &str) -> Option<String> {
+        if entries(&self.groups) >= MAX_ENTRIES {
+            return Some(full_message(cmd));
+        }
+        (!self.attached && self.pending.len() >= MAX_PENDING).then(|| loading_message(cmd))
+    }
+
     /// Makes `op` and, until a store is attached, keeps it to make again on the stored library.
     fn run(&mut self, op: Op) -> Result<Value> {
         // A change that could not be made again once the store is attached is refused, not lost then.
         if !self.attached && self.pending.len() >= MAX_PENDING {
-            return Err(bad(op.command(), format!("the presets are still loading and {MAX_PENDING} changes wait for them; try again")));
+            return Err(bad(op.command(), loading_message_text()));
         }
         let (answer, made) = self.make(&op)?;
         if !self.attached {
@@ -431,20 +453,45 @@ impl AdjustmentLibrary {
             }
         }
         let changed = library.rev != base;
+        library.generation = self.generation.wrapping_add(1);
+        library.remap = ids.into_iter().filter_map(|(old, new)| Some((old, new?))).collect();
         *self = library;
         (changed, lost)
+    }
+
+    /// How many stores were attached: what the panel and its dialogs hold by id from before the last one may name other
+    /// entries now, unless [`Self::remapped`] says where it went. A session with no store never changes it.
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// Where an id made before the last attach went: the same id for a built-in's and one the store did not take
+    /// (`None` for an entry that could not be made again).
+    pub fn remapped(&self, id: &str) -> Option<String> {
+        let made = id.starts_with("own.") || id.starts_with("group.");
+        if !made {
+            return Some(id.to_string());
+        }
+        self.remap.get(id).cloned()
     }
 
     /// Whether a preset store was attached. Ids made before it may name other entries once it is ([`Self::attach`]).
     pub fn is_attached(&self) -> bool {
         self.attached
     }
-
 }
 
 /// Why a library with [`MAX_ENTRIES`] entries takes no more.
 fn full_message_text() -> String {
     format!("the library holds {MAX_ENTRIES} presets and groups, the most it takes")
+}
+
+fn loading_message_text() -> String {
+    format!("the presets are still loading and {MAX_PENDING} changes wait for them; try again")
+}
+
+fn loading_message(cmd: &str) -> String {
+    bad(cmd, loading_message_text()).to_string()
 }
 
 fn full_message(cmd: &str) -> String {
@@ -507,23 +554,31 @@ fn step_of(layer: &Layer, adj: &Adjustment, mode: ColorMode) -> Result<Option<Ow
         Adjustment::ColorLookup { .. } => color_lookup_params(adj),
         _ => exact_colors(adj, crate::adjust_params::to_params(adj)),
     };
-    match crate::adjust_params::from_params(kind, &params, None, mode) {
-        Ok(back) if back == *adj => Ok(Some(OwnStep { kind: kind.into(), params, blend: layer.blend })),
-        _ => Err(bad(SAVE, format!("the settings of “{}” can't be kept in a preset", layer.name))),
+    let back_is_same = |params: &Value| crate::adjust_params::from_params(kind, params, None, mode).is_ok_and(|back| back == *adj);
+    if back_is_same(&params) {
+        return Ok(Some(OwnStep { kind: kind.into(), params, blend: layer.blend }));
     }
+    // A Photo Filter density the panel's tenth of a percent does not give back: the reader divides an f32 by 100, so
+    // one of the f32 values next to density × 100 does.
+    if let Adjustment::PhotoFilter { density, .. } = adj {
+        let near = (density * 100.0).to_bits();
+        for bits in near.saturating_sub(4)..=near.saturating_add(4) {
+            let mut exact = params.clone();
+            exact["density"] = json!(f64::from(f32::from_bits(bits)));
+            if back_is_same(&exact) {
+                return Ok(Some(OwnStep { kind: kind.into(), params: exact, blend: layer.blend }));
+            }
+        }
+    }
+    Err(bad(SAVE, format!("the settings of “{}” can't be kept in a preset", layer.name)))
 }
 
 /// `to_params` writes colours as "#rrggbb", rounded to bytes; a preset keeps them as they are, as [r, g, b] in 0..1,
-/// which the params take too, and a Photo Filter's density as it is. A Gradient Map drawn from a gradient keeps that
-/// gradient's params.
+/// which the params take too. A Gradient Map drawn from a gradient keeps that gradient's params.
 fn exact_colors(adj: &Adjustment, mut params: Value) -> Value {
     match adj {
         Adjustment::BlackWhite { tint: Some(color), .. } => params["tintColor"] = json!(color),
-        // `to_params` rounds the density to a tenth of a percent; an imported file may hold more digits.
-        Adjustment::PhotoFilter { color, density, .. } => {
-            params["color"] = json!(color);
-            params["density"] = json!(f64::from(*density) * 100.0);
-        }
+        Adjustment::PhotoFilter { color, .. } => params["color"] = json!(color),
         Adjustment::GradientMap { stops, source: None, .. } => {
             params["stops"] = json!(stops.iter().map(|(at, color)| json!([at, color])).collect::<Vec<_>>());
         }
@@ -582,6 +637,19 @@ fn collect(layer: &Layer, mode: ColorMode, depth: usize, seen: &mut BTreeSet<Lay
     Ok(())
 }
 
+/// Whether `id` shows in the picture as far as its own and its groups' eyes go: a layer in a hidden group is hidden too.
+fn shown(doc: &Document, id: LayerId) -> bool {
+    let index = doc.layers.index();
+    let mut at = Some(id);
+    while let Some(current) = at {
+        if !doc.layer(current).is_some_and(|layer| layer.visible) {
+            return false;
+        }
+        at = index.parent(current);
+    }
+    true
+}
+
 /// Whether Save has something to keep: one of the selected layers is an adjustment layer, or a group holding one.
 /// Save itself still refuses an adjustment whose settings don't come back the same.
 pub fn savable(s: &Session) -> bool {
@@ -594,22 +662,26 @@ pub fn savable(s: &Session) -> bool {
             }
     }
     let Some(state) = s.active() else { return false };
-    state.selected_layers().iter().filter_map(|id| state.doc.layer(*id)).any(|layer| holds(layer, 0))
+    state.selected_layers().iter().filter(|id| shown(&state.doc, **id)).filter_map(|id| state.doc.layer(*id)).any(|layer| holds(layer, 0))
 }
 
 /// Why Save would refuse the selected layers before it asks for a name: an adjustment whose settings don't come back the
 /// same, or too many layers; `None` when it takes them. Save itself refuses the same.
 pub fn save_refusal(s: &Session) -> Option<String> {
     let state = s.active()?;
-    if entries(&library(s).groups) >= MAX_ENTRIES {
-        return Some(full_message(SAVE));
+    if let Some(why) = library(s).refusal(SAVE) {
+        return Some(why);
     }
     let index = state.doc.layers.index();
     let mut ids = state.selected_layers().to_vec();
     ids.sort_by(|a, b| index.path(*a).cmp(&index.path(*b)));
     ids.dedup();
     let (mut steps, mut seen) = (Vec::new(), BTreeSet::new());
-    ids.into_iter().filter_map(|id| state.doc.layer(id)).find_map(|layer| collect(layer, state.doc.mode, 0, &mut seen, &mut steps).err()).map(|e| e.to_string())
+    ids.into_iter()
+        .filter(|id| shown(&state.doc, *id))
+        .filter_map(|id| state.doc.layer(id))
+        .find_map(|layer| collect(layer, state.doc.mode, 0, &mut seen, &mut steps).err())
+        .map(|e| e.to_string())
 }
 
 /// The picture of `doc` as a PNG, at most [`PICTURE_SIDE`] a side.
@@ -665,9 +737,17 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     ids.dedup();
     let mut steps = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut hidden = false;
     for id in ids {
         let layer = doc.layer(id).ok_or_else(|| bad(SAVE, format!("no layer {}", id.0)))?;
+        if !shown(doc, id) {
+            hidden = true;
+            continue;
+        }
         collect(layer, doc.mode, 0, &mut seen, &mut steps)?;
+    }
+    if steps.is_empty() && hidden {
+        return Err(bad(SAVE, "the layers are hidden: a preset keeps the adjustment layers that are shown"));
     }
     if steps.is_empty() {
         return Err(bad(SAVE, "none of the layers is an adjustment layer: a preset keeps adjustment layers only"));
@@ -936,7 +1016,8 @@ pub(crate) fn decode_file(bytes: &[u8]) -> std::result::Result<AdjustmentLibrary
     // Past every id the file holds, whatever its counter says, so a new id is never one in use.
     let used = reader.ids.iter().filter_map(|id| id.strip_prefix("own.").or_else(|| id.strip_prefix("group."))).filter_map(|n| n.parse::<u64>().ok()).max();
     let next_id = used.map_or(Some(1), |n| n.checked_add(1)).ok_or("no ids are left")?.max(file.next_id);
-    let mut library = AdjustmentLibrary { groups, next_id, rev: 0, deleted_builtins, attached: false, pending: Vec::new() };
+    let mut library =
+        AdjustmentLibrary { groups, next_id, rev: 0, deleted_builtins, attached: false, pending: Vec::new(), generation: 0, remap: HashMap::new() };
     for seed in seed_groups(&library.deleted_builtins) {
         if !reader.ids.contains(&seed.id) {
             let presets: Vec<LibPreset> = seed.presets.into_iter().filter(|preset| !reader.ids.contains(&preset.id)).collect();

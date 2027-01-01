@@ -238,6 +238,8 @@ pub(crate) fn droplet(a: &DropletArgs, out: &mut dyn Write, err: &mut dyn Write)
         p["output"] = json!(text(o, "--out")?);
     }
     let mut s = photocraft_engine::Session::new();
+    // No preset store loads here: adjustment preset commands in the droplet's actions wait for none.
+    photocraft_engine::cmd::adjustment_presets_cmds::without_preset_store(&mut s);
     let id = "file.automate.runDroplet";
     let r = s.execute(id, p)?;
     for f in r["files"].as_array().into_iter().flatten() {
