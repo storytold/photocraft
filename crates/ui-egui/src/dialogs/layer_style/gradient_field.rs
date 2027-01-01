@@ -20,7 +20,6 @@ use craft::ui::form::Field;
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::SaveKey;
-use craft::ui::runtime::sampler::CanvasGesture;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::NumberField;
 use photocraft_color::Color;
@@ -219,7 +218,8 @@ pub(crate) struct GradientEditorDialog {
     /// The Gradient tool's editor is open: its window keeps its size under a save key, where the framework would also
     /// keep a closed state that the next opening reads, so the dialog holds its open state itself.
     open: bool,
-    /// The selected marker of the stop bar: the first colour stop on opening, as the editor's own selection starts.
+    /// The selected marker of the Gradient tool's editor's stop bar: the first colour stop on opening, as the editor's
+    /// own selection starts. The Layer Style editor keeps its selection in the stop bar, and this stays unused there.
     selected: Option<StopRef>,
     /// The canvas a click on samples into the selected colour stop while the Gradient tool's editor is the top dialog
     /// (#28959): its presses pass the modal layer and its view stays usable.
@@ -256,6 +256,11 @@ impl GradientEditorDialog {
             self.canvas = canvas;
         }
         self
+    }
+
+    /// The canvas the Gradient tool's editor samples a click on into its selected colour stop (#28959), if any.
+    pub(crate) fn sampling_canvas(&self) -> Option<egui::Id> {
+        self.canvas
     }
 
     /// The colour stop selected in the Gradient tool's editor, by its index in [`current`](Self::current)'s colour
@@ -420,13 +425,10 @@ impl StackDialog for GradientEditorDialog {
         let sampler = colors.map(|(fg, bg)| crate::gradient_ui::stops::sampler(fg, bg));
         let (selected, canvas) = (&mut self.selected, self.canvas);
         let shown = form.show(ui, |ui, form, draft| {
-            // With a colour stop selected, a click on the image samples into it (#28959): the press passes the modal
-            // layer to the dialog tool (`canvas_input::DialogPick::GradientStop`).
+            // With a colour stop selected, a click on the image samples into it (#28959): the dialog tool
+            // (`canvas_input::DialogPick::GradientStop`) lets the press through the modal layer while it is armed.
             if let Some(canvas) = canvas {
                 form.keep_view_open(canvas);
-                if matches!(*selected, Some(StopRef::Color(i)) if i < draft.stops.color.len()) {
-                    form.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
-                }
             }
             // A live stop an undo in the dialog brought back shows the current colour before anything is picked.
             if let Some((fg, bg)) = colors {

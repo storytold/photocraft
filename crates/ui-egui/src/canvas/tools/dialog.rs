@@ -48,8 +48,9 @@ pub(super) fn doc_point(pointer: &ToolPointer, cx: &ToolContext<'_>) -> [f64; 2]
 pub(crate) fn dialog_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut DialogTools, host: CanvasHost) -> Option<FamilyTool<'a>> {
     let pick = scope.with_app(|app| (app.session.active_index() == Some(host.idx)).then(|| canvas_input::armed(app)).flatten())?;
     // Neither Fill nor Stroke has a control that takes the press, so the host lets it through the dialog's modal layer, which
-    // keeps this canvas's view open (`params::open_with` gives every parameter dialog the canvas).
-    if pick == DialogPick::FillForeground {
+    // keeps this canvas's view open (`params::open_with` gives every parameter dialog the canvas). The Gradient tool's
+    // Gradient Editor keeps its document's view open too (#28959); only a press the pick takes passes.
+    if matches!(pick, DialogPick::FillForeground | DialogPick::GradientStop) {
         let ctx = scope.with_app(|app| app.ctx().clone());
         sampler::pass_tool_gesture(&ctx, host.canvas_id(), CanvasGesture::PRIMARY);
     }
@@ -134,7 +135,7 @@ impl CanvasTool for DialogTool<'_> {
                 DialogPick::FillForeground if !mods.alt && crate::stroke_ui::pick_on_canvas(app, at) => (true, true),
                 DialogPick::FillForeground => (canvas_input::pick_fill_foreground(app, at, mods), true),
                 // A drag after the press was not measured (#28959), so the press is the whole gesture.
-                DialogPick::GradientStop => (canvas_input::pick_gradient_stop(app, at), true),
+                DialogPick::GradientStop => (canvas_input::pick_gradient_stop(app, at, mods), true),
                 DialogPick::ColorRange => (canvas_input::pick_color_range(app, at, mods), !follows),
                 // A drag after the locator's press does nothing (#9648).
                 DialogPick::Locator => (canvas_input::locate(app, at), true),

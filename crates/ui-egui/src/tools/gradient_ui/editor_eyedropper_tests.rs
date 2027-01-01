@@ -4,8 +4,8 @@
 //! the Gradient tool shows again. Sampling adds no history state and leaves the foreground colour, and without a
 //! selected colour stop a click changes no stop.
 
-use craft::color_ui::ui::SampleSize;
-use egui::accesskit::Role;
+use craft::color_ui::ui::{SampleSize, SampleSource};
+use egui::accesskit::{Role, Toggled};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -113,6 +113,11 @@ fn near(a: [f32; 3], b: [f32; 3]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1.5 / 255.0)
 }
 
+/// Whether the toolbar shows the tool named `name` ("Gradient Tool") as current.
+fn toolbar_current(h: &H, name: &str) -> bool {
+    h.query_all_by(|n| n.role() == Role::Button && n.toggled() == Some(Toggled::True)).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(name)))
+}
+
 fn close_with(h: &mut H, action: &str) {
     match action {
         "Escape" => h.key_press(Key::Escape),
@@ -131,11 +136,13 @@ fn a_selected_colour_stop_shows_the_eyedropper_until_the_dialog_closes_in_any_wa
         open(&mut h);
         assert_eq!(shown_tool(h.state()), Tool::Eyedropper, "{action}: the Eyedropper shows while a colour stop is selected");
         assert!(h.query_by_label("Show Sampling Ring").is_some(), "{action}: the options bar is the Eyedropper's");
+        assert!(toolbar_current(&h, "Eyedropper Tool"), "{action}: the toolbar shows the Eyedropper as current");
         assert_eq!(h.state().ui.tool, Tool::Gradient, "{action}: the Gradient tool stays selected underneath");
         close_with(&mut h, action);
         assert!(!is_open(&h), "{action} closed the editor");
         assert_eq!(shown_tool(h.state()), Tool::Gradient, "{action}: the Gradient tool shows again");
         assert!(h.query_by_label("Show Sampling Ring").is_none(), "{action}: the options bar is the Gradient tool's again");
+        assert!(toolbar_current(&h, "Gradient Tool") && !toolbar_current(&h, "Eyedropper Tool"), "{action}: the toolbar shows the Gradient tool again");
         assert_eq!(history(&h), steps, "{action}: the tool switch is no history state");
     }
 }
@@ -223,4 +230,58 @@ fn without_a_selected_colour_stop_a_click_on_the_image_changes_no_stop() {
     click_at(&mut h, pos);
     assert_eq!(editor(&h).unwrap().current().stops, stops, "the click changed no stop");
     assert_eq!(history(&h), steps, "nothing was drawn");
+    // The modal dialog still keeps the Gradient tool's drag off the image.
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let end = crate::canvas::testing::to_screen(h.state(), [300.5, 150.5]);
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    for step in 1..=6_u8 {
+        h.event(Event::PointerMoved(pos + (end - pos) * (f32::from(step) / 6.0)));
+        h.run_steps(1);
+    }
+    h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+    assert_eq!(history(&h), steps, "the drag drew no gradient");
+    assert_eq!(h.state().session.active().unwrap().doc, doc, "the document is unchanged");
+}
+
+#[test]
+fn the_click_samples_with_the_eyedroppers_sample_setting() {
+    // An empty layer over the background: at column 30 All Layers sees the white background, Current Layer nothing.
+    for (source, white) in [(SampleSource::All, true), (SampleSource::Current, false)] {
+        let mut h = app();
+        h.state_mut().run("layer.new.layer", json!({})).unwrap();
+        h.state_mut().ui.tool_options.eyedropper.source = source;
+        h.run_steps(2);
+        open(&mut h);
+        click_image(&mut h, [30.5, 150.5]);
+        assert_eq!(near(stop_color(&h, 0), [1.0, 1.0, 1.0]), white, "{source:?}: the stop is white only from All Layers: {:?}", stop_color(&h, 0));
+    }
+}
+
+#[test]
+fn with_no_document_open_the_editor_shows_no_eyedropper() {
+    let mut h = app();
+    h.state_mut().run("file.close", json!({"save": false})).unwrap();
+    h.run_steps(4);
+    super::open(h.state_mut());
+    h.run_steps(4);
+    assert!(editor(&h).and_then(|editor| editor.selected_color_stop()).is_some(), "a colour stop is selected");
+    assert_eq!(shown_tool(h.state()), Tool::Gradient, "nothing to sample: the Gradient tool shows");
+}
+
+#[test]
+fn escape_gives_the_focus_back_to_the_gradient_picker() {
+    let mut h = app();
+    h.get_by_label("Gradient picker").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(is_open(&h), "Enter on the preview opened the editor");
+    h.key_press(Key::Escape);
+    h.run_steps(6);
+    assert!(!is_open(&h), "Escape closed the editor");
+    assert!(h.get_by_label("Gradient picker").is_focused(), "the focus is back on the preview");
 }

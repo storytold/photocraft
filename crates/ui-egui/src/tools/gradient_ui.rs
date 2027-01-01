@@ -71,6 +71,11 @@ pub struct LiveGradient {
     preview: Option<(u64, Arc<Document>)>,
     /// Screen point of the Enter-opened gradient preset picker while it is open (#17545).
     pub(crate) enter_picker: Option<[f32; 2]>,
+    /// The Gradient picker in the options bar had the keyboard focus when last drawn.
+    picker_focused: bool,
+    /// The Gradient Editor opened from the focused picker: the picker takes the focus back when it is drawn again (the
+    /// bar shows the Eyedropper's while the editor samples, so the picker's focus is gone by then).
+    refocus_picker: bool,
 }
 
 impl LiveGradient {

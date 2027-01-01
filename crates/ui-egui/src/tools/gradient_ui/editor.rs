@@ -79,6 +79,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) {
     let preset = app.session.presets().gradient.clone();
     let shown = stops::of_preset(&preset, fg, bg);
     app.gradient.tool_editor = Some(Opening { stops: shown.clone(), preset });
+    app.gradient.refocus_picker = app.gradient.picker_focused;
     // A click on the document's canvas samples into the selected colour stop (#28959).
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     app.framework.dialogs.open(GradientEditorDialog::for_tool(shown, fg, bg).sampling(canvas));

@@ -110,7 +110,10 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
     }
     if top == crate::gradient_ui::editor::dialog() {
         let editor = crate::gradient_ui::editor::open_dialog(app)?;
-        return editor.selected_color_stop().map(|_| DialogPick::GradientStop);
+        // Only over the document the editor opened on: nothing to sample with no document, nor once another is active.
+        let active = app.session.active_index().map(|idx| CanvasHost::primary(app, idx).canvas_id());
+        let sampled = editor.sampling_canvas().is_some_and(|canvas| Some(canvas) == active);
+        return editor.selected_color_stop().filter(|_| sampled).map(|_| DialogPick::GradientStop);
     }
     if let Some((dropper, _)) = app.dialog_dropper.as_ref().filter(|(dropper, _)| *dropper == top) {
         if dialogs.get_by_id::<ColorPickerDialog>(*dropper).is_some() {
@@ -430,17 +433,26 @@ pub(crate) fn pick_fill_foreground(app: &mut PhotocraftApp, at: [f64; 2], mods: 
 }
 
 /// A press at `at` with the Gradient tool's Gradient Editor open and a colour stop selected (#28959): the stop takes
-/// the colour the Eyedropper picks there, with its Sample Size and Sample. The dialog's edit reaches the tool only with
-/// OK, so the press adds no history state, and the foreground colour stays. A point off the image or over
-/// transparency changes nothing but is still the dialog's press.
-pub(crate) fn pick_gradient_stop(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
+/// the colour the Eyedropper picks there, with its Sample Size and Sample, and a live region says so. The dialog's
+/// edit reaches the tool only with OK, so the press adds no history state, and the foreground colour stays. An Alt
+/// press is not taken (not measured, as with Fill's pick), and a point off the image or over transparency changes
+/// nothing but is still the dialog's press.
+pub(crate) fn pick_gradient_stop(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
+    if mods.alt {
+        return false;
+    }
     let options = app.ui.tool_options.eyedropper;
     let Some(rgb) = crate::canvas::sampling::pick(app, at, options.size, options.source) else { return true };
     let id = crate::gradient_ui::editor::dialog();
     let Some(editor) = app.framework.dialogs.get_mut_by_id::<crate::dialogs::layer_style::gradient_field::GradientEditorDialog>(id) else {
         return false;
     };
-    editor.set_selected_color(rgb);
+    if editor.set_selected_color(rgb) {
+        // The stop changes away from the focus, which stays in the dialog: a live region says so.
+        let [r, g, b] = rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let note = crate::i18n::fmt(tl!("Color stop set to {color}"), &[("color", &format!("#{r:02x}{g:02x}{b:02x}"))]);
+        craft::ui::runtime::access::announce(app.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
+    }
     true
 }
 
