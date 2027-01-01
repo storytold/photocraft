@@ -605,6 +605,9 @@ impl Session {
         if spec.id == "layer.delete" {
             return commands::delete_refusal(self, params);
         }
+        if spec.id == "layer.createClippingMask" {
+            return crate::cmd::table::model::layer_menu::create_clip_refusal(self, params);
+        }
         // Convert to Smart Object (or for Smart Filters) naming its layer is judged on that layer, not on the selection
         // the menu reads (#26177).
         channel_cmds::mask_target_enabled(self, spec.id, params)

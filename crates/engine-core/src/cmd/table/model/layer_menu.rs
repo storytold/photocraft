@@ -349,7 +349,7 @@ fn order_and_clipping() -> Vec<CommandSpec> {
             "Create Clipping Mask",
             ["Layer"],
             Some("Cmd+Alt+G"),
-            r##"{"layer":id?} (no layer: every selected layer but the lowest clips to the layer below it)"##,
+            r##"{"layer":id?} (named layer: clips just that layer. Missing or null layer: clips the selection, with the lowest selected layer as the base when several layers are selected)"##,
             can_create_clipping_mask,
             |s, p| set_clipped(s, p, true)
         ),
@@ -365,18 +365,29 @@ fn order_and_clipping() -> Vec<CommandSpec> {
     ]
 }
 
-/// Layer › Create Clipping Mask refuses states that cannot clip (#30561): a group or artboard,
-/// the bottom layer inside a group, the Background, and several selected layers that are not
-/// adjacent siblings. Several adjacent layers with a group among them were not measured and keep
-/// today's behaviour.
+/// The menu checks the selection, as it passes no params.
 fn can_create_clipping_mask(s: &Session) -> std::result::Result<(), String> {
-    has_layer(s)?;
-    let Some(st) = s.active() else { return Err("no document open".into()) };
-    let selected = st.selected_layers();
-    match selected {
+    create_clip_refusal(s, &Value::Null)
+}
+
+/// Create Clipping Mask checks the named layer when supplied, or the selection otherwise (#30561).
+/// A single target cannot be the Background, a group or artboard without a frame, or the bottom
+/// layer inside a group. Multiple selected layers must be adjacent siblings. Adjacent selections
+/// with a group among them were not measured and keep today's behaviour.
+pub(crate) fn create_clip_refusal(s: &Session, p: &Value) -> std::result::Result<(), String> {
+    let st = s.active().ok_or("no document open")?;
+    let named;
+    let targets = if p.get("layer").is_some_and(|layer| !layer.is_null()) {
+        named = layer_param(s, p).map_err(|e| e.to_string())?;
+        std::slice::from_ref(&named)
+    } else {
+        has_layer(s)?;
+        st.selected_layers()
+    };
+    match targets {
         [] => Err("no active layer".into()),
         [id] => {
-            let Some(layer) = st.doc.layer(*id) else { return Err("no active layer".into()) };
+            let Some(layer) = st.doc.layer(*id) else { return Err(format!("no layer {}", id.0)) };
             if st.doc.is_background(*id) {
                 return Err("the Background cannot be clipped".into());
             }

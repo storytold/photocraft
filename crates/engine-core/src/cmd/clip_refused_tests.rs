@@ -1,8 +1,9 @@
-//! #30561: `layer.createClippingMask` is disabled and changes neither layers nor History for a
-//! group or artboard, the bottom layer inside a group, the Background, and several selected layers
-//! that are not adjacent. Clipping onto a pixel layer, the Background, a group or a hidden layer,
-//! between two layers inside a group, and on a layer with Lock All still work; a clipped group in
-//! an opened file is kept; several adjacent layers with a group among them keep today's behaviour.
+//! #30561: `layer.createClippingMask` refuses a group or artboard, the bottom layer inside a group,
+//! or the Background when named or selected alone. Without a named layer, the command also refuses
+//! non-adjacent selections. Refusals leave layers and History unchanged. Clipping onto a pixel layer,
+//! the Background, a group or a hidden layer, between two layers inside a group, and on a layer with
+//! Lock All still work. A clipped group in an opened file is kept. Several adjacent selected layers
+//! with a group among them keep today's behaviour.
 
 use super::*;
 
@@ -122,6 +123,42 @@ fn refused_for_non_adjacent_selected_layers() {
 }
 
 #[test]
+fn named_layer_clips_with_non_adjacent_selection() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 40})).unwrap();
+    let l1 = layer_id(s.execute("layer.new.layer", json!({"name": "L1"})).unwrap());
+    let l2 = layer_id(s.execute("layer.new.layer", json!({"name": "L2"})).unwrap());
+    let l3 = layer_id(s.execute("layer.new.layer", json!({"name": "L3"})).unwrap());
+    select_many(&mut s, &[l1, l3]);
+
+    let params = json!({"layer": l3.0});
+    assert!(!s.is_enabled(CLIP));
+    assert!(s.is_enabled_with(CLIP, &params));
+    s.execute(CLIP, params).unwrap();
+    assert!(doc(&s).layer(l3).unwrap().clipped);
+    assert!(!doc(&s).layer(l1).unwrap().clipped);
+    assert!(!doc(&s).layer(l2).unwrap().clipped);
+}
+
+#[test]
+fn named_background_is_refused_with_adjacent_selection() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 40})).unwrap();
+    let bg = doc(&s).layers[0].id;
+    let top = layer_id(s.execute("layer.new.layer", json!({"name": "Top"})).unwrap());
+    select_many(&mut s, &[bg, top]);
+
+    let params = json!({"layer": bg.0});
+    let before_doc = doc(&s).clone();
+    let before_states = states(&s);
+    assert!(s.is_enabled(CLIP));
+    assert!(!s.is_enabled_with(CLIP, &params));
+    assert!(matches!(s.execute(CLIP, params), Err(EngineError::Disabled(_, why)) if why == "the Background cannot be clipped"));
+    assert!(*doc(&s) == before_doc);
+    assert_eq!(states(&s), before_states);
+}
+
+#[test]
 fn allowed_onto_pixel_background_group_hidden_and_inside_group() {
     // Onto Background, onto a pixel layer, onto a hidden layer, onto a group.
     let mut s = crate::session();
@@ -211,12 +248,15 @@ fn clipped_group_in_opened_file_is_kept() {
 
 #[test]
 fn unmeasured_adjacent_layers_with_group_keeps_todays_behaviour() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 40, "height": 40})).unwrap();
-    let base = layer_id(s.execute("layer.new.layer", json!({"name": "Base"})).unwrap());
-    let group = layer_id(s.execute("layer.new.group", json!({"name": "G"})).unwrap());
-    select_many(&mut s, &[base, group]);
-    assert!(s.is_enabled(CLIP), "adjacent layers with a group among them keep today's behaviour");
-    s.execute(CLIP, json!({})).unwrap();
-    assert!(doc(&s).layer(group).unwrap().clipped);
+    for params in [json!({}), json!({"layer": null})] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 40})).unwrap();
+        let base = layer_id(s.execute("layer.new.layer", json!({"name": "Base"})).unwrap());
+        let group = layer_id(s.execute("layer.new.group", json!({"name": "G"})).unwrap());
+        select_many(&mut s, &[group, base]);
+        assert!(s.is_enabled(CLIP), "adjacent layers with a group among them keep today's behaviour");
+        s.execute(CLIP, params).unwrap();
+        assert!(doc(&s).layer(group).unwrap().clipped);
+        assert!(!doc(&s).layer(base).unwrap().clipped);
+    }
 }
