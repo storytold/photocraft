@@ -222,14 +222,17 @@ pub(crate) fn bundled_label(set: &str) -> &'static str {
 }
 
 /// Opens `prompt`, or says why it could not open: another question is up.
-fn ask(app: &mut PhotocraftApp, prompt: StandardPrompt) {
+fn ask(app: &mut PhotocraftApp, prompt: StandardPrompt) -> Result<(), String> {
     if alerts::open_prompt(app, prompt).is_err() {
-        alerts::report_error(app, tl!("Answer the open question first, then try again."));
+        let reason = tl!("Answer the open question first, then try again.").to_string();
+        alerts::report_error(app, &reason);
+        return Err(reason);
     }
+    Ok(())
 }
 
 /// Reset Tool Presets…, a bundled set or a saved set: asks whether to replace the list or append `source` to it.
-pub(crate) fn ask_replace(app: &mut PhotocraftApp, source: Source) {
+pub(crate) fn ask_replace(app: &mut PhotocraftApp, source: Source) -> Result<(), String> {
     let message = match &source {
         Source::Defaults => tl!("Replace the current tool presets with the default tool presets?").to_owned(),
         Source::Bundled(set) => crate::i18n::fmt(tl!("Replace the current tool presets with the {set} set?"), &[("set", bundled_label(set))]),
@@ -242,25 +245,27 @@ pub(crate) fn ask_replace(app: &mut PhotocraftApp, source: Source) {
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
         .button(PromptChoice::Alternate, tl!("Append").to_owned())
         .tag(ReplaceQuestion(source));
-    ask(app, prompt);
+    ask(app, prompt)
 }
 
 /// Asks whether to save the current tool presets before `then` replaces them.
-pub(crate) fn ask_save(app: &mut PhotocraftApp, then: Then) {
+pub(crate) fn ask_save(app: &mut PhotocraftApp, then: Then) -> Result<(), String> {
     let prompt = StandardPrompt::custom(tl!("Save the current tool presets before they are replaced?").to_owned())
         .title(tl!("Tool Presets").to_owned())
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
         .button(PromptChoice::Alternate, tl!("No").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
         .tag(SaveQuestion(then));
-    ask(app, prompt);
+    ask(app, prompt)
 }
 
 /// The `PROMPTS` entry of both questions; `false` for another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     if let Some(ReplaceQuestion(source)) = answer.take_tag::<ReplaceQuestion>() {
         match answer.choice {
-            PromptChoice::Proceed => ask_save(app, Then::Replace(source)),
+            PromptChoice::Proceed => {
+                let _ = ask_save(app, Then::Replace(source));
+            }
             PromptChoice::Alternate => take_in(app, &source, "append"),
             _ => {}
         }

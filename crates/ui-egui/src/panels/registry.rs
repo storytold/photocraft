@@ -731,6 +731,31 @@ mod panel_command_refusal_tests {
     }
 
     #[test]
+    fn empty_styles_export_returns_refusal_to_menu_invoke() {
+        use photocraft_engine::presets::PresetsExt;
+        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.presets_mut().styles.clear();
+        let id = super::CommandRef::from(craft::ui::patterns::presets::PresetCommands::Save).id;
+        let ctx = app.ctx().clone();
+        let error = crate::menus::invoke(&mut app, &ctx, id.as_str(), json!({})).expect_err("empty styles export must return a refusal");
+        assert!(app.ui.status_error, "status bar should also record the refusal");
+        assert_eq!(error, app.ui.status);
+        assert!(error.contains("no styles"), "unexpected refusal: {error}");
+    }
+
+    #[test]
+    fn second_tool_preset_prompt_returns_refusal_to_menu_invoke() {
+        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let id = super::CommandRef::from(super::super::preset_browser::ToolPresetsCommand::PrintSizeSet).id;
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, id.as_str(), json!({})).expect("first prompt opens cleanly");
+        let error = crate::menus::invoke(&mut app, &ctx, id.as_str(), json!({})).expect_err("second prompt must return a refusal");
+        assert!(app.ui.status_error, "status bar should also record the refusal");
+        assert_eq!(error, app.ui.status);
+        assert!(error.contains("open question"), "unexpected refusal: {error}");
+    }
+
+    #[test]
     fn brush_export_refusal_under_automation_returns_an_error() {
         let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.automation_input = true;
