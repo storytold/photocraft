@@ -158,6 +158,14 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 set = Some((json!({"width": w}), gesture));
             } else if let Some(h) = new[1].same().copied().flatten().filter(|h| (h - shown[1]).abs() > 1e-9) {
                 set = Some((json!({"height": h}), gesture));
+            } else if slot.scale != shown
+                && matches!(out.edit.events.ended(), Some(EditEvent::Commit { .. } | EditEvent::Set { .. }))
+                && let Some(w) = new[0].same().copied().flatten()
+            {
+                // An edit that ended on the value shown, such as a 400 typed over the 400 that an older 800 % shows: it is no
+                // visit of the field (a focus or a blur without typing ends no edit), so it brings the stored scale in. The
+                // command moves both W and H into the range, whichever field it is named for.
+                set = Some((json!({"width": w}), gesture));
             }
             if slot.linked
                 && !keepable
