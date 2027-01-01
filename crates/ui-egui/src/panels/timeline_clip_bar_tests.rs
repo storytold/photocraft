@@ -66,27 +66,24 @@ fn a_clip_shows_the_picture_and_then_the_name() {
     assert!(picture.right() < name.left() && picture.y_range().contains(name.center().y), "{picture:?} {name:?}");
 }
 
+/// A layer without a picture shows the icon of its Layers panel row: text, a filter layer, and an imported adjustment without
+/// an icon of its own.
 #[test]
-fn a_text_layer_shows_a_t_and_no_picture() {
+fn a_layer_without_a_picture_shows_an_icon() {
+    let filter = LayerContent::Filter(photocraft_doc::FilterLayer { command: "filter.blur.gaussianBlur".into(), params: json!({"radius": 2}) });
+    let unknown = LayerContent::Adjustment(Adjustment::Unsupported { psd_key: "xyzw".into(), raw: vec![1].into() });
     let h = panel(1000.0, |app| {
         app.run("type.create", json!({"text": "Hello", "x": 5, "y": 20, "size": 12})).unwrap();
-    });
-    assert_eq!((texts(&h, "T").len(), pictures(&h, "Hello").len(), pictures(&h, "Sky").len()), (1, 0, 1));
-}
-
-/// An imported adjustment without an icon of its own shows the general one.
-#[test]
-fn an_unknown_adjustment_shows_an_icon() {
-    let h = panel(1000.0, |app| {
-        let content = LayerContent::Adjustment(Adjustment::Unsupported { psd_key: "xyzw".into(), raw: vec![1].into() });
         app.session
-            .edit("unknown adjustment", |doc, _| {
-                doc.layers.push(Layer::new("Mystery", content));
+            .edit("layers without a picture", |doc, _| {
+                doc.layers.extend([Layer::new("Soft", filter), Layer::new("Mystery", unknown)]);
                 Ok(())
             })
             .unwrap();
     });
-    assert_eq!(pictures(&h, "Mystery").len(), 1);
+    for name in ["Hello", "Soft", "Mystery", "Sky"] {
+        assert_eq!(pictures(&h, name).len(), 1, "{name}");
+    }
 }
 
 /// Whether drawing the panel hands a new picture to the screen. The harness takes the pictures itself, so this draws without it.

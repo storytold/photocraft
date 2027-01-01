@@ -279,7 +279,7 @@ impl<'a> ClipPictures<'a> {
     }
 
     /// Paints the picture of `layer` in `rect`. A layer without pixels of its own shows on a tile what its Layers panel row
-    /// shows: a T for text, or the adjustment's icon.
+    /// shows: the adjustment's icon, or the icon of its kind.
     fn paint(&self, painter: &egui::Painter, t: &crate::theme::Tokens, layer: LayerId, rect: egui::Rect) {
         let request = ThumbRequest::for_cell(rect.width(), painter.ctx().pixels_per_point());
         let key = LayerThumb::pixels(layer, self.contents);
@@ -293,19 +293,27 @@ impl<'a> ClipPictures<'a> {
             return;
         }
         painter.rect_filled(rect, 0.0, t.field);
-        match self.doc.layer(layer).map(|l| &l.content) {
-            Some(LayerContent::Text(_)) => {
-                painter.text(rect.center(), egui::Align2::CENTER_CENTER, "T", egui::FontId::proportional(rect.height() * 0.8), t.text);
-            }
-            Some(LayerContent::Adjustment(adjustment)) => {
-                // An imported adjustment without an icon of its own gets the general one, as its Layers panel row does.
-                let icon = adjustment_icon(adjustment).unwrap_or(IconId::new("adjustments"));
-                let spec = IconSpec::svg(icon).data_color(DataColor::new(t.text));
-                paint_icon(painter, &self.env.tokens, self.env.direction, rect.shrink(1.0), &spec);
-            }
-            _ => {}
+        if let Some(icon) = self.doc.layer(layer).and_then(|l| row_icon(&l.content)) {
+            let spec = IconSpec::svg(icon).data_color(DataColor::new(t.text));
+            paint_icon(painter, &self.env.tokens, self.env.direction, rect.shrink(1.0), &spec);
         }
     }
+}
+
+/// The icon a layer without a picture has in its Layers panel row: `kind_icon` of craft's Layers panel, by the kinds the panel
+/// gives the layers.
+fn row_icon(content: &LayerContent) -> Option<IconId> {
+    let kind = match content {
+        LayerContent::Raster(_) => return None,
+        LayerContent::Adjustment(adjustment) => return Some(adjustment_icon(adjustment).unwrap_or(IconId::new("adjustment_layer"))),
+        LayerContent::Filter(_) => "adjustment_layer",
+        LayerContent::Group(_) => "folder",
+        LayerContent::Fill(_) => "paint_bucket",
+        LayerContent::Text(_) => "text",
+        LayerContent::Shape(_) => "rectangle",
+        LayerContent::Smart(_) => "image",
+    };
+    Some(IconId::new(kind))
 }
 
 /// The relative luminance of an opaque colour.
