@@ -147,7 +147,8 @@ struct UiRuleFacts<'a> {
     /// The menu gate's modals outside the dialog host, which a label follows (Equalize…): the Keyboard Shortcuts and
     /// Menus dialog, and the choice of an editor for a Smart Object's contents.
     unhosted_modals: (bool, bool),
-    selected_guide: bool,
+    /// How many guides are selected: Edit Selected Guides takes one, Clear Selected Guides any (#30846).
+    selected_guides: usize,
     zoom_out_at_minimum: bool,
     zoom_in_at_maximum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
@@ -345,7 +346,7 @@ impl<'a> RuleFacts<'a> {
                     app.save_all.is_some(),
                 ),
                 unhosted_modals: (crate::prefs_ui::shortcuts_open(app), app.smart_svg.modal_open()),
-                selected_guide: crate::guide_select::selected(app).is_some(),
+                selected_guides: crate::guide_select::selected_all(app).len(),
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 zoom_in_at_maximum: super::state::zoom_in_at_maximum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),

@@ -609,12 +609,16 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let boards = if previewing { Vec::new() } else { boards_of(doc, st.active_layer) };
     let looks = Looks::new(g, (color, guide_style_line(g.guide_style)));
     let shown = guides_of(list, kinds, &looks, &boards, app.ui.extras.lock_guides);
-    // The selected guide, found by its position in the list shown; none while New Guide edits a guide.
-    let selected = edit_preview.is_none().then(|| guide_select::selected(app)).flatten().and_then(|(vertical, index)| {
-        let positions = if vertical { &doc.guides.vertical } else { &doc.guides.horizontal };
-        let position = *positions.get(index)?;
-        shown.iter().find(|guide| is_vertical(guide.along) == vertical && guide.position == position).map(|guide| guide.key)
-    });
+    // The selected guides, each found by its position in the list shown, the first-selected one first (the guides'
+    // Delete key removes it); none while New Guide edits a guide.
+    let selected: Vec<GuideKey> = if edit_preview.is_some() { Vec::new() } else { guide_select::selected_all(app) }
+        .into_iter()
+        .filter_map(|(vertical, index)| {
+            let positions = if vertical { &doc.guides.vertical } else { &doc.guides.horizontal };
+            let position = *positions.get(index)?;
+            shown.iter().find(|guide| is_vertical(guide.along) == vertical && guide.position == position).map(|guide| guide.key)
+        })
+        .collect();
     let takes = primary && !previewing && guide_select::interactive(app);
     let tool = app.ui.tool;
     // The engine applies the guide edit on commit. The widget keeps the live proposal across frames.
@@ -628,8 +632,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
         // No bounds: a guide released on the pasteboard stays there (#19582); only a release off the canvas body,
         // over a ruler, removes it.
         .moves_with_command(takes && tool != Tool::Move && moves_with_command(app, tool));
-    if let Some(key) = &selected {
-        guides = guides.selected_guides(std::slice::from_ref(key));
+    if !selected.is_empty() {
+        guides = guides.selected_guides(&selected);
     }
     let output = guides.show_at(ui, content);
     // A preview's guides are not the document's: nothing they report is an edit.
@@ -667,7 +671,8 @@ pub(crate) fn run_rulers(app: &mut PhotocraftApp, rulers: &craft::ui::canvas::Ru
 /// The guides' edit, selection and clicks as engine commands and the app's guide selection. `shown` is the list the
 /// guides were given: only its keys decode to a document guide, and a committed guide with another key is the one a
 /// ruler drag created. The guides report an edit, a click or a selection only in the pass that took the input, so a
-/// second pass of a frame runs nothing again. A click with no drag commits nothing: it only selects (or, with ⌥, turns).
+/// second pass of a frame runs nothing again. A click with no drag commits nothing: it only selects (or, with ⌥, turns;
+/// with ⌥⇧, adds to the selection, #30846).
 fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], output: &GuidesOutput) {
     let passed = |key: GuideKey| shown.iter().find(|guide| guide.key == key);
     // Where the selection lands after the commands ran: (vertical, position). A guide the commands placed is at its
@@ -678,6 +683,13 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
         Some((is_vertical(guide.along), if unchanged { guide.position } else { round(guide.position) }))
     };
     let committed = output.edit.events.committed();
+    // Whether several guides were selected before this pass's commands ran: a drag of one of them moves only it and
+    // leaves none selected, as measured.
+    let several = guide_select::selected_all(app).len() > 1;
+    let press_adds = {
+        let mods = craft::ui::runtime::pointer::mods(ctx);
+        mods.alt && mods.shift
+    };
     if let Some(after) = committed {
         let mut status = Ok(());
         // A drag moves one guide and a delete removes one, so a commit carries one change; deletions run from the
@@ -717,6 +729,20 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
         }
     }
     match output.select {
+        Some(Some(_)) if committed.is_some() && several => guide_select::clear(app),
+        Some(Some(key)) if committed.is_none() && passed(key).is_some() => {
+            let (vertical, index) = guide_select::unkey(key);
+            match output.clicked {
+                // A click: the modifiers held then decide. ⌥⇧ (⌘ may be held too) adds the guide to the selection.
+                Some((_, mods, _)) if mods.alt && mods.shift => guide_select::add(app, vertical, index),
+                Some(_) => guide_select::select(app, vertical, index),
+                // The press: ⌥⇧ adds at once; a press on one of several keeps them (it may start a drag of it, and a
+                // click without ⌥⇧ then selects only it).
+                None if press_adds => guide_select::add(app, vertical, index),
+                None if guide_select::is_one_of_several(app, vertical, index) => {}
+                None => guide_select::select(app, vertical, index),
+            }
+        }
         Some(Some(key)) => {
             if let Some((vertical, position)) = select_at(committed.map_or(shown, |after| after.as_slice()), key) {
                 select_position(app, vertical, position);
@@ -728,7 +754,9 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
     // ⌥-click turns the guide at its own number (a vertical guide at x 800 becomes a horizontal one at y 800, wherever
     // along it the click lands), with the same History operation as a drag; the turned guide stays selected. With ⌘ held
     // too, as measured for the Move tool, no guide is selected afterwards (#29718).
-    if let Some((key, mods, position)) = output.clicked.filter(|(_, mods, _)| mods.alt).and_then(|(key, mods, _)| Some((key, mods, passed(key)?.position))) {
+    if let Some((key, mods, position)) =
+        output.clicked.filter(|(_, mods, _)| mods.alt && !mods.shift).and_then(|(key, mods, _)| Some((key, mods, passed(key)?.position)))
+    {
         let deselect = mods.cmd && !mods.shift && app.ui.tool == Tool::Move;
         let (vertical, index) = guide_select::unkey(key);
         let params = json!({"orientation": orientation(vertical), "index": index, "toOrientation": orientation(!vertical), "position": position});

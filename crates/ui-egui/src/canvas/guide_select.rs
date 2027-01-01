@@ -3,8 +3,9 @@
 //! (`canvas_tool_menu`), whose Edit Selected Guides reopens New Guide on it. The framework
 //! `Guides` reports the clicks and draws the selected look (`rulers::show` maps them here).
 //!
-//! One guide at a time. The selection is view state, not a history step: it names the guide by
-//! document, orientation and position, as guide colours do, so it lapses by itself when the guide
+//! Alt+Shift+click (Ctrl+Alt+Shift too) adds a guide to the selection, so several can be selected at once (#30846);
+//! a plain or Shift click selects only the clicked one. The selection is view state, not a history step: it names
+//! each guide by document, orientation and position, as guide colours do, so it lapses by itself when the guide
 //! moves away, is deleted or undone, and the index is looked up when it is used.
 
 use craft::ui::canvas::GuideKey;
@@ -46,8 +47,27 @@ pub struct SelectedGuide {
 
 /// The selected guide's orientation and index in the active document, while guides can be
 /// interacted with (shown, unlocked) and the guide itself is drawn (not of a hidden kind or hidden on an inactive artboard).
+/// With several selected, the first-selected one that is still there.
 pub fn selected(app: &PhotocraftApp) -> Option<(bool, usize)> {
-    let sel = app.ui.selected_guide?;
+    selected_all(app).into_iter().next()
+}
+
+/// Every selected guide's orientation and index in the active document, the first-selected one first, each under
+/// the rules of [`selected`]; a guide that lapsed is left out, and two entries that name the same guide count once.
+pub fn selected_all(app: &PhotocraftApp) -> Vec<(bool, usize)> {
+    let mut all = Vec::new();
+    for sel in app.ui.selected_guide.iter().chain(&app.ui.more_guides) {
+        if let Some(found) = resolve(app, sel)
+            && !all.contains(&found)
+        {
+            all.push(found);
+        }
+    }
+    all
+}
+
+/// A selected guide's orientation and index in the active document, if it is still there and drawn.
+fn resolve(app: &PhotocraftApp, sel: &SelectedGuide) -> Option<(bool, usize)> {
     if !interactive(app) || app.session.active_index() != Some(sel.doc) {
         return None;
     }
@@ -64,16 +84,41 @@ pub(crate) fn interactive(app: &PhotocraftApp) -> bool {
     GuideKinds::shown(app, app.session.active().map(|st| st.doc.id)).any() && !app.ui.extras.lock_guides
 }
 
-/// Select guide `index` of the active document.
+/// Select guide `index` of the active document, and only it.
 pub fn select(app: &mut PhotocraftApp, vertical: bool, index: usize) {
-    let Some(doc) = app.session.active_index() else { return };
-    let Some(guides) = app.session.active().map(|st| &st.doc.guides) else { return };
+    app.ui.selected_guide = guide_at(app, vertical, index);
+    app.ui.more_guides.clear();
+}
+
+/// Alt+Shift+click: add guide `index` of the active document to the selection. A guide already selected stays
+/// selected; guides selected in another document are dropped, as a click there would drop them.
+pub fn add(app: &mut PhotocraftApp, vertical: bool, index: usize) {
+    let Some(guide) = guide_at(app, vertical, index) else { return };
+    let mut kept: Vec<SelectedGuide> = app.ui.selected_guide.iter().chain(&app.ui.more_guides).copied().filter(|sel| resolve(app, sel).is_some()).collect();
+    if !kept.iter().any(|sel| sel.vertical == vertical && sel.position == guide.position) {
+        kept.push(guide);
+    }
+    let mut kept = kept.into_iter();
+    app.ui.selected_guide = kept.next();
+    app.ui.more_guides = kept.collect();
+}
+
+/// Whether guide `index` of the active document is one of several selected guides.
+pub(crate) fn is_one_of_several(app: &PhotocraftApp, vertical: bool, index: usize) -> bool {
+    let all = selected_all(app);
+    all.len() > 1 && all.contains(&(vertical, index))
+}
+
+fn guide_at(app: &PhotocraftApp, vertical: bool, index: usize) -> Option<SelectedGuide> {
+    let doc = app.session.active_index()?;
+    let guides = &app.session.active()?.doc.guides;
     let list = if vertical { &guides.vertical } else { &guides.horizontal };
-    app.ui.selected_guide = list.get(index).map(|position| SelectedGuide { doc, vertical, position: *position });
+    list.get(index).map(|position| SelectedGuide { doc, vertical, position: *position })
 }
 
 pub fn clear(app: &mut PhotocraftApp) {
     app.ui.selected_guide = None;
+    app.ui.more_guides.clear();
 }
 
 /// Lock Guides went on or off: locking deselects the active document's guide, so unlocking doesn't bring it back
@@ -84,15 +129,26 @@ pub fn lock_changed(app: &mut PhotocraftApp, locked: bool) {
     }
 }
 
-/// View › Guides › Clear Selected Guides: delete the selected guide. False when no guide is selected. The Delete key
-/// deletes through the rulers and keeps the step name Delete Guide (#30843).
+/// View › Guides › Clear Selected Guides: delete the selected guides, several in one history step. False when no
+/// guide is selected. The Delete key deletes through the rulers and keeps the step name Delete Guide (#30843).
 pub fn delete_selected(app: &mut PhotocraftApp) -> Result<bool, String> {
-    let Some((vertical, index)) = selected(app) else { return Ok(false) };
-    let mut params = delete_params(vertical, index);
-    params["selected"] = json!(true);
+    let Some(params) = clear_selected_params(app) else { return Ok(false) };
     app.run("view.deleteGuide", params)?;
     clear(app);
     Ok(true)
+}
+
+/// The `view.deleteGuide` call Clear Selected Guides makes: one guide by its orientation and index, several as a
+/// `guides` list. None when no guide is selected.
+pub fn clear_selected_params(app: &PhotocraftApp) -> Option<serde_json::Value> {
+    let all = selected_all(app);
+    let mut params = match all.as_slice() {
+        [] => return None,
+        [(vertical, index)] => delete_params(*vertical, *index),
+        several => json!({"guides": several.iter().map(|(vertical, index)| delete_params(*vertical, *index)).collect::<Vec<_>>()}),
+    };
+    params["selected"] = json!(true);
+    Some(params)
 }
 
 pub fn delete_params(vertical: bool, index: usize) -> serde_json::Value {
@@ -102,5 +158,8 @@ pub fn delete_params(vertical: bool, index: usize) -> serde_json::Value {
 #[cfg(test)]
 #[path = "guide_clear_history_names_tests.rs"]
 mod guide_clear_history_names_tests;
+#[cfg(test)]
+#[path = "guide_multi_select_tests.rs"]
+mod guide_multi_select_tests;
 #[cfg(test)]
 mod tests;
