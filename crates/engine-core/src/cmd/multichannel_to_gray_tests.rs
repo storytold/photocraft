@@ -46,6 +46,20 @@ fn gray_uses_the_first_plate_and_keeps_the_other_two() {
 }
 
 #[test]
+fn flatten_leaves_the_first_plate_as_gray() {
+    let mut s = triplet();
+    let before = s.active().unwrap().doc.clone();
+    let out = s.execute("image.mode.grayscale", json!({"flatten": true})).unwrap();
+    assert_eq!(out["converted"], "channels");
+    let d = s.active().unwrap();
+    assert_eq!(d.doc.mode, ColorMode::Grayscale);
+    assert_eq!(d.doc.channels.as_slice(), &before.channels[1..]);
+    let gray = d.doc.layers[0].surface().unwrap();
+    assert_eq!(gray.pixel(2, 2)[0], 1.0);
+    assert_eq!(gray.pixel(12, 2)[0], 0.0);
+}
+
+#[test]
 fn a_history_jump_over_the_step_keeps_each_plate_targeted() {
     let mut s = triplet();
     let steps = s.active().unwrap().history.past_len();

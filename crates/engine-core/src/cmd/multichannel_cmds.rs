@@ -229,7 +229,8 @@ fn remap_view(s: &mut Session, before: &ChannelView, map: &[Option<usize>]) {
 /// Image › Mode › RGB / CMYK / Lab / Grayscale from a Multichannel document (called by
 /// `color_cmds::convert_mode`). Profiles are not involved: Multichannel has none. `flatten` is the
 /// command that was asked to flatten first: the new Background then holds the rendered look of
-/// the layers over the inks, even where the inks alone would be reused as the new channels.
+/// the layers over the inks, even where the inks alone would be reused as the new channels (not for
+/// the first plate as Gray below: that document has no layer content, so `flatten` changes nothing).
 ///
 /// Grayscale takes the first plate as the picture and keeps the other two as channels when the
 /// document is 8-bit without a Quick Mask, has no layer besides the empty Background, its only
@@ -280,8 +281,9 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, flatten: Option<&st
         // The appearance branch also holds the stored surface (up to 4 B per sample) while `shown`
         // and the interleaved output are alive; the reinterpret branch drops each plane first.
         let out_cc = mode.color_channels() as u64;
-        let reinterpret =
-            flatten.is_none() && matches!((mode, inks.len()), (ColorMode::Rgb | ColorMode::Lab, 3) | (ColorMode::Cmyk, 4) | (ColorMode::Grayscale, 1));
+        // The first plate as Gray has no layer content to add, so `flatten` does not change the branch.
+        let reinterpret = (flatten.is_none() || first_as_gray)
+            && matches!((mode, inks.len()), (ColorMode::Rgb | ColorMode::Lab, 3) | (ColorMode::Cmyk, 4) | (ColorMode::Grayscale, 1));
         let samples = out_cc.saturating_add(1).saturating_mul(4);
         let stored = if reinterpret { 0 } else { samples };
         crate::allocation::check_dense(canvas, samples.saturating_add(20).saturating_add(stored), "converting from Multichannel")?;
