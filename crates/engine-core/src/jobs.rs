@@ -2117,7 +2117,7 @@ impl Session {
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
         // leaves the document as it was. And the video frame commands that check pixels: the dropped piece can put the
         // frame back to its footage, which Duplicate and Restore then refuse, and Reload Frame refuses a file it can't read.
-        // New Video Layer from File too: it refuses an unnumbered still after the drop (#30185).
+        // New Video Layer from File and Replace Footage too: they can refuse a file or sequence after the drop (#30185, #31791).
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
@@ -2135,7 +2135,7 @@ impl Session {
             || adjustment
             || id == "filter.distort.displace"
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
-            || id == "layer.videoLayers.newVideoLayerFromFile"
+            || matches!(id, "layer.videoLayers.newVideoLayerFromFile" | "layer.videoLayers.replaceFootage")
             // A Levels preset load or Levels Auto refuses a damaged preset file, an unknown algorithm or a canvas
             // too large to analyse.
             || id == "levels.presets.load"

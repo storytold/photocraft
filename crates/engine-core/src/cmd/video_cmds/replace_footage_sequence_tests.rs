@@ -611,3 +611,36 @@ fn reload_frame_errors_instead_of_loading_another_file_when_the_series_changes()
     assert_eq!(pixel_u8(&video.frames[1], 0, 0), [0, 255, 0]);
     assert_eq!(pixel_u8(&video.frames[2], 0, 0), [0, 0, 255]);
 }
+
+#[test]
+fn failed_replace_footage_restores_floating_selection_pixels_and_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let initial = dir.path().join("init.png");
+    write_solid_png(&initial, 16, 12, [200, 40, 40]);
+
+    let seq1 = dir.path().join("seq_001.png");
+    let seq2 = dir.path().join("seq_002.png");
+    write_solid_png(&seq1, 16, 12, [40, 200, 40]);
+    std::fs::write(&seq2, b"not a valid png").unwrap();
+
+    let (mut s, id) = video_layer_session(16, 12);
+    s.execute("layer.videoLayers.replaceFootage", json!({"path": &initial})).unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 5, "dy": 2})).unwrap();
+
+    let before = s.active().unwrap();
+    let steps_before = before.history.past_len();
+    let entries_before = before.history.entries();
+    let revision_before = before.revision;
+    let surface_before = before.doc.layer(id).unwrap().surface().unwrap().clone();
+    assert_eq!(crate::float_cmds::floating(before).unwrap().offset, (5, 2));
+
+    assert!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &seq1})).is_err());
+
+    let after = s.active().unwrap();
+    assert_eq!(after.history.past_len(), steps_before);
+    assert_eq!(after.history.entries(), entries_before);
+    assert_eq!(after.revision, revision_before);
+    assert_eq!(crate::float_cmds::floating(after).unwrap().offset, (5, 2));
+    assert!(after.doc.layer(id).unwrap().surface().unwrap().same_pixels(&surface_before));
+}
