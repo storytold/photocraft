@@ -195,6 +195,26 @@ fn quarter_turns_are_exact_and_come_back() {
     }
 }
 
+/// Four right turns of a layer with one odd side bring it back to its place, and none moves it more than a pixel away.
+#[test]
+fn repeated_quarter_turns_do_not_creep() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("select.rect", json!({"x": 300, "y": 100, "width": 1, "height": 75})).unwrap();
+    app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    h.run_steps(3);
+    let start = bounds(&h);
+    for angle in ["90", "-90"] {
+        for _ in 0..4 {
+            enter(&mut h, angle, Key::Tab);
+            let now = bounds(&h);
+            assert!((now[0] - start[0]).abs() <= 75 && (now[1] - start[1]).abs() <= 75, "{angle}: {now:?}");
+        }
+        assert_eq!(bounds(&h), start, "four turns by {angle}");
+    }
+}
+
 /// A drag on the field turns the layer once, when it ends.
 #[test]
 fn a_drag_on_the_field_turns_the_layer_once() {

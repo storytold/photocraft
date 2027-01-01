@@ -633,14 +633,17 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
 
 /// The turn by a quarter or half circle about `cx`, `cy` that puts every pixel on another one, as Edit › Transform's own
 /// rotations do: a box of odd size has its centre within a pixel, and turned about that it would be blurred. Where the centre
-/// has to move by half a pixel, a left turn moves it back the way a right turn moved it.
+/// has to move by half a pixel, it moves up and left when the box's width is the odd side and down and right when its height
+/// is: a box turned that way comes back to its place after four right turns, or after a turn and its opposite, and does not
+/// creep away by half a pixel with each turn.
 fn quarter_turn(degrees: f64, cx: f64, cy: f64) -> Option<[f64; 6]> {
+    let snap = |v: f64| if cx.fract() != 0.0 { v.floor() } else { v.ceil() };
     if degrees.abs() == 180.0 {
         Some([-1.0, 0.0, 0.0, -1.0, 2.0 * cx, 2.0 * cy])
     } else if degrees == 90.0 {
-        Some([0.0, 1.0, -1.0, 0.0, (cx + cy).floor(), (cy - cx).floor()])
+        Some([0.0, 1.0, -1.0, 0.0, snap(cx + cy), snap(cy - cx)])
     } else if degrees == -90.0 {
-        Some([0.0, -1.0, 1.0, 0.0, (cx - cy).ceil(), (cx + cy).ceil()])
+        Some([0.0, -1.0, 1.0, 0.0, snap(cx - cy), snap(cx + cy)])
     } else {
         None
     }
