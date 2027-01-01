@@ -109,7 +109,8 @@ fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<
             // The importer's errors lead with the file's name (`io_open_error`): name it once.
             let reason = e.to_string();
             let reason = reason.strip_prefix(file_name).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(&reason);
-            unreadable_contents(file_name, reason)
+            // The typed memory refusals name it again inside their sentence: keep their reason, not the name.
+            unreadable_contents(file_name, &reason.replace(&format!("“{file_name}”"), "the file"))
         }
     })
 }

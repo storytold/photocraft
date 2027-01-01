@@ -144,6 +144,20 @@ fn a_file_too_large_to_read_keeps_its_reason() {
     }
 }
 
+/// The SVG renderer's own refusals hold an apostrophe; it does not hide their size words.
+#[test]
+fn a_drawing_refused_for_its_size_keeps_its_reason() {
+    for reason in [
+        "SVG: can't rasterise this drawing: the drawing needs about 900 MiB, over the 512 MiB limit",
+        "SVG: the drawing's filters are too costly to render: the drawing has too many elements to check for filter cost (visit limit 100000)",
+    ] {
+        let mut app = app("");
+        app.relink_read_failed("/pictures/art.svg", format!("can't read smart object contents \"art.svg\": {reason}"));
+        let shown = alerts(&app);
+        assert!(shown.len() == 1 && shown[0].contains("limit") && !shown[0].contains("damaged"), "{shown:?}");
+    }
+}
+
 /// A damaged drawing whose file is named like the SVG reader is still called damaged.
 #[test]
 fn a_damaged_drawing_named_svg_is_called_damaged() {

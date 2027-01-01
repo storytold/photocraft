@@ -299,17 +299,30 @@ fn unreadable_format_reason(reason: &str) -> bool {
     ];
     let too_much = ["memory", "limit", "exceed", "budget", "nested", "inflates past", "too large"];
     // Names the file's own text puts in a parser error ('memory' as an entity, say) say nothing about size.
+    let said = outside_quotes(reason);
+    readers.iter().any(|reader| reason.starts_with(reader)) && !too_much.iter().any(|word| said.contains(word))
+}
+
+/// `text` without the parts it quotes. A mark opens a quote only when no letter or digit comes
+/// before it and closes it only when none follows, so the apostrophe of "can't" or "drawing's"
+/// quotes nothing. A quote that is never closed hides nothing.
+fn outside_quotes(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
     let mut said = String::new();
-    let mut quote = None;
-    for c in reason.chars() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if c == '\'' || c == '"' => quote = Some(c),
-            None => said.push(c),
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let opens = (c == '\'' || c == '"') && (i == 0 || !chars[i - 1].is_alphanumeric());
+        let close = opens.then(|| (i + 1..chars.len()).find(|&j| chars[j] == c && chars.get(j + 1).is_none_or(|n| !n.is_alphanumeric()))).flatten();
+        match close {
+            Some(j) => i = j + 1,
+            None => {
+                said.push(c);
+                i += 1;
+            }
         }
     }
-    readers.iter().any(|reader| reason.starts_with(reader)) && !too_much.iter().any(|word| said.contains(word))
+    said
 }
 
 // Named PSD/PSB/templates deliberately keep the PSD parser's errors for direct callers. Only
