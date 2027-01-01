@@ -44,11 +44,13 @@ pub struct BevelGeom {
     /// A pixel takes the shading one step past the last raised height (a raised 4-neighbour: it
     /// still slopes). Emboss styles and outer Chisel bevels; an outer Smooth bevel only in the
     /// measured configuration (Size 7, no Soften, Contour or Texture), and then only away from
-    /// anti-aliased edges (see `reach_hard_radius`).
+    /// anti-aliased and curved edges (see `reach_hard_radius`).
     pub reach_past: bool,
-    /// When above 0, `reach_past` holds only for a pixel with no partially covered shape pixel
-    /// within this many pixels (a square window): the outer Smooth band reaches past hard edges
-    /// only, an anti-aliased edge keeps the band the blur raises. 0: no such condition.
+    /// When above 0, `reach_past` holds only for a pixel with no irregular shape pixel within this
+    /// many pixels (a square window): a partially covered one (an anti-aliased edge) or a bend
+    /// of a hard edge (a curved or diagonal edge; see `is_irregular`). The outer Smooth band
+    /// reaches past straight hard edges only, any other edge keeps the band the blur raises.
+    /// 0: no such condition.
     pub reach_hard_radius: i32,
 }
 
@@ -76,9 +78,10 @@ pub fn bevel_geom(b: &Bevel) -> BevelGeom {
         BevelPaint::Outer if smooth => size == OUTER_SMOOTH_REACH_SIZE && b.soften < 1.0 && b.contour.is_none() && b.texture.is_none(),
         BevelPaint::Outer => true,
     };
-    // Only hard edges are measured for an outer Smooth bevel: a partially covered pixel (an
-    // anti-aliased edge) within the blur's reach of the pixel, plus the neighbour it reads, keeps
-    // the earlier band. The blur radius and that neighbour: `tent_radius + 1`.
+    // Only straight hard edges are measured for an outer Smooth bevel: an irregular pixel (a
+    // partially covered one, an anti-aliased edge, or a bend of a curved or diagonal edge) within
+    // the blur's reach of the pixel, plus the neighbour it reads, keeps the earlier band. The blur
+    // radius and that neighbour: `tent_radius + 1`.
     let reach_hard_radius = if reach_past && paint == BevelPaint::Outer && smooth { tent_radius + 1 } else { 0 };
     BevelGeom {
         paint,
@@ -98,18 +101,42 @@ fn is_partial(v: f32) -> bool {
     v > INSIDE_EPS && v < 1.0 - INSIDE_EPS
 }
 
-/// For every pixel, whether a partially covered pixel of `shape` lies within `r` pixels of it
-/// (a square window; pixels off the map are not partial, as `Map::get` reads them as 0).
+/// Whether the edge of `shape` is not a straight axis-aligned one at pixel `(x, y)`: the pixel is
+/// partially covered, or the 2x2 block at `(x, y)` (its right and lower neighbours too; off the
+/// map reads 0, as `Map::get` does) has no partially covered pixel and bends: three of its pixels covered (a concave corner) or two
+/// diagonal ones. A straight edge only splits a block into two rows or two columns, and a
+/// rectangle's corner covers one pixel of a block; a curve or a diagonal edge, without
+/// anti-aliasing, steps in and out and shows both a convex and a concave corner. `fs_mpartial`
+/// makes the same test.
+fn is_irregular(shape: &Map, x: usize, y: usize) -> bool {
+    let (xi, yi) = (x as i64, y as i64);
+    if is_partial(shape.v[y * shape.w + x]) {
+        return true;
+    }
+    // A block with a partially covered pixel is no hard-edge bend (that pixel marks itself).
+    let at = |dx: i64, dy: i64| shape.get(xi + dx, yi + dy);
+    if [(1, 0), (0, 1), (1, 1)].iter().any(|&(dx, dy)| is_partial(at(dx, dy))) {
+        return false;
+    }
+    let on = |dx: i64, dy: i64| at(dx, dy) > 0.5;
+    let (a, b, c, d) = (on(0, 0), on(1, 0), on(0, 1), on(1, 1));
+    let covered = u8::from(a) + u8::from(b) + u8::from(c) + u8::from(d);
+    covered == 3 || (covered == 2 && a == d)
+}
+
+/// For every pixel, whether an irregular pixel of `shape` (see [`is_irregular`]: an anti-aliased
+/// edge, or a curved or diagonal one) lies within `r` pixels of it (a square window; pixels off
+/// the map are not irregular).
 /// `fs_mpartial` computes the same window in two passes.
 fn partial_within(shape: &Map, r: i32) -> Vec<bool> {
     let (w, h) = (shape.w, shape.h);
     let r = r.max(0) as usize;
-    // Along each row: a prefix count of partial pixels, then the count in `x - r..=x + r`.
+    // Along each row: a prefix count of irregular pixels, then the count in `x - r..=x + r`.
     let mut rows = vec![0u32; w * h];
     let mut prefix = vec![0u32; w + 1];
     for y in 0..h {
         for x in 0..w {
-            prefix[x + 1] = prefix[x] + u32::from(is_partial(shape.v[y * w + x]));
+            prefix[x + 1] = prefix[x] + u32::from(is_irregular(shape, x, y));
         }
         for x in 0..w {
             rows[y * w + x] = prefix[(x + r + 1).min(w)] - prefix[x.saturating_sub(r)];
@@ -337,9 +364,9 @@ pub(super) fn bevel_maps_for(
     // Outer bevels too: the pixel where the ramp reaches zero still slopes, so an outer chisel
     // bevel shades it at half strength, at `size + 1½` px out; a measured outer Smooth bevel
     // (Size 7, whose blur raises 6 pixels) shades `size` pixels outside the shape, away from
-    // anti-aliased edges (see `BevelGeom::reach_past`).
-    // An outer Smooth bevel reaches past only away from partially covered pixels (anti-aliased
-    // edges), which are not measured.
+    // anti-aliased and curved edges (see `BevelGeom::reach_past`).
+    // An outer Smooth bevel reaches past only away from irregular pixels (partially covered ones
+    // and the bends of curved or diagonal edges), which are not measured.
     let reach_past = g.reach_past && !(stroke_band && b.technique == BevelTechnique::Smooth);
     let near_partial = (reach_past && g.reach_hard_radius > 0).then(|| partial_within(shape, g.reach_hard_radius));
     let on_bevel = |x: i64, y: i64| {

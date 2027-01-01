@@ -898,8 +898,8 @@ fn anti_aliased_satin_shifts_both_copies() {
     }
 }
 
-/// An outer Smooth bevel past a hard edge (#25694): the CPU's window, in which a partially covered
-/// shape pixel withholds the reach, is computed once as a row and a column pass that both shading
+/// An outer Smooth bevel past a straight hard edge (#25694): the CPU's window, in which a partially
+/// covered or bent (curved, diagonal) shape edge withholds the reach, is computed once as a row and a column pass that both shading
 /// stages read.
 #[test]
 fn outer_smooth_bevel_shading_carries_the_hard_edge_window() {
@@ -937,7 +937,8 @@ fn outer_smooth_bevel_shading_carries_the_hard_edge_window() {
     };
     // Size 7: the tent blur has radius 6, so the window is 7 px.
     let hard = bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 7.0, 0.0);
-    assert_eq!(window(&hard), vec![([0.0, 7.0, 0.0, 0.0], 7), ([1.0, 7.0, 0.0, 0.0], 7)]);
+    // The row pass reads one more pixel (each window pixel's right and lower neighbour).
+    assert_eq!(window(&hard), vec![([0.0, 7.0, 0.0, 0.0], 8), ([1.0, 7.0, 0.0, 0.0], 7)]);
     assert_eq!(shading(&hard), vec![([1.0, 0.0, 0.0, 1.0], 1); 2]);
     // Chisel, softened, other-size, contoured and textured Smooth bevels have no window (or no
     // reach to restrict): only the measured Size 7 configuration reaches past.

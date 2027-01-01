@@ -2057,9 +2057,35 @@ fn fs_mbevelh(in: VOut) -> @location(0) vec4<f32> {
     return mout(h);
 }
 
+// Shape coverage at `q` for `irregular_shape`, 0 off the region (as `Map::get` reads off the map).
+fn shape_cover(q: vec2<i32>) -> f32 {
+    if (inside(q, chunk.size)) { return textureLoad(tex_a, q, 0).r; }
+    return 0.0;
+}
+
+fn partial_cover(v: f32) -> bool { return v > INSIDE_EPS && v < 1.0 - INSIDE_EPS; }
+
+// `effects::bevel::is_irregular` at `q` (shape in A): a partially covered pixel, or a 2x2 block
+// at `q` without one that has three covered pixels or two diagonal ones (a bend of a curved or
+// diagonal edge).
+fn irregular_shape(q: vec2<i32>, v: f32) -> bool {
+    if (partial_cover(v)) { return true; }
+    let vb = shape_cover(q + vec2(1, 0));
+    let vc = shape_cover(q + vec2(0, 1));
+    let vd = shape_cover(q + vec2(1, 1));
+    if (partial_cover(vb) || partial_cover(vc) || partial_cover(vd)) { return false; }
+    let a = v > 0.5;
+    let b = vb > 0.5;
+    let c = vc > 0.5;
+    let d = vd > 0.5;
+    let covered = i32(a) + i32(b) + i32(c) + i32(d);
+    return covered == 3 || (covered == 2 && a == d);
+}
+
 // One pass of `effects::bevel::partial_within` over a square window of p0.y px: p0.x = 0 marks
-// the pixels with a partially covered shape pixel (A) within reach along the row, p0.x = 1 those
-// with a pixel that pass (A) marked within reach down the column. Off the region reads unmarked.
+// the pixels with an irregular shape pixel (A; partially covered, or a bend of a curved or
+// diagonal edge) within reach along the row, p0.x = 1 those with a pixel that pass (A) marked
+// within reach down the column. Off the region reads unmarked.
 @fragment
 fn fs_mpartial(in: VOut) -> @location(0) vec4<f32> {
     let p = local(in.pos);
@@ -2072,8 +2098,8 @@ fn fs_mpartial(in: VOut) -> @location(0) vec4<f32> {
         let q = p + dir * k;
         if (inside(q, chunk.size)) {
             let v = textureLoad(tex_a, q, 0).r;
-            var hit = v > INSIDE_EPS && v < 1.0 - INSIDE_EPS;
-            if (columns) { hit = v > 0.5; }
+            var hit = false;
+            if (columns) { hit = v > 0.5; } else { hit = irregular_shape(q, v); }
             if (hit) {
                 found = 1.0;
                 break;
@@ -2097,8 +2123,8 @@ fn fs_mbevelshade(in: VOut) -> @location(0) vec4<f32> {
     if (op.p1.y > 1.5 || op.p3.x > 0.5) {
         hmax = max(max(hmax, max(ra(p + vec2(1, 0)), ra(p - vec2(1, 0)))), max(ra(p + vec2(0, 1)), ra(p - vec2(0, 1))));
     }
-    // p3.w: that reach is withheld where B marks a partially covered shape pixel within
-    // `BevelGeom::reach_hard_radius` (`fs_mpartial`).
+    // p3.w: that reach is withheld where B marks an irregular shape pixel (anti-aliased, curved
+    // or diagonal edge) within `BevelGeom::reach_hard_radius` (`fs_mpartial`).
     if (op.p3.w > 0.5 && own <= 1e-5 && hmax > 1e-5 && textureLoad(tex_b, p, 0).r > 0.5) {
         hmax = own;
     }

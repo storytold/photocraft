@@ -2,8 +2,8 @@
 //!
 //! Our rule: an outer Smooth bevel of Size 7 (the measured size, no Soften, Contour or Texture)
 //! shades `size` pixels outside the shape, reaching one pixel past the last pixel the blur raised,
-//! as an outer Chisel bevel does. Other sizes and anti-aliased edges are not measured and keep the
-//! band the blur raises.
+//! as an outer Chisel bevel does. Other sizes, anti-aliased edges and curved edges are not
+//! measured and keep the band the blur raises.
 
 use super::bevel::bevel_maps_for;
 use super::*;
@@ -143,6 +143,35 @@ fn a_partial_pixel_withholds_the_reach_only_within_the_window() {
     // A pixel at the very edge of coverage (within INSIDE_EPS) is no partial pixel, even inside
     // the window.
     assert_eq!(highlight_rows_with_partial(20, 15, 1.0 - 1e-4), SIZE);
+}
+
+/// Highlight rows above the top of a fully opaque disc (centre column 30) of radius 12 centred on
+/// (30, 30), without anti-aliasing.
+fn disc_highlight_rows(stroke_band: bool) -> usize {
+    let tex = TextureCtx { rect: Rect::new(0, 0, 1, 1), patterns: &[], anchor: (0.0, 0.0) };
+    let mut disc = Map::new(60, 60, 0.0);
+    for y in 0..60usize {
+        for x in 0..60usize {
+            let (dx, dy) = (x as f32 + 0.5 - 30.0, y as f32 + 0.5 - 30.0);
+            if dx * dx + dy * dy <= 144.0 {
+                disc.v[y * 60 + x] = 1.0;
+            }
+        }
+    }
+    assert_eq!(disc.v[18 * 60 + 30], 1.0, "the disc's top row is row 18");
+    assert_eq!(disc.v[17 * 60 + 30], 0.0);
+    let (maps, _) = bevel_maps_for(&disc, &outer_smooth(), &GlobalLight::default(), &tex, &PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES), stroke_band);
+    (0..18).filter(|y| maps[0].v[y * 60 + 30] > 0.0).count()
+}
+
+#[test]
+fn binary_curved_edge_keeps_its_earlier_band() {
+    // A disc without anti-aliasing has only 0/1 coverage, but its edge is curved: not measured,
+    // so the band stays what the blur raises (what the Stroke Emboss band, which never reaches
+    // past, gives), and is not widened by a pixel as the straight edge's is.
+    let rows = disc_highlight_rows(false);
+    assert_eq!(rows, disc_highlight_rows(true));
+    assert!(rows < SIZE, "{rows} rows");
 }
 
 #[test]

@@ -2654,9 +2654,10 @@ fn precise_outer_glow_spread_range_ramp_matches_the_cpu_across_pages() {
 }
 
 /// An outer Smooth bevel of Size 7 shades its last pixel (#25694) only away from partially covered
-/// shape pixels: the GPU's two-pass window must give the CPU's pixels at a hard edge, with an
-/// anti-aliased top row, and with one partial pixel at the window's edge (7 px from the reach
-/// pixel) and just past it (8 px). Other sizes keep the blur's band on both sides.
+/// shape pixels and curved edges: the GPU's two-pass window must give the CPU's pixels at a hard
+/// straight edge, with an anti-aliased top row, with one partial pixel at the window's edge (7 px
+/// from the reach pixel) and just past it (8 px), and around a binary disc. Other sizes keep the
+/// blur's band on both sides.
 fn outer_smooth_bevel_reach_matches_the_cpu() {
     let Some(mut g) = gpu() else { return };
     let layer_with = |edit: &dyn Fn(&mut photocraft_raster::Surface)| {
@@ -2704,6 +2705,22 @@ fn outer_smooth_bevel_reach_matches_the_cpu() {
     run(&mut paged_near, 7.0, "outer smooth size 7, partial pixel at the window edge across a page border");
     let mut paged_far = paged_layer(&|s| s.fill_rect(Rect::new(261, 90, 262, 91), &[0.9, 0.4, 0.1, 0.5]));
     run(&mut paged_far, 7.0, "outer smooth size 7, partial pixel past the window across a page border");
+    // A fully opaque disc has a curved edge without anti-aliasing: its bends withhold the reach on
+    // both sides, also where the window crosses the page border (centre at x = 260).
+    let disc_doc = |size: Size, cx: i32, cy: i32| {
+        let mut doc = Document::new("bevel reach disc", size, ColorMode::Rgb, SampleType::U8);
+        let mut layer = Layer::raster("Disc", doc.pixel_format());
+        let s = layer.surface_mut().unwrap();
+        for y in cy - 18..=cy + 18 {
+            let dy = f64::from(y - cy) + 0.5;
+            let half = (18.0_f64 * 18.0 - dy * dy).max(0.0).sqrt().round() as i32;
+            s.fill_rect(Rect::new(cx - half, y, cx + half, y + 1), &[0.9, 0.4, 0.1, 1.0]);
+        }
+        doc.layers.push(layer);
+        doc
+    };
+    run(&mut disc_doc(Size::new(64, 64), 32, 32), 7.0, "outer smooth size 7, binary disc");
+    run(&mut disc_doc(Size::new(320, 180), 260, 90), 7.0, "outer smooth size 7, binary disc across a page border");
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
