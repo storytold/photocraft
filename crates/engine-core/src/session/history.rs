@@ -46,6 +46,9 @@ impl Session {
         if taken && !quick_mask && target != channel_before {
             self.sync_tools_mask_target();
         }
+        if taken {
+            self.sync_last_pattern_preview();
+        }
         taken
     }
 
@@ -287,6 +290,31 @@ impl Session {
         Ok(())
     }
 
+    /// Switches the active document's View › Pattern Preview to `on` as one history step named
+    /// `"Pattern Preview"` (#32398). No pixels change and a clean document stays clean.
+    pub fn set_pattern_preview(&mut self, on: bool) -> crate::Result<()> {
+        crate::actions_cmds::before_action_edit(self);
+        let st = self.active_mut().ok_or(crate::EngineError::NoDocument)?;
+        let layers = st.layer_target();
+        let from = st.history.row_id(st.history.past_len());
+        st.history.set_current_layers(layers.clone());
+        st.history.record("Pattern Preview", st.doc.clone(), layers);
+        st.history.set_pattern_preview(on);
+        st.trim_history();
+        st.coalesce = None;
+        crate::symmetry_cmds::state_made(st, from, st.symmetry.clone());
+        let id = st.doc.id;
+        let prev_saved = st.saved_revision;
+        let was_clean = st.at_saved_revision();
+        st.bump_view_revision(was_clean);
+        let next_saved = st.saved_revision;
+        if was_clean && next_saved != prev_saved {
+            crate::action_history::note_clean_view_revision(self, id, prev_saved, next_saved);
+        }
+        self.last_pattern_preview = on;
+        Ok(())
+    }
+
     /// Take back the step a compound command just recorded, after its later part failed: the
     /// document before the command is current again, nothing is left to redo, and in non-linear
     /// history the later states that step moved stay where they were (an undo would land on the
@@ -297,6 +325,9 @@ impl Session {
         let taken = self.rollback_step();
         self.note_layer_change(before);
         self.sync_mask_overlays_after(taken);
+        if taken {
+            self.sync_last_pattern_preview();
+        }
         taken
     }
 

@@ -285,6 +285,8 @@ pub struct Session {
     /// changed in between; it is not an exact count of operations (one operation may advance it
     /// more than once). Calling `DocState::set_active_layer` directly bypasses it.
     active_layer_changes: u64,
+    /// View › Pattern Preview of the last active document, inherited by a document opened when none is open (#32397, #32398).
+    pub(crate) last_pattern_preview: bool,
     pub tools: ToolState,
     /// Typed, one-shot destination brush for the desktop's deferred tool-preset preflight. This
     /// keeps loaded tile resources out of JSON command parameters.

@@ -461,7 +461,8 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
 /// Visibility gestures name a layer for replay, since document-local ids change on another image.
 /// A Make Selection step keeps the feather it ran with.
 /// 32-bit Preview Options keeps a document's value for each one left out, so its step takes all
-/// three as the document has them now, after the command (#27409).
+/// three as the document has them now, after the command (#27409). Pattern Preview's step takes the
+/// document's state after the command as an explicit `on`, so playing it sets that state.
 pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
     // Playback reads a step without a feather as 0, so one that used the remembered feather names it (#29272).
     if s.recording.target.is_some() && id == "path.toSelection" && p.get("remember") != Some(&Value::Bool(false)) {
@@ -481,6 +482,14 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
             "exposure": h.exposure,
             "gamma": h.gamma,
         });
+    }
+    // Pattern Preview's step keeps the state the command left, not the request: a bare toggle would flip
+    // a document that already has the recorded state when the action plays.
+    if s.recording.target.is_some()
+        && id == "view.patternPreview"
+        && let Some(st) = s.active()
+    {
+        return json!({ "on": st.pattern_preview() });
     }
     // A vector paste's view centre belongs to the canvas where it was confirmed. Replay uses the
     // destination's selection or canvas centre, as when the action is saved and loaded again.

@@ -80,7 +80,7 @@ fn pattern_preview_repeats_the_document_on_gpu_and_cpu_canvases() {
     for flip in [false, true] {
         let path = if flip { "CPU" } else { "GPU" };
         h.state_mut().ui.views[0].flip_horizontal = flip;
-        h.state_mut().ui.view.pattern_preview = false;
+        h.state_mut().run("view.patternPreview", json!({"on": false})).expect("off");
         let [off, band] = samples(&mut h, [right, [10.0, 50.0]]);
         assert!(!near(off, red) && !near(off, blue), "{path}: pasteboard without Pattern Preview, got {off:?}");
         assert!(near(band, red), "{path}: the document's own band");

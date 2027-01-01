@@ -448,6 +448,7 @@ impl PhotocraftApp {
             crate::type_tool::remember_history_step(self);
         }
         crate::type_tool::end_undone_mask(self, mask);
+        crate::view_cmds::sync_snap_to(self);
         r
     }
 

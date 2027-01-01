@@ -185,6 +185,7 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     crate::channel_cmds::join_views(st, |id| Some(id) == gone, (above, below));
     crate::symmetry_cmds::restore_state_symmetry(st);
     st.finish_history_move(view_only, keep_clean, damage);
+    s.sync_last_pattern_preview();
     Ok(())
 }
 

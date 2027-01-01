@@ -732,6 +732,59 @@ fn share_is_refused_under_a_pending_transform() {
     assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg", &json!({})).is_none(), "not refused after the box closes");
 }
 
+/// View › Pattern Preview records a history state. Under an ordinary box it works as before; a box that made its own
+/// layer (a copy, a placed file) would lose the layer's take-back to that state, so it is greyed and refused there, also
+/// while such a box is still preparing (#32398).
+#[test]
+fn pattern_preview_waits_only_for_a_box_that_made_a_layer() {
+    let id = "view.patternPreview";
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    assert_eq!(crate::transform_tool::is_enabled(&app, id), None, "an ordinary box leaves it alone");
+    let steps = app.session.active().unwrap().history.past_len();
+    app.run(id, json!({"on": true})).unwrap();
+    let st = app.session.active().unwrap();
+    assert!(st.pattern_preview(), "it switches on under the box");
+    assert_eq!(st.history.past_len(), steps + 1, "and records its state at once");
+    assert!(app.ui.transform.is_some(), "the box stays open");
+    cancel(&mut app);
+    app.run(id, json!({"on": false})).unwrap();
+
+    begin_copy(&mut app, &ctx).unwrap();
+    assert_eq!(crate::transform_tool::is_enabled(&app, id), Some(false), "greyed under a copy's box");
+    let steps = app.session.active().unwrap().history.past_len();
+    assert!(app.run(id, json!({"on": true})).is_err(), "refused under a copy's box");
+    let st = app.session.active().unwrap();
+    assert!(!st.pattern_preview() && st.history.past_len() == steps, "nothing changed");
+    cancel(&mut app);
+    assert_eq!(crate::transform_tool::is_enabled(&app, id), None, "free again after the box closes");
+
+    // A box still preparing has no open box yet, but its made layer is already in the document.
+    let (document, layer) = {
+        let st = app.session.active().unwrap();
+        (st.doc.id, st.active_layer.unwrap())
+    };
+    app.transform_preparing = Some(Preparing {
+        job: photocraft_engine::jobs::JobId(1),
+        out: Arc::new(std::sync::Mutex::new(None)),
+        finish: Box::new(|_, _| Ok(())),
+        session: 1,
+        layer: (document, layer),
+        made: Some(MadeLayer::Copy),
+        warp: false,
+    });
+    assert_eq!(crate::transform_tool::is_enabled(&app, id), Some(false), "greyed while a copy's box prepares");
+    assert!(app.run(id, json!({"on": true})).is_err(), "refused while a copy's box prepares");
+    assert!(!app.session.active().unwrap().pattern_preview());
+    if let Some(p) = app.transform_preparing.as_mut() {
+        p.made = None;
+    }
+    assert_eq!(crate::transform_tool::is_enabled(&app, id), None, "an ordinary preparing box does not hold it");
+    app.run(id, json!({"on": true})).unwrap();
+    assert!(app.session.active().unwrap().pattern_preview());
+}
+
 /// Layer › Copy CSS reads the committed document, so, as Save for Web (#6737), it is off while a
 /// box is pending: the clipboard never gets the bounds from before the move. After Cancel it
 /// copies the old place, after a commit the new one.

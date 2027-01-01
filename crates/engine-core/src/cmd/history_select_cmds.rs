@@ -213,6 +213,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     if retargeted {
         s.sync_tools_mask_target();
     }
+    s.sync_last_pattern_preview();
     if at != target {
         // Not reached (the bounds were checked): the document is consistent at the state reached.
         return Err(EngineError::Other(format!("the history stopped at state {at}")));

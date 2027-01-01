@@ -295,10 +295,22 @@ impl Session {
         self.note_layer_change(before);
     }
 
+    /// View › Pattern Preview of the last active document, used when no document is open (#32397, #32398).
+    pub fn last_pattern_preview(&self) -> bool {
+        self.last_pattern_preview
+    }
+
+    pub fn sync_last_pattern_preview(&mut self) {
+        if let Some(st) = self.active() {
+            self.last_pattern_preview = st.pattern_preview();
+        }
+    }
+
     pub fn set_active(&mut self, index: usize) -> bool {
         if index < self.docs.len() {
             self.active = Some(index);
             self.note_active_change();
+            self.sync_last_pattern_preview();
             self.sync_tools_mask_target();
             self.sync_tools_quick_mask();
             true
@@ -419,8 +431,10 @@ impl Session {
         while self.docs.iter().any(|st| st.doc.id == doc.id) || crate::registry::hooks().doc_id_reserved.iter().any(|reserved| reserved(self, doc.id)) {
             doc.id = photocraft_doc::DocId::fresh();
         }
+        let initial_pattern_preview = self.active().map_or(self.last_pattern_preview, DocState::pattern_preview);
         self.open_document_order.push(doc.id);
         let mut st = DocState::new(doc, path);
+        st.history.set_pattern_preview(initial_pattern_preview);
         // A new document, or a file without its own, takes the Layer Mask Display Options last
         // confirmed in any document.
         if !st.mask_overlay_own {
@@ -633,6 +647,7 @@ impl Session {
         let order_before = stop_gap.then(|| self.used_order.clone());
         self.active = next.and_then(|id| self.docs.iter().position(|st| st.doc.id == id));
         self.note_active_change();
+        self.sync_last_pattern_preview();
         self.provisional_use = order_before.zip(self.active().map(|st| st.doc.id)).map(|(order, picked)| (d.doc.id, picked, order));
         // The swatches follow the document now active, in or out of Quick Mask (#17490), and by its own target (#28469).
         self.sync_tools_mask_target();

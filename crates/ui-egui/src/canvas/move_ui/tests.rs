@@ -986,7 +986,7 @@ fn a_snapshot_needs_the_whole_clipping_group_to_move() {
 #[test]
 fn a_costly_drag_under_pattern_preview_keeps_its_outline() {
     let mut app = banded();
-    app.ui.view.pattern_preview = true;
+    app.run("view.patternPreview", json!({"on": true})).unwrap();
     start_costly_drag(&mut app);
     assert!(app.move_preview.as_ref().is_some_and(|p| p.too_big), "too costly to follow live");
     assert!(!super::snapshot_drag(&app), "no snapshot: the outline and arrow");
@@ -1295,7 +1295,7 @@ fn pattern_preview_drag_wraps_pixels_across_the_canvas_edge() {
             Ok(())
         })
         .unwrap();
-    app.ui.view.pattern_preview = true;
+    app.run("view.patternPreview", json!({"on": true})).unwrap();
     app.ui.tool = Tool::Move;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
@@ -1310,14 +1310,16 @@ fn pattern_preview_drag_wraps_pixels_across_the_canvas_edge() {
     assert!(damage.is_none_or(|r| r.contains(2, 6) && r.contains(30, 6)), "damage covers both changed edges");
     assert!(blue(&shown, 2), "the preview brings the block in on the left");
     assert!(!blue(&shown, 30), "the preview clears where the block was");
-    app.ui.view.pattern_preview = false;
+    app.session.active_mut().unwrap().history.set_pattern_preview(false);
+    crate::view_cmds::sync_snap_to(&mut app);
     let (shown, raw_key) = super::display_doc(&mut app, 0).expect("a rebuilt preview");
     assert_ne!(wrapped_key, raw_key, "the rebuilt preview does not reuse the wrapped cache key");
     let st = app.session.active().unwrap();
     assert!(super::damage(&app, st.doc.id, st.revision, wrapped_key, raw_key).is_none(), "old-mode keys force a full redraw");
     assert!(!blue(&shown, 2), "turning Pattern Preview off mid-drag stops wrapping");
     assert!(blue(&shown, 34), "the block sits at the raw offset");
-    app.ui.view.pattern_preview = true;
+    app.session.active_mut().unwrap().history.set_pattern_preview(true);
+    crate::view_cmds::sync_snap_to(&mut app);
     crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 36.0, y: 8.0 }, m);
     let committed = &app.session.active().unwrap().doc;
     assert!(blue(committed, 2) && !blue(committed, 30), "release commits the wrap");

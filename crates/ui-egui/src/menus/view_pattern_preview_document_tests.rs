@@ -132,3 +132,77 @@ fn a_document_reopened_after_every_document_closed_starts_with_the_last_active_o
     app.session.add_document(copy, None);
     assert_eq!(shown(&app), [false]);
 }
+
+#[test]
+fn undo_and_redo_switch_pattern_preview_and_canvas_follows() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    new_document(&mut app);
+    new_document(&mut app);
+    assert_eq!(shown(&app), [false, false]);
+
+    let initial = app.session.active().unwrap().history.past_len();
+    menu(&mut app, PATTERN_PREVIEW);
+    assert_eq!(shown(&app), [false, true]);
+    assert_eq!(app.session.active().unwrap().history.past_len(), initial + 1);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Pattern Preview"));
+
+    menu(&mut app, PATTERN_PREVIEW);
+    assert_eq!(shown(&app), [false, false]);
+    assert_eq!(app.session.active().unwrap().history.past_len(), initial + 2);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Pattern Preview"));
+
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(shown(&app), [false, true], "undoing off brings Pattern Preview back on");
+
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(shown(&app), [false, false], "undoing on turns Pattern Preview off");
+
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(shown(&app), [false, true], "redoing on turns Pattern Preview back on");
+
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(shown(&app), [false, false], "redoing off turns Pattern Preview back off");
+}
+
+#[test]
+fn closing_documents_separately_remembers_surviving_documents_pattern_preview() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    new_document(&mut app);
+    menu(&mut app, PATTERN_PREVIEW);
+    new_document(&mut app);
+    menu(&mut app, PATTERN_PREVIEW);
+    assert_eq!(shown(&app), [true, false]);
+
+    drop(app.session.close(1));
+    crate::view_cmds::sync_snap_to(&mut app);
+    assert_eq!(shown(&app), [true]);
+
+    drop(app.session.close(0));
+    crate::view_cmds::sync_snap_to(&mut app);
+    assert!(app.ui.view.pattern_preview);
+
+    new_document(&mut app);
+    assert_eq!(shown(&app), [true]);
+}
+
+#[test]
+fn cancelling_free_transform_copy_after_pattern_preview_attempt_removes_copy() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    new_document(&mut app);
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#cc4422"})).unwrap();
+    let layers_before = app.session.active().unwrap().doc.layers.len();
+
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransformCopy", json!({})).unwrap();
+    assert!(app.ui.transform.is_some());
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers_before + 1);
+
+    let err = crate::menus::invoke(&mut app, &ctx, PATTERN_PREVIEW, json!({})).unwrap_err();
+    assert!(err.contains("transform"), "{err}");
+    assert!(!app.session.active().unwrap().pattern_preview());
+
+    crate::transform_tool::cancel(&mut app);
+    assert!(app.ui.transform.is_none());
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers_before);
+}

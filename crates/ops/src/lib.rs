@@ -40,6 +40,8 @@ pub struct HistoryState {
     color_samplers: Option<ColorSamplerChange>,
     /// See [`History::stroke_ends`].
     stroke_ends: StrokeEnds,
+    /// See [`History::pattern_preview`].
+    pattern_preview: bool,
     /// Stable while the state is held: indices shift when older states fall off, ids don't.
     pub id: u64,
 }
@@ -132,6 +134,8 @@ pub struct History {
     current_color_samplers: Option<ColorSamplerChange>,
     /// See [`History::stroke_ends`].
     current_stroke_ends: StrokeEnds,
+    /// See [`History::pattern_preview`].
+    current_pattern_preview: bool,
     /// Counts sampler edits and history moves over those edits for action consolidation.
     color_sampler_history_revision: u64,
     /// Optional compound-operation accumulator; snapshots and rollback carry it with the history.
@@ -316,6 +320,7 @@ impl History {
             current_visibility: Vec::new(),
             current_color_samplers: None,
             current_stroke_ends: StrokeEnds::default(),
+            current_pattern_preview: false,
             color_sampler_history_revision: 0,
             visibility_capture: None,
             purge_generation: 0,
@@ -408,6 +413,7 @@ impl History {
             color_samplers: self.current_color_samplers.take(),
             // The new step keeps them: only a Brush or History Brush stroke moves one, its own.
             stroke_ends: self.current_stroke_ends,
+            pattern_preview: self.current_pattern_preview,
             id: prev_id,
         });
         let mut moved = 0;
@@ -570,6 +576,17 @@ impl History {
     pub fn set_stroke_ends(&mut self, ends: StrokeEnds) {
         self.changed();
         self.current_stroke_ends = ends;
+    }
+
+    /// Whether View › Pattern Preview is on in the current history state (#32398).
+    pub fn pattern_preview(&self) -> bool {
+        self.current_pattern_preview
+    }
+
+    /// Set View › Pattern Preview on the current history state.
+    pub fn set_pattern_preview(&mut self, on: bool) {
+        self.changed();
+        self.current_pattern_preview = on;
     }
 
     /// The sampler edit made by the step at the current History position.
@@ -768,7 +785,8 @@ impl History {
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
         self.note_color_sampler_change(color_samplers.is_some());
         let stroke_ends = std::mem::replace(&mut self.current_stroke_ends, prev.stroke_ends);
-        Some((HistoryState { label, doc: current, layers, visibility, color_samplers, stroke_ends, id }, prev.doc, prev.layers))
+        let pattern_preview = std::mem::replace(&mut self.current_pattern_preview, prev.pattern_preview);
+        Some((HistoryState { label, doc: current, layers, visibility, color_samplers, stroke_ends, pattern_preview, id }, prev.doc, prev.layers))
     }
 
     /// `next` becomes current and `current` the last past state: returns the document to make
@@ -794,7 +812,8 @@ impl History {
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, next.color_samplers);
         self.note_color_sampler_change(self.current_color_samplers.is_some());
         let stroke_ends = std::mem::replace(&mut self.current_stroke_ends, next.stroke_ends);
-        self.undo.push_back(HistoryState { label, doc: current, layers, visibility, color_samplers, stroke_ends, id });
+        let pattern_preview = std::mem::replace(&mut self.current_pattern_preview, next.pattern_preview);
+        self.undo.push_back(HistoryState { label, doc: current, layers, visibility, color_samplers, stroke_ends, pattern_preview, id });
         (next.doc, next.layers)
     }
 
@@ -1202,6 +1221,7 @@ impl History {
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
         self.note_color_sampler_change(color_samplers.is_some());
         self.current_stroke_ends = prev.stroke_ends;
+        self.current_pattern_preview = prev.pattern_preview;
         // The next later state now follows `prev`.
         if let Some(next) = self.redo.last_mut() {
             merge_ids(&mut next.visibility, &dropped);
@@ -1299,6 +1319,7 @@ impl History {
         self.current_layers = prev.layers.clone();
         self.current_visibility = prev.visibility;
         self.current_stroke_ends = prev.stroke_ends;
+        self.current_pattern_preview = prev.pattern_preview;
         self.current_color_samplers = prev.color_samplers;
         // Taking back a later step that failed is no move: only the followed state's own rollback leaves it.
         self.watched_left |= self.watched == Some(self.current_id);
@@ -1529,6 +1550,7 @@ impl History {
             visibility: std::mem::take(&mut self.current_visibility),
             color_samplers: self.current_color_samplers.take(),
             stroke_ends: self.current_stroke_ends,
+            pattern_preview: self.current_pattern_preview,
             id,
         });
         self.evict_over_limit(&mut evicted, &mut merged_visibility_before);

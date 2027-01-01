@@ -536,6 +536,11 @@ impl DocState {
         None
     }
 
+    /// Whether View › Pattern Preview is on for this document (#32397, #32398).
+    pub fn pattern_preview(&self) -> bool {
+        self.history.pattern_preview()
+    }
+
     fn record_damage_span(&mut self, from: u64, to: u64, damage: Option<photocraft_geom::Rect>) {
         while self.damage_log.back().is_some_and(|(_, end, _)| *end > from) {
             self.damage_log.pop_back();

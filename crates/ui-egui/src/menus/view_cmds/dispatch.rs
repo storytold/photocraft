@@ -995,15 +995,11 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         }
         "view.patternPreview" => {
             let active = app.session.active().and_then(|st| Some((st.doc.id, app.session.tracked(st.doc.id)?.source())));
-            let was = o.pattern_preview;
-            let on = flag_param(p, was);
-            if on && !was && app.session.active().is_some_and(|st| st.doc.has_artboards()) {
-                return Err("Pattern Preview is not available in a document with artboards".into());
-            }
-            o.pattern_preview = on;
-            if o.pattern_preview && !was {
+            let was = super::pattern_preview_on(app);
+            let on = app.run("view.patternPreview", p.clone())?.as_bool().unwrap_or(false);
+            if on && !was {
                 // Turning Pattern Preview on checks the document's Pattern Preview Tile Bounds again.
-                o.tile_bounds_hidden.retain(|d| Some(*d) != active);
+                app.ui.view.tile_bounds_hidden.retain(|d| Some(*d) != active);
                 // A command can run before the first app frame, with no window to dismiss a modal.
                 if app.frame > 0 && !app.control_invoked && !app.automation_input && !app.programmatic_playback {
                     let _ = crate::dialogs::alerts::warning_once(
