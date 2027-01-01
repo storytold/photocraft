@@ -886,3 +886,24 @@ fn transforming_the_contents_of_an_artboard_leaves_its_board_in_place_for_the_co
     assert_eq!(bounds(&s, board), board_before, "the comp left the board in place");
     assert_eq!(bounds(&s, a), child_before, "the comp put the contents back");
 }
+
+#[test]
+fn half_pixel_free_transforms_of_a_shape_there_and_back_leave_the_comp_nothing_to_undo() {
+    let (mut s, _, _) = session(8);
+    let shape =
+        s.execute("shape.create", json!({"kind": "rect", "rect": [20, 25, 12, 10], "fill": "#ff0000"})).unwrap()["layer"].as_u64().map(LayerId).unwrap();
+    let before = bounds(&s, shape);
+    let comp = s.execute("layerComp.new", json!({})).unwrap()["comp"].clone();
+
+    s.execute("edit.transform", json!({"layer": shape.0, "dx": 0.5, "dy": 0})).unwrap();
+    s.execute("edit.transform", json!({"layer": shape.0, "dx": -0.5, "dy": 0})).unwrap();
+    assert_eq!(bounds(&s, shape), before, "the shape is where it started");
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    assert_eq!(bounds(&s, shape), before, "the comp did not move the unmoved shape");
+
+    // A move by a fraction is still undone by the comp: the drawing moved, so the position did.
+    s.execute("edit.transform", json!({"layer": shape.0, "dx": 10.5, "dy": 0})).unwrap();
+    assert_ne!(bounds(&s, shape).x0, before.x0, "the shape moved");
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    assert_eq!(bounds(&s, shape).x0, before.x0, "the comp moved the shape back");
+}
