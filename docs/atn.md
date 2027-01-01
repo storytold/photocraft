@@ -2589,7 +2589,7 @@ These events only have a string ID (no 4-character code). Steps recorded in newe
 | `` | focusMaskPowerLaw | double |  | 1 |  |
 | `` | focusMaskOutput | enumerated |  | selectionOutput.selectionOutputToSelection |  |
 
-An empty descriptor and the 7-key default descriptor both map to `select.focusArea {}`. The two numeric keys must be doubles (`500` and `1`); an integer-typed value stays unsupported, because the step saves doubles. Keys and the output enumeration compare exactly, with no trailing spaces. Saving writes the 7 default keys for `select.focusArea` with no settings or a `mode` of `replace` or `new`.
+An empty descriptor and the 7-key default descriptor both map to `select.focusArea {}`. The two numeric keys must be doubles (`500` and `1`); an integer-typed value stays unsupported, because the step saves doubles. Keys and the output enumeration value (`selectionOutputToSelection`) compare exactly, with no trailing spaces; import accepts any enumeration type for `focusMaskOutput` until the recorded type name is measured. Saving writes the 7 default keys (with `selectionOutput.selectionOutputToSelection`) for `select.focusArea` with no settings or a `mode` of `replace` or `new`.
 
 The in-focus range, image noise level, soften edge and output settings (`focusMaskInFocusRadius`, `focusMaskImageNoiseLevel`, `focusMaskUseSoftMask = true`, non-selection `focusMaskOutput`) stay unsupported until #27010, #27011 and #27014 land. Non-default values of `focusMaskBinarySegLambda`, `focusMaskUseAutoBinarySegSigma` and `focusMaskPowerLaw` (which have no dialog field), partial key sets and unknown or duplicate keys stay unsupported because they are unmeasured.
 

@@ -60,6 +60,14 @@ fn default_seven_key_focus_mask_imports_and_round_trips_in_exact_order() {
 
     let saved = export_item(&id, &params, "Focus Area").expect("default focusArea should export").descriptor.expect("descriptor");
     assert_eq!(saved.items, double_desc.items, "saved keys/values must match exact 7-key reference order");
+
+    // Until the recorded `focusMaskOutput` enum type name is measured (#27020), import accepts
+    // any enumeration type whose exact value is `selectionOutputToSelection` (e.g. `refineEdgeOutput`,
+    // which Select and Mask uses for the same value family in #31892).
+    let alt_type = default_with_override("focusMaskOutput", enm("refineEdgeOutput", "selectionOutputToSelection"));
+    let (alt_id, alt_params) = mapped_step(&alt_type);
+    assert_eq!(alt_id, "select.focusArea");
+    assert_eq!(alt_params, json!({}));
 }
 
 #[test]
@@ -136,6 +144,7 @@ fn non_default_and_invalid_focus_mask_steps_stay_unsupported() {
     assert!(is_unsupported(&default_with_override("focusMaskUseSoftMask", D::Boolean(true))));
     assert!(is_unsupported(&default_with_override("focusMaskOutput", enm("selectionOutput", "selectionOutputToNewSheetAndMask"))));
     assert!(is_unsupported(&default_with_override("focusMaskOutput", enm("selectionOutput", "selectionOutputToUserMask"))));
+    assert!(is_unsupported(&default_with_override("focusMaskOutput", enm("refineEdgeOutput", "selectionOutputToUserMask"))));
 
     // Non-default values of the three non-dialog keys.
     assert!(is_unsupported(&default_with_override("focusMaskBinarySegLambda", D::Double(250.0))));
@@ -173,7 +182,6 @@ fn non_default_and_invalid_focus_mask_steps_stay_unsupported() {
     assert!(is_unsupported(&default_with_override("focusMaskPowerLaw", pct(1.0))));
     assert!(is_unsupported(&default_with_override("focusMaskPowerLaw", D::Double(f64::INFINITY))));
     assert!(is_unsupported(&default_with_override("focusMaskOutput", text("selectionOutputToSelection"))));
-    assert!(is_unsupported(&default_with_override("focusMaskOutput", enm("Ordn", "selectionOutputToSelection"))));
 }
 
 #[test]
@@ -188,7 +196,6 @@ fn integer_typed_values_and_padded_ids_stay_unsupported() {
     assert!(is_unsupported(&default_with_replaced_key("focusMaskOutput", "focusMaskOutput ", enm("selectionOutput", "selectionOutputToSelection"))));
     assert!(is_unsupported(&default_with_replaced_key("focusMaskPowerLaw", "focusMaskPowerLaw ", D::Double(1.0))));
     assert!(is_unsupported(&default_with_override("focusMaskOutput", enm("selectionOutput", "selectionOutputToSelection "))));
-    assert!(is_unsupported(&default_with_override("focusMaskOutput", enm("selectionOutput ", "selectionOutputToSelection"))));
 }
 
 #[test]

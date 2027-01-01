@@ -759,11 +759,12 @@ pub(super) fn focus_area_from(d: &Descriptor) -> Mapped {
     if d.items.is_empty() || focus_area_is_default(d) { step("select.focusArea", json!({})) } else { Mapped::Unsupported { harmless: false } }
 }
 
-/// Whether `v` is exactly `selectionOutput.selectionOutputToSelection` (type and value compared
-/// byte for byte); `None` when it is not a `selectionOutput` enumeration.
+/// Whether `v` is an enumeration whose value is exactly `selectionOutputToSelection` (compared
+/// byte for byte). Any enumeration type is accepted on import until the recorded `focusMaskOutput`
+/// enum type name is measured (#27020); `None` when `v` is not an enumeration.
 fn default_selection_output(v: &D) -> Option<bool> {
     match v {
-        D::Enumerated { type_id, value } if is_key(type_id, "selectionOutput") => Some(is_key(value, "selectionOutputToSelection")),
+        D::Enumerated { value, .. } => Some(is_key(value, "selectionOutputToSelection")),
         _ => None,
     }
 }
