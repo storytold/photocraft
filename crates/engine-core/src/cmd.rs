@@ -43,6 +43,8 @@ pub mod automate_cmds;
 pub mod background_cmds;
 pub mod before_image_cmds;
 #[cfg(test)]
+mod bitmap_to_gray_ratio_tests;
+#[cfg(test)]
 mod black_white_refusals_tests;
 #[cfg(test)]
 mod brightness_contrast_legacy_pivot_tests;

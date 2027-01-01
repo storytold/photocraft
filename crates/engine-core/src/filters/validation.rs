@@ -34,6 +34,11 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // Script Levels input points past the dialog's range clamp, or cross into a threshold (#25750).
     ("image.adjustments.levels", "inBlack"),
     ("image.adjustments.levels", "inWhite"),
+    // Script Shadows/Highlights Color and clips keep values past the dialog's ranges, Midtone clamps (#26563).
+    ("image.adjustments.shadowsHighlights", "color"),
+    ("image.adjustments.shadowsHighlights", "midtone"),
+    ("image.adjustments.shadowsHighlights", "blackClip"),
+    ("image.adjustments.shadowsHighlights", "whiteClip"),
     // A scripted Color Halftone radius clamps to the dialog's range; the reply says what it used (#27337). An exact
     // half, and any radius outside the range on a smart object, keep the range.
     ("filter.pixelate.colorHalftone", "maxRadius"),
@@ -114,12 +119,17 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
             (Some(_), "shapePath") if id == "filter.blur.shapeBlur" => {
                 (crate::vector_cmds::parse_path(value).is_ok_and(|path| !path.is_empty() && path.control_bounds().is_some()), "a nonempty vector path".into())
             }
+            // Recorded Flame steps before #30294 named the fifth type `multipleFlamesVariousLength`.
+            (Some(p), "flameType") if id == "filter.render.flame" => (p.accepts(value) || value.as_str() == Some("multipleFlamesVariousLength"), p.expected()),
             (Some(p), _) => (p.accepts(value), p.expected()),
             // The same selectors `commands::explicit_layer` already reads: an id, a name, or a
             // recorded Action object (`{"name":"Layer 1"}`, `{"background":true}`, index/ordinal).
             (None, "layer") => (
                 value.as_u64().is_some()
                     || value.is_string()
+                    // Equalize can target a document channel with no layer. As in
+                    // explicit_layer, a null selector means no layer was named.
+                    || (id == "image.adjustments.equalize" && value.is_null())
                     || value.as_object().is_some_and(|o| {
                         (o.len() == 1 && (o.get("name").and_then(Value::as_str).is_some() || o.get("background") == Some(&Value::Bool(true))))
                             || o.contains_key("index")
