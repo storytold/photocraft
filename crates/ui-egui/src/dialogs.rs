@@ -796,6 +796,7 @@ pub(crate) type PromptRow = fn(&mut PhotocraftApp, &egui::Context, &mut PromptAn
 pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::tools::tool_reset::answer,
     crate::analysis::note_alerts::answer,
+    raw_options_ui::answer_smaller,
     crate::analysis::no_data_points_answer,
     crate::analysis::delete_measurements_answer,
     convert_layers_prompt::answer,

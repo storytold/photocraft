@@ -3,8 +3,9 @@
 //! channels it holds, so the reader never sniffs: the caller passes a [`RawLayout`].
 //!
 //! Measured so far (#14051): one channel at 8 bits opens as a Grayscale 8-bit document with one
-//! Background layer, each byte after the header one pixel's gray value, row by row. Layouts whose
-//! result was not measured (several channels, 16 or 32 bits) and sizes that don't match the file
+//! Background layer, each byte after the header one pixel's gray value, row by row. An image smaller
+//! than the file takes its first bytes and says how many are left over (#29370). Layouts whose
+//! result was not measured (several channels, 16 or 32 bits) and images larger than the file
 //! are refused with an error rather than guessed at.
 
 use photocraft_codecs::{ChannelLayout, Image};
@@ -65,7 +66,7 @@ impl RawLayout {
 
     /// Whether this layout can be read from a file of `len` bytes, with the reason when it can't:
     /// a side of 0 or over [`MAX_SIDE`], a channel count of 0 or over [`MAX_CHANNELS`], a depth
-    /// other than 8, 16 or 32, a header longer than the file, or pixels that don't take exactly
+    /// other than 8, 16 or 32, a header longer than the file, or pixels that take more than
     /// the bytes after the header. Layouts the reader doesn't open yet are refused as well.
     pub fn check(&self, len: u64) -> Result<(), IoError> {
         let bad = |msg: String| Err(IoError::Read(msg));
@@ -82,7 +83,7 @@ impl RawLayout {
             return bad(format!("the {}-byte header is longer than the file ({len} bytes)", self.header));
         }
         let available = len - self.header;
-        let needed = self.pixel_bytes().filter(|n| *n == available);
+        let needed = self.pixel_bytes().filter(|n| *n <= available);
         if needed.is_none() {
             let needed = self.pixel_bytes().map_or_else(|| "more than 2^64".to_string(), |n| n.to_string());
             return bad(format!(
@@ -113,9 +114,12 @@ pub fn guess_size(len: u64) -> Option<(u32, u32)> {
 pub fn import(name: &str, bytes: &[u8], layout: &RawLayout) -> Result<ImportResult, IoError> {
     let scratch_generation = photocraft_raster::spill::read_error_generation();
     layout.check(bytes.len() as u64)?;
-    // `check` proved the header fits and the rest is exactly the pixels.
-    let pixels = &bytes[layout.header as usize..];
-    // The copy is as large as the file: a machine without that much memory gets an error, not an abort.
+    // `check` proved the header fits and the rest holds at least the pixels.
+    let after_header = &bytes[layout.header as usize..];
+    let needed = layout.pixel_bytes().and_then(|n| usize::try_from(n).ok()).unwrap_or(usize::MAX);
+    let pixels = after_header.get(..needed).unwrap_or(after_header);
+    let unused = after_header.len() - pixels.len();
+    // The copy is as large as the image: a machine without that much memory gets an error, not an abort.
     let mut owned = crate::flat::try_buffer(pixels.len(), 1)?;
     owned.extend_from_slice(pixels);
     let img = Image::from_u8(layout.width, layout.height, ChannelLayout::Gray, owned)?;
@@ -123,5 +127,8 @@ pub fn import(name: &str, bytes: &[u8], layout: &RawLayout) -> Result<ImportResu
     photocraft_raster::spill::check_since(scratch_generation).map_err(IoError::Unsupported)?;
     r.document.scratch_health().map_err(IoError::Unsupported)?;
     r.source_read_only = true;
+    if unused > 0 {
+        r.warnings.push(format!("the image is smaller than the file: {unused} of its {} bytes were not used", bytes.len()));
+    }
     Ok(r)
 }

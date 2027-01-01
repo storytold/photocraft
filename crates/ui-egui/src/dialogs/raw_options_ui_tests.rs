@@ -184,19 +184,6 @@ fn a_second_open_as_raw_is_refused_while_the_dialog_is_up() {
 }
 
 #[test]
-fn ok_with_a_size_that_leaves_bytes_over_reports_it_and_opens_nothing() {
-    let path = notes_file("misfit", NOTES);
-    let mut h = harness();
-    open_as_raw(&mut h, &path).unwrap();
-    set(&mut h, "width", json!(3));
-    confirm(&mut h);
-    assert!(dialog(&h).is_none());
-    assert_eq!(h.state().session.documents().len(), 0);
-    let status = &h.state().ui.status;
-    assert!(status.contains("take 12 bytes, but the file has 16"), "{status}");
-}
-
-#[test]
 fn the_answer_carries_every_field_and_the_params_that_asked() {
     let mut layout = RawLayout::defaults_for(16);
     layout.byte_order = ByteOrder::IbmPc;

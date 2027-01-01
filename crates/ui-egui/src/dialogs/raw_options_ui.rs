@@ -16,7 +16,7 @@
 //! than [`HEAD`] is read off the UI thread ([`Check`]) and the dialog opens when that is done.
 
 use craft::ui::contract::Bind;
-use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use photocraft_io::photoshop_raw::{ByteOrder, MAX_SIDE, RawLayout};
@@ -163,10 +163,16 @@ pub(crate) fn poll(app: &mut PhotocraftApp) {
 /// Opens Raw Options for the file `name` of `len` bytes that `asked` (the `file.openAs` params)
 /// names, starting at [`RawLayout::defaults_for`].
 pub(crate) fn open(app: &mut PhotocraftApp, asked: Value, name: &str, len: u64) -> DialogId {
+    let fields = fields_of(&RawLayout::defaults_for(len));
+    open_with(app, asked, name, len, fields)
+}
+
+/// [`open`] starting at `fields`.
+fn open_with(app: &mut PhotocraftApp, asked: Value, name: &str, len: u64, fields: DialogFields) -> DialogId {
     let layout = RawLayout::defaults_for(len);
     let describe = describe(name, len);
     let captured = json!({"asked": asked, "bytes": len});
-    params::open_param_unsaved(app, KIND, fields_of(&layout), captured, move |fields: &mut DialogFields| {
+    params::open_param_unsaved(app, KIND, fields, captured, move |fields: &mut DialogFields| {
         ParamDialog::command(KIND, tl!("Raw Options"), rows(&describe, &layout, len)).values(Bind::bound(fields))
     })
 }
@@ -205,34 +211,79 @@ fn rows(describe: &str, layout: &RawLayout, len: u64) -> Vec<Param> {
     ]
 }
 
+/// The bytes the header and the image of a `file.openAs` with the Raw Options fields take.
+fn bytes_taken(params: &Value) -> u128 {
+    let value = |key: &str| u128::from(params[key].as_u64().unwrap_or(0));
+    value("header") + value("width") * value("height") * value("channels") * (value("depth") / 8)
+}
+
 /// OK is held while the width or height is missing (0) or the image and its header take more bytes than the file has.
-/// An image smaller than the file is left to [`run`] (#29370).
+/// [`run`] asks about an image smaller than the file (#29370).
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let opened = params::captured(app, &result.key);
     let layout = answer(&json!({}), &result.fields);
-    let value = |key: &str| u128::from(layout[key].as_u64().unwrap_or(0));
-    let (width, height) = (value("width"), value("height"));
-    if width == 0 || height == 0 {
+    if ["width", "height"].iter().any(|side| layout[*side] == 0) {
         return Err(Label::from(tl!("Enter both a width and a height.")));
     }
-    let needed = value("header") + width * height * value("channels") * (value("depth") / 8);
-    if opened["bytes"].as_u64().is_some_and(|len| needed > u128::from(len)) {
+    if opened["bytes"].as_u64().is_some_and(|len| bytes_taken(&layout) > u128::from(len)) {
         return Err(Label::from(tl!("The image is larger than the file. Enter a smaller size or header.")));
     }
     Ok(())
 }
 
-/// OK: opens the file with the fields as set, reporting what [`check`] let through and the engine refuses (an image
-/// smaller than the file, a file that changed meanwhile) on the status line. The dialog has closed by then.
+/// The question about an image smaller than its file: what OK opens, and what brings Raw Options back.
+struct SmallerImage {
+    asked: Value,
+    len: u64,
+    fields: DialogFields,
+}
+
+/// OK: opens the file with the fields as set, after a question when the image is smaller than the file is now, which may
+/// have grown since the dialog opened (#29370). What
+/// [`check`] let through and the engine refuses (a file that changed meanwhile) is reported on the status line. The
+/// dialog has closed by then.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let params = answer(&params::captured(app, &result.key)["asked"], &result.fields);
+    let captured = params::captured(app, &result.key);
+    let asked = captured["asked"].clone();
+    let params = answer(&asked, &result.fields);
+    let now = asked["path"].as_str().and_then(|path| photocraft_format::read_head(std::path::Path::new(path), 0).ok()).map(|(_, len)| len);
+    if let Some(len) = now.or_else(|| captured["bytes"].as_u64()).filter(|len| bytes_taken(&params) < u128::from(*len)) {
+        app.framework.dialogs.open(
+            StandardPrompt::custom(tl!("The image is smaller than the file. Open it anyway? The rest of the file will not be used."))
+                .title(tl!("Raw Options"))
+                .button(PromptChoice::Proceed, tl!("OK"))
+                .button(PromptChoice::Cancel, tl!("Cancel"))
+                .tag(SmallerImage { asked, len, fields: result.fields }),
+        );
+        return;
+    }
+    open_file(app, params);
+}
+
+/// Opens the file as the finished form describes it.
+fn open_file(app: &mut PhotocraftApp, params: Value) {
     let outcome = app.run("file.openAs", params);
     crate::dialogs::alerts::report(app, outcome);
+}
+
+/// The `PROMPTS` entry of [`SmallerImage`]: OK opens the file, anything else returns to Raw Options with the values kept.
+pub(crate) fn answer_smaller(app: &mut PhotocraftApp, _ctx: &egui::Context, given: &mut PromptAnswer) -> bool {
+    let Some(SmallerImage { asked, len, fields }) = given.take_tag::<SmallerImage>() else { return false };
+    if given.choice == PromptChoice::Proceed {
+        open_file(app, answer(&asked, &fields));
+    } else {
+        let name = crate::file_open::display_name(asked.get("path").and_then(Value::as_str).unwrap_or_default());
+        open_with(app, asked, &name, len, fields);
+    }
+    true
 }
 
 #[cfg(test)]
 #[path = "raw_options_ranges_tests.rs"]
 mod range_tests;
+#[cfg(test)]
+#[path = "raw_options_smaller_tests.rs"]
+mod smaller_tests;
 #[cfg(test)]
 #[path = "raw_options_ui_tests.rs"]
 mod tests;
