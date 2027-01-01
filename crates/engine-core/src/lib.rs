@@ -284,6 +284,9 @@ pub struct Session {
     pub(crate) staged_tool_preset_brush_base: Option<(String, photocraft_paint::BrushSettings)>,
     /// Log of executed commands (for action recording and debugging).
     pub journal: Vec<(String, Value)>,
+    /// Nesting depth of active [`Session::dispatch`] calls; used to release rollback-only
+    /// history retention once the outermost command succeeds.
+    dispatch_depth: usize,
     /// What each filter last ran with, by command id (#27720).
     pub(crate) last_runs: std::collections::HashMap<String, filters::LastRun>,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.

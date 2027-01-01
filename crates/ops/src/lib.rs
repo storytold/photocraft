@@ -184,6 +184,9 @@ pub struct History {
     /// after a single click the next Undo returns to the pre-click state; consecutive clicks
     /// keep Undo's normal step-back behaviour until another move or edit resets it.
     selected_from: SelectedFrom,
+    /// Monotonic counter incremented on each single History panel click, so external undo stacks
+    /// (such as the Actions library undo) can tell whether a pending state click is newer.
+    state_click_serial: u64,
 }
 
 /// State recorded after clicking a row in the History panel (`history.selectState`, #30338).
@@ -191,8 +194,8 @@ pub struct History {
 enum SelectedFrom {
     #[default]
     None,
-    /// A single History panel click moved away from this state id; the next Undo returns to it.
-    Single(u64),
+    /// A single History panel click moved away from `from`; the next Undo returns to it.
+    Single { from: u64, serial: u64 },
     /// Two or more consecutive History panel clicks occurred without an intervening edit or
     /// Undo/Redo; Undo keeps its normal step-back behaviour until another move or edit resets it.
     Multiple,
@@ -358,7 +361,31 @@ impl History {
             watched: None,
             watched_left: false,
             selected_from: SelectedFrom::None,
+            state_click_serial: 0,
         }
+    }
+
+    /// Release the discarded redo branch kept for [`History::rollback`] once the operation that
+    /// recorded the step has succeeded, removing its unique tiles from the byte-budget counter.
+    pub fn release_rollback_redo(&mut self) {
+        let Some(held) = &mut self.last_record else { return };
+        if held.redo_before.is_empty() {
+            return;
+        }
+        let redo_before = std::mem::take(&mut held.redo_before);
+        if let Some(tiles) = &mut self.tiles {
+            for state in &redo_before {
+                if Some(state.id) != self.kept_source {
+                    tiles.remove(&state.doc);
+                }
+            }
+        }
+    }
+
+    /// Drop [`Self::last_record`] and remove any discarded redo states it still held from `tiles`.
+    fn clear_last_record(&mut self) {
+        self.release_rollback_redo();
+        self.last_record = None;
     }
 
     /// Discard the state ⌘Z took off the list for good and end any run of steps: every change
@@ -414,6 +441,7 @@ impl History {
         } else {
             Vec::new()
         };
+        self.clear_last_record();
         self.end_legacy();
         self.note_color_sampler_change(color_samplers.is_some());
         if self.max_bytes == 0 {
@@ -460,7 +488,7 @@ impl History {
             // would be skipped by Step Forward once an Undo puts it back on the redo side.
             self.kept_source = None;
         } else {
-            self.discard_later_states(color_samplers.as_ref());
+            self.discard_later_states(color_samplers.as_ref(), !redo_before.is_empty());
         }
         // A non-linear step was made from an older state but appears after the skipped
         // states. Its edge first reverses their sampler edits, then applies this step's own.
@@ -525,8 +553,9 @@ impl History {
     /// Brush's source: that state stays and stays the source, so the next click paints from it
     /// again (#12844). It stays the farthest later state, which the History panel lists last and
     /// draws dimmed, and [`History::can_redo`] never offers it as a state to step forward to.
-    /// `step` is the new step's own sampler edit.
-    fn discard_later_states(&mut self, step: Option<&ColorSamplerChange>) {
+    /// `step` is the new step's own sampler edit. When `retain_redo` is true, the discarded states
+    /// stay held in `last_record.redo_before` until rollback or release, so their tiles stay counted.
+    fn discard_later_states(&mut self, step: Option<&ColorSamplerChange>, retain_redo: bool) {
         let kept = self.brush_source.filter(|id| self.redo.iter().any(|state| state.id == *id));
         // The kept state now follows the current one directly, so it covers the visibility changes
         // of the states between them, as removing a state merges them into its successor. Only
@@ -538,7 +567,7 @@ impl History {
             merge_ids(&mut spanned, &state.visibility);
             samplers = combine_sampler_changes(samplers, state.color_samplers.clone());
         }
-        if let Some(tiles) = &mut self.tiles {
+        if !retain_redo && let Some(tiles) = &mut self.tiles {
             for state in self.redo.iter().filter(|state| Some(state.id) != kept) {
                 tiles.remove(&state.doc);
             }
@@ -794,7 +823,7 @@ impl History {
     /// leaves (for the caller to keep), the document to make current and the layers it targeted.
     fn step_back(&mut self, current: Arc<Document>) -> Option<(HistoryState, Arc<Document>, LayerTarget)> {
         let prev = self.undo.pop_back()?;
-        self.last_record = None;
+        self.clear_last_record();
         if let Some(tiles) = &mut self.tiles {
             tiles.remove(&prev.doc);
             tiles.add(&current);
@@ -816,12 +845,12 @@ impl History {
     /// `next` becomes current and `current` the last past state: returns the document to make
     /// current and the layers it targeted.
     fn step_to(&mut self, next: HistoryState, current: Arc<Document>) -> (Arc<Document>, LayerTarget) {
+        self.clear_last_record();
         // Stepping forward onto the state a step kept as the source (#12844) ends the keeping: the
         // state is the current one from here on, so the state a later Undo leaves behind is redoable.
         if self.kept_source == Some(next.id) {
             self.kept_source = None;
         }
-        self.last_record = None;
         if let Some(tiles) = &mut self.tiles {
             tiles.remove(&next.doc);
             tiles.add(&current);
@@ -921,7 +950,16 @@ impl History {
     /// while that state is still a row other than the current one (#30338).
     pub fn selected_from(&self) -> Option<u64> {
         match self.selected_from {
-            SelectedFrom::Single(id) if id != self.current_id && self.row_of(id).is_some() => Some(id),
+            SelectedFrom::Single { from, .. } if from != self.current_id && self.row_of(from).is_some() => Some(from),
+            _ => None,
+        }
+    }
+
+    /// Monotonic serial of the pending single History panel click, while [`Self::selected_from`]
+    /// is still active. Lets external undo stacks compare recency without relying on row ids.
+    pub fn selected_from_serial(&self) -> Option<u64> {
+        match self.selected_from {
+            SelectedFrom::Single { from, serial } if from != self.current_id && self.row_of(from).is_some() => Some(serial),
             _ => None,
         }
     }
@@ -938,7 +976,12 @@ impl History {
     /// Call after the jump; the steps of the jump itself cleared any earlier state.
     pub fn note_state_click(&mut self, from: u64, chained: bool) {
         self.changed();
-        self.selected_from = if chained { SelectedFrom::Multiple } else { SelectedFrom::Single(from) };
+        self.selected_from = if chained {
+            SelectedFrom::Multiple
+        } else {
+            self.state_click_serial = self.state_click_serial.wrapping_add(1);
+            SelectedFrom::Single { from, serial: self.state_click_serial }
+        };
     }
 
     /// Note that Edit › Undo or Redo made the move just taken, for Toggle Last State (#29663). Call it after the move.
@@ -1093,7 +1136,7 @@ impl History {
         self.changed();
         self.end_legacy();
         self.clear_redo();
-        self.last_record = None;
+        self.clear_last_record();
         if self.cleared.take().is_some() {
             self.tiles = None;
             return true;
@@ -1120,7 +1163,7 @@ impl History {
         }
         let Some(state) = self.undo.remove(i) else { return false };
         self.end_legacy();
-        self.last_record = None;
+        self.clear_last_record();
         // A state never stops being the kept source one by being deleted (#12844): the field only
         // ever names the farthest later state, and this is the list's guard for that.
         if self.kept_source == Some(state.id) {
@@ -1147,7 +1190,7 @@ impl History {
         let Some(k) = self.redo.len().checked_sub(j.saturating_add(1)) else { return false };
         let state = self.redo.remove(k);
         self.end_legacy();
-        self.last_record = None;
+        self.clear_last_record();
         // Deleting the state that was kept as the source ends the keeping; the source then names no
         // row, as for any deleted source (#12844).
         if self.kept_source == Some(state.id) {
@@ -1232,7 +1275,7 @@ impl History {
             && self.redo.first().is_some_and(|state| state.id == id)
         {
             self.end_legacy();
-            self.last_record = None;
+            self.clear_last_record();
             self.kept_source = Some(id);
         }
         changed
@@ -1263,7 +1306,7 @@ impl History {
         self.changed();
         let prev = self.undo.pop_back()?;
         self.end_legacy();
-        self.last_record = None;
+        self.clear_last_record();
         if let Some(tiles) = &mut self.tiles {
             tiles.remove(&prev.doc);
         }
@@ -1325,17 +1368,15 @@ impl History {
         self.visibility_capture = visibility_capture_before;
         self.note_color_sampler_change(color_samplers.is_some());
         if !redo_before.is_empty() {
-            // A row that was already kept only as the source is gone if the source changed.
+            // Every state in `redo_before` is already counted once in `self.tiles`; only a row
+            // dropped because it is no longer the brush source leaves `tiles`.
             if kept_source_before != self.brush_source {
+                if let Some(tiles) = &mut self.tiles {
+                    for state in redo_before.iter().filter(|state| Some(state.id) == kept_source_before) {
+                        tiles.remove(&state.doc);
+                    }
+                }
                 redo_before.retain(|state| Some(state.id) != kept_source_before);
-            }
-            if let Some(tiles) = &mut self.tiles {
-                for state in &self.redo {
-                    tiles.remove(&state.doc);
-                }
-                for state in &redo_before {
-                    tiles.add(&state.doc);
-                }
             }
             self.redo = redo_before;
             self.kept_source = None;
@@ -1420,7 +1461,7 @@ impl History {
         self.changed();
         self.end_legacy();
         if !self.redo.is_empty() || self.last_record.as_ref().is_some_and(|record| !record.redo_before.is_empty()) {
-            self.last_record = None;
+            self.clear_last_record();
         }
         if let Some(tiles) = &mut self.tiles {
             for state in &self.redo {
@@ -1435,7 +1476,9 @@ impl History {
     /// or a snapshot became the source, or Purge › Histories left no state source to keep it for.
     fn drop_kept_source(&mut self) {
         let Some(kept) = self.kept_source.take() else { return };
-        if let Some(tiles) = &mut self.tiles
+        let retained_for_rollback = self.last_record.as_ref().is_some_and(|r| r.redo_before.iter().any(|s| s.id == kept));
+        if !retained_for_rollback
+            && let Some(tiles) = &mut self.tiles
             && let Some(state) = self.redo.iter().find(|state| state.id == kept)
         {
             tiles.remove(&state.doc);
@@ -1633,11 +1676,18 @@ impl History {
         true
     }
 
+    /// Every state whose unique tiles are currently resident in history, including any discarded
+    /// redo branch still held for [`History::rollback`].
+    fn counted_states(&self) -> impl Iterator<Item = &HistoryState> {
+        let retained_redo = self.last_record.iter().flat_map(|r| r.redo_before.iter());
+        self.held_states().chain(retained_redo)
+    }
+
     /// Approximate unique pixel bytes held by history (tiles not shared with `current`).
     pub fn unique_bytes(&self, current: &Document) -> usize {
         let mut seen = HashSet::new();
         tile_bytes(current, &mut seen);
-        self.held_states().map(|s| tile_bytes(&s.doc, &mut seen)).sum()
+        self.counted_states().map(|s| tile_bytes(&s.doc, &mut seen)).sum()
     }
 
     /// Pixel bytes of `current` plus the tiles only history holds, embedded smart object contents
@@ -1648,7 +1698,7 @@ impl History {
         }
         let mut seen = HashSet::new();
         let own = tile_bytes(current, &mut seen);
-        self.held_states().fold(own, |n, s| n.saturating_add(tile_bytes(&s.doc, &mut seen)))
+        self.counted_states().fold(own, |n, s| n.saturating_add(tile_bytes(&s.doc, &mut seen)))
     }
 
     /// Bytes of the tiles only `extra` documents hold (History panel snapshots, #4530): not
@@ -1663,7 +1713,7 @@ impl History {
         if let Some(tiles) = &self.tiles {
             return extra.iter().fold(0, |n, d| n.saturating_add(tiles.bytes_besides(d, &mut seen)));
         }
-        for s in self.held_states() {
+        for s in self.counted_states() {
             tile_bytes(&s.doc, &mut seen);
         }
         extra.iter().fold(0, |n, d| n.saturating_add(tile_bytes(d, &mut seen)))
@@ -1677,7 +1727,7 @@ impl History {
         for d in keep {
             tile_bytes(d, &mut seen);
         }
-        self.held_states().fold(0, |n, s| n.saturating_add(tile_bytes(&s.doc, &mut seen)))
+        self.counted_states().fold(0, |n, s| n.saturating_add(tile_bytes(&s.doc, &mut seen)))
     }
 
     /// Keep pixel memory within [`History::max_bytes`]: the current document's tiles plus the
@@ -1723,9 +1773,11 @@ impl History {
             pinned.iter().fold(0usize, |n, d| n.saturating_add(tile_bytes(d, &mut seen)))
         };
         let held_undone = &self.held_undone;
+        let kept_source = self.kept_source;
+        let retained_redo = self.last_record.as_ref().map_or(&[][..], |r| r.redo_before.as_slice());
         let tiles = self.tiles.get_or_insert_with(|| {
             let mut tiles = tiles::Tiles::default();
-            for state in undo.iter().chain(redo).chain(held_undone.iter()) {
+            for state in undo.iter().chain(redo).chain(held_undone.iter()).chain(retained_redo.iter().filter(|s| Some(s.id) != kept_source)) {
                 tiles.add(&state.doc);
             }
             tiles
@@ -1738,7 +1790,7 @@ impl History {
         for d in pinned {
             total = total.saturating_add(tile_bytes(d, &mut seen));
         }
-        for s in redo.iter().rev().chain(held_undone.iter()) {
+        for s in redo.iter().rev().chain(held_undone.iter()).chain(retained_redo.iter().filter(|s| Some(s.id) != kept_source)) {
             total = total.saturating_add(tile_bytes(&s.doc, &mut seen));
         }
         // The History Brush's source is kept whatever its age, so its own tiles come first; the

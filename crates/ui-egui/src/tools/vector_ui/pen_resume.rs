@@ -135,12 +135,22 @@ pub(crate) fn keeping_draft(app: &mut PhotocraftApp, f: impl FnOnce(&mut Photocr
 /// back still carrying it on: Undo then takes back the anchors added to it, then drops the draft
 /// and leaves the path as it was before (`host::remove_last`). False for a plain Undo.
 pub(crate) fn pen_resume_on_undo(app: &mut PhotocraftApp) -> Result<bool, String> {
-    if app.ui.pen.is_some() || box_steps(app, "edit.undo") {
+    pen_resume_on_step(app, "edit.undo")
+}
+
+/// [`pen_resume_on_undo`] for `cmd` (`"edit.undo"` or `"history.stepBackward"`): Step Backward
+/// runs the single-row command even when a History click is pending, while Edit › Undo bypasses
+/// finish resumption so Undo State Change returns to the pre-click row without reopening the draft.
+fn pen_resume_on_step(app: &mut PhotocraftApp, cmd: &str) -> Result<bool, String> {
+    if app.ui.pen.is_some() || box_steps(app, cmd) {
+        return Ok(false);
+    }
+    if cmd == "edit.undo" && app.session.active().is_some_and(|st| st.history.selected_from().is_some()) {
         return Ok(false);
     }
     let Some(i) = app.finished_pens.iter().rposition(|f| !f.resumed && is_on_doc(app, f)) else { return Ok(false) };
     let before = current_doc(app);
-    app.run("edit.undo", json!({}))?;
+    app.run(cmd, json!({}))?;
     // The finish wasn't taken back: the path stays finished.
     if is_current(app, &before) {
         return Ok(true);
@@ -418,7 +428,7 @@ pub(crate) fn pen_history_step(app: &mut PhotocraftApp, id: &str) -> Option<Resu
     if undo && super::host::remove_last(app) {
         return Some(Ok(()));
     }
-    match if undo { pen_resume_on_undo(app) } else { pen_finish_on_redo(app) } {
+    match if undo { pen_resume_on_step(app, id) } else { pen_finish_on_redo(app) } {
         Ok(false) => None,
         r => Some(r.map(|_| ())),
     }

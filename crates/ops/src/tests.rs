@@ -1073,7 +1073,7 @@ fn assert_counter(h: &History, current: &Document) {
     assert_eq!(counter.bytes_with(current), total as u128);
     assert_eq!(h.pixel_bytes(current), total);
     let mut seen = HashSet::new();
-    let retained: usize = h.held_states().map(|s| tile_bytes(&s.doc, &mut seen)).sum();
+    let retained: usize = h.counted_states().map(|s| tile_bytes(&s.doc, &mut seen)).sum();
     let empty = Document::new("empty", Size::new(1, 1), ColorMode::Rgb, SampleType::U8);
     assert_eq!(counter.bytes_with(&empty), retained as u128);
 }
@@ -1641,4 +1641,42 @@ fn rework_undone_keeps_a_discarded_source() {
     assert!(h.is_kept_source(source) && !h.can_redo());
     assert_eq!(sizes(&h, &cur), [70]);
     assert_counter(&h, &cur);
+}
+
+#[test]
+fn retained_rollback_redo_tiles_are_counted_and_released() {
+    let mut cur = Arc::new(base());
+    let mut h = History::default();
+    let paint_edit = |h: &mut History, cur: &mut Arc<Document>, label: &str, v: f32| {
+        edit(h, cur, label, |doc| {
+            let id = doc.layers[0].id;
+            doc.layer_mut(id).unwrap().surface_mut().unwrap().write_pixel(1, 1, &[v, 0.0, 0.0, 1.0]);
+        });
+    };
+    paint_edit(&mut h, &mut cur, "Fill 1", 0.1);
+    paint_edit(&mut h, &mut cur, "Fill 2", 0.2);
+    paint_edit(&mut h, &mut cur, "Fill 3", 0.3);
+    let from = h.current_id();
+    h.max_bytes = usize::MAX;
+    h.trim(&cur);
+    let bytes_with_all = h.pixel_bytes(&cur);
+
+    // Step back two rows as a single History panel click.
+    cur = h.undo(cur).unwrap().0;
+    cur = h.undo(cur).unwrap().0;
+    h.note_state_click(from, false);
+    assert_counter(&h, &cur);
+
+    // Recording a linear step retains the discarded redo branch for potential rollback,
+    // and accounts for its unique tiles while held.
+    let before_docs = h.documents().count();
+    edit(&mut h, &mut cur, "New Layer", |doc| doc.name.push('!'));
+    assert_counter(&h, &cur);
+    assert_eq!(h.pixel_bytes(&cur), bytes_with_all, "retained redo tiles stay counted while rollback is possible");
+    assert!(h.documents().count() >= before_docs);
+
+    // Once the operation succeeds, releasing rollback redo drops the discarded branch and its tiles.
+    h.release_rollback_redo();
+    assert_counter(&h, &cur);
+    assert!(h.pixel_bytes(&cur) < bytes_with_all, "releasing rollback redo frees discarded redo tiles");
 }

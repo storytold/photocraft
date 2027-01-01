@@ -2148,6 +2148,7 @@ impl Session {
         // the process alive, not the session consistent: anything else a panic left half-changed
         // stays so. It needs an unwinding build; the desktop profiles unwind, the wasm32 web build
         // aborts.
+        self.dispatch_depth += 1;
         let result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.dispatch_with_commit(id, params, background, live_commit))).unwrap_or_else(|_| {
                 self.jobs.spawn = false;
@@ -2160,6 +2161,7 @@ impl Session {
                 }
                 Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
             });
+        self.dispatch_depth = self.dispatch_depth.saturating_sub(1);
         if let Err(error) = &result
             && (!requires_pixels || matches!(error, EngineError::Other(why) if why == crate::filters::SELECTED_AREA_EMPTY))
             && let Some((index, state, action_history)) = checkpoint
@@ -2175,6 +2177,11 @@ impl Session {
         // leave it for a later call, which may be on another document.
         if id == crate::vp_cmds::VP {
             self.vanishing_paste = None;
+        }
+        if self.dispatch_depth == 0 && matches!(result, Ok(Started::Done(_))) {
+            for st in &mut self.docs {
+                st.history.release_rollback_redo();
+            }
         }
         self.sync_mask_overlays();
         result
@@ -2705,6 +2712,11 @@ impl Session {
                 Err(e) => (JobOutcome::Failed(e.to_string()), Some(e)),
             },
         };
+        if matches!(outcome, JobOutcome::Done(_)) {
+            for st in &mut self.docs {
+                st.history.release_rollback_redo();
+            }
+        }
         self.end_job_with_error(&job, outcome, error);
         // Its document was left out while it ran.
         self.sync_mask_overlays();

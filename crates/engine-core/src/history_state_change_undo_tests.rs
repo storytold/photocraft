@@ -276,3 +276,36 @@ fn failed_compound_command_rollback_preserves_forward_state_change_undo() {
     assert_eq!(past(&s), 1);
     assert_eq!(layers(&s), 2);
 }
+
+#[test]
+fn successful_edit_after_backward_click_releases_discarded_redo_and_purge_matches() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    for i in 1..=4 {
+        s.edit(&format!("Paint {i}"), |doc, _| {
+            let id = doc.layers[0].id;
+            doc.layer_mut(id).unwrap().surface_mut().unwrap().write_pixel(1, 1, &[i as f32 / 8.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    }
+    let bytes_all = s.active().unwrap().memory_bytes();
+    s.execute("history.selectState", json!({"state": 2})).unwrap();
+    assert_eq!(past(&s), 2);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("State Change"));
+
+    // An ordinary successful command discards the redo branch and releases it immediately.
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.history.redo_labels().count(), 0);
+    let bytes_after_edit = st.memory_bytes();
+    assert!(bytes_after_edit < bytes_all, "successful edit should release discarded redo pixel tiles");
+    assert_eq!(st.history.documents().count(), st.history.past_len() + 1, "no discarded redo documents remain reachable after a successful command");
+
+    // Purge Histories frees the remaining history bytes and reports the exact delta.
+    let res = s.execute("edit.purge.histories", json!({})).unwrap();
+    let freed = res["bytes"].as_u64().unwrap() as usize;
+    let bytes_after_purge = s.active().unwrap().memory_bytes();
+    assert_eq!(freed, bytes_after_edit.saturating_sub(bytes_after_purge));
+    assert!(freed > 0);
+}

@@ -816,3 +816,39 @@ fn a_kept_pen_draft_takes_delete_only_under_its_own_tool() {
         assert_eq!(app.session.active().unwrap().doc.layers.len(), layers - 1, "{tool:?}: the last Delete is the drawing tool's too");
     }
 }
+
+#[test]
+fn step_backward_and_undo_after_clicking_finished_curvature_pen_row() {
+    let setup = || {
+        let mut app = app();
+        app.ui.tool = Tool::CurvaturePen;
+        app.ui.tool_options.vector_mode = craft::draw::ui::shape::VectorMode::Path;
+        three_anchors(&mut app);
+        press(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(app.ui.pen.is_none(), "Enter finishes the Curvature Pen path");
+        let pen_row = app.session.active().unwrap().history.past_len();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let after_layer_row = app.session.active().unwrap().history.past_len();
+        assert!(after_layer_row > pen_row);
+        app.run("history.selectState", json!({"state": pen_row})).unwrap();
+        assert_eq!(app.session.active().unwrap().history.past_len(), pen_row);
+        (app, pen_row, after_layer_row)
+    };
+
+    // 1. Step Backward stays on the single-row command, stepping before the finish and reopening the draft.
+    {
+        let (mut app, pen_row, _) = setup();
+        let res = crate::vector_ui::pen_history_step(&mut app, "history.stepBackward").expect("Pen handles Step Backward on its finish row");
+        res.unwrap();
+        assert_eq!(app.session.active().unwrap().history.past_len(), pen_row - 1, "Step Backward steps back one row");
+        assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots.len()), Some(3), "Step Backward reopens the finished Pen draft");
+    }
+
+    // 2. Edit › Undo bypasses finish resumption while a History click is pending, returning to the layer creation without reopening the draft.
+    {
+        let (mut app, _, after_layer_row) = setup();
+        menu(&mut app, "edit.undo");
+        assert_eq!(app.session.active().unwrap().history.past_len(), after_layer_row, "Edit Undo returns to the pre-click row");
+        assert!(app.ui.pen.is_none(), "Edit Undo must not reopen the Pen draft on the pre-click row");
+    }
+}

@@ -337,3 +337,51 @@ fn empty_pre_attachment_clear_replaces_the_saved_library() {
         assert_eq!(reopened.actions().list.actions(), s.actions().list.actions());
     }
 }
+
+#[test]
+fn state_click_and_library_clear_undo_follow_recency() {
+    // 1. History state click AFTER clearing the Actions library: Undo State Change wins first,
+    //    and once that click is undone, Undo Clear All Actions becomes available again.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.actions_mut().list.push(Action::new("Keep", Vec::new())).unwrap();
+
+    s.execute("actions.clearAll", json!({"confirm": true})).unwrap();
+    assert_eq!(crate::actions_edit_cmds::undo_library_label(&s), Some("Undo Clear All Actions"));
+
+    s.execute("history.selectState", json!({"state": 0})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), 0);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("State Change"));
+    assert_eq!(crate::actions_edit_cmds::undo_library_label(&s), None, "a newer History state click takes priority over an older Actions library change");
+
+    assert_eq!(s.execute("edit.undo", json!({})).unwrap(), json!(true));
+    assert_eq!(s.active().unwrap().history.past_len(), 2);
+    assert_eq!(
+        crate::actions_edit_cmds::undo_library_label(&s),
+        Some("Undo Clear All Actions"),
+        "after undoing the state click, the older library undo is offered again"
+    );
+
+    // 2. Clearing the Actions library AFTER a History state click: Undo Clear All Actions wins
+    //    first, and the pending state click stays intact for the next Undo.
+    s.execute("actions.undoLibrary", json!({})).unwrap();
+    assert_eq!(names(&s), ["Keep"]);
+    s.execute("history.selectState", json!({"state": 0})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), 0);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("State Change"));
+
+    s.execute("actions.clearAll", json!({"confirm": true})).unwrap();
+    assert_eq!(
+        crate::actions_edit_cmds::undo_library_label(&s),
+        Some("Undo Clear All Actions"),
+        "a newer Actions library change takes priority over an older History state click"
+    );
+    s.execute("actions.undoLibrary", json!({})).unwrap();
+    assert_eq!(names(&s), ["Keep"]);
+    assert_eq!(s.active().unwrap().history.past_len(), 0, "undoing the library leaves the document on the clicked row");
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("State Change"));
+    assert_eq!(s.execute("edit.undo", json!({})).unwrap(), json!(true));
+    assert_eq!(s.active().unwrap().history.past_len(), 2);
+}

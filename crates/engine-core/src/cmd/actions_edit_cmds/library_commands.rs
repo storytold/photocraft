@@ -31,8 +31,9 @@ pub const BASICS_SET: &str = "PhotoCraft Basics";
 pub struct LibraryUndo {
     /// The command, as the list recorded it; the undo applies only while the list still offers it.
     edit: LibraryEdit,
-    /// Each open document's last history row and whether its history was cleared.
-    document_history: Vec<(photocraft_doc::DocId, u64, bool)>,
+    /// Each open document's last history row, whether its history was cleared, and any pending
+    /// History panel state-click serial active when the library edit ran.
+    document_history: Vec<(photocraft_doc::DocId, u64, bool, Option<u64>)>,
     shortcuts: Shortcuts,
     alternates: Alternates,
     after_shortcuts: Shortcuts,
@@ -100,7 +101,11 @@ pub(crate) fn publish_library<R>(s: &mut Session, cmd: &str, shortcuts: Option<S
     if after != before {
         replace_bindings(s, after.0.clone(), after.1.clone());
     }
-    let document_history = s.documents().iter().map(|st| (st.doc.id, st.history.row_ids().max().unwrap_or(0), st.history.is_cleared())).collect();
+    let document_history = s
+        .documents()
+        .iter()
+        .map(|st| (st.doc.id, st.history.row_ids().max().unwrap_or(0), st.history.is_cleared(), st.history.selected_from_serial()))
+        .collect();
     // A document edit after a library command starts a new undo step.
     for st in &mut s.docs {
         st.coalesce = None;
@@ -272,9 +277,11 @@ fn undo_state(s: &Session) -> Result<&LibraryUndo> {
 pub fn undo_library_label(s: &Session) -> Option<&'static str> {
     let undo = undo_state(s).ok()?;
     if let Some(st) = s.active().filter(|st| st.history.can_undo()) {
-        let (_, last_id, was_cleared) = undo.document_history.iter().find(|(id, _, _)| *id == st.doc.id).copied().unwrap_or((st.doc.id, 0, false));
+        let (_, last_id, was_cleared, click_serial) =
+            undo.document_history.iter().find(|(id, _, _, _)| *id == st.doc.id).copied().unwrap_or((st.doc.id, 0, false, None));
         let current_id = st.history.row_id(st.history.past_len()).unwrap_or(0);
-        if current_id > last_id || (st.history.is_cleared() && !was_cleared) {
+        let newer_state_click = st.history.selected_from_serial().is_some_and(|serial| Some(serial) != click_serial);
+        if current_id > last_id || (st.history.is_cleared() && !was_cleared) || newer_state_click {
             return None;
         }
     }
