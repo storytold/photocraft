@@ -881,7 +881,9 @@ impl Loader<'_> {
             ruler_origin: m.ruler_origin,
             artboard_origin: [0, 0],
             artboard_auto_size_canvas: m.artboard_auto_size_canvas,
-            artboard_shrinkwrap_on_save: m.artboard_shrinkwrap_on_save,
+            // Never on while Auto-size Canvas is off, as the command keeps them: a manifest that leaves
+            // the flag out (it defaults to on) under an Auto-size Canvas that is off loads unticked.
+            artboard_shrinkwrap_on_save: m.artboard_shrinkwrap_on_save && m.artboard_auto_size_canvas,
             selection: self.opt_surface(&m.selection)?,
             metadata: md,
             global_light: m.global_light,

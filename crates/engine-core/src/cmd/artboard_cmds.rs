@@ -4,8 +4,10 @@
 //!
 //! An artboard is a top-level group with [`photocraft_doc::Artboard`] set; the compositor clips
 //! its children to the board and paints its background. Moving the group (Move tool,
-//! `layer.translate`) moves the board with its contents. The canvas grows to fit every board,
-//! in every direction, like Photoshop's auto-expanding artboard canvas ([`fit_canvas`]).
+//! `layer.translate`) moves the board with its contents. While the document's Auto-size Canvas
+//! option is on, the canvas grows to fit every board, in every direction, like Photoshop's
+//! auto-expanding artboard canvas ([`fit_canvas`]); it never shrinks, and with the option off
+//! the canvas is left alone.
 
 use std::collections::HashSet;
 
@@ -83,16 +85,19 @@ fn set_auto_size_canvas(s: &mut Session, p: &Value) -> Result<Value> {
             format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", job.label),
         ));
     }
-    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    // Read through `active()`: a call that changes nothing must not move the document's revision.
+    let cur = s.active().ok_or(EngineError::NoDocument)?;
+    let (cur_on, cur_sw) = (cur.doc.artboard_auto_size_canvas, cur.doc.artboard_shrinkwrap_on_save);
     let (next_on, next_sw) = match (on, shrinkwrap) {
-        (Some(on), sw) => (on, if !on { false } else { sw.unwrap_or(st.doc.artboard_shrinkwrap_on_save) }),
-        (None, Some(sw)) => (if sw { true } else { st.doc.artboard_auto_size_canvas }, sw),
+        (Some(on), sw) => (on, if !on { false } else { sw.unwrap_or(cur_sw) }),
+        (None, Some(sw)) => (if sw { true } else { cur_on }, sw),
         (None, None) => {
-            let next = !st.doc.artboard_auto_size_canvas;
-            (next, if !next { false } else { st.doc.artboard_shrinkwrap_on_save })
+            let next = !cur_on;
+            (next, if !next { false } else { cur_sw })
         }
     };
-    if next_on != st.doc.artboard_auto_size_canvas || next_sw != st.doc.artboard_shrinkwrap_on_save {
+    if next_on != cur_on || next_sw != cur_sw {
+        let st = s.active_mut().ok_or(EngineError::NoDocument)?;
         // A floating selection goes on floating: only the artboard option changed under it.
         let floats = crate::float_cmds::floating(st).is_some();
         let doc = std::sync::Arc::make_mut(st.doc_mut());
@@ -104,9 +109,11 @@ fn set_auto_size_canvas(s: &mut Session, p: &Value) -> Result<Value> {
             piece.revision = revision;
         }
     }
+    // Saving does not shrink the canvas to the artboards yet: the option is stored, not applied.
     Ok(json!({
         "autoSizeCanvas": next_on,
         "shrinkwrapOnSave": next_sw,
+        "shrinkwrapApplied": false,
     }))
 }
 
@@ -242,7 +249,8 @@ fn xywh(r: Rect) -> [i64; 4] {
 /// Layer › Duplicate on an artboard (#1531): Photoshop never stacks the copy on the original,
 /// it puts it right of the board, a [`GAP`] away, sliding further right past any board in the
 /// way. Moves the copy, layer `id` (just inserted on top of its original), there with its
-/// contents and grows the canvas to show it; anything that isn't an artboard is left alone.
+/// contents and, when Auto-size Canvas is on, grows the canvas to show it; anything that isn't an
+/// artboard is left alone.
 /// Returns [`fit_canvas`]'s shift (a board already past the origin, as a PSD can hold, re-bases the
 /// document), for [`follow_shift`].
 pub(crate) fn place_copy(doc: &mut Document, id: LayerId) -> Result<(i32, i32)> {
@@ -332,7 +340,7 @@ pub(crate) fn recorded_duplicate(s: &Session, mut p: Value) -> Value {
 }
 
 /// [`fit_canvas`] for New Artboard and Artboard from Group, as the reference application grows
-/// the canvas for them (#14565): a board past an
+/// the canvas for them (#14565), when Auto-size Canvas is on (off: nothing changes): a board past an
 /// edge grows the canvas on that side by the whole old canvas width or height, and one past the
 /// left or top edge shifts the document by that growth (800 x 600 with a board at -100,-50 gives
 /// 1600 x 1200, everything shifted +800,+600). A board more than one canvas past an edge (not
@@ -345,7 +353,7 @@ pub(crate) fn fit_canvas_for_new_board(doc: &mut Document) -> (i32, i32) {
     grow_canvas_by_steps(doc, &[], false)
 }
 
-/// [`fit_canvas`] for artboards duplicated from another document (#28103): past an edge the canvas grows by whole old
+/// [`fit_canvas`] for artboards duplicated from another document (#28103), when Auto-size Canvas is on: past an edge the canvas grows by whole old
 /// canvas widths or heights until the board is on it, one more when the board ends exactly on such a step (400 wide with
 /// a board ending at 710 gives 800, at 800 gives 1200, at 1500 gives 1600).
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
@@ -353,9 +361,9 @@ pub(crate) fn fit_canvas_for_duplicated_boards(doc: &mut Document) -> (i32, i32)
     grow_canvas_by_steps(doc, &[], true)
 }
 
-/// After a move in a document with artboards, grow the canvas over the moved top-level pixel
-/// layers (pixel layers and smart objects outside every board), as the reference application's
-/// Auto-size Canvas does (#23473): a layer moved past an edge grows the canvas the way
+/// After a move in a document with artboards, when Auto-size Canvas is on, grow the canvas over the
+/// moved top-level pixel layers (pixel layers and smart objects outside every board), as the
+/// reference application's Auto-size Canvas does (#23473): a layer moved past an edge grows the canvas the way
 /// [`fit_canvas_for_new_board`] does for a board (800 x 600, a layer moved to 1100-1300 gives
 /// 1600 x 600), so it is not cut off at the old edge. Moving it back keeps the larger canvas.
 /// Layers inside a board are clipped by it and never grow the canvas; a document without
@@ -421,7 +429,8 @@ fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -
 #[path = "artboard_cmds/from_group_canvas_growth_tests.rs"]
 mod from_group_canvas_growth_tests;
 
-/// Grow the canvas so every artboard fits. Photoshop's artboard documents grow in every
+/// When the document's Auto-size Canvas option is on, grow the canvas so every artboard fits (with
+/// the option off it changes nothing). Photoshop's artboard documents grow in every
 /// direction: a board left of or above the origin shifts the whole document (boards, their
 /// contents, guides, paths…) right/down by its overhang, then the canvas grows to show it. An
 /// axis whose boards span more than the largest canvas, or a shift that would push pixels past
@@ -2434,7 +2443,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Auto-size Canvas",
             menu: &[],
             shortcut: None,
-            params: r##"{"on":bool? (omitted: toggle when shrinkwrapOnSave is also omitted),"shrinkwrapOnSave":bool? (setting true also turns Auto-size Canvas on; turning Auto-size Canvas off also turns Shrinkwrap off)} → {autoSizeCanvas, shrinkwrapOnSave}"##,
+            params: r##"{"on":bool? (omitted: toggle when shrinkwrapOnSave is also omitted),"shrinkwrapOnSave":bool? (setting true also turns Auto-size Canvas on; turning Auto-size Canvas off also turns Shrinkwrap off; saving does not shrink the canvas yet, so the flag is only stored)} → {autoSizeCanvas, shrinkwrapOnSave, shrinkwrapApplied (always false until saving honours shrinkwrapOnSave)}"##,
             enabled: crate::commands::has_doc,
             journal: false,
             run: set_auto_size_canvas,

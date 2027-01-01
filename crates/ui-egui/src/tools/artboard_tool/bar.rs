@@ -1,6 +1,7 @@
 //! The Artboard tool's options bar (#11385): the framework's `ArtboardBar` for the selected board, or for the
-//! tool's own options when no board is selected, and the gear menu. The options live in
-//! [`ArtboardToolUi`](super::ArtboardToolUi).
+//! tool's own options when no board is selected, and the gear menu. Auto-nest Layers lives in
+//! [`ArtboardToolUi`](super::ArtboardToolUi); Auto-size Canvas and Shrinkwrap Canvas on Save live on the
+//! active document.
 
 // PLAN: the `craft::ui::widgets::{Button, Menu}` and `craft::ui::contract::{Entry, Trigger}` facade paths are assumed.
 

@@ -1200,9 +1200,10 @@ pub struct Document {
     /// crop or Canvas Size, sets it back to the corner, as does leaving the document without artboards. Not saved: a reopened
     /// document counts from the canvas corner.
     pub artboard_origin: [i32; 2],
-    /// Whether creating, moving, resizing or deleting artboards (and moving loose layers past the
-    /// canvas edge in an artboard document) grows or shrinks the canvas automatically (#30865).
-    /// On in every new document; switching marks the document dirty without adding a history step.
+    /// Whether artboard edits (creating, moving, resizing or duplicating artboards, and moving loose
+    /// layers past the canvas edge in an artboard document) grow the canvas to fit the boards
+    /// (#30865). When off the canvas is left alone. It never shrinks the canvas, deleting an
+    /// artboard included. On in every new document; switching marks the document dirty without adding a history step.
     /// Saved in native `.pcraft` files (defaulting to `true` for older files).
     pub artboard_auto_size_canvas: bool,
     /// Whether saving shrinks the canvas to the artboards (the Artboard tool's gear menu, #30865).

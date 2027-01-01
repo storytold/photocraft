@@ -104,6 +104,10 @@ pub fn copy_row(s: &mut Session, row: usize, name: Option<&str>) -> Result<Value
         if row <= past { st.history.entries().get(row).cloned() } else { st.history.redo_labels().nth(row - past - 1).map(str::to_owned) }.unwrap_or_default();
     let mut doc = (*src).clone();
     doc.id = photocraft_doc::DocId::fresh();
+    // The artboard canvas options are not history: the copy starts with the source's current ones, not those the
+    // retained state happened to hold (#30865).
+    doc.artboard_auto_size_canvas = st.doc.artboard_auto_size_canvas;
+    doc.artboard_shrinkwrap_on_save = st.doc.artboard_shrinkwrap_on_save;
     doc.name = match name {
         Some(n) if !n.trim().is_empty() => n.to_string(),
         _ if !label.trim().is_empty() => label,

@@ -24,6 +24,15 @@ fn artboard_auto_size_canvas_options_roundtrip_and_default_on_legacy() {
         assert_eq!(loaded, doc);
     }
 
+    // Shrinkwrap is omitted from a manifest when on, so it reads back as on; it never loads ticked
+    // under an unticked Auto-size Canvas.
+    let mut odd = Document::new("Odd pair", photocraft_geom::Size::new(200, 150), ColorMode::Rgb, SampleType::U8);
+    odd.artboard_auto_size_canvas = false;
+    odd.artboard_shrinkwrap_on_save = true;
+    let loaded = load_from_bytes(&save_to_bytes(&odd, &SaveOptions::default()).unwrap()).unwrap();
+    assert!(!loaded.artboard_auto_size_canvas);
+    assert!(!loaded.artboard_shrinkwrap_on_save);
+
     // Legacy manifests omitting both fields load with both options enabled.
     let doc = Document::new("Legacy", photocraft_geom::Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
     let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();

@@ -44,14 +44,14 @@ fn setting_is_per_document_and_adds_no_history_step() {
 
     // Setting to the already-current value is a no-op: no history step and clean stays clean.
     let noop = s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": true, "shrinkwrapOnSave": true})).unwrap();
-    assert_eq!(noop, json!({"autoSizeCanvas": true, "shrinkwrapOnSave": true}));
+    assert_eq!(noop, json!({"autoSizeCanvas": true, "shrinkwrapOnSave": true, "shrinkwrapApplied": false}));
     assert_eq!(steps(&s), before_steps, "no-op adds no history step");
     assert_eq!(s.active().unwrap().revision, before_rev, "no-op does not bump revision");
     assert!(!s.active().unwrap().is_dirty(), "clean document stays clean on no-op");
 
     // Changing Auto-size Canvas marks the document dirty without adding a history step.
     let out = s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": false})).unwrap();
-    assert_eq!(out, json!({"autoSizeCanvas": false, "shrinkwrapOnSave": false}));
+    assert_eq!(out, json!({"autoSizeCanvas": false, "shrinkwrapOnSave": false, "shrinkwrapApplied": false}));
     assert_eq!(steps(&s), before_steps, "switching adds no history step");
     assert!(s.active().unwrap().revision > before_rev, "switching bumps revision");
     assert!(s.active().unwrap().is_dirty(), "switching marks document dirty");
@@ -66,7 +66,7 @@ fn setting_is_per_document_and_adds_no_history_step() {
     }
     let rev_before_sw = s.active().unwrap().revision;
     let sw_on = s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"shrinkwrapOnSave": true})).unwrap();
-    assert_eq!(sw_on, json!({"autoSizeCanvas": true, "shrinkwrapOnSave": true}));
+    assert_eq!(sw_on, json!({"autoSizeCanvas": true, "shrinkwrapOnSave": true, "shrinkwrapApplied": false}));
     assert_eq!(steps(&s), before_steps, "changing shrinkwrap adds no history step");
     assert!(s.active().unwrap().revision > rev_before_sw, "changing shrinkwrap bumps revision");
     assert!(s.active().unwrap().is_dirty(), "changing shrinkwrap marks document dirty");
@@ -77,7 +77,7 @@ fn setting_is_per_document_and_adds_no_history_step() {
     }
     let rev_before_sw_off = s.active().unwrap().revision;
     let sw_off = s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"shrinkwrapOnSave": false})).unwrap();
-    assert_eq!(sw_off, json!({"autoSizeCanvas": true, "shrinkwrapOnSave": false}));
+    assert_eq!(sw_off, json!({"autoSizeCanvas": true, "shrinkwrapOnSave": false, "shrinkwrapApplied": false}));
     assert_eq!(steps(&s), before_steps);
     assert!(s.active().unwrap().revision > rev_before_sw_off);
     assert!(s.active().unwrap().is_dirty());
@@ -206,20 +206,20 @@ fn shrinkwrap_coupling_and_command_validation() {
 
     // Toggle off (omitted params): both turn off.
     let out = s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({})).unwrap();
-    assert_eq!(out, json!({"autoSizeCanvas": false, "shrinkwrapOnSave": false}));
+    assert_eq!(out, json!({"autoSizeCanvas": false, "shrinkwrapOnSave": false, "shrinkwrapApplied": false}));
 
     // Toggle on: Auto-size turns on, Shrinkwrap stays off.
     let out = s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({})).unwrap();
-    assert_eq!(out, json!({"autoSizeCanvas": true, "shrinkwrapOnSave": false}));
+    assert_eq!(out, json!({"autoSizeCanvas": true, "shrinkwrapOnSave": false, "shrinkwrapApplied": false}));
 
     // Turn off again, then tick Shrinkwrap: both turn on.
     s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": false})).unwrap();
     let out = s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"shrinkwrapOnSave": true})).unwrap();
-    assert_eq!(out, json!({"autoSizeCanvas": true, "shrinkwrapOnSave": true}));
+    assert_eq!(out, json!({"autoSizeCanvas": true, "shrinkwrapOnSave": true, "shrinkwrapApplied": false}));
 
     // Unticking Shrinkwrap alone leaves Auto-size Canvas on.
     let out = s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"shrinkwrapOnSave": false})).unwrap();
-    assert_eq!(out, json!({"autoSizeCanvas": true, "shrinkwrapOnSave": false}));
+    assert_eq!(out, json!({"autoSizeCanvas": true, "shrinkwrapOnSave": false, "shrinkwrapApplied": false}));
 
     // Contradictory or non-boolean params are refused without mutating state.
     assert!(s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": false, "shrinkwrapOnSave": true})).is_err());
@@ -255,6 +255,28 @@ fn undo_and_redo_preserve_non_history_options() {
     s.execute("edit.redo", json!({})).unwrap();
     assert!(s.active().unwrap().doc.artboard_auto_size_canvas);
     assert!(!s.active().unwrap().doc.artboard_shrinkwrap_on_save);
+
+    // Options changed between Undo and Redo: the Redo snapshot holds the old values, Redo keeps the live ones.
+    s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": false})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": true, "shrinkwrapOnSave": true})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.artboard_auto_size_canvas, "redo keeps the Auto-size Canvas set after Undo");
+    assert!(s.active().unwrap().doc.artboard_shrinkwrap_on_save, "redo keeps the Shrinkwrap set after Undo");
+}
+
+/// History › New Document starts with the source's current options, not those a retained state held.
+#[test]
+fn new_document_from_a_state_takes_the_current_options() {
+    let mut s = session(400, 300);
+    s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": false})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "A"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "B"})).unwrap();
+    s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": true, "shrinkwrapOnSave": true})).unwrap();
+    s.execute("history.newDocument", json!({"state": 1})).unwrap();
+    let copy = s.active().unwrap();
+    assert!(copy.doc.artboard_auto_size_canvas);
+    assert!(copy.doc.artboard_shrinkwrap_on_save);
 }
 
 /// Cross-document artboard duplication (`centerOutside: true`) allows copies to land outside
@@ -333,7 +355,7 @@ fn active_document_job_rejects_auto_size_option_and_completes_intact() {
 
     // Once the job finishes, switching Auto-size Canvas works normally.
     let out = s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": false})).unwrap();
-    assert_eq!(out, json!({"autoSizeCanvas": false, "shrinkwrapOnSave": false}));
+    assert_eq!(out, json!({"autoSizeCanvas": false, "shrinkwrapOnSave": false, "shrinkwrapApplied": false}));
 }
 
 /// Both valid and rejected Auto-size Canvas option calls leave a moved floating selection
@@ -361,8 +383,8 @@ fn floating_selection_survives_valid_and_rejected_option_changes() {
     assert!(!s.active().unwrap().doc.artboard_auto_size_canvas);
 }
 
-/// Snapshot selection, Revert, and typing-session Undo/Redo all preserve the live non-history
-/// Auto-size Canvas and Shrinkwrap options.
+/// Snapshot selection and typing-session Undo/Redo preserve the live non-history Auto-size Canvas
+/// and Shrinkwrap options; Revert loads them from the file like the rest of the document.
 #[test]
 fn snapshot_revert_and_typing_session_preserve_non_history_options() {
     // 1. Snapshot selection.
@@ -380,8 +402,9 @@ fn snapshot_revert_and_typing_session_preserve_non_history_options() {
     assert!(s.active().unwrap().doc.artboard_auto_size_canvas);
     assert!(!s.active().unwrap().doc.artboard_shrinkwrap_on_save);
     crate::file_cmds::revert_with(&mut s, &saved_bytes).unwrap();
-    assert!(s.active().unwrap().doc.artboard_auto_size_canvas, "Revert preserves live Auto-size Canvas");
-    assert!(!s.active().unwrap().doc.artboard_shrinkwrap_on_save, "Revert preserves live Shrinkwrap");
+    assert!(!s.active().unwrap().doc.artboard_auto_size_canvas, "Revert brings back the file's Auto-size Canvas");
+    assert!(!s.active().unwrap().doc.artboard_shrinkwrap_on_save, "Revert brings back the file's Shrinkwrap");
+    assert!(!s.active().unwrap().is_dirty(), "the reverted document matches the file");
 
     // 3. Typing-session Undo/Redo.
     let mut ts = session(400, 300);
