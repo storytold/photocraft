@@ -79,3 +79,12 @@ fn a_locked_layers_pixels_show_the_cross_and_no_not_allowed() {
     h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
     assert_eq!(cursor_at(&mut h, 175.0, 160.0, Modifiers::NONE), cross());
 }
+
+#[test]
+fn command_with_the_analysis_tools_shows_the_same_move_cursor() {
+    for tool in [Tool::Ruler, Tool::Count, Tool::Note, Tool::ColorSampler, Tool::Eyedropper] {
+        let mut h = harness(tool);
+        assert_ne!(cursor_at(&mut h, 100.0, 150.0, Modifiers::NONE), cross(), "{tool:?} shows its own cursor");
+        assert_eq!(cursor_at(&mut h, 100.0, 150.0, Modifiers::COMMAND), cross(), "{tool:?} with ⌘: the Move cursor");
+    }
+}

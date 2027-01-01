@@ -92,3 +92,49 @@ fn painted_reveal_all_and_hide_all_controls_keep_the_same_pixels() {
         check_conversion(&mut s, id, &[((50, 75), GREEN), ((99, 75), GREEN), ((100, 75), RED), ((199, 149), RED)]);
     }
 }
+
+/// The hidden area of the new Background, in the document's own channels, after a reveal-selection
+/// mask on a red layer; `mask_target` converts while the mask (and its black swatch) is targeted.
+/// A `duotone` type converts the document to that Duotone mode first.
+fn hidden_area(mode: &str, depth: u32, duotone: Option<&str>, mask_target: bool) -> Vec<f32> {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 40, "height": 30, "background": "transparent", "mode": mode, "depth": depth})).unwrap();
+    if let Some(kind) = duotone {
+        s.execute("image.mode.duotone", json!({"type": kind})).unwrap();
+    }
+    let id = LayerId(s.execute("layer.new.layer", json!({"name": "Red"})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    s.execute("tools.setColors", json!({"background": "#00c800"})).unwrap();
+    s.execute("select.rect", json!({"x": 20, "y": 0, "width": 20, "height": 30})).unwrap();
+    s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+    if mask_target {
+        target_mask(&mut s);
+    } else {
+        s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+        assert!(!s.tools.mask_targeted);
+    }
+    s.execute("layer.new.backgroundFromLayer", json!({})).unwrap();
+    let background = document(&s).background().unwrap();
+    assert_eq!(background.id, id);
+    background.surface().unwrap().read_region(photocraft_geom::Rect::new(5, 15, 6, 16))
+}
+
+#[test]
+fn every_mode_and_depth_mattes_with_the_pixel_background_while_the_mask_is_targeted() {
+    let docs = [("rgb", 16), ("rgb", 32), ("grayscale", 8), ("grayscale", 16), ("grayscale", 32), ("cmyk", 8), ("cmyk", 16), ("lab", 8), ("lab", 16)];
+    for kind in ["monotone", "duotone"] {
+        let hidden = |mask_target| hidden_area("grayscale", 8, Some(kind), mask_target);
+        assert_eq!(hidden(true), hidden(false), "{kind}: the hidden area takes the same colour as with the pixels targeted");
+    }
+    for (mode, depth) in docs {
+        let pixels = hidden_area(mode, depth, None, false);
+        let mask = hidden_area(mode, depth, None, true);
+        assert_eq!(mask, pixels, "{mode}/{depth}: the hidden area takes the same colour as with the pixels targeted");
+        let mut black = Session::new();
+        black.execute("file.new", json!({"width": 4, "height": 4, "background": "transparent", "mode": mode, "depth": depth})).unwrap();
+        let layer = LayerId(black.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
+        black.execute("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+        let black = document(&black).layer(layer).unwrap().surface().unwrap().read_region(photocraft_geom::Rect::new(1, 1, 2, 2));
+        assert_ne!(mask, black, "{mode}/{depth}: the hidden area is not the mask's black");
+    }
+}

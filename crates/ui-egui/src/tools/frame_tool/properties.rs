@@ -23,11 +23,19 @@ const SIZE: RangeInclusive<f64> = 1.0..=300_000.0;
 const OFFSET: RangeInclusive<f64> = -300_000.0..=300_000.0;
 
 /// A glyph-labelled pixel field whose scrubbing label edits the value. Returns the landed value and its change.
-fn field(ui: &mut Ui, glyph: &'static str, name: &'static str, value: f64, range: &RangeInclusive<f64>, key: &str) -> Option<(f64, stroke::Change)> {
+fn field(
+    ui: &mut Ui,
+    glyph: &'static str,
+    name: &'static str,
+    tip: &'static str,
+    value: f64,
+    range: &RangeInclusive<f64>,
+    key: &str,
+) -> Option<(f64, stroke::Change)> {
     let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(glyph))).scrub(true);
     let events = Field::new(name)
         .side(side)
-        .show(ui, |ui, _| NumberField::new(name, Bind::given(Some(value))).range(range.clone()).unit_kind(UnitKind::Pixels).show(ui).edit.events)
+        .show(ui, |ui, _| NumberField::new(name, Bind::given(Some(value))).range(range.clone()).unit_kind(UnitKind::Pixels).tooltip(tip).show(ui).edit.events)
         .inner
         .unwrap_or_default();
     let (v, change) = stroke::land(key, &events)?;
@@ -55,6 +63,7 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
 
     let mut geometry: Option<([f64; 4], stroke::Change)> = None;
     let mut stroke_change = None;
+    let mut pick_stroke = false;
     let mut picked_target = None;
     let mut import = false;
     let mut fit: Vec<&'static str> = Vec::new();
@@ -64,16 +73,21 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
             let mut values = [w, h, x, y];
             let mut edited = None;
             Row::new().fill_width().show(ui, |ui, _| {
-                for (i, glyph, name, range, key) in [(0, "W", tl!("Width"), &SIZE, "w"), (1, "H", tl!("Height"), &SIZE, "h")] {
-                    if let Some((v, ch)) = field(ui, glyph, name, values[i], range, &format!("frame:{}:{key}", id.0)) {
+                for (i, glyph, name, tip, range, key) in [
+                    (0, "W", tl!("Width"), tl!("Set the width of the frame"), &SIZE, "w"),
+                    (1, "H", tl!("Height"), tl!("Set the height of the frame"), &SIZE, "h"),
+                ] {
+                    if let Some((v, ch)) = field(ui, glyph, name, tip, values[i], range, &format!("frame:{}:{key}", id.0)) {
                         values[i] = v;
                         edited = Some(ch);
                     }
                 }
             });
             Row::new().fill_width().show(ui, |ui, _| {
-                for (i, glyph, key) in [(2, "X", "x"), (3, "Y", "y")] {
-                    if let Some((v, ch)) = field(ui, glyph, glyph, values[i], &OFFSET, &format!("frame:{}:{key}", id.0)) {
+                for (i, glyph, tip, key) in
+                    [(2, "X", tl!("Set the horizontal position of the frame"), "x"), (3, "Y", tl!("Set the vertical position of the frame"), "y")]
+                {
+                    if let Some((v, ch)) = field(ui, glyph, glyph, tip, values[i], &OFFSET, &format!("frame:{}:{key}", id.0)) {
                         values[i] = v;
                         edited = Some(ch);
                     }
@@ -82,9 +96,9 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
             if let Some(ch) = edited {
                 geometry = Some((values, ch));
             }
-            if let Some(ch) = stroke::cells(ui, &mut stroke_value, &format!("frame:{}:stroke", id.0)) {
-                stroke_change = Some(ch);
-            }
+            let (ch, pick) = stroke::cells(app, ui, &mut stroke_value, &format!("frame:{}:stroke", id.0));
+            stroke_change = ch;
+            pick_stroke = pick;
             Divider::horizontal().show(ui);
             let pick = Segmented::new(tl!("Target"), Bind::given(current), &targets).show(ui).events;
             if let Some(t) = pick.landed() {
@@ -105,12 +119,20 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
         && w > 0.
         && h > 0.
     {
-        let r = app.run("layer.frame.set", json!({"layer":id.0,"transform":[a*nw/w,b*nw/w,c*nh/h,d*nh/h,nx,ny],"coalesce":ch.coalesce}));
+        let r = app.run("layer.frame.set", json!({"layer":id.0,"transform":[a*nw/w,b*nw/w,c*nh/h,d*nh/h,nx,ny],"coalesce":ch.coalesce,"historyName":photocraft_engine::frame_cmds::EDIT_FRAME}));
         report(app, r);
     }
     if let Some(ch) = stroke_change {
-        let r = app.run("layer.frame.set", json!({"layer":id.0,"stroke":stroke::param(&stroke_value),"coalesce":ch.coalesce}));
+        let r = app.run(
+            "layer.frame.set",
+            json!({"layer":id.0,"stroke":stroke::param(&stroke_value),"coalesce":ch.coalesce,"historyName":photocraft_engine::frame_cmds::SET_FRAME_STROKE}),
+        );
         report(app, r);
+    }
+    // The well opens the app's Color Picker, as every other colour well does (#2144).
+    if pick_stroke && let (Some(document), Some(s)) = (app.session.active().map(|st| st.doc.id), stroke_value.as_ref()) {
+        let title = crate::color_picker_ui::title_for(tl!("Stroke Color"));
+        crate::color_picker_ui::open_for(app, &title, stroke::color_of(s), None, crate::color_picker_ui::PickTarget::FrameStroke { document, layer: id });
     }
     if let Some(t) = picked_target {
         select(app, id, t);

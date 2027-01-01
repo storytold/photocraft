@@ -168,7 +168,8 @@ fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
         let result = symmetry.inspect();
         symmetry_step(s, NEW_SYMMETRY_PATH, before, Some(symmetry), |doc| {
             deactivate(doc);
-            doc.paths.push(NamedPath { name, path, psd_raw: None, symmetry: Some(PathSymmetry { preset: Some(mode.id().to_owned()), active: true }) });
+            let symmetry = PathSymmetry { preset: Some(mode.id().to_owned()), stored_count: None, active: true };
+            doc.paths.push(NamedPath { name, path, psd_raw: None, symmetry: Some(symmetry) });
             Ok(())
         })?;
         Ok(result)
@@ -229,9 +230,12 @@ pub fn preset_path(preset: &PresetSymmetry, canvas: [u32; 2]) -> Option<Path> {
 }
 
 /// The symmetry a path drawn by [`preset_path`] stands for: its first axis gives the centre (the
-/// axis' middle; a Radial ray's start) and the turn, and Radial's and Mandala's segment count is
-/// the path's axis count. `None` for a path with no nonzero first axis or a count out of range.
-fn preset_of_path(mode: SymmetryMode, path: &Path) -> Option<PresetSymmetry> {
+/// axis' middle; a Radial ray's start) and the turn. The outline supplies the segment count
+/// when the file has none, or for an out-of-range Mandala count.
+fn preset_of_path(named: &NamedPath) -> Option<PresetSymmetry> {
+    let sym = named.symmetry.as_ref()?;
+    let mode = SymmetryMode::from_id(sym.preset.as_deref()?)?;
+    let path = &named.path;
     let knots = &path.subpaths.first()?.knots;
     let (a, b) = (knots.first()?.anchor, knots.last()?.anchor);
     if a == b {
@@ -245,17 +249,20 @@ fn preset_of_path(mode: SymmetryMode, path: &Path) -> Option<PresetSymmetry> {
     };
     let center = if mode == SymmetryMode::Radial { [a.x, a.y] } else { [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0] };
     let preset = PresetSymmetry::new(mode, center, (b.y - a.y).atan2(b.x - a.x).to_degrees() - initial)?;
-    match preset.has_axes() {
-        true => preset.with_axes(u8::try_from(path.subpaths.len()).ok()?),
-        false => Some(preset),
-    }
+    let Some(range) = mode.axes_range() else { return Some(preset) };
+    let (min, max) = (i32::from(*range.start()), i32::from(*range.end()));
+    let axes = match sym.stored_count {
+        Some(n) if mode == SymmetryMode::Radial => n.clamp(min, max),
+        Some(n) if (min..=max).contains(&n) => n,
+        _ => i32::try_from(path.subpaths.len()).ok()?,
+    };
+    preset.with_axes(u8::try_from(axes).ok()?)
 }
 
 /// The painting symmetry the saved path `named` gives: a type's path mirrors across its whole axes,
 /// any other path across itself.
 fn symmetry_of_path(named: &NamedPath) -> Result<PaintingSymmetry> {
-    let mode = named.symmetry.as_ref().and_then(|sym| sym.preset.as_deref()).and_then(SymmetryMode::from_id);
-    match mode.and_then(|mode| preset_of_path(mode, &named.path)) {
+    match preset_of_path(named) {
         Some(preset) => Ok(PaintingSymmetry::Preset(preset, Some(named.name.clone()))),
         None => Ok(PaintingSymmetry::Path(SymmetryAxis::from_path(named.name.clone(), &named.path)?)),
     }
@@ -315,7 +322,7 @@ fn draws_every_axis(preset: &PresetSymmetry, path: &Path, period: f64) -> bool {
 }
 
 /// Whether the saved path `named` still gives a symmetry to mirror across.
-pub(crate) fn gives_symmetry(named: &NamedPath) -> bool {
+pub fn gives_symmetry(named: &NamedPath) -> bool {
     symmetry_of_path(named).is_ok()
 }
 
@@ -348,7 +355,7 @@ pub(crate) fn deactivate(doc: &mut Document) {
 
 /// Before an edit of the path `name` (`"work"`, or a saved path's name): whether that path is the
 /// painting symmetry in force, which the edited path then gives ([`follow_path_edit`]).
-pub(crate) fn follows_path(s: &Session, name: &str) -> bool {
+pub fn follows_path(s: &Session, name: &str) -> bool {
     let Some(st) = s.active() else { return false };
     let symmetry = st.symmetry.as_ref();
     if name == "work" {
@@ -360,7 +367,7 @@ pub(crate) fn follows_path(s: &Session, name: &str) -> bool {
 /// After an edit of the path `name` that was the painting symmetry: the symmetry follows the edited
 /// path, or ends when the path no longer gives one. The state the edit made keeps it, so Undo puts
 /// the old axis back.
-pub(crate) fn follow_path_edit(s: &mut Session, name: &str) {
+pub fn follow_path_edit(s: &mut Session, name: &str) {
     let Some(st) = s.active_mut() else { return };
     let symmetry = match name {
         "work" => st.doc.work_path.as_ref().and_then(|path| SymmetryAxis::from_path("work".into(), path).ok()).map(PaintingSymmetry::Path),
@@ -769,6 +776,10 @@ fn source_path(s: &Session, name: &str, layer: Option<LayerId>) -> Result<Path> 
 /// its whole axes as when it was chosen.
 fn enable(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).unwrap_or("work");
+    // Painting symmetry names the layer's own path "layer", so a saved path called that cannot be one (#21546).
+    if name == "layer" && !crate::vector_cmds::names_layer(p) {
+        return Err(EngineError::Other("a saved path called \"layer\" cannot be the painting symmetry: rename it first".into()));
+    }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let saved = st.doc.paths.iter().find(|path| name != "work" && name != "layer" && path.name == name);
     let symmetry = match saved {
@@ -787,8 +798,7 @@ fn enable(s: &mut Session, p: &Value) -> Result<Value> {
     symmetry_step(s, SYMMETRY_PATH, before, Some(symmetry), |doc| {
         deactivate(doc);
         if let Some(named) = doc.paths.iter_mut().find(|path| saved && path.name == name) {
-            let preset = named.symmetry.take().and_then(|sym| sym.preset);
-            named.symmetry = Some(PathSymmetry { preset, active: true });
+            named.symmetry.get_or_insert_default().active = true;
         }
         Ok(())
     })?;
@@ -846,8 +856,7 @@ fn restore_last_used(s: &mut Session) -> Result<Value> {
     symmetry_step(s, SYMMETRY_PATH, None, Some(symmetry), |doc| {
         deactivate(doc);
         if let Some(named) = doc.paths.iter_mut().find(|named| path.as_deref() == Some(named.name.as_str())) {
-            let preset = named.symmetry.take().and_then(|sym| sym.preset);
-            named.symmetry = Some(PathSymmetry { preset, active: true });
+            named.symmetry.get_or_insert_default().active = true;
         }
         Ok(())
     })?;
@@ -889,16 +898,30 @@ pub(crate) fn rename_last_used(st: &mut DocState, from: &str, to: &str) {
 }
 
 /// Before Delete Path: the history state it starts from and the symmetry in force, when the path
-/// being deleted is the one path symmetry mirrors across. Deleting it leaves symmetry off (#17384).
+/// being deleted (`path`: "work", or the saved path's name) is the one painting symmetry is taken
+/// from. Deleting it leaves symmetry off (#17384).
+///
+/// A path symmetry names the layer's own path "layer", so a saved path called "layer" is never the
+/// source of one; only a straight symmetry bound to it by name is (#21546).
 pub(crate) fn symmetry_before_path_delete(s: &Session, path: &str) -> Option<(u64, PaintingSymmetry)> {
     let st = s.active()?;
     let symmetry = st.symmetry.clone()?;
+    let can_source_axis = path != "layer";
+    let taken_from = |p: &NamedPath| p.name == path && is_symmetry_of(Some(&symmetry), p) && (can_source_axis || symmetry.bound_path().is_some());
     // A type's path is the symmetry too while it is the active one, though strokes mirror across
     // its whole axes rather than the path (#17376).
-    let active_path = st.doc.paths.iter().any(|p| p.name == path && is_symmetry_of(Some(&symmetry), p));
-    if symmetry.path_source() != Some(path) && !active_path {
+    let active_path = st.doc.paths.iter().any(taken_from);
+    if !(can_source_axis && symmetry.path_source() == Some(path)) && !active_path {
         return None;
     }
+    Some((st.history.row_id(st.history.past_len())?, symmetry))
+}
+
+/// Before deleting the active layer's vector mask: the history state it starts from and the
+/// symmetry in force, when that symmetry is taken from the layer's own path (source `"layer"`).
+pub(crate) fn symmetry_before_layer_path_delete(s: &Session) -> Option<(u64, PaintingSymmetry)> {
+    let st = s.active()?;
+    let symmetry = st.symmetry.clone().filter(|sym| sym.path_source() == Some("layer"))?;
     Some((st.history.row_id(st.history.past_len())?, symmetry))
 }
 
@@ -938,7 +961,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Make Symmetry Path",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":"work"|"layer"|savedPathName="work"} — mirror Brush, Pencil and Eraser strokes across the path; a saved path becomes the active symmetry path. One Symmetry Path history state"##,
+            params: r##"{"saved":bool=false (with name "layer": a saved path called layer, which is refused),"name":"work"|"layer"|savedPathName="work"} — mirror Brush, Pencil and Eraser strokes across the path; a saved path becomes the active symmetry path. One Symmetry Path history state"##,
             enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             run: enable,
             journal: true,

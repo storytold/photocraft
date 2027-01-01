@@ -319,12 +319,22 @@ fn many_references_to_one_tile_load_within_the_budget() {
 
 #[test]
 fn directory_bundle_resave_repairs_tampered_objects() {
-    let doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    // Keep two distinct objects of each kind, so a repair leaves healthy objects alone.
+    let mut doc = photocraft_doc::Document::new("Recovery", photocraft_doc::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    doc.icc_profile = Some(blob(1, 500));
+    let mut layer = photocraft_doc::Layer::raster("Paint", doc.pixel_format());
+    let pixels = layer.surface_mut().unwrap();
+    pixels.write_pixel(2, 3, &[1.0, 0.0, 0.0, 1.0]);
+    pixels.write_pixel(-1, 3, &[0.0, 1.0, 0.0, 1.0]);
+    layer.psd_blocks.push((*b"lnsr", blob(2, 4)));
+    doc.layers.push(layer);
+
     let dir = temp_dir("tamper");
     let mut writer = PcraftWriter::new();
-    writer.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
+    let saved = writer.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
+    assert_eq!((saved.tiles_written, saved.blobs_written), (2, 2));
 
-    for object_dir in ["tiles", "blobs"] {
+    for (object_dir, expected_writes) in [("tiles", (1, 0)), ("blobs", (0, 1))] {
         let object = std::fs::read_dir(dir.join(object_dir)).unwrap().next().unwrap().unwrap().path();
         let original = std::fs::read(&object).unwrap();
         let mut decoder = ruzstd::decoding::StreamingDecoder::new(&original[..]).unwrap();
@@ -342,11 +352,7 @@ fn directory_bundle_resave_repairs_tampered_objects() {
             assert!(load_path(&dir).is_err());
 
             let stats = writer.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
-            if object_dir == "tiles" {
-                assert_eq!(stats.tiles_written, 1);
-            } else {
-                assert_eq!(stats.blobs_written, 1);
-            }
+            assert_eq!((stats.tiles_written, stats.blobs_written), expected_writes, "repair in {object_dir}");
             assert_eq!(load_path(&dir).unwrap(), doc);
         }
     }

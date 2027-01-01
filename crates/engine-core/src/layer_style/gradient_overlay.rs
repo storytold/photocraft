@@ -56,7 +56,7 @@ pub(super) fn overlay(gradient: &mut Gradient, interpolation: &mut Option<Gradie
     let source = interpolation.get_or_insert_with(|| {
         GradientInterpolation::new(
             requested.unwrap_or("classic").to_ascii_lowercase(),
-            100.0,
+            super::DEFAULT_SMOOTHNESS,
             // Without a source record, intermediate stops may be baked samples (older PSD
             // imports or method commands). Keep the legacy rebuild-from-ends behaviour on first
             // choice.
@@ -75,6 +75,10 @@ pub(super) fn overlay(gradient: &mut Gradient, interpolation: &mut Option<Gradie
             source.midpoints.clear();
         }
         source.stops = stops;
+    }
+    // Midpoints given with the command replace the segments' own (#14911); all halfway is none.
+    if let Ok(Some(midpoints)) = super::midpoints_param(params, "layer.layerStyle.gradientOverlay") {
+        source.midpoints = midpoints;
     }
     // A gradient read from a PSD keeps Photoshop's own opacity stops (#13557): an edit replaces
     // them and is baked with the colours. Without a record the opacity stops are used as given.
@@ -101,7 +105,7 @@ pub(super) fn overlay(gradient: &mut Gradient, interpolation: &mut Option<Gradie
     // Geometry edits must not replace just the ends of the baked curve.
     let mut geometry = params.clone();
     if let Some(object) = geometry.as_object_mut() {
-        for key in ["method", "smoothness", "from", "to", "stops"] {
+        for key in ["method", "smoothness", "from", "to", "stops", "midpoints"] {
             object.remove(key);
         }
         if own_opacity {
