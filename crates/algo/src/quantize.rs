@@ -520,6 +520,63 @@ pub fn measured_dither_step(kind: PaletteKind, colors: usize, pal_len: usize) ->
     }
 }
 
+/// Fixed-size open-addressing map from opaque palette RGB8 to its first table index.
+/// At most 256 entries are inserted into 512 slots, so probing always terminates in O(1).
+struct ExactTable {
+    slots: [(u32, u8); 512],
+}
+
+impl ExactTable {
+    fn new(pal: &[Rgb8], transparent: Option<usize>) -> Self {
+        let mut slots = [(u32::MAX, 0u8); 512];
+        for (i, &c) in pal.iter().enumerate().take(256) {
+            if transparent == Some(i) {
+                continue;
+            }
+            let key = Self::pack(c);
+            let mut h = Self::hash(key);
+            loop {
+                let (slot_key, _) = slots[h];
+                if slot_key == key {
+                    break;
+                }
+                if slot_key == u32::MAX {
+                    slots[h] = (key, i as u8);
+                    break;
+                }
+                h = (h + 1) & 511;
+            }
+        }
+        Self { slots }
+    }
+
+    #[inline]
+    fn pack([r, g, b]: Rgb8) -> u32 {
+        u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
+    }
+
+    #[inline]
+    fn hash(key: u32) -> usize {
+        (key.wrapping_mul(0x9e37_79b1) >> 23) as usize
+    }
+
+    #[inline]
+    fn find(&self, c: Rgb8) -> Option<usize> {
+        let key = Self::pack(c);
+        let mut h = Self::hash(key);
+        loop {
+            let (slot_key, index) = self.slots[h];
+            if slot_key == key {
+                return Some(usize::from(index));
+            }
+            if slot_key == u32::MAX {
+                return None;
+            }
+            h = (h + 1) & 511;
+        }
+    }
+}
+
 /// Maps every opaque pixel to its palette entry (in place) with the chosen dither; returns the
 /// index per pixel. Pixels with alpha < ½ become index `transparent` (and alpha 0) when given;
 /// otherwise alpha is kept. `amount` (0..=1) scales diffusion strength (Pattern and Noise always
@@ -528,11 +585,16 @@ pub fn quantize(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], dither: Dither, amo
     quantize_with_step(px, w, pal, dither, amount, transparent, None)
 }
 
-struct QuantizeOpts {
-    dither: Dither,
-    amount: f32,
-    transparent: Option<usize>,
-    cube_step: Option<f32>,
+/// Options for [`quantize_with_options`].
+#[derive(Clone, Copy, Debug)]
+pub struct QuantizeOptions {
+    pub dither: Dither,
+    pub amount: f32,
+    pub transparent: Option<usize>,
+    pub cube_step: Option<f32>,
+    /// Keep opaque pixels whose 8-bit colour is already in the table unchanged under Diffusion.
+    /// Pattern and Noise always keep those pixels unchanged.
+    pub preserve_exact: bool,
 }
 
 /// Like [`quantize`], with an explicit `cube_step` (e.g. from [`measured_dither_step`]) for
@@ -546,8 +608,12 @@ pub fn quantize_with_step(
     transparent: Option<usize>,
     cube_step: Option<f32>,
 ) -> Vec<u8> {
+    quantize_with_options(px, w, pal, QuantizeOptions { dither, amount, transparent, cube_step, preserve_exact: false })
+}
+
+/// Like [`quantize_with_step`], taking explicit [`QuantizeOptions`] (including `preserve_exact`).
+pub fn quantize_with_options(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], opts: QuantizeOptions) -> Vec<u8> {
     let lookup = Nearest::new(pal.iter().map(|c| c.map(f32::from)));
-    let opts = QuantizeOpts { dither, amount, transparent, cube_step };
     quantize_with_cube(px, w, pal, opts, |c| lookup.find(c.map(|v| v * 255.0)))
 }
 
@@ -561,12 +627,12 @@ fn quantize_with(
     transparent: Option<usize>,
     nearest: impl Fn([f32; 3]) -> usize + Sync,
 ) -> Vec<u8> {
-    let opts = QuantizeOpts { dither, amount, transparent, cube_step: None };
+    let opts = QuantizeOptions { dither, amount, transparent, cube_step: None, preserve_exact: false };
     quantize_with_cube(px, w, pal, opts, nearest)
 }
 
-fn quantize_with_cube(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], opts: QuantizeOpts, nearest: impl Fn([f32; 3]) -> usize + Sync) -> Vec<u8> {
-    let QuantizeOpts { dither, amount, transparent, cube_step } = opts;
+fn quantize_with_cube(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], opts: QuantizeOptions, nearest: impl Fn([f32; 3]) -> usize + Sync) -> Vec<u8> {
+    let QuantizeOptions { dither, amount, transparent, cube_step, preserve_exact } = opts;
     let h = px.len().checked_div(w).unwrap_or(0);
     let mut idx = vec![0u8; px.len()];
     // Measured cubes (Web: step 1/5; Uniform 8: step 1) dither across one full channel step.
@@ -594,6 +660,8 @@ fn quantize_with_cube(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], opts: Quantiz
     // None / Pattern / Noise dither have no cross-pixel dependency: map every pixel in parallel.
     // (Diffusion propagates error between pixels, so it stays serial below.)
     if dither != Dither::Diffusion {
+        // Pattern and Noise always keep opaque pixels whose colour is in the table unchanged (#29045).
+        let exact = matches!(dither, Dither::Pattern | Dither::Noise).then(|| ExactTable::new(pal, transparent));
         crate::photo_util::par_rows2(&mut idx, px, w, |y, idxrow, pxrow| {
             for (x, (ip, p)) in idxrow.iter_mut().zip(pxrow.iter_mut()).enumerate() {
                 let pv = *p;
@@ -606,6 +674,12 @@ fn quantize_with_cube(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], opts: Quantiz
                     if pv[3] <= 0.0 {
                         continue;
                     }
+                }
+                if let Some(k) = exact.as_ref().and_then(|table| table.find(rgb8(&pv))) {
+                    *ip = k as u8;
+                    let e = pal[k].map(|v| f32::from(v) / 255.0);
+                    *p = [e[0], e[1], e[2], if transparent.is_some() { 1.0 } else { pv[3] }];
+                    continue;
                 }
                 let mut c = [pv[0], pv[1], pv[2]];
                 match dither {
@@ -628,6 +702,7 @@ fn quantize_with_cube(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], opts: Quantiz
         });
         return idx;
     }
+    let exact = preserve_exact.then(|| ExactTable::new(pal, transparent));
     let mut err = vec![[0.0f32; 3]; 2 * (w + 2)];
     for y in 0..h {
         if dither == Dither::Diffusion {
@@ -648,6 +723,12 @@ fn quantize_with_cube(px: &mut [[f32; 4]], w: usize, pal: &[Rgb8], opts: Quantiz
                 if p[3] <= 0.0 {
                     continue;
                 }
+            }
+            if let Some(k) = exact.as_ref().and_then(|table| table.find(rgb8(&p))) {
+                idx[i] = k as u8;
+                let e = pal[k].map(|v| f32::from(v) / 255.0);
+                px[i] = [e[0], e[1], e[2], if transparent.is_some() { 1.0 } else { p[3] }];
+                continue;
             }
             let mut c = [p[0], p[1], p[2]];
             match dither {
