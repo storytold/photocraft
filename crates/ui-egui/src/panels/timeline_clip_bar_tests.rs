@@ -1,11 +1,12 @@
 //! #32239: each clip in the Timeline panel shows its layer's picture and name.
 
+use craft::behavior::IconId;
 use egui::{Rect, Shape, TextureId, vec2};
 use egui_kittest::Harness;
 use photocraft_doc::{Adjustment, Layer, LayerContent, VideoData};
 use serde_json::json;
 
-use super::{body, clip_text, contrast};
+use super::{body, clip_text, contrast, row_icon};
 use crate::PhotocraftApp;
 use crate::theme::AppTheme;
 
@@ -105,6 +106,12 @@ fn a_layer_without_a_picture_shows_an_icon() {
     let (text, filter, unknown) = (picture_kinds(&h, "Hello"), picture_kinds(&h, "Soft"), picture_kinds(&h, "Mystery"));
     assert_eq!(filter, unknown, "the adjustment layer icon");
     assert_ne!(text, filter, "the text icon");
+    // Which icon exactly: the drawn pictures above only tell the icons apart, so the text layer's icon is named here.
+    let doc = h.state().session.active().unwrap();
+    let icon_of = |name: &str| row_icon(doc.doc.layers.iter().find(|layer| layer.name == name).unwrap());
+    assert_eq!(icon_of("Hello"), Some(IconId::new("text")), "a text layer shows the text icon, not a folder or another kind's");
+    assert_eq!(icon_of("Soft"), Some(IconId::new("adjustment_layer")));
+    assert_eq!(icon_of("Mystery"), Some(IconId::new("adjustment_layer")));
 }
 
 /// Whether drawing the panel hands a new picture to the screen. The harness takes the pictures itself, so this draws without it.
