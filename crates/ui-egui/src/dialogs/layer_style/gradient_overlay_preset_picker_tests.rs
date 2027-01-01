@@ -738,3 +738,215 @@ fn smoothness_on_too_many_stops_without_a_method_leaves_ok_working() {
     assert_eq!(gradient.stops, stops, "the gradient keeps every stop");
     assert!(interpolation.is_none());
 }
+
+/// Opens the Gradient Overlay preset popup if it is not already open.
+fn open_popup(h: &mut H) {
+    if h.query_all_by_label("Gradient options").next().is_none() {
+        let at = arrow(gradient_field(h));
+        click_at(h, at);
+    }
+}
+
+/// Opens the Gradient Overlay preset popup's gear menu ("Gradient options") and clicks `label`.
+fn choose_gear(h: &mut H, label: &str) {
+    use egui_kittest::kittest::NodeT as _;
+    open_popup(h);
+    h.get_by_label("Gradient options").click();
+    h.run_steps(4);
+    h.query_all_by_label(label)
+        .find(|node| matches!(node.accesskit_node().role(), Role::MenuItem | Role::MenuItemRadio | Role::MenuItemCheckBox))
+        .unwrap_or_else(|| panic!("the gear menu has no row labelled {label:?}"))
+        .click();
+    h.run_steps(4);
+}
+
+/// The open Rename Gradient child dialog of the Layer Style dialog.
+fn rename_child(app: &PhotocraftApp) -> DialogId {
+    match &app.layer_style_child {
+        Some((_, Child::RenameGradient { id, .. })) => *id,
+        _ => panic!("the Rename Gradient dialog is open"),
+    }
+}
+
+/// #25642: Rename Gradient… in the popup's gear menu opens the Rename Gradient child dialog, renames the selected
+/// preset through `gradient.presets.edit`, updates the popup immediately, and keeps Layer Style open.
+#[test]
+fn rename_gradient_in_the_gear_menu_renames_the_selected_preset_and_updates_the_popup() {
+    use super::gradient_field::RenameGradientDialog;
+
+    let mut app = app_with_layer(32);
+    library(&mut app);
+    let id = open(&mut app, Some(EffectKind::GradientOverlay.key())).unwrap();
+    let mut h = harness(app);
+    open_popup(&mut h);
+    h.query_all_by_label("Mint").next().expect("the Mint row").click();
+    h.run_steps(4);
+
+    // Opening Rename Gradient… pre-fills the preset's current name; Cancel changes nothing.
+    choose_gear(&mut h, "Rename Gradient…");
+    let child = rename_child(h.state());
+    let fields = h.state().framework.dialogs.get_by_id::<RenameGradientDialog>(child).and_then(|d| d.json_fields()).expect("rename dialog fields");
+    assert_eq!(fields["name"], json!("Mint"));
+    cancel(h.state_mut(), child);
+    h.run_steps(4);
+    assert!(h.state().layer_style_child.is_none(), "Cancel closes the rename dialog");
+    assert_eq!(h.state().session.presets().gradients[1].items[0].name, "Mint", "Cancel leaves the preset unchanged");
+    assert!(h.state().framework.dialogs.get_by_id::<HostedLayerStyle>(id).is_some(), "Layer Style stays open");
+
+    // Empty/whitespace names cannot be confirmed; a valid name renames the preset and updates the popup.
+    choose_gear(&mut h, "Rename Gradient…");
+    let child = rename_child(h.state());
+    let ctx = h.state().ctx().clone();
+    {
+        let dialog = h.state_mut().framework.dialogs.get_mut_by_id::<RenameGradientDialog>(child).expect("rename dialog");
+        dialog.set_json_field(&ctx, "name", json!("   ")).unwrap();
+        assert!(dialog.confirm(&ctx).is_none(), "whitespace-only name is refused");
+        dialog.set_json_field(&ctx, "name", json!("Spearmint")).unwrap();
+    }
+    ok(h.state_mut(), child);
+    h.run_steps(4);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    assert!(h.state().layer_style_child.is_none(), "OK closes the rename dialog");
+    assert_eq!(h.state().session.presets().gradients[1].items[0].name, "Spearmint", "OK renames the preset in the library");
+    assert!(h.state().framework.dialogs.get_by_id::<HostedLayerStyle>(id).is_some(), "Layer Style stays open");
+    open_popup(&mut h);
+    assert!(h.query_all_by_label("Spearmint").next().is_some(), "the popup shows the renamed preset");
+    assert!(h.query_all_by_label("Mint").next().is_none(), "the old name is gone from the popup");
+
+    // Renaming to an existing preset's name reports an error and keeps the preset unchanged.
+    choose_gear(&mut h, "Rename Gradient…");
+    let child = rename_child(h.state());
+    {
+        let dialog = h.state_mut().framework.dialogs.get_mut_by_id::<RenameGradientDialog>(child).expect("rename dialog");
+        dialog.set_json_field(&ctx, "name", json!("Black, White")).unwrap();
+    }
+    ok(h.state_mut(), child);
+    h.run_steps(4);
+    assert!(h.state().ui.status_error, "duplicate rename reports an error");
+    assert_eq!(h.state().session.presets().gradients[1].items[0].name, "Spearmint", "duplicate rename leaves the preset unchanged");
+
+    // The factory gradient is not a library preset and cannot be renamed.
+    h.state_mut().ui.status_error = false;
+    preset_action(h.state_mut(), GradientAction::Rename(GradientKey::preset(0, 0)));
+    assert!(h.state().ui.status_error, "factory gradient cannot be renamed");
+    assert!(h.state().layer_style_child.is_none(), "no rename dialog opens for a non-preset");
+}
+
+/// #25642: Export Selected Gradients… in the popup's gear menu runs `gradient.presets.exportGrd` and writes the
+/// selected preset to a `.grd` file chosen in the save dialog.
+#[test]
+fn export_selected_gradients_in_the_gear_menu_writes_a_grd_file() {
+    use std::sync::{Arc, Mutex};
+
+    use craft::host::{Picked, ScriptedFiles};
+
+    type Writes = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+    let files = Arc::new(ScriptedFiles::held());
+    let writes: Writes = Arc::default();
+    let sink = writes.clone();
+    let services = crate::Services {
+        files: Some(files.clone()),
+        write: Some(Box::new(move |path: &str, bytes: &[u8]| {
+            sink.lock().map_err(|e| e.to_string())?.push((path.to_string(), bytes.to_vec()));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    library(&mut app);
+    let original = app.session.presets().gradients[1].items[0].clone();
+    let id = open(&mut app, Some(EffectKind::GradientOverlay.key())).unwrap();
+    let mut h = harness(app);
+    open_popup(&mut h);
+    h.query_all_by_label("Mint").next().expect("the Mint row").click();
+    h.run_steps(4);
+
+    // Cancel in the save dialog writes nothing and does not report an error.
+    choose_gear(&mut h, "Export Selected Gradients…");
+    let request = files.requests().pop().expect("a save dialog was asked");
+    assert_eq!(request.file_name.as_deref(), Some("Mint.grd"), "suggested filename uses the preset name");
+    assert_eq!(request.suggested_extension.as_deref(), Some("grd"));
+    files.answer(Picked::Cancelled).expect("cancel save dialog");
+    h.state_mut().poll_file_dialog();
+    h.run_steps(3);
+    assert!(writes.lock().unwrap().is_empty(), "Cancel writes nothing");
+    assert!(!h.state().ui.status_error, "Cancel is not an error: {}", h.state().ui.status);
+
+    // Answering with a path writes a valid .grd holding the selected preset alone.
+    choose_gear(&mut h, "Export Selected Gradients…");
+    let path = std::env::temp_dir().join("photocraft-layer-style-mint-export.grd");
+    files.answer(Picked::Paths(vec![path])).expect("the save dialog is open");
+    h.state_mut().poll_file_dialog();
+    h.run_steps(3);
+    let written = writes.lock().unwrap().clone();
+    assert_eq!(written.len(), 1, "one .grd file is written");
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    assert!(h.state().framework.dialogs.get_by_id::<HostedLayerStyle>(id).is_some(), "Layer Style stays open");
+
+    let mut reader = photocraft_engine::Session::new();
+    let data = photocraft_engine::paint::tile::b64_encode(&written[0].1);
+    let reply = reader.execute("gradient.presets.importGrd", json!({"data": data, "group": "Exported"})).expect("valid .grd file");
+    assert_eq!(reply["count"], json!(1), "one gradient exported");
+    let imported = reader.presets().gradients.iter().find(|g| g.name == "Exported").expect("Exported group");
+    let items = imported.all_items();
+    assert_eq!(items.len(), 1);
+    assert!(items[0].name.starts_with("Mint"), "{}", items[0].name);
+    assert_eq!((&items[0].stops, &items[0].opacity), (&original.stops, &original.opacity), "exported stops match Mint");
+
+    // The factory gradient is not a library preset and cannot be exported.
+    preset_action(h.state_mut(), GradientAction::Export(GradientKey::preset(0, 0)));
+    assert!(h.state().ui.status_error, "factory gradient cannot be exported");
+}
+
+/// #25642: the five display modes in the popup's gear menu (Text Only, Small Thumbnail, Large Thumbnail, Small List,
+/// Large List) check their radio item and change the popup's layout.
+#[test]
+fn the_five_display_modes_in_the_gear_menu_change_the_popups_layout() {
+    use egui::accesskit::Toggled;
+    use egui_kittest::kittest::NodeT as _;
+
+    const VIEWS: [&str; 5] = ["Text Only", "Small Thumbnail", "Large Thumbnail", "Small List", "Large List"];
+
+    let mut app = app_with_layer(32);
+    library(&mut app);
+    let _ = open(&mut app, Some(EffectKind::GradientOverlay.key())).unwrap();
+    let mut h = harness(app);
+    open_popup(&mut h);
+
+    let mut shown = std::collections::BTreeMap::new();
+    for view in VIEWS {
+        choose_gear(&mut h, view);
+        // Re-open the gear menu to check that only the chosen view is marked active.
+        h.get_by_label("Gradient options").click();
+        h.run_steps(4);
+        let checked: Vec<&str> = VIEWS
+            .iter()
+            .copied()
+            .filter(|label| {
+                h.query_all_by_label(label)
+                    .find(|node| matches!(node.accesskit_node().role(), Role::MenuItem | Role::MenuItemRadio | Role::MenuItemCheckBox))
+                    .is_some_and(|node| node.accesskit_node().toggled() == Some(Toggled::True))
+            })
+            .collect();
+        assert_eq!(checked, vec![view], "only {view} is checked");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+
+        let rect = h.query_all_by_label("Mint").next().expect("Mint is shown in the popup").rect();
+        shown.insert(view, rect);
+    }
+
+    let (small, large) = (shown["Small Thumbnail"], shown["Large Thumbnail"]);
+    assert!(large.width() > small.width() && large.height() > small.height(), "Large Thumbnail draws larger tiles: {small:?} vs {large:?}");
+    for list in ["Text Only", "Small List", "Large List"] {
+        assert!(shown[list].width() > large.width(), "{list} shows rows across the popup, wider than a tile: {:?} vs {large:?}", shown[list]);
+    }
+    let (small_list, large_list) = (shown["Small List"], shown["Large List"]);
+    assert!(
+        large_list.height() > small_list.height() || large_list.width() > small_list.width(),
+        "Large List draws larger list rows than Small List: {large_list:?} vs {small_list:?}"
+    );
+    assert!(small_list.height() >= shown["Text Only"].height(), "Text Only has no room for a thumbnail: {small_list:?} vs {:?}", shown["Text Only"]);
+}

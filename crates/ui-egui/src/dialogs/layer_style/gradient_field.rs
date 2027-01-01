@@ -10,15 +10,16 @@
 
 use craft::color_ui::gradient::{ColorStop, GradientStops, OpacityStop};
 use craft::color_ui::ui::gradient::{GradientEditor, StopRows, StopRules};
+use craft::host::PickRequest;
 use craft::imaging::layer_style::{EffectId, EffectKind, StyleValue};
 use craft::imaging::ui::layer_style::{GradientAction, GradientKey, GradientPresetGroup, GradientRequest, HostedLayerStyle};
 use craft::theme::Srgba;
-use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::form::Field;
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::runtime::env::Label;
-use craft::ui::text::NumberField;
+use craft::ui::text::{NumberField, TextField};
 use photocraft_color::Color;
 use photocraft_engine::presets::PresetsExt as _;
 use serde_json::{Value, json};
@@ -313,9 +314,119 @@ pub(super) fn open_editor(app: &mut PhotocraftApp, parent: DialogId, request: Gr
     app.layer_style_child = Some((parent, Child::Gradient { id, key, initial, own_stops, own_smoothness, own_method }));
 }
 
+// ------------------------------------------------------------------ the Rename Gradient dialog
+
+/// The Rename Gradient dialog's key.
+const RENAME_KEY: &str = "photocraft.layerStyle.renameGradient";
+
+/// The Rename Gradient dialog over a preset of the Layer Style gradient popup (#25642): a single Name field,
+/// pre-filled with the preset's current name. OK answers the trimmed name and runs `gradient.presets.edit`; Cancel
+/// changes nothing.
+pub(crate) struct RenameGradientDialog {
+    name: String,
+}
+
+impl RenameGradientDialog {
+    /// The dialog pre-filled with `name`.
+    pub(crate) fn new(name: String) -> Self {
+        Self { name }
+    }
+}
+
+impl StackDialog for RenameGradientDialog {
+    type Result = String;
+
+    fn id(&self) -> DialogId {
+        dialog_id(RENAME_KEY)
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<String>> {
+        let title = Label::from(tl!("Rename Gradient").to_string());
+        let shown = FormDialog::new(title, Bind::bound(&mut self.name)).alt_resets(false).ok_reason(Label::from(tl!("Enter a name for the gradient"))).show(
+            ui,
+            |ui, _, name| {
+                let label = tl!("Name:").to_string();
+                Field::new(label.clone()).show(ui, |ui, _| {
+                    TextField::new(label.clone(), Bind::bound(name))
+                        .width_chars(24)
+                        .limit(photocraft_engine::brush_preset_cmds::MAX_NAME)
+                        .default_stop()
+                        .select_on_focus()
+                        .show(ui);
+                });
+                !name.trim().is_empty()
+            },
+        );
+        match (shown.accepted, shown.closed) {
+            (Some(name), _) => {
+                let trimmed = name.trim();
+                (!trimmed.is_empty()).then(|| DialogResult::Ok(trimmed.to_owned()))
+            }
+            (None, Some(_)) => Some(DialogResult::Cancel),
+            (None, None) => None,
+        }
+    }
+
+    fn confirm(&mut self, _ctx: &egui::Context) -> Option<String> {
+        let trimmed = self.name.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    fn json_fields(&self) -> Option<Value> {
+        Some(json!({"name": self.name}))
+    }
+
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        match field {
+            "name" => {
+                let name = value.as_str().ok_or_else(|| format!("field `{field}` takes a string, got {value}"))?;
+                self.name = name.to_owned();
+                ctx.request_repaint();
+                Ok(())
+            }
+            _ => Err(format!("the Rename Gradient dialog has no field `{field}`")),
+        }
+    }
+}
+
+/// Opens the Rename Gradient dialog on the preset `(group, name)` as a child of the open Layer Style dialog.
+fn open_rename(app: &mut PhotocraftApp, group: String, name: String) -> Result<Value, String> {
+    let Some((parent, ..)) = app.layer_style_target else {
+        return Err(tl!("Open Layer Style to rename a gradient").to_string());
+    };
+    super::discard_child(app, parent);
+    let id = app.framework.dialogs.open_child(RenameGradientDialog::new(name.clone()), parent);
+    app.layer_style_child = Some((parent, Child::RenameGradient { id, group, name }));
+    Ok(Value::Null)
+}
+
 /// Once per pass: while the editor is open its gradient is the draft's (the preview follows); when it is gone, OK
-/// keeps its gradient and Cancel puts back what the instance held when the editor opened.
+/// keeps its gradient and Cancel puts back what the instance held when the editor opened. Also answers the Rename
+/// Gradient child dialog when it closes.
 pub(super) fn answered(app: &mut PhotocraftApp, parent: DialogId) {
+    if let Some(Child::RenameGradient { id, group, name }) = child_of(app, parent).cloned() {
+        if app.framework.dialogs.get_by_id::<RenameGradientDialog>(id).is_some() {
+            return;
+        }
+        take_child(app, parent);
+        if let Some(DialogResult::Ok(new_name)) = app.framework.dialogs.take_by_id::<RenameGradientDialog>(id) {
+            let new_name = new_name.trim();
+            if !new_name.is_empty() && new_name != name {
+                match app.run("gradient.presets.edit", json!({"action": "rename", "preset": name, "presetPath": [name], "group": group, "name": new_name})) {
+                    Ok(_) => {
+                        app.ui.status_error = false;
+                        app.ui.status = crate::i18n::fmt(tl!("Renamed gradient to {name}"), &[("name", new_name)]);
+                        follow_library(app);
+                    }
+                    Err(error) => {
+                        app.ui.status_error = true;
+                        app.ui.status = error;
+                    }
+                }
+            }
+        }
+        return;
+    }
     let Some(Child::Gradient { id, key, initial, own_stops, own_smoothness, own_method }) = child_of(app, parent).cloned() else { return };
     let Some((instance, field)) = instance_of(&key) else { return };
     let opened = Opened { stops: own_stops, smoothness: own_smoothness, method: own_method, initial };
@@ -509,9 +620,44 @@ pub(super) fn follow_library(app: &mut PhotocraftApp) {
     }
 }
 
-/// The gradient popup's gear menu and New button: New saves the gradient as a preset, Delete removes the preset,
-/// Append Default Gradients adds the default folders, Import loads a `.grd` file, all through the Gradients panel's
-/// commands. Rename and Export have no command of their own here, and the status line says so.
+/// Automation uses the explicit export command with its workspace decision, never the ambient picker writer.
+fn require_interactive_save(app: &PhotocraftApp) -> Result<(), String> {
+    if app.automation_input || app.session.authorize.is_some() {
+        return Err(tl!("Use the gradient export command with an automation workspace destination.").to_string());
+    }
+    Ok(())
+}
+
+/// Export Selected Gradients…: `name`'s preset as a `.grd` (`gradient.presets.exportGrd`), written where the save
+/// dialog says, suggested under the preset's name.
+fn export_preset(app: &mut PhotocraftApp, name: &str) -> Result<Value, String> {
+    require_interactive_save(app)?;
+    let exported = app.run("gradient.presets.exportGrd", json!({"presets": [[name]]}))?;
+    let bytes = exported["data"]
+        .as_str()
+        .and_then(photocraft_engine::paint::tile::b64_decode)
+        .ok_or_else(|| tl!("The exported gradient data could not be read.").to_string())?;
+    let count = exported["count"].as_u64().unwrap_or(1);
+    let stem: String = name.chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
+    let file_name = if stem.trim().is_empty() { tl!("Untitled Gradients.GRD").to_string() } else { format!("{}.grd", stem.trim()) };
+    let request = PickRequest::save("gradients").file_name(file_name).suggested_extension("grd").filter(tl!("Gradients (*.GRD)"), &["grd"]);
+    app.ask_file(request, move |app, picked| {
+        require_interactive_save(app)?;
+        let path = crate::file_dialog::path_strings(&picked).into_iter().next().ok_or_else(|| tl!("Choose a gradient file to save.").to_string())?;
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, &bytes)?;
+        app.ui.status_error = false;
+        app.ui.status = crate::i18n::fmt(
+            &crate::i18n::trn(crate::i18n::current(), count, "Exported {n} gradient to {file}", "Exported {n} gradients to {file}"),
+            &[("file", &crate::file_open::display_name(&path))],
+        );
+        Ok(json!({"path": path, "count": count}))
+    })
+}
+
+/// The gradient popup's gear menu and New button: New saves the gradient as a preset, Rename opens the Rename Gradient
+/// dialog, Delete removes the preset, Append Default Gradients adds the default folders, Import loads a `.grd` file,
+/// and Export writes the selected preset as a `.grd` file, all through the Gradients panel's commands.
 pub(super) fn preset_action(app: &mut PhotocraftApp, action: GradientAction) {
     let r = match action {
         GradientAction::New(stops) => app.run("gradient.presets.new", preset_params(&stops)).inspect(|saved| {
@@ -539,8 +685,14 @@ pub(super) fn preset_action(app: &mut PhotocraftApp, action: GradientAction) {
             let opened = crate::preset_files_ui::open(app, &name, &bytes).unwrap_or_else(|| Err(tl!("Choose a gradient file (.grd).").to_string()));
             opened.map(|()| Value::Null)
         }),
-        GradientAction::Rename(_) => Err(tl!("Rename gradients in the Gradients panel").to_string()),
-        GradientAction::Export(_) => Err(tl!("Exporting gradients is not available yet").to_string()),
+        GradientAction::Rename(key) => match preset_at(app, key) {
+            Some((group, name, _)) => open_rename(app, group, name),
+            None => Err(tl!("That gradient is not a preset").to_string()),
+        },
+        GradientAction::Export(key) => match preset_at(app, key) {
+            Some((_, name, _)) => export_preset(app, &name),
+            None => Err(tl!("That gradient is not a preset").to_string()),
+        },
         _ => return,
     };
     // The popup's folders are rebuilt once the pass's asks are answered ([`follow_library`]), not here: another Delete
