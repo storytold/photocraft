@@ -175,6 +175,35 @@ fn dry_brush_rounds_corners_keeps_checker_crisp_and_preserves_fresco() {
     assert!(fresco.iter().zip(&def).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max) > 0.1);
 }
 
+/// Fresco output rendered before Dry Brush was split from it: flat, gradient and edge pixels.
+#[test]
+fn fresco_matches_its_pre_split_output() {
+    let bounds = Rect::new(0, 0, 32, 12);
+    let source = rgb_surface(32, 12, |x, _| match x {
+        0..=9 => [0.2, 0.4, 0.6, 1.0],
+        10..=19 => {
+            let v = (x - 10) as f32 / 9.0;
+            [v, v, v, 1.0]
+        }
+        _ => [0.9, 0.7, 0.1, 1.0],
+    });
+    let out = render_with(&source, bounds, GalleryFilter::Fresco, 2.0, 8.0, 1.0, 32);
+    let reference: [(usize, [f32; 3]); 8] = [
+        (2, [0.03480831, 0.26385856, 0.5280743]),
+        (5, [0.041248057, 0.27216774, 0.53716224]),
+        (12, [0.0, 0.043963745, 0.1325373]),
+        (15, [0.7825458, 0.7893178, 0.8096791]),
+        (19, [0.89093506, 0.7256322, 0.1304048]),
+        (20, [0.91388476, 0.6313238, 0.0]),
+        (21, [0.9488574, 0.66191983, 0.0]),
+        (26, [0.97324455, 0.6817631, 0.0]),
+    ];
+    for (x, rgb) in reference {
+        let p = &out[(6 * 32 + x) * 4..];
+        assert_same_pixels(&p[..3], &rgb);
+    }
+}
+
 #[test]
 fn dry_brush_large_brush_keeps_64px_ramp_smooth() {
     let ramp64 = rgb_surface(64, 64, |x, _| {
@@ -210,6 +239,32 @@ fn dry_brush_keeps_steep_ramps_smooth_at_canvas_edges() {
     });
     let out = render_with(&step, bounds, GalleryFilter::DryBrush, 10.0, 0.0, 3.0, 24);
     assert!(out[12 * 24 * 4] < 0.25, "a real step touching the canvas edge must still draw a rim");
+}
+
+#[test]
+fn dry_brush_keeps_canvas_ramps_smooth_around_a_transparent_sample() {
+    let bounds = Rect::new(0, 0, 24, 24);
+    // Transparent samples at a neighbourhood corner of the top-left pixel and inside the ramp.
+    for hole in [(9, 9), (0, 0), (5, 3)] {
+        for beneath in [0.0, 1.0] {
+            let source = rgb_surface(24, 24, |x, y| {
+                let v = (24 + 4 * x + 5 * y) as f32 / 255.0;
+                if (x, y) == hole { [beneath, beneath, beneath, 0.0] } else { [v, v, v, 1.0] }
+            });
+            for tile in [24, 16] {
+                let out = render_with(&source, bounds, GalleryFilter::DryBrush, 10.0, 0.0, 3.0, tile);
+                for (i, p) in out.as_chunks::<4>().0.iter().enumerate() {
+                    let (x, y) = ((i % 24) as i32, (i / 24) as i32);
+                    // Pixels whose neighbourhood reaches past the canvas edge.
+                    let at_edge = !(9..=14).contains(&x) || !(9..=14).contains(&y);
+                    if at_edge && (x, y) != hole {
+                        let v = (24 + 4 * x + 5 * y) as f32 / 255.0;
+                        assert!((p[0] - v).abs() <= 1e-4, "ramp moved at ({x},{y}) with a hole at {hole:?}: {} vs {v}", p[0]);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

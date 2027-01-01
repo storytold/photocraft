@@ -606,24 +606,43 @@ fn dry_brush(win: &mut Win, hidden: &[bool], extent: Rect, size: f32, detail: f3
     win.c = med;
 }
 
-/// The unclamped neighbourhood follows the same slope along each row and column.
+/// The visible samples of the neighbourhood follow one plane. The plane goes through three
+/// visible anchors (the first visible sample, the one farthest from it and the one that spans
+/// the widest triangle with them), so hidden samples and their colours take no part.
 fn dry_brush_linear_ramp(win: &Win, hidden: &[bool], r: Rect) -> bool {
-    let origin = win.at(r.x0, r.y0).map(f64::from);
-    let right = win.at(r.x1 - 1, r.y0).map(f64::from);
-    let bottom = win.at(r.x0, r.y1 - 1).map(f64::from);
-    let dx = f64::from((r.width() - 1).max(1));
-    let dy = f64::from((r.height() - 1).max(1));
-    (r.y0..r.y1).all(|y| {
-        let v = f64::from(y - r.y0) / dy;
-        (r.x0..r.x1).all(|x| {
-            let i = (y - win.r.y0) as usize * win.w + (x - win.r.x0) as usize;
-            let u = f64::from(x - r.x0) / dx;
-            hidden.get(i) != Some(&true)
-                && (0..3).all(|c| {
-                    let expected = origin[c] + (right[c] - origin[c]) * u + (bottom[c] - origin[c]) * v;
-                    // Allow for rounding to 8-bit source samples.
-                    (f64::from(win.c[i][c]) - expected).abs() <= 2.0 / 255.0
-                })
+    let index = |x: i32, y: i32| (y - win.r.y0) as usize * win.w + (x - win.r.x0) as usize;
+    let visible = |x: i32, y: i32| hidden.get(index(x, y)) != Some(&true);
+    let points = || (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| (x, y))).filter(|&(x, y)| visible(x, y));
+    let Some(a) = points().next() else {
+        return false;
+    };
+    let dist2 = |p: (i32, i32), q: (i32, i32)| f64::from(p.0 - q.0).powi(2) + f64::from(p.1 - q.1).powi(2);
+    let b = points().fold(a, |best, p| if dist2(a, p) > dist2(a, best) { p } else { best });
+    let (bx, by) = (f64::from(b.0 - a.0), f64::from(b.1 - a.1));
+    let area = |p: (i32, i32)| (bx * f64::from(p.1 - a.1) - by * f64::from(p.0 - a.0)).abs();
+    let c = points().fold(a, |best, p| if area(p) > area(best) { p } else { best });
+    let (cx, cy) = (f64::from(c.0 - a.0), f64::from(c.1 - a.1));
+    let det = bx * cy - by * cx;
+    let va = win.c[index(a.0, a.1)].map(f64::from);
+    let vb = win.c[index(b.0, b.1)].map(f64::from);
+    let vc = win.c[index(c.0, c.1)].map(f64::from);
+    // Slope per pixel along x and y for each channel. Without a triangle, the samples lie on
+    // one line and the plane is flat across it.
+    let slopes: [(f64, f64); 3] = std::array::from_fn(|ch| {
+        let (db, dc) = (vb[ch] - va[ch], vc[ch] - va[ch]);
+        if det.abs() > 0.0 {
+            ((db * cy - dc * by) / det, (dc * bx - db * cx) / det)
+        } else {
+            let len2 = bx * bx + by * by;
+            if len2 > 0.0 { (db * bx / len2, db * by / len2) } else { (0.0, 0.0) }
+        }
+    });
+    points().all(|(x, y)| {
+        let (u, v) = (f64::from(x - a.0), f64::from(y - a.1));
+        (0..3).all(|ch| {
+            let expected = va[ch] + slopes[ch].0 * u + slopes[ch].1 * v;
+            // Allow for rounding to 8-bit source samples.
+            (f64::from(win.c[index(x, y)][ch]) - expected).abs() <= 2.0 / 255.0
         })
     })
 }
