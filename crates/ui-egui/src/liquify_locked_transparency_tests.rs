@@ -72,16 +72,37 @@ fn transparency_locked_only_on_the_parent_group_still_warns() {
     assert!(app.liquify.is_none());
 
     app.control_invoked = true;
-    assert!(start(&mut app).unwrap_err().contains("locked"));
-    assert!(app.liquify.is_none() && !crate::dialogs::alerts::prompt_open(&app));
+    assert!(start(&mut app).unwrap()["warning"].as_str().unwrap().contains("locked"));
+    assert!(app.liquify.is_none() && crate::dialogs::alerts::prompt_open(&app));
+    press(&mut app, Key::Enter);
+    assert!(app.liquify.is_some());
+}
+
+#[test]
+fn a_control_menu_click_is_asked_and_the_client_answers() {
+    for key in [Key::Escape, Key::Enter] {
+        let mut app = layer();
+        app.control_invoked = true;
+        assert!(start(&mut app).unwrap()["warning"].as_str().unwrap().contains("locked"));
+        assert!(app.liquify.is_none() && crate::dialogs::alerts::prompt_open(&app));
+        press(&mut app, key);
+        assert_eq!(app.liquify.is_some(), key == Key::Enter);
+    }
 }
 
 #[test]
 fn automation_gets_the_warning_without_a_prompt_and_can_still_send_strokes() {
+    for synthetic in [true, false] {
+        let mut app = layer();
+        app.automation_input = synthetic;
+        app.programmatic_playback = !synthetic;
+        let reply = start(&mut app).unwrap();
+        assert!(reply["warning"].as_str().unwrap().contains("locked"));
+        assert!(reply["liquify"].is_object());
+        assert!(app.liquify.is_some() && !crate::dialogs::alerts::prompt_open(&app));
+    }
     let mut app = layer();
     app.control_invoked = true;
-    assert!(start(&mut app).unwrap_err().contains("locked"));
-    assert!(app.liquify.is_none() && !crate::dialogs::alerts::prompt_open(&app));
     let stroke = json!({"tool":"forwardWarp","size":20,"points":[[20,30,1],[32,30,1]]});
     app.run("filter.liquify", json!({"strokes":[stroke]})).unwrap();
     assert!(app.liquify.is_none() && !crate::dialogs::alerts::prompt_open(&app));

@@ -914,15 +914,18 @@ fn locked_pixels(app: &PhotocraftApp) -> Option<LockedPixels> {
     (target == "pixels").then_some(LockedPixels { doc: st.doc.id, revision: st.revision, layer })
 }
 
-/// Warn only before opening the workspace. A recorded stroke has no dialog to confirm.
+/// Warn before opening the workspace. Synthetic input and playback have nobody to ask, so they open it at once and
+/// get the warning next to the workspace. A control-channel menu click is asked like a person's click: the client
+/// answers the prompt with `ui.dialog.confirm` or cancels it. A recorded stroke has no dialog to confirm.
 pub(crate) fn request_open(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Value, String> {
     let Some(target) = locked_pixels(app) else {
         open(app, ctx)?;
         return Ok(json!({"liquify": describe(app)}));
     };
     let message = tl!("Transparent pixels are locked on this layer. Liquify may give unexpected results at its edges.");
-    if app.control_invoked || app.automation_input || app.programmatic_playback {
-        return Err(message.to_owned());
+    if app.automation_input || app.programmatic_playback {
+        open(app, ctx)?;
+        return Ok(json!({"liquify": describe(app), "warning": message}));
     }
     let prompt = StandardPrompt::custom(message)
         .title(tl!("Liquify"))
