@@ -41,7 +41,8 @@ mod photo_filter_layer_flyout_tests;
 mod posterize_layer_properties_flyout_tests;
 
 /// The Properties panel menu's own rows, before the dock's: the mask entries while a pixel mask is targeted, else the
-/// entries of a Levels (#25709), Vibrance (#19661), Color Balance (#25611), Photo Filter (#25851) or Posterize (#25890) layer.
+/// entries of a Levels (#25709), Vibrance (#19661), Color Balance (#25611), Photo Filter (#25851), Posterize (#25890)
+/// or Channel Mixer (#25596) layer.
 pub(super) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let rows = masks_flyout::panel_rows(app);
     if rows.is_empty() { adjustments::flyout_rows(app) } else { rows }
@@ -64,6 +65,8 @@ pub(super) fn run_flyout(app: &mut PhotocraftApp, ctx: &egui::Context, command: 
     masks_flyout::run_fired(app, ctx, command) || adjustments::run_fired(app, ctx, command)
 }
 
+#[cfg(test)]
+mod channel_mixer_layer_flyout_tests;
 #[cfg(test)]
 mod combine_shapes_tests;
 #[cfg(test)]

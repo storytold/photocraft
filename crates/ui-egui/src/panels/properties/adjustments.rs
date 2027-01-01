@@ -58,6 +58,19 @@ pub(crate) enum PropertiesCommand {
     /// state).
     #[command(label = "Reset Posterize")]
     ResetPosterize,
+    /// Save a Channel Mixer preset file (not yet supported; shown disabled).
+    #[command(label = "Save Channel Mixer Preset…")]
+    SaveChannelMixerPreset,
+    /// Load a Channel Mixer preset file (not yet supported; shown disabled).
+    #[command(label = "Load Channel Mixer Preset…")]
+    LoadChannelMixerPreset,
+    /// Delete the current user Channel Mixer preset (greyed while Default or Custom is active).
+    #[command(label = "Delete Current Preset")]
+    DeleteChannelMixerPreset,
+    /// A Channel Mixer layer back to Default (identity mix, Constant 0, Monochrome off), keeping the selected Output
+    /// Channel and merging into the "Modify Channel Mixer Layer" history state (#25596).
+    #[command(label = "Reset Channel Mixer")]
+    ResetChannelMixer,
 }
 
 /// The engine command both Reset entries run.
@@ -112,6 +125,18 @@ fn posterize_changed(app: &PhotocraftApp, current: &Adjustment) -> bool {
     photocraft_engine::adjust_params::default_for("posterize", state.doc.mode).is_ok_and(|default| default != *current)
 }
 
+/// The Channel Mixer layer whose controls the panel shows.
+fn channel_mixer_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
+    shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::ChannelMixer { .. }))
+}
+
+/// Whether the Channel Mixer layer differs from Default for the document's mode, so that Reset Channel Mixer has
+/// something to do.
+fn channel_mixer_changed(app: &PhotocraftApp, current: &Adjustment) -> bool {
+    let Some(state) = app.session.active() else { return false };
+    photocraft_engine::adjust_params::default_for("channelMixer", state.doc.mode).is_ok_and(|default| default != *current)
+}
+
 /// As on the bottom row, Preserve Luminosity alone never enables Reset.
 fn color_balance_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment, bool)> {
     let (id, current) = shown_adjustment(app)?;
@@ -122,6 +147,17 @@ fn color_balance_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment, boo
 
 /// The dock adds Close and Close Tab Group after these rows.
 pub(crate) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    if channel_mixer_layer(app).is_some() {
+        return vec![
+            PanelRow::Command(CommandRef::from(PropertiesCommand::AutoSelectParameter)),
+            PanelRow::Separator,
+            PanelRow::Command(CommandRef::from(PropertiesCommand::SaveChannelMixerPreset)),
+            PanelRow::Command(CommandRef::from(PropertiesCommand::LoadChannelMixerPreset)),
+            PanelRow::Command(CommandRef::from(PropertiesCommand::DeleteChannelMixerPreset)),
+            PanelRow::Separator,
+            PanelRow::Command(CommandRef::from(PropertiesCommand::ResetChannelMixer)),
+        ];
+    }
     let reset = if vibrance_layer(app).is_some() {
         CommandRef::new(RESET)
     } else if color_balance_layer(app).is_some() {
@@ -144,6 +180,10 @@ pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
         (CommandRef::from(PropertiesCommand::ResetColorBalance), tl!("Reset Color Balance").to_string()),
         (CommandRef::from(PropertiesCommand::ResetPhotoFilters), tl!("Reset Photo Filters").to_string()),
         (CommandRef::from(PropertiesCommand::ResetPosterize), tl!("Reset Posterize").to_string()),
+        (CommandRef::from(PropertiesCommand::SaveChannelMixerPreset), tl!("Save Channel Mixer Preset…").to_string()),
+        (CommandRef::from(PropertiesCommand::LoadChannelMixerPreset), tl!("Load Channel Mixer Preset…").to_string()),
+        (CommandRef::from(PropertiesCommand::DeleteChannelMixerPreset), tl!("Delete Current Preset").to_string()),
+        (CommandRef::from(PropertiesCommand::ResetChannelMixer), tl!("Reset Channel Mixer").to_string()),
     ]
     .into_iter()
     .map(|(command, label)| PanelRow::Labelled(craft::ui::runtime::env::Label::from(label), command))
@@ -159,9 +199,11 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
     let color_balance = color_balance_layer(app).map(|(_, _, changed)| changed);
     let photo_filter = photo_filter_layer(app).is_some();
     let posterize = posterize_layer(app).map(|(_, current)| posterize_changed(app, current));
+    let channel_mixer = channel_mixer_layer(app).map(|(_, current)| channel_mixer_changed(app, current));
     let auto = auto_select(app.ctx());
     let mask_and_levels = (mask, levels.map(|facts| (facts.at_defaults, facts.auto)));
-    let facts = (mask_and_levels, vibrance.clone(), vibrance_resettable, color_balance, photo_filter, posterize, auto, crate::i18n::current().code());
+    let adjustments = (color_balance, photo_filter, posterize, channel_mixer);
+    let facts = (mask_and_levels, vibrance.clone(), vibrance_resettable, adjustments, auto, crate::i18n::current().code());
     derived_states(app, name, &facts, || {
         let mut states = super::masks_flyout::command_states(mask, levels);
         if vibrance.is_some() || color_balance.is_some() || photo_filter || posterize.is_some() {
@@ -178,6 +220,25 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
         }
         if let Some(changed) = posterize {
             states.push((CommandRef::from(PropertiesCommand::ResetPosterize), CommandState::new().enabled(changed).title(tl!("Reset Posterize"))));
+        }
+        if let Some(changed) = channel_mixer {
+            states.push((
+                CommandRef::from(PropertiesCommand::AutoSelectParameter),
+                CommandState::new().enabled(false).checked(false).title(tl!("Auto-Select Parameter")).hint(tl!("Not yet supported for Channel Mixer layers.")),
+            ));
+            states.push((
+                CommandRef::from(PropertiesCommand::SaveChannelMixerPreset),
+                CommandState::new().enabled(false).title(tl!("Save Channel Mixer Preset…")).hint(tl!("Channel Mixer preset files are not yet supported.")),
+            ));
+            states.push((
+                CommandRef::from(PropertiesCommand::LoadChannelMixerPreset),
+                CommandState::new().enabled(false).title(tl!("Load Channel Mixer Preset…")).hint(tl!("Channel Mixer preset files are not yet supported.")),
+            ));
+            states.push((
+                CommandRef::from(PropertiesCommand::DeleteChannelMixerPreset),
+                CommandState::new().enabled(false).title(tl!("Delete Current Preset")).hint(tl!("No user Channel Mixer preset is selected.")),
+            ));
+            states.push((CommandRef::from(PropertiesCommand::ResetChannelMixer), CommandState::new().enabled(changed).title(tl!("Reset Channel Mixer"))));
         }
         states
     })
@@ -220,8 +281,25 @@ fn reset_values(app: &PhotocraftApp, id: LayerId, current: &Adjustment) -> Optio
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
     match PropertiesCommand::from_ref(command) {
         Some(PropertiesCommand::AutoSelectParameter) => {
-            set_saved_value(ctx, &AUTO_SELECT, !auto_select(ctx));
-            ctx.request_repaint();
+            if channel_mixer_layer(app).is_none() {
+                set_saved_value(ctx, &AUTO_SELECT, !auto_select(ctx));
+                ctx.request_repaint();
+            }
+            true
+        }
+        Some(PropertiesCommand::SaveChannelMixerPreset | PropertiesCommand::LoadChannelMixerPreset | PropertiesCommand::DeleteChannelMixerPreset) => true,
+        Some(PropertiesCommand::ResetChannelMixer) => {
+            let target = channel_mixer_layer(app).filter(|(_, current)| channel_mixer_changed(app, current)).map(|(id, current)| (id, current.clone()));
+            if let Some((id, current)) = target {
+                // Same command and coalescing key as the bottom-row Reset, so it merges into
+                // the "Modify Channel Mixer Layer" history state (#25596).
+                let params = crate::adjust_editors::layer_reset(app, id, &current);
+                if let Err(err) = app.run(SET_ADJUSTMENT, params) {
+                    app.ui.status = err;
+                    app.ui.status_error = true;
+                }
+                app.live_adjust = None;
+            }
             true
         }
         Some(PropertiesCommand::ResetPhotoFilters) => {
