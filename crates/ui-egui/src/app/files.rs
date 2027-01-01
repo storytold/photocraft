@@ -408,10 +408,12 @@ impl PhotocraftApp {
     ) -> Result<ExportSettings, String> {
         use photocraft_engine::file_cmds::PdfRequest;
         let resolve = if automated { PdfRequest::resolve_automated } else { PdfRequest::resolve };
-        if let Some(pdf) = choices.pdf.as_ref().filter(|_| pdf_options_ui::is_pdf_path(path))
-            && let Some(request) = resolve(self.session.color(), pdf).map_err(|e| e.to_string())?
-        {
-            settings.pdf = request.options_for(doc).map_err(|e| e.to_string())?;
+        if let Some(pdf) = choices.pdf.as_ref().filter(|_| pdf_options_ui::is_pdf_path(path)) {
+            // The passwords of this save only: a recorded step never holds them.
+            settings.pdf_security = pdf.security.clone();
+            if let Some(request) = resolve(self.session.color(), pdf).map_err(|e| e.to_string())? {
+                settings.pdf = request.options_for(doc).map_err(|e| e.to_string())?;
+            }
         }
         Ok(settings)
     }

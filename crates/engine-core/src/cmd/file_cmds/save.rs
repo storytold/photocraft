@@ -78,6 +78,9 @@ pub struct SaveOpts {
     /// A profile that didn't resolve is kept as its error, raised only when the target is a PDF:
     /// another format never reads these options.
     pub pdf: Option<std::result::Result<PdfRequest, String>>,
+    /// PDF: the open and permissions passwords and the limits (#31009; see
+    /// [`super::pdf_security`]). Only a PDF target reads it.
+    pub pdf_security: Option<photocraft_io::PdfSecurity>,
 }
 
 impl Default for SaveOpts {
@@ -105,6 +108,7 @@ impl Default for SaveOpts {
             keep_merged_image: false,
             pcraft_full_composite: false,
             pdf: None,
+            pdf_security: None,
         }
     }
 }
@@ -119,6 +123,8 @@ impl SaveOpts {
     /// `pcraftFullComposite`, or without it from the File Handling preference.
     pub fn from_params(s: &Session, p: &Value, cmd: &str) -> Result<Self> {
         let file_handling = &s.prefs().file_handling;
+        let pdf = pdf_params(p, cmd)?;
+        let pdf_security = pdf.as_ref().and_then(|pdf| pdf.security.clone());
         Ok(SaveOpts {
             quality: f64_param(p, "quality"),
             jpeg_format: jpeg_format_param(p, cmd)?,
@@ -141,10 +147,11 @@ impl SaveOpts {
             psd_disable_compression: file_handling.disable_psd_compression,
             keep_merged_image: false,
             pcraft_full_composite: pcraft_full_composite_param(p, cmd)?.unwrap_or(file_handling.pcraft_full_composite),
-            pdf: match pdf_params(p, cmd)? {
+            pdf: match pdf {
                 Some(pdf) => PdfRequest::resolve(s.color(), &pdf).map_err(|e| e.to_string()).transpose(),
                 None => None,
             },
+            pdf_security,
         })
     }
 
@@ -308,6 +315,8 @@ pub struct PdfParams {
     /// Convert to the output profile (Convert to Destination) rather than keep the
     /// document's ICC-tagged colour (No Conversion). PDF/X-1a always converts.
     pub convert: bool,
+    /// A plain PDF's passwords and limits (#31009). Never recorded (see [`Self::record`]).
+    pub security: Option<photocraft_io::PdfSecurity>,
 }
 
 impl PdfParams {
@@ -324,11 +333,13 @@ impl PdfParams {
     }
 
     /// A plain PDF, chosen rather than left unset.
-    pub const PLAIN: PdfParams = PdfParams { standard: None, profile: None, bleed_mm: 0.0, convert: true };
+    pub const PLAIN: PdfParams = PdfParams { standard: None, profile: None, bleed_mm: 0.0, convert: true, security: None };
 
     /// Adds these choices to a recorded save step, replacing any PDF choices it already holds (a
     /// stale `pdfOutputProfile` beside `"pdfStandard": "none"` would make the step invalid).
+    /// The passwords and limits are never recorded: the step saves the PDF without them.
     pub fn record(&self, step: &mut Value) {
+        super::pdf_security::strip(step);
         if let Some(o) = step.as_object_mut() {
             for k in ["pdfStandard", "pdfOutputProfile", "pdfBleedMm", "pdfConvert"] {
                 o.remove(k);
@@ -356,8 +367,9 @@ impl PdfParams {
 pub fn pdf_params(p: &Value, cmd: &str) -> Result<Option<PdfParams>> {
     let bad = |msg: String| EngineError::BadParams { cmd: cmd.into(), msg };
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    let security = super::pdf_security::pdf_security_params(p, cmd)?;
     if !["pdfStandard", "pdfOutputProfile", "pdfBleedMm", "pdfConvert"].iter().any(|k| given(k)) {
-        return Ok(None);
+        return Ok(security.map(|security| PdfParams { security: Some(security), ..PdfParams::PLAIN }));
     }
     let standard = match p.get("pdfStandard") {
         None | Some(Value::Null) => None,
@@ -387,6 +399,10 @@ pub fn pdf_params(p: &Value, cmd: &str) -> Result<Option<PdfParams>> {
         None if profile.is_some() || bleed_mm > 0.0 || convert.is_some() => {
             Err(bad("`pdfOutputProfile`, `pdfBleedMm` and `pdfConvert` need a PDF/X `pdfStandard` (\"x1a2001\", \"x3-2002\" or \"x4-2008\")".into()))
         }
+        // ISO 15930 forbids encryption in PDF/X files.
+        Some(s) if security.is_some() => {
+            Err(bad(format!("{} files can't be encrypted; save a plain PDF (\"pdfStandard\": \"none\") to protect it with a password", s.name())))
+        }
         Some(s) if convert == Some(false) && !s.keeps_icc_colour() => {
             Err(bad(format!("{} converts all colour to the output profile; `\"pdfConvert\": false` needs PDF/X-3 or PDF/X-4", s.name())))
         }
@@ -394,8 +410,8 @@ pub fn pdf_params(p: &Value, cmd: &str) -> Result<Option<PdfParams>> {
         Some(s) if p.get("pdfSpotPlates") == Some(&Value::Bool(true)) => {
             Err(bad(format!("{} files have no spot plates; leave out `pdfSpotPlates`, or save a plain PDF to keep them", s.name())))
         }
-        None => Ok(Some(PdfParams::PLAIN)),
-        Some(s) => Ok(Some(PdfParams { standard: Some(s), profile, bleed_mm, convert: convert.unwrap_or(true) })),
+        None => Ok(Some(PdfParams { security, ..PdfParams::PLAIN })),
+        Some(s) => Ok(Some(PdfParams { standard: Some(s), profile, bleed_mm, convert: convert.unwrap_or(true), security: None })),
     }
 }
 
@@ -627,6 +643,9 @@ pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<
     opts.encode.dds = save.dds;
     // As the exporter decides it: `path` is a file name or, for batch outputs, the format name.
     let pdf_target = photocraft_io::extension(path) == "pdf";
+    if pdf_target {
+        opts.pdf_security = save.pdf_security.clone();
+    }
     if let Some(pdf) = save.pdf.as_ref().filter(|_| pdf_target) {
         match pdf {
             Ok(request) => opts.pdf = request.options_for(doc)?,
@@ -728,7 +747,11 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
         photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut doc, &path, opts.tiff_layers);
     }
     let merged = opts.psd_maximize_compatibility || photocraft_io::psd_always_has_merged_image(&doc);
-    let warnings = save_doc(&doc, &path, opts)?;
+    let protected = opts.pdf_security.is_some() && photocraft_io::extension(&path) == "pdf";
+    let mut warnings = save_doc(&doc, &path, opts)?;
+    if protected {
+        warnings.push(super::pdf_security::NOT_RECORDED.into());
+    }
     let written = doc.canvas_state;
     if let Some(st) = s.active_mut() {
         st.copied_to(&path, written);

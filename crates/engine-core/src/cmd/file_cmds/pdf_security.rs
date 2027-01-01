@@ -1,0 +1,101 @@
+//! PDF password security in a save's params (#31009): `"pdfOpenPassword"`,
+//! `"pdfPermissionsPassword"` and the limits the permissions password sets (`"pdfPrinting"`,
+//! `"pdfChanges"`, `"pdfCopy"`, `"pdfScreenReaders"`, `"pdfPlainMetadata"`), and
+//! `"pdfEncryption"`.
+//!
+//! Passwords are secrets: no error text here contains one, and [`journal_params`] takes all these
+//! keys out of the journal, so a recorded action, Batch or History never holds them. A recorded
+//! step saves the PDF without protection.
+
+use photocraft_io::{PdfChanges, PdfEncryption, PdfLimits, PdfPassword, PdfPrinting, PdfSecurity};
+
+use super::{EngineError, Result, Session, Value};
+
+/// Every security key a save takes, the two passwords first.
+pub const PDF_SECURITY_KEYS: [&str; 8] =
+    ["pdfOpenPassword", "pdfPermissionsPassword", "pdfPrinting", "pdfChanges", "pdfCopy", "pdfScreenReaders", "pdfPlainMetadata", "pdfEncryption"];
+
+/// What a save that protects its PDF warns: the passwords are never recorded.
+pub const NOT_RECORDED: &str = "The PDF passwords are not recorded: a recorded step or Batch saves this PDF without protection";
+
+/// The [`PdfSecurity`] in `p` (`None` when it names none of the keys); anything malformed or a
+/// security the file can't have is a bad parameter of command `cmd`, whose text never contains
+/// a password.
+pub fn pdf_security_params(p: &Value, cmd: &str) -> Result<Option<PdfSecurity>> {
+    let bad = |msg: String| EngineError::BadParams { cmd: cmd.into(), msg };
+    let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    if !PDF_SECURITY_KEYS.iter().any(|k| given(k).is_some()) {
+        return Ok(None);
+    }
+    // No text echoes a value: it may be a password typed in the wrong place.
+    let password = |k: &str| -> Result<Option<PdfPassword>> {
+        match given(k) {
+            None => Ok(None),
+            Some(Value::String(text)) => Ok(Some(PdfPassword::new(text.as_str()))),
+            Some(_) => Err(bad(format!("`{k}` must be a string"))),
+        }
+    };
+    let flag = |k: &str| -> Result<Option<bool>> {
+        match given(k) {
+            None => Ok(None),
+            Some(v) => v.as_bool().map(Some).ok_or_else(|| bad(format!("`{k}` must be true or false"))),
+        }
+    };
+    let choice = |k: &str, ids: &str| -> Result<Option<&str>> {
+        match given(k) {
+            None => Ok(None),
+            Some(v) => v.as_str().map(Some).ok_or_else(|| bad(format!("`{k}` must be {ids}"))),
+        }
+    };
+    let open = password("pdfOpenPassword")?;
+    let owner = password("pdfPermissionsPassword")?;
+    const PRINTING: &str = "\"none\", \"low\" or \"high\"";
+    const CHANGES: &str = "\"none\", \"pages\", \"forms\", \"comments\" or \"all\"";
+    const ENCRYPTION: &str = "\"aes256\" or \"rc4-128\"";
+    let printing = match choice("pdfPrinting", PRINTING)? {
+        None => None,
+        Some(id) => Some(PdfPrinting::from_id(id).ok_or_else(|| bad(format!("`pdfPrinting` must be {PRINTING}")))?),
+    };
+    let changes = match choice("pdfChanges", CHANGES)? {
+        None => None,
+        Some(id) => Some(PdfChanges::from_id(id).ok_or_else(|| bad(format!("`pdfChanges` must be {CHANGES}")))?),
+    };
+    let encryption = match choice("pdfEncryption", ENCRYPTION)? {
+        None => PdfEncryption::default(),
+        Some(id) => PdfEncryption::from_id(id).ok_or_else(|| bad(format!("`pdfEncryption` must be {ENCRYPTION}")))?,
+    };
+    let copy = flag("pdfCopy")?;
+    let screen_readers = flag("pdfScreenReaders")?;
+    let plain_metadata = flag("pdfPlainMetadata")?;
+    let limited = printing.is_some() || changes.is_some() || copy.is_some() || screen_readers.is_some() || plain_metadata.is_some();
+    if limited && owner.is_none() {
+        return Err(bad("`pdfPrinting`, `pdfChanges`, `pdfCopy`, `pdfScreenReaders` and `pdfPlainMetadata` need a `pdfPermissionsPassword`".into()));
+    }
+    let limits = PdfLimits {
+        printing: printing.unwrap_or_default(),
+        changes: changes.unwrap_or_default(),
+        copy: copy.unwrap_or(false),
+        screen_readers: screen_readers.unwrap_or(false),
+        plain_metadata: plain_metadata.unwrap_or(false),
+    };
+    let security = PdfSecurity { open, permissions: owner.map(|pw| (pw, limits)), encryption };
+    match security.problem() {
+        Some(problem) => Err(bad(format!("PDF security: {problem}"))),
+        None => Ok(Some(security)),
+    }
+}
+
+/// Removes every security key from `p`.
+pub fn strip(p: &mut Value) {
+    if let Some(o) = p.as_object_mut() {
+        for k in PDF_SECURITY_KEYS {
+            o.remove(k);
+        }
+    }
+}
+
+/// The `run_params` hook: the journal (recorded actions, Batch, History) keeps a save without its
+/// PDF passwords and limits. The saved file keeps its protection.
+pub(crate) fn journal_params(_: &Session, _id: &str, p: &mut Value) {
+    strip(p);
+}

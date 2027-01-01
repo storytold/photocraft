@@ -112,6 +112,7 @@ pub use flat::{
     import_tiff_page, import_tiff_page_with_options, import_webp_frames, linear_light_profile, opaque_surface, tga_alpha_channel_to_transparency,
     tga_default_bits,
 };
+pub use pdf::security::{PdfChanges, PdfEncryption, PdfLimits, PdfPassword, PdfPrinting, PdfSecurity, SecurityProblem as PdfSecurityProblem};
 pub use pdf::{PdfOptions, PdfX, PdfXStandard, millimetres_to_points, pdf_page_size, pdf_saves, pdf_x_takes_output, pdf_x_takes_source, pdf_x_trim_box};
 pub use png_steps::PngImport;
 // How many pages a PDF has, without rendering them: a multi-page PDF dropped on the canvas is placed page by page.
@@ -531,6 +532,10 @@ pub struct ExportOptions {
     /// PDF: a plain PDF, or PDF/X for a print shop ([`PdfOptions::x`]), which is always one
     /// flattened page without spot plates or the document's own XMP.
     pub pdf: PdfOptions,
+    /// PDF: encrypt the file with an open password, a permissions password, or both
+    /// ([`PdfSecurity`]). `None` (the default) writes the same file as without it. A PDF/X file
+    /// can't be encrypted and is refused with it.
+    pub pdf_security: Option<PdfSecurity>,
     /// `.pcraft`: request the flattened document at its canvas size as `composite/full.png`
     /// (Preferences › File Handling › Save Full-Size Composite in .pcraft Files). The save may
     /// omit it; check the manifest's `full_composite` member ([`photocraft_format::read_full_composite`]
@@ -568,6 +573,7 @@ impl Default for ExportOptions {
             read_linked_files: true,
             pdf_spot_plates: true,
             pdf: PdfOptions::default(),
+            pdf_security: None,
             pcraft_full_composite: false,
             document_save: false,
             layer_alpha: false,
@@ -1588,6 +1594,10 @@ fn export_stages_with_renderer(
     if ext == "pdf" {
         let xmp = if opts.xmp == XmpEmbed::All { doc.metadata.xmp.as_deref() } else { None };
         let mut res = match &opts.pdf.x {
+            // ISO 15930 forbids encryption in PDF/X files.
+            Some(_) if opts.pdf_security.is_some() => {
+                return Err(IoError::Unsupported("a PDF/X file can't be encrypted; save a plain PDF to protect it with a password".into()));
+            }
             Some(x) => {
                 let mut res = pdf::pdfx::export(doc, x, ctl)?;
                 if !doc.notes.is_empty() {
@@ -1612,6 +1622,10 @@ fn export_stages_with_renderer(
         if let Some(r) = renderer {
             res.warnings.push("PDF export uses CPU compositor; GPU rendering applies to flat formats".into());
             res.warnings.extend(r.drain_diagnostics());
+        }
+        if let Some(security) = &opts.pdf_security {
+            ctl.check().map_err(|_| IoError::Cancelled)?;
+            res.bytes = pdf::security::protect(std::mem::take(&mut res.bytes), security)?;
         }
         return Ok(res.into());
     }
@@ -2285,3 +2299,6 @@ mod tests {
 
 #[cfg(test)]
 mod paragraph_styles_basic_round_trip_tests;
+
+#[cfg(test)]
+mod pdf_password_tests;
