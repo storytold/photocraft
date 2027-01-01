@@ -325,3 +325,61 @@ fn a_warped_masked_preview_matches_the_committed_result_where_the_mask_hides() {
     // And the preview texture had no alpha there either.
     assert_eq!(alpha(&image, 450, 200, (bounds.x0, bounds.y0)), 0, "the preview hides it too");
 }
+
+#[test]
+fn a_corner_drag_on_a_large_masked_smart_object_builds_the_coarse_texture_and_the_full_one_when_it_holds_still() {
+    // 1200 px wide: the full preview is 1200 texels, the coarse one every 3rd pixel (400 texels).
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.execute("file.new", json!({"width": 1300, "height": 64, "background": "transparent"})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 1200, 8), &[0.8, 0.2, 0.1, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mask = doc.layer_mut(id).unwrap().mask.as_mut().unwrap();
+            for y in 0..8 {
+                for x in 600..1300 {
+                    mask.surface.write_pixel(x, y, &[0.0]);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    let ctx = app.ctx().clone();
+    crate::distort_ui::menu(&mut app, &ctx, "layer.smartObjects.perspectiveWarp", &json!({})).unwrap().unwrap();
+    assert_eq!(session_preview(&app).0.size[0], 1200, "begin builds the full texture");
+    assert!(!crate::tools::perspective_ui::refresh_stationary(&mut app), "nothing changed, nothing to rebuild");
+
+    // The picture moves 100 px right under the stationary mask (x 0..600).
+    let plane = |dx: f64| {
+        let src = json!([[0.0, 0.0], [1200.0, 0.0], [1200.0, 8.0], [0.0, 8.0]]);
+        let dst = json!([[dx, 0.0], [1200.0 + dx, 0.0], [1200.0 + dx, 8.0], [dx, 8.0]]);
+        json!({"planes": [{"src": src, "dst": dst}]})
+    };
+    let warp = json!({"mode": "warp"});
+    crate::tools::perspective_ui::control(&mut app, &plane(100.0)).unwrap();
+    crate::tools::perspective_ui::control(&mut app, &warp).unwrap();
+    assert!(crate::tools::perspective_ui::refresh_stationary(&mut app), "the frame the planes changed: coarse, the full texture is still to come");
+    assert_eq!(session_preview(&app).0.size[0], 400, "the drag frame uploads the coarse texture");
+    // The drag goes on: the next change is coarse again.
+    crate::tools::perspective_ui::control(&mut app, &plane(120.0)).unwrap();
+    assert!(crate::tools::perspective_ui::refresh_stationary(&mut app));
+    assert_eq!(session_preview(&app).0.size[0], 400);
+    // It holds still: the full texture, masked where the pixels land.
+    crate::tools::perspective_ui::control(&mut app, &plane(100.0)).unwrap();
+    assert!(crate::tools::perspective_ui::refresh_stationary(&mut app));
+    assert!(!crate::tools::perspective_ui::refresh_stationary(&mut app), "the full texture is built");
+    let (image, _) = session_preview(&app);
+    assert_eq!(image.size[0], 1200);
+    assert_eq!(alpha(&image, 450, 4, (0, 0)), 255, "source 450 lands at 550, where the mask shows");
+    assert_eq!(alpha(&image, 520, 4, (0, 0)), 0, "source 520 lands at 620, where the mask hides");
+    assert!(!crate::tools::perspective_ui::refresh_stationary(&mut app), "and it stays built");
+}

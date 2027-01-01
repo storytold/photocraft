@@ -73,25 +73,40 @@ pub struct PerspSession {
     stationary: Option<Stationary>,
 }
 
+/// The longer side, in texels, of the coarse picture a corner drag is previewed with.
+const COARSE_SIDE: usize = 512;
+
+/// The layer's pixels, unmasked, at one resolution.
+struct Level {
+    image: egui::ColorImage,
+    /// Document pixels per texel of `image`.
+    step: usize,
+}
+
 /// The pieces to rebuild a smart object's preview texture behind its stationary masks.
 struct Stationary {
-    /// The layer's pixels, unmasked.
-    base: egui::ColorImage,
-    /// Document pixels per texel of `base`.
-    step: usize,
+    /// The picture at the preview's full resolution.
+    fine: Level,
+    /// A smaller picture (at most [`COARSE_SIDE`] texels on its longer side) for the frames where
+    /// the planes change: the whole texture is rebuilt and uploaded each of them. `None` when
+    /// `fine` is that small already.
+    coarse: Option<Level>,
     mask: crate::distort_ui::StationaryMask,
     /// The planes the texture was built for: `None` for the picture where it is (Layout).
     shown: Option<Vec<AlgoPlane>>,
+    /// Whether the texture was built from `fine`.
+    sharp: bool,
 }
 
 impl Stationary {
-    /// `base` with each texel hidden as much as the masks hide the point the map sends it to.
-    fn image(&self, bounds: Rect, map: Option<&PerspectiveMap>) -> egui::ColorImage {
-        let [w, h] = self.base.size;
+    /// `level` with each texel hidden as much as the masks hide the point the map sends it to.
+    fn image(&self, level: &Level, bounds: Rect, map: Option<&PerspectiveMap>) -> egui::ColorImage {
+        let [w, h] = level.image.size;
+        let step = level.step;
         let (bw, bh) = (bounds.width().max(1) as usize, bounds.height().max(1) as usize);
         // A texel's centre lies in the source frame: the last texel of a row or column may cover
         // fewer than `step` pixels, so its centre is the middle of the pixels it does cover.
-        let centre = |t: usize, len: usize| (t * self.step) as f64 + ((t + 1) * self.step).min(len).saturating_sub(t * self.step) as f64 / 2.0;
+        let centre = |t: usize, len: usize| (t * step) as f64 + ((t + 1) * step).min(len).saturating_sub(t * step) as f64 / 2.0;
         let mut values = Vec::with_capacity(w * h);
         for ty in 0..h {
             for tx in 0..w {
@@ -100,23 +115,30 @@ impl Stationary {
                 values.push((self.mask.keep(x, y) * 255.0).round() as u8);
             }
         }
-        PreviewPixels::new(self.base.clone(), [1.0, 1.0]).masked(&PreviewMask::new(values, 1.0)).image
+        PreviewPixels::new(level.image.clone(), [1.0, 1.0]).masked(&PreviewMask::new(values, 1.0)).image
     }
 }
 
 /// Rebuilds a masked smart object's texture when the planes it shows changed (in Warp; Layout
-/// leaves the picture where it is).
-pub(crate) fn refresh_stationary(app: &mut PhotocraftApp) {
-    let Some(s) = app.distort.perspective.as_mut() else { return };
-    let Some(st) = s.stationary.as_mut() else { return };
+/// leaves the picture where it is). A rebuild maps every texel and uploads the whole texture, so
+/// a frame where the planes changed (a corner drag) builds it from the coarse picture, and the
+/// next frame where they held still builds the full one. Returns whether the full one is still
+/// to come: the caller asks for that frame.
+pub(crate) fn refresh_stationary(app: &mut PhotocraftApp) -> bool {
+    let Some(s) = app.distort.perspective.as_mut() else { return false };
+    let Some(st) = s.stationary.as_mut() else { return false };
     let planes = (s.warp.mode() == PlaneMode::Warp).then(|| to_algo(s.warp.planes()));
-    if st.shown == planes {
-        return;
+    let changed = st.shown != planes;
+    if !changed && st.sharp {
+        return false;
     }
+    let coarse = st.coarse.as_ref().filter(|_| changed);
     let map = planes.as_deref().and_then(PerspectiveMap::new);
-    let image = st.image(s.bounds, map.as_ref());
+    let image = st.image(coarse.unwrap_or(&st.fine), s.bounds, map.as_ref());
+    st.sharp = coarse.is_none();
     s.textures = PreviewTextures::new(&mut app.texture_serials, format!("persp-{}", s.key), PreviewPixels::new(image, [1.0, 1.0]));
     st.shown = planes;
+    !st.sharp
 }
 
 impl PerspSession {
@@ -152,17 +174,18 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
     // do not move with the pixels: only a pixel layer's preview carries its linked mask through
     // the texture. A smart object's texture is masked at the pixels' destination instead.
     let stationary = if smart {
-        crate::distort_ui::StationaryMask::of(l, st.doc.bounds()).map(|mask| Stationary {
-            base: crate::distort_ui::surface_image(&surface, bounds, 2048),
-            step: crate::distort_ui::preview_step(bounds, 2048),
-            mask,
-            shown: None,
+        crate::distort_ui::StationaryMask::of(l, st.doc.bounds()).map(|mask| {
+            let level =
+                |side: usize| Level { image: crate::distort_ui::surface_image(&surface, bounds, side), step: crate::distort_ui::preview_step(bounds, side) };
+            let fine = level(2048);
+            let coarse = (crate::distort_ui::preview_step(bounds, COARSE_SIDE) > fine.step).then(|| level(COARSE_SIDE));
+            Stationary { fine, coarse, mask, shown: None, sharp: true }
         })
     } else {
         None
     };
     let image = match &stationary {
-        Some(st) => st.image(bounds, None),
+        Some(st) => st.image(&st.fine, bounds, None),
         None if smart => crate::distort_ui::surface_image(&surface, bounds, 2048),
         None => crate::distort_ui::surface_image_masked(&surface, bounds, 2048, l, st.doc.bounds()),
     };
@@ -224,7 +247,9 @@ pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
 /// drag cancels.
 pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
     let Some(size) = app.session.active().map(|st| [st.doc.size.width, st.doc.size.height]) else { return };
-    refresh_stationary(app);
+    if refresh_stationary(app) {
+        ui.ctx().request_repaint();
+    }
     let Some(s) = app.distort.perspective.as_ref() else { return };
     // Layout leaves the picture where it is; Warp pushes it through the engine's map of the planes.
     let algo = to_algo(s.warp.planes());
