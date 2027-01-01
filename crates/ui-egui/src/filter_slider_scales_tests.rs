@@ -30,12 +30,13 @@ type Places = &'static [(f64, f64)];
 
 #[test]
 fn values_sit_at_the_measured_places() {
+    const SMART_BLUR_COMMAND: &str = "filter.blur.smartBlur";
     const SMART_BLUR: Places = &[(0.1, 0.0), (25.0, 0.25), (50.0, 0.5), (75.0, 0.75), (100.0, 1.0)];
     let cases: [(&str, &str, Places); 12] = [
         ("filter.blur.boxBlur", "radius", &[(1.0, 0.0), (10.0, 0.05), (36.0, 0.19), (46.0, 0.25), (189.0, 0.5), (651.0, 0.75), (2000.0, 1.0)]),
         ("filter.blur.motionBlur", "distance", &[(1.0, 0.0), (46.0, 0.25), (190.0, 0.5), (657.0, 0.75), (2000.0, 1.0)]),
-        ("filter.blur.smartBlur", "radius", SMART_BLUR),
-        ("filter.blur.smartBlur", "threshold", SMART_BLUR),
+        (SMART_BLUR_COMMAND, "radius", SMART_BLUR),
+        (SMART_BLUR_COMMAND, "threshold", SMART_BLUR),
         (GAUSSIAN, "radius", &[(0.1, 0.0), (2.4, 0.125), (4.6, 0.25), (7.5, 0.33), (36.0, 0.5), (159.0, 0.75), (1000.0, 1.0)]),
         (
             "filter.noise.median",
@@ -59,6 +60,10 @@ fn values_sit_at_the_measured_places() {
             let got = scale.position(&range, value);
             assert!((got - place).abs() < 0.02, "{command}: {value} is at {got}, not {place}");
             let back = scale.value_at(&range, place);
+            if command == SMART_BLUR_COMMAND {
+                // The expected quarter-track values are rounded.
+                assert!((back - value).abs() < 0.1, "{command} {key}: place {place} gives {back}, expected about {value}");
+            }
             let again = scale.position(&range, back);
             assert!((again - place).abs() < 0.02, "{command}: place {place} gives {back}, which sits at {again}");
         }
