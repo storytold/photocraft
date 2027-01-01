@@ -153,7 +153,7 @@ fn grain_clumped_contrasty_and_enlarged_tones_correlation_checker_and_zero_inten
     // Enlarged Intensity 1 blends the zero-tone shadow crush instead of snapping to black.
     let dark_flat = rgb_flat(0.1, 0.1, 0.1);
     let enl_i1 = render(&dark_flat, grain_effect("enlarged", 1.0), BOUNDS, 128);
-    assert!(enl_i1[0] < 0.1 && enl_i1[0] > 0.08, "Enlarged Intensity 1 must stay close to the input instead of snapping to black: {}", enl_i1[0]);
+    assert!((enl_i1[0] - 0.0975).abs() < 2e-3, "Enlarged Intensity 1 must blend the shadow crush at weight 0.025 (about 0.0975): {}", enl_i1[0]);
 
     // Very large finite F32 input stays finite and renders like white.
     let white_out = render(&rgb_flat(1.0, 1.0, 1.0), grain_effect("enlarged", 40.0), BOUNDS, 128);
@@ -163,7 +163,43 @@ fn grain_clumped_contrasty_and_enlarged_tones_correlation_checker_and_zero_inten
         let diff = out.iter().zip(&white_out).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
         assert!(diff < 1e-5, "Enlarged of {big} must match white, diff={diff}");
     }
+}
 
+#[test]
+fn enlarged_keeps_hdr_ratios_unclipped_blends_and_one_pixel_details() {
+    // Above-white F32 keeps its channel ratios instead of collapsing to neutral white.
+    let hdr_red = render(&rgb_flat(4.0, 1.0, 1.0), grain_effect("enlarged", 40.0), BOUNDS, 128);
+    let hdr_red_px = &hdr_red[(64 * SIDE as usize + 64) * 4..][..3];
+    assert!(hdr_red_px[0] > 0.8 && hdr_red_px[0] > 3.0 * hdr_red_px[1] && hdr_red_px[0] > 3.0 * hdr_red_px[2], "HDR red must stay red: {hdr_red_px:?}");
+    assert!(hdr_red.iter().all(|v| v.is_finite()));
+
+    // Fractional weights blend from the unclipped input: 2.0 at Intensity 20 (weight 0.5) gives 1.0.
+    let hdr_half = render(&rgb_flat(2.0, 2.0, 2.0), grain_effect("enlarged", 20.0), BOUNDS, 128);
+    assert!(hdr_half[(64 * SIDE as usize + 64) * 4] > 0.99, "Fractional blend must not clip the input first: {}", hdr_half[(64 * SIDE as usize + 64) * 4]);
+
+    // One-pixel details survive at default Intensity: a vertical line, an isolated dot and a 1px checker.
+    let mut fine = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
+    let mut fine_buf = vec![0.0f32; (SIDE * SIDE) as usize * 3];
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let line = x == 20;
+            let dot = x == 60 && y == 60;
+            let checker = (80..96).contains(&x) && (80..96).contains(&y) && (x + y) % 2 == 0;
+            let v = if line || dot || checker { 1.0 } else { 0.0 };
+            let o = (y * SIDE + x) as usize * 3;
+            fine_buf[o..o + 3].copy_from_slice(&[v, v, v]);
+        }
+    }
+    fine.write_region(BOUNDS, &fine_buf);
+    let fine_out = render(&fine, grain_effect("enlarged", 40.0), BOUNDS, 128);
+    let at = |x: usize, y: usize| fine_out[(y * SIDE as usize + x) * 3];
+    assert!(at(20, 40) > 0.85, "1px line must stay bright: {}", at(20, 40));
+    assert!(at(60, 60) > 0.85, "isolated 1px dot must stay bright: {}", at(60, 60));
+    assert!(at(88, 88) > 0.85 && at(89, 88) < 0.1, "1px checker must not invert: {} {}", at(88, 88), at(89, 88));
+}
+
+#[test]
+fn enlarged_ignores_hidden_neighbor_rgb() {
     // Enlarged ignores RGB stored in fully transparent neighbors.
     let small = Rect::new(0, 0, 16, 16);
     let mut hidden_black = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));

@@ -1724,19 +1724,31 @@ fn grain_enlarged_tone(v: f32) -> f32 {
 
 /// Uses the 4 axial neighbors (second-smallest blended with mean) so flat areas stay unchanged,
 /// checkerboard side edges soften slightly (~233/255), and corners where two dark sides meet turn black.
+/// One-pixel details keep their own value: a pixel that differs from both neighbors across a straight
+/// line (or from all four neighbors when isolated) is blended back to itself, while a square corner,
+/// whose two bright neighbors are adjacent rather than opposite, is not.
 /// Fully transparent neighbors (`hidden`) are replaced by the center pixel so hidden RGB never leaks.
-/// Values are clamped to 0..=1 first, so large finite F32 samples cannot overflow the mean.
+/// The arithmetic runs in f64 and keeps values above white, so finite F32 samples cannot overflow the
+/// mean and channel ratios survive; non-finite samples are clamped to 0..=1.
 fn grain_enlarged_sample(src: &[Px], hidden: &[bool], w: usize, h: usize, i: usize) -> Px {
     let (xi, yi) = (i % w, i / w);
     let coords = [(xi.saturating_sub(1), yi), ((xi + 1).min(w - 1), yi), (xi, yi.saturating_sub(1)), (xi, (yi + 1).min(h - 1))];
+    let finite = |v: f32| f64::from(if v.is_finite() { v } else { clamp01(v) });
     std::array::from_fn(|c| {
-        let mut vals = coords.map(|(nx, ny)| {
+        let v = finite(src[i][c]);
+        let [l, r, u, d] = coords.map(|(nx, ny)| {
             let ni = ny * w + nx;
-            clamp01(if hidden.get(ni) == Some(&true) { src[i][c] } else { src[ni][c] })
+            if hidden.get(ni) == Some(&true) { v } else { finite(src[ni][c]) }
         });
-        vals.sort_by(f32::total_cmp);
-        let mean = vals.iter().sum::<f32>() * 0.25;
-        0.65 * vals[1] + 0.35 * mean
+        let mut vals = [l, r, u, d];
+        vals.sort_by(f64::total_cmp);
+        let mean = vals.iter().sum::<f64>() * 0.25;
+        let base = 0.65 * vals[1] + 0.35 * mean;
+        // How far the pixel stands out from its surroundings as a one-pixel line or dot.
+        let bright = (v.min(u).min(d) - l.max(r)).max(v.min(l).min(r) - u.max(d)).max(v - vals[3]);
+        let dark = (l.min(r) - v.max(u).max(d)).max(u.min(d) - v.max(l).max(r)).max(vals[0] - v);
+        let detail = (bright.max(dark) * 4.0).clamp(0.0, 1.0);
+        (base + (v - base) * detail) as f32
     })
 }
 
@@ -1827,18 +1839,20 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                         } else {
                             let nb = grain_enlarged_sample(enlarged_src.as_deref().unwrap_or(&[]), hidden, w, h, i);
                             let m = nb[0].max(nb[1]).max(nb[2]);
-                            let target = grain_enlarged_tone(m);
+                            // The curve sees at most white, and the channels are scaled by the largest one
+                            // in f64, so a bright sample keeps its channel ratios without overflowing.
+                            let target = grain_enlarged_tone(m.min(1.0));
                             let toned = if m <= 0.0 || target <= 0.0 {
                                 [0.0; 3]
                             } else {
-                                let scale = target / m;
+                                let scale = f64::from(target) / f64::from(m);
                                 // The grain fades in with the tone, so it starts at zero where the curve does.
                                 let fade = (target / 0.1).min(1.0);
-                                std::array::from_fn(|c| clamp01(nb[c] * scale + grain_enlarged_noise(x, y, c as u32) * (0.41 * s * fade)))
+                                std::array::from_fn(|c| clamp01((f64::from(nb[c]) * scale) as f32 + grain_enlarged_noise(x, y, c as u32) * (0.41 * s * fade)))
                             };
                             // At full weight `toned` is the result: interpolating from a huge `p` would lose it.
                             let weight = s.min(1.0);
-                            if weight >= 1.0 { toned } else { mix(map(p, clamp01), toned, weight) }
+                            if weight >= 1.0 { toned } else { mix(p, toned, weight) }
                         }
                     }
                     "stippled" => {
