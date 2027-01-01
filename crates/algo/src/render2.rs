@@ -1463,11 +1463,18 @@ impl FrameLayout {
         };
         let style = FRAME_STYLES[(spec.frame.clamp(1, FRAME_STYLES.len() as u32) - 1) as usize];
         let lines = spec.lines.clamp(1, 30) as usize;
-        // Half the room for the line stack around the border: outward up to the canvas edge
-        // (less the line and wave width), inward up to the centre (less the inner rule of a double line).
+        // Half the room for the line stack around the border. Each side keeps the stroke's own
+        // half-width and the wave or zigzag displacement clear. Outward it stops short of the canvas
+        // edge by a part of the margin, so a larger margin still moves the outer line away from the
+        // edge. Inward it stops short of the centre, where opposite sides must not meet; a double
+        // line also keeps its inner rule (offset by 0.6 units, drawn 0.6 as thick) open.
+        let stroke = if style == "rope" { thick.max(unit * 0.45) } else { thick };
+        let sway = if matches!(style, "waves" | "zigzag") { unit * 0.4 } else { 0.0 };
         let half = b.w.min(b.h) / 2.0;
-        let inward = if style == "doubleLine" { half - unit * 0.6 } else { half - unit * 0.4 };
-        let reach = (inset - thick - unit * 0.4).min(inward).max(0.0);
+        let inward_stroke = if style == "doubleLine" { thick.max(unit * 0.6 + thick * 0.6) } else { stroke + sway };
+        let inward = half - inward_stroke - unit * 0.2;
+        let outward = inset - stroke - sway - margin * 0.2;
+        let reach = outward.min(inward).max(0.0);
         let pitch = if lines > 1 { (thick * 4.0).min(reach / ((lines - 1) as f32 / 2.0)) } else { thick * 4.0 };
         let total = b.len();
         let count = (total / spacing).round().max(4.0) as usize;

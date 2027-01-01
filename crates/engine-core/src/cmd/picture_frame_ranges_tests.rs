@@ -201,3 +201,33 @@ fn double_line_with_many_wide_lines_stays_inside_the_frame_band() {
         }
     }
 }
+
+#[test]
+fn double_line_stack_keeps_its_opening_and_moves_with_the_margin() {
+    let double_line = FRAME_STYLES.iter().position(|n| *n == "doubleLine").expect("doubleLine design") + 1;
+    // A wide margin leaves a small picture opening: opposite sides of the stack must not meet in it.
+    let (w, h) = (400usize, 300usize);
+    let (_, px) = run_frame(w as u32, h as u32, json!({"frame": double_line, "margin": 100, "lines": 30, "thickness": 200}));
+    for y in [h / 2 - 1, h / 2] {
+        let a = px[(y * w + w / 2) * 4 + 3];
+        assert!(a <= 0.05, "the picture opening is filled at row {y} (alpha {a})");
+    }
+
+    // When the line spacing is limited by the room, a larger margin still moves the outer line inwards.
+    let mut prev = 0.0f32;
+    for m in [8, 16, 24, 40] {
+        let (_, px) = run_frame(400, 300, json!({"frame": double_line, "margin": m, "size": 100, "lines": 5, "thickness": 100}));
+        let top = (0..300usize).find(|y| px[(y * 400 + 200) * 4 + 3] > 0.05).expect("top line drawn") as f32;
+        assert!(top > prev, "margin {m}: outer line at {top} should be further in than {prev}");
+        prev = top;
+    }
+}
+
+#[test]
+fn waves_keep_their_displacement_off_the_canvas_edge() {
+    for (w, h) in [(200u32, 150u32), (400, 300)] {
+        let (_, px) = run_frame(w, h, json!({"frame": "waves", "lines": 30, "thickness": 200}));
+        let (l, t, r, b) = edge_distance(w, h, &px);
+        assert!(l.min(t).min(r).min(b) >= 1, "{w}x{h}: waves reach the canvas edge ({l}, {t}, {r}, {b})");
+    }
+}
