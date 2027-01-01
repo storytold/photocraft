@@ -113,6 +113,46 @@ fn large_image_boundary_is_within_one_pixel_for_sides_off_the_working_grid() {
 }
 
 #[test]
+fn large_image_curved_boundary_is_not_block_replicated() {
+    // A sharp disc on a 1200 × 1000 image (step 2): block replication puts every left/right edge
+    // on an even column, while a boundary that follows the curve below working-pixel scale
+    // lands on odd columns about as often.
+    let (w, h) = (1200, 1000);
+    let (cx, cy, r) = (600i32, 500i32, 300i32);
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": w, "height": h})).unwrap();
+    s.edit("paint", |doc, _| {
+        let surf = doc.layers[0].surface_mut().unwrap();
+        let n = surf.channels();
+        let mut data = Vec::with_capacity((w * h) as usize * n);
+        for y in 0..h {
+            for x in 0..w {
+                let v = if (x - cx).pow(2) + (y - cy).pow(2) <= r * r {
+                    if (x / 10 + y / 10) % 2 == 0 { 20.0 / 255.0 } else { 235.0 / 255.0 }
+                } else {
+                    0.8 + 0.01 * (x as f32 / 30.0).sin() * (y as f32 / 25.0).cos()
+                };
+                data.extend_from_slice(&[v, v, v, 1.0][..n]);
+            }
+        }
+        surf.write_region(Rect::new(0, 0, w, h), &data);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.focusArea", json!({})).unwrap();
+    let (bbox, _, partial) = measure(&s, w, h);
+    assert!(bbox.is_some(), "sharp disc selected");
+    assert_eq!(partial, 0, "default stays strictly binary");
+    let (mut odd, mut total) = (0, 0);
+    for y in (cy - 250)..(cy + 250) {
+        let left = (0..w).find(|&x| at(&s, x, y) > 0).expect("row inside the disc is selected");
+        total += 1;
+        odd += left % 2;
+    }
+    assert!(odd * 4 >= total, "left edge sits on odd columns in {odd} of {total} rows: block-replicated staircase");
+}
+
+#[test]
 fn soften_edge_grows_bounds_with_narrow_partial_band() {
     let mut s = checkerboard_document(W, H, SQUARE);
     s.execute("select.focusArea", json!({"softenEdge": true})).unwrap();

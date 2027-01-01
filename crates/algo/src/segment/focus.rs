@@ -24,6 +24,9 @@ const EDGE_FLOOR: f32 = 0.02;
 /// Gaussian sigma (full-resolution pixels) when `soften_edge` is enabled: grows bounds by ~2 px
 /// on each side with a narrow partly selected band along the edge.
 const SOFTEN_SIGMA: f32 = 0.8;
+/// Gaussian sigma (working-resolution pixels) applied to the binary working mask before it is
+/// interpolated up to full resolution; small enough to keep thin sharp structures.
+const UPSAMPLE_SIGMA: f32 = 0.6;
 
 /// Local Laplacian energy window radius for a working image of size `w × h`.
 fn energy_radius(w: usize, h: usize) -> usize {
@@ -273,9 +276,12 @@ pub fn focus_area(sampler: &dyn Sampler, canvas: Rect, range: f32, noise: f32, s
             *o = if m { 255 } else { 0 };
         }
     } else {
-        // Interpolate the binary working mask bilinearly (as 0.0/1.0) at each full-resolution pixel
-        // centre and re-threshold at 0.5, so the outline follows the edge below working-pixel scale
-        // while the output stays strictly binary.
+        // Smooth the binary working mask (as 0.0/1.0) slightly, interpolate it bilinearly at each
+        // full-resolution pixel centre and re-threshold at 0.5. Without the smoothing the nearest
+        // working pixel always outweighs its neighbours at steps 2 and 3, reproducing `step`-pixel
+        // blocks; with it the 0.5 contour cuts diagonal and curved edges smoothly below
+        // working-pixel scale, while straight edges stay put and the output stays strictly binary.
+        let field = gaussian_blur(&mask.iter().map(|&m| if m { 1.0f32 } else { 0.0 }).collect::<Vec<f32>>(), w, h, UPSAMPLE_SIGMA);
         let inv = 1.0 / step as f32;
         let fill = |yy: usize, row: &mut [u8]| {
             let fy = ((yy as f32 + 0.5) * inv - 0.5).clamp(0.0, (h - 1) as f32);
@@ -287,7 +293,7 @@ pub fn focus_area(sampler: &dyn Sampler, canvas: Rect, range: f32, noise: f32, s
                 let x0 = fx.floor() as usize;
                 let x1 = (x0 + 1).min(w - 1);
                 let tx = fx - x0 as f32;
-                let m = |x: usize, y: usize| if mask[y * w + x] { 1.0f32 } else { 0.0 };
+                let m = |x: usize, y: usize| field[y * w + x];
                 let top = m(x0, y0) * (1.0 - tx) + m(x1, y0) * tx;
                 let bot = m(x0, y1) * (1.0 - tx) + m(x1, y1) * tx;
                 let v = top * (1.0 - ty) + bot * ty;
