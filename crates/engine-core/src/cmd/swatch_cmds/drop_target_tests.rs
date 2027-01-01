@@ -207,11 +207,16 @@ fn a_drop_outside_the_canvas_or_on_an_unmeasured_target_changes_nothing() {
     s.execute("select.deselect", json!({})).unwrap();
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     // Quick Mask has its own colour pair, so the foreground is checked against the one it shows.
-    let (steps, foreground) = (past(&s), s.tools.foreground);
+    let (steps, foreground, journaled) = (past(&s), s.tools.foreground, s.journal.len());
     let reply = s.execute("swatches.apply", json!({"swatch": "Blue", "at": [100, 100]})).unwrap();
-    assert_eq!((reply["layer"].clone(), past(&s), s.tools.foreground), (Value::Null, steps, foreground), "Quick Mask");
+    assert_eq!((reply["layer"].clone(), past(&s), s.tools.foreground, s.journal.len()), (Value::Null, steps, foreground, journaled), "Quick Mask");
+    assert!(reply["reason"].is_string(), "Quick Mask: the reply says why");
     s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
     assert!(s.active().unwrap().doc.selection.is_none(), "Quick Mask held no selection");
+    // One colour channel targeted.
+    s.active_mut().unwrap().channel_view.target = crate::channel_cmds::ChannelTarget::Color(0);
+    unchanged(&mut s, json!({"swatch": "Blue", "at": [100, 100]}));
+    s.active_mut().unwrap().channel_view.target = crate::channel_cmds::ChannelTarget::Composite;
     // A pixel layer in a group with Lock All: the new fill layer would go into the locked group.
     let inner = corner(&mut s);
     s.execute("layer.groupLayers", json!({})).unwrap();
@@ -238,11 +243,26 @@ fn a_drop_leaves_a_floating_selection_floating() {
     assert_eq!(st.history.past_len(), steps);
 }
 
+/// A recorded row drop replays: the layer by name, or the active layer when the step leaves it out.
+#[test]
+fn a_layer_by_name_or_the_active_layer_takes_the_drop() {
+    let mut s = session();
+    let shape = made(&s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#00ff00", "name": "Box"})).unwrap());
+    let pixels = corner(&mut s);
+    assert_eq!(drop_red(&mut s, json!({"layer": "Box"}), "Set Shape Layer Fill"), shape);
+    s.execute("layer.select", json!({"layer": pixels.0})).unwrap();
+    let fill = drop_red(&mut s, json!({}), "New Color Fill Layer");
+    assert!(layer(&s, fill).clipped, "above the active pixel layer, clipped to it");
+    // Multichannel's every-ink target stands for the composite.
+    let view = &mut s.active_mut().unwrap().channel_view;
+    (view.target, view.all_inks) = (crate::channel_cmds::ChannelTarget::Alpha(0), true);
+    assert_eq!(drop_red(&mut s, json!({"layer": shape.0}), "Set Shape Layer Fill"), shape);
+}
+
 #[test]
 fn bad_params_are_errors_not_panics() {
     let mut s = session();
     for params in [
-        json!({"swatch": "RGB Red"}),
         json!({"swatch": "RGB Red", "at": [1, 1], "layer": 1}),
         json!({"swatch": "RGB Red", "at": [1]}),
         json!({"swatch": "RGB Red", "at": [1.5, 2]}),

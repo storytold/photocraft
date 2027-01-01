@@ -683,14 +683,17 @@ impl SwatchDrop {
 }
 
 /// What a drop on layer `id` does, `None` where that was not measured: a group, a smart object, an adjustment, a
-/// gradient or pattern fill, an artboard, a locked shape, type or fill layer, and a pixel layer in a group with Lock
-/// All. Such a drop changes nothing.
+/// gradient or pattern fill, an artboard, a locked shape, type or fill layer, and a pixel layer in a locked group. Such
+/// a drop changes nothing.
 fn drop_effect(doc: &photocraft_doc::Document, id: photocraft_doc::LayerId) -> Option<SwatchDrop> {
     use photocraft_doc::{Fill, LayerContent};
     let locks = doc.effective_locks(id);
     let locked = locks.all || locks.pixels;
-    // A new fill layer would go into the group around the layer; into a group with Lock All that was not measured.
-    let in_locked_group = doc.path_of(id).is_some_and(|path| path.len() > 1 && doc.locks_at(&path[..path.len() - 1]).all);
+    // A new fill layer would go into the group around the layer; into a group with any lock that was not measured.
+    let in_locked_group = doc.path_of(id).is_some_and(|path| {
+        let around = if path.len() > 1 { doc.locks_at(&path[..path.len() - 1]) } else { photocraft_doc::Locks::default() };
+        around.all || around.pixels || around.position || around.transparency
+    });
     match &doc.layer(id)?.content {
         LayerContent::Raster(_) if in_locked_group => None,
         LayerContent::Raster(_) => Some(SwatchDrop::NewFill { clipped: !doc.is_background(id) && !locks.all }),
@@ -731,29 +734,44 @@ fn resolve_apply(s: &Session, p: &Value) -> Result<std::result::Result<SwatchApp
     let given = |key: &str| p.get(key).filter(|v| !v.is_null());
     let target = match (given("layer"), given("at")) {
         (Some(_), Some(_)) => return Err(bad(APPLY, "give either `layer` or `at`, not both")),
-        (Some(layer), None) => {
-            let id = layer.as_u64().map(photocraft_doc::LayerId).ok_or_else(|| bad(APPLY, "`layer` must be a layer ID"))?;
-            doc.layer(id).ok_or(crate::EngineError::NoLayer(id))?;
-            Some(id)
-        }
         (None, Some(at)) => {
             let (x, y) = drop_point(at)?;
             if doc.bounds().contains(x, y) { crate::presets::gradients::drop_target(doc, x, y) } else { None }
         }
-        (None, None) => return Err(bad(APPLY, "give `at` (a document pixel) or `layer`")),
+        // A layer by id or name, else the active layer: a recorded row drop names its layer so, or leaves it out
+        // when it was the active one.
+        _ => {
+            let id = crate::commands::layer_param(s, p)?;
+            doc.layer(id).ok_or(crate::EngineError::NoLayer(id))?;
+            Some(id)
+        }
     };
     let Some(sw) = s.presets().swatches.get(gi).and_then(|g| g.entries.get(ii)) else { return Ok(Err("no such swatch")) };
     let Some(&color) = sw.color() else { return Ok(Err("the swatch has no colour")) };
-    // Nor were a drop with a selection (a floating piece has one too), in Quick Mask or with a mask or channel targeted.
-    if doc.selection.is_some() {
-        return Ok(Err("a selection is active"));
-    }
-    if doc.quick_mask.is_some() || st.channel_view.target != crate::channel_cmds::ChannelTarget::Composite {
-        return Ok(Err("Quick Mask, a mask or a channel is targeted"));
+    if let Some(reason) = drop_blocked(doc, &st.channel_view) {
+        return Ok(Err(reason));
     }
     let Some(id) = target else { return Ok(Err("no layer under the point")) };
     let Some(effect) = drop_effect(doc, id) else { return Ok(Err("this layer does not take a swatch (its kind or its locks)")) };
     Ok(Ok(SwatchApply { layer: id, effect, name: sw.name.clone(), color }))
+}
+
+/// Why no swatch drop changes anything in `doc` with `view`, if so: a drop with a selection (a floating piece has one
+/// too), in Quick Mask or with a mask or one channel targeted was not measured. Multichannel's every-ink target counts
+/// as the composite.
+fn drop_blocked(doc: &photocraft_doc::Document, view: &crate::channel_cmds::ChannelView) -> Option<&'static str> {
+    use crate::channel_cmds::ChannelTarget;
+    if doc.selection.is_some() {
+        return Some("a selection is active");
+    }
+    let composite = view.target == ChannelTarget::Composite || (view.all_inks && matches!(view.target, ChannelTarget::Alpha(_)));
+    (doc.quick_mask.is_some() || !composite).then_some("Quick Mask, a mask or a channel is targeted")
+}
+
+/// Whether a colour swatch dropped on layer `id` of `doc` (shown with `view`) changes it: what a row of the Layers panel
+/// takes, as `swatches.apply` with that layer would do something.
+pub fn layer_takes_swatch(doc: &photocraft_doc::Document, view: &crate::channel_cmds::ChannelView, id: photocraft_doc::LayerId) -> bool {
+    drop_blocked(doc, view).is_none() && drop_effect(doc, id).is_some()
 }
 
 /// Whether `swatches.apply` with `p` leaves the document alone (or is refused): a floating selection then stays
@@ -976,7 +994,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Apply Swatch",
             menu: &[],
             shortcut: None,
-            params: r##"{"swatch":name? or "index":n? (across all groups),"group":name? (narrows the name lookup),"at":[x,y]? (a document pixel: the layer under it, as a swatch dropped on the canvas) or "layer":id? (that layer, as a swatch dropped on its row in the Layers panel)} → {layer,swatch,hex}. As in the reference application: a pixel layer gets a new Solid Color fill layer "Color Fill N" right above it, clipped to it (not above the Background or a fully locked layer; above the Background it goes below the other layers); a Solid Color fill layer, a shape's fill and a type layer's text take the colour. The edit is one History state; that layer becomes active and the colour also becomes the foreground colour. {layer:null,reason} and no change outside the canvas, on no layer or another kind of layer, with a selection, in Quick Mask or with a mask or channel targeted, or for a swatch without a colour. An error where a new fill layer would be made in Bitmap or Indexed Color mode."##,
+            params: r##"{"swatch":name? or "index":n? (across all groups),"group":name? (narrows the name lookup),"at":[x,y]? (a document pixel: the layer under it, as a swatch dropped on the canvas) or "layer":id|name? (that layer, as a swatch dropped on its row in the Layers panel; with neither, the active layer)} → {layer,swatch,hex}. As in the reference application: a pixel layer gets a new Solid Color fill layer "Color Fill N" right above it, clipped to it (not above the Background or a fully locked layer; above the Background it goes below the other layers); a Solid Color fill layer, a shape's fill and a type layer's text take the colour. The edit is one History state; that layer becomes active and the colour also becomes the foreground colour. {layer:null,reason} and no change outside the canvas, on no layer or another kind of layer, on a locked shape, type or fill layer or a pixel layer in a locked group, with a selection, in Quick Mask or with a mask or channel targeted, or for a swatch without a colour. An error where a new fill layer would be made in Bitmap or Indexed Color mode."##,
             enabled: can_apply,
             run: apply,
             journal: true,
