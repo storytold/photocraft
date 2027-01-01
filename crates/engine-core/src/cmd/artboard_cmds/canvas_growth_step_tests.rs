@@ -249,6 +249,40 @@ fn duplicating_left_keeps_pixels_the_canvas_shift_brings_back_in_range() {
 }
 
 #[test]
+fn moving_several_selected_boards_grows_the_canvas_once_in_one_step() {
+    // Boards 0..100 and 700..800 on 800x600, both moved right by 900: the move fits once from 800 wide (S=800) -> 2400.
+    let mut s = doc_session(800, 600);
+    let a = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 100, 600]})).unwrap()["layer"].as_u64().unwrap());
+    let b = LayerId(s.execute("layer.new.artboard", json!({"rect": [700, 0, 100, 600]})).unwrap()["layer"].as_u64().unwrap());
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("layer.select", json!({"layers": [a.0, b.0]})).unwrap();
+    s.execute("layer.translate", json!({"dx": 900, "dy": 0})).unwrap();
+    assert_eq!(size(&s), (2400, 600));
+    assert_eq!((board_rect(&s, a).x0, board_rect(&s, b).x0), (900, 1600));
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    assert!(s.undo());
+    assert_eq!(size(&s), (800, 600));
+}
+
+#[test]
+fn a_left_copy_keeps_its_width_when_the_fit_clamps_far_boards() {
+    // An imported board far out right, and another one a pixel above the canvas. The fit's exact fallback shifts the
+    // document down by one pixel, which clamps the far board's edges; the copy, placed left of it, is not clamped.
+    let mut s = doc_session(800, 600);
+    let far = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 800, 600]})).unwrap()["layer"].as_u64().unwrap());
+    let top = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 1, 1]})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("place imported boards", |doc, _| {
+        doc.layer_mut(far).and_then(Layer::artboard_mut).unwrap().rect = Rect::new(1_073_741_423, 0, 1_073_742_223, 600);
+        doc.layer_mut(top).and_then(Layer::artboard_mut).unwrap().rect = Rect::new(0, -1, 1, 0);
+        Ok(())
+    })
+    .unwrap();
+    let r = s.execute("layer.artboard.addBeside", json!({"layer": far.0, "side": "left", "duplicate": true})).unwrap();
+    let copy = LayerId(r["layer"].as_u64().unwrap());
+    assert_eq!(board_rect(&s, copy).width(), 800, "the copy keeps the size of the board it was made from");
+}
+
+#[test]
 fn growth_past_max_canvas_keeps_exact_fallback() {
     // 299,500 x 100 = 29,950,000 px > 1,048,576 -> S=1024.
     // Stepping by 1024 would reach 300,524 > MAX_DIMENSION (300,000), so fallback grows exactly to 299,600.

@@ -1076,18 +1076,19 @@ fn add_beside(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let shift = fit_canvas_by_steps(doc);
         if duplicate {
-            // The copy's contents still sit where the original's do (shifted with it); move them now,
-            // with the board back where the original is, so the board ends on its place.
-            let from = doc.layer(id).and_then(Layer::artboard).map(|a| a.rect).ok_or(EngineError::NoLayer(id))?;
+            // The copy's contents still sit where the original's do (shifted with it); move them now. The
+            // board is already on its place as the fit left it (a shift clamps a board's edges far out), so
+            // it keeps that rect instead of moving a second time.
+            let fitted = doc.layer(nid).and_then(Layer::artboard).map(|a| a.rect).ok_or(EngineError::NoLayer(nid))?;
             let snapshot = doc.clone();
             let l = doc.layer_mut(nid).ok_or(EngineError::NoLayer(nid))?;
+            crate::commands::translate_layer(&snapshot, l, dx, dy);
+            crate::vector_cmds::translate_vectors(&snapshot, l, f64::from(dx), f64::from(dy));
             if let LayerContent::Group(g) = &mut l.content
                 && let Some(a) = &mut g.artboard
             {
-                a.rect = from;
+                a.rect = fitted;
             }
-            crate::commands::translate_layer(&snapshot, l, dx, dy);
-            crate::vector_cmds::translate_vectors(&snapshot, l, f64::from(dx), f64::from(dy));
         }
         let rect = doc.layer(nid).and_then(Layer::artboard).map_or(rect, |a| a.rect);
         *active = Some(nid);
