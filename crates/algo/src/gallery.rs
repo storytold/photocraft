@@ -458,6 +458,24 @@ fn spin_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, pins: &[SpinPin]
             (spin_rings::Ellipse::new(p, b), theta, SpinStrobe::new(p, theta))
         })
         .collect();
+    // The even blur of the pixel at `(u, v)` of spin `pi` whose arc is `arc` px, sampled along it.
+    let short_arc = |pi: usize, u: f32, v: f32, arc: f32| {
+        let (ellipse, theta, _) = &spins[pi];
+        // At most half a pixel apart, and each in the middle of its part of the arc.
+        let m = if arc.is_finite() { ((arc * 2.0).ceil() as usize).clamp(2, 64) } else { 2 };
+        let rotations = plans.as_ref().and_then(|plans| plans.get(pi)).and_then(|plan| plan.rotations(m));
+        let mut acc = [0.0f32; MAXC];
+        for j in 0..m {
+            let (sp, cp) = rotations.and_then(|table| table.get(j)).copied().unwrap_or_else(|| spin_plan::angle(*theta, m, j).sin_cos());
+            // Rotate in the ellipse's normalized space, then map back.
+            let (sx, sy) = ellipse.place(u * cp - v * sp, u * sp + v * cp);
+            add(sx, sy, &mut acc);
+        }
+        for v in acc.iter_mut().take(n) {
+            *v /= m as f32;
+        }
+        acc
+    };
     let mut far: Vec<Vec<spin_rings::Far>> = pins.iter().map(|_| Vec::new()).collect();
     let far_radius = 2.0 * (b.width() + b.height()) as f32;
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
@@ -487,19 +505,7 @@ fn spin_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, pins: &[SpinPin]
             far[pi].push(spin_rings::Far::new(i, ellipse, e, u, v));
             continue;
         }
-        // At most half a pixel apart, and each in the middle of its part of the arc.
-        let m = if arc.is_finite() { ((arc * 2.0).ceil() as usize).clamp(2, 64) } else { 2 };
-        let rotations = plans.as_ref().and_then(|plans| plans.get(pi)).and_then(|plan| plan.rotations(m));
-        let mut acc = [0.0f32; MAXC];
-        for j in 0..m {
-            let (sp, cp) = rotations.and_then(|table| table.get(j)).copied().unwrap_or_else(|| spin_plan::angle(*theta, m, j).sin_cos());
-            // Rotate in the ellipse's normalized space, then map back.
-            let (sx, sy) = ellipse.place(u * cp - v * sp, u * sp + v * cp);
-            add(sx, sy, &mut acc);
-        }
-        for v in acc.iter_mut().take(n) {
-            *v /= m as f32;
-        }
+        let mut acc = short_arc(pi, u, v, arc);
         if strobe.strength > 0.0 {
             let flash = strobe.sample(ellipse, u, v, radius, n, &add);
             let s = strobe.strength;
@@ -509,17 +515,20 @@ fn spin_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, pins: &[SpinPin]
         }
         put(px, e, &mut acc[..n]);
     }
-    for ((pin, (ellipse, theta, strobe)), far) in pins.iter().zip(&spins).zip(&mut far) {
+    for (pi, ((pin, (ellipse, theta, strobe)), far)) in pins.iter().zip(&spins).zip(&mut far).enumerate() {
         let wanted = |distance: f32| strobe.undersampled(distance * ellipse.long_radius());
         let flashes =
             (strobe.strength > 0.0 && strobe.duration > 0.0).then_some(spin_rings::Flashes { angles: &strobe.angles, width: strobe.duration, wanted: &wanted });
         spin_rings::averages(far, ellipse, *theta, flashes, &add, |p, acc, ring_flash| {
             if strobe.strength > 0.0 {
-                let flash = ring_flash.unwrap_or_else(|| {
-                    let (x, y) = xy(out, p.pixel);
-                    let (_, u, v) = pin_distance(x as f32 + 0.5, y as f32 + 0.5, b, pin.x, pin.y, pin.radius_x, pin.radius_y, pin.angle, 2.0);
-                    strobe.sample(ellipse, u, v, p.distance * ellipse.long_radius(), n, &add)
-                });
+                let radius = p.distance * ellipse.long_radius();
+                let (x, y) = xy(out, p.pixel);
+                let (_, u, v) = pin_distance(x as f32 + 0.5, y as f32 + 0.5, b, pin.x, pin.y, pin.radius_x, pin.radius_y, pin.angle, 2.0);
+                // A wide flash brought a pixel with a short arc here: its even blur stays the one sampled along the arc.
+                if ring_flash.is_some() && theta * radius <= SHORT_ARC {
+                    *acc = short_arc(pi, u, v, theta * radius);
+                }
+                let flash = ring_flash.unwrap_or_else(|| strobe.sample(ellipse, u, v, radius, n, &add));
                 let s = strobe.strength;
                 for (val, f) in acc.iter_mut().zip(flash).take(n) {
                     *val = *val * (1.0 - s) + f * s;

@@ -201,9 +201,51 @@ fn wide_flash_on_a_large_ring_does_not_skip_a_one_pixel_dot() {
         let angle = (step as f32 * 1.5).to_radians();
         let (s, c) = angle.sin_cos();
         let (x, y) = ((500.0 + 400.5 * c).floor() as i32, (500.0 + 400.5 * s).floor() as i32);
-        if out.pixel(x, y)[0] <= 0.0 {
+        let value = out.pixel(x, y)[0];
+        if !(value.is_finite() && value > 0.0) {
             dark += 1;
         }
     }
     assert_eq!(dark, 0, "the flash skipped the dot between its samples");
+}
+
+#[test]
+fn wide_flash_keeps_the_even_blur_of_a_pixel_with_no_arc() {
+    let (bounds, layer) = wide_ring_layer();
+    // No blur angle: the even blur is the pixel itself, whatever the flash does.
+    let pin = |strength| SpinPin { radius_x: 0.49, radius_y: 0.49, blur_angle: 0.0, ..spin_pin(strength, 1.0, 20.0) };
+    let run = |strength| apply(&layer, &FilterParams::SpinBlur { pins: vec![pin(strength)] }, bounds, bounds, None);
+    let (even, full, half) = (run(0.0), run(100.0), run(50.0));
+    for y in bounds.y0..bounds.y1 {
+        for x in bounds.x0..bounds.x1 {
+            let (e, f, h) = (even.pixel(x, y)[0], full.pixel(x, y)[0], half.pixel(x, y)[0]);
+            let want = 0.5 * (e + f);
+            assert!((h - want).abs() < 1e-4, "({x}, {y}): got {h}, expected average {want} of even={e} and full={f}");
+        }
+    }
+}
+
+#[test]
+fn wide_flash_on_a_ring_past_the_even_blurs_sample_cap_does_not_skip_a_one_pixel_dot() {
+    // A full turn's rings take at most 4096 samples, which are more than 2 px apart beyond a radius of 652 px.
+    let bounds = Rect::new(0, 0, 3000, 3000);
+    let mut layer = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    layer.fill_rect(bounds, &[0.0, 0.0, 0.0, 1.0]);
+    let (cx, cy, first, rings) = (1500.0f32, 1500.0f32, 1400, 20);
+    let dot = |radius: f32, degrees: f32| {
+        let (s, c) = degrees.to_radians().sin_cos();
+        ((cx + radius * c).floor() as i32, (cy + radius * s).floor() as i32)
+    };
+    // One dot 2° from the row of pixels at each of these radii, each on its own ring.
+    for k in 0..rings {
+        let (x, y) = dot((first + k) as f32 + 0.5, 2.0);
+        layer.fill_rect(Rect::new(x, y, x + 1, y + 1), &[1.0; 4]);
+    }
+    let pin = SpinPin { radius_x: 0.75, radius_y: 0.75, blur_angle: 360.0, ..spin_pin(100.0, 1.0, 20.0) };
+    let area = Rect::new(1500 + first - 1, 1490, 1500 + first + rings + 1, 1510);
+    let out = apply(&layer, &FilterParams::SpinBlur { pins: vec![pin] }, area, bounds, None);
+    for k in 0..rings {
+        let value = out.pixel(1500 + first + k, 1500)[0];
+        assert!(value.is_finite() && value > 0.0, "ring {k}: the flash skipped the dot between its samples ({value})");
+    }
 }

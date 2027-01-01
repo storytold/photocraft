@@ -11,7 +11,7 @@ use crate::fxutil::MAXC;
 /// Rings half a pixel apart keep the detail from the centre outward.
 const RINGS_PER_PIXEL: f32 = 2.0;
 /// The samples on a ring are 1 px apart, but no arc takes more of them than this. A thing between two samples would be too
-/// faint to see in so long an arc.
+/// faint to see in so long an arc. A flash is no longer than its own arc, so it is the narrowest of the two that this counts.
 const MAX_SAMPLES: f64 = 4096.0;
 
 /// The ellipse of a pin in the document.
@@ -98,9 +98,7 @@ pub(super) fn averages(
     add: &impl Fn(f32, f32, &mut [f32; MAXC]),
     mut put: impl FnMut(&Far, &mut [f32; MAXC], Option<[f32; MAXC]>),
 ) {
-    let turn = f64::from(turn);
-    // The flashes reach half a flash further than the arc does.
-    let reach = flashes.as_ref().map_or(0.0, |f| f64::from(f.width) / 2.0);
+    let arcs = Arcs { turn: f64::from(turn), flash: flashes.as_ref().map_or(0.0, |f| f64::from(f.width)) };
     far.sort_unstable_by_key(Far::part);
     let (mut inner, mut outer, mut ready) = (Ring::default(), Ring::default(), None);
     let mut parts = far.chunk_by(|a, b| a.part() == b.part()).peekable();
@@ -110,7 +108,7 @@ pub(super) fn averages(
         if ready == Some((half, ring)) {
             std::mem::swap(&mut inner, &mut outer);
         } else {
-            inner.walk(ring, ellipse, turn, reach, range, add);
+            inner.walk(ring, ellipse, arcs, range, add);
         }
         // The next pixels need the ring outside of these as well.
         ready = Some((half, ring + 1));
@@ -118,7 +116,7 @@ pub(super) fn averages(
             let (first, last) = directions(next);
             range = (range.0.min(first), range.1.max(last));
         }
-        outer.walk(ring + 1, ellipse, turn, reach, range, add);
+        outer.walk(ring + 1, ellipse, arcs, range, add);
         for p in pixels {
             let (inside, outside) = (inner.average(p.direction), outer.average(p.direction));
             let between =
@@ -127,6 +125,15 @@ pub(super) fn averages(
             put(p, &mut between(inside, outside), flash);
         }
     }
+}
+
+/// The arcs a ring is walked for, in radians.
+#[derive(Clone, Copy)]
+struct Arcs {
+    /// The arc of the even blur.
+    turn: f64,
+    /// The arc of a flash, or nothing without flashes.
+    flash: f64,
 }
 
 /// The first and the last direction of some pixels.
@@ -148,16 +155,18 @@ struct Ring {
 }
 
 impl Ring {
-    /// Sums the ring `number` up, as far as the pixels from the first to the last direction in `range` need it, with `reach`
-    /// radians more on each side.
-    fn walk(&mut self, number: u32, ellipse: &Ellipse, turn: f64, reach: f64, range: (f32, f32), add: &impl Fn(f32, f32, &mut [f32; MAXC])) {
+    /// Sums the ring `number` up, as far as the pixels from the first to the last direction in `range` need it, with half a
+    /// flash more on each side.
+    fn walk(&mut self, number: u32, ellipse: &Ellipse, arcs: Arcs, range: (f32, f32), add: &impl Fn(f32, f32, &mut [f32; MAXC])) {
+        let Arcs { turn, flash } = arcs;
         let distance = f64::from(number) / f64::from(ellipse.rings());
         // A whole number all the way round, so that every tile takes the same samples.
-        let around = (TAU * distance * f64::from(ellipse.long_radius())).min(MAX_SAMPLES * TAU / turn);
+        let narrowest = if flash > 0.0 { turn.min(flash) } else { turn };
+        let around = (TAU * distance * f64::from(ellipse.long_radius())).min(MAX_SAMPLES * TAU / narrowest);
         self.density = around.ceil().max(8.0) / TAU;
         // A strobe can bring a pixel here whose arc is no wider than a sample, or none at all.
         self.arc = (turn * self.density).max(1.0);
-        let beyond = self.arc / 2.0 + reach * self.density;
+        let beyond = self.arc / 2.0 + flash / 2.0 * self.density;
         self.start = (f64::from(range.0) * self.density - beyond).floor();
         let count = (f64::from(range.1) * self.density + beyond - self.start).ceil().max(1.0) as usize;
         let (step_sin, step_cos) = self.density.recip().sin_cos();
