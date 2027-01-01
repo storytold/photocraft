@@ -11,6 +11,7 @@ use photocraft_doc::LayerId;
 use serde_json::{Value, json};
 
 use super::super::commit;
+use super::super::commit_tests::type_keys;
 use super::super::host::type_text;
 use super::super::mask_replace_selection_tests::{bounds, click, new_app, selection};
 use super::super::{PARAGRAPH_PLACEHOLDER, PLACEHOLDER, current_text};
@@ -57,7 +58,9 @@ fn a_click_starts_with_lorem_ipsum_selected_and_typing_replaces_it() {
     click(&mut app, AT.0, AT.1, Modifiers::NONE);
     assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "typing a mask");
     assert_eq!(started(&app), (PLACEHOLDER.to_owned(), (0, PLACEHOLDER.chars().count())));
-    type_text(&mut app, "W");
+    // The editor takes keyboard focus in the next frame.
+    frame(&mut app);
+    type_keys(&mut app, "W");
     assert_eq!(started(&app), ("W".to_owned(), (1, 1)), "typing replaces the placeholder");
 }
 
