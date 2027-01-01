@@ -319,6 +319,53 @@ fn a_file_dropped_while_splash_is_shown_over_a_document_opens_instead_of_placing
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn splash_drops_open_before_a_drop_on_the_first_resumed_home_pass() {
+    let dir = std::env::temp_dir().join(format!("photocraft-window-drop-splash-order-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
+    let bytes = photocraft_io::export(&s.active().unwrap().doc, "p.png", &Default::default()).unwrap().bytes;
+    let first = dir.join("first.png");
+    let second = dir.join("second.png");
+    std::fs::write(&first, &bytes).unwrap();
+    std::fs::write(&second, &bytes).unwrap();
+
+    let mut h = harness(0);
+    let now = h.ctx.input(|i| i.time);
+    let mut splash = crate::splash::SplashState::new();
+    splash.start_time = Some(now - crate::splash::SPLASH_APPEAR_DELAY - 0.1);
+    h.state_mut().splash = Some(splash);
+    h.state_mut().system_ready_override = Some(false);
+    h.run_steps(2);
+
+    let middle = h.ctx.content_rect().center();
+    drop_at(&mut h, &first, middle);
+    assert!(h.state().splash.is_some(), "splash must remain active until system is ready");
+    assert!(doc_names(&h).is_empty(), "splash drop must wait until the workspace appears");
+    assert!(!h.state().pending_splash_drops.is_empty(), "splash drop must be queued");
+
+    // Hover while the splash is still up, then drop `second.png` outside any document canvas
+    // on the exact pass that dismisses the splash and resumes the Home screen.
+    let corner = h.ctx.content_rect().left_top() + vec2(4.0, 4.0);
+    h.event(egui::Event::PointerMoved(corner));
+    h.input_mut().hovered_files = vec![egui::HoveredFile { path: Some(second.clone()), mime: "image/png".into() }];
+    h.step();
+    h.input_mut().hovered_files.clear();
+    h.state_mut().system_ready_override = Some(true);
+    h.input_mut().dropped_files.push(Arc::new(DroppedPath(second.clone())));
+    h.run_steps(3);
+
+    assert!(h.state().splash.is_none(), "splash must dismiss once system is ready");
+    assert!(h.state().pending_splash_drops.is_empty(), "queued splash drops must be drained");
+    assert_eq!(
+        doc_names(&h),
+        vec!["first.png".to_string(), "second.png".to_string()],
+        "queued splash drop must open before a drop arriving on the first resumed Home pass"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A one-document window whose document is in Indexed Color.
 fn indexed_harness() -> H {
     let mut h = harness(1);

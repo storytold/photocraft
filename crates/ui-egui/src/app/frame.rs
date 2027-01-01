@@ -412,6 +412,12 @@ impl PhotocraftApp {
             .options_bottom_dock(false)
             .fixed_floating_options_bar(1100, 14, 34)
             .body(|ui, cx, app| {
+                if !app.pending_splash_drops.is_empty() {
+                    let ctx = ui.ctx().clone();
+                    for files in std::mem::take(&mut app.pending_splash_drops) {
+                        app.open_dropped(&ctx, files.files, crate::file_open::DropTo::Window);
+                    }
+                }
                 app.full_screen_bars = cx.shell().is_some_and(|shell| crate::view_cmds::tab_shows_bars(&shell));
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
                 canvas::document_area::each_pass(app, ui.ctx());
@@ -424,12 +430,6 @@ impl PhotocraftApp {
                     crate::panel_docking::show(app, ui, panels_hidden);
                 }
                 transform_tool::apply_waiting_warp(app);
-                if !app.pending_splash_drops.is_empty() {
-                    let ctx = ui.ctx().clone();
-                    for files in std::mem::take(&mut app.pending_splash_drops) {
-                        app.open_dropped(&ctx, files.files, crate::file_open::DropTo::Window);
-                    }
-                }
                 notices::show(app, ui);
                 smart_svg_ui::host(app, &ui.ctx().clone());
             })
