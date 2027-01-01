@@ -58,6 +58,10 @@ pub(crate) enum PropertiesCommand {
     /// state).
     #[command(label = "Reset Posterize")]
     ResetPosterize,
+    /// A Gradient Map layer back to Smooth, Dither off, Reverse off and a fresh Foreground to Background gradient,
+    /// through `layer.setAdjustment` (merged into the open "Modify Gradient Map Layer" history state).
+    #[command(label = "Reset Gradient Map")]
+    ResetGradientMap,
 }
 
 /// The engine command both Reset entries run.
@@ -120,6 +124,38 @@ fn color_balance_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment, boo
     Some((id, current, changed))
 }
 
+/// The Gradient Map layer whose controls the panel shows.
+fn gradient_map_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
+    shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::GradientMap { .. }))
+}
+
+/// Whether the Gradient Map layer has changed from its opening/reset state, so that Reset Gradient Map has something
+/// to do. Follows the bottom row's change record while the panel has one; before the panel has drawn (or right after
+/// an RGB 8-bit Reset clears the record), compares against the fresh default for the current swatches and mode.
+fn gradient_map_changed(app: &PhotocraftApp, id: LayerId, current: &Adjustment) -> bool {
+    if let Some(changed) = crate::panels::adjustment_bottom_row::changed(app, id) {
+        return changed;
+    }
+    let Some(state) = app.session.active() else { return false };
+    let mode_default = photocraft_engine::adjust_params::default_for("gradientMap", state.doc.mode);
+    if mode_default.is_ok_and(|default| default == *current) {
+        return false;
+    }
+    if state.doc.mode == ColorMode::Rgb && state.doc.depth == photocraft_doc::SampleType::U8 {
+        let params = json!({
+            "source": photocraft_engine::adjust_params::gradient_map_default_source(
+                photocraft_engine::adjust_params::gradient_map_swatches(&app.session.tools)
+            ),
+            "reverse": false,
+            "dither": false,
+        });
+        if photocraft_engine::adjust_params::from_params("gradientMap", &params, None, state.doc.mode).is_ok_and(|default| default == *current) {
+            return false;
+        }
+    }
+    true
+}
+
 /// The dock adds Close and Close Tab Group after these rows.
 pub(crate) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let reset = if vibrance_layer(app).is_some() {
@@ -130,6 +166,8 @@ pub(crate) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         CommandRef::from(PropertiesCommand::ResetPhotoFilters)
     } else if posterize_layer(app).is_some() {
         CommandRef::from(PropertiesCommand::ResetPosterize)
+    } else if gradient_map_layer(app).is_some() {
+        CommandRef::from(PropertiesCommand::ResetGradientMap)
     } else {
         return Vec::new();
     };
@@ -144,6 +182,7 @@ pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
         (CommandRef::from(PropertiesCommand::ResetColorBalance), tl!("Reset Color Balance").to_string()),
         (CommandRef::from(PropertiesCommand::ResetPhotoFilters), tl!("Reset Photo Filters").to_string()),
         (CommandRef::from(PropertiesCommand::ResetPosterize), tl!("Reset Posterize").to_string()),
+        (CommandRef::from(PropertiesCommand::ResetGradientMap), tl!("Reset Gradient Map").to_string()),
     ]
     .into_iter()
     .map(|(command, label)| PanelRow::Labelled(craft::ui::runtime::env::Label::from(label), command))
@@ -159,13 +198,32 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
     let color_balance = color_balance_layer(app).map(|(_, _, changed)| changed);
     let photo_filter = photo_filter_layer(app).is_some();
     let posterize = posterize_layer(app).map(|(_, current)| posterize_changed(app, current));
+    let gradient_map = gradient_map_layer(app).map(|(id, current)| gradient_map_changed(app, id, current));
     let auto = auto_select(app.ctx());
     let mask_and_levels = (mask, levels.map(|facts| (facts.at_defaults, facts.auto)));
-    let facts = (mask_and_levels, vibrance.clone(), vibrance_resettable, color_balance, photo_filter, posterize, auto, crate::i18n::current().code());
+    let facts = (
+        mask_and_levels,
+        vibrance.clone(),
+        vibrance_resettable,
+        color_balance,
+        photo_filter,
+        (posterize, gradient_map),
+        auto,
+        crate::i18n::current().code(),
+    );
     derived_states(app, name, &facts, || {
         let mut states = super::masks_flyout::command_states(mask, levels);
         if vibrance.is_some() || color_balance.is_some() || photo_filter || posterize.is_some() {
             states.push((CommandRef::from(PropertiesCommand::AutoSelectParameter), CommandState::new().checked(auto).title(tl!("Auto-Select Parameter"))));
+        } else if gradient_map.is_some() {
+            states.push((
+                CommandRef::from(PropertiesCommand::AutoSelectParameter),
+                CommandState::new()
+                    .enabled(false)
+                    .checked(false)
+                    .title(tl!("Auto-Select Parameter"))
+                    .hint(tl!("Auto-Select Parameter is not yet available for Gradient Map layers.")),
+            ));
         }
         if let Some((_, kind)) = &vibrance {
             states.push((CommandRef::new(RESET), CommandState::new().enabled(vibrance_resettable).title(reset_title(kind))));
@@ -178,6 +236,9 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
         }
         if let Some(changed) = posterize {
             states.push((CommandRef::from(PropertiesCommand::ResetPosterize), CommandState::new().enabled(changed).title(tl!("Reset Posterize"))));
+        }
+        if let Some(changed) = gradient_map {
+            states.push((CommandRef::from(PropertiesCommand::ResetGradientMap), CommandState::new().enabled(changed).title(tl!("Reset Gradient Map"))));
         }
         states
     })
@@ -220,6 +281,11 @@ fn reset_values(app: &PhotocraftApp, id: LayerId, current: &Adjustment) -> Optio
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
     match PropertiesCommand::from_ref(command) {
         Some(PropertiesCommand::AutoSelectParameter) => {
+            if gradient_map_layer(app).is_some() {
+                app.ui.status = tl!("Auto-Select Parameter is not yet available for Gradient Map layers.").into();
+                app.ui.status_error = true;
+                return true;
+            }
             set_saved_value(ctx, &AUTO_SELECT, !auto_select(ctx));
             ctx.request_repaint();
             true
@@ -261,6 +327,18 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
                     }
                 }
                 app.live_adjust = None;
+            }
+            true
+        }
+        Some(PropertiesCommand::ResetGradientMap) => {
+            let target = gradient_map_layer(app)
+                .filter(|(id, current)| gradient_map_changed(app, *id, current))
+                .map(|(id, current)| (id, current.clone()));
+            if let Some((id, current)) = target
+                && let Err(err) = crate::panels::adjustment_bottom_row::reset_gradient_map(app, id, &current)
+            {
+                app.ui.status = err;
+                app.ui.status_error = true;
             }
             true
         }

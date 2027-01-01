@@ -47,6 +47,42 @@ pub(crate) fn found(app: &PhotocraftApp, doc: DocId, layer: LayerId) -> Option<&
     app.adjust_previous.as_ref().filter(|p| p.doc == doc && p.layer == layer && p.hidden == app.properties_hidden).map(|p| &p.found)
 }
 
+/// Whether the panel's current `PreviousState` record for `id` has seen a change since it opened (or was reset).
+/// `None` when the panel has not yet recorded a starting state for `id`.
+pub(crate) fn changed(app: &PhotocraftApp, id: LayerId) -> Option<bool> {
+    let st = app.session.active()?;
+    let LayerContent::Adjustment(adj) = &st.doc.layer(id)?.content else { return None };
+    let p = app
+        .adjust_previous
+        .as_ref()
+        .filter(|p| p.doc == st.doc.id && p.layer == id && p.hidden == app.properties_hidden && same_kind(&p.found, adj))?;
+    Some(p.changed || (p.seen != st.revision && p.reset_to.as_ref().unwrap_or(&p.found) != adj))
+}
+
+/// Resets a Gradient Map layer through `layer.setAdjustment` (`adjust_editors::layer_reset`),
+/// merging into the open `"Modify Gradient Map Layer"` history state and clearing the previous-state
+/// change mark so Reset greys again until the next edit.
+pub(crate) fn reset_gradient_map(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Result<(), String> {
+    let params = crate::adjust_editors::layer_reset(app, id, adj);
+    let reset_result = app.run("layer.setAdjustment", params);
+    app.live_adjust = None;
+    if reset_result.is_ok() {
+        if app.session.active().is_some_and(|s| s.doc.mode == photocraft_color::ColorMode::Rgb && s.doc.depth == photocraft_doc::SampleType::U8)
+            && !app.session.tools.mask_targeted
+        {
+            app.adjust_previous = None;
+        } else if let Some(st) = app.session.active()
+            && let Some(LayerContent::Adjustment(now @ Adjustment::GradientMap { .. })) = st.doc.layer(id).map(|l| &l.content)
+            && let Some(p) = app.adjust_previous.as_mut().filter(|p| p.doc == st.doc.id && p.layer == id && p.hidden == app.properties_hidden)
+        {
+            p.reset_to = Some(now.clone());
+            p.seen = st.revision;
+            p.changed = false;
+        }
+    }
+    reset_result.map(drop)
+}
+
 /// After a successful Reset of a Posterize or Threshold layer from outside the row (the Properties menu): compares
 /// later edits with the settings the layer has now, as the row's Reset to defaults does, and keeps `found` so View
 /// previous state can still show the opening settings.
@@ -175,17 +211,14 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
     });
     // Outside the row: Black & White keeps its Custom mark under the panel's id.
     if reset.inner {
+        if matches!(adj, Adjustment::GradientMap { .. }) {
+            let _ = reset_gradient_map(app, id, adj);
+            return;
+        }
         // Reset through the layer's adjustment command.
         let params = crate::adjust_editors::layer_reset(app, id, adj);
         let reset_result = app.run("layer.setAdjustment", params);
         app.live_adjust = None;
-        if reset_result.is_ok()
-            && matches!(adj, Adjustment::GradientMap { .. })
-            && app.session.active().is_some_and(|s| s.doc.mode == photocraft_color::ColorMode::Rgb && s.doc.depth == photocraft_doc::SampleType::U8)
-            && !app.session.tools.mask_targeted
-        {
-            app.adjust_previous = None;
-        }
         if matches!(adj, Adjustment::BlackWhite { .. }) {
             crate::adjust_editors::black_white_presets::clear_custom(ui);
         }
