@@ -1437,7 +1437,7 @@ pub fn last_filter(s: &Session) -> Option<(String, Value)> {
     Some((id, params))
 }
 
-/// What a filter last ran with (#27720). Kept apart from the journal: a Conditional replaces the runs of its steps there
+/// What a filter, or Indexed Color, last ran with (#27720). Kept apart from the journal: a Conditional replaces the runs of its steps there
 /// by its own entry, and a Batch that goes on after a pause leaves none.
 #[derive(Clone, Default)]
 pub(crate) struct LastRun {
@@ -1446,9 +1446,12 @@ pub(crate) struct LastRun {
     new: bool,
 }
 
-/// Keeps the values command `id` ran with if it is a filter. A value the run did not have stays as it was.
+/// Indexed Color's dialog also reopens with the values of its last run, even one inside a Conditional (#29043).
+const INDEXED_COLOR: &str = "image.mode.indexedColor";
+
+/// Keeps the values command `id` ran with if it is a filter or Indexed Color. A value the run did not have stays as it was.
 pub(crate) fn note_run(s: &mut Session, id: &str, p: &Value) {
-    if !id.starts_with("filter.") {
+    if !id.starts_with("filter.") && id != INDEXED_COLOR {
         return;
     }
     let run = s.last_runs.entry(id.to_owned()).or_default();

@@ -73,6 +73,56 @@ fn scripts_and_actions_merge_their_settings_and_round_trip_custom_and_named_matt
     assert_eq!(shown["matte"], "white");
 }
 
+/// Conversions of two documents that end in the other order than they were confirmed in: the choices of the last OK stay.
+#[test]
+fn the_choices_of_the_last_successful_ok_stay_whatever_order_the_jobs_end_in() {
+    use photocraft_engine::jobs::{JobEvent, JobOutcome};
+    let event = |id, outcome| JobEvent { id, command: INDEXED_COLOR.into(), label: String::new(), document: None, outcome, error: None };
+    for second in [JobOutcome::Done(json!({})), JobOutcome::Cancelled] {
+        let kept = matches!(second, JobOutcome::Done(_));
+        let mut app = app();
+        app.background_jobs = true;
+        let id = opened(&mut app, true);
+        set(&mut app, id, "palette", json!("web")).unwrap();
+        confirm(&mut app, id).unwrap();
+        document(&mut app);
+        let id = opened(&mut app, true);
+        set(&mut app, id, "preview", json!(false)).unwrap();
+        set(&mut app, id, "palette", json!("uniform")).unwrap();
+        confirm(&mut app, id).unwrap();
+        assert_eq!(app.jobs.indexed_choices.len(), 2, "both conversions are background jobs");
+        let (first_job, second_job) = (app.jobs.indexed_choices[0].0, app.jobs.indexed_choices[1].0);
+        crate::filter_dialog::on_indexed_job_event(&mut app, &event(second_job, second));
+        crate::filter_dialog::on_indexed_job_event(&mut app, &event(first_job, JobOutcome::Done(json!({}))));
+        assert!(app.jobs.indexed_choices.is_empty());
+        let id = opened(&mut app, !kept);
+        let expected = if kept { "uniform" } else { "web" };
+        assert_eq!(fields(&app, id).text("palette"), Some(expected), "the last successful OK decides");
+        cancel(&mut app, id).unwrap();
+        app.session.cancel_all_jobs();
+    }
+}
+
+#[test]
+fn scripted_aliases_and_a_conditional_conversion_are_remembered_as_menu_choices() {
+    let mut app = app();
+    let step = ActionStep::new(INDEXED_COLOR, json!({"palette": "localAdaptive", "forced": "blackAndWhite", "colors": 64}));
+    app.session.actions_mut().list.push(Action::new("Convert", vec![step])).unwrap();
+    app.run("actions.conditional", json!({"if": "always", "then": "Convert"})).unwrap();
+    document(&mut app);
+    let id = opened(&mut app, true);
+    assert_eq!(fields(&app, id).text("palette"), Some("adaptive"));
+    assert_eq!(fields(&app, id).text("forced"), Some("blackWhite"));
+    cancel(&mut app, id).unwrap();
+    for (alias, menu) in [("system", "systemMac"), ("systemMacOs", "systemMac"), ("localPerceptual", "perceptual"), ("localSelective", "selective")] {
+        app.run(INDEXED_COLOR, json!({"palette": alias})).unwrap();
+        document(&mut app);
+        let id = opened(&mut app, true);
+        assert_eq!(fields(&app, id).text("palette"), Some(menu), "{alias}");
+        cancel(&mut app, id).unwrap();
+    }
+}
+
 #[test]
 fn a_background_conversion_stores_its_box_and_fields_only_when_applied() {
     let mut app = app();

@@ -278,8 +278,13 @@ pub struct JobsUi {
     /// The Paste dialog's answers waiting for their background smart object paste: remembered when it lands
     /// (`paste_vector_ui::on_job_event`, #11158).
     pub(crate) paste_choices: Vec<(JobId, craft::ui::patterns::form_dialogs::ParamResult)>,
-    /// Indexed Color's confirmed fields and Preview choice, pending successful conversion (#29043).
-    pub(crate) indexed_choices: Vec<(JobId, craft::ui::patterns::form_dialogs::ParamResult, Option<bool>)>,
+    /// Indexed Color's confirmed fields and Preview choice, pending successful conversion (#29043). Each carries the
+    /// number of its confirmation (see `indexed_confirmed`).
+    pub(crate) indexed_choices: Vec<(JobId, craft::ui::patterns::form_dialogs::ParamResult, Option<bool>, u64)>,
+    /// How many Indexed Color dialogs were confirmed, which numbers each confirmation in the order of the OKs.
+    pub(crate) indexed_confirmed: u64,
+    /// The number of the confirmation whose choices are stored: an earlier one that ends later does not replace them.
+    pub(crate) indexed_stored: u64,
     /// The Preview box of a confirmed Diffuse dialog waiting for its background run: stored when the run is applied (#29475).
     /// Each carries the number of its confirmation (see `diffuse_confirmed`).
     pub(crate) diffuse_previews: Vec<(JobId, bool, u64)>,
@@ -1014,7 +1019,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // A finishing step's script event (Print) may have picked a preset: it applies to the tool active now, before
     // handling the events changes anything.
     app.apply_picked_preset_captures();
-    crate::filter_dialog::remember_runs(app, journal_from);
+    crate::filter_dialog::remember_runs_after_jobs(app, journal_from, &ended);
     let any_ended = !ended.is_empty();
     on_events(app, ctx, ended);
     // Only then: filing a layer reveal also uses up a pending Move tool pick.

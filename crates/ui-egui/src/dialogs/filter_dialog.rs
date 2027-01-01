@@ -660,16 +660,66 @@ const SEED_NOT_REMEMBERED: &[&str] =
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
 /// one. A failed run journals nothing, and a dialog's Cancel runs nothing, so neither stores anything. The session tells
 /// of a new run of Crystallize or of a filter in [`STICKY_RUNS`] itself, as the journal lacks one inside a Conditional
-/// (#27720, #28012); each is taken once, after the journal's runs.
+/// (#27720, #28012); each is taken once, after the journal's runs. Indexed Color is told of the same way: a Conditional
+/// replaces the journal entries of its steps, and a conversion inside it still updates the dialog.
 pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
-    let runs: Vec<(String, Value)> =
-        app.session.journal.get(from..).unwrap_or_default().iter().filter(|(id, _)| STICKY_RUNS.contains(&id.as_str())).cloned().collect();
-    let filters = std::iter::once("filter.pixelate.crystallize").chain(STICKY_RUNS.iter().copied().filter(|id| id.starts_with("filter.")));
-    let taken: Vec<(String, Value)> = filters.filter_map(|id| app.session.take_filter_run(id).map(|p| (id.to_owned(), p))).collect();
+    remember_runs_skipping_indexed(app, from, 0);
+}
+
+/// [`remember_runs`] after background jobs ended: a conversion confirmed in its dialog stores its own fields and Preview
+/// through [`on_indexed_job_event`], in the order of the confirmations, so the values its job journaled are not merged
+/// here, where a job that finishes late would replace the choices of a later OK.
+pub(crate) fn remember_runs_after_jobs(app: &mut PhotocraftApp, from: usize, ended: &[photocraft_engine::jobs::JobEvent]) {
+    let dialog_conversions = ended
+        .iter()
+        .filter(|e| matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)))
+        .filter(|e| app.jobs.indexed_choices.iter().any(|(job, ..)| *job == e.id))
+        .count();
+    remember_runs_skipping_indexed(app, from, dialog_conversions);
+}
+
+/// Remembers the runs of [`remember_runs`], leaving out the first `skip_indexed` Indexed Color runs.
+fn remember_runs_skipping_indexed(app: &mut PhotocraftApp, from: usize, skip_indexed: usize) {
+    let mut skip = skip_indexed;
+    let runs: Vec<(String, Value)> = app
+        .session
+        .journal
+        .get(from..)
+        .unwrap_or_default()
+        .iter()
+        .filter(|(id, _)| STICKY_RUNS.contains(&id.as_str()))
+        .filter(|(id, _)| {
+            let skipped = id == rows::INDEXED_COLOR && skip > 0;
+            skip -= usize::from(skipped);
+            !skipped
+        })
+        .cloned()
+        .collect();
+    let filters =
+        std::iter::once("filter.pixelate.crystallize").chain(STICKY_RUNS.iter().copied().filter(|id| id.starts_with("filter.") || *id == rows::INDEXED_COLOR));
+    let taken: Vec<(String, Value)> = filters
+        .filter_map(|id| app.session.take_filter_run(id).map(|p| (id.to_owned(), p)))
+        .filter(|(id, _)| id != rows::INDEXED_COLOR || skip_indexed == 0)
+        .collect();
     for (command, passed) in runs.into_iter().chain(taken) {
         remember_run(app, &command, &passed);
     }
 }
+
+/// The names Indexed Color's palette and forced colors take besides the ones of their menus, with the menu entry of each.
+const INDEXED_ALIASES: &[(&str, &[(&str, &str)])] = &[
+    (
+        "palette",
+        &[
+            ("system", "systemMac"),
+            ("systemMacOs", "systemMac"),
+            ("localPerceptual", "perceptual"),
+            ("localSelective", "selective"),
+            ("localAdaptive", "adaptive"),
+        ],
+    ),
+    ("forced", &[("blackAndWhite", "blackWhite")]),
+];
 
 /// Merges the values `passed` to `command` into its dialog's remembered values. A number is stored as the dialog's row can
 /// hold it: a Range value is limited to the row's bounds, and a non-finite number or a whole-number float beyond the i64 range is not stored. Shear's
@@ -705,6 +755,13 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
         // of a custom matte into one colour string, leaving named mattes as menu choices.
         if passed.get("palette").is_some_and(|v| v == "exact") {
             passed.remove("palette");
+        }
+        // The engine accepts more names than the menus list: remember the menu entry each one stands for.
+        for (key, aliases) in INDEXED_ALIASES {
+            let canonical = passed.get(*key).and_then(Value::as_str).and_then(|name| aliases.iter().find(|(alias, _)| *alias == name)).map(|(_, menu)| *menu);
+            if let Some(menu) = canonical {
+                passed.insert((*key).into(), json!(menu));
+            }
         }
         if let Some(rgb) = passed.get("matte").and_then(Value::as_str).and_then(crate::color_picker_ui::parse_hex) {
             fields.set(rows::MATTE_COLOR, FieldValue::Color(rgb));
@@ -1417,9 +1474,11 @@ fn remember_successful_dialog_options(
 ) {
     if command == rows::INDEXED_COLOR {
         let preview = ctx.data_mut(|data| data.remove_temp::<bool>(result.id.with("indexed closing preview")));
+        app.jobs.indexed_confirmed += 1;
+        let serial = app.jobs.indexed_confirmed;
         match job {
-            Some(job) => app.jobs.indexed_choices.push((job, result.clone(), preview)),
-            None => store_indexed(ctx, result, preview),
+            Some(job) => app.jobs.indexed_choices.push((job, result.clone(), preview, serial)),
+            None => store_indexed(app, serial, result, preview),
         }
         return;
     }
@@ -1485,7 +1544,15 @@ pub(crate) fn indexed_host(ctx: &egui::Context, mut dialog: HostedParamDialog) -
     })
 }
 
-fn store_indexed(ctx: &egui::Context, result: &ParamResult, preview: Option<bool>) {
+/// Stores the fields and Preview of confirmation number `serial`, unless a later confirmation that succeeded already
+/// stored its own: conversions of different documents can end in another order than they were confirmed in, and the
+/// last successful OK wins.
+fn store_indexed(app: &mut PhotocraftApp, serial: u64, result: &ParamResult, preview: Option<bool>) {
+    if serial <= app.jobs.indexed_stored {
+        return;
+    }
+    app.jobs.indexed_stored = serial;
+    let ctx = app.ctx();
     result.remember(ctx);
     if preview.is_some() {
         craft::ui::runtime::memory::set_saved_value(ctx, &INDEXED_PREVIEW, preview);
@@ -1495,9 +1562,9 @@ fn store_indexed(ctx: &egui::Context, result: &ParamResult, preview: Option<bool
 /// A queued conversion can still fail or be cancelled. Keep its values with the job until it lands.
 pub(crate) fn on_indexed_job_event(app: &mut PhotocraftApp, event: &photocraft_engine::jobs::JobEvent) {
     let Some(i) = app.jobs.indexed_choices.iter().position(|(id, ..)| *id == event.id) else { return };
-    let (_, result, preview) = app.jobs.indexed_choices.remove(i);
+    let (_, result, preview, serial) = app.jobs.indexed_choices.remove(i);
     if matches!(event.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
-        store_indexed(app.ctx(), &result, preview);
+        store_indexed(app, serial, &result, preview);
     }
 }
 
