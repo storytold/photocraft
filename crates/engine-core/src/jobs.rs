@@ -2675,7 +2675,7 @@ impl Session {
         }
         // The edit is committed, so a panic in the journal steps is logged and the step is still
         // journaled with the params the command ran with, not reported as a failed command (#8604).
-        let ran_with = params.clone();
+        let ran_with = crate::actions_record::without_ask_over_limit(id, params.clone());
         let journaled_from = self.journal.len();
         let journaled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]

@@ -458,6 +458,16 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
     )
 }
 
+/// Video Frames to Layers' params without `askOverLimit`, for every journal entry of the command (#26747).
+pub(crate) fn without_ask_over_limit(id: &str, mut p: Value) -> Value {
+    if id == "file.import.videoFramesToLayers"
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove("askOverLimit");
+    }
+    p
+}
+
 /// Visibility gestures name a layer for replay, since document-local ids change on another image.
 /// A Make Selection step keeps the feather it ran with.
 /// 32-bit Preview Options keeps a document's value for each one left out, so its step takes all
@@ -473,11 +483,7 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
         let Some(object) = p.as_object_mut() else { return p };
         object.entry("feather").or_insert_with(|| json!(crate::vector_cmds::make_selection_values(s).0));
     }
-    if id == "file.import.videoFramesToLayers"
-        && let Some(object) = p.as_object_mut()
-    {
-        object.remove("askOverLimit");
-    }
+    p = without_ask_over_limit(id, p);
     if s.recording.target.is_some()
         && id == "view.thirtyTwoBitPreviewOptions"
         && let Some(h) = s.active().and_then(|st| s.color().hdr.get(&st.doc.id))
