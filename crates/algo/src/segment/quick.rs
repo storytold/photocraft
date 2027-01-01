@@ -128,6 +128,47 @@ pub fn working_step(w: usize, h: usize) -> usize {
     if w.saturating_mul(h) <= 512 * 512 { 1 } else { 2 }
 }
 
+/// The box around the footprint of a stroke of brush radius `r`, clipped to `canvas`.
+fn stroke_box(canvas: Rect, points: &[(f32, f32)], r: f32) -> Rect {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for &(x, y) in points {
+        x0 = x0.min(x - r);
+        y0 = y0.min(y - r);
+        x1 = x1.max(x + r);
+        y1 = y1.max(y + r);
+    }
+    let clamp = |v: f32| v.clamp(i32::MIN as f32 / 2.0, i32::MAX as f32 / 2.0) as i32;
+    Rect::new(clamp(x0.floor()), clamp(y0.floor()), clamp(x1.ceil()).saturating_add(1), clamp(y1.ceil()).saturating_add(1)).intersect(&canvas)
+}
+
+/// The working window around `area`: its origin on the working grid of the canvas' corner.
+fn window_of(canvas: Rect, area: Rect, step: i32) -> Rect {
+    let snap0 = |v: i32, o: i32| o + (v - o).div_euclid(step) * step;
+    Rect::new(snap0(area.x0, canvas.x0), snap0(area.y0, canvas.y0), area.x1, area.y1)
+}
+
+/// The brush footprint of a stroke of radius `r` document pixels on the `lw` x `lh` working image of `window`.
+fn seeds_in(window: Rect, points: &[(f32, f32)], r: f32, step: i32, lw: usize, lh: usize) -> Vec<bool> {
+    let s = step as f32;
+    let pts: Vec<(f32, f32)> = points.iter().map(|&(x, y)| ((x - window.x0 as f32) / s, (y - window.y0 as f32) / s)).collect();
+    stroke_mask(&pts, (r / s).max(0.5), lw, lh)
+}
+
+/// Whether the brush footprint of a stroke (arguments as for [`quick_select`]) covers any of
+/// `canvas`: when it does not, [`quick_select`] finds nothing because the stroke misses it.
+/// The box around the points is not enough: a slanted segment can pass outside a corner.
+pub fn stroke_reaches(canvas: Rect, points: &[(f32, f32)], size: f32) -> bool {
+    let r = size.max(1.0) / 2.0;
+    let bbox = stroke_box(canvas, points, r);
+    if points.is_empty() || bbox.is_empty() {
+        return false;
+    }
+    let step = working_step(canvas.width() as usize, canvas.height() as usize) as i32;
+    let window = window_of(canvas, bbox, step);
+    let (lw, lh) = ((window.width() as usize).div_ceil(step as usize), (window.height() as usize).div_ceil(step as usize));
+    seeds_in(window, points, r, step, lw, lh).contains(&true)
+}
+
 /// Grows a selection from a brush stroke (`points` in document pixels, brush diameter `size`)
 /// on the document `canvas`. Returns the new region (to be added to or subtracted from the
 /// current selection), or `None` when the stroke misses the canvas.
@@ -158,15 +199,7 @@ pub(super) fn quick_select_batched<const OPTIMIZED: bool>(
         return None;
     }
     let r = size.max(1.0) / 2.0;
-    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-    for &(x, y) in points {
-        x0 = x0.min(x - r);
-        y0 = y0.min(y - r);
-        x1 = x1.max(x + r);
-        y1 = y1.max(y + r);
-    }
-    let clamp = |v: f32| v.clamp(i32::MIN as f32 / 2.0, i32::MAX as f32 / 2.0) as i32;
-    let bbox = Rect::new(clamp(x0.floor()), clamp(y0.floor()), clamp(x1.ceil()).saturating_add(1), clamp(y1.ceil()).saturating_add(1)).intersect(&canvas);
+    let bbox = stroke_box(canvas, points, r);
     if bbox.is_empty() {
         return None;
     }
@@ -182,14 +215,10 @@ pub(super) fn quick_select_batched<const OPTIMIZED: bool>(
         if cancel() {
             return Attempt::Cancelled;
         }
-        let snap0 = |v: i32, o: i32| o + (v - o).div_euclid(step) * step;
-        let grown = bbox.inflate(margin).intersect(&canvas);
-        let window = Rect::new(snap0(grown.x0, canvas.x0), snap0(grown.y0, canvas.y0), grown.x1, grown.y1);
+        let window = window_of(canvas, bbox.inflate(margin).intersect(&canvas), step);
         let img = sampler.rgb_scaled(window, step as usize);
         let (lw, lh) = (img.w, img.h);
-        let s = step as f32;
-        let pts: Vec<(f32, f32)> = points.iter().map(|&(x, y)| ((x - window.x0 as f32) / s, (y - window.y0 as f32) / s)).collect();
-        let seeds = stroke_mask(&pts, rw.max(0.5), lw, lh);
+        let seeds = seeds_in(window, points, r, step, lw, lh);
         if !seeds.iter().any(|v| *v) {
             return Attempt::NoSeeds;
         }

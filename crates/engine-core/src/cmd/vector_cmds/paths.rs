@@ -1433,6 +1433,11 @@ fn stroke_points(pts: &[(f64, f64)], closed: bool, simulate: bool) -> Vec<photoc
 /// Stroke Path with a tool that has its own `paint.*` command: the command runs once per subpath,
 /// with the caller's params (size, opacity, the tool's options) and the path's points, all in one
 /// history step. Only `path.stroke` itself is journalled, so a recorded action replays it once.
+///
+/// Quick Selection (`select.quick`) takes only its own params. It reads a call that misses the canvas
+/// as a pasteboard click, which deselects (except in Subtract), so a subpath whose brush misses the
+/// canvas is skipped unless they all do. In New mode the calls replace the selection until one
+/// changes it, and the later ones add.
 fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::Polyline], simulate: bool) -> Result<Value> {
     let quick = cmd == "select.quick";
     let params = if quick {
@@ -1453,29 +1458,37 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
         map.insert("smoothing".into(), Value::Bool(false));
         map
     };
-    let replace_first = quick && matches!(params.get("mode").and_then(Value::as_str), Some("replace" | "new"));
+    let replace = quick && matches!(params.get("mode").and_then(Value::as_str), Some("replace" | "new"));
     let journal = s.journal.len();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let canvas = before.bounds();
+    let size = crate::smartselect_cmds::quick_size(p);
+    let reaches = |pl: &vector::Polyline| {
+        let pts: Vec<(f32, f32)> = stroke_points(&pl.pts, pl.closed, false).iter().map(|q| (q.x as f32, q.y as f32)).collect();
+        photocraft_algo::segment::quick::stroke_reaches(canvas, &pts, size)
+    };
+    let skip_misses = quick && lines.iter().any(reaches);
     let r = crate::analysis_cmds::compound(s, "Stroke Path", |s| {
         // The stroke follows the path alone: Paint Symmetry must not mirror it.
         let symmetry = s.active_mut().and_then(|st| st.symmetry.take());
-        let mut first = true;
+        let mut replaced = false;
         for pl in lines {
             let pts = stroke_points(&pl.pts, pl.closed, simulate);
-            if pts.is_empty() {
+            if pts.is_empty() || (skip_misses && !reaches(pl)) {
                 continue;
             }
             let mut call = params.clone();
             if quick {
-                if replace_first && !first {
+                if replace && replaced {
                     call.insert("mode".into(), json!("add"));
                 }
                 call.insert("points".into(), Value::Array(pts.iter().map(|q| json!([q.x, q.y])).collect()));
             } else {
                 call.insert("points".into(), Value::Array(pts.iter().map(|q| json!([q.x, q.y, q.pressure])).collect()));
             }
-            s.execute(cmd, Value::Object(call))?;
-            first = false;
+            let done = s.execute(cmd, Value::Object(call))?;
+            // A Quick Selection call that found nothing left the selection alone: the next one still replaces it.
+            replaced |= done.get("changed").and_then(Value::as_bool) == Some(true);
         }
         if let Some(st) = s.active_mut() {
             st.symmetry = symmetry;
@@ -1498,11 +1511,22 @@ fn stroke_tool_refusal(s: &Session, p: &Value) -> Option<String> {
     let tool = p.get("tool").and_then(Value::as_str).unwrap_or("brush");
     if tool == "quickSelection" {
         let st = s.active()?;
-        return crate::smartselect_cmds::quick_mode_refusal(st.doc.mode).map(str::to_owned).or_else(|| {
-            (st.doc.mode == ColorMode::Multichannel).then(|| {
-                "Could not use the Quick Selection because it does not work with Multichannel images (convert image to RGB Color mode to edit).".into()
-            })
-        });
+        if let Some(why) = crate::smartselect_cmds::quick_mode_refusal(st.doc.mode) {
+            return Some(why.to_owned());
+        }
+        if st.doc.mode == ColorMode::Multichannel {
+            return Some(
+                "Could not use the Quick Selection because it does not work with Multichannel images (convert image to RGB Color mode to edit).".into(),
+            );
+        }
+        // `select.quick` has no `layer` param: another layer's name would select from the wrong pixels.
+        return match crate::commands::explicit_layer(s, p) {
+            Ok(Some(id)) if st.active_layer != Some(id) => {
+                Some("Could not use the Quick Selection because it samples the active layer (make that layer active, or leave out `layer`).".into())
+            }
+            Ok(_) => None,
+            Err(e) => Some(e.to_string()),
+        };
     }
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return None;

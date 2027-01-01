@@ -1,11 +1,12 @@
 //! #29349: `path.stroke` with `"tool": "quickSelection"` selects along the path via `select.quick`,
 //! combines multiple subpaths even in `replace`/`new` mode into one `"Stroke Path"` history step,
-//! and refuses Indexed Color, Bitmap, and Multichannel documents while leaving `select.quick` in
+//! skips a subpath that misses the canvas unless they all do, and refuses a `layer` other than the
+//! active one and Indexed Color, Bitmap, and Multichannel documents while leaving `select.quick` in
 //! Multichannel unchanged.
 
 use photocraft_color::{Color, ColorMode, SampleType};
 use photocraft_doc::{Document, Size};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::*;
 
@@ -114,6 +115,51 @@ fn multiple_subpaths_select_all_subpaths_even_in_replace_mode_and_undo_in_one_st
     s.execute("edit.undo", json!({})).unwrap();
     let restored_bounds = s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
     assert_eq!(restored_bounds, prior_bounds, "one undo restores earlier selection");
+}
+
+#[test]
+fn a_subpath_missing_the_canvas_keeps_the_other_subpaths_selection() {
+    let on = json!({"closed": false, "knots": [[40.0, 100.0], [80.0, 100.0]]});
+    let far = json!({"closed": false, "knots": [[400.0, 100.0], [440.0, 100.0]]});
+    // Its box overlaps the bottom right corner, its brush passes outside it.
+    let past_corner = json!({"closed": false, "knots": [[340.0, 190.0], [290.0, 240.0]]});
+    let stroke = |subpaths: Value, mode: &str| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 300, "height": 200, "background": "white"})).unwrap();
+        s.execute("select.rect", json!({"x": 250, "y": 10, "width": 20, "height": 20})).unwrap();
+        s.execute("path.set", json!({"name": "Path 1", "path": {"subpaths": subpaths}})).unwrap();
+        s.execute("path.stroke", json!({"name": "Path 1", "tool": "quickSelection", "size": 20, "mode": mode, "sampleAllLayers": true})).unwrap();
+        s
+    };
+    for miss in [&far, &past_corner] {
+        for subpaths in [json!([on, miss]), json!([miss, on])] {
+            for mode in ["replace", "add"] {
+                let s = stroke(subpaths.clone(), mode);
+                assert!(selected_at(&s, 60, 100) > 0.9, "{mode} {subpaths}: the subpath on the canvas is selected");
+            }
+        }
+    }
+    let s = stroke(json!([far, past_corner]), "add");
+    assert!(s.active().unwrap().doc.selection.is_none(), "a path wholly off the canvas is a pasteboard click");
+}
+
+#[test]
+fn another_layer_than_the_active_one_is_refused() {
+    let mut s = two_color_doc();
+    let below = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let active = s.active().unwrap().active_layer.unwrap();
+    let line = json!({"closed": false, "knots": [[50.0, 100.0], [150.0, 100.0]]});
+    s.execute("path.set", json!({"name": "Path 1", "path": {"subpaths": [line]}})).unwrap();
+    let before = steps(&s);
+
+    let err = s.execute("path.stroke", json!({"name": "Path 1", "tool": "quickSelection", "layer": below.0})).unwrap_err().to_string();
+    assert!(err.contains("samples the active layer"), "{err}");
+    assert_eq!(steps(&s), before, "no history step on refusal");
+    assert!(s.active().unwrap().doc.selection.is_none());
+
+    s.execute("path.stroke", json!({"name": "Path 1", "tool": "quickSelection", "layer": active.0, "sampleAllLayers": true})).unwrap();
+    assert!(s.active().unwrap().doc.selection.is_some(), "naming the active layer is accepted");
 }
 
 #[test]
