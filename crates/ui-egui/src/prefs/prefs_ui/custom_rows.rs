@@ -27,6 +27,7 @@ use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::sections::GroupBox;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField, TextWords};
+use craft::ui::value_drag::Slider;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -34,16 +35,17 @@ use std::sync::{Arc, Mutex};
 
 use super::fields::{
     AUTOSAVE, AUTOSAVE_MINUTES, HAPTIC_REQUIREMENTS, NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS,
-    RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS, SAVE_IN_BACKGROUND, choice_label,
+    RESET_WARNING_DIALOGS_ROW, RESTORE_DEFAULT_WORKSPACES_ROW, RICH_TOOLTIPS, SAVE_IN_BACKGROUND, choice_label,
 };
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
-use photocraft_engine::prefs::{BrushTipOutlineWeight, RawSharpen, RawSharpenAmount};
+use photocraft_engine::prefs::{BrushTipOutlineWeight, RawIntent, RawSharpen, RawSharpenAmount};
 
 pub(super) mod artboard_guides;
 #[path = "path_control_color_rows.rs"]
 pub(super) mod path_control_color_rows;
 mod scratch_drives;
+pub(super) mod screen_mode_canvas;
 
 /// File Handling › Recent File List Contains, the length of File › Open Recent.
 pub(super) const RECENT_FILE_COUNT: &str = "fileHandling.recentFileCount";
@@ -68,6 +70,8 @@ const RAW_IGNORE_XMP_SIDECARS: &str = "rawDefaults.ignoreXmpSidecars";
 const RAW_RESOLUTION: &str = "rawDefaults.resolution";
 const RAW_RESOLUTION_UNIT: &str = "rawDefaults.resolutionUnit";
 const RAW_COLOR_SPACE: &str = "rawDefaults.colorSpace";
+pub(super) const RAW_INTENT: &str = "rawDefaults.intent";
+pub(super) const RAW_SIMULATE_PAPER_INK: &str = "rawDefaults.simulatePaperInk";
 pub(super) const SPRING_TIMING: &str = "tools.springLoadedTimingMs";
 pub(super) const GAMUT_OPACITY: &str = "transparencyAndGamut.gamutWarningOpacity";
 const RAW_SHARPEN_FOR: &str = "rawDefaults.sharpenFor";
@@ -93,9 +97,8 @@ pub(super) const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
 /// A picker request for the first color of Custom…, followed by the second on OK.
 pub(super) const GRID_PICK_PAIR: &str = "transparencyAndGamut.pickCustomPair";
 pub(super) const GAMUT_COLOR: &str = "transparencyAndGamut.gamutWarningColor";
-/// Interface › Canvas Color, and the colour its Custom entry applies.
+/// The Interface setting whose row is the Color / Border grid of the screen modes ([`screen_mode_canvas`]).
 pub(super) const CANVAS_COLOR: &str = "interface.canvasColor";
-pub(super) const CANVAS_CUSTOM: &str = "interface.canvasCustomColor";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
@@ -127,15 +130,18 @@ pub(super) struct PrefsCustom {
     gpu_name: String,
     gpu_info: Vec<String>,
     adapters: Vec<String>,
-    installed_ram: Option<u64>,
+    /// The memory PhotoCraft can reach, which Memory Usage is a percent of.
+    reachable_ram: Option<u64>,
+    raw_cameras: super::fields::raw_opening_defaults::Cameras,
     /// Holding Ctrl+Alt at launch opens Scratch Disk Preferences here, so the Scratch Disks page says so.
     scratch_launch_keys: bool,
     /// The path tools' gear colour, which Path Options shows when no entry has it.
     path_color: Option<[u8; 3]>,
-    /// The agent link's state, for the Agents page.
+    /// The agent link's state, or why there is no link ([`crate::Services::agent_link_status`]), for the Agents page.
     #[cfg(not(target_arch = "wasm32"))]
     agent_status: craft::automation::agents::AgentLinkStatus,
-    /// This build has an agent link; without one (nightly builds) Let Agents Connect would do nothing.
+    /// This window has an agent link; without one (nightly builds, or a control server that only
+    /// environment variables asked for couldn't start) Let Agents Connect would do nothing.
     #[cfg(not(target_arch = "wasm32"))]
     has_agent_link: bool,
     /// The suite's `AI-MCP` flag: the Agents page points to the ArtCraft Launcher's switch.
@@ -192,11 +198,12 @@ impl PrefsCustom {
             gpu_name: app.perf.gpu_info.adapter.clone(),
             gpu_info,
             adapters: app.perf.gpu_info.adapters.clone(),
-            installed_ram: crate::gpu_canvas::physical_memory().filter(|n| *n > 0),
+            reachable_ram: photocraft_engine::memory::reachable_memory(),
+            raw_cameras: super::fields::raw_opening_defaults::cameras(app),
             scratch_launch_keys: app.services.scratch_disk_keys_held.is_some(),
             path_color: app.ui.tool_options.path_options.color,
             #[cfg(not(target_arch = "wasm32"))]
-            agent_status: app.services.agent_link.as_ref().map(|link| link.status().clone()).unwrap_or_default(),
+            agent_status: app.services.agent_link_status(),
             #[cfg(not(target_arch = "wasm32"))]
             has_agent_link: app.services.agent_link.is_some(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -220,14 +227,21 @@ impl CustomSettings<PrefPages> for PrefsCustom {
                     }
                 });
             }
+            RESTORE_DEFAULT_WORKSPACES_ROW => {
+                Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+                    let tip = tl!("Lists the built-in workspaces you deleted again.");
+                    if Button::new(tl!("Restore Default Workspaces")).tooltip(tip).show(ui).clicked() {
+                        ui.data_mut(|data| data.insert_temp(restore_default_workspaces_id(), true));
+                    }
+                });
+            }
             artboard_guides::SHOW_INACTIVE => artboard_guides::rows(ui, draft, &self.pending_color),
             artboard_guides::GUIDE_COLOR | artboard_guides::SMART_GUIDE_COLOR | artboard_guides::GRID_COLOR | artboard_guides::SLICE_COLOR => {
                 artboard_guides::color_rows(ui, key, draft, &self.pending_color)
             }
             MEMORY_MB => {
                 GroupBox::new(tl!("Memory Usage"), None).show(ui, |ui, _| {
-                    self.memory_mb_row(ui, draft);
-                    memory_percent_row(ui, draft);
+                    memory_usage_rows(ui, draft, self.reachable_ram);
                 });
             }
             HISTORY_STATES | CACHE_LEVELS => performance_count_row(ui, draft, key),
@@ -282,11 +296,14 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             RECENT_FONTS => recent_fonts_row(ui, draft),
             RECENT_FILE_COUNT => recent_file_count_row(ui, draft),
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
+            RAW_INTENT => raw_intent_row(ui, draft),
+            RAW_SIMULATE_PAPER_INK => raw_simulate_paper_ink_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
             super::fields::TYPE_ENGINE_NOTE => type_engine_note(ui),
             super::fields::OPTIMIZE_CACHE => optimize_cache_row(ui, draft),
             super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
+            super::fields::raw_opening_defaults::GLOBAL => super::fields::raw_opening_defaults::rows(ui, draft, &self.raw_cameras),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
@@ -294,7 +311,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             PRINT_RESOLUTION | SCREEN_RESOLUTION => preset_resolution_row(ui, draft, key),
             POINT_SIZE => point_size_rows(ui, draft),
             HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
-            CANVAS_COLOR => canvas_color_row(ui, draft, &self.pending_color),
+            CANVAS_COLOR => screen_mode_canvas::grid(ui, draft, &self.pending_color),
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
             HOVER_PANEL => hover_panel_row(ui, draft),
             GRID_COLORS => grid_colors_row(ui, draft, &self.pending_color),
@@ -311,14 +328,25 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if page == AGENTS_PAGE {
-            // With the flag the ArtCraft Launcher's switch decides, and the page says so. A build with no agent link
-            // (nightly) can't accept agents, so it has no box to tick.
+            // With the flag the ArtCraft Launcher's switch decides, and the page says so. A window with no agent link
+            // (`has_agent_link`) can't accept agents, so it has no box to tick. Why it has none, when that is
+            // known, is the status's problem: with the flag the page's own status line shows it, without it this does.
             if self.offers_connect() {
                 setting_row(ui, CONNECT_AGENTS, |ui| connect_agents_row(ui, draft, &self.agent_status));
+            } else if !self.mcp_flag
+                && let Some(craft::automation::agents::LinkProblem::App(why)) = &self.agent_status.problem
+            {
+                Notice::new(Tone::Bad, Label::from(why.clone())).layout(NoticeLayout::Inline).show(ui);
             }
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
         }
         false
+    }
+
+    fn reset_page(&mut self, page: &str) {
+        if page == "performance" {
+            forget_memory_amount(&self.ctx);
+        }
     }
 
     fn nested(&mut self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
@@ -482,6 +510,10 @@ pub(super) fn reset_warning_dialogs_id() -> egui::Id {
     egui::Id::unique(RESET_WARNING_DIALOGS_ROW)
 }
 
+pub(super) fn restore_default_workspaces_id() -> egui::Id {
+    egui::Id::unique(RESTORE_DEFAULT_WORKSPACES_ROW)
+}
+
 pub(super) fn reset_preferences_on_quit_id() -> egui::Id {
     egui::Id::unique("photocraft.resetPreferencesOnQuit")
 }
@@ -545,40 +577,16 @@ fn export_location_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
 }
 
-/// The reference offers embedded DNG XMP, sidecars, or ignoring sidecars. Embedded DNG writing
-/// is not supported here, so the selector exposes the two implemented choices and keeps the
-/// legacy choice to write only when Done is requested.
+/// The two supported XMP sidecar policies.
 fn raw_xmp_sidecars_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let ignore: bool = draft.get(RAW_IGNORE_XMP_SIDECARS).unwrap_or(false);
     let write: bool = draft.get(RAW_XMP_SIDECARS).unwrap_or(true);
-    let current = if ignore {
-        "ignore"
-    } else if write {
-        "sidecars"
-    } else {
-        "readOnly"
-    };
-    let options = [
-        ("sidecars".into(), tl!("Always use sidecar XMP files").to_string()),
-        ("ignore".into(), tl!("Ignore sidecar XMP files").to_string()),
-        ("readOnly".into(), tl!("Use sidecars, write only on Done").to_string()),
-    ];
+    let current = if ignore || !write { "ignore" } else { "sidecars" };
+    let options = [("sidecars".into(), tl!("Always use sidecar XMP files").to_string()), ("ignore".into(), tl!("Ignore sidecar XMP files").to_string())];
     if let Some(selected) = choose(ui, tl!("Sidecars"), "raw-xmp-sidecars", current.to_string(), &options) {
-        match selected.as_str() {
-            "sidecars" => {
-                draft.set(RAW_XMP_SIDECARS, &true);
-                draft.set(RAW_IGNORE_XMP_SIDECARS, &false);
-            }
-            "ignore" => {
-                draft.set(RAW_XMP_SIDECARS, &false);
-                draft.set(RAW_IGNORE_XMP_SIDECARS, &true);
-            }
-            "readOnly" => {
-                draft.set(RAW_XMP_SIDECARS, &false);
-                draft.set(RAW_IGNORE_XMP_SIDECARS, &false);
-            }
-            _ => {}
-        }
+        let ignore = selected == "ignore";
+        draft.set(RAW_XMP_SIDECARS, &!ignore);
+        draft.set(RAW_IGNORE_XMP_SIDECARS, &ignore);
     }
 }
 
@@ -881,13 +889,23 @@ fn raw_color_space_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     choices.push(Entry::separator());
     choices.push(Entry::new(RawColorSpace::Lab.name().into_owned(), tl!("Lab Color").to_string()));
     let installed = RawColorSpace::installed_rgb();
-    let missing = matches!(RawColorSpace::parse(&current), Some(RawColorSpace::Installed(path)) if !installed.iter().any(|p| p.path == path));
-    if !installed.is_empty() || missing {
+    let installed_cmyk = RawColorSpace::installed_cmyk();
+    let missing = matches!(RawColorSpace::parse(&current), Some(RawColorSpace::Installed(path))
+        if !installed.iter().chain(&installed_cmyk).any(|p| p.path == path));
+    let entry = |profile: photocraft_engine::installed_profiles::InstalledProfile| {
+        Entry::new(RawColorSpace::Installed(profile.path).name().into_owned(), profile.description)
+    };
+    if !installed.is_empty() {
         choices.push(Entry::separator());
     }
-    choices.extend(installed.into_iter().map(|profile| Entry::new(RawColorSpace::Installed(profile.path).name().into_owned(), profile.description)));
+    choices.extend(installed.into_iter().map(entry));
+    // The CMYK spaces follow the RGB and Lab groups: the built-in one, then the installed ones A-Z (#17772).
+    choices.push(Entry::separator());
+    choices.push(Entry::new(RawColorSpace::CoatedCmyk.name().into_owned(), tl!("Coated CMYK").to_string()));
+    choices.extend(installed_cmyk.into_iter().map(entry));
     if missing {
-        choices.push(Entry::new(current.clone(), tl!("Saved RGB profile unavailable").to_string()).enabled(false));
+        choices.push(Entry::separator());
+        choices.push(Entry::new(current.clone(), tl!("Saved color profile unavailable").to_string()).enabled(false));
     }
     let label = tl!("Color space");
     Field::new(label.to_string()).show(ui, |ui, _| {
@@ -895,6 +913,48 @@ fn raw_color_space_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     });
     if picked != current {
         draft.set(RAW_COLOR_SPACE, &picked);
+    }
+}
+
+/// Whether the draft's Color space is a CMYK one, which Intent and Simulate Paper & Ink apply to.
+fn raw_space_is_cmyk(draft: &SettingsDraft) -> bool {
+    let space: String = draft.get(RAW_COLOR_SPACE).unwrap_or_default();
+    prefs::RawColorSpace::parse(&space).is_some_and(|space| space.is_cmyk())
+}
+
+/// Intent applies to a CMYK Color space only. With another space it is greyed and shows no intent, as the stored one
+/// does not apply.
+fn raw_intent_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let cmyk = raw_space_is_cmyk(draft);
+    let stored: RawIntent = draft.get(RAW_INTENT).unwrap_or_default();
+    // No entry names `None`, so for another space the face shows the empty placeholder.
+    let options = [
+        Entry::new(Some(RawIntent::Perceptual), tl!("Perceptual").to_string()),
+        Entry::new(Some(RawIntent::Relative), tl!("Relative Colorimetric").to_string()),
+    ];
+    let mut shown = cmyk.then_some(stored);
+    let label = tl!("Intent");
+    Field::new(label.to_string()).show(ui, |ui, _| {
+        Select::new(label.to_string(), Bind::bound(&mut shown), &options).placeholder("").enabled(cmyk).show(ui);
+    });
+    if let Some(next) = shown.filter(|next| cmyk && *next != stored) {
+        draft.set(RAW_INTENT, &next);
+    }
+}
+
+/// Simulate Paper & Ink applies to a CMYK Color space only. It is kept with the defaults, but the conversion is the same
+/// with it on or off, which its tooltip says.
+fn raw_simulate_paper_ink_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let cmyk = raw_space_is_cmyk(draft);
+    let stored: bool = draft.get(RAW_SIMULATE_PAPER_INK).unwrap_or(false);
+    let mut on = stored;
+    Checkbox::new(Bind::bound(&mut on))
+        .label(tl!("Simulate Paper & Ink"))
+        .tooltip(tl!("Saved with the RAW defaults; it does not yet change how a raw is converted.").to_owned())
+        .enabled(cmyk)
+        .show(ui);
+    if on != stored {
+        draft.set(RAW_SIMULATE_PAPER_INK, &on);
     }
 }
 
@@ -1199,33 +1259,6 @@ fn hover_line_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<
     });
 }
 
-/// The Canvas Color dropdown's colour entries, in order (#25946).
-const CANVAS_COLORS: [(&str, &str); 6] =
-    [("default", "Default"), ("black", "Black"), ("darkGray", "Dark Gray"), ("mediumGray", "Medium Gray"), ("lightGray", "Light Gray"), ("custom", "Custom")];
-
-/// Interface › Canvas Color (#25946): the colour entries, a separator and Select Custom Color…, which opens the
-/// window's Color Picker at the remembered custom colour. Its OK sets Custom with the picked colour (`dialogs::take`);
-/// Custom applies the remembered colour without opening the picker.
-fn canvas_color_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
-    let current: String = draft.get(CANVAS_COLOR).unwrap_or_default();
-    let selected = CANVAS_COLORS.iter().find(|(value, _)| *value == current).map(|(value, _)| *value);
-    let mut entries: Vec<Entry<Option<&'static str>>> = CANVAS_COLORS.iter().map(|(value, label)| Entry::new(Some(*value), tl!(label))).collect();
-    entries.push(Entry::separator());
-    entries.push(Entry::new(None, tl!("Select Custom Color…")));
-    Row::new().show(ui, |ui, _| {
-        match Select::new(tl!("Canvas Color"), Bind::given(selected), &entries).id_salt(CANVAS_COLOR).show(ui).events.committed().cloned() {
-            Some(Some(value)) => draft.set(CANVAS_COLOR, &value),
-            Some(None) => {
-                let hex: String = draft.get(CANVAS_CUSTOM).unwrap_or_default();
-                let [r, g, b] = prefs::parse_hex(&hex).unwrap_or([0x60, 0x90, 0xc0]);
-                let request = ColorRequest::new(CANVAS_CUSTOM, craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b))).title(tl!("Custom Canvas Color"));
-                *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
-            }
-            None => {}
-        }
-    });
-}
-
 /// Hover layer bounds › Panel Color: the colour dropdown without Custom… and without a swatch.
 fn hover_panel_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let hex: String = draft.get(HOVER_PANEL).unwrap_or_default();
@@ -1461,69 +1494,144 @@ fn hover_width_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, lang: crate::i1
     }
 }
 
-/// A checkbox enabling a 1–95 % field; off stores no value.
-fn memory_percent_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-    let stored: Option<u32> = draft.get(MEMORY_PERCENT);
-    let mut on = stored.is_some();
-    let mut percent = Some(f64::from(stored.unwrap_or(70)));
-    let (was_on, was) = (on, percent);
+/// The smallest amount Performance › Let PhotoCraft Use takes, in MB.
+const MEMORY_LEAST_MB: f64 = 96.0;
+
+/// The amount in Let PhotoCraft Use between passes. The setting is a whole percent, so an amount between two percents
+/// is only kept here, for as long as `percent` is the draft's.
+#[derive(Clone, Copy, Default)]
+struct MemoryAmount {
+    percent: u32,
+    mb: f64,
+}
+
+fn memory_amount_id() -> egui::Id {
+    egui::Id::unique("photocraft.preferences.memory-amount")
+}
+
+/// Forgets the typed amount of Let PhotoCraft Use: a newly opened window, or a reset page, shows the amount of its
+/// percent.
+pub(super) fn forget_memory_amount(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove_temp::<MemoryAmount>(memory_amount_id()));
+}
+
+/// The whole MB of an amount. A step of a hundredth is no exact binary fraction, so a hair under a whole number is it.
+fn whole_mb(mb: f64) -> f64 {
+    (mb + 1e-6).floor()
+}
+
+/// The whole percent stored for `mb` of `available` MB: the highest whose own amount is not above it, at least 1.
+fn memory_percent_of(mb: f64, available: f64) -> u32 {
+    let reached = |percent: &u32| whole_mb(available * f64::from(*percent) / 100.0) <= whole_mb(mb);
+    (1..=100).rev().find(reached).unwrap_or(1)
+}
+
+/// Performance › Memory Usage where the reachable memory is known (#25957): Available RAM, Ideal Range (55 % to 72 % of
+/// it), then the one limit as an amount in MB with its percent, - and + buttons of 1 % and a bar over the whole range.
+fn memory_share_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, available: f64) {
+    let percent = draft.get::<u32>(MEMORY_PERCENT).unwrap_or_else(|| prefs::DEFAULT_MEMORY_USAGE_PERCENT.into()).clamp(1, 100);
+    let kept = ui.data(|data| data.get_temp::<MemoryAmount>(memory_amount_id())).filter(|kept| kept.percent == percent);
+    let stored = kept.map_or(available * f64::from(percent) / 100.0, |kept| kept.mb).clamp(MEMORY_LEAST_MB, available);
+    let whole = |mb: f64| format!("{mb:.0}");
+    Text::new(crate::i18n::fmt(tl!("Available RAM: {ram} MB"), &[("ram", &whole(available))])).show(ui);
+    let (low, high) = (whole((available * 55.0 / 100.0).floor()), whole((available * 72.0 / 100.0).floor()));
+    Text::new(crate::i18n::fmt(tl!("Ideal Range: {low}-{high} MB"), &[("low", &low), ("high", &high)])).show(ui);
+
+    let label = tl!("Let PhotoCraft Use:");
     let tip = tl!(
-        "Limits all of PhotoCraft to this share of the computer's memory; the per-document limit above still applies to each document's History. At the default 70% with the default limit, PhotoCraft sizes itself to the memory it finds free. Applies at once."
+        "The most memory PhotoCraft may use for open documents, their History and its caches. The oldest History states go when a document needs more. Applies at once; the memory is not reserved in advance."
     );
+    let mut mb = stored;
+    Text::new(label).show(ui);
     Row::new().show(ui, |ui, _| {
-        Checkbox::new(Bind::bound(&mut on)).label(tl!("Memory Usage Percent")).tooltip(tip).show(ui);
-        NumberField::new(tl!("Memory Usage Percent"), Bind::bound(&mut percent)).range(1.0..=95.0).unit("%").enabled(on).tooltip(tip).show(ui);
+        let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
+        let shown = NumberField::new(label, Bind::given(Some(whole_mb(stored))))
+            .range(MEMORY_LEAST_MB..=available)
+            .step(1.0)
+            .codec(codec)
+            .whole_only(true)
+            .tooltip(tip)
+            .show(ui);
+        if let Some(next) = shown.edit.events.landed().copied().flatten()
+            && next != whole_mb(stored)
+        {
+            mb = next.clamp(MEMORY_LEAST_MB, available);
+        }
+        if let Some(alert) = &shown.out_of_range {
+            whole_range_alert(ui, alert.typed, MEMORY_LEAST_MB, available);
+        }
+        Text::new(crate::i18n::fmt(tl!("MB ({percent}%)"), &[("percent", &percent.to_string())])).show(ui);
     });
-    if (on, percent) == (was_on, was) {
-        return;
-    }
-    if on {
-        draft.set(MEMORY_PERCENT, &(percent.unwrap_or(70.0).clamp(1.0, 95.0).round() as u32));
-    } else {
-        // A TOML table holds no null: off removes the key.
-        draft.remove(MEMORY_PERCENT);
+    Row::new().show(ui, |ui, _| {
+        let step = available / 100.0;
+        let mut button = |ui: &mut egui::Ui, icon, name: &'static str, tip: &'static str, on: bool, by: f64| {
+            if IconButton::new(IconId::new(icon)).label(name).tooltip(tip).enabled(on).show(ui).clicked() {
+                mb = (stored + by).clamp(MEMORY_LEAST_MB, available);
+                // The amount changes away from the focus.
+                let now = [("mb", whole(whole_mb(mb))), ("percent", memory_percent_of(mb, available).to_string())];
+                let text = crate::i18n::fmt(tl!("{mb} MB ({percent}%)"), &now.each_ref().map(|(key, value)| (*key, value.as_str())));
+                craft::ui::runtime::access::announce(ui.ctx(), text, craft::ui::runtime::access::Politeness::Polite);
+            }
+        };
+        button(ui, "minus", tl!("Use Less Memory"), tl!("Lowers the amount by 1% of the available RAM."), stored > MEMORY_LEAST_MB, -step);
+        // The bar works in whole percents, so a key or wheel step moves the setting by exactly one, also from a typed
+        // amount between two. The least amount is the stop before the first percent above it, or any further left.
+        let first = (1..=100_u32).find(|p| available * f64::from(*p) / 100.0 > MEMORY_LEAST_MB).unwrap_or(100);
+        let thumb = f64::from(if stored <= MEMORY_LEAST_MB { first - 1 } else { percent });
+        let mut at = thumb;
+        Slider::new(Bind::bound(&mut at), 0.0..=100.0).label(label).step(1.0).value_text(format!("{} MB", whole(whole_mb(stored)))).tooltip(tip).show(ui);
+        button(ui, "plus", tl!("Use More Memory"), tl!("Raises the amount by 1% of the available RAM."), stored < available, step);
+        let at = at.round();
+        if at != thumb {
+            mb = (available * at / 100.0).clamp(MEMORY_LEAST_MB, available);
+        }
+    });
+    if mb != stored {
+        let next = memory_percent_of(mb, available);
+        ui.data_mut(|data| data.insert_temp(memory_amount_id(), MemoryAmount { percent: next, mb }));
+        if next != percent {
+            draft.set(MEMORY_PERCENT, &next);
+        }
     }
 }
 
-impl PrefsCustom {
-    /// The per-document RAM limit with the installed-RAM line and its help.
-    fn memory_mb_row(&self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-        let stored: u64 = draft.get(MEMORY_MB).unwrap_or(8192);
-        let mut mb = Some(stored as f64);
-        let (lo, hi) = prefs::range(MEMORY_MB).unwrap_or((256.0, 1_048_576.0));
-        let shown = NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb))
-            .range(lo..=hi)
-            .unit(" MB")
-            .tooltip(tl!("The most memory each open document may use for its pixels and History, in MB. Applies at once."))
-            .show(ui);
-        if let Some(alert) = &shown.out_of_range {
-            whole_range_alert(ui, alert.typed, lo, hi);
-        }
-        let mb = mb.unwrap_or(stored as f64).clamp(lo, hi).round() as u64;
-        if mb != stored {
-            draft.set(MEMORY_MB, &mb);
-        }
-        if let Some(ram) = self.installed_ram {
-            let installed = ram / (1 << 20);
-            let percent = mb as f64 * 100.0 / installed as f64;
-            help(
-                ui,
-                &crate::i18n::fmt(
-                    tl!("Installed RAM: {ram} MB; this limit: {percent}%"),
-                    &[("ram", &installed.to_string()), ("percent", &format!("{percent:.1}"))],
-                ),
-            );
-        }
-        help(ui, tl!("Limits each open document's pixels plus History. Oldest undo states are discarded when the limit is exceeded."));
-        help(ui, tl!("Applies immediately when saved. Memory is not reserved in advance."));
-        help(
-            ui,
-            tl!(
-                "With GPU Memory set to Automatic, this also limits the GPU layer budget. That budget is capped at one quarter of installed RAM and, when known, three eighths of the graphics card's memory, with a 512 MB minimum. Raising this limit beyond those caps does not increase the GPU budget."
-            ),
-        );
+/// Performance › Memory Usage's rows where PhotoCraft can reach `ram` bytes of memory. Where that is unknown, as in the
+/// browser, the limit is an amount in MB.
+fn memory_usage_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, ram: Option<u64>) {
+    match ram.map(|ram| (ram >> 20) as f64).filter(|available| *available > MEMORY_LEAST_MB) {
+        Some(available) => memory_share_rows(ui, draft, available),
+        None => memory_mb_row(ui, draft),
     }
+}
 
+/// The per-document RAM limit in MB and its help.
+fn memory_mb_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let stored: u64 = draft.get(MEMORY_MB).unwrap_or(8192);
+    let mut mb = Some(stored as f64);
+    let (lo, hi) = prefs::range(MEMORY_MB).unwrap_or((256.0, 1_048_576.0));
+    let shown = NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb))
+        .range(lo..=hi)
+        .unit(" MB")
+        .tooltip(tl!("The most memory each open document may use for its pixels and History, in MB. Applies at once."))
+        .show(ui);
+    if let Some(alert) = &shown.out_of_range {
+        whole_range_alert(ui, alert.typed, lo, hi);
+    }
+    let mb = mb.unwrap_or(stored as f64).clamp(lo, hi).round() as u64;
+    if mb != stored {
+        draft.set(MEMORY_MB, &mb);
+    }
+    help(ui, tl!("Limits each open document's pixels plus History. Oldest undo states are discarded when the limit is exceeded."));
+    help(ui, tl!("Applies immediately when saved. Memory is not reserved in advance."));
+    help(
+        ui,
+        tl!(
+            "With GPU Memory set to Automatic, this also limits the GPU layer budget. That budget is capped at one quarter of installed RAM and, when known, three eighths of the graphics card's memory, with a 512 MB minimum. Raising this limit beyond those caps does not increase the GPU budget."
+        ),
+    );
+}
+
+impl PrefsCustom {
     /// Performance › Graphics Processor Settings (#25956): the graphics card's name, Use Graphics Processor and the
     /// button of the advanced settings. Off is Rendering Mode's CPU / Compatibility and on its Automatic; a stored `gpu`
     /// shows as on and stays until the box is clicked. A change also writes `useGpu`, which older builds read.
@@ -2506,12 +2614,20 @@ mod performance_range_alert_tests;
 mod select_custom_canvas_color_tests;
 
 #[cfg(test)]
+#[path = "screen_mode_canvas_tests.rs"]
+mod screen_mode_canvas_tests;
+
+#[cfg(test)]
 #[path = "transparency_gamut_page_tests.rs"]
 mod transparency_gamut_page_tests;
 
 #[cfg(test)]
 #[path = "performance_page_tests.rs"]
 mod performance_page_tests;
+
+#[cfg(test)]
+#[path = "performance_memory_usage_tests.rs"]
+mod performance_memory_usage_tests;
 
 #[cfg(test)]
 #[path = "history_log_page_tests.rs"]

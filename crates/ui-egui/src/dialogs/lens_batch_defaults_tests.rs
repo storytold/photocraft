@@ -46,7 +46,8 @@ fn ok_on_the_defaults_saves_psd() {
 /// source's own format.
 #[test]
 fn the_command_keeps_its_own_defaults() {
-    let lc = photocraft_engine::lens_cmds::lens_params(LENS, &json!({}), photocraft_geom::Rect::new(0, 0, 40, 20), None).unwrap();
+    let lc =
+        photocraft_engine::lens_cmds::lens_params(LENS, &json!({}), photocraft_geom::Rect::new(0, 0, 40, 20), photocraft_color::ColorMode::Rgb, None).unwrap();
     assert!(lc.correct_distortion && lc.correct_ca && lc.correct_vignette, "corrections default to on");
     let doc = photocraft_engine::commands::find(LENS).unwrap().params;
     for key in [r#""correctVignette":bool=true"#, r#""correctCA":bool=true"#] {

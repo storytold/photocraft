@@ -486,6 +486,7 @@ fn place_aligned(doc: &mut Document, cmd: &str, ids: &[LayerId], placed: &[Layer
     }
     let (ox, oy) = p.origin;
     crate::canvas_geom::keeping_count_points(doc, |doc| crate::image_cmds::translate_doc(doc, cmd, ox, oy))?;
+    photocraft_engine_core::artboard_cmds::move_origin(doc, (ox, oy));
     if extra != (0, 0) {
         for id in placed {
             let Some(l) = doc.layer_mut(*id) else { continue };

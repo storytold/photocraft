@@ -6,8 +6,10 @@ use crate::cmd::{
     merge_group, move_mask, parse_blend, set_clipped, set_mask, set_mask_and_deselect,
 };
 use photocraft_color::BlendMode;
+use photocraft_doc::Document;
 
 mod replace_adjustment;
+mod reset_adjustment;
 
 /// Layer menu, first run: new layers and groups to the solid color fill layer.
 pub fn specs_before_gradient() -> Vec<CommandSpec> {
@@ -16,7 +18,7 @@ pub fn specs_before_gradient() -> Vec<CommandSpec> {
 
 /// Layer menu, last run: adjustment layers, move and translate.
 pub fn specs_after_gradient() -> Vec<CommandSpec> {
-    [adjustments(), vec![replace_adjustment::spec()], placement()].into_iter().flatten().collect()
+    [adjustments(), vec![replace_adjustment::spec(), reset_adjustment::spec()], placement()].into_iter().flatten().collect()
 }
 
 /// New layers and groups, and grouping the selected layers.
@@ -42,7 +44,7 @@ fn creation() -> Vec<CommandSpec> {
                 let opts = crate::group_options::GroupOptions::parse("layer.new.group", p)?;
                 let below = crate::group_options::below("layer.new.group", p)?;
                 let place = if below { crate::layer_place::Place::Below } else { crate::layer_place::Place::NewGroup };
-                let top = if below { None } else { s.active().and_then(|st| crate::layer_place::new_group_selection_anchor(&st.doc, st.selected_layers())) };
+                let top = if below { None } else { s.active().and_then(|st| crate::layer_place::selected_siblings_top(&st.doc, st.selected_layers())) };
                 let id = s.edit("New Group", |doc, active| {
                     let name = opts.name.clone().unwrap_or_else(|| doc.next_numbered_layer_name("Group"));
                     let mut group = Layer::group(name, vec![]);
@@ -148,6 +150,7 @@ fn duplication() -> Vec<CommandSpec> {
                     Some(board) => crate::layer_copy_cmds::insert_on_board(doc, id, dup, board)?,
                     None => doc.insert_above(Some(id), dup),
                 };
+                crate::clip_group::release_above_copy(doc, nid);
                 // A lone copy joins its original's link group, as in the reference application (#11217).
                 crate::layer_multi_cmds::relink_copies(doc, &[nid])?;
                 if !in_place {
@@ -165,7 +168,9 @@ fn duplication() -> Vec<CommandSpec> {
     )]
 }
 
-/// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361).
+/// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361),
+/// an artboard's that goes with its contents Delete Artboard (#30866), and a group's with `deleteKey`
+/// Delete Layer, as the Delete key on the canvas asks (#30498).
 /// With `groupOnly` the group goes and its children take its place in the stack, the topmost
 /// one active; without it the group goes with its contents and the row below becomes active.
 /// A layer that was alone in its group leaves that group active (#32055).
@@ -191,11 +196,19 @@ fn remove_layers(s: &mut Session, p: &Value) -> Result<Value> {
         return crate::layer_multi_cmds::delete_selected(s);
     }
     let id = layer_param(s, p)?;
-    let is_group = s.active().and_then(|st| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Group(_)));
+    let layer = s.active().and_then(|st| st.doc.layer(id));
+    let is_group = layer.is_some_and(|l| matches!(l.content, LayerContent::Group(_)));
+    let is_artboard = layer.is_some_and(|l| l.artboard().is_some());
     if group_only && !is_group {
         return Err(EngineError::Other("groupOnly needs a group; this layer is not one".into()));
     }
-    s.edit(if is_group { "Delete Group" } else { "Delete Layer" }, |doc, active| {
+    let by_key = !group_only && p.get("deleteKey").and_then(Value::as_bool).unwrap_or(false);
+    let name = match (is_group && !by_key, is_artboard && !group_only) {
+        (_, true) => "Delete Artboard",
+        (true, false) => "Delete Group",
+        (false, false) => "Delete Layer",
+    };
+    s.edit(name, |doc, active| {
         let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
         let before = crate::clip_group::Before::read(doc, &[id]);
         let bound = crate::variables_cmds::bound_layers(doc);
@@ -235,6 +248,42 @@ fn remove_layers(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// The enabled side of `layer.delete` for the menu, which passes no params.
+fn can_delete(s: &Session) -> std::result::Result<(), String> {
+    delete_refusal(s, &Value::Null)
+}
+
+/// Why `layer.delete` with `p` can't run: a target with Lock All, its own or a group's (#30489). A call that names its
+/// layer is judged on that layer alone. Without one it needs an active layer, and every selected layer counts, so one of
+/// them keeps the others too. Partial locks, the Background's among them, don't stop it. What was not measured is
+/// deleted as before: the Lock All of an artboard, an unlocked group that holds a locked layer, and a document in Quick
+/// Mask. No Lock All, its own or a group's, stops the Type tool deleting a new layer it keeps nothing of
+/// ([`Session::type_tool_dropping_layer`]); the same call from anywhere else is refused.
+pub fn delete_refusal(s: &Session, p: &Value) -> std::result::Result<(), String> {
+    let named = p.get("layer").is_some();
+    if p.get("layer").is_none_or(Value::is_null) {
+        has_layer(s)?;
+    }
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.quick_mask.is_some() {
+        return Ok(());
+    }
+    // A named target that doesn't resolve is the command's own error.
+    let target = if named { layer_param(s, p).ok() } else { None };
+    let targets = if named { target.as_slice() } else { d.selected_layers() };
+    for &id in targets {
+        let Some(path) = d.doc.path_of(id) else { continue };
+        if s.type_tool_dropping_layer == Some(id) {
+            continue;
+        }
+        let locked = (1..=path.len()).filter_map(|n| d.doc.layer_at(path.get(..n)?)).any(|l| l.locks.all && l.artboard().is_none());
+        if locked {
+            crate::commands::check_all_unlocked(&d.doc, id).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// Deleting and selecting layers, and setting their properties.
 fn deletion_and_selection() -> Vec<CommandSpec> {
     vec![
@@ -243,8 +292,8 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
             "Delete Layer",
             ["Layer", "Delete"],
             None,
-            r##"{"layer":id?,"groupOnly":bool?=false,"targetColors":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place; targetColors: in Quick Mask, make the colour channels active afterwards and hide the Quick Mask, as the Delete key does)"##,
-            has_layer,
+            r##"{"layer":id?,"groupOnly":bool?=false,"targetColors":bool?=false,"deleteKey":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place; targetColors: in Quick Mask, make the colour channels active afterwards and hide the Quick Mask, as the Delete key does; deleteKey: delete one group with its contents without asking and name the step Delete Layer, as the Delete key on the canvas does; no effect on several layers or with groupOnly; refused while a target has Lock All, its own or its group's, but not in Quick Mask; an artboard's lock does not count)"##,
+            can_delete,
             delete_layer
         ),
         cmd!(
@@ -300,8 +349,8 @@ fn order_and_clipping() -> Vec<CommandSpec> {
             "Create Clipping Mask",
             ["Layer"],
             Some("Cmd+Alt+G"),
-            r##"{"layer":id?} (no layer: every selected layer but the lowest clips to the layer below it)"##,
-            has_layer,
+            r##"{"layer":id?} (named layer: clips just that layer. Missing or null layer: clips the selection, with the lowest selected layer as the base when several layers are selected)"##,
+            can_create_clipping_mask,
             |s, p| set_clipped(s, p, true)
         ),
         cmd!(
@@ -314,6 +363,68 @@ fn order_and_clipping() -> Vec<CommandSpec> {
             |s, p| set_clipped(s, p, false)
         ),
     ]
+}
+
+/// The menu checks the selection, as it passes no params.
+fn can_create_clipping_mask(s: &Session) -> std::result::Result<(), String> {
+    create_clip_refusal(s, &Value::Null)
+}
+
+/// Create Clipping Mask checks the named layer when supplied, or the selection otherwise (#30561).
+/// A single target cannot be the Background, a group or artboard without a frame, or the bottom
+/// layer inside a group. Multiple selected layers must be adjacent siblings. Adjacent selections
+/// with a group among them were not measured and keep today's behaviour.
+pub(crate) fn create_clip_refusal(s: &Session, p: &Value) -> std::result::Result<(), String> {
+    let st = s.active().ok_or("no document open")?;
+    let named;
+    let targets = if p.get("layer").is_some_and(|layer| !layer.is_null()) {
+        named = layer_param(s, p).map_err(|e| e.to_string())?;
+        std::slice::from_ref(&named)
+    } else {
+        has_layer(s)?;
+        st.selected_layers()
+    };
+    match targets {
+        [] => Err("no active layer".into()),
+        [id] => {
+            let Some(layer) = st.doc.layer(*id) else { return Err(format!("no layer {}", id.0)) };
+            if st.doc.is_background(*id) {
+                return Err("the Background cannot be clipped".into());
+            }
+            if matches!(layer.content, LayerContent::Group(_)) && layer.frame.is_none() {
+                return Err("a group cannot be clipped".into());
+            }
+            let Some(path) = st.doc.path_of(*id) else { return Err("no active layer".into()) };
+            if path.len() > 1 && path.last() == Some(&0) {
+                return Err("nothing lies below this layer in its group".into());
+            }
+            Ok(())
+        }
+        many => {
+            if !are_adjacent_siblings(&st.doc, many) {
+                return Err("selected layers must be adjacent to create a clipping mask".into());
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Whether `selected` (ordered depth-first, bottom-to-top) are consecutive siblings in the same
+/// parent list.
+fn are_adjacent_siblings(doc: &Document, selected: &[LayerId]) -> bool {
+    let mut paths = selected.iter().map(|&id| doc.path_of(id));
+    let Some(Some(first)) = paths.next() else { return false };
+    let Some((&first_idx, parent)) = first.split_last() else { return false };
+    let mut prev_idx = first_idx;
+    for path in paths {
+        let Some(path) = path else { return false };
+        let Some((&idx, p)) = path.split_last() else { return false };
+        if p != parent || idx != prev_idx.saturating_add(1) {
+            return false;
+        }
+        prev_idx = idx;
+    }
+    true
 }
 
 /// Layer mask commands.
@@ -386,7 +497,7 @@ fn merging() -> Vec<CommandSpec> {
             merge_group(s, id)
         }),
         cmd!("layer.flattenImage", "Flatten Image", ["Layer"], None, "{}", has_doc, |s, _| {
-            s.edit("Flatten Image", |doc, active| {
+            let edit = |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
                 let fmt = doc.pixel_format();
                 // The composite is a layer the size of the canvas: one past the budget can't be held.
                 crate::allocation::check_layer(doc.bounds(), fmt.bytes_per_pixel() as u64, "Flatten Image")?;
@@ -398,10 +509,11 @@ fn merging() -> Vec<CommandSpec> {
                 }
                 *crate::pixels_mut(&mut bg)? = photocraft_compose::flatten_to_surface(doc, fmt, Some([1.0, 1.0, 1.0]));
                 *active = Some(bg.id);
+                crate::cmd::slice_cmds::keep_layer_slices(doc);
                 doc.layers = vec![bg].into();
                 Ok(())
-            })?;
-            Ok(Value::Null)
+            };
+            crate::jobs::edit_job(s, "Flatten Image", edit, |()| Value::Null)
         }),
     ]
 }
@@ -549,7 +661,7 @@ fn placement() -> Vec<CommandSpec> {
             "Move Layer",
             [],
             None,
-            r##"{"layer":id?,"dx":i32,"dy":i32,"units":"px"|"pt"="px" (pt: points, whole pixels at the document's resolution),"target":"pixels"|"mask"|"vectorMask"="pixels","selection":bool=false,"wrap":bool=false,"nest":bool=false} → null | {nested:[id]} (no layer: every selected layer; linked layers follow; target mask: a layer whose mask is unlinked moves that mask alone, a linked mask moves with the layer; target vectorMask: the same for the vector mask; selection: the selection moves too, in the same step; wrap: View › Pattern Preview, pixels that leave the canvas come back on the opposite edge so the tile stays seamless; nest: auto-nesting as the Move tool does it, a layer whose bounds centre lands on another artboard joins it and one whose centre is off every artboard leaves for the top level; a clipping base takes the layers clipped to it along and a clipped layer goes only where its base goes; artboards, the Background, empty layers, layers whose board doesn't change, groups that would nest too deep and layers locked with Prevent Auto-Nesting (on the layer, a group around it or the destination board) stay put, with their whole clipping group; nested lists the layers that changed board; a smart object last drawn with another Image Interpolation preference is drawn anew with the current one, but keeps its pixels when `nest` is given, true or false, as moves by hand give it: Move and Frame tool drags and arrow keys, and the Properties panel's X / Y)"##,
+            r##"{"layer":id?,"dx":i32,"dy":i32,"units":"px"|"pt"="px" (pt: points, whole pixels at the document's resolution),"target":"pixels"|"mask"|"vectorMask"="pixels","selection":bool=false,"wrap":bool=false,"nest":bool=false,"stepName":"Free Transform"? (History step name; Properties sends it for a smart object; default "Move"; any other value is refused)} → null | {nested:[id]} (no layer: every selected layer; linked layers follow; target mask: a layer whose mask is unlinked moves that mask alone, a linked mask moves with the layer; target vectorMask: the same for the vector mask; selection: the selection moves too, in the same step; wrap: View › Pattern Preview, pixels that leave the canvas come back on the opposite edge so the tile stays seamless; nest: auto-nesting as the Move tool does it, a layer whose bounds centre lands on another artboard joins it and one whose centre is off every artboard leaves for the top level; a clipping base takes the layers clipped to it along and a clipped layer goes only where its base goes; artboards, the Background, empty layers, layers whose board doesn't change, groups that would nest too deep and layers locked with Prevent Auto-Nesting (on the layer, a group around it or the destination board) stay put, with their whole clipping group; nested lists the layers that changed board; a smart object last drawn with another Image Interpolation preference is drawn anew with the current one, but keeps its pixels when `nest` is given, true or false, as moves by hand give it: Move and Frame tool drags and arrow keys, and the Properties panel's X / Y)"##,
             has_layer,
             crate::layer_multi_cmds::translate
         ),
@@ -565,6 +677,15 @@ fn placement() -> Vec<CommandSpec> {
     ]
 }
 
+/// Refuses a layer.setProps that would clip a filter layer, as Create Clipping Mask does (#32524).
+/// Dispatch also asks this before a floating selection drops, so a refusal changes nothing.
+pub(crate) fn clipping_refusal(s: &Session, p: &Value) -> Result<()> {
+    if p.get("clipped").and_then(Value::as_bool) == Some(true) {
+        crate::cmd::params::refuse_clipping_filter_layers(s, &prop_targets(s, p)?)?;
+    }
+    Ok(())
+}
+
 /// Applies layer.setProps to its target layers as one history step.
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     refuse_locks_in_indexed(s, p)?;
@@ -576,6 +697,9 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("layer.setProps", "`name` renames one layer, not several"));
     }
     let (opacity, fill) = (unit_prop(p, "opacity")?, unit_prop(p, "fill")?);
+    clipping_refusal(s, p)?;
+    // Dispatch asks this before a floating selection drops; a direct call of the command refuses too.
+    crate::extra_cmds::admit_hiding_index_layer(s, "layer.setProps", p)?;
     let label = props_label(p);
     // The eye: a history state only with History Options › Make Layer Visibility
     // Changes Undoable.
@@ -591,9 +715,6 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         let background = doc.background().map(|layer| layer.id);
         let index_layer = doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
         for (id, path) in targets {
-            if index_layer && background == Some(id) && p.get("visible").and_then(Value::as_bool) == Some(false) {
-                return Err(bad("layer.setProps", "the Index layer cannot be hidden"));
-            }
             let l = doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?;
             if background == Some(id) && (num("opacity") || num("fill") || blends) {
                 crate::extra_cmds::unlock_background(l);
@@ -616,7 +737,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Several layers at once (the Layers panel with several selected, as in Photoshop),
 /// else the given or active one.
-fn prop_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+pub(crate) fn prop_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
     match p.get("layers") {
         None | Some(Value::Null) => Ok(vec![layer_param(s, p)?]),
         Some(Value::String(target)) if target == "selectedNonBackground" => {
@@ -753,6 +874,10 @@ fn set_locks(l: &mut Layer, m: &serde_json::Map<String, Value>) -> Result<()> {
 #[cfg(test)]
 #[path = "delete_group_only_clip_tests.rs"]
 mod delete_group_only_clip_tests;
+
+#[cfg(test)]
+#[path = "../../../layer_delete_lock_all_tests.rs"]
+mod layer_delete_lock_all_tests;
 
 #[cfg(test)]
 #[path = "../../layer_indexed_lock_tests.rs"]
