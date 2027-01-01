@@ -58,7 +58,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     }
     // The command takes the active layer: with another one active now it would clear frames nobody asked about.
     if RestoreAllAsk::now(app) != Some(asked) {
-        alerts::report_error(app, tl!("Another layer is active now, so no frame was restored. Choose Restore All Frames again."));
+        alerts::report_error(app, tl!("The document or its active layer changed, so no frame was restored. Choose Restore All Frames again."));
         return true;
     }
     // Injected Enter and a click on the drawn Discard close the question without `dialogs::confirm`: it is judged here.
@@ -66,7 +66,8 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         alerts::report_error(app, error);
         return true;
     }
-    // As from the menu: the History panel shows the new state.
+    // As from the menu: a held Type box drag is applied first, and the History panel shows the new state.
+    crate::type_box_preview::end_drag(app);
     let history = crate::panels::history::mark(app);
     let result = app.run(COMMAND, json!({}));
     crate::panels::history::file(app, history);

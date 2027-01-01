@@ -11,7 +11,7 @@ use crate::shortcut_dispatch::tests::{app_harness, tap};
 const COMMAND: &str = "layer.videoLayers.restoreAllFrames";
 
 /// A blank video layer of three frames, the first two painted, shown at the second one.
-fn app() -> Box<PhotocraftApp> {
+pub(crate) fn app() -> Box<PhotocraftApp> {
     app_painted(2)
 }
 
