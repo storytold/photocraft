@@ -258,6 +258,14 @@ impl GradientEditorDialog {
         self
     }
 
+    /// Follows the canvas of the document the Gradient tool's editor opened on (its id changes with the document's index
+    /// or window); `None` while another document is active (#28959).
+    pub(crate) fn set_sampling_canvas(&mut self, canvas: Option<egui::Id>) {
+        if self.opener == Opener::Tool {
+            self.canvas = canvas;
+        }
+    }
+
     /// The canvas the Gradient tool's editor samples a click on into its selected colour stop (#28959), if any.
     pub(crate) fn sampling_canvas(&self) -> Option<egui::Id> {
         self.canvas

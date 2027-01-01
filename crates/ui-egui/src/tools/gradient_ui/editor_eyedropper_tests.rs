@@ -285,3 +285,21 @@ fn escape_gives_the_focus_back_to_the_gradient_picker() {
     assert!(!is_open(&h), "Escape closed the editor");
     assert!(h.get_by_label("Gradient picker").is_focused(), "the focus is back on the preview");
 }
+
+#[test]
+fn escape_gives_the_focus_back_to_the_picker_with_an_opacity_stop_selected() {
+    let mut h = app();
+    h.get_by_label("Gradient picker").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, super::dialog(), "opacityStops", json!([[0, 100], [1, 40]])).unwrap();
+    h.run_steps(3);
+    click_marker(&mut h, "Opacity stop 2 of 2");
+    assert_eq!(shown_tool(h.state()), Tool::Gradient, "the Gradient tool's bar stays while the editor is open");
+    h.key_press(Key::Escape);
+    h.run_steps(6);
+    assert!(!is_open(&h), "Escape closed the editor");
+    assert!(h.get_by_label("Gradient picker").is_focused(), "the focus is back on the preview");
+}

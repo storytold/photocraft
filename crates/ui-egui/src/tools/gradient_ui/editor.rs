@@ -4,8 +4,8 @@
 //! `gradient.presets.stop {action: "set"}`, Cancel and Escape leave the tool's gradient as it was; neither adds a
 //! history state. Save As Preset adds the gradient as edited to the Gradients panel and leaves the dialog open.
 //!
-//! A colour picked for a stop that follows the foreground or background colour stays that colour: the dialog drops the
-//! link of a live stop whose colour changed, and its live stops follow the current colours while it is open. OK with
+//! A colour other than the one it shows, picked for a stop that follows the foreground or background colour, stays
+//! that colour: the dialog drops the link of a live stop whose colour changed, and its live stops follow the current colours while it is open. OK with
 //! nothing edited runs nothing, even when automation changed the tool's gradient while the dialog was open. An edit
 //! is stored only over the gradient the dialog opened on: when the tool's gradient changed meanwhile, OK stores
 //! nothing and says so, rather than mix the edit with the other gradient's name and midpoints.
@@ -80,6 +80,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) {
     let shown = stops::of_preset(&preset, fg, bg);
     app.gradient.tool_editor = Some(Opening { stops: shown.clone(), preset });
     app.gradient.refocus_picker = app.gradient.picker_focused;
+    app.gradient.editor_doc = app.session.active().map(|st| st.doc.id);
     // A click on the document's canvas samples into the selected colour stop (#28959).
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     app.framework.dialogs.open(GradientEditorDialog::for_tool(shown, fg, bg).sampling(canvas));
@@ -90,8 +91,16 @@ pub(crate) fn open(app: &mut PhotocraftApp) {
 /// tool. A cancelled editor changes nothing.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
+    // The canvas of the document the editor opened on, while that one is active: its id follows the document's index.
+    let active = app.session.active().map(|st| st.doc.id);
+    let canvas = if active.is_some() && active == app.gradient.editor_doc {
+        app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id())
+    } else {
+        None
+    };
     if let Some(open) = app.framework.dialogs.get_mut_by_id::<GradientEditorDialog>(dialog()) {
         open.set_colors(fg, bg);
+        open.set_sampling_canvas(canvas);
         if open.take_save() {
             let edited = open.current().stops.clone();
             save(app, &edited);
@@ -99,6 +108,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         return;
     }
     let opening = app.gradient.tool_editor.take();
+    app.gradient.editor_doc = None;
+    // The picker takes the focus back only while the Gradient tool's bar is the one to show it.
+    app.gradient.refocus_picker &= app.ui.tool == crate::Tool::Gradient;
     if let Some(DialogResult::Ok(edited)) = app.framework.dialogs.take_by_id::<GradientEditorDialog>(dialog())
         && let Some(opening) = opening
     {

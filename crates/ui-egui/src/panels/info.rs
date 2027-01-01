@@ -452,7 +452,8 @@ pub(crate) fn tool_color_picker_open(app: &PhotocraftApp) -> bool {
 }
 
 /// The Info panel's hint line: while the foreground or background Color Picker is open, a click on the image picks
-/// its new colour (#19717), and so does Edit › Fill (#14654). The longer text the 32-bit picker first shows is not measured, so it is left out.
+/// its new colour (#19717), and so does Edit › Fill (#14654) and the Gradient tool's Gradient Editor with a colour stop
+/// selected (#28959). The longer text the 32-bit picker first shows is not measured, so it is left out.
 pub(crate) fn hint(app: &PhotocraftApp) -> Option<Label> {
     // Edit › Fill open: the Eyedropper it shows picks the Foreground colour with a click (#14654); the Gradient tool's
     // Gradient Editor the selected colour stop's (#28959).

@@ -71,6 +71,8 @@ pub struct LiveGradient {
     preview: Option<(u64, Arc<Document>)>,
     /// Screen point of the Enter-opened gradient preset picker while it is open (#17545).
     pub(crate) enter_picker: Option<[f32; 2]>,
+    /// The document the Gradient tool's editor opened on, while it is open: only that document's canvas is sampled.
+    pub(crate) editor_doc: Option<DocId>,
     /// The Gradient picker in the options bar had the keyboard focus when last drawn.
     picker_focused: bool,
     /// The Gradient Editor opened from the focused picker: the picker takes the focus back when it is drawn again (the

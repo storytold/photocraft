@@ -61,9 +61,9 @@ pub(crate) enum DialogPick {
     Locator,
     /// Type › Match Font… is open: a drag moves or resizes its box (`match_font_ui`).
     MatchFontBox,
-    /// The Gradient tool's Gradient Editor is the top dialog with a colour stop selected: a click on the image gives
-    /// the stop the colour the Eyedropper picks there, which the toolbar and the options bar show as current meanwhile
-    /// ([`shown_tool`], #28959).
+    /// The Gradient tool's Gradient Editor is the top dialog with a colour stop selected, over the canvas of the
+    /// document it opened on: a click on the image gives the stop the colour the Eyedropper picks there, which the
+    /// toolbar and the options bar show as current meanwhile ([`shown_tool`], #28959).
     GradientStop,
 }
 
@@ -112,7 +112,8 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
         let editor = crate::gradient_ui::editor::open_dialog(app)?;
         // Only over the document the editor opened on: nothing to sample with no document, nor once another is active.
         let active = app.session.active_index().map(|idx| CanvasHost::primary(app, idx).canvas_id());
-        let sampled = editor.sampling_canvas().is_some_and(|canvas| Some(canvas) == active);
+        let same_document = app.session.active().map(|st| st.doc.id) == app.gradient.editor_doc;
+        let sampled = same_document && editor.sampling_canvas().is_some_and(|canvas| Some(canvas) == active);
         return editor.selected_color_stop().filter(|_| sampled).map(|_| DialogPick::GradientStop);
     }
     if let Some((dropper, _)) = app.dialog_dropper.as_ref().filter(|(dropper, _)| *dropper == top) {
