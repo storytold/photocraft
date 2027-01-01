@@ -247,8 +247,8 @@ fn eval3(t: &Transform, v: &[f32]) -> [f32; 3] {
 
 // ------------------------------------------------------------------ commands
 
-fn has_doc(s: &Session) -> std::result::Result<(), String> {
-    s.active().map(|_| ()).ok_or_else(|| "no document open".into())
+fn always(_: &Session) -> std::result::Result<(), String> {
+    Ok(())
 }
 
 fn is_32(s: &Session) -> std::result::Result<(), String> {
@@ -256,12 +256,12 @@ fn is_32(s: &Session) -> std::result::Result<(), String> {
     if d.doc.depth == SampleType::F32 { Ok(()) } else { Err("32-bit Preview Options apply to 32-bit documents".into()) }
 }
 
-/// Select a simulated proof (`kind`) and turn Proof Colors on. Plates use the working CMYK.
+/// Select a simulated proof (`kind`) and turn Proof Colors on. With no document open, sets the
+/// proof setup new documents start with (#32410). Plates use the working CMYK.
 pub fn set_kind(s: &mut Session, kind: ProofKind) -> Result<Value> {
-    let st = s.active().ok_or(EngineError::NoDocument)?;
-    let (id, doc) = (st.doc.id, st.doc.clone());
     let plates = matches!(kind, ProofKind::Plate(_) | ProofKind::CmyPlate);
     let cmyk = photocraft_color::ColorMode::Cmyk;
+    let active = s.active().map(|st| (st.doc.id, st.doc.clone()));
     let working = if !plates {
         None
     } else if s.authorize.is_some() && s.color().working_reads_file(None, cmyk) {
@@ -269,23 +269,36 @@ pub fn set_kind(s: &mut Session, kind: ProofKind) -> Result<Value> {
         // stands in, and the result names it.
         Some(crate::color_cmds::ProofSetup::default().profile)
     } else {
-        Some(s.color().resolve("working-cmyk", Some(&doc), Some(cmyk))?)
+        Some(s.color().resolve("working-cmyk", active.as_ref().map(|(_, doc)| doc.as_ref()), Some(cmyk))?)
     };
-    let pv = match working {
-        Some(w) => {
-            let pv = s.color_mut().proof_mut_replacing(id);
-            pv.setup.profile = w;
-            pv.setup.name = "working-cmyk".into();
-            pv
-        }
-        None => {
-            crate::color_cmds::settle_proof(s, id);
-            s.color_mut().proof_mut(id)
-        }
-    };
-    pv.setup.kind = kind;
-    pv.enabled = true;
-    Ok(json!({"proof": kind.id(), "profile": pv.setup.profile.description, "proofColors": true}))
+    if let Some((id, _)) = active {
+        let pv = match working {
+            Some(w) => {
+                let pv = s.color_mut().proof_mut_replacing(id);
+                pv.setup.profile = w;
+                pv.setup.name = "working-cmyk".into();
+                pv
+            }
+            None => {
+                crate::color_cmds::settle_proof(s, id);
+                s.color_mut().proof_mut(id)
+            }
+        };
+        pv.setup.kind = kind;
+        pv.enabled = true;
+        return Ok(json!({"proof": kind.id(), "profile": pv.setup.profile.description, "proofColors": true}));
+    }
+    // No document: the setup new documents start with. Automation can't read a working CMYK profile file, so the built-in
+    // profile stands in for the one Color Settings names, and the rest of the chosen setup is kept.
+    let mut setup = crate::color_cmds::session_default_proof(s);
+    if let Some(w) = working {
+        setup.profile = w;
+        setup.name = "working-cmyk".into();
+    }
+    setup.kind = kind;
+    let profile = setup.profile.description.clone();
+    s.color_mut().set_default_proof(setup);
+    Ok(json!({"proof": kind.id(), "profile": profile, "proofColors": false, "forNewDocuments": true}))
 }
 
 fn run_kind(s: &mut Session, id: &str) -> Result<Value> {
@@ -322,8 +335,8 @@ macro_rules! kind_spec {
             label: $label,
             menu: &["View", "Proof Setup"],
             shortcut: None,
-            params: "{} (sets the proof and turns Proof Colors on)",
-            enabled: has_doc,
+            params: "{} (sets the proof and turns Proof Colors on; with no document open, sets the proof new documents start with)",
+            enabled: always,
             run: |s, _| run_kind(s, $id),
             journal: false,
         }

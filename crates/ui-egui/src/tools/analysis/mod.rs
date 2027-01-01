@@ -294,10 +294,13 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "image.analysis.selectDataPoints" => Some(true),
         DEFAULT_SCALE | SET_SCALE => Some(app.session.active().is_some_and(|doc| doc.doc.measurement.scale.is_default() == (id == DEFAULT_SCALE))),
         _ => {
-            // View › Proof Setup simulations: checked while that proof is shown.
+            // View › Proof Setup simulations: checked while that proof is shown, or when chosen
+            // for new documents with no document open (#32410).
             // A check item with no document too: an item's kind never changes (native menus).
             let kind = id.strip_prefix("view.proofSetup.").and_then(photocraft_engine::proof_sim::ProofKind::from_id)?;
-            let Some(d) = app.session.active() else { return Some(false) };
+            let Some(d) = app.session.active() else {
+                return Some(app.session.color().default_proof_kind() == kind);
+            };
             let pv = app.session.color().proof(d.doc.id);
             Some(pv.enabled && pv.setup.kind == kind)
         }

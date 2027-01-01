@@ -443,12 +443,20 @@ pub fn validate_settings(c: &ColorSettings) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Per-document proofing state and the default setup new documents start with (#32410).
+#[derive(Default, craft_ui_macros::PlainData)]
+struct ProofState {
+    by_doc: HashMap<DocId, ProofView>,
+    /// The setup View › Proof Setup chose with no document open; `None` follows the working CMYK of Color Settings.
+    default: Option<ProofSetup>,
+}
+
 /// Session-wide colour settings and caches ([`ColorExt::color`]).
 #[derive(Default)]
 pub struct ColorState {
     /// Edit › Color Settings (persisted with the preferences).
     pub settings: ColorSettings,
-    proofs: craft_tracked::Tracked<HashMap<DocId, ProofView>>,
+    proofs: craft_tracked::Tracked<ProofState>,
     /// The displays and their ICC profiles as read by the platform, primary (menu-bar) display
     /// first (used when Color Settings › Monitor Profile is `auto`; none = sRGB display).
     pub displays: Vec<crate::display_color::Display>,
@@ -890,19 +898,46 @@ impl ColorState {
         }
     }
 
-    /// Proofing state of a document (defaults: the working CMYK, relative colorimetric + BPC, off).
-    pub fn proof(&self, doc: DocId) -> ProofView {
-        self.proofs.get(&doc).cloned().unwrap_or_else(|| self.default_proof())
+    /// The proof setup a new document starts with: the one View › Proof Setup chose with no document open (#32410), else
+    /// the working CMYK of Color Settings, relative colorimetric with black point compensation (#30841).
+    pub fn default_proof(&self) -> ProofSetup {
+        self.default_view().setup
     }
 
-    /// The proofing state of a document without one of its own: the working CMYK of Color Settings, relative
-    /// colorimetric with black point compensation (#30841). The UI asks per frame, so the profile is the cached
+    /// The kind of [`Self::default_proof`], without reading the working CMYK (the menu asks per frame).
+    pub fn default_proof_kind(&self) -> crate::proof_sim::ProofKind {
+        self.proofs.default.as_ref().map_or(crate::proof_sim::ProofKind::Profile, |setup| setup.kind)
+    }
+
+    /// Whether the setup new documents start with follows the working CMYK of Color Settings: none was chosen, or the
+    /// one chosen names the working CMYK (`working-cmyk`, as the plates and Working CMYK do), so its profile changes
+    /// with the setting, as a document's that has no setup of its own (#30841). One naming another profile is kept.
+    pub(crate) fn default_proof_follows_working_cmyk(&self) -> bool {
+        self.proofs.default.as_ref().is_none_or(|setup| working_space_named(Some(&setup.name), ColorMode::Cmyk) == Some(ColorSpace::Cmyk))
+    }
+
+    pub(crate) fn set_default_proof(&mut self, setup: ProofSetup) {
+        self.proofs.default = Some(setup);
+    }
+
+    /// Proofing state of a document (defaults: the setup new documents start with, off).
+    pub fn proof(&self, doc: DocId) -> ProofView {
+        self.proofs.by_doc.get(&doc).cloned().unwrap_or_else(|| self.default_view())
+    }
+
+    /// The proofing state of a document without one of its own: the chosen new-document setup, else the working CMYK of
+    /// Color Settings (#30841). A chosen setup that names the working CMYK takes its profile from Color Settings as they
+    /// are now ([`Self::default_proof_follows_working_cmyk`]). The UI asks per frame, so the profile is the cached
     /// converter's, neither read nor copied here.
-    fn default_proof(&self) -> ProofView {
-        let mut setup = ProofSetup::default();
-        // The default setup holds the built-in already; a converter for it would be made for nothing.
-        if self.settings.working_cmyk != Builtin::CoatedCmyk.id() {
-            setup.profile = Arc::clone(self.working_cmyk_converter().profile());
+    fn default_view(&self) -> ProofView {
+        let mut setup = self.proofs.default.clone().unwrap_or_default();
+        if self.default_proof_follows_working_cmyk() {
+            // The default setup holds the built-in already; a converter for it would be made for nothing.
+            setup.profile = if self.settings.working_cmyk != Builtin::CoatedCmyk.id() {
+                Arc::clone(self.working_cmyk_converter().profile())
+            } else {
+                ProofSetup::default().profile
+            };
         }
         ProofView { setup, gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() }
     }
@@ -915,25 +950,26 @@ impl ColorState {
     /// Borrow the document's proofing state without cloning its profile or allocating defaults.
     /// `None` means the unchanged defaults documented by [`Self::proof`].
     pub fn proof_ref(&self, doc: DocId) -> Option<&ProofView> {
-        self.proofs.get(&doc)
+        self.proofs.by_doc.get(&doc)
     }
 
     pub(crate) fn proof_mut(&mut self, doc: DocId) -> &mut ProofView {
         // Only for a document without a state: it may read the working CMYK.
-        let missing = (!self.proofs.contains_key(&doc)).then(|| self.default_proof());
-        self.proofs.entry(doc).or_insert_with(|| missing.unwrap_or_default())
+        let missing = (!self.proofs.by_doc.contains_key(&doc)).then(|| self.default_view());
+        self.proofs.by_doc.entry(doc).or_insert_with(|| missing.unwrap_or_default())
     }
 
-    /// [`Self::proof_mut`] for a caller that replaces the profile: a document without a state starts from the built-in
-    /// setup, so the working CMYK is not read for a profile that is thrown away.
+    /// [`Self::proof_mut`] for a caller that replaces the profile: a document without a state starts from the chosen
+    /// new-document setup or else the built-in one, so the working CMYK is not read for a profile that is thrown away.
     pub(crate) fn proof_mut_replacing(&mut self, doc: DocId) -> &mut ProofView {
-        self.proofs.entry(doc).or_insert_with(|| ProofView { gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() })
+        let setup = self.proofs.default.clone().unwrap_or_default();
+        self.proofs.by_doc.entry(doc).or_insert_with(|| ProofView { setup, gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() })
     }
 
     /// Forgets the proofing state of a document that closes: its file, opened again, has the same id and starts anew.
     pub(crate) fn forget_proof(&mut self, doc: DocId) {
-        if self.proofs.contains_key(&doc) {
-            self.proofs.remove(&doc);
+        if self.proofs.by_doc.contains_key(&doc) {
+            self.proofs.by_doc.remove(&doc);
         }
     }
 
@@ -2588,7 +2624,7 @@ fn profile_info(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The proof profile `spec` names for `doc`, the `working…` specs read from Color Settings.
-fn proof_profile(s: &Session, spec: &str, doc: &Document) -> Result<Arc<Profile>> {
+fn proof_profile(s: &Session, spec: &str, doc: Option<&Document>) -> Result<Arc<Profile>> {
     // An automation gate means the caller only holds directory capabilities, which do not cover a
     // working space stored as a profile file (as in `convert_mode`).
     if s.authorize.is_some() && s.color().working_reads_file(Some(spec), ColorMode::Cmyk) {
@@ -2597,14 +2633,13 @@ fn proof_profile(s: &Session, spec: &str, doc: &Document) -> Result<Arc<Profile>
             Builtin::CoatedCmyk.id()
         )));
     }
-    s.color().resolve(spec, Some(doc), Some(ColorMode::Cmyk))
+    s.color().resolve(spec, doc, Some(ColorMode::Cmyk))
 }
 
 fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
-    let st = s.active().ok_or(EngineError::NoDocument)?;
-    let (id, doc) = (st.doc.id, st.doc.clone());
+    let active = s.active().map(|st| (st.doc.id, st.doc.clone()));
     let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
-    let profile = proof_profile(s, &name, &doc)?;
+    let profile = proof_profile(s, &name, active.as_ref().map(|(_, doc)| doc.as_ref()))?;
     let intent = intent_param(p)?;
     let setup = ProofSetup {
         name,
@@ -2614,28 +2649,58 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
         simulate_paper: bool_param(p, "simulatePaper", false),
         kind: crate::proof_sim::ProofKind::Profile,
     };
-    let pv = s.color_mut().proof_mut_replacing(id);
-    pv.setup = setup.clone();
-    // Choosing a proof condition shows it, as the fixed presets do.
-    pv.enabled = true;
-    Ok(
-        json!({ "profile": setup.profile.description, "intent": setup.intent.id(), "bpc": setup.bpc, "simulatePaper": setup.simulate_paper, "proofColors": pv.enabled }),
-    )
+    if let Some((id, _)) = active {
+        let pv = s.color_mut().proof_mut_replacing(id);
+        pv.setup = setup.clone();
+        // Choosing a proof condition shows it, as the fixed presets do.
+        pv.enabled = true;
+        return Ok(
+            json!({ "profile": setup.profile.description, "intent": setup.intent.id(), "bpc": setup.bpc, "simulatePaper": setup.simulate_paper, "proofColors": pv.enabled }),
+        );
+    }
+    s.color_mut().set_default_proof(setup.clone());
+    Ok(json!({
+        "profile": setup.profile.description,
+        "intent": setup.intent.id(),
+        "bpc": setup.bpc,
+        "simulatePaper": setup.simulate_paper,
+        "proofColors": false,
+        "forNewDocuments": true,
+    }))
 }
 
 /// [`ColorState::proof`] for a command. Automation can't read a working space stored as a profile file (as in
-/// [`proof_setup`]): a document without a setup of its own is then proofed with the built-in profile, which the View
-/// commands name in their result.
+/// [`proof_setup`]): a document without a setup of its own is then proofed with the setup new documents start with, its
+/// profile the built-in one, which the View commands name in their result.
 pub(crate) fn session_proof(s: &Session, id: DocId) -> ProofView {
-    let file = s.authorize.is_some() && s.color().proof_ref(id).is_none() && s.color().working_reads_file(None, ColorMode::Cmyk);
-    if file { ProofView { gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() } } else { s.color().proof(id) }
+    let file = s.authorize.is_some()
+        && s.color().proof_ref(id).is_none()
+        && s.color().default_proof_follows_working_cmyk()
+        && s.color().working_reads_file(None, ColorMode::Cmyk);
+    if !file {
+        return s.color().proof(id);
+    }
+    ProofView { setup: session_default_proof(s), gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() }
+}
+
+/// [`ColorState::default_proof`] for a command. Automation can't read a working CMYK stored as a profile file: the setup
+/// new documents start with then keeps its kind, intent, BPC and paper options, and only its profile, which would be read
+/// from the file, is the built-in one.
+pub(crate) fn session_default_proof(s: &Session) -> ProofSetup {
+    if s.authorize.is_some() && s.color().default_proof_follows_working_cmyk() && s.color().working_reads_file(None, ColorMode::Cmyk) {
+        let mut setup = s.color().proofs.default.clone().unwrap_or_default();
+        setup.profile = ProofSetup::default().profile;
+        setup
+    } else {
+        s.color().default_proof()
+    }
 }
 
 /// Gives the document the proofing state a command starts from ([`session_proof`]), when it has none.
 pub(crate) fn settle_proof(s: &mut Session, id: DocId) {
     if s.color().proof_ref(id).is_none() {
         let proof = session_proof(s, id);
-        s.color_mut().proofs.insert(id, proof);
+        s.color_mut().proofs.by_doc.insert(id, proof);
     }
 }
 
@@ -2644,6 +2709,7 @@ pub(crate) fn settle_proof(s: &mut Session, id: DocId) {
 fn kept_proof(s: &Session, id: DocId) -> ProofView {
     let mut proof = session_proof(s, id);
     if s.authorize.is_some()
+        && s.color().default_proof_follows_working_cmyk()
         && s.color().working_reads_file(None, ColorMode::Cmyk)
         && let Some(read) = s.color().read_working_cmyk()
     {
@@ -2660,7 +2726,7 @@ pub(crate) fn replace_settings(s: &mut Session, next: ColorSettings) {
         for id in open {
             if s.color().proof_ref(id).is_none() {
                 let proof = kept_proof(s, id);
-                s.color_mut().proofs.insert(id, proof);
+                s.color_mut().proofs.by_doc.insert(id, proof);
             }
         }
     }
@@ -2680,7 +2746,7 @@ fn gamut_warning(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
     // Resolved before anything changes, so a refused or unreadable override leaves the warning as it was.
-    let other = p.get("profile").and_then(Value::as_str).map(|spec| proof_profile(s, spec, &doc)).transpose()?;
+    let other = p.get("profile").and_then(Value::as_str).map(|spec| proof_profile(s, spec, Some(&doc))).transpose()?;
     settle_proof(s, doc.id);
     let pv = s.color_mut().proof_mut(doc.id);
     pv.gamut_warning = p.get("on").and_then(Value::as_bool).unwrap_or(!pv.gamut_warning);
@@ -2974,7 +3040,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Proof Setup…",
             [],
             r##"{"profile":"working-cmyk|srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk" (or a path to an .icc file, including one imported with edit.importProfile)="working-cmyk","intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"simulatePaper":bool=false}"##,
-            has_doc,
+            always,
             proof_setup,
             false
         ),
