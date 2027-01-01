@@ -5,6 +5,33 @@
 use super::*;
 
 #[test]
+fn mip_submission_panic_is_recorded_after_a_successful_composite() {
+    let health = DeviceHealth::new();
+    let result = finish_composite(&health, None, Ok(Default::default()), || panic!("device removed during Queue::submit"));
+    assert!(result.is_err());
+    assert_eq!(health.panicked().as_deref(), Some("device removed during Queue::submit"));
+    assert!(!health.device_lost(), "only the device can confirm a loss");
+    let mut retried = false;
+    assert!(finish_composite(&health, None, Ok(Default::default()), || retried = true).is_err());
+    assert!(!retried);
+}
+
+#[test]
+fn mip_submission_rechecks_device_health_before_reporting_success() {
+    let health = DeviceHealth::new();
+    let stats = photocraft_gpu::Stats { tiles_uploaded: 3, ..Default::default() };
+    let mut calls = 0;
+    let done = finish_composite(&health, None, Ok(stats), || calls += 1).unwrap();
+    assert_eq!(done.tiles_uploaded, 3);
+    let failed = Err(photocraft_gpu::Unsupported("unsupported blend".into()));
+    assert_eq!(finish_composite(&health, None, failed, || calls += 1).unwrap_err().0, "unsupported blend");
+    assert_eq!(calls, 1, "only successful composites submit mipmaps");
+
+    let result = finish_composite(&health, None, Ok(stats), || health.mark(Fault::Error("submission failed".into())));
+    assert!(result.unwrap_err().0.contains("submission failed"));
+}
+
+#[test]
 fn queue_writes_that_panic_are_recorded_instead_of_escaping() {
     let _gpu = photocraft_testkit::gpu_lock();
     let rs = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| egui_kittest::wgpu::create_render_state(wgpu_setup(), Default::default())));
