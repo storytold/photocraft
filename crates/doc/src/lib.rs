@@ -680,8 +680,9 @@ pub struct SmartObject {
     /// The filter mask was deleted from these smart filters, rather than never painted (a mask is stored only once it
     /// is painted). Erase to History reads it from its source. Not saved: a reopened document reads as never painted.
     pub filter_mask_deleted: bool,
-    /// Edit › Transform › Warp on the smart object, in source-image coordinates; applied before
-    /// `transform` when re-rendering from the source, so warping stays lossless.
+    /// Edit › Transform › Warp on the smart object, in the placement's units (the source pixels
+    /// unless `placed_size` gives another size); applied before `transform` when re-rendering from
+    /// the source, so warping stays lossless.
     pub warp: Option<photocraft_geom::warp::Warp>,
     /// Layer › Smart Objects › Stack Mode: when set, the source's top-level layers are combined
     /// per pixel with this statistic instead of composited.
@@ -696,19 +697,20 @@ pub struct SmartObject {
     /// object is drawn with ([`Self::sampling`]) in a private layer block, which reopens as this field.
     pub drawn_interpolation: Option<photocraft_geom::Interpolation>,
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
-    /// full projective map from source pixels to document pixels, row-major 3×3. It overrides
-    /// `transform`, which then holds its affine approximation at the source origin.
+    /// full projective map from the placement's units to document pixels, row-major 3×3. It
+    /// overrides `transform`, which then holds its affine approximation at the placement origin.
     pub perspective: Option<[f64; 9]>,
-    /// The `Sz  ` a `SoLd`/`SoLE` stored: the placed object's size in the descriptor's own
-    /// units, which the source image is scaled to before `warp` and `transform` apply (it need
-    /// not equal the embedded file's pixel size — #10207). `None` for objects without one,
-    /// whose source pixels go to the warp and transform as they are. Boxed: inline it grows every
-    /// layer enum past clippy's variant-size limit.
+    /// The size of the unit space the source image is scaled to before `warp`, `transform` and
+    /// `perspective` apply. A `SoLd`/`SoLE` initializes it from `Sz  ` (which need not equal the
+    /// embedded file's pixel size — #10207); replacing contents updates it to those contents'
+    /// pixels, so the placement is not scaled by the replaced contents again. `None` for an
+    /// object whose source pixels go to the warp and transform as they are. Boxed: inline it
+    /// grows every layer enum past clippy's variant-size limit.
     pub placed_size: Option<Box<(f64, f64)>>,
 }
 
 impl SmartObject {
-    /// The placed size in the descriptor's own units.
+    /// The placed size in the units `warp`, `transform` and `perspective` are defined over.
     pub fn placed_size(&self) -> Option<(f64, f64)> {
         self.placed_size.as_deref().copied()
     }

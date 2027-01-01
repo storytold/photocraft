@@ -1068,9 +1068,9 @@ impl Ex<'_> {
             }
             return;
         }
-        // `Sz  ` is in the descriptor's own units (`sm.placed_size`, #10207), not necessarily
+        // `Sz  ` is in the transform's units (`sm.placed_size`, #10207), not necessarily
         // the source's pixels; the stored value is the fallback for a document that predates
-        // the field, and a re-authored object has neither and writes its source size.
+        // the field, and a re-authored object without either writes its source size.
         let size = sm.placed_size().or_else(|| same_source.and_then(|t| crate::smart_map::stored_size(&t.descriptor))).unwrap_or(src.size);
         let size = if size.0 > 0.0 && size.1 > 0.0 { size } else { size_from_layer(sm) };
         let mut warnings = Vec::new();

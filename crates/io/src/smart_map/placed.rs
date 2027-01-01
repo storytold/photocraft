@@ -6,11 +6,11 @@ use super::{Affine, BezierMesh, Descriptor, Id, ObjectArray, UnicodeString, Valu
 pub struct PlacedSpec<'a> {
     pub idnt: &'a str,
     pub placed: &'a str,
-    /// Source pixels → document pixels.
+    /// Placement units → document pixels.
     pub transform: Affine,
     /// Distort / Perspective: the full projective map (row-major 3×3), overriding `transform`.
     pub perspective: Option<[f64; 9]>,
-    /// Source size in pixels.
+    /// Size of the placement's unit space (`Sz  `), usually the source's pixels.
     pub size: (f64, f64),
     /// Source resolution.
     pub dpi: f64,

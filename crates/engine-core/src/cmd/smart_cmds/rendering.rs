@@ -508,16 +508,17 @@ pub(super) fn display_source(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Arc<Vec<
 }
 
 /// The box a smart object's warp and transform are defined over (what its warp's `us`/`vs`
-/// span), or `None` when the source can't be read. With a stored `Sz` that is the placed box in
-/// the transform's units; without it, the source's own pixels.
+/// span), or `None` when neither a placed size nor the source can be read. With a placed size
+/// (runtime, or a legacy record's stored `Sz`) that is the placed box in the transform's units;
+/// without one, the source's own pixels.
 ///
 /// A plain SVG (or a native source's SVG preview) without Stack Mode is rendered by the bounded
 /// whole-drawing path, so its box only needs the canvas bounds: no editable layer caches are
 /// built, and a drawing whose layer caches exceed the budget still gets a warp frame. For other
 /// sources, including SVGZ, use the same import admission as the existing object's render.
 pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
-    if let Some((w, h)) = sm.placed_size().filter(|&(w, h)| w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
-        return Some([0.0, 0.0, w, h]);
+    if let Some(frame) = super::contents::placement_units_frame(sm) {
+        return Some(frame);
     }
     let (name, bytes) = source_bytes(&doc.metadata, &sm.source)?;
     display_box(doc, sm, &name, &display_source(sm, &bytes))
@@ -567,18 +568,8 @@ fn display_box(doc: &Document, sm: &SmartObject, name: &str, bytes: &[u8]) -> Op
     Some([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
 }
 
-/// The exact source-pixel box of a native AI/PDF/EPS source's vector preview, without Stack Mode:
-/// the frame PhotoCraft writes as the placed size, which can be fractional where
-/// [`source_box`]'s display canvas is rounded to whole pixels. `None` without a valid preview.
-pub(crate) fn preview_frame_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
-    if sm.vector_preview.is_none() || sm.stack_mode.is_some() {
-        return None;
-    }
-    let (_, bytes) = source_bytes(&doc.metadata, &sm.source)?;
-    preview_box(sm, &bytes)
-}
-
-/// [`preview_frame_box`] of the already read source `bytes`.
+/// The exact source-pixel box of a native AI/PDF/EPS source's vector preview, read from the
+/// already loaded source `bytes`; it can be fractional where the display canvas is whole pixels.
 fn preview_box(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Option<[f64; 4]> {
     let preview = sm.vector_preview.as_ref().filter(|_| sm.stack_mode.is_none())?;
     if bytes.len() > 16 * 1024 * 1024 || !photocraft_io::vector_preview::is_native_source(bytes) {
@@ -596,9 +587,16 @@ pub(super) fn source_frame_size(doc: &Document, sm: &SmartObject) -> Option<Size
     (x1 > x0 && y1 > y0).then(|| Size::new((x1 - x0) as u32, (y1 - y0) as u32))
 }
 
-/// The box of `sm`'s contents, already read as `original`: [`preview_frame_box`], else [`source_box`].
+/// The box of `sm`'s contents, already read as `original`: [`preview_box`], else its display
+/// source's own pixels. Unlike [`source_box`], a stored `Sz` does not stand in for them.
 pub(super) fn read_contents_box(doc: &Document, sm: &SmartObject, name: &str, original: &Arc<Vec<u8>>) -> Option<[f64; 4]> {
     preview_box(sm, original).or_else(|| display_box(doc, sm, name, &display_source(sm, original)))
+}
+
+/// [`read_contents_box`] reading `sm`'s source once.
+pub(crate) fn contents_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
+    let (name, original) = source_bytes(&doc.metadata, &sm.source)?;
+    read_contents_box(doc, sm, &name, &original)
 }
 
 /// `sm` with its placement in the pixels of its contents, read as `original` and drawn as `bytes`:
@@ -1013,7 +1011,7 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -
     // record's stored size stands for, as on any other redraw.
     if !recenter || super::source::is_embedded(&doc.metadata, &sm.source) {
         restate_for_render(doc, &mut sm, &name, &original, &bytes);
-    } else if sm.psd_raw.is_some()
+    } else if (sm.psd_raw.is_some() || sm.placed_size.is_some())
         && let Some(pixels) = preview_box(&sm, &original).or_else(|| display_box(doc, &sm, &name, &bytes))
     {
         // An updated file keeps the layer's scale, whatever its new size: from here on the

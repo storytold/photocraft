@@ -123,6 +123,31 @@ fn a_scaled_object_keeps_its_existing_transform_when_the_source_size_changes() {
     assert_eq!(refreshed.cache.as_ref().unwrap().rgba(200, 150), [0.0, 0.0, 1.0, 1.0]);
 }
 
+/// A runtime `placed_size` is the link's unit space even without a PSD record: when the file's
+/// size changes, updating the link moves those units to the new file's pixels, so the placement's
+/// scale is not applied through the old/new size ratio again.
+#[test]
+fn an_updated_link_rebases_runtime_placed_units_without_a_psd_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.png");
+    write_png(&path, Size::new(100, 60), Rect::from_size(Size::new(100, 60)), [1.0, 0.0, 0.0, 1.0]);
+    let (mut session, id) = place(&path, 50);
+    session
+        .edit("runtime placed units", |doc, _| {
+            super::smart_mut(doc, id)?.placed_size = Some(Box::new((100.0, 60.0)));
+            Ok(())
+        })
+        .unwrap();
+    let before = smart(&session, id).placement_json();
+
+    write_png(&path, Size::new(80, 80), Rect::from_size(Size::new(80, 80)), [0.0, 0.0, 1.0, 1.0]);
+    session.execute(UPDATE, json!({"layer": id.0})).unwrap();
+    let refreshed = smart(&session, id);
+    assert_eq!(refreshed.placement_json(), before);
+    assert_eq!(refreshed.placed_size(), Some((80.0, 80.0)));
+    assert_eq!(refreshed.cache.as_ref().unwrap().content_bounds(), Rect::new(175, 135, 215, 175));
+}
+
 #[test]
 fn saved_source_geometry_centres_an_odd_sized_replacement_after_reopen() {
     let dir = tempfile::tempdir().unwrap();

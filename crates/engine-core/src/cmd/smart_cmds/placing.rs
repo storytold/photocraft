@@ -1,4 +1,4 @@
-use super::rendering::{preview_frame_box, refresh_layer, refresh_link_or_fail, refresh_or_fail, unapplied_filters};
+use super::rendering::{contents_box, refresh_layer, refresh_link_or_fail, refresh_or_fail, unapplied_filters};
 use super::source::{SourceImage, buffer_to_surface, cache_put, in_profile, raster_profile, source_bytes, source_cache_key};
 use super::{
     Affine, Arc, BlendMode, Document, EngineError, Homography, Layer, LayerContent, LayerId, PLACED_KEYS, Rect, Result, Session, Size, SmartContentsId,
@@ -38,9 +38,9 @@ pub fn placed_box_with_placement(doc: &Document, layer: &Layer) -> Option<([f64;
     if layer.frame.is_some() || sm.warp.as_ref().is_some_and(|w| !w.is_identity()) {
         return None;
     }
-    let s = source_box(doc, sm)?;
-    let h = match super::contents::psd_units_fit_measured(doc, sm, s) {
-        Some((m, _)) => placement(sm).mul(&affine_homography(&m)),
+    let s = contents_box(doc, sm)?;
+    let h = match super::contents::placement_units_fit(sm, s) {
+        Some(m) => placement(sm).mul(&affine_homography(&m)),
         None => placement(sm),
     };
     let corners = [(s[0], s[1]), (s[2], s[1]), (s[2], s[3]), (s[0], s[3])];
@@ -54,33 +54,28 @@ pub fn placed_box_with_placement(doc: &Document, layer: &Layer) -> Option<([f64;
     (finite && s[2] > s[0] && s[3] > s[1] && area.abs() > 1e-9).then_some((s, quad, h))
 }
 
-/// Where the pixels of the smart object's contents land in the document: its [`placement`], restated
-/// for a layer a PSD places by another stored size than its contents' pixel size (#27064).
+/// Where the pixels of the smart object's contents land in the document: its [`placement`], with the
+/// stretch from those pixels into the placement's units when `placed_size` gives another size (#27064).
 pub fn pixel_placement(doc: &Document, sm: &SmartObject) -> Homography {
-    match super::contents::psd_units_fit(doc, sm) {
-        Some((m, _)) => placement(sm).mul(&affine_homography(&m)),
+    match contents_box(doc, sm).and_then(|b| super::contents::placement_units_fit(sm, b)) {
+        Some(m) => placement(sm).mul(&affine_homography(&m)),
         None => placement(sm),
     }
 }
 
 /// The [`pixel_placement`] of an object without Distort or Perspective, as the affine it is, with
-/// the box of its source, both from one measurement of the source (a linked file read twice may
-/// have changed between the reads). `None` when the source can't be read.
+/// the box of its source in the source's own pixels, both from one measurement of the source (a
+/// linked file read twice may have changed between the reads). `None` when the source can't be read.
 pub(crate) fn pixel_transform_and_box(doc: &Document, sm: &SmartObject) -> Option<(Affine, [f64; 4])> {
-    let b = source_box(doc, sm)?;
-    let pose = super::contents::psd_units_fit_measured(doc, sm, b).map_or(sm.transform, |(m, _)| sm.transform.mul(&m));
+    let b = contents_box(doc, sm)?;
+    let pose = super::contents::placement_units_fit(sm, b).map_or(sm.transform, |m| sm.transform.mul(&m));
     Some((pose, b))
 }
 
 /// The box of the smart object's contents in the units its [`placement`] and warp are in: the
-/// contents' pixels, or the stored size of a PSD record that still differs from them (#27064).
+/// contents' pixels, or the `placed_size` they are scaled onto first (#27064).
 pub(crate) fn placement_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
-    // Measured once: the fit is made from this very box, as a linked file read twice may have changed.
-    let b = source_box(doc, sm)?;
-    let Some((m, _)) = super::contents::psd_units_fit_measured(doc, sm, b) else { return Some(b) };
-    let h = affine_homography(&m);
-    let ((x0, y0), (x1, y1)) = (h.apply(b[0], b[1]), h.apply(b[2], b[3]));
-    Some([x0, y0, x1, y1])
+    source_box(doc, sm)
 }
 
 pub(crate) fn affine_homography(a: &Affine) -> Homography {
@@ -217,7 +212,7 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     // In the contents' pixels, as the re-render below places it.
     let mut in_pixels = sm.clone();
     // Measured once: a linked file read twice may have changed between the reads.
-    let measured = preview_frame_box(&st.doc, sm).or_else(|| source_box(&st.doc, sm));
+    let measured = contents_box(&st.doc, sm);
     super::contents::restate_keeping_record(&mut in_pixels, |_| measured);
     let sm = &in_pixels;
     // Already at 100 %, unrotated, unskewed, without Distort, Perspective or Warp (a whole-pixel move
@@ -234,7 +229,7 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The contents' own box in source pixels: 100 % maps it one-to-one onto the document.
     // A native vector's preview frame carries its exact (possibly fractional) size, matching
-    // `psd_units_fit` so rebasing `Sz  ` does not diverge from `preview_frame_box`.
+    // `psd_units_fit` so rebasing `Sz  ` does not diverge from it.
     let [x0, y0, x1, y1] = measured.ok_or_else(|| other("the smart object's contents are unavailable"))?;
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let old = placement(sm);
@@ -282,7 +277,7 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // `new ∘ old⁻¹ ∘ old` only lands on the reset map to within float noise, and could leave a
         // Distort placement behind as a nearly affine one: store the exact map. Resetting also
-        // establishes source-pixel coordinates (`preview_frame_box` or `source_box`), so rebase
+        // establishes source-pixel coordinates (`contents_box`), so rebase
         // `Sz  ` on every retained PSD placed block (`psd_raw` and `SoLd`/`SoLE` in `psd_blocks`)
         // without discarding source-selection metadata (`PgNm`, `Crop`, etc.).
         let size = (x1 - x0, y1 - y0);

@@ -144,6 +144,31 @@ fn a_larger_raster_replacement_is_fitted_into_the_vectors_frame() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A runtime `placed_size` is the replacement frame's unit space even without a PSD record:
+/// fitting the new contents composes onto that box instead of measuring the old source pixels.
+#[test]
+fn a_replacement_frames_placed_size_units_without_a_psd_record() {
+    let dir = temp_dir("fit-placed-units");
+    let (mut s, id) = vector_session("Topper", Affine::translate(4.0, 6.0), true);
+    s.edit("placed size", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("smart object") };
+        sm.placed_size = Some(Box::new((10.0, 5.0)));
+        Ok(())
+    })
+    .unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let before = corners(&doc, &smart_of(&doc, id));
+    assert!(same_corners(&before, &[[4.0, 6.0], [14.0, 6.0], [14.0, 11.0], [4.0, 11.0]]), "half-size units: {before:?}");
+
+    let r = replace(&mut s, &dir, id, "wide.png", 40, 20);
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    let doc = s.active().unwrap().doc.clone();
+    let sm = smart_of(&doc, id);
+    assert!(same_corners(&corners(&doc, &sm), &before), "the 10 × 5 unit frame stays: {:?}", corners(&doc, &sm));
+    assert_eq!(sm.transform.m, [0.25, 0.0, 0.0, 0.25, 4.0, 6.0], "40 × 20 px scaled onto the 10 × 5 unit frame");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A rotated and skewed placement is a frame too: Replace Contents keeps it whole.
 #[test]
 fn a_replacement_fits_a_rotated_frame_without_turning_it_straight() {
@@ -508,6 +533,46 @@ fn fit_none_keeps_the_placement() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `fit: "none"` after a PSD stored size restatement measures the replacement in its own pixels:
+/// the kept placement is not scaled by the replaced contents' size again.
+#[test]
+fn fit_none_after_a_stored_size_uses_the_new_contents_pixels() {
+    let dir = temp_dir("none-stored-size");
+    let transform = Affine::translate(4.0, 6.0);
+    let spec = photocraft_io::smart_map::PlacedSpec {
+        idnt: "fit-none-uuid",
+        placed: "fit-none-placed",
+        transform,
+        perspective: None,
+        size: (10.0, 5.0),
+        dpi: 72.0,
+        warp: None,
+        filter_fx: None,
+    };
+    let sold = photocraft_io::smart_map::sold_bytes(None, &spec, &mut Vec::new());
+    let (mut s, id) = vector_session("Topper", transform, true);
+    s.edit("stored size", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("smart") };
+        sm.psd_raw = Some(Arc::new(sold));
+        sm.placed_size = Some(Box::new((10.0, 5.0)));
+        Ok(())
+    })
+    .unwrap();
+
+    let r = replace_fitted(&mut s, &dir, id, "wide.png", (40, 20), "none");
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    let doc = s.active().unwrap().doc.clone();
+    let sm = smart_of(&doc, id);
+    assert_eq!(sm.transform.m, [0.5, 0.0, 0.0, 0.5, 4.0, 6.0], "the restated placement is kept");
+    assert_eq!(sm.placed_size(), Some((40.0, 20.0)), "the replacement's own pixels");
+    let placed = bbox(&corners(&doc, &sm));
+    assert!(
+        near(&[[placed[0], placed[1]], [placed[2] - placed[0], placed[3] - placed[1]]], &[[4.0, 6.0], [20.0, 10.0]], 1e-9),
+        "40 × 20 px at the kept 50 % placement: {placed:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #8065, `fit: "none"` on a warped object: the warp stays on the old contents' box, so new contents
 /// of another size are reported, and contents of the same size are not.
 #[test]
@@ -775,7 +840,7 @@ fn replace_after_reset_transforms_uses_decoded_frame_not_stale_sold_size() {
 }
 
 /// A native vector with a fractional preview frame (8.3 × 6.2 px, whose integer display canvas is
-/// 8 × 6 px): Reset Transforms must rebase `SoLd` `Sz  ` to `preview_frame_box` (8.3 × 6.2), not
+/// 8 × 6 px): Reset Transforms must rebase `SoLd` `Sz  ` to the exact preview box (8.3 × 6.2), not
 /// the rounded `source_box` (8 × 6), so a later New Smart Object via Copy or Replace Contents
 /// does not trigger a spurious 8/8.3 × 6/6.2 shrink in `psd_units_fit`.
 #[test]
@@ -801,6 +866,7 @@ fn reset_transform_with_fractional_preview_does_not_shrink_on_copy_or_replace() 
         let mut sm = SmartObject::new(SmartSource::Embedded { file_name: "Logo.ai".into(), bytes: Arc::new(AI.to_vec()) }, parsed.transform, None);
         sm.vector_preview = Some(VectorPreview { source_hash: *blake3::hash(AI).as_bytes(), svg: Arc::new(preview_svg.as_bytes().to_vec()) });
         sm.psd_raw = Some(sold.clone());
+        sm.placed_size = Some(Box::new(initial_size));
         let layer = Layer::new("Logo", LayerContent::Smart(sm));
         let id = layer.id;
         s.edit("fractional preview vector smart object", |doc, active| {
@@ -827,7 +893,8 @@ fn reset_transform_with_fractional_preview_does_not_shrink_on_copy_or_replace() 
         let copy_sm = smart_of(&s.active().unwrap().doc, copy_id);
         assert_eq!(copy_sm.transform, reset_transform, "{tag}: via copy must not shrink fractional preview");
 
-        let r = replace(&mut s, &dir, id, &format!("{tag}.png"), 16, 12);
+        // Exactly ten times the fractional frame, so the replacement has the same shape.
+        let r = replace(&mut s, &dir, id, &format!("{tag}.png"), 83, 62);
         assert_eq!(r["warnings"], json!([]), "{tag}: {r}");
         let doc_after_replace = s.active().unwrap().doc.clone();
         let got = corners(&doc_after_replace, &smart_of(&doc_after_replace, id));
