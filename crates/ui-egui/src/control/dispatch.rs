@@ -220,8 +220,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         && params.as_object().is_some_and(|fields| fields.len() == 1 && fields.get("ui").is_some_and(Value::is_object))
         && app.framework.dialogs.open_dialogs().last().is_some_and(|dialog| dialog.key.as_deref() == Some(id))
         && !crate::crop_ui::blocks(app, id);
-    if !continuation && !crate::menus::allows(app, &CommandRef::new(id)) {
-        if crate::retouch_ui::wait::blocks(app, id) {
+    // Deleting the selected snapshot moves the document as a click on the snapshot above does, so it is gated as one
+    // (#30344); the command itself still runs as `id`.
+    let gate_id = crate::panels::history::waits_as(app, id, &params);
+    if !continuation && !crate::menus::allows(app, &CommandRef::new(gate_id)) {
+        if crate::retouch_ui::wait::blocks(app, gate_id) {
             return control_error(EngineError::Automation {
                 code: AutomationErrorCode::CommandDisabled,
                 message: crate::retouch_ui::wait::ANSWER_FIRST.into(),
@@ -1125,7 +1128,13 @@ impl PanelSet {
                 .filter(|key| crate::chrome_ui::status_item_of(key).is_some())
                 .ok_or_else(|| "statusInfo is not a status bar item".to_string())?
                 .to_string();
-            writes.push(Box::new(move |app| app.ui.chrome.status_info = key));
+            // The active document's item, or with no document the one the next document starts with (#27867).
+            writes.push(Box::new(move |app| {
+                if let Some(item) = crate::chrome_ui::status_item_of(&key) {
+                    let active = app.session.active().map(|st| st.doc.id);
+                    crate::chrome_ui::set_status_item(&mut app.ui.chrome, active, item);
+                }
+            }));
         }
         let dock_tabs = if p.get("dockTabs").is_some() {
             // Every group is a known field, hidden ones too: the request may open the group and pick its tab at once.

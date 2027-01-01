@@ -944,7 +944,7 @@ fn bounded_canvas_bounds_match_the_import_at_the_exact_24_mp_boundary() {
     let canvas = |h: u32| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4000\" height=\"{h}\"><rect width=\"8\" height=\"8\"/></svg>");
     assert_eq!(bounded_canvas_bounds(canvas(6000).as_bytes(), BUDGET).unwrap(), Rect::new(0, 0, 4000, 6000));
     assert!(bounded_canvas_bounds(canvas(6001).as_bytes(), BUDGET).unwrap_err().to_string().contains("cache budget"));
-    // A larger request never lifts the 24 MP rasterisation limit, and parse budgets still apply.
+    // A larger request never lifts the 24 MP canvas-area limit, and parse budgets still apply.
     assert!(bounded_canvas_bounds(canvas(6001).as_bytes(), u64::MAX).is_err());
     assert!(bounded_canvas_bounds(b"<svg", BUDGET).is_err());
     let huge_image = format!(
@@ -1408,6 +1408,32 @@ fn only_stored_previews_refuse_unreadable_embedded_images() {
     assert!(import_svg_preview_with_work("preview", svg.as_bytes(), MAX_RASTER_PIXELS).is_err());
 }
 
+/// #8910: an SVG opens at a chosen scale of its own size, as shapes (sharp at any size); the
+/// size limit still applies, and a nonsense scale opens it at its own size.
+#[test]
+fn opens_at_a_chosen_scale() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect x="5" y="2" width="10" height="6" fill="#f00"/></svg>"##;
+    assert_eq!(drawing_size(svg).unwrap(), (20.0, 10.0));
+    let r = import_svg_scaled("a.svg", svg, MAX_GROUP_DEPTH, 4.0).unwrap();
+    assert_eq!((r.document.size.width, r.document.size.height), (80, 40));
+    let bounds = r.document.layers.iter().find_map(|l| match &l.content {
+        LayerContent::Shape(sh) => sh.path.control_bounds(),
+        _ => None,
+    });
+    assert_eq!(bounds, Some((20.0, 8.0, 60.0, 32.0)), "the rect scales with the canvas, as a shape");
+    for bad in [0.0, -2.0, f32::NAN, f32::INFINITY] {
+        let r = import_svg_scaled("a.svg", svg, MAX_GROUP_DEPTH, bad).unwrap();
+        assert_eq!((r.document.size.width, r.document.size.height), (20, 10), "{bad}");
+    }
+    let r = import_svg_scaled("a.svg", svg, MAX_GROUP_DEPTH, 10_000.0).unwrap();
+    assert_eq!(r.document.size.width, MAX_SIDE);
+    assert!(r.warnings.iter().any(|w| w.contains("scaled down")), "{:?}", r.warnings);
+    // `import_with_options` routes an SVG through its scale.
+    let opts = crate::ImportOptions { svg_scale: 2.0, ..Default::default() };
+    let r = crate::import_with_options("a.svg", svg, &opts).unwrap();
+    assert_eq!((r.document.size.width, r.document.size.height), (40, 20));
+}
+
 /// A drawing app's SVG 1.1 export declares its namespaces as entities in an internal subset;
 /// such a file opens, as a drawing and as an embedded image.
 #[test]
@@ -1806,4 +1832,16 @@ fn every_raster_refusal_reason_is_reported_once() {
     let dropped = |what: &str| result.warnings.iter().filter(|w| w.contains("was dropped because") && w.contains(what)).count();
     assert_eq!(dropped("rasterising limit"), 1, "{:?}", result.warnings);
     assert_eq!(dropped("too much memory"), 1, "{:?}", result.warnings);
+}
+
+/// Canvas measurement accepts drawings past the 24 MP layer-cache canvas limit without
+/// rendering them, while parse-time limits still apply (#29941).
+#[test]
+fn canvas_bounds_measures_past_24mp_while_keeping_parse_limits() {
+    let huge = format!("<svg {NS} width=\"5120\" height=\"5120\"><rect width=\"5120\" height=\"5120\" fill=\"red\"/></svg>");
+    assert_eq!(canvas_bounds(huge.as_bytes(), MAX_RASTER_PIXELS).unwrap(), Rect::new(0, 0, 5120, 5120));
+    assert!(bounded_canvas_bounds(huge.as_bytes(), MAX_RASTER_PIXELS).is_err());
+
+    let deep = format!("<svg {NS} width=\"10\" height=\"10\">{}{}</svg>", "<g>".repeat(MAX_XML_DEPTH + 2), "</g>".repeat(MAX_XML_DEPTH + 2));
+    assert!(canvas_bounds(deep.as_bytes(), MAX_RASTER_PIXELS).is_err());
 }
