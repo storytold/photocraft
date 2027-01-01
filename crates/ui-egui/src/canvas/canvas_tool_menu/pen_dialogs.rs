@@ -96,20 +96,22 @@ fn feather_units_typed(text: &str, reader: craft::behavior::Reader) -> Option<f6
 /// decimal mark (#29246). Unlike Edit › Fill's `opacity_typed` it keeps the minus sign, so a typed
 /// -5 is held to the row's 1 with the alert instead of reading as 5; a typed fraction reads as is
 /// and the row's whole-number rule rounds it with the alert.
-fn opacity_typed_signed(text: &str, decimal: char) -> Option<f64> {
-    let kept: String = text.chars().filter(|&c| c.is_ascii_digit() || c == decimal || c == '-').collect();
+pub(super) fn opacity_typed_signed(text: &str, decimal: char) -> Option<f64> {
+    const CUT_SHORT: f64 = 0.25;
+    let negative = text.trim_start().starts_with('-');
+    let kept: String = text.chars().filter(|&c| c.is_ascii_digit() || c == decimal).collect();
     if !kept.chars().any(|c| c.is_ascii_digit()) {
         return None;
     }
-    let (sign, body) = match kept.strip_prefix('-') {
-        Some(rest) => (-1.0, rest),
-        None => (1.0, kept.as_str()),
-    };
-    let mut parts = body.split(decimal);
+    let mut parts = kept.split(decimal);
     let whole = parts.next().filter(|w| !w.is_empty()).unwrap_or("0");
     let fraction = parts.next().unwrap_or("");
-    let n = format!("{whole}.{fraction}").parse::<f64>().ok().filter(|v| v.is_finite())?;
-    Some(sign * n)
+    let n = if parts.next().is_some() {
+        whole.parse::<f64>().ok().filter(|w| w.is_finite()).map(|w| w + CUT_SHORT)?
+    } else {
+        format!("{whole}.{fraction}").parse::<f64>().ok().filter(|v| v.is_finite())?
+    };
+    Some(if negative { -n } else { n })
 }
 
 fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
@@ -120,19 +122,19 @@ fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
     let reader = craft::ui::runtime::env::Env::of_root(app.ctx()).units().reader(None);
     let decimal =
         crate::i18n::framework_i18n().format().number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or_else(|| reader.decimal_separator());
-    let opacity_codec = craft::behavior::NumberCodec::new(reader.clone(), 0).parse_with(move |text| opacity_typed_signed(text, decimal));
+    let opacity_codec = craft::behavior::NumberCodec::new(reader.clone().decimal(decimal), 0).parse_with(move |text| opacity_typed_signed(text, decimal));
     let feather_codec = {
         let r = reader.clone();
-        craft::behavior::NumberCodec::new(reader, 1).parse_with(move |text| feather_units_typed(text, r.clone()))
+        craft::behavior::NumberCodec::new(reader, 1).or_parse(move |text| feather_units_typed(text, r.clone()))
     };
     vec![
         plain("color", "Color:", ParamKind::color(Some([fg[0], fg[1], fg[2]]))),
-        Param::new("opacity", tl!("Opacity:"), ParamKind::number(Some(1.0), Some(100.0), 100.0, 1.0, 0))
+        plain("opacity", "Opacity:", ParamKind::number(Some(1.0), Some(100.0), 100.0, 1.0, 0))
             .whole_only()
             .numeric_only()
             .codec(opacity_codec)
             .alert_without_unit(),
-        Param::new("feather", tl!("Feather Radius (pixels):"), ParamKind::number(Some(0.0), Some(250.0), 0.0, 1.0, 1)).codec(feather_codec),
+        plain("feather", "Feather Radius (pixels):", ParamKind::number(Some(0.0), Some(250.0), 0.0, 1.0, 1)).codec(feather_codec),
         plain("antiAlias", "Anti-aliased", ParamKind::bool(true)),
     ]
 }

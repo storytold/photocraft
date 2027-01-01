@@ -118,6 +118,38 @@ fn opacity_zero_and_negative_show_the_alert_and_rest_to_one() {
 }
 
 #[test]
+fn opacity_double_minus_is_held_to_one_with_the_alert() {
+    let mut h = dialog();
+    type_over(&mut h, "Opacity", "--5");
+    let message = alert(&h).expect("a range alert is shown");
+    assert_eq!(message, "An integer between 1 and 100 is required. Closest value inserted.");
+    assert_eq!(value(&h, "Opacity"), Some(1.0), "the negative value is held to 1");
+}
+
+#[test]
+fn opacity_a_second_decimal_mark_ends_the_number() {
+    let (decimal, _other) = symbols();
+    let typed = format!("12{decimal}7{decimal}3");
+    let mut h = dialog();
+    type_over(&mut h, "Opacity", &typed);
+    let message = alert(&h).expect("a range alert is shown");
+    assert_eq!(message, "An integer between 1 and 100 is required. Closest value inserted.");
+    assert_eq!(value(&h, "Opacity"), Some(12.0), "the second decimal mark ends the number");
+}
+
+#[test]
+fn opacity_reads_either_decimal_mark_explicitly() {
+    use super::pen_dialogs::opacity_typed_signed;
+    assert_eq!(opacity_typed_signed("12,5", ','), Some(12.5));
+    assert_eq!(opacity_typed_signed("12.5", '.'), Some(12.5));
+    assert_eq!(opacity_typed_signed("12.7.3", '.'), Some(12.25));
+    assert_eq!(opacity_typed_signed("12,7,3", ','), Some(12.25));
+    assert_eq!(opacity_typed_signed("--5", ','), Some(-5.0));
+    assert_eq!(opacity_typed_signed("-5", '.'), Some(-5.0));
+    assert_eq!(opacity_typed_signed("abc", '.'), None);
+}
+
+#[test]
 fn a_typed_fraction_rounds_with_the_alert_and_the_fill_uses_it() {
     let (decimal, _other) = symbols();
     let typed = format!("12{decimal}5");
@@ -148,6 +180,18 @@ fn two_mm_in_the_feather_radius_gives_two_without_an_alert() {
     assert_eq!(value(&h, "Feather Radius (pixels)"), Some(2.0), "2 mm reads as 2");
     type_over(&mut h, "Feather Radius (pixels)", "12 mm");
     assert_eq!(value(&h, "Feather Radius (pixels)"), Some(12.0), "12 mm reads as 12");
+}
+
+#[test]
+fn feather_radius_keeps_relative_input() {
+    let mut h = dialog();
+    type_over(&mut h, "Feather Radius (pixels)", "6");
+    assert_eq!(value(&h, "Feather Radius (pixels)"), Some(6.0));
+    for (typed, expected) in [("+2", 8.0), ("*2", 16.0), ("/2", 8.0)] {
+        type_over(&mut h, "Feather Radius (pixels)", typed);
+        assert!(alert(&h).is_none(), "{typed}: no alert");
+        assert_eq!(value(&h, "Feather Radius (pixels)"), Some(expected), "{typed}: relative input applies to the field's value");
+    }
 }
 
 #[test]
