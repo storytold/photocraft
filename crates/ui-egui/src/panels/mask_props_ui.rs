@@ -148,10 +148,11 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
     // Apply, Disable/Enable and Delete go by `can_run`, as the Layers panel's mask controls do: the Layer › Layer Mask
     // menu greys as a whole with several layers selected or a Lock All (#30512), but each button names its layer and
     // its command still runs. Lock All (the layer's own or its group's) is refused by Apply and Delete alone, and Apply
-    // also refuses a pixel lock beyond the layer's own sole one (`apply_refused_by_locks`); Disable/Enable needs only
-    // the mask.
+    // also refuses a pixel lock beyond the layer's own sole one (`apply_refused_by_locks`) and a generative layer,
+    // whose pixels are a variation that baking would overwrite until it is rasterized; Disable/Enable needs only the
+    // mask.
     let locked = app.session.active().is_some_and(|s| s.doc.effective_locks(layer.id).all);
-    let apply_locked = app.session.active().is_some_and(|s| apply_refused_by_locks(&s.doc, layer));
+    let apply_locked = layer.generative.is_some() || app.session.active().is_some_and(|s| apply_refused_by_locks(&s.doc, layer));
     let action_enablement = section.actions.as_ref().map(|a| ActionEnablement {
         load: crate::menus::is_enabled(app, "select.loadSelection"),
         apply: !apply_locked && a.apply_cmd.is_some_and(|cmd| crate::menus::can_run(app, cmd)),

@@ -176,6 +176,26 @@ fn delete_button_deletes_mask_without_dialog_and_returns_to_layer_page() {
     assert!(h.query_by_role_and_label(Role::Button, DELETE).is_none(), "Properties should switch back to the layer page");
 }
 
+/// A generative layer can carry a pixel mask, but the engine refuses Apply on it until it is rasterized: Apply is
+/// greyed, the other three buttons stay live.
+#[test]
+fn apply_is_greyed_on_a_generative_layer() {
+    let mut session = masked_pixel_session();
+    session
+        .edit("Generative Fill", |doc, active| {
+            let l = doc.layer_mut(active.unwrap()).unwrap();
+            let shown = l.surface().unwrap().clone();
+            l.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a cloud", vec![shown])));
+            Ok(())
+        })
+        .unwrap();
+    let h = harness(session);
+    assert!(!disabled(&h, LOAD), "Load stays live on a generative layer");
+    assert!(disabled(&h, APPLY), "Apply is greyed on a generative layer");
+    assert!(!disabled(&h, TOGGLE), "Toggle stays live on a generative layer");
+    assert!(!disabled(&h, DELETE), "Delete stays live on a generative layer");
+}
+
 /// Done-when 5: buttons are greyed whenever their underlying engine command is unavailable
 /// (Lock All greys Apply and Delete, which the engine refuses, not Toggle; non-raster layers grey
 /// Apply). The Layer › Layer Mask menu's whole-menu greying (Lock All, several layers selected)
