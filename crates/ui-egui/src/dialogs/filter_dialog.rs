@@ -926,6 +926,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = radial_blur_amount_row(command, p);
             p = wave_slider_row(command, p);
             p = crystallize_size_row(command, p);
+            p = path_blur_strobe_row(command, p);
             p = match (zigzag, p.key.as_str()) {
                 (true, "amount") => p.access_key('A'),
                 (true, "ridges") => p.access_key('R'),
@@ -2505,6 +2506,11 @@ fn wave_slider_row(command: &str, p: Param) -> Param {
 /// Crystallize's cell size is a whole number (#27711).
 fn crystallize_size_row(command: &str, p: Param) -> Param {
     if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0) } else { p }
+}
+
+/// Path Blur's Strobe Strength and Strobe Flashes are whole numbers (#31522).
+fn path_blur_strobe_row(command: &str, p: Param) -> Param {
+    if command == "filter.blurGallery.pathBlur" && matches!(p.key.as_str(), "strobeStrength" | "strobeFlashes") { p.decimals(0) } else { p }
 }
 
 /// Radial Blur's Amount is a whole number from the slider too (#30142).

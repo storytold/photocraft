@@ -83,6 +83,19 @@ fn empty_paths_greys_strobe_controls_and_preserves_saved_values() {
     assert_eq!(field(&mut h, "strobeFlashes").as_f64(), Some(6.0), "saved Strobe Flashes is kept");
 }
 
+/// Both rows are whole numbers: a fraction entered in the dialog reads back rounded, as the engine renders it.
+#[test]
+fn strobe_controls_take_whole_numbers() {
+    let mut h = harness();
+    filter_dialog::open(h.state_mut(), COMMAND).unwrap();
+    h.run_steps(3);
+    for (key, entered, whole) in [("strobeStrength", 33.6, 34.0), ("strobeFlashes", 7.4, 7.0)] {
+        let reply = control_raw(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": key, "value": entered}));
+        assert_eq!(reply["ok"], true, "set {key}: {reply}");
+        assert_eq!(field(&mut h, key).as_f64(), Some(whole), "{key} entered as {entered}");
+    }
+}
+
 #[test]
 fn default_or_non_empty_paths_keep_strobe_controls_enabled() {
     let mut h = harness();
