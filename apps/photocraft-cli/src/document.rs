@@ -108,7 +108,7 @@ fn write_brief_info(out: &mut dyn Write, doc: &Value) -> Result {
     let height = doc["height"].as_u64().unwrap_or(0);
     let mode = doc["mode"].as_str().unwrap_or("Unknown");
     let depth = doc["depth"].as_u64().unwrap_or(0);
-    let dpi = doc["resolution"].as_f64();
+    let dpi = doc["resolution"].as_f64().map(|r| r as f32);
     match dpi {
         Some(res) if res.is_finite() && res.fract() == 0.0 => {
             writeln!(out, "{width}x{height} {mode} {depth}-bit {res:.0}dpi")?;
@@ -515,5 +515,48 @@ mod inline_params_tests {
         let id = "x".repeat(4000);
         let h = hint(&format!("{id} {{}}"));
         assert!(h.chars().count() < 300, "{} chars", h.chars().count());
+    }
+}
+
+#[cfg(test)]
+mod brief_info_tests {
+    use super::*;
+
+    fn render_brief(doc: &Value) -> String {
+        let mut buf = Vec::new();
+        write_brief_info(&mut buf, doc).unwrap();
+        String::from_utf8(buf).unwrap()
+    }
+
+    #[test]
+    fn fractional_f32_resolution_prints_without_f64_widening_noise() {
+        let doc = json!({
+            "width": 640,
+            "height": 360,
+            "mode": "Rgb",
+            "depth": 8,
+            "resolution": 72.1_f32,
+            "layers": [],
+        });
+        assert_eq!(render_brief(&doc), "640x360 Rgb 8-bit 72.1dpi\n");
+
+        let whole = json!({
+            "width": 640,
+            "height": 360,
+            "mode": "Rgb",
+            "depth": 8,
+            "resolution": 300.0_f32,
+            "layers": [],
+        });
+        assert_eq!(render_brief(&whole), "640x360 Rgb 8-bit 300dpi\n");
+
+        let missing = json!({
+            "width": 640,
+            "height": 360,
+            "mode": "Rgb",
+            "depth": 8,
+            "layers": [],
+        });
+        assert_eq!(render_brief(&missing), "640x360 Rgb 8-bit\n");
     }
 }

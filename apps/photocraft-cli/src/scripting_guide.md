@@ -120,7 +120,7 @@ Useful `serve` methods: `doc.open`, `doc.new`, `doc.place`, `doc.save`, `doc.ins
 
 ## Naming layers & targeting by name
 
-Pass `"name"` when creating a layer (`layer.new.layer`, `layer.new.group`, `type.create`, `layer.newFillLayer.solidColor`, etc.) or rename later with `layer.setProps {"layer": ..., "name": "Badge"}`.
+Pass `"name"` when creating a layer (`layer.new.layer`, `layer.new.group`, `type.create`, etc.) or rename later with `layer.setProps {"layer": ..., "name": "Badge"}` (fill layers such as `layer.newFillLayer.solidColor` take a default name, so rename them this way).
 
 Common `"layer"` selector forms are:
 - A layer **name** string (`"layer": "Title"` — matches the topmost layer of that name, with a case-insensitive fallback),
@@ -138,7 +138,7 @@ Omit `"layer"` to act on the active layer. Check `photocraft-cli commands ID` fo
   - `bounds`: `[left, top, right, bottom]` of rendered text pixels.
   - `lines`: array of `{start, end, baseline, x0, x1, ascent, descent}` per laid-out line.
   - `pxPerPt`: pixels per point at the document's DPI.
-  - `warnings`: present if a paragraph `"box": [x, y, w, h]` clips overflowing text.
+  - `warnings`: present when a font is missing or a paragraph `"box": [x, y, w, h]` clips overflowing text.
 
 Use these bounds with `layer.setPosition` or `type.setStyle` to center or fit text precisely.
 
@@ -147,7 +147,7 @@ Use these bounds with `layer.setPosition` or `type.setStyle` to center or fit te
 ## Saving, exporting & inspecting
 
 - **Layered documents**: save to `.pcraft` (native, lossless) or `.psd` / `.psb` (use `--no-maximize-compatibility` / `"maximizeCompatibility": false` for smaller PSDs).
-- **Flat exports**: pick the format by extension (`.png`, `.jpg`, `.webp`, `.tif`, `.avif`, `.exr`, ...) or override with `--format` / `"format"`.
+- **Flat exports**: pick the format by extension (`.png`, `.jpg`, `.webp`, `.tif`, `.exr`, ...) or override with `--format` / `"format"`.
   - JPEG / WebP quality: `--quality 1-100` (`"quality": 85`). WebP is lossless unless a quality is given.
   - Layered TIFF: `--tiff-layers` (`"tiffLayers": true`), `--tiff-compression none|lzw|zip`.
 - **Compact inspection**: `photocraft-cli info --brief FILE` prints canvas size, color mode/depth/DPI, and one line per layer (`id`, `kind`, `name`, `bounds`, `visible`). Brief `bounds` is `[x, y, width, height]`, unlike the `[left, top, right, bottom]` `bounds` of `type.info`.

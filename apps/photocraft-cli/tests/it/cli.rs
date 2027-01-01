@@ -3067,6 +3067,12 @@ fn info_brief_prints_size_mode_and_one_line_per_layer() {
         assert_eq!(o.status.code(), Some(2), "{conflict:?}: {}", String::from_utf8_lossy(&o.stderr));
     }
 
+    // Fractional DPI stored as f32 prints cleanly without f32-to-f64 widening noise.
+    let frac_doc = dir.join("fractional-dpi.pcraft");
+    ok(bin().args(["run", "--new", r#"{"width":100,"height":50,"resolution":72.1,"background":"white"}"#, "--out"]).arg(&frac_doc));
+    let frac_brief = ok(bin().args(["info", "--brief"]).arg(&frac_doc)).stdout;
+    assert_eq!(frac_brief.lines().next(), Some("100x50 Rgb 8-bit 72.1dpi"), "{frac_brief}");
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
