@@ -749,7 +749,7 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let at_bounds = op == "border" || b(p, "applyAtCanvasBounds", false);
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let canvas = doc.bounds();
-    if canvas.size().area() > MAX_MODIFY_PIXELS as u64 {
+    if canvas.size().area() > MAX_MODIFY_CANVAS_PIXELS {
         return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
     }
     // Feather's reach comes from its kernel. The other operations reach at most ceil(r).
@@ -760,13 +760,10 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     // Expand with "Apply effect at canvas bounds" on keeps the part it grows past the canvas
     // (#26980): its window follows the selection's own extent instead of clipping at the canvas.
     let clipped = modify_window::area(doc, reach as f32);
-    // A window over the size limit (a piece of the selection far off the canvas) keeps the
+    // A window over the expand budget (a piece of the selection far off the canvas) keeps the
     // canvas-clipped Expand, which is never larger than the canvas, instead of refusing.
-    let area = if op == "expand" && at_bounds {
-        modify_window::expand_area(doc, r).filter(|a| a.size().area() <= MAX_MODIFY_PIXELS as u64).unwrap_or(clipped)
-    } else {
-        clipped
-    };
+    let area =
+        if op == "expand" && at_bounds { modify_window::expand_area(doc, r).filter(|a| expand_window_fits(a, reach)).unwrap_or(clipped) } else { clipped };
     // The size limit is checked before the mask is read, as a guard before any dense allocation.
     if area.size().area() > MAX_MODIFY_PIXELS as u64 {
         return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
@@ -813,6 +810,26 @@ const MAX_MODIFY_PIXELS: usize = {
     let vec_limit = isize::MAX as usize / std::mem::size_of::<f32>();
     if vec_limit < 1 << 30 { vec_limit } else { 1 << 30 }
 };
+
+/// The largest canvas Modify accepts. Only the work window is allocated, so this is not lowered to
+/// [`MAX_MODIFY_PIXELS`]: a large canvas with a small selection still works on wasm32.
+const MAX_MODIFY_CANVAS_PIXELS: u64 = 1 << 30;
+
+/// The most pixels (padded by the reach) of the window Expand keeps past the canvas (#26980). That
+/// window follows the selection, not the canvas, so a far-off piece could make it far larger than
+/// the canvas. One Modify holds several masks of the window at once (the read mask, its padded copy,
+/// the grown result and the morphology's scratch), so the budget is per pixel-buffer, not per
+/// `Vec`: 64 Mi pixels is 256 MB a buffer, about 2 GB for eight, which wasm32's 4 GB can hold. A
+/// larger window keeps the canvas-clipped Expand.
+const MAX_EXPAND_WINDOW_PIXELS: u64 = 1 << 26;
+
+/// Whether the mask of `window`, padded by `reach` and the margin `modified_mask` adds, is within
+/// the expand window budget. Exactly at the budget fits.
+fn expand_window_fits(window: &Rect, reach: usize) -> bool {
+    let margin = 2 * (reach as u64).saturating_add(2);
+    let (w, h) = (u64::from(window.width()).saturating_add(margin), u64::from(window.height()).saturating_add(margin));
+    w.checked_mul(h).is_some_and(|n| n <= MAX_EXPAND_WINDOW_PIXELS)
+}
 
 fn modified_mask(m: Vec<f32>, w: usize, h: usize, reach: usize, r: f32, at_bounds: bool, op: &str) -> Option<Vec<f32>> {
     // A margin past the reach keeps the padded edge out of reach. A selection clear of the

@@ -1,6 +1,6 @@
 //! #26980: Expand with "Apply effect at canvas bounds" on keeps the part it grows past the canvas
 //! (the measured reference bounds), while on-canvas pixels stay the same as with the option off and
-//! as before. A work area over `MAX_MODIFY_PIXELS` falls back to the canvas-clipped Expand.
+//! as before. A work area over the expand window budget falls back to the canvas-clipped Expand.
 
 use serde_json::{Value, json};
 
@@ -191,6 +191,25 @@ fn an_oversized_expanded_area_is_refused_before_the_mask_is_read() {
     assert_eq!(canvas_mask(&s), expected, "keeps today's canvas-clipped result instead of refusing");
     assert_eq!(bounds(&s), Rect::new(90, 90, 150, 150), "the window stays within the canvas");
     assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "one History step is added");
+}
+
+#[test]
+fn a_far_off_canvas_piece_under_the_pixel_limit_still_keeps_the_clipped_expand() {
+    // The expanded window is about 20,000 × 20,000 pixels: under the old 1 << 30 pixel limit, but
+    // too many masks of it would be live at once, so it keeps the canvas-clipped Expand.
+    let mut selection = Surface::new(photocraft_color::PixelFormat::GRAY8);
+    let area = Rect::new(100, 100, 140, 140);
+    selection.write_region(area, &vec![1.0f32; area.size().area() as usize]);
+    selection.write_pixel(20_100, 20_100, &[1.0]);
+    let mut s = crate::session();
+    let mut doc =
+        photocraft_doc::Document::new("wide", photocraft_geom::Size::new(WIDTH, HEIGHT), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let expected = today_expand(Some(&selection), &doc, 1.0, true);
+    doc.selection = Some(selection);
+    s.add_document(doc, None);
+    run(&mut s, "select.modify.expand", json!({"radius": 1, "applyAtCanvasBounds": true}));
+    assert_eq!(canvas_mask(&s), expected, "keeps today's canvas-clipped result");
+    assert_eq!(bounds(&s), Rect::new(99, 99, 141, 141), "the window stays within the canvas");
 }
 
 #[test]
