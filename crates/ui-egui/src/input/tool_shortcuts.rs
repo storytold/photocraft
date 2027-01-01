@@ -185,7 +185,7 @@ pub(crate) fn defs(_app: &PhotocraftApp) -> Vec<CommandDef> {
 }
 
 /// The id of Keyboard Shortcuts › Tools › Toggle Preview Mode (#18431).
-pub(crate) const PREVIEW_MODE: &str = "tools.togglePreviewMode";
+pub(crate) const PREVIEW_MODE: &str = photocraft_engine::keymap_defs::PREVIEW_MODE.0;
 
 /// The Toggle Preview Mode row: a held key (N by default) in the Tools set, in no menu, as in the reference
 /// application. It shows the Object Selection tool's all-objects preview while it is down ([`preview_mode_key`]).
@@ -193,7 +193,7 @@ pub(crate) fn preview_mode_def() -> CommandDef {
     let label = "Toggle Preview Mode";
     let mut def =
         CommandDef::new(CommandRef::new(PREVIEW_MODE), label, Scope::app()).with_kind(CommandKind::Momentary).with_path(vec!["Tools".into(), label.into()]);
-    def.defaults.extend(Binding::parse("N").ok());
+    def.defaults.extend(Binding::parse(photocraft_engine::keymap_defs::PREVIEW_MODE.1).ok());
     def
 }
 

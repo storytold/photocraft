@@ -151,6 +151,32 @@ fn conditional(app: &mut PhotocraftApp, p: &Value, budget: &mut PlaybackBudget) 
     Ok(out)
 }
 
+/// The command that holds step `id` with `p`: the command an Insert Menu Item step carries, or, for a Delete Snapshot
+/// step that returns the document to the snapshot above, the click on that snapshot (#30344).
+fn held_command<'a>(app: &PhotocraftApp, id: &'a str, p: &'a Value) -> &'a str {
+    if id == photocraft_engine::atn_cmds::MENU_ITEM {
+        photocraft_engine::atn_cmds::menu_item_command(p).unwrap_or(id)
+    } else {
+        crate::panels::history::waits_as(app, id, p)
+    }
+}
+
+/// A Delete Snapshot step that returns the document to the snapshot above (`held` is that click's command) waits for an
+/// open Free Transform box and a drawn crop frame too (a resumed paced playback can meet either): the step calls the
+/// engine directly, past `app.run`'s holds (#30344).
+fn delete_snapshot_hold(app: &mut PhotocraftApp, id: &str, held: &str) -> Option<StepOutcome> {
+    if held != "history.selectSnapshot" || id != "history.deleteSnapshot" {
+        return None;
+    }
+    if app.ui.transform.is_some() {
+        return Some(StepOutcome::Failed(tl!("Commit or cancel the transform first").into()));
+    }
+    if let Some(Err(error)) = crate::crop_ui::intercept(app, held) {
+        return Some(StepOutcome::Failed(error));
+    }
+    None
+}
+
 /// Step `i` of `action` is a Stop: with its dialog toggle on it shows its message and pauses
 /// (Continue, when the step allows it, resumes after it); with the toggle off it ends the playback
 /// without a word, as in the reference application.
@@ -222,6 +248,8 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         // A recorded step opens on its own values, so Reset gives them back, and the Shape menu offers
         // the step's library shape (#31907, #31918). The menu item passes no values and opens the ordinary dialog.
         crate::filter_dialog::open_smart_edit(app, command, recorded, Value::Null)
+    } else if command == crate::filter_dialog::rows::COLOR_TABLE {
+        crate::filter_dialog::open_recorded_color_table(app, values)
     } else if crate::filter_dialog::has_dialog(command) || crate::adjust_dialog::has_dialog(command) {
         crate::dialogs::open_command_dialog(app, command, &label_of(command))
     } else if command == "layer.frame.convert" {
@@ -262,6 +290,10 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     {
         object.remove("shape");
     }
+    // A Flame step recorded before #30294 names its fifth type `multipleFlamesVariousLength`, which the row no longer lists.
+    if let Some(object) = values.as_object_mut() {
+        photocraft_engine::render_cmds::current_flame_values(id, object);
+    }
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;
     if let Some(seeded) = seeded {
@@ -291,6 +323,16 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         crate::dialogs::convert_profile_smart_alert::keep_recorded(app, id, &values);
         if id == "file.automate.batch" {
             crate::menus::view_cmds::dialogs::batch_keep_refused(app, dialog, refused);
+        } else if id == crate::dialogs::shadows_highlights_dialog::COMMAND {
+            // A scripted value past a row's range is held aside, so that an untouched OK keeps it (#26563).
+            let held = crate::dialogs::shadows_highlights_dialog::hold_recorded(refused.iter().map(|(k, v)| (k.as_str(), v)));
+            if !held.is_empty()
+                && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+            {
+                for (key, field) in held {
+                    form.set_field(key, field);
+                }
+            }
         } else if id == crate::filter_dialog::COLOR_HALFTONE {
             // Preserve recorded screen angles outside the dialog's ±360 range when confirming untouched (#27322).
             let angles = crate::filter_dialog::color_halftone_raw_angles(refused.iter().map(|(k, v)| (k.as_str(), v)));
@@ -661,9 +703,12 @@ impl ActionRunner for ShellRunner<'_> {
         }
         // Strokes that came to wait since the playback began (a paced or resumed one) hold each step that would change the
         // document under them or drop them (#33029). An Insert Menu Item step is held by the command it carries.
-        let held = if id == photocraft_engine::atn_cmds::MENU_ITEM { photocraft_engine::atn_cmds::menu_item_command(&p).unwrap_or(id) } else { id };
+        let held = held_command(self.app, id, &p);
         if crate::retouch_ui::wait::blocks(self.app, held) {
             return StepOutcome::Failed(tl!("Apply or reset the Remove strokes first").into());
+        }
+        if let Some(outcome) = delete_snapshot_hold(self.app, id, held) {
+            return outcome;
         }
         match pause_menu_item(self.app, &PlayRef::of(action), i + 1, id, &p) {
             Ok(Some(dialog)) => return self.pause(json!({"step": i, "id": id, "dialog": dialog.value()})),
