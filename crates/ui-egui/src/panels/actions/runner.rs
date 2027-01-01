@@ -124,7 +124,7 @@ pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> photocraft_engine
     // waits while a playback runs its steps, so a Play Action step never ends its own).
     playback::stop(app);
     app.paused_playbacks.warning = None;
-    let mut played = play_owned(app, params, None, &[], &mut PlaybackBudget::new())?;
+    let mut played = play_owned(app, params, None, &[], &[], &mut PlaybackBudget::new())?;
     let warning = app.paused_playbacks.warning.take();
     carry_warning(app, &mut played, warning);
     Ok(played)
@@ -138,7 +138,7 @@ fn conditional(app: &mut PhotocraftApp, p: &Value, budget: &mut PlaybackBudget) 
     let (holds, target) = photocraft_engine::actions_edit_cmds::conditional_playback(&app.session, p)?;
     let mut out = json!({"if": p["if"], "holds": holds, "played": null});
     if let Some(params) = target {
-        let r = play_owned(app, &params, None, &[], budget)?;
+        let r = play_owned(app, &params, None, &[], &[], budget)?;
         for key in ["failed", "paused", "stopped"] {
             if let Some(v) = r.get(key) {
                 out[key] = v.clone();
@@ -382,7 +382,7 @@ fn fill_editor(app: &mut PhotocraftApp, dialog: DialogId, values: &Value) -> Vec
 }
 
 /// Open a recorded step's dialog and bind it to the paused playback.
-fn pause_for_dialog(app: &mut PhotocraftApp, action: &Action, step: usize, id: &str, params: &Value) -> Result<DialogId, String> {
+fn pause_for_dialog(app: &mut PhotocraftApp, action: &Action, step: usize, id: &str, params: &Value, artboard_key: Option<u64>) -> Result<DialogId, String> {
     let active_layer = app.session.active().and_then(|st| st.active_layer);
     let dialog = open_recorded_editor(app, id, params)?;
     let token = app.paused_playbacks.pause(PlayRef::of(action), step + 1, app.session.authorize);
@@ -394,6 +394,7 @@ fn pause_for_dialog(app: &mut PhotocraftApp, action: &Action, step: usize, id: &
         paused.filter_receiver = receiver;
         paused.explicit_layer = params.get("layer").filter(|layer| !layer.is_null()).cloned();
         paused.hidden = crate::filter_dialog::hidden_values(id, params);
+        paused.dialog_artboard_key = artboard_key;
     }
     Ok(dialog)
 }
@@ -401,13 +402,15 @@ fn pause_for_dialog(app: &mut PhotocraftApp, action: &Action, step: usize, id: &
 /// `suspended` is the recording a paused part of the same call took ([`PausedPlayback::record`]); it comes
 /// back, with that named call journaled, only when the whole call ends. `inner` are the called
 /// actions a resumed playback replays first, outermost first, each `(action, from)`: the first is
-/// the one this action's step before `from` called ([`resume`]). `budget` is the one the whole
-/// playback tree shares: a called action plays on its caller's.
+/// the one this action's step before `from` called ([`resume`]). `artboard_scopes` carries the
+/// saved `_artboardKey -> LayerId` maps aligned with the outermost-first frames being resumed.
+/// `budget` is the one the whole playback tree shares: a called action plays on its caller's.
 fn play_owned(
     app: &mut PhotocraftApp,
     params: &Value,
     suspended: Option<Value>,
     inner: &[(PlayRef, usize)],
+    artboard_scopes: &[std::collections::BTreeMap<u64, photocraft_doc::LayerId>],
     budget: &mut PlaybackBudget,
 ) -> photocraft_engine::Result<Value> {
     actions_cmds::check_playback_params(params)?;
@@ -418,7 +421,7 @@ fn play_owned(
     if kept.is_some() {
         app.session.authorize = kept;
     }
-    let played = play_steps(app, params, suspended, inner, budget);
+    let played = play_steps(app, params, suspended, inner, artboard_scopes, budget);
     if kept.is_some() {
         app.session.authorize = None;
         // A pause under the kept gate records it as this action's own, not the set's.
@@ -586,10 +589,10 @@ fn wait_after(app: &PhotocraftApp, action: &Action, i: usize) -> Option<Duration
 }
 
 /// Executes a played engine step and tracks unnamed artboards created for later `_createdArtboard` selects.
-fn run_engine_step(session: &mut photocraft_engine::Session, id: &str, params: &Value) -> photocraft_engine::Result<Value> {
+fn run_engine_step(session: &mut photocraft_engine::Session, id: &str, params: &Value, artboard_key: Option<u64>) -> photocraft_engine::Result<Value> {
     let result = session.execute(id, params.clone());
     if let Ok(reply) = &result {
-        actions_cmds::note_played_artboard(session, id, params, reply);
+        actions_cmds::note_played_artboard(session, artboard_key, reply);
     }
     result
 }
@@ -683,6 +686,7 @@ impl ActionRunner for ShellRunner<'_> {
 
     fn run_step(&mut self, action: &Action, i: usize, step: &ActionStep, show_dialog: bool, budget: &mut PlaybackBudget) -> StepOutcome {
         let id = step.command.as_str();
+        let artboard_key = actions_cmds::artboard_key(id, &step.params);
         let p = self.resolved.take().unwrap_or_else(|| step.params.clone());
         let interactive = self.interactive;
         // Steps run on the session directly, also after a pause in which a text edit may have ended.
@@ -718,7 +722,7 @@ impl ActionRunner for ShellRunner<'_> {
                 || crate::adjust_dialog::has_dialog(id)
                 || (id == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(self.app)))
         {
-            return match pause_for_dialog(self.app, action, i, id, &p) {
+            return match pause_for_dialog(self.app, action, i, id, &p, artboard_key) {
                 Ok(dialog) => self.pause(json!({"step": i, "id": id, "dialog": dialog.value()})),
                 Err(error) => StepOutcome::Failed(error),
             };
@@ -769,7 +773,7 @@ impl ActionRunner for ShellRunner<'_> {
         crate::view_cmds::sync_snap_to(app);
         let target = app.session.active().map(|d| d.doc.id);
         let result = match id {
-            "actions.play" => play_owned(app, &p, None, &[], budget),
+            "actions.play" => play_owned(app, &p, None, &[], &[], budget),
             "actions.conditional" => conditional(app, &p, budget),
             // Closing qualifies the displayed bucket mode at this step, after earlier action edits.
             "file.close" | "file.closeAll" | "file.closeOthers" => app.run_typed(id, p.clone()),
@@ -842,7 +846,7 @@ impl ActionRunner for ShellRunner<'_> {
                     crate::tool_memory::persist_accepted_profiles(app, &ctx);
                 }
                 let journal_start = app.session.journal.len();
-                let r = run_engine_step(&mut app.session, id, &p);
+                let r = run_engine_step(&mut app.session, id, &p, artboard_key);
                 // These engine steps bypass app.run's notice boundary. Report only here:
                 // dialog-confirmed steps already pass through the normal app command route.
                 if id == crate::dialogs::image_processor_ui::COMMAND
@@ -921,6 +925,7 @@ fn play_steps(
     params: &Value,
     suspended: Option<Value>,
     inner: &[(PlayRef, usize)],
+    artboard_scopes: &[std::collections::BTreeMap<u64, photocraft_doc::LayerId>],
     budget: &mut PlaybackBudget,
 ) -> photocraft_engine::Result<Value> {
     let planned = actions_cmds::playback_plan(&app.session, params);
@@ -932,14 +937,18 @@ fn play_steps(
             return Err(e);
         }
     };
+    let previous_boards = std::mem::take(&mut app.session.recording.played_unnamed_artboards);
     let recording = match actions_cmds::begin_playback_at(&mut app.session, index, &action, from) {
         Ok(r) => r,
         Err(e) => {
+            app.session.recording.played_unnamed_artboards = previous_boards;
             actions_cmds::finish_pending_history(&mut app.session);
             restore_recording(app, suspended.as_ref());
             return Err(e);
         }
     };
+    app.session.recording.played_unnamed_artboards = artboard_scopes.first().cloned().unwrap_or_default();
+    let child_scopes = artboard_scopes.get(1..).unwrap_or(&[]);
     let owner = recording
         .map(|(_, idx)| {
             let into = app.session.actions().list.action(idx).map(|a| a.name.clone());
@@ -955,8 +964,8 @@ fn play_steps(
     if let Some(((name, child_from), rest)) = inner.split_first() {
         let step = from.saturating_sub(1);
         let target = app.session.active().map(|d| d.doc.id);
-        let outcome =
-            play_owned(app, &name.call(*child_from), None, rest, budget).map(|value| called(app, &PlayRef::of(&action), step, "actions.play", &value, target));
+        let outcome = play_owned(app, &name.call(*child_from), None, rest, child_scopes, budget)
+            .map(|value| called(app, &PlayRef::of(&action), step, "actions.play", &value, target));
         match outcome {
             Err(error) => {
                 failed = Some(failure(step, "actions.play", &error.to_string(), None, Some(error.automation_code())));
@@ -1029,8 +1038,10 @@ fn play_steps(
         paused = Some(json!({"step": f.get("step"), "id": f.get("id"), "dialog": dialog.value()}));
         prompted = true;
     }
+    let frame_boards = std::mem::take(&mut app.session.recording.played_unnamed_artboards);
     let history = if (failed.is_none() || prompted) && paused.is_some() { actions_cmds::suspend_history(&mut app.session) } else { None };
     actions_cmds::finish_playback(&mut app.session, None, &action, from);
+    app.session.recording.played_unnamed_artboards = previous_boards;
     match paused.as_ref().and_then(waiting_dialog).cloned() {
         // Paused for a dialog: the call goes on after it, so recording stays suspended.
         Some(dialog) if failed.is_none() || prompted => {
@@ -1042,6 +1053,7 @@ fn play_steps(
                     p.history = history;
                     // Innermost first: each frame of the paused call adds the action it played.
                     p.played.push(action.clone());
+                    p.played_artboards.push(frame_boards);
                 }
                 // No continuation to carry the recording: the call ends here.
                 _ => {
@@ -1289,6 +1301,11 @@ pub(crate) struct PausedPlayback {
     /// The continuation goes on by name, so an action edited, deleted or replaced by a new one of
     /// the same name meanwhile ends it there instead of playing the new action's tail ([`resume`]).
     pub(super) played: Vec<Action>,
+    /// The action's created-artboard scope maps aligned with `played`, innermost first, so paused
+    /// nested playbacks keep separate `_artboardKey -> LayerId` scopes across pause and resume (#36117).
+    pub(super) played_artboards: Vec<std::collections::BTreeMap<u64, photocraft_doc::LayerId>>,
+    /// The `_artboardKey` of a paused unnamed artboard creation dialog, registered on confirm (#36117).
+    pub(super) dialog_artboard_key: Option<u64>,
     /// `gate` is the kept gate of an action automation wrote that the user played
     /// ([`actions_cmds::kept_gate`]), not the gate of the whole call: it still judges the dialog's
     /// own command ([`run_step_dialog`]), but [`resume`] lets each such action take it again as it
@@ -1386,6 +1403,8 @@ impl PausedPlaybacks {
                 allow_continue: false,
                 timed: false,
                 played: Vec::new(),
+                played_artboards: Vec::new(),
+                dialog_artboard_key: None,
                 kept: false,
                 warning: None,
             },
@@ -1505,11 +1524,24 @@ fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params
     {
         authorize(command, &params).map_err(|error| error.to_string())?;
     }
+    let artboard_key = paused.dialog_artboard_key;
     let gate = continuation_gate(captured, continuation_gate(saved, service)?)?;
     prepare_history(app, token)?;
     app.session.authorize = gate;
     let result = app.run(command, params);
     app.session.authorize = saved;
+    if let (Some(key), Ok(reply)) = (artboard_key, &result)
+        && let Some(board) = reply.get("layer").and_then(Value::as_u64).map(photocraft_doc::LayerId)
+        && let Some(paused) = app.paused_playbacks.paused.get_mut(&token)
+    {
+        if let Some(scope) = paused.played_artboards.first_mut() {
+            scope.insert(key, board);
+        } else {
+            let mut scope = std::collections::BTreeMap::new();
+            scope.insert(key, board);
+            paused.played_artboards.push(scope);
+        }
+    }
     // The playback does not own the first-RAW preview's continuation: the processor would run later,
     // outside the action, after the steps recorded to follow it. Close the preview and fail the step,
     // as for an engine-executed step, so the caller abandons the paused action instead of resuming it.
@@ -1676,7 +1708,8 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
     app.session.authorize = gate;
     let journal_from = app.session.journal.len();
     app.paused_playbacks.warning = paused.warning.clone();
-    let mut played = play_owned(app, &params, owner, inner, &mut PlaybackBudget::new()).map_err(|error| error.to_string());
+    let artboard_scopes: Vec<_> = paused.played_artboards.iter().rev().cloned().collect();
+    let mut played = play_owned(app, &params, owner, inner, &artboard_scopes, &mut PlaybackBudget::new()).map_err(|error| error.to_string());
     let warning = app.paused_playbacks.warning.take();
     if let Ok(v) = &mut played {
         carry_warning(app, v, warning);
@@ -1772,7 +1805,7 @@ mod tests {
         let action = Action::new("Caller", vec![ActionStep::new("actions.play", json!({"action": "Missing"}))]);
         app.session.actions_mut().list.push(action).unwrap();
         let direct = play(&mut app, &json!({"action": "Missing"})).unwrap_err();
-        let resumed = play_owned(&mut app, &json!({"action": "Caller", "from": 1}), None, &[("Missing".into(), 0)], &mut PlaybackBudget::new()).unwrap();
+        let resumed = play_owned(&mut app, &json!({"action": "Caller", "from": 1}), None, &[("Missing".into(), 0)], &[], &mut PlaybackBudget::new()).unwrap();
         assert_eq!(resumed["failed"], json!({"step": 0, "id": "actions.play", "error": direct.to_string(), "errorCode": "invalid_parameters"}),);
         assert_eq!(resumed["ran"], 0);
         assert_idle(&app);
@@ -1794,6 +1827,97 @@ mod tests {
         answer(&mut app, dialog, true).unwrap();
         assert!(app.ui.status_error, "{}", app.ui.status);
         assert_eq!(count(&app, "Suffix"), 0);
+        assert_idle(&app);
+    }
+
+    #[test]
+    fn nested_ui_actions_isolate_unnamed_artboard_scopes() {
+        let mut app = stop_app(false, false);
+        let background = app.session.active().unwrap().active_layer.unwrap().0;
+        let child = Action::new(
+            "Child Board",
+            vec![
+                ActionStep::new("layer.new.artboard", json!({"rect": [24, 0, 16, 16], "_artboardKey": 0})),
+                ActionStep::new("layer.select", json!({"layer": background})),
+                ActionStep::new("layer.select", json!({"_createdArtboard": 0})),
+                ActionStep::new("layer.setProps", json!({"opacity": 0.5})),
+            ],
+        );
+        let parent = Action::new(
+            "Parent Board",
+            vec![
+                ActionStep::new("layer.new.artboard", json!({"rect": [0, 0, 16, 16], "_artboardKey": 0})),
+                ActionStep::new("actions.play", json!({"action": "Child Board"})),
+                ActionStep::new("layer.select", json!({"layer": background})),
+                ActionStep::new("layer.select", json!({"_createdArtboard": 0})),
+            ],
+        );
+        app.session.actions_mut().list.push(child).unwrap();
+        app.session.actions_mut().list.push(parent).unwrap();
+
+        let report = play(&mut app, &json!({"action": "Parent Board"})).unwrap();
+        assert!(report.get("failed").is_none(), "{report}");
+        let st = app.session.active().unwrap();
+        let a = st.doc.artboards().into_iter().find(|(_, name, _)| *name == "Artboard 1").unwrap().0;
+        let b = st.doc.artboards().into_iter().find(|(_, name, _)| *name == "Artboard 2").unwrap().0;
+        assert!((st.doc.layer(b).unwrap().opacity - 0.5).abs() < 1e-3, "child must target board B");
+        assert!((st.doc.layer(a).unwrap().opacity - 1.0).abs() < 1e-3, "parent board A must stay untouched by child");
+        assert_eq!(st.active_layer, Some(a), "parent must reselect board A after child finishes");
+    }
+
+    #[test]
+    fn paused_ui_playback_preserves_unnamed_artboard_scope_across_resume() {
+        let mut app = stop_app(false, false);
+        app.session.prefs.edit(|p| p.actions.performance = photocraft_engine::prefs::PlaybackPerformance::StepByStep);
+        let background = app.session.active().unwrap().active_layer.unwrap().0;
+        let action = Action::new(
+            "Paced Board",
+            vec![
+                ActionStep::new("layer.new.artboard", json!({"rect": [0, 0, 16, 16], "_artboardKey": 0})),
+                ActionStep::new("layer.select", json!({"layer": background})),
+                ActionStep::new("layer.select", json!({"_createdArtboard": 0})),
+            ],
+        );
+        app.session.actions_mut().list.push(action).unwrap();
+
+        let report = play(&mut app, &json!({"action": "Paced Board"})).unwrap();
+        assert!(report.get("paused").is_some(), "step-by-step must pause after creation: {report}");
+        while let Some(token) = playback::waiting(&app) {
+            app.paused_playbacks.timer = None;
+            resume(&mut app, token).unwrap();
+        }
+        assert!(!app.ui.status_error, "{}", app.ui.status);
+        let st = app.session.active().unwrap();
+        let active_name = &st.doc.layer(st.active_layer.unwrap()).unwrap().name;
+        assert_eq!(active_name, "Artboard 1");
+        assert_idle(&app);
+    }
+
+    #[test]
+    fn dialog_confirmed_artboard_is_tracked_for_later_reselect() {
+        let mut app = stop_app(false, false);
+        let background = app.session.active().unwrap().active_layer.unwrap().0;
+        let action = Action::new(
+            "Dialog Board",
+            vec![
+                ActionStep::new("layer.new.artboard", json!({"rect": [0, 0, 16, 16], "_artboardKey": 0})),
+                ActionStep::new("layer.select", json!({"layer": background})),
+                ActionStep::new("layer.select", json!({"_createdArtboard": 0})),
+            ],
+        );
+        app.session.actions_mut().list.push(action.clone()).unwrap();
+
+        let token = app.paused_playbacks.pause(PlayRef::of(&action), 1, None);
+        if let Some(paused) = app.paused_playbacks.paused.get_mut(&token) {
+            paused.dialog_artboard_key = Some(0);
+            paused.played.push(action);
+        }
+        run_paused_command(&mut app, token, "layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap();
+        resume(&mut app, token).unwrap();
+        assert!(!app.ui.status_error, "{}", app.ui.status);
+        let st = app.session.active().unwrap();
+        let active_name = &st.doc.layer(st.active_layer.unwrap()).unwrap().name;
+        assert_eq!(active_name, "Artboard 1");
         assert_idle(&app);
     }
 }

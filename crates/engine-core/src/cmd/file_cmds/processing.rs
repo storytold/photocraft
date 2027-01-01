@@ -454,6 +454,7 @@ fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>,
     }
     action.spent.set(charged);
     scratch.recording = action.recording.clone();
+    scratch.recording.played_unnamed_artboards.clear();
     scratch.recording.playback_steps = charged;
     scratch.recording.script_steps = action.script_spent.get();
     // An action automation wrote, called from this one, keeps the gate the caller's session holds.
@@ -474,6 +475,7 @@ fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>,
             if batch_save_point(id) && !contents {
                 continue;
             }
+            let artboard_key = crate::actions_cmds::artboard_key(id, params);
             let params = crate::actions_cmds::playback_params(scratch, id, params)?;
             if let Some(gate) = scratch.authorize {
                 gate(id, &params)?;
@@ -489,6 +491,7 @@ fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>,
             if let Some(error) = crate::actions_cmds::nested_failure(id, &result) {
                 return Err(EngineError::Other(error));
             }
+            crate::actions_cmds::note_played_artboard(scratch, artboard_key, &result);
         }
         Ok(())
     })();

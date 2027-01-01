@@ -110,12 +110,16 @@ pub struct ActionRecording {
     /// of a recorded step) so commits only what was recorded before it. Emptied when a recording starts or stops.
     pub script_files: Vec<(usize, Option<usize>)>,
     /// Layers created by unnamed `layer.new.artboard` / `layer.new.artboardFromLayers` steps in
-    /// this recording: their names are generated again at playback time, so a later visibility
-    /// toggle targeting one follows the active layer instead of freezing the recorded name (#36117).
-    pub unnamed_artboards: Vec<LayerId>,
+    /// this recording as `(key, layer_id)` pairs: their names are generated again at playback
+    /// time, so later visibility toggles follow the active layer and later selections reference the
+    /// stable `key` instead of freezing the recorded name or position (#36117).
+    pub unnamed_artboards: Vec<(u64, LayerId)>,
+    /// Next stable `_artboardKey` to assign while recording unnamed artboards; initialized past
+    /// any existing keys when appending to an existing action.
+    pub next_artboard_key: u64,
     /// Layers created by unnamed `layer.new.artboard` / `layer.new.artboardFromLayers` steps during
-    /// the current action playback, indexed in creation order for `_createdArtboard` selections.
-    pub played_unnamed_artboards: Vec<LayerId>,
+    /// the current action playback, keyed by `_artboardKey` for `_createdArtboard` selections.
+    pub played_unnamed_artboards: std::collections::BTreeMap<u64, LayerId>,
 }
 
 /// The active document as it was before a command ran, captured by the dispatcher.
@@ -503,7 +507,7 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
     }
     let Some(st) = s.active() else { return p };
     let Some(layer) = p.get("layer").and_then(Value::as_u64).map(LayerId).or(st.active_layer).and_then(|id| st.doc.layer(id)) else { return p };
-    if s.recording.unnamed_artboards.contains(&layer.id) && st.active_layer == Some(layer.id) {
+    if s.recording.unnamed_artboards.iter().any(|&(_, id)| id == layer.id) && st.active_layer == Some(layer.id) {
         if let Some(object) = p.as_object_mut() {
             object.remove("layer");
             object.remove("coalesce");
@@ -520,18 +524,33 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
     p
 }
 
-/// Records the layer id of an artboard created without an explicit name during action recording,
-/// so a subsequent visibility toggle targeting it follows the newly generated board on playback.
-pub(crate) fn note_unnamed_artboard(s: &mut Session, id: &str, params: &Value) {
-    if s.recording.target.is_none() {
+/// Whether a script file run through File › Scripts › Browse… is currently executing.
+pub(crate) fn in_script_file(s: &Session) -> bool {
+    s.recording.script_files.iter().any(|&(_, end)| end.is_none())
+}
+
+/// Records the layer id and assigns a stable `_artboardKey` for an artboard created without an
+/// explicit name during action recording (outside script files), so later visibility toggles follow
+/// the active layer and later selections target the same creation even if earlier steps are
+/// disabled or recording is appended across takes (#36117).
+pub(crate) fn note_unnamed_artboard(s: &mut Session, id: &str, params: &mut Value) {
+    if s.recording.target.is_none() || in_script_file(s) {
         return;
     }
     if matches!(id, "layer.new.artboard" | "layer.new.artboardFromLayers")
         && params.get("name").and_then(Value::as_str).is_none_or(str::is_empty)
         && let Some(board) = s.active().and_then(|st| st.active_layer)
-        && !s.recording.unnamed_artboards.contains(&board)
+        && !s.recording.unnamed_artboards.iter().any(|&(_, existing)| existing == board)
     {
-        s.recording.unnamed_artboards.push(board);
+        if params.is_null() {
+            *params = json!({});
+        }
+        if let Some(object) = params.as_object_mut() {
+            let key = s.recording.next_artboard_key;
+            s.recording.next_artboard_key = key.saturating_add(1);
+            object.insert(crate::actions_cmds::ARTBOARD_KEY.into(), json!(key));
+            s.recording.unnamed_artboards.push((key, board));
+        }
     }
 }
 
