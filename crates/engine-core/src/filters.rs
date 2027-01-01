@@ -1071,7 +1071,14 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             }
             Ok(fp)
         },
-        move |fp| json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) }),
+        move |fp| {
+            // The Sharpen presets use the Gaussian kernel and report Unsharp Mask in command replies.
+            let fp = match fp {
+                FilterParams::UnsharpMaskGaussian { amount, radius, threshold } => FilterParams::UnsharpMask { amount, radius, threshold },
+                other => other,
+            };
+            json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) })
+        },
     )
 }
 

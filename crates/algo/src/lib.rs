@@ -292,8 +292,8 @@ pub enum FilterParams {
         radius: f32,
         threshold: f32,
     },
-    /// Unsharp Mask with the sampled Gaussian kernel, kept for Sharpen / Sharpen More / Sharpen
-    /// Edges and Preserve Details resampling while `UnsharpMask` uses `measured_kernel` (#32356).
+    /// Unsharp Mask with the sampled Gaussian kernel at all radii, for Sharpen, Sharpen More,
+    /// Sharpen Edges, and Preserve Details resampling. `UnsharpMask` uses measured weights at small radii (#32356).
     UnsharpMaskGaussian {
         amount: f32,
         radius: f32,

@@ -63,11 +63,13 @@ fn small_radius_matches_measured_edge_table_and_radius_0_1_is_unchanged() {
 fn radius_two_and_above_stays_within_two_levels_of_gaussian_and_monotonic_on_edge() {
     let surface = grey_edge(false);
     // At radius >= 2, pixels change by at most 2 levels from the sampled Gaussian kernel.
-    for (amount, radius) in [(100.0, 2.0), (200.0, 2.0), (100.0, 2.5), (200.0, 3.0), (500.0, 5.0)] {
-        let measured = apply_in(&surface, &FilterParams::UnsharpMask { amount, radius, threshold: 0.0 }, AREA, AREA, None, AREA);
-        let gaussian = apply_in(&surface, &FilterParams::UnsharpMaskGaussian { amount, radius, threshold: 0.0 }, AREA, AREA, None, AREA);
-        for (m, g) in measured.to_interleaved(AREA).into_iter().zip(gaussian.to_interleaved(AREA)) {
-            assert!(m.abs_diff(g) <= 2, "amount {amount}, radius {radius}: measured {m} vs gaussian {g}");
+    for (amount, radius, threshold) in
+        [(100.0, 2.0, 0.0), (100.0, 2.0, 50.0), (200.0, 2.0, 0.0), (100.0, 2.5, 0.0), (500.0, 2.5, 0.0), (200.0, 3.0, 0.0), (500.0, 5.0, 0.0)]
+    {
+        let unsharp = apply_in(&surface, &FilterParams::UnsharpMask { amount, radius, threshold }, AREA, AREA, None, AREA);
+        let gaussian = apply_in(&surface, &FilterParams::UnsharpMaskGaussian { amount, radius, threshold }, AREA, AREA, None, AREA);
+        for (u, g) in unsharp.to_interleaved(AREA).into_iter().zip(gaussian.to_interleaved(AREA)) {
+            assert!(u.abs_diff(g) <= 2, "amount {amount}, radius {radius}, threshold {threshold}: Unsharp Mask {u} vs Gaussian {g}");
         }
     }
 
@@ -86,8 +88,8 @@ fn radius_two_and_above_stays_within_two_levels_of_gaussian_and_monotonic_on_edg
 #[test]
 fn halo_covers_measured_kernel_and_tiling_matches_full_image() {
     let surface = grey_edge(false);
-    for radius in [0.1, 0.25, 0.5, 0.71, 1.01, 1.51, 2.0, 2.01, 2.5, 2.51, 3.0] {
-        let reach = (crate::blur::measured_kernel(radius).len() / 2) as i32;
+    for radius in [0.1, 0.25, 0.5, 0.71, 1.01, 1.51, 1.99, 2.0, 2.01, 2.5, 2.51, 3.0] {
+        let reach = (crate::blur::unsharp_kernel(radius).len() / 2) as i32;
         assert!(crate::sharpen::exact::halo(radius) >= reach, "radius {radius}: halo {} < reach {reach}", crate::sharpen::exact::halo(radius));
         let params = FilterParams::UnsharpMask { amount: 200.0, radius, threshold: 0.0 };
         let full = apply_in(&surface, &params, AREA, AREA, None, AREA);

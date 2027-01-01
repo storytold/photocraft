@@ -169,7 +169,7 @@ fn exact_threshold_boundary_and_degenerate_images() {
         let ctx = Ctx { bounds: out, mode: ColorMode::Rgb, alpha: n % 2 == 0 };
         let src = Image { rect: out, ch: n, data: (0..w * h * n as i32).map(|i| if i % 7 == 0 { -0.0 } else { (i % 17) as f32 / 16.0 }).collect() };
         for radius in [0.0, 0.1, 0.75, 8.5, 64.0] {
-            let k = crate::blur::measured_kernel(radius);
+            let k = crate::blur::unsharp_kernel(radius);
             let blurred = reference::conv_sep(&src, out, &k, &k, ctx.alpha);
             for (&o, &b) in src.data.iter().zip(&blurred).take(8) {
                 let boundary = ((o - b).abs() + 1e-6) * 255.0;

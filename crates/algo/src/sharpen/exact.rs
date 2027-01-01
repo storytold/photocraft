@@ -61,7 +61,7 @@ fn read_row(src: &Image, x0: i32, x1: i32, y: i32, dst: &mut [f32]) -> Option<()
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, threshold: f32, ctl: &Interrupt) -> Option<Vec<f32>> {
-    run_unsharp(src, out, ctx, (amount, radius, threshold), super::measured_kernel, ctl)
+    run_unsharp(src, out, ctx, (amount, radius, threshold), crate::blur::unsharp_kernel, ctl)
 }
 
 pub(crate) fn run_gaussian(src: &Image, out: Rect, ctx: &Ctx, (amount, radius, threshold): (f32, f32, f32), ctl: &Interrupt) -> Option<Vec<f32>> {
