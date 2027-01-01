@@ -234,6 +234,9 @@ fn gradient_map_menu_opens_by_keyboard_with_expected_order_and_accessible_states
     panel_docking::show_panel(&mut app, "properties", Some(true)).unwrap();
 
     let mut h = app_harness(app);
+    let doc = h.state().session.active().unwrap().doc.id;
+    let opened = crate::panels::adjustment_bottom_row::found(h.state(), doc, gm).expect("Properties recorded opening settings").clone();
+
     let rows = open_menu_by_keyboard(&mut h);
     let labels: Vec<&str> = rows.iter().map(|(l, _, _)| l.as_str()).collect();
     let auto = labels.iter().position(|&l| l == "Auto-Select Parameter").expect("Auto-Select Parameter is listed");
@@ -252,4 +255,18 @@ fn gradient_map_menu_opens_by_keyboard_with_expected_order_and_accessible_states
     let auto = rows.iter().position(|(l, _, _)| l == "Auto-Select Parameter").expect("Auto-Select Parameter is listed");
     assert!(rows[auto].1, "Auto-Select Parameter stays disabled after edit");
     assert!(!rows[auto + 1].1, "Reset Gradient Map is enabled after edit");
+
+    // Close menu, fire Reset Gradient Map, and verify it greys again while keeping the opening `found` state.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    fire(h.state_mut(), &reset());
+    h.run_steps(4);
+    assert_eq!(
+        crate::panels::adjustment_bottom_row::found(h.state(), doc, gm),
+        Some(&opened),
+        "Reset Gradient Map preserves the opening settings for View previous state"
+    );
+    let rows = open_menu_by_keyboard(&mut h);
+    let auto = rows.iter().position(|(l, _, _)| l == "Auto-Select Parameter").expect("Auto-Select Parameter is listed");
+    assert!(rows[auto + 1].1, "Reset Gradient Map is disabled again after Reset");
 }

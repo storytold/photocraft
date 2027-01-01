@@ -60,25 +60,23 @@ pub(crate) fn changed(app: &PhotocraftApp, id: LayerId) -> Option<bool> {
 }
 
 /// Resets a Gradient Map layer through `layer.setAdjustment` (`adjust_editors::layer_reset`),
-/// merging into the open `"Modify Gradient Map Layer"` history state and clearing the previous-state
-/// change mark so Reset greys again until the next edit.
+/// merging into the open `"Modify Gradient Map Layer"` history state and updating the previous-state
+/// record so Reset greys again while preserving `found` for View previous state.
 pub(crate) fn reset_gradient_map(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Result<(), String> {
     let params = crate::adjust_editors::layer_reset(app, id, adj);
     let reset_result = app.run("layer.setAdjustment", params);
     app.live_adjust = None;
-    if reset_result.is_ok() {
-        if app.session.active().is_some_and(|s| s.doc.mode == photocraft_color::ColorMode::Rgb && s.doc.depth == photocraft_doc::SampleType::U8)
-            && !app.session.tools.mask_targeted
-        {
-            app.adjust_previous = None;
-        } else if let Some(st) = app.session.active()
-            && let Some(LayerContent::Adjustment(now @ Adjustment::GradientMap { .. })) = st.doc.layer(id).map(|l| &l.content)
-            && let Some(p) = app.adjust_previous.as_mut().filter(|p| p.doc == st.doc.id && p.layer == id && p.hidden == app.properties_hidden)
-        {
-            p.reset_to = Some(now.clone());
-            p.seen = st.revision;
-            p.changed = false;
-        }
+    if reset_result.is_ok()
+        && let Some(st) = app.session.active()
+        && let Some(LayerContent::Adjustment(now @ Adjustment::GradientMap { .. })) = st.doc.layer(id).map(|l| &l.content)
+        && let Some(p) = app
+            .adjust_previous
+            .as_mut()
+            .filter(|p| p.doc == st.doc.id && p.layer == id && p.hidden == app.properties_hidden && same_kind(&p.found, now))
+    {
+        p.reset_to = Some(now.clone());
+        p.seen = st.revision;
+        p.changed = false;
     }
     reset_result.map(drop)
 }

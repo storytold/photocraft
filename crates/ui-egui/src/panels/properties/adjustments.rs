@@ -130,8 +130,8 @@ fn gradient_map_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
 }
 
 /// Whether the Gradient Map layer has changed from its opening/reset state, so that Reset Gradient Map has something
-/// to do. Follows the bottom row's change record while the panel has one; before the panel has drawn (or right after
-/// an RGB 8-bit Reset clears the record), compares against the fresh default for the current swatches and mode.
+/// to do. Follows the bottom row's change record while the panel has one; before the panel has drawn (no record yet),
+/// compares against the fresh default for the current swatches and mode.
 fn gradient_map_changed(app: &PhotocraftApp, id: LayerId, current: &Adjustment) -> bool {
     if let Some(changed) = crate::panels::adjustment_bottom_row::changed(app, id) {
         return changed;
