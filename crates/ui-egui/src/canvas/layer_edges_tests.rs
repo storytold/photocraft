@@ -198,5 +198,5 @@ fn layer_edges_preserve_group_frame_stroke_shape_effects_and_shapeless_children(
     assert_edges(&mut app, &ctx, 0, true, canvas);
 
     app.run("layer.select", json!({"layer": shapeless_child_id.0})).unwrap();
-    assert_edges(&mut app, &ctx, 0, true, canvas);
+    assert!(super::transform_controls::layer_edges(&app, 0).is_none(), "an empty shapeless pixel layer has no Layer Edges");
 }

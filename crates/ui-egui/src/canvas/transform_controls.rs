@@ -12,9 +12,9 @@ use craft::ui::contract::{Bind, Props as _, Show as _};
 #[allow(unused_imports)]
 use super::{Color32, LayerContent, Pos2, Rect, Stroke, Vec2, vec2};
 
-/// View › Show › Layer Edges: a closed subpath for each targeted layer's visible bounds
-/// (`painted_bounds` for pixel surfaces so erased clear pixels that keep their colour are not
-/// framed, #29295). During a Move drag the outline follows the offset of the displayed pixels (#2413).
+/// View › Show › Layer Edges: a closed subpath for each targeted layer's bounds.
+/// A selected pixel surface is measured by opacity, even when Transparency Shapes Layer is off (#29295).
+/// During a Move drag the outline follows the offset of the displayed pixels (#2413).
 pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
     let st = app.session.documents().get(idx)?;
     if !app.ui.view.shows(app.document_show(Some(st.doc.id)).layer_edges) {
@@ -27,7 +27,6 @@ pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
         }
         let Some(layer) = st.doc.layer(id) else { continue };
         let bounds = match layer.surface() {
-            _ if layer.visible && photocraft_compose::advanced::shapeless(layer) => photocraft_compose::painted_layer_bounds(layer, st.doc.bounds()),
             Some(surface) => photocraft_compose::bounds::painted_bounds(surface),
             None if layer.visible => photocraft_compose::painted_layer_bounds(layer, st.doc.bounds()),
             None => continue,
