@@ -1612,21 +1612,21 @@ fn gallery_working_samples(params: &FilterParams) -> usize {
     }
 }
 
-/// The depth of the steps in the pixels a Filter Gallery stack reads, which Chrome uses to tell a
-/// ramp from a flat patch: the layer's own, or 8 bits when a deeper layer (converted up from 8 bits)
-/// only holds 8-bit levels. Decided once for the whole layer, so tiles agree. `regions` is the area,
-/// the document bounds and the extent.
+/// The steps in the pixels a Filter Gallery stack reads, which Chrome uses to tell a ramp from a
+/// flat patch: those of the layer's depth, or of 8-bit levels when a deeper layer (converted up
+/// from 8 bits) only holds them. Decided once for the whole layer, so tiles agree. `regions` is the
+/// area, the document bounds and the extent.
 fn gallery_step_depth(
     surface: &Surface,
     params: &FilterParams,
     halo: Halo,
     regions: (Rect, Rect, Option<Rect>),
     ctl: &photocraft_raster::Interrupt,
-) -> photocraft_color::SampleType {
+) -> artistic_fx::Steps {
     let sample = surface.format().sample;
-    let FilterParams::FilterGallery { effects } = params else { return sample };
+    let FilterParams::FilterGallery { effects } = params else { return sample.into() };
     if sample == photocraft_color::SampleType::U8 || !artistic_fx::has_chrome(effects) {
-        return sample;
+        return sample.into();
     }
     let (area, bounds, extent) = regions;
     // What the tiles read: the area and its reach (beyond `extent` they repeat its edge), or the whole source.
@@ -1635,7 +1635,7 @@ fn gallery_step_depth(
         Halo::Bounds => bounds.union(&area),
     };
     let region = extent.map_or(region, |e| region.intersect(&e));
-    if artistic_fx::on_eight_bit_grid(surface, region, ctl) { photocraft_color::SampleType::U8 } else { sample }
+    artistic_fx::layer_steps(surface, region, ctl)
 }
 
 #[allow(clippy::too_many_arguments)]

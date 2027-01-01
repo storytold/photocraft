@@ -107,6 +107,33 @@ fn eight_bit_steps_in_a_deeper_document_keep_their_tone_too() {
 }
 
 #[test]
+fn eight_bit_levels_converted_to_linear_light_keep_their_tone_too() {
+    // A 32-bit document holds linear light: its 8-bit levels are decoded on conversion.
+    for mode in [ColorMode::Rgb, ColorMode::Grayscale] {
+        let decode = |v: f32| if mode == ColorMode::Rgb { photocraft_color::convert::srgb_to_linear(v) } else { v.powf(1.732) };
+        let mut s = Surface::new(PixelFormat::new(mode, SampleType::F32, false));
+        let level = |x: i32| decode((64 + x / 32) as f32 / 255.0);
+        for x in 0..128 {
+            let v = level(x);
+            s.fill_rect(Rect::new(x, 0, x + 1, 64), &vec![v; mode.color_channels()]);
+        }
+        let src = s.read_region(B);
+        let n = mode.color_channels();
+        for detail in [0.0, 4.0, 10.0] {
+            for smooth in [0.0, 7.0, 10.0] {
+                let out = chrome(&s, detail, smooth, 128);
+                assert!(out.iter().zip(&src).all(|(a, b)| (a - b).abs() <= 0.005), "{mode:?} {detail} {smooth}: {out:?}");
+                assert!(out == chrome(&s, detail, smooth, 19), "{mode:?} {detail} {smooth}");
+            }
+        }
+        // One value that no 8-bit level decodes to: the steps reflect beside each level change.
+        s.fill_rect(Rect::new(0, 0, 1, 1), &vec![decode(64.5 / 255.0); n]);
+        let out = chrome(&s, 4.0, 7.0, 128);
+        assert!((62 * n..66 * n).all(|i| (out[i] - src[i]).abs() > 0.2), "{mode:?}: {out:?}");
+    }
+}
+
+#[test]
 fn a_step_has_a_broad_highlight_and_shadow_and_more_ripples_at_high_detail() {
     let mut s = gray();
     s.fill_rect(Rect::new(64, 0, 128, 64), &[1.0]);

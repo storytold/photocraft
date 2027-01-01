@@ -450,16 +450,59 @@ const CHROME_GATE_RADIUS: usize = 3;
 /// ramp in an 8- or 16-bit document is a staircase of one-level steps: a step on its own stays
 /// below a quarter of a level, so its flat parts and its edges keep the same tone instead of
 /// making stripes. From one level per pixel a ramp reflects in full. 32-bit pixels are taken to
-/// have no such steps: only the rounding noise of a flat patch keeps its tone. `sample` is the
-/// depth of the steps in the pixels: the filter passes U8 for a 16- or 32-bit layer whose
-/// samples all lie on the 8-bit grid ([`on_eight_bit_grid`]).
-fn chrome_gate(sample: SampleType) -> (f32, f32) {
-    let level = match sample {
-        SampleType::U8 => 1.0 / 255.0,
-        SampleType::U16 => 1.0 / 65535.0,
-        SampleType::F32 => return (0.0, 1e-6),
+/// have no such steps: only the rounding noise of a flat patch keeps its tone. `steps` says what
+/// steps the pixels have: the layer's depth, or 8-bit levels that a deeper layer was converted
+/// from ([`layer_steps`]).
+fn chrome_gate(steps: Steps) -> (f32, f32) {
+    let level = match steps {
+        Steps::Depth(SampleType::U8) | Steps::Decoded(_) => 1.0 / 255.0,
+        Steps::Depth(SampleType::U16) => 1.0 / 65535.0,
+        Steps::Depth(SampleType::F32) => return (0.0, 1e-6),
     };
     (level / 4.0, level)
+}
+
+/// The tone curve a 32-bit document decoded its 8-bit levels through, when it was converted up
+/// from 8 bits (32-bit documents hold linear light).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Curve {
+    Srgb,
+    Gamma(f32),
+}
+
+impl Curve {
+    /// The curve a colour mode's 32-bit conversion decodes through by default (the document's own
+    /// profile is not known here), if its samples are linear light.
+    fn for_mode(mode: photocraft_color::ColorMode) -> Option<Self> {
+        match mode {
+            photocraft_color::ColorMode::Rgb => Some(Curve::Srgb),
+            photocraft_color::ColorMode::Grayscale => Some(Curve::Gamma(1.732)),
+            _ => None,
+        }
+    }
+
+    /// Linear light → tone-encoded value.
+    fn encode(self, v: f32) -> f32 {
+        match self {
+            Curve::Srgb => photocraft_color::convert::linear_to_srgb(v.max(0.0)),
+            Curve::Gamma(g) => v.max(0.0).powf(1.0 / g),
+        }
+    }
+}
+
+/// The steps of a layer's pixels, which Chrome uses to tell a ramp from a flat patch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Steps {
+    /// Steps of one level at this depth (none for 32 bits).
+    Depth(SampleType),
+    /// Steps of one 8-bit level, seen once the samples are encoded through the curve.
+    Decoded(Curve),
+}
+
+impl From<SampleType> for Steps {
+    fn from(sample: SampleType) -> Self {
+        Steps::Depth(sample)
+    }
 }
 
 /// Whether a stack has a Chrome, whose slope gate depends on the steps in the pixels.
@@ -467,18 +510,38 @@ pub(crate) fn has_chrome(effects: &[GalleryEffect]) -> bool {
     effects.iter().any(|e| e.filter == F::Chrome)
 }
 
-/// Whether every colour sample of `surface` in `region` lies on the 8-bit grid (whole multiples
-/// of 1/255): a picture converted from 8 bits keeps steps of one 8-bit level at a deeper
-/// document depth. The default pixel counts too, for the parts of `region` without tiles. The
-/// alpha channel is not looked at. A cancelled `ctl` ends the scan with `false`.
-pub(crate) fn on_eight_bit_grid(surface: &photocraft_raster::Surface, region: Rect, ctl: &photocraft_raster::Interrupt<'_>) -> bool {
+/// The steps of the pixels of `surface` in `region`: those of its depth, unless a deeper layer
+/// only holds 8-bit levels, as a picture converted up from 8 bits does. A 16-bit layer keeps
+/// them as they were; a 32-bit one holds them decoded to linear light, so they are looked for
+/// after encoding through its mode's default curve. Decided for the whole layer at once.
+pub(crate) fn layer_steps(surface: &photocraft_raster::Surface, region: Rect, ctl: &photocraft_raster::Interrupt<'_>) -> Steps {
+    let sample = surface.format().sample;
+    if sample == SampleType::U8 || on_eight_bit_levels(surface, region, ctl, None) {
+        return Steps::Depth(SampleType::U8);
+    }
+    match Curve::for_mode(surface.format().mode) {
+        Some(curve) if sample == SampleType::F32 && on_eight_bit_levels(surface, region, ctl, Some(curve)) => Steps::Decoded(curve),
+        _ => Steps::Depth(sample),
+    }
+}
+
+/// Whether every colour sample of `surface` in `region`, encoded through `curve` when there is
+/// one, lies on the 8-bit grid (whole multiples of 1/255). The default pixel counts too, for the
+/// parts of `region` without tiles. The alpha channel is not looked at. A cancelled `ctl` ends
+/// the scan with `false`.
+fn on_eight_bit_levels(surface: &photocraft_raster::Surface, region: Rect, ctl: &photocraft_raster::Interrupt<'_>, curve: Option<Curve>) -> bool {
     // Far enough from a whole level to be a real 16- or 32-bit value, yet above the rounding of
     // a level stored at those depths.
     const EPS: f32 = 1e-3;
     let fmt = surface.format();
     let colour = fmt.mode.color_channels();
     let n = surface.channels();
-    let on_grid = |px: &[f32]| px.iter().take(colour).all(|&v| v.is_finite() && (v * 255.0 - (v * 255.0).round()).abs() <= EPS);
+    let on_grid = |px: &[f32]| {
+        px.iter().take(colour).all(|&v| {
+            let level = curve.map_or(v, |c| c.encode(v)) * 255.0;
+            v.is_finite() && (level - level.round()).abs() <= EPS
+        })
+    };
     if !on_grid(&surface.default_pixel()) {
         return false;
     }
@@ -825,10 +888,11 @@ pub(crate) fn reach(effects: &[GalleryEffect]) -> i32 {
     effects.iter().map(effect_reach).fold(0, i32::saturating_add)
 }
 
-/// Runs a stack of effects over `out` (the source covers `out` grown by [`reach`]). `sample` is the
-/// depth of the steps in the pixels the source was read from (the layer's depth, or 8 bits when
-/// a deeper layer only holds 8-bit levels).
-pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx, sample: SampleType) -> Vec<f32> {
+/// Runs a stack of effects over `out` (the source covers `out` grown by [`reach`]). `steps` is
+/// the steps in the pixels the source was read from (the layer's depth, or 8-bit levels when a
+/// deeper layer only holds them).
+pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx, steps: impl Into<Steps>) -> Vec<f32> {
+    let steps = steps.into();
     let n = src.ch;
     let r = src.rect;
     let (w, h) = (r.width() as usize, r.height() as usize);
@@ -841,7 +905,7 @@ pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx, 
     // The reach that sized `src` comes from the clamped values, so the pixels must use them too.
     let cover = glow_cover(effects, src, r, ctx);
     for e in effects.iter().map(GalleryEffect::clamped) {
-        apply(&e, &mut win, &hidden, ctx, sample, alpha, cover.as_deref());
+        apply(&e, &mut win, &hidden, ctx, steps, alpha, cover.as_deref());
     }
     finish(&win, src, out, ctx)
 }
@@ -857,12 +921,13 @@ pub(crate) fn is_global(effects: &[GalleryEffect]) -> bool {
 pub(crate) struct Prepared {
     traced: cutout::Traced,
     rest: Vec<GalleryEffect>,
-    sample: SampleType,
+    steps: Steps,
 }
 
 impl Prepared {
     /// `None` for a stack that has no Cutout (it runs tile by tile as usual).
-    pub(crate) fn new(effects: &[GalleryEffect], src: &Image, ctx: &Ctx, sample: SampleType) -> Option<Prepared> {
+    pub(crate) fn new(effects: &[GalleryEffect], src: &Image, ctx: &Ctx, steps: impl Into<Steps>) -> Option<Prepared> {
+        let steps = steps.into();
         // Held to the declared ranges once here (see `run`), so the traced shapes and the tiles agree.
         let effects = &effects.iter().map(GalleryEffect::clamped).collect::<Vec<_>>();
         let last = effects.iter().rposition(|e| e.filter == F::Cutout)?;
@@ -875,10 +940,10 @@ impl Prepared {
         let hidden = hidden_mask(src, r, ctx);
         let cover = glow_cover(before, src, r, ctx);
         for e in before {
-            apply(e, &mut win, &hidden, ctx, sample, alpha, cover.as_deref());
+            apply(e, &mut win, &hidden, ctx, steps, alpha, cover.as_deref());
         }
         let traced = cutout::trace(&win.c, cutout_rect(r), &cutout_settings(effects.get(last)?));
-        Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec(), sample })
+        Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec(), steps })
     }
 
     /// The stack's result over `out` (`src` is the image it was prepared from).
@@ -893,7 +958,7 @@ impl Prepared {
         let hidden = hidden_mask(src, r, ctx);
         let cover = glow_cover(&self.rest, src, r, ctx);
         for e in &self.rest {
-            apply(e, &mut win, &hidden, ctx, self.sample, alpha, cover.as_deref());
+            apply(e, &mut win, &hidden, ctx, self.steps, alpha, cover.as_deref());
         }
         finish(&win, src, out, ctx)
     }
@@ -930,11 +995,11 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
 
 /// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
 /// handles its own filters and reports whether the effect was one of them.
-fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, sample: SampleType, alpha: Option<&Image>, cover: Option<&[f32]>) {
+fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, steps: Steps, alpha: Option<&Image>, cover: Option<&[f32]>) {
     let handled = apply_artistic(e, win)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
-        || apply_sketch(e, win, ctx, sample)
+        || apply_sketch(e, win, ctx, steps)
         || apply_stylize_texture(e, win, hidden, ctx, alpha);
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
@@ -1440,7 +1505,7 @@ fn photocopy_tone(p: &Px) -> f32 {
 }
 
 /// Sketch filters (foreground is ink, background is paper).
-fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx, sample: SampleType) -> bool {
+fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx, steps: Steps) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -1491,10 +1556,19 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx, sample: SampleType)
             // smoothing evens out the steps of a ramp; `effect_reach` covers all of it.
             blur1(&mut wide, w, h, 1.0 + sm * 0.4);
             box_blur_n(&mut wide, w, h, 1, 2);
-            let mut smoothed = wide.clone();
+            let mut smoothed = match steps {
+                // Levels converted up from 8 bits are one step apart once encoded, not as stored.
+                Steps::Decoded(curve) => {
+                    let mut encoded: Vec<f32> = fine.iter().map(|&v| curve.encode(v)).collect();
+                    blur1(&mut encoded, w, h, 1.0 + sm * 0.4);
+                    box_blur_n(&mut encoded, w, h, 1, 2);
+                    encoded
+                }
+                Steps::Depth(_) => wide.clone(),
+            };
             box_blur_n(&mut smoothed, w, h, 1, CHROME_GATE_RADIUS);
             let slope = grad_mag(&smoothed, w, h);
-            let (keeps, reflects) = chrome_gate(sample);
+            let (keeps, reflects) = chrome_gate(steps);
             let local_sigma = 0.7 + 0.03 * sm * sm;
             blur1(&mut local, w, h, local_sigma);
             let gain = 0.8 + 0.6 * detail;
