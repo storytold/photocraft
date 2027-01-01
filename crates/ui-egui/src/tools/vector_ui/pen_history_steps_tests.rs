@@ -261,15 +261,13 @@ fn undo_and_redo_step_the_clicks_one_at_a_time() {
 // The cases the issue did not measure keep today's behaviour
 
 #[test]
-fn the_curvature_pen_keeps_today_one_step_at_the_finish() {
+fn the_curvature_pen_steps_each_click_and_enter_adds_none() {
     let mut app = app();
     app.ui.tool = Tool::CurvaturePen;
     let before = steps(&app).len();
     triangle(&mut app);
-    assert!(work(&app).is_none(), "not measured: still only a draft while drawing");
-    assert_eq!(steps(&app).len(), before, "and no step yet");
     key(&mut app, Key::Enter);
-    assert_eq!(added(&app, before), ["Work Path"], "one step, as today");
+    assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point", "New Anchor Point"], "#12752: as the Pen");
 }
 
 #[test]
