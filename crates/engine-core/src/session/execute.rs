@@ -186,6 +186,8 @@ impl Session {
         if id == "image.adjustments.levels" && crate::float_cmds::drops_for(self, id) {
             crate::adjust_params::levels_pick_refusal(self, &run_params)?;
         }
+        // Lab Curves has no composite channel (#25633): refuse non-identity `points` before a floating selection drops.
+        crate::adjust_params::lab_curves_composite_refusal(self, id, &run_params)?;
         // Posterize on an empty layer likewise (#25893).
         if id == crate::adjust_cmds::POSTERIZE_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::posterize_empty_refusal(self, &run_params)?;
