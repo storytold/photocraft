@@ -1089,10 +1089,11 @@ fn a_full_library_of_indexed_patterns_fits_the_index_limit() {
 fn several_indexed_patterns_keep_their_own_tables_and_order_through_sync_and_load() {
     let mem = MemBackend::default();
     // Only the stored patterns: the default library's built-ins are never written.
-    let library = crate::pattern_cmds::PatternLibrary { items: (0..16).map(|n| indexed_pattern(format!("Indexed {n}"), n)).collect(), ..Default::default() };
+    let mut library =
+        crate::pattern_cmds::PatternLibrary { items: (0..16).map(|n| indexed_pattern(format!("Indexed {n}"), n)).collect(), ..Default::default() };
     let mut files = patterns::PatternFiles::default();
     let mut warnings = Vec::new();
-    patterns::sync(&mem, &mut files, &library, &mut warnings);
+    patterns::sync(&mem, &mut files, &mut library, &mut warnings);
     assert!(warnings.is_empty(), "{warnings:?}");
 
     let (loaded, _) = patterns::load(&mem, &mut warnings);
@@ -1115,7 +1116,7 @@ fn an_index_over_the_byte_limit_writes_no_pattern_files() {
     library.items.extend((0..n).map(|i| indexed_pattern(format!("{i}{}", "x".repeat(60_000)), i)));
     let mut files = patterns::PatternFiles::default();
     let mut warnings = Vec::new();
-    patterns::sync(&mem, &mut files, &library, &mut warnings);
+    patterns::sync(&mem, &mut files, &mut library, &mut warnings);
     assert_eq!(warnings, ["patterns: index byte limit exceeded"]);
     assert!(mem.files.lock().unwrap().is_empty(), "no asset written without its index entry");
 }
@@ -1493,6 +1494,21 @@ impl PresetBackend for FlakyGroups {
             self.tip_removes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         self.mem.remove(name)
+    }
+    fn remove_tips_if_groups_unchanged(
+        &self,
+        expected_groups: &HashMap<String, RecordHash>,
+        tip_files: &[String],
+    ) -> Result<Option<Vec<Result<(), String>>>, String> {
+        let res = self.mem.remove_tips_if_groups_unchanged(expected_groups, tip_files)?;
+        if let Some(outcomes) = &res {
+            for (name, outcome) in tip_files.iter().zip(outcomes) {
+                if outcome.is_ok() && name.starts_with("tips/") {
+                    self.tip_removes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+        Ok(res)
     }
 }
 
@@ -1922,4 +1938,1372 @@ fn tip_adapter_matches_shared_codec_and_keeps_preview_limit() {
         assert!(decode_tip_max(&shared, t.width - 1).is_err());
         assert_eq!(decode_tip_max(&shared, t.width).unwrap(), t);
     }
+}
+
+#[test]
+fn two_sessions_preserve_each_others_brush_index_and_group_changes() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("Shared 1", "Shared", tip8(8, 8, 1)));
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("Shared 2", "Shared", tip8(8, 8, 2)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A deletes a built-in brush and deletes "Shared 1" from the shared group, adding "From A".
+    let builtin_a = tab_a.tools.presets.iter().find(|p| p.builtin).unwrap().name.clone();
+    let builtin_b = tab_b.tools.presets.iter().filter(|p| p.builtin).nth(1).unwrap().name.clone();
+    std::sync::Arc::make_mut(&mut *tab_a.tools.presets).retain(|p| p.name != builtin_a && p.name != "Shared 1");
+    std::sync::Arc::make_mut(&mut *tab_a.tools.presets).push(sampled("From A", "Shared", tip8(8, 8, 3)));
+    tab_a.brush_presets_changed();
+    tab_a.sync_preset_store();
+
+    // Tab B (without reloading) deletes a different built-in brush and adds "From B" to the same group.
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).retain(|p| p.name != builtin_b);
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).push(sampled("From B", "Shared", tip8(8, 8, 4)));
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+
+    // A second edit+sync to the same group in Tab B must NOT overwrite Tab A's merged additions
+    // or resurrect Tab A's deletions from a stale live preset list.
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).push(sampled("From B 2", "Shared", tip8(8, 8, 5)));
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+
+    // Reopening from the shared backend must keep BOTH tabs' deletions and additions.
+    let (reopened, warnings) = mem_session(&mem);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    for lib in [&tab_b.tools.presets, &reopened.tools.presets] {
+        assert!(photocraft_paint::presets::find(lib, &builtin_a).is_none(), "Tab A's deleted built-in must not come back");
+        assert!(photocraft_paint::presets::find(lib, &builtin_b).is_none(), "Tab B's deleted built-in must stay deleted");
+        assert!(photocraft_paint::presets::find(lib, "Shared 1").is_none(), "Tab A's deleted group preset must not come back");
+        assert!(photocraft_paint::presets::find(lib, "Shared 2").is_some());
+        assert!(photocraft_paint::presets::find(lib, "From A").is_some(), "Tab A's added preset must survive Tab B's subsequent saves");
+        assert!(photocraft_paint::presets::find(lib, "From B").is_some(), "Tab B's first added preset must be saved");
+        assert!(photocraft_paint::presets::find(lib, "From B 2").is_some(), "Tab B's second added preset must be saved");
+    }
+}
+
+#[test]
+fn two_sessions_preserve_each_others_pattern_deletions_and_additions() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    define_pattern(&mut seed, "Alpha", "#101010", 8);
+    define_pattern(&mut seed, "Beta", "#202020", 8);
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A deletes "Alpha" and defines "Gamma".
+    tab_a.execute("pattern.delete", json!({"pattern": "Alpha"})).unwrap();
+    define_pattern(&mut tab_a, "Gamma", "#303030", 8);
+
+    // Tab B (stale copy still has "Alpha") defines "Delta".
+    define_pattern(&mut tab_b, "Delta", "#404040", 8);
+
+    let (reopened, warnings) = mem_session(&mem);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let names: Vec<String> = user_patterns(&reopened).into_iter().map(|(n, _)| n).collect();
+    assert!(!names.iter().any(|n| n == "Alpha"), "Tab A's deleted pattern must not come back: {names:?}");
+    assert!(names.iter().any(|n| n == "Beta"), "untouched pattern must remain: {names:?}");
+    assert!(names.iter().any(|n| n == "Gamma"), "Tab A's added pattern must survive: {names:?}");
+    assert!(names.iter().any(|n| n == "Delta"), "Tab B's added pattern must be saved: {names:?}");
+}
+
+#[test]
+fn two_sessions_preserve_each_others_action_deletions_and_additions() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    seed.actions_mut().list.push(crate::actions_cmds::Action::new("Keep", Vec::new())).unwrap();
+    seed.actions_mut().list.push(crate::actions_cmds::Action::new("RemoveMe", Vec::new())).unwrap();
+    seed.sync_preset_store();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A removes "RemoveMe" and adds "From A".
+    let idx = tab_a.actions().list.actions().iter().position(|a| a.name == "RemoveMe").unwrap();
+    tab_a.actions_mut().list.delete_action(idx).unwrap();
+    tab_a.actions_mut().list.push(crate::actions_cmds::Action::new("From A", Vec::new())).unwrap();
+    tab_a.sync_preset_store();
+
+    // Tab B (stale copy) adds "From B".
+    tab_b.actions_mut().list.push(crate::actions_cmds::Action::new("From B", Vec::new())).unwrap();
+    tab_b.sync_preset_store();
+
+    let (reopened, warnings) = mem_session(&mem);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let names: Vec<&str> = reopened.actions().list.actions().iter().map(|a| a.name.as_str()).collect();
+    assert!(!names.contains(&"RemoveMe"), "Tab A's deleted action must not come back: {names:?}");
+    assert!(names.contains(&"Keep"), "{names:?}");
+    assert!(names.contains(&"From A"), "Tab A's added action must survive: {names:?}");
+    assert!(names.contains(&"From B"), "Tab B's added action must be saved: {names:?}");
+}
+
+#[test]
+fn cas_retry_recomputes_from_original_local_without_resurrecting_deleted_remote_addition() {
+    struct ScriptedCasBackend {
+        inner: MemBackend,
+        target: String,
+        attempt: std::sync::atomic::AtomicUsize,
+        remote_v1: Vec<u8>,
+        remote_v1_tip: (String, Vec<u8>),
+        remote_v2: Vec<u8>,
+    }
+    impl PresetBackend for ScriptedCasBackend {
+        fn list(&self) -> Result<Vec<(String, u64)>, String> {
+            self.inner.list()
+        }
+        fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
+            self.inner.read(name, max)
+        }
+        fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+            self.inner.write(name, bytes)
+        }
+        fn remove(&self, name: &str) -> Result<(), String> {
+            self.inner.remove(name)
+        }
+        fn compare_and_swap(&self, name: &str, expected: Option<RecordHash>, max_read: u64, bytes: &[u8]) -> Result<(), CasError> {
+            if name == self.target {
+                let n = self.attempt.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n == 0 {
+                    let _ = self.inner.write(&self.remote_v1_tip.0, &self.remote_v1_tip.1);
+                    let _ = self.inner.write(name, &self.remote_v1);
+                    return Err(CasError::Stale(Some(self.remote_v1.clone())));
+                }
+                if n == 1 {
+                    let _ = self.inner.write(name, &self.remote_v2);
+                    return Err(CasError::Stale(Some(self.remote_v2.clone())));
+                }
+            }
+            self.inner.compare_and_swap(name, expected, max_read, bytes)
+        }
+    }
+
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("Base", "Shared", tip8(8, 8, 1)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    let group_file = group_file_name("Shared");
+    let remote_v2 = mem.read(&group_file, MAX_GROUP_BYTES).unwrap();
+
+    // Build remote_v1 = [Base, TempRemote] (remote adds TempRemote, then deletes it in remote_v2).
+    let temp_tip = tip8(8, 8, 2);
+    let temp_tip_path = tip_file(&tip_hash(&temp_tip));
+    let (mut remote_s, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *remote_s.tools.presets).push(sampled("TempRemote", "Shared", temp_tip));
+    remote_s.brush_presets_changed();
+    remote_s.sync_preset_store();
+    let remote_v1 = mem.read(&group_file, MAX_GROUP_BYTES).unwrap();
+    let remote_v1_tip = (temp_tip_path.clone(), mem.read(&temp_tip_path, MAX_TIP_BYTES).unwrap());
+    // Restore base on backend so our test session opens at [Base].
+    mem.write(&group_file, &remote_v2).unwrap();
+
+    let scripted = ScriptedCasBackend {
+        inner: mem.clone(),
+        target: group_file.clone(),
+        attempt: std::sync::atomic::AtomicUsize::new(0),
+        remote_v1,
+        remote_v1_tip,
+        remote_v2,
+    };
+    let mut s = crate::session();
+    let attach_warnings = s.attach_preset_store(open(Box::new(scripted)));
+    assert!(attach_warnings.is_empty(), "{attach_warnings:?}");
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("LocalAdd", "Shared", tip8(8, 8, 3)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let sync_warnings = s.preset_store_mut().unwrap().take_warnings();
+    assert!(sync_warnings.is_empty(), "sync warnings: {sync_warnings:?}");
+
+    let (reopened, warnings) = mem_session(&mem);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "Base").is_some());
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "LocalAdd").is_some());
+    assert!(
+        photocraft_paint::presets::find(&reopened.tools.presets, "TempRemote").is_none(),
+        "remote addition deleted before CAS attempt 2 must not be resurrected as a local addition"
+    );
+}
+
+#[test]
+fn unreadable_remotely_added_pattern_is_recorded_as_skipped_and_preserved() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    define_pattern(&mut seed, "Alpha", "#101010", 8);
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A defines "RemoteBroken", then its .pat asset becomes corrupt/unreadable.
+    define_pattern(&mut tab_a, "RemoteBroken", "#202020", 8);
+    let broken_entry = tab_a.preset_store().unwrap().patterns.index.iter().find(|e| e.name == "RemoteBroken").unwrap().clone();
+    mem.write(&broken_entry.file, b"corrupt pat bytes").unwrap();
+
+    // Tab B (stale) defines "Local1" -> merges patterns.json, fails to load RemoteBroken, marks it skipped.
+    define_pattern(&mut tab_b, "Local1", "#303030", 8);
+    assert!(tab_b.preset_store().unwrap().patterns.skipped.contains(&broken_entry.file), "unreadable remotely added pattern must be recorded in files.skipped");
+
+    // Tab B defines "Local2" -> next sync must still keep RemoteBroken's index entry and file.
+    define_pattern(&mut tab_b, "Local2", "#404040", 8);
+    let raw_index = mem.read(PATTERNS_FILE, MAX_PATTERNS_BYTES).unwrap();
+    let text = std::str::from_utf8(&raw_index).unwrap();
+    assert!(text.contains(&broken_entry.id), "skipped remote pattern must remain in patterns.json");
+    assert!(mem.read(&broken_entry.file, MAX_PATTERN_BYTES).is_ok(), "skipped remote pattern file must not be deleted");
+}
+
+#[test]
+fn recover_full_store_reconciles_merged_remote_additions_into_live_library() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    for (name, seed_val) in [("Delete me", 1), ("Keep me", 2)] {
+        std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled(name, "Existing", tip8(8, 8, seed_val)));
+    }
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A adds "Remote Add" to "Existing".
+    let remote_tip = tip8(8, 8, 9);
+    let remote_tip_hash = tip_hash(&remote_tip);
+    std::sync::Arc::make_mut(&mut *tab_a.tools.presets).push(sampled("Remote Add", "Existing", remote_tip));
+    tab_a.brush_presets_changed();
+    tab_a.sync_preset_store();
+
+    // Tab B hits full-store recovery while deleting "Delete me" from "Existing" and adding "Fresh" in "New".
+    tab_b.preset_store_mut().unwrap().groups.get_mut(&group_file_name("Existing")).unwrap().bytes = MAX_STORE_BYTES;
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).retain(|p| p.name != "Delete me");
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).push(sampled("Fresh", "New", tip8(8, 8, 3)));
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+
+    assert!(
+        photocraft_paint::presets::find(&tab_b.tools.presets, "Remote Add").is_some(),
+        "recover_full_store must reconcile remotely merged presets into the live library"
+    );
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, "Keep me").is_some());
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, "Delete me").is_none());
+
+    // Reopen from backend and verify the first-pass merge and its tip survived on disk.
+    assert!(mem.read(&tip_file(&remote_tip_hash), MAX_TIP_BYTES).is_ok(), "remote addition's tip must survive on disk after recovery");
+    let (reopened, warnings) = mem_session(&mem);
+    assert!(warnings.is_empty(), "reopening after full-store recovery must succeed without warnings: {warnings:?}");
+    assert!(
+        photocraft_paint::presets::find(&reopened.tools.presets, "Remote Add").is_some(),
+        "first-pass merged remote addition must survive on disk after recover_full_store"
+    );
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "Keep me").is_some());
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "Delete me").is_none());
+}
+
+#[test]
+fn write_group_aborts_before_cas_when_merged_remote_tip_cannot_be_decoded() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("Base", "Shared", tip8(8, 8, 1)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A adds a preset with a new tip, then that tip becomes unreadable/missing in storage.
+    let remote_tip = tip8(8, 8, 42);
+    let remote_hash = tip_hash(&remote_tip);
+    std::sync::Arc::make_mut(&mut *tab_a.tools.presets).push(sampled("RemoteTip", "Shared", remote_tip));
+    tab_a.brush_presets_changed();
+    tab_a.sync_preset_store();
+    let remote_group_bytes = mem.read(&group_file_name("Shared"), MAX_GROUP_BYTES).unwrap();
+    mem.remove(&tip_file(&remote_hash)).unwrap();
+
+    // Tab B (stale) adds a local preset and syncs: pre-CAS reconstruction must fail and leave remote intact.
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).push(sampled("LocalAdd", "Shared", tip8(8, 8, 7)));
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+
+    assert_eq!(
+        mem.read(&group_file_name("Shared"), MAX_GROUP_BYTES).unwrap(),
+        remote_group_bytes,
+        "remote group file must not be overwritten when merged preset reconstruction fails"
+    );
+    assert_ne!(tab_b.preset_store().unwrap().synced_rev, Some(tab_b.tools.presets_rev), "local write must stay pending after failed merged reconstruction");
+}
+
+#[test]
+fn tip_cleanup_skips_deletion_when_known_group_changed_remotely() {
+    let mem = MemBackend::default();
+    let shared_tip = tip8(8, 8, 77);
+    let shared_hash = tip_hash(&shared_tip);
+    let (mut seed, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("InA", "GroupA", shared_tip.clone()));
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("Other", "GroupB", tip8(8, 8, 2)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A adds a preset referencing `shared_tip` into known group `GroupB`.
+    std::sync::Arc::make_mut(&mut *tab_a.tools.presets).push(sampled("UsesShared", "GroupB", shared_tip));
+    tab_a.brush_presets_changed();
+    tab_a.sync_preset_store();
+
+    // Tab B deletes "InA" from GroupA (leaving GroupB untouched locally) and syncs.
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).retain(|p| p.name != "InA");
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+
+    assert!(mem.read(&tip_file(&shared_hash), MAX_TIP_BYTES).is_ok(), "tip referenced by remotely modified known group GroupB must not be deleted");
+}
+
+#[test]
+fn tip_cleanup_defers_when_remote_group_updates_between_check_and_delete() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+    /// Backend without atomic group-check + tip-removal coordination: it injects a remote update
+    /// to `GroupB` (adding a reference to `shared_tip`) immediately after `list()` or `read()`
+    /// observes the old `GroupB`, placing the remote update right between a non-atomic check and
+    /// a subsequent `remove()`.
+    #[derive(Clone)]
+    struct RacyBetweenCheckAndRemove {
+        inner: MemBackend,
+        group_b_file: String,
+        updated_group_b: Vec<u8>,
+        armed: Arc<AtomicBool>,
+        injected: Arc<AtomicBool>,
+    }
+
+    impl PresetBackend for RacyBetweenCheckAndRemove {
+        fn list(&self) -> Result<Vec<(String, u64)>, String> {
+            let listed = self.inner.list()?;
+            if self.armed.load(SeqCst) && !self.injected.swap(true, SeqCst) {
+                self.inner.write(&self.group_b_file, &self.updated_group_b)?;
+            }
+            Ok(listed)
+        }
+        fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
+            let bytes = self.inner.read(name, max)?;
+            if name == self.group_b_file && self.armed.load(SeqCst) && !self.injected.swap(true, SeqCst) {
+                self.inner.write(&self.group_b_file, &self.updated_group_b)?;
+            }
+            Ok(bytes)
+        }
+        fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+            self.inner.write(name, bytes)
+        }
+        fn remove(&self, name: &str) -> Result<(), String> {
+            self.inner.remove(name)
+        }
+        // Intentionally uses the default `remove_tips_if_groups_unchanged` (no store-wide lock).
+    }
+
+    let mem = MemBackend::default();
+    let shared_tip = tip8(8, 8, 91);
+    let shared_hash = tip_hash(&shared_tip);
+    let (mut seed, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("InA", "GroupA", shared_tip.clone()));
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("Other", "GroupB", tip8(8, 8, 3)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    // Prepare the remote GroupB bytes that reference `shared_tip`, without committing them yet.
+    let scratch = MemBackend::default();
+    *scratch.files.lock().unwrap() = mem.files.lock().unwrap().clone();
+    let (mut remote_tab, _) = mem_session(&scratch);
+    std::sync::Arc::make_mut(&mut *remote_tab.tools.presets).push(sampled("UsesShared", "GroupB", shared_tip));
+    remote_tab.brush_presets_changed();
+    remote_tab.sync_preset_store();
+    let group_b_file = group_file_name("GroupB");
+    let updated_group_b = scratch.read(&group_b_file, MAX_GROUP_BYTES).unwrap();
+    drop(remote_tab);
+
+    let racy = RacyBetweenCheckAndRemove {
+        inner: mem.clone(),
+        group_b_file: group_b_file.clone(),
+        updated_group_b: updated_group_b.clone(),
+        armed: Arc::new(AtomicBool::new(false)),
+        injected: Arc::new(AtomicBool::new(false)),
+    };
+
+    let mut tab_b = crate::session();
+    let warnings = tab_b.attach_preset_store(open(Box::new(racy.clone())));
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // Arm the race injector right before Tab B removes "InA" from GroupA and syncs.
+    racy.armed.store(true, SeqCst);
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).retain(|p| p.name != "InA");
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+
+    // Even if the remote GroupB update lands immediately after the check, uncoordinated tip
+    // cleanup is deferred so `shared_tip` survives and GroupB opens cleanly with its tip intact.
+    if !racy.injected.load(SeqCst) {
+        mem.write(&group_b_file, &updated_group_b).unwrap();
+    }
+    assert!(
+        mem.read(&tip_file(&shared_hash), MAX_TIP_BYTES).is_ok(),
+        "uncoordinated backend must defer tip deletion instead of racing with remote group updates"
+    );
+    let opened = open(Box::new(mem));
+    assert!(opened.warnings.is_empty(), "{:?}", opened.warnings);
+    assert!(opened.presets.iter().any(|p| p.name == "UsesShared"), "GroupB preset referencing shared tip must still load cleanly");
+}
+
+#[test]
+fn dir_backend_tip_cleanup_coordinates_with_concurrent_group_commit() {
+    let dir = TempDir::new("dir-tip-cleanup-lock");
+    let shared_tip = tip8(8, 8, 92);
+    let shared_hash = tip_hash(&shared_tip);
+    let (mut seed, _) = session(&dir);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("InA", "GroupA", shared_tip.clone()));
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("Other", "GroupB", tip8(8, 8, 4)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    // Prepare updated GroupB referencing `shared_tip` in a separate dir so we can commit it
+    // atomically under DirBackend::lock_store() while another thread attempts tip cleanup.
+    let group_b_file = group_file_name("GroupB");
+    let group_a_file = group_file_name("GroupA");
+    let be = DirBackend::new(&dir.0);
+    let old_a_hash = be.hash(&group_a_file, MAX_GROUP_BYTES).unwrap();
+    let old_b_hash = be.hash(&group_b_file, MAX_GROUP_BYTES).unwrap();
+
+    let staging = TempDir::new("dir-tip-cleanup-staging");
+    for (name, _) in be.list().unwrap() {
+        let bytes = be.read(&name, MAX_TIP_BYTES).unwrap();
+        DirBackend::new(&staging.0).write(&name, &bytes).unwrap();
+    }
+    let (mut remote, _) = session(&staging);
+    std::sync::Arc::make_mut(&mut *remote.tools.presets).push(sampled("UsesShared", "GroupB", shared_tip));
+    remote.brush_presets_changed();
+    remote.sync_preset_store();
+    let updated_group_b = DirBackend::new(&staging.0).read(&group_b_file, MAX_GROUP_BYTES).unwrap();
+    drop(remote);
+
+    // Hold DirBackend's store lock while spawning tip cleanup with the pre-update expected hashes.
+    // Commit the updated GroupB before releasing the lock: tip cleanup must block on the lock,
+    // observe the new GroupB hash, and defer deleting `shared_tip`.
+    let lock = be.lock_store().unwrap();
+    let root = dir.0.clone();
+    let tip_name = tip_file(&shared_hash);
+    let expected: HashMap<String, RecordHash> = HashMap::from([(group_a_file.clone(), old_a_hash), (group_b_file.clone(), old_b_hash)]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let worker = DirBackend::new(root);
+        let _ = tx.send(());
+        worker.remove_tips_if_groups_unchanged(&expected, &[tip_name])
+    });
+    rx.recv().unwrap();
+    be.write_unlocked(&group_b_file, &updated_group_b).unwrap();
+    drop(lock);
+
+    let outcome = handle.join().unwrap().unwrap();
+    assert!(outcome.is_none(), "DirBackend tip cleanup must abort once the concurrent GroupB commit updates its hash");
+    assert!(be.read(&tip_file(&shared_hash), MAX_TIP_BYTES).is_ok(), "shared tip must survive concurrent GroupB commit");
+
+    // When all group hashes match, DirBackend deletes the genuinely orphaned tip cleanly.
+    let new_b_hash = be.hash(&group_b_file, MAX_GROUP_BYTES).unwrap();
+    let orphan_tip = tip_file(&tip_hash(&tip8(8, 8, 99)));
+    be.write(&orphan_tip, &encode_tip(&tip8(8, 8, 99))).unwrap();
+    let current_expected: HashMap<String, RecordHash> = HashMap::from([(group_a_file, old_a_hash), (group_b_file, new_b_hash)]);
+    let cleaned = be.remove_tips_if_groups_unchanged(&current_expected, std::slice::from_ref(&orphan_tip)).unwrap();
+    assert!(matches!(cleaned, Some(ref v) if v.len() == 1 && v[0].is_ok()), "matching group hashes must allow orphan tip deletion");
+    assert!(be.read(&orphan_tip, MAX_TIP_BYTES).is_err(), "orphan tip should be removed from DirBackend");
+}
+
+#[test]
+fn reload_presets_from_backend_preserves_unaccepted_live_edits() {
+    let mem = MemBackend::default();
+    let (mut s, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Saved", "Good", tip8(8, 8, 1)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+
+    // Add a preset in an unsaveable group (exceeds MAX_GROUP_NAME_BYTES) so backend rejects it.
+    let bad_group = "g".repeat(MAX_GROUP_NAME_BYTES + 1);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("PendingLive", &bad_group, tip8(8, 8, 2)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert_ne!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev));
+
+    let opened = open(Box::new(mem.clone()));
+    let _ = s.reload_presets_from_backend(opened);
+    assert!(photocraft_paint::presets::find(&s.tools.presets, "PendingLive").is_some(), "unaccepted live brush edit must survive reload_presets_from_backend");
+    assert_ne!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev), "reloaded store must not mark unaccepted live edits as synchronized");
+}
+
+#[test]
+fn merge_named_items_preserves_remote_edit_when_earlier_namesake_deleted() {
+    let make_sp = |name: &str, diameter: f32| {
+        let brush = BrushSettings { size: diameter, ..Default::default() };
+        StoredPreset { name: name.into(), brush, tips: TipRefs::default(), folder: Vec::new(), captures: Default::default() }
+    };
+    let base = GroupFile {
+        format: GROUP_FORMAT.into(),
+        version: 1,
+        group: "G".into(),
+        presets: vec![make_sp("Ink", 10.0), make_sp("Ink", 20.0)],
+        tips: BTreeMap::new(),
+        current_names: true,
+    };
+    // Local deletes the first namesake (size 10), keeping the second unchanged (size 20).
+    let local = GroupFile { presets: vec![make_sp("Ink", 20.0)], ..base.clone() };
+    // Remote keeps the first unchanged (size 10) and edits the second (size 20 -> 25).
+    let remote = GroupFile { presets: vec![make_sp("Ink", 10.0), make_sp("Ink", 25.0)], ..base.clone() };
+
+    let merged = merge::merge_group(&base, &local, &remote);
+    assert_eq!(merged.presets.len(), 1, "deleted first namesake must stay deleted");
+    assert_eq!(merged.presets[0].brush.size, 25.0, "remote edit to surviving namesake must be preserved");
+
+    // Same scenario for Actions.
+    let step = |id: &str| crate::actions_cmds::ActionStep::new(id, serde_json::json!({}));
+    let a0 = crate::actions_cmds::Action::new("Run", vec![step("a.first")]);
+    let a1 = crate::actions_cmds::Action::new("Run", vec![step("a.second")]);
+    let a1_edited = crate::actions_cmds::Action::new("Run", vec![step("a.second.edited")]);
+    let act_base = ActionsFile::new(vec![a0.clone(), a1.clone()], Vec::new());
+    let act_local = ActionsFile::new(vec![a1], Vec::new());
+    let act_remote = ActionsFile::new(vec![a0, a1_edited.clone()], Vec::new());
+    let act_merged = merge::merge_actions(&act_base, &act_local, &act_remote);
+    assert_eq!(act_merged.actions, vec![a1_edited]);
+}
+
+#[test]
+fn dir_backend_compare_and_swap_and_lockfile_hidden_from_list() {
+    let dir = TempDir::new("dir-cas-lock");
+    let backend = DirBackend::new(&dir.0);
+
+    // Initial CAS expecting absent file succeeds.
+    backend.compare_and_swap("index.json", None, MAX_INDEX_BYTES, b"v1").unwrap();
+    let h1 = record_hash(b"v1");
+
+    // Stale CAS fails with current bytes.
+    let err = backend.compare_and_swap("index.json", None, MAX_INDEX_BYTES, b"v2").unwrap_err();
+    assert_eq!(err, CasError::Stale(Some(b"v1".to_vec())));
+
+    // Matching CAS succeeds.
+    backend.compare_and_swap("index.json", Some(h1), MAX_INDEX_BYTES, b"v2").unwrap();
+    let h2 = record_hash(b"v2");
+
+    // Stale compare_and_remove fails; matching succeeds.
+    assert_eq!(backend.compare_and_remove("index.json", Some(h1), MAX_INDEX_BYTES).unwrap_err(), CasError::Stale(Some(b"v2".to_vec())));
+    backend.compare_and_remove("index.json", Some(h2), MAX_INDEX_BYTES).unwrap();
+
+    // Lockfile must never appear in list().
+    let listed = backend.list().unwrap();
+    assert!(listed.iter().all(|(n, _)| n != STORE_LOCK_FILE), "lockfile must be hidden from list(): {listed:?}");
+}
+
+#[test]
+fn sync_index_remote_merge_reconciles_restored_builtin_group_order_and_new_group() {
+    let mem = MemBackend::default();
+    let builtins = photocraft_paint::presets::builtin_shared();
+    assert!(builtins.len() >= 2);
+    let restored_name = builtins[0].name.clone();
+    let local_hide_name = builtins[1].name.clone();
+
+    let (mut seed, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).retain(|p| p.name != restored_name);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("InA", "GroupA", tip8(8, 8, 1)));
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("InB", "GroupB", tip8(8, 8, 2)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A restores the hidden built-in, reorders GroupB before GroupA, and adds GroupC.
+    {
+        let list = std::sync::Arc::make_mut(&mut *tab_a.tools.presets);
+        list.insert(0, builtins[0].clone());
+        let pos_a = list.iter().position(|p| p.group == "GroupA").unwrap();
+        let pos_b = list.iter().position(|p| p.group == "GroupB").unwrap();
+        list.swap(pos_a, pos_b);
+        list.push(sampled("FromC", "GroupC", tip8(8, 8, 3)));
+    }
+    tab_a.brush_presets_changed();
+    tab_a.sync_preset_store();
+
+    // Tab B (stale!) hides a different built-in and syncs -> stale index CAS merge.
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).retain(|p| p.name != local_hide_name);
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, &restored_name).is_some(), "remotely restored built-in must be restored in live library");
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, &local_hide_name).is_none(), "locally hidden built-in must stay hidden");
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, "FromC").is_some(), "newly listed remote group must be loaded into live library");
+    let pos_b = tab_b.tools.presets.iter().position(|p| !p.builtin && p.group == "GroupB").unwrap();
+    let pos_a = tab_b.tools.presets.iter().position(|p| !p.builtin && p.group == "GroupA").unwrap();
+    assert!(pos_b < pos_a, "merged group order (GroupB before GroupA) must be applied to live library");
+
+    // Next local edit on Tab B must NOT overwrite the remotely restored builtin, group order, or GroupC.
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).push(sampled("AfterMerge", "GroupA", tip8(8, 8, 4)));
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+
+    let (reopened, warnings) = mem_session(&mem);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, &restored_name).is_some(), "restored builtin must survive subsequent local edit");
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, &local_hide_name).is_none());
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "FromC").is_some(), "remote group GroupC must survive subsequent local edit");
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "AfterMerge").is_some());
+    let reopened_b = reopened.tools.presets.iter().position(|p| !p.builtin && p.group == "GroupB").unwrap();
+    let reopened_a = reopened.tools.presets.iter().position(|p| !p.builtin && p.group == "GroupA").unwrap();
+    assert!(reopened_b < reopened_a, "merged group order must survive subsequent local edit");
+}
+
+#[test]
+fn reload_presets_from_backend_preserves_failed_same_id_pattern_replacement() {
+    let mem = MemBackend::default();
+    let (mut s, _) = mem_session(&mem);
+    define_pattern(&mut s, "Original", "#112233", 8);
+    let pat_id = s.patterns.items.iter().find(|p| p.name == "Original").unwrap().id.clone();
+
+    // Replace the existing pattern's pixels in memory with the SAME id (different size),
+    // and mark its asset write as failed so it is unaccepted while its ID still exists in backend.
+    let mut replacement = s.patterns.items.iter().find(|p| p.id == pat_id).unwrap().clone();
+    replacement.width = 16;
+    replacement.height = 16;
+    replacement.name = "Replaced".into();
+    let idx = s.patterns.items.iter().position(|p| p.id == pat_id).unwrap();
+    s.patterns.items[idx] = replacement;
+    s.patterns.stored.remove(&pat_id);
+    s.patterns.pixels_rev = s.patterns.pixels_rev.wrapping_add(1);
+    s.preset_store_mut().unwrap().patterns.failed.insert(pat_id.clone());
+
+    let opened = open(Box::new(mem.clone()));
+    let _ = s.reload_presets_from_backend(opened);
+
+    let reloaded = s.patterns.items.iter().find(|p| p.id == pat_id).expect("pattern must exist");
+    assert_eq!(reloaded.name, "Replaced", "failed same-ID replacement must replace rebuilt entry");
+    assert_eq!((reloaded.width, reloaded.height), (16, 16), "failed same-ID replacement dimensions must survive reload");
+    assert!(!s.patterns.stored.contains_key(&pat_id), "stored size map must match preserved live replacement");
+    assert_ne!(s.preset_store().unwrap().patterns.pixels_rev, s.patterns.pixels_rev, "unaccepted pattern replacement must stay unsynced");
+}
+
+#[test]
+fn reload_presets_from_backend_three_way_merges_unaccepted_group_with_remote_additions() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("Base", "Shared", tip8(8, 8, 1)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A adds "RemoteR" to "Shared" and persists it.
+    std::sync::Arc::make_mut(&mut *tab_a.tools.presets).push(sampled("RemoteR", "Shared", tip8(8, 8, 2)));
+    tab_a.brush_presets_changed();
+    tab_a.sync_preset_store();
+
+    // Tab B adds an unaccepted local preset "LocalL" to "Shared" (never synced to backend).
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).push(sampled("LocalL", "Shared", tip8(8, 8, 3)));
+    tab_b.brush_presets_changed();
+
+    // Reloading from backend must 3-way merge Tab B's pending edit with Tab A's remote addition.
+    let opened = open(Box::new(mem.clone()));
+    let _ = tab_b.reload_presets_from_backend(opened);
+
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, "Base").is_some());
+    assert!(
+        photocraft_paint::presets::find(&tab_b.tools.presets, "RemoteR").is_some(),
+        "unrelated remote addition must not be dropped when preserving unaccepted group"
+    );
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, "LocalL").is_some(), "unaccepted local addition must be preserved");
+    assert_ne!(tab_b.preset_store().unwrap().synced_rev, Some(tab_b.tools.presets_rev), "pending sync status must be preserved");
+}
+
+#[test]
+fn pattern_pixel_replacement_uses_asset_cas_and_does_not_overwrite_concurrent_replacement() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    define_pattern(&mut seed, "Shared", "#101010", 8);
+    let pat_id = seed.patterns.items.iter().find(|p| p.name == "Shared").unwrap().id.clone();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Helper to build a solid-color 8x8 pattern with the shared ID.
+    let make_replacement = |s: &mut Session, color: &str, name: &str| {
+        s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+        crate::tests::fill_active(s, None, color);
+        s.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+        let mut p = s.patterns.items.pop().unwrap();
+        p.id = pat_id.clone();
+        p.name = name.into();
+        let idx = s.patterns.items.iter().position(|x| x.id == pat_id).unwrap();
+        s.patterns.items[idx] = p;
+        s.patterns.stored.remove(&pat_id);
+        s.patterns.pixels_rev = s.patterns.pixels_rev.wrapping_add(1);
+    };
+
+    // Tab A replaces the shared pattern's pixels with red and syncs.
+    make_replacement(&mut tab_a, "#ff0000", "Shared");
+    tab_a.sync_preset_store();
+    let file = patterns::file_name_for_test(&pat_id);
+    let tab_a_bytes = mem.read(&file, MAX_PATTERN_BYTES).unwrap();
+
+    // Tab B (stale!) replaces the same shared pattern's pixels with green and syncs.
+    make_replacement(&mut tab_b, "#00ff00", "Shared");
+    tab_b.sync_preset_store();
+    let warnings = tab_b.preset_store_mut().unwrap().take_warnings();
+    assert!(warnings.iter().any(|w| w.contains("changed concurrently")), "concurrent pixel replacement must report CAS conflict warning: {warnings:?}");
+    assert_eq!(mem.read(&file, MAX_PATTERN_BYTES).unwrap(), tab_a_bytes, "stale pixel replacement must NOT overwrite the other session's pattern asset");
+}
+
+#[test]
+fn pattern_reconcile_reloads_surviving_pattern_when_remote_metadata_changes() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    define_pattern(&mut seed, "Shared", "#101010", 8);
+    let pat_id = seed.patterns.items.iter().find(|p| p.name == "Shared").unwrap().id.clone();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A replaces the surviving pattern with a 16x6 pattern and syncs.
+    tab_a.execute("file.new", json!({"width": 16, "height": 6})).unwrap();
+    crate::tests::fill_active(&mut tab_a, None, "#00a0ff");
+    tab_a.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut updated = tab_a.patterns.items.pop().unwrap();
+    updated.id = pat_id.clone();
+    updated.name = "SharedUpdated".into();
+    let idx = tab_a.patterns.items.iter().position(|p| p.id == pat_id).unwrap();
+    tab_a.patterns.items[idx] = updated;
+    tab_a.patterns.stored.remove(&pat_id);
+    tab_a.patterns.pixels_rev = tab_a.patterns.pixels_rev.wrapping_add(1);
+    tab_a.sync_preset_store();
+
+    // Tab B (stale!) defines an unrelated pattern -> patterns.json CAS merges and reconciles.
+    define_pattern(&mut tab_b, "LocalOnly", "#303030", 8);
+
+    let surviving = tab_b.patterns.items.iter().find(|p| p.id == pat_id).expect("surviving pattern must exist");
+    assert_eq!(surviving.name, "SharedUpdated");
+    assert_eq!(surviving.width, 16, "surviving pattern must be reloaded with updated remote dimensions");
+
+    // Now test unreadable surviving remote asset: Tab A updates dimensions, then asset is corrupted.
+    let (mut tab_c, _) = mem_session(&mem);
+    let (mut tab_d, _) = mem_session(&mem);
+    tab_c.execute("file.new", json!({"width": 20, "height": 6})).unwrap();
+    crate::tests::fill_active(&mut tab_c, None, "#ffaa00");
+    tab_c.execute("edit.definePattern", json!({"name": "tmp2"})).unwrap();
+    let mut updated2 = tab_c.patterns.items.pop().unwrap();
+    updated2.id = pat_id.clone();
+    updated2.name = "SharedCorrupt".into();
+    let idx2 = tab_c.patterns.items.iter().position(|p| p.id == pat_id).unwrap();
+    tab_c.patterns.items[idx2] = updated2;
+    tab_c.patterns.stored.remove(&pat_id);
+    tab_c.patterns.pixels_rev = tab_c.patterns.pixels_rev.wrapping_add(1);
+    tab_c.sync_preset_store();
+
+    let file = patterns::file_name_for_test(&pat_id);
+    let corrupt_bytes = b"not a valid pat file".to_vec();
+    mem.write(&file, &corrupt_bytes).unwrap();
+
+    // Tab D (stale!) defines an unrelated pattern -> reconcile fails to load updated asset,
+    // marks it skipped, and must not overwrite the unreadable asset on a subsequent sync.
+    define_pattern(&mut tab_d, "LocalD", "#444444", 8);
+    assert!(tab_d.preset_store().unwrap().patterns.skipped.contains(&file), "unreadable remote surviving asset must be marked skipped");
+    define_pattern(&mut tab_d, "LocalD2", "#555555", 8);
+    assert_eq!(mem.read(&file, MAX_PATTERN_BYTES).unwrap(), corrupt_bytes, "skipped unreadable surviving asset must not be overwritten on next sync");
+    let raw_index = mem.read(PATTERNS_FILE, patterns::MAX_PATTERN_INDEX_BYTES).unwrap();
+    let parsed_index = patterns::parse_index(&raw_index).unwrap();
+    let entry = parsed_index.iter().find(|e| e.id == pat_id).expect("skipped pattern must remain in index");
+    assert_eq!(entry.name, "SharedCorrupt", "unrelated save must preserve accepted remote name for skipped surviving pattern");
+    assert_eq!(entry.width, 20, "unrelated save must preserve accepted remote width for skipped surviving pattern");
+}
+
+#[test]
+fn large_pattern_concurrent_replacements_with_identical_previews_detect_cas_conflict() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    seed.execute("file.new", json!({"width": 256, "height": 256})).unwrap();
+    crate::tests::fill_active(&mut seed, None, "#ffffff");
+    seed.execute("edit.definePattern", json!({"name": "Big"})).unwrap();
+    let pat_id = seed.patterns.items.iter().find(|p| p.name == "Big").unwrap().id.clone();
+    drop(seed);
+
+    // Both tabs open the large pattern via its preview.
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+    assert!(tab_a.patterns.stored.contains_key(&pat_id), "large pattern should open as preview");
+    assert!(tab_b.patterns.stored.contains_key(&pat_id), "large pattern should open as preview");
+
+    // Replace pixel (1, 1) only: nearest-neighbor 256 -> 128 preview samples even coordinates
+    // (0, 2, 4, ...), so both replacements produce identical preview bytes but different full files.
+    let replace_odd_pixel = |s: &mut Session, color: &str| {
+        s.execute("file.new", json!({"width": 256, "height": 256})).unwrap();
+        crate::tests::fill_active(s, None, "#ffffff");
+        crate::tests::fill_active(s, Some(photocraft_geom::Rect::new(1, 1, 2, 2)), color);
+        s.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+        let mut p = s.patterns.items.pop().unwrap();
+        p.id = pat_id.clone();
+        p.name = "Big".into();
+        let idx = s.patterns.items.iter().position(|x| x.id == pat_id).unwrap();
+        s.patterns.items[idx] = p;
+        s.patterns.stored.remove(&pat_id);
+        s.patterns.pixels_rev = s.patterns.pixels_rev.wrapping_add(1);
+    };
+
+    replace_odd_pixel(&mut tab_a, "#ff0000");
+    tab_a.sync_preset_store();
+    let file = patterns::file_name_for_test(&pat_id);
+    let tab_a_full = mem.read(&file, MAX_PATTERN_BYTES).unwrap();
+
+    replace_odd_pixel(&mut tab_b, "#0000ff");
+    tab_b.sync_preset_store();
+    let warnings = tab_b.preset_store_mut().unwrap().take_warnings();
+    assert!(
+        warnings.iter().any(|w| w.contains("changed concurrently")),
+        "concurrent large-pattern replacement with identical preview must fail full-asset CAS: {warnings:?}"
+    );
+    assert_eq!(mem.read(&file, MAX_PATTERN_BYTES).unwrap(), tab_a_full, "stale large replacement must NOT overwrite the other session's full asset");
+}
+
+#[test]
+fn small_pattern_with_obsolete_preview_can_be_replaced_by_large_pattern() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    define_pattern(&mut seed, "Grow", "#224466", 8);
+    let pat_id = seed.patterns.items.iter().find(|p| p.name == "Grow").unwrap().id.clone();
+    drop(seed);
+
+    // Plant an obsolete `.preview.pat` file alongside the small pattern.
+    let preview_key = patterns::preview_name(&pat_id);
+    mem.write(&preview_key, b"obsolete preview bytes").unwrap();
+
+    let (mut s, warnings) = mem_session(&mem);
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // Replace the small pattern with a large one and sync.
+    s.execute("file.new", json!({"width": 256, "height": 256})).unwrap();
+    crate::tests::fill_active(&mut s, None, "#336699");
+    s.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut big = s.patterns.items.pop().unwrap();
+    big.id = pat_id.clone();
+    big.name = "Grow".into();
+    let idx = s.patterns.items.iter().position(|p| p.id == pat_id).unwrap();
+    s.patterns.items[idx] = big;
+    s.patterns.stored.remove(&pat_id);
+    s.patterns.pixels_rev = s.patterns.pixels_rev.wrapping_add(1);
+    s.sync_preset_store();
+
+    let sync_warnings = s.preset_store_mut().unwrap().take_warnings();
+    assert!(sync_warnings.is_empty(), "small-to-large replacement with obsolete preview must succeed: {sync_warnings:?}");
+    let new_preview = mem.read(&preview_key, MAX_PATTERN_BYTES).unwrap();
+    assert_ne!(new_preview, b"obsolete preview bytes", "obsolete preview must be replaced with the new large pattern preview");
+}
+
+#[test]
+fn reload_presets_from_backend_preserves_refused_group_removal_builtin_delta_and_pattern_cas_base() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("BaseBrush", "SharedGrp", tip8(8, 8, 1)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    define_pattern(&mut seed, "SharedPat", "#101010", 8);
+    let pat_id = seed.patterns.items.iter().find(|p| p.name == "SharedPat").unwrap().id.clone();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+    let builtins = photocraft_paint::presets::builtin_shared();
+    let remote_hide = builtins[0].name.clone();
+    let local_hide = builtins[1].name.clone();
+
+    // Tab A adds a brush to SharedGrp, hides Builtin[0], and replaces SharedPat's pixels.
+    {
+        let list = std::sync::Arc::make_mut(&mut *tab_a.tools.presets);
+        list.push(sampled("RemoteBrush", "SharedGrp", tip8(8, 8, 2)));
+        list.retain(|p| p.name != remote_hide);
+    }
+    tab_a.brush_presets_changed();
+    tab_a.sync_preset_store();
+
+    tab_a.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    crate::tests::fill_active(&mut tab_a, None, "#ff0000");
+    tab_a.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut pat_a = tab_a.patterns.items.pop().unwrap();
+    pat_a.id = pat_id.clone();
+    pat_a.name = "SharedPat".into();
+    let pidx_a = tab_a.patterns.items.iter().position(|p| p.id == pat_id).unwrap();
+    tab_a.patterns.items[pidx_a] = pat_a;
+    tab_a.patterns.stored.remove(&pat_id);
+    tab_a.patterns.pixels_rev = tab_a.patterns.pixels_rev.wrapping_add(1);
+    tab_a.sync_preset_store();
+    let pat_file = patterns::file_name_for_test(&pat_id);
+    let tab_a_pat_bytes = mem.read(&pat_file, MAX_PATTERN_BYTES).unwrap();
+
+    // Tab B deletes the entire SharedGrp (compare_and_remove returns Stale!), hides Builtin[1]
+    // (unsynced), and replaces SharedPat's pixels (fails CAS!).
+    {
+        let list = std::sync::Arc::make_mut(&mut *tab_b.tools.presets);
+        list.retain(|p| p.group != "SharedGrp" && p.name != local_hide);
+    }
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+    let brush_warnings = tab_b.preset_store_mut().unwrap().take_warnings();
+    assert!(
+        brush_warnings.iter().any(|w| w.contains("changed concurrently")),
+        "stale whole-group removal must emit warning and stay pending: {brush_warnings:?}"
+    );
+    assert_ne!(tab_b.preset_store().unwrap().synced_rev, Some(tab_b.tools.presets_rev), "refused group removal must keep presets unsynced");
+
+    tab_b.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    crate::tests::fill_active(&mut tab_b, None, "#00ff00");
+    tab_b.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut pat_b = tab_b.patterns.items.pop().unwrap();
+    pat_b.id = pat_id.clone();
+    pat_b.name = "SharedPat".into();
+    let pidx_b = tab_b.patterns.items.iter().position(|p| p.id == pat_id).unwrap();
+    tab_b.patterns.items[pidx_b] = pat_b;
+    tab_b.patterns.stored.remove(&pat_id);
+    tab_b.patterns.pixels_rev = tab_b.patterns.pixels_rev.wrapping_add(1);
+    tab_b.sync_preset_store();
+    let _ = tab_b.preset_store_mut().unwrap().take_warnings();
+
+    // Reload Tab B from backend.
+    let opened = open(Box::new(mem.clone()));
+    let _ = tab_b.reload_presets_from_backend(opened);
+
+    // 1. Refused group removal reconciled: BaseBrush stays deleted while RemoteBrush survives.
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, "BaseBrush").is_none(), "locally deleted BaseBrush must stay deleted after reload");
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, "RemoteBrush").is_some(), "remotely added RemoteBrush must survive reload");
+    // 2. Built-in visibility delta preserved: both remote_hide and local_hide remain hidden.
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, &remote_hide).is_none(), "remotely hidden built-in must stay hidden");
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, &local_hide).is_none(), "locally hidden built-in must stay hidden across reload");
+    assert_ne!(tab_b.preset_store().unwrap().synced_rev, Some(tab_b.tools.presets_rev), "reloaded pending changes must keep synced_rev pending");
+
+    // 3. Subsequent sync must NOT overwrite Tab A's pattern asset using the newly opened remote hash!
+    tab_b.sync_preset_store();
+    assert_eq!(
+        mem.read(&pat_file, MAX_PATTERN_BYTES).unwrap(),
+        tab_a_pat_bytes,
+        "reloaded pending pattern replacement must retain its original CAS base and not overwrite remote pixels"
+    );
+}
+
+#[test]
+fn reload_presets_from_backend_preserves_refused_group_and_library_reorder() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    {
+        let list = std::sync::Arc::make_mut(&mut *seed.tools.presets);
+        list.push(sampled("BrushA", "GrpA", tip8(8, 8, 1)));
+        list.push(sampled("BrushB", "GrpB", tip8(8, 8, 2)));
+    }
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    let (mut s, warnings) = mem_session(&mem);
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // 1. Pure group-order change: swap [GrpA, GrpB] -> [GrpB, GrpA] (IndexFile::order stays empty).
+    {
+        let list = std::sync::Arc::make_mut(&mut *s.tools.presets);
+        let pos_a = list.iter().position(|p| p.name == "BrushA").unwrap();
+        let pos_b = list.iter().position(|p| p.name == "BrushB").unwrap();
+        assert!(pos_a < pos_b);
+        list.swap(pos_a, pos_b);
+    }
+    s.brush_presets_changed();
+    // Simulate a refused index write: do not commit to backend, then reload from backend.
+    let opened = open(Box::new(mem.clone()));
+    let _ = s.reload_presets_from_backend(opened);
+
+    let pos_a = s.tools.presets.iter().position(|p| p.name == "BrushA").unwrap();
+    let pos_b = s.tools.presets.iter().position(|p| p.name == "BrushB").unwrap();
+    assert!(pos_b < pos_a, "refused group reorder [GrpB, GrpA] must survive reload");
+    assert_ne!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev), "reloaded pending reorder must leave synced_rev unset");
+
+    // Subsequent sync must persist the reordered groups to index.json.
+    s.sync_preset_store();
+    let (reopened, _) = mem_session(&mem);
+    let r_pos_a = reopened.tools.presets.iter().position(|p| p.name == "BrushA").unwrap();
+    let r_pos_b = reopened.tools.presets.iter().position(|p| p.name == "BrushB").unwrap();
+    assert!(r_pos_b < r_pos_a, "subsequent sync must persist the preserved group reorder");
+
+    // 2. Custom library-order change: move BrushA before all built-ins (non-empty IndexFile::order).
+    {
+        let list = std::sync::Arc::make_mut(&mut *s.tools.presets);
+        let idx = list.iter().position(|p| p.name == "BrushA").unwrap();
+        let brush_a = list.remove(idx);
+        list.insert(0, brush_a);
+    }
+    s.brush_presets_changed();
+    let opened = open(Box::new(mem.clone()));
+    let _ = s.reload_presets_from_backend(opened);
+
+    assert_eq!(s.tools.presets[0].name, "BrushA", "refused library reorder must survive reload");
+    assert_ne!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev), "reloaded library reorder must leave synced_rev unset");
+
+    s.sync_preset_store();
+    let (reopened2, _) = mem_session(&mem);
+    assert_eq!(reopened2.tools.presets[0].name, "BrushA", "subsequent sync must persist the preserved library reorder");
+}
+
+#[test]
+fn reload_presets_from_backend_preserves_pending_pattern_without_reverting_remote_rename() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    define_pattern(&mut seed, "OriginalP", "#112233", 8);
+    define_pattern(&mut seed, "PatQ", "#445566", 8);
+    let id_p = seed.patterns.items.iter().find(|p| p.name == "OriginalP").unwrap().id.clone();
+    let id_q = seed.patterns.items.iter().find(|p| p.name == "PatQ").unwrap().id.clone();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A renames P -> "RemoteRename" and replaces Q's pixels.
+    tab_a.patterns.items.iter_mut().find(|p| p.id == id_p).unwrap().name = "RemoteRename".into();
+    tab_a.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    crate::tests::fill_active(&mut tab_a, None, "#ff0000");
+    tab_a.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut qa = tab_a.patterns.items.pop().unwrap();
+    qa.id = id_q.clone();
+    qa.name = "PatQ".into();
+    tab_a.patterns.upsert(qa);
+    tab_a.sync_preset_store();
+    let q_file = patterns::file_name_for_test(&id_q);
+    let tab_a_q_bytes = mem.read(&q_file, MAX_PATTERN_BYTES).unwrap();
+
+    // Tab B leaves P unchanged and replaces Q's pixels (which fails CAS against Tab A).
+    tab_b.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    crate::tests::fill_active(&mut tab_b, None, "#00ff00");
+    tab_b.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut qb = tab_b.patterns.items.pop().unwrap();
+    qb.id = id_q.clone();
+    qb.name = "PatQ".into();
+    let qb_gen = qb.surface.generation();
+    tab_b.patterns.upsert(qb);
+    tab_b.sync_preset_store();
+    let _ = tab_b.preset_store_mut().unwrap().take_warnings();
+
+    // Reload Tab B from backend.
+    let opened = open(Box::new(mem.clone()));
+    let _ = tab_b.reload_presets_from_backend(opened);
+
+    // P was unchanged locally, so Tab A's remote rename must survive reload.
+    let p_after = tab_b.patterns.items.iter().find(|p| p.id == id_p).unwrap();
+    assert_eq!(p_after.name, "RemoteRename", "unchanged small pattern must keep its remote rename across reload");
+
+    // Q was modified locally, so its pending surface and original CAS expectation must survive.
+    let q_after = tab_b.patterns.items.iter().find(|p| p.id == id_q).unwrap();
+    assert_eq!(q_after.surface.generation(), qb_gen, "pending pattern Q must keep its local pixels across reload");
+
+    // A later sync on Tab B must NOT overwrite Tab A's Q pixels and must NOT revert P's rename.
+    tab_b.sync_preset_store();
+    assert_eq!(mem.read(&q_file, MAX_PATTERN_BYTES).unwrap(), tab_a_q_bytes, "reloaded pending Q must retain original CAS base");
+    let raw_index = mem.read(PATTERNS_FILE, patterns::MAX_PATTERN_INDEX_BYTES).unwrap();
+    let parsed = patterns::parse_index(&raw_index).unwrap();
+    assert_eq!(parsed.iter().find(|e| e.id == id_p).unwrap().name, "RemoteRename", "later sync must not roll back unrelated remote rename of P");
+}
+
+#[test]
+fn large_pattern_paired_cas_rejects_atomically_without_mixed_assets() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    seed.execute("file.new", json!({"width": 256, "height": 256})).unwrap();
+    crate::tests::fill_active(&mut seed, None, "#101010");
+    seed.execute("edit.definePattern", json!({"name": "BigPair"})).unwrap();
+    let pat_id = seed.patterns.items.iter().find(|p| p.name == "BigPair").unwrap().id.clone();
+    drop(seed);
+
+    let full_key = patterns::file_name_for_test(&pat_id);
+    let preview_key = patterns::preview_name(&pat_id);
+    let p0_hash = mem.hash(&preview_key, MAX_PATTERN_BYTES).unwrap();
+
+    // Tab A commits replacement (F1, P1).
+    let (mut tab_a, _) = mem_session(&mem);
+    tab_a.execute("file.new", json!({"width": 256, "height": 256})).unwrap();
+    crate::tests::fill_active(&mut tab_a, None, "#ff0000");
+    tab_a.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut pat_a = tab_a.patterns.items.pop().unwrap();
+    pat_a.id = pat_id.clone();
+    pat_a.name = "BigPair".into();
+    tab_a.patterns.upsert(pat_a);
+    tab_a.sync_preset_store();
+    let f1_bytes = mem.read(&full_key, MAX_PATTERN_BYTES).unwrap();
+    let p1_bytes = mem.read(&preview_key, MAX_PATTERN_BYTES).unwrap();
+    let f1_hash = record_hash(&f1_bytes);
+
+    // Tab B opens, then simulate mixed expectations (current full hash F1 + stale preview hash P0).
+    let (mut tab_b, _) = mem_session(&mem);
+    {
+        let st = tab_b.preset_store_mut().unwrap();
+        st.patterns.asset_hashes.insert(full_key.clone(), f1_hash);
+        st.patterns.asset_hashes.insert(preview_key.clone(), p0_hash);
+    }
+    tab_b.execute("file.new", json!({"width": 256, "height": 256})).unwrap();
+    crate::tests::fill_active(&mut tab_b, None, "#0000ff");
+    tab_b.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut pat_b = tab_b.patterns.items.pop().unwrap();
+    pat_b.id = pat_id.clone();
+    pat_b.name = "BigPair".into();
+    tab_b.patterns.upsert(pat_b);
+    tab_b.sync_preset_store();
+
+    let warnings = tab_b.preset_store_mut().unwrap().take_warnings();
+    assert!(
+        warnings.iter().any(|w| w.contains("changed concurrently")),
+        "paired CAS with stale preview expectation must fail with conflict warning: {warnings:?}"
+    );
+    assert_eq!(mem.read(&full_key, MAX_PATTERN_BYTES).unwrap(), f1_bytes, "failed paired CAS must NOT overwrite full file F1");
+    assert_eq!(mem.read(&preview_key, MAX_PATTERN_BYTES).unwrap(), p1_bytes, "failed paired CAS must NOT modify preview file P1");
+
+    // Also verify DirBackend::compare_and_swap_batch rejects atomically under its file lock.
+    let dir = TempDir::new("paired-cas");
+    let backend = DirBackend::new(&dir.0);
+    backend.write(&full_key, &f1_bytes).unwrap();
+    backend.write(&preview_key, &p1_bytes).unwrap();
+    let writes = [
+        CasWrite { name: &full_key, expected: Some(f1_hash), max_read: MAX_PATTERN_BYTES, bytes: b"f2-new" },
+        CasWrite { name: &preview_key, expected: Some(p0_hash), max_read: MAX_PATTERN_BYTES, bytes: b"p2-new" },
+    ];
+    assert_eq!(backend.compare_and_swap_batch(&writes), Err(CasError::Stale(None)));
+    assert_eq!(backend.read(&full_key, MAX_PATTERN_BYTES).unwrap(), f1_bytes, "DirBackend must leave full file untouched on batch CAS conflict");
+    assert_eq!(backend.read(&preview_key, MAX_PATTERN_BYTES).unwrap(), p1_bytes, "DirBackend must leave preview file untouched on batch CAS conflict");
+}
+
+#[test]
+fn large_pattern_partial_batch_write_recovers_after_transient_preview_failure() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct FailPreviewOnce {
+        inner: MemBackend,
+        preview_key: String,
+        fail_preview: std::sync::Arc<AtomicBool>,
+    }
+
+    impl PresetBackend for FailPreviewOnce {
+        fn list(&self) -> Result<Vec<(String, u64)>, String> {
+            self.inner.list()
+        }
+        fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
+            self.inner.read(name, max)
+        }
+        fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+            if name == self.preview_key && self.fail_preview.swap(false, Ordering::SeqCst) {
+                return Err("injected transient preview write failure".into());
+            }
+            self.inner.write(name, bytes)
+        }
+        fn remove(&self, name: &str) -> Result<(), String> {
+            self.inner.remove(name)
+        }
+        // Uses default PresetBackend::compare_and_swap_batch intentionally.
+    }
+
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    seed.execute("file.new", json!({"width": 256, "height": 256})).unwrap();
+    crate::tests::fill_active(&mut seed, None, "#101010");
+    seed.execute("edit.definePattern", json!({"name": "RecoverBig"})).unwrap();
+    let pat_id = seed.patterns.items.iter().find(|p| p.name == "RecoverBig").unwrap().id.clone();
+    drop(seed);
+
+    let full_key = patterns::file_name_for_test(&pat_id);
+    let preview_key = patterns::preview_name(&pat_id);
+    let f0_bytes = mem.read(&full_key, MAX_PATTERN_BYTES).unwrap();
+    let p0_bytes = mem.read(&preview_key, MAX_PATTERN_BYTES).unwrap();
+    let f0_hash = record_hash(&f0_bytes);
+    let p0_hash = record_hash(&p0_bytes);
+
+    let fail_flag = std::sync::Arc::new(AtomicBool::new(true));
+    let faulty = FailPreviewOnce { inner: mem.clone(), preview_key: preview_key.clone(), fail_preview: fail_flag.clone() };
+    let mut s = Session::new();
+    let opened = open(Box::new(faulty));
+    assert!(opened.warnings.is_empty(), "{:?}", opened.warnings);
+    s.attach_preset_store(opened);
+
+    // Replace RecoverBig with new pixels; F1 succeeds, P1 fails once.
+    s.execute("file.new", json!({"width": 256, "height": 256})).unwrap();
+    crate::tests::fill_active(&mut s, None, "#ff0000");
+    s.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut replacement = s.patterns.items.pop().unwrap();
+    replacement.id = pat_id.clone();
+    replacement.name = "RecoverBig".into();
+    s.patterns.upsert(replacement);
+    s.sync_preset_store();
+
+    let warnings = s.preset_store_mut().unwrap().take_warnings();
+    assert!(
+        warnings.iter().any(|w| w.contains("injected transient preview write failure")),
+        "first sync must report the transient preview failure: {warnings:?}"
+    );
+    assert_ne!(mem.read(&full_key, MAX_PATTERN_BYTES).unwrap(), f0_bytes, "full file F1 should have landed");
+    assert!(mem.read(&preview_key, MAX_PATTERN_BYTES).is_err(), "stale preview P0 must be removed after F1 landed and P1 failed");
+
+    // Transient fault has cleared; retrying sync must recover cleanly without reporting Stale.
+    s.sync_preset_store();
+    let retry_warnings = s.preset_store_mut().unwrap().take_warnings();
+    assert!(retry_warnings.is_empty(), "retry after transient fault clears must succeed cleanly: {retry_warnings:?}");
+    let p1_bytes = mem.read(&preview_key, MAX_PATTERN_BYTES).expect("retry must publish preview P1");
+    assert_ne!(p1_bytes, p0_bytes, "published preview must be P1, not stale P0");
+
+    // Also verify direct batch CAS recovery on MemBackend and DirBackend when F1 already landed
+    // beside P0 (e.g. caller still holds (F0, P0) expectations), while rejecting concurrent P2.
+    let f1_bytes = b"f1-target".as_slice();
+    let p1_target = b"p1-target".as_slice();
+    let f0_raw = b"f0-base".as_slice();
+    let p0_raw = b"p0-base".as_slice();
+    let writes = [
+        CasWrite { name: &full_key, expected: Some(record_hash(f0_raw)), max_read: MAX_PATTERN_BYTES, bytes: f1_bytes },
+        CasWrite { name: &preview_key, expected: Some(record_hash(p0_raw)), max_read: MAX_PATTERN_BYTES, bytes: p1_target },
+    ];
+
+    let mem2 = MemBackend::default();
+    mem2.write(&full_key, f1_bytes).unwrap();
+    mem2.write(&preview_key, p0_raw).unwrap();
+    assert_eq!(mem2.compare_and_swap_batch(&writes), Ok(()));
+    assert_eq!(mem2.read(&preview_key, MAX_PATTERN_BYTES).unwrap(), p1_target);
+
+    // If another session modified preview to P2, retry must still return Stale.
+    mem2.write(&full_key, f1_bytes).unwrap();
+    mem2.write(&preview_key, b"p2-concurrent").unwrap();
+    assert_eq!(mem2.compare_and_swap_batch(&writes), Err(CasError::Stale(None)));
+
+    let dir = TempDir::new("partial-batch-recovery");
+    let dir_backend = DirBackend::new(&dir.0);
+    dir_backend.write(&full_key, f1_bytes).unwrap();
+    dir_backend.write(&preview_key, p0_raw).unwrap();
+    assert_eq!(dir_backend.compare_and_swap_batch(&writes), Ok(()));
+    assert_eq!(dir_backend.read(&preview_key, MAX_PATTERN_BYTES).unwrap(), p1_target);
+
+    dir_backend.write(&full_key, f1_bytes).unwrap();
+    dir_backend.write(&preview_key, b"p2-concurrent").unwrap();
+    assert_eq!(dir_backend.compare_and_swap_batch(&writes), Err(CasError::Stale(None)));
+    let _ = (f0_hash, p0_hash);
+}
+
+#[test]
+fn reload_presets_from_backend_group_addition_preserves_remote_reorder() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    {
+        let list = std::sync::Arc::make_mut(&mut *seed.tools.presets);
+        list.push(sampled("BrushA", "GrpA", tip8(8, 8, 1)));
+        list.push(sampled("BrushB", "GrpB", tip8(8, 8, 2)));
+    }
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    let (mut remote, _) = mem_session(&mem);
+    let (mut local, _) = mem_session(&mem);
+
+    // Remote reorders [GrpA, GrpB] -> [GrpB, GrpA] and adds GrpR -> [GrpB, GrpA, GrpR].
+    {
+        let list = std::sync::Arc::make_mut(&mut *remote.tools.presets);
+        let pos_a = list.iter().position(|p| p.name == "BrushA").unwrap();
+        let pos_b = list.iter().position(|p| p.name == "BrushB").unwrap();
+        list.swap(pos_a, pos_b);
+        list.push(sampled("BrushR", "GrpR", tip8(8, 8, 3)));
+    }
+    remote.brush_presets_changed();
+    remote.sync_preset_store();
+
+    // Local adds GrpC without reordering GrpA/GrpB -> [GrpA, GrpB, GrpC], then reloads.
+    {
+        let list = std::sync::Arc::make_mut(&mut *local.tools.presets);
+        list.push(sampled("BrushC", "GrpC", tip8(8, 8, 4)));
+    }
+    local.brush_presets_changed();
+    let opened = open(Box::new(mem.clone()));
+    let _ = local.reload_presets_from_backend(opened);
+
+    let user_groups: Vec<&str> = local.tools.presets.iter().filter(|p| !p.builtin).map(|p| p.group.as_str()).collect();
+    assert_eq!(
+        user_groups,
+        vec!["GrpB", "GrpA", "GrpR", "GrpC"],
+        "adding GrpC locally must not be classified as a reorder or overwrite remote [GrpB, GrpA, GrpR]"
+    );
+
+    // Also verify inserting a new group between existing groups preserves its insertion anchor.
+    let mem2 = MemBackend::default();
+    let (mut seed2, _) = mem_session(&mem2);
+    {
+        let list = std::sync::Arc::make_mut(&mut *seed2.tools.presets);
+        list.push(sampled("BrushA", "GrpA", tip8(8, 8, 1)));
+        list.push(sampled("BrushB", "GrpB", tip8(8, 8, 2)));
+    }
+    seed2.brush_presets_changed();
+    seed2.sync_preset_store();
+    drop(seed2);
+
+    let (mut local2, _) = mem_session(&mem2);
+    {
+        let list = std::sync::Arc::make_mut(&mut *local2.tools.presets);
+        let pos_b = list.iter().position(|p| p.name == "BrushB").unwrap();
+        list.insert(pos_b, sampled("BrushC", "GrpC", tip8(8, 8, 4)));
+    }
+    local2.brush_presets_changed();
+    let opened2 = open(Box::new(mem2.clone()));
+    let _ = local2.reload_presets_from_backend(opened2);
+
+    let user_groups2: Vec<&str> = local2.tools.presets.iter().filter(|p| !p.builtin).map(|p| p.group.as_str()).collect();
+    assert_eq!(user_groups2, vec!["GrpA", "GrpC", "GrpB"], "inserting GrpC between GrpA and GrpB must preserve its insertion position on reload");
+}
+
+#[test]
+fn pattern_metadata_only_rename_rejects_after_remote_asset_replacement() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    define_pattern(&mut seed, "OrigP", "#101010", 8);
+    let pat_id = seed.patterns.items.iter().find(|p| p.name == "OrigP").unwrap().id.clone();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b1, _) = mem_session(&mem);
+    let (mut tab_b2, _) = mem_session(&mem);
+
+    // Tab A replaces P with a width-16 asset and commits the updated index.
+    tab_a.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    crate::tests::fill_active(&mut tab_a, None, "#ff0000");
+    tab_a.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut pat_a = tab_a.patterns.items.pop().unwrap();
+    pat_a.id = pat_id.clone();
+    pat_a.name = "OrigP".into();
+    tab_a.patterns.upsert(pat_a);
+    tab_a.sync_preset_store();
+
+    // Case 1: Tab B1 renames P in-place (pixels_rev unchanged skip path) and syncs.
+    tab_b1.patterns.items.iter_mut().find(|p| p.id == pat_id).unwrap().name = "LocalRename1".into();
+    tab_b1.sync_preset_store();
+    let w1 = tab_b1.preset_store_mut().unwrap().take_warnings();
+    assert!(w1.iter().any(|w| w.contains("changed concurrently")), "in-place rename after remote asset replacement must be rejected: {w1:?}");
+    let idx1 = patterns::parse_index(&mem.read(PATTERNS_FILE, patterns::MAX_PATTERN_INDEX_BYTES).unwrap()).unwrap();
+    let entry1 = idx1.iter().find(|e| e.id == pat_id).unwrap();
+    assert_eq!(entry1.width, 16, "index must not commit stale width 8 alongside remote width-16 asset");
+    assert_eq!(entry1.height, 16);
+
+    // Case 2: Tab B2 renames P AND defines a new pattern Q (accepted_generations skip path) and syncs.
+    tab_b2.patterns.items.iter_mut().find(|p| p.id == pat_id).unwrap().name = "LocalRename2".into();
+    define_pattern(&mut tab_b2, "OtherQ", "#00ff00", 8);
+    let w2 = tab_b2.preset_store_mut().unwrap().take_warnings();
+    assert!(w2.iter().any(|w| w.contains("changed concurrently")), "rename alongside unrelated pixel change must also reject stale pattern asset: {w2:?}");
+    let idx2 = patterns::parse_index(&mem.read(PATTERNS_FILE, patterns::MAX_PATTERN_INDEX_BYTES).unwrap()).unwrap();
+    let entry2 = idx2.iter().find(|e| e.id == pat_id).unwrap();
+    assert_eq!(entry2.width, 16, "index must still preserve remote width 16 on accepted_generations skip path");
+    assert_eq!(entry2.height, 16);
 }

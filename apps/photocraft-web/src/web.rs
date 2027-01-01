@@ -461,6 +461,7 @@ struct WebShell {
 
 impl WebShell {
     fn save_presets(&mut self, ctx: &egui::Context) {
+        crate::preset_bridge::reconcile_remote(&self.presets, &mut self.app.session);
         let session = &self.app.session;
         if self.actions_revision != session.actions().list.revision() {
             // The engine can reject an oversized definition before calling the backend.
@@ -485,10 +486,18 @@ impl WebShell {
             let wake = ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 let result = crate::indexed_presets::write(&db, &batch).await;
-                if let Err(e) = &result {
-                    log::error!("Could not save browser presets: {}", e.message());
+                match result {
+                    Err(crate::preset_bridge::WriteError::Stale(message)) if matches!(batch, crate::preset_bridge::Batch::Files(_)) => {
+                        let snapshot = crate::indexed_presets::read_snapshot(&db).await;
+                        presets.finish_stale_files(batch, snapshot, message);
+                    }
+                    other => {
+                        if let Err(e) = &other {
+                            log::error!("Could not save browser presets: {}", e.message());
+                        }
+                        presets.finish(batch, other);
+                    }
                 }
-                presets.finish(batch, result);
                 wake.request_repaint();
             });
         }

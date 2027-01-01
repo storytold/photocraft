@@ -10,7 +10,7 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, Event, EventTarget, IdbDatabase, IdbRequest, IdbTransactionMode};
 
-use crate::preset_bridge::{ActionKeys, Batch, Bridge, MAX_RECORDS, WriteError, record_limit};
+use crate::preset_bridge::{ActionKeys, Batch, Bridge, MAX_RECORDS, RemoteSnapshot, WriteError, record_limit};
 use photocraft_engine::preset_store::{ACTIONS_FILE, MAX_ACTIONS_BYTES, MAX_STORE_BYTES};
 
 const DATABASE: &str = "photocraft.presets";
@@ -103,8 +103,8 @@ async fn before(promise: &Promise, deadline: f64) -> Result<JsValue, String> {
 
 async fn open(deadline: f64) -> Result<IdbDatabase, String> {
     let factory = web_sys::window().ok_or("no window")?.indexed_db().map_err(js)?.ok_or("IndexedDB unavailable")?;
-    // Version 2 excludes old tabs that could still overwrite the paired Actions record with a Blob.
-    let req = factory.open_with_u32(DATABASE, 2).map_err(js)?;
+    // Version 3 excludes older tabs that could overwrite revision-checked preset records with bare Blobs.
+    let req = factory.open_with_u32(DATABASE, 3).map_err(js)?;
     let mut upgrade = Listeners::new();
     let upgrade_req = req.clone();
     upgrade
@@ -161,6 +161,7 @@ async fn read(db: &IdbDatabase, deadline: f64) -> Result<(Bridge, Vec<String>), 
     let tx = db.transaction_with_str_and_mode(FILES, IdbTransactionMode::Readonly).map_err(js)?;
     let req = tx.object_store(FILES).map_err(js)?.open_cursor().map_err(js)?;
     let mut records = Vec::new();
+    let mut tombstones = Vec::new();
     let mut warnings = Vec::new();
     let mut unreadable = Vec::new();
     let mut total = 0u64;
@@ -175,7 +176,7 @@ async fn read(db: &IdbDatabase, deadline: f64) -> Result<(Bridge, Vec<String>), 
         }
         let cursor = value.dyn_into::<web_sys::IdbCursorWithValue>().map_err(|_| "invalid preset cursor")?;
         seen += 1;
-        if seen > MAX_RECORDS {
+        if seen > MAX_RECORDS.saturating_mul(2) {
             return Err(format!("browser preset record limit ({MAX_RECORDS}) exceeded"));
         }
         let key = cursor.key().map_err(js)?;
@@ -191,21 +192,28 @@ async fn read(db: &IdbDatabase, deadline: f64) -> Result<(Bridge, Vec<String>), 
             cursor.continue_().map_err(js)?;
             continue;
         }
-        let blob = stored.dyn_into::<Blob>();
         let record = record_limit(&name).and_then(|limit| {
-            let blob = blob.map_err(|_| "record is not a Blob".to_string())?;
-            if blob.size() > limit as f64 {
+            let (revision, blob) = versioned_record(&stored)?;
+            if let Some(blob) = &blob
+                && blob.size() > limit as f64
+            {
                 return Err("record is too large".into());
             }
-            Ok(blob)
+            Ok((revision, blob))
         });
         match record {
-            Ok(blob) => {
+            Ok((revision, Some(blob))) => {
+                if records.len() >= MAX_RECORDS {
+                    return Err(format!("browser preset record limit ({MAX_RECORDS}) exceeded"));
+                }
                 total = total.saturating_add(blob.size() as u64);
                 if total > MAX_STORE_BYTES {
                     return Err("browser preset store exceeds size limit".into());
                 }
-                records.push((name, blob));
+                records.push((name, revision, blob));
+            }
+            Ok((revision, None)) => {
+                tombstones.push((name, revision));
             }
             Err(e) => {
                 // Leave an unreadable placeholder in the engine's file inventory. In
@@ -224,11 +232,15 @@ async fn read(db: &IdbDatabase, deadline: f64) -> Result<(Bridge, Vec<String>), 
         cursor.continue_().map_err(js)?;
     }
     let bridge = Bridge::default();
+    for (name, revision) in tombstones {
+        bridge.load_with_revision(&name, revision, None)?;
+    }
     for name in unreadable {
         bridge.load(&name, Vec::new())?;
     }
-    for (name, blob) in records {
-        let result = before(&blob.array_buffer(), deadline).await.and_then(|buffer| bridge.load(&name, Uint8Array::new(&buffer).to_vec()));
+    for (name, revision, blob) in records {
+        let result =
+            before(&blob.array_buffer(), deadline).await.and_then(|buffer| bridge.load_with_revision(&name, revision, Some(Uint8Array::new(&buffer).to_vec())));
         if let Err(error) = result {
             if name != ACTIONS_FILE {
                 return Err(error);
@@ -266,14 +278,85 @@ async fn read(db: &IdbDatabase, deadline: f64) -> Result<(Bridge, Vec<String>), 
     Ok((bridge, warnings))
 }
 
+/// Read the latest non-Actions preset records and their revisions from IndexedDB after a
+/// stale-write conflict so the tab can merge its edits instead of overwriting another tab.
+pub async fn read_snapshot(db: &IdbDatabase) -> Result<RemoteSnapshot, String> {
+    let deadline = js_sys::Date::now() + TIMEOUT_MS;
+    let tx = db.transaction_with_str_and_mode(FILES, IdbTransactionMode::Readonly).map_err(js)?;
+    let req = tx.object_store(FILES).map_err(js)?.open_cursor().map_err(js)?;
+    let mut blobs = Vec::new();
+    let mut revisions = std::collections::BTreeMap::new();
+    let mut total = 0u64;
+    let mut seen = 0usize;
+    let mut next = request(&req);
+    loop {
+        let value = before(&next.promise, deadline).await?;
+        if value.is_null() {
+            break;
+        }
+        let cursor = value.dyn_into::<web_sys::IdbCursorWithValue>().map_err(|_| "invalid preset cursor")?;
+        seen += 1;
+        if seen > MAX_RECORDS.saturating_mul(2) {
+            return Err(format!("browser preset record limit ({MAX_RECORDS}) exceeded"));
+        }
+        let key = cursor.key().map_err(js)?;
+        let name = if key.is_string() && js_sys::JsString::from(key.clone()).length() <= 133 { key.as_string().unwrap_or_default() } else { String::new() };
+        let stored = cursor.value().map_err(js)?;
+        if name != ACTIONS_FILE
+            && let Ok(limit) = record_limit(&name)
+        {
+            let (revision, blob) = versioned_record(&stored).map_err(|e| format!("Browser preset record {name} is unreadable: {e}"))?;
+            revisions.insert(name.clone(), revision);
+            if let Some(blob) = blob {
+                if blob.size() > limit as f64 {
+                    return Err(format!("Browser preset record {name} is too large"));
+                }
+                total = total.saturating_add(blob.size() as u64);
+                if total > MAX_STORE_BYTES {
+                    return Err("browser preset store exceeds size limit".into());
+                }
+                blobs.push((name, blob));
+            }
+        }
+        next = request(&req);
+        cursor.continue_().map_err(js)?;
+    }
+    let mut files = std::collections::BTreeMap::new();
+    for (name, blob) in blobs {
+        let buffer = before(&blob.array_buffer(), deadline).await?;
+        files.insert(name, std::sync::Arc::from(Uint8Array::new(&buffer).to_vec()));
+    }
+    Ok(RemoteSnapshot { files, revisions })
+}
+
+fn parse_revision(value: &JsValue, invalid: &str) -> Result<u64, String> {
+    let generation = value.is_string().then(|| JsString::from(value.clone())).filter(|s| s.length() <= 20).ok_or(invalid)?;
+    let text = generation.as_string().ok_or(invalid)?;
+    text.parse::<u64>().ok().filter(|r| *r > 0 && r.to_string() == text).ok_or_else(|| invalid.to_string())
+}
+
+/// A v3 ordinary preset record is `[revision_str, Blob | null]`; legacy bare Blobs read as revision 0.
+fn versioned_record(value: &JsValue) -> Result<(u64, Option<Blob>), String> {
+    if value.is_undefined() {
+        return Ok((0, None));
+    }
+    if value.is_instance_of::<Blob>() {
+        let blob = value.clone().dyn_into::<Blob>().map_err(|_| "record is not a Blob")?;
+        return Ok((0, Some(blob)));
+    }
+    let invalid = "Invalid versioned browser preset record";
+    let row = value.dyn_ref::<Array>().filter(|row| row.length() == 2).ok_or(invalid)?;
+    let revision = parse_revision(&row.get(0), invalid)?;
+    let bytes = row.get(1);
+    let blob = if bytes.is_null() { None } else { Some(bytes.dyn_into::<Blob>().map_err(|_| invalid)?) };
+    Ok((revision, blob))
+}
+
 /// A v2 Actions record has one generation, optional definition bytes and Action-only preferences.
 fn paired_actions(value: &JsValue) -> Result<(u64, Option<Blob>, Blob), String> {
     let invalid = "Invalid paired browser Actions record";
     let row = value.dyn_ref::<Array>().filter(|row| row.length() == 3).ok_or(invalid)?;
-    let revision = row.get(0);
-    let generation = revision.is_string().then(|| JsString::from(revision.clone())).filter(|s| s.length() <= 20).ok_or(invalid)?;
-    let text = generation.as_string().ok_or(invalid)?;
-    let revision = text.parse::<u64>().ok().filter(|r| *r > 0 && r.to_string() == text).ok_or(invalid)?;
+    let revision = parse_revision(&row.get(0), invalid)?;
     let bytes = row.get(1);
     let definitions = if bytes.is_null() { None } else { Some(bytes.dyn_into::<Blob>().map_err(|_| invalid)?) };
     let keys = row.get(2).dyn_into::<Blob>().map_err(|_| invalid)?;
@@ -295,13 +378,63 @@ pub async fn write(db: &IdbDatabase, batch: &Batch) -> Result<(), WriteError> {
     let queued = (|| -> Result<(), String> {
         match batch {
             Batch::Files(files) => {
-                for (name, bytes) in files {
+                if files.is_empty() {
+                    return Ok(());
+                }
+                let mut prepared = Vec::with_capacity(files.len());
+                for (name, entry) in files {
                     let key = JsValue::from_str(name);
-                    if let Some(bytes) = bytes {
-                        store.put_with_key(blob(bytes)?.as_ref(), &key).map_err(js)?;
-                    } else {
-                        store.delete(&key).map_err(js)?;
-                    }
+                    let value = match &entry.bytes {
+                        Some(bytes) => Some(JsValue::from(Array::of2(&JsValue::from_str(&entry.revision.to_string()), blob(bytes)?.as_ref()))),
+                        None if name.starts_with("tips/") => None,
+                        None => Some(JsValue::from(Array::of2(&JsValue::from_str(&entry.revision.to_string()), &JsValue::NULL))),
+                    };
+                    prepared.push((key, entry.base, value));
+                }
+                let remaining = Rc::new(Cell::new(prepared.len()));
+                let writes = Rc::new(RefCell::new(Some(prepared.iter().map(|(k, _, v)| (k.clone(), v.clone())).collect::<Vec<_>>())));
+                // Compare every key's revision synchronously inside this isolated readwrite transaction
+                // before queuing any put/delete, so a stale tab never overwrites another tab's changes.
+                for (key, base, _) in prepared {
+                    let request = store.get(&key).map_err(js)?;
+                    let read = request.clone();
+                    let store = store.clone();
+                    let tx = tx.clone();
+                    let compare_error = compare_error.clone();
+                    let remaining = remaining.clone();
+                    let writes = writes.clone();
+                    compare
+                        .add(&request, "success", move |_| {
+                            if compare_error.borrow().is_some() {
+                                return;
+                            }
+                            let outcome = (|| -> Result<(), WriteError> {
+                                let current = read.result().map_err(js)?;
+                                let (revision, _) = versioned_record(&current).map_err(WriteError::Blocked)?;
+                                if revision != base {
+                                    return Err(WriteError::Stale("Presets changed in another tab.".into()));
+                                }
+                                let left = remaining.get().saturating_sub(1);
+                                remaining.set(left);
+                                if left == 0
+                                    && let Some(items) = writes.borrow_mut().take()
+                                {
+                                    for (k, v) in items {
+                                        if let Some(record) = v {
+                                            store.put_with_key(&record, &k).map_err(js)?;
+                                        } else {
+                                            store.delete(&k).map_err(js)?;
+                                        }
+                                    }
+                                }
+                                Ok(())
+                            })();
+                            if let Err(error) = outcome {
+                                *compare_error.borrow_mut() = Some(error);
+                                let _ = tx.abort();
+                            }
+                        })
+                        .map_err(js)?;
                 }
             }
             Batch::Actions(action) => {
