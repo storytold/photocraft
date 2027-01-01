@@ -262,7 +262,8 @@ fn exact_limit() -> u64 {
 /// The cache level a histogram of `doc` is counted at: 1 (every pixel) up to the size a proxy
 /// would stand in for, else the level whose 2^(n-1) reduction leaves about 768 pixels on the
 /// longest side, at most `max_level` (clamped to 1..=[`MAX_CACHE_LEVEL`]). A selection-masked
-/// count never uses one (see [`composite_bins`]), so it stays at level 1.
+/// count stays at level 1 while its counted region fits within the exact-count limit, and uses
+/// the proxy otherwise (see [`composite_bins`]).
 pub fn cache_level(doc: &Document, max_level: u32) -> u32 {
     let longest = doc.size.width.max(doc.size.height);
     let k = longest / 768;
@@ -277,12 +278,24 @@ fn proxy_factor(doc: &Document, level: u32) -> u32 {
     k.min(1 << (level.clamp(1, MAX_CACHE_LEVEL) - 1)).max(1)
 }
 
+/// The region of `doc` that can contribute to a composite histogram: a selection whose default
+/// reads as unselected (marquee/lasso masks) can only pass the ≥ ½ threshold inside its content
+/// bounds, so only that fraction of the canvas needs compositing; an inverted selection (default
+/// selected) or no selection scans the whole canvas.
+fn selection_region(doc: &Document) -> photocraft_geom::Rect {
+    match &doc.selection {
+        Some(m) if m.default_pixel().iter().all(|&v| v < 0.5) => m.content_bounds().intersect(&doc.bounds()),
+        _ => doc.bounds(),
+    }
+}
+
 /// Bins of the composited image below (`BelowLayer`), up to (`UpTo`) or of one layer alone
 /// (`Layer`), in `space`, then luminosity in the last of `h`, counting the whole input or only
 /// the selected pixels per `scope`. Only Selected Layer excludes transparent pixels from the
 /// total. Returns the cache level counted (see [`cache_level`]): 1 when every document pixel
 /// was counted, higher when a downsampled proxy stood in (like Photoshop's histogram cache
-/// levels). A masked count samples the mask in document space and stays exact (level 1).
+/// levels). A masked count stays exact (level 1) while the selection's counted region fits within
+/// the exact-count limit, and otherwise counts the proxy document with its downsampled mask.
 ///
 /// The pixels are counted as they are, never blended: an area-averaged thumbnail invented greys
 /// that aren't in the image wherever an edge fell inside one of its cells (#6538). Documents up to
@@ -308,30 +321,28 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         }
         HistSource::Channel { .. } | HistSource::Colors { .. } => {}
     }
-    let sel = match scope {
-        HistScope::WholeInput => None,
-        HistScope::Selection => d.selection.clone(),
-    };
-    // A proxy can stand in only when there is no selection mask to sample.
-    let level = if sel.is_some() { 1 } else { cache_level(&d, max_level) };
+    if scope == HistScope::WholeInput {
+        d.selection = None;
+    }
+    let full_region = selection_region(&d);
+    if full_region.is_empty() {
+        return (1, pixels);
+    }
+    // Count at full resolution while the counted region fits within the exact-count limit (so
+    // small selections on big documents stay exact). Larger selections use the proxy document,
+    // which scales the selection mask alongside the layers.
+    let level = if full_region.size().area() > exact_limit() { cache_level(&d, max_level) } else { 1 };
     let d = if level > 1 { photocraft_compose::proxy::proxy_document(&d, proxy_factor(&d, level)) } else { d };
-    // A selection whose default reads as unselected (marquee/lasso masks) can only pass the
-    // ≥ ½ threshold inside its content bounds, so composite just that region: a fraction of
-    // the canvas for a small selection. An inverted selection (default selected) still scans
-    // the whole canvas; an empty selection counts nothing.
-    let region = match &sel {
-        Some(m) if m.default_pixel().iter().all(|&v| v < 0.5) => m.content_bounds().intersect(&d.bounds()),
-        _ => d.bounds(),
-    };
+    let region = if level > 1 { selection_region(&d) } else { full_region };
     if region.is_empty() {
         return (level, pixels);
     }
+    let sel = d.selection.as_ref();
     let visible_only = matches!((source, scope), (HistSource::Layer(_), HistScope::Selection));
     let _ = photocraft_compose::render_bands(&d, region, 0, |band| -> Result<(), ()> {
-        // Selection coverage per band pixel (≥ ½ counts), sampled from the mask in document
-        // coordinates: each band pixel is one document pixel at `rect` + index (a masked
-        // count is never proxied).
-        let sel_pass: Option<Vec<bool>> = sel.as_ref().map(|m| {
+        // Selection coverage per band pixel (≥ ½ counts), sampled in `d`'s coordinate space
+        // (document coordinates at level 1, proxy coordinates when `level > 1`).
+        let sel_pass: Option<Vec<bool>> = sel.map(|m| {
             let w = band.rect.width().max(1) as usize;
             band.px.iter().enumerate().map(|(i, _)| m.sample_channel(band.rect.x0 + (i % w) as i32, band.rect.y0 + (i / w) as i32, 0) >= 0.5).collect()
         });
@@ -949,7 +960,7 @@ mod tests {
             }
             assert!((mean(&hist[0]) - 255.0 * 3999.0 / 6000.0).abs() < 1.0, "{scope:?} mean {}", mean(&hist[0]));
         }
-        // A selection forces the exact count back on the same large document.
+        // A selection whose region fits within exact_limit stays at level 1 on the same large document.
         let mut sel = doc.as_ref().clone();
         sel.selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[0.0]));
         sel.selection.as_mut().unwrap().try_write_region(photocraft_geom::Rect::new(0, 0, 2001, 3000), &vec![1.0; 2001 * 3000]).unwrap();
@@ -957,5 +968,54 @@ mod tests {
         assert_eq!(masked.level, 1, "a masked count samples the mask in document space");
         assert_eq!(masked.pixel_count, 2001 * 3000);
         assert_eq!(masked[0][0], 2001 * 3000, "the selected half is black");
+    }
+
+    /// #36105: a selection whose counted region exceeds the exact-count limit uses the proxy
+    /// document (level > 1) and its downsampled selection mask, while small selections and
+    /// `max_level == 1` requests stay exact (level 1).
+    #[test]
+    fn large_selection_on_big_document_counts_proxy_while_small_and_exact_stay_level_one() {
+        let s = split_doc(6000, 3000, 2001, None);
+        let doc = s.active().unwrap().doc.as_ref();
+
+        // Inverted selection: default selected (1.0), black left side unselected (0.0).
+        let mut inv = doc.clone();
+        let mut inv_mask = photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
+        inv_mask.fill_rect(photocraft_geom::Rect::new(0, 0, 2001, 3000), &[0.0]);
+        inv.selection = Some(inv_mask);
+        let inv_hist = compute_histograms(&inv, IMAGE, ToneSpace::Rgb, HistScope::Selection);
+        assert!(inv_hist.level > 1, "an inverted selection on a big document uses a proxy, level {}", inv_hist.level);
+        assert!(inv_hist.pixel_count > 0 && inv_hist.pixel_count < 3999 * 3000, "counted proxy pixels: {}", inv_hist.pixel_count);
+        assert!(inv_hist[0][255] > 0 && inv_hist[0][0] == 0, "only the selected white side is counted");
+
+        // Exact request (`max_level == 1`) counts every selected pixel.
+        let exact = compute_histograms_at(&inv, IMAGE, ToneSpace::Rgb, HistScope::Selection, 1);
+        assert_eq!(exact.level, 1, "max_level 1 stays exact");
+        assert_eq!(exact.pixel_count, 3999 * 3000);
+        assert_eq!(exact[0][255], 3999 * 3000);
+        assert_eq!(exact[0][0], 0);
+
+        // Large non-inverted selection whose content bounds exceed exact_limit.
+        let mut large_rect = doc.clone();
+        let mut large_mask = photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[0.0]);
+        large_mask.fill_rect(photocraft_geom::Rect::new(200, 0, 6000, 3000), &[1.0]);
+        large_rect.selection = Some(large_mask);
+        let rect_hist = compute_histograms(&large_rect, IMAGE, ToneSpace::Rgb, HistScope::Selection);
+        assert!(rect_hist.level > 1, "a large marquee selection uses a proxy, level {}", rect_hist.level);
+        assert!(rect_hist.pixel_count > 0 && rect_hist.pixel_count < 5800 * 3000, "counted proxy pixels: {}", rect_hist.pixel_count);
+        assert!(rect_hist[0][0] > 0 && rect_hist[0][255] > 0, "counts both black and white inside the selection");
+        let stray: Vec<(usize, u32)> = rect_hist[0].iter().copied().enumerate().filter(|&(i, v)| v > 0 && i != 0 && i != 255).collect();
+        assert!(stray.is_empty(), "nearest-neighbour proxy invents no greys: {stray:?}");
+
+        // Small selection on the same big document stays exact.
+        let mut small = doc.clone();
+        let mut small_mask = photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[0.0]);
+        small_mask.fill_rect(photocraft_geom::Rect::new(0, 0, 100, 100), &[1.0]);
+        small.selection = Some(small_mask);
+        let small_hist = compute_histograms(&small, IMAGE, ToneSpace::Rgb, HistScope::Selection);
+        assert_eq!(small_hist.level, 1, "a small selection stays exact");
+        assert_eq!(small_hist.pixel_count, 100 * 100);
+        assert_eq!(small_hist[0][0], 100 * 100);
+        assert_eq!(small_hist[0][255], 0);
     }
 }
