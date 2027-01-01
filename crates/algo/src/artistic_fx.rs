@@ -1439,7 +1439,9 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                 // Both differences vanish on a ramp. Curvature lights one side
                 // of a border and shades the other, with finer rims at high Detail.
                 let v = 0.75 + gain * (wide[i] - local[i]) + ripple * (fine[i] - local[i]);
-                let reflect = smoothstep(0.0, 1.0 / 255.0, slope[i]);
+                // Any real slope reflects at full strength, however shallow: only the
+                // rounding noise of a flat patch (far below one 8-bit step) keeps its tone.
+                let reflect = smoothstep(0.0, 1e-6, slope[i]);
                 win.c[i] = grey(local[i] + reflect * (clamp01(v) - local[i]));
             }
         }

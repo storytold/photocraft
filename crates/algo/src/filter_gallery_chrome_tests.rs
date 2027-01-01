@@ -51,6 +51,24 @@ fn uniform_slope_reflects_one_light_grey_at_all_slider_extremes() {
 }
 
 #[test]
+fn a_shallow_ramp_reflects_evenly_while_a_flat_patch_keeps_its_tone() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
+    for x in 0..128 {
+        s.fill_rect(Rect::new(x, 0, x + 1, 64), &[0.25 + x as f32 / 1024.0]);
+    }
+    let mut flat = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
+    flat.fill_rect(B, &[0.3]);
+    for detail in [0.0, 4.0, 10.0] {
+        for smooth in [0.0, 7.0, 10.0] {
+            let ramp = chrome(&s, detail, smooth, 128)[20..108].to_vec();
+            assert!(ramp.iter().all(|v| (v - 0.75).abs() < 1e-4), "{detail} {smooth}: {ramp:?}");
+            let kept = chrome(&flat, detail, smooth, 128);
+            assert!(kept.iter().all(|v| (v - 0.3).abs() < 1e-4), "{detail} {smooth}: {kept:?}");
+        }
+    }
+}
+
+#[test]
 fn a_step_has_a_broad_highlight_and_shadow_and_more_ripples_at_high_detail() {
     let mut s = gray();
     s.fill_rect(Rect::new(64, 0, 128, 64), &[1.0]);
