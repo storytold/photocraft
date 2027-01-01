@@ -1315,8 +1315,13 @@ fn step_name_transform_path_is_the_only_name_taken() {
     named["stepName"] = json!("Transform Path");
     s.execute("edit.transform", named).unwrap();
     assert_eq!(s.active().unwrap().history.entries().last().map(String::as_str), Some("Transform Path"));
+    // Properties' X and Y on point text name a move with a fraction as `layer.translate` names a whole one.
+    let mut moved = p.clone();
+    moved["stepName"] = json!("Move");
+    s.execute("edit.transform", moved).unwrap();
+    assert_eq!(s.active().unwrap().history.entries().last().map(String::as_str), Some("Move"));
     let steps = s.active().unwrap().history.past_len();
-    for bad_name in [json!("Free Transform"), json!("Move"), json!(""), json!(3), json!(["Transform Path"])] {
+    for bad_name in [json!("Free Transform"), json!("Move Selection"), json!(""), json!(3), json!(["Transform Path"])] {
         let mut wrong = p.clone();
         wrong["stepName"] = bad_name.clone();
         assert!(s.execute("edit.transform", wrong).is_err(), "{bad_name}");

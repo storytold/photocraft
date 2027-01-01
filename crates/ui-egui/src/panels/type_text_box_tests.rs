@@ -159,6 +159,21 @@ fn a_typed_position_is_reached_from_a_fraction_of_a_pixel() {
     assert!((values(&h)[0] - 111.0).abs() < 0.001 && (values(&h)[1] - 90.0).abs() < 0.001, "{:?}", values(&h));
 }
 
+/// A typed X on point text is a "Move" step whether the move has a fraction (`edit.transform`) or is whole
+/// (`layer.translate`).
+#[test]
+fn a_typed_position_is_a_move_step_with_or_without_a_fraction() {
+    let mut h = harness(json!({"x": 100.5}));
+    settle(&mut h);
+    let last = |h: &H| h.state().session.active().unwrap().history.entries().last().cloned();
+    type_into(&mut h, "X position", "111");
+    settle(&mut h);
+    assert_eq!(last(&h).as_deref(), Some("Move"), "a move by 10.5 px");
+    type_into(&mut h, "X position", "112");
+    settle(&mut h);
+    assert_eq!(last(&h).as_deref(), Some("Move"), "a move by 1 px");
+}
+
 /// A W scrub begun while the engine is busy edits the letters' width, also when it ends with the text box back. Stretched
 /// ten times, the box is wider than the letters by more than the scrub adds, so mixing the two would shrink the layer.
 #[test]

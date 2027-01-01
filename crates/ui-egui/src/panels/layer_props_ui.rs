@@ -301,7 +301,7 @@ fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, aft
         && app.session.active().is_some_and(|st| photocraft_engine::transform_cmds::moves_by_fraction_alone(&st.doc, layer.id))
         && photocraft_engine::hidden_target::refusal(&app.session, "layer.translate", &json!({"layer": layer.id.0})).is_none()
     {
-        run(app, "edit.transform", json!({"layer": layer.id.0, "matrix": [1.0, 0.0, 0.0, 1.0, dx, dy]}));
+        run(app, "edit.transform", json!({"layer": layer.id.0, "matrix": [1.0, 0.0, 0.0, 1.0, dx, dy], "stepName": photocraft_engine::transform_cmds::MOVE}));
         return;
     }
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
