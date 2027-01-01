@@ -100,9 +100,9 @@ fn lab_composite_pools_lightness_a_and_b_while_editors_keep_lightness_at_slot_ze
     assert_eq!(h.ch.len(), 3, "editors still see L, a, b in ch[0..3]");
     let lightness_stats = histogram_statistics(&h[0], None).unwrap();
     assert!((lightness_stats.mean - mean).abs() > 5.0, "Lightness alone differs from pooled Composite");
-    assert_eq!(bins(&h, ColorMode::Lab, HistChannel::from_key("lightness")), &h[0]);
-    assert_eq!(bins(&h, ColorMode::Lab, HistChannel::A), &h[1]);
-    assert_eq!(bins(&h, ColorMode::Lab, HistChannel::B), &h[2]);
+    assert_eq!(bins(&h, HistChannel::from_key("lightness")), &h[0]);
+    assert_eq!(bins(&h, HistChannel::A), &h[1]);
+    assert_eq!(bins(&h, HistChannel::B), &h[2]);
 
     // Color Sampler marker level for Composite averages L, a and b instead of returning Lightness.
     let cyan_l = channel_level(ColorMode::Lab, HistChannel::from_key("lightness"), [0.0, 1.0, 1.0, 1.0]);
@@ -131,15 +131,46 @@ fn converting_to_lab_keeps_the_counted_composite_until_the_lab_count_lands() {
     assert_eq!(info["stats"]["mean"].as_f64().unwrap(), rgb_mean, "the previous composite, not an empty one");
     let cached = app.doc_hist.as_ref().unwrap().hist.clone();
     assert!(!cached.has_lab_composite());
-    assert!(bins(&cached, ColorMode::Lab, HistChannel::Composite).iter().any(|&n| n > 0));
-    assert_eq!(bins(&cached, ColorMode::Lab, HistChannel::Composite), &cached[0]);
+    assert!(bins(&cached, HistChannel::Composite).iter().any(|&n| n > 0));
+    assert_eq!(bins(&cached, HistChannel::Composite), &cached[0]);
 
     // Once the Lab count lands, Composite is the pooled one.
     settle(&mut app);
     let settled = app.doc_hist.as_ref().unwrap().hist.clone();
     assert!(settled.has_lab_composite());
-    let pooled = bins(&settled, ColorMode::Lab, HistChannel::Composite);
+    let pooled = bins(&settled, HistChannel::Composite);
     assert_eq!(pooled.iter().sum::<u32>(), settled[0].iter().chain(&settled[1]).chain(&settled[2]).sum::<u32>());
     assert_ne!(pooled, &settled[0]);
     assert!(histogram_panel::inspect(&app)["stats"]["mean"].as_f64().unwrap() > 0.0);
+}
+
+#[test]
+fn converting_from_lab_keeps_the_pooled_composite_until_the_recount_lands() {
+    let mut app = lab_test_app();
+    settle(&mut app);
+    let lab = histogram_panel::inspect(&app)["stats"].clone();
+    assert_eq!(lab["pixels"], 20_000);
+    let lab_mean = lab["mean"].as_f64().unwrap();
+    let counted = app.doc_hist.as_ref().unwrap().hist.clone();
+    assert!(counted.has_lab_composite());
+
+    // The conversion keeps the document, so the Lab count stays on show (stale) in the new mode: its pooled composite,
+    // not Lightness alone, and the inspected statistics read the same bins.
+    app.run("image.mode.rgb", json!({})).unwrap();
+    let info = histogram_panel::inspect(&app);
+    assert_eq!(info["current"], false, "the cached count is not the RGB one");
+    assert_eq!(info["channel"], "composite");
+    assert_eq!(info["stats"]["mean"].as_f64().unwrap(), lab_mean, "the pooled composite, not Lightness alone");
+    let shown = app.doc_hist.as_ref().unwrap().hist.clone();
+    assert_eq!(bins(&shown, HistChannel::Composite), &shown.lab_composite_plot);
+    assert_ne!(bins(&shown, HistChannel::Composite), &shown[0]);
+    // A channel the new mode has but the counted space lacks shows the composite, not another channel's bins.
+    assert_eq!(bins(&shown, HistChannel::Red), &shown.lab_composite_plot);
+
+    // Once the RGB count lands, the channels are RGB's.
+    settle(&mut app);
+    let settled = app.doc_hist.as_ref().unwrap().hist.clone();
+    assert!(!settled.has_lab_composite());
+    assert_eq!(bins(&settled, HistChannel::Composite), &settled[0]);
+    assert_eq!(bins(&settled, HistChannel::Red), &settled[1]);
 }

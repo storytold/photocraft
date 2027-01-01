@@ -229,34 +229,29 @@ pub fn color_channels(mode: ColorMode) -> &'static [HistChannel] {
     }
 }
 
-/// Whether a Lab document's Composite shows the pooled Lab counts of `h`: only a histogram counted in Lab has
-/// them. One counted before a conversion to Lab (shown until the recount lands) keeps its own composite,
-/// `h[0]`.
-fn pooled_lab(h: &Histograms, mode: ColorMode, channel: HistChannel) -> bool {
+/// Whether `channel` plots the pooled Lab counts of `h`: the composite of a histogram counted in Lab. The space it was
+/// counted in decides, not the document's mode: a histogram shown until the recount of a converted document lands keeps
+/// the space it was counted in (and its own composite, `h[0]`, when that was not Lab).
+fn pooled_lab(h: &Histograms, channel: HistChannel) -> bool {
     use HistChannel::*;
-    tone_space(mode) == ToneSpace::Lab && !matches!(channel, Lightness | A | B | Luminosity) && h.has_lab_composite()
+    !matches!(channel, Lightness | A | B | Luminosity) && h.has_lab_composite()
 }
 
-/// The 256 bins of `channel` in `h` (counted in the space of a document of `mode`, or, until the recount of a
-/// converted document lands, in the space it had). A Lab Composite plots the pooled counts, fitted to `u32`
-/// bins by one common factor when they would not fit ([`statistics`] reads them exactly).
-pub fn bins(h: &Histograms, mode: ColorMode, channel: HistChannel) -> &[u32; 256] {
+/// The 256 bins of `channel` in `h`, read by the space `h` was counted in (`h.space`). That is the mode's space once
+/// the count lands; until the recount of a converted document does, it is the space the document had, and a channel it
+/// lacks shows that histogram's composite. A Lab-counted Composite plots the pooled counts, fitted to `u32` bins by one
+/// common factor when they would not fit ([`statistics`] reads them exactly).
+pub fn bins(h: &Histograms, channel: HistChannel) -> &[u32; 256] {
     use HistChannel::*;
-    if pooled_lab(h, mode, channel) {
+    if channel == Luminosity {
+        return &h.lum;
+    }
+    if pooled_lab(h, channel) {
         return &h.lab_composite_plot;
     }
-    if tone_space(mode) == ToneSpace::Lab {
-        return match channel {
-            A => &h[1],
-            B => &h[2],
-            Luminosity => &h.lum,
-            _ => &h[0],
-        };
-    }
-    let i = match (tone_space(mode), channel) {
-        (_, Luminosity) => return &h.lum,
-        (ToneSpace::Rgb, Red) | (ToneSpace::Cmyk, Cyan) => 1,
-        (ToneSpace::Rgb, Green) | (ToneSpace::Cmyk, Magenta) => 2,
+    let i = match (h.space, channel) {
+        (ToneSpace::Lab, A) | (ToneSpace::Rgb, Red) | (ToneSpace::Cmyk, Cyan) => 1,
+        (ToneSpace::Lab, B) | (ToneSpace::Rgb, Green) | (ToneSpace::Cmyk, Magenta) => 2,
         (ToneSpace::Rgb, Blue) | (ToneSpace::Cmyk, Yellow) => 3,
         (ToneSpace::Cmyk, Black) => 4,
         _ => 0,
@@ -622,7 +617,7 @@ fn scope_channels(h: &Histograms, mode: ColorMode) -> Vec<ScopeChannel<'_>> {
     channel_options(mode)
         .into_iter()
         .filter(|(c, _)| *c != HistChannel::Colors)
-        .map(|(c, label)| ScopeChannel::new(c.key(), tl!(label), c.ink(mode), bins(h, mode, c).as_slice(), colors.contains(&c)))
+        .map(|(c, label)| ScopeChannel::new(c.key(), tl!(label), c.ink(mode), bins(h, c).as_slice(), colors.contains(&c)))
         .collect()
 }
 
@@ -738,9 +733,9 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
     true
 }
 
-/// The statistics of `channel` in `h`, over `levels`: exact for a Lab Composite, whose pooled bins can exceed `u32`.
-fn statistics(h: &Histograms, mode: ColorMode, channel: HistChannel, levels: Option<[u8; 2]>) -> Option<HistogramStatistics> {
-    if pooled_lab(h, mode, channel) { wide_statistics(&h.lab_composite, levels) } else { histogram_statistics(bins(h, mode, channel), levels) }
+/// The statistics of `channel` in `h`, over `levels`: exact for a Lab-counted Composite, whose pooled bins can exceed `u32`.
+fn statistics(h: &Histograms, channel: HistChannel, levels: Option<[u8; 2]>) -> Option<HistogramStatistics> {
+    if pooled_lab(h, channel) { wide_statistics(&h.lab_composite, levels) } else { histogram_statistics(bins(h, channel), levels) }
 }
 
 /// [`histogram_statistics`] for `u64` bins, by the same rules.
@@ -832,7 +827,7 @@ pub fn inspect(app: &PhotocraftApp) -> Value {
         "current": entry.zip(committed).is_some_and(|(e, k)| e.key == HistKey { preview: e.key.preview, ..k }),
         "cacheLevel": entry.map(|e| e.hist.level.max(1)),
         "maxCacheLevel": max_cache_level(app),
-        "stats": entry.and_then(|e| statistics_json(statistics(&e.hist, mode, ch, range), range, e.hist.pixel_count)),
+        "stats": entry.and_then(|e| statistics_json(statistics(&e.hist, ch, range), range, e.hist.pixel_count)),
     })
 }
 

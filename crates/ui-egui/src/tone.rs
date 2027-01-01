@@ -67,14 +67,19 @@ impl Histograms {
     }
 }
 
-/// Pools the Lab channels' bins, level by level, exactly (a pooled bin can exceed `u32`), and the same
-/// bins fitted to `u32` for plotting.
-pub(crate) fn pool_lab(l: &[u32; 256], a: &[u32; 256], b: &[u32; 256]) -> ([u64; 256], [u32; 256]) {
+/// Pools the Lab channels' counts, level by level, exactly (the channels are counted in `u64`, and a pooled bin
+/// can exceed `u32`), and the same bins fitted to `u32` for plotting.
+pub(crate) fn pool_lab(l: &[u64; 256], a: &[u64; 256], b: &[u64; 256]) -> ([u64; 256], [u32; 256]) {
     let mut exact = [0u64; 256];
     for (dst, ((l, a), b)) in exact.iter_mut().zip(l.iter().zip(a).zip(b)) {
-        *dst = u64::from(*l) + u64::from(*a) + u64::from(*b);
+        *dst = l.saturating_add(*a).saturating_add(*b);
     }
     (exact, fit_u32(&exact))
+}
+
+/// `bins` as `u32`s, each saturating at `u32::MAX` (the channel histograms the tone editors read).
+fn saturate_u32(bins: &[u64; 256]) -> [u32; 256] {
+    bins.map(|v| u32::try_from(v).unwrap_or(u32::MAX))
 }
 
 /// `bins` as `u32`s: unchanged when the largest fits, else every bin scaled by the factor that brings the
@@ -288,15 +293,17 @@ fn compute_histograms_at_with(doc: &Document, source: HistSource, space: ToneSpa
             }
         }
         HistSource::BelowLayer(_) | HistSource::Layer(_) | HistSource::UpTo(_) => {
-            // Luminosity rides along as one more histogram after the space's channels.
-            h.push([0; 256]);
-            (level, pixels) = composite_bins(doc, source, space, scope, max_level, srgb_f32, &mut h);
-            if let Some(l) = h.pop() {
-                lum = l;
+            // Counted in u64, so a channel bin past u32 still pools exactly. Luminosity rides along as one more
+            // histogram after the space's channels.
+            let mut wide = vec![[0u64; 256]; h.len() + 1];
+            (level, pixels) = composite_bins(doc, source, space, scope, max_level, srgb_f32, &mut wide);
+            if let Some(l) = wide.pop() {
+                lum = saturate_u32(&l);
             }
-            if space == ToneSpace::Lab && h.len() == 3 {
-                (lab_composite, lab_composite_plot) = pool_lab(&h[0], &h[1], &h[2]);
+            if space == ToneSpace::Lab && wide.len() == 3 {
+                (lab_composite, lab_composite_plot) = pool_lab(&wide[0], &wide[1], &wide[2]);
             }
+            h = wide.iter().map(saturate_u32).collect();
         }
     }
     let sel_tag = if scope == HistScope::Selection { selection_key(doc) } else { 0 };
@@ -340,7 +347,7 @@ fn proxy_factor(doc: &Document, level: u32) -> u32 {
 /// composited in bands and counted exactly, which costs what the thumbnail did (it reduced the
 /// same full composite). Larger ones count a nearest-neighbour proxy composite of about the old
 /// thumbnail's work: it only holds values the layers have.
-fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32, srgb_f32: bool, h: &mut [[u32; 256]]) -> (u32, u64) {
+fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32, srgb_f32: bool, h: &mut [[u64; 256]]) -> (u32, u64) {
     let mut pixels = 0u64;
     let encode_srgb = srgb_f32 && encodes_srgb(doc);
     let mut d = doc.clone();
@@ -389,7 +396,7 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         let (part, n) = {
             use rayon::prelude::*;
             let count = |px: &[[f32; 4]], mask: Option<&[bool]>| {
-                let mut part = vec![[0u32; 256]; h.len()];
+                let mut part = vec![[0u64; 256]; h.len()];
                 let mut n = 0u64;
                 count_pixels(px, mask, space, encode_srgb, visible_only, &mut part, &mut n);
                 (part, n)
@@ -400,13 +407,13 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
                     .par_chunks(64 * 1024)
                     .zip(mask.par_chunks(64 * 1024))
                     .map(|(px, m)| count(px, Some(m)))
-                    .reduce(|| (vec![[0u32; 256]; h.len()], 0), add_bins),
-                None => band.px.par_chunks(64 * 1024).map(|px| count(px, None)).reduce(|| (vec![[0u32; 256]; h.len()], 0), add_bins),
+                    .reduce(|| (vec![[0u64; 256]; h.len()], 0), add_bins),
+                None => band.px.par_chunks(64 * 1024).map(|px| count(px, None)).reduce(|| (vec![[0u64; 256]; h.len()], 0), add_bins),
             }
         };
         #[cfg(target_arch = "wasm32")]
         let (part, n) = {
-            let mut part = vec![[0u32; 256]; h.len()];
+            let mut part = vec![[0u64; 256]; h.len()];
             let mut n = 0u64;
             count_pixels(&band.px, sel_pass.as_deref(), space, encode_srgb, visible_only, &mut part, &mut n);
             (part, n)
@@ -433,10 +440,10 @@ pub(crate) fn srgb_level(v: f32) -> f32 {
     photocraft_color::convert::linear_to_srgb(if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) })
 }
 
-/// Bin- and pixel-wise sum of two partial counts (saturating: a hostile canvas can exceed
-/// `u32`).
+/// Bin- and pixel-wise sum of two partial counts (`u64`: a canvas of billions of pixels can put more than
+/// `u32` in one bin).
 #[cfg(not(target_arch = "wasm32"))]
-fn add_bins(mut a: (Vec<[u32; 256]>, u64), b: (Vec<[u32; 256]>, u64)) -> (Vec<[u32; 256]>, u64) {
+fn add_bins(mut a: (Vec<[u64; 256]>, u64), b: (Vec<[u64; 256]>, u64)) -> (Vec<[u64; 256]>, u64) {
     for (dst, src) in a.0.iter_mut().zip(&b.0) {
         for (x, y) in dst.iter_mut().zip(src) {
             *x = x.saturating_add(*y);
@@ -453,7 +460,7 @@ pub const LUMINOSITY: [f32; 3] = [0.30, 0.59, 0.11];
 /// luminosity when `h` has room for it); transparent pixels stay out of the bins. `sel`, when
 /// given, keeps only the pixels whose mask coverage is ≥ ½ (the Histogram panel's
 /// [`HistScope::Selection`]). Only the total depends on `visible_only`, never the bins.
-fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, encode_srgb: bool, visible_only: bool, h: &mut [[u32; 256]], n: &mut u64) {
+fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, encode_srgb: bool, visible_only: bool, h: &mut [[u64; 256]], n: &mut u64) {
     let encode = |v: f32| if encode_srgb { srgb_level(v) } else { v.clamp(0.0, 1.0) };
     let bin = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as usize;
     let lum_at = match space {
