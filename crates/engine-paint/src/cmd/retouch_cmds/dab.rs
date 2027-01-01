@@ -1016,19 +1016,28 @@ impl DabTool {
                     });
                 })
             }
-            Self::Smudge { strength, finger, max_size, mode, decay, hard_finger_start } => {
-                let finger_px = finger.map(|fg| photocraft_raster::from_rgba(&fmt, fg));
-                // The Mode was measured in 8-bit RGB (#12959); other colour modes and depths smudge as Normal.
-                let measured = fmt.mode == photocraft_color::ColorMode::Rgb && fmt.sample == photocraft_color::SampleType::U8;
-                let mode = if measured { mode } else { BlendMode::Normal };
-                // Premultiplied mixing: transparent pixels carry no colour, so no dark fringes.
-                let mut sm = Smudge::new(strength, finger_px, max_size)
-                    .with_alpha(alpha_index(&fmt))
-                    .with_mode(mode)
-                    .with_stroke_decay(decay.filter(|_| measured), hard_finger_start);
-                Box::new(move |work, fp| sm.dab(work, fp))
-            }
+            Self::Smudge { .. } => match self.smudge(fmt) {
+                Some(mut sm) => Box::new(move |work, fp| sm.dab(work, fp)),
+                None => Box::new(|_, _| {}),
+            },
         }
+    }
+
+    pub(super) fn smudge(&self, fmt: PixelFormat) -> Option<Smudge> {
+        let &Self::Smudge { strength, finger, max_size, mode, decay, hard_finger_start } = self else {
+            return None;
+        };
+        let finger_px = finger.map(|fg| photocraft_raster::from_rgba(&fmt, fg));
+        // The Mode was measured in 8-bit RGB (#12959); other colour modes and depths smudge as Normal.
+        let measured = fmt.mode == photocraft_color::ColorMode::Rgb && fmt.sample == photocraft_color::SampleType::U8;
+        let mode = if measured { mode } else { BlendMode::Normal };
+        // Premultiplied mixing: transparent pixels carry no colour, so no dark fringes.
+        Some(
+            Smudge::new(strength, finger_px, max_size)
+                .with_alpha(alpha_index(&fmt))
+                .with_mode(mode)
+                .with_stroke_decay(decay.filter(|_| measured), hard_finger_start),
+        )
     }
 }
 
@@ -1266,7 +1275,8 @@ fn timed_points(cmd: &str, brush: &BrushSettings) -> bool {
 }
 
 /// Dodge, Burn, Sponge, Blur, Sharpen and Smudge: each dab edits a working copy in order
-/// (`apply_dab_stroke`). Blur, Sharpen and Smudge can sample all layers.
+/// (`apply_dab_stroke`). Blur, Sharpen and Smudge can sample all layers; Smudge mirrors across
+/// active painting symmetry (#35006).
 pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     mode_refusal(s, cmd)?;
     let airbrush = airbrush_build_up(cmd, &s.tools.brush);
@@ -1274,7 +1284,17 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let (stroke, id) = parse_brush_timed(s, p, cmd, timed)?;
     reject_huge_stroke(cmd, &stroke)?;
     let (tool, label) = DabTool::parse(s, cmd, p, &stroke)?;
-    super::reject_huge_extent_at_press(cmd, &stroke, tool.neighborhood().halo(), super::MAX_STROKE_PIXELS)?;
+    let halo = tool.neighborhood().halo();
+    super::reject_huge_extent_at_press(cmd, &stroke, halo, super::MAX_STROKE_PIXELS)?;
+    let symmetry = (cmd == "paint.smudge").then(|| s.active().and_then(|st| st.symmetry.clone())).flatten();
+    let reflected_passes: Vec<Vec<StrokePoint>> =
+        symmetry.as_ref().map(|axis| distinct_reflected_passes(&stroke.points, axis.reflected_passes(&stroke.points))).unwrap_or_default();
+    for pts in &reflected_passes {
+        crate::brush_cmds::check_coords(pts, cmd)?;
+        let mirrored = Stroke { brush: stroke.brush.clone(), points: pts.clone() };
+        reject_huge_stroke(cmd, &mirrored)?;
+        super::reject_huge_extent_at_press(cmd, &mirrored, halo, super::MAX_STROKE_PIXELS)?;
+    }
     let all = matches!(tool, DabTool::Focus { .. } | DabTool::Smudge { .. }) && sample_all_layers(p);
     // The live stroke the canvas already drew for exactly this commit (`LiveDab::into_commit`):
     // take its pixels instead of running every dab again (the hitch on release).
@@ -1286,9 +1306,15 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             return Ok(l.bounds);
         }
         let fmt = surf.format();
+        if !reflected_passes.is_empty() {
+            return Ok(apply_symmetric_smudge(
+                SymmetricSmudge { pre, sel, lock, stroke: &stroke, reflected: &reflected_passes, tool: &tool, params: p, airbrush, all },
+                surf,
+            ));
+        }
         let mut effect = on_target_tone(&tool, pre, p, tool.effect(fmt, stroke.brush.spacing, airbrush));
         let mut sampler = all.then(|| AllLayers::new(pre, fmt));
-        apply_dab_stroke_at_press(surf, &stroke, sel, lock, tool.neighborhood().halo(), |work, fp| match &mut sampler {
+        apply_dab_stroke_at_press(surf, &stroke, sel, lock, halo, |work, fp| match &mut sampler {
             Some(all) => all.dab(work, fp, |w, f| effect(w, f)),
             None => effect(work, fp),
         })
@@ -1301,6 +1327,117 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     Ok(r)
 }
 
+/// Filters reflected passes to those distinct from both `primary` and every earlier retained
+/// reflected pass so coincident arms on a symmetry axis (e.g. Dual or Mandala) are not painted
+/// more than once.
+fn distinct_reflected_passes(primary: &[StrokePoint], reflected: Vec<Vec<StrokePoint>>) -> Vec<Vec<StrokePoint>> {
+    let mut kept: Vec<Vec<StrokePoint>> = Vec::with_capacity(reflected.len());
+    for pts in reflected {
+        let distinct = crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(primary, &pts)
+            && kept.iter().all(|prev| crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(prev, &pts));
+        if distinct {
+            kept.push(pts);
+        }
+    }
+    kept
+}
+
+struct SymmetricSmudge<'a> {
+    pre: &'a Document,
+    sel: Option<&'a Surface>,
+    lock: bool,
+    stroke: &'a Stroke,
+    reflected: &'a [Vec<StrokePoint>],
+    tool: &'a DabTool,
+    params: &'a Value,
+    airbrush: bool,
+    all: bool,
+}
+
+/// Runs a symmetric Smudge stroke (primary pass plus distinct reflected passes) on sparse working
+/// tiles, interleaving dabs across arms so overlapping passes match [`LiveDab`] bit-for-bit and
+/// mixing back once at `stroke.brush.opacity × selection`.
+fn apply_symmetric_smudge(smudge: SymmetricSmudge<'_>, surf: &mut Surface) -> Rect {
+    let SymmetricSmudge { pre, sel, lock, stroke, reflected: reflected_passes, tool, params: p, airbrush, all } = smudge;
+    struct Pass {
+        dabs: Vec<photocraft_paint::Dab>,
+        effect: DabEffect,
+        previous_smudge: Option<(photocraft_geom::Point, Rect)>,
+    }
+    let fmt = surf.format();
+    let pre_surf = surf.clone();
+    let neighborhood = tool.neighborhood().for_format(fmt);
+    let ctx = photocraft_paint::BrushContext::new(&stroke.brush);
+    let mut passes: Vec<Pass> = std::iter::once(&stroke.points)
+        .chain(reflected_passes.iter())
+        .map(|pts| {
+            let mut generator = photocraft_paint::dynamics::DabGenerator::new(&stroke.brush, 1.0).at_press();
+            let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+            generator.push(pts, &mut dabs, &mut dual);
+            generator.finish(&mut dabs, &mut dual);
+            let effect = on_target_tone(tool, pre, p, tool.effect(fmt, stroke.brush.spacing, airbrush));
+            Pass { dabs, effect, previous_smudge: None }
+        })
+        .collect();
+    let mut work = WorkTiles::new(pre_surf.channels());
+    let mut visible_work = all.then(|| WorkTiles::new(pre_surf.channels()));
+    let mut tile_bounds: std::collections::HashMap<(i32, i32), Rect> = std::collections::HashMap::new();
+    let mut total_dmg = Rect::EMPTY;
+    let max_steps = passes.iter().map(|arm| arm.dabs.len()).max().unwrap_or(0);
+    for step in 0..max_steps {
+        for arm in &mut passes {
+            let Some(d) = arm.dabs.get(step) else { continue };
+            let r = ctx.dab_rect(d, false);
+            if r.is_empty() {
+                continue;
+            }
+            let written = match neighborhood {
+                DabNeighborhood::Smudge { radius, decay: Some(bounds) } => {
+                    let previous = arm.previous_smudge.replace((d.center, r));
+                    Smudge::transport_rect(previous, d.center, r, radius, bounds).unwrap_or(r)
+                }
+                _ => r,
+            };
+            let fp = ctx.footprint(d, step);
+            if let Some(vis_work) = &mut visible_work {
+                let read_r = neighborhood.read_rect(written, d);
+                let mut vis =
+                    vis_work.read_with(read_r, |part| super::sampling::composite_region(pre, None, super::sampling::SampleLayers::All, part, fmt).data);
+                (arm.effect)(&mut vis, &fp);
+                vis_work.write_with(&vis.crop(written), |tr| super::sampling::composite_region(pre, None, super::sampling::SampleLayers::All, tr, fmt).data);
+                let mut layer_reg = work.read(&pre_surf, written);
+                let copy_r = fp.rect.intersect(&written);
+                for y in copy_r.y0..copy_r.y1 {
+                    for x in copy_r.x0..copy_r.x1 {
+                        if fp.at(x, y) > 0.0 {
+                            layer_reg.px_mut(x, y).copy_from_slice(vis.px(x, y));
+                        }
+                    }
+                }
+                work.write(&pre_surf, &layer_reg);
+            } else {
+                let mut region = work.read(&pre_surf, neighborhood.read_rect(written, d));
+                (arm.effect)(&mut region, &fp);
+                work.write(&pre_surf, &region.crop(written));
+            }
+            total_dmg = total_dmg.union(&written);
+            for coord in WorkTiles::coords(written) {
+                let part = written.intersect(&WorkTiles::tile_rect(coord));
+                tile_bounds.entry(coord).and_modify(|b| *b = b.union(&part)).or_insert(part);
+            }
+        }
+    }
+    for &rect in tile_bounds.values() {
+        if rect.is_empty() {
+            continue;
+        }
+        let orig = Region::read(&pre_surf, rect);
+        let working = work.read(&pre_surf, rect);
+        photocraft_paint::retouch::mix_back(surf, &orig, &working, rect, stroke.brush.opacity, sel, lock);
+    }
+    total_dmg
+}
+
 /// Side of the tiles a live sequential-dab stroke keeps its working pixels in ([`WorkTiles`]).
 const WORK_TILE: i32 = 128;
 
@@ -1308,9 +1445,10 @@ const WORK_TILE: i32 = 128;
 /// tiles copied from the pre-stroke surface the first time a dab writes to them. Unlike a
 /// `Surface`, it isn't rounded to the document's depth between dabs, so each dab sees what the
 /// commit's working copy (`apply_dab_stroke`) holds and the preview is the commit's pixels.
+#[derive(Clone)]
 struct WorkTiles {
     ch: usize,
-    tiles: std::collections::HashMap<(i32, i32), Vec<f32>>,
+    tiles: std::collections::HashMap<(i32, i32), std::sync::Arc<Vec<f32>>>,
 }
 
 impl WorkTiles {
@@ -1362,7 +1500,7 @@ impl WorkTiles {
         let (r, n) = (region.rect, self.ch);
         for c in Self::coords(r) {
             let tr = Self::tile_rect(c);
-            let tile = self.tiles.entry(c).or_insert_with(|| pre.read_region(tr));
+            let tile = std::sync::Arc::make_mut(self.tiles.entry(c).or_insert_with(|| std::sync::Arc::new(pre.read_region(tr))));
             let part = r.intersect(&tr);
             let w = part.width() as usize * n;
             for y in part.y0..part.y1 {
@@ -1373,6 +1511,188 @@ impl WorkTiles {
                 }
             }
         }
+    }
+
+    /// Like [`Self::read`], loading untouched tiles through `load` (for Sample All Layers).
+    fn read_with(&self, r: Rect, mut load: impl FnMut(Rect) -> Vec<f32>) -> Region {
+        let mut out = Region::new(r, self.ch);
+        let n = self.ch;
+        for c in Self::coords(r) {
+            let tr = Self::tile_rect(c);
+            let part = r.intersect(&tr);
+            let w = part.width() as usize * n;
+            let tile = self.tiles.get(&c);
+            let loaded = tile.is_none().then(|| load(part));
+            for y in part.y0..part.y1 {
+                let src = match (tile, loaded.as_deref()) {
+                    (Some(t), _) => t.get(((y - tr.y0) * WORK_TILE + (part.x0 - tr.x0)) as usize * n..).and_then(|s| s.get(..w)),
+                    (None, Some(buf)) => buf.get((y - part.y0) as usize * w..).and_then(|s| s.get(..w)),
+                    (None, None) => None,
+                };
+                let dst = out.index(part.x0, y) * n;
+                if let (Some(s), Some(d)) = (src, out.data.get_mut(dst..dst + w)) {
+                    d.copy_from_slice(s);
+                }
+            }
+        }
+        out
+    }
+
+    /// Like [`Self::write`], loading untouched tiles through `load` (for Sample All Layers).
+    fn write_with(&mut self, region: &Region, mut load: impl FnMut(Rect) -> Vec<f32>) {
+        let (r, n) = (region.rect, self.ch);
+        for c in Self::coords(r) {
+            let tr = Self::tile_rect(c);
+            let tile = std::sync::Arc::make_mut(self.tiles.entry(c).or_insert_with(|| std::sync::Arc::new(load(tr))));
+            let part = r.intersect(&tr);
+            let w = part.width() as usize * n;
+            for y in part.y0..part.y1 {
+                let dst = ((y - tr.y0) * WORK_TILE + (part.x0 - tr.x0)) as usize * n;
+                let src = region.index(part.x0, y) * n;
+                if let (Some(s), Some(d)) = (region.data.get(src..src + w), tile.get_mut(dst..dst + w)) {
+                    d.copy_from_slice(s);
+                }
+            }
+        }
+    }
+}
+
+/// Primary effect stored by [`LiveDab`]: symmetric Smudge keeps a cloneable [`Smudge`] directly so
+/// unsealed steps can be previewed incrementally on a copy-on-write scratch surface without
+/// disturbing the sealed commit state.
+enum LiveEffect {
+    Generic(DabEffect),
+    Smudge(Smudge),
+}
+
+impl LiveEffect {
+    fn apply(&mut self, region: &mut Region, fp: &Footprint) {
+        match self {
+            Self::Generic(f) => f(region, fp),
+            Self::Smudge(sm) => sm.dab(region, fp),
+        }
+    }
+
+    fn as_smudge(&self) -> Option<&Smudge> {
+        match self {
+            Self::Generic(_) => None,
+            Self::Smudge(sm) => Some(sm),
+        }
+    }
+}
+
+/// One mirrored arm of a live symmetric Smudge stroke: its own dab generator and smudge pickup
+/// state sharing the stroke's working tiles.
+struct DabMirror {
+    generator: photocraft_paint::dynamics::DabGenerator,
+    pending: std::collections::VecDeque<photocraft_paint::Dab>,
+    dual_pending: Vec<photocraft_paint::Dab>,
+    done: usize,
+    effect: Smudge,
+    previous_smudge: Option<(photocraft_geom::Point, Rect)>,
+    distinct: bool,
+    distinct_from_primary: bool,
+    distinct_from_earlier: Vec<bool>,
+    point_bounds: PointBounds,
+    extent: Option<(photocraft_paint::dynamics::DabGenerator, Rect)>,
+}
+
+/// Per-mirror state inside [`LivePreview`].
+struct PreviewMirror {
+    effect: Smudge,
+    previous_smudge: Option<(photocraft_geom::Point, Rect)>,
+    done: usize,
+}
+
+/// Maximum total unsealed pending dabs across all arms for which an overlapping out-of-order dab
+/// will rebuild [`LivePreview`] from the sealed frontier; beyond this bound the live display falls
+/// back to the sealed frontier until arms catch up or the stroke commits, keeping work bounded on
+/// long uneven strokes.
+const MAX_PREVIEW_REBUILD_DABS: usize = 64;
+
+/// Incremental scratch preview for symmetric Smudge when one arm is ahead of another arm's sealed
+/// frontier. Keeps the faster arm visible during live updates in O(new dabs) time while leaving
+/// `LiveDab::work` at the exact global `(step, arm)` frontier for bit-for-bit commit parity.
+struct LivePreview {
+    work: WorkTiles,
+    effect: Smudge,
+    previous_smudge: Option<(photocraft_geom::Point, Rect)>,
+    done: usize,
+    mirrors: Vec<PreviewMirror>,
+    /// Highest `(step, arm)` pair applied into `work` so far (`arm == 0` is primary,
+    /// `arm == idx + 1` is `mirrors[idx]`).
+    max_applied: Option<(usize, usize)>,
+    /// Union of read neighborhoods applied per arm in this preview, used to detect whether an
+    /// out-of-order dab from another arm can affect already-previewed pixels.
+    arm_read_bounds: Vec<Rect>,
+    /// Per-tile bounds written to `self.doc` from `preview.work`, so dropping or committing the
+    /// preview can restore those areas from the sealed `LiveDab::work`.
+    dirty: std::collections::HashMap<(i32, i32), Rect>,
+}
+
+impl LivePreview {
+    fn record_dirty(dirty: &mut std::collections::HashMap<(i32, i32), Rect>, written: Rect) {
+        for coord in WorkTiles::coords(written) {
+            let part = written.intersect(&WorkTiles::tile_rect(coord));
+            if !part.is_empty() {
+                dirty.entry(coord).and_modify(|b| *b = b.union(&part)).or_insert(part);
+            }
+        }
+    }
+}
+
+struct DabSetup<'a> {
+    cmd: &'a str,
+    params: &'a Value,
+    stroke: Stroke,
+    id: Option<LayerId>,
+    neighborhood: DabNeighborhood,
+    symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    colors: Option<crate::color_channels::ColorChannels>,
+    smudge_tool: Option<&'a DabTool>,
+}
+
+struct TileDabCtx<'a> {
+    ctx: &'a photocraft_paint::BrushContext,
+    neighborhood: DabNeighborhood,
+    footprint_mods: bool,
+    pre_surf: &'a Surface,
+}
+
+impl TileDabCtx<'_> {
+    /// Compute the `(written, read)` rectangles for `d`, advancing `previous_smudge` when active.
+    fn dab_rects(&self, previous_smudge: &mut Option<(photocraft_geom::Point, Rect)>, d: &photocraft_paint::Dab) -> Option<(Rect, Rect)> {
+        let r = self.ctx.dab_rect(d, false);
+        if r.is_empty() {
+            return None;
+        }
+        let written = match self.neighborhood {
+            DabNeighborhood::Smudge { radius, decay: Some(bounds) } => {
+                let previous = previous_smudge.replace((d.center, r));
+                Smudge::transport_rect(previous, d.center, r, radius, bounds).unwrap_or(r)
+            }
+            _ => r,
+        };
+        Some((written, self.neighborhood.read_rect(written, d)))
+    }
+
+    /// Apply one dab to `work` and return `(written, read)` rectangles.
+    fn apply(
+        &self,
+        work: &mut WorkTiles,
+        previous_smudge: &mut Option<(photocraft_geom::Point, Rect)>,
+        mut effect: impl FnMut(&mut Region, &Footprint),
+        d: &photocraft_paint::Dab,
+        dab_index: usize,
+    ) -> (Rect, Rect) {
+        let Some((written, read)) = self.dab_rects(previous_smudge, d) else {
+            return (Rect::EMPTY, Rect::EMPTY);
+        };
+        let mut region = work.read(self.pre_surf, read);
+        let fp = if self.footprint_mods { self.ctx.footprint_with_mods(d, dab_index) } else { self.ctx.footprint(d, dab_index) };
+        effect(&mut region, &fp);
+        work.write(self.pre_surf, &region.crop(written));
+        (written, read)
     }
 }
 
@@ -1388,14 +1708,38 @@ pub struct LiveDab {
     cmd: String,
     ctx: photocraft_paint::BrushContext,
     generator: photocraft_paint::dynamics::DabGenerator,
-    /// Only the current batch is retained; sequential effects don't use accumulated coverage.
-    pending: Vec<photocraft_paint::Dab>,
+    /// Fresh generator snapshot used when replaying a symmetric stroke from scratch to preserve
+    /// global interleaved dab order.
+    base_generator: photocraft_paint::dynamics::DabGenerator,
+    /// Unexecuted dabs for the primary arm; in symmetric strokes, steps past the common frontier
+    /// across distinct arms stay queued until all distinct arms reach them or the stroke finishes.
+    pending: std::collections::VecDeque<photocraft_paint::Dab>,
     dual_pending: Vec<photocraft_paint::Dab>,
     done: usize,
-    effect: DabEffect,
+    effect: LiveEffect,
     neighborhood: DabNeighborhood,
     /// Only admitted Smudge transport may write the preceding footprint's trailing pixels.
     previous_smudge: Option<(photocraft_geom::Point, Rect)>,
+    /// Active painting symmetry for `paint.smudge`, and one mirror arm per reflected pass (#35006).
+    symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    mirrors: Vec<DabMirror>,
+    /// Fresh Smudge template used to rebuild per-arm effects when a mirror's distinctness changes
+    /// mid-stroke.
+    smudge_template: Option<Smudge>,
+    /// Incremental scratch preview active only while symmetric arms have unsealed pending dabs.
+    preview: Option<LivePreview>,
+    /// Set when an overlapping out-of-order dab arrived with more than [`MAX_PREVIEW_REBUILD_DABS`]
+    /// unsealed dabs queued, suppressing speculative preview until arms catch up or shrink within
+    /// budget.
+    preview_suppressed: bool,
+    #[cfg(test)]
+    replay_count: usize,
+    #[cfg(test)]
+    applied_dabs: usize,
+    #[cfg(test)]
+    preview_step_visits: usize,
+    #[cfg(test)]
+    preview_rebuilds: usize,
     pre_surf: Surface,
     colors: Option<crate::color_channels::ColorChannels>,
     work: WorkTiles,
@@ -1467,9 +1811,13 @@ impl LiveDab {
         let (stroke, id) = parse_brush_timed(s, p, cmd, timed)?;
         let (tool, _) = DabTool::parse(s, cmd, p, &stroke)?;
         let (neighborhood, spacing, brush) = (tool.neighborhood(), stroke.brush.spacing, Box::new(stroke.brush.clone()));
-        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-        let effect = |pre: &Surface| on_target_tone(&tool, doc, p, tool.effect(pre.format(), spacing, airbrush));
-        let mut live = Self::with_neighborhood(s, cmd, p, stroke, id, neighborhood, effect)?;
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        let doc = st.doc.clone();
+        let symmetry = (cmd == "paint.smudge").then(|| st.symmetry.clone()).flatten();
+        let smudge_tool = symmetry.is_some().then_some(&tool);
+        let make_effect = |pre: &Surface| on_target_tone(&tool, &doc, p, tool.effect(pre.format(), spacing, airbrush));
+        let setup = DabSetup { cmd, params: p, stroke, id, neighborhood, symmetry, colors: None, smudge_tool };
+        let mut live = Self::with_neighborhood_symmetry(s, setup, make_effect)?;
         live.tool = Some((tool, brush));
         Ok(live)
     }
@@ -1485,30 +1833,19 @@ impl LiveDab {
         halo: i32,
         effect: impl FnOnce(&Surface) -> DabEffect,
     ) -> Result<Self> {
-        Self::with_neighborhood(s, cmd, p, stroke, id, DabNeighborhood::Halo(halo), effect)
+        let setup = DabSetup { cmd, params: p, stroke, id, neighborhood: DabNeighborhood::Halo(halo), symmetry: None, colors: None, smudge_tool: None };
+        Self::with_neighborhood_symmetry(s, setup, effect)
     }
 
-    fn with_neighborhood(
-        s: &Session,
-        cmd: &str,
-        p: &Value,
-        stroke: Stroke,
-        id: Option<LayerId>,
-        neighborhood: DabNeighborhood,
-        effect: impl FnOnce(&Surface) -> DabEffect,
-    ) -> Result<Self> {
-        let captured = crate::channel_cmds::inject_target(s, cmd, p.clone());
-        let p = &captured;
+    fn with_neighborhood_symmetry(s: &Session, setup: DabSetup<'_>, effect: impl FnOnce(&Surface) -> DabEffect) -> Result<Self> {
+        let captured = crate::channel_cmds::inject_target(s, setup.cmd, setup.params.clone());
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let base = (st.doc.id, st.revision);
         let doc = (*st.doc).clone();
-        let mut live = Self::with_neighborhood_on(doc, cmd, p, stroke, id, neighborhood, effect)?;
+        let colors = crate::color_channels::target(s, &captured)?;
+        let setup = DabSetup { params: &captured, colors, ..setup };
+        let mut live = Self::with_neighborhood_on(doc, setup, effect)?;
         live.base = Some(base);
-        live.colors = crate::color_channels::target(s, p)?;
-        if let Some(colors) = live.colors {
-            let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut live.doc), live.id, &live.params)?;
-            crate::color_channels::restrict_region(&live.pre_surf, surf, colors, live.bounds)?;
-        }
         Ok(live)
     }
 
@@ -1523,28 +1860,29 @@ impl LiveDab {
         halo: i32,
         effect: impl FnOnce(&Surface) -> DabEffect,
     ) -> Result<Self> {
-        Self::with_neighborhood_on(doc, cmd, p, stroke, id, DabNeighborhood::Halo(halo), effect)
+        let setup = DabSetup { cmd, params: p, stroke, id, neighborhood: DabNeighborhood::Halo(halo), symmetry: None, colors: None, smudge_tool: None };
+        Self::with_neighborhood_on(doc, setup, effect)
     }
 
-    fn with_neighborhood_on(
-        mut doc: Document,
-        cmd: &str,
-        p: &Value,
-        stroke: Stroke,
-        id: Option<LayerId>,
-        neighborhood: DabNeighborhood,
-        effect: impl FnOnce(&Surface) -> DabEffect,
-    ) -> Result<Self> {
+    fn with_neighborhood_on(mut doc: Document, setup: DabSetup<'_>, effect: impl FnOnce(&Surface) -> DabEffect) -> Result<Self> {
+        let DabSetup { cmd, params: p, stroke, id, neighborhood, symmetry, colors, smudge_tool } = setup;
         // Background Eraser initializes without points so it can disable the transparency lock
         // before painting. `push` checks the bounds when those points arrive (#8666).
         if !stroke.points.is_empty() {
             reject_huge_stroke(cmd, &stroke)?;
         }
-        let colors = crate::color_channels::explicit(p, crate::channel_cmds::color_count(&doc))?;
+        let colors = match colors {
+            Some(c) => Some(c),
+            None => crate::color_channels::explicit(p, crate::channel_cmds::color_count(&doc))?,
+        };
         let sel = doc.selection.clone();
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, id, p)?;
         let pre_surf = surf.clone();
-        let effect = effect(&pre_surf);
+        let smudge_template = smudge_tool.and_then(|tool| tool.smudge(pre_surf.format()));
+        let effect = match &smudge_template {
+            Some(sm) => LiveEffect::Smudge(sm.clone()),
+            None => LiveEffect::Generic(effect(&pre_surf)),
+        };
         let neighborhood = neighborhood.for_format(pre_surf.format());
         // Generate the same dabs as `apply_dab_stroke` (zoom 1), without a StrokeRenderer:
         // its accumulated coverage isn't used here, and each effect rasterizes its own footprint.
@@ -1567,17 +1905,51 @@ impl LiveDab {
         if cmd == "paint.colorReplacement" {
             measured = generator.clone();
         }
+        let base_generator = generator.clone();
+        let admits_extent = commit_admits_extent(cmd);
+        let mirrors: Vec<DabMirror> = match (&symmetry, &smudge_template) {
+            (Some(sym), Some(sm)) => (0..sym.mirror_count())
+                .map(|idx| DabMirror {
+                    generator: base_generator.clone(),
+                    pending: std::collections::VecDeque::new(),
+                    dual_pending: Vec::new(),
+                    done: 0,
+                    effect: sm.clone(),
+                    previous_smudge: None,
+                    distinct: false,
+                    distinct_from_primary: false,
+                    distinct_from_earlier: vec![false; idx],
+                    point_bounds: PointBounds::EMPTY,
+                    extent: admits_extent.then_some((measured.clone(), Rect::EMPTY)),
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let mut live = Self {
             doc: std::sync::Arc::new(doc),
             cmd: cmd.into(),
             ctx,
             generator,
-            pending: Vec::new(),
+            base_generator,
+            pending: std::collections::VecDeque::new(),
             dual_pending: Vec::new(),
             done: 0,
             effect,
             neighborhood,
             previous_smudge: None,
+            symmetry,
+            mirrors,
+            smudge_template,
+            preview: None,
+            preview_suppressed: false,
+            #[cfg(test)]
+            replay_count: 0,
+            #[cfg(test)]
+            applied_dabs: 0,
+            #[cfg(test)]
+            preview_step_visits: 0,
+            #[cfg(test)]
+            preview_rebuilds: 0,
             work: WorkTiles::new(pre_surf.channels()),
             pre_surf,
             colors,
@@ -1595,7 +1967,7 @@ impl LiveDab {
             points: Vec::new(),
             airbrush: airbrush_build_up(cmd, &stroke.brush),
             point_bounds: PointBounds::EMPTY,
-            extent: commit_admits_extent(cmd).then_some((measured, Rect::EMPTY)),
+            extent: admits_extent.then_some((measured, Rect::EMPTY)),
             timed: timed_points(cmd, &stroke.brush),
         };
         live.push(&stroke.points)?;
@@ -1639,36 +2011,444 @@ impl LiveDab {
         self.airbrush
     }
 
-    /// Run this batch's primary dabs in order, rasterizing each footprint exactly once.
-    fn run_new_dabs(&mut self) -> Rect {
-        let ctx = &self.ctx;
-        let mut new = std::mem::take(&mut self.pending);
+    #[cfg(test)]
+    pub(super) fn symmetric_replay_count(&self) -> usize {
+        self.replay_count
+    }
+
+    #[cfg(test)]
+    pub(super) fn applied_dab_count(&self) -> usize {
+        self.applied_dabs
+    }
+
+    #[cfg(test)]
+    pub(super) fn preview_step_visit_count(&self) -> usize {
+        self.preview_step_visits
+    }
+
+    #[cfg(test)]
+    pub(super) fn preview_rebuild_count(&self) -> usize {
+        self.preview_rebuilds
+    }
+
+    fn has_unsealed_pending(&self) -> bool {
+        !self.pending.is_empty() || self.mirrors.iter().any(|m| m.distinct && !m.pending.is_empty())
+    }
+
+    fn unsealed_pending_count(&self) -> usize {
+        self.pending.len().saturating_add(self.mirrors.iter().filter(|m| m.distinct).map(|m| m.pending.len()).sum::<usize>())
+    }
+
+    /// Create [`LivePreview`] from the current sealed state and apply all currently unsealed
+    /// pending dabs to it.
+    fn start_preview(&mut self) -> Vec<Rect> {
+        let Some(primary_smudge) = self.effect.as_smudge() else {
+            return Vec::new();
+        };
+        let mirrors = self.mirrors.iter().map(|m| PreviewMirror { effect: m.effect.clone(), previous_smudge: m.previous_smudge, done: m.done }).collect();
+        self.preview = Some(LivePreview {
+            work: self.work.clone(),
+            effect: primary_smudge.clone(),
+            previous_smudge: self.previous_smudge,
+            done: self.done,
+            mirrors,
+            max_applied: None,
+            arm_read_bounds: vec![Rect::EMPTY; 1 + self.mirrors.len()],
+            dirty: std::collections::HashMap::new(),
+        });
+        self.advance_preview()
+    }
+
+    /// Whether any newly arrived unapplied dab would land before a dab already applied in
+    /// `self.preview` AND its read/write neighborhood overlaps another arm's previewed bounds.
+    /// Non-overlapping out-of-order dabs from different arms commute bit-for-bit, so they do not
+    /// require rebuilding the preview.
+    fn preview_needs_rebuild(&self) -> bool {
+        let Some(preview) = self.preview.as_ref() else {
+            return false;
+        };
+        let Some((max_step, max_arm)) = preview.max_applied else {
+            return false;
+        };
+        let tile_ctx = TileDabCtx { ctx: &self.ctx, neighborhood: self.neighborhood, footprint_mods: self.footprint_mods, pre_surf: &self.pre_surf };
+
+        let check_arm = |arm: usize,
+                         arm_done: usize,
+                         pending: &std::collections::VecDeque<photocraft_paint::Dab>,
+                         preview_done: usize,
+                         mut prev_smudge: Option<(photocraft_geom::Point, Rect)>| {
+            let start = preview_done.max(arm_done);
+            let end = arm_done.saturating_add(pending.len());
+            for step in start..end {
+                if (step, arm) >= (max_step, max_arm) {
+                    break;
+                }
+                let Some(d) = step.checked_sub(arm_done).and_then(|i| pending.get(i)) else {
+                    break;
+                };
+                let Some((_, read)) = tile_ctx.dab_rects(&mut prev_smudge, d) else {
+                    continue;
+                };
+                if preview.arm_read_bounds.iter().enumerate().any(|(other, bounds)| other != arm && !bounds.intersect(&read).is_empty()) {
+                    return true;
+                }
+            }
+            false
+        };
+
+        if check_arm(0, self.done, &self.pending, preview.done, preview.previous_smudge) {
+            return true;
+        }
+        for (idx, (mirror, pm)) in self.mirrors.iter().zip(&preview.mirrors).enumerate() {
+            if mirror.distinct && check_arm(idx.saturating_add(1), mirror.done, &mirror.pending, pm.done, pm.previous_smudge) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Apply only the newly arrived unapplied dabs across primary and distinct mirrors onto
+    /// `self.preview`, merging each arm's unapplied queue range by next available step so stationary
+    /// mirrors never cause gap scans. Called before `run_new_dabs(false)` pops sealed steps from
+    /// `pending`, so `preview` sees every dab at most once in O(new dabs) time.
+    fn advance_preview(&mut self) -> Vec<Rect> {
+        let Some(preview) = self.preview.as_mut() else {
+            return Vec::new();
+        };
+        let tile_ctx = TileDabCtx { ctx: &self.ctx, neighborhood: self.neighborhood, footprint_mods: self.footprint_mods, pre_surf: &self.pre_surf };
+        let mut arm_dmgs = vec![Rect::EMPTY; 1 + self.mirrors.len()];
+        let primary_end = self.done.saturating_add(self.pending.len());
+        loop {
+            let mut next_step: Option<usize> = None;
+            let primary_next = preview.done.max(self.done);
+            if primary_next < primary_end {
+                next_step = Some(primary_next);
+            }
+            for (mirror, pm) in self.mirrors.iter().zip(&preview.mirrors) {
+                if !mirror.distinct {
+                    continue;
+                }
+                let m_end = mirror.done.saturating_add(mirror.pending.len());
+                let m_next = pm.done.max(mirror.done);
+                if m_next < m_end {
+                    next_step = Some(next_step.map_or(m_next, |cur| cur.min(m_next)));
+                }
+            }
+            let Some(step) = next_step else {
+                break;
+            };
+            #[cfg(test)]
+            {
+                self.preview_step_visits = self.preview_step_visits.saturating_add(1);
+            }
+            if preview.done <= step
+                && let Some(d) = step.checked_sub(self.done).and_then(|i| self.pending.get(i))
+            {
+                let (written, read) = tile_ctx.apply(&mut preview.work, &mut preview.previous_smudge, |r, fp| preview.effect.dab(r, fp), d, step);
+                LivePreview::record_dirty(&mut preview.dirty, written);
+                if let Some(bounds) = preview.arm_read_bounds.get_mut(0) {
+                    *bounds = bounds.union(&read);
+                }
+                arm_dmgs[0] = arm_dmgs[0].union(&written);
+                preview.done = step.saturating_add(1);
+                preview.max_applied = Some(preview.max_applied.map_or((step, 0), |cur| cur.max((step, 0))));
+                #[cfg(test)]
+                {
+                    self.applied_dabs = self.applied_dabs.saturating_add(1);
+                }
+            }
+            for (idx, (mirror, pm)) in self.mirrors.iter().zip(&mut preview.mirrors).enumerate() {
+                if !mirror.distinct {
+                    continue;
+                }
+                if pm.done <= step
+                    && let Some(d) = step.checked_sub(mirror.done).and_then(|i| mirror.pending.get(i))
+                {
+                    let (written, read) = tile_ctx.apply(&mut preview.work, &mut pm.previous_smudge, |r, fp| pm.effect.dab(r, fp), d, step);
+                    LivePreview::record_dirty(&mut preview.dirty, written);
+                    let arm = idx.saturating_add(1);
+                    if let Some(bounds) = preview.arm_read_bounds.get_mut(arm) {
+                        *bounds = bounds.union(&read);
+                    }
+                    arm_dmgs[arm] = arm_dmgs[arm].union(&written);
+                    pm.done = step.saturating_add(1);
+                    preview.max_applied = Some(preview.max_applied.map_or((step, arm), |cur| cur.max((step, arm))));
+                    #[cfg(test)]
+                    {
+                        self.applied_dabs = self.applied_dabs.saturating_add(1);
+                    }
+                }
+            }
+        }
+        arm_dmgs.into_iter().filter(|r| !r.is_empty()).collect()
+    }
+
+    /// Run this batch's primary (and any distinct mirrored) dabs in global interleaved step order,
+    /// rasterizing each footprint exactly once. During live updates (`finish == false`), symmetric
+    /// strokes advance only up to the common frontier across primary and all distinct mirrors so
+    /// slower arms on curved symmetry paths never force full-stroke replays; `finish == true`
+    /// flushes all remaining queued dabs in exact `(step, arm)` order matching
+    /// `apply_symmetric_smudge` bit-for-bit.
+    fn run_new_dabs(&mut self, finish: bool) -> Vec<Rect> {
         // As in `apply_dab_stroke`, sequential effects consume only primary footprints. Keep
         // generating dual dabs so the generator's state advances just as it did in StrokeRenderer.
         self.dual_pending.clear();
-        let mut dmg = Rect::EMPTY;
-        for (k, d) in new.iter().enumerate() {
-            let r = ctx.dab_rect(d, false);
-            if r.is_empty() {
-                continue;
-            }
-            let written = match self.neighborhood {
-                DabNeighborhood::Smudge { radius, decay: Some(bounds) } => {
-                    let previous = self.previous_smudge.replace((d.center, r));
-                    Smudge::transport_rect(previous, d.center, r, radius, bounds).unwrap_or(r)
+        if self.mirrors.is_empty() {
+            let tile_ctx = TileDabCtx { ctx: &self.ctx, neighborhood: self.neighborhood, footprint_mods: self.footprint_mods, pre_surf: &self.pre_surf };
+            let mut dmg = Rect::EMPTY;
+            while let Some(d) = self.pending.pop_front() {
+                let (written, _) = tile_ctx.apply(&mut self.work, &mut self.previous_smudge, |r, fp| self.effect.apply(r, fp), &d, self.done);
+                dmg = dmg.union(&written);
+                self.done = self.done.saturating_add(1);
+                #[cfg(test)]
+                {
+                    self.applied_dabs = self.applied_dabs.saturating_add(1);
                 }
-                _ => r,
-            };
-            let mut region = self.work.read(&self.pre_surf, self.neighborhood.read_rect(written, d));
-            let fp = if self.footprint_mods { ctx.footprint_with_mods(d, self.done.saturating_add(k)) } else { ctx.footprint(d, self.done.saturating_add(k)) };
-            (self.effect)(&mut region, &fp);
-            self.work.write(&self.pre_surf, &region.crop(written));
-            dmg = dmg.union(&written);
+            }
+            return if dmg.is_empty() { Vec::new() } else { vec![dmg] };
         }
-        self.done = self.done.saturating_add(new.len());
-        new.clear();
-        self.pending = new;
-        dmg
+        if self.mirrors.iter().any(|m| m.distinct && m.done != self.done) {
+            return self.replay_symmetric_interleaved(finish);
+        }
+        let has_distinct = self.mirrors.iter().any(|m| m.distinct);
+        let steps_to_run = if finish {
+            let mut max_pending = self.pending.len();
+            for mirror in &self.mirrors {
+                if mirror.distinct {
+                    max_pending = max_pending.max(mirror.pending.len());
+                }
+            }
+            max_pending
+        } else if has_distinct {
+            let mut min_pending = self.pending.len();
+            for mirror in &self.mirrors {
+                if mirror.distinct {
+                    min_pending = min_pending.min(mirror.pending.len());
+                }
+            }
+            min_pending
+        } else {
+            self.pending.len()
+        };
+        if steps_to_run == 0 {
+            return Vec::new();
+        }
+        let tile_ctx = TileDabCtx { ctx: &self.ctx, neighborhood: self.neighborhood, footprint_mods: self.footprint_mods, pre_surf: &self.pre_surf };
+        let mut arm_dmgs = vec![Rect::EMPTY; 1 + self.mirrors.len()];
+        for _ in 0..steps_to_run {
+            if let Some(d) = self.pending.pop_front() {
+                let (written, _) = tile_ctx.apply(&mut self.work, &mut self.previous_smudge, |r, fp| self.effect.apply(r, fp), &d, self.done);
+                arm_dmgs[0] = arm_dmgs[0].union(&written);
+                self.done = self.done.saturating_add(1);
+                #[cfg(test)]
+                {
+                    self.applied_dabs = self.applied_dabs.saturating_add(1);
+                }
+            }
+            for (idx, mirror) in self.mirrors.iter_mut().enumerate() {
+                if !mirror.distinct {
+                    continue;
+                }
+                if let Some(d) = mirror.pending.pop_front() {
+                    let (written, _) = tile_ctx.apply(&mut self.work, &mut mirror.previous_smudge, |r, fp| mirror.effect.dab(r, fp), &d, mirror.done);
+                    arm_dmgs[idx + 1] = arm_dmgs[idx + 1].union(&written);
+                    mirror.done = mirror.done.saturating_add(1);
+                    #[cfg(test)]
+                    {
+                        self.applied_dabs = self.applied_dabs.saturating_add(1);
+                    }
+                }
+            }
+        }
+        arm_dmgs.into_iter().filter(|r| !r.is_empty()).collect()
+    }
+
+    /// Rebuilds the working tiles from `self.points` in exact global `(step, arm)` order matching
+    /// `apply_symmetric_smudge` (up to the common frontier when `finish == false`, or all steps
+    /// when `finish == true`), returning per-tile damaged rects to re-show.
+    fn replay_symmetric_interleaved(&mut self, finish: bool) -> Vec<Rect> {
+        let (Some(symmetry), Some(template)) = (&self.symmetry, &self.smudge_template) else {
+            return Vec::new();
+        };
+        #[cfg(test)]
+        {
+            self.replay_count = self.replay_count.saturating_add(1);
+        }
+        let old_tiles: Vec<(i32, i32)> = self.work.tiles.keys().copied().collect();
+        self.work = WorkTiles::new(self.pre_surf.channels());
+        self.effect = LiveEffect::Smudge(template.clone());
+        self.previous_smudge = None;
+        self.done = 0;
+        self.generator = self.base_generator.clone();
+        self.pending.clear();
+        self.dual_pending.clear();
+
+        let mut primary_batch = Vec::new();
+        self.generator.push(&self.points, &mut primary_batch, &mut self.dual_pending);
+        if finish {
+            self.generator.finish(&mut primary_batch, &mut self.dual_pending);
+        }
+        self.dual_pending.clear();
+        let mut primary_queue = std::collections::VecDeque::from(primary_batch);
+
+        let reflected = symmetry.reflected_passes(&self.points);
+        let mut mirror_queues: Vec<std::collections::VecDeque<photocraft_paint::Dab>> = Vec::with_capacity(self.mirrors.len());
+        for (mirror, rpts) in self.mirrors.iter_mut().zip(reflected) {
+            mirror.effect = template.clone();
+            mirror.previous_smudge = None;
+            mirror.done = 0;
+            mirror.generator = self.base_generator.clone();
+            mirror.pending.clear();
+            mirror.dual_pending.clear();
+            if mirror.distinct {
+                let mut dabs = Vec::new();
+                mirror.generator.push(&rpts, &mut dabs, &mut mirror.dual_pending);
+                if finish {
+                    mirror.generator.finish(&mut dabs, &mut mirror.dual_pending);
+                }
+                mirror.dual_pending.clear();
+                mirror_queues.push(std::collections::VecDeque::from(dabs));
+            } else {
+                mirror_queues.push(std::collections::VecDeque::new());
+            }
+        }
+
+        let has_distinct = self.mirrors.iter().any(|m| m.distinct);
+        let steps_to_run = if finish {
+            let mut max_len = primary_queue.len();
+            for (mirror, q) in self.mirrors.iter().zip(&mirror_queues) {
+                if mirror.distinct {
+                    max_len = max_len.max(q.len());
+                }
+            }
+            max_len
+        } else if has_distinct {
+            let mut min_len = primary_queue.len();
+            for (mirror, q) in self.mirrors.iter().zip(&mirror_queues) {
+                if mirror.distinct {
+                    min_len = min_len.min(q.len());
+                }
+            }
+            min_len
+        } else {
+            primary_queue.len()
+        };
+
+        let tile_ctx = TileDabCtx { ctx: &self.ctx, neighborhood: self.neighborhood, footprint_mods: self.footprint_mods, pre_surf: &self.pre_surf };
+        let mut tile_bounds: std::collections::HashMap<(i32, i32), Rect> = std::collections::HashMap::new();
+        for _ in 0..steps_to_run {
+            if let Some(d) = primary_queue.pop_front() {
+                let (written, _) = tile_ctx.apply(&mut self.work, &mut self.previous_smudge, |r, fp| self.effect.apply(r, fp), &d, self.done);
+                for coord in WorkTiles::coords(written) {
+                    let part = written.intersect(&WorkTiles::tile_rect(coord));
+                    tile_bounds.entry(coord).and_modify(|b| *b = b.union(&part)).or_insert(part);
+                }
+                self.done = self.done.saturating_add(1);
+                #[cfg(test)]
+                {
+                    self.applied_dabs = self.applied_dabs.saturating_add(1);
+                }
+            }
+            for (mirror, queue) in self.mirrors.iter_mut().zip(&mut mirror_queues) {
+                if !mirror.distinct {
+                    continue;
+                }
+                if let Some(d) = queue.pop_front() {
+                    let (written, _) = tile_ctx.apply(&mut self.work, &mut mirror.previous_smudge, |r, fp| mirror.effect.dab(r, fp), &d, mirror.done);
+                    for coord in WorkTiles::coords(written) {
+                        let part = written.intersect(&WorkTiles::tile_rect(coord));
+                        tile_bounds.entry(coord).and_modify(|b| *b = b.union(&part)).or_insert(part);
+                    }
+                    mirror.done = mirror.done.saturating_add(1);
+                    #[cfg(test)]
+                    {
+                        self.applied_dabs = self.applied_dabs.saturating_add(1);
+                    }
+                }
+            }
+        }
+        self.pending = primary_queue;
+        for (mirror, queue) in self.mirrors.iter_mut().zip(mirror_queues) {
+            mirror.pending = queue;
+        }
+        for coord in old_tiles {
+            let part = WorkTiles::tile_rect(coord).intersect(&self.bounds);
+            if !part.is_empty() {
+                tile_bounds.entry(coord).and_modify(|b| *b = b.union(&part)).or_insert(part);
+            }
+        }
+        tile_bounds.into_values().filter(|r| !r.is_empty()).collect()
+    }
+
+    /// Advance the sealed working copy and, when symmetric arms have unequal pending counts,
+    /// keep the faster arm visible via [`LivePreview`].
+    fn run_live_step(&mut self, distinct_changed: bool, had_points: bool) -> Vec<Rect> {
+        if self.mirrors.is_empty() {
+            return self.run_new_dabs(false);
+        }
+        if (distinct_changed && had_points) || self.mirrors.iter().any(|m| m.distinct && m.done != self.done) {
+            let old_preview_dirty: Vec<Rect> = self.preview.take().map(|p| p.dirty.into_values().collect()).unwrap_or_default();
+            self.preview_suppressed = false;
+            let mut shown = self.replay_symmetric_interleaved(false);
+            shown.extend(old_preview_dirty);
+            if self.has_unsealed_pending() {
+                shown.extend(self.start_preview());
+            }
+            return shown;
+        }
+        let has_distinct = self.mirrors.iter().any(|m| m.distinct);
+        if !has_distinct {
+            self.preview_suppressed = false;
+            let mut shown = self.run_new_dabs(false);
+            if let Some(old) = self.preview.take() {
+                shown.extend(old.dirty.into_values());
+            }
+            return shown;
+        }
+        let mut min_pending = self.pending.len();
+        let mut max_pending = self.pending.len();
+        for mirror in &self.mirrors {
+            if mirror.distinct {
+                min_pending = min_pending.min(mirror.pending.len());
+                max_pending = max_pending.max(mirror.pending.len());
+            }
+        }
+        if min_pending == max_pending {
+            self.preview_suppressed = false;
+            let mut shown = self.run_new_dabs(false);
+            if let Some(old) = self.preview.take() {
+                shown.extend(old.dirty.into_values());
+            }
+            return shown;
+        }
+        if self.preview.is_some() {
+            if self.preview_needs_rebuild() {
+                let old_preview_dirty: Vec<Rect> = self.preview.take().map(|p| p.dirty.into_values().collect()).unwrap_or_default();
+                let mut shown = self.run_new_dabs(false);
+                shown.extend(old_preview_dirty);
+                if self.unsealed_pending_count() <= MAX_PREVIEW_REBUILD_DABS {
+                    #[cfg(test)]
+                    {
+                        self.preview_rebuilds = self.preview_rebuilds.saturating_add(1);
+                    }
+                    shown.extend(self.start_preview());
+                } else {
+                    self.preview_suppressed = true;
+                }
+                shown
+            } else {
+                let preview_dmg = self.advance_preview();
+                let _ = self.run_new_dabs(false);
+                preview_dmg
+            }
+        } else {
+            let mut shown = self.run_new_dabs(false);
+            if !self.preview_suppressed || self.unsealed_pending_count() <= MAX_PREVIEW_REBUILD_DABS {
+                self.preview_suppressed = false;
+                shown.extend(self.start_preview());
+            }
+            shown
+        }
     }
 
     /// Mix the working pixels of `r` back over the original into the shown document.
@@ -1685,17 +2465,27 @@ impl LiveDab {
     /// Replacement and the Background Eraser also take the tilt, as their commits do; no other
     /// stroke does, and none the rotation.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
-        let damage = self.push_inner(pts)?;
+        let rects = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
-            crate::color_channels::restrict_region(&self.pre_surf, surf, colors, damage)?;
+            for &r in &rects {
+                crate::color_channels::restrict_region(&self.pre_surf, surf, colors, r)?;
+            }
         }
-        Ok(damage)
+        Ok(rects.into_iter().fold(Rect::EMPTY, |a, b| a.union(&b)))
     }
 
     /// `extent` grown by `pts`, or the error the commit would give for the stroke ending there.
     pub(super) fn admit_extent(&self, pts: &[StrokePoint]) -> Result<Option<(photocraft_paint::dynamics::DabGenerator, Rect)>> {
-        let Some((generator, extent)) = &self.extent else { return Ok(None) };
+        self.admit_extent_for(&self.extent, pts)
+    }
+
+    fn admit_extent_for(
+        &self,
+        current: &Option<(photocraft_paint::dynamics::DabGenerator, Rect)>,
+        pts: &[StrokePoint],
+    ) -> Result<Option<(photocraft_paint::dynamics::DabGenerator, Rect)>> {
+        let Some((generator, extent)) = current else { return Ok(None) };
         let (mut generator, mut dabs, mut dual) = (generator.clone(), Vec::new(), Vec::new());
         let grow = |r: Rect, dabs: &[photocraft_paint::Dab]| dabs.iter().fold(r, |r, d| r.union(&self.ctx.dab_rect(d, false)));
         generator.push(pts, &mut dabs, &mut dual);
@@ -1711,7 +2501,7 @@ impl LiveDab {
         Ok(Some((generator, extent)))
     }
 
-    fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
+    fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Vec<Rect>> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
         let keeps_tilt = commit_reads_tilt(&self.cmd);
         // Keep each point's time only for commands that parse times (`self.timed`), so live
@@ -1726,17 +2516,68 @@ impl LiveDab {
                 ..StrokePoint::new(q.x, q.y, q.pressure)
             })
             .collect();
+        let reflected = self.symmetry.as_ref().map(|symmetry| symmetry.reflected_passes(&pts)).unwrap_or_default();
         // A live stroke grows after it starts: admit the grown box before anything is mutated (#8666).
+        let mut next_extent = None;
+        let mut next_bounds = self.point_bounds;
         if !pts.is_empty() {
-            let mut grown = self.point_bounds;
-            grown.add(&pts);
-            grown.reject_huge(&self.cmd, &self.ctx.brush)?;
-            self.extent = self.admit_extent(&pts)?;
-            self.point_bounds = grown;
+            next_bounds.add(&pts);
+            next_bounds.reject_huge(&self.cmd, &self.ctx.brush)?;
+            next_extent = Some(self.admit_extent(&pts)?);
         }
+        let mut next_mirror_extents = Vec::with_capacity(reflected.len());
+        for (mirror, rpts) in self.mirrors.iter().zip(&reflected) {
+            crate::brush_cmds::check_coords(rpts, &self.cmd)?;
+            if !rpts.is_empty() {
+                let mut grown = mirror.point_bounds;
+                grown.add(rpts);
+                grown.reject_huge(&self.cmd, &self.ctx.brush)?;
+                next_mirror_extents.push(Some(self.admit_extent_for(&mirror.extent, rpts)?));
+            } else {
+                next_mirror_extents.push(None);
+            }
+        }
+        if let Some(extent) = next_extent {
+            self.extent = extent;
+            self.point_bounds = next_bounds;
+        }
+        let had_points = !self.points.is_empty();
         self.points.extend_from_slice(&pts);
-        self.generator.push(&pts, &mut self.pending, &mut self.dual_pending);
-        let dmg = self.run_new_dabs();
+        let mut primary_batch = Vec::new();
+        self.generator.push(&pts, &mut primary_batch, &mut self.dual_pending);
+        self.pending.extend(primary_batch);
+        let mut distinct_changed = false;
+        let mut kept_indices: Vec<usize> = Vec::with_capacity(self.mirrors.len());
+        for (idx, ((mirror, rpts), next_m_extent)) in self.mirrors.iter_mut().zip(&reflected).zip(next_mirror_extents).enumerate() {
+            if let Some(ext) = next_m_extent {
+                mirror.extent = ext;
+            }
+            mirror.point_bounds.add(rpts);
+            mirror.distinct_from_primary |= crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(&pts, rpts);
+            for (prev_idx, distinct_from_prev) in mirror.distinct_from_earlier.iter_mut().enumerate() {
+                if let Some(prev_pts) = reflected.get(prev_idx) {
+                    *distinct_from_prev |= crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(prev_pts, rpts);
+                }
+            }
+            let was_distinct = mirror.distinct;
+            let distinct = mirror.distinct_from_primary && kept_indices.iter().all(|&prev| mirror.distinct_from_earlier.get(prev).copied().unwrap_or(true));
+            mirror.distinct = distinct;
+            if distinct {
+                kept_indices.push(idx);
+            }
+            if distinct != was_distinct {
+                distinct_changed = true;
+            }
+            if distinct && (!distinct_changed || !had_points) {
+                let mut mirror_batch = Vec::new();
+                mirror.generator.push(rpts, &mut mirror_batch, &mut mirror.dual_pending);
+                mirror.dual_pending.clear();
+                mirror.pending.extend(mirror_batch);
+            } else {
+                mirror.pending.clear();
+            }
+        }
+        let dmg_rects = self.run_live_step(distinct_changed, had_points);
         let ctx = &self.ctx;
         // The finishing dabs, run on a scratch copy of the working pixels.
         let mut tail = None;
@@ -1753,28 +2594,36 @@ impl LiveDab {
                     } else {
                         ctx.footprint(d, self.done.saturating_add(k))
                     };
-                    (self.effect)(&mut region, &fp);
+                    self.effect.apply(&mut region, &fp);
                 }
                 tail = Some((r, region.crop(r)));
             }
         }
         // Back to the stroke without the previous tail.
         let old = std::mem::replace(&mut self.tail, Rect::EMPTY);
-        let shown = dmg.union(&old);
+        let mut shown = dmg_rects;
+        if !old.is_empty() {
+            shown.push(old);
+        }
         let tail_rect = tail.as_ref().map_or(Rect::EMPTY, |(r, _)| *r);
         if shown.is_empty() && tail_rect.is_empty() {
-            return Ok(Rect::EMPTY);
+            return Ok(Vec::new());
         }
-        self.bounds = self.bounds.union(&dmg).union(&tail_rect);
-        if !shown.is_empty() {
-            let work = self.work.read(&self.pre_surf, shown);
-            self.show(shown, &work)?;
+        for &r in &shown {
+            self.bounds = self.bounds.union(&r);
+            let work = match &self.preview {
+                Some(preview) => preview.work.read(&self.pre_surf, r),
+                None => self.work.read(&self.pre_surf, r),
+            };
+            self.show(r, &work)?;
         }
         if let Some((r, work)) = tail {
+            self.bounds = self.bounds.union(&r);
             self.show(r, &work)?;
             self.tail = r;
+            shown.push(r);
         }
-        Ok(shown.union(&tail_rect))
+        Ok(shown)
     }
 
     /// The finished stroke as its commit would take it over ([`Session::offer_live_dab`]): the
@@ -1787,20 +2636,38 @@ impl LiveDab {
         };
         let (stroke, id) = parse_brush_timed(s, &self.params, &self.cmd, self.timed)?;
         let (now, _) = DabTool::parse(s, &self.cmd, &self.params, &stroke)?;
-        if now != tool || stroke.brush != *brush || id != self.id {
-            return Err(bad(&self.cmd, "the brush, tool options or layer changed during the stroke"));
+        let now_symmetry = (self.cmd == "paint.smudge").then(|| s.active().and_then(|st| st.symmetry.clone())).flatten();
+        if now != tool || stroke.brush != *brush || id != self.id || now_symmetry != self.symmetry {
+            return Err(bad(&self.cmd, "the brush, tool options, symmetry or layer changed during the stroke"));
         }
-        self.generator.finish(&mut self.pending, &mut self.dual_pending);
-        let dmg = self.run_new_dabs();
-        let shown = dmg.union(&self.tail);
-        if !shown.is_empty() {
-            let work = self.work.read(&self.pre_surf, shown);
-            self.show(shown, &work)?;
+        let mut primary_batch = Vec::new();
+        self.generator.finish(&mut primary_batch, &mut self.dual_pending);
+        self.pending.extend(primary_batch);
+        for mirror in &mut self.mirrors {
+            if mirror.distinct {
+                let mut mirror_batch = Vec::new();
+                mirror.generator.finish(&mut mirror_batch, &mut mirror.dual_pending);
+                mirror.dual_pending.clear();
+                mirror.pending.extend(mirror_batch);
+            }
         }
-        self.bounds = self.bounds.union(&dmg);
+        let mut shown = self.run_new_dabs(true);
+        if let Some(preview) = self.preview.take() {
+            shown.extend(preview.dirty.into_values());
+        }
+        if !self.tail.is_empty() {
+            shown.push(self.tail);
+        }
+        for &r in &shown {
+            let work = self.work.read(&self.pre_surf, r);
+            self.show(r, &work)?;
+            self.bounds = self.bounds.union(&r);
+        }
         let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
         if let Some(colors) = self.colors {
-            crate::color_channels::restrict_region(&self.pre_surf, surf, colors, shown)?;
+            for &r in &shown {
+                crate::color_channels::restrict_region(&self.pre_surf, surf, colors, r)?;
+            }
         }
         let surface = surf.clone();
         Ok(crate::brush_cmds::LiveCommit {
@@ -1907,3 +2774,7 @@ mod smudge_decay_live_tests;
 #[cfg(test)]
 #[path = "large_dab_rows_tests.rs"]
 mod large_dab_rows_tests;
+
+#[cfg(test)]
+#[path = "smudge_symmetry_tests.rs"]
+mod smudge_symmetry_tests;
