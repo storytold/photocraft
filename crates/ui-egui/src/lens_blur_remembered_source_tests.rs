@@ -2,7 +2,7 @@
 
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{FieldValue, HostedParamDialog};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::filter_dialog;
@@ -165,6 +165,16 @@ fn reset_in_the_editor_of_a_recorded_step_gives_the_steps_values_back() {
 /// A step recorded with no values opens on the dialog's defaults as well: Reset gives those back, not the menu's last radius.
 #[test]
 fn reset_in_the_editor_of_an_empty_recorded_step_gives_the_defaults_back() {
+    reset_gives_the_defaults_back_for_step_values(json!({}));
+}
+
+/// Null is the other form of no values: a step stored that way opens on the defaults as well.
+#[test]
+fn reset_in_the_editor_of_a_recorded_step_with_null_values_gives_the_defaults_back() {
+    reset_gives_the_defaults_back_for_step_values(Value::Null);
+}
+
+fn reset_gives_the_defaults_back_for_step_values(step_values: Value) {
     use crate::shape_blur_dialog_ok_tests::{app as window, click};
     let mut h = window(false);
     let (id, _) = open(h.state_mut());
@@ -176,7 +186,7 @@ fn reset_in_the_editor_of_an_empty_recorded_step_gives_the_defaults_back() {
     let default = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open").fields().number("radius");
     set(h.state_mut(), id, 9.0);
     ok(h.state_mut(), id);
-    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), LENS_BLUR, &json!({})).unwrap();
+    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), LENS_BLUR, &step_values).unwrap();
     let radius = |app: &PhotocraftApp| app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open").fields().number("radius");
     passes(h.state_mut());
     set(h.state_mut(), id, 7.0);
