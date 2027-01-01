@@ -117,7 +117,7 @@ fn rgb_preserve_numbers_changes_display_on_other_profile_and_matches_unproofed_o
     let unproofed = eval_rgb(&unproofed_t, sample);
 
     // Proofed on Display P3 with preserveNumbers: false vs true.
-    s.execute("view.proofSetup", json!({"profile": "display-p3", "preserveNumbers": false, "bpc": false})).unwrap();
+    s.execute("view.proofSetup", json!({"profile": "display-p3", "preserveNumbers": false, "bpc": true})).unwrap();
     let sig_off = s.color().display_signature(&doc);
     let normal = eval_rgb(&s.color().display_transform(&doc).unwrap(), sample);
 
@@ -131,7 +131,7 @@ fn rgb_preserve_numbers_changes_display_on_other_profile_and_matches_unproofed_o
 
     // Toggle back off: signature and transform must update back immediately. Both requests send the same `bpc`, so only the
     // flag differs between them.
-    s.execute("view.proofSetup", json!({"profile": "display-p3", "preserveNumbers": false, "bpc": false})).unwrap();
+    s.execute("view.proofSetup", json!({"profile": "display-p3", "preserveNumbers": false, "bpc": true})).unwrap();
     let sig_back = s.color().display_signature(&doc);
     let back = eval_rgb(&s.color().display_transform(&doc).unwrap(), sample);
     assert_ne!(sig_on, sig_back, "toggling preserveNumbers off must invalidate display_signature");
@@ -257,14 +257,17 @@ fn preserve_numbers_stores_and_reports_the_condition_the_view_applies() {
     let sample = [0.8f32, 0.2, 0.2];
     let reply = s.execute("view.proofSetup", json!({"profile": "display-p3", "preserveNumbers": true, "bpc": false, "intent": "perceptual"})).unwrap();
     let setup = s.color().proof(doc_id).setup;
-    assert_eq!(reply["bpc"], json!(setup.bpc));
-    assert_eq!(reply["intent"], json!(setup.intent.id()));
-    // The view applies exactly the stored condition.
+    assert!(reply.get("bpc").is_none() && reply.get("intent").is_none(), "Preserve Numbers has no intent or BPC to report: {reply}");
+    assert_eq!(reply["preserveNumbers"], json!(true));
+    // The view applies exactly the stored condition, the one unchecking the option gives.
+    assert_eq!((setup.intent, setup.bpc), (craft_cms::Intent::RelativeColorimetric, true));
     let monitor = s.color().monitor_for(None);
     let stored = craft_cms::Transform::new(&setup.profile, monitor.as_ref(), setup.intent, setup.bpc).unwrap();
     let shown = eval_rgb(&s.color().display_transform(&doc).unwrap(), sample);
     assert!(max_diff(shown, eval_rgb(&stored, sample)) < 1e-4, "the canvas must apply the stored intent and BPC");
-    // Turning it off afterwards proofs with the default BPC, not a value nobody chose.
-    s.execute("view.proofSetup", json!({"profile": "display-p3"})).unwrap();
+    // A conversion that ends Preserve Numbers leaves the normal proof with the BPC it applied, not an unchosen "off".
+    s.execute("image.mode.bits16", json!({})).unwrap();
     assert!(s.color().proof(doc_id).setup.bpc);
+    let off = s.execute("view.proofSetup", json!({"profile": "display-p3"})).unwrap();
+    assert_eq!((off["intent"].as_str(), off["bpc"].as_bool()), (Some("relative"), Some(true)));
 }

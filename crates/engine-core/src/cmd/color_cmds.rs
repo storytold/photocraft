@@ -2711,14 +2711,19 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     pv.setup = setup.clone();
     // Choosing a proof condition shows it, as the fixed presets do.
     pv.enabled = true;
-    Ok(json!({
+    let mut reply = json!({
         "profile": setup.profile.description,
         "preserveNumbers": setup.preserve_numbers,
-        "intent": setup.intent.id(),
-        "bpc": setup.bpc,
         "simulatePaper": setup.simulate_paper,
         "proofColors": pv.enabled,
-    }))
+    });
+    // Preserve Numbers has no intent or Black Point Compensation of its own to report: the setup keeps the relative
+    // colorimetric intent with BPC on that unchecking the option gives.
+    if !setup.preserve_numbers {
+        reply["intent"] = json!(setup.intent.id());
+        reply["bpc"] = json!(setup.bpc);
+    }
+    Ok(reply)
 }
 
 /// [`ColorState::proof`] for a command. Automation can't read a working space stored as a profile file (as in
@@ -3071,7 +3076,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "view.proofSetup",
             "Proof Setup…",
             [],
-            r##"{"profile":"working-cmyk|srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk" (or a path to an .icc file, including one imported with edit.importProfile)="working-cmyk","preserveNumbers":bool=false,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"simulatePaper":bool=false} (preserveNumbers shows the document's numbers as the profile's own; it is refused where unavailable, and while on the setup is relative colorimetric with Black Point Compensation on whatever `intent` and `bpc` say, as the reply shows)"##,
+            r##"{"profile":"working-cmyk|srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk" (or a path to an .icc file, including one imported with edit.importProfile)="working-cmyk","preserveNumbers":bool=false,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"simulatePaper":bool=false} (preserveNumbers shows the document's numbers as the profile's own; it is refused where unavailable, and while on, `intent` and `bpc` are ignored and the reply leaves them out)"##,
             has_doc,
             proof_setup,
             false

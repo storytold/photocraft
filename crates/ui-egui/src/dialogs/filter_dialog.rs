@@ -3261,9 +3261,11 @@ fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     let Some(st) = app.session.active() else { return };
     let pv = app.session.color().proof(st.doc.id);
     fields.insert("profile".into(), json!(pv.setup.name));
-    fields.insert("preserveNumbers".into(), json!(photocraft_engine::color_cmds::preserve_active(&st.doc, &pv.setup)));
-    fields.insert("intent".into(), json!(pv.setup.intent.id()));
-    fields.insert("bpc".into(), json!(pv.setup.bpc));
+    let preserve = photocraft_engine::color_cmds::preserve_active(&st.doc, &pv.setup);
+    fields.insert("preserveNumbers".into(), json!(preserve));
+    // With Preserve Numbers on the setup has no intent or BPC to show: the greyed rows read as checking the box sets them.
+    fields.insert("intent".into(), json!(if preserve { "relative" } else { pv.setup.intent.id() }));
+    fields.insert("bpc".into(), json!(!preserve && pv.setup.bpc));
     fields.insert("simulatePaper".into(), json!(pv.setup.simulate_paper));
 }
 
