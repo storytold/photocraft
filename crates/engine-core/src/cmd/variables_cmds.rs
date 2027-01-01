@@ -646,7 +646,10 @@ pub fn decode_data_sets(bytes: &[u8], p: &Value) -> Result<String> {
 /// tab-separated and anything else comma-separated (#13932). `replace` (default true) swaps the
 /// document's data sets for the file's, false appends them (#13927). `useFirstColumnForNames`
 /// (default false) names each set after its first column, which still feeds its variable; a name
-/// the document already has falls back to "Data Set N" (#13928).
+/// the document already has falls back to "Data Set N" (#13928), and so does a "Data Set N" that
+/// would repeat a set's name. A name keeps its first 255 characters, unless a longer one of the
+/// file or the document has them too: it is then kept whole, so that each set is still found by its
+/// own name.
 pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<Value> {
     let replace = bool_param(p, "replace", true)?;
     let vars = s.active().ok_or(EngineError::NoDocument)?.doc.variables.clone();
@@ -778,11 +781,15 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
         }
         read.push((cells.into_iter().next().filter(|_| first_column_names), values));
     }
-    // The file's name behind each stored name: two names the cut alone makes equal are not a repeat to keep. The
-    // later one gets a name no set of the document or the file has, and keeps it each time the file repeats it.
+    // A first-column name of only spaces is no name, as before.
+    let given_names: Vec<Option<&str>> = read.iter().map(|(given, _)| given.as_deref().filter(|given| !given.trim().is_empty())).collect();
+    // The names of the document exactly as it stores them, which a name kept in full must not repeat.
+    let kept_names: std::collections::HashSet<&str> = kept.iter().map(|d| d.name.as_str()).collect();
+    // A name of at most 255 characters is its own stored name, so no longer name takes it from the row that has it.
+    let short_in_file: std::collections::HashSet<&str> = given_names.iter().flatten().copied().filter(|given| data_set_name(given) == *given).collect();
+    // The long name that took each stored name among the rows of the file.
     let mut cut_from: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
-    let mut renamed: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
-    let in_file: std::collections::HashSet<&str> = read.iter().filter_map(|(given, _)| given.as_deref()).map(data_set_name).collect();
+    let in_file: std::collections::HashSet<&str> = given_names.iter().flatten().copied().map(data_set_name).collect();
     // Past every "Data Set N" a row of this import can be given for its place.
     let mut spare = kept.len() + read.len();
     // `name` when no set of the document and no row of the file has it, else the next "Data Set N" that is free.
@@ -794,17 +801,22 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
         name
     };
     let mut names = Vec::with_capacity(read.len());
-    for (row, (given, _)) in read.iter().enumerate() {
+    for (row, given) in given_names.iter().enumerate() {
         // "Data Set N" counts places in the list after the import, so appended sets continue it.
         let numbered = format!("Data Set {}", kept.len() + row + 1);
-        // A first-column name of only spaces is no name, as before; the name is stored as the commands store one:
-        // its first 255 characters, which may all be spaces (#26699).
-        let name = match given.as_deref().filter(|given| !given.trim().is_empty()).map(|given| (given, data_set_name(given))) {
-            None => numbered,
+        // The name is stored as the commands store one: its first 255 characters, which may all be spaces (#26699).
+        // A longer name whose first 255 characters are another set's is stored whole instead: cut, it would be a
+        // repeat, and a set found by its own name must stay the set that has it.
+        let name = match given.map(|given| (given, data_set_name(given))) {
+            None => free(numbered),
             // The document has the name: the row's number, unless a set has that too.
-            Some((_, stored)) if taken.contains(stored) => free(numbered),
+            Some((given, stored)) if given == stored && taken.contains(stored) => free(numbered),
+            Some((given, stored)) if given == stored => stored.to_string(),
+            // The document has this long name itself.
+            Some((given, _)) if kept_names.contains(given) => free(numbered),
+            Some((given, stored)) if taken.contains(stored) || short_in_file.contains(stored) => given.to_string(),
             Some((given, stored)) if *cut_from.entry(stored).or_insert(given) == given => stored.to_string(),
-            Some((given, _)) => renamed.entry(given).or_insert_with(|| free(numbered)).clone(),
+            Some((given, _)) => given.to_string(),
         };
         names.push(name);
     }
@@ -1382,7 +1394,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.import.variableDataSets",
             "Variable Data Sets…",
             &["File", "Import"],
-            "{path, delimiter?, encoding?:auto|latin1|macRoman|utf8|utf16|cjk=auto, replace?:true, useFirstColumnForNames?:false} → {imported}: auto reads valid UTF-8 as UTF-8, a file with a UTF-16 little-endian byte order mark as UTF-16 and anything else as ISO Latin 1; utf8 and utf16 (little-endian) skip a byte order mark and refuse invalid text; cjk is not supported yet. CSV or tab-separated header = variable names, each row a data set; delimiter defaults to a tab if the header has one, else a comma; replace false appends after the existing sets; sets are named \"Data Set N\" by position, or after the first column when useFirstColumnForNames (a name already in use falls back to \"Data Set N\")",
+            "{path, delimiter?, encoding?:auto|latin1|macRoman|utf8|utf16|cjk=auto, replace?:true, useFirstColumnForNames?:false} → {imported}: auto reads valid UTF-8 as UTF-8, a file with a UTF-16 little-endian byte order mark as UTF-16 and anything else as ISO Latin 1; utf8 and utf16 (little-endian) skip a byte order mark and refuse invalid text; cjk is not supported yet. CSV or tab-separated header = variable names, each row a data set; delimiter defaults to a tab if the header has one, else a comma; replace false appends after the existing sets; sets are named \"Data Set N\" by position, or after the first column when useFirstColumnForNames (a name already in use falls back to \"Data Set N\"; a name keeps its first 255 characters, unless that would repeat another set's name, and is then kept whole)",
             has_variables,
             |s, p| import_data_sets(s, p)
         ),

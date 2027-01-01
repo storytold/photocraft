@@ -204,7 +204,11 @@ fn type_name(h: &mut H, text: &str) {
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run_steps(1);
-    name_field(h).type_text(text);
+    if text.is_empty() {
+        h.key_press(egui::Key::Backspace);
+    } else {
+        name_field(h).type_text(text);
+    }
     h.run_steps(2);
 }
 
@@ -259,6 +263,45 @@ fn ok_without_variables_is_not_held_back_by_a_name() {
     assert!(h.state().framework.dialogs.get_by_id::<VariablesDialog>(dialog).is_none(), "the dialog closed");
 }
 
+/// Presses and releases the pointer on the dialog's Delete button within one pass, as a tap does: the focus leaves
+/// the Name field and Delete is activated in the same pass.
+fn tap_delete(h: &mut H) {
+    let at = h.get_by_role_and_label(Role::Dialog, "Variables").get_by_role_and_label(Role::Button, "Delete").rect().center();
+    h.event(Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+    h.run_steps(4);
+}
+
+/// Delete in the pass that ends a refused rename does not take the set with it: the set stays under its old name, still
+/// shown, and the alert says why. A name that is fine lets Delete go through.
+#[test]
+fn delete_while_the_field_holds_a_refused_rename_alerts_and_keeps_the_set() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    // A set with a successor, renamed to the name of the first; the only set, renamed to nothing.
+    for (names, typed) in [(vec!["Data Set 1", "Data Set 2", "Data Set 3"], "Data Set 1"), (vec!["Data Set 1"], "")] {
+        let (mut h, dialog) = page_of(&names);
+        let before = edited(&h);
+        type_name(&mut h, typed);
+        assert_ne!(edited(&h).0, before.0, "{names:?}: the typed name is in the field");
+        tap_delete(&mut h);
+        assert!(alert(&h).is_some(), "{names:?}: an alert");
+        assert_eq!(edited(&h), before, "{names:?}: the set is back under its old name and shows");
+        dismiss(&mut h);
+        assert!(name_field(&h).is_focused(), "{names:?}: the Name field has the focus after the alert");
+        // Leaving the field with the old name asks nothing, and OK saves the sets as they were.
+        crate::dialogs::testing::confirm(h.state_mut(), dialog).unwrap();
+        assert_eq!(saved(&h), before.0, "{names:?}: nothing was deleted");
+    }
+    let (mut h, _) = page_of(&["Data Set 1", "Data Set 2", "Data Set 3"]);
+    type_name(&mut h, "Renamed");
+    tap_delete(&mut h);
+    assert!(alert(&h).is_none(), "{:?}", alert(&h));
+    assert_eq!(edited(&h).0, ["Data Set 1", "Data Set 3"], "a name that is fine does not hold Delete back");
+}
+
 /// The variables of the document.
 fn variables(h: &H) -> usize {
     h.state().session.active().unwrap().doc.variables.defs.len()
@@ -274,21 +317,28 @@ fn alike() -> [String; 2] {
 #[test]
 fn ok_without_variables_saves_over_stored_names_the_command_would_refuse() {
     let [first, second] = alike();
-    let (mut h, dialog) = page_of(&[first.as_str(), second.as_str()]);
-    let ctx = h.ctx.clone();
-    h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().unwrap().set_json_field(&ctx, "defs", json!([])).unwrap();
-    h.run_steps(2);
-    crate::dialogs::testing::confirm(h.state_mut(), dialog).unwrap();
-    h.run_steps(4);
-    assert!(h.state().framework.dialogs.get_by_id::<VariablesDialog>(dialog).is_none(), "the dialog closed");
-    assert_eq!(variables(&h), 0, "the variable is gone: {}", h.state().ui.status);
-    assert_eq!(saved(&h), [first, second], "the sets are as they were");
+    for click in [true, false] {
+        let (mut h, dialog) = page_of(&[first.as_str(), second.as_str()]);
+        let ctx = h.ctx.clone();
+        h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().unwrap().set_json_field(&ctx, "defs", json!([])).unwrap();
+        h.run_steps(2);
+        if click {
+            ok(&h).click();
+        } else {
+            crate::dialogs::testing::confirm(h.state_mut(), dialog).unwrap();
+        }
+        h.run_steps(4);
+        assert!(h.state().framework.dialogs.get_by_id::<VariablesDialog>(dialog).is_none(), "click {click}: the dialog closed");
+        assert_eq!(variables(&h), 0, "click {click}: the variable is gone: {}", h.state().ui.status);
+        assert_eq!(saved(&h), [first.clone(), second.clone()], "click {click}: the sets are as they were");
+    }
 }
 
 /// Without a variable, sets the dialog was given are refused at OK for what the command would refuse: OK does not
 /// close the dialog and report success over an edit that is then dropped.
 #[test]
 fn ok_without_variables_refuses_new_names_the_command_would_refuse() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let (mut h, dialog) = page();
     let before = saved(&h);
     let [first, second] = alike();
@@ -297,11 +347,19 @@ fn ok_without_variables_refuses_new_names_the_command_would_refuse() {
     open.set_json_field(&ctx, "dataSets", json!([{"name": first}, {"name": second}])).unwrap();
     open.set_json_field(&ctx, "defs", json!([])).unwrap();
     h.run_steps(2);
-    crate::dialogs::testing::confirm(h.state_mut(), dialog).expect_err("a refused OK");
-    h.run_steps(4);
-    assert!(alert(&h).is_some(), "an alert");
-    assert!(h.state().framework.dialogs.get_by_id::<VariablesDialog>(dialog).is_some(), "the dialog is open");
-    assert_eq!((saved(&h), variables(&h)), (before, 1), "nothing was saved");
+    for click in [true, false] {
+        if click {
+            ok(&h).click();
+        } else {
+            let error = crate::dialogs::testing::confirm(h.state_mut(), dialog).expect_err("a refused OK");
+            assert!(error.contains("in use"), "the refusal is the automation's error: {error}");
+        }
+        h.run_steps(4);
+        assert!(alert(&h).is_some(), "click {click}: an alert");
+        assert!(h.state().framework.dialogs.get_by_id::<VariablesDialog>(dialog).is_some(), "click {click}: the dialog is open");
+        assert_eq!((saved(&h), variables(&h)), (before.clone(), 1), "click {click}: nothing was saved");
+        dismiss(&mut h);
+    }
 }
 
 /// Reset puts the opening sets back, also while the Name field holds a rename and the opening names repeat.

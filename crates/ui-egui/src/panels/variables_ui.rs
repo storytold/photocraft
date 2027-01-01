@@ -355,18 +355,24 @@ impl NameCheck {
 
     /// Follows the Name field's focus through one drawn pass: `focused` says whether the field holds it now, and
     /// `before` is the page as the pass found it. A rename that is refused when the focus leaves puts `before` back
-    /// with the set's old name, so whatever took the focus (New, an arrow) changed nothing.
-    fn follow(&mut self, state: &mut VariablesState, before: Before, focused: bool) -> bool {
+    /// with the set's old name, so whatever took the focus (New, an arrow, Delete) changed nothing.
+    fn follow(&mut self, state: &mut VariablesState, mut before: Before, focused: bool) -> bool {
         let Some((row, _)) = self.held else {
             if focused && let Some(name) = before.name {
                 self.held = Some((before.cur, name));
             }
             return true;
         };
-        // Delete removed the set that was being renamed.
-        let deleted = before.sets.as_ref().is_some_and(|sets| state.data_sets.len() < sets.len());
-        if deleted {
-            self.held = None;
+        // Delete removed the set that was being renamed: its name is judged among the sets as they were, and a
+        // refused one puts the set back under its old name instead of being deleted with it.
+        if before.sets.as_ref().is_some_and(|sets| state.data_sets.len() < sets.len())
+            && let Some(sets) = before.sets.take()
+        {
+            let after = std::mem::replace(&mut state.data_sets, sets);
+            if !self.settle(state, None) {
+                return false;
+            }
+            state.data_sets = after;
             return true;
         }
         if focused && row == state.cur {

@@ -146,6 +146,21 @@ fn duplicate_names_apply_the_selected_row() {
     assert_eq!(h.state().session.active().unwrap().doc.variables.active, Some(1));
 }
 
+/// Two sets with exactly the same name are refused at Apply: an alert says so, and nothing is applied.
+#[test]
+fn apply_with_a_repeated_name_alerts_and_applies_nothing() {
+    let (dir, mut h, id) = pixel_replacement_harness();
+    set(&mut h, &id, "dataSets", json!([blue_row(&dir, "Blue"), blue_row(&dir, "Blue")]));
+    h.get_by_label("Next Data Set").click();
+    h.run_steps(2);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    let message = "The data set name \u{201c}Blue\u{201d} is already in use. Please choose a different name.";
+    assert!(alert_id(&mut h, message).is_some(), "an alert says the name is in use");
+    assert_eq!(read_pixel(&mut h), json!([1.0, 1.0, 1.0, 1.0]), "nothing was applied");
+    assert_eq!(h.state().session.active().unwrap().doc.variables.active, None);
+}
+
 #[test]
 fn variables_editor_ok_only_saves_configuration() {
     for menu in ["image.variables.define", "image.variables.dataSets"] {
