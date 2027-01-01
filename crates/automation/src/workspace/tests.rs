@@ -2318,3 +2318,18 @@ fn lens_profile_file_paths_are_ambient_reads() {
     assert!(authorize_engine_command("filter.lensCorrection", &serde_json::json!({"profilePath": ""})).is_ok());
     assert!(authorize_engine_command("filter.lensCorrection", &serde_json::json!({"profileXml": "<CameraProfiles/>"})).is_ok());
 }
+
+/// A FIFO is refused at once: opening it for reading would block until a writer appears.
+#[cfg(unix)]
+#[test]
+fn read_refuses_a_fifo_without_blocking() {
+    let (inside, _, workspace) = roots("fifo-read");
+    let made = std::process::Command::new("mkfifo").arg(inside.join("pipe")).status();
+    if !made.is_ok_and(|s| s.success()) {
+        return; // no mkfifo on this system: nothing to assert
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(workspace.read("pipe").map_err(|e| e.to_string())));
+    let error = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("read blocked on a FIFO").unwrap_err();
+    assert!(error.contains("not a regular file"), "{error}");
+}

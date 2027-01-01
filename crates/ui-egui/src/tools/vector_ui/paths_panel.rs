@@ -343,7 +343,12 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
         }
         PathsEvent::Menu { key, command, .. } => {
             let params = match command.as_str() {
-                MAKE_SYMMETRY_PATH => name_of(&doc, &key).map(|name| json!({"name": name})),
+                MAKE_SYMMETRY_PATH => {
+                    if let Some(name) = name_of(&doc, &key) {
+                        crate::symmetry_ui::make_from_panel(app, &name);
+                    }
+                    None
+                }
                 DISABLE_SYMMETRY_PATH => Some(json!({})),
                 _ => None,
             };
@@ -386,7 +391,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     run(app, "path.toSelection", with_params(base, json!({"feather": feather, "antiAlias": anti_alias})));
                 }
                 PathsFooterButton::WorkPath => {
-                    run(app, "select.toWorkPath", json!({"tolerance": 2.0}));
+                    let tolerance = crate::canvas_tool_menu::pen_dialogs::work_path_tolerance(app.ctx());
+                    run(app, "select.toWorkPath", json!({"tolerance": tolerance}));
                 }
                 PathsFooterButton::VectorMask => {
                     run(app, "layer.vectorMask.fromPath", base);
