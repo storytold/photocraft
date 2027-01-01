@@ -907,7 +907,7 @@ fn locked_pixels(app: &PhotocraftApp) -> Option<LockedPixels> {
     let st = app.session.active()?;
     let layer = st.active_layer?;
     let l = st.doc.layer(layer)?;
-    if !l.locks.transparency || st.doc.is_background(layer) || !matches!(l.content, photocraft_doc::LayerContent::Raster(_)) {
+    if !st.doc.effective_locks(layer).transparency || st.doc.is_background(layer) || !matches!(l.content, photocraft_doc::LayerContent::Raster(_)) {
         return None;
     }
     let (_, _, target) = crate::distort_ui::dialog_source(app, photocraft_engine::distort_cmds::LIQUIFY).ok()?;

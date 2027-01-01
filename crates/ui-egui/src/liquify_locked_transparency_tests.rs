@@ -53,6 +53,30 @@ fn changing_to_a_channel_does_not_redirect_the_warning() {
 }
 
 #[test]
+fn transparency_locked_only_on_the_parent_group_still_warns() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 80, "height": 80, "background":"white"})).unwrap();
+    let child = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.run("edit.fill", json!({"color":"#5687a3"})).unwrap();
+    app.run("layer.groupLayers", json!({})).unwrap();
+    let group = app.session.active().unwrap().doc.layers.iter().find(|l| l.children().is_some()).map(|l| l.id.0).unwrap();
+    app.run("layer.setProps", json!({"layer": group, "locks":{"transparency":true}})).unwrap();
+    app.run("layer.select", json!({"layer": child})).unwrap();
+    let st = app.session.active().unwrap();
+    let child_layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert!(!child_layer.locks.transparency && st.doc.effective_locks(child_layer.id).transparency);
+
+    assert!(start(&mut app).unwrap()["warning"].as_str().unwrap().contains("locked"));
+    assert!(app.liquify.is_none());
+    press(&mut app, Key::Escape);
+    assert!(app.liquify.is_none());
+
+    app.control_invoked = true;
+    assert!(start(&mut app).unwrap_err().contains("locked"));
+    assert!(app.liquify.is_none() && !crate::dialogs::alerts::prompt_open(&app));
+}
+
+#[test]
 fn automation_gets_the_warning_without_a_prompt_and_can_still_send_strokes() {
     let mut app = layer();
     app.control_invoked = true;
