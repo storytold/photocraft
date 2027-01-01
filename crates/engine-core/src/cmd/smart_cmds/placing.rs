@@ -440,7 +440,11 @@ fn holds_canvas_laid_fill(layers: &[Layer]) -> bool {
 /// smaller canvas would stretch or move it.
 fn painted_over_canvas(l: &Layer) -> bool {
     let over_canvas = |fill: &Fill| matches!(fill, Fill::Gradient { align: false, .. } | Fill::Pattern { link: false, .. });
-    // A gradient of an effect always spans the layer.
+    // A gradient of an effect spans the layer's effects frame, which is the canvas for a group whose layer mask reveals
+    // everything and holds no pixels: the effects of such a group, patterns linked with it too, are laid out over the canvas.
+    if photocraft_compose::reveal_all_group_mask(l) && photocraft_compose::effects::spans_frame(l) {
+        return true;
+    }
     let pattern_over_canvas = |effect: &Effect| match effect {
         Effect::PatternOverlay { link, .. } => !link,
         Effect::Stroke(stroke) => matches!(stroke.paint, FxPaint::Pattern { .. }) && !stroke.fill.link,

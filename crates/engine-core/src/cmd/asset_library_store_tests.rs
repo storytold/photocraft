@@ -595,6 +595,17 @@ fn a_graphic_keeps_the_colors_of_paint_that_goes_by_the_canvas() {
     .unwrap();
     run(&mut s, "layer.layerStyle.patternOverlay", json!({"link": false}));
     check_graphic(&mut s, (13, 7));
+    // A group with a mask that shows everything and holds no pixels lays its effects out over the canvas.
+    let mut s = picture();
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(13, 7, 43, 17), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    run(&mut s, "layer.groupLayers", json!({"name": "Group"}));
+    run(&mut s, "layer.layerMask.revealAll", json!({}));
+    run(&mut s, "layer.layerStyle.gradientOverlay", json!({"from": "#000000", "to": "#ffffff", "angle": 0}));
+    check_graphic(&mut s, (13, 7));
 }
 
 /// A graphic of hidden layers alone shows them. Beside a layer that shows they are kept hidden, or they could cover it.
