@@ -3493,6 +3493,9 @@ pub(super) fn finish(
     // So do the settings of the filters of [`SEED_NOT_REMEMBERED`] (#32465, #29822, #31661, #32176, #30880).
     let held_settings = held_settings(app, ctx, &cmd);
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
+    if outcome.is_ok() && cmd == "type.warpText" && !crate::type_tool::mask_editing(app) {
+        crate::type_tool::name_edit_history(app);
+    }
     if outcome.is_ok()
         && let Some(before) = held_flatten
     {
