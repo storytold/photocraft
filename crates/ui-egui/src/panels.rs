@@ -63,6 +63,8 @@ mod layers;
 #[cfg(test)]
 mod stale_panel_keys_tests;
 pub(crate) use layers::{HeldArrows as LayersHeldArrows, arrows_to_tool as layers_arrows_to_tool};
+#[cfg(test)]
+mod inactive_tab_menu_tests;
 pub(crate) mod layers_events;
 #[cfg(test)]
 mod layers_eye_menu_tests;
@@ -105,6 +107,8 @@ pub(crate) mod region_versions;
 pub(crate) mod registry;
 pub mod smart_ui;
 pub(crate) mod status_bar;
+#[cfg(test)]
+mod status_bar_item_per_document_tests;
 #[cfg(test)]
 mod status_bar_profile_lab_bitmap_tests;
 #[cfg(test)]
@@ -263,6 +267,10 @@ mod adjustment_row_glyph_tests;
 mod layers_footer_new_layer_tests;
 #[cfg(test)]
 mod layers_footer_refused_tests;
+#[cfg(test)]
+mod layers_new_adjustment_button_ellipsis_tests;
+#[cfg(test)]
+mod layers_new_adjustment_button_order_tests;
 
 #[cfg(test)]
 mod blend_group_glyph_tests;
@@ -340,6 +348,8 @@ mod history_buttons_disabled_tests;
 
 #[cfg(test)]
 mod histogram_compact_source_tests;
+#[cfg(test)]
+mod histogram_float_levels_tests;
 #[cfg(test)]
 mod histogram_lab_channels_tests;
 #[cfg(test)]
