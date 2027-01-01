@@ -134,7 +134,7 @@ fn a_linked_pattern_fill_drag_moves_in_document_space_at_any_view() {
 /// OK on an unchanged fill (a drag back, a press alone) records one "Modify Pattern Fill Layer" step that leaves the
 /// document as it was; Cancel records none.
 #[test]
-fn a_pattern_drag_back_or_a_press_alone_is_no_history_step_and_cancel_discards() {
+fn ok_after_a_pattern_drag_back_or_a_press_alone_records_one_step_and_cancel_discards() {
     let (mut app, dialog, _) = pattern_drag_app(8, false);
     clear_of_dialogs(&mut app, [20.0, 15.0]);
     let start = [20.0, 15.0];
