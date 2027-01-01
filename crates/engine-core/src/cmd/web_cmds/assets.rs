@@ -458,7 +458,9 @@ pub(super) fn image_assets(s: &mut Session, p: &Value) -> Result<Value> {
             });
         }
     }
-    if !switched.is_empty() {
+    // A request for the value the document already has changes nothing, whatever older states hold (a Revert keeps
+    // the unsaved ones): `document_mut` would move the revision.
+    if before.image_assets != on && !switched.is_empty() {
         let replacement = |doc: &std::sync::Arc<Document>| switched.get(&std::sync::Arc::as_ptr(doc)).cloned();
         let st = s.document_mut(id).ok_or(EngineError::NoDocument)?;
         if let Some(new) = replacement(&before) {
@@ -471,14 +473,12 @@ pub(super) fn image_assets(s: &mut Session, p: &Value) -> Result<Value> {
                 snap.doc = new;
             }
         }
-        if before.image_assets != on {
-            // A floating selection goes on floating: only the setting changed under it.
-            let floats = crate::float_cmds::floating(st).is_some();
-            st.bump_view_revision(false);
-            let revision = st.revision;
-            if let Some(piece) = st.floating.as_mut().filter(|_| floats) {
-                piece.revision = revision;
-            }
+        // A floating selection goes on floating: only the setting changed under it.
+        let floats = crate::float_cmds::floating(st).is_some();
+        st.bump_view_revision(false);
+        let revision = st.revision;
+        if let Some(piece) = st.floating.as_mut().filter(|_| floats) {
+            piece.revision = revision;
         }
         crate::action_history::replace_documents(s, id, replacement);
     }

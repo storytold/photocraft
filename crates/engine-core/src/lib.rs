@@ -387,7 +387,7 @@ pub struct Session {
     pub patterns: state::PatternLibrary,
     /// Image › Analysis: Measurement Log and Select Data Points (see `analysis_cmds`).
     pub analysis: state::AnalysisState,
-    /// File menu state: Lock Slices, Image Assets, last Print / Save for Web settings, script
+    /// File menu state: Lock Slices, last Print / Save for Web settings, script
     /// event log (see `automate_cmds`).
     pub file_menu: state::FileMenuState,
     /// Action recording and playback: the recording target, depths and step counters.

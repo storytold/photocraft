@@ -133,8 +133,7 @@ fn document_to_psd_by_mode(
 ) -> Result<(PsdFile, Vec<String>, bool), crate::IoError> {
     let layerless_limit = opts.size_limit_psb.then_some(size_limit);
     if doc.mode == ColorMode::Multichannel {
-        let (mut file, warnings) = crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns)?;
-        apply_image_assets_block(&mut file, doc.image_assets);
+        let (file, warnings) = crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns)?;
         return Ok((file, warnings, false));
     }
     if let Some(mut file) = crate::palette_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns)? {
@@ -142,20 +141,11 @@ fn document_to_psd_by_mode(
         if !opts.embed_icc {
             file.0.resources.retain(|r| r.id != ids::ICC_PROFILE);
         }
-        apply_image_assets_block(&mut file.0, doc.image_assets);
         return Ok((file.0, file.1, false));
     }
     let fmt = doc.pixel_format();
     let (file, warnings) = export_supported_document(doc, opts, depth, ctl, fmt, size_limit, patterns)?;
     Ok((file, warnings, true))
-}
-
-fn apply_image_assets_block(file: &mut PsdFile, on: bool) {
-    file.global_blocks.retain(|b| b.key != crate::psd_import::IMAGE_ASSETS_BLOCK);
-    if on {
-        file.global_blocks.push(global_block(*b"8BIM", crate::psd_import::IMAGE_ASSETS_BLOCK, &[1]));
-        file.global_layer_mask.get_or_insert_with(Default::default);
-    }
 }
 
 /// The Duotone a PSD of `doc` is written with. Photoshop has only 8-bit Duotone: it refuses to open a 16-bit one.

@@ -88,6 +88,41 @@ fn setting_same_state_does_not_mark_document_modified() {
 }
 
 #[test]
+fn same_state_after_revert_does_not_advance_the_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("revert.pcraft").to_string_lossy().into_owned();
+    let mut s = session_with_asset_layer(true);
+    save(&mut s, &path);
+    // Revert keeps the enabled state as an undoable one while the document itself is off again.
+    s.execute("file.generate.imageAssets", json!({"on": true})).unwrap();
+    s.execute("file.revert", json!({})).unwrap();
+    assert!(!s.active().unwrap().doc.image_assets);
+    assert!(!s.active().unwrap().is_dirty());
+
+    let tracked_before = s.active_tracked().unwrap().revision();
+    s.execute("file.generate.imageAssets", json!({"on": false})).unwrap();
+    assert!(!s.active().unwrap().is_dirty(), "setting off while already off leaves the document clean");
+    assert_eq!(s.active_tracked().unwrap().revision(), tracked_before, "no-op does not bump tracked revision");
+}
+
+#[test]
+fn toggling_keeps_a_floating_selection_floating_and_adds_no_history_state() {
+    let mut s = session_with_asset_layer(true);
+    let layer = s.active().unwrap().doc.layers.last().unwrap().id;
+    s.execute("layer.select", json!({"layer": layer.0})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 5})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    let history_before = s.active().unwrap().history.past_len();
+
+    s.execute("file.generate.imageAssets", json!({"on": true})).unwrap();
+    let st = s.active().unwrap();
+    assert!(st.doc.image_assets);
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert_eq!(st.history.past_len(), history_before, "no Move step is added");
+}
+
+#[test]
 fn undo_and_redo_keep_image_assets_state() {
     let mut s = session_with_asset_layer(true);
     s.execute("layer.new.layer", json!({})).unwrap();
