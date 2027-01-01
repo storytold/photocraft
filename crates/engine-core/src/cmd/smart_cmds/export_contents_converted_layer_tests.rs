@@ -139,6 +139,21 @@ fn a_converted_layer_with_an_empty_name_is_exported_as_a_psb() {
     assert!(written.starts_with(PSB_HEAD));
 }
 
+/// A destination that is all extension (`.backup`) is a dotfile with none, as `Path::extension` reads it: the file is
+/// written as it is, whichever contents are stored.
+#[test]
+fn a_destination_dotfile_has_no_extension_and_gets_the_file_as_it_is() {
+    for name in ["Conv", ""] {
+        let (s, id) = converted(&[(name, Rect::new(10, 20, 50, 60))]);
+        let contents = contents_for_export(&s, id).unwrap();
+        for path in ["/out/.backup", "/out/backup", "/out/.pcraft"] {
+            let written = contents_for_path(&s, &contents, path).unwrap();
+            assert_eq!((written.bytes.as_slice(), written.warnings), (contents.bytes.as_slice(), None), "{name:?} to {path}");
+        }
+        assert!(contents_for_path(&s, &contents, "/out/x.psb").unwrap().warnings.is_some(), "{name:?}: a path with an extension still converts");
+    }
+}
+
 fn from_layers(doc: &Document, id: LayerId) -> bool {
     matches!(&doc.layer(id).unwrap().content, LayerContent::Smart(sm) if sm.from_layers)
 }

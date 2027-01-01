@@ -752,15 +752,16 @@ pub struct ExportedContents {
 /// in that format instead, unless the export would not fit in memory.
 pub fn contents_for_path(s: &Session, contents: &ContentsExport, path: &str) -> Result<ExportedContents> {
     let ContentsExport { file_name, bytes, origin, .. } = contents;
-    let ext = |f: &str| {
-        // Not `Path::extension`, to which `.pcraft` (a converted layer with an empty name) is a dotfile without one.
-        base_name(f).rsplit_once('.').map(|(_, e)| match e.to_ascii_lowercase().as_str() {
-            "jpeg" => "jpg".to_string(),
-            "tiff" => "tif".to_string(),
-            e => e.to_string(),
-        })
+    let normal = |e: String| match e.as_str() {
+        "jpeg" => "jpg".to_string(),
+        "tiff" => "tif".to_string(),
+        _ => e,
     };
-    if ext(path).is_none() || ext(path) == ext(file_name) {
+    let ext = |f: &str| std::path::Path::new(f).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).map(normal);
+    // Only the stored name is special: `Path::extension` takes `.pcraft` (a converted layer with an empty name) for a
+    // dotfile without one, while a destination named that way stays a dotfile with no extension.
+    let source_ext = ext(file_name).or_else(|| base_name(file_name).eq_ignore_ascii_case(".pcraft").then(|| "pcraft".to_string()));
+    if ext(path).is_none() || ext(path) == source_ext {
         return Ok(ExportedContents { bytes: bytes.clone(), warnings: None });
     }
     let (document, mut warnings) = decode_source_with_warnings(file_name, bytes)?;

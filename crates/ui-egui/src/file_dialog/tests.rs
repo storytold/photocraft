@@ -952,6 +952,18 @@ fn smart_app() -> (Box<PhotocraftApp>, Arc<ScriptedFiles>, Written, [u64; 2]) {
     (app, files, written, [a, b])
 }
 
+/// Makes the app's writer keep the bytes of the last file it wrote, as well as its path in `written`.
+fn capture_written_bytes(app: &mut PhotocraftApp, written: &Written) -> Rc<RefCell<Vec<u8>>> {
+    let bytes = Rc::new(RefCell::new(Vec::new()));
+    let (paths, kept) = (written.clone(), bytes.clone());
+    app.services.write = Some(Box::new(move |path: &str, data: &[u8]| {
+        paths.borrow_mut().push(path.to_string());
+        *kept.borrow_mut() = data.to_vec();
+        Ok(())
+    }));
+    bytes
+}
+
 fn smart_source(app: &PhotocraftApp, id: u64) -> photocraft_doc::SmartSource {
     match &app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().content {
         photocraft_doc::LayerContent::Smart(sm) => sm.source.clone(),
@@ -1177,12 +1189,14 @@ fn smart_object_source_picker_reports_an_unapplied_filter() -> Result<(), String
 fn export_contents_suggests_the_contents_file_name() {
     let (mut app, files, written, _) = smart_app();
     let ctx = egui::Context::default();
+    let bytes = capture_written_bytes(&mut app, &written);
     menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({})).unwrap();
     // Converted layers are suggested and written as a PSB, with no message after saving (#26913).
     assert_eq!(asked_save(&files), "Layer 1.psb");
     answer(&files, chose("/out/contents.psb"));
     app.poll_file_dialog();
     assert_eq!(*written.borrow(), ["/out/contents.psb"]);
+    assert!(bytes.borrow().starts_with(b"8BPS\x00\x02"), "a version 2 PSB, not the stored PhotoCraft file");
     assert!(!app.ui.status_error, "{}", app.ui.status);
 }
 
@@ -1237,11 +1251,13 @@ fn export_contents_naming_its_layer_asks_for_that_smart_object_or_writes_to_the_
     app.run("layer.new.layer", json!({})).unwrap();
     assert!(menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({})).is_err(), "the active pixel layer is refused");
     assert_eq!(files.open(), 0);
+    let bytes = capture_written_bytes(&mut app, &written);
     menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": a})).unwrap();
     assert_eq!(asked_save(&files), "Layer 1.psb", "the picker is for the named smart object");
     answer(&files, chose("/out/named.psb"));
     app.poll_file_dialog();
     assert_eq!(*written.borrow(), ["/out/named.psb"]);
+    assert!(bytes.borrow().starts_with(b"8BPS\x00\x02"), "a version 2 PSB, not the stored PhotoCraft file");
     // With a path the engine writes the file, and no picker opens.
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("direct.pcraft");

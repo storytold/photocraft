@@ -753,12 +753,14 @@ impl Ex<'_> {
         // Regenerate the private preview from its typed, source-bound value. Never retain a
         // stale block after source replacement or rasterization.
         // The compressed-SVG marker this version knows is written from `svgz_as_vector` below; a
-        // payload it does not know stays with the unchanged Smart Object.
+        // payload it does not know stays with the unchanged Smart Object. The from-layers marker this version
+        // knows is likewise written from `from_layers` below, so a stale one is dropped from any layer, and a
+        // payload it does not know stays verbatim, whatever the layer is now.
         let smart = matches!(l.content, LayerContent::Smart(_));
         raw.retain(|(key, data)| {
             key != &crate::vector_preview::PSD_KEY
                 && (key != &crate::svg::PSD_VECTOR_SVGZ || (smart && data.as_slice() != crate::svg::PSD_VECTOR_SVGZ_V1))
-                && (key != &crate::smart_map::PSD_FROM_LAYERS || (smart && data.as_slice() != crate::smart_map::PSD_FROM_LAYERS_V1))
+                && (key != &crate::smart_map::PSD_FROM_LAYERS || data.as_slice() != crate::smart_map::PSD_FROM_LAYERS_V1)
         });
         let mut regenerated: Vec<([u8; 4], Vec<u8>)> = Vec::new();
         // `keys` is in the importer's priority order (`psd_raw` came from the first key present),

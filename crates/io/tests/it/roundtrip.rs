@@ -249,6 +249,20 @@ fn smart_object_svgz_marker_is_found_behind_an_unknown_payload() {
     assert!(sm.svgz_as_vector);
 }
 
+/// The private from-layers block on a layer that is not a Smart Object: a payload this version does not know stays, the
+/// one it knows is stale there and goes.
+#[test]
+fn raster_layer_from_layers_block_keeps_unknown_payloads() {
+    let unknown = vec![0u8, 0, 0, 2];
+    for (kept, expected) in [(unknown.clone(), vec![unknown.clone()]), (vec![0u8, 0, 0, 1], Vec::new())] {
+        let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
+        d.layers[1].psd_blocks = vec![(*b"pcLy", std::sync::Arc::new(kept))];
+        let back = roundtrip(&d);
+        let blocks: Vec<Vec<u8>> = back.layers[1].psd_blocks.iter().filter(|(k, _)| k == b"pcLy").map(|(_, data)| data.to_vec()).collect();
+        assert_eq!(blocks, expected);
+    }
+}
+
 #[test]
 fn raster_layer_blocks_preserved() {
     let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
