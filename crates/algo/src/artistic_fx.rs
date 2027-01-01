@@ -487,7 +487,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::Photocopy => gs(photocopy_sigma(g("detail"))),
         F::Plaster => gs(0.5 + g("smoothness") * 0.8) + gs(1.5) + 2,
         F::Stamp => gs(0.3 + g("smoothness") * 0.3),
-        F::TornEdges => gs(1.0),
+        F::TornEdges => gs(torn_edges_sigma(g("smoothness"))),
         F::WaterPaper => 2 * (fiber_length(e) / 6.0) as i32 + 2,
         // Twice: hidden pixels within one spread take their colour from up to one spread further.
         F::GlowingEdges => 2 * glowing_edges_spread(e),
@@ -501,6 +501,12 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
 /// How far Glowing Edges carries one pixel into another: the blur and the edge window.
 fn glowing_edges_spread(e: &GalleryEffect) -> i32 {
     gs(0.3 + e.get("smoothness") * 0.25) + (e.get("edgeWidth") / 2.0).ceil() as i32 + 2
+}
+
+/// Gaussian blur sigma controlling Torn Edges outline roughness from Smoothness (1..=15).
+fn torn_edges_sigma(smoothness: f32) -> f32 {
+    let t = ((15.0 - smoothness) / 14.0).clamp(0.0, 1.0);
+    0.5 + 5.1 * t.powf(0.85)
 }
 
 /// Which pixels of `r` (inside `src`) are fully transparent; empty without an alpha channel.
@@ -1150,7 +1156,10 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
                 let (fx, fy) = (x as f32 / feature, y as f32 / feature);
                 let dx = (fbm(fx, fy, 91) - 0.5) * 3.0 * reach;
                 let dy = (fbm(fx, fy, 92) - 0.5) * 3.0 * reach;
-                win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
+                // Pick one neighbour with the bilinear weights. Fractional shifts still move
+                // some pixels at radius one, and document coordinates keep the choice tile-independent.
+                let offset = |delta: f32, axis| (delta + hash01(x, y, axis, 93)).floor() as i32;
+                win.c[i] = src.at(x.saturating_add(offset(dx, 0)), y.saturating_add(offset(dy, 1)));
             }
         }
         F::SprayedStrokes => {
@@ -1303,6 +1312,9 @@ fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
 fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
+    // Glass and Ocean Ripple move one source colour. Round the shift before adding it so
+    // large document coordinates keep their low bits even at zero displacement.
+    let displaced = |src: &Win, x: i32, y: i32, dx: f32, dy: f32| src.at(x.saturating_add(dx.round() as i32), y.saturating_add(dy.round() as i32));
     let bg = rgb(e.background);
     match e.filter {
         F::DiffuseGlow => {
@@ -1338,7 +1350,7 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
             let src = Win { r: win.r, w, h, c: win.c.clone() };
             for (i, (dx, dy)) in glass_shifts(e, win.r).into_iter().enumerate() {
                 let (x, y) = win.xy(i);
-                win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
+                win.c[i] = displaced(&src, x, y, dx, dy);
             }
         }
         F::OceanRipple => {
@@ -1357,7 +1369,7 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
                 let (fx, fy) = (x as f32 / s, y as f32 / s);
                 let dx = shift(vnoise(fx, fy, 111));
                 let dy = shift(vnoise(fx, fy, 112));
-                win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
+                win.c[i] = displaced(&src, x, y, dx, dy);
             }
         }
         _ => return false,
@@ -1577,14 +1589,24 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
         }
         F::TornEdges => {
             let (bal, sm, con) = (g("imageBalance") / 50.0, g("smoothness"), g("contrast"));
-            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
-            blur1(&mut l, w, h, 1.0);
-            let rough = (16.0 - sm) / 15.0 * 0.35;
-            let aa = 0.25 / con;
+            // Split before blurring/tearing so flat regions stay solid regardless of tone (#28817),
+            // reading channel average per #28778.
+            let thresh = bal * 0.988;
+            let mut m: Vec<f32> = win.c.iter().map(|p| if channel_mean(p) < thresh { 1.0 } else { 0.0 }).collect();
+            blur1(&mut m, w, h, torn_edges_sigma(sm));
+            let (amp, lo, hi) = if con <= 17.0 {
+                let u = (con - 1.0) / 16.0;
+                (0.34 + 0.10 * u, 0.12 + 0.392 * u, 0.992 - 0.444 * u)
+            } else {
+                let u = (con - 17.0) / 8.0;
+                let aa = 0.018 - 0.012 * u;
+                (0.44 + 0.50 * u, 0.53 - aa, 0.53 + aa)
+            };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let t = l[i] + (fbm(x as f32 / 2.0, y as f32 / 2.0, 181) - 0.5) * rough;
-                win.c[i] = mix(bg, fg, smoothstep(bal + aa, bal - aa, t));
+                let raw_n = 0.65 * fbm(x as f32 * 0.45, y as f32 * 0.45, 181) + 0.35 * hash01(x, y, 0, 182);
+                let n = clamp01((raw_n - 0.5) * 1.65 + 0.5);
+                win.c[i] = mix(bg, fg, smoothstep(lo, hi, m[i] - n * amp));
             }
         }
         F::WaterPaper => {
