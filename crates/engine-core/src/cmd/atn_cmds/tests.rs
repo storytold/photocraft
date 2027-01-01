@@ -950,8 +950,7 @@ fn a_selective_color_step_in_the_scalar_form_keeps_its_values() {
 /// A setting the exported event has no field for is dropped by export, and the step then plays back
 /// as a different edit: Crystallize's `seed` (#7668), a Radial Blur centre that is non-numeric or
 /// outside 0..1, a fractional Radial Blur amount, a Radial Blur centre together with a layer or
-/// `rasterize: true`, Minimum's and
-/// Maximum's `preserve`, Equalize's `selectedAreaOnly`. Such a step is refused, as one with no
+/// `rasterize: true`, Equalize's `selectedAreaOnly`. Such a step is refused, as one with no
 /// equivalent event already is. So is an adjustment edit that names its layer: the event edits the
 /// active one (#8532).
 #[test]
@@ -959,8 +958,6 @@ fn a_setting_the_event_cannot_hold_is_refused() {
     for (id, params) in [
         ("filter.pixelate.crystallize", json!({"cellSize": 5, "seed": 37})),
         ("filter.blur.radialBlur", json!({"amount": 10, "centerX": "0.25", "centerY": 0.5})),
-        ("filter.other.minimum", json!({"radius": 4, "preserve": "roundness"})),
-        ("filter.other.maximum", json!({"radius": 4, "preserve": "roundness"})),
         ("image.adjustments.equalize", json!({"selectedAreaOnly": false})),
         // Equalize reads `selectedAreaOnly` as a boolean only and refuses the string and null.
         ("image.adjustments.equalize", json!({"selectedAreaOnly": "true"})),
@@ -2879,16 +2876,18 @@ fn save_while_recording_includes_pending_steps() {
     assert_eq!(action["steps"].as_array().unwrap().len(), 2, "both steps must be present without duplication");
 }
 
-/// #7233: the Minimum / Maximum descriptor carries the radius only, so a step with Preserve:
-/// Roundness is refused by strict export (and left out, reported, otherwise) instead of replaying
-/// as the default Squareness. Squareness, explicit or by default, still round-trips.
+/// #7233, #30911: Minimum / Maximum with Preserve: Roundness exports with `preserveShape` so it
+/// round-trips as Roundness instead of replaying as the default Squareness. Squareness, explicit
+/// or by default, still round-trips.
 #[test]
 fn minimum_and_maximum_with_roundness_are_not_exported_as_squareness() {
     for id in ["filter.other.minimum", "filter.other.maximum"] {
         let round = Action { name: "Round".into(), steps: vec![ActionStep::new(id, json!({"radius": 2, "preserve": "roundness"}))], ..Default::default() };
-        assert!(export("Audit", &[&round], &[], false).is_err(), "{id}: strict export refuses it");
-        let (_, skipped) = export("Audit", &[&round], &[], true).unwrap();
-        assert_eq!(skipped, vec![Skipped { action: "Round".into(), step: 0, id: id.into() }], "{id}");
+        let (bytes, skipped) = export("Audit", &[&round], &[], false).unwrap();
+        assert!(skipped.is_empty(), "{id}");
+        let imported = import(&bytes).unwrap();
+        let ActionStep { command: got, params } = &imported.actions[0].steps[0];
+        assert_eq!((got.as_str(), params["radius"].as_f64(), params["preserve"].as_str()), (id, Some(2.0), Some("roundness")), "{id}: {params}");
         for p in [json!({"radius": 2}), json!({"radius": 2, "preserve": "squareness"})] {
             let square = Action { name: "Square".into(), steps: vec![ActionStep::new(id, p.clone())], ..Default::default() };
             let (bytes, skipped) = export("Audit", &[&square], &[], false).unwrap();
