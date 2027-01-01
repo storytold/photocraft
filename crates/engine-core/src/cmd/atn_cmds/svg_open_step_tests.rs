@@ -170,6 +170,9 @@ fn svg_open_rejects_invalid_and_unsupported_settings_without_opening() {
         json!({"path": path_str, "height": 0}),
         json!({"path": path_str, "resolution": 0}),
         json!({"path": path_str, "resolution": -72}),
+        json!({"path": path_str, "width": 100, "resolution": 0.5}),
+        json!({"path": path_str, "units": "pt"}),
+        json!({"path": path_str, "units": "percent", "resolution": 144}),
         json!({"path": path_str, "resolution": 50000}),
         json!({"path": path_str, "width": 100000}),
         json!({"path": path_str, "mode": "cmyk"}),
@@ -249,7 +252,7 @@ fn svg_open_without_params_matches_default_and_rejects_svg_params_on_png() {
     assert_eq!(doc.size, Size::new(100, 60));
     assert_eq!(doc.resolution_dpi, 72.0);
 
-    // SVG open options on a non-SVG file fail cleanly and open nothing.
+    // SVG open options on a non-SVG file change nothing: the file opens as it would without them, and the result says so.
     let dir = std::env::temp_dir().join(format!("photocraft-png-svg-opts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let png_path = dir.join("tiny.png");
@@ -257,8 +260,11 @@ fn svg_open_without_params_matches_default_and_rejects_svg_params_on_png() {
     let png_bytes = photocraft_io::export_flat(&png_doc, photocraft_codecs::Format::Png, &photocraft_io::ExportOptions::default()).unwrap().bytes;
     std::fs::write(&png_path, png_bytes).unwrap();
     let mut s2 = crate::session();
-    assert!(s2.execute("file.openAs", json!({"path": png_path.to_string_lossy(), "resolution": 144})).is_err());
-    assert!(s2.documents().is_empty());
+    let opened = s2.execute("file.openAs", json!({"path": png_path.to_string_lossy(), "resolution": 144, "width": 800})).unwrap();
+    assert_eq!(s2.documents().len(), 1);
+    assert_eq!(s2.active().unwrap().doc.size, Size::new(2, 2));
+    let warnings = opened["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("SVG open settings were ignored") && w.contains("tiny.png"))), "{warnings:?}");
 }
 
 #[test]
@@ -278,6 +284,22 @@ fn atn_svg_open_partial_mode_or_antialias_without_size_or_res_stays_photoshop_st
         let (again, _) = export("SVG Open", &[&imported.actions[0]], &[], false).unwrap();
         assert_eq!(atn::parse(&again).unwrap().actions[0].items[0].descriptor.as_ref(), Some(&d));
     }
+}
+
+#[test]
+fn atn_svg_open_export_skips_mode_or_antialias_without_size_or_resolution() {
+    let action = crate::actions_cmds::Action::new(
+        "Open SVG",
+        vec![
+            ActionStep::new("file.openAs", json!({"path": "/in/icon.svg", "as": "svg", "mode": "rgb"})),
+            ActionStep::new("file.openAs", json!({"path": "/in/icon.svg", "as": "svg", "antiAlias": true, "constrainProportions": true})),
+            ActionStep::new("file.openAs", json!({"path": "/in/icon.svg", "as": "svg", "antiAlias": true, "resolution": 144})),
+        ],
+    );
+    assert!(export("SVG Open", &[&action], &[], false).is_err());
+    let (bytes, skipped) = export("SVG Open", &[&action], &[], true).unwrap();
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    assert_eq!(atn::parse(&bytes).unwrap().actions[0].items.len(), 1);
 }
 
 #[test]
@@ -328,4 +350,31 @@ fn svg_open_rejects_enlarged_whole_tree_fallback_over_raster_limit() {
     let err = s.execute("file.openAs", json!({"path": path_str, "width": 7000})).unwrap_err();
     assert!(err.to_string().contains("24000000") || err.to_string().contains("limit"), "unexpected error: {err}");
     assert!(s.documents().is_empty(), "must not open an empty document on whole-tree raster limit overflow");
+}
+
+#[test]
+fn svg_open_settings_that_size_nothing_keep_the_default_fit_and_minimum_side() {
+    let wide = temp_svg(
+        "wide-default",
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="100"><rect width="20000" height="100" fill="#ff0000"/></svg>"##,
+    );
+    let mut plain = crate::session();
+    plain.execute("file.openAs", json!({"path": wide.to_string_lossy()})).unwrap();
+    let mut with_setting = crate::session();
+    let opened = with_setting.execute("file.openAs", json!({"path": wide.to_string_lossy(), "antiAlias": true})).unwrap();
+    assert_eq!(with_setting.active().unwrap().doc.size, plain.active().unwrap().doc.size);
+    let warnings = opened["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("scaled down"))), "{warnings:?}");
+
+    // A side the aspect ratio derives is at least one pixel, as in the default open; a size asked for is still checked.
+    let thin = temp_svg(
+        "thin-constrained",
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1"><rect width="1000" height="1" fill="#ff0000"/></svg>"##,
+    );
+    let mut s = crate::session();
+    s.execute("file.openAs", json!({"path": thin.to_string_lossy(), "width": 10})).unwrap();
+    assert_eq!(s.active().unwrap().doc.size, Size::new(10, 1));
+    let mut s = crate::session();
+    assert!(s.execute("file.openAs", json!({"path": thin.to_string_lossy(), "width": 0.2})).is_err());
+    assert!(s.documents().is_empty());
 }

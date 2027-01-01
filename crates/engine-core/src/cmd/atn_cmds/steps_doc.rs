@@ -177,9 +177,17 @@ pub(super) fn open_to(_: &str, p: &Value) -> Option<Descriptor> {
     if units_given.is_some() && !has_dim {
         return None;
     }
+    let mut has_resolution = false;
     if let Some(v) = p.get("resolution").filter(|v| !v.is_null()) {
         let r = v.as_f64().filter(|n| n.is_finite() && *n > 0.0)?;
         svg = svg.with("Rslt", D::UnitFloat { unit: RSL, value: r });
+        has_resolution = true;
+    }
+    // `open_from` reads a descriptor with a mode or anti-alias setting but no size or resolution as a kept
+    // Photoshop step, so one written for it would not play after a reload.
+    let has_mode_or_anti_alias = ["mode", "antiAlias"].iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null()));
+    if has_mode_or_anti_alias && !has_dim && !has_resolution {
+        return None;
     }
     if let Some(v) = p.get("mode").filter(|v| !v.is_null()) {
         let m = v.as_str()?.to_ascii_lowercase();

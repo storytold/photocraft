@@ -2011,6 +2011,9 @@ fn app_open_svg_param(params: &Value) -> photocraft_engine::Result<Option<photoc
         Some(v) => Some(v.as_bool().ok_or_else(|| bad("expected boolean for `constrainProportions`".into()))?),
     };
     let opts = SvgOpenOptions { width: dim("width")?, height: dim("height")?, resolution, mode, anti_alias, constrain_proportions };
+    if given("units").is_some() && opts.width.is_none() && opts.height.is_none() {
+        return Err(bad("`units` needs `width` or `height`".into()));
+    }
     opts.validate().map_err(|e| bad(e.to_string()))?;
     Ok(Some(opts))
 }
@@ -2022,8 +2025,11 @@ fn open_automation_svg_bytes(
     approved: bool,
     svg_open: photocraft_io::svg::SvgOpenOptions,
 ) -> photocraft_engine::Result<Vec<String>> {
+    // A preset file is no SVG: it opens as it does without the settings, which the result says it ignored.
     if crate::preset_files_ui::is_preset_file(name) {
-        return Err(EngineError::Other("SVG open options apply only to SVG files".into()));
+        let mut warnings = app.open_automation_bytes_typed(name, bytes, approved)?;
+        warnings.push(photocraft_io::svg_open_ignored_warning(name));
+        return Ok(warnings);
     }
     let events_enabled = app.session.prefs().script_events.enabled;
     if events_enabled {
@@ -2095,13 +2101,8 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool, params: &Value)
         Ok(opts) => opts,
         Err(error) => return control_error(error),
     };
-    if svg_open.is_none()
-        && let Some(outcome) = open_pcraft_directory(app, path)
-    {
+    if let Some(outcome) = open_pcraft_directory(app, path, svg_open.is_some()) {
         return outcome;
-    }
-    if svg_open.is_some() && path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(photocraft_format::EXTENSION)) {
-        return control_error(EngineError::Other("SVG open options apply only to SVG files".into()));
     }
     // The version about to be read: one another app writes during the open is a change. Without a read location, the
     // file is the one the tab would write back to.
@@ -2175,8 +2176,9 @@ fn automation_location(app: &PhotocraftApp, path: &str) -> Option<String> {
 
 /// Directory .pcraft (the native on-disk form) loads through a capability-scoped
 /// source; the single-file (zip) form falls back to the bytes path, as do all
-/// other formats. `None` means "not a directory .pcraft".
-fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
+/// other formats. `None` means "not a directory .pcraft". A directory .pcraft is no SVG: with
+/// `svg_settings_given` it opens as it does without them, and the result says they were ignored.
+fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str, svg_settings_given: bool) -> Option<Reply> {
     if !path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(photocraft_format::EXTENSION)) {
         return None;
     }
@@ -2192,7 +2194,8 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
             app.sync_views();
             app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &name)]);
             app.ui.status_error = false;
-            Some(ok(json!({"path": path, "name": name, "warnings": []})))
+            let warnings: Vec<String> = if svg_settings_given { vec![photocraft_io::svg_open_ignored_warning(path)] } else { Vec::new() };
+            Some(ok(json!({"path": path, "name": name, "warnings": warnings})))
         }
         Ok(None) => None, // a regular file: the bytes path reads the zip form
         Err(error) => Some(control_error(error)),

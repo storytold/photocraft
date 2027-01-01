@@ -900,6 +900,9 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
+/// Smallest resolution (pixels per inch) accepted for explicit SVG open options, as for every other resolution setting.
+pub const MIN_OPEN_RESOLUTION: f64 = 1.0;
+
 /// Largest resolution (pixels per inch) accepted for explicit SVG open options.
 pub const MAX_OPEN_RESOLUTION: f64 = 30_000.0;
 
@@ -949,8 +952,8 @@ impl SvgOpenOptions {
         }
         if let Some(r) = self.resolution {
             let r_f32 = r as f32;
-            if !r.is_finite() || r <= 0.0 || r > MAX_OPEN_RESOLUTION || !r_f32.is_finite() || r_f32 <= 0.0 {
-                return Err(IoError::Svg(format!("invalid SVG resolution: {r} ppi (must be finite, > 0, and <= {MAX_OPEN_RESOLUTION})")));
+            if !r.is_finite() || !(MIN_OPEN_RESOLUTION..=MAX_OPEN_RESOLUTION).contains(&r) || !r_f32.is_finite() || r_f32 < MIN_OPEN_RESOLUTION as f32 {
+                return Err(IoError::Svg(format!("invalid SVG resolution: {r} ppi (must be from {MIN_OPEN_RESOLUTION} to {MAX_OPEN_RESOLUTION})")));
             }
         }
         if let Some(w) = self.width
@@ -987,15 +990,31 @@ fn page(tree: &usvg::Tree, unit: f32, warnings: &mut Vec<String>) -> Canvas {
     let limit = MAX_SIDE as f32;
     let scale = (limit / w).min(limit / h).min(1.0);
     if scale < 1.0 {
-        warnings.push(format!("SVG: the {w:.0} × {h:.0} px drawing was scaled down to fit {MAX_SIDE} px"));
+        warnings.push(scaled_down_warning(f64::from(w), f64::from(h)));
     }
     let side = |v: f32| ((v * scale).round() as u32).clamp(1, MAX_SIDE);
     let k = scale * unit;
     Canvas { size: Size::new(side(w), side(h)), scale_x: k, scale_y: k, resolution_dpi: 72.0 }
 }
 
-/// Target canvas and per-axis scale for explicit SVG open options.
-fn canvas_for_open(tree: &usvg::Tree, unit: f32, open: &SvgOpenOptions) -> Result<Canvas, IoError> {
+/// The factor (at most 1) that brings a `w` × `h` px drawing within [`MAX_SIDE`], with a warning when it is below 1.
+fn fit_scale(w: f64, h: f64, warnings: &mut Vec<String>) -> f64 {
+    let limit = f64::from(MAX_SIDE);
+    let scale = (limit / w).min(limit / h).min(1.0);
+    if scale < 1.0 {
+        warnings.push(scaled_down_warning(w, h));
+    }
+    scale
+}
+
+fn scaled_down_warning(w: f64, h: f64) -> String {
+    format!("SVG: the {w:.0} × {h:.0} px drawing was scaled down to fit {MAX_SIDE} px")
+}
+
+/// Target canvas and per-axis scale for explicit SVG open options. Without a `width` or `height` the drawing keeps
+/// its size at the target resolution and, as [`page`] does, is scaled down to fit [`MAX_SIDE`] with a warning; a side
+/// the aspect ratio derives is at least 1 px. A size the settings ask for is refused when it is not 1 to [`MAX_SIDE`] px.
+fn canvas_for_open(tree: &usvg::Tree, unit: f32, open: &SvgOpenOptions, warnings: &mut Vec<String>) -> Result<Canvas, IoError> {
     open.validate()?;
     let resolution = open.resolution.unwrap_or(72.0);
     let tree_w = f64::from(tree.size().width());
@@ -1010,36 +1029,23 @@ fn canvas_for_open(tree: &usvg::Tree, unit: f32, open: &SvgOpenOptions) -> Resul
         SvgSizeUnit::Points => dim.value * resolution / 72.0,
         SvgSizeUnit::Percent => natural * (dim.value / 100.0),
     };
-    let (tw, th) = match open.constrain_proportions {
-        Some(true) => match (open.width, open.height) {
-            // Constrained with both given: width wins and height is ignored.
-            (Some(w), _) => {
-                let tw = resolve(w, nat_w);
-                (tw, tw * (nat_h / nat_w))
-            }
-            (None, Some(h)) => {
-                let th = resolve(h, nat_h);
-                (th * (nat_w / nat_h), th)
-            }
-            (None, None) => (nat_w, nat_h),
-        },
-        Some(false) => {
-            let tw = open.width.map_or(nat_w, |w| resolve(w, nat_w));
-            let th = open.height.map_or(nat_h, |h| resolve(h, nat_h));
-            (tw, th)
+    let (tw, th) = match (open.width, open.height, open.constrain_proportions) {
+        (None, None, _) => {
+            let (w, h) = (nat_w.max(1.0), nat_h.max(1.0));
+            let scale = fit_scale(w, h, warnings);
+            (w * scale, h * scale)
         }
-        None => match (open.width, open.height) {
-            (Some(w), Some(h)) => (resolve(w, nat_w), resolve(h, nat_h)),
-            (Some(w), None) => {
-                let tw = resolve(w, nat_w);
-                (tw, tw * (nat_h / nat_w))
-            }
-            (None, Some(h)) => {
-                let th = resolve(h, nat_h);
-                (th * (nat_w / nat_h), th)
-            }
-            (None, None) => (nat_w, nat_h),
-        },
+        // Constrained with both given: width wins and height is ignored.
+        (Some(w), _, Some(true)) | (Some(w), None, None) => {
+            let tw = resolve(w, nat_w);
+            (tw, (tw * (nat_h / nat_w)).max(1.0))
+        }
+        (None, Some(h), Some(true) | None) => {
+            let th = resolve(h, nat_h);
+            ((th * (nat_w / nat_h)).max(1.0), th)
+        }
+        (w, h, Some(false)) => (w.map_or(nat_w, |w| resolve(w, nat_w)), h.map_or(nat_h, |h| resolve(h, nat_h))),
+        (Some(w), Some(h), None) => (resolve(w, nat_w), resolve(h, nat_h)),
     };
     if !tw.is_finite() || !th.is_finite() {
         return Err(IoError::Svg("SVG target size overflowed".into()));
@@ -1319,7 +1325,7 @@ fn import_parsed_with_limits(
         warnings.push("SVG: the text needs a font and none is installed, so it was dropped".to_string());
     }
     let cv = match policy.svg_open {
-        Some(open) => canvas_for_open(&tree, page_scale, open)?,
+        Some(open) => canvas_for_open(&tree, page_scale, open, &mut warnings)?,
         None => page(&tree, page_scale, &mut warnings),
     };
     check_filter_cost_xy(&tree, cv.scale_x, cv.scale_y)?;

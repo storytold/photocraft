@@ -298,9 +298,6 @@ fn open_bytes_as_inner(
     }
     let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), as_ext, path.as_deref(), bytes)?;
     let (r, raw_settings) = if let Some((imported, settings)) = raw {
-        if opts.svg_open.is_some() {
-            return Err(EngineError::BadParams { cmd: "file.openAs".into(), msg: "SVG open options apply only to SVG files".into() });
-        }
         (imported, Some(settings))
     } else {
         let r = photocraft_io::import_with_options_as(&decode_name, bytes, as_ext, &opts).map_err(|e| match as_ext {
@@ -314,6 +311,10 @@ fn open_bytes_as_inner(
     }
     let mut doc = r.document;
     let mut warnings = r.warnings;
+    // A camera raw the RAW settings open never reaches the SVG importer, which would note the settings it ignored.
+    if raw_settings.is_some() && opts.svg_open.is_some() {
+        warnings.push(photocraft_io::svg_open_ignored_warning(name));
+    }
     tag_exr_colorspace(s, &decode_name, &mut doc);
     raw_defaults(s, &warnings, &mut doc);
     if raw_settings.is_none() && !batch_factory_raw {
@@ -490,6 +491,9 @@ fn svg_open_param(p: &Value) -> Result<Option<photocraft_io::svg::SvgOpenOptions
         Some(v) => Some(v.as_bool().ok_or_else(|| bad("expected boolean for \"constrainProportions\"".into()))?),
     };
     let opts = SvgOpenOptions { width: dim("width")?, height: dim("height")?, resolution, mode, anti_alias, constrain_proportions };
+    if given("units").is_some() && opts.width.is_none() && opts.height.is_none() {
+        return Err(bad("\"units\" needs \"width\" or \"height\"".into()));
+    }
     opts.validate().map_err(|e| bad(e.to_string()))?;
     Ok(Some(opts))
 }
