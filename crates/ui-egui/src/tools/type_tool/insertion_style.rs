@@ -42,13 +42,20 @@ fn pending_across_deletion(app: &PhotocraftApp, start: usize, end: usize, kind: 
 
 pub(super) fn shown(app: &PhotocraftApp, c: &mut photocraft_doc::text::CharStyle) {
     if let Some(p) = pending(app) {
-        // The caret may now inherit from a different run, for example after Backspace.
+        // The pending style is a snapshot. Apply its font fields when show_run_font is false,
+        // the parts of a pasted style, its explicit size and baseline shift, and its toggles (including resets). All other
+        // fields come from the caret's current inherited style, which can change after Backspace (#33788).
         let (size, shift) = (c.size_pt, c.baseline_shift_pt);
         if !p.show_run_font {
-            c.clone_from(&p.style);
-        } else {
-            keep_pasted_parts(c, p);
+            c.font_family.clone_from(&p.style.font_family);
+            c.font_style.clone_from(&p.style.font_style);
+            c.weight = p.style.weight;
+            c.italic = p.style.italic;
+            c.postscript_name.clone_from(&p.style.postscript_name);
+            c.variations.clone_from(&p.style.variations);
         }
+        // The parts of a pasted style that no toggle holds (#28247).
+        keep_pasted_parts(c, p);
         c.size_pt = if p.size_explicit { p.style.size_pt } else { size };
         c.baseline_shift_pt = if p.baseline_shift_explicit { p.style.baseline_shift_pt } else { shift };
         apply_toggles(c, &p.toggles);
