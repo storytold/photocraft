@@ -626,7 +626,8 @@ pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, par
         return Ok(None);
     }
     if drops_for(s, id) {
-        s.admit(id, spec, params)?;
+        let run_params = s.admit(id, spec, params)?;
+        crate::type_dynamic_cmds::check_release(s, id, &run_params)?;
     }
     before_command(s, id)
 }

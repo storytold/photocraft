@@ -55,6 +55,10 @@ fn refused(app: &mut PhotocraftApp, why: String) {
 /// Runs `id` as a history state of its own: a text edit in progress is committed first.
 fn run_after_edit(app: &mut PhotocraftApp, id: &str) {
     let Some((layer, _)) = target(app) else { return };
+    if app.ui.text_edit.is_none() {
+        run(app, id, json!({}));
+        return;
+    }
     // Refused first, so the edit goes on when the command cannot run.
     if let Err(e) = app.session.precheck(id, &json!({"layer": layer})) {
         return refused(app, e.to_string());
@@ -143,14 +147,15 @@ pub(super) fn section(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         });
     });
+    // A spacing field can commit when the user clicks Release or switches Dynamic fit off.
+    for change in changes {
+        run(app, "type.dynamicText.set", change);
+    }
     if switched {
         switch(app, now.is_none());
     }
     if let Some(id) = own_step {
         run_after_edit(app, id);
-    }
-    for change in changes {
-        run(app, "type.dynamicText.set", change);
     }
     if let Some(alert) = alert {
         crate::tools::option_cells::range_alert(app, ui, &alert);

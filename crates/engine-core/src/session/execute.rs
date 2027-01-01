@@ -97,7 +97,8 @@ impl Session {
         {
             return Err(EngineError::BadParams { cmd: id.to_string(), msg: format!("no layer {}", l.0) });
         }
-        self.admit(id, spec, params).map(|_| ())
+        let run_params = self.admit(id, spec, params)?;
+        crate::type_dynamic_cmds::check_release(self, id, &run_params)
     }
 
     /// What `dispatch` checks once the params are valid, before a floating selection drops (so a

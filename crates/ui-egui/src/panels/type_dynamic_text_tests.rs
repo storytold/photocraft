@@ -124,6 +124,42 @@ fn release_keeps_the_picture_as_ordinary_type_in_one_step() {
     assert_eq!((text(&h).dynamic, &text(&h).runs), (fitted.dynamic, &fitted.runs));
 }
 
+#[test]
+fn spacing_committed_with_release_or_dynamic_fit_is_saved_first() {
+    for (field, percent, action, role) in [("Word spacing", "250", "Release", Role::Button), ("Line spacing", "200", "Dynamic fit", Role::CheckBox)] {
+        let mut h = harness(PROSE, [300.0, 250.0]);
+        click(&mut h, "Block");
+        h.get_by_role_and_label(Role::SpinButton, field).click();
+        h.run_steps(3);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(percent.into()));
+        h.step();
+        let before = text(&h).dynamic.unwrap();
+        // Raw input and the queued accessibility click reach the same frame.
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.get_by_role_and_label(role, action).click_accesskit();
+        h.step();
+        assert!(!h.state().ui.status_error, "{action}: {}", h.state().ui.status);
+        let plain = text(&h).clone();
+        assert_eq!(plain.dynamic, None, "{action}");
+        run(&mut h, "edit.undo", json!({}));
+        let fitted = text(&h);
+        let changed = fitted.dynamic.unwrap();
+        if action == "Release" {
+            assert!(changed.word_spacing > before.word_spacing);
+            assert_same_picture(fitted, &plain, "spacing committed with Release");
+        } else {
+            assert!(changed.line_spacing > before.line_spacing);
+        }
+    }
+}
+
 /// The command without the GUI, on text and settings that ordinary type sets differently.
 #[test]
 fn release_keeps_the_picture_of_other_blocks() {
@@ -230,6 +266,9 @@ fn release_is_refused_where_it_is_not_defined() {
         t.orientation = photocraft_doc::text::Orientation::Horizontal;
         t.shape = TextShape::Path { path: Default::default(), start: 0.0, end: None, flip: false, lower_half: false };
     });
+    set(&mut h, &|t| t.shape = TextShape::Point);
+    run(&mut h, "type.dynamicText.off", json!({"layer": id.0}));
+    assert_eq!(text(&h).dynamic, None);
 }
 
 /// Ordinary list items hang from their markers, a Block layout's lines do not: Release says so and changes nothing.
@@ -247,6 +286,40 @@ fn release_is_refused_when_ordinary_type_would_look_different() {
     assert!(h.state().ui.status_error, "the status bar says why");
     assert!(h.state().ui.text_edit.is_some(), "the text edit goes on");
     assert_eq!((text(&h).dynamic, &text(&h).runs, steps(&h)), (before.dynamic, &before.runs, was));
+}
+
+#[test]
+fn a_refused_release_keeps_the_floating_selection() {
+    let mut h = harness(PROSE, [300.0, 250.0]);
+    let id = active(&h);
+    run(&mut h, "type.setStyle", json!({"list": "bullet"}));
+    click(&mut h, "Block");
+    run(&mut h, "layer.new.layer", json!({}));
+    run(&mut h, "select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20}));
+    run(&mut h, "edit.fill", json!({"color": "#ff0000"}));
+    run(&mut h, "select.float", json!({"dx": 15, "dy": 0}));
+    let before = steps(&h);
+    let s = &mut h.state_mut().session;
+    assert!(photocraft_engine::float_cmds::floating(s.active().unwrap()).is_some());
+    let err = s.execute("type.dynamicText.release", json!({"layer": id.0})).unwrap_err();
+    assert!(err.to_string().contains("ordinary type cannot keep the look"));
+    assert!(photocraft_engine::float_cmds::floating(s.active().unwrap()).is_some());
+    assert_eq!(steps(&h), before);
+}
+
+#[test]
+fn a_locked_layer_is_refused_before_comparing_the_picture() {
+    let mut h = harness(PROSE, [300.0, 250.0]);
+    run(&mut h, "type.setStyle", json!({"list": "bullet"}));
+    click(&mut h, "Block");
+    run(&mut h, "layer.lockLayers", json!({"all": true}));
+    let s = &mut h.state_mut().session;
+    let params = json!({});
+    let checked = s.precheck("type.dynamicText.release", &params);
+    let dispatched = s.execute("type.dynamicText.release", params);
+    for result in [checked.map(|()| Value::Null), dispatched] {
+        assert!(result.unwrap_err().to_string().contains("the layer is locked"));
+    }
 }
 
 /// Justification stretches letters to fill the box where the fitted line is narrower. After a tiny first letter the

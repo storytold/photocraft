@@ -84,7 +84,8 @@ fn is_releasable_text(t: &TextLayer) -> std::result::Result<(), String> {
         return Err("vertical Dynamic Text cannot be released".into());
     }
     match t.shape {
-        TextShape::Box { .. } | TextShape::Point => Ok(()),
+        TextShape::Box { .. } => Ok(()),
+        TextShape::Point => Err("point Dynamic Text cannot be released".into()),
         TextShape::Area { .. } | TextShape::Path { .. } => Err("Dynamic Text in a shape or on a path cannot be released".into()),
     }
 }
@@ -363,16 +364,21 @@ fn spacing_params(p: &Value) -> Result<(Option<f32>, Option<f32>, &'static str)>
     Ok((word, line, label))
 }
 
-/// The `check_params` hook: a spacing request or a release that cannot run is refused before a floating selection drops.
-pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
-    match id {
-        "type.dynamicText.set" => spacing_params(p).map(|_| ()),
-        "type.dynamicText.release" => match (s.active(), text_param(s, p)) {
-            (Some(d), Ok(t)) if is_releasable_text(t).is_ok() => released(t, d.doc.resolution_dpi).map(|_| ()),
-            _ => Ok(()),
-        },
-        _ => Ok(()),
+/// Validates spacing before dispatch can change the document.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "type.dynamicText.set" {
+        spacing_params(p)?;
     }
+    Ok(())
+}
+
+/// After admission, check whether Release can keep the fitted look before a caller ends a text edit or drops a floating selection.
+pub(crate) fn check_release(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "type.dynamicText.release" {
+        let dpi = s.active().ok_or(EngineError::NoDocument)?.doc.resolution_dpi;
+        released(text_param(s, p)?, dpi)?;
+    }
+    Ok(())
 }
 
 /// Changes the spacing of a Block layer. The lines keep their words and span the box; the box
