@@ -726,6 +726,9 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
             // image (#30718). The dialog drops a remembered number its row does not accept, so the run's own limit is stored.
             ParamKind::Range { min, max, .. } if min <= max => v.as_f64().filter(|n| n.is_finite()).map(|n| FieldValue::Number(n.clamp(*min, *max))),
             ParamKind::Range { .. } => None,
+            ParamKind::Custom(_) if command == RIPPLE && param.key == RIPPLE_AMOUNT => {
+                v.as_f64().filter(|n| n.is_finite()).map(|n| FieldValue::Number(n.clamp(RIPPLE_AMOUNT_MIN, RIPPLE_AMOUNT_MAX)))
+            }
             ParamKind::Choice { .. } | ParamKind::Radio { .. } => v.as_str().map(|s| FieldValue::Text(s.to_owned())),
             _ => None,
         };
@@ -878,6 +881,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == SCALE_EFFECTS && p.key == "scale" {
                 return scale_effects_row(p);
             }
+            p = ripple_amount_row(command, p);
             p = range_unit(command, p);
             p = wave_limit_row(command, p);
             round_corners_default(command, &mut p);
@@ -1107,6 +1111,156 @@ fn scale_effects_row(p: Param) -> Param {
         shown.edit.response
     })
     .opens_with(default)
+}
+
+const RIPPLE: &str = "filter.distort.ripple";
+const RIPPLE_AMOUNT: &str = "amount";
+const RIPPLE_AMOUNT_MIN: f64 = -999.0;
+const RIPPLE_AMOUNT_MAX: f64 = 999.0;
+
+#[derive(Clone)]
+struct RippleAlert {
+    range: craft::ui::text::RangeAlert,
+    env: Env,
+    emptied: bool,
+    /// Held while a pointer press is down (e.g. clicking Cancel or OK) so the alert waits for release.
+    ready: bool,
+}
+
+fn ripple_alert_id() -> egui::Id {
+    egui::Id::unique("pc-ripple-amount-alert")
+}
+
+/// Whether `command` is Filter › Distort › Ripple or its New Filter Layer dialog.
+pub(super) fn is_ripple(command: &str) -> bool {
+    filter_of(command) == RIPPLE
+}
+
+/// Takes the range or empty-field alert Ripple's Amount field raised once ready (#31806, #31807).
+pub(super) fn take_ripple_alert(ctx: &egui::Context) -> Option<Alert<'static>> {
+    let taken = ctx.data_mut(|d| {
+        let slot = d.get_temp_mut_or_default::<Option<RippleAlert>>(ripple_alert_id());
+        if slot.as_ref().is_some_and(|pending| pending.ready) { slot.take() } else { None }
+    })?;
+    let RippleAlert { mut range, env, emptied, .. } = taken;
+    if emptied {
+        range.whole = true;
+        range.unit = None;
+        range.unit_kind = None;
+        range.decimals = 0..=0;
+        Some(Alert::invalid_entry(tl!("Ripple"), &range, &env))
+    } else {
+        let words = env.words::<craft::ui::text::TextWords>();
+        let low = env.units().number_ungrouped(*range.range.start(), 0..=0);
+        let high = env.units().number_ungrouped(*range.range.end(), 0..=0);
+        let message = words.range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+        Some(Alert::new(tl!("Ripple"), message))
+    }
+}
+
+/// Discards any pending Ripple alert once no Ripple dialog is open (for example after Cancel or close).
+pub(super) fn discard_ripple_alert(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove_temp::<Option<RippleAlert>>(ripple_alert_id()));
+}
+
+/// Ripple's Amount row (#31806): whole percents from -999 to 999 over a slider. Clearing the field and leaving it
+/// (Tab or clicking OK) raises the `"Ripple"` invalid-entry alert with plain limits and restores the previous value;
+/// Enter in an empty field and `"-"` alone keep today's behaviour.
+fn ripple_amount_row(command: &str, p: Param) -> Param {
+    if command != RIPPLE || p.key != RIPPLE_AMOUNT {
+        return p;
+    }
+    let ParamKind::Range { min, max, default, .. } = p.kind else { return p };
+    let label = p.label;
+    Param::custom(RIPPLE_AMOUNT, label.clone(), move |ui, fields, cx| {
+        use craft::ui::contract::Props as _;
+        let value = fields.number(RIPPLE_AMOUNT).filter(|v| v.is_finite()).unwrap_or(default).round().clamp(min, max);
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let pointer_down = ui.input(|i| i.pointer.any_down());
+        let mut slider = craft::ui::form::SliderField::new(label.clone(), Bind::given(value).reset(default), min..=max)
+            .layout(craft::ui::form::SliderFieldLayout::Stacked)
+            .after_slider(craft::ui::form::AfterSlider::FocusNumber)
+            .unit_kind(UnitKind::Percent)
+            .field_decimals(craft::ui::form::FieldDecimals::AtMost(0))
+            .step(1.0)
+            .caption_access_key('A', None);
+        if let Some(key) = cx.part_key(RIPPLE_AMOUNT) {
+            slider = slider.automation_key(key);
+        }
+        let shown = slider.show(ui);
+        cx.gesture(&shown.edit.events);
+        let emptied_alert = !enter && shown.emptied.is_some();
+        let mut held_alert = false;
+        if let Some(range) = shown.out_of_range.clone() {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(ripple_alert_id(), Some(RippleAlert { range, env: Env::of(ui), emptied: false, ready: !pointer_down }));
+            });
+            held_alert = true;
+        } else if emptied_alert
+            && let Some(range) = shown.emptied.clone()
+        {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(ripple_alert_id(), Some(RippleAlert { range, env: Env::of(ui), emptied: true, ready: !pointer_down }));
+            });
+            held_alert = true;
+        } else if !pointer_down {
+            ui.ctx().data_mut(|d| {
+                if let Some(pending) = d.get_temp_mut_or_default::<Option<RippleAlert>>(ripple_alert_id())
+                    && !pending.ready
+                {
+                    pending.ready = true;
+                    held_alert = true;
+                }
+            });
+        } else if ui.ctx().data(|d| d.get_temp::<Option<RippleAlert>>(ripple_alert_id()).flatten().is_some_and(|pending| !pending.ready)) {
+            held_alert = true;
+        }
+        cx.unparsed(shown.edit.unparsed || held_alert);
+        if let Some(v) = shown.edit.value().copied().filter(|v| v.is_finite()) {
+            fields.set(RIPPLE_AMOUNT, v.round().clamp(min, max));
+        }
+        shown.edit.response
+    })
+    .opens_with(default)
+    .on_set(set_ripple_amount)
+    .full_width()
+}
+
+/// A Ripple Amount set from outside the row (scripts, automation), held to -999..=999 as the schema's range row did.
+fn set_ripple_amount(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let amount = value
+        .as_f64()
+        .filter(|v| v.is_finite() && (RIPPLE_AMOUNT_MIN..=RIPPLE_AMOUNT_MAX).contains(v))
+        .ok_or_else(|| format!("{key} takes a number from {RIPPLE_AMOUNT_MIN} to {RIPPLE_AMOUNT_MAX}"))?;
+    fields.set(key, FieldValue::Number(amount.round()));
+    Ok(())
+}
+
+/// Keeps the Amount of a confirmed Ripple dialog beside Size: its row is custom, so the framework's memory leaves it out (#31800).
+fn remember_ripple_amount(ctx: &egui::Context, command: &str, fields: &DialogFields) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    if filter_of(command) != RIPPLE {
+        return;
+    }
+    let Some(amount) = fields.number(RIPPLE_AMOUNT).filter(|v| v.is_finite()) else { return };
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    saved.set(RIPPLE_AMOUNT, amount.clamp(RIPPLE_AMOUNT_MIN, RIPPLE_AMOUNT_MAX));
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+}
+
+/// Restores the last confirmed or scripted Ripple Amount when opening the dialog (#31800).
+fn restore_ripple_amount(ctx: &egui::Context, command: &str, fields: &mut DialogFields) {
+    if filter_of(command) != RIPPLE {
+        return;
+    }
+    let key = SaveKey::named(super::params::memory_scope(command));
+    if let Some(amount) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key)
+        .and_then(|saved| saved.number(RIPPLE_AMOUNT))
+        .filter(|v| (RIPPLE_AMOUNT_MIN..=RIPPLE_AMOUNT_MAX).contains(v))
+    {
+        fields.set(RIPPLE_AMOUNT, amount);
+    }
 }
 
 /// The values `command`'s dialog opens with before the remembered ones: the open document's, the
@@ -1418,6 +1572,7 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     if filter_of(command) == emboss_angle::COMMAND {
         emboss_angle::remember(ctx, command, &result.fields);
     }
+    remember_ripple_amount(ctx, command, &result.fields);
     if command == MATCH_COLOR {
         super::match_color_amounts::remember(ctx, &result.fields);
     }
@@ -2224,6 +2379,7 @@ fn open_as(
     {
         fields.set("angle", angle);
     }
+    restore_ripple_amount(app.ctx(), command, &mut fields);
     // Match Color opens with the amounts of the last confirmed one. Not in `reset`: Alt + Reset gives the defaults.
     if command == MATCH_COLOR {
         super::match_color_amounts::restore(app.ctx(), &mut fields);

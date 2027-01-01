@@ -1197,6 +1197,8 @@ mod radial_blur_spin_centre_tests;
 #[cfg(test)]
 mod rasterize_prompt_smart_fill_history_name_tests;
 #[cfg(test)]
+mod ripple_empty_amount_alert_tests;
+#[cfg(test)]
 mod ripple_percent_sign_tests;
 #[cfg(test)]
 mod ripple_range_alert_tests;
