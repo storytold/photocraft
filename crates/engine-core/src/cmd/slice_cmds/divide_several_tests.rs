@@ -36,6 +36,7 @@ fn divides_two_user_slices_in_one_step_preserving_order_and_single_undo() {
     let past = s.active().unwrap().history.past_len();
 
     let r = s.execute("slice.divide", json!({"slices": [a, b], "horizontal": 3})).unwrap();
+    assert!(r.get("skipped").is_none());
     assert_eq!(r["count"], 6);
     let returned_ids: Vec<u32> = r["slices"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
     assert_eq!(returned_ids.len(), 6);
@@ -93,18 +94,21 @@ fn layer_based_slices_are_skipped_in_mixed_selection_and_refused_alone() {
     let a = s.execute("slice.new", json!({"name": "A", "rect": [100, 100, 150, 100]})).unwrap()["slice"].as_u64().unwrap() as u32;
     let layer_id = add_layer_with_rect(&mut s, Rect::new(300, 50, 450, 150));
     let layer_slice = s.execute("layer.newLayerBasedSlice", json!({"layer": layer_id.0})).unwrap()["slice"].as_u64().unwrap() as u32;
+    let layer_number = slices::resolve(&s.active().unwrap().doc).into_iter().find(|r| r.id == Some(layer_slice)).unwrap().number;
 
     // Passing ONLY layer-based slice(s) is refused cleanly with no history step.
     let before = s.active().unwrap().doc.slices.clone();
     let past = s.active().unwrap().history.past_len();
     assert!(s.execute("slice.divide", json!({"slice": layer_slice, "horizontal": 2})).is_err());
+    assert!(s.execute("slice.divide", json!({"number": layer_number, "horizontal": 2})).is_err());
     assert!(s.execute("slice.divide", json!({"slices": [layer_slice], "horizontal": 2})).is_err());
     assert_eq!(s.active().unwrap().doc.slices, before);
     assert_eq!(s.active().unwrap().history.past_len(), past);
 
     // Passing A and the layer-based slice divides only A and leaves the layer-based slice untouched.
-    let r = s.execute("slice.divide", json!({"slices": [a, layer_slice], "horizontal": 2})).unwrap();
+    let r = s.execute("slice.divide", json!({"slices": [a, layer_slice], "numbers": [layer_number], "horizontal": 2})).unwrap();
     assert_eq!(r["count"], 2);
+    assert_eq!(r["skipped"], json!([layer_slice]));
     let list = &s.active().unwrap().doc.slices.list;
     assert_eq!(list.len(), 3);
     assert_eq!(list[0].rect, Rect::new(100, 100, 250, 150));
@@ -126,10 +130,10 @@ fn divides_multiple_auto_slices_and_user_plus_auto_slices_before_renumbering() {
     let (auto1_num, auto1_rect) = autos[0];
     let (auto2_num, auto2_rect) = autos[1];
 
-    // Divide two auto slices together by their initial numbers.
+    // Divide two auto slices by their initial numbers, accepting and rounding JSON floats.
     let before = s.active().unwrap().doc.slices.clone();
     let past = s.active().unwrap().history.past_len();
-    let r = s.execute("slice.divide", json!({"numbers": [auto1_num, auto2_num], "vertical": 2})).unwrap();
+    let r = s.execute("slice.divide", json!({"numbers": [auto1_num as f64, auto2_num as f64 - 0.25], "vertical": 2})).unwrap();
     assert_eq!(r["count"], 4);
     assert_eq!(s.active().unwrap().history.past_len(), past + 1);
     assert_eq!(s.active().unwrap().history.entries().last().map(|e| e.as_str()), Some("Divide Slices"));
@@ -194,16 +198,41 @@ fn too_small_or_invalid_target_refuses_atomically_without_history() {
         json!({"slices": [big, 9999], "horizontal": 2}),
         // Unknown slice number in list.
         json!({"numbers": [1, 9999], "horizontal": 2}),
-        // Non-positive slice number.
+        // Numbers must be present and positive after rounding.
         json!({"numbers": [0], "horizontal": 2}),
+        json!({"numbers": [0.49], "horizontal": 2}),
+        json!({"numbers": [null], "horizontal": 2}),
         // Empty target list.
         json!({"slices": [], "horizontal": 2}),
+        json!({"numbers": [], "horizontal": 2}),
         // Mixing singular and plural target forms.
         json!({"slice": big, "slices": [tiny], "horizontal": 2}),
     ] {
         assert!(s.execute("slice.divide", params.clone()).is_err(), "expected error for {params}");
         assert_eq!(s.active().unwrap().doc.slices, before, "nothing changed for {params}");
         assert_eq!(s.active().unwrap().history.past_len(), past, "no history step for {params}");
+    }
+}
+
+#[test]
+fn pixel_size_cuts_refuse_slices_with_an_empty_axis() {
+    let mut s = doc_session(100, 100);
+    let big = s.execute("slice.new", json!({"rect": [20, 20, 40, 40]})).unwrap()["slice"].as_u64().unwrap();
+    let narrow = s.execute("slice.new", json!({"rect": [0, 0, 1, 40]})).unwrap()["slice"].as_u64().unwrap();
+    let short = s.execute("slice.new", json!({"rect": [10, 0, 40, 1]})).unwrap()["slice"].as_u64().unwrap();
+    s.execute("image.imageSize", json!({"width": 25, "height": 25})).unwrap();
+    let before = s.active().unwrap().doc.slices.clone();
+    let past = s.active().unwrap().history.past_len();
+    assert!(before.get(narrow as u32).unwrap().rect.is_empty());
+    assert!(before.get(short as u32).unwrap().rect.is_empty());
+
+    for (empty, size_key) in [(narrow, "verticalSize"), (short, "horizontalSize")] {
+        for params in [json!({"slice": empty, (size_key): 2}), json!({"slices": [big, empty], (size_key): 2})] {
+            let err = s.execute("slice.divide", params).unwrap_err();
+            assert!(err.to_string().contains("too small"), "{err}");
+            assert_eq!(s.active().unwrap().doc.slices, before);
+            assert_eq!(s.active().unwrap().history.past_len(), past);
+        }
     }
 }
 

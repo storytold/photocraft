@@ -239,8 +239,8 @@ fn apply_options(sl: &mut Slice, p: &Value, cmd: &str) -> Result<()> {
     Ok(())
 }
 
-/// What `"slice"` (id) or `"number"` addresses: a stored slice, or an auto slice that isn't
-/// stored yet (its rectangle).
+/// A target addressed by a stored slice ID or a resolved slice number. Auto slices are
+/// represented by their rectangle.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Stored(u32),
@@ -709,8 +709,7 @@ fn divide_targets(s: &Session, p: &Value, cmd: &str) -> Result<Vec<Target>> {
             // Resolve once from the initial layout so auto-slice numbers and bounds are fixed before any edit.
             let resolved = slices::resolve(&d.doc);
             for item in a {
-                let n = item
-                    .as_u64()
+                let n = super::params::int_value(item)
                     .filter(|&n| n > 0)
                     .and_then(|n| usize::try_from(n).ok())
                     .ok_or_else(|| bad(cmd, format!("`numbers` = {item} is not a positive slice number")))?;
@@ -768,27 +767,30 @@ fn divide(s: &mut Session, p: &Value) -> Result<Value> {
     let down = Cut::param(p, cmd, "horizontal", "horizontalSize")?;
     let across = Cut::param(p, cmd, "vertical", "verticalSize")?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    // Layer-based slices stay untouched when mixed with user/auto slices; refuse if only layer-based slices are given.
-    let targets: Vec<Target> = raw_targets
-        .into_iter()
-        .filter(|t| match t {
-            Target::Auto(_) => true,
-            Target::Stored(id) => doc.slices.get(*id).is_some_and(|sl| sl.origin != SliceOrigin::Layer),
-        })
-        .collect();
-    if targets.is_empty() {
-        return Err(bad(cmd, "layer-based slices can't be divided"));
-    }
+    let mut skipped = Vec::new();
     let mut total: i64 = 0;
-    let mut planned = Vec::with_capacity(targets.len());
-    for t in targets {
+    let mut planned = Vec::with_capacity(raw_targets.len());
+    for t in raw_targets {
         let r = match t {
             Target::Auto(r) => r,
-            Target::Stored(id) => doc.slices.get(id).map(|sl| sl.rect).ok_or_else(|| bad(cmd, "no such slice"))?,
+            Target::Stored(id) => {
+                let sl = doc.slices.get(id).ok_or_else(|| bad(cmd, "no such slice"))?;
+                if sl.origin == SliceOrigin::Layer {
+                    skipped.push(id);
+                    continue;
+                }
+                sl.rect
+            }
         };
+        if r.is_empty() {
+            return Err(bad(cmd, "the slice is too small to divide that many times"));
+        }
         let (down_parts, across_parts) = (down.parts(r.height()), across.parts(r.width()));
         total = total.saturating_add(down_parts.saturating_mul(across_parts));
         planned.push((t, r, down_parts, across_parts));
+    }
+    if planned.is_empty() {
+        return Err(bad(cmd, "layer-based slices can't be divided"));
     }
     if planned.iter().all(|&(_, _, down_parts, across_parts)| down_parts == 1 && across_parts == 1) {
         return Err(bad(
@@ -818,7 +820,11 @@ fn divide(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(all_ids)
     })?;
-    Ok(json!({"slices": ids, "count": n}))
+    let mut result = json!({"slices": ids, "count": n});
+    if !skipped.is_empty() {
+        result["skipped"] = json!(skipped);
+    }
+    Ok(result)
 }
 
 fn list(s: &mut Session) -> Result<Value> {
@@ -977,7 +983,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "slice.divide",
             "Divide Slice…",
             &[],
-            r##"{"slice":id? or "number":n? (positive resolved slice number) or "slices":[id…]? or "numbers":[n…]?,"horizontal":n?=1 (slices down, clamped to 1–1000) or "horizontalSize":n? (height in pixels, at least 1),"vertical":n?=1 (slices across, clamped to 1–1000) or "verticalSize":n? (width in pixels, at least 1)} (give one or more slice IDs or numbers; layer-based slices in a mixed selection stay untouched; use either count or size per axis; the last sized part takes the rest; at most 10000 parts total) → {slices,count}"##,
+            r##"{"slice":id? or "number":n? (positive resolved slice number) or "slices":[id…]? or "numbers":[n…]? (positive resolved slice numbers, rounded like "number"),"horizontal":n?=1 (slices down, clamped to 1–1000) or "horizontalSize":n? (height in pixels, at least 1),"vertical":n?=1 (slices across, clamped to 1–1000) or "verticalSize":n? (width in pixels, at least 1)} (give one or more slice IDs or numbers; layer-based slices are skipped in a mixed selection and refused when they are the only targets; any empty user or auto slice prevents division of all targets; use either count or size per axis; the last sized part takes the rest; at most 10000 parts total) → {slices,count,skipped?} ("skipped" lists the IDs of layer-based slices when any were skipped)"##,
             unlocked,
             divide
         ),
