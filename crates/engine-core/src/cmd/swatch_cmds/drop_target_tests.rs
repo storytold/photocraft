@@ -270,6 +270,24 @@ fn a_layer_by_name_or_the_active_layer_takes_the_drop() {
     assert!(layer(&s, fill).clipped, "above the active pixel layer, clipped to it");
 }
 
+/// A row drop on the active shape records its layer, so the step replays on that shape and does not make a fill layer
+/// when a pixel layer is active.
+#[test]
+fn a_recorded_row_drop_replays_on_its_shape() {
+    let mut s = session();
+    let shape = made(&s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#00ff00", "name": "Box"})).unwrap());
+    s.execute("actions.record", json!({"name": "Drop"})).unwrap();
+    s.execute("swatches.apply", json!({"swatch": "RGB Red", "layer": shape.0})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(s.execute("actions.get", json!({"action": "Drop"})).unwrap()["steps"], json!([["swatches.apply", {"swatch": "RGB Red", "layer": "Box"}]]));
+    s.execute("edit.undo", json!({})).unwrap();
+    corner(&mut s);
+    let layers = order(&s).len();
+    let reply = s.execute("actions.play", json!({"action": "Drop"})).unwrap();
+    assert!(reply.get("failed").is_none(), "{reply}");
+    assert_eq!((order(&s).len(), active(&s)), (layers, shape), "the shape took the drop; no fill layer was made");
+}
+
 /// In Multichannel the composite becomes the target of every ink; a drop there is not a channel drop.
 #[test]
 fn a_drop_in_multichannel_colours_the_layer() {

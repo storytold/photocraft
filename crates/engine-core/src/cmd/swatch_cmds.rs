@@ -740,8 +740,7 @@ fn resolve_apply(s: &Session, p: &Value) -> Result<std::result::Result<SwatchApp
             let (x, y) = drop_point(at)?;
             if doc.bounds().contains(x, y) { crate::presets::gradients::drop_target(doc, x, y) } else { None }
         }
-        // A layer by id or name, else the active layer: a recorded row drop names its layer so, or leaves it out
-        // when it was the active one.
+        // A layer by id or name (a recorded row drop names its layer by name), else the active layer.
         // With no layer active and none named, no layer takes the drop.
         (None, None) if st.active_layer.is_none() => None,
         _ => {
