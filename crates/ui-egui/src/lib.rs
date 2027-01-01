@@ -1144,6 +1144,8 @@ mod exposure_refusal_translation_tests;
 #[cfg(test)]
 mod eyedropper_context_menu_tests;
 #[cfg(test)]
+mod filter_dialog_pane_preview_off_tests;
+#[cfg(test)]
 mod filter_dialogs_follow_scripts_tests;
 #[cfg(test)]
 mod filter_other_menu_order_tests;
