@@ -341,19 +341,144 @@ fn camera_raw_range(key: &str) -> std::ops::RangeInclusive<f64> {
 
 /// The hidden param an imported Camera Raw Filter step keeps its recorded descriptor in, so
 /// Save Actions writes the step back unchanged while its settings are the ones it imported with.
-const CAMERA_RAW_DESCRIPTOR: &str = "__atnDescriptor";
+pub(crate) const CAMERA_RAW_DESCRIPTOR: &str = "__atnDescriptor";
+
+/// The hidden param marking an imported Camera Raw Filter step whose recorded descriptor exceeded
+/// the retention budget and could not be kept for faithful export.
+pub(crate) const CAMERA_RAW_UNEXPORTABLE: &str = "__atnUnexportable";
+
+/// The hidden param an imported Camera Raw Filter step keeps its recorded panel-name bytes in
+/// (base64), when they differ from the name Save Actions writes for the step, so a localized or
+/// legacy code page name saves back as recorded.
+pub(crate) const CAMERA_RAW_PANEL_NAME: &str = "__atnPanelName";
+
+/// Remember the panel-name bytes of an imported Camera Raw Filter step that keeps its recorded
+/// descriptor. A step without the descriptor cannot be exported, so it has no name to keep.
+pub(super) fn remember_panel_name(item: &craft_psd::atn::AtnItem, steps: &mut [(String, Value)]) {
+    let [(id, Value::Object(p))] = steps else { return };
+    if id != crate::lens_cmds::RAW || !p.contains_key(CAMERA_RAW_DESCRIPTOR) {
+        return;
+    }
+    let canonical = super::events::EVENTS.iter().find(|e| e.ids.contains(&crate::lens_cmds::RAW)).map(|e| e.label.as_bytes());
+    if canonical != Some(item.dictionary.as_slice()) {
+        p.insert(CAMERA_RAW_PANEL_NAME.into(), json!(photocraft_paint::tile::b64_encode(&item.dictionary)));
+    }
+}
+
+/// The panel-name bytes an imported Camera Raw Filter step was recorded with, if it kept them.
+pub(super) fn recorded_panel_name(p: &Value) -> Option<Vec<u8>> {
+    photocraft_paint::tile::b64_decode(jstr(p, CAMERA_RAW_PANEL_NAME)?)
+}
 
 /// The colour grading wheels' keys, the tone curve splits and the vignette style.
 const CAMERA_RAW_GRADES: &[&str] =
     &["STSH", "STSS", "CgSL", "CgMH", "CgMS", "CgML", "STHH", "STHS", "CgHL", "CgGH", "CgGS", "CgGL", "PC_1", "PC_2", "PC_3", "PCVS"];
 
+/// Format active unsupported XMP setting names for a step failure message, keeping the text bounded.
+fn format_ignored_settings(ignored: &[String]) -> String {
+    const LIMIT: usize = 512;
+    let mut out = String::new();
+    for (i, name) in ignored.iter().enumerate() {
+        let sep = if i == 0 { "" } else { ", " };
+        if !out.is_empty() && out.len() + sep.len() + name.len() > LIMIT {
+            let rest = ignored.len() - i;
+            out.push_str(&format!(", and {rest} more"));
+            break;
+        }
+        out.push_str(sep);
+        out.push_str(name);
+    }
+    out
+}
+
+/// Refuse an unplayable `XMPp` step through the unsupported-step path so `actions.load` reports
+/// it, the original panel-name bytes and bounded descriptor are preserved on save, and playback
+/// fails naming `reason`.
+fn camera_raw_refused(reason: impl Into<String>) -> Mapped {
+    Mapped::UnsupportedReason { reason: reason.into() }
+}
+
+/// Non-default `filter.cameraRaw` params from loaded `CameraRaw` settings.
+fn camera_raw_xmp_params(settings: &photocraft_algo::camera_raw::CameraRaw) -> Option<Map<String, Value>> {
+    let full = serde_json::to_value(settings).ok()?;
+    let empty = serde_json::to_value(photocraft_algo::camera_raw::CameraRaw::default()).ok()?;
+    let (Some(full), Some(empty)) = (full.as_object(), empty.as_object()) else {
+        return None;
+    };
+    let mut params = Map::new();
+    for (key, value) in full {
+        if empty.get(key) != Some(value) {
+            params.insert(key.clone(), value.clone());
+        }
+    }
+    Some(params)
+}
+
+/// A recorded Camera Raw Filter step carrying its whole settings file as text (`XMPp`, #28762).
+/// `XMPp` replaces every other value in the step; crop fields the filter does not have are skipped;
+/// active unsupported settings and damaged or oversized text refuse playback with a message.
+fn camera_raw_from_xmp(d: &Descriptor, value: &D) -> Mapped {
+    let max_bytes = photocraft_io::camera_raw_xmp::MAX_XMP_BYTES;
+    let D::Text(text) = value else {
+        return camera_raw_refused("settings text is not text");
+    };
+    if text.0.len() > max_bytes.saturating_add(1) {
+        return camera_raw_refused("settings text is too large");
+    }
+    let units = match text.0.iter().rposition(|&u| u != 0) {
+        Some(last) => &text.0[..=last],
+        None => &[],
+    };
+    if units.len() > max_bytes {
+        return camera_raw_refused("settings text is too large");
+    }
+    if units.contains(&0) {
+        return camera_raw_refused("settings text contains a NUL character");
+    }
+    let Ok(xmp) = String::from_utf16(units) else {
+        return camera_raw_refused("settings text is not valid UTF-16");
+    };
+    if xmp.len() > max_bytes {
+        return camera_raw_refused("settings text is too large");
+    }
+    let mut settings = photocraft_algo::camera_raw::CameraRaw::default();
+    let report = match photocraft_io::camera_raw_xmp::load_filter(&mut settings, xmp.as_bytes()) {
+        Ok(report) => report,
+        Err(error) => return camera_raw_refused(format!("invalid settings text: {error}")),
+    };
+    if !report.ignored.is_empty() {
+        let names = format_ignored_settings(&report.ignored);
+        return camera_raw_refused(format!("unsupported settings: {names}"));
+    }
+    let Some(mut m) = camera_raw_xmp_params(&settings) else {
+        return camera_raw_refused("cannot encode RAW Develop settings");
+    };
+    match super::convert::encode_bounded_descriptor(d) {
+        Some(encoded) => {
+            m.insert(CAMERA_RAW_DESCRIPTOR.into(), json!(encoded));
+        }
+        None => {
+            m.insert(CAMERA_RAW_UNEXPORTABLE.into(), json!(true));
+        }
+    }
+    step(crate::lens_cmds::RAW, Value::Object(m))
+}
+
 /// A recorded Camera Raw Filter step (`Adobe Camera Raw Filter`) as `filter.cameraRaw` (#6745).
-/// Settings the command has no counterpart for refuse the step rather than replaying a different
+/// When `XMPp` is present, it replaces every other value of the step (#28762). Otherwise,
+/// settings the command has no counterpart for refuse the step rather than replaying a different
 /// look: the Calibration panel, a white balance other than Custom, the controls the PSD mapping
 /// keeps only at their neutral values, and any key outside this table (lens, geometry, profile,
 /// masks…), as the PSD mapping's `known_key` does, and a process version the PSD mapping hasn't
 /// verified (Camera Raw renders each version differently).
 pub(super) fn camera_raw_from(d: &Descriptor) -> Mapped {
+    let mut xmpp = d.items.iter().filter(|(k, _)| k.is("XMPp"));
+    if let Some((_, value)) = xmpp.next() {
+        if xmpp.next().is_some() {
+            return camera_raw_refused("settings text appears more than once");
+        }
+        return camera_raw_from_xmp(d, value);
+    }
     const CALIBRATION: &[&str] = &["RHue", "RSat", "GHue", "GSat", "BHue", "BSat", "BlkB"];
     const NEUTRAL_ONLY: &[(&str, f64)] =
         &[("LNRC", 0.0), ("CNRS", 50.0), ("MDis", 0.0), ("VigA", 0.0), ("VigM", 50.0), ("crfs", 100.0), ("TMMs", 0.0), ("PGTM", 0.0), ("RGBt", 0.0)];
@@ -460,13 +585,21 @@ pub(super) fn camera_raw_from(d: &Descriptor) -> Mapped {
 /// params are still what that descriptor imports as: an edited step, or one PhotoCraft recorded,
 /// has no verified Photoshop form and Save Actions refuses it.
 pub(super) fn camera_raw_to(_: &str, p: &Value) -> Option<Descriptor> {
+    if super::jbool(p, CAMERA_RAW_UNEXPORTABLE).unwrap_or(false) {
+        return None;
+    }
     let d = Descriptor::from_bytes(&photocraft_paint::tile::b64_decode(jstr(p, CAMERA_RAW_DESCRIPTOR)?)?).ok()?;
     let Mapped::Steps(steps) = camera_raw_from(&d) else { return None };
-    let [(_, imported)] = steps.as_slice() else { return None };
+    let [(id, imported)] = steps.as_slice() else { return None };
+    if id != crate::lens_cmds::RAW {
+        return None;
+    }
     let (mut a, mut b) = (imported.clone(), p.clone());
     for v in [&mut a, &mut b] {
         super::convert::normalise(v);
-        v.as_object_mut()?.remove(CAMERA_RAW_DESCRIPTOR);
+        let object = v.as_object_mut()?;
+        object.remove(CAMERA_RAW_DESCRIPTOR);
+        object.remove(CAMERA_RAW_PANEL_NAME);
     }
     (a == b).then_some(d)
 }
@@ -916,3 +1049,7 @@ pub(super) fn smart_sharpen_to(_: &str, p: &Value) -> Option<Descriptor> {
             .with("blur", enm("blurType", "GsnB")),
     )
 }
+
+#[cfg(test)]
+#[path = "raw_settings_text_tests.rs"]
+mod raw_settings_text_tests;

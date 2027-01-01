@@ -104,6 +104,7 @@ pub use steps_doc::{bitmap_seed_unsupported, paste_keeps_position};
 /// answer must keep it, or the edited step could no longer be saved back as the recorded event (#30317).
 pub use steps_flame::SOURCE as FLAME_SOURCE;
 pub(crate) use steps_gallery::RECORDED_EVENT;
+pub(crate) use steps_image::{CAMERA_RAW_DESCRIPTOR, CAMERA_RAW_PANEL_NAME, CAMERA_RAW_UNEXPORTABLE};
 #[cfg(test)]
 use steps_image::{apply_image_from, transform_to};
 pub use steps_layer::duplicate_targets_artboard;
@@ -145,6 +146,11 @@ fn stop_message(_: &mut Session, p: &Value) -> Result<Value> {
 fn photoshop_step_run(_: &mut Session, p: &Value) -> Result<Value> {
     let name = jstr(p, "name").filter(|n| !n.is_empty()).unwrap_or("this step");
     let event = jstr(p, "event").unwrap_or("?");
+    if let Some(reason) = jstr(p, "reason").filter(|r| !r.is_empty()) {
+        return Err(EngineError::Other(format!(
+            "Photoshop step \"{name}\" ({event}) cannot be played: {reason}; switch it off in the Actions panel to skip it"
+        )));
+    }
     Err(EngineError::Other(format!("Photoshop step \"{name}\" ({event}) has no PhotoCraft equivalent yet; switch it off in the Actions panel to skip it")))
 }
 
@@ -207,7 +213,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Photoshop Step",
             menu: &[],
             shortcut: None,
-            params: r##"{"event":id,"name":str,"descriptor":base64?,"nameBytes":base64?,"nameBytesLabel":str?} (a step from a .atn file PhotoCraft has no command for: fails at playback, written back by actions.save; nameBytes are the file's own panel-name bytes, written back while name still equals nameBytesLabel)"##,
+            params: r##"{"event":id,"name":str,"descriptor":base64?,"nameBytes":base64?,"nameBytesLabel":str?,"reason":str?,"unexportable":bool?} (a step from a .atn file PhotoCraft has no command for: fails at playback, written back by actions.save unless unexportable; nameBytes are the file's own panel-name bytes, written back while name still equals nameBytesLabel)"##,
             enabled: always,
             run: photoshop_step_run,
             journal: true,
