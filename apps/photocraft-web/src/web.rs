@@ -558,9 +558,19 @@ impl eframe::App for WebShell {
                 dropped.iter().map(|f| f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped".into())).collect();
             // Decided now, where the drop landed: on the document's canvas the files are placed
             // as layers (as on the desktop), elsewhere opened.
-            let (places, target) = self.app.dropped_on_canvas(ctx, &names);
+            let (routes, target) = self.app.dropped_on_canvas(ctx, &names);
             let target_doc = self.app.session.active().map(|st| st.doc.id);
-            let mut files: Vec<_> = dropped.into_iter().zip(names).zip(places).map(|((f, name), place)| (f, name, place, target_doc)).collect();
+            // A file refused while a placement is being edited is neither placed nor opened.
+            let mut files: Vec<_> = dropped
+                .into_iter()
+                .zip(names)
+                .zip(routes)
+                .filter_map(|((f, name), route)| match route {
+                    photocraft_ui_egui::file_open::CanvasDropFate::Place => Some((f, name, true, target_doc)),
+                    photocraft_ui_egui::file_open::CanvasDropFate::Open => Some((f, name, false, target_doc)),
+                    photocraft_ui_egui::file_open::CanvasDropFate::Refused => None,
+                })
+                .collect();
             // Files to open go in name order (`page_2` before `page_10`), as on the desktop, not
             // the order the browser lists them in (#12806); placed ones stay in drop order.
             if files.iter().all(|(_, _, place, _)| !place) {

@@ -12,8 +12,8 @@ fn check_second_drop(web: bool) {
     let during = (layer_count(&app), history_steps(&app));
     if web {
         app.services.cursor_pos = Some(Box::new(|_: &egui::Context| Some(egui::pos2(400.0, 300.0))));
-        let (routes, target) = app.dropped_on_canvas(&ctx, &["second.png".into()]);
-        assert!(routes.is_empty() && target.is_none(), "the browser should neither open nor place the file");
+        let (routes, _) = app.dropped_on_canvas(&ctx, &["second.png".into()]);
+        assert_eq!(routes, [CanvasDropFate::Refused], "the browser should neither open nor place the file");
     } else {
         app.open_dropped(&ctx, vec![dropped("second.png", Ok(png_bytes(2, 2)))], DropTo::Canvas { at: None });
     }
@@ -81,4 +81,39 @@ fn a_drop_on_another_pane_finishes_the_previous_documents_place() {
     crate::transform_tool::cancel(&mut app);
     assert_eq!(layer_count(&app), first);
     assert_eq!(app.session.documents()[1].doc.layers.len(), second + 1);
+}
+
+#[test]
+fn a_refused_drop_still_installs_the_preset_files_dropped_with_it() {
+    let mut app = app_with_canvas();
+    let ctx = app.ctx().clone();
+    app.open_dropped(&ctx, vec![dropped("first.png", Ok(png_bytes(4, 4)))], DropTo::Canvas { at: None });
+    app.place_next_dropped(&ctx);
+    let layers = layer_count(&app);
+    app.open_dropped(&ctx, vec![dropped("second.png", Ok(png_bytes(2, 2))), dropped("set.abr", Ok(b"not a brush set".to_vec()))], DropTo::Canvas { at: None });
+    assert!(app.ui.transform.is_some() && app.drop_places.is_empty(), "the file to place is refused");
+    assert_eq!(layer_count(&app), layers);
+    assert!(open_error_messages(&app).iter().any(|t| t.starts_with("Couldn't open set.abr: ")), "the preset still reached its library");
+
+    app.services.cursor_pos = Some(Box::new(|_: &egui::Context| Some(egui::pos2(400.0, 300.0))));
+    let names = ["second.png".to_owned(), "set.abr".to_owned()];
+    assert_eq!(app.dropped_on_canvas(&ctx, &names).0, [CanvasDropFate::Refused, CanvasDropFate::Open]);
+}
+
+#[test]
+fn a_drop_while_the_placement_is_being_applied_in_the_background_queues() {
+    let mut app = app_with_canvas();
+    let ctx = app.ctx().clone();
+    app.open_dropped(&ctx, vec![dropped("first.png", Ok(png_bytes(4, 4)))], DropTo::Canvas { at: None });
+    app.place_next_dropped(&ctx);
+    app.background_jobs = true;
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved((2.0, 1.0).into()));
+    crate::transform_tool::commit(&mut app);
+    assert!(crate::transform_tool::committing(&app).is_some(), "the apply runs in the background");
+    app.ui.status_error = false;
+    app.services.cursor_pos = Some(Box::new(|_: &egui::Context| Some(egui::pos2(400.0, 300.0))));
+    assert_eq!(app.dropped_on_canvas(&ctx, &["web.png".to_owned()]).0, [CanvasDropFate::Place]);
+    app.open_dropped(&ctx, vec![dropped("second.png", Ok(png_bytes(2, 2)))], DropTo::Canvas { at: None });
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(app.drop_places.len(), 1, "the file waits for the job to land");
 }
