@@ -25,7 +25,7 @@ use craft::ui::list::{ThumbPoints, ThumbSize};
 use craft::ui::patterns::form_dialogs::{HostedParamDialog, Param};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
-use photocraft_doc::{Document, LayerContent, LayerId};
+use photocraft_doc::{Document, LayerContent, LayerId, SampleType};
 use photocraft_engine::color_cmds::ColorExt as _;
 use serde_json::{Map, Value};
 
@@ -150,6 +150,21 @@ fn thumbnail_buffer(doc: &Document, layer: Option<LayerId>, side: u32) -> photoc
     }
 }
 
+/// `image` with its longer side `side` pixels, each pixel repeated, when it is shorter (the thumbnail does not enlarge a
+/// small document); as it is otherwise.
+fn enlarged(image: egui::ColorImage, side: usize) -> egui::ColorImage {
+    let [width, height] = image.size;
+    let longer = width.max(height);
+    if width == 0 || height == 0 || longer >= side {
+        return image;
+    }
+    let scaled = |n: usize| (n * side / longer).max(1);
+    let size = [scaled(width), scaled(height)];
+    let pixels =
+        (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| (x, y))).map(|(x, y)| image.pixels[(y * height / size[1]) * width + x * width / size[0]]).collect();
+    egui::ColorImage::new(size, pixels)
+}
+
 /// Keeps the thumbnail of the open Match Color dialog on the source its form names: rendered again only when the
 /// open documents, source, layer or revision change. Reopening the same file can reuse both its ID and revision.
 pub(super) fn refresh_thumbnail(app: &PhotocraftApp, fields: &Map<String, Value>) {
@@ -174,6 +189,7 @@ pub(super) fn refresh_thumbnail(app: &PhotocraftApp, fields: &Map<String, Value>
         display.as_ref().map(|d| d.key),
         target,
         grid,
+        subject.doc.depth == SampleType::F32,
         crate::scratch_reads::generation(),
     )
         .hash(&mut hasher);
@@ -184,9 +200,11 @@ pub(super) fn refresh_thumbnail(app: &PhotocraftApp, fields: &Map<String, Value>
     }
     let buffer = thumbnail_buffer(&subject.doc, layer, side);
     let picture = display.map_or_else(|| buffer.to_rgba8(), |display| display.to_rgba8(&buffer));
-    let mut image = egui::ColorImage::from_rgba_unmultiplied([picture.width as usize, picture.height as usize], &picture.pixels);
-    // A picture of pixels has no transparency grid of its own: empty and partly empty pixels show the grid.
-    crate::canvas::document_display::mix_cells_under(cells, &mut image);
+    let image = egui::ColorImage::from_rgba_unmultiplied([picture.width as usize, picture.height as usize], &picture.pixels);
+    // A picture of pixels has no transparency grid of its own: empty and partly empty pixels show the grid, whose
+    // cells are device pixels, so the image is at the size it is drawn at before they are mixed in.
+    let mut image = enlarged(image, side as usize);
+    crate::canvas::document_display::mix_cells_under(cells, subject.doc.depth == SampleType::F32, &mut image);
     ctx.data_mut(|data| data.insert_temp(thumbnail_slot(), Thumbnail { key, target, image: Arc::new(image) }));
     ctx.request_repaint();
 }

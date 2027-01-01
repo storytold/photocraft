@@ -172,11 +172,34 @@ fn the_thumbnail_shows_the_chosen_source_layer_and_the_target_without_a_source()
     assert_eq!(nearest(thumbnail_colour(&h)), "red", "Source None keeps the target that opened the dialog");
 }
 
-/// Whether every pixel of the open dialog's thumbnail is a grey of the transparency grid, which is all an empty
-/// picture shows.
+/// Whether the open dialog's thumbnail is the transparency grid of Preferences and nothing else, as an empty picture
+/// shows it: as many pixels as the picture is drawn with, and each in the colour of its cell.
 fn is_empty_thumbnail(h: &AppHarness) -> bool {
     let shown = h.ctx.data(|data| data.get_temp::<Thumbnail>(thumbnail_slot())).expect("the dialog has a thumbnail");
-    shown.image.pixels.iter().all(|p| p.r() == p.g() && p.g() == p.b())
+    let (cell, colors) = crate::canvas::document_display::checker_cells(h.state()).expect("the default Preferences show a grid");
+    let cell = cell.round().max(1.0) as usize;
+    let side = (f32::from(super::THUMBNAIL_SIDE) * h.ctx.pixels_per_point()).ceil() as usize;
+    let [width, height] = shown.image.size;
+    width.max(height) == side
+        && shown.image.pixels.iter().enumerate().all(|(at, pixel)| {
+            let [r, g, b] = colors[(at % width / cell + at / width / cell) % 2];
+            pixel.to_array() == [r, g, b, 255]
+        })
+}
+
+#[test]
+fn an_empty_picture_shows_the_grid_as_the_canvas_blends_it() {
+    let mut half = egui::ColorImage::new([1, 1], vec![egui::Color32::from_rgba_unmultiplied(0, 0, 0, 128)]);
+    let mut same = half.clone();
+    let mixed = |float: bool, cells, image: &mut egui::ColorImage| {
+        crate::canvas::document_display::mix_cells_under(cells, float, image);
+        image.pixels[0].r()
+    };
+    let white = Some((8.0, [[255; 3]; 2]));
+    let linear = mixed(false, white, &mut half);
+    assert!(mixed(true, white, &mut same) < linear, "a 32-bit document mixes the encoded values, not the light");
+    let mut off = egui::ColorImage::new([1, 1], vec![egui::Color32::from_rgba_unmultiplied(0, 0, 0, 128)]);
+    assert!(mixed(false, None, &mut off) < linear, "with the grid off the encoded values are mixed over white");
 }
 
 #[test]
