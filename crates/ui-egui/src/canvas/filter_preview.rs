@@ -162,6 +162,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         k
     };
     let params = with_round_corner_layers(app, idx, &cmd, params);
+    let params = with_previous_palette(app, &cmd, params);
     // While every ink is targeted the view's target names the first alone, but these filters run on all of them, or on
     // a layer with pixels (#27246). The one ink of a document without another channel is that target.
     let only_ink = st.doc.is_multichannel_inks_only() && !photocraft_engine::channel_cmds::uses_multichannel_shortcuts(&st.doc);
@@ -330,6 +331,20 @@ fn canvas_buffer(command: &str, doc: &Document) -> photocraft_compose::Buffer {
 /// Round Corners rounds every selected shape layer drawn as a path, but the preview's session selects the active
 /// layer alone: the preview parameters carry the whole layer selection as `layers` for
 /// `preview_document_for_target`, and the command picks the path shapes from it as OK does.
+/// Indexed Color's Previous palette previews with the app's remembered table, which the preview's own session lacks
+/// (#29049). OK runs without it and reads the session's.
+pub(crate) fn with_previous_palette(app: &PhotocraftApp, command: &str, mut params: serde_json::Value) -> serde_json::Value {
+    if command == "image.mode.indexedColor"
+        && params.get("palette").and_then(serde_json::Value::as_str) == Some("previous")
+        && let Some(table) = &app.session.edit_state.previous_palette
+        && let Some(o) = params.as_object_mut()
+    {
+        let colors = table.iter().map(|c| serde_json::Value::from(format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]))).collect();
+        o.insert("__previousColors".into(), serde_json::Value::Array(colors));
+    }
+    params
+}
+
 fn with_round_corner_layers(app: &PhotocraftApp, idx: usize, command: &str, mut params: serde_json::Value) -> serde_json::Value {
     if command != "shape.roundCorners" || !params.get("layer").is_none_or(serde_json::Value::is_null) {
         return params;

@@ -191,7 +191,7 @@ pub fn order_forced(pal: &mut [Rgb8], indices: &mut [u8], kind: PaletteKind, for
 }
 
 /// Unique 8-bit colours with counts (opaque pixels only), sorted by colour.
-fn histogram(px: &[[f32; 4]]) -> Vec<(Rgb8, u32)> {
+pub fn histogram(px: &[[f32; 4]]) -> Vec<(Rgb8, u32)> {
     // Pack each opaque pixel into one u32 (r, g, b from the top, so the numeric order is the
     // `[u8; 3]` order), sort the plain integers and count the runs. This replaces a SipHash
     // `HashMap` insert per pixel: counts are integers, so any order of work gives the same
@@ -407,16 +407,49 @@ fn lab_points(hist: &[(Rgb8, u32)]) -> Vec<([f32; 3], u32)> {
 /// kinds; forced colours are included first and count toward it. A Uniform cube takes none that it lacks, unless `colors`
 /// is below 8, too few for a cube, or `px` has clear pixels.
 pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: Forced) -> Result<Vec<Rgb8>, String> {
+    // Fixed palettes, or computed palettes already filled by forced colours, need no scan.
+    let hist = if palette_reads_histogram(kind, colors, forced) { histogram(px) } else { Vec::new() };
+    build_palette_from(&hist, px.iter().any(|p| p[3] < 0.5), kind, colors, forced)
+}
+
+/// Whether [`build_palette_from`] reads its histogram for `kind`, `colors` and `forced`: Exact counts every colour to
+/// enforce its 256-colour limit, and a computed palette reads it while forced colours leave room.
+pub fn palette_reads_histogram(kind: PaletteKind, colors: usize, forced: Forced) -> bool {
+    let room = colors.clamp(2, 256).saturating_sub(forced_colors(forced).len());
+    kind == PaletteKind::Exact || (room > 0 && matches!(kind, PaletteKind::Adaptive | PaletteKind::Perceptual | PaletteKind::Selective))
+}
+
+/// Merges two [`histogram`]s (each sorted by colour, no colour twice) into one, adding the counts of a colour in both.
+pub fn merge_histograms(a: &[(Rgb8, u32)], b: &[(Rgb8, u32)]) -> Vec<(Rgb8, u32)> {
+    let mut out = Vec::with_capacity(a.len().saturating_add(b.len()));
+    let (mut i, mut j) = (0, 0);
+    while let (Some(&(ca, na)), Some(&(cb, nb))) = (a.get(i), b.get(j)) {
+        match ca.cmp(&cb) {
+            std::cmp::Ordering::Less => {
+                out.push((ca, na));
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push((cb, nb));
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                out.push((ca, na.saturating_add(nb)));
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out.extend(a.iter().skip(i).chain(b.iter().skip(j)).copied());
+    out
+}
+
+/// [`build_palette`] from the image's [`histogram`] (read only when [`palette_reads_histogram`]) and whether it has a
+/// clear pixel (alpha under a half), so the colours of several images can build one palette.
+pub fn build_palette_from(hist: &[(Rgb8, u32)], any_clear: bool, kind: PaletteKind, colors: usize, forced: Forced) -> Result<Vec<Rgb8>, String> {
     let colors = colors.clamp(2, 256);
     let mut pal = forced_colors(forced);
     let room = colors.saturating_sub(pal.len());
-    // Fixed palettes, or computed palettes already filled by forced colours, need no scan.
-    // Exact still counts every colour to enforce its 256-colour limit.
-    let hist = if kind == PaletteKind::Exact || (room > 0 && matches!(kind, PaletteKind::Adaptive | PaletteKind::Perceptual | PaletteKind::Selective)) {
-        histogram(px)
-    } else {
-        Vec::new()
-    };
     let computed: Vec<Rgb8> = match kind {
         PaletteKind::Exact => {
             if hist.len() > 256 {
@@ -433,10 +466,10 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
         PaletteKind::SystemWindows => windows_palette(),
         PaletteKind::Web => web_palette(),
         // Too few colours for a cube. An image with clear pixels keeps the start of the cube of eight.
-        PaletteKind::Uniform if colors < 8 && px.iter().all(|p| p[3] >= 0.5) => uniform_palette(colors),
+        PaletteKind::Uniform if colors < 8 && !any_clear => uniform_palette(colors),
         // The cube holds its own black and white: a forced colour adds nothing (#27172). Those the cube has only come
         // first, so a pixel halfway between two entries takes the same one as before.
-        PaletteKind::Uniform if colors >= 8 && !px.iter().any(|p| p[3] < 0.5) => {
+        PaletteKind::Uniform if colors >= 8 && !any_clear => {
             let cube = uniform_palette(colors);
             pal.retain(|c| cube.contains(c));
             cube
@@ -457,7 +490,7 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
             if hist.len() <= room {
                 hist.iter().map(|h| h.0).collect()
             } else {
-                let pts = lab_points(&hist);
+                let pts = lab_points(hist);
                 let mut centers = median_cut(&pts, room);
                 kmeans(&pts, &mut centers, 4);
                 let mut v: Vec<Rgb8> = centers.iter().map(|c| lab_to_rgb8(*c)).collect();

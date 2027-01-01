@@ -273,6 +273,34 @@ fn add_noise(params: &mut [Param]) {
 
 // --- Indexed Color ---------------------------------------------------------------------------------------------
 
+/// Indexed Color's palette ids other than Previous, whose rows Forced, Transparency and Colors take input with.
+const INDEXED_BUILT_PALETTES: [&str; 11] =
+    ["exact", "systemMac", "systemWindows", "web", "uniform", "perceptual", "selective", "adaptive", "masterPerceptual", "masterSelective", "masterAdaptive"];
+
+/// Greys Master with one document open (#29050) and Previous until the session has its table (#29049). Previous
+/// converts with that table as it is: Colors, Forced and Transparency are greyed with it and keep their values.
+fn indexed_palette_states(app: &PhotocraftApp, params: &mut [Param]) {
+    let mut greyed = Vec::new();
+    if app.session.documents().len() < 2 {
+        greyed.extend(["masterPerceptual", "masterSelective", "masterAdaptive"]);
+    }
+    if app.session.edit_state.previous_palette.is_none() {
+        greyed.push("previous");
+    }
+    if let Some(p) = row(params, "palette")
+        && !greyed.is_empty()
+    {
+        *p = p.clone().disabled_options(greyed);
+    }
+    for key in ["colors", "forced", "transparency"] {
+        if let Some(p) = row(params, key) {
+            let greyed = p.clone().enabled_when_in("palette", INDEXED_BUILT_PALETTES);
+            // Previous adds no transparent entry: the greyed box shows it off.
+            *p = if key == "transparency" { greyed.disabled_value(false) } else { greyed };
+        }
+    }
+}
+
 /// `(id, label)` menu options from their listed pairs.
 fn menu<const N: usize>(entries: [(&str, Label); N]) -> Vec<(String, Label)> {
     entries.into_iter().map(|(id, label)| (id.to_owned(), label)).collect()
@@ -320,8 +348,13 @@ fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
         ("perceptual", Label::from(tl!("Local (Perceptual)"))),
         ("selective", Label::from(tl!("Local (Selective)"))),
         ("adaptive", Label::from(tl!("Local (Adaptive)"))),
+        ("masterPerceptual", Label::from(tl!("Master (Perceptual)"))),
+        ("masterSelective", Label::from(tl!("Master (Selective)"))),
+        ("masterAdaptive", Label::from(tl!("Master (Adaptive)"))),
+        ("previous", Label::from(tl!("Previous"))),
     ]);
-    relist(params, "palette", palette, &[5]);
+    relist(params, "palette", palette, &[5, 8, 11]);
+    indexed_palette_states(app, params);
     let forced = menu([
         ("none", Label::from(tl!("None"))),
         ("blackWhite", Label::from(tl!("Black and White"))),

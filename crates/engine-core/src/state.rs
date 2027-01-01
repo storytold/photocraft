@@ -200,6 +200,9 @@ pub struct EditState {
     /// (#28319): the journal keeps only the percentages, which name no fixed centre. Each with how
     /// many transforms the journal held before its own.
     pub(crate) percent_scales: Vec<(usize, [f64; 6])>,
+    /// The table of this session's last Indexed Color conversion with a Local or Master palette, without its
+    /// transparent entry: what the Previous palette converts with (#29049). Not saved.
+    pub previous_palette: Option<Vec<[u8; 3]>>,
 }
 
 // ---------------------------------------------------------------------------------------------
