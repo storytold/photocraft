@@ -941,7 +941,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS).typed_decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS as usize);
             }
             if command == "filter.noise.addNoise" && p.key == "amount" {
-                p = p.decimals(2).typed_decimals(2);
+                // Hundredths are stored and typed, while Up, Down, the wheel and a label scrub still move by a whole percent (a key lands on the next whole one).
+                p = p.decimals(2).arrow_step(1.0).typed_decimals(2);
             }
             p = feather_radius_row(command, p);
             if command == "image.rotation.arbitrary" && p.key == "angle" {

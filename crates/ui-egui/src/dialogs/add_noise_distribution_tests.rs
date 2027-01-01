@@ -141,6 +141,18 @@ fn amount_sends_the_hundredths_shown_after_typing_and_sliding() {
         h.run_steps(3);
         assert_eq!((shown(&h), sent(&h)), (expected, expected), "typed {typed}");
     }
+    click(&mut h, Role::SpinButton, "Amount");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("12.5".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!((shown(&h), sent(&h)), (12.5, 12.5));
+    click(&mut h, Role::SpinButton, "Amount");
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(sent(&h), 13.0, "Up moves Amount on to the next whole percent");
+    assert_eq!(shown(&h), 13.0);
     click(&mut h, Role::Slider, "Amount");
     let amount = sent(&h);
     assert!(amount > 0.1 && amount < 400.0, "the track moved the value to {amount}");
