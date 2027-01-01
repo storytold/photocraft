@@ -128,6 +128,18 @@ fn feather_scale(key: &str) -> SliderScale {
 #[path = "mask_feather_curve_tests.rs"]
 mod mask_feather_curve_tests;
 
+/// Whether Apply Layer Mask would be refused by a lock on `layer`. The engine bakes into the pixels, so it refuses Lock
+/// All and Lock Image Pixels, except that the layer's own pixel lock is set aside when it is the layer's only lock; a
+/// lock inherited from a group always counts.
+fn apply_refused_by_locks(doc: &photocraft_doc::Document, layer: &Layer) -> bool {
+    let Some(path) = doc.path_of(layer.id) else { return false };
+    let inherited = doc.locks_at(path.split_last().map_or(&[][..], |(_, parents)| parents));
+    let own_pixels_only = layer.locks == (photocraft_doc::Locks { pixels: true, ..Default::default() });
+    let own = if own_pixels_only { photocraft_doc::Locks::default() } else { layer.locks };
+    let locks = inherited.union(own);
+    locks.pixels || locks.all
+}
+
 /// A section of Density (%) and Feather (px) fields writing one undoable edit per gesture: the value lives on
 /// the mask, not in its pixels. The gesture's id keys the coalescing, so two drags are two undo steps.
 fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, section: &MaskSection, density: f32, feather: f32) {
@@ -135,12 +147,14 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
     let layer_id = layer.id.0;
     // Apply, Disable/Enable and Delete go by `can_run`, as the Layers panel's mask controls do: the Layer › Layer Mask
     // menu greys as a whole with several layers selected or a Lock All (#30512), but each button names its layer and
-    // its command still runs. Lock All (the layer's own or its group's) is refused by Apply and Delete alone; Disable/
-    // Enable needs only the mask.
+    // its command still runs. Lock All (the layer's own or its group's) is refused by Apply and Delete alone, and Apply
+    // also refuses a pixel lock beyond the layer's own sole one (`apply_refused_by_locks`); Disable/Enable needs only
+    // the mask.
     let locked = app.session.active().is_some_and(|s| s.doc.effective_locks(layer.id).all);
+    let apply_locked = app.session.active().is_some_and(|s| apply_refused_by_locks(&s.doc, layer));
     let action_enablement = section.actions.as_ref().map(|a| ActionEnablement {
         load: crate::menus::is_enabled(app, "select.loadSelection"),
-        apply: !locked && a.apply_cmd.is_some_and(|cmd| crate::menus::can_run(app, cmd)),
+        apply: !apply_locked && a.apply_cmd.is_some_and(|cmd| crate::menus::can_run(app, cmd)),
         toggle: crate::menus::can_run(app, a.enabled_cmd),
         delete: !locked && crate::menus::can_run(app, a.delete_cmd),
     });

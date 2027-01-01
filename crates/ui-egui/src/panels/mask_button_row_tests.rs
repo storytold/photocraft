@@ -243,6 +243,33 @@ fn buttons_grey_when_underlying_commands_are_unavailable() {
     assert_eq!(history_len(&h), before + 1);
     assert_eq!(undo_label(&h).as_deref(), Some("Disable Layer Mask"));
 
+    // Apply sets aside the layer's own pixel lock only when it is the layer's sole lock, and always honours a group's.
+    let locked_layer = |own: serde_json::Value, group_lock: Option<serde_json::Value>| {
+        let mut s = masked_pixel_session();
+        if let Some(group_lock) = group_lock {
+            s.execute("layer.groupLayers", json!({})).unwrap();
+            let (layer, group) = {
+                let d = s.active().unwrap();
+                let group = d.active_layer.unwrap();
+                (d.doc.layer(group).unwrap().children().unwrap()[0].id, group)
+            };
+            s.execute("layer.select", json!({"layer": group.0})).unwrap();
+            s.execute("layer.lockLayers", group_lock).unwrap();
+            s.execute("layer.select", json!({"layer": layer.0})).unwrap();
+        }
+        s.execute("layer.lockLayers", own).unwrap();
+        harness(s)
+    };
+    let h = locked_layer(json!({"pixels": true}), None);
+    assert!(!disabled(&h, APPLY), "Apply stays live with the layer's pixel lock alone");
+    let h = locked_layer(json!({"pixels": true, "position": true}), None);
+    assert!(disabled(&h, APPLY), "Apply is greyed when the pixel lock is not the layer's only lock");
+    assert!(!disabled(&h, DELETE), "Delete does not need the pixels unlocked");
+    let h = locked_layer(json!({"pixels": true}), Some(json!({"pixels": true})));
+    assert!(disabled(&h, APPLY), "Apply is greyed under a group's pixel lock");
+    let h = locked_layer(json!({"position": true}), Some(json!({"position": true})));
+    assert!(!disabled(&h, APPLY), "Apply stays live under position locks");
+
     // Non-raster layer (group with a layer mask): Apply is greyed; Load, Toggle, and Delete stay live.
     let mut group_session = photocraft_engine::Session::new();
     group_session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
