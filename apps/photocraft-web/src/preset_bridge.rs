@@ -162,6 +162,13 @@ pub fn is_library_record(name: &str) -> bool {
     preset_store::library_file_limit(name).is_some()
 }
 
+/// The order a start reads the files of libraries in: the libraries, then their items, then the documents of those. The
+/// documents are the large ones, so what is not read in time costs no library.
+pub fn library_reading_order(name: &str) -> usize {
+    // libraries/<library>.json, libraries/<library>.<item>.json, libraries/<library>.<item>.pcraft
+    name.len()
+}
+
 /// Check metadata before copying a browser record into Rust memory.
 pub fn record_limit(name: &str) -> Result<u64, String> {
     if let Some(limit) = preset_store::library_file_limit(name) {
@@ -713,6 +720,14 @@ mod tests {
         assert!(problems.iter().any(|p| p.contains(library)), "{problems:?}");
         assert!(!b.unsaved());
         assert_eq!(b.read(library, 100).unwrap(), b"");
+    }
+
+    #[test]
+    fn a_start_reads_every_library_before_the_large_documents() {
+        let mut names =
+            ["libraries/0123456789abcdef.fedcba9876543210.pcraft", "libraries/0123456789abcdef.fedcba9876543210.json", "libraries/fedcba9876543210.json"];
+        names.sort_by_key(|name| library_reading_order(name));
+        assert!(names[0].starts_with("libraries/fedcba9876543210") && names[2].ends_with(".pcraft"), "{names:?}");
     }
 
     #[test]

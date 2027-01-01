@@ -10,7 +10,7 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, Event, EventTarget, IdbDatabase, IdbRequest, IdbTransactionMode};
 
-use crate::preset_bridge::{ActionKeys, Batch, Bridge, MAX_RECORDS, WriteError, is_library_record, record_limit};
+use crate::preset_bridge::{ActionKeys, Batch, Bridge, MAX_RECORDS, WriteError, is_library_record, library_reading_order, record_limit};
 use photocraft_engine::preset_store::{ACTIONS_FILE, MAX_ACTIONS_BYTES, MAX_STORE_BYTES};
 
 const DATABASE: &str = "photocraft.presets";
@@ -276,9 +276,9 @@ async fn read(db: &IdbDatabase, deadline: f64) -> Result<(Bridge, Vec<String>), 
 
 /// Copy the library files into the bridge after the brushes, Actions and patterns, under a deadline of its own. A file that
 /// cannot be brought in (a timeout, a failed read, no room left in the store or in the browser's share for libraries, asked
-/// before the file is copied) and every file after it stays as an empty file: the engine
-/// reports it as unreadable and leaves it alone, and only the libraries are affected.
-async fn load_libraries(bridge: &Bridge, records: Vec<(String, Blob)>, unreadable: Vec<String>) {
+/// before the file is copied) stays as an empty file: the engine reports it as unreadable and leaves it alone, and the other
+/// files are not affected.
+async fn load_libraries(bridge: &Bridge, mut records: Vec<(String, Blob)>, unreadable: Vec<String>) {
     let deadline = js_sys::Date::now() + TIMEOUT_MS;
     let mut failure = None;
     for name in unreadable {
@@ -287,21 +287,22 @@ async fn load_libraries(bridge: &Bridge, records: Vec<(String, Blob)>, unreadabl
         }
     }
     let mut left = 0usize;
+    records.sort_by_key(|(name, _)| library_reading_order(name));
     for (name, blob) in records {
-        if failure.is_none() {
+        let loaded = async {
             // Room is asked from the blob's size first: copying a file that will be refused could run the heap out.
-            let loaded = match bridge.has_room(&name, blob.size() as u64) {
-                Ok(()) => before(&blob.array_buffer(), deadline).await.and_then(|buffer| bridge.load(&name, Uint8Array::new(&buffer).to_vec())),
-                Err(error) => Err(error),
-            };
-            match loaded {
-                Ok(()) => continue,
-                Err(error) => failure = Some(error),
+            bridge.has_room(&name, blob.size() as u64)?;
+            // Once the time is up, no further read is started.
+            if js_sys::Date::now() >= deadline {
+                return Err("browser preset storage timed out".to_string());
             }
-        }
-        left += 1;
-        if let Err(error) = bridge.load(&name, Vec::new()) {
+            let buffer = before(&blob.array_buffer(), deadline).await?;
+            bridge.load(&name, Uint8Array::new(&buffer).to_vec())
+        };
+        if let Err(error) = loaded.await {
+            left += 1;
             failure.get_or_insert(error);
+            bridge.load(&name, Vec::new()).ok();
         }
     }
     if let Some(error) = failure {
