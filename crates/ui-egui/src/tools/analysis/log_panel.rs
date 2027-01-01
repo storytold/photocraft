@@ -11,7 +11,7 @@ use craft::ui::table::Table;
 use photocraft_engine::analysis_cmds;
 use serde_json::{Value, json};
 
-use super::{DEFAULT_SCALE, SET_SCALE, export_log};
+use super::{DEFAULT_SCALE, MEASUREMENT_LOG, SET_SCALE, export_log};
 use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
 use craft::ui::menu::PanelRow;
@@ -31,22 +31,31 @@ const DATA_POINTS_SUBMENU: &str = "measurementLogMenu.selectDataPoints";
 /// name.
 const OWN: [&str; 4] = [SELECT_ALL, DESELECT_ALL, EXPORT_SELECTED, DELETE_SELECTED];
 
+/// The two that act on the selected rows.
+const SELECTION_ACTIONS: [&str; 2] = [EXPORT_SELECTED, DELETE_SELECTED];
+
 /// The rows of the Measurement Log panel menu, before the dock's own rows: Set Measurement Scale and Select Data Points
 /// submenus, Record Measurements, then the log's own actions. New entries go in between the separators.
 pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let command = |id: &str| PanelRow::Command(CommandRef::new(id));
     let own = |id: &str, label: &str| PanelRow::Labelled(Label::from(label.to_owned()), CommandRef::new(id));
-    // The submenus are greyed as a whole without a document, as the Image › Analysis ones are.
-    let usable = crate::menus::is_enabled(app, SET_SCALE);
+    // Each submenu is greyed by the rule of the Image › Analysis submenu of the same name (#30797): a document open, and
+    // for the scale the engine accepting a new scale.
+    let scale_usable = crate::menus::is_enabled(app, SET_SCALE);
+    let data_points_usable = crate::menus::is_enabled(app, SELECT_DATA_POINTS);
     // The engine labels these two "Set Measurement Scale…" and "Select Data Points…"; in the submenus they read Custom…,
     // as in the Image › Analysis submenus.
     let custom = |id: &str| PanelRow::Labelled(Label::from(tl!("Custom…").to_owned()), CommandRef::new(id));
     // Keyed, so Edit › Menus lists each submenu and can hide it, as it does the Character panel's.
-    let submenu =
-        |key: &str, label: &str, rows: Vec<PanelRow>| PanelRow::keyed(key.to_owned(), PanelRow::SubmenuEnabled(label.to_owned().into(), usable, rows));
+    let submenu = |key: &str, label: &str, usable: bool, rows: Vec<PanelRow>| {
+        PanelRow::keyed(key.to_owned(), PanelRow::SubmenuEnabled(label.to_owned().into(), usable, rows))
+    };
+    // Labelled like the Custom… rows, so the row reads Default whatever the runtime catalogue resolves the id to; the
+    // mark and the enabled state still come from the id.
+    let default = PanelRow::Labelled(Label::from(tl!("Default").to_owned()), CommandRef::new(DEFAULT_SCALE));
     vec![
-        submenu(SCALE_SUBMENU, tl!("Set Measurement Scale"), vec![command(DEFAULT_SCALE), custom(SET_SCALE)]),
-        submenu(DATA_POINTS_SUBMENU, tl!("Select Data Points"), vec![custom(SELECT_DATA_POINTS)]),
+        submenu(SCALE_SUBMENU, tl!("Set Measurement Scale"), scale_usable, vec![default, custom(SET_SCALE)]),
+        submenu(DATA_POINTS_SUBMENU, tl!("Select Data Points"), data_points_usable, vec![custom(SELECT_DATA_POINTS)]),
         command(RECORD),
         PanelRow::Separator,
         own(SELECT_ALL, tl!("Select All")),
@@ -57,7 +66,8 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     ]
 }
 
-/// What the menu's states read: whether each Analysis command is enabled, the scale mark and whether the log has rows.
+/// What the menu's states read: whether each Analysis command is enabled, the scale mark, whether the log has rows and
+/// whether the panel is in the workspace.
 fn menu_bits(app: &PhotocraftApp) -> u32 {
     let enabled = |id: &str| crate::menus::is_enabled(app, id);
     let checked = |id: &str| crate::analysis::checked(app, id) == Some(true);
@@ -70,13 +80,15 @@ fn menu_bits(app: &PhotocraftApp) -> u32 {
         checked(SET_SCALE),
         checked(SELECT_DATA_POINTS),
         !app.session.analysis.log.is_empty(),
+        crate::panel_docking::is_shown(app, MEASUREMENT_LOG),
     ]
     .iter()
     .enumerate()
     .fold(0, |bits, (at, on)| bits | (u32::from(*on) << at))
 }
 
-/// The state of each command of the menu. The log's own actions are enabled while the log has rows, whatever is selected.
+/// The state of each command of the menu. The log's own actions are enabled while the log has rows, whatever is selected
+/// (as measured in the reference); Export Selected… and Delete Selected also need the panel to be in the workspace.
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<SourceStates> {
     let bits = menu_bits(app);
     derived_states(app, name, &bits, || {
@@ -93,7 +105,10 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
         };
         let mut states =
             vec![analysis(DEFAULT_SCALE, 0, Some(4)), analysis(SET_SCALE, 1, Some(5)), analysis(SELECT_DATA_POINTS, 2, Some(6)), analysis(RECORD, 3, None)];
-        states.extend(OWN.map(|id| (CommandRef::new(id), CommandState::new().enabled(bit(7)))));
+        states.extend(OWN.map(|id| {
+            let on = bit(7) && (bit(8) || !SELECTION_ACTIONS.contains(&id));
+            (CommandRef::new(id), CommandState::new().enabled(on))
+        }));
         states
     })
 }
@@ -103,9 +118,17 @@ fn selected_rows(app: &PhotocraftApp) -> Vec<u64> {
     app.ui.analysis.log_selected.items.iter().copied().filter(|id| app.session.analysis.log.iter().any(|row| row.id == *id)).collect()
 }
 
+/// The rows Export Selected… and Delete Selected act on: the selected rows that are still in the log, while the panel is
+/// in the workspace. The selection outlives a closed panel, so a shortcut bound to either must not reach rows the user
+/// cannot see.
+fn actionable_rows(app: &PhotocraftApp) -> Vec<u64> {
+    if crate::panel_docking::is_shown(app, MEASUREMENT_LOG) { selected_rows(app) } else { Vec::new() }
+}
+
 /// Runs a fired command of the menu's own; `false` for any other, the Image › Analysis entries included, which run
-/// through the normal dispatch as from the menu bar. Export Selected… and Delete Selected change nothing while no row
-/// is selected.
+/// through the normal dispatch as from the menu bar. Export Selected… and Delete Selected change nothing while no row is
+/// selected, and are greyed and do nothing while the panel is closed. Delete Selected asks first, as the trash button
+/// does, since a delete cannot be undone ("Don't show again" on either makes both delete at once).
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     let id = command.id.as_str();
     let result = match id {
@@ -118,16 +141,15 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
             app.ui.analysis.log_selected = Selection::default();
             Ok(())
         }
-        EXPORT_SELECTED => match selected_rows(app) {
+        EXPORT_SELECTED => match actionable_rows(app) {
             rows if rows.is_empty() => Ok(()),
             rows => export_log(app, Some(rows)).map(|_| ()),
         },
-        DELETE_SELECTED => match selected_rows(app) {
-            rows if rows.is_empty() => Ok(()),
-            rows => app.run("measurementLog.delete", json!({"rows": rows})).map(|_| {
-                app.ui.analysis.log_selected = Selection::default();
-            }),
-        },
+        DELETE_SELECTED => {
+            // Asks nothing and changes nothing while there is no row to delete.
+            super::ask_delete_measurements(app, actionable_rows(app));
+            Ok(())
+        }
         _ => return false,
     };
     if let Err(e) = result

@@ -4,7 +4,7 @@ use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use serde_json::json;
 
-use super::{DEFAULT_SCALE, SET_SCALE};
+use super::{DEFAULT_SCALE, MEASUREMENT_LOG, SET_SCALE};
 use crate::PhotocraftApp;
 use crate::panels::registry;
 use crate::state::Tool;
@@ -88,7 +88,7 @@ fn the_menu_lists_the_entries_in_the_measured_order() {
         menu(&app),
         [
             "#measurementLogMenu.setMeasurementScale Set Measurement Scale >".to_string(),
-            format!("  {DEFAULT_SCALE}"),
+            format!("  Default [{DEFAULT_SCALE}]"),
             format!("  Custom… [{SET_SCALE}]"),
             "#measurementLogMenu.selectDataPoints Select Data Points >".to_string(),
             format!("  Custom… [{DATA_POINTS}]"),
@@ -104,13 +104,23 @@ fn the_menu_lists_the_entries_in_the_measured_order() {
 }
 
 #[test]
-fn without_a_document_the_submenus_and_every_entry_are_greyed() {
+fn without_a_document_and_with_an_empty_log_the_submenus_and_every_entry_are_greyed() {
     let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let listed = menu(&app);
     assert!(listed[0].ends_with("(greyed)") && listed[3].ends_with("(greyed)"), "{listed:?}");
     for id in [DEFAULT_SCALE, SET_SCALE, DATA_POINTS, RECORD].into_iter().chain(OWN) {
         assert!(!enabled(&app, id), "{id}");
     }
+}
+
+#[test]
+fn with_a_document_the_scale_and_data_point_entries_are_enabled_and_their_submenus_not_greyed() {
+    let (app, _) = app_with_ruler();
+    for id in [DEFAULT_SCALE, SET_SCALE, DATA_POINTS, RECORD] {
+        assert!(enabled(&app, id), "{id}");
+    }
+    let listed = menu(&app);
+    assert!(!listed[0].ends_with("(greyed)") && !listed[3].ends_with("(greyed)"), "{listed:?}");
 }
 
 #[test]
@@ -148,6 +158,26 @@ fn the_log_actions_are_greyed_on_an_empty_log_and_enabled_with_rows_whatever_is_
     }
 }
 
+/// The selection outlives the panel; a shortcut bound to Export Selected… or Delete Selected must not reach rows the
+/// user cannot see.
+#[test]
+fn the_selection_actions_are_greyed_and_do_nothing_while_the_panel_is_closed() {
+    let (mut app, ctx) = app_with_ruler();
+    run_entry(&mut app, &ctx, RECORD);
+    let all = ids(&app);
+    assert!(!app.ui.analysis.log_selected.items.is_empty());
+    crate::panel_docking::show_panel(&mut app, MEASUREMENT_LOG, Some(false)).unwrap();
+    assert!(!crate::panel_docking::is_shown(&app, MEASUREMENT_LOG));
+    assert!(!app.ui.analysis.log_selected.items.is_empty(), "the selection stays");
+    assert!(!enabled(&app, OWN[2]) && !enabled(&app, OWN[3]), "Export Selected… and Delete Selected are greyed");
+    assert!(enabled(&app, OWN[0]) && enabled(&app, OWN[1]), "Select All and Deselect All only change the selection");
+    fire(&mut app, &ctx, "measurementLogMenu.deleteSelected");
+    fire(&mut app, &ctx, "measurementLogMenu.exportSelected");
+    assert!(delete_question(&app).is_none(), "nothing is asked");
+    assert!(!app.dialog_open() && !app.file_dialog_open(), "no dialog and no save picker");
+    assert_eq!(ids(&app), all);
+}
+
 #[test]
 fn select_all_and_deselect_all_change_the_selection() {
     let (mut app, ctx) = app_with_ruler();
@@ -159,20 +189,63 @@ fn select_all_and_deselect_all_change_the_selection() {
     assert_eq!(app.ui.analysis.log_selected.items, ids(&app));
 }
 
+fn delete_question(app: &PhotocraftApp) -> Option<egui::Id> {
+    crate::dialogs::alerts::prompt_tagged::<super::DeleteMeasurements>(app)
+}
+
+fn select(app: &mut PhotocraftApp, rows: &[u64]) {
+    app.ui.analysis.log_selected = craft::behavior::Selection::new(rows.to_vec(), rows.last().copied(), rows.first().copied());
+}
+
 #[test]
-fn delete_selected_removes_the_selected_rows_only_and_does_nothing_without_any() {
+fn delete_selected_asks_first_and_yes_removes_the_selected_rows_only() {
     let (mut app, ctx) = app_with_ruler();
     run_entry(&mut app, &ctx, RECORD);
     run_entry(&mut app, &ctx, RECORD);
     let all = ids(&app);
     fire(&mut app, &ctx, "measurementLogMenu.deselectAll");
+    let status = (app.ui.status.clone(), app.ui.status_error);
     fire(&mut app, &ctx, "measurementLogMenu.deleteSelected");
+    assert!(delete_question(&app).is_none(), "no selected row: nothing is asked");
     assert_eq!(ids(&app), all, "no selected row: nothing is deleted");
-    assert!(app.ui.status.is_empty() || !app.ui.status_error);
-    app.ui.analysis.log_selected = craft::behavior::Selection::new(vec![all[0]], Some(all[0]), Some(all[0]));
+    assert_eq!((app.ui.status.clone(), app.ui.status_error), status, "no selected row: nothing is said");
+    select(&mut app, &all[..1]);
     fire(&mut app, &ctx, "measurementLogMenu.deleteSelected");
+    let question = delete_question(&app).expect("asked first, as the trash button does");
+    assert_eq!(ids(&app), all, "nothing is deleted before the answer");
+    crate::dialogs::testing::confirm(&mut app, question).unwrap();
     assert_eq!(ids(&app), vec![all[1]]);
     assert!(app.ui.analysis.log_selected.items.is_empty());
+}
+
+#[test]
+fn no_to_delete_selected_keeps_the_rows_and_their_selection() {
+    let (mut app, ctx) = app_with_ruler();
+    run_entry(&mut app, &ctx, RECORD);
+    run_entry(&mut app, &ctx, RECORD);
+    let all = ids(&app);
+    select(&mut app, &all[..1]);
+    fire(&mut app, &ctx, "measurementLogMenu.deleteSelected");
+    let question = delete_question(&app).expect("asked first");
+    crate::dialogs::testing::cancel(&mut app, question).unwrap();
+    assert!(delete_question(&app).is_none());
+    assert_eq!(ids(&app), all, "No deletes nothing");
+    assert_eq!(app.ui.analysis.log_selected.items, vec![all[0]], "the selection stays");
+}
+
+#[test]
+fn delete_selected_goes_at_once_after_dont_show_again() {
+    let (mut app, ctx) = app_with_ruler();
+    run_entry(&mut app, &ctx, RECORD);
+    run_entry(&mut app, &ctx, RECORD);
+    let all = ids(&app);
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(super::DELETE_MEASUREMENTS_PREF.into(), json!({"skip": true}));
+    });
+    select(&mut app, &all[..1]);
+    fire(&mut app, &ctx, "measurementLogMenu.deleteSelected");
+    assert!(delete_question(&app).is_none(), "the trash button's Don't show again covers the menu too");
+    assert_eq!(ids(&app), vec![all[1]]);
 }
 
 #[test]
@@ -180,9 +253,10 @@ fn export_selected_without_a_selected_row_does_nothing() {
     let (mut app, ctx) = app_with_ruler();
     run_entry(&mut app, &ctx, RECORD);
     fire(&mut app, &ctx, "measurementLogMenu.deselectAll");
+    let status = (app.ui.status.clone(), app.ui.status_error);
     fire(&mut app, &ctx, "measurementLogMenu.exportSelected");
     assert!(!app.dialog_open() && !app.file_dialog_open(), "no dialog and no save picker");
-    assert!(app.ui.status.is_empty() || !app.ui.status_error);
+    assert_eq!((app.ui.status.clone(), app.ui.status_error), status, "nothing is said");
     assert_eq!(ids(&app).len(), 1);
 }
 
@@ -239,12 +313,9 @@ fn is_hidden(row: &PanelRow) -> bool {
 /// A file the stubbed writer was given: its path and bytes.
 type Written = (String, Vec<u8>);
 
-/// Not measured: the menu with a saved data point or scale preset. Today's panel body keeps its buttons: its Export
-/// button with no selected row exports every row.
-#[test]
-fn the_panel_body_actions_keep_working_with_the_menu_present() {
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+/// An app with a scripted save picker and a stubbed writer, and two ruler rows in the log. The files the writer was
+/// given are collected in the second value.
+fn app_with_two_rows_and_a_writer() -> (Box<PhotocraftApp>, std::sync::Arc<std::sync::Mutex<Vec<Written>>>) {
     use std::sync::{Arc, Mutex};
     let files = Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec!["Measurements.csv".into()])]));
     let written: Arc<Mutex<Vec<Written>>> = Arc::default();
@@ -261,6 +332,32 @@ fn the_panel_body_actions_keep_working_with_the_menu_present() {
     let ctx = app.ctx().clone();
     run_entry(&mut app, &ctx, RECORD);
     run_entry(&mut app, &ctx, RECORD);
+    (app, written)
+}
+
+/// Export Selected… writes the selected rows and no others.
+#[test]
+fn export_selected_writes_the_selected_rows_only() {
+    let (mut app, written) = app_with_two_rows_and_a_writer();
+    let ctx = app.ctx().clone();
+    let all = ids(&app);
+    select(&mut app, &all[1..]);
+    fire(&mut app, &ctx, "measurementLogMenu.exportSelected");
+    app.poll_file_dialog();
+    let written = written.lock().unwrap();
+    assert_eq!(written.len(), 1, "one file written");
+    let text = String::from_utf8(written[0].1.clone()).unwrap();
+    assert_eq!(text.lines().count(), 2, "the header and the one selected row: {text:?}");
+    assert!(text.contains("Ruler 2") && !text.contains("Ruler 1"), "{text:?}");
+}
+
+/// The panel's own Export button, which this change leaves as it was: with no selected row it exports every row.
+#[test]
+fn the_panel_export_button_with_no_selected_row_exports_every_row() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let (mut app, written) = app_with_two_rows_and_a_writer();
+    let ctx = app.ctx().clone();
     fire(&mut app, &ctx, "measurementLogMenu.deselectAll");
     let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(700.0, 400.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, app: &mut Box<PhotocraftApp>| {
@@ -280,7 +377,6 @@ fn the_panel_body_actions_keep_working_with_the_menu_present() {
     let written = written.lock().unwrap();
     assert_eq!(written.len(), 1, "one file written");
     let text = String::from_utf8(written[0].1.clone()).unwrap();
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 3, "the header and both rows: {text:?}");
+    assert_eq!(text.lines().count(), 3, "the header and both rows: {text:?}");
     assert!(text.contains("Ruler 1") && text.contains("Ruler 2"), "{text:?}");
 }
