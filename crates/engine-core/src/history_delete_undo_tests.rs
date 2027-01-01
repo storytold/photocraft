@@ -218,6 +218,38 @@ fn an_action_that_undoes_its_deletion_of_the_current_state_makes_no_state() {
     }
 }
 
+/// Review of #34317: an action whose first step deletes a state that is not the current one, in non-linear history,
+/// joins the channel views of the steps beside it as the same deletion outside an action does: Undo and Redo after
+/// the action show the same channels.
+#[test]
+fn an_action_deleting_a_past_spot_channel_state_joins_the_channel_views_as_outside() {
+    let build = || {
+        let mut s = session(0, true);
+        s.execute("channel.newSpot", json!({"name": "Ink", "fromSelection": false})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "L1"})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "L2"})).unwrap();
+        s
+    };
+    let look = |s: &Session| {
+        let st = s.active().unwrap();
+        (st.channel_view.clone(), st.doc.channels.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), st.doc.layers.len())
+    };
+    // The state of the spot channel is the second row: a past state, the current one is the third layer.
+    let mut outside = build();
+    outside.execute("history.deleteState", json!({"state": 1})).unwrap();
+    outside.execute("layer.new.layer", json!({"name": "L3"})).unwrap();
+
+    let mut acted = build();
+    play(&mut acted, vec![("history.deleteState", json!({"state": 1})), ("layer.new.layer", json!({"name": "L3"}))]);
+    assert_eq!(look(&acted), look(&outside), "after the action");
+    for step in 0..6 {
+        let (a, o) = if step < 3 { (acted.undo(), outside.undo()) } else { (acted.redo(), outside.redo()) };
+        assert_eq!(a, o, "step {step}: the same steps are there");
+        assert_eq!(look(&acted).0, look(&outside).0, "step {step}: the channel view");
+        assert_eq!(look(&acted).1, look(&outside).1, "step {step}: the channels");
+    }
+}
+
 /// Review of #34317: a coalesced edit after Delete Snapshot is a step of its own, which Undo takes
 /// back first. The snapshot stays deleted.
 #[test]
