@@ -224,3 +224,106 @@ fn deleting_group_and_its_own_shape_together_succeeds_without_error() {
     assert!(group_names(&h).contains(&"Arrows".to_string()));
     assert!(selected_keys(&h).is_empty());
 }
+
+#[test]
+fn space_picks_the_lead_shape_for_the_custom_shape_tool() {
+    let mut h = harness(|_| {});
+    click_shape(&mut h, "Heart", Modifiers::NONE);
+    click_shape(&mut h, "Burst", Modifiers::COMMAND);
+    assert_eq!(selected_keys(&h), [PresetKey::Item("Heart".into()), PresetKey::Item("Burst".into())]);
+
+    h.state_mut().ui.tool = Tool::Brush;
+    let layers_before = h.state().session.active().unwrap().doc.walk().len();
+    h.key_press(Key::Space);
+    h.run_steps(4);
+
+    assert_eq!(h.state().ui.tool, Tool::CustomShape, "Space on a shape selects the Custom Shape tool");
+    assert_eq!(h.state().ui.presets_ui.custom_shape, "Burst", "Space picks the shape of the lead row");
+    assert_eq!(selected_keys(&h), [PresetKey::Item("Burst".into())], "a pick leaves the one shape selected");
+    assert_eq!(h.state().session.active().unwrap().doc.walk().len(), layers_before, "Space places no shape");
+}
+
+#[test]
+fn ctrl_double_click_places_nothing_and_keeps_the_selection() {
+    let mut h = harness(|_| {});
+    click_shape(&mut h, "Heart", Modifiers::NONE);
+    h.state_mut().ui.tool = Tool::Brush;
+    let layers_before = h.state().session.active().unwrap().doc.walk().len();
+    let history_before = h.state().session.active().unwrap().history.past_len();
+
+    // Two quick Ctrl+clicks add the shape and take it out again: a double click to the browser.
+    let pos = h.get_by_role_and_label(Role::ListItem, "Burst").rect().center();
+    h.event(Event::ModifiersChanged(Modifiers::COMMAND));
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::COMMAND });
+            h.run_steps(1);
+        }
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(4);
+
+    assert_eq!(h.state().session.active().unwrap().doc.walk().len(), layers_before, "a modified double click places no shape");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), history_before, "a modified double click adds no history step");
+    assert_eq!(h.state().ui.presets_ui.custom_shape, "Heart");
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert_eq!(selected_keys(&h), [PresetKey::Item("Heart".into())], "the second Ctrl+click took the shape out again");
+}
+
+#[test]
+fn trash_keeps_selected_shapes_in_a_closed_group() {
+    let mut h = harness(|_| {});
+    click_shape(&mut h, "Heart", Modifiers::NONE);
+    click_shape(&mut h, "Burst", Modifiers::COMMAND);
+    click_group(&mut h, "Arrows", Modifiers::COMMAND);
+    h.state_mut().ui.presets_ui.browsers.get_mut(SHAPES.id).unwrap().toggled.insert(PresetKey::Group("Symbols".into()));
+    h.run_steps(4);
+
+    let trash = h.get_by_role_and_label(Role::Button, "Delete").rect().center();
+    click(&mut h, trash, Modifiers::NONE);
+
+    let symbols = symbol_names(&h);
+    assert!(symbols.contains(&"Heart".to_string()) && symbols.contains(&"Burst".to_string()), "shapes the panel does not show stay");
+    assert!(!group_names(&h).contains(&"Arrows".to_string()), "the shown selected group is removed");
+}
+
+#[test]
+fn a_selection_follows_its_shapes_through_a_preset_manager_delete() {
+    let mut h = harness(add_three_duplicate_custom_shapes);
+    let dups: Vec<Pos2> = h.query_all_by_label("Dup").map(|n| n.rect().center()).collect();
+    assert_eq!(dups.len(), 3);
+    click_shape(&mut h, "Heart", Modifiers::NONE);
+    click(&mut h, dups[1], Modifiers::COMMAND);
+
+    crate::prefs::prefs_ui::presets::run_event(h.state_mut(), "customShapes", egui_pattern_delete(0));
+    h.run_steps(4);
+    assert_eq!(custom_shape_knot_counts(&h), [4, 5]);
+
+    let trash = h.get_by_role_and_label(Role::Button, "Delete").rect().center();
+    click(&mut h, trash, Modifiers::NONE);
+    assert_eq!(custom_shape_knot_counts(&h), [5], "the selected duplicate, not the one that took its place, is deleted");
+    assert!(!symbol_names(&h).contains(&"Heart".to_string()));
+}
+
+fn egui_pattern_delete(index: usize) -> craft::ui::patterns::presets::PresetEvent<usize> {
+    craft::ui::patterns::presets::PresetEvent::Delete(index)
+}
+
+#[test]
+fn dragging_one_of_several_selected_shapes_moves_nothing() {
+    use craft::behavior::{EditEvent, Mixed};
+    use craft::ui::contract::ReorderMove;
+    use craft::ui::patterns::presets::PresetEvent;
+    use std::sync::Arc;
+
+    let key = |name: &str| PresetKey::Item(name.into());
+    let rows = [PresetKey::Group("Symbols".into()), key("Heart"), key("Star"), key("Burst")];
+    let moved = |keys: Vec<PresetKey>| {
+        let mv = ReorderMove::new(key("Heart"), keys, 2, false);
+        PresetEvent::Reorder(EditEvent::set(Mixed::Same(mv.clone()), mv, Arc::from("Reorder"), None))
+    };
+    assert!(super::preset_browser::act(SHAPES, &moved(vec![key("Heart")]), &rows, None).is_some(), "one shape moves");
+    assert!(super::preset_browser::act(SHAPES, &moved(vec![key("Heart"), key("Burst")]), &rows, None).is_none(), "several selected shapes do not");
+}

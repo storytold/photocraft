@@ -15,7 +15,7 @@ use craft::ui::menu::{Menu, PanelRow};
 use craft::ui::patterns::presets::{
     CellShape, DefaultOpen, PresetBrowser, PresetCommands, PresetEvent, PresetExport, PresetFileRequest, PresetFiles, PresetFns, PresetFooterEvent,
     PresetFooterOptions, PresetListStyle, PresetMenuAction, PresetPanelMenu, PresetPicker, PresetReorder, PresetRow, PresetRowMenu, PresetSource, PresetState,
-    PresetView, ThumbFn, ThumbInfo,
+    PresetView, ThumbFn, ThumbInfo, children_end,
 };
 use craft::ui::primitives::textures::TextureCache;
 use craft::ui::primitives::{ContentPainterCx, FacePaint, IconSpec};
@@ -355,7 +355,7 @@ fn show(
         state
     });
     let mut gradient_selection = if panel.id == GRADIENTS.id { gradient_export::selection(presets) } else { Selection::default() };
-    let mut shapes_sel = if panel.id == SHAPES.id {
+    let (mut shapes_sel, shapes_shown) = if panel.id == SHAPES.id {
         let mut sel = shapes_selection(ui.ctx(), presets);
         let rows = source.rows(ui.ctx(), &Env::of(ui));
         let present = |key: &PresetKey| rows.iter().any(|row| &row.key == key);
@@ -366,14 +366,17 @@ fn show(
         if sel.anchor.as_ref().is_some_and(|key| !present(key)) {
             sel.anchor = sel.items.first().cloned();
         }
-        sel
+        let shown = shown_shape_keys(&rows, &state, &Env::of(ui));
+        (sel, shown)
     } else {
-        Selection::default()
+        (Selection::default(), Vec::new())
     };
+    let shapes_before = shapes_sel.clone();
     let can_delete = if panel.id == GRADIENTS.id {
         matches!(gradient_selection.items.as_slice(), [PresetKey::Item(_)])
     } else if panel.id == SHAPES.id {
-        !shapes_sel.items.is_empty()
+        // Trash deletes what the browser shows of the selection, so a selection hidden in a closed group or by the search enables nothing.
+        shapes_sel.items.iter().any(|key| shapes_shown.contains(key))
     } else {
         selected.is_some()
     };
@@ -439,7 +442,10 @@ fn show(
     if panel.id == GRADIENTS.id {
         presets.gradient_selection = Some(gradient_selection);
     } else if panel.id == SHAPES.id {
+        let picked = space_picked(ui.ctx(), &shapes_before, &shapes_sel);
+        ui.ctx().data_mut(|d| d.insert_temp(shapes_space_id(), ShapesSpacePick(picked)));
         set_shapes_selection(ui.ctx(), shapes_sel, presets.selected.get(SHAPES.id).cloned());
+        ui.ctx().data_mut(|d| d.insert_temp(shapes_shown_id(), ShapesShown(shapes_shown)));
     }
     presets.browsers.insert(panel.id.to_string(), state);
     let keys = if out.events.is_empty() { Vec::new() } else { source.rows(ui.ctx(), &Env::of(ui)).iter().map(|row| row.key.clone()).collect() };
@@ -2394,6 +2400,11 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
         PresetEvent::Footer(PresetFooterEvent::Delete) => selected.and_then(delete),
         PresetEvent::Reorder(edit) if matches!(edit.phase(), Some(craft::behavior::GesturePhase::Commit) | None) => {
             let mv = edit.value()?;
+            // The Shapes panel selects several rows, and a drag carries them all. Its move runs for the one grabbed
+            // row, whose landing place counts the rows without all of them, so a drag of several moves nothing.
+            if panel.id == SHAPES.id && mv.keys.len() != 1 {
+                return None;
+            }
             // `to` counts the rows left once the moved ones, with a moved folder's presets, are taken out.
             let mut moving_folder = false;
             let remaining: Vec<&PresetKey> = rows
@@ -2456,7 +2467,7 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     }
     let (key, add, multi_mod, at) = match event {
         PresetEvent::Select { key: PresetKey::Item(key), mods, .. } => (key, mods.shift, mods.shift || mods.cmd || mods.ctrl, None),
-        PresetEvent::Activate { key: PresetKey::Item(key), mods, .. } => (key, mods.shift, false, None),
+        PresetEvent::Activate { key: PresetKey::Item(key), mods, .. } => (key, mods.shift, mods.shift || mods.cmd || mods.ctrl, None),
         PresetEvent::DropAt { key: PresetKey::Item(key), at, .. } => (key, false, false, Some(*at)),
         _ => return None,
     };
@@ -2476,7 +2487,11 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
         // A double click's first click has selected the gradient; the second opens its rename (#17724).
         "gradients" if at.is_none() => Act::Rename(key.clone()),
         "gradients" => Act::Run("gradient.presets.apply".into(), gradient_ref(json!({"at": canvas_pixel(app, at?)?}), key)),
-        "shapes" if select && multi_mod => return None,
+        // Shift or Ctrl/Cmd changes the Shapes selection only: a click, and the second click of a double click or Enter,
+        // pick and place nothing.
+        // Shift or Ctrl/Cmd changes the Shapes selection only: a click, and the second click of a double click or Enter,
+        // pick and place nothing.
+        "shapes" if multi_mod => return None,
         "shapes" if select => Act::CustomShapeTool,
         "shapes" => {
             if let Some(pos) = at {
@@ -2613,6 +2628,38 @@ fn activated_by_pointer(ctx: &egui::Context) -> bool {
     state.press.is_some() || state.release.is_some() || !state.buttons.is_empty()
 }
 
+/// The shape a Space press in the running pass toggled in the Shapes browser's selection, for `apply` to pick.
+#[derive(Clone, Default)]
+struct ShapesSpacePick(Option<String>);
+
+fn shapes_space_id() -> egui::Id {
+    egui::Id::unique("shapes-panel-space")
+}
+
+/// The shape row that a plain Space press in the running pass added to or took out of the Shapes selection, `before` the
+/// browser's pass and `after` it. The Shapes browser holds several rows, where Space toggles the lead row.
+fn space_picked(ctx: &egui::Context, before: &Selection<PresetKey>, after: &Selection<PresetKey>) -> Option<String> {
+    if !space_pressed(ctx) {
+        return None;
+    }
+    let added = after.items.iter().filter(|key| !before.items.contains(key));
+    let removed = before.items.iter().filter(|key| !after.items.contains(key));
+    match added.chain(removed).collect::<Vec<_>>().as_slice() {
+        [PresetKey::Item(key)] => Some(key.clone()),
+        _ => None,
+    }
+}
+
+/// Whether Space, with no Shift, Ctrl or Cmd, went down in the running pass. The raw events are read because the browser
+/// takes the key it acts on out of the others.
+fn space_pressed(ctx: &egui::Context) -> bool {
+    let plain_space = |event: &egui::Event| {
+        matches!(event, egui::Event::Key { key: egui::Key::Space, pressed: true, modifiers, .. }
+            if !(modifiers.shift || modifiers.ctrl || modifiers.command || modifiers.mac_cmd))
+    };
+    ctx.input(|i| i.raw.events.iter().any(plain_space))
+}
+
 /// Whether the secondary pointer button went down or up in this pass.
 fn secondary_click(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary) || i.pointer.button_released(egui::PointerButton::Secondary))
@@ -2621,6 +2668,16 @@ fn secondary_click(ctx: &egui::Context) -> bool {
 /// Runs `events` for `panel`, in order, and keeps the panel's selection and folder order. `rows` are the keys of the
 /// rows the browser showed, which the events' positions count in.
 fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names: &[String], rows: &[PresetKey], events: Vec<PresetEvent<PresetKey>>) {
+    if panel.id == SHAPES.id
+        && let Some(ShapesSpacePick(Some(key))) = ctx.data_mut(|d| d.remove_temp::<ShapesSpacePick>(shapes_space_id()))
+    {
+        // Space on a shape picks it, as it did before the panel took several rows: the browser toggles the row in the
+        // selection it holds and reports neither a `Select` nor the change ([`space_picked`]).
+        app.ui.presets_ui.selected.insert(SHAPES.id.into(), key.clone());
+        app.ui.presets_ui.custom_shape = key.clone();
+        set_shapes_selection(ctx, Selection::single(PresetKey::Item(key.clone())), Some(key));
+        crate::tool_memory::select(app, Tool::CustomShape);
+    }
     let mut events = events.into_iter().peekable();
     while let Some(event) = events.next() {
         if panel.id == SHAPES.id {
@@ -2636,7 +2693,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
                     continue;
                 }
                 PresetEvent::Footer(PresetFooterEvent::Delete) => {
-                    let keys = shapes_selection(ctx, &app.ui.presets_ui).items;
+                    let keys = shapes_deletable(ctx, &app.ui.presets_ui);
                     if !keys.is_empty() {
                         delete_shapes(app, ctx, &keys);
                     }
@@ -2779,6 +2836,9 @@ pub(crate) struct ChosenShapes {
     moved: Option<ShapeMove>,
     /// The index of the defined custom shapes' group before a New, which can add a library group before it.
     added: Option<usize>,
+    /// The Shapes panel's multiple selection before an edit made outside the panel (Preset Manager, Define Custom Shape),
+    /// which [`keep_chosen_shapes`] re-keys. `None` for the panel's own edits, which re-key it themselves.
+    panel_selection: Option<ShapesSelSnapshot>,
 }
 
 /// A Shapes panel move (Move To, or a drag that reorders): the moved shape's place before it, the group names before
@@ -2805,16 +2865,16 @@ fn shapes_before_edit(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEve
     let (selected, tool) = chosen_now(app, &groups);
     if params["action"] == "move" {
         let moved = shape_move(app, &groups, params)?;
-        return Some(ChosenShapes { selected, tool, deleted: None, moved: Some(moved), added: None });
+        return Some(ChosenShapes { selected, tool, deleted: None, moved: Some(moved), added: None, panel_selection: None });
     }
     match event {
         // New can give a defined custom shape's name to a library shape, which comes first, so the tool's shape is
         // keyed by group and position after it. The new row is selected ([`after`]).
         PresetEvent::Footer(PresetFooterEvent::New) => {
             let custom = (groups.len() > app.session.presets().shapes.len()).then(|| groups.len() - 1);
-            Some(ChosenShapes { selected: None, tool, deleted: None, moved: None, added: custom })
+            Some(ChosenShapes { selected: None, tool, deleted: None, moved: None, added: custom, panel_selection: None })
         }
-        PresetEvent::Rename { .. } => Some(ChosenShapes { selected, tool, deleted: None, moved: None, added: None }),
+        PresetEvent::Rename { .. } => Some(ChosenShapes { selected, tool, deleted: None, moved: None, added: None, panel_selection: None }),
         // A delete clears the selection ([`after`]).
         PresetEvent::Delete(PresetKey::Item(key)) => Some(ChosenShapes {
             selected: None,
@@ -2822,13 +2882,14 @@ fn shapes_before_edit(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEve
             deleted: shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), key).map(|(gi, ii)| (gi, Some(ii))),
             moved: None,
             added: None,
+            panel_selection: None,
         }),
         PresetEvent::Footer(PresetFooterEvent::Delete) => {
-            Some(ChosenShapes { selected: None, tool, deleted: selected.map(|(gi, ii)| (gi, Some(ii))), moved: None, added: None })
+            Some(ChosenShapes { selected: None, tool, deleted: selected.map(|(gi, ii)| (gi, Some(ii))), moved: None, added: None, panel_selection: None })
         }
         PresetEvent::Delete(PresetKey::Group(group)) => {
             let deleted = groups.iter().position(|g| &g.name == group).map(|gi| (gi, None));
-            Some(ChosenShapes { selected, tool, deleted, moved: None, added: None })
+            Some(ChosenShapes { selected, tool, deleted, moved: None, added: None, panel_selection: None })
         }
         _ => None,
     }
@@ -2872,7 +2933,8 @@ pub(crate) fn shapes_before_manager_edit(app: &PhotocraftApp, deleted: Option<us
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let (selected, tool) = chosen_now(app, &groups);
     let custom = app.session.presets().shapes.len();
-    ChosenShapes { selected, tool, deleted: deleted.map(|i| (custom, Some(i))), moved: None, added: None }
+    let panel_selection = Some(snapshot_shapes_selection(app, app.ctx()));
+    ChosenShapes { selected, tool, deleted: deleted.map(|i| (custom, Some(i))), moved: None, added: None, panel_selection }
 }
 
 fn shape_after_move(groups: &[photocraft_engine::presets::Group<ShapePreset>], moved: Option<&ShapeMove>, at: (usize, usize)) -> (usize, usize) {
@@ -2899,8 +2961,10 @@ fn shape_after_move(groups: &[photocraft_engine::presets::Group<ShapePreset>], m
 /// ([`shapes_before_edit`]), get their shapes' keys now: a name that became shared is keyed by group and position, one
 /// no longer shared by the name alone, and a shape a delete or a move put in another place by its new position, so each
 /// stays on its shape and the panel still shows it (#14291). A selection whose group was deleted is cleared, and a tool
-/// whose shape (or its group) was deleted goes back to its default shape.
-pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) {
+/// whose shape (or its group) was deleted goes back to its default shape. An edit from outside the panel also re-keys the
+/// panel's multiple selection (`chosen.panel_selection`).
+pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, mut chosen: ChosenShapes) {
+    let panel_selection = chosen.panel_selection.take();
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session));
     let after_delete = |(gi, ii): (usize, usize)| match chosen.deleted {
@@ -2938,6 +3002,15 @@ pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) 
         }
         None => {}
     }
+    // The panel's multiple selection holds keys, which an edit from outside the panel changes like the ones above:
+    // each selected row follows its shape to its new key, and a deleted one leaves the selection.
+    if let Some(mut panel_selection) = panel_selection {
+        if let Some((group, index)) = chosen.deleted {
+            shift_sel_after_delete(&mut panel_selection, group, index);
+        }
+        let ctx = app.ctx().clone();
+        rekey_shapes_selection(app, &ctx, panel_selection, chosen.moved.as_ref());
+    }
 }
 
 /// The live Shapes panel multi-selection (shapes and groups), stored in egui memory so Shift+click
@@ -2962,6 +3035,60 @@ pub(crate) fn shapes_selection(ctx: &egui::Context, presets: &PresetUi) -> Selec
         return stored.selection;
     }
     host.map(|key| Selection::single(PresetKey::Item(key))).unwrap_or_default()
+}
+
+/// The keys of the rows the Shapes browser showed in its last pass, in egui memory: a selected shape in a closed group,
+/// or one the search hides, is not among them.
+#[derive(Clone, Default)]
+struct ShapesShown(Vec<PresetKey>);
+
+fn shapes_shown_id() -> egui::Id {
+    egui::Id::unique("shapes-panel-shown")
+}
+
+/// The keys of the rows the browser shows of `rows` under `state`, as its own list does: without a search the rows
+/// outside closed groups; with one the shapes whose name matches it and their groups.
+fn shown_shape_keys(rows: &[PresetRow<PresetKey>], state: &PresetState<PresetKey>, env: &Env) -> Vec<PresetKey> {
+    let query = state.filter.trim();
+    if !query.is_empty() {
+        let matcher = craft::i18n::matcher::Matcher::new(&env.folder(), query);
+        let found = |text: &str| matcher.score(text).is_some();
+        let mut keep = vec![false; rows.len()];
+        let mut path: Vec<usize> = Vec::new();
+        for (at, row) in rows.iter().enumerate() {
+            while path.last().is_some_and(|&ancestor| rows[ancestor].depth >= row.depth) {
+                path.pop();
+            }
+            if !row.is_group() && (found(&row.label) || row.search_name.as_deref().is_some_and(found) || row.keywords.iter().any(|word| found(word))) {
+                keep[at] = true;
+                for &ancestor in &path {
+                    keep[ancestor] = true;
+                }
+            }
+            path.push(at);
+        }
+        return rows.iter().zip(keep).filter(|&(_, keep)| keep).map(|(row, _)| row.key.clone()).collect();
+    }
+    let open = state.open_test(rows, DefaultOpen::First);
+    let mut out = Vec::with_capacity(rows.len());
+    let mut at = 0;
+    while at < rows.len() {
+        out.push(rows[at].key.clone());
+        at = if rows[at].is_group() && !open(at) { children_end(rows, at) } else { at + 1 };
+    }
+    out
+}
+
+/// The selected shapes and groups the Shapes browser shows: Trash deletes these, as the browser's own Delete key does,
+/// and keeps a selected shape in a closed group or one the search hides. Every selected one before the browser's first
+/// pass, which has shown none.
+fn shapes_deletable(ctx: &egui::Context, presets: &PresetUi) -> Vec<PresetKey> {
+    let shown = ctx.data(|d| d.get_temp::<ShapesShown>(shapes_shown_id()));
+    let mut items = shapes_selection(ctx, presets).items;
+    if let Some(shown) = shown {
+        items.retain(|key| shown.0.contains(key));
+    }
+    items
 }
 
 fn set_shapes_selection(ctx: &egui::Context, selection: Selection<PresetKey>, synced: Option<String>) {
@@ -3047,8 +3174,8 @@ fn shift_sel_after_delete(snap: &mut ShapesSelSnapshot, dg: usize, di: Option<us
 /// Deletes every shape and group in `keys` from the Shapes panel via `shape.presets.edit`,
 /// removing individual shapes in reverse group-name position order first (so duplicate-named
 /// shapes never shift each other's positions) and skipping shapes inside a deleted group,
-/// then removing groups in reverse index order. Keeps `custom_shape` and any surviving
-/// selection items pointing at their shapes.
+/// then removing groups in reverse index order (a group whose name has spaces around it is left, as the command reads
+/// group names trimmed). Keeps `custom_shape` and any surviving selection items pointing at their shapes.
 fn delete_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, keys: &[PresetKey]) {
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
@@ -3083,7 +3210,7 @@ fn delete_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, keys: &[PresetKey
     for (gi, ii, group, name, pos) in items {
         let now_groups = photocraft_engine::presets::shapes::all_groups(&app.session);
         let (selected, tool) = chosen_now(app, &now_groups);
-        let chosen = ChosenShapes { selected, tool, deleted: Some((gi, Some(ii))), moved: None, added: None };
+        let chosen = ChosenShapes { selected, tool, deleted: Some((gi, Some(ii))), moved: None, added: None, panel_selection: None };
         let params = json!({"action": "delete", "preset": name, "group": group, "position": pos});
         if run(app, "shape.presets.edit", params).is_some() {
             keep_chosen_shapes(app, chosen);
@@ -3093,9 +3220,14 @@ fn delete_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, keys: &[PresetKey
 
     for gi in group_indices {
         let Some(group_name) = app.session.presets().shapes.get(gi).map(|g| g.name.clone()) else { continue };
+        // The command reads the group's name trimmed, so for a name with spaces around it, it would delete the group of
+        // the trimmed name, if there is one. Such a group is left alone.
+        if group_name.trim() != group_name {
+            continue;
+        }
         let now_groups = photocraft_engine::presets::shapes::all_groups(&app.session);
         let (selected, tool) = chosen_now(app, &now_groups);
-        let chosen = ChosenShapes { selected, tool, deleted: Some((gi, None)), moved: None, added: None };
+        let chosen = ChosenShapes { selected, tool, deleted: Some((gi, None)), moved: None, added: None, panel_selection: None };
         let params = json!({"action": "deleteGroup", "group": group_name});
         if run(app, "shape.presets.edit", params).is_some() {
             keep_chosen_shapes(app, chosen);
