@@ -1385,6 +1385,15 @@ pub(crate) fn authorize_panel_preview(app: &PhotocraftApp, dialog: DialogId, com
     Ok(())
 }
 
+/// The recorded values the editor `dialog` hides ([`crate::filter_dialog::hidden_values`]), when a Record Again or a
+/// paused playback opened it: what its preview adds to the editor's values, as its OK does.
+pub(crate) fn recorded_hidden_values(app: &PhotocraftApp, dialog: DialogId) -> Option<serde_json::Map<String, Value>> {
+    if let Some(hidden) = record_again::hidden_values(app, dialog) {
+        return Some(hidden.clone());
+    }
+    app.paused_playbacks.paused.values().find(|paused| paused.dialog == Some(dialog)).map(|paused| paused.hidden.clone())
+}
+
 /// Makes the open editor `dialog` hold its OK, so [`check_editor`] judges the answer before the editor closes: a
 /// parameter form or a sizing dialog files it for the host; an adjustment editor holds its own.
 pub(crate) fn hold_editor_ok(app: &mut PhotocraftApp, dialog: DialogId) {

@@ -91,6 +91,17 @@ pub(crate) fn canvas_key(app: &PhotocraftApp) -> (Option<PreviewRequest>, Option
     (request, shown)
 }
 
+/// `params` of the Flame dialog `dialog` with the seed its recorded step keeps when the Arrangement row can't show it,
+/// as OK runs them: the preview draws the picture OK applies.
+fn with_recorded_flame_seed(app: &PhotocraftApp, dialog: craft::ui::dialog::DialogId, command: &str, mut params: serde_json::Value) -> serde_json::Value {
+    if command == crate::filter_dialog::FLAME
+        && let Some(hidden) = crate::actions::runner::recorded_hidden_values(app, dialog)
+    {
+        crate::filter_dialog::add_hidden_values(&mut params, &hidden);
+    }
+    params
+}
+
 /// Live preview for an open filter dialog: run the filter on the proxy and upload it. With
 /// background jobs (the desktop app) it computes on one background worker
 /// (`filter_preview_worker`); otherwise (web, tests, `PHOTOCRAFT_INLINE_JOBS`) it keeps the
@@ -140,7 +151,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             // (unchanged) post-OK document: the values run as their New Document result (#14530).
             crate::dialogs::calculations_ui::preview_request(app, &fields)?
         } else {
-            (key.clone(), app.with_mask_target(&key, crate::filter_dialog::params_of(&fields)))
+            let params = app.with_mask_target(&key, crate::filter_dialog::params_of(&fields));
+            (key.clone(), with_recorded_flame_seed(app, id, &key, params))
         };
         (id, cmd, params)
     };

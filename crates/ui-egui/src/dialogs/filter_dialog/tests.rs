@@ -2952,4 +2952,24 @@ fn recorded_flame_seed_opens_as_the_arrangement_that_draws_it() {
     assert_eq!(seed_of(json!({"seed": 5}), Some(20)), json!(19));
     // A seed the row can't show stays with the step.
     assert_eq!(seed_of(json!({"seed": 250}), None), json!(250));
+    // A changed Arrangement replaces such a seed, a step that names both, or a seed of a fraction, instead of being ignored.
+    assert_eq!(seed_of(json!({"seed": 607567}), Some(20)), json!(19));
+    assert_eq!(seed_of(json!({"seed": 2.5}), Some(20)), json!(19));
+    assert_eq!(seed_of(json!({"seed": 250, "arrangement": 5}), None), json!(250));
+    assert_eq!(seed_of(json!({"seed": 250, "arrangement": 5}), Some(5)), json!(250));
+    assert_eq!(seed_of(json!({"seed": 250, "arrangement": 5}), Some(7)), json!(6));
+    // Going back to the default Arrangement is a change when the step opened on another one.
+    assert_eq!(seed_of(json!({"seed": 250, "arrangement": 5}), Some(1)), json!(0));
+}
+
+/// The preview of a Flame step with a seed its row can't show draws that seed, as OK does, until the Arrangement changes.
+#[test]
+fn hidden_flame_seed_is_added_to_a_preview_only_while_the_arrangement_is_unchanged() {
+    let hidden = hidden_values("filter.render.flame", &json!({"seed": 250}));
+    let mut unchanged = json!({"arrangement": 1});
+    add_hidden_values(&mut unchanged, &hidden);
+    assert_eq!(unchanged, json!({"arrangement": 1, "seed": 250}));
+    let mut edited = json!({"arrangement": 2});
+    add_hidden_values(&mut edited, &hidden);
+    assert_eq!(edited, json!({"arrangement": 2}));
 }

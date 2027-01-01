@@ -598,7 +598,8 @@ const PATTERN_LAYER_PROPERTIES: [&str; 5] = ["name", "labelColor", "mode", "opac
 /// background still makes that artboard. A Convert to Frame step can name the layer it converts. Equalize's editor asks
 /// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381). An imported Flame
 /// step hides the recorded descriptor it is saved back from, and a seed the Arrangement row can't show (see
-/// [`flame_seed_as_arrangement`]); a seed that row shows is not kept, so an edited Arrangement applies. A Pattern Fill
+/// [`flame_seed_as_arrangement`]); a seed that row shows is not kept, so an edited Arrangement applies, and a kept seed
+/// gives way to an edited Arrangement too ([`add_hidden_values`]). A Pattern Fill
 /// step keeps the layer properties it recorded.
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
     if command == crate::equalize_ui::COMMAND {
@@ -621,11 +622,22 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
     {
         // The command runs a step that names a seed on that seed, so it is kept only when the row can't stand for it.
         kept.insert("seed".into(), seed.clone());
+        kept.insert(FLAME_OPENED_ARRANGEMENT.into(), json!(flame_opened_arrangement(recorded)));
     }
     kept
 }
 
-const FLAME: &str = "filter.render.flame";
+pub(crate) const FLAME: &str = "filter.render.flame";
+
+/// The key under which [`hidden_values`] notes the Arrangement a recorded Flame step's editor opened on, beside the
+/// seed it keeps. [`add_hidden_values`] reads it and never adds it to an answer.
+const FLAME_OPENED_ARRANGEMENT: &str = "openedArrangement";
+
+/// The Arrangement the row shows for a recorded Flame step that names one: its whole value from 1 to 100, else the
+/// row's default of 1, which is what the row keeps when it refuses the value.
+fn flame_opened_arrangement(recorded: &Value) -> f64 {
+    recorded.get("arrangement").and_then(Value::as_f64).map(f64::round).filter(|n| (1.0..=100.0).contains(n)).unwrap_or(1.0)
+}
 
 /// The Arrangement row's value for a recorded Flame step's `seed`: the seed plus one, for a whole seed from 0 to 99.
 /// `None` for any other seed, which the row can't show.
@@ -655,10 +667,17 @@ pub(crate) fn open_flame_seed_as_arrangement(command: &str, values: &mut Value) 
     }
 }
 
-/// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
+/// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key. A Flame step's
+/// hidden seed is added only while the answer's Arrangement is the one the editor opened on: the command draws a step
+/// that names a seed from that seed, so an Arrangement the user changed replaces the seed instead of being ignored.
 pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>) {
     if let Some(object) = params.as_object_mut() {
+        let answered = object.get("arrangement").and_then(Value::as_f64).map_or(1.0, f64::round);
+        let edited = hidden.get(FLAME_OPENED_ARRANGEMENT).and_then(Value::as_f64).is_some_and(|opened| opened != answered);
         for (key, value) in hidden {
+            if key == FLAME_OPENED_ARRANGEMENT || (edited && key == "seed") {
+                continue;
+            }
             object.entry(key.clone()).or_insert_with(|| value.clone());
         }
     }
