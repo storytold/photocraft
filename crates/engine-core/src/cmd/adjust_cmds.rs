@@ -1356,6 +1356,111 @@ fn has_visible_pixels_in(s: &Surface, canvas: Rect, extends_to_canvas: bool) -> 
     Ok(false)
 }
 
+/// Image › Adjustments › Invert's id.
+pub(crate) const INVERT_ID: &str = "image.adjustments.invert";
+/// Image › Adjustments › Desaturate's id.
+pub(crate) const DESATURATE_ID: &str = "image.adjustments.desaturate";
+/// Image › Adjustments › Equalize's id.
+pub(crate) const EQUALIZE_ID: &str = "image.adjustments.equalize";
+
+/// Invert's precondition with no params: the Channels panel's target, as
+/// [`invert_desaturate_equalize_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn invert_enabled(s: &Session) -> std::result::Result<(), String> {
+    invert_desaturate_equalize_enabled(s, INVERT_ID)
+}
+
+/// Desaturate's precondition with no params, as [`invert_enabled`].
+pub(crate) fn desaturate_enabled(s: &Session) -> std::result::Result<(), String> {
+    invert_desaturate_equalize_enabled(s, DESATURATE_ID)
+}
+
+/// Equalize's precondition with no params, as [`invert_enabled`].
+pub(crate) fn equalize_enabled(s: &Session) -> std::result::Result<(), String> {
+    invert_desaturate_equalize_enabled(s, EQUALIZE_ID)
+}
+
+fn invert_desaturate_equalize_enabled(s: &Session, id: &str) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, id, Value::Null);
+    invert_desaturate_equalize_enabled_with(s, id, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Why the document's mode and depth grey Invert, Desaturate or Equalize (#30388), as measured in
+/// the reference application: Desaturate in Grayscale and in 8- and 16-bit Multichannel, Invert and
+/// Equalize in 32-bit RGB and 32-bit Grayscale. Bitmap is refused earlier for all but Invert
+/// (`Session::precondition`); Duotone and 32-bit Multichannel were not measured and pass.
+fn invert_desaturate_equalize_mode_refusal(s: &Session, id: &str, label: &str) -> Option<String> {
+    use photocraft_color::{ColorMode, SampleType};
+    let d = s.active()?;
+    let f32 = d.doc.depth == SampleType::F32;
+    match (id, d.doc.mode) {
+        (DESATURATE_ID, ColorMode::Grayscale) => Some(format!("{label} is not available in Grayscale mode")),
+        (DESATURATE_ID, ColorMode::Multichannel) if !f32 => Some(format!("{label} is not available in Multichannel mode")),
+        (INVERT_ID | EQUALIZE_ID, ColorMode::Rgb | ColorMode::Grayscale) if f32 => Some(format!("{label} is not available in 32-bit documents")),
+        _ => None,
+    }
+}
+
+/// Why the pixel layer Invert, Desaturate or Equalize would edit (the active one or the one
+/// `"layer"` names) greys them (#30384), as measured in the reference application: it is hidden,
+/// or its image pixels or everything are locked (a group's Lock All included, as when the command
+/// runs). A transparency or position lock passes. A layer inside a hidden group and a hidden or
+/// locked smart object were not measured and pass.
+fn invert_desaturate_equalize_layer_refusal(s: &Session, p: &Value, label: &str) -> Option<String> {
+    let d = s.active()?;
+    let id = crate::commands::layer_param(s, p).ok()?;
+    let layer = d.doc.layer(id)?;
+    if !matches!(layer.content, LayerContent::Raster(_)) {
+        return None;
+    }
+    if !layer.visible {
+        return Some(format!("{label} is not available because the layer \"{}\" is hidden", layer.name));
+    }
+    crate::commands::check_pixels_unlocked(&d.doc, id).err().map(|e| e.to_string())
+}
+
+/// Invert's, Desaturate's and Equalize's precondition for a call with `p`, its target filled in
+/// from the Channels panel. On the image's pixels (a single colour channel included) the
+/// document's mode and depth grey them ([`invert_desaturate_equalize_mode_refusal`], #30388), and
+/// so does a hidden or locked pixel layer ([`invert_desaturate_equalize_layer_refusal`], #30384).
+/// Desaturate and Equalize are also greyed when they would edit a smart object's pixels (the
+/// active one or the one `"layer"` names), as in the reference application (#30386); Invert
+/// records a smart filter there. Smart filters a document already holds still render through
+/// [`adjust_as_filter`]. Other pixel targets keep [`has_adjustable`]'s layer check, on the layer
+/// the call names; an alpha channel or Quick Mask keeps [`has_adjustable`]. `None` for any other
+/// command, and for a layer mask or a filter mask (not measured), which keep their own checks.
+pub(crate) fn invert_desaturate_equalize_enabled_with(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    let label = match id {
+        INVERT_ID => "Invert",
+        DESATURATE_ID => "Desaturate",
+        EQUALIZE_ID => "Equalize",
+        _ => return None,
+    };
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask | Target::FilterMask => None,
+        // A Multichannel ink is one of the image's own channels: the mode rule applies to it.
+        Target::Alpha(_)
+            if s.active().is_some_and(|d| crate::channel_cmds::is_multichannel_ink(&d.doc, p))
+                && let Some(why) = invert_desaturate_equalize_mode_refusal(s, id, label) =>
+        {
+            Some(Err(why))
+        }
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels if let Some(why) = invert_desaturate_equalize_mode_refusal(s, id, label) => Some(Err(why)),
+        Target::Pixels if let Some(why) = invert_desaturate_equalize_layer_refusal(s, p, label) => Some(Err(why)),
+        // Invert records a smart filter on a smart object.
+        Target::Pixels if id != INVERT_ID && matches!(smart_pixel_target(s, p), Ok(Some(_))) => {
+            Some(Err(format!("{label} is not available on a smart object")))
+        }
+        // A layer id the document lacks falls back to the active layer, so the run reports the missing layer rather
+        // than "no active layer".
+        Target::Pixels => {
+            let named = crate::commands::layer_param(s, p).ok().filter(|l| s.active().is_some_and(|d| d.doc.layer(*l).is_some()));
+            Some(adjustable_layer_ok(s, named))
+        }
+    }
+}
+
 /// The smart object an adjustment's pixels would go to: the layer the params resolve to (the
 /// active one by default), when the command edits its pixels and that layer is a smart object.
 /// `None` for a mask or channel target, or a layer that is not a smart object.
@@ -2201,6 +2306,15 @@ mod adjust_match_color_hidden_source_tests;
 #[path = "adjust_match_color_ignore_selection_tests.rs"]
 mod adjust_match_color_ignore_selection_tests;
 
+#[cfg(test)]
+#[path = "desaturate_equalize_smart_object_tests.rs"]
+mod desaturate_equalize_smart_object_tests;
+#[cfg(test)]
+#[path = "invert_desaturate_equalize_layer_state_tests.rs"]
+mod invert_desaturate_equalize_layer_state_tests;
+#[cfg(test)]
+#[path = "invert_desaturate_equalize_mode_tests.rs"]
+mod invert_desaturate_equalize_mode_tests;
 #[cfg(test)]
 #[path = "threshold_refusals_tests.rs"]
 mod threshold_refusals_tests;

@@ -1539,6 +1539,67 @@ fn record_again_on_an_equalize_step_keeps_its_layer() {
     assert!(after != before, "the named layer was equalized, not the active one");
 }
 
+/// A step naming a shown layer still pauses at its dialog while the active layer is hidden (which greys the menu entry),
+/// and OK equalizes the named layer.
+#[test]
+fn equalize_step_naming_a_shown_layer_opens_its_dialog_over_a_hidden_active_layer() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({"name": "A"})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 8})).unwrap();
+    app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 8, "width": 16, "height": 8})).unwrap();
+    app.run("edit.fill", json!({"color": [0.5, 0.5, 0.5]})).unwrap();
+    let a = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({"name": "B"})).unwrap();
+    app.run("layer.setProps", json!({"visible": false})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+    assert!(!crate::equalize_ui::asks(&app), "the hidden active layer greys Equalize");
+    let mut action = new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({"selectedAreaOnly": false, "layer": "A"}))]);
+    action.dialogs.insert(0);
+    add_action(&mut app, action);
+    let gray = |app: &PhotocraftApp, x: i32, y: i32| app.session.active().unwrap().doc.layer(a).unwrap().surface().unwrap().pixel(x, y)[0];
+
+    let result = play(&mut app, &json!({"action": "Equalize"})).unwrap();
+    let id = result["paused"]["dialog"].as_u64().expect("the step waits at its dialog");
+    assert!((gray(&app, 12, 1) - 0.4).abs() < 0.01, "nothing changes before OK");
+    assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], "entire", "the Equalize choices, on the recorded one");
+    answer_ok(&mut app, id).unwrap();
+    assert!(gray(&app, 12, 1) < 0.05, "OK equalized the named layer");
+}
+
+/// OK on a step naming a pixel layer equalizes that layer's pixels while an adjustment layer with a mask is active: the
+/// active layer's mask target doesn't carry over to the named layer, so OK does what the step does without its dialog.
+#[test]
+fn equalize_step_naming_a_pixel_layer_ignores_the_active_adjustment_layers_mask() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({"name": "A"})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 8})).unwrap();
+    app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 8, "width": 16, "height": 8})).unwrap();
+    app.run("edit.fill", json!({"color": [0.5, 0.5, 0.5]})).unwrap();
+    let a = app.session.active().unwrap().active_layer.unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let adjustment = app.session.active().unwrap().active_layer.unwrap();
+    assert!(app.session.active().unwrap().doc.layer(adjustment).unwrap().mask.is_some(), "the adjustment layer has a mask");
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+    let mut action = new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({"selectedAreaOnly": false, "layer": "A"}))]);
+    action.dialogs.insert(0);
+    add_action(&mut app, action);
+    let gray = |app: &PhotocraftApp, x: i32, y: i32| app.session.active().unwrap().doc.layer(a).unwrap().surface().unwrap().pixel(x, y)[0];
+    let mask = |app: &PhotocraftApp| app.session.active().unwrap().doc.layer(adjustment).unwrap().mask.clone();
+    let mask_before = mask(&app);
+
+    let result = play(&mut app, &json!({"action": "Equalize"})).unwrap();
+    let id = result["paused"]["dialog"].as_u64().expect("the step waits at its dialog");
+    answer_ok(&mut app, id).unwrap();
+    assert!(gray(&app, 12, 1) < 0.05, "OK equalized the named layer's pixels");
+    assert!(app.session.active().unwrap().doc.layer(a).unwrap().mask.is_none(), "the named layer got no mask");
+    assert!(mask(&app) == mask_before, "the active adjustment layer's mask is unchanged");
+}
+
 /// Without a selection Record Again shows the command's plain form: OK unchanged keeps the recorded setting (#30381).
 #[test]
 fn record_again_on_an_equalize_step_without_a_selection_keeps_its_setting() {
@@ -1553,8 +1614,8 @@ fn record_again_on_an_equalize_step_without_a_selection_keeps_its_setting() {
     }
 }
 
-/// A step the engine refuses (the entire image on a smart object) ends its Action at OK, and its choice is not
-/// remembered.
+/// A step the engine refuses (Equalize on a smart object, greyed there since #30386) ends its Action without waiting on
+/// its dialog, and the choice it recorded is not remembered.
 #[test]
 fn a_refused_equalize_step_ends_its_action() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -1575,8 +1636,9 @@ fn a_refused_equalize_step_ends_its_action() {
     add_action(&mut app, action);
     let layer = app.session.active().unwrap().active_layer;
     let result = play(&mut app, &json!({"action": "Equalize"})).unwrap();
-    let _ = answer_ok(&mut app, result["paused"]["dialog"].as_u64().unwrap());
-    assert!(app.ui.status_error, "the refusal is reported: {}", app.ui.status);
+    assert!(result["paused"].is_null(), "the refused step opens no dialog: {result}");
+    assert_eq!(result["failed"]["step"], 0, "the refusal is reported: {result}");
+    assert!(result["failed"]["error"].as_str().is_some_and(|e| e.contains("smart object")), "{result}");
     assert!(app.paused_playbacks.paused.is_empty(), "nothing waits after the refusal");
     assert_eq!(app.session.active().unwrap().active_layer, layer, "the next step did not run");
     app.run("layer.new.layer", json!({})).unwrap();

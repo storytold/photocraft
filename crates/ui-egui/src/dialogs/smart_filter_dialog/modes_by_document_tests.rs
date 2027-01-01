@@ -10,7 +10,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_color::BlendMode;
 use serde_json::json;
 
-use super::tests::{cancel, confirm, smart};
+use super::tests::{add_invert_filter, cancel, confirm, smart};
 use super::{COMMAND, open};
 use crate::PhotocraftApp;
 
@@ -39,7 +39,7 @@ fn with_filter(mode: &str, depth: u32) -> (Box<PhotocraftApp>, photocraft_doc::L
     s.execute("edit.fill", json!({"contents": "color", "color": "#305080"})).unwrap();
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     let layer = s.active().unwrap().active_layer.unwrap();
-    s.execute("image.adjustments.invert", json!({})).unwrap();
+    add_invert_filter(&mut s, layer);
     let mut app = PhotocraftApp::new(s, Default::default());
     app.background_jobs = false;
     (app, layer)

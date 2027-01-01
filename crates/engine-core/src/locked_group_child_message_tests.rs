@@ -28,7 +28,8 @@ fn refused_with(s: &mut Session, layer: LayerId, message: &str) {
     let before = snapshot(s, layer);
     for (cmd, p) in [("image.adjustments.invert", json!({})), ("image.adjustments.invert", json!({"target": "mask"}))] {
         let r = s.execute(cmd, p.clone());
-        assert!(matches!(&r, Err(EngineError::Other(m)) if m == message), "{cmd} {p}: {r:?}");
+        // Invert on the pixels is greyed there with the same message (#30384); on the mask it is refused when it runs.
+        assert!(matches!(&r, Err(EngineError::Other(m) | EngineError::Disabled(_, m)) if m == message), "{cmd} {p}: {r:?}");
         assert!(snapshot(s, layer) == before, "{cmd} {p}: the refused edit changed the layer or the history");
     }
 }

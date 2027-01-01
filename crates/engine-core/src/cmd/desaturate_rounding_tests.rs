@@ -50,6 +50,12 @@ fn orange_smart_object() -> crate::Session {
     s
 }
 
+/// Desaturate is greyed on a smart object (#30386): stores its smart filter as the command used to
+/// (and as a document that already holds one has it), the selection becoming its filter mask.
+fn store_desaturate_filter(s: &mut crate::Session) {
+    assert!(adjust_as_smart_filter(s, "desaturate", "Desaturate", &json!({})).unwrap(), "a stored Desaturate filter");
+}
+
 /// The last pixel's gray in the smart object's rendered pixels.
 fn smart_gray(s: &crate::Session) -> u8 {
     let d = s.active().unwrap();
@@ -60,7 +66,7 @@ fn smart_gray(s: &crate::Session) -> u8 {
 #[test]
 fn a_smart_desaturate_changes_its_rounding_only_under_a_filter_mask_that_hides_something() {
     let mut s = orange_smart_object();
-    s.execute("image.adjustments.desaturate", json!({})).unwrap();
+    store_desaturate_filter(&mut s);
     // Remove the first filter's white mask to test the unmasked rounding first.
     s.execute("layer.smartFilter.deleteFilterMask", json!({})).unwrap();
     assert_eq!(smart_gray(&s), 127);
@@ -99,7 +105,7 @@ fn a_smart_desaturate_without_its_source_rounds_by_the_filter_mask_not_the_selec
         if !hides {
             s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 1})).unwrap();
         }
-        s.execute("image.adjustments.desaturate", json!({})).unwrap();
+        store_desaturate_filter(&mut s);
         assert_eq!(smart_gray(&s), expected, "filter mask that hides a pixel: {hides}");
     }
 }

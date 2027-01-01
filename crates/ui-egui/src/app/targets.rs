@@ -105,8 +105,10 @@ impl PhotocraftApp {
         if photocraft_engine::channel_cmds::follows_vector_mask_target(id) && !matches!(params.get("layer"), None | Some(Value::Null)) {
             return params;
         }
-        // A Magic Eraser call that names another layer erases that one, as the engine's admission has it (#34062).
-        if id == "paint.magicEraser" && photocraft_engine::cmd::layer_param(&self.session, &params).ok() != self.session.active().and_then(|st| st.active_layer)
+        // A Magic Eraser call that names another layer erases that one, as the engine's admission has it (#34062). So does
+        // the OK of an Equalize step that names a layer: the step plays on that layer's pixels without its dialog too.
+        if matches!(id, "paint.magicEraser" | "image.adjustments.equalize")
+            && photocraft_engine::cmd::layer_param(&self.session, &params).ok() != self.session.active().and_then(|st| st.active_layer)
         {
             return params;
         }

@@ -239,8 +239,9 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
     } else if command == "type.warpText" {
         crate::filter_dialog::open_recorded_warp_text(app, values)
-    } else if command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app) {
-        // The step's own choice, not the one the dialog last used by hand (#30381).
+    } else if command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks_with(app, values) {
+        // The step's own choice, not the one the dialog last used by hand (#30381); a layer the step names decides
+        // whether Equalize can run, as for pausing at the step.
         Ok(crate::equalize_ui::open_step(app, values))
     } else if command == crate::filter_dialog::rows::SHAPE_BLUR
         && let Some(recorded) = values.as_object().filter(|recorded| !recorded.is_empty())
@@ -723,7 +724,7 @@ impl ActionRunner for ShellRunner<'_> {
                 || crate::sizing::is_sizing(id)
                 || crate::filter_dialog::has_dialog(id)
                 || crate::adjust_dialog::has_dialog(id)
-                || (id == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(self.app)))
+                || (id == crate::equalize_ui::COMMAND && crate::equalize_ui::asks_with(self.app, &p)))
         {
             return match pause_for_dialog(self.app, action, i, id, &p) {
                 Ok(dialog) => self.pause(json!({"step": i, "id": id, "dialog": dialog.value()})),

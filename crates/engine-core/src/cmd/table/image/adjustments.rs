@@ -355,6 +355,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 "vibrance" => crate::adjust_cmds::vibrance_enabled,
                 // Threshold is refused in 32-bit documents and on a hidden pixel layer (#26665).
                 "threshold" => crate::adjust_cmds::threshold_enabled,
+                // Invert is greyed in 32-bit RGB and Grayscale documents (#30388).
+                "invert" => crate::adjust_cmds::invert_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {

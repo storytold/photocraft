@@ -161,15 +161,18 @@ fn threshold_uses_each_selected_native_plane() {
 
 #[test]
 fn explicit_target_wins_and_invalid_sets_are_transactional() {
-    let mut s = setup("rgb", 32);
-    s.execute("channel.target", json!({"channel":"green"})).unwrap();
-    let before = surface(&s);
-    s.execute("image.adjustments.invert", json!({"target":{"colors":[0,2]}})).unwrap();
-    unchanged(&before, &surface(&s));
-    for colors in [json!([]), json!([-1, 2]), json!([0, 3]), json!([0, "red"]), json!(null), json!([u64::MAX]), json!(true)] {
-        let prior = surface(&s);
-        assert!(s.execute("image.adjustments.invert", json!({"target":{"colors":colors}})).is_err());
-        assert_eq!(surface(&s), prior);
+    // Invert is greyed in 32-bit RGB (#30388): 16-bit RGB, and 32 bits in CMYK, where it runs.
+    for (mode, depth, second, past) in [("rgb", 16, "green", 3), ("cmyk", 32, "magenta", 4)] {
+        let mut s = setup(mode, depth);
+        s.execute("channel.target", json!({"channel":second})).unwrap();
+        let before = surface(&s);
+        s.execute("image.adjustments.invert", json!({"target":{"colors":[0,2]}})).unwrap();
+        unchanged(&before, &surface(&s));
+        for colors in [json!([]), json!([-1, 2]), json!([0, past]), json!([0, "red"]), json!(null), json!([u64::MAX]), json!(true)] {
+            let prior = surface(&s);
+            assert!(s.execute("image.adjustments.invert", json!({"target":{"colors":colors}})).is_err(), "{mode} {depth} {colors}");
+            assert_eq!(surface(&s), prior);
+        }
     }
 }
 
@@ -465,7 +468,9 @@ fn feathered_pixel_selection_constrains_subset_adjust_filter_and_brush() {
             ("filter.blur.gaussianBlur", json!({"radius":2})),
             ("paint.stroke", json!({"points":[[0,12],[31,12]],"size":32,"color":"#ffffff","seed":42})),
         ] {
-            let mut s = setup("rgb", depth);
+            // Invert is greyed in 32-bit RGB (#30388): at 32 bits it runs in CMYK.
+            let mode = if depth == 32 && command == "image.adjustments.invert" { "cmyk" } else { "rgb" };
+            let mut s = setup(mode, depth);
             s.execute("select.rect", json!({"x":10,"y":7,"width":12,"height":10})).unwrap();
             s.execute("select.modify.feather", json!({"radius":2})).unwrap();
             let selection = s.active().unwrap().doc.selection.clone().unwrap();
@@ -1073,9 +1078,10 @@ fn named_layers_resolve_identically_for_painting_and_component_restoration() {
         ("path.fill", json!({"color":"#ffffff"})),
         ("path.stroke", json!({"size":9,"color":"#ffffff"})),
     ] {
-        // A 32-bit document refuses the Background Eraser (#11912), Shadows/Highlights (#26564) and Lens Correction
-        // (#30206): they are checked at 16 bits.
-        let refused_at_32 = matches!(command, "paint.backgroundEraser" | "image.adjustments.shadowsHighlights" | "filter.lensCorrection");
+        // A 32-bit document refuses the Background Eraser (#11912), Shadows/Highlights (#26564), Lens Correction
+        // (#30206) and Equalize (#30388): they are checked at 16 bits.
+        let refused_at_32 =
+            matches!(command, "paint.backgroundEraser" | "image.adjustments.shadowsHighlights" | "filter.lensCorrection" | "image.adjustments.equalize");
         let mut s = setup("rgb", if refused_at_32 { 16 } else { 32 });
         let id = s.active().unwrap().active_layer.unwrap();
         let name = s.active().unwrap().doc.layer(id).unwrap().name.clone();
@@ -1253,7 +1259,8 @@ fn colour_only_edits_cannot_create_an_unrestricted_render_layer() {
 #[test]
 fn selections_with_a_selected_default_and_stored_holes_edit_the_remaining_components() {
     for depth in [8, 16, 32] {
-        let mut s = setup("rgb", depth);
+        // Invert is greyed in 32-bit RGB (#30388): at 32 bits it runs in CMYK.
+        let mut s = setup(if depth == 32 { "cmyk" } else { "rgb" }, depth);
         let before = surface(&s);
         s.edit("selected default with a hole", |doc, _| {
             let mut mask = Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);

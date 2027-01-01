@@ -533,6 +533,12 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Invert, Desaturate and Equalize grey some modes and depths (#30388) and a hidden or locked
+    // pixel layer (#30384); Desaturate and Equalize also a smart object (#30386); a named layer
+    // included.
+    if let Some(r) = invert_desaturate_equalize_target_enabled(s, id, p) {
+        return Some(r);
+    }
     match target_of(p) {
         // Photoshop greys these out on a targeted mask or channel, so a target named in the params
         // is refused as one from the Channels panel is (#10457).
@@ -596,6 +602,24 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
         }
         _ => None,
     }
+}
+
+/// Invert's, Desaturate's and Equalize's precondition for the target in `p`
+/// ([`invert_desaturate_equalize_enabled_with`](crate::adjust_cmds::invert_desaturate_equalize_enabled_with)).
+/// A layer mask or filter mask that [`mask_target_enabled`]'s own rules don't take keeps
+/// `has_adjustable`: the commands' own precondition judges the Channels panel's target, which can
+/// be the pixels the call does not edit (#30388).
+fn invert_desaturate_equalize_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::adjust_cmds::{DESATURATE_ID, EQUALIZE_ID, INVERT_ID};
+    if !matches!(id, INVERT_ID | DESATURATE_ID | EQUALIZE_ID) {
+        return None;
+    }
+    let kept = match target_of(p) {
+        Target::Mask => !edits_mask(id),
+        Target::FilterMask => !follows_filter_mask(id),
+        _ => return crate::adjust_cmds::invert_desaturate_equalize_enabled_with(s, id, p),
+    };
+    kept.then(|| crate::adjust_cmds::has_adjustable(s))
 }
 
 /// The mask receiver resolved by the same layer selector as the eventual edit.

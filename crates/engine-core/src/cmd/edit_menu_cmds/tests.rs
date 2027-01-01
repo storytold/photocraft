@@ -754,8 +754,13 @@ fn backward_change_find_moves_past_the_replaced_text() {
 fn fade_allocation_failure_keeps_document_and_history() {
     for depth in [8, 16, 32] {
         let mut s = session(depth);
-        // A fadeable step: the white document inverted to black.
-        s.execute("image.adjustments.invert", json!({})).unwrap();
+        // A fadeable step: the white document inverted to black, or at 32 bits, where Invert is
+        // greyed in RGB (#30388), made black by Hue/Saturation.
+        if depth == 32 {
+            s.execute("image.adjustments.hueSaturation", json!({"lightness": -100})).unwrap();
+        } else {
+            s.execute("image.adjustments.invert", json!({})).unwrap();
+        }
         let before = s.active().unwrap().doc.clone();
         let history = s.active().unwrap().history.entries();
         crate::allocation::fail_next_for_test();

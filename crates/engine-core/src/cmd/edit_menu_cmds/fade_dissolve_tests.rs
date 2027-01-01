@@ -55,19 +55,32 @@ fn count_picks(base: &[f32], top: &[f32], faded: &[f32], n: usize, what: &str) -
     picked
 }
 
+/// The step Fade fades: Invert, or at 32 bits, where Invert is greyed in RGB (#30388), Hue/Saturation
+/// at Lightness -100 (every pixel black).
+/// Its History name.
+fn fadeable_step(s: &mut Session, depth: u32) -> &'static str {
+    if depth == 32 {
+        s.execute("image.adjustments.hueSaturation", json!({"lightness": -100})).unwrap();
+        "Fade Hue/Saturation"
+    } else {
+        s.execute("image.adjustments.invert", json!({})).unwrap();
+        "Fade Invert"
+    }
+}
+
 #[test]
 fn dissolve_picks_the_base_or_the_inverted_pixel_at_every_depth() {
     for depth in [8, 16, 32] {
         let mut s = blocks_session(depth);
         let (base, n) = active_pixels(&s);
-        s.execute("image.adjustments.invert", json!({})).unwrap();
+        let label = fadeable_step(&mut s, depth);
         let (top, _) = active_pixels(&s);
         s.execute("edit.fade", json!({"opacity": 37, "mode": "dissolve"})).unwrap();
         let (faded, _) = active_pixels(&s);
         let picked = count_picks(&base, &top, &faded, n, &format!("depth {depth}"));
         let share = picked as f64 / f64::from(W * H);
-        assert!((share - 0.37).abs() <= 0.03, "depth {depth}: {:.1} % of the pixels took the inverted value", share * 100.0);
-        assert_eq!(s.active().unwrap().history.undo_label(), Some("Fade Invert"));
+        assert!((share - 0.37).abs() <= 0.03, "depth {depth}: {:.1} % of the pixels took the step's value", share * 100.0);
+        assert_eq!(s.active().unwrap().history.undo_label(), Some(label));
     }
 }
 
@@ -77,7 +90,7 @@ fn dissolve_at_100_is_normal_at_100_and_at_0_leaves_the_base() {
         let faded = |opacity: u32, mode: &str| {
             let mut s = blocks_session(depth);
             let (base, _) = active_pixels(&s);
-            s.execute("image.adjustments.invert", json!({})).unwrap();
+            fadeable_step(&mut s, depth);
             let (top, _) = active_pixels(&s);
             s.execute("edit.fade", json!({"opacity": opacity, "mode": mode})).unwrap();
             (base, top, active_pixels(&s).0)
