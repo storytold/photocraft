@@ -535,6 +535,8 @@ mod filters_adjustment_mask_tests;
 #[cfg(test)]
 mod filters_empty_layer_tests;
 #[cfg(test)]
+mod filters_several_layers_tests;
+#[cfg(test)]
 mod gallery_step_names_tests;
 #[cfg(test)]
 mod group_layers_starts_open_tests;
@@ -565,6 +567,8 @@ mod minimum_lock_transparency_tests;
 #[cfg(test)]
 mod minimum_radius_limits_tests;
 #[cfg(test)]
+mod motion_blur_empty_layer_tests;
+#[cfg(test)]
 mod new_group_name_counter_tests;
 #[cfg(test)]
 mod new_group_open_group_tests;
@@ -572,6 +576,8 @@ mod new_group_open_group_tests;
 mod new_layer_name_counter_tests;
 #[cfg(test)]
 mod offset_background_fill_tests;
+#[cfg(test)]
+mod offset_empty_layer_tests;
 #[cfg(test)]
 mod offset_lock_transparency_tests;
 #[cfg(test)]

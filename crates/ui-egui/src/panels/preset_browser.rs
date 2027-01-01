@@ -2702,13 +2702,54 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
                 {
                     app.ui.tool_options.pattern_stamp_pattern = Some(id.to_string());
                 }
+                let drops_shape = panel.id == SHAPES.id && matches!(event, PresetEvent::DropAt { .. });
+                // The box still open from the drop before is applied first, so that this one gets its own.
+                if drops_shape && app.ui.transform.is_some() {
+                    crate::transform_tool::commit(app);
+                    if app.ui.transform.is_some() {
+                        // A commit that failed says why itself; one that still runs has said nothing yet.
+                        if crate::transform_tool::committing(app).is_some() {
+                            // A notice, as the end of that commit takes the status line.
+                            let message = tl!("The shape was not placed: the transform before it is still being applied. Drop it again.");
+                            crate::notices::error(app, message.into());
+                        }
+                        continue;
+                    }
+                }
                 let Some(reply) = run(app, &command, params) else { continue };
                 after(app, ctx, panel, &event, &reply, rows);
                 if let Some(chosen) = chosen {
                     keep_chosen_shapes(app, chosen);
                 }
+                if drops_shape {
+                    transform_dropped_shape(app, ctx, &reply);
+                }
             }
         }
+    }
+}
+
+/// Opens Free Transform on the layer a Shapes panel drop made (#31958, measured). It is a transform of its own: Escape keeps
+/// the layer.
+fn transform_dropped_shape(app: &mut PhotocraftApp, ctx: &egui::Context, reply: &Value) {
+    let active = app.session.active().and_then(|st| st.active_layer).map(|layer| layer.0);
+    if active.is_none() || reply["layer"].as_u64() != active {
+        return;
+    }
+    // Nor is it a targeted channel's: the new layer takes the target and the colour channels show, as with a click on its
+    // row. In Quick Mask the box would be the mask's, so none opens, unless the colour channels are active there.
+    use photocraft_engine::channel_cmds::{ChannelTarget, target_composite};
+    let Some(st) = app.session.active().filter(|st| !st.channel_view.quick_mask_takes_composite(&st.doc)) else { return };
+    if st.channel_view.target != ChannelTarget::Composite {
+        target_composite(&mut app.session);
+    }
+    app.sync_mask_targets();
+    // The box is the new layer's, not the one of the path or the anchors selected before the drop.
+    app.ui.selected_path = Some("layer".into());
+    app.ui.selected_path_saved = false;
+    app.ui.direct_selection.anchors.clear();
+    if let Err(e) = crate::menus::invoke(app, ctx, "edit.freeTransform", json!({})) {
+        crate::notices::error(app, e);
     }
 }
 
@@ -3443,6 +3484,9 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
 #[cfg(test)]
 #[path = "shapes_drop_outside_tests.rs"]
 mod shapes_drop_outside_tests;
+#[cfg(test)]
+#[path = "shapes_drop_transform_tests.rs"]
+mod shapes_drop_transform_tests;
 #[cfg(test)]
 #[path = "styles_panel_right_click_tests.rs"]
 mod styles_panel_right_click_tests;

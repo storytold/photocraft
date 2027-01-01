@@ -83,7 +83,7 @@ pub(crate) mod params {
     use craft::ui::runtime::env::Label;
     use craft::ui::runtime::memory::SaveKey;
     use craft::ui::runtime::requests::{PathKind, PathRequest};
-    use photocraft_doc::DocId;
+    use photocraft_doc::{DocId, LayerId};
     use serde_json::Value;
 
     use super::history_copy;
@@ -178,6 +178,12 @@ pub(crate) mod params {
         },
         ParamFamily { check: Some(duplicate_layer_ui::check), ..ParamFamily::new(duplicate_layer_ui::owns, duplicate_layer_ui::run) },
         ParamFamily::new(snapshot_dialog::owns, snapshot_dialog::run),
+        ParamFamily {
+            check: Some(crate::dialogs::bitmap_to_gray_dialog::check),
+            cancel: Some(filter_dialog::cancel),
+            document: Some(crate::dialogs::bitmap_to_gray_dialog::document),
+            ..ParamFamily::new(crate::dialogs::bitmap_to_gray_dialog::owns, crate::dialogs::bitmap_to_gray_dialog::run)
+        },
         ParamFamily {
             document: Some(super::manage_missing_fonts::document),
             ..ParamFamily::new(super::manage_missing_fonts::owns, super::manage_missing_fonts::run)
@@ -404,6 +410,13 @@ pub(crate) mod params {
         };
         // A family without a check closes at OK; one with a check holds OK until `answer_held` judged it.
         let dialog = if family_for(key).is_some_and(|family| family.check.is_some()) { dialog.held_ok() } else { dialog };
+        // A smart filter's or filter layer's editor holds its own layer in `captured`.
+        let edits_filter = smart_filter_dialog::is_target(&captured) || super::filter_layer_dialog::is_target(&captured);
+        let alone = app.session.active().filter(|st| !edits_filter && st.selected_layers().len() == 1);
+        match alone.and_then(|st| st.active_layer.map(|layer| (st.doc.id, layer))) {
+            Some(opened) => app.framework.opened_layer.insert(key.to_owned(), opened),
+            None => app.framework.opened_layer.remove(key),
+        };
         app.framework.captured.insert(key.to_owned(), captured);
         app.framework.dialogs.open(dialog)
     }
@@ -421,6 +434,11 @@ pub(crate) mod params {
     /// The per-open state the dialog `key` was opened with, `Value::Null` when it had none.
     pub(crate) fn captured(app: &PhotocraftApp, key: &str) -> Value {
         app.framework.captured.get(key).cloned().unwrap_or(Value::Null)
+    }
+
+    /// The document and layer the dialog `key` was opened on; `None` when several layers were selected then, or none.
+    pub(crate) fn opened_layer(app: &PhotocraftApp, key: &str) -> Option<(DocId, LayerId)> {
+        app.framework.opened_layer.get(key).copied()
     }
 
     /// Frame forms, Paste, New Channel from a selection, Levels Auto Options, and Warp Text that removes Faux Bold
@@ -474,6 +492,7 @@ pub(crate) mod params {
             // the state it was opened with.
             if !app.framework.dialogs.stack().contains(id) {
                 app.framework.captured.remove(&key);
+                app.framework.opened_layer.remove(&key);
             }
         }
         answer_held(app);
@@ -831,9 +850,11 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     convert_profile_adjustment_alert::answer,
     convert_layers_filters_prompt::answer,
     convert_smart_filters_info::answer,
+    create_layer_warning::answer,
     flatten_hidden_alert::answer,
     merge_spot_prompt::answer,
     purge_prompt::answer,
+    restore_all_frames_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
     convert_profile_smart_alert::answer,
@@ -998,7 +1019,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     find_replace_ui::show(app, ui.ctx());
     match_font_ui::show(app, ui.ctx());
     image_processor_ui::feed_source_availability(app, ui.ctx());
-    history_copy::run_host(app, ui);
+    new_doc_ui::with_unit_names(app, ui, history_copy::run_host);
     take_results(app, &ui.ctx().clone());
 }
 
@@ -1269,6 +1290,7 @@ pub(crate) mod auto_align_ui;
 pub(crate) mod auto_blend_ui;
 pub(crate) mod auto_color_options;
 pub(crate) mod bitmap_dialog;
+pub(crate) mod bitmap_to_gray_dialog;
 pub mod blend_options;
 pub mod blur_pins;
 pub mod brush_preset_dialog;
@@ -1283,6 +1305,7 @@ mod calculations_layout_tests;
 mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
+pub(crate) mod create_layer_warning;
 #[cfg(test)]
 mod extrude_radio_buttons_tests;
 #[cfg(test)]
@@ -1329,6 +1352,8 @@ pub mod color_range_ui;
 pub(crate) mod color_settings_dialog;
 #[cfg(test)]
 mod color_settings_policy_greying_tests;
+#[cfg(test)]
+mod color_table_menu_labels_tests;
 pub mod color_table_ui;
 pub(crate) mod conditional_mode_change_dialog;
 pub(crate) mod contact_sheet_ui;
@@ -1591,5 +1616,6 @@ mod mezzotint_last_type_tests;
 #[cfg(test)]
 mod purge_confirmation_tests;
 pub(crate) mod purge_prompt;
+pub(crate) mod restore_all_frames_prompt;
 #[cfg(test)]
 mod wind_scripted_values_tests;

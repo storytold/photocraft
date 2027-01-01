@@ -120,9 +120,9 @@ fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
                 offset: 0.0,
             },
         ),
-        "filter.sharpen.sharpen" => ("Sharpen", FilterParams::UnsharpMask { amount: 60.0, radius: 0.5, threshold: 0.0 }),
-        "filter.sharpen.sharpenMore" => ("Sharpen More", FilterParams::UnsharpMask { amount: 150.0, radius: 0.6, threshold: 0.0 }),
-        "filter.sharpen.sharpenEdges" => ("Sharpen Edges", FilterParams::UnsharpMask { amount: 100.0, radius: 0.8, threshold: 6.0 }),
+        "filter.sharpen.sharpen" => ("Sharpen", FilterParams::UnsharpMaskGaussian { amount: 60.0, radius: 0.5, threshold: 0.0 }),
+        "filter.sharpen.sharpenMore" => ("Sharpen More", FilterParams::UnsharpMaskGaussian { amount: 150.0, radius: 0.6, threshold: 0.0 }),
+        "filter.sharpen.sharpenEdges" => ("Sharpen Edges", FilterParams::UnsharpMaskGaussian { amount: 100.0, radius: 0.8, threshold: 6.0 }),
         "filter.noise.despeckle" => ("Despeckle", FilterParams::SurfaceBlur { radius: 2.0, threshold: 12.0 }),
         _ => return None,
     })
@@ -137,12 +137,15 @@ pub const DISPLACE_EMPTY: &str = "Could not complete the Displace command becaus
 /// Check the whole pixel layer before asking for or reading a map. Paint outside the selection
 /// or canvas still counts. The caller supplies the same editing target as the command.
 pub fn displace_empty_refusal(s: &Session, p: &Value) -> Result<()> {
-    no_visible_pixels_refusal(s, p, DISPLACE_EMPTY, true)
+    no_visible_pixels_refusal(s, p, DISPLACE_EMPTY, true, false)
 }
 
 /// What Minimum says on a pixel layer that shows nothing, with or without a selection (#30898). Pixels the Eraser
 /// cleared keep their colour bytes and count as nothing; paint beside the canvas counts.
 pub const MINIMUM_EMPTY: &str = "Could not complete the Minimum command because the selected area is empty.";
+
+/// Offset refuses the same empty targets as Minimum, with its own command name (#31300).
+pub const OFFSET_EMPTY: &str = "Could not complete the Offset command because the selected area is empty.";
 
 /// Why Lens Blur refuses an alpha channel as its depth on a Smart Object: a smart filter re-renders from its params
 /// alone, without the document's channels, so the depth would be lost (#7400). Applying it and editing a recorded
@@ -619,14 +622,19 @@ pub const DIFFUSE_EMPTY: &str = "Could not complete the Diffuse command because 
 /// empty, while a layer whose default pixel is opaque, or that has no alpha, shows and runs. A mask, an alpha channel, the Quick Mask or colour channels as the target (named
 /// in the call or selected in the Channels panel), and a smart object, run as before.
 pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
-    no_visible_pixels_refusal(s, p, DIFFUSE_EMPTY, false)
+    no_visible_pixels_refusal(s, p, DIFFUSE_EMPTY, false, false)
 }
 
 /// Refuses with `message` when the pixel layer `p` targets shows nothing (see [`diffuse_empty_refusal`] for what that
 /// counts). With `count_beside_canvas`, paint beside the canvas also counts in a layer that is opaque by default (see
-/// [`paint_beside_canvas`]). A tile that cannot be read from scratch storage is that error, not an empty layer.
-fn no_visible_pixels_refusal(s: &Session, p: &Value, message: &str, count_beside_canvas: bool) -> Result<()> {
-    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
+/// [`paint_beside_canvas`]). With `filter_mask_is_pixels`, an explicit `"target":"filterMask"` is checked as the layer's
+/// pixels, for a command that ignores the filter mask and edits the layer (Liquify, see `follows_filter_mask`); a smart
+/// object is not a raster layer, so it passes either way. A tile that cannot be read from scratch storage is that error,
+/// not an empty layer.
+fn no_visible_pixels_refusal(s: &Session, p: &Value, message: &str, count_beside_canvas: bool, filter_mask_is_pixels: bool) -> Result<()> {
+    use crate::channel_cmds::Target;
+    let target = crate::channel_cmds::target_of(p);
+    if !(target == Target::Pixels || filter_mask_is_pixels && target == Target::FilterMask) || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
     let id = crate::commands::layer_param(s, p)?;
@@ -643,8 +651,20 @@ fn no_visible_pixels_refusal(s: &Session, p: &Value, message: &str, count_beside
     Ok(())
 }
 
+/// The workspace and the command explain the same refusal (#30786).
+pub const LIQUIFY_EMPTY: &str = "Liquify needs pixels to warp. The layer is empty.";
+
+/// Check the whole layer, including paint outside the canvas. A mask or channel is its own target. Liquify never edits a
+/// filter mask, so an explicit `"target":"filterMask"` is checked as the layer's pixels.
+pub fn check_liquify_target(s: &Session, p: &Value) -> Result<()> {
+    no_visible_pixels_refusal(s, p, LIQUIFY_EMPTY, true, true)
+}
+
 /// The alert for a filter that cannot run on an empty pixel layer.
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
+
+/// The reference application's alert for Motion Blur on a pixel layer with nothing on it (#31166).
+pub const MOTION_BLUR_EMPTY: &str = "Could not complete the Motion Blur command because the selected area is empty.";
 
 /// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
 pub(crate) fn requires_pixels(id: &str) -> bool {
@@ -686,21 +706,13 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
 /// Check the resolved pixel target before editing (#27719, #30223, #31760). Masks, channels and
 /// an empty selected part of a painted layer still run.
 pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
-    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
-        return Ok(());
-    }
-    let id = crate::commands::layer_param(s, p)?;
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    if let LayerContent::Raster(surface) = &layer.content
-        // Without alpha every pixel is covered, also where nothing is stored.
-        && surface.format().alpha
-        && !crate::adjust_cmds::has_visible_pixels(surface, d.doc.bounds())?
-        && !paint_beside_canvas(surface, d.doc.bounds())?
-    {
-        return Err(EngineError::Other(SELECTED_AREA_EMPTY.into()));
-    }
-    Ok(())
+    no_visible_pixels_refusal(s, p, SELECTED_AREA_EMPTY, true)
+}
+
+/// Why Motion Blur with `p` must stop before it edits anything (#31166): the same empty pixel layer the filters in
+/// [`requires_pixels`] refuse, with the message naming Motion Blur.
+pub(crate) fn motion_blur_refusal(s: &Session, p: &Value) -> Result<()> {
+    no_visible_pixels_refusal(s, p, MOTION_BLUR_EMPTY, true)
 }
 
 /// Whether `s` has a visible pixel beside the canvas that differs from the default pixel (#27719). In a layer that is
@@ -767,22 +779,35 @@ fn step_on_pixels(id: &str) -> Option<&'static str> {
 }
 
 pub(crate) const BOX_BLUR_ID: &str = "filter.blur.boxBlur";
-pub(crate) const MINIMUM_ID: &str = "filter.other.minimum";
 
-/// Refuses empty-layer targets before dispatch drops a floating selection (#27243, #30898).
+/// The empty-layer refusal for a concrete filter, also used to roll back a floating selection drop.
+pub(crate) fn empty_paint_message(id: &str) -> Option<&'static str> {
+    match id {
+        "filter.other.minimum" => Some(MINIMUM_EMPTY),
+        "filter.other.offset" => Some(OFFSET_EMPTY),
+        _ => None,
+    }
+}
+
+/// Refuses empty-layer targets before dispatch drops a floating selection (#27243, #30898, #31300).
+/// Missing layers get the same explanation as when the filter runs without a floating selection.
 pub(crate) fn pre_drop_empty_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
-    if matches!(id, BOX_BLUR_ID | MINIMUM_ID) && crate::float_cmds::drops_for(s, id) {
-        empty_filter_refusal_for(s, id, p)?;
+    if (id == BOX_BLUR_ID || id == crate::distort_cmds::LIQUIFY || empty_paint_message(id).is_some()) && crate::float_cmds::drops_for(s, id) {
+        empty_filter_refusal_for(s, id, p).map_err(|error| s.explain_missing_layer(error))?;
     }
     Ok(())
 }
 
 pub(crate) fn empty_filter_refusal_for(s: &Session, id: &str, p: &Value) -> Result<()> {
-    match id {
-        BOX_BLUR_ID => empty_raster_refusal(s, p, BOX_BLUR_EMPTY),
+    if id == crate::distort_cmds::LIQUIFY {
+        check_liquify_target(s, p)
+    } else if id == BOX_BLUR_ID {
+        empty_raster_refusal(s, p, BOX_BLUR_EMPTY)
+    } else if let Some(message) = empty_paint_message(id) {
         // Paint beside the canvas runs as before, also when the layer is opaque by default (#30898).
-        MINIMUM_ID => no_visible_pixels_refusal(s, p, MINIMUM_EMPTY, true),
-        _ => Ok(()),
+        no_visible_pixels_refusal(s, p, message, true, false)
+    } else {
+        Ok(())
     }
 }
 
@@ -886,6 +911,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         && s.active().zip(layer).and_then(|(d, id)| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
     {
         label = name.to_string();
+    }
+    if id == "filter.blur.motionBlur" {
+        motion_blur_refusal(s, p)?;
     }
     let id = id.to_string();
     let p = p.clone();
@@ -1110,7 +1138,14 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             }
             Ok(fp)
         },
-        move |fp| json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) }),
+        move |fp| {
+            // The Sharpen presets use the Gaussian kernel and report Unsharp Mask in command replies.
+            let fp = match fp {
+                FilterParams::UnsharpMaskGaussian { amount, radius, threshold } => FilterParams::UnsharpMask { amount, radius, threshold },
+                other => other,
+            };
+            json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) })
+        },
     )
 }
 

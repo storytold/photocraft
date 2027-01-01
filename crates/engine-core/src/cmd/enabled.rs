@@ -63,10 +63,62 @@ pub(crate) fn fill_several_layers_refusal(s: &Session, id: &str, p: &Value) -> O
         "path.stroke" => "several layers selected; select one layer to stroke the path",
         _ => return None,
     };
-    if crate::distort_cmds::names_layer(p) || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+    edits_one_of_several_layers(s, p).then_some(why)
+}
+
+/// Why the filter or filter plug-in `id` with `p` (its target filled in) can't run while several
+/// layers are selected (#30202): it would change the active layer only. The same calls stay
+/// available as for Fill ([`fill_several_layers_refusal`]). So do Convert for Smart Filters, which
+/// takes every selected layer, and with `"newLayer": true` the filters that then write to a layer
+/// of their own. A mask, alpha channel or Quick Mask target lifts the refusal for the filters that
+/// edit it, but not for Flame, Picture Frame, Tree and Vanishing Point, which ignore the target
+/// and draw on the active layer.
+///
+/// Last Filter is judged on the filter it repeats, with the target that filter then runs with
+/// (`repeat_last_filter`, `inject_target`), so the menu and the call agree. A document mode or
+/// depth that rules the filter out gives its own reason first; the checks of the layer come after.
+pub(crate) fn filter_several_layers_refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
+    if let Some((filter, params)) = crate::filters::repeat_last_filter(s, id, p) {
+        let params = crate::channel_cmds::inject_target(s, &filter, params);
+        return filter_several_layers_refusal(s, &filter, &params);
+    }
+    let filter = (id.starts_with("filter.") && id != "filter.convertForSmartFilters") || id == crate::plugin_cmds::RUN;
+    let takes_new_layer = matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree" | "filter.vanishingPoint");
+    let new_layer = takes_new_layer && p.get("newLayer").and_then(Value::as_bool) == Some(true);
+    // Flame, Picture Frame, Tree and Vanishing Point draw on the layer's pixels whatever target the
+    // call carries, so a mask, channel or Quick Mask target lifts nothing for them.
+    let writes_layer = if takes_new_layer { writes_active_of_several_layers(s, p) } else { edits_one_of_several_layers(s, p) };
+    if !filter || new_layer || !writes_layer {
         return None;
     }
-    (s.active()?.selected_layers().len() > 1).then_some(why)
+    let mode = match id {
+        crate::lens_cmds::RAW => crate::lens_cmds::raw_mode(s),
+        crate::lens_cmds::WIDE => crate::lens_cmds::wide_angle_depth(s),
+        crate::lens_cmds::LENS => crate::lens_cmds::lens_correction_mode(s),
+        crate::vp_cmds::VP => crate::vp_cmds::mode_and_depth(s),
+        crate::color_to_alpha_cmds::ID => crate::color_to_alpha_cmds::mode(s),
+        _ => Ok(()),
+    };
+    Some(mode.err().unwrap_or_else(|| "several layers selected; select one layer to filter it".into()))
+}
+
+/// Whether the filter or filter plug-in `id` with `params` is refused now unless it names its
+/// `"layer"`, since several layers are selected. A dialog opened before the others were selected
+/// asks this at OK, and then names the layer it was opened on.
+pub fn filter_must_name_layer(s: &Session, id: &str, params: &Value) -> bool {
+    filter_several_layers_refusal(s, id, &crate::channel_cmds::inject_target(s, id, params.clone())).is_some()
+}
+
+/// Several layers are selected and a call with `p` (its target filled in) edits the pixels of the
+/// active one: it names no `"layer"` and targets no mask, alpha channel or Quick Mask.
+fn edits_one_of_several_layers(s: &Session, p: &Value) -> bool {
+    crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && writes_active_of_several_layers(s, p)
+}
+
+/// Several layers are selected and a call with `p` writes to the active one, whatever target it
+/// carries: it names no `"layer"`.
+fn writes_active_of_several_layers(s: &Session, p: &Value) -> bool {
+    !crate::distort_cmds::names_layer(p) && s.active().is_some_and(|d| d.selected_layers().len() > 1)
 }
 
 /// Why Edit › Cut or Clear (`id`) with `p` (its target filled in) can't run while nothing is selected
