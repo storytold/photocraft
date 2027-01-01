@@ -2151,6 +2151,10 @@ impl Session {
             // A new Background can need a working profile that automation may not read (#28328).
             || id == "file.new"
             || id == "image.trim"
+            // Bitmap checks resize headroom after the automatic drop when Output is specified.
+            || (id == "image.mode.bitmap" && params.get("resolution").is_some_and(|v| !v.is_null()))
+            // Play itself drops the floating piece before it dispatches its first step.
+            || matches!(id, "actions.play" | "actions.conditional")
             || id == "channel.merge"
             || requires_pixels
             || minimum
@@ -2196,10 +2200,26 @@ impl Session {
                 }
                 Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
             });
-        if let Err(error) = &result
-            && (!(requires_pixels || minimum)
+        let refused = match &result {
+            // Play and Conditional report step failures inside successful replies (handled
+            // below). Their `Err` returns are excluded from generic restoration here: the
+            // float drop a command makes before refusing stands, as before this checkpoint.
+            Err(error) if !matches!(id, "actions.play" | "actions.conditional") => !(requires_pixels || minimum)
                 || matches!(error, EngineError::Other(why) if (requires_pixels && why == crate::filters::SELECTED_AREA_EMPTY)
-                    || (minimum && why == crate::filters::MINIMUM_EMPTY)))
+                    || (minimum && why == crate::filters::MINIMUM_EMPTY)),
+            Ok(Started::Done(report)) if matches!(id, "actions.play" | "actions.conditional") => {
+                // Playback reports a failed step inside a successful reply. A direct Play
+                // whose Bitmap step failed before any step ran keeps the pre-existing
+                // restore, whatever the step's error code. Nested Play and Conditional
+                // restore only for a real zero-step Bitmap refusal at every level.
+                (id == "actions.play"
+                    && report["ran"].as_u64() == Some(0)
+                    && report["failed"]["id"].as_str() == Some("image.mode.bitmap"))
+                    || crate::actions_cmds::zero_step_bitmap_refusal(report)
+            }
+            _ => false,
+        };
+        if refused
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
         {
@@ -2466,7 +2486,7 @@ impl Session {
                     }
                 }));
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.after_command(id, params, spec.journal, automation, Some(nested_from), pre_selected.as_deref(), &record_before)
+                    self.after_command(id, params, spec.journal, automation, Some(nested_from), Some(&v), pre_selected.as_deref(), &record_before)
                 }));
                 Ok(Started::Done(v))
             }
@@ -2675,6 +2695,7 @@ impl Session {
         journal: bool,
         automation: bool,
         nested_from: Option<usize>,
+        result: Option<&Value>,
         pre_selected: Option<&[LayerId]>,
         before: &crate::actions_record::Before,
     ) {
@@ -2702,6 +2723,16 @@ impl Session {
         }
         crate::filters::note_work_path_run(self, id, &params);
         if !journal || crate::actions_record::keeps_nothing(id, &params) {
+            return;
+        }
+        // A zero-effect Bitmap refusal through Play or Conditional is not a recorded step:
+        // drop any entries its inner calls journaled and omit only this call.
+        if matches!(id, "actions.play" | "actions.conditional")
+            && result.is_some_and(crate::actions_cmds::zero_step_bitmap_refusal)
+        {
+            if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
+                self.journal.truncate(from);
+            }
             return;
         }
         // Clear Smart Filters refused by Lock All left the document as it was: replayed on an unlocked smart object,
@@ -2872,7 +2903,7 @@ impl Session {
             // The step is automation's when the job's own request was gated, not the caller
             // polling it now, and only for the recording that owns it: a foreign recording does
             // not get the step.
-            self.after_command(command, params.clone(), *journal, *automation && !foreign, Some(nested_from), pre_selected.as_deref(), before);
+            self.after_command(command, params.clone(), *journal, *automation && !foreign, Some(nested_from), None, pre_selected.as_deref(), before);
             if foreign && let Some((start, _)) = self.recording.target.as_mut() {
                 *start = self.journal.len();
             }

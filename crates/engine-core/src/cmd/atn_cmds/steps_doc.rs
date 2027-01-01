@@ -321,6 +321,7 @@ pub(super) fn convert_mode_from(d: &Descriptor) -> Mapped {
 }
 
 const BITMAP_METHOD: &[(&str, &str)] = &[("Thrh", "threshold"), ("PtnD", "pattern"), ("DfnD", "diffusion")];
+const BITMAP_OUTPUT: std::ops::RangeInclusive<f64> = 1.0..=crate::document_preset_cmds::MAX_RESOLUTION;
 
 /// Image › Mode › Bitmap. Its Output resolution resamples the image, keeping the print size,
 /// before the conversion; at the document's own resolution that is a no-op. Halftone screens
@@ -334,6 +335,21 @@ fn bitmap_from(options: Option<&Descriptor>) -> Mapped {
             None => return Mapped::Unsupported { harmless: false },
         },
     };
+    let output = o.get("Rslt");
+    // get_num filters non-finite values out. Refuse an invalid numeric Output before the fallback
+    // can turn it into an omitted one, including a legacy Double or a UnitFloat with another unit.
+    if matches!(output, Some(D::Double(value) | D::UnitFloat { value, .. }) if !value.is_finite()) {
+        return Mapped::Unsupported { harmless: false };
+    }
+    // Bitmap resamples with nearest neighbour before quantising. A separate bicubic Image Size
+    // step would change the pixels and split one conversion into two edits.
+    if let Some(D::UnitFloat { unit, value }) = output
+        && unit == b"#Rsl"
+        && BITMAP_OUTPUT.contains(value)
+    {
+        return step("image.mode.bitmap", json!({"method": method, "resolution": value}));
+    }
+    // Keep the old resize for finite out-of-range resolutions and legacy numeric descriptors.
     let convert = ("image.mode.bitmap", json!({"method": method}));
     match get_num(o, "Rslt") {
         Some(r) => steps(vec![("image.imageSize", json!({"resolution": r, "resample": "bicubic", "keepPrintSize": true})), convert]),
@@ -353,7 +369,13 @@ fn bitmap_to(p: &Value) -> Option<Descriptor> {
     if bitmap_seed_unsupported("image.mode.bitmap", p) {
         return None;
     }
-    Some(desc("null").with("T   ", D::Descriptor(desc("BtmM").with("Mthd", enm("Mthd", method)))))
+    let mut options = desc("BtmM").with("Mthd", enm("Mthd", method));
+    // Omitted Output uses the playback document's resolution. An explicit Output keeps the print size.
+    if p.get("resolution").is_some_and(|v| !v.is_null()) {
+        let r = jnum(p, "resolution").filter(|r| BITMAP_OUTPUT.contains(r))?;
+        options = options.with("Rslt", D::UnitFloat { unit: *b"#Rsl", value: r });
+    }
+    Some(desc("null").with("T   ", D::Descriptor(options)))
 }
 
 /// Write mode classes and the native CMS conversion's layer policy: Flatten for a flattening

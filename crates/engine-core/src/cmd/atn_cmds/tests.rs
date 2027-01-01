@@ -1009,6 +1009,137 @@ fn settings_at_the_value_the_event_plays_still_export() {
     }
 }
 
+/// #34417: Play on a fresh input since the recorded document is already at the Output resolution.
+#[test]
+fn bitmap_output_resolution_survives_save_load_and_play() {
+    use photocraft_geom::Rect;
+
+    let fresh = |method: &str| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 24, "height": 12, "mode": "grayscale", "depth": 8, "resolution": 72, "background": "white"})).unwrap();
+        // Diffusion draws fresh grain on replay but leaves black and white alone. Keep a grey
+        // edge for the other methods to expose smoothing before conversion.
+        let tone = if method == "diffusion" { 0.0 } else { 0.25 };
+        s.edit("Stripe", |doc, _| {
+            let surface = doc.layers[0].surface_mut().unwrap();
+            let stripe = photocraft_raster::from_rgba(&surface.format(), [tone, tone, tone, 1.0]);
+            surface.fill_rect(Rect::new(5, 0, 9, 12), &stripe);
+            Ok(())
+        })
+        .unwrap();
+        s
+    };
+    let result = |s: &Session| {
+        let doc = &s.active().unwrap().doc;
+        (doc.size.width, doc.size.height, doc.resolution_dpi, doc.mode)
+    };
+    let pixels = |s: &Session| {
+        let doc = &s.active().unwrap().doc;
+        doc.layers[0].surface().unwrap().read_region(doc.bounds())
+    };
+    for (method, code) in [("threshold", "Thrh"), ("pattern", "PtnD"), ("diffusion", "DfnD")] {
+        let mut direct = fresh(method);
+        direct.execute("actions.record", json!({"name": "Bitmap"})).unwrap();
+        direct.execute("image.mode.bitmap", json!({"method": method, "resolution": 300})).unwrap();
+        direct.execute("actions.stop", json!({})).unwrap();
+        let expected = result(&direct);
+        assert_eq!(expected, (100, 50, 300.0, photocraft_color::ColorMode::Bitmap));
+
+        let saved = direct.execute("actions.save", json!({"action": "Bitmap", "skipUnsupported": false})).unwrap();
+        assert_eq!(saved["skipped"], json!([]), "{saved}");
+        let data = saved["data"].as_str().unwrap();
+        let file = atn::parse(&photocraft_paint::tile::b64_decode(data).unwrap()).unwrap();
+        let items = &file.actions[0].items;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].event.id(), "CnvM");
+        let options = get_obj(items[0].descriptor.as_ref().unwrap(), "T   ").unwrap();
+        assert!(options.class_id.is("BtmM"));
+        assert_eq!(get_enum(options, "Mthd").as_deref(), Some(code));
+        assert_eq!(options.get("Rslt"), Some(&D::UnitFloat { unit: *b"#Rsl", value: 300.0 }));
+
+        let mut replay = fresh(method);
+        assert_eq!(result(&replay), (24, 12, 72.0, photocraft_color::ColorMode::Grayscale));
+        let loaded = replay.execute("actions.load", json!({"data": data})).unwrap();
+        assert_eq!(loaded["unsupported"], json!([]), "{loaded}");
+        assert_eq!(loaded["warnings"], json!([]), "{loaded}");
+        let journal_start = replay.journal.len();
+        let played = replay.execute("actions.play", json!({"action": "Bitmap"})).unwrap();
+        assert!(played.get("failed").is_none(), "{played}");
+        assert_eq!(played["ran"], 1, "one Bitmap conversion: {played}");
+        // Pure black and white are stable across fresh grain, but Threshold also leaves them
+        // unchanged. Check the method the loaded action actually dispatched.
+        let mut conversions = replay.journal[journal_start..].iter().filter(|(command, _)| command == "image.mode.bitmap");
+        let (_, params) = conversions.next().expect("the replay journals its Bitmap conversion");
+        assert_eq!(params["method"].as_str(), Some(method));
+        assert_eq!(params["resolution"].as_f64(), Some(300.0));
+        assert!(conversions.next().is_none());
+        assert_eq!(result(&replay), expected, "{method}");
+        assert_eq!(pixels(&replay), pixels(&direct), "{method}");
+    }
+}
+
+#[test]
+fn bitmap_output_defaults_only_when_omitted_or_null() {
+    crate::install().unwrap();
+    for params in [json!({}), json!({"resolution": null})] {
+        let item = export_item("image.mode.bitmap", &params, "S").unwrap();
+        let options = get_obj(item.descriptor.as_ref().unwrap(), "T   ").unwrap();
+        assert_eq!(get_enum(options, "Mthd").as_deref(), Some("DfnD"));
+        assert!(options.get("Rslt").is_none());
+    }
+    for resolution in [json!("300"), json!(0), json!(30_001)] {
+        assert!(export_item("image.mode.bitmap", &json!({"resolution": resolution}), "S").is_none());
+    }
+    assert!(export_item("image.mode.bitmap", &json!({"method": "halftone", "resolution": 300}), "S").is_none());
+}
+
+#[test]
+fn bitmap_output_endpoints_round_trip_as_one_native_conversion() {
+    crate::install().unwrap();
+    for resolution in [1.0, 30_000.0] {
+        let params = json!({"method": "threshold", "resolution": resolution});
+        let item = export_item("image.mode.bitmap", &params, "S").unwrap();
+        let d = item.descriptor.as_ref().unwrap();
+        let options = get_obj(d, "T   ").unwrap();
+        assert_eq!(options.get("Rslt"), Some(&D::UnitFloat { unit: *b"#Rsl", value: resolution }));
+        let Mapped::Steps(steps) = steps_doc::convert_mode_from(d) else { panic!("unsupported Bitmap Output: {resolution}") };
+        assert_eq!(steps, [("image.mode.bitmap".to_string(), params)]);
+    }
+}
+
+#[test]
+fn bitmap_import_distinguishes_nonfinite_output_from_finite_values_outside_the_range() {
+    let import = |resolution| {
+        let options = desc("BtmM").with("Rslt", resolution);
+        steps_doc::convert_mode_from(&desc("null").with("T   ", D::Descriptor(options)))
+    };
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for resolution in [D::UnitFloat { unit: *b"#Rsl", value }, D::Double(value), D::UnitFloat { unit: *b"#Pxl", value }] {
+            assert!(matches!(import(resolution), Mapped::Unsupported { harmless: false }), "invalid Output: {value}");
+        }
+    }
+    for value in [0.5, 30_001.0] {
+        let Mapped::Steps(steps) = import(D::UnitFloat { unit: *b"#Rsl", value }) else { panic!("missing legacy resize for {value}") };
+        let resize = ("image.imageSize".to_string(), json!({"resolution": value, "resample": "bicubic", "keepPrintSize": true}));
+        assert_eq!(steps, [resize, ("image.mode.bitmap".to_string(), json!({"method": "diffusion"}))]);
+    }
+}
+
+#[test]
+fn bitmap_import_keeps_the_default_method_and_legacy_resolution_forms() {
+    let import = |options: Descriptor| {
+        let d = desc("null").with("T   ", D::Descriptor(options));
+        let Mapped::Steps(steps) = steps_doc::convert_mode_from(&d) else { panic!("unsupported Bitmap step: {d:?}") };
+        steps
+    };
+    let convert = ("image.mode.bitmap".to_string(), json!({"method": "diffusion"}));
+    for options in [desc("BtmM"), desc("BtmM").with("Rslt", D::Boolean(false))] {
+        assert_eq!(import(options), std::slice::from_ref(&convert));
+    }
+    let resize = ("image.imageSize".to_string(), json!({"resolution": 144.0, "resample": "bicubic", "keepPrintSize": true}));
+    assert_eq!(import(desc("BtmM").with("Rslt", D::Double(144.0))), [resize, convert]);
+}
+
 /// Every exported command has a canonical import, including recorded full-stack navigation.
 #[test]
 /// 32 Bits/Channel with an explicit `flatten` choice (`false` is OK in the mode prompt, `true` is Flatten) has no ATN field, so it is not written as a plain `Dpth` that replays as the merge.
@@ -1032,6 +1163,29 @@ fn a_bitmap_step_with_a_grain_seed_is_not_saved_without_it() {
     assert!(save("diffusion", false).unwrap_err().to_string().contains("image.mode.bitmap"));
     assert_eq!(save("diffusion", true).unwrap()["skipped"][0]["id"], json!("image.mode.bitmap"));
     assert_eq!(save("threshold", false).unwrap()["skipped"], json!([]));
+}
+
+#[test]
+fn bitmap_output_preserves_seed_refusal_only_for_diffusion() {
+    crate::install().unwrap();
+    let save = |params: Value, skip: bool| {
+        let step = ActionStep::new("image.mode.bitmap", params);
+        let mut s = crate::session();
+        s.actions_mut().list.push(Action::new("Dither", vec![step])).unwrap();
+        s.execute("actions.save", json!({"action": "Dither", "skipUnsupported": skip}))
+    };
+    for params in [json!({"seed": 37, "resolution": 300}), json!({"method": "diffusion", "seed": 37, "resolution": 300})] {
+        assert!(save(params.clone(), false).unwrap_err().to_string().contains("image.mode.bitmap"));
+        assert_eq!(save(params, true).unwrap()["skipped"][0]["id"], json!("image.mode.bitmap"));
+    }
+
+    let saved = save(json!({"method": "threshold", "seed": 37, "resolution": 300}), false).unwrap();
+    assert_eq!(saved["skipped"], json!([]));
+    let file = atn::parse(&photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap()).unwrap();
+    let items = &file.actions[0].items;
+    assert_eq!(items.len(), 1);
+    let Mapped::Steps(steps) = steps_doc::convert_mode_from(items[0].descriptor.as_ref().unwrap()) else { panic!("unsupported Bitmap step") };
+    assert_eq!(steps, [("image.mode.bitmap".to_string(), json!({"method": "threshold", "resolution": 300.0}))]);
 }
 
 #[test]

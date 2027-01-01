@@ -6,7 +6,10 @@
 use std::sync::MutexGuard;
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_engine::Session;
+use photocraft_engine::{
+    Session,
+    actions_cmds::{Action, ActionStep, ActionsExt},
+};
 use photocraft_raster::headroom;
 use serde_json::json;
 
@@ -78,6 +81,316 @@ fn place_that_does_not_fit_fails_and_leaves_the_document_alone() {
     room.set(None);
     s.execute("file.placeEmbedded", json!({"path": path})).unwrap();
     assert_eq!(state(&s).2, before.2 + 1);
+}
+
+#[test]
+fn bitmap_checks_resize_headroom_only_when_pixel_dimensions_change() {
+    let room = Room::new(None);
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 24, "height": 12, "mode": "grayscale", "resolution": 72, "background": "white"})).unwrap();
+    let before = state(&s);
+    room.set(Some(headroom::RESERVE));
+    let err = s.execute("image.mode.bitmap", json!({"method": "threshold", "resolution": 300})).unwrap_err().to_string();
+    assert!(err.contains("Not enough memory to resize the image to 100 x 50 px"), "{err}");
+    assert_eq!(state(&s), before);
+    let doc = &s.active().unwrap().doc;
+    assert_eq!((doc.mode, doc.resolution_dpi), (ColorMode::Grayscale, 72.0));
+
+    // A different Output that rounds to the same dimensions needs no resize.
+    s.execute("image.mode.bitmap", json!({"method": "threshold", "resolution": 73})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_eq!((doc.size.width, doc.size.height, doc.mode, doc.resolution_dpi), (24, 12, ColorMode::Bitmap, 73.0));
+}
+
+#[test]
+fn refused_bitmap_resize_keeps_the_pending_move_for_retry() {
+    let room = Room::new(None);
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 24, "height": 12, "mode": "grayscale", "resolution": 72, "background": "white"})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    let before = state(&s);
+    let original = s.active().unwrap().doc.clone();
+    let piece = s.active().unwrap().floating.clone().unwrap();
+    assert_eq!(piece.offset, (3, 0));
+    let params = json!({"method": "threshold", "resolution": 300});
+    room.set(Some(headroom::RESERVE));
+    let err = s.execute("image.mode.bitmap", params.clone()).unwrap_err().to_string();
+    assert!(err.contains("Not enough memory to resize the image to 100 x 50 px"), "{err}");
+    assert_eq!(state(&s), before);
+    let st = s.active().unwrap();
+    assert_eq!(*st.doc, *original);
+    let pending = st.floating.as_ref().unwrap();
+    assert_eq!((pending.layer, pending.offset, pending.revision), (piece.layer, piece.offset, piece.revision));
+    assert_eq!((pending.moved, &pending.step_name), (piece.moved, &piece.step_name));
+    assert!(std::sync::Arc::ptr_eq(&pending.parts, &piece.parts));
+
+    room.set(None);
+    let result = s.execute("image.mode.bitmap", params).unwrap();
+    assert_eq!(result, json!({"width": 100, "height": 50, "resolution": 300.0}));
+    let st = s.active().unwrap();
+    assert!(st.floating.is_none());
+    assert_eq!(st.doc.mode, ColorMode::Bitmap);
+    assert_eq!(st.history.past_len(), before.1 + 2, "Move then Bitmap");
+}
+
+#[test]
+fn refused_bitmap_resize_in_a_loaded_action_keeps_the_pending_move_for_retry() {
+    let room = Room::new(None);
+    let gray = json!({"width": 24, "height": 12, "mode": "grayscale", "resolution": 72, "background": "white"});
+    let call = json!({"action": "Bitmap Output"});
+    let mut record = Session::new();
+    record.execute("file.new", gray.clone()).unwrap();
+    record.execute("actions.record", json!({"name": "Bitmap Output"})).unwrap();
+    record.execute("image.mode.bitmap", json!({"method": "threshold", "resolution": 300})).unwrap();
+    record.execute("actions.stop", json!({})).unwrap();
+    let saved = record.execute("actions.save", json!({"action": "Bitmap Output", "skipUnsupported": false})).unwrap();
+    assert_eq!(saved["skipped"], json!([]));
+    let data = saved["data"].as_str().unwrap();
+
+    for single_history in [false, true] {
+        room.set(None);
+        let mut s = Session::new();
+        s.prefs.edit(|prefs| prefs.actions.create_single_history_state = single_history);
+        s.execute("file.new", gray.clone()).unwrap();
+        let loaded = s.execute("actions.load", json!({"data": data})).unwrap();
+        assert_eq!(loaded["unsupported"], json!([]));
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+        s.execute("select.float", json!({"dx": 3})).unwrap();
+        let before = state(&s);
+        let original = s.active().unwrap().doc.clone();
+        let floating = s.active().unwrap().floating.clone().unwrap();
+
+        room.set(Some(headroom::RESERVE));
+        let refused = s.execute("actions.play", call.clone()).unwrap();
+        assert_eq!(refused["ran"], 0, "{refused}");
+        assert_eq!(refused["failed"]["id"], "image.mode.bitmap");
+        assert!(refused["failed"]["error"].as_str().unwrap().contains("Not enough memory to resize the image to 100 x 50 px"), "{refused}");
+        assert_eq!(state(&s), before);
+        let st = s.active().unwrap();
+        assert_eq!(*st.doc, *original);
+        let pending = st.floating.as_ref().unwrap();
+        assert_eq!(pending.offset, floating.offset);
+        assert!(std::sync::Arc::ptr_eq(&pending.parts, &floating.parts));
+
+        room.set(None);
+        let retried = s.execute("actions.play", call.clone()).unwrap();
+        assert_eq!(retried["ran"], 1, "{retried}");
+        assert!(retried.get("failed").is_none(), "{retried}");
+        let st = s.active().unwrap();
+        let doc = &st.doc;
+        assert!(st.floating.is_none());
+        assert_eq!((doc.size.width, doc.size.height, doc.mode, doc.resolution_dpi), (100, 50, ColorMode::Bitmap, 300.0));
+        assert_eq!(st.history.past_len(), before.1 + 2, "the separate move still precedes the conversion");
+        let label = if single_history { "Action: Bitmap Output" } else { "Bitmap" };
+        assert_eq!(st.history.undo_label(), Some(label));
+    }
+}
+
+fn bitmap_action_set(s: &mut Session) {
+    let bitmap = json!({"method": "threshold", "resolution": 300});
+    s.actions_mut().list.push(Action::new("Bitmap Output", vec![ActionStep::new("image.mode.bitmap", bitmap.clone())])).unwrap();
+    s.actions_mut().list.push(Action::new("Outer", vec![ActionStep::new("actions.play", json!({"action": "Bitmap Output"}))])).unwrap();
+    s.actions_mut().list.push(Action::new("Conditional Parent", vec![ActionStep::new("actions.conditional", json!({"if": "always", "then": "Bitmap Output", "else": null}))])).unwrap();
+    s.actions_mut()
+        .list
+        .push(Action::new("Partial", vec![ActionStep::new("layer.new.layer", json!({"name": "kept"})), ActionStep::new("image.mode.bitmap", bitmap.clone())]))
+        .unwrap();
+    s.actions_mut().list.push(Action::new("Partial Outer", vec![ActionStep::new("actions.play", json!({"action": "Partial"}))])).unwrap();
+    s.actions_mut().list.push(Action::new("Partial Conditional", vec![ActionStep::new("actions.conditional", json!({"if": "always", "then": "Partial", "else": null}))])).unwrap();
+}
+
+fn floated_gray(single_history: bool) -> Session {
+    let mut s = Session::new();
+    s.prefs.edit(|prefs| prefs.actions.create_single_history_state = single_history);
+    s.execute("file.new", json!({"width": 24, "height": 12, "mode": "grayscale", "resolution": 72, "background": "white"})).unwrap();
+    bitmap_action_set(&mut s);
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    s
+}
+
+fn assert_float_restored(s: &Session, before: (u64, usize, usize, (u32, u32)), original: &photocraft_engine::doc::Document, floating: &photocraft_engine::float_cmds::Floating) {
+    assert_eq!(state(s), before);
+    let st = s.active().unwrap();
+    assert_eq!(*st.doc, *original);
+    let pending = st.floating.as_ref().unwrap();
+    assert_eq!(pending.offset, floating.offset);
+    assert!(std::sync::Arc::ptr_eq(&pending.parts, &floating.parts));
+}
+
+#[test]
+fn refused_bitmap_under_nested_play_and_conditional_restores_the_pending_move() {
+    let room = Room::new(None);
+    for single_history in [false, true] {
+        for call in [json!({"action": "Outer"}), json!({"action": "Conditional Parent"}), json!({"if": "always", "then": "Bitmap Output", "else": null})] {
+            let id = if call.get("action").is_some() { "actions.play" } else { "actions.conditional" };
+            let mut s = floated_gray(single_history);
+            let before = state(&s);
+            let original = s.active().unwrap().doc.clone();
+            let floating = s.active().unwrap().floating.clone().unwrap();
+            room.set(Some(headroom::RESERVE));
+            let refused = s.execute(id, call.clone()).unwrap();
+            assert_eq!(refused["ran"], 0, "{single_history} {id} {call}: {refused}");
+            assert!(refused["failed"]["error"].as_str().unwrap().contains("Not enough memory to resize the image to 100 x 50 px"), "{refused}");
+            assert_float_restored(&s, before, &original, &floating);
+            room.set(None);
+            let retried = s.execute(id, call).unwrap();
+            assert_eq!(retried["ran"], 1, "{retried}");
+            assert!(retried.get("failed").is_none(), "{retried}");
+            let st = s.active().unwrap();
+            assert!(st.floating.is_none());
+            assert_eq!((st.doc.size.width, st.doc.size.height, st.doc.mode, st.doc.resolution_dpi), (100, 50, ColorMode::Bitmap, 300.0));
+        }
+    }
+}
+
+#[test]
+fn refused_bitmap_after_a_completed_inner_step_keeps_partial_progress() {
+    let room = Room::new(None);
+    for call in [json!({"action": "Partial Outer"}), json!({"action": "Partial Conditional"})] {
+        let mut s = floated_gray(false);
+        let layers_before = s.active().unwrap().doc.layers.len();
+        room.set(Some(headroom::RESERVE));
+        let refused = s.execute("actions.play", call).unwrap();
+        assert_eq!(refused["ran"], 0, "{refused}");
+        assert!(refused["failed"].is_object(), "{refused}");
+        let st = s.active().unwrap();
+        assert!(st.floating.is_none(), "a completed inner step commits the float: {refused}");
+        assert_eq!(st.doc.layers.len(), layers_before + 1, "the completed inner step is retained: {refused}");
+        assert_eq!(st.doc.mode, ColorMode::Grayscale);
+    }
+}
+
+fn steps_of(s: &Session, name: &str) -> Vec<ActionStep> {
+    s.actions().list.actions().iter().find(|a| a.name == name).unwrap().steps.clone()
+}
+
+#[test]
+fn refused_then_successful_recorded_play_journals_the_call_once_and_replays() {
+    let room = Room::new(None);
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 24, "height": 12, "mode": "grayscale", "resolution": 72, "background": "white"})).unwrap();
+    bitmap_action_set(&mut s);
+    s.execute("actions.record", json!({"name": "Parent"})).unwrap();
+    room.set(Some(headroom::RESERVE));
+    let refused = s.execute("actions.play", json!({"action": "Bitmap Output"})).unwrap();
+    assert_eq!(refused["ran"], 0, "{refused}");
+    s.execute("layer.new.layer", json!({"name": "between"})).unwrap();
+    room.set(None);
+    let retried = s.execute("actions.play", json!({"action": "Bitmap Output"})).unwrap();
+    assert_eq!(retried["ran"], 1, "{retried}");
+    s.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(
+        steps_of(&s, "Parent"),
+        vec![ActionStep::new("layer.new.layer", json!({"name": "between"})), ActionStep::new("actions.play", json!({"action": "Bitmap Output"}))],
+        "the refused call is omitted, the mark is preserved, and the retry is recorded once"
+    );
+    // Replaying the parent runs the layer then the conversion once.
+    let mut replay = Session::new();
+    replay.execute("file.new", json!({"width": 24, "height": 12, "mode": "grayscale", "resolution": 72, "background": "white"})).unwrap();
+    bitmap_action_set(&mut replay);
+    replay.actions_mut().list.push(Action::new("Parent", steps_of(&s, "Parent"))).unwrap();
+    let played = replay.execute("actions.play", json!({"action": "Parent"})).unwrap();
+    assert_eq!(played["ran"], 2, "{played}");
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(replay.active().unwrap().doc.mode, ColorMode::Bitmap);
+}
+
+#[test]
+fn refused_then_successful_recorded_conditional_journals_the_call_once() {
+    let room = Room::new(None);
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 24, "height": 12, "mode": "grayscale", "resolution": 72, "background": "white"})).unwrap();
+    bitmap_action_set(&mut s);
+    let conditional = json!({"if": "always", "then": "Bitmap Output", "else": null});
+    s.execute("actions.record", json!({"name": "Parent"})).unwrap();
+    room.set(Some(headroom::RESERVE));
+    let refused = s.execute("actions.conditional", conditional.clone()).unwrap();
+    assert_eq!(refused["ran"], 0, "{refused}");
+    room.set(None);
+    let retried = s.execute("actions.conditional", conditional.clone()).unwrap();
+    assert_eq!(retried["ran"], 1, "{retried}");
+    s.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(steps_of(&s, "Parent"), vec![ActionStep::new("actions.conditional", conditional)]);
+}
+
+#[test]
+fn direct_conditional_error_keeps_the_preexisting_float_drop() {
+    let _room = Room::new(None);
+    // Errors that return `Err` before any branch plays: an unknown condition and a branch
+    // naming an action that does not exist. Neither is a zero-step Bitmap report, so the
+    // pre-existing behaviour stands: the command drops the pending float (one history step)
+    // before it refuses, and the Conditional checkpoint must not undo that drop.
+    for params in [
+        json!({"if": "sometimes", "then": "Bitmap Output", "else": null}),
+        json!({"if": "always", "then": "No Such Action", "else": null}),
+    ] {
+        let mut s = floated_gray(false);
+        let before = state(&s);
+        assert!(s.execute("actions.conditional", params.clone()).is_err(), "{params}");
+        assert!(s.active().unwrap().floating.is_none(), "{params}: the float drop is not undone");
+        assert_eq!(state(&s).1, before.1 + 1, "{params}: exactly the one float drop, not a restore");
+    }
+}
+
+#[test]
+fn direct_play_of_a_typed_bitmap_failure_keeps_the_float() {
+    let _room = Room::new(None);
+    let mut s = floated_gray(false);
+    s.actions_mut().list.push(Action::new("Bad Bitmap", vec![ActionStep::new("image.mode.bitmap", json!({"method": "bogus"}))])).unwrap();
+    let before = state(&s);
+    let original = s.active().unwrap().doc.clone();
+    let floating = s.active().unwrap().floating.clone().unwrap();
+    let refused = s.execute("actions.play", json!({"action": "Bad Bitmap"})).unwrap();
+    assert_eq!(refused["ran"], 0, "{refused}");
+    assert_eq!(refused["failed"]["errorCode"], json!("invalid_parameters"), "{refused}");
+    assert_float_restored(&s, before, &original, &floating);
+}
+
+#[test]
+fn recorded_play_of_a_typed_bitmap_failure_still_records() {
+    let _room = Room::new(None);
+    // Bad arguments: the step fails as `invalid_parameters` before any edit.
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 24, "height": 12, "mode": "grayscale", "resolution": 72, "background": "white"})).unwrap();
+    s.actions_mut().list.push(Action::new("Bad Bitmap", vec![ActionStep::new("image.mode.bitmap", json!({"method": "bogus"}))])).unwrap();
+    s.execute("actions.record", json!({"name": "Parent"})).unwrap();
+    let refused = s.execute("actions.play", json!({"action": "Bad Bitmap"})).unwrap();
+    assert_eq!(refused["ran"], 0, "{refused}");
+    assert_eq!(refused["failed"]["errorCode"], json!("invalid_parameters"), "{refused}");
+    s.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(steps_of(&s, "Parent"), vec![ActionStep::new("actions.play", json!({"action": "Bad Bitmap"}))]);
+    // Wrong document mode: the step fails as `command_disabled`.
+    let mut rgb = Session::new();
+    rgb.execute("file.new", json!({"width": 24, "height": 12})).unwrap();
+    bitmap_action_set(&mut rgb);
+    rgb.execute("actions.record", json!({"name": "Parent"})).unwrap();
+    let refused = rgb.execute("actions.play", json!({"action": "Bitmap Output"})).unwrap();
+    assert_eq!(refused["ran"], 0, "{refused}");
+    assert_eq!(refused["failed"]["errorCode"], json!("command_disabled"), "{refused}");
+    rgb.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(steps_of(&rgb, "Parent"), vec![ActionStep::new("actions.play", json!({"action": "Bitmap Output"}))]);
+}
+
+#[test]
+fn successful_and_no_branch_recorded_calls_still_record() {
+    let room = Room::new(None);
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 24, "height": 12, "mode": "grayscale", "resolution": 72, "background": "white"})).unwrap();
+    bitmap_action_set(&mut s);
+    s.execute("actions.record", json!({"name": "Parent"})).unwrap();
+    s.execute("actions.play", json!({"action": "Bitmap Output"})).unwrap();
+    s.execute("actions.conditional", json!({"if": "never", "then": "Bitmap Output", "else": null})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(
+        steps_of(&s, "Parent"),
+        vec![
+            ActionStep::new("actions.play", json!({"action": "Bitmap Output"})),
+            ActionStep::new("actions.conditional", json!({"if": "never", "then": "Bitmap Output", "else": null}))
+        ]
+    );
+    let _ = room;
 }
 
 #[test]

@@ -1055,9 +1055,13 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32, grain_seed: u32) 
     const CMD: &str = "image.mode.bitmap";
     let BitmapPlan { size, dpi, method, custom } = bitmap_plan(s, p, grain_seed)?;
     let (nw, nh) = (size.width, size.height);
-    let doc_size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let doc_size = d.doc.size;
     let (ow, oh) = (doc_size.width, doc_size.height);
     if (nw, nh) != (ow, oh) {
+        // Check browser headroom before changing the sampler map or resizing, as in Image Size.
+        let need = crate::memory_gate::image_size_need(&d.doc, nw, nh);
+        crate::memory_gate::ensure(&format!("resize the image to {nw} x {nh} px"), need)?;
         // Color Sampler points scale with the pixels, as in Image Size.
         let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
