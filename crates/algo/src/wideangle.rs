@@ -3,9 +3,11 @@
 //! The user marks constraints by their two end points; the lens model (equidistant fisheye
 //! `r = f·θ`, rectilinear perspective `r = f·tan θ`, or a full 2:1 equirectangular sphere) turns
 //! them into rays, and the scene line between them is the great circle through both rays,
-//! which is sampled back into the image as the curve the user sees. A content-preserving mesh
-//! warp then makes every constrained curve straight (and horizontal or vertical when asked)
-//! while keeping each mesh triangle as similar as possible to its original shape:
+//! which is sampled back into the image as the curve the user sees. For `Fisheye` and `Perspective`,
+//! [`Camera::base_project`] first moves the unconstrained mesh according to Focal Length and Crop
+//! Factor. The shape term keeps triangles similar to their projected shapes, and the anchor term
+//! pulls vertices toward their projected rest positions. The line term straightens each
+//! constrained curve (and makes it horizontal or vertical when asked).
 //!
 //! * shape term: T. Igarashi, T. Moscovich, J. Hughes, *As-Rigid-As-Possible Shape
 //!   Manipulation*, SIGGRAPH 2005 (the similarity / "as-similar-as-possible" step), as used for
@@ -230,7 +232,7 @@ impl WideMesh {
 
 /// Weight of the line rows (applied squared in the normal equations).
 const LINE_WEIGHT: f64 = 10.0;
-/// Weight of the weak anchoring to the source (it fixes the global similarity).
+/// Weight of the weak anchoring to the base-projected rest positions (it fixes the global similarity).
 const ANCHOR_WEIGHT: f64 = 0.02;
 /// Grid cells along the longer side of the frame.
 const GRID_CELLS: f64 = 48.0;
@@ -629,7 +631,7 @@ mod tests {
         let ys: Vec<f64> = pts.iter().map(|q| q[1]).collect();
         let spread = ys.iter().cloned().fold(f64::MIN, f64::max) - ys.iter().cloned().fold(f64::MAX, f64::min);
         assert!(spread < 2.0, "{spread}");
-        // Far from the constraints the image barely moves.
+        // The probe away from the constraints stays within loose bounds of its source position.
         let c = mesh.map(frame, [300.0, 250.0]);
         assert!((c[0] - 300.0).abs() < 80.0 && (c[1] - 250.0).abs() < 40.0, "{c:?}");
     }
