@@ -247,7 +247,9 @@ impl PresetsBox {
                 // A click (or Enter) on a preset loads it; a right-click only selects it, which the browser reports as
                 // a selection alone.
                 PresetEvent::Select { key: PresetKey::Item(key), .. } | PresetEvent::Activate { key: PresetKey::Item(key), .. } => {
-                    if let Some((_, name, stops)) = self.presets.iter().find(|(row, ..)| *row == key) {
+                    // A Ctrl-click that takes the row out of the selection loads nothing.
+                    let selected = self.selection.contains(&PresetKey::Item(key.clone()));
+                    if let Some((_, name, stops)) = self.presets.iter().find(|(row, ..)| selected && *row == key) {
                         loaded = Some(Loaded { name: name.clone(), stops: stops.clone() });
                     }
                 }
