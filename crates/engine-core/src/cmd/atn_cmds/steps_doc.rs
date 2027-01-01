@@ -145,16 +145,16 @@ pub(super) fn open_to(_: &str, p: &Value) -> Option<Descriptor> {
     if obj.keys().any(|k| !SVG_KEYS.contains(&k.as_str())) {
         return None;
     }
-    let has_as_svg = match p.get("as").filter(|v| !v.is_null()) {
-        None => false,
-        Some(v) => v
-            .as_str()
-            .is_some_and(|ext| {
-                let ext = ext.trim_start_matches('.');
-                ext.eq_ignore_ascii_case("svg") || ext.eq_ignore_ascii_case("svgz")
-            })
-            .then_some(true)?,
-    };
+    // ATN `As: svgFormat` forces the SVG importer on reload (`open_from` inserts `"as": "svg"`),
+    // so only steps with an explicit SVG/SVGZ selector can export it faithfully; steps relying
+    // on automatic format detection must not be rewritten into a forced SVG import.
+    let has_as_svg = p.get("as").and_then(Value::as_str).is_some_and(|ext| {
+        let ext = ext.trim_start_matches('.');
+        ext.eq_ignore_ascii_case("svg") || ext.eq_ignore_ascii_case("svgz")
+    });
+    if !has_as_svg {
+        return None;
+    }
     let units_given = p.get("units").filter(|v| !v.is_null());
     let unit = match units_given {
         None => PX,
@@ -199,9 +199,6 @@ pub(super) fn open_to(_: &str, p: &Value) -> Option<Descriptor> {
     }
     if let Some(v) = p.get("constrainProportions").filter(|v| !v.is_null()) {
         svg = svg.with("CnsP", D::Boolean(v.as_bool()?));
-    }
-    if svg.items.is_empty() && !has_as_svg {
-        return None;
     }
     Some(desc("null").with("null", path_value(path)).with("As  ", D::Descriptor(svg)))
 }

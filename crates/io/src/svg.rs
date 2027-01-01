@@ -1033,7 +1033,7 @@ fn canvas_for_open(tree: &usvg::Tree, unit: f32, open: &SvgOpenOptions, warnings
         (None, None, _) => {
             let (w, h) = (nat_w.max(1.0), nat_h.max(1.0));
             let scale = fit_scale(w, h, warnings);
-            (w * scale, h * scale)
+            ((w * scale).clamp(1.0, f64::from(MAX_SIDE)), (h * scale).clamp(1.0, f64::from(MAX_SIDE)))
         }
         // Constrained with both given: width wins and height is ignored.
         (Some(w), _, Some(true)) | (Some(w), None, None) => {
@@ -1044,7 +1044,7 @@ fn canvas_for_open(tree: &usvg::Tree, unit: f32, open: &SvgOpenOptions, warnings
             let th = resolve(h, nat_h);
             ((th * (nat_w / nat_h)).max(1.0), th)
         }
-        (w, h, Some(false)) => (w.map_or(nat_w, |w| resolve(w, nat_w)), h.map_or(nat_h, |h| resolve(h, nat_h))),
+        (w, h, Some(false)) => (w.map_or(nat_w.max(1.0), |w| resolve(w, nat_w)), h.map_or(nat_h.max(1.0), |h| resolve(h, nat_h))),
         (Some(w), Some(h), None) => (resolve(w, nat_w), resolve(h, nat_h)),
     };
     if !tw.is_finite() || !th.is_finite() {

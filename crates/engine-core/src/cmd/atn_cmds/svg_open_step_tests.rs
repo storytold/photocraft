@@ -377,4 +377,34 @@ fn svg_open_settings_that_size_nothing_keep_the_default_fit_and_minimum_side() {
     let mut s = crate::session();
     assert!(s.execute("file.openAs", json!({"path": thin.to_string_lossy(), "width": 0.2})).is_err());
     assert!(s.documents().is_empty());
+
+    // An extreme-aspect unsized drawing fitted to MAX_SIDE keeps a 1 px minimum side, matching plain open.
+    let ultra_wide = temp_svg(
+        "ultra-wide-default",
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="40000" height="1"><rect width="40000" height="1" fill="#ff0000"/></svg>"##,
+    );
+    let mut plain_wide = crate::session();
+    plain_wide.execute("file.openAs", json!({"path": ultra_wide.to_string_lossy()})).unwrap();
+    let mut with_setting_wide = crate::session();
+    let opened_wide = with_setting_wide.execute("file.openAs", json!({"path": ultra_wide.to_string_lossy(), "antiAlias": true})).unwrap();
+    assert_eq!(with_setting_wide.active().unwrap().doc.size, Size::new(16384, 1));
+    assert_eq!(with_setting_wide.active().unwrap().doc.size, plain_wide.active().unwrap().doc.size);
+    let warnings = opened_wide["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("scaled down"))), "{warnings:?}");
+}
+
+#[test]
+fn atn_svg_open_export_refuses_steps_without_explicit_svg_selector() {
+    let action = crate::actions_cmds::Action::new(
+        "Auto Detect Open",
+        vec![
+            ActionStep::new("file.openAs", json!({"path": "/in/tiny.png", "width": 800, "resolution": 144})),
+            ActionStep::new("file.openAs", json!({"path": "/in/icon.svg", "width": 150})),
+            ActionStep::new("file.openAs", json!({"path": "/in/icon.svg", "as": "svg", "width": 150})),
+        ],
+    );
+    assert!(export("Auto Detect Open", &[&action], &[], false).is_err());
+    let (bytes, skipped) = export("Auto Detect Open", &[&action], &[], true).unwrap();
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    assert_eq!(atn::parse(&bytes).unwrap().actions[0].items.len(), 1);
 }
