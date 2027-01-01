@@ -84,8 +84,8 @@ fn new_artboard_grows_the_canvas_the_same_way() {
 }
 
 #[test]
-fn a_board_the_artboard_tool_makes_keeps_the_exact_growth() {
-    // Not measured for the Artboard tool, which sends `exactFit`: the canvas grows only to the board.
+fn an_explicit_exact_fit_request_keeps_the_exact_growth() {
+    // Not measured for a request that sets `exactFit: true`: the canvas grows only to the board.
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     s.execute("layer.new.artboard", json!({"rect": [100, 100, 800, 350], "exactFit": true})).unwrap();

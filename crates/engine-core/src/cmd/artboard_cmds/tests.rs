@@ -640,7 +640,7 @@ fn loose_layer_fitting_follows_the_moved_pixels() {
 
 /// #23474 review: under View > Pattern Preview the carried selection wraps in the canvas before
 /// the move, so it moves before the canvas grows and shifts with the layer; and near the largest
-/// canvas, where growing by whole canvas widths can't fit, the canvas still grows exactly over the
+/// canvas, where growing by whole steps can't fit, the canvas still grows exactly over the
 /// moved layer.
 #[test]
 fn loose_layer_fitting_keeps_the_selection_and_the_size_limit() {
@@ -654,9 +654,9 @@ fn loose_layer_fitting_keeps_the_selection_and_the_size_limit() {
     assert_eq!((sel.x0, sel.x1), (x + 1, x + 11), "the selection moved one pixel along the board");
 
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 200_000, "height": 10, "depth": 8})).unwrap();
+    s.execute("file.new", json!({"width": 299_500, "height": 10, "depth": 8})).unwrap();
     s.execute("layer.new.artboard", json!({"rect": [0, 0, 100, 10]})).unwrap();
-    let red = add_square(&mut s, Rect::new(199_970, 2, 199_990, 8), [1.0, 0.0, 0.0, 1.0]);
+    let red = add_square(&mut s, Rect::new(299_470, 2, 299_490, 8), [1.0, 0.0, 0.0, 1.0]);
     s.execute("layer.translate", json!({"layer": red.0, "dx": 20, "dy": 0})).unwrap();
     assert!(doc(&s).bounds().contains_rect(&content(&s, red)), "the layer fits on the canvas");
 }

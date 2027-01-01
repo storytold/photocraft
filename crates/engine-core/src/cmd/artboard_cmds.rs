@@ -222,7 +222,7 @@ pub(crate) fn place_copy_without_fit(doc: &mut Document, id: LayerId) -> Result<
 /// it puts it right of the board, a [`GAP`] away, sliding further right past any board in the
 /// way. Moves the copy, layer `id` (just inserted on top of its original), there with its
 /// contents and grows the canvas to show it; anything that isn't an artboard is left alone.
-/// Returns [`fit_canvas`]'s shift (a board already past the origin, as a PSD can hold, re-bases the
+/// Returns [`fit_canvas_by_steps`]'s shift (a board already past the origin, as a PSD can hold, re-bases the
 /// document), for [`follow_shift`].
 pub(crate) fn place_copy(doc: &mut Document, id: LayerId) -> Result<(i32, i32)> {
     if !place_copy_without_fit(doc, id)? {

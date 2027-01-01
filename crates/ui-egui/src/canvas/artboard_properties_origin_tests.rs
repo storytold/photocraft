@@ -118,16 +118,28 @@ fn pixel_layers_and_the_command_keep_canvas_coordinates() {
 }
 
 /// The canvas also grows to the left and the top when another board or a pixel layer is moved past its corner, or a new
-/// board is put there: the board shown keeps its position.
+/// board is put there: the board shown keeps its position. Typing the Y already grew the canvas by a whole step, so
+/// each action is worked out from where that left things and still reaches past the top edge.
 #[test]
 fn growth_for_something_else_leaves_the_value() {
-    let grow = |h: &mut Page, [first, other, pixels]: [LayerId; 3], what: usize| {
-        let past = |layer: LayerId, by: i32| json!({"layer": layer.0, "dx": 0, "dy": by});
+    let grow = |h: &mut Page, [_, other, pixels]: [LayerId; 3], what: usize| {
+        let translate = |layer: LayerId, dy: i32| json!({"layer": layer.0, "dx": 0, "dy": dy});
         match what {
-            0 => h.state_mut().run("layer.translate", past(other, -400)),
-            1 => h.state_mut().run("layer.translate", past(pixels, -900)),
+            0 => {
+                let dy = -(board(h, other).y0 + 400);
+                h.state_mut().run("layer.translate", translate(other, dy))
+            }
+            1 => {
+                let top = doc(h).layer(pixels).unwrap().surface().unwrap().content_bounds().y0;
+                h.state_mut().run("layer.translate", translate(pixels, -(top + 900)))
+            }
             2 => h.state_mut().run("layer.new.artboard", json!({"rect": [0, -300, 100, 100]})),
-            _ => h.state_mut().run("layer.artboard.addBeside", json!({"layer": first.0, "side": "top"})),
+            _ => {
+                // Near the top edge, so that a board one gap and one height above it lands past the edge.
+                let dy = 10 - board(h, other).y0;
+                h.state_mut().run("layer.translate", translate(other, dy)).unwrap();
+                h.state_mut().run("layer.artboard.addBeside", json!({"layer": other.0, "side": "top"}))
+            }
         }
         .unwrap();
         h.run_steps(3);
