@@ -28,6 +28,10 @@ fn type_value(h: &mut AppHarness, label: &str, value: &str) {
 #[test]
 fn lens_blur_tab_reports_the_fields_plain_limits_and_returns_focus() {
     let (mut h, id) = open_lens_blur();
+    // Focal Distance only takes input with a depth source.
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "depthMap", json!("transparency")).unwrap();
+    h.run_steps(3);
     assert!(h.get_by_role_and_label(Role::SpinButton, "Radius").accesskit_node().value().unwrap().ends_with(" px"));
     for (key, label, max) in [
         ("radius", "Radius", 100),
