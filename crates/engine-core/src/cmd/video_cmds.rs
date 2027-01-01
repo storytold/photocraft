@@ -583,8 +583,8 @@ struct Footage {
     /// Decoder warnings that survived salvaging, e.g. a GIF or WebP truncated mid-animation
     /// (#11113): the frames are real but incomplete, and the caller must disclose that.
     warnings: Vec<String>,
-    /// Whether the frames came from a numbered still image series (> 1 sibling files) rather than a
-    /// single file or an explicit folder path (#31791).
+    /// Whether the frames came from a numbered still image series (the picked file and the files
+    /// that follow it) rather than a single file or an explicit folder path (#31791).
     series: bool,
 }
 
@@ -731,8 +731,9 @@ fn tiff_page_error(display: &std::path::Path, name: &str, page: usize, error: ph
 enum SeriesMode {
     /// Load only the named file (or every image in a folder).
     SingleFile,
-    /// When `path` is a numbered still file, also load its matching neighbours in the same folder
-    /// in number order (#31791).
+    /// When `path` is the lowest-numbered file of a numbered still series with no gap and no
+    /// repeated number, also load the rest of the series from the same folder in number order
+    /// (#31791); any other pick loads `path` alone.
     NumberedSeries,
 }
 
@@ -796,9 +797,8 @@ fn is_multi_frame_file(path: &std::path::Path, max_bytes: u64) -> Result<bool> {
     Ok(is_multi_frame(&name, &bytes))
 }
 
-/// Whether `cand_digits` follows the same numbering width convention as `picked_digits` so files
-/// with the same number and different zero-padding (such as `seq_1.png` beside `seq_001.png`) do
-/// not become duplicate frames (#31791).
+/// Whether `cand_digits` follows the same numbering width convention as `picked_digits`, so a file
+/// such as `seq_0004.png` does not join the run of `seq_001.png` (#31791).
 fn digits_match_series(picked_digits: &str, cand_digits: &str) -> bool {
     let picked_padded = picked_digits.len() > 1 && picked_digits.starts_with('0');
     let cand_padded = cand_digits.len() > 1 && cand_digits.starts_with('0');
@@ -809,49 +809,67 @@ fn digits_match_series(picked_digits: &str, cand_digits: &str) -> bool {
     }
 }
 
-/// Sibling still files in `path`'s folder that belong to the same numbered image series (same
-/// prefix before trailing ASCII digits, same extension ignoring ASCII case, compatible
-/// zero-padding, and not multi-frame), in numerical order with at most one file per number.
+/// The value of a run of ASCII digits, or `None` when it does not fit in a `u128`.
+fn series_number(digits: &str) -> Option<u128> {
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.is_empty() { Some(0) } else { trimmed.parse().ok() }
+}
+
+/// The numbered image series that `path` starts, as the files of `path`'s folder in numerical order:
+/// same prefix before the trailing ASCII digits, same extension ignoring ASCII case, compatible
+/// zero-padding, and not multi-frame. Only the measured case is a series (#31791): `path` is the
+/// lowest-numbered file and the numbers run on without a gap. A pick from the middle of a series, a
+/// gap in the numbers, two files with the same number (whatever their zero-padding), a multi-frame
+/// sibling inside the run, or a number too long to order keep today's result, `path` alone.
 /// Returns `Err` as soon as the series exceeds `max_frames`.
 fn series_files(path: &std::path::Path, prefix: &str, ext: &str, picked_digits: &str, max_frames: usize, max_bytes: u64) -> Result<Vec<std::path::PathBuf>> {
+    let single = || vec![path.to_path_buf()];
+    let Some(picked_number) = series_number(picked_digits) else {
+        return Ok(single());
+    };
     let dir = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => std::path::Path::new("."),
     };
     let entries = std::fs::read_dir(dir).map_err(|e| EngineError::Other(format!("read dir `{}`: {e}", dir.display())))?;
-    let mut matches: std::collections::BTreeMap<(usize, String), (bool, bool, std::path::PathBuf)> = std::collections::BTreeMap::new();
+    // Every regular file of the same prefix and extension takes its number here, so two files that
+    // share one number are seen even when their zero-padding would keep one out of the series.
+    let mut numbers: std::collections::BTreeSet<u128> = std::collections::BTreeSet::new();
+    let mut members: std::collections::BTreeMap<u128, std::path::PathBuf> = std::collections::BTreeMap::new();
     for entry in entries {
         let entry = entry.map_err(|e| EngineError::Other(format!("read dir `{}`: {e}", dir.display())))?;
         let candidate = entry.path();
         let Some((cand_prefix, cand_ext, cand_digits)) = series_parts(&candidate) else {
             continue;
         };
-        if cand_prefix != prefix || cand_ext != ext || !digits_match_series(picked_digits, cand_digits) || !candidate.is_file() {
+        if cand_prefix != prefix || cand_ext != ext || !candidate.is_file() {
+            continue;
+        }
+        let Some(number) = series_number(cand_digits) else {
+            return Ok(single());
+        };
+        if !numbers.insert(number) {
+            return Ok(single());
+        }
+        if !digits_match_series(picked_digits, cand_digits) {
             continue;
         }
         let is_picked = candidate.file_name() == path.file_name();
         if !is_picked && is_multi_frame_file(&candidate, max_bytes)? {
-            continue;
+            return Ok(single());
         }
-        let trimmed = cand_digits.trim_start_matches('0');
-        let key = (trimmed.len(), trimmed.to_string());
-        let same_width = cand_digits.len() == picked_digits.len();
-        if let Some(existing) = matches.get_mut(&key) {
-            let replace = (is_picked, same_width) > (existing.0, existing.1) || ((is_picked, same_width) == (existing.0, existing.1) && candidate < existing.2);
-            if replace {
-                *existing = (is_picked, same_width, candidate);
-            }
-        } else {
-            if matches.len() >= max_frames {
-                return Err(EngineError::Other(format!("the footage has more than {max_frames} frames")));
-            }
-            matches.insert(key, (is_picked, same_width, candidate));
+        if members.len() >= max_frames {
+            return Err(EngineError::Other(format!("the footage has more than {max_frames} frames")));
         }
+        members.insert(number, candidate);
     }
-    if matches.is_empty() {
-        return Ok(vec![path.to_path_buf()]);
+    let starts_at_path = members.first_key_value().is_some_and(|(number, first)| *number == picked_number && first.file_name() == path.file_name());
+    let numbers: Vec<u128> = members.keys().copied().collect();
+    let contiguous = numbers.windows(2).all(|pair| pair[0].checked_add(1) == Some(pair[1]));
+    if members.len() < 2 || !starts_at_path || !contiguous {
+        return Ok(single());
     }
-    Ok(matches.into_values().map(|(_, _, p)| p).collect())
+    Ok(members.into_values().collect())
 }
 
 /// Load frames from `path`: a single image (1 frame, or every frame of an animated GIF or WebP), or a

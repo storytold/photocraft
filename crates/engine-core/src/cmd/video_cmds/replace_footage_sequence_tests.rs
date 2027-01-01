@@ -171,9 +171,9 @@ fn replace_footage_loads_numbered_series_filters_unrelated_files_sets_30fps_with
 #[test]
 fn replace_footage_orders_numbered_series_numerically() {
     let dir = tempfile::tempdir().unwrap();
-    let f2 = dir.path().join("frame2.png");
-    let f10 = dir.path().join("frame10.png");
-    let f100 = dir.path().join("frame100.png");
+    let f2 = dir.path().join("frame8.png");
+    let f10 = dir.path().join("frame9.png");
+    let f100 = dir.path().join("frame10.png");
     write_solid_png(&f2, 8, 8, [80, 0, 0]);
     write_solid_png(&f10, 8, 8, [160, 0, 0]);
     write_solid_png(&f100, 8, 8, [240, 0, 0]);
@@ -356,86 +356,102 @@ fn replace_footage_leaves_out_multiframe_siblings_when_still_sibling_is_picked()
     write_multipage_tiff(&tif2, &[(8, 8, 120)]);
 
     let (mut s, id) = video_layer_session(8, 8);
-    s.execute("layer.videoLayers.interpretFootage", json!({"fps": 12.0})).unwrap();
-    {
-        let st = s.active_mut().unwrap();
-        std::sync::Arc::make_mut(st.doc_mut()).timeline = None;
+
+    // A still file beside an animated or multi-page sibling loads as itself alone.
+    for (still, color) in [(&gif2, [0, 0, 255]), (&webp2, [0, 0, 255]), (&tif2, [120, 120, 120])] {
+        assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": still})).unwrap()["frames"], 1);
+        let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+        assert_eq!(video.source, photocraft_doc::VideoSource::File { path: still.to_string_lossy().into_owned() });
+        assert_eq!(pixel_u8(&video.frames[0], 0, 0), color);
     }
 
-    // Picking the 1-frame GIF next to a 2-frame GIF keeps only the still GIF as a single File.
-    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &gif2})).unwrap()["frames"], 1);
+    // Still GIFs with no animated sibling are a series; an animated one after them stops it.
+    let still1 = dir.path().join("still_001.gif");
+    let still2 = dir.path().join("still_002.gif");
+    write_gif(&still1, 8, 8, &[([255, 0, 0], 4)]);
+    write_gif(&still2, 8, 8, &[([0, 255, 0], 4)]);
+    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &still1})).unwrap()["frames"], 2);
     let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
-    assert_eq!(video.source, photocraft_doc::VideoSource::File { path: gif2.to_string_lossy().into_owned() });
-    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [0, 0, 255]);
+    assert_eq!(video.source, photocraft_doc::VideoSource::ImageSequence { path: still1.to_string_lossy().into_owned() });
+    write_gif(&dir.path().join("still_003.gif"), 8, 8, &[([0, 0, 255], 4), ([255, 255, 0], 4)]);
+    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &still1})).unwrap()["frames"], 1);
+}
 
-    // Adding a second 1-frame GIF sibling expands only the still siblings, still skipping anim_001.gif.
-    let gif3 = dir.path().join("anim_003.gif");
-    write_gif(&gif3, 8, 8, &[([255, 255, 0], 4)]);
-    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &gif2})).unwrap()["frames"], 2);
-    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
-    assert_eq!(video.source, photocraft_doc::VideoSource::ImageSequence { path: gif2.to_string_lossy().into_owned() });
-    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [0, 0, 255]);
-    assert_eq!(pixel_u8(&video.frames[1], 0, 0), [255, 255, 0]);
+#[test]
+fn replace_footage_loads_only_a_contiguous_series_picked_at_its_first_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str, r: u8| {
+        let path = dir.path().join(name);
+        write_solid_png(&path, 8, 8, [r, 0, 0]);
+        path
+    };
+    let (mut s, id) = video_layer_session(8, 8);
+    let mut load = |path: &std::path::Path| {
+        let frames = s.execute("layer.videoLayers.replaceFootage", json!({"path": path})).unwrap()["frames"].as_u64().unwrap();
+        let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+        (frames, video.source.clone())
+    };
 
-    // Same for animated WebP and multi-page TIFF siblings.
-    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &webp2})).unwrap()["frames"], 1);
-    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
-    assert_eq!(video.source, photocraft_doc::VideoSource::File { path: webp2.to_string_lossy().into_owned() });
-    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [0, 0, 255]);
+    // A pick from the middle of a series keeps today's single frame.
+    let seq1 = file("seq_001.png", 10);
+    let seq2 = file("seq_002.png", 20);
+    file("seq_003.png", 30);
+    assert_eq!(load(&seq2), (1, photocraft_doc::VideoSource::File { path: seq2.to_string_lossy().into_owned() }));
+    assert_eq!(load(&seq1).0, 3);
 
-    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &tif2})).unwrap()["frames"], 1);
+    // A gap in the numbers keeps it too.
+    file("seq_005.png", 50);
+    assert_eq!(load(&seq1).0, 1);
+
+    // So do two files with one number, whatever their zero-padding.
+    let gap = dir.path().join("seq_005.png");
+    std::fs::remove_file(gap).unwrap();
+    file("seq_1.png", 99);
+    assert_eq!(load(&seq1).0, 1);
+    std::fs::remove_file(dir.path().join("seq_1.png")).unwrap();
+    assert_eq!(load(&seq1).0, 3);
+
+    // Unpadded numbers that grow a digit stay in the run, in number order.
+    let nine = file("clip_9.png", 90);
+    file("clip_10.png", 100);
+    file("clip_11.png", 110);
+    assert_eq!(load(&nine).0, 3);
     let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
-    assert_eq!(video.source, photocraft_doc::VideoSource::File { path: tif2.to_string_lossy().into_owned() });
-    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [120, 120, 120]);
+    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [90, 0, 0]);
+    assert_eq!(pixel_u8(&video.frames[1], 0, 0), [100, 0, 0]);
+    assert_eq!(pixel_u8(&video.frames[2], 0, 0), [110, 0, 0]);
 }
 
 #[test]
 fn replace_footage_excludes_duplicate_numbers_with_different_zero_padding() {
     let dir = tempfile::tempdir().unwrap();
     let seq_001 = dir.path().join("seq_001.png");
-    let seq_002 = dir.path().join("seq_002.png");
-    let seq_100 = dir.path().join("seq_100.png");
-    let seq_1000 = dir.path().join("seq_1000.png");
-    let seq_1 = dir.path().join("seq_1.png");
-    let seq_2 = dir.path().join("seq_2.png");
-    let seq_01 = dir.path().join("seq_01.png");
-    let seq_0001 = dir.path().join("seq_0001.png");
-
     write_solid_png(&seq_001, 8, 8, [10, 0, 0]);
-    write_solid_png(&seq_002, 8, 8, [20, 0, 0]);
-    write_solid_png(&seq_100, 8, 8, [100, 0, 0]);
-    write_solid_png(&seq_1000, 8, 8, [200, 0, 0]);
-    write_solid_png(&seq_1, 8, 8, [0, 10, 0]);
-    write_solid_png(&seq_2, 8, 8, [0, 20, 0]);
-    write_solid_png(&seq_01, 8, 8, [0, 0, 10]);
-    write_solid_png(&seq_0001, 8, 8, [0, 0, 20]);
+    write_solid_png(&dir.path().join("seq_002.png"), 8, 8, [20, 0, 0]);
+    // A padded series that grows a digit stays one run: 998, 999, 1000.
+    let seq_998 = dir.path().join("run_998.png");
+    write_solid_png(&seq_998, 8, 8, [1, 0, 0]);
+    write_solid_png(&dir.path().join("run_999.png"), 8, 8, [2, 0, 0]);
+    write_solid_png(&dir.path().join("run_1000.png"), 8, 8, [3, 0, 0]);
 
     let (mut s, id) = video_layer_session(8, 8);
-
-    // Picking a 3-digit zero-padded file keeps 3-digit siblings and unpadded 4-digit continuations,
-    // excluding differently padded duplicates (`seq_1`, `seq_01`, `seq_0001`).
-    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &seq_001})).unwrap()["frames"], 4);
+    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &seq_001})).unwrap()["frames"], 2);
+    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &seq_998})).unwrap()["frames"], 3);
     let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
-    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [10, 0, 0]);
-    assert_eq!(pixel_u8(&video.frames[1], 0, 0), [20, 0, 0]);
-    assert_eq!(pixel_u8(&video.frames[2], 0, 0), [100, 0, 0]);
-    assert_eq!(pixel_u8(&video.frames[3], 0, 0), [200, 0, 0]);
+    assert_eq!(pixel_u8(&video.frames[2], 0, 0), [3, 0, 0]);
 
-    // Picking an unpadded file excludes zero-padded siblings (`seq_001`, `seq_002`, `seq_01`, `seq_0001`).
-    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &seq_1})).unwrap()["frames"], 4);
-    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
-    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [0, 10, 0]);
-    assert_eq!(pixel_u8(&video.frames[1], 0, 0), [0, 20, 0]);
-    assert_eq!(pixel_u8(&video.frames[2], 0, 0), [100, 0, 0]);
-    assert_eq!(pixel_u8(&video.frames[3], 0, 0), [200, 0, 0]);
-
-    // Picking a 3-digit unpadded file (`seq_100`) deduplicates frame 1 and 2 by preferring width 3.
-    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &seq_100})).unwrap()["frames"], 4);
-    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
-    assert_eq!(pixel_u8(&video.frames[0], 0, 0), [10, 0, 0]);
-    assert_eq!(pixel_u8(&video.frames[1], 0, 0), [20, 0, 0]);
-    assert_eq!(pixel_u8(&video.frames[2], 0, 0), [100, 0, 0]);
-    assert_eq!(pixel_u8(&video.frames[3], 0, 0), [200, 0, 0]);
+    // A file that repeats a number with other zero-padding (`seq_1`, `seq_01`, `seq_0001`) makes the
+    // numbers ambiguous, so the pick keeps today's single frame and never takes the other file.
+    for (name, color) in [("seq_1.png", [0, 10, 0]), ("seq_01.png", [0, 0, 10]), ("seq_0001.png", [0, 0, 20])] {
+        let dup = dir.path().join(name);
+        write_solid_png(&dup, 8, 8, [color[0], color[1], color[2]]);
+        assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &seq_001})).unwrap()["frames"], 1, "{name}");
+        let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+        assert_eq!(video.source, photocraft_doc::VideoSource::File { path: seq_001.to_string_lossy().into_owned() });
+        assert_eq!(pixel_u8(&video.frames[0], 0, 0), [10, 0, 0]);
+        std::fs::remove_file(dup).unwrap();
+    }
+    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &seq_001})).unwrap()["frames"], 2);
 }
 
 #[cfg(unix)]
@@ -496,4 +512,24 @@ fn reload_frame_on_shortened_animated_gif_errors_instead_of_loading_sibling() {
         let after = pixel_u8(session.active().unwrap().doc.layer(id).unwrap().surface().unwrap(), 0, 0);
         assert_eq!(after, [0, 255, 0]);
     }
+}
+
+#[test]
+fn reload_frame_errors_instead_of_loading_another_file_when_the_series_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [dir.path().join("anim_001.gif"), dir.path().join("anim_002.gif"), dir.path().join("anim_003.gif")];
+    for (p, c) in files.iter().zip([[255, 0, 0], [0, 255, 0], [0, 0, 255]]) {
+        write_gif(p, 8, 8, &[(c, 4)]);
+    }
+    let (mut s, id) = video_layer_session(8, 8);
+    assert_eq!(s.execute("layer.videoLayers.replaceFootage", json!({"path": &files[0]})).unwrap()["frames"], 3);
+
+    // The second file becomes an animation: the series is no longer one run of single images.
+    write_gif(&files[1], 8, 8, &[([1, 2, 3], 4), ([4, 5, 6], 4)]);
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    let err = s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap_err().to_string();
+    assert!(err.contains("now has 1 frames"), "{err}");
+    let video = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+    assert_eq!(pixel_u8(&video.frames[1], 0, 0), [0, 255, 0]);
+    assert_eq!(pixel_u8(&video.frames[2], 0, 0), [0, 0, 255]);
 }

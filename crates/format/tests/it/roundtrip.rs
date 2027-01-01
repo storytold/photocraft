@@ -1361,6 +1361,11 @@ fn an_image_sequence_source_survives_roundtrip_and_is_saved_as_a_file_source() {
     let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
     let back = load_from_bytes(&bytes).unwrap();
     assert_eq!(back.layers.last().unwrap().video.as_ref().unwrap().source, VideoSource::ImageSequence { path: "/tmp/seq_001.png".into() });
+    // The saved manifest holds the `File` source beside the flag, which older versions can open.
+    let saved = read_manifest(&bytes).unwrap();
+    let saved_video = saved.document.layers.last().unwrap().video.as_ref().unwrap();
+    assert_eq!(saved_video.source, VideoSource::File { path: "/tmp/seq_001.png".into() });
+    assert!(saved_video.image_sequence);
 
     let legacy = serde_json::json!({ "frames": [], "source": { "File": { "path": "/tmp/seq_001.png" } }, "fps": 30.0 });
     let m: photocraft_format::manifest::VideoDataM = serde_json::from_value(legacy).unwrap();
