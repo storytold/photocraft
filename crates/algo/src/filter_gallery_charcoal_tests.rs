@@ -25,8 +25,90 @@ fn flat_tones_and_an_even_ramp_are_clean_paper_at_any_balance() {
     for x in 0..96 {
         s.fill_rect(Rect::new(x, 0, x + 1, 96), &[((x - 16) as f32 / 64.0).clamp(0.0, 1.0)]);
     }
-    for balance in [0.0, 50.0, 100.0] {
-        assert!(charcoal(&s, 1.0, 5.0, balance, false, 96).iter().all(|&v| v == 1.0));
+    for thickness in [1.0, 4.0, 7.0] {
+        for balance in [0.0, 50.0, 100.0] {
+            assert!(charcoal(&s, thickness, 5.0, balance, false, 96).iter().all(|&v| v == 1.0), "Thickness {thickness}");
+        }
+    }
+}
+
+#[test]
+fn a_colour_stored_under_transparency_draws_no_outline() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    s.fill_rect(B, &[0.0, 0.0, 0.0, 1.0]);
+    s.fill_rect(Rect::new(48, 0, 96, 96), &[1.0, 1.0, 1.0, 0.0]);
+    for thickness in [1.0, 7.0] {
+        let out = charcoal(&s, thickness, 5.0, 50.0, false, 96);
+        assert!(out == charcoal(&s, thickness, 5.0, 50.0, false, 17));
+        for (i, p) in out.as_chunks::<4>().0.iter().enumerate() {
+            if i % 96 < 48 {
+                assert_eq!(p[0], 1.0, "ink beside hidden pixels at {} with Thickness {thickness}", i % 96);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_thick_outline_is_as_wide_on_a_diagonal_edge_and_round_around_a_dot() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    for y in 0..96 {
+        s.fill_rect(Rect::new(96 - y, y, 96, y + 1), &[1.0]);
+    }
+    let out = charcoal(&s, 7.0, 5.0, 50.0, false, 96);
+    assert!(out == charcoal(&s, 7.0, 5.0, 50.0, false, 17));
+    for y in 0..96 {
+        for x in 0..96 {
+            // Ten pixels from the edge is inside the outline; thirteen is outside it.
+            match x + y {
+                82 => assert!(out[y * 96 + x] < 1.0, "outline missing at ({x}, {y})"),
+                76 => assert_eq!(out[y * 96 + x], 1.0, "ink beyond the outline at ({x}, {y})"),
+                _ => {}
+            }
+        }
+    }
+    s.fill_rect(B, &[0.0]);
+    s.fill_rect(Rect::new(48, 48, 50, 50), &[1.0]);
+    let out = charcoal(&s, 7.0, 5.0, 50.0, false, 17);
+    assert!(out[41 * 96 + 41] < 1.0 && out[41 * 96 + 56] < 1.0, "the halo has a gap off the row and column");
+}
+
+#[test]
+fn fine_detail_at_the_image_border_is_found_like_inside_it() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    for y in 0..12 {
+        for x in 0..12 {
+            if (x + y) % 2 == 1 {
+                s.fill_rect(Rect::new(8 * x, 8 * y, 8 * x + 8, 8 * y + 8), &[1.0]);
+            }
+        }
+    }
+    let out = charcoal(&s, 1.0, 5.0, 50.0, false, 96);
+    assert!(out == charcoal(&s, 1.0, 5.0, 50.0, false, 17));
+    let corner = (0..8).flat_map(|y| (0..8).map(move |x| y * 96 + x)).filter(|&i| out[i] < 1.0);
+    assert!(corner.count() > 0, "no strokes in the corner cell");
+    for line in [Rect::new(0, 0, 1, 96), Rect::new(95, 0, 96, 96), Rect::new(0, 0, 96, 1), Rect::new(0, 95, 96, 96)] {
+        s.fill_rect(B, &[0.0]);
+        s.fill_rect(line, &[1.0]);
+        let out = charcoal(&s, 1.0, 5.0, 50.0, false, 96);
+        assert!(out == charcoal(&s, 1.0, 5.0, 50.0, false, 17));
+        let ink = (0..96 * 96).filter(|&i| line.contains((i % 96) as i32, (i / 96) as i32) && out[i] < 1.0);
+        assert!(ink.count() > 0, "a border line at {line:?} has no strokes");
+    }
+}
+
+#[test]
+fn infinite_and_nan_channels_leave_finite_pixels() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
+    s.fill_rect(B, &[0.5; 3]);
+    for (i, v) in
+        [[f32::INFINITY, 0.5, 0.5], [f32::NEG_INFINITY, 0.5, 0.5], [f32::INFINITY, f32::NEG_INFINITY, 0.5], [f32::NAN, 0.5, 0.5]].into_iter().enumerate()
+    {
+        let x = 10 + 20 * i as i32;
+        s.fill_rect(Rect::new(x, 40, x + 2, 42), &v);
+    }
+    for thickness in [1.0, 7.0] {
+        let out = charcoal(&s, thickness, 5.0, 50.0, false, 17);
+        assert!(out.iter().all(|v| v.is_finite()), "Thickness {thickness}");
     }
 }
 
