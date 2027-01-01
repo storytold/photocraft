@@ -4703,6 +4703,117 @@ fn every_legacy_style_key_is_compared() {
     }
 }
 
+/// #26786: changing roman alignment (`rotate_roman`) reaches the legacy `TextObjects` copy
+/// (`BaselineDirection`: 1 upright, 2 rotated), while agreeing or omitted keys keep the block
+/// untouched.
+#[test]
+fn baseline_direction_updates_legacy_text_object() {
+    use crate::engine_data::Value as E;
+    let with_direction = |dir: Option<i64>| -> Vec<u8> {
+        let mut block = crate::psd::parse_txt2(&styled_era_txt2("Hello", "ArialMT", 13.0, 1)).unwrap();
+        if let Some(dir) = dir {
+            let objects = block.get_mut("DocumentObjects").and_then(|d| d.get_mut("TextObjects")).and_then(|v| match v {
+                E::Array(a) => Some(a),
+                _ => None,
+            });
+            let runs =
+                objects.and_then(|a| a.first_mut()).and_then(|o| o.get_mut("Model")).and_then(|m| m.get_mut("StyleRun")).and_then(|s| s.get_mut("RunArray"));
+            let Some(E::Array(runs)) = runs else { panic!("legacy style runs") };
+            let features = runs[0].get_mut("RunData").and_then(|d| d.get_mut("StyleSheet")).and_then(|s| s.get_mut("Features")).expect("Features");
+            features.set("BaselineDirection", E::Int(dir));
+        }
+        let E::Dict(items) = block else { panic!("a dictionary") };
+        crate::engine_data::write_bare(&items)
+    };
+    let base = CharStyle { postscript_name: Some("ArialMT".into()), size_pt: 13.0, ..Default::default() };
+    let upright = CharStyle { rotate_roman: false, ..base.clone() };
+    let rotated = CharStyle { rotate_roman: true, ..base.clone() };
+
+    // 2 -> 1 (upright) rewrites the legacy copy to BaselineDirection 1.
+    let prev_rot = with_direction(Some(2));
+    let out = crate::psd::build_txt2(&[(0, &styled("Hello", upright.clone()))], Some(&prev_rot));
+    assert_ne!(out, prev_rot, "changing from rotated to upright rewrites the legacy copy");
+    let runs = era_runs(&crate::psd::parse_txt2(&out).unwrap());
+    assert_eq!(runs.first().and_then(|(_, f)| f.get("BaselineDirection")).and_then(E::as_i64), Some(1));
+
+    // 1 -> 2 (rotated) rewrites the legacy copy to BaselineDirection 2.
+    let prev_up = with_direction(Some(1));
+    let out = crate::psd::build_txt2(&[(0, &styled("Hello", rotated.clone()))], Some(&prev_up));
+    assert_ne!(out, prev_up, "changing from upright to rotated rewrites the legacy copy");
+    let runs = era_runs(&crate::psd::parse_txt2(&out).unwrap());
+    assert_eq!(runs.first().and_then(|(_, f)| f.get("BaselineDirection")).and_then(E::as_i64), Some(2));
+
+    // Agreeing or omitted BaselineDirection leaves the block untouched byte-for-byte.
+    assert_eq!(crate::psd::build_txt2(&[(0, &styled("Hello", rotated.clone()))], Some(&prev_rot)), prev_rot);
+    assert_eq!(crate::psd::build_txt2(&[(0, &styled("Hello", upright.clone()))], Some(&prev_up)), prev_up);
+    let prev_omitted = with_direction(None);
+    assert_eq!(crate::psd::build_txt2(&[(0, &styled("Hello", upright.clone()))], Some(&prev_omitted)), prev_omitted);
+    assert_eq!(crate::psd::build_txt2(&[(0, &styled("Hello", rotated.clone()))], Some(&prev_omitted)), prev_omitted);
+
+    // Per-run BaselineDirection on a multi-run layer.
+    let mixed = runs_of("Hello", &[(2, rotated), (3, upright)]);
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &mixed)], Some(&prev_rot))).unwrap();
+    let dirs: Vec<_> = era_runs(&out).into_iter().map(|(l, f)| (l, f.get("BaselineDirection").and_then(E::as_i64))).collect();
+    assert_eq!(dirs, vec![(2, Some(2)), (4, Some(1))]);
+}
+
+/// #26786: changing roman alignment (`rotate_roman`) reaches the numbered `Txt2` text-object copy
+/// (`/35`: 1 upright, 2 rotated), while agreeing or omitted `/35` keeps the block byte-for-byte.
+#[test]
+fn baseline_direction_updates_numbered_txt2_object() {
+    use crate::engine_data::Value as E;
+    let with_direction = |dir: Option<i64>| -> Vec<u8> {
+        let mut prev = photoshop_txt2(&[(4, 1)]);
+        if let Some(dir) = dir {
+            let needle = b"/11 1";
+            let at = prev.windows(needle.len()).position(|w| w == needle).expect("/11 1");
+            let replacement = format!("/11 1 /35 {dir}");
+            prev.splice(at..at + needle.len(), replacement.bytes());
+        }
+        prev
+    };
+    let numbered_dirs = |block: &[u8]| -> Vec<(i64, Option<i64>)> {
+        let parsed = crate::psd::parse_txt2(block).unwrap();
+        parsed
+            .path(&["1", "1"])
+            .and_then(E::as_array)
+            .and_then(<[E]>::first)
+            .and_then(|o| o.path(&["0", "6", "0"]))
+            .and_then(E::as_array)
+            .unwrap()
+            .iter()
+            .map(|r| (r.get("1").and_then(E::as_i64).unwrap_or(-1), r.path(&["0", "0", "6", "35"]).and_then(E::as_i64)))
+            .collect()
+    };
+    let base = CharStyle { postscript_name: Some("MyriadPro-Regular".into()), size_pt: 12.0, ..Default::default() };
+    let upright = CharStyle { rotate_roman: false, ..base.clone() };
+    let rotated = CharStyle { rotate_roman: true, ..base.clone() };
+
+    // /35 2 -> 1 rewrites the numbered object with /35 1.
+    let prev_rot = with_direction(Some(2));
+    let out = crate::psd::build_txt2(&[(0, &styled("AVA", upright.clone()))], Some(&prev_rot));
+    assert_ne!(out, prev_rot, "changing from rotated to upright rewrites the numbered copy");
+    assert_eq!(numbered_dirs(&out), vec![(4, Some(1))]);
+
+    // /35 1 -> 2 rewrites the numbered object with /35 2.
+    let prev_up = with_direction(Some(1));
+    let out = crate::psd::build_txt2(&[(0, &styled("AVA", rotated.clone()))], Some(&prev_up));
+    assert_ne!(out, prev_up, "changing from upright to rotated rewrites the numbered copy");
+    assert_eq!(numbered_dirs(&out), vec![(4, Some(2))]);
+
+    // Agreeing or omitted /35 leaves the block byte-for-byte unchanged.
+    assert_eq!(crate::psd::build_txt2(&[(0, &styled("AVA", rotated.clone()))], Some(&prev_rot)), prev_rot);
+    assert_eq!(crate::psd::build_txt2(&[(0, &styled("AVA", upright.clone()))], Some(&prev_up)), prev_up);
+    let prev_omitted = with_direction(None);
+    assert_eq!(crate::psd::build_txt2(&[(0, &styled("AVA", upright.clone()))], Some(&prev_omitted)), prev_omitted);
+    assert_eq!(crate::psd::build_txt2(&[(0, &styled("AVA", rotated.clone()))], Some(&prev_omitted)), prev_omitted);
+
+    // Per-run /35 on a multi-run layer.
+    let mixed = runs_of("AVA", &[(1, rotated), (2, upright)]);
+    let out = crate::psd::build_txt2(&[(0, &mixed)], Some(&prev_rot));
+    assert_eq!(numbered_dirs(&out), vec![(1, Some(2)), (3, Some(1))]);
+}
+
 /// Review of #8888: the legacy `AutoKern` mode is read on import, as `/11` is for the numbered
 /// objects, so the layer a legacy file opens as agrees with its legacy copy.
 #[test]
