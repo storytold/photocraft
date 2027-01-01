@@ -4,9 +4,10 @@
 //! `gradient.presets.stop {action: "set"}`, Cancel and Escape leave the tool's gradient as it was; neither adds a
 //! history state. Save As Preset adds the gradient as edited to the Gradients panel and leaves the dialog open.
 //!
-//! A colour picked for a stop that follows the foreground or background colour stays that colour: OK and Save As
-//! Preset drop the link of every live stop whose colour changed. OK with nothing edited runs nothing, even when
-//! automation changed the tool's gradient while the dialog was open.
+//! A colour picked for a stop that follows the foreground or background colour stays that colour: the dialog drops the
+//! link of a live stop whose colour changed, and its live stops follow the current colours while it is open. OK with
+//! nothing edited runs nothing, even when automation changed the tool's gradient while the dialog was open; an edit
+//! is stored over the gradient the dialog opened on.
 //!
 //! With a gradient fill layer selected the preview shows the Properties panel instead, which holds that layer's rows.
 //!
@@ -15,19 +16,27 @@
 use craft::color_ui::ui::gradient::GradientStops;
 use craft::ui::dialog::{DialogId, DialogResult, dialog_id};
 use photocraft_engine::presets::PresetsExt;
+use photocraft_engine::presets::gradients::GradientPreset;
 use serde_json::{Value, json};
 
 use super::{selected_gradient, stops};
 use crate::dialogs::layer_style::gradient_field::{GradientEditorDialog, TOOL_EDITOR_KEY};
 use crate::{PhotocraftApp, panel_docking};
 
-/// What the Gradient tool's Gradient Editor opened on: the stops shown and the foreground and background colours its
-/// live stops showed.
+/// What the Gradient tool's Gradient Editor opened on: the stops shown and the tool's gradient they show, whose hidden
+/// opaque transparency stops OK and Save As Preset keep.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Opening {
     stops: GradientStops,
-    fg: [f32; 4],
-    bg: [f32; 4],
+    preset: GradientPreset,
+}
+
+impl Opening {
+    /// Whether `edited` is the gradient the dialog opened on, up to what the command grammar tells apart: a live stop
+    /// counts as its word whatever colour it shows.
+    fn unchanged(&self, edited: &GradientStops) -> bool {
+        stops::preset_params(edited, &self.preset) == stops::preset_params(&self.stops, &self.preset)
+    }
 }
 
 /// The id of the Gradient tool's Gradient Editor dialog.
@@ -53,15 +62,19 @@ pub(crate) fn open(app: &mut PhotocraftApp) {
         return;
     }
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
-    let shown = stops::of_preset(&app.session.presets().gradient, fg, bg);
-    app.gradient.tool_editor = Some(Opening { stops: shown.clone(), fg, bg });
+    let preset = app.session.presets().gradient.clone();
+    let shown = stops::of_preset(&preset, fg, bg);
+    app.gradient.tool_editor = Some(Opening { stops: shown.clone(), preset });
     app.framework.dialogs.open(GradientEditorDialog::for_tool(shown, fg, bg));
 }
 
-/// Once per pass, among the dialog results: Save As Preset picked in the open editor adds its gradient as a preset; an
-/// editor closed with OK stores its gradient in the tool. A cancelled editor changes nothing.
+/// Once per pass, among the dialog results: the open editor takes the current foreground and background colours, and
+/// Save As Preset picked in it adds its gradient as a preset; an editor closed with OK stores its gradient in the
+/// tool. A cancelled editor changes nothing.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     if let Some(open) = app.framework.dialogs.get_mut_by_id::<GradientEditorDialog>(dialog()) {
+        open.set_colors(fg, bg);
         if open.take_save() {
             let edited = open.current().stops.clone();
             save(app, &edited);
@@ -78,36 +91,41 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 
 /// Stores `edited` as the Gradient tool's gradient. A gradient the dialog did not change from `opening` runs nothing.
 fn store(app: &mut PhotocraftApp, edited: &GradientStops, opening: &Opening) {
-    if *edited == opening.stops {
+    if opening.unchanged(edited) {
         return;
     }
-    let edited = stops::unlink_recoloured(edited, opening.fg, opening.bg);
-    let preset = app.session.presets().gradient.clone();
-    if let Err(error) = app.run(photocraft_engine::presets::gradients::STOP, stops::preset_params(&edited, &preset)) {
+    if let Err(error) = app.run(photocraft_engine::presets::gradients::STOP, stops::preset_params(edited, &opening.preset)) {
         report(app, error);
     }
 }
 
 /// Adds `edited` to the Gradients panel as a new preset and names it in the status bar. A gradient the dialog did not
-/// change is the tool's own, which the command copies with what the dialog does not show (imported midpoints).
+/// change, while the tool still holds it, is copied by the command with what the dialog does not show (imported
+/// midpoints); an edited one is saved with centred midpoints, and the status bar says so when it had others.
 fn save(app: &mut PhotocraftApp, edited: &GradientStops) {
     let Some(opening) = app.gradient.tool_editor.clone() else { return };
-    let preset = app.session.presets().gradient.clone();
-    let unchanged = *edited == opening.stops && stops::of_preset(&preset, opening.fg, opening.bg) == opening.stops;
-    let params = if unchanged {
+    let copy = opening.unchanged(edited) && app.session.presets().gradient == opening.preset;
+    let params = if copy {
         json!({})
     } else {
-        let mut params = stops::preset_params(&stops::unlink_recoloured(edited, opening.fg, opening.bg), &preset);
+        let mut params = stops::preset_params(edited, &opening.preset);
         if let Value::Object(fields) = &mut params {
             fields.remove("action");
         }
         params
     };
+    let off_centre = |m: &[f32]| m.iter().any(|m| (m - 0.5).abs() > 1e-6);
+    let dropped = !copy && (off_centre(&opening.preset.color_midpoints) || off_centre(&opening.preset.opacity_midpoints));
     match app.run("gradient.presets.new", params) {
         Ok(reply) => {
             let name = reply.get("name").and_then(Value::as_str).unwrap_or_default();
             app.ui.status_error = false;
-            app.ui.status = crate::i18n::fmt(tl!("Gradient {name} saved"), &[("name", name)]);
+            let message = if dropped {
+                tl!("Gradient {name} saved without its imported midpoints, which an edited gradient does not keep")
+            } else {
+                tl!("Gradient {name} saved")
+            };
+            app.ui.status = crate::i18n::fmt(message, &[("name", name)]);
         }
         Err(error) => report(app, error),
     }

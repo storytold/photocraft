@@ -3,6 +3,7 @@
 //! it; none adds a history state. The canvas takes no drag while it is open, Smoothness is 100 % and greyed, Save As
 //! Preset stays, and a selected gradient fill layer keeps its rows in the Properties panel.
 
+use craft::ui::dialog::StackDialog as _;
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2, vec2};
 use egui_kittest::Harness;
@@ -299,6 +300,9 @@ fn a_colour_picked_for_a_foreground_stop_in_the_popover_stays_that_colour_after_
     h.run_steps(4);
     let shown = crate::gradient_ui::editor::open_dialog(h.state()).expect("the editor is open").current().stops.color[0];
     assert!(shown.color.r > 0.99 && shown.color.g < 0.01 && shown.color.b < 0.01, "the popover recoloured the stop: {shown:?}");
+    // The stop bar shows the red before OK too: the stop no longer follows the foreground colour.
+    let listed = crate::gradient_ui::editor::open_dialog(h.state()).expect("the editor is open").json_fields().expect("the editor lists its fields");
+    assert_eq!(listed["stops"][0][1], json!("#ff0000"), "the recoloured stop is listed as its colour: {listed}");
     let ctx = h.ctx.clone();
     crate::dialogs::confirm(h.state_mut(), &ctx, dialog()).unwrap();
     h.run_steps(3);
@@ -349,9 +353,53 @@ fn ok_without_an_edit_keeps_a_gradient_automation_chose_meanwhile() {
 #[test]
 fn save_as_preset_names_the_saved_preset_in_the_status_bar() {
     let mut h = app();
+    let names = |h: &H| h.state().session.presets().gradients.iter().flat_map(|g| g.items.iter().map(|p| p.name.clone())).collect::<Vec<_>>();
+    let before = names(&h);
     click_preview(&mut h);
     let at = h.get_by_role_and_label(Role::Button, "Save As Preset").rect().center();
     click_at(&mut h, at);
+    let added: Vec<String> = names(&h).into_iter().filter(|n| !before.contains(n)).collect();
+    assert_eq!(added.len(), 1, "one preset was added");
     let status = h.state().ui.status.clone();
-    assert!(status.starts_with("Gradient ") && status.ends_with(" saved") && !h.state().ui.status_error, "{status:?}");
+    assert!(status.contains(&format!("Gradient {} saved", added[0])) && !h.state().ui.status_error, "{status:?} names {added:?}");
+}
+
+#[test]
+fn automation_keeps_a_stop_live_by_its_word_and_fixes_one_given_a_colour() {
+    let mut h = app();
+    live_tool_gradient(&mut h);
+    click_preview(&mut h);
+    let ctx = h.ctx.clone();
+    let listed = crate::gradient_ui::editor::open_dialog(h.state()).unwrap().json_fields().expect("the editor lists its fields");
+    assert_eq!(listed["stops"], json!([[0.0, "foreground"], [1.0, "background"]]), "live stops are listed by their words");
+    // A stop added between them leaves both live, wherever they are in the list.
+    let added = json!([[0, "foreground"], [0.5, "#ff0000"], [1, "background"]]);
+    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog(), "stops", added).unwrap();
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog()).unwrap();
+    h.run_steps(3);
+    let colours: Vec<StopColor> = tool_stops(&h).iter().map(|(_, c)| *c).collect();
+    assert_eq!((colours[0], colours[2]), (StopColor::Foreground, StopColor::Background), "both ends stay live: {colours:?}");
+
+    // The colour the foreground shows, given as a colour, is a fixed stop.
+    click_preview(&mut h);
+    let fixed = json!([[0, "#000000"], [1, "background"]]);
+    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog(), "stops", fixed).unwrap();
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog()).unwrap();
+    h.run_steps(3);
+    assert!(matches!(tool_stops(&h)[0].1, StopColor::Rgb(_)), "a colour makes the stop fixed: {:?}", tool_stops(&h));
+}
+
+#[test]
+fn live_stops_follow_a_foreground_change_while_the_dialog_is_open() {
+    let mut h = app();
+    live_tool_gradient(&mut h);
+    click_preview(&mut h);
+    h.state_mut().session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    h.run_steps(3);
+    let first = crate::gradient_ui::editor::open_dialog(h.state()).unwrap().current().stops.color[0];
+    assert!(first.color.r > 0.99 && first.color.g < 0.01, "the live stop shows the new foreground: {first:?}");
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog()).unwrap();
+    h.run_steps(3);
+    assert_eq!(tool_stops(&h)[0].1, StopColor::Foreground, "and stays live");
 }

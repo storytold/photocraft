@@ -200,9 +200,9 @@ pub(crate) struct EditedGradient {
 enum Opener {
     /// The Layer Style dialog, over a Gradient Overlay's or a stroke's gradient.
     LayerStyle,
-    /// The Gradient tool, over its current gradient: Smoothness stays at 100 % and greyed, the colour midpoints stay
-    /// centred (the tool's gradient keeps none), the buttons stand at the right with Save As Preset under them, and
-    /// the dialog keeps the size the user leaves it at.
+    /// The Gradient tool, over its current gradient: Smoothness stays at 100 % and greyed, the colour midpoints are
+    /// hidden (the tool's command keeps imported ones while the stop locations stay), the buttons stand at the right
+    /// with Save As Preset under them, and the dialog keeps the size the user leaves it at.
     Tool,
 }
 
@@ -218,8 +218,8 @@ pub(crate) struct GradientEditorDialog {
     /// The Gradient tool's editor is open: its window keeps its size under a save key, where the framework would also
     /// keep a closed state that the next opening reads, so the dialog holds its open state itself.
     open: bool,
-    /// The foreground and background colours the Gradient tool's editor shows its live stops in; `None` from the
-    /// Layer Style dialog.
+    /// The foreground and background colours the Gradient tool's editor shows its live stops in, kept current by the
+    /// host ([`set_colors`](Self::set_colors)); `None` from the Layer Style dialog.
     colors: Option<([f32; 4], [f32; 4])>,
 }
 
@@ -246,10 +246,20 @@ impl GradientEditorDialog {
         std::mem::take(&mut self.save)
     }
 
-    /// The dialog's values in the command grammar, as automation lists them. The Gradient tool's editor lists no
-    /// `midpoints`, which it does not show.
+    /// The dialog's values in the command grammar, as automation lists them. The Gradient tool's editor lists a stop
+    /// that follows the foreground or background colour as `"foreground"` or `"background"`, as
+    /// `gradient.presets.stop` does, and no `midpoints`, which it does not show.
     fn fields(&self) -> Value {
-        let (stops, opacity) = stops_to_json(&self.draft.stops);
+        let (mut stops, opacity) = stops_to_json(&self.draft.stops);
+        if self.opener == Opener::Tool
+            && let Value::Array(entries) = &mut stops
+        {
+            for (entry, stop) in entries.iter_mut().zip(&self.draft.stops.color) {
+                if let Some(word) = crate::gradient_ui::stops::live_word(stop.tag) {
+                    entry[1] = json!(word);
+                }
+            }
+        }
         let mut fields = json!({KEY: stops, OPACITY_KEY: opacity, SMOOTHNESS_KEY: self.draft.smoothness});
         if self.opener == Opener::LayerStyle {
             fields[MIDPOINTS_KEY] = midpoints_to_json(&self.draft.stops);
@@ -281,18 +291,52 @@ impl GradientEditorDialog {
         Ok(())
     }
 
-    /// `stops` with the foreground and background links of the current colour stops kept where automation gave the
-    /// same colour at the same place in the list: the command grammar has no word for a live colour.
-    fn keep_links(&self, mut stops: GradientStops) -> GradientStops {
-        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let same = |a: Srgba, b: Srgba| [a.r, a.g, a.b].map(q) == [b.r, b.g, b.b].map(q);
-        for (new, old) in stops.color.iter_mut().zip(&self.draft.stops.color) {
-            if old.tag != 0 && same(new.color, old.color) {
-                new.tag = old.tag;
-                new.color = old.color;
+    /// The Gradient tool's editor: `value` (`stops`) with each `"foreground"` or `"background"` colour replaced by
+    /// the colour it shows, and the locations and tags of those live stops.
+    fn resolve_words(&self, value: &Value) -> (Value, Vec<(f64, u64)>) {
+        let mut live = Vec::new();
+        let (Some((fg, bg)), Some(entries)) = (self.colors, value.as_array()) else { return (value.clone(), live) };
+        let resolved = entries
+            .iter()
+            .map(|entry| {
+                let word = entry.get(1).and_then(Value::as_str).and_then(crate::gradient_ui::stops::live_tag);
+                match (word, entry.get(0).and_then(Value::as_f64)) {
+                    (Some((tag, foreground)), Some(t)) => {
+                        live.push((t.clamp(0.0, 1.0), tag));
+                        let c = if foreground { fg } else { bg };
+                        json!([t, [c[0], c[1], c[2]]])
+                    }
+                    _ => entry.clone(),
+                }
+            })
+            .collect();
+        (Value::Array(resolved), live)
+    }
+
+    /// `stops` with the live stops `live` (from [`resolve_words`](Self::resolve_words)) tagged again, each in the
+    /// exact colour it follows.
+    fn tag_live(&self, mut stops: GradientStops, live: &[(f64, u64)]) -> GradientStops {
+        let Some((fg, bg)) = self.colors else { return stops };
+        let mut taken = vec![false; stops.color.len()];
+        for (t, tag) in live {
+            let shown = if *tag == crate::gradient_ui::stops::FOREGROUND { fg } else { bg };
+            let near = |s: &ColorStop| (f64::from(s.location) - t).abs() < 1e-5;
+            if let Some(i) = stops.color.iter().enumerate().position(|(i, s)| !taken[i] && s.tag == 0 && near(s)) {
+                taken[i] = true;
+                stops.color[i].tag = *tag;
+                stops.color[i].color = Srgba::rgb(shown[0], shown[1], shown[2]);
             }
         }
         stops
+    }
+
+    /// The Gradient tool's editor: the current foreground and background colours. Its live stops take them, so the
+    /// stop bar shows what OK stores; a stop whose colour was picked is no longer live.
+    pub(crate) fn set_colors(&mut self, fg: [f32; 4], bg: [f32; 4]) {
+        let Some(shown) = self.colors else { return };
+        self.draft.stops = crate::gradient_ui::stops::unlink_recoloured(&self.draft.stops, shown.0, shown.1);
+        self.colors = Some((fg, bg));
+        self.draft.stops = crate::gradient_ui::stops::recolour_live(&self.draft.stops, fg, bg);
     }
 }
 
@@ -324,8 +368,9 @@ impl StackDialog for GradientEditorDialog {
             });
         }
         let max = if tool { TOOL_MAX_STOPS } else { photocraft_engine::layer_style::MAX_STOPS };
-        // The tool's stop bar draws the ramp the tool paints, with its live stops in the current colours.
-        let sampler = self.colors.map(|(fg, bg)| crate::gradient_ui::stops::sampler(fg, bg));
+        // The tool's stop bar draws the stops with the options bar swatch's ramp, its live stops in the current colours.
+        let colors = self.colors;
+        let sampler = colors.map(|(fg, bg)| crate::gradient_ui::stops::sampler(fg, bg));
         let shown = form.show(ui, |ui, _form, draft| {
             let mut editor = GradientEditor::new(tl!("Gradient stops").to_string(), Bind::bound(&mut draft.stops));
             if let Some(sampler) = &sampler {
@@ -335,11 +380,15 @@ impl StackDialog for GradientEditorDialog {
                 // No more stops a row than the command takes, so the Layer Style OK cannot refuse the edit.
                 .rules(StopRules::new(StopRows::Split).stops(2, max))
                 // The document keeps the colour midpoints only; the transparency ones stay halfway. The tool's
-                // gradient keeps neither.
+                // editor shows neither: its command keeps imported ones while the stop locations stay.
                 .midpoints(!tool)
                 .opacity_midpoints(false)
                 .color_popover(true)
                 .show(ui);
+            // A colour picked in the popover for a live stop keeps the stop's link; it is that colour from now on.
+            if let Some((fg, bg)) = colors {
+                draft.stops = crate::gradient_ui::stops::unlink_recoloured(&draft.stops, fg, bg);
+            }
             let label = tl!("Smoothness").to_string();
             Field::new(label.clone()).show(ui, |ui, _| {
                 let mut smoothness = Some(draft.smoothness);
@@ -388,6 +437,8 @@ impl StackDialog for GradientEditorDialog {
                 let mut fields = self.fields();
                 if field == MIDPOINTS_KEY {
                     photocraft_engine::layer_style::check_gradient_params(&json!({field: value.clone()}), "ui.dialog.set").map_err(|e| e.to_string())?;
+                } else if field == KEY {
+                    self.check_stops(field, &self.resolve_words(&value).0)?;
                 } else {
                     self.check_stops(field, &value)?;
                 }
@@ -400,12 +451,14 @@ impl StackDialog for GradientEditorDialog {
                 }
                 let given = value.as_array().map(Vec::len);
                 fields[field] = value;
+                let (resolved, live) = self.resolve_words(&fields[KEY]);
+                fields[KEY] = resolved;
                 let stops = stops_from_json(&fields).ok_or_else(|| format!("field `{field}`: the gradient needs at least two colour stops"))?;
                 // Every stop the command takes is kept: none may go missing on the way into the editor.
                 if field == KEY && given != Some(stops.color.len()) {
                     return Err(format!("field `{field}`: a colour the editor cannot read"));
                 }
-                self.draft.stops = if self.opener == Opener::Tool { self.keep_links(stops) } else { stops };
+                self.draft.stops = self.tag_live(stops, &live);
             }
             _ => return Err(format!("the Gradient Editor has no field `{field}`")),
         }

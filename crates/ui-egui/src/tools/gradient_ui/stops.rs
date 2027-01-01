@@ -17,9 +17,40 @@ use photocraft_engine::presets::gradients::{GradientPreset, StopColor};
 use serde_json::{Value, json};
 
 /// The tag of a preset stop that follows the foreground colour.
-const FOREGROUND: u64 = u64::MAX - 1;
+pub(crate) const FOREGROUND: u64 = u64::MAX - 1;
 /// The tag of a preset stop that follows the background colour.
-const BACKGROUND: u64 = u64::MAX;
+pub(crate) const BACKGROUND: u64 = u64::MAX;
+
+/// The `gradient.presets.stop` word of a live stop's tag: `"foreground"` or `"background"`; `None` for another tag.
+pub(crate) fn live_word(tag: u64) -> Option<&'static str> {
+    match tag {
+        FOREGROUND => Some("foreground"),
+        BACKGROUND => Some("background"),
+        _ => None,
+    }
+}
+
+/// The tag of the `gradient.presets.stop` word `word`, and whether it is the foreground; `None` for another colour.
+pub(crate) fn live_tag(word: &str) -> Option<(u64, bool)> {
+    match word {
+        "foreground" => Some((FOREGROUND, true)),
+        "background" => Some((BACKGROUND, false)),
+        _ => None,
+    }
+}
+
+/// `stops` with each live stop in the colour it follows now, `fg` or `bg`.
+pub(crate) fn recolour_live(stops: &GradientStops, fg: [f32; 4], bg: [f32; 4]) -> GradientStops {
+    let mut out = stops.clone();
+    for s in &mut out.color {
+        match s.tag {
+            FOREGROUND => s.color = Srgba::rgb(fg[0], fg[1], fg[2]),
+            BACKGROUND => s.color = Srgba::rgb(bg[0], bg[1], bg[2]),
+            _ => {}
+        }
+    }
+    out
+}
 /// How close two channels are for a stop to count as unchanged.
 const SAME: f32 = 1e-6;
 
