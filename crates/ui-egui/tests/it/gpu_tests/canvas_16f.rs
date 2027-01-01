@@ -167,6 +167,10 @@ fn thirty_two_bit_values_above_one_are_kept() {
 /// refresh paths, so the canvas and the comparison view beside it (#27360) show one level.
 #[test]
 fn thirty_two_bit_sums_past_the_half_float_range_are_stored_as_the_cpu_stores_them() {
+    if std::env::var_os("PHOTOCRAFT_CPU_COMPOSE").is_some() {
+        eprintln!("skipping: PHOTOCRAFT_CPU_COMPOSE disables GPU compositing");
+        return;
+    }
     let _gpu = gpu_lock();
     let Some((g, _rs)) = canvas() else { return };
     let summed = || {
@@ -180,7 +184,8 @@ fn thirty_two_bit_sums_past_the_half_float_range_are_stored_as_the_cpu_stores_th
     let doc = summed();
     let display = photocraft_engine::Session::new().color().canvas_display_for(&doc, None).expect("canvas display");
     assert!(display.encode_srgb, "a 32-bit composite is linear");
-    g.refresh(doc.id.0, &doc, None, Some(&display));
+    let refresh = g.refresh(doc.id.0, &doc, None, Some(&display));
+    assert_eq!(refresh.kind, "gpu-full", "{:?}", refresh.fallback);
     let (_, _, gpu) = g.read_texels(doc.id.0).expect("read back");
     let doc2 = summed();
     g.upload_composite(doc2.id.0, &doc2, Some(&display));
