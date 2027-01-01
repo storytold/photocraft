@@ -186,12 +186,15 @@ fn written_for_rgb(step: &Step) -> bool {
 
 /// Why the active document does not take `preset`; `None` when it does.
 pub fn unavailable(s: &Session, preset: &Preset) -> Option<String> {
+    if let Err(reason) = apply_enabled(s) {
+        return Some(reason);
+    }
     let Some(state) = s.active() else { return Some("no document open".into()) };
     let (mode, depth) = (state.doc.mode, state.doc.depth);
-    match mode {
-        ColorMode::Bitmap => return Some("not available in Bitmap mode".into()),
-        ColorMode::Indexed => return Some("not available in Indexed Color mode".into()),
-        _ => {}
+    // The group goes beside the active layer and its layers one level deeper than that.
+    let active_depth = state.active_layer.and_then(|id| state.doc.path_of(id)).map_or(0, |path| path.len());
+    if active_depth > photocraft_doc::MAX_GROUP_DEPTH {
+        return Some(format!("layers are already nested {} groups deep", photocraft_doc::MAX_GROUP_DEPTH));
     }
     for step in preset.steps {
         if let Some(reason) = s.disabled_reason(&layer_command(step)) {
@@ -205,6 +208,16 @@ pub fn unavailable(s: &Session, preset: &Preset) -> Option<String> {
         }
     }
     None
+}
+
+/// Whether Apply can run at all: with a document that is not Bitmap or Indexed Color, which take no preset.
+fn apply_enabled(s: &Session) -> std::result::Result<(), String> {
+    let state = s.active().ok_or_else(|| "no document open".to_string())?;
+    match state.doc.mode {
+        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        _ => Ok(()),
+    }
 }
 
 /// A step's adjustment for a document of `mode`.
@@ -299,9 +312,11 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         *active = Some(id);
         Ok((id, layers))
     })?;
-    // The group's mask is what the next stroke paints; undoing the step brings the view before it back.
+    // The group's mask is what the next stroke paints; undoing the step brings the view before it back, redoing it
+    // targets the mask again.
     crate::channel_cmds::keep_view_for_undo(s, view_before);
     crate::channel_cmds::target_layer_mask(s);
+    crate::channel_cmds::target_layer_mask_on_redo(s);
     Ok(json!({ "group": group.0, "layers": layers.iter().map(|id| id.0).collect::<Vec<_>>() }))
 }
 
@@ -382,7 +397,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: r##"{"preset":text} (an id from adjustment.presets.list; adds a Pass Through group "<Group> - <Preset>" with the preset's adjustment layers above the active layer, in one history state "Applied Preset <Group> - <Preset>"; a selection becomes the group's mask and is dropped; refused when the document does not take the preset) → {group, layers}"##,
-            enabled: super::has_doc,
+            enabled: apply_enabled,
             run: apply,
             journal: true,
         },

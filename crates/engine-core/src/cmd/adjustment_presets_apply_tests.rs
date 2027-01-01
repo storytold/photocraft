@@ -130,6 +130,8 @@ fn apply_adds_the_group_above_the_active_layer_in_one_history_state_and_one_undo
     assert_eq!(state.doc.layers, before.layers, "one undo removes the group and its layers");
     assert_eq!(history(&s).0, past);
     assert_ne!(state.channel_view.target, ChannelTarget::LayerMask, "and the mask is no longer the target");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::LayerMask, "redo targets the group's mask again");
 }
 
 #[test]
@@ -281,6 +283,7 @@ fn bitmap_and_indexed_documents_take_no_preset() {
     indexed.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"})).unwrap();
     for (name, s) in [("Bitmap", &mut bitmap), ("Indexed", &mut indexed)] {
         assert!(listed(s).iter().all(|(_, available, _)| !available), "{name}");
+        assert!(!s.is_enabled(APPLY), "{name}: the command says so before it is called");
         for preset in PRESETS {
             assert!(refused(s, preset.id), "{name}: {}", preset.id);
         }
@@ -380,4 +383,19 @@ fn listing_leaves_a_floating_piece_floating() {
     let before = s.active().unwrap().clone();
     s.execute(LIST, json!({})).unwrap();
     assert_still_floating(&s, &before, "the list");
+}
+
+#[test]
+fn a_layer_at_the_depth_limit_takes_no_preset_and_the_list_says_so() {
+    let mut s = rgb();
+    let leaf = Layer::raster("Leaf", s.active().unwrap().doc.pixel_format());
+    let leaf_id = leaf.id;
+    let nested = (0..photocraft_doc::MAX_GROUP_DEPTH).fold(leaf, |l, _| Layer::group("N", vec![l]));
+    let id = s.active().unwrap().doc.id;
+    std::sync::Arc::make_mut(s.document_mut(id).unwrap().doc_mut()).layers.push(nested);
+    s.execute("layer.select", json!({"layer": leaf_id.0})).unwrap();
+    let before = history(&s);
+    assert!(refused(&mut s, "tone.punch"), "a preset is refused before it changes anything");
+    assert_eq!(history(&s), before);
+    assert!(listed(&mut s).iter().all(|(_, available, reason)| !available && reason.is_some()), "every tile is unavailable with a reason");
 }

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use craft::behavior::{DisplayOrder, ItemSource, SelectionChange};
 use craft::ui::contract::{ActivateOn, CollectionEvent, Props as _, SelectMode, ShowCollection as _, TooltipSpec};
 use craft::ui::list::{ThumbAspect, ThumbPoints, ThumbSize};
+use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
@@ -72,7 +73,7 @@ fn tab_name(at: usize) -> &'static str {
 /// Shows the panel's tab strip and returns the page to draw under it.
 pub(super) fn tabs(ui: &mut egui::Ui) -> Page {
     let mut presets = saved_value::<bool>(ui.ctx(), &PRESETS_SHOWN);
-    let strip = TabStrip::new(Label::from(tl!("Adjustments")))
+    let strip = TabStrip::new(Label::from(tl!("Adjustments pages")))
         .kind(TabKind::Text)
         .shown(usize::from(!presets))
         .show_items(ui, &Pages, &mut |key, _| Tab::new(Label::from(tab_name(*key))));
@@ -152,6 +153,19 @@ fn pictures(ctx: &egui::Context) -> Arc<Vec<Option<egui::TextureHandle>>> {
     pictures
 }
 
+/// Why the tile of `preset` is greyed: the document does not take it, or the app greys one of its adjustments, as the
+/// single adjustments page does (an open transform box greys the Layer menu, for one).
+fn greyed_reason(app: &PhotocraftApp, preset: &Preset) -> Option<String> {
+    unavailable(&app.session, preset).or_else(|| {
+        preset
+            .steps
+            .iter()
+            .map(|step| format!("layer.newAdjustmentLayer.{}", step.kind))
+            .find(|id| !crate::menus::is_enabled(app, id))
+            .map(|id| crate::shortcut_dispatch::disabled_reason(app, &id))
+    })
+}
+
 /// A preset's name as its tile, its tooltip and a screen reader give it.
 fn tile_name(preset: &Preset) -> String {
     tl!(preset.name).to_string()
@@ -161,7 +175,7 @@ fn tile_name(preset: &Preset) -> String {
 pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let pictures = pictures(&ctx);
-    let reasons: Vec<Option<String>> = PRESETS.iter().map(|preset| unavailable(&app.session, preset)).collect();
+    let reasons: Vec<Option<String>> = PRESETS.iter().map(|preset| greyed_reason(app, preset)).collect();
     let groups = groups(&ctx);
     let grid = TileGrid::<usize>::new(tl!("Adjustment presets"))
         .thumb_size(ThumbSize::Custom(ThumbPoints::new(TILE_SIDE)))
@@ -216,9 +230,13 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if reasons.get(key).is_some_and(Option::is_some) {
             continue;
         }
-        if let Err(err) = app.run(APPLY, json!({"preset": preset.id})) {
-            app.ui.status = err;
-            app.ui.status_error = true;
+        match app.run(APPLY, json!({"preset": preset.id})) {
+            // The group lands in the Layers panel, away from the focus: a screen reader hears it.
+            Ok(_) => announce(&ctx, crate::i18n::fmt(tl!("Preset {name} applied."), &[("name", &tile_name(preset))]), Politeness::Polite),
+            Err(err) => {
+                app.ui.status = err;
+                app.ui.status_error = true;
+            }
         }
     }
 }
