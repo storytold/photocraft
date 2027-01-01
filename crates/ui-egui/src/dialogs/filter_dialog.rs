@@ -2548,6 +2548,15 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     } else if command == photocraft_engine::lens_cmds::LENS {
         as_rendered = lens_scale_as_rendered(&mut params, recorded);
         &as_rendered
+    } else if filter_of(command) == TREE_FILTER {
+        // A Tree step that leaves out a colour flag is drawn as the command reads it, so the dialog opens on those flags
+        // and its preview and OK keep the step's colours.
+        as_rendered = {
+            let mut step = recorded.clone();
+            step.extend(photocraft_engine::render_cmds::tree_colour_flags(recorded));
+            step
+        };
+        &as_rendered
     } else {
         recorded
     };

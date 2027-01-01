@@ -216,6 +216,20 @@ pub(crate) fn smart_object_refusal(s: &Session, id: &str, p: &Value) -> Result<(
     }
 }
 
+/// The flags a Tree step leaves out that its colours imply: a `leavesColor` without `defaultLeaves` means custom leaves
+/// (`defaultLeaves: false`), a `branchesColor` without `customBranchColor` means `customBranchColor: true`. A colour the
+/// command cannot read is dropped, so it implies nothing, and a flag the step names is never changed. The Tree dialog opens
+/// a recorded step on the same flags the command draws it with.
+pub fn tree_colour_flags(step: &Map<String, Value>) -> Map<String, Value> {
+    let mut flags = Map::new();
+    for (colour, flag, implied) in [("leavesColor", "defaultLeaves", false), ("branchesColor", "customBranchColor", true)] {
+        if step.get(colour).is_some_and(|v| parse_colour(v).is_some()) && !step.contains_key(flag) {
+            flags.insert(flag.into(), json!(implied));
+        }
+    }
+    flags
+}
+
 fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
     smart_object_refusal(s, "filter.render.tree", p)?;
     let mut m = normalized(p, &["leavesColor", "branchesColor"]);
@@ -225,12 +239,8 @@ fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
     {
         m.insert("leavesType".into(), json!(n));
     }
-    if m.contains_key("leavesColor") && !m.contains_key("defaultLeaves") {
-        m.insert("defaultLeaves".into(), json!(false));
-    }
-    if m.contains_key("branchesColor") && !m.contains_key("customBranchColor") {
-        m.insert("customBranchColor".into(), json!(true));
-    }
+    let flags = tree_colour_flags(&m);
+    m.extend(flags);
     whole_numbers(&mut m, &["baseTreeType", "lightDirection", "leavesType", "seed"]);
     let spec: TreeSpec = spec_from(m)?;
     let prims = render2::tree(&spec, selected_area(s)?);

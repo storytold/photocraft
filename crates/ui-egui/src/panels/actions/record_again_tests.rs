@@ -544,6 +544,33 @@ fn record_again_tree_reset_keeps_omitted_leaves_type_omitted() {
     assert!(step.params.get("leavesType").is_none(), "Reset after choosing a shape goes back to none: {}", step.params);
 }
 
+/// A recorded Tree step with a colour but no flag opens on the flags the command draws it with, and the flags it names stay.
+#[test]
+fn a_recorded_tree_colour_without_its_flag_opens_with_the_flag_the_command_infers() {
+    let tree = crate::filter_dialog::TREE_FILTER;
+    let opened = |step: Value| {
+        let mut h = harness(tree, json!({}));
+        let app = h.state_mut();
+        let editor = super::open_recorded_editor(app, tree, &step).unwrap();
+        crate::dialogs::testing::show(app);
+        let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(editor).expect("the dialog is open");
+        crate::filter_dialog::command_params(tree, dialog.fields())
+    };
+    let sent = opened(json!({"leavesColor": "#cc4411", "leavesType": "3", "branchesColor": "#112233"}));
+    assert_eq!(sent["defaultLeaves"], json!(false));
+    assert_eq!(sent["customBranchColor"], json!(true));
+    assert_eq!(sent["leavesColor"], json!("#cc4411"));
+    assert_eq!(sent["leavesType"], json!("3"));
+
+    // Flags the step names are not changed; a step with no colour keeps the dialog's defaults.
+    let sent = opened(json!({"defaultLeaves": true, "leavesColor": "#cc4411", "customBranchColor": false, "branchesColor": "#112233"}));
+    assert_eq!(sent["defaultLeaves"], json!(true));
+    assert_eq!(sent["customBranchColor"], json!(false));
+    let sent = opened(json!({"baseTreeType": 2}));
+    assert_eq!(sent["defaultLeaves"], json!(true));
+    assert_eq!(sent["customBranchColor"], json!(false));
+}
+
 /// A Tree step recorded with no parameters at all leaves `leavesType` out as well, as one with other parameters does.
 #[test]
 fn record_again_empty_tree_step_keeps_leaves_type_omitted() {
