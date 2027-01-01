@@ -190,3 +190,110 @@ fn dry_brush_large_brush_keeps_64px_ramp_smooth() {
         }
     }
 }
+
+#[test]
+fn dry_brush_keeps_steep_ramps_smooth_at_canvas_edges() {
+    let bounds = Rect::new(0, 0, 24, 24);
+    for ramp in [|x, _| 24 + 9 * x, |_, y| 231 - 9 * y, |x, y| 24 + 4 * x + 5 * y] as [fn(i32, i32) -> i32; 3] {
+        let source = rgb_surface(24, 24, |x, y| {
+            let v = ramp(x, y) as f32 / 255.0;
+            [v, v, v, 1.0]
+        });
+        let out = render_with(&source, bounds, GalleryFilter::DryBrush, 10.0, 0.0, 3.0, 24);
+        assert_same_pixels(&out, &source.read_region(bounds));
+        assert_same_pixels(&out, &render_with(&source, bounds, GalleryFilter::DryBrush, 10.0, 0.0, 3.0, 16));
+    }
+
+    let step = rgb_surface(24, 24, |x, _| {
+        let v = if x < 2 { 0.3 } else { 0.8 };
+        [v, v, v, 1.0]
+    });
+    let out = render_with(&step, bounds, GalleryFilter::DryBrush, 10.0, 0.0, 3.0, 24);
+    assert!(out[12 * 24 * 4] < 0.25, "a real step touching the canvas edge must still draw a rim");
+}
+
+#[test]
+fn dry_brush_preserves_high_depth_ramp_levels() {
+    let bounds = Rect::new(0, 0, 2048, 8);
+    let source = rgb_surface(2048, 8, |x, _| [x as f32 / 2047.0, 1.0 - x as f32 / 2047.0, x as f32 / 4094.0, 1.0]);
+    let out = render_with(&source, bounds, GalleryFilter::DryBrush, 2.0, 8.0, 1.0, 2048);
+    let row = out[4 * 2048 * 4..5 * 2048 * 4].as_chunks::<4>().0;
+    for pair in row[4..2044].windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        assert!(a[0] < b[0] && a[1] > b[1] && a[2] < b[2], "ramp levels merged: {a:?}, {b:?}");
+    }
+}
+
+#[test]
+fn dry_brush_hdr_neighborhoods_are_tile_independent() {
+    let bounds = Rect::new(0, 0, 64, 32);
+    for (edge, dark, light, hdr_x, detail, texture) in [(40, 0.0, 0.98, 0, 8.0, 1.0), (32, 0.522483, 1.0, 60, 0.0, 3.0)] {
+        let source = rgb_surface(64, 32, |x, y| {
+            let v = if (x, y) == (hdr_x, 16) {
+                2.0
+            } else if x < edge {
+                dark
+            } else {
+                light
+            };
+            [v, v, v, 1.0]
+        });
+        let tiled = render_with(&source, bounds, GalleryFilter::DryBrush, 2.0, detail, texture, 16);
+        let whole = render_with(&source, bounds, GalleryFilter::DryBrush, 2.0, detail, texture, 64);
+        assert_same_pixels(&tiled, &whole);
+    }
+}
+
+#[test]
+fn dry_brush_ignores_rgb_under_transparency() {
+    let bounds = Rect::new(0, 0, 48, 48);
+    let render = |background: [f32; 3], tile| {
+        let source = rgb_surface(48, 48, |x, y| {
+            if (15..33).contains(&x) && (15..33).contains(&y) { [1.0, 1.0, 1.0, 1.0] } else { [background[0], background[1], background[2], 0.0] }
+        });
+        render_with(&source, bounds, GalleryFilter::DryBrush, 2.0, 8.0, 1.0, tile)
+    };
+    let black = render([0.0; 3], 48);
+    let other = render([0.2, 1.0, 2.0], 48);
+    let tiled = render([0.2, 1.0, 2.0], 16);
+    for (i, p) in black.as_chunks::<4>().0.iter().enumerate() {
+        let opaque = (15..33).contains(&(i % 48)) && (15..33).contains(&(i / 48));
+        assert_eq!(p[3], f32::from(opaque));
+        assert_eq!(other[i * 4 + 3], p[3]);
+        assert_eq!(tiled[i * 4 + 3], p[3]);
+        if opaque {
+            assert_same_pixels(p, &[1.0; 4]);
+            assert_same_pixels(p, &other[i * 4..i * 4 + 4]);
+        }
+    }
+    assert_same_pixels(&tiled, &other);
+}
+
+#[test]
+fn dry_brush_confines_invalid_and_extreme_hdr_samples_to_their_neighborhoods() {
+    let bounds = Rect::new(0, 0, 64, 64);
+    let source = rgb_surface(64, 64, |x, y| {
+        if (8..13).contains(&x) && (8..13).contains(&y) {
+            [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.0]
+        } else if (8..13).contains(&x) && (28..33).contains(&y) {
+            [f32::MAX, f32::MIN, 2.0, 1.0]
+        } else {
+            [0.4, 0.5, 0.6, 1.0]
+        }
+    });
+    let whole = render_with(&source, bounds, GalleryFilter::DryBrush, 2.0, 8.0, 1.0, 64);
+    let tiled = render_with(&source, bounds, GalleryFilter::DryBrush, 2.0, 8.0, 1.0, 16);
+    assert_same_pixels(&whole, &tiled);
+    for (i, p) in whole.as_chunks::<4>().0.iter().enumerate() {
+        if i % 64 >= 16 || i / 64 >= 36 {
+            assert_same_pixels(p, &[0.4, 0.5, 0.6, 1.0]);
+        }
+    }
+}
+
+fn assert_same_pixels(actual: &[f32], expected: &[f32]) {
+    assert_eq!(actual.len(), expected.len());
+    for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
+        assert!((a - b).abs() <= 1e-6, "sample {i} differs: {a} vs {b}");
+    }
+}

@@ -1876,6 +1876,7 @@ fn apply_tiled_with_impl(
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
+                FilterParams::FilterGallery { ref effects } => Some(artistic_fx::run_with_extent(effects, src, *t, &ctx, extent.unwrap_or(src.rect))),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {

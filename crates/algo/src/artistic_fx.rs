@@ -453,6 +453,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::Cutout => 0,
         F::DryBrush => {
             let (r_med, r_rim) = dry_brush_radius(g("brushSize"));
+            // The one-sided ramp check stays inside the same footprint as the median and rim.
             r_med as i32 + r_rim as i32 + 1
         }
         F::Fresco => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
@@ -511,39 +512,87 @@ fn dry_brush_radius(size: f32) -> (isize, isize) {
     ((1.0 + size * 0.5).round().max(1.0) as isize, 1 + (size / 5.0).floor() as isize)
 }
 
-/// Dry Brush: circular median smoothing keeps flat patches and smooth ramps clean while darkening and contrasting edges (#28463).
-fn dry_brush(win: &mut Win, size: f32, detail: f32, tex: f32) {
+/// Dry Brush: circular median smoothing and rims use visible colours. Smooth ramps retain
+/// their precision, including where the canvas edge repeats the source samples (#28463).
+fn dry_brush(win: &mut Win, hidden: &[bool], extent: Rect, size: f32, detail: f32, tex: f32) {
     let (w, h) = (win.w, win.h);
     if w == 0 || h == 0 {
         return;
     }
     let (r_med, r_rim) = dry_brush_radius(size);
-    let med = dry_brush_median(&win.c, w, h, r_med);
-
-    let mut m3_buf = Vec::with_capacity(w * h * 3);
-    for p in &med {
-        m3_buf.extend_from_slice(p);
+    let hidden = if hidden.contains(&true) { hidden } else { &[] };
+    for px in &mut win.c {
+        for v in px {
+            if !v.is_finite() {
+                *v = if *v == f32::INFINITY { 1.0 } else { 0.0 };
+            }
+        }
     }
-    crate::fxutil::box_blur_n(&mut m3_buf, w, h, 3, r_rim as usize);
+    let mut med = dry_brush_median(&win.c, hidden, w, h, r_med);
+    let r_rim = r_rim as usize;
+
+    // Average only visible medians. Sum the small box locally in two passes so even extreme
+    // finite HDR values cannot leave rounding errors in running sums beyond the rim radius.
+    let mut rows = Vec::with_capacity(w * h);
+    for i in 0..med.len() {
+        let (x, y) = (i % w, i / w);
+        let mut sum = [0.0f64; 3];
+        let mut count = 0;
+        for dx in 0..=2 * r_rim {
+            let j = y * w + (x + dx).saturating_sub(r_rim).min(w - 1);
+            if hidden.get(j) != Some(&true) {
+                for c in 0..3 {
+                    sum[c] += med[j][c] as f64;
+                }
+                count += 1;
+            }
+        }
+        let mean = sum.map(|v| (v / f64::from(count.max(1))) as f32);
+        rows.push((mean, count));
+    }
 
     let bd_n = 1.0 - detail / 10.0;
     let levels = 3.0 + detail + (3.0 - tex) * 2.0;
     let sharp = 0.4 + 0.9 * bd_n;
-    for i in 0..win.c.len() {
-        let p = med[i];
-        let m3 = [m3_buf[i * 3], m3_buf[i * 3 + 1], m3_buf[i * 3 + 2]];
+    let extent = extent.intersect(&win.r);
+    let radius = r_med as i32 + r_rim as i32;
+    for (i, dst) in med.iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        let p = *dst;
+        let mut sum = [0.0f64; 3];
+        let mut count = 0;
+        for dy in 0..=2 * r_rim {
+            let j = (y + dy).saturating_sub(r_rim).min(h - 1) * w + x;
+            let (mean, n) = rows[j];
+            for c in 0..3 {
+                sum[c] += mean[c] as f64 * f64::from(n);
+            }
+            count += n;
+        }
+        if count == 0 {
+            continue;
+        }
+        let m3 = sum.map(|v| (v / f64::from(count)) as f32);
         let diff = (p[0] - m3[0]).abs().max((p[1] - m3[1]).abs()).max((p[2] - m3[2]).abs());
-        // Deviation of the median from its symmetric box average vanishes on flat areas AND on
-        // smooth linear ramps at any brush size, activating only on step edges and corners.
         let se = ((diff - 0.025) / 0.22).clamp(0.0, 1.0);
+        if (se > 1e-4 || p != win.c[i]) && hidden.get(i) != Some(&true) {
+            let (x, y) = win.xy(i);
+            let footprint = Rect::new(x, y, x + 1, y + 1).inflate(radius);
+            let samples = footprint.intersect(&extent);
+            // Repeated endpoint samples bias the box mean and can also move an oblique ramp's
+            // median. Check the real samples against their one-sided slopes before drawing a rim.
+            if samples != footprint && !samples.is_empty() && dry_brush_linear_ramp(win, hidden, samples) {
+                *dst = win.c[i];
+                continue;
+            }
+        }
         if se <= 1e-4 {
-            win.c[i] = p;
             continue;
         }
         let is_bw = p.iter().all(|&v| !(0.02..=0.98).contains(&v)) && (m3[0] - m3[1]).abs().max((m3[1] - m3[2]).abs()) < 0.02;
         if is_bw && detail >= 4.0 {
             let k = 1.2 + size * 0.1;
-            win.c[i] = [0, 1, 2].map(|c| clamp01(p[c] + (p[c] - m3[c]) * k));
+            *dst = [0, 1, 2].map(|c| clamp01(p[c] + (p[c] - m3[c]) * k));
         } else {
             let dark = clamp01(diff * 2.4) * se * (0.45 + 0.45 * bd_n);
             let mut q = [0, 1, 2].map(|c| clamp01((p[c] + (p[c] - m3[c]) * sharp) * (1.0 - dark)));
@@ -551,15 +600,38 @@ fn dry_brush(win: &mut Win, size: f32, detail: f32, tex: f32) {
                 let amt = (0.5 * bd_n + (tex - 1.0) * 0.25) * (se * 2.0).min(1.0);
                 q = q.map(|v| clamp01(posterize(v, levels) * amt + v * (1.0 - amt)));
             }
-            win.c[i] = q;
+            *dst = q;
         }
     }
+    win.c = med;
 }
 
-/// Circular median of radius `r_med` over `src` (`w × h`).
-/// Uses an O(r) sliding two-level histogram (1024 bins) for bounded `[0, 1]` pixels and falls
-/// back to `select_nth_unstable_by` for HDR or non-finite inputs.
-fn dry_brush_median(src: &[Px], w: usize, h: usize, r_med: isize) -> Vec<Px> {
+/// The unclamped neighbourhood follows the same slope along each row and column.
+fn dry_brush_linear_ramp(win: &Win, hidden: &[bool], r: Rect) -> bool {
+    let origin = win.at(r.x0, r.y0).map(f64::from);
+    let right = win.at(r.x1 - 1, r.y0).map(f64::from);
+    let bottom = win.at(r.x0, r.y1 - 1).map(f64::from);
+    let dx = f64::from((r.width() - 1).max(1));
+    let dy = f64::from((r.height() - 1).max(1));
+    (r.y0..r.y1).all(|y| {
+        let v = f64::from(y - r.y0) / dy;
+        (r.x0..r.x1).all(|x| {
+            let i = (y - win.r.y0) as usize * win.w + (x - win.r.x0) as usize;
+            let u = f64::from(x - r.x0) / dx;
+            hidden.get(i) != Some(&true)
+                && (0..3).all(|c| {
+                    let expected = origin[c] + (right[c] - origin[c]) * u + (bottom[c] - origin[c]) * v;
+                    // Allow for rounding to 8-bit source samples.
+                    (f64::from(win.c[i][c]) - expected).abs() <= 2.0 / 255.0
+                })
+        })
+    })
+}
+
+/// Circular median of visible, finite samples. The sliding histogram keeps bounded channels
+/// in 1024 bins and groups out-of-range values at either end. Exact selection is needed only
+/// when the selected bin is out of range. A center sample in the median bin keeps its precision.
+fn dry_brush_median(src: &[Px], hidden: &[bool], w: usize, h: usize, r_med: isize) -> Vec<Px> {
     let r2 = r_med * r_med;
     let spans: Vec<(isize, isize)> = (-r_med..=r_med)
         .map(|dy| {
@@ -567,37 +639,52 @@ fn dry_brush_median(src: &[Px], w: usize, h: usize, r_med: isize) -> Vec<Px> {
             (dy, dx_max)
         })
         .collect();
-    let count: usize = spans.iter().map(|&(_, dx)| (2 * dx + 1) as usize).sum();
-    let mid_idx = count / 2;
-
-    if src.iter().all(|p| p.iter().all(|&v| v.is_finite() && (0.0..=1.0).contains(&v))) {
-        const BINS: usize = 1024;
-        const COARSE: usize = 32;
-        let q_bins: Vec<[u16; 3]> = src.iter().map(|p| [0, 1, 2].map(|c| ((p[c] * 1023.0 + 0.5) as usize).min(BINS - 1) as u16)).collect();
-        let at_bin = |x: isize, y: isize| -> [u16; 3] {
-            let cx = x.clamp(0, w as isize - 1) as usize;
-            let cy = y.clamp(0, h as isize - 1) as usize;
-            q_bins[cy * w + cx]
-        };
-        let mut med = vec![[0.0; 3]; w * h];
-        for y in 0..h as isize {
-            let mut coarse = [[0u16; COARSE]; 3];
-            let mut fine = [[0u16; BINS]; 3];
-            for &(dy, dx_max) in &spans {
-                for dx in -dx_max..=dx_max {
-                    let b = at_bin(dx, y + dy);
-                    for c in 0..3 {
-                        let v = b[c] as usize;
-                        fine[c][v] += 1;
-                        coarse[c][v >> 5] += 1;
+    let count: u16 = spans.iter().map(|&(_, dx)| (2 * dx + 1) as u16).sum();
+    const ABOVE: usize = 1025;
+    const HIDDEN: usize = ABOVE + 1;
+    const BINS: usize = HIDDEN + 1;
+    const COARSE: usize = BINS.div_ceil(32);
+    let q_bins: Vec<[u16; 3]> = src
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            if hidden.get(i) == Some(&true) {
+                [HIDDEN as u16; 3]
+            } else {
+                p.map(|v| {
+                    if v < 0.0 {
+                        0
+                    } else if v > 1.0 {
+                        ABOVE as u16
+                    } else {
+                        1 + (v * 1023.0 + 0.5) as u16
                     }
+                })
+            }
+        })
+        .collect();
+    let at = |x: isize, y: isize| y.clamp(0, h as isize - 1) as usize * w + x.clamp(0, w as isize - 1) as usize;
+    let mut med = vec![[0.0; 3]; w * h];
+    let mut exact = Vec::new();
+    for y in 0..h as isize {
+        let mut coarse = [[0u16; COARSE]; 3];
+        let mut fine = [[0u16; BINS]; 3];
+        for &(dy, dx_max) in &spans {
+            for dx in -dx_max..=dx_max {
+                let b = q_bins[at(dx, y + dy)];
+                for c in 0..3 {
+                    let v = b[c] as usize;
+                    fine[c][v] += 1;
+                    coarse[c][v >> 5] += 1;
                 }
             }
-            for x in 0..w as isize {
-                let i = y as usize * w + x as usize;
-                let mut out = [0.0f32; 3];
+        }
+        for x in 0..w as isize {
+            let i = y as usize * w + x as usize;
+            let visible = count - fine[0][HIDDEN];
+            if visible != 0 {
                 for c in 0..3 {
-                    let mut rem = mid_idx as u16;
+                    let mut rem = visible / 2;
                     let mut cb = 0usize;
                     while rem >= coarse[c][cb] {
                         rem -= coarse[c][cb];
@@ -608,44 +695,40 @@ fn dry_brush_median(src: &[Px], w: usize, h: usize, r_med: isize) -> Vec<Px> {
                         rem -= fine[c][fb];
                         fb += 1;
                     }
-                    out[c] = if fine[c][fb] as usize == count { src[i][c] } else { fb as f32 / 1023.0 };
-                }
-                med[i] = out;
-                if x + 1 < w as isize {
-                    for &(dy, dx_max) in &spans {
-                        let sub = at_bin(x - dx_max, y + dy);
-                        let add = at_bin(x + 1 + dx_max, y + dy);
-                        for c in 0..3 {
-                            if sub[c] != add[c] {
-                                let sv = sub[c] as usize;
-                                let av = add[c] as usize;
-                                fine[c][sv] -= 1;
-                                coarse[c][sv >> 5] -= 1;
-                                fine[c][av] += 1;
-                                coarse[c][av >> 5] += 1;
+                    med[i][c] = if fb == 0 || fb == ABOVE {
+                        exact.clear();
+                        for &(dy, dx_max) in &spans {
+                            for dx in -dx_max..=dx_max {
+                                let j = at(x + dx, y + dy);
+                                if q_bins[j][c] as usize == fb {
+                                    exact.push(src[j][c]);
+                                }
                             }
+                        }
+                        *exact.select_nth_unstable_by(rem as usize, f32::total_cmp).1
+                    } else if q_bins[i][c] as usize == fb {
+                        src[i][c]
+                    } else {
+                        (fb - 1) as f32 / 1023.0
+                    };
+                }
+            }
+            if x + 1 < w as isize {
+                for &(dy, dx_max) in &spans {
+                    let sub = q_bins[at(x - dx_max, y + dy)];
+                    let add = q_bins[at(x + 1 + dx_max, y + dy)];
+                    for c in 0..3 {
+                        if sub[c] != add[c] {
+                            let sv = sub[c] as usize;
+                            let av = add[c] as usize;
+                            fine[c][sv] -= 1;
+                            coarse[c][sv >> 5] -= 1;
+                            fine[c][av] += 1;
+                            coarse[c][av >> 5] += 1;
                         }
                     }
                 }
             }
-        }
-        return med;
-    }
-
-    let offsets: Vec<(isize, isize)> = spans.iter().flat_map(|&(dy, dx_max)| (-dx_max..=dx_max).map(move |dx| (dx, dy))).collect();
-    let at = |x: isize, y: isize| src[(y.clamp(0, h as isize - 1) as usize) * w + x.clamp(0, w as isize - 1) as usize];
-    let mut med = vec![[0.0; 3]; w * h];
-    let mut buf = [vec![0.0f32; count], vec![0.0f32; count], vec![0.0f32; count]];
-    for y in 0..h as isize {
-        for x in 0..w as isize {
-            for (k, &(dx, dy)) in offsets.iter().enumerate() {
-                let p = at(x + dx, y + dy);
-                for c in 0..3 {
-                    buf[c][k] = p[c];
-                }
-            }
-            let i = y as usize * w + x as usize;
-            med[i] = [0, 1, 2].map(|c| *buf[c].select_nth_unstable_by(mid_idx, f32::total_cmp).1);
         }
     }
     med
@@ -913,6 +996,11 @@ pub(crate) fn reach(effects: &[GalleryEffect]) -> i32 {
 
 /// Runs a stack of effects over `out` (the source covers `out` grown by [`reach`]).
 pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+    run_with_extent(effects, src, out, ctx, src.rect)
+}
+
+/// Runs a stack with the sampling extent used to repeat the image edges in `src`.
+pub(crate) fn run_with_extent(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx, extent: Rect) -> Vec<f32> {
     let n = src.ch;
     let r = src.rect;
     let (w, h) = (r.width() as usize, r.height() as usize);
@@ -925,7 +1013,7 @@ pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) 
     // The reach that sized `src` comes from the clamped values, so the pixels must use them too.
     let cover = glow_cover(effects, src, r, ctx);
     for e in effects.iter().map(GalleryEffect::clamped) {
-        apply(&e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+        apply(&e, &mut win, &hidden, ctx, alpha, cover.as_deref(), extent);
     }
     finish(&win, src, out, ctx)
 }
@@ -958,7 +1046,7 @@ impl Prepared {
         let hidden = hidden_mask(src, r, ctx);
         let cover = glow_cover(before, src, r, ctx);
         for e in before {
-            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref(), src.rect);
         }
         let traced = cutout::trace(&win.c, cutout_rect(r), &cutout_settings(effects.get(last)?));
         Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
@@ -976,7 +1064,7 @@ impl Prepared {
         let hidden = hidden_mask(src, r, ctx);
         let cover = glow_cover(&self.rest, src, r, ctx);
         for e in &self.rest {
-            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref(), src.rect);
         }
         finish(&win, src, out, ctx)
     }
@@ -1013,8 +1101,8 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
 
 /// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
 /// handles its own filters and reports whether the effect was one of them.
-fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
-    let handled = apply_artistic(e, win)
+fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>, extent: Rect) {
+    let handled = apply_artistic(e, win, hidden, extent)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
         || apply_sketch(e, win, ctx)
@@ -1023,7 +1111,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
 }
 
 /// Artistic filters: the painterly looks of the gallery.
-fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
+fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool], extent: Rect) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -1045,7 +1133,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             }
         }
         F::Cutout => win.c = cutout::trace(&win.c, cutout_rect(win.r), &cutout_settings(e)).render(cutout_rect(win.r)),
-        F::DryBrush => dry_brush(win, g("brushSize"), g("brushDetail"), g("texture")),
+        F::DryBrush => dry_brush(win, hidden, extent, g("brushSize"), g("brushDetail"), g("texture")),
         F::Fresco => {
             kuwahara(win, 1 + g("brushSize") as usize);
             unsharp(win, 1.0, 0.9);
