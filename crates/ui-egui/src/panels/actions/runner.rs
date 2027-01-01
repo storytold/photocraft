@@ -710,7 +710,7 @@ impl ActionRunner for ShellRunner<'_> {
         let target = app.session.active().map(|d| d.doc.id);
         // The step's values are saved ones, as in the engine's playback; a script it runs clears this for its own
         // commands (#31164).
-        let stored = std::mem::replace(&mut app.session.recording.stored_values, true);
+        let stored = app.session.replace_stored_values(true);
         let result = match id {
             "actions.play" => play_owned(app, &p, None, &[], budget),
             "actions.conditional" => conditional(app, &p, budget),
@@ -808,7 +808,7 @@ impl ActionRunner for ShellRunner<'_> {
                 r
             }
         };
-        app.session.recording.stored_values = stored;
+        app.session.replace_stored_values(stored);
         // A pick in this step (`tools.setBrush`, a script, a Save Document script event) applies to the tool active
         // now, not to a later step's. Whichever branch ran the step, none leaves it pending.
         self.app.apply_picked_preset_captures();

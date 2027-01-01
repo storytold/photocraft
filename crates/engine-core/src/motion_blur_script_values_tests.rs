@@ -103,7 +103,7 @@ fn an_older_action_and_stored_motion_blur_keep_their_original_direction() {
     let play = s.execute("actions.play", json!({"action": "Older"})).unwrap();
     assert_eq!(play["ran"], 1, "{play}");
     assert_eq!(pixels(&s), stored);
-    assert!(!s.recording.stored_values, "the playback hands the caller's state back");
+    assert!(!s.stored_values(), "the playback hands the caller's state back");
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn last_filter_repeats_an_older_step_with_its_original_values() {
         s.execute("edit.undo", json!({})).unwrap();
         s.execute("filter.lastFilter", params.clone()).unwrap();
         assert_eq!(pixels(&s), stored, "{params}");
-        assert!(!s.recording.stored_values);
+        assert!(!s.stored_values());
     }
 }
 
@@ -155,7 +155,7 @@ fn saved_droplet_steps_keep_their_original_values_in_both_routes() {
                 crate::file_cmds::open_bytes_as(&mut s, "out.psd", &std::fs::read(written).unwrap(), None, Some(written.to_string())).unwrap();
             }
             assert_eq!(&pixels(&s), want, "{name} {destination}");
-            assert!(!s.recording.stored_values);
+            assert!(!s.stored_values());
         }
     }
 }

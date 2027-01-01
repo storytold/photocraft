@@ -499,7 +499,7 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     // layer the call names, not the active one, as the filter itself resolves it.
     let command = command.filter(|&(_, layer)| !runs_on_layer(s, id, &params, layer));
     // A Last Filter repeats values that ran already, so they are taken as stored (#31164).
-    let stored = repeats || s.recording.stored_values;
+    let stored = repeats || s.stored_values;
     let Some((command, layer)) = command else { return Some(s.with_stored_values(stored, |s| s.dispatch(id, params, background))) };
     // The filter would refuse a locked layer after the rasterize step, which a background job can't
     // take back (Last Filter's on a type layer can): refuse it before anything changes.
@@ -767,12 +767,12 @@ pub(crate) fn box_blur_empty_refusal(s: &Session, p: &Value) -> Result<()> {
 /// The values Motion Blur runs with and records ([`limit_motion_blur`]); also a `run_params` hook, so the journal
 /// (Last Filter, recorded actions) holds them.
 pub(crate) fn motion_blur_values(s: &Session, id: &str, params: &mut Value) {
-    limit_motion_blur(id, params, s.recording.stored_values);
+    limit_motion_blur(id, params, s.stored_values);
 }
 
 /// New Motion Blur commands clamp the angle (the dialog already folded it) and use
 /// whole pixels for distance. Unversioned actions may hold a previously valid angle or
-/// fractional distance. `stored` values ([`crate::ActionRecording::stored_values`]) keep
+/// fractional distance. `stored` values ([`crate::Session::stored_values`]) keep
 /// those, just as stored smart filters keep their original decoder (#31164).
 pub(crate) fn limit_motion_blur(id: &str, params: &mut Value, stored: bool) {
     if id != "filter.blur.motionBlur" {

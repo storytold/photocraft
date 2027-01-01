@@ -1641,7 +1641,7 @@ fn last_filter_after_an_older_motion_blur_step_draws_the_same_pixels() {
     let report = play(&mut app, &json!({"action": "Older"})).unwrap();
     assert!(report.get("failed").is_none(), "{report}");
     let played = pixels(&app);
-    assert!(!app.session.recording.stored_values, "the playback hands the caller's state back");
+    assert!(!app.session.stored_values(), "the playback hands the caller's state back");
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(pixels(&app), before);
     app.run("filter.lastFilter", json!({})).unwrap();

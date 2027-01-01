@@ -2219,7 +2219,7 @@ impl Session {
         }
         if let Some((other, p)) = hooks.redirect.iter().find_map(|f| f(self, id, &params)) {
             // A Last Filter repeats values that ran already, so they are taken as stored (#31164).
-            let stored = id == "filter.lastFilter" || self.recording.stored_values;
+            let stored = id == "filter.lastFilter" || self.stored_values;
             return self.with_stored_values(stored, |s| s.dispatch(&other, p, background));
         }
         self.validate_params(id, spec, &params)?;
