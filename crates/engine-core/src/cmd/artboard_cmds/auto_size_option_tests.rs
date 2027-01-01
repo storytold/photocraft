@@ -27,7 +27,8 @@ fn steps(s: &Session) -> usize {
 }
 
 /// Auto-size Canvas is per-document: on in every new document even after being turned off in
-/// another one, and switching it adds no history step and leaves a clean document clean.
+/// another one. Switching either persisted option marks the document dirty without adding a
+/// history step, while setting an option to its existing value leaves a clean document clean.
 #[test]
 fn setting_is_per_document_and_adds_no_history_step() {
     let mut s = session(800, 600);
@@ -36,15 +37,62 @@ fn setting_is_per_document_and_adds_no_history_step() {
         st.saved_revision = st.revision;
         assert!(st.doc.artboard_auto_size_canvas);
         assert!(st.doc.artboard_shrinkwrap_on_save);
+        assert!(!st.is_dirty());
     }
     let before_steps = steps(&s);
     let before_rev = s.active().unwrap().revision;
 
+    // Setting to the already-current value is a no-op: no history step and clean stays clean.
+    let noop = s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": true, "shrinkwrapOnSave": true})).unwrap();
+    assert_eq!(noop, json!({"autoSizeCanvas": true, "shrinkwrapOnSave": true}));
+    assert_eq!(steps(&s), before_steps, "no-op adds no history step");
+    assert_eq!(s.active().unwrap().revision, before_rev, "no-op does not bump revision");
+    assert!(!s.active().unwrap().is_dirty(), "clean document stays clean on no-op");
+
+    // Changing Auto-size Canvas marks the document dirty without adding a history step.
     let out = s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": false})).unwrap();
     assert_eq!(out, json!({"autoSizeCanvas": false, "shrinkwrapOnSave": false}));
     assert_eq!(steps(&s), before_steps, "switching adds no history step");
-    assert_eq!(s.active().unwrap().revision, before_rev, "clean document stays clean");
+    assert!(s.active().unwrap().revision > before_rev, "switching bumps revision");
+    assert!(s.active().unwrap().is_dirty(), "switching marks document dirty");
     assert!(!s.active().unwrap().doc.artboard_auto_size_canvas);
+
+    // Changing Shrinkwrap alone from a clean state also marks the document dirty without adding a
+    // history step, and repeating the same value leaves it clean.
+    {
+        let st = s.active_mut().unwrap();
+        st.saved_revision = st.revision;
+        assert!(!st.is_dirty());
+    }
+    let rev_before_sw = s.active().unwrap().revision;
+    let sw_on = s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"shrinkwrapOnSave": true})).unwrap();
+    assert_eq!(sw_on, json!({"autoSizeCanvas": true, "shrinkwrapOnSave": true}));
+    assert_eq!(steps(&s), before_steps, "changing shrinkwrap adds no history step");
+    assert!(s.active().unwrap().revision > rev_before_sw, "changing shrinkwrap bumps revision");
+    assert!(s.active().unwrap().is_dirty(), "changing shrinkwrap marks document dirty");
+
+    {
+        let st = s.active_mut().unwrap();
+        st.saved_revision = st.revision;
+    }
+    let rev_before_sw_off = s.active().unwrap().revision;
+    let sw_off = s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"shrinkwrapOnSave": false})).unwrap();
+    assert_eq!(sw_off, json!({"autoSizeCanvas": true, "shrinkwrapOnSave": false}));
+    assert_eq!(steps(&s), before_steps);
+    assert!(s.active().unwrap().revision > rev_before_sw_off);
+    assert!(s.active().unwrap().is_dirty());
+
+    {
+        let st = s.active_mut().unwrap();
+        st.saved_revision = st.revision;
+    }
+    let rev_before_sw_noop = s.active().unwrap().revision;
+    s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"shrinkwrapOnSave": false})).unwrap();
+    assert_eq!(s.active().unwrap().revision, rev_before_sw_noop);
+    assert!(!s.active().unwrap().is_dirty(), "unchanged shrinkwrap leaves clean document clean");
+
+    // Leave the first document with both options off before creating a second document.
+    s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": false})).unwrap();
 
     // A new document starts with both options on, while the first document keeps its own state.
     s.execute("file.new", json!({"width": 800, "height": 600})).unwrap();

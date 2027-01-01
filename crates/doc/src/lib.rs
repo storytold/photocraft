@@ -1202,12 +1202,13 @@ pub struct Document {
     pub artboard_origin: [i32; 2],
     /// Whether creating, moving, resizing or deleting artboards (and moving loose layers past the
     /// canvas edge in an artboard document) grows or shrinks the canvas automatically (#30865).
-    /// On in every new document; switching adds no history step. Not saved.
+    /// On in every new document; switching marks the document dirty without adding a history step.
+    /// Saved in native `.pcraft` files (defaulting to `true` for older files).
     pub artboard_auto_size_canvas: bool,
     /// Whether saving shrinks the canvas to the artboards (the Artboard tool's gear menu, #30865).
     /// On in every new document; turning [`Self::artboard_auto_size_canvas`] off unticks this too,
     /// and ticking this while Auto-size Canvas is off ticks Auto-size Canvas as well. Saving does
-    /// not honour it yet. Not saved.
+    /// not honour it yet. Saved in native `.pcraft` files (defaulting to `true` for older files).
     pub artboard_shrinkwrap_on_save: bool,
     /// Active selection as a grayscale coverage surface (None = no selection).
     pub selection: Option<Surface>,

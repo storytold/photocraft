@@ -63,7 +63,8 @@ fn show_names(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Switches the active document's Auto-size Canvas and Shrinkwrap Canvas on Save options (#30865):
 /// turning Auto-size Canvas off also unticks Shrinkwrap; turning it back on leaves Shrinkwrap as is;
-/// ticking Shrinkwrap while Auto-size Canvas is off ticks Auto-size Canvas too. Adds no history step.
+/// ticking Shrinkwrap while Auto-size Canvas is off ticks Auto-size Canvas too. Marks the document
+/// dirty when either option changes without adding a history step.
 fn set_auto_size_canvas(s: &mut Session, p: &Value) -> Result<Value> {
     let on = match p.get("on") {
         None | Some(Value::Null) => None,
@@ -92,9 +93,16 @@ fn set_auto_size_canvas(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     if next_on != st.doc.artboard_auto_size_canvas || next_sw != st.doc.artboard_shrinkwrap_on_save {
+        // A floating selection goes on floating: only the artboard option changed under it.
+        let floats = crate::float_cmds::floating(st).is_some();
         let doc = std::sync::Arc::make_mut(st.doc_mut());
         doc.artboard_auto_size_canvas = next_on;
         doc.artboard_shrinkwrap_on_save = next_sw;
+        st.bump_view_revision(false);
+        let revision = st.revision;
+        if let Some(piece) = st.floating.as_mut().filter(|_| floats) {
+            piece.revision = revision;
+        }
     }
     Ok(json!({
         "autoSizeCanvas": next_on,
