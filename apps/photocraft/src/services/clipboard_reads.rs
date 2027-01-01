@@ -32,6 +32,7 @@ pub(super) fn owner_has_not_answered(error: &str) -> bool {
 pub(super) enum Request {
     Files,
     Image,
+    HasImage,
     Text,
     Svg,
     HasSvg,
@@ -41,6 +42,7 @@ pub(super) enum Request {
 pub(super) enum Answer {
     Files(Result<Option<Vec<PathBuf>>, String>),
     Image(Result<Option<(u32, u32, Vec<u8>)>, String>),
+    HasImage(Result<bool, String>),
     Text(Result<Option<String>, String>),
     Svg(Result<Option<Vec<u8>>, String>),
     HasSvg(Result<bool, String>),
@@ -55,6 +57,7 @@ impl Answer {
         match request {
             Request::Files => Self::Files(Err(why)),
             Request::Image => Self::Image(Err(why)),
+            Request::HasImage => Self::HasImage(Err(why)),
             Request::Text => Self::Text(Err(why)),
             Request::Svg => Self::Svg(Err(why)),
             Request::HasSvg => Self::HasSvg(Err(why)),
@@ -92,6 +95,10 @@ impl Answer {
     pub(super) fn has_svg(self) -> bool {
         matches!(self, Self::HasSvg(Ok(true)))
     }
+
+    pub(super) fn has_image(self) -> bool {
+        matches!(self, Self::HasImage(Ok(true)))
+    }
 }
 
 /// How long a read of `request` waits for the clipboard's owner: [`IMAGE_WAIT`] for a bitmap,
@@ -99,7 +106,7 @@ impl Answer {
 pub(super) fn wait_for(request: Request) -> Duration {
     match request {
         Request::Image => IMAGE_WAIT,
-        Request::Files | Request::Text | Request::Svg | Request::HasSvg => LOAD_WAIT,
+        Request::Files | Request::HasImage | Request::Text | Request::Svg | Request::HasSvg => LOAD_WAIT,
     }
 }
 
@@ -523,6 +530,7 @@ mod tests {
         assert_eq!(wait_for(Request::Files), Duration::from_secs(2));
         assert_eq!(wait_for(Request::Svg), Duration::from_secs(2));
         assert_eq!(wait_for(Request::HasSvg), Duration::from_secs(2));
+        assert_eq!(wait_for(Request::HasImage), Duration::from_secs(2));
         assert_eq!(wait_for(Request::Image), Duration::from_secs(10));
     }
 
