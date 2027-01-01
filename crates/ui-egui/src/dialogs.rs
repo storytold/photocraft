@@ -596,6 +596,8 @@ pub(crate) mod params {
             {
                 range = Some(alert);
             }
+            // Route Offset's range and emptied-field alerts by the same filter id as its rows (#31294).
+            range = key.as_deref().and_then(|command| filter_dialog::take_offset_alert_of(ctx, command)).or(range);
             // Both fields may already be at a limit, with no change to identify which one raised the alert.
             // Match the form's localized bounds and write the same sentence without digit grouping (#27901).
             if matches!(key.as_deref(), Some("filter.other.custom" | "layer.newFilterLayer.other.custom"))
@@ -1590,6 +1592,8 @@ mod flatten_hidden_alert_tests;
 pub(crate) mod merge_spot_prompt;
 #[cfg(test)]
 mod mezzotint_last_type_tests;
+#[cfg(test)]
+mod offset_range_tests;
 #[cfg(test)]
 mod purge_confirmation_tests;
 pub(crate) mod purge_prompt;

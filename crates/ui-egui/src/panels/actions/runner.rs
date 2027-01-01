@@ -227,7 +227,7 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &PlayRef, from: usize, id: &
 
 /// Route playback and Record Again to the same settings editor used by the command. A sizing
 /// command, Batch, Layer Comps to Files and Equalize open on `values`, and so does Shape Blur when `values` hold any
-/// (Reset gives them back); the other editors take theirs from [`open_recorded_editor`].
+/// (Reset gives them back). Offset opens on the recorded shifts. [`open_recorded_editor`] fills the other rows.
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
     if command == crate::dialogs::conditional_mode_change_dialog::COMMAND {
         crate::dialogs::conditional_mode_change_dialog::open_recorded(app, values)
@@ -239,6 +239,8 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
     } else if command == "type.warpText" {
         crate::filter_dialog::open_recorded_warp_text(app, values)
+    } else if command == crate::filter_dialog::OFFSET {
+        crate::filter_dialog::open_recorded_offset(app, values)
     } else if command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app) {
         // The step's own choice, not the one the dialog last used by hand (#30381).
         Ok(crate::equalize_ui::open_step(app, values))
@@ -367,8 +369,7 @@ fn add_custom_defaults(values: &mut Value) {
 }
 
 /// Put a recorded step's values into the open editor `dialog`, field by field, as `ui.dialog.set`
-/// does. A field the editor refuses is not one of its values and stays out, as the editor's own
-/// fields are the only ones its confirmation reads. Returns the refused fields with their values.
+/// does. A refused write leaves the editor's field as it was. Returns the refused fields with their values.
 fn fill_editor(app: &mut PhotocraftApp, dialog: DialogId, values: &Value) -> Vec<(String, Value)> {
     let Some(object) = values.as_object() else { return Vec::new() };
     let ctx = app.ctx().clone();

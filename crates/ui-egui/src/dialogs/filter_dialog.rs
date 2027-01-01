@@ -50,6 +50,9 @@ pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 pub(crate) const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
 const MEDIAN: &str = "filter.noise.median";
 const MOTION_BLUR: &str = "filter.blur.motionBlur";
+pub(crate) const OFFSET: &str = "filter.other.offset";
+const OFFSET_LIMIT_HORIZONTAL: &str = "__offsetLimitHorizontal";
+const OFFSET_LIMIT_VERTICAL: &str = "__offsetLimitVertical";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
 pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
@@ -370,7 +373,7 @@ fn full_resolution_preview(command: &str, params: &Value) -> bool {
 /// The filter a New Filter Layer command adds (`layer.newFilterLayer.blur.gaussianBlur` is
 /// `filter.blur.gaussianBlur`), whose rows and preview rules its dialog follows (#11408); any other
 /// command as it is.
-fn filter_of(command: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn filter_of(command: &str) -> std::borrow::Cow<'_, str> {
     match command.strip_prefix(photocraft_engine::filter_layer::NEW_PREFIX) {
         Some(filter) => std::borrow::Cow::Owned(format!("filter.{filter}")),
         None => std::borrow::Cow::Borrowed(command),
@@ -853,6 +856,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     let opened = command;
     let filter = filter_of(command);
     let command = filter.as_ref();
+    let offset_bounds = (command == OFFSET).then(|| offset_limits(app)).flatten();
     // Read after the filter layer prefix is stripped, so a Zig Zag filter layer's editor keeps its access keys.
     let zigzag = command == "filter.distort.zigZag";
     let documents = document_keys(spec);
@@ -898,6 +902,14 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             ) && matches!(p.key.as_str(), "reference" | "path"))
         })
         .map(|mut p| {
+            // Offset's Horizontal and Vertical stop at twice the canvas size in each direction (#31294).
+            if let Some((h_limit, v_limit)) = offset_bounds {
+                match p.key.as_str() {
+                    "horizontal" => return offset_shift_row(p, h_limit),
+                    "vertical" => return offset_shift_row(p, v_limit),
+                    _ => {}
+                }
+            }
             // Edit › Fade's Mode is the blend list with the modes the document can't fade with greyed (#13852).
             if command == super::fade_modes::COMMAND && p.key == "mode" {
                 return super::fade_modes::param(app, p.label);
@@ -1216,6 +1228,12 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::open_values(app.ctx(), &mut fields);
     }
+    if filter_of(command) == OFFSET
+        && let Some((h_limit, v_limit)) = offset_limits(app)
+    {
+        fields.set(OFFSET_LIMIT_HORIZONTAL, FieldValue::Int(h_limit));
+        fields.set(OFFSET_LIMIT_VERTICAL, FieldValue::Int(v_limit));
+    }
     fields
 }
 
@@ -1495,6 +1513,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == MATCH_COLOR {
         super::match_color_amounts::remember(ctx, &result.fields);
+    }
+    if filter_of(command) == OFFSET {
+        remember_offset_shifts(ctx, command, &result.fields);
     }
     if filter_of(command) == MOTION_BLUR {
         remember_line_angle(ctx, command);
@@ -1849,6 +1870,8 @@ fn builder(
                 title.clone()
             } else if key == "filter.stylize.traceContour" {
                 Label::from(tl!("Trace Contour"))
+            } else if filter_of(&key) == OFFSET {
+                Label::from(tl!("Offset"))
             } else {
                 Label::from(tl!("PhotoCraft"))
             });
@@ -2165,6 +2188,11 @@ pub(crate) fn open_recorded_warp_text(app: &mut PhotocraftApp, params: &Value) -
     open_as(app, "type.warpText", previews("type.warpText"), None, Some(params), &fixed)
 }
 
+/// Opens Offset on the step's shifts, including values outside the current canvas's field limits.
+pub(crate) fn open_recorded_offset(app: &mut PhotocraftApp, params: &Value) -> Result<DialogId, String> {
+    open_as(app, OFFSET, previews(OFFSET), None, Some(params), &Map::new())
+}
+
 /// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
 /// `%` of that layer, which the step converts, rather than of the active one (#20578).
 pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
@@ -2211,7 +2239,7 @@ pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogI
     open_as(app, command, true, None, None, &Map::new())
 }
 
-/// `recorded` are the params of a recorded Warp Text step, whose targets replace the ones a menu entry would change.
+/// `recorded` supplies a Warp Text step's targets or an Offset step's shifts in place of the menu settings.
 /// `fixed` holds values the command needs that no row edits.
 fn open_as(
     app: &mut PhotocraftApp,
@@ -2233,7 +2261,9 @@ fn open_as(
     if command == "filter.pixelate.crystallize" {
         fields.set(photocraft_engine::filters_ext::DRAWN_SEED, FieldValue::Json(json!(photocraft_engine::filters_ext::fresh_seed())));
     }
-    if let Some(recorded) = recorded {
+    if command == "type.warpText"
+        && let Some(recorded) = recorded
+    {
         // A recorded step, played or recorded again, does not join the history state of an open text edit.
         fields.remove("coalesce");
         let own = own_warp_targets(recorded);
@@ -2334,6 +2364,7 @@ fn open_as(
     if command == MATCH_COLOR {
         super::match_color_amounts::restore(app.ctx(), &mut fields);
     }
+    open_offset_shifts(app, command, recorded, &mut fields);
     let build = builder(app, command, title, params, reset, preview, false);
     let own_duotone = command == DUOTONE && document_duotone_type(app).is_some();
     let id = if own_duotone || assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
@@ -2530,6 +2561,10 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         opening.set("quality", FieldValue::Text("high".into()));
     }
     overlay(&params, recorded, &mut opening);
+    if filter_of(command) == OFFSET {
+        // The rows bound what they display. Preview, Reset and untouched OK use the opening shifts.
+        let _ = take_offset_alert(app.ctx());
+    }
     if command == COLOR_HALFTONE {
         // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
         for (key, field) in color_halftone_raw_angles(recorded.iter().filter(|(k, _)| !opening.contains(k)).map(|(k, v)| (k.as_str(), v))) {
@@ -2603,6 +2638,152 @@ fn warp_text_row(app: &PhotocraftApp, command: &str, p: Param) -> Param {
         warp_text_styles::KEY => warp_text_styles::style_row(app, p),
         "bend" | "horizontalDistortion" | "verticalDistortion" => p.alert_when_empty(),
         _ => p,
+    }
+}
+
+/// Twice the active document's canvas width and height: the limits of Offset's Horizontal and Vertical fields (#31294).
+fn offset_limits(app: &PhotocraftApp) -> Option<(i64, i64)> {
+    let size = app.session.active()?.doc.size;
+    Some((i64::from(size.width) * 2, i64::from(size.height) * 2))
+}
+
+#[derive(Clone)]
+struct OffsetAlert {
+    range: craft::ui::text::RangeAlert,
+    invalid: bool,
+    env: Env,
+}
+
+fn offset_alert_id() -> egui::Id {
+    egui::Id::unique("pc-offset-range-alert")
+}
+
+/// Takes the range or invalid-entry alert raised by an Offset shift field in this pass, titled "Offset" (#31294).
+pub(super) fn take_offset_alert(ctx: &egui::Context) -> Option<Alert<'static>> {
+    let OffsetAlert { range, invalid, env } = ctx.data_mut(|d| d.remove_temp::<Option<OffsetAlert>>(offset_alert_id()).flatten())?;
+    let title = tl!("Offset");
+    Some(if invalid { Alert::invalid_entry(title, &range, &env) } else { Alert::range(title, &range, &env) })
+}
+
+/// [`take_offset_alert`] for the dialog of `command`, routed by the same filter id as its rows (#31294).
+pub(super) fn take_offset_alert_of(ctx: &egui::Context, command: &str) -> Option<Alert<'static>> {
+    if filter_of(command) == OFFSET { take_offset_alert(ctx) } else { None }
+}
+
+/// Validates and stores an Offset shift set from outside the row (automation / `set_json_field`), enforcing the
+/// active document's `-limit..=limit` bounds stored in `fields`.
+fn set_offset_shift(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let limit_key = match key {
+        "horizontal" => OFFSET_LIMIT_HORIZONTAL,
+        "vertical" => OFFSET_LIMIT_VERTICAL,
+        _ => return Err(format!("{key} is not an Offset shift")),
+    };
+    let n = value
+        .as_i64()
+        .or_else(|| value.as_f64().filter(|v| v.is_finite() && v.fract() == 0.0 && v.abs() < 9.0e15).map(|v| v as i64))
+        .ok_or_else(|| format!("{key} must be an integer, got {value}"))?;
+    if let Some(limit) = fields.int(limit_key)
+        && !(-limit..=limit).contains(&n)
+    {
+        return Err(format!("{key} must be an integer from {} to {limit}, got {value}", -limit));
+    }
+    fields.set(key, FieldValue::Int(n));
+    Ok(())
+}
+
+/// Offset's Horizontal or Vertical field (#31294): a whole-number field held to `-limit..=limit` (twice the active
+/// document's canvas size). Typed values past the limits clamp, fractions round, and empty fields restore their
+/// previous value, each with an "Offset" alert. Letters revert silently. Recorded shifts are bounded only on display
+/// until a valid edit replaces them.
+fn offset_shift_row(p: Param, limit: i64) -> Param {
+    use craft::ui::contract::Props as _;
+    let row_key = p.key.clone();
+    let name = p.label.clone();
+    let min = -(limit as f64);
+    let max = limit as f64;
+    Param::custom(p.key, p.label, move |ui, fields, cx| {
+        let env = Env::of(ui);
+        let stored = fields.number(&row_key).filter(|v| v.is_finite()).unwrap_or(0.0);
+        let whole = stored.round();
+        // Keep a recorded shift until a typed draft commits, so clearing or abandoning the draft keeps it intact.
+        let keep_recorded = !(min..=max).contains(&whole) || stored != whole;
+        let codec = NumberCodec::new(env.units().reader(None), 0);
+        let mut field = NumberField::new(name.clone(), Bind::given(Some(whole)).reset(Some(0.0)))
+            .codec(codec)
+            .range(min..=max)
+            .step(1.0)
+            .whole_only(true)
+            .clamp_display(true)
+            .commit_typed(keep_recorded);
+        if let Some(auto_key) = cx.part_key(&row_key) {
+            field = field.automation_key(auto_key);
+        }
+        let shown = field.show(ui);
+        let alert = if let Some(mut emptied) = shown.emptied {
+            emptied.kept = emptied.kept.round().clamp(min, max);
+            if !keep_recorded {
+                fields.set(&row_key, FieldValue::Int(emptied.kept as i64));
+            }
+            Some((emptied, true))
+        } else {
+            if let Some(v) = shown.edit.value().copied().flatten().filter(|v| v.is_finite() && (!keep_recorded || *v != whole)) {
+                fields.set(&row_key, FieldValue::Int(v.round().clamp(min, max) as i64));
+            }
+            shown.out_of_range.clone().map(|range| (range, false))
+        };
+        cx.gesture(&shown.edit.events);
+        cx.unparsed(shown.edit.unparsed || alert.is_some());
+        if let Some((range, invalid)) = alert
+            && !ui.is_sizing_pass()
+        {
+            ui.data_mut(|d| d.insert_temp(offset_alert_id(), Some(OffsetAlert { range, invalid, env })));
+        }
+        shown.edit.response
+    })
+    .opens_with(FieldValue::Int(0))
+    .on_set(set_offset_shift)
+}
+
+/// Remembers Offset's confirmed Horizontal and Vertical shifts beside its other options.
+fn remember_offset_shifts(ctx: &egui::Context, command: &str, fields: &DialogFields) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    let mut changed = false;
+    for name in ["horizontal", "vertical"] {
+        if let Some(v) = fields.int(name).or_else(|| fields.number(name).filter(|v| v.is_finite()).map(|v| v.round() as i64)) {
+            saved.set(name, FieldValue::Int(v));
+            changed = true;
+        }
+    }
+    if changed {
+        set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+    }
+}
+
+/// Seeds an action editor from its recorded shifts, or a menu editor from its last confirmed shifts
+/// clamped to the active document's limits (#31294).
+fn open_offset_shifts(app: &PhotocraftApp, command: &str, recorded: Option<&Value>, fields: &mut DialogFields) {
+    if filter_of(command) != OFFSET {
+        return;
+    }
+    // An alert the last dialog closed on belongs to that opening.
+    let _ = take_offset_alert(app.ctx());
+    if let Some(recorded) = recorded {
+        for key in ["horizontal", "vertical"] {
+            if let Some(value) = recorded.get(key).filter(|value| value.is_number()) {
+                fields.set(key, FieldValue::Json(value.clone()));
+            }
+        }
+        return;
+    }
+    let Some((h_limit, v_limit)) = offset_limits(app) else { return };
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &key) else { return };
+    for (name, limit) in [("horizontal", h_limit), ("vertical", v_limit)] {
+        if let Some(v) = saved.int(name).or_else(|| saved.number(name).filter(|v| v.is_finite()).map(|v| v.round() as i64)) {
+            fields.set(name, FieldValue::Int(v.clamp(-limit, limit)));
+        }
     }
 }
 
@@ -2719,6 +2900,8 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     // Replace Color's Selection / Image choice is the thumbnail's view, not a command param (#6281); no other
     // dialog has the key.
     map.remove(crate::dialogs::replace_color_preview::VIEW);
+    map.remove(OFFSET_LIMIT_HORIZONTAL);
+    map.remove(OFFSET_LIMIT_VERTICAL);
     if let Some(spec) = photocraft_engine::commands::find(command) {
         for key in document_keys(spec.params) {
             if let Some(index) = map.get(&key).and_then(Value::as_str).and_then(|text| text.parse::<i64>().ok()) {
