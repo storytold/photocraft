@@ -59,25 +59,26 @@ fn overlay_on_black_and_on_white_mix_in_linear_light_at_50_percent() {
     let active = doc.layers.first().map(|l| l.id);
     let params = json!({"radius": 0});
 
-    let overlay_masked = preview_proxy(doc.clone(), active, &params, &recipe(MaskViewMode::Overlay, 50.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
+    let overlay_masked = preview_proxy(doc.clone(), active, &params, &recipe(MaskViewMode::Overlay, 50.0, ColorIndicates::MaskedAreas), true, 1, None).unwrap();
     assert_rgb_near(flatten_u8(&overlay_masked, 5, 5), [255, 187, 187], "Overlay Masked White");
     assert_rgb_near(flatten_u8(&overlay_masked, 15, 5), [205, 92, 92], "Overlay Masked Grey");
     assert_rgb_near(flatten_u8(&overlay_masked, 25, 5), [189, 41, 161], "Overlay Masked Blue");
     assert_rgb_near(flatten_u8(&overlay_masked, 35, 5), RED, "Overlay Masked Selected Red unchanged");
 
-    let overlay_selected = preview_proxy(doc.clone(), active, &params, &recipe(MaskViewMode::Overlay, 50.0, ColorIndicates::SelectedAreas), 1, None).unwrap();
+    let overlay_selected =
+        preview_proxy(doc.clone(), active, &params, &recipe(MaskViewMode::Overlay, 50.0, ColorIndicates::SelectedAreas), true, 1, None).unwrap();
     assert_rgb_near(flatten_u8(&overlay_selected, 5, 5), WHITE, "Overlay Selected White untouched");
     assert_rgb_near(flatten_u8(&overlay_selected, 15, 5), GREY, "Overlay Selected Grey untouched");
     assert_rgb_near(flatten_u8(&overlay_selected, 25, 5), BLUE, "Overlay Selected Blue untouched");
     assert_rgb_near(flatten_u8(&overlay_selected, 35, 5), [238, 19, 19], "Overlay Selected Red");
 
-    let on_black = preview_proxy(doc.clone(), active, &params, &recipe(MaskViewMode::OnBlack, 50.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
+    let on_black = preview_proxy(doc.clone(), active, &params, &recipe(MaskViewMode::OnBlack, 50.0, ColorIndicates::MaskedAreas), true, 1, None).unwrap();
     assert_rgb_near(flatten_u8(&on_black, 5, 5), [187, 187, 187], "OnBlack White");
     assert_rgb_near(flatten_u8(&on_black, 15, 5), [92, 92, 92], "OnBlack Grey");
     assert_rgb_near(flatten_u8(&on_black, 25, 5), [19, 41, 161], "OnBlack Blue");
     assert_rgb_near(flatten_u8(&on_black, 35, 5), RED, "OnBlack Selected Red unchanged");
 
-    let on_white = preview_proxy(doc, active, &params, &recipe(MaskViewMode::OnWhite, 50.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
+    let on_white = preview_proxy(doc, active, &params, &recipe(MaskViewMode::OnWhite, 50.0, ColorIndicates::MaskedAreas), true, 1, None).unwrap();
     assert_rgb_near(flatten_u8(&on_white, 5, 5), WHITE, "OnWhite White");
     assert_rgb_near(flatten_u8(&on_white, 15, 5), [205, 205, 205], "OnWhite Grey");
     assert_rgb_near(flatten_u8(&on_white, 25, 5), [189, 192, 238], "OnWhite Blue");
@@ -91,15 +92,15 @@ fn extreme_opacities_onion_skin_and_original_doc_stay_intact() {
     let params = json!({"radius": 0});
 
     for (mode, full) in [(MaskViewMode::Overlay, [255, 0, 0]), (MaskViewMode::OnBlack, [0, 0, 0]), (MaskViewMode::OnWhite, [255, 255, 255])] {
-        let zero = preview_proxy(doc.clone(), active, &params, &recipe(mode, 0.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
+        let zero = preview_proxy(doc.clone(), active, &params, &recipe(mode, 0.0, ColorIndicates::MaskedAreas), true, 1, None).unwrap();
         assert_rgb_near(flatten_u8(&zero, 15, 5), GREY, &format!("{mode:?} 0%"));
 
-        let hundred = preview_proxy(doc.clone(), active, &params, &recipe(mode, 100.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
+        let hundred = preview_proxy(doc.clone(), active, &params, &recipe(mode, 100.0, ColorIndicates::MaskedAreas), true, 1, None).unwrap();
         assert_rgb_near(flatten_u8(&hundred, 15, 5), full, &format!("{mode:?} 100%"));
     }
 
     // Onion Skin still shows 80 % background alpha (no linear veil fill) and leaves document pixels unchanged.
-    let onion = preview_proxy(doc.clone(), active, &params, &recipe(MaskViewMode::OnionSkin, 20.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
+    let onion = preview_proxy(doc.clone(), active, &params, &recipe(MaskViewMode::OnionSkin, 20.0, ColorIndicates::MaskedAreas), true, 1, None).unwrap();
     let px = flatten_u8(&onion, 15, 5);
     assert!(px[3].abs_diff(204) <= 2, "OnionSkin 20% leaves 80% alpha, got {px:?}");
     assert_eq!(flatten_u8(&doc, 15, 5), [128, 128, 128, 255]);
@@ -112,10 +113,10 @@ fn unmeasured_opacities_keep_the_display_value_mix() {
     let params = json!({"radius": 0});
 
     // On Black at 25 % over white: 75 % of 255 in display values, not the linear-light mix.
-    let on_black = preview_proxy(doc.clone(), active, &params, &recipe(MaskViewMode::OnBlack, 25.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
+    let on_black = preview_proxy(doc.clone(), active, &params, &recipe(MaskViewMode::OnBlack, 25.0, ColorIndicates::MaskedAreas), true, 1, None).unwrap();
     assert_rgb_near(flatten_u8(&on_black, 5, 5), [191, 191, 191], "OnBlack 25% White");
 
-    let overlay = preview_proxy(doc, active, &params, &recipe(MaskViewMode::Overlay, 75.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
+    let overlay = preview_proxy(doc, active, &params, &recipe(MaskViewMode::Overlay, 75.0, ColorIndicates::MaskedAreas), true, 1, None).unwrap();
     assert_rgb_near(flatten_u8(&overlay, 5, 5), [255, 64, 64], "Overlay 75% White");
 }
 
@@ -127,22 +128,48 @@ fn translucent_backdrop_keeps_a_translucent_tint() {
     }
     let active = doc.layers.first().map(|l| l.id);
     let params = json!({"radius": 0});
-    let view = preview_proxy(doc, active, &params, &recipe(MaskViewMode::Overlay, 50.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
+    let view = preview_proxy(doc, active, &params, &recipe(MaskViewMode::Overlay, 50.0, ColorIndicates::MaskedAreas), true, 1, None).unwrap();
     let px = flatten_u8(&view, 15, 5);
     // Red at 50 % over grey at 50 % alpha: alpha 0.75, and the red tint is not the opaque linear mix (205, 92, 92).
     assert!(px[3].abs_diff(191) <= 3, "translucent pixel stays translucent, got {px:?}");
     assert!(px[0].abs_diff(213) <= 4 && px[1].abs_diff(43) <= 4, "display-value tint over the translucent pixel, got {px:?}");
 }
 
+/// The view of `doc` at Overlay 50 %, with the session's verdict on whether it is taken in sRGB.
+fn overlay_of(session: &photocraft_engine::Session, doc: Document) -> Document {
+    let active = doc.layers.first().map(|l| l.id);
+    let srgb = super::takes_srgb(session, &doc);
+    preview_proxy(doc, active, &json!({"radius": 0}), &recipe(MaskViewMode::Overlay, 50.0, ColorIndicates::MaskedAreas), srgb, 1, None).unwrap()
+}
+
 #[test]
 fn a_tagged_rgb8_document_keeps_the_display_value_mix() {
-    let mut doc = test_doc();
-    doc.icc_profile = Some(std::sync::Arc::new(vec![0u8; 128]));
-    let active = doc.layers.first().map(|l| l.id);
-    let params = json!({"radius": 0});
-    let view = preview_proxy(doc, active, &params, &recipe(MaskViewMode::Overlay, 50.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
-    assert_rgb_near(flatten_u8(&view, 5, 5), [255, 128, 128], "Overlay tagged White");
-    assert_rgb_near(flatten_u8(&view, 15, 5), [192, 64, 64], "Overlay tagged Grey");
+    let session = photocraft_engine::Session::new();
+    let mut tagged = test_doc();
+    tagged.icc_profile = Some(craft::cms::Builtin::AdobeRgbCompat.profile().to_bytes());
+    let view = overlay_of(&session, tagged);
+    assert_rgb_near(flatten_u8(&view, 5, 5), [255, 128, 128], "Overlay Adobe RGB White");
+    assert_rgb_near(flatten_u8(&view, 15, 5), [192, 64, 64], "Overlay Adobe RGB Grey");
+}
+
+#[test]
+fn an_untagged_document_under_a_non_srgb_working_space_keeps_the_display_value_mix() {
+    use photocraft_engine::color_cmds::ColorExt as _;
+    let mut working = photocraft_engine::Session::new();
+    working.color_mut().settings.working_rgb = "adobe-rgb-compat".into();
+    let view = overlay_of(&working, test_doc());
+    assert_rgb_near(flatten_u8(&view, 5, 5), [255, 128, 128], "Overlay untagged Adobe RGB working space White");
+    assert_rgb_near(flatten_u8(&view, 15, 5), [192, 64, 64], "Overlay untagged Adobe RGB working space Grey");
+}
+
+#[test]
+fn an_srgb_tagged_document_mixes_in_linear_light_like_an_untagged_one() {
+    let session = photocraft_engine::Session::new();
+    let mut tagged = test_doc();
+    tagged.icc_profile = Some(craft::cms::Builtin::Srgb.profile().to_bytes());
+    let view = overlay_of(&session, tagged);
+    assert_rgb_near(flatten_u8(&view, 5, 5), [255, 187, 187], "Overlay sRGB tagged White");
+    assert_rgb_near(flatten_u8(&view, 15, 5), [205, 92, 92], "Overlay sRGB tagged Grey");
 }
 
 #[test]
@@ -153,6 +180,6 @@ fn non_rgb8_documents_keep_the_display_value_mix() {
     doc.selection = Some(sel);
     let active = doc.layers.first().map(|l| l.id);
     let params = json!({"radius": 0});
-    let view = preview_proxy(doc, active, &params, &recipe(MaskViewMode::Overlay, 50.0, ColorIndicates::MaskedAreas), 1, None).unwrap();
+    let view = preview_proxy(doc, active, &params, &recipe(MaskViewMode::Overlay, 50.0, ColorIndicates::MaskedAreas), true, 1, None).unwrap();
     assert_rgb_near(flatten_u8(&view, 5, 5), [255, 128, 128], "Overlay 16-bit White");
 }
