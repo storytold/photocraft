@@ -94,10 +94,11 @@ fn write_warp(app: &mut PhotocraftApp, warp: Warp, nudged: Vec2, reset: bool, fl
         None => current.is_some_and(|w| w.replaces_stored),
     };
     let flat_over_stored = opened_flat.filter(|_| !reset);
+    let stored_source = current.is_some_and(|w| w.stored_source);
     let on_type = current.map_or_else(|| warps_type(app), |w| w.on_type);
     if let Some(t) = app.ui.transform.as_mut() {
         let flat = flat.unwrap_or_else(|| t.carried_grid(warp.bounds));
-        let warp = SessionWarp { replaces_stored, flat_over_stored, ..SessionWarp::new(warp, on_type) };
+        let warp = SessionWarp { replaces_stored, flat_over_stored, stored_source, ..SessionWarp::new(warp, on_type) };
         let mut warp = warp.entered_from(t.changed_quad()).flat_at(flat).moved_by(nudged);
         if let Some(shown) = shown {
             warp.mesh = shown.clone();

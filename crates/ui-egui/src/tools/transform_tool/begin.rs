@@ -1243,7 +1243,8 @@ fn report_warp(app: &mut PhotocraftApp, warp: SessionWarp, flat: Option<BezierMe
 fn stored_session_warp(doc: &Document, layer: &photocraft_doc::Layer) -> Option<SessionWarp> {
     let LayerContent::Smart(sm) = &layer.content else { return None };
     let flat_over_source = sm.warp.as_ref().is_none_or(Warp::is_identity);
-    let warp = SessionWarp::new(photocraft_engine::warp_cmds::smart_warp_to_edit(doc, layer)?, false).stored();
+    let mut warp = SessionWarp::new(photocraft_engine::warp_cmds::smart_warp_to_edit(doc, layer)?, false).stored();
+    warp.stored_source = true;
     if !warp.warp.is_identity() {
         return Some(warp.replacing_stored());
     }

@@ -3922,3 +3922,42 @@ fn only_an_unlinked_mask_is_a_target_of_its_own_among_several_layers() {
 
 #[path = "options_bar_end_buttons_tests.rs"]
 mod options_bar_end_buttons_tests;
+
+#[test]
+fn leaving_an_identity_stored_warp_restores_the_unlinked_mask_box_texels() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 32, 32));
+    let ctx = app.ctx().clone();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("edit.transform.warpGrid", json!({"size": 2})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = false;
+            mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 20, 64), &[0.0]);
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    begin(&mut app, &ctx).unwrap();
+    let texels = |app: &PhotocraftApp| app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap().0;
+    let of_box = texels(&app);
+    enter_warp(&mut app, &ctx).unwrap();
+    settle(&mut app);
+    let masked = texels(&app);
+    assert!(masked.pixels.iter().zip(&of_box.pixels).any(|(m, b)| b.a() > 0 && m.a() == 0), "Warp 的纹理应包含蒙版");
+    leave_warp(&mut app);
+    settle(&mut app);
+    assert_eq!(texels(&app), of_box, "退出 Warp 应恢复方框纹理");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
+    assert_eq!(texels(&app), masked, "撤销应恢复 Warp 纹理");
+    let _ = intercept(&mut app, "edit.redo", &json!({}));
+    assert_eq!(texels(&app), of_box, "重做应恢复方框纹理");
+    enter_warp(&mut app, &ctx).unwrap();
+    warp::change_grid(&mut app, 3, 3).unwrap();
+    assert!(open(&app).session.warp().unwrap().stored_source, "网格编辑应保留预览来源");
+    leave_warp(&mut app);
+    settle(&mut app);
+    assert_eq!(texels(&app), of_box, "编辑网格后退出仍应恢复方框纹理");
+}

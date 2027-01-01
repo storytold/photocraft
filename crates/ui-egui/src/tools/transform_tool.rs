@@ -484,7 +484,7 @@ enum WarpKind {
 fn warp_kind(warp: Option<&SessionWarp>) -> WarpKind {
     match warp {
         None => WarpKind::Box,
-        Some(w) if !w.on_type && (w.replaces_stored || w.flat_over_stored.is_some()) => WarpKind::Stored,
+        Some(w) if w.stored_source => WarpKind::Stored,
         Some(_) => WarpKind::Ordinary,
     }
 }
