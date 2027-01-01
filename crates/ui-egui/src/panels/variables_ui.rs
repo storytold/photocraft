@@ -660,11 +660,7 @@ fn define_page(ui: &mut egui::Ui, layers: &[LayerRow], state: &mut VariablesStat
     let row = shown_layer(layers, state.layer).and_then(|at| layers.get(at)).unwrap_or(row);
     GroupBox::new(tl!("Variable Type"), None).show(ui, |ui, _| {
         for (i, ty) in row.types().enumerate() {
-            with_env(
-                ui,
-                |env| env.id_salt = Some(egui::Id::unique((row.id, i))),
-                |ui| type_controls(ui, state, table, row.id, ty, &mut help, &mut picture),
-            );
+            with_env(ui, |env| env.id_salt = Some(egui::Id::unique((row.id, i))), |ui| type_controls(ui, state, table, row.id, ty, &mut help, &mut picture));
         }
     });
     description(ui, help, picture);
