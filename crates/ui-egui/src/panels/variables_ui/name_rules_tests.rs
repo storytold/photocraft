@@ -408,3 +408,60 @@ fn a_refused_ok_from_define_shows_the_data_sets_page_in_name_order() {
         assert_eq!(direction(&h, "Name"), Some(SortDirection::Ascending), "click {click}");
     }
 }
+
+/// Without a variable, a value edited under names the command would refuse is not silently left out of the save: OK is
+/// refused with the alert, nothing is saved and the dialog stays open.
+#[test]
+fn ok_without_variables_refuses_an_edited_value_under_stored_names_the_command_would_refuse() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let [first, second] = alike();
+    let (mut h, dialog) = page_of(&[first.as_str(), second.as_str()]);
+    let before = h.state().session.active().unwrap().doc.variables.data_sets.clone();
+    let ctx = h.ctx.clone();
+    let open = h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().unwrap();
+    open.state.data_sets[0].values = vec![super::SetValue { variable: "show".into(), kind: "visibility".into(), value: super::Cell::Flag(false) }];
+    open.set_json_field(&ctx, "defs", json!([])).unwrap();
+    h.run_steps(2);
+    for click in [true, false] {
+        if click {
+            ok(&h).click();
+        } else {
+            let error = crate::dialogs::testing::confirm(h.state_mut(), dialog).expect_err("a refused OK");
+            assert!(error.contains("in use"), "the refusal is the automation's error: {error}");
+        }
+        h.run_steps(4);
+        assert!(alert(&h).is_some(), "click {click}: an alert");
+        assert!(h.state().framework.dialogs.get_by_id::<VariablesDialog>(dialog).is_some(), "click {click}: the dialog is open");
+        assert_eq!(h.state().session.active().unwrap().doc.variables.data_sets, before, "click {click}: nothing was saved");
+        assert_eq!(variables(&h), 1, "click {click}: the variable stays");
+        dismiss(&mut h);
+    }
+}
+
+/// An Apply that fails after its definition edit committed leaves the document's sets as the baseline of the next
+/// check: names put back to the opening ones are then refused, not passed over for the command to drop.
+#[test]
+fn a_failed_apply_moves_the_baseline_of_the_unchanged_sets_check() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let [first, second] = alike();
+    let (mut h, dialog) = page_of(&[first.as_str(), second.as_str()]);
+    let open = h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().unwrap();
+    open.state.data_sets[0].name = "First".into();
+    open.state.data_sets[1].name = "Second".into();
+    // No set has this place, so the Apply fails once the edit is saved.
+    open.apply = Some(99);
+    let ctx = h.ctx.clone();
+    super::take(h.state_mut(), &ctx);
+    assert_eq!(saved(&h), ["First", "Second"], "the edit was saved before the Apply failed: {}", h.state().ui.status);
+    let open = h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().unwrap();
+    open.state.data_sets[0].name = first;
+    open.state.data_sets[1].name = second;
+    open.set_json_field(&ctx, "defs", json!([])).unwrap();
+    h.run_steps(2);
+    let error = crate::dialogs::testing::confirm(h.state_mut(), dialog).expect_err("a refused OK");
+    assert!(error.contains("in use"), "{error}");
+    h.run_steps(4);
+    assert!(alert(&h).is_some(), "an alert");
+    assert!(h.state().framework.dialogs.get_by_id::<VariablesDialog>(dialog).is_some(), "the dialog is open");
+    assert_eq!(saved(&h), ["First", "Second"], "nothing more was saved");
+}

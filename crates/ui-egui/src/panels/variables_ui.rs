@@ -214,6 +214,17 @@ impl VariablesState {
         json!({"defs": self.defs, "dataSets": self.data_sets})
     }
 
+    /// Whether the data sets are those of `document` (the state as the document holds it), not counting the values
+    /// the dialog gives every set for a variable of the document.
+    fn same_sets_as(&self, document: &VariablesState) -> bool {
+        let mut mine = document.clone();
+        mine.data_sets.clone_from(&self.data_sets);
+        mine.fill_values();
+        let mut theirs = document.clone();
+        theirs.fill_values();
+        mine.data_sets == theirs.data_sets
+    }
+
     /// Keeps `cur` within the rows.
     fn clamp(&mut self) {
         self.cur = self.cur.min(self.data_sets.len().saturating_sub(1));
@@ -256,8 +267,8 @@ pub struct VariablesDialog {
     opening: Option<VariablesState>,
     /// The check of the data set names (#26699).
     names: NameCheck,
-    /// The data set names as the document holds them: names the dialog did not change need no new check.
-    stored: Vec<String>,
+    /// The variables and data sets as the document holds them: sets the dialog did not change need no new check.
+    stored: VariablesState,
 }
 
 /// Where the check of a data set's name stands (#26699): a name is checked when the focus leaves the Name field, and
@@ -315,15 +326,15 @@ impl NameCheck {
     }
 
     /// Checks every name, as OK and Apply do, compared as `image.variables.define` stores them. A refusal shows the
-    /// set to rename on the Data Sets page. Without a variable the page has no Name field and the sets hold no value:
-    /// the names in `stored`, those the document holds, are left as the dialog found them, and other names (an
-    /// automation client's) are refused only for what the command would refuse, so that OK never closes the dialog
-    /// over an edit the command then drops.
-    fn check_all(&mut self, state: &mut VariablesState, stored: &[String]) -> bool {
+    /// set to rename on the Data Sets page. Without a variable the page has no Name field: sets exactly as the
+    /// document holds them (`stored`, names and values) are left as the dialog found them, and any other sets (an
+    /// automation client's, or with an edited value) are refused for what the command would refuse, so that OK never
+    /// closes the dialog over an edit the command then drops.
+    fn check_all(&mut self, state: &mut VariablesState, stored: &VariablesState) -> bool {
         let names = state.data_sets.iter().map(|set| set.name.as_str());
         let problem = if !state.defs.is_empty() {
             data_set_name_problem(names.map(data_set_name))
-        } else if names.clone().eq(stored.iter().map(String::as_str)) {
+        } else if state.same_sets_as(stored) {
             None
         } else {
             data_set_cut_problem(names)
@@ -385,7 +396,7 @@ impl NameCheck {
 
 impl VariablesDialog {
     fn new(state: VariablesState, layers: Vec<(u64, String, bool)>) -> Self {
-        let stored = state.data_sets.iter().map(|set| set.name.clone()).collect();
+        let stored = state.clone();
         VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, names: NameCheck::default(), table: ValueTable::default(), stored }
     }
 }
@@ -955,12 +966,12 @@ fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>) -
     let saved = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
     let edited = saved.as_ref().is_none_or(|saved| saved.defs != state.defs || saved.data_sets != state.data_sets);
     if index.is_none() || edited {
-        // Sets whose names the dialog did not change stay as the document holds them when the command would refuse
-        // those names (a document from before names were cut), so the edit of the variables is not lost with them.
-        // With a variable defined OK and Apply refuse such names before this, so no edited value is left out.
+        // Sets the dialog did not change stay as the document holds them when the command would refuse their names
+        // (a document from before names were cut), so the edit of the variables is not lost with them. OK and Apply
+        // refuse such names before this when a set was edited, so no edited value is left out.
         let names = || state.data_sets.iter().map(|set| set.name.as_str());
-        let names_kept = saved.is_some_and(|saved| saved.data_sets.iter().map(|set| set.name.as_str()).eq(names()));
-        let kept = names_kept && data_set_cut_problem(names()).is_some();
+        let sets_kept = saved.as_ref().is_some_and(|saved| state.same_sets_as(saved));
+        let kept = sets_kept && data_set_cut_problem(names()).is_some();
         app.run("image.variables.define", if kept { json!({"defs": state.defs}) } else { state.params() })?;
     }
     if let Some(index) = index {
@@ -980,17 +991,20 @@ fn finish(app: &mut PhotocraftApp, answer: VariablesAnswer) -> Result<(), String
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     let pending = app.framework.dialogs.get_mut::<VariablesDialog>().and_then(|d| d.apply.take().map(|index| (index, d.state.clone())));
     if let Some((index, state)) = pending {
-        match save(app, &state, Some(index)) {
-            Ok(()) => {
-                let applied = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
-                if let (Some(mut fresh), Some(dialog)) = (applied, app.framework.dialogs.get_mut::<VariablesDialog>()) {
-                    fresh.cur = state.cur;
-                    fresh.clamp();
-                    dialog.stored = fresh.data_sets.iter().map(|set| set.name.clone()).collect();
-                    dialog.state = fresh;
-                }
+        let saved = save(app, &state, Some(index));
+        let applied = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
+        if let (Some(mut fresh), Some(dialog)) = (applied, app.framework.dialogs.get_mut::<VariablesDialog>()) {
+            // The definition edit commits before an Apply that then fails, so the sets the document holds are the
+            // baseline of the next check either way; only a done Apply takes the document's state into the dialog.
+            dialog.stored.clone_from(&fresh);
+            if saved.is_ok() {
+                fresh.cur = state.cur;
+                fresh.clamp();
+                dialog.state = fresh;
             }
-            Err(error) => app.ui.status = error,
+        }
+        if let Err(error) = saved {
+            app.ui.status = error;
         }
     }
     if let Some(DialogResult::Ok(answer)) = app.framework.dialogs.take::<VariablesDialog>()

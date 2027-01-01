@@ -1258,6 +1258,10 @@ fn problem_text(problem: &photocraft_engine::ImportProblem) -> String {
         P::DuplicateName(name) => crate::i18n::fmt(tl!("'{name}' appears more than once in the first line."), &[("name", name)]),
         P::MissingValue(set) => crate::i18n::fmt(tl!("Data set {set} was incomplete."), &[("set", &set.to_string())]),
         P::ExtraValues(set) => crate::i18n::fmt(tl!("Too many values were listed for data set {set}."), &[("set", &set.to_string())]),
+        P::NamesAlike(set) => crate::i18n::fmt(
+            tl!("The name of data set {set} is the same as the name of an earlier data set in its first 255 characters."),
+            &[("set", &set.to_string())],
+        ),
     }
 }
 
