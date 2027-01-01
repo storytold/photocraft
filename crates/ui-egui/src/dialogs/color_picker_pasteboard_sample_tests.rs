@@ -34,17 +34,13 @@ fn picker_color(app: &mut PhotocraftApp) -> Value {
 
 #[test]
 fn primary_click_samples_the_current_theme_surround() {
-    let mut actual = Vec::new();
-    for mode in ["dark", "light"] {
-        let mut app = open_picker(json!({"interface.appearanceMode": mode, "interface.darkTheme": "studio", "interface.lightTheme": "classic"}));
-        let fill = StyleCx::with_root(app.ctx(), |style| SurroundLook::of(style.tokens).fill);
-        let expected = format!("#{:02x}{:02x}{:02x}", fill.r(), fill.g(), fill.b());
-        testing::clear_of_dialogs(&mut app, PASTEBOARD);
-        testing::click(&mut app, PASTEBOARD, Modifiers::NONE);
-        assert_eq!(picker_color(&mut app), expected);
-        actual.push(fill);
-    }
-    assert_ne!(actual[0], actual[1], "the two themes use different surrounds");
+    // Not the default theme, so a fixed surround colour would show.
+    let mut app = open_picker(json!({"interface.appearanceMode": "light", "interface.lightTheme": "classic"}));
+    let fill = StyleCx::with_root(app.ctx(), |style| SurroundLook::of(style.tokens).fill);
+    let expected = format!("#{:02x}{:02x}{:02x}", fill.r(), fill.g(), fill.b());
+    testing::clear_of_dialogs(&mut app, PASTEBOARD);
+    testing::click(&mut app, PASTEBOARD, Modifiers::NONE);
+    assert_eq!(picker_color(&mut app), expected);
 }
 
 #[test]

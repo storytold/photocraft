@@ -21,7 +21,7 @@ pub(crate) const fn code(c: &[u8; 4]) -> i32 {
     i32::from_be_bytes(*c)
 }
 
-const KNOWN: [Known; 55] = [
+const KNOWN: [Known; 57] = [
     Known { class: "GsnB", filter_id: code(b"GsnB"), name: "Gaussian Blur...", command: "filter.blur.gaussianBlur" },
     Known { class: "boxblur", filter_id: 840, name: "Box Blur...", command: "filter.blur.boxBlur" },
     Known { class: "MtnB", filter_id: code(b"MtnB"), name: "Motion Blur...", command: "filter.blur.motionBlur" },
@@ -69,14 +69,16 @@ const KNOWN: [Known; 55] = [
     Known { class: "ShrM", filter_id: code(b"ShrM"), name: "Sharpen More", command: "filter.sharpen.sharpenMore" },
     Known { class: "ShrE", filter_id: code(b"ShrE"), name: "Sharpen Edges", command: "filter.sharpen.sharpenEdges" },
     Known { class: "Slrz", filter_id: code(b"Slrz"), name: "Solarize", command: "filter.stylize.solarize" },
+    Known { class: "NTSC", filter_id: code(b"NTSC"), name: "NTSC Colors", command: "filter.video.ntscColors" },
     // Smart Sharpen has a numeric filterID and a stringID class, like Box Blur.
     Known { class: SMART_SHARPEN, filter_id: 1131, name: "Smart Sharpen...", command: "filter.sharpen.smartSharpen" },
     Known { class: "DstS", filter_id: code(b"DstS"), name: "Dust & Scratches...", command: "filter.noise.dustAndScratches" },
     // Distort (Photoshop 27, `corpus`-style check: one smart object per filter saved from Photoshop
-    // and read back). Shear isn't mapped yet: its curve lives on Photoshop's own grid.
+    // and read back).
     Known { class: "Pnch", filter_id: code(b"Pnch"), name: "Pinch...", command: "filter.distort.pinch" },
     Known { class: "Plr ", filter_id: code(b"Plr "), name: "Polar Coordinates...", command: "filter.distort.polarCoordinates" },
     Known { class: "Rple", filter_id: code(b"Rple"), name: "Ripple...", command: "filter.distort.ripple" },
+    Known { class: "Shr ", filter_id: code(b"Shr "), name: "Shear...", command: "filter.distort.shear" },
     Known { class: "Sphr", filter_id: code(b"Sphr"), name: "Spherize...", command: "filter.distort.spherize" },
     Known { class: "Twrl", filter_id: code(b"Twrl"), name: "Twirl...", command: "filter.distort.twirl" },
     Known { class: "Wave", filter_id: code(b"Wave"), name: "Wave...", command: "filter.distort.wave" },
@@ -95,7 +97,7 @@ const KNOWN: [Known; 55] = [
 pub(super) const LENSES: [(&[u8; 4], &str); 4] = [(b"Zm  ", "zoom"), (b"Nkn ", "prime35"), (b"Nkn1", "prime105"), (b"PnVs", "moviePrime")];
 
 /// Classes of the filters that have no options: Photoshop stores them without a `Fltr`.
-pub(super) const NO_OPTIONS: [&str; 11] = ["Blr ", "BlrM", "Avrg", "Dspc", "FndE", "Fct ", "Frgm", "Shrp", "ShrM", "ShrE", "Slrz"];
+pub(super) const NO_OPTIONS: [&str; 12] = ["Blr ", "BlrM", "Avrg", "Dspc", "FndE", "Fct ", "Frgm", "Shrp", "ShrM", "ShrE", "Slrz", "NTSC"];
 
 // ---------- Smart Sharpen and Dust & Scratches ----------
 //
@@ -219,9 +221,8 @@ fn int_in(f: &Descriptor, key: &str, lo: i32, hi: i32) -> Option<i32> {
     int(f, key).filter(|v| (lo..=hi).contains(v))
 }
 
-/// True when `f` holds only the given keys, each at most once. A filter with a setting we don't
-/// know about (Radial Blur's off-centre centre, for one) or a repeated one is kept verbatim rather
-/// than losing that setting.
+/// True when `f` holds only the given keys, each at most once. A filter with an unknown or
+/// repeated setting is kept verbatim rather than losing that setting.
 fn only_keys(f: &Descriptor, keys: &[&str]) -> bool {
     f.items.iter().all(|(k, _)| keys.iter().any(|x| k.is(x))) && keys.iter().all(|key| f.items.iter().filter(|(k, _)| k.is(key)).count() <= 1)
 }
@@ -501,6 +502,13 @@ const WAVE_KEYS: [&str; 10] = ["Wvtp", "NmbG", "WLMn", "WLMx", "AmMn", "AmMx", "
 pub(super) fn known_params(class: &str, f: Option<&Descriptor>, item: &Descriptor) -> Option<(&'static str, J)> {
     let k = KNOWN.iter().find(|k| k.class == class)?;
     let params = match f {
+        // Rebuilding an editable NTSC entry drops fields outside the settings-free form.
+        None if class == "NTSC"
+            && (!matches!(item.get("hasoptions"), None | Some(Value::Boolean(false)))
+                || !only_keys(item, &["Nm  ", "blendOptions", "enab", "hasoptions", "FrgC", "BckC", "filterID"])) =>
+        {
+            return None;
+        }
         None if class == "adaptCorrect" || class == "Invr" || NO_OPTIONS.contains(&class) => json!({}),
         None => return None,
         Some(f) => distort_filter_params(class, f)
@@ -512,8 +520,39 @@ pub(super) fn known_params(class: &str, f: Option<&Descriptor>, item: &Descripto
     Some((k.command, params))
 }
 
+/// PSD stores horizontal offsets in 64ths and vertical positions on a one-based grid.
+/// Reject curves that the renderer would sort or merge on playback.
+pub(super) fn shear_curve(points: &[[f64; 2]]) -> bool {
+    points.iter().all(|&[t, x]| (0.0..=1.0).contains(&t) && (-1.0..=63.0 / 64.0).contains(&x))
+        && points.windows(2).all(|p| p[1][0] as f32 - p[0][0] as f32 >= 1e-6)
+}
+
+pub(super) const SHEAR_POINTS: std::ops::RangeInclusive<usize> = 2..=4096;
+
+fn shear_params(f: &Descriptor) -> Option<J> {
+    if !exact_keys(f, &["ShrP", "UndA", "ShrS", "ShrE"]) {
+        return None;
+    }
+    let Value::List(grid) = f.get("ShrP")? else { return None };
+    if !SHEAR_POINTS.contains(&grid.len()) || int(f, "ShrS")? != 0 || int(f, "ShrE")? != i32::try_from(grid.len() - 1).ok()? {
+        return None;
+    }
+    let areas = enum_name(f, "UndA", "UndA", &UNDEFINED_AREAS)?;
+    let mut points = Vec::with_capacity(grid.len());
+    for entry in grid {
+        let Value::Descriptor(point) = entry else { return None };
+        if !point.class_id.is("Pnt ") || !exact_keys(point, &["Hrzn", "Vrtc"]) {
+            return None;
+        }
+        let t = (double(point, "Vrtc")? - 1.0) / 127.0;
+        points.push([t, double(point, "Hrzn")? / 64.0]);
+    }
+    shear_curve(&points).then(|| json!({"points": points, "undefinedAreas": areas}))
+}
+
 fn distort_filter_params(class: &str, f: &Descriptor) -> Option<J> {
     Some(match (class, Some(f)) {
+        ("Shr ", Some(f)) => shear_params(f)?,
         ("Pnch", Some(f)) if exact_keys(f, &["Amnt"]) => json!({"amount": int(f, "Amnt")?}),
         ("Twrl", Some(f)) if exact_keys(f, &["Angl"]) => json!({"angle": int(f, "Angl")?}),
         ("Rple", Some(f)) if exact_keys(f, &["Amnt", "RplS"]) => json!({"amount": int(f, "Amnt")?, "size": enum_name(f, "RplS", "RplS", &RIPPLE_SIZE)?}),
@@ -574,11 +613,23 @@ fn blur_filter_params(class: &str, f: &Descriptor) -> Option<J> {
             "quality": enum_name(f, "SmBQ", "SmBQ", &SMART_BLUR_QUALITY)?,
             "mode": enum_name(f, "SmBM", "SmBM", &SMART_BLUR_MODE)?,
         }),
-        ("RdlB", Some(f)) if only_keys(f, &["Amnt", "BlrM", "BlrQ"]) => json!({
-            "amount": int_in(f, "Amnt", 1, 100)?,
-            "method": enum_name(f, "BlrM", "BlrM", &RADIAL_METHOD)?,
-            "quality": enum_name(f, "BlrQ", "BlrQ", &RADIAL_QUALITY)?,
-        }),
+        ("RdlB", Some(f)) if only_keys(f, &["Amnt", "BlrM", "BlrQ", "Cntr"]) => {
+            let mut params = json!({
+                "amount": int_in(f, "Amnt", 1, 100)?,
+                "method": enum_name(f, "BlrM", "BlrM", &RADIAL_METHOD)?,
+                "quality": enum_name(f, "BlrQ", "BlrQ", &RADIAL_QUALITY)?,
+            });
+            if let Some(value) = f.get("Cntr") {
+                let Value::Descriptor(centre) = value else { return None };
+                if !centre.class_id.is("Pnt ") || !centre.name.to_string_lossy().is_empty() || !exact_keys(centre, &["Hrzn", "Vrtc"]) {
+                    return None;
+                }
+                // A centre beyond the edge blurs from the nearest point inside.
+                params["centerX"] = json!(double(centre, "Hrzn")?.clamp(0.0, 1.0));
+                params["centerY"] = json!(double(centre, "Vrtc")?.clamp(0.0, 1.0));
+            }
+            params
+        }
         _ => return None,
     })
 }

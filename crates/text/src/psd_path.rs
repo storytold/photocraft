@@ -476,6 +476,21 @@ fn box_frame(x: f64, y: f64, w: f64, h: f64) -> E {
     E::Dict(vec![("0".into(), E::Dict(vec![("1".into(), E::Dict(vec![("0".into(), E::Array(pts))])), ("2".into(), data)]))])
 }
 
+/// The frame list entry of a type layer in a block written from nothing: the box of paragraph text, the path of type on
+/// a path, and the direction of vertical type (`/0 /2 /1` 2), which the reference reads here (#31542, measured).
+pub(crate) fn native_frame(shape: &TextShape, vertical: bool) -> E {
+    let mut entry = match shape {
+        TextShape::Box { x, y, width, height } => box_frame(f64::from(*x), f64::from(*y), f64::from(*width), f64::from(*height)),
+        TextShape::Area { path } => crate::area::path_bounds(path).map_or_else(point_frame, |(x0, y0, x1, y1)| box_frame(x0, y0, x1 - x0, y1 - y0)),
+        TextShape::Point | TextShape::Path { .. } => point_frame(),
+    };
+    update_frame(&mut entry, shape);
+    if vertical && let Some(data @ E::Dict(_)) = entry.get_mut("0").and_then(|f| f.get_mut("2")) {
+        data.set("1", E::Int(2));
+    }
+    entry
+}
+
 /// Brings the frame list entry `entry` (`<< /0 frame >>`) of a type layer up to date with its
 /// `shape`: type on a path gets a path frame for its path (left byte for byte when it already
 /// holds that path, e.g. Photoshop's own after an unedited save), and a layer no longer on a path

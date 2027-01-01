@@ -49,6 +49,55 @@ fn a_layer_in_a_hidden_group_is_hidden() {
     assert!(s.execute("paint.stroke", json!({"points": [[10, 10]]})).unwrap_err().to_string().contains(HIDDEN));
 }
 
+/// #33248, #33523: Burn and Dodge look at the layer's own eye only. Their Alt strokes, the Sponge and a layer mask keep
+/// the refusal.
+#[test]
+fn dodge_and_burn_work_on_a_pixel_layer_in_a_hidden_group() {
+    for cmd in ["paint.dodge", "paint.burn"] {
+        tones_a_pixel_layer_in_a_hidden_group(cmd);
+    }
+}
+
+fn tones_a_pixel_layer_in_a_hidden_group(cmd: &str) {
+    let (mut s, id) = session();
+    s.execute("edit.fill", json!({"color": "#808080"})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    let g = s.active().unwrap().active_layer.unwrap().0;
+    let before = pixel(&mut s);
+    s.execute("layer.setProps", json!({"layer": g, "visible": false})).unwrap();
+    s.execute("layer.select", json!({"layer": id})).unwrap();
+    let click = |target: &str| json!({"points": [[10, 10]], "size": 9, "target": target});
+    let mut alt_stroke = click("pixels");
+    alt_stroke["altSwap"] = json!(true);
+    for (refused, params) in [("paint.sponge", click("pixels")), (cmd, click("mask")), (cmd, alt_stroke)] {
+        let e = s.execute(refused, params.clone()).unwrap_err().to_string();
+        assert!(e.contains(HIDDEN), "{refused} {params}: {e}");
+    }
+    // Colour channels were not measured: an explicit target and the Channels panel's selection stay refused.
+    let steps = s.active().unwrap().history.past_len();
+    for target in [json!({"colors": [0]}), json!({"colors": [0, 1]}), json!({"color": 2})] {
+        let params = json!({"points": [[10, 10]], "size": 9, "target": target});
+        let e = s.execute(cmd, params).unwrap_err().to_string();
+        assert!(e.contains(HIDDEN), "{cmd} {target}: {e}");
+    }
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    let e = s.execute(cmd, json!({"points": [[10, 10]], "size": 9})).unwrap_err().to_string();
+    assert!(e.contains(HIDDEN), "{cmd}, red channel targeted: {e}");
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "{cmd}: the refused strokes changed nothing");
+    s.execute(cmd, click("pixels")).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{cmd}");
+    s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    assert!(s.execute(cmd, click("pixels")).unwrap_err().to_string().contains(HIDDEN), "{cmd}: its own eye off");
+    for layer in [id, g] {
+        s.execute("layer.setProps", json!({"layer": layer, "visible": true})).unwrap();
+    }
+    let after = pixel(&mut s);
+    let (from, to) = (before[0].as_f64().unwrap(), after[0].as_f64().unwrap());
+    assert!(if cmd == "paint.dodge" { to > from } else { to < from }, "{cmd} shows with the group: {before} -> {after}");
+}
+
 #[test]
 fn alpha_channels_of_a_hidden_layer_still_paint() {
     let (mut s, id) = session();

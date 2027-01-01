@@ -1,5 +1,6 @@
 use super::*;
 use crate::theme::AppTheme;
+use craft::ui::contract::Scroll;
 use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::{
@@ -24,7 +25,8 @@ fn harness(section: usize, brush: BrushSettings, tool: Tool) -> Harness<'static,
                 ready = true;
                 return;
             }
-            section_body(&mut state.app, ui, &mut state.brush, section, state.tool);
+            // As `BrushSettingsPanel` shows a page: the tip grid fills what the page's other rows leave (#28353).
+            Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| section_body(&mut state.app, ui, &mut state.brush, section, state.tool));
         },
         state,
     );
@@ -204,3 +206,6 @@ fn percent_fields_store_whole_percents_as_fractions_in_range() {
 
 #[path = "../brush_transfer_pencil_flow_tests.rs"]
 mod brush_transfer_pencil_flow_tests;
+
+#[path = "../brush_settings_tip_grid_layout_tests.rs"]
+mod brush_settings_tip_grid_layout_tests;
