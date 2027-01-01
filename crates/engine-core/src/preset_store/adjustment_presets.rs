@@ -17,9 +17,7 @@ pub(super) fn load(backend: &dyn PresetBackend) -> Result<Option<AdjustmentLibra
         Err(e) if missing_file(&e) => return Ok(None),
         Err(e) => return Err(format!("adjustment presets: {ADJUSTMENT_PRESETS_FILE} skipped: {e}")),
     };
-    decode_file(&bytes)
-        .map(Some)
-        .map_err(|e| format!("adjustment presets: {ADJUSTMENT_PRESETS_FILE} skipped, your own adjustment presets are not shown: {e}"))
+    decode_file(&bytes).map(Some).map_err(|e| format!("adjustment presets: {ADJUSTMENT_PRESETS_FILE} skipped, your own adjustment presets are not shown: {e}"))
 }
 
 impl PresetStore {

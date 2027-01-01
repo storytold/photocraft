@@ -18,11 +18,8 @@ fn rgb() -> Session {
 }
 
 fn new_doc(s: &mut Session, mode: &str) {
-    s.execute(
-        "file.new",
-        json!({"width": 32, "height": 32, "mode": mode, "depth": 8, "background": "backgroundColor", "backgroundColor": [0.8, 0.2, 0.1]}),
-    )
-    .unwrap();
+    s.execute("file.new", json!({"width": 32, "height": 32, "mode": mode, "depth": 8, "background": "backgroundColor", "backgroundColor": [0.8, 0.2, 0.1]}))
+        .unwrap();
 }
 
 /// Adds an adjustment layer of `kind` and returns its id.
@@ -269,11 +266,9 @@ fn an_empty_name_is_refused_and_duplicate_names_get_distinct_ids() {
     let hue = add(&mut s, "hueSaturation", json!({"saturation": 30}));
     let before = listed(&mut s);
     for name in ["", "   "] {
-        for (cmd, params) in [
-            (SAVE, json!({"name": name, "layers": [curves]})),
-            (NEW_GROUP, json!({ "name": name })),
-            (RENAME, json!({"id": "tone.openShadows", "name": name})),
-        ] {
+        for (cmd, params) in
+            [(SAVE, json!({"name": name, "layers": [curves]})), (NEW_GROUP, json!({ "name": name })), (RENAME, json!({"id": "tone.openShadows", "name": name}))]
+        {
             let Err(EngineError::BadParams { msg, .. }) = s.execute(cmd, params) else { panic!("{cmd} took {name:?}") };
             assert!(msg.contains("name is empty"), "{cmd}: {msg}");
         }

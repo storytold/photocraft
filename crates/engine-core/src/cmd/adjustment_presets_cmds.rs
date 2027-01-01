@@ -24,11 +24,11 @@ use crate::{EngineError, Result, Session};
 
 #[path = "adjustment_presets_library.rs"]
 mod library;
-pub(crate) use library::{decode_file, encode_file, library_mut};
 pub use library::{
     AdjustmentLibrary, Body, DELETE, LibGroup, LibPreset, MAX_GROUP_DEPTH, MAX_NAME_CHARS, MAX_STEPS, NEW_GROUP, OwnStep, PICTURE_SIDE, RENAME, SAVE,
     decode_picture, library, savable,
 };
+pub(crate) use library::{decode_file, encode_file, library_mut};
 
 /// Lists the presets, by group, with what the active document takes.
 pub const LIST: &str = "adjustment.presets.list";
@@ -290,11 +290,8 @@ fn listed_group(s: &Session, group: &LibGroup) -> Value {
         .iter()
         .map(|preset| {
             let reason = unavailable_preset(s, preset);
-            let layers: Vec<Value> = Recipe::of(&preset.body)
-                .steps
-                .iter()
-                .map(|step| json!({"kind": step.kind, "params": step.params, "mode": blend_name(step.blend)}))
-                .collect();
+            let layers: Vec<Value> =
+                Recipe::of(&preset.body).steps.iter().map(|step| json!({"kind": step.kind, "params": step.params, "mode": blend_name(step.blend)})).collect();
             json!({
                 "id": preset.id, "name": preset.name, "own": preset.builtin().is_none(), "layers": layers,
                 "available": reason.is_none(), "reason": reason, "hasPicture": preset.picture().is_some(),

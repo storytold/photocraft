@@ -137,6 +137,9 @@ fn the_keyboard_reaches_a_tile_and_applies_it() {
     h.get_by_role_and_label(Role::Tab, "Presets").focus();
     h.run_steps(4);
     press(&mut h, Key::Tab);
+    // The New Group button above the grid comes first (New Preset and Delete are greyed here, #27438).
+    assert_eq!(focused(&h), Some((Role::Button, "Create a new preset group".to_string())));
+    press(&mut h, Key::Tab);
     assert_eq!(focused(&h), Some((Role::ListBox, "Adjustment presets".to_string())), "Tab enters the presets");
     press(&mut h, Key::ArrowDown);
     assert_eq!(focused(&h), Some((Role::ListItem, "Open Shadows".to_string())));
@@ -181,6 +184,8 @@ fn a_group_closes_and_opens_by_keyboard() {
     open_presets(&mut h);
     h.get_by_role_and_label(Role::Tab, "Presets").focus();
     h.run_steps(4);
+    // Past the New Group button above the grid (#27438), into the grid.
+    press(&mut h, Key::Tab);
     press(&mut h, Key::Tab);
     press(&mut h, Key::ArrowDown);
     press(&mut h, Key::ArrowUp);
