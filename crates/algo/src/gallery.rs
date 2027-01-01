@@ -368,7 +368,9 @@ impl SpinStrobe {
             centers.push((0.0, 1.0));
         } else {
             let half = theta * 0.5;
-            let step = theta / (flashes - 1) as f32;
+            // A full turn's ends meet: spread the flashes over it without doubling one.
+            let gaps = if theta >= std::f32::consts::TAU - 1e-4 { flashes } else { flashes - 1 };
+            let step = theta / gaps as f32;
             for f in 0..flashes {
                 centers.push((-half + f as f32 * step).sin_cos());
             }

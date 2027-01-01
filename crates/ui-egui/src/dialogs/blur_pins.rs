@@ -34,10 +34,10 @@ const STROBE_DURATION: &str = "strobeFlashDuration";
 
 /// Per-spin strobe parameters (whole numbers), kept in `fields["pins"]` alongside the pin geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SpinStrobe {
-    strength: i64,
-    flashes: i64,
-    duration: i64,
+pub(crate) struct SpinStrobe {
+    pub(crate) strength: i64,
+    pub(crate) flashes: i64,
+    pub(crate) duration: i64,
 }
 
 impl Default for SpinStrobe {
@@ -149,7 +149,8 @@ pub(crate) fn seed_saved_space(fields: &mut DialogFields, command: &str, recorde
 fn saved_selection(kind: BlurKind, recorded: &serde_json::Map<String, Value>) -> Option<usize> {
     let pins = recorded.get("pins")?.as_array()?;
     let full = pin_json(kind, &BlurPin::new(0.5, 0.5, DEFAULT_AMOUNT), SpinStrobe::default());
-    let keys: Vec<&String> = full.as_object()?.keys().collect();
+    let keys: Vec<&String> =
+        full.as_object()?.keys().filter(|key| ![STROBE_STRENGTH, STROBE_FLASHES, STROBE_DURATION].contains(&key.as_str())).collect();
     pins.iter().position(|pin| {
         pin.as_object().is_some_and(|pin| {
             keys.iter().all(|key| pin.contains_key(key.as_str()))
@@ -333,7 +334,7 @@ fn strobes_of(fields: &DialogFields, pins: &BlurPins) -> Vec<SpinStrobe> {
 }
 
 /// Keeps `strobes` aligned with `after.pins` when the panel or overlay adds or removes a pin.
-fn reconcile_strobes(before: &BlurPins, after: &BlurPins, strobes: &mut Vec<SpinStrobe>) {
+pub(crate) fn reconcile_strobes(before: &BlurPins, after: &BlurPins, strobes: &mut Vec<SpinStrobe>) {
     if after.kind != BlurKind::Spin {
         return;
     }
@@ -341,7 +342,11 @@ fn reconcile_strobes(before: &BlurPins, after: &BlurPins, strobes: &mut Vec<Spin
         let copied = before.selected.and_then(|i| strobes.get(i).copied()).unwrap_or_default();
         strobes.push(copied);
     } else if after.pins.len() + 1 == before.pins.len() {
-        let removed = (0..before.pins.len()).find(|&i| after.pins.get(i) != before.pins.get(i)).or(before.selected);
+        let removed = before
+            .selected
+            .filter(|&i| i < before.pins.len() && before.pins[..i] == after.pins[..i] && before.pins[i + 1..] == after.pins[i..])
+            .or_else(|| (0..before.pins.len()).find(|&i| after.pins.get(i) != before.pins.get(i)))
+            .or(before.selected);
         if let Some(index) = removed.filter(|&i| i < strobes.len()) {
             strobes.remove(index);
         }

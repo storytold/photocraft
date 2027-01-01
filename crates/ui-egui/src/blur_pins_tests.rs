@@ -12,7 +12,8 @@ use photocraft_engine::smart_cmds::{PIN_SPACE, PIN_SPACE_OBJECT};
 
 use crate::PhotocraftApp;
 use crate::blur_pins::{
-    COMMAND, IRIS, SPIN, TILT, document_bounds, initial, kind_of, object_space, pins_of, seed_saved_space, write_pins, write_selected_geometry,
+    COMMAND, IRIS, SPIN, SpinStrobe, TILT, document_bounds, initial, kind_of, object_space, pins_of, reconcile_strobes, seed_saved_space, write_pins,
+    write_selected_geometry,
 };
 
 fn app_with(selection: bool) -> Box<PhotocraftApp> {
@@ -554,4 +555,50 @@ fn spin_blur_strobe_controls_sync_and_smart_filter_round_trip() {
     let updated = crate::filter_dialog::command_params(SPIN, dialog.fields());
     assert_eq!(updated["pins"][0]["strobeStrength"].as_i64(), Some(100), "unselected spin keeps its strobe");
     assert_eq!(updated["pins"][1]["strobeStrength"].as_i64(), Some(25), "selected spin gets the edit");
+}
+
+/// Spin Blur Smart Filters saved before strobe existed have pins without strobe keys:
+/// reopening them still matches and selects the recorded pin.
+#[test]
+fn reopening_pre_strobe_spin_filter_keeps_its_pin_selected() {
+    let mut fields = DialogFields::new();
+    let recorded = json!({
+        "centerX": 0.7,
+        "centerY": 0.6,
+        "blurAngle": 60.0,
+        "radiusX": 0.25,
+        "radiusY": 0.25,
+        "angle": 0.0,
+        "pins": [
+            {"x": 0.2, "y": 0.3, "blurAngle": 30.0, "radiusX": 0.2, "radiusY": 0.2, "angle": 0.0},
+            {"x": 0.7, "y": 0.6, "blurAngle": 60.0, "radiusX": 0.25, "radiusY": 0.25, "angle": 0.0}
+        ]
+    })
+    .as_object()
+    .cloned()
+    .unwrap();
+    seed_saved_space(&mut fields, SPIN, &recorded);
+    assert_eq!(fields.int("selected"), Some(1), "pre-strobe spin pin should still match and be selected");
+}
+
+/// Deleting the first of two identical spin pins (same geometry, different strobe settings)
+/// removes the deleted pin's strobe and keeps the surviving pin's own strobe settings.
+#[test]
+fn deleting_first_of_two_identical_spin_pins_keeps_survivors_strobe() {
+    let bounds = [0.0, 0.0, 400.0, 300.0];
+    let mut pin = BlurPin::new(0.5, 0.5, 45.0);
+    pin.iris = Some(IrisShape::spin());
+    let mut before = BlurPins::new(BlurKind::Spin, bounds, pin);
+    before.pins.push(pin);
+    before.selected = Some(0);
+
+    let mut after = before.clone();
+    after.pins.remove(0);
+    after.selected = Some(0);
+
+    let first_strobe = SpinStrobe { strength: 80, flashes: 2, duration: 5 };
+    let second_strobe = SpinStrobe { strength: 35, flashes: 7, duration: 12 };
+    let mut strobes = vec![first_strobe, second_strobe];
+    reconcile_strobes(&before, &after, &mut strobes);
+    assert_eq!(strobes, vec![second_strobe], "surviving pin should keep its own strobe settings");
 }

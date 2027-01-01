@@ -162,3 +162,19 @@ fn even_grey_unchanged_and_extreme_limits_do_not_panic() {
         }
     }
 }
+
+#[test]
+fn full_turn_strobe_flashes_do_not_overlap_at_ends() {
+    let (bounds, layer) = dot_layer();
+    let pin = SpinPin { blur_angle: 360.0, ..spin_pin(100.0, 2.0, 1.0) };
+    let out = apply(&layer, &FilterParams::SpinBlur { pins: vec![pin] }, bounds, bounds, None);
+
+    // 2 flashes over a full 360° turn land at -180° and 0° (two distinct copies 180° apart),
+    // with dark gaps at -90° and +90°.
+    for angle in [-180.0, 0.0] {
+        assert!(peak_at(&out, angle) > 0.1, "360° with 2 flashes: expected copy at {angle}°");
+    }
+    for gap in [-90.0, 90.0] {
+        assert_eq!(sample_at(&out, gap), 0.0, "360° with 2 flashes: expected black at {gap}°");
+    }
+}
