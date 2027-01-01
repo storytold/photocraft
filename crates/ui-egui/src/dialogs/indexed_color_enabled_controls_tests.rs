@@ -277,7 +277,7 @@ fn the_clear_entry_follows_the_matte() {
     set(&mut h, id, "matte", json!("white"));
     assert_eq!(colors_text(&h).as_deref(), Some("216"), "a matte fills the faint pixel");
     set(&mut h, id, "palette", json!("exact"));
-    assert_eq!(colors_text(&h).as_deref(), Some("1"), "the faint pixel is matted, not clear");
+    assert_eq!(colors_text(&h), None, "the matte turns the faint pixel into a colour the count does not hold");
     set(&mut h, id, "matte", json!("none"));
     assert_eq!(colors_text(&h).as_deref(), Some("2"), "red and the clear entry");
 
@@ -290,6 +290,11 @@ fn the_clear_entry_follows_the_matte() {
     assert_eq!(colors_text(&h).as_deref(), Some("217"));
     set(&mut h, id, "palette", json!("exact"));
     assert_eq!(colors_text(&h).as_deref(), Some("2"));
+    // Without Transparency a matte fills the clear pixel with its own colour: not counted either.
+    set(&mut h, id, "transparency", json!(false));
+    assert_eq!(colors_text(&h), None);
+    set(&mut h, id, "matte", json!("none"));
+    assert_eq!(colors_text(&h).as_deref(), Some("2"), "red and white");
 }
 
 #[test]

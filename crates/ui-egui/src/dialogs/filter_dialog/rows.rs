@@ -331,6 +331,8 @@ struct IndexedImage {
     clear: bool,
     clear_matted: bool,
     transparent: bool,
+    /// Some pixel is partly transparent: a matte blends it into a colour the histogram above does not hold.
+    partial: bool,
 }
 
 impl IndexedImage {
@@ -360,7 +362,7 @@ fn indexed_image(app: &PhotocraftApp) -> Option<IndexedImage> {
     let doc = app.session.active()?.doc.as_ref();
     if u64::from(doc.size.width) * u64::from(doc.size.height) > INDEXED_COUNT_BUDGET {
         let opaque = doc.mode != photocraft_color::ColorMode::Indexed && doc.background().is_some_and(|layer| layer.visible);
-        return opaque.then_some(IndexedImage { colors: None, clear: false, clear_matted: false, transparent: false });
+        return opaque.then_some(IndexedImage { colors: None, clear: false, clear_matted: false, transparent: false, partial: false });
     }
     let px = photocraft_compose::flatten(doc).into_px();
     // The count reads the pixels from half alpha up, as the conversion's does.
@@ -375,6 +377,7 @@ fn indexed_image(app: &PhotocraftApp) -> Option<IndexedImage> {
         clear: px.iter().any(|p| p[3] < 0.5),
         clear_matted: px.iter().any(|p| p[3] <= 0.0),
         transparent: px.iter().any(|p| p[3] < 1.0),
+        partial: px.iter().any(|p| p[3] > 0.0 && p[3] < 1.0),
     })
 }
 
@@ -404,6 +407,7 @@ fn indexed_enabled_controls(app: &PhotocraftApp, params: &mut Vec<Param>) {
     }
     let Some(at) = params.iter().position(|p| p.key == "colors") else { return };
     let label = params[at].label.clone();
+    let field = params[at].clone();
     let text = |key: &str, count: usize| Param::read_only_text(key, label.clone(), Label::from(count.to_string()));
     let mattes = ["foreground", "background", "white", "black", "gray", "netscapeGray", "custom"];
     let mut shown = vec![text("__indexedColorsSystem", 256).visible_when_in("palette", ["systemMac", "systemWindows"])];
@@ -436,11 +440,20 @@ fn indexed_enabled_controls(app: &PhotocraftApp, params: &mut Vec<Param>) {
                     image.clear
                 };
                 shown.push(shown_when(text(&format!("__indexedColorsWeb{suffix}"), 216 + usize::from(clear)).visible_when("palette", "web")));
-                for (name, forced) in INDEXED_FORCED.into_iter().filter(|_| counted) {
+                // A matte blends the partly transparent pixels into colours of its own, and without Transparency every
+                // transparent pixel: Exact's count of the image without it does not hold there.
+                let measured = !(transparency && matted && image.partial);
+                for (name, forced) in INDEXED_FORCED.into_iter().filter(|_| counted && measured) {
                     let Some(count) = image.exact(transparency, matted, forced) else { continue };
                     let row = text(&format!("__indexedColorsExact{suffix}{name}"), count);
-                    shown.push(shown_when(row.visible_when("palette", "exact").visible_when("forced", name)));
+                    let row = shown_when(row.visible_when("palette", "exact").visible_when("forced", name));
+                    shown.push(if !transparency && image.transparent { row.visible_when("matte", "none") } else { row });
                 }
+            }
+            // Where the count is not known, Exact keeps the field, as before.
+            if counted && image.transparent {
+                let unknown = field.clone().visible_when("palette", "exact").visible_when_in("matte", mattes);
+                shown.insert(0, if image.partial { unknown } else { unknown.visible_when_in("transparency", [false]) });
             }
         }
         // An image that was not read can have a clear entry or not.
