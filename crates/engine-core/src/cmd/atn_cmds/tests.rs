@@ -714,6 +714,26 @@ fn load_can_keep_the_function_keys_actions_already_hold() {
     assert!(s.execute("actions.load", json!({"data": b64(&bytes), "keepShortcuts": "yes"})).is_err());
 }
 
+/// `keepShortcuts` also keeps a function key another action holds as an alternate shortcut, however it is spelled.
+#[test]
+fn load_keeps_a_function_key_another_action_holds_as_an_alternate() {
+    let a = Action::new("A", vec![]);
+    let b = Action::new("B", vec![]);
+    let (bytes, _) = export("File", &[&a, &b], &[(0, "F5".to_string()), (1, "F6".to_string())], false).unwrap();
+    let mut s = crate::session();
+    let mut mine = Action::new("Mine", vec![]);
+    mine.set = Some("Mine".into());
+    s.actions_mut().list.push(mine).unwrap();
+    let mine_id = crate::actions_cmds::play_shortcut_id(s.actions().list.actions(), 0).unwrap();
+    s.edit_prefs(|p| {
+        p.alternate_shortcuts.insert(mine_id.clone(), vec!["f5".into()]);
+    });
+    let r = s.execute("actions.load", json!({"data": b64(&bytes), "replace": false, "keepShortcuts": true})).unwrap();
+    assert_eq!(r["functionKeys"], json!([{"action": "B", "key": "F6"}]));
+    assert!(!s.prefs().shortcuts.values().any(|k| k == "F5"), "A did not take the alternate key");
+    assert_eq!(s.prefs().alternate_shortcuts[&mine_id], ["f5"]);
+}
+
 /// A name over the 1,024-character limit is clipped for the action and for the steps that call it,
 /// so the call still finds the file's action beside the list's of the clipped name.
 #[test]

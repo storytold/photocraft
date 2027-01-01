@@ -51,7 +51,7 @@ fn check_footage_groups(request: &PickRequest) {
     for ext in ["png", "gif", "jpg", "tif", "webp", "psd", "exr", "dng"] {
         assert!(offers(ext), "{ext}");
     }
-    for ext in ["abr", "grd", "asl", "pat", "aco", "act", "ase", "kys", "raw", "mp4", "wav"] {
+    for ext in ["abr", "grd", "asl", "pat", "aco", "act", "ase", "kys", "atn", "raw", "mp4", "wav"] {
         assert!(!offers(ext), "{ext}");
     }
 }

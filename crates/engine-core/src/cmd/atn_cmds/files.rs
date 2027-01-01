@@ -148,16 +148,25 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
     let names: Vec<String> = merged.added.iter().map(|&index| s.actions().list.actions()[index].name.clone()).collect();
     // Keys go by the file's action order, each to its own action's id, so two actions of one name
     // keep their own keys (#26172).
-    let held = s.prefs().shortcuts.clone();
+    let (held, held_alternates) = {
+        let prefs = s.prefs();
+        (prefs.shortcuts.clone(), prefs.alternate_shortcuts.clone())
+    };
     let keys: Vec<(String, String, String)> = function_keys
         .into_iter()
         .filter_map(|(index, key)| {
             let row = *merged.added.get(index)?;
             Some((names.get(index)?.clone(), crate::actions_cmds::play_shortcut_id(s.actions().list.actions(), row)?, key))
         })
-        // A key another action holds stays with it; the action holding it under this very id takes it again.
+        // A key another action holds, as its main key or an alternate, stays with it; the action holding it
+        // under this very id takes it again.
         .filter(|(_, id, key)| {
-            !keep_shortcuts || !held.iter().any(|(other, v)| other != id && other.starts_with(crate::actions_cmds::PLAY_SHORTCUT_PREFIX) && v == key)
+            let wanted = crate::prefs::normalize_shortcut(key);
+            let same = |v: &String| v == key || (wanted.is_some() && crate::prefs::normalize_shortcut(v) == wanted);
+            let prefix = crate::actions_cmds::PLAY_SHORTCUT_PREFIX;
+            !keep_shortcuts
+                || !(held.iter().any(|(other, v)| other != id && other.starts_with(prefix) && same(v))
+                    || held_alternates.iter().any(|(other, vs)| other != id && other.starts_with(prefix) && vs.iter().any(same)))
         })
         .collect();
     if !keys.is_empty() {

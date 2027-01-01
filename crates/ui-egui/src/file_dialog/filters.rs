@@ -87,7 +87,7 @@ pub(super) fn footage_request(native_macos: bool) -> PickRequest {
     }
     OPEN_FILTERS
         .iter()
-        .filter(|(_, exts)| !exts.iter().any(|ext| matches!(*ext, "abr" | "grd" | "asl" | "pat" | "aco" | "act" | "ase" | "kys" | "raw")))
+        .filter(|(_, exts)| !exts.iter().any(|ext| matches!(*ext, "abr" | "grd" | "asl" | "pat" | "aco" | "act" | "ase" | "kys" | "atn" | "raw")))
         .fold(PickRequest::open("file").filter("All Formats", EVERY_FILE), |req, (name, exts)| req.filter(*name, exts))
 }
 
@@ -108,7 +108,7 @@ pub(super) fn footage_filters(req: PickRequest) -> PickRequest {
 pub(super) fn footage_types(req: PickRequest) -> PickRequest {
     OPEN_FILTERS
         .iter()
-        .filter(|(_, exts)| !exts.iter().any(|ext| matches!(*ext, "abr" | "grd" | "asl" | "pat" | "aco" | "act" | "ase" | "kys" | "raw")))
+        .filter(|(_, exts)| !exts.iter().any(|ext| matches!(*ext, "abr" | "grd" | "asl" | "pat" | "aco" | "act" | "ase" | "kys" | "atn" | "raw")))
         .fold(req.filter("All Formats", &["*"]), |req, (name, exts)| req.filter(*name, exts))
 }
 
