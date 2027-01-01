@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use crate::commands::CommandSpec;
 use crate::type_cmds::{
     KERN_MAX, KERN_MIN, LEADING_MAX_PT, LEADING_MIN_PT, SCALE_MAX_PERCENT, apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker,
-    check_size_tracking, check_spacing, refresh_at, type_size_in_range,
+    check_size_tracking, check_spacing, refresh_at, type_size_in_range, warn_kinsoku_mojikumi,
 };
 use crate::type_restyle::{Op, Target, apply_styles, reached_paragraphs};
 use crate::{EngineError, Result, Session};
@@ -149,6 +149,8 @@ fn perturbed_para() -> ParagraphStyle {
             start: 7,
             ..photocraft_doc::text::ListStyle::numbered(photocraft_doc::text::Numbering::UpperRoman, "\u{1}")
         }),
+        kinsoku: photocraft_doc::text::Kinsoku::Other("\u{1}".into()),
+        mojikumi: photocraft_doc::text::Mojikumi::Other("\u{1}".into()),
         word_spacing: SpacingRange::new(-9.0, -9.0, -9.0),
         letter_spacing: SpacingRange::new(-9.0, -9.0, -9.0),
         glyph_scaling: SpacingRange::new(-9.0, -9.0, -9.0),
@@ -279,7 +281,7 @@ fn usable_panel_key(key: &str, value: &Value) -> bool {
 pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     if matches!(id, "type.characterStyle.new" | "type.characterStyle.set" | "type.paragraphStyle.new" | "type.paragraphStyle.set") {
         let (_, paragraph) = parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
-        if id == "type.characterStyle.set" {
+        if matches!(id, "type.characterStyle.new" | "type.characterStyle.set") {
             refuse_paragraph_attrs(id, &paragraph)?;
         }
     }
@@ -407,7 +409,30 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
             check_list_marker(list).map_err(|m| bad(cmd, m))?;
         }
     }
+    check_set_names(&pa).map_err(|m| bad(cmd, m))?;
     Ok((c, pa))
+}
+
+/// Refuses a model-form `kinsoku` or `mojikumi` (`{"Other": name}`) whose name is empty, longer than a PSD reads back, or
+/// one a PSD reads as no set or a built-in set (`None`, the names of the built-in sets), so a saved style does not lose the
+/// set when the file is opened again.
+fn check_set_names(pa: &StyleAttrs) -> std::result::Result<(), String> {
+    use photocraft_doc::text::{Kinsoku, MAX_SET_NAME, Mojikumi};
+    let kinsoku = pa.get("kinsoku").and_then(|v| serde_json::from_value::<Kinsoku>(v.clone()).ok());
+    let mojikumi = pa.get("mojikumi").and_then(|v| serde_json::from_value::<Mojikumi>(v.clone()).ok());
+    for (key, name, reads_back) in [
+        (
+            "kinsoku",
+            kinsoku.and_then(|k| if let Kinsoku::Other(n) = k { Some(n) } else { None }),
+            photocraft_text::psd::kinsoku_name_reads_back as fn(&str) -> bool,
+        ),
+        ("mojikumi", mojikumi.and_then(|k| if let Mojikumi::Other(n) = k { Some(n) } else { None }), photocraft_text::psd::mojikumi_name_reads_back),
+    ] {
+        if name.is_some_and(|n| !reads_back(&n)) {
+            return Err(format!("{key} names a set of 1 to {MAX_SET_NAME} bytes that is not \"None\" or the name of a built-in set"));
+        }
+    }
+    Ok(())
 }
 
 // ---------- restyling ----------
@@ -657,6 +682,9 @@ fn new_style(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.new" } else { "type.characterStyle.new" };
     let mut st = styles(s)?;
     let (mut ca, mut pa) = parse_attrs(cmd, p.get("attrs").unwrap_or(&Value::Null))?;
+    if !paragraph {
+        refuse_paragraph_attrs(cmd, &pa)?;
+    }
     // With a type layer targeted, the style starts from the text's formatting (as Photoshop).
     let from_text = p.get("fromSelection").and_then(Value::as_bool).unwrap_or(true);
     if from_text {
@@ -705,7 +733,10 @@ fn new_style(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     } else {
         commit_style_list(s, label, st)?;
     }
-    Ok(json!({ "id": id, "name": name }))
+    let mut out = json!({ "id": id, "name": name });
+    // A character style does not take them.
+    warn_kinsoku_mojikumi(p.get("attrs").filter(|_| paragraph).unwrap_or(&Value::Null), &mut out);
+    Ok(out)
 }
 
 fn lookup_id(cmd: &str, st: &TextStyles, p: &Value, paragraph: bool, allow_default: bool) -> Result<u32> {
@@ -852,6 +883,8 @@ fn new_name(cmd: &str, p: &Value, paragraph: bool) -> Result<String> {
     p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !(paragraph && n.is_empty())).map(str::to_string).ok_or_else(|| bad(cmd, "missing `name`"))
 }
 
+/// A character style stores no paragraph attribute (`kinsoku`, `align`, …): `type.characterStyle.set` refuses
+/// them, and so does `type.characterStyle.new`, rather than answer success for a value it drops.
 fn refuse_paragraph_attrs(cmd: &str, attrs: &StyleAttrs) -> Result<()> {
     if attrs.is_empty() { Ok(()) } else { Err(bad(cmd, "character styles have no paragraph attributes")) }
 }
@@ -985,6 +1018,7 @@ fn set_options(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         st.history.set_current_label(if paragraph { MODIFY_PARAGRAPH_STYLE } else { MODIFY_CHARACTER_STYLE });
     }
     v["id"] = json!(id);
+    warn_kinsoku_mojikumi(p.get("attrs").unwrap_or(&Value::Null), &mut v);
     Ok(v)
 }
 
