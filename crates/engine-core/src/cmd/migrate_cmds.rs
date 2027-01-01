@@ -46,15 +46,15 @@ fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
     // Work out what is new against the library as it is, and write the presets only when something
     // is added: a write through `&mut` moves their revision, and every view that shows them runs again.
     let ps: &PresetState = s.presets();
-    // The gradients outside every folder (the group named "") merge by gradient name: the library's holder keeps what it
-    // has and takes the file's others, where a by-group-name merge would skip them all (#28940).
+    // The gradients outside every folder (the group named "") merge by gradient name, as the names stay unique across
+    // the library: what the library has is skipped, the rest joins its holder, or makes one (#28940).
     let mut file_gradients: Vec<Group<crate::presets::gradients::GradientPreset>> = groups(&v, "gradients");
-    let mut outside = Vec::new();
-    if ps.gradients.iter().any(|g| g.name == crate::presets::OUTSIDE_GROUPS)
-        && let Some(at) = file_gradients.iter().position(|g| g.name == crate::presets::OUTSIDE_GROUPS)
-    {
-        let known: std::collections::HashSet<&str> = ps.gradients.iter().flat_map(|g| g.all_items()).map(|p| p.name.as_str()).collect();
-        outside = file_gradients.remove(at).items.into_iter().filter(|p| !known.contains(p.name.as_str())).collect::<Vec<_>>();
+    let mut outside = None;
+    if let Some(at) = file_gradients.iter().position(|g| g.name == crate::presets::OUTSIDE_GROUPS) {
+        let mut known: std::collections::HashSet<String> = ps.gradients.iter().flat_map(|g| g.all_items()).map(|p| p.name.clone()).collect();
+        let mut holder = file_gradients.remove(at);
+        holder.items.retain(|p| known.insert(p.name.clone()));
+        outside = Some(holder).filter(|holder| !holder.items.is_empty());
     }
     let gradients = new_groups(&ps.gradients, file_gradients);
     let styles = new_groups(&ps.styles, crate::presets::styles::upgrade_saved(groups(&v, "styles"), v.get("styles_version").and_then(Value::as_u64)));
@@ -72,12 +72,15 @@ fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
             tool_presets.push(t);
         }
     }
-    let (g, st, sh, pt, tp) = (gradients.len() + outside.len(), styles.len(), shapes.len(), pattern_groups.len(), tool_presets.len());
+    let (g, st, sh, pt, tp) = (gradients.len() + outside.as_ref().map_or(0, |holder| holder.items.len()), styles.len(), shapes.len(), pattern_groups.len(), tool_presets.len());
     let total = g + st + sh + pt + tp;
     if total > 0 {
         let ps: &mut PresetState = s.presets_mut();
-        if let Some(holder) = ps.gradients.iter_mut().find(|g| g.name == crate::presets::OUTSIDE_GROUPS) {
-            holder.items.extend(outside);
+        if let Some(outside) = outside {
+            match ps.gradients.iter_mut().find(|g| g.name == crate::presets::OUTSIDE_GROUPS) {
+                Some(holder) => holder.items.extend(outside.items),
+                None => ps.gradients.push(outside),
+            }
         }
         ps.gradients.extend(gradients);
         ps.styles.extend(styles);
@@ -189,6 +192,18 @@ mod tests {
         let holder = s.presets().gradients.iter().find(|g| g.name.is_empty()).unwrap();
         let names: Vec<_> = holder.items.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["Mine", "From the file"], "the holder took it and stayed one group");
+
+        // Without a holder the file's holder makes one, and a name a folder already has is skipped, as is a repeat.
+        let mut s = crate::session();
+        let taken = s.presets().gradients[0].items[0].clone();
+        let mut fresh = taken.clone();
+        fresh.name = "Fresh".into();
+        let data = json!({"presets": {"gradients": [{"name": "", "items": [taken, fresh.clone(), fresh]}]}});
+        std::fs::write(&file, serde_json::to_string(&data).unwrap()).unwrap();
+        s.execute("edit.presets.migratePresets", json!({"path": file.to_string_lossy()})).unwrap();
+        let holders: Vec<_> = s.presets().gradients.iter().filter(|g| g.name.is_empty()).collect();
+        assert_eq!(holders.len(), 1);
+        assert_eq!(holders[0].items.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Fresh"], "one copy of the new name, none of the taken");
         let _ = std::fs::remove_file(file);
     }
 

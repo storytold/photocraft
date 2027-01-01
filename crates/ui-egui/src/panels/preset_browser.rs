@@ -3440,15 +3440,15 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
                 export_selected_gradient(app, &name);
             }
         }
-        Some(GradientGear::Import) => import_gradients(app),
+        Some(GradientGear::Import) => import_gradients(app, None),
         None => {}
     }
     picked
 }
 
 /// Import Gradients…: a `.grd` file picked by the user, added to the library as the Gradients panel imports it.
-pub(crate) fn import_gradients(app: &mut PhotocraftApp) {
-    let loaded = app.pick_file_bytes_filtered(&["grd"], |app, name, bytes| match crate::preset_files_ui::open(app, &name, &bytes) {
+pub(crate) fn import_gradients(app: &mut PhotocraftApp, over: Option<craft::ui::dialog::DialogId>) {
+    let loaded = app.pick_file_bytes_filtered(&["grd"], move |app, name, bytes| match crate::dialogs::preset_group_prompt::over(over, || crate::preset_files_ui::open(app, &name, &bytes)) {
         Some(result) => result.map(|()| Value::Null),
         None => Err(crate::i18n::fmt(tl!("{file} is not a gradient library (.grd)"), &[("file", &crate::file_open::display_name(&name))])),
     });

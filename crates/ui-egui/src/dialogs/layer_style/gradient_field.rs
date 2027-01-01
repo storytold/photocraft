@@ -221,9 +221,9 @@ pub(crate) struct GradientEditorDialog {
     opener: Opener,
     /// The Gradient tool's editor's Name (#28940): the opened gradient's, a loaded preset's, or "Custom" after an edit.
     name: String,
-    /// The name and stops the Gradient tool's editor opened with, or last loaded or saved with New: an Undo that
-    /// brings these stops back brings the name back too.
-    named: (String, GradientStops),
+    /// The names and stops the Gradient tool's editor opened with, loaded or saved with New (the latest last): an Undo
+    /// that brings one of these stops back brings its name back too.
+    named: Vec<(String, GradientStops)>,
     /// The stops as the last pass left them, so a change from outside the stop bar (Undo, Redo, a sample, automation)
     /// names the gradient as well.
     last_stops: GradientStops,
@@ -250,7 +250,7 @@ impl GradientEditorDialog {
     /// The editor on `opening`.
     pub(crate) fn new(opening: EditedGradient) -> Self {
         GradientEditorDialog {
-            named: (String::new(), opening.stops.clone()),
+            named: vec![(String::new(), opening.stops.clone())],
             last_stops: opening.stops.clone(),
             draft: opening,
             opener: Opener::LayerStyle,
@@ -268,7 +268,7 @@ impl GradientEditorDialog {
     /// ramp the tool paints, with the foreground and background stops in `fg` and `bg`.
     pub(crate) fn for_tool(stops: GradientStops, fg: [f32; 4], bg: [f32; 4]) -> Self {
         GradientEditorDialog {
-            named: (String::new(), stops.clone()),
+            named: vec![(String::new(), stops.clone())],
             last_stops: stops.clone(),
             draft: EditedGradient { stops, smoothness: 100.0 },
             opener: Opener::Tool,
@@ -285,7 +285,7 @@ impl GradientEditorDialog {
     /// The Gradient tool's editor shows `name` in its Name field and `presets` in its Presets box (#28939, #28940).
     pub(crate) fn with_presets(mut self, name: String, presets: crate::gradient_ui::editor::editor_presets::PresetsBox) -> Self {
         if self.opener == Opener::Tool {
-            self.named.0.clone_from(&name);
+            self.named = vec![(name.clone(), self.draft.stops.clone())];
             self.name = name;
             self.presets = Some(presets);
         }
@@ -295,7 +295,7 @@ impl GradientEditorDialog {
     /// New saved the gradient as edited under `name` (the typed Name, numbered when taken): the Name shows it.
     pub(crate) fn saved_as(&mut self, name: String) {
         if self.opener == Opener::Tool {
-            self.named = (name.clone(), self.draft.stops.clone());
+            self.named.push((name.clone(), self.draft.stops.clone()));
             self.name = name;
         }
     }
@@ -366,7 +366,7 @@ impl GradientEditorDialog {
             Some((fg, bg)) => self.draft.stops = crate::gradient_ui::stops::unlink_recoloured(&self.draft.stops, fg, bg),
             None => stop.tag = 0,
         }
-        CUSTOM.clone_into(&mut self.name);
+        // The next pass names the gradient Custom when the sample changed what the stops show.
         true
     }
 
@@ -499,7 +499,7 @@ fn tool_rows(
     ui: &mut egui::Ui,
     draft: &mut EditedGradient,
     name: &mut String,
-    named: &mut (String, GradientStops),
+    named: &mut Vec<(String, GradientStops)>,
     presets: &mut Option<crate::gradient_ui::editor::editor_presets::PresetsBox>,
     selected: &mut Option<StopRef>,
     below: f32,
@@ -511,7 +511,7 @@ fn tool_rows(
             // The Name changes away from the focus, which stays on the preset: a live region says so.
             let note = crate::i18n::fmt(tl!("Gradient {name} loaded"), &[("name", &loaded.name)]);
             craft::ui::runtime::access::announce(ui.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
-            *named = (loaded.name.clone(), loaded.stops.clone());
+            named.push((loaded.name.clone(), loaded.stops.clone()));
             draft.stops = loaded.stops;
             *name = loaded.name;
             // A loaded gradient starts with no stop selected, as the editor opens (#28953).
@@ -577,8 +577,15 @@ impl StackDialog for GradientEditorDialog {
             if tool {
                 // The stops changed since the last pass outside the stop bar (the dialog's Undo or Redo, a sample,
                 // automation): the Name follows them, the opened or loaded one with its own stops, else "Custom".
-                if draft.stops != *last_stops {
-                    *name = if draft.stops == named.1 { named.0.clone() } else { CUSTOM.to_owned() };
+                // A live stop shows the current colour, so stops compare as they show: a colour that follows the
+                // foreground or background is not an edit.
+                let shown = |stops: &GradientStops| match colors {
+                    Some((fg, bg)) => crate::gradient_ui::stops::recolour_live(stops, fg, bg),
+                    None => stops.clone(),
+                };
+                if shown(&draft.stops) != shown(last_stops) {
+                    let now = shown(&draft.stops);
+                    *name = named.iter().rev().find(|(_, stops)| shown(stops) == now).map_or_else(|| CUSTOM.to_owned(), |(known, _)| known.clone());
                 }
                 tool_rows(ui, draft, name, named, presets, selected, *below);
             }

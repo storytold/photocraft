@@ -296,3 +296,17 @@ fn the_gradient_library_keeps_a_top_level_gradient() {
     restored.load_presets_json(saved);
     assert_eq!(ungrouped(&mut restored), vec!["Spec Test".to_owned()], "the saved library holds the top-level gradient");
 }
+
+#[test]
+fn a_colour_that_follows_the_foreground_or_an_empty_name_is_no_edit_to_name() {
+    let mut h = app();
+    let ctx = h.ctx.clone();
+    open_editor(&mut h);
+    h.state_mut().session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    h.run_steps(4);
+    assert_eq!(name(&h), "Foreground to Background", "a live stop following the foreground is not an edit");
+    set_field(&mut h, "name", json!("")).unwrap();
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog()).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.presets().gradient.name, "Foreground to Background", "OK with nothing edited keeps the tool's name");
+}

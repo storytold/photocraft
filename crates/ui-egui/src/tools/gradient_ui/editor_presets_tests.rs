@@ -352,3 +352,40 @@ fn ok_on_a_loaded_preset_selects_it_with_its_own_midpoints() {
     assert_eq!(h.state().session.presets().gradient.color_midpoints, library.color_midpoints, "the preset's midpoints, not the old gradient's");
     assert_eq!(h.state().session.presets().gradient.name, "Black, White");
 }
+
+#[test]
+fn undo_after_a_load_brings_back_the_opened_gradient_and_its_name() {
+    let mut h = app();
+    open_editor(&mut h);
+    open_folder(&mut h, "Basics");
+    let at = row_at(&h, "Black, White");
+    click_at(&mut h, at);
+    assert_eq!(fields(&h)["name"], "Black, White");
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(4);
+    assert_eq!(fields(&h)["name"], "Foreground to Background", "the opened stops come back with their own name");
+}
+
+#[test]
+fn a_ctrl_click_that_deselects_a_loaded_preset_loads_nothing() {
+    let mut h = app();
+    open_editor(&mut h);
+    open_folder(&mut h, "Basics");
+    let at = row_at(&h, "Black, White");
+    click_at(&mut h, at);
+    let at = row_at(&h, "Foreground to Transparent");
+    click_at(&mut h, at);
+    assert_eq!(fields(&h)["name"], "Foreground to Transparent");
+    // Ctrl-click takes the row out of the selection: the editor keeps what it shows.
+    let shown = editor_stops(&h);
+    h.event(Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::COMMAND });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+    assert!(selected(&h).is_empty(), "the row left the selection: {:?}", selected(&h));
+    assert_eq!(editor_stops(&h), shown);
+    assert_eq!(fields(&h)["name"], "Foreground to Transparent");
+}

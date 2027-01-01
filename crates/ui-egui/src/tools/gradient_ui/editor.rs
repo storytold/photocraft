@@ -157,8 +157,16 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// as New does. A gradient the dialog did not change from `opening`, under the same name, runs nothing.
 fn store(app: &mut PhotocraftApp, edited: &GradientStops, name: Option<String>, opening: &Opening) {
     let custom = crate::dialogs::layer_style::gradient_field::CUSTOM;
-    let name = name.map(|name| if name.trim().is_empty() { custom.to_owned() } else { name }).filter(|name| name.trim() != opening.preset.name);
-    if opening.unchanged(edited) && name.is_none() {
+    // An empty Name means Custom for an edited gradient; an unedited one keeps the name it has.
+    let unchanged = opening.unchanged(edited);
+    let name = name
+        .map(|name| match (name.trim().is_empty(), unchanged) {
+            (false, _) => name,
+            (true, true) => opening.preset.name.clone(),
+            (true, false) => custom.to_owned(),
+        })
+        .filter(|name| name.trim() != opening.preset.name);
+    if unchanged && name.is_none() {
         return;
     }
     if app.session.presets().gradient != opening.preset {
@@ -170,7 +178,9 @@ fn store(app: &mut PhotocraftApp, edited: &GradientStops, name: Option<String>, 
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     let loaded = name.as_deref().and_then(|name| {
         let library = &app.session.presets().gradients;
-        library.iter().flat_map(|group| group.all_items()).find(|preset| preset.name == name && stops::of_preset(preset, fg, bg) == *edited)
+        // Only a name the library holds once: a name shared by an imported subfolder's preset would select the first.
+        let mut same_name = library.iter().flat_map(|group| group.all_items()).filter(|preset| preset.name == name);
+        same_name.next().filter(|preset| same_name.next().is_none() && stops::of_preset(preset, fg, bg) == *edited)
     });
     if let Some(preset) = loaded.map(|preset| preset.name.clone()) {
         if let Err(error) = app.run("gradient.presets.select", json!({"preset": preset, "applyToLayer": false})) {

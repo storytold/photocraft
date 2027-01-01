@@ -243,12 +243,13 @@ impl PresetsBox {
         let mut loaded = None;
         let mut passed = Vec::new();
         for event in out.events {
+            let activate = matches!(event, PresetEvent::Activate { .. });
             match event {
                 // A click (or Enter) on a preset loads it; a right-click only selects it, which the browser reports as
                 // a selection alone.
                 PresetEvent::Select { key: PresetKey::Item(key), .. } | PresetEvent::Activate { key: PresetKey::Item(key), .. } => {
-                    // A Ctrl-click that takes the row out of the selection loads nothing.
-                    let selected = self.selection.contains(&PresetKey::Item(key.clone()));
+                    // A Ctrl-click that takes the row out of the selection loads nothing; Enter loads the focused row.
+                    let selected = activate || self.selection.contains(&PresetKey::Item(key.clone()));
                     if let Some((_, name, stops)) = self.presets.iter().find(|(row, ..)| selected && *row == key) {
                         loaded = Some(Loaded { name: name.clone(), stops: stops.clone() });
                     }
@@ -365,7 +366,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, dialog: craft::u
     for action in actions {
         match action {
             BoxAction::AppendDefaults => preset_browser::ask_append_default_gradients(app, Some(dialog)),
-            BoxAction::Import => preset_browser::import_gradients(app),
+            BoxAction::Import => preset_browser::import_gradients(app, Some(dialog)),
             BoxAction::Export(keys) => preset_browser::export_gradient_keys(app, &keys),
             BoxAction::Rename(key) => PresetBrowser::request_rename(ctx, browser_id(), &key),
             BoxAction::Delete(key) => ask_to_delete(app, dialog, key),
