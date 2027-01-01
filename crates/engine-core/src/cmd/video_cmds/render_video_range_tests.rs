@@ -40,8 +40,8 @@ fn grey(n: usize) -> f32 {
 /// A document whose video layer shows its own grey in each of `frames` frames ([`grey`]), so a
 /// rendered file says which frame it is.
 fn distinct_frames(frames: usize) -> Session {
-    let mut s = session(Some(frames));
-    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let mut s = session(None);
+    super::tests::short_blank(&mut s, frames);
     let id = s.active().unwrap().active_layer.unwrap();
     for n in 0..frames {
         s.execute("timeline.setFrame", json!({"frame": n})).unwrap();

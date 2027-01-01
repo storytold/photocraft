@@ -807,7 +807,10 @@ fn a_kept_decode_gives_the_same_pixels_and_decodes_once() {
         let before = decodes_on_this_thread();
         let opened = import_raw_demosaic_keeping(name, bytes, Demosaic::default()).unwrap();
         assert_eq!(decodes_on_this_thread() - before, 1, "{name}: the open");
+        let stage = photocraft_io::raw::kept_raw_stage(bytes).expect("the open kept its decode");
+        assert!(photocraft_io::raw::kept_raw_stage(bytes).is_some(), "{name}: reading the stage keeps the decode");
         let kept = take_kept_decode(bytes).expect("the open kept its decode");
+        assert_eq!(stage, kept.raw_stage(), "{name}: the stage of the kept decode");
         assert!(take_kept_decode(bytes).is_none(), "{name}: taking it removes it");
         let mut reference = pixels(&import(name, bytes).unwrap());
         assert_eq!(pixels(&opened), reference, "{name}: keeping changes nothing about the open");

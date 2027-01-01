@@ -251,7 +251,7 @@ pub(crate) fn command_params(app: &PhotocraftApp, command: PathsCommands, path: 
     let st = app.session.active()?;
     let _ = name_of(&st.doc, path)?;
     match command {
-        PathsCommands::MakeSelection => Some(("path.toSelection", target(&st.doc, path, json!({}))?)),
+        PathsCommands::MakeSelection => Some(("path.toSelection", target(&st.doc, path, json!({"remember": false}))?)),
         PathsCommands::FillPath => Some(("path.fill", target(&st.doc, path, json!({}))?)),
         PathsCommands::StrokePath => Some(("path.stroke", target(&st.doc, path, json!({}))?)),
         PathsCommands::SavePath => (*path == PathRef::Work).then(|| ("path.rename", json!({"name": "work", "to": free_path_name(&st.doc)}))),
@@ -309,7 +309,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                 SelectionOperation::Intersect => "intersect",
                 _ => "replace",
             };
-            let Some(params) = target(&doc, &key, json!({"mode": mode})) else { return };
+            let Some(params) = target(&doc, &key, json!({"mode": mode, "remember": false})) else { return };
             run(app, "path.toSelection", params);
         }
         PathsEvent::Rename { key, text, .. } => {
@@ -382,10 +382,12 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     crate::canvas_tool_menu::pen_dialogs::open_make_selection(app, &name, is_saved_layer(&doc, &selected), operation);
                 }
                 PathsFooterButton::Load => {
-                    run(app, "path.toSelection", base);
+                    let (feather, anti_alias) = photocraft_engine::vector_cmds::make_selection_values(&app.session);
+                    run(app, "path.toSelection", with_params(base, json!({"feather": feather, "antiAlias": anti_alias})));
                 }
                 PathsFooterButton::WorkPath => {
-                    run(app, "select.toWorkPath", json!({"tolerance": 2.0}));
+                    let tolerance = crate::canvas_tool_menu::pen_dialogs::work_path_tolerance(app.ctx());
+                    run(app, "select.toWorkPath", json!({"tolerance": tolerance}));
                 }
                 PathsFooterButton::VectorMask => {
                     run(app, "layer.vectorMask.fromPath", base);
@@ -407,7 +409,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
         PathsEvent::FooterDrop { button, rows, .. } => match button {
             PathsFooterButton::Delete => delete_rows(app, &rows),
             PathsFooterButton::Load => {
-                if let Some(params) = rows.first().and_then(|k| target(&doc, k, json!({}))) {
+                if let Some(params) = rows.first().and_then(|k| target(&doc, k, json!({"remember": false}))) {
                     run(app, "path.toSelection", params);
                 }
             }

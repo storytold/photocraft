@@ -11,7 +11,7 @@ use craft::draw::ui::artboard::{ArtboardBackground as BoardBackground, ArtboardI
 use craft::theme::Srgba;
 use craft::ui::canvas::PageFrame;
 use photocraft_color::BlendMode;
-use photocraft_doc::{ArtboardBackground, Document, Layer, LayerContent};
+use photocraft_doc::{ArtboardBackground, Document, Layer, LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -283,10 +283,37 @@ fn board_item(layer: &Layer, a: &photocraft_doc::Artboard) -> ArtboardItem {
     item
 }
 
+/// The canvas position of the artboards' zero point, which the panel's X and Y count from (#31362).
+fn origin(app: &PhotocraftApp) -> [f64; 2] {
+    app.session.active().map_or([0.0; 2], |st| st.doc.artboard_origin.map(f64::from))
+}
+
+/// Runs a `layer.artboard.set` the Properties section asked for: a field edit, or the OK of its custom background
+/// colour. One that changes the board switches the Move tool to the Artboard tool; one that leaves the board as it was
+/// (a typed width of 180.1 rounds back to 180) keeps the tool.
+pub(crate) fn set_from_properties(app: &mut PhotocraftApp, params: Value) -> Result<Value, String> {
+    let id = params.get("layer").and_then(Value::as_u64).map(LayerId);
+    let board = |app: &PhotocraftApp| app.session.active()?.doc.layer(id?)?.artboard().cloned();
+    let before = board(app);
+    let result = app.run("layer.artboard.set", params)?;
+    let changed = before.zip(board(app)).is_some_and(|(old, new)| {
+        // The rect the command was asked for, not the stored one: a board moved past the left or top edge of the
+        // canvas shifts the document, and can be stored at the numbers it had.
+        let r = old.rect;
+        result["rect"] != json!([r.x0, r.y0, r.width(), r.height()]) || new.background != old.background || new.preset != old.preset
+    });
+    if changed && crate::panels::layers_events::move_is_current(app) {
+        crate::tool_memory::select(app, crate::state::Tool::Artboard);
+    }
+    Ok(result)
+}
+
 /// Properties panel for an artboard.
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(a) = layer.artboard() else { return };
-    let item = board_item(layer, a);
+    let mut item = board_item(layer, a);
+    let [ox, oy] = origin(app);
+    item.rect = DocRect::new(item.rect.x0 - ox, item.rect.y0 - oy, item.rect.x1 - ox, item.rect.y1 - oy);
     let presets = presets();
     let out = ArtboardProperties::new(&item, &presets).show(ui);
     let id = layer.id.0;
@@ -322,8 +349,14 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
         };
         edits.push(json!({"layer": id, "background": name}));
     }
-    for p in edits {
-        if let Err(e) = app.run("layer.artboard.set", p) {
+    for mut p in edits {
+        // The command takes canvas coordinates. An edit before this one may have moved the zero point.
+        for (key, origin) in ["x", "y"].into_iter().zip(origin(app)) {
+            if let Some(shown) = p.get(key).and_then(Value::as_f64) {
+                p[key] = json!(shown + origin);
+            }
+        }
+        if let Err(e) = set_from_properties(app, p) {
             app.ui.status = e;
             app.ui.status_error = true;
         }
@@ -441,5 +474,13 @@ mod top_level_background_tests;
 mod artboard_outside_layers_tests;
 
 #[cfg(test)]
+#[path = "artboard_properties_origin_tests.rs"]
+mod artboard_properties_origin_tests;
+
+#[cfg(test)]
 #[path = "artboard_canvas_wide_tests.rs"]
 mod artboard_canvas_wide_tests;
+
+#[cfg(test)]
+#[path = "artboard_properties_tool_switch_tests.rs"]
+mod artboard_properties_tool_switch_tests;
