@@ -4,11 +4,13 @@ use craft::draw::ui::paths::{PathKind, PathRow as FwRow, PathsCommands, PathsEve
 use craft::ui::contract::Entry;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::menu::MenuRow;
+use photocraft_doc::LayerId;
 
 use super::shapes::hex;
 use super::{Document, LayerContent, Path, PhotocraftApp, Value, json};
 use crate::dialogs::alerts;
 use crate::direct_select::PathRef;
+use crate::panels::timeline_ui;
 use crate::theme::Tokens;
 
 // ---------------------------------------------------------------------------------------------
@@ -171,11 +173,12 @@ fn open_stroke_dialog(app: &mut PhotocraftApp, name: &str, saved: bool) {
     }
 }
 
-/// The row an engine name stands for.
-fn key_of_name(doc: &Document, name: &str, active: Option<photocraft_doc::LayerId>) -> Option<PathRef> {
+/// The panel target's row, including the distinction between the two paths that can be named "layer".
+fn selected_key(app: &PhotocraftApp, doc: &Document, active: Option<LayerId>) -> Option<PathRef> {
+    let name = app.ui.selected_path.as_deref()?;
     match name {
         "work" => Some(PathRef::Work),
-        "layer" => active.map(|id| PathRef::Layer(id.0)),
+        "layer" if !app.ui.selected_path_saved => active.map(|id| PathRef::Layer(id.0)),
         _ => doc.paths.iter().position(|p| p.name == name).map(PathRef::Saved),
     }
 }
@@ -225,8 +228,8 @@ fn run(app: &mut PhotocraftApp, command: &str, params: Value) -> Option<Value> {
     }
 }
 
-/// The command that deletes a row. A shape layer's path is the shape: the context menu's Delete Path
-/// deletes the layer (#6552, `shape_deletes_layer`), the footer's Delete runs `path.delete` on it.
+/// The command for deleting a row. The footer's Delete refuses a shape path. The row menu's Delete Path
+/// handles it by deleting the shape layer (#6552, `shape_deletes_layer`).
 fn delete_command(app: &PhotocraftApp, key: &PathRef, shape_deletes_layer: bool) -> Option<(&'static str, Value)> {
     let st = app.session.active()?;
     let entry = keyed_rows(&st.doc, st.active_layer).into_iter().find(|(k, _)| k == key).map(|(_, e)| e)?;
@@ -324,7 +327,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             }
         }
         PathsEvent::Command { command, key, .. } => {
-            let target = key.or_else(|| app.ui.selected_path.as_deref().and_then(|n| key_of_name(&doc, n, active)));
+            let target = key.or_else(|| selected_key(app, &doc, active));
             let Some(target) = target else { return };
             if command == PathsCommands::StrokePath {
                 // Stroke Path… asks for the tool first, as in Photoshop (#2978).
@@ -354,8 +357,12 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             }
         }
         PathsEvent::Footer { button, rows, mods, .. } => {
-            let selected =
-                rows.first().cloned().or_else(|| app.ui.selected_path.as_deref().and_then(|n| key_of_name(&doc, n, active))).unwrap_or(PathRef::Work);
+            let selected = rows.first().cloned().or_else(|| selected_key(app, &doc, active));
+            // A stale selection must not send Delete to the Work Path by default.
+            if button == PathsFooterButton::Delete && selected.is_none() && app.ui.selected_path.is_some() {
+                return;
+            }
+            let selected = selected.unwrap_or(PathRef::Work);
             let name = name_of(&doc, &selected).unwrap_or_else(|| "work".into());
             let base = target(&doc, &selected, json!({})).unwrap_or_else(|| json!({"name": "work"}));
             match button {
@@ -427,11 +434,13 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
 }
 
 /// Capture commands while the row indices still refer to the displayed paths. A name can be reused after deletion.
+/// If opening the question paused playback, a cancellation can resume it while the document is still as captured.
 pub(crate) struct DeletePaths {
     document: photocraft_doc::DocId,
     opening: Option<u64>,
     revision: u64,
-    active: Option<photocraft_doc::LayerId>,
+    active: Option<LayerId>,
+    playing: bool,
     commands: Vec<(&'static str, Value)>,
 }
 
@@ -443,9 +452,17 @@ fn trash_paths(app: &mut PhotocraftApp, rows: &[PathRef], skip: bool) {
         alerts::report_error(app, tl!("A shape path cannot be deleted separately from its layer.").to_string());
         return;
     }
-    let asked = DeletePaths { document: st.doc.id, opening: app.session.document_serial(st.doc.id), revision: st.revision, active: st.active_layer, commands };
+    let asked = DeletePaths {
+        document: st.doc.id,
+        opening: app.session.document_serial(st.doc.id),
+        revision: st.revision,
+        active: st.active_layer,
+        playing: app.ui.timeline.playing(),
+        commands,
+    };
     if skip {
-        return asked.delete(app);
+        let deleted = asked.delete(app);
+        return report_delete(app, deleted);
     }
     let message = match rows {
         [] => return,
@@ -462,29 +479,57 @@ fn trash_paths(app: &mut PhotocraftApp, rows: &[PathRef], skip: bool) {
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
         .button(PromptChoice::Cancel, tl!("No").to_owned())
         .tag(asked);
-    let _ = alerts::open_prompt(app, prompt);
+    if alerts::open_prompt(app, prompt).is_ok() {
+        // Playback advances the document revision that the answer is checked against.
+        timeline_ui::stop(app);
+    }
+}
+
+fn report_delete(app: &mut PhotocraftApp, result: Result<(), String>) {
+    if let Err(error) = result {
+        alerts::report_error(app, error);
+    }
 }
 
 impl DeletePaths {
-    fn delete(self, app: &mut PhotocraftApp) {
+    fn delete(self, app: &mut PhotocraftApp) -> Result<(), String> {
         if let Some(reason) = self.refusal(app) {
-            return alerts::report_error(app, reason);
+            return Err(reason);
         }
-        for (cmd, params) in self.commands {
-            if run(app, cmd, params).is_none() {
-                return;
-            }
+        let mut deleted = false;
+        let result = self.commands.into_iter().try_for_each(|(cmd, params)| {
+            app.run(cmd, params)?;
+            deleted = true;
+            Ok(())
+        });
+        if deleted {
+            apply(app, PathsEvent::Select(None));
         }
-        apply(app, PathsEvent::Select(None));
+        result
+    }
+
+    fn current<'a>(&self, app: &'a PhotocraftApp) -> Option<&'a photocraft_engine::DocState> {
+        app.session.active().filter(|st| {
+            (st.doc.id, st.revision, st.active_layer) == (self.document, self.revision, self.active) && app.session.document_serial(st.doc.id) == self.opening
+        })
     }
 
     fn refusal(&self, app: &PhotocraftApp) -> Option<String> {
-        if !app.session.active().is_some_and(|st| {
-            (st.doc.id, st.revision, st.active_layer) == (self.document, self.revision, self.active) && app.session.document_serial(st.doc.id) == self.opening
-        }) {
-            return Some(tl!("The document changed before the path could be deleted.").to_string());
+        let changed = || tl!("The document changed before the path could be deleted.").to_string();
+        let Some(st) = self.current(app) else { return Some(changed()) };
+        for (cmd, params) in &self.commands {
+            if let Some(reason) = app.session.job_conflict_reason(cmd) {
+                return Some(reason);
+            }
+            if *cmd == "layer.vectorMask.delete" {
+                let layer = params["layer"].as_u64().and_then(|id| st.doc.layer(LayerId(id))).filter(|layer| layer.vector_mask.is_some());
+                let Some(layer) = layer else { return Some(changed()) };
+                if layer.locks.all {
+                    return Some(format!("layer \"{}\" is locked", layer.name));
+                }
+            }
         }
-        self.commands.iter().find_map(|(cmd, _)| app.session.job_conflict_reason(cmd))
+        None
     }
 }
 
@@ -503,10 +548,13 @@ pub(crate) fn authorize_delete(app: &PhotocraftApp, id: craft::ui::dialog::Dialo
     Ok(())
 }
 
-pub(crate) fn answer_delete(app: &mut PhotocraftApp, _: &egui::Context, answer: &mut PromptAnswer) -> bool {
+pub(crate) fn answer_delete(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(asked) = answer.take_tag::<DeletePaths>() else { return false };
     if answer.choice == PromptChoice::Proceed {
-        asked.delete(app);
+        let deleted = asked.delete(app);
+        report_delete(app, deleted);
+    } else if asked.playing && asked.current(app).is_some() {
+        timeline_ui::resume(app, ctx.input(|i| i.time));
     }
     true
 }
@@ -528,16 +576,17 @@ pub fn paths_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     };
     let doc = st.doc.clone();
     let can_fill = st.active_layer.and_then(|id| doc.layer(id)).is_some_and(|l| l.surface().is_some());
-    let selected = app.ui.selected_path.clone();
+    let selected = app.ui.selected_path.as_deref();
     let rows: Vec<FwRow<PathRef>> = keyed_rows(&doc, st.active_layer)
         .into_iter()
         .map(|(key, entry)| {
             let kind = kind_of(&entry);
-            let engine_name = name_of(&doc, &key);
             let name = if entry.kind == PathRow::Work { tl!("Work Path").to_string() } else { entry.name.clone() };
             let symmetry = is_active_symmetry(st, &key);
+            let engine_name = name_of(&doc, &key);
+            let matches_saved_layer = selected != Some("layer") || is_saved_layer(&doc, &key) == app.ui.selected_path_saved;
             let mut row = FwRow::new(key, kind, name, outline(&entry.path));
-            row.selected = selected.is_some() && selected == engine_name;
+            row.selected = selected.is_some() && selected == engine_name.as_deref() && matches_saved_layer;
             row.symmetry = symmetry;
             row
         })

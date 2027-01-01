@@ -237,7 +237,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// layer's font), so a command, a layer click or a target runs none of them, and a tool switch only those that show the
 /// tool (Brush Settings' Transfer section, Brushes' size field, Tool Presets' list). Each holds the state of its own
 /// that its panel menu, a picker in the options bar or the control channel changes without running the panel. Every
-/// other panel shows only what [`version`] holds.
+/// other panel uses [`version`]. Timeline also refreshes when the Paths deletion question opens or closes.
 pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     match id {
         // The thumbnail composites the same display document as the canvas, so it follows the previews of `previews`: the
@@ -381,6 +381,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "gradientEditor" => version(app, colours(app)),
         // Clicking a note on the canvas selects it without a command, and so does switching documents (#31271).
         "notes" => version(app, (app.session.active_generation(), crate::analysis::selected_note(app))),
+        "timeline" => version(app, crate::dialogs::alerts::prompt_tagged::<crate::vector_ui::paths_panel::DeletePaths>(app)),
         _ => version(app, ()),
     }
 }
@@ -489,7 +490,10 @@ pub(crate) fn finish_stroke(app: &mut PhotocraftApp, stroke: crate::canvas::pain
 /// (the toolbar and its footer: the chips draw in grey on a targeted layer mask), so it replays while commands edit the
 /// document, such as one per step of an opacity scrub.
 fn chrome(app: &PhotocraftApp, extra: impl Hash) -> u64 {
-    let targets = (app.ui.mask_target, app.ui.vector_mask_target, app.ui.filter_mask_target, &app.ui.selected_path);
+    let selected = app.ui.selected_path.as_deref();
+    // The layer's own path and a saved path called "layer" can be selected in turn without a command or a name change.
+    let saved_layer = selected == Some("layer") && app.ui.selected_path_saved;
+    let targets = (app.ui.mask_target, app.ui.vector_mask_target, app.ui.filter_mask_target, selected, saved_layer);
     settings(app, (app.session.active_layer_changes(), targets, app.ui.tool, extra))
 }
 
