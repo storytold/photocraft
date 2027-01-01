@@ -52,13 +52,17 @@ fn current_stops(app: &PhotocraftApp, layer: LayerId) -> craft::color_ui::ui::gr
     super::stops::of_fill(fill)
 }
 
-/// The Properties / Gradient Editor panel over the fill layer.
+/// The Properties panel's gradient rows over the selected fill layer.
 fn props(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     let ctx = app.ctx().clone();
-    let mut h = Harness::builder()
-        .with_size(vec2(1000.0, 900.0))
-        .with_context(ctx)
-        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::gradient_ui::editor::show(app, ui), app);
+    let mut h = Harness::builder().with_size(vec2(1000.0, 900.0)).with_context(ctx).build_ui_state(
+        |ui, app: &mut Box<PhotocraftApp>| {
+            if let Some(layer) = super::super::selected_gradient(app) {
+                crate::gradient_ui::properties(app, ui, &layer);
+            }
+        },
+        app,
+    );
     h.run_steps(4);
     h
 }

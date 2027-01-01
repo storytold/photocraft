@@ -172,9 +172,9 @@ fn preview_shows_the_drag_before_commit() {
     assert!(display_doc(&mut app, 0, None).is_none(), "no preview after release");
 }
 
-/// With no gradient fill layer selected the editor edits the Gradient tool's current gradient in
-/// place: a stop added through the editor changes the tool gradient and leaves the document and
-/// its history alone.
+/// With no gradient fill layer selected the editor edits the Gradient tool's current gradient: a
+/// stop added in the Gradient Editor dialog reaches the tool gradient on OK (#28934) and leaves the
+/// document and its history alone.
 #[test]
 fn the_editor_edits_the_current_gradient_without_a_layer() {
     let mut h = super::editor_tests::editor(false);
@@ -182,6 +182,8 @@ fn the_editor_edits_the_current_gradient_without_a_layer() {
     let doc = h.state().session.active().unwrap().doc.clone();
     let history = h.state().session.active().unwrap().history.past_len();
     super::editor_tests::add_stop(&mut h);
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, super::editor::dialog()).unwrap();
     assert_eq!(h.state().session.presets().gradient.stops.len(), before + 1, "the stop went into the current gradient");
     assert_eq!(h.state().session.active().unwrap().doc, doc, "the document is untouched");
     assert_eq!(h.state().session.active().unwrap().history.past_len(), history, "no history step");

@@ -61,6 +61,10 @@ pub(crate) enum DialogPick {
     Locator,
     /// Type › Match Font… is open: a drag moves or resizes its box (`match_font_ui`).
     MatchFontBox,
+    /// The Gradient tool's Gradient Editor is the top dialog with a colour stop selected, over the canvas of the
+    /// document it opened on: a click on the image gives the stop the colour the Eyedropper picks there, which the
+    /// toolbar and the options bar show as current meanwhile ([`shown_tool`], #28959).
+    GradientStop,
 }
 
 /// The pipette's tip, at the bottom left of its 24-unit icon box.
@@ -104,6 +108,14 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
         // Measured under the Hand tool only (#14966); with another tool a drag keeps doing what it did before.
         return (draft.drags_pattern() && app.ui.tool == Tool::Hand).then_some(DialogPick::PatternOverlayDrag);
     }
+    if top == crate::gradient_ui::editor::dialog() {
+        let editor = crate::gradient_ui::editor::open_dialog(app)?;
+        // Only over the document the editor opened on: nothing to sample with no document, nor once another is active.
+        let active = app.session.active_index().map(|idx| CanvasHost::primary(app, idx).canvas_id());
+        let same_document = app.session.active().map(|st| st.doc.id) == app.gradient.editor_doc;
+        let sampled = same_document && editor.sampling_canvas().is_some_and(|canvas| Some(canvas) == active);
+        return editor.selected_color_stop().filter(|_| sampled).map(|_| DialogPick::GradientStop);
+    }
     if let Some((dropper, _)) = app.dialog_dropper.as_ref().filter(|(dropper, _)| *dropper == top) {
         if dialogs.get_by_id::<ColorPickerDialog>(*dropper).is_some() {
             return Some(DialogPick::Color);
@@ -126,10 +138,12 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
 
 /// The tool the toolbar and the options bar show as current: the Eyedropper while Fill or Stroke is open, since a click on the
 /// image then picks the Foreground colour with it (#14654), and while Replace Color is open, whose droppers sample the
-/// image (#26058); otherwise the selected tool. The selected tool itself stays as it is, so work in progress with it (a
+/// image (#26058), and while the Gradient tool's Gradient Editor has a colour stop selected (#28959); otherwise the
+/// selected tool. The selected tool itself stays as it is, so work in progress with it (a
 /// path being drawn with the Pen, a lasso outline) is not ended by the dialog, and shows again once it closes.
 pub(crate) fn shown_tool(app: &PhotocraftApp) -> Tool {
-    if armed(app) == Some(DialogPick::FillForeground) || replace_color_open(app) { Tool::Eyedropper } else { app.ui.tool }
+    let pick = armed(app);
+    if matches!(pick, Some(DialogPick::FillForeground | DialogPick::GradientStop)) || replace_color_open(app) { Tool::Eyedropper } else { app.ui.tool }
 }
 
 /// Whether Replace Color is open, also under a dialog it opened (the Result swatch's Color Picker).
@@ -419,6 +433,30 @@ pub(crate) fn pick_fill_foreground(app: &mut PhotocraftApp, at: [f64; 2], mods: 
     true
 }
 
+/// A press at `at` with the Gradient tool's Gradient Editor open and a colour stop selected (#28959): the stop takes
+/// the colour the Eyedropper picks there, with its Sample Size and Sample, and a live region says so. The dialog's
+/// edit reaches the tool only with OK, so the press adds no history state, and the foreground colour stays. An Alt
+/// press is not taken (not measured, as with Fill's pick), and a point off the image or over transparency changes
+/// nothing but is still the dialog's press.
+pub(crate) fn pick_gradient_stop(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
+    if mods.alt {
+        return false;
+    }
+    let options = app.ui.tool_options.eyedropper;
+    let Some(rgb) = crate::canvas::sampling::pick(app, at, options.size, options.source) else { return true };
+    let id = crate::gradient_ui::editor::dialog();
+    let Some(editor) = app.framework.dialogs.get_mut_by_id::<crate::dialogs::layer_style::gradient_field::GradientEditorDialog>(id) else {
+        return false;
+    };
+    if editor.set_selected_color(rgb) {
+        // The stop changes away from the focus, which stays in the dialog: a live region says so.
+        let [r, g, b] = rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let note = crate::i18n::fmt(tl!("Color stop set to {color}"), &[("color", &format!("#{r:02x}{g:02x}{b:02x}"))]);
+        craft::ui::runtime::access::announce(app.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
+    }
+    true
+}
+
 /// A press at `at` with Color Range open: samples the image under the dialog's sample tool and `mods`. `false` when
 /// the select takes no samples or the point is off the document.
 pub(crate) fn pick_color_range(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
@@ -512,7 +550,12 @@ fn held(app: &PhotocraftApp) -> Mods {
 pub(crate) fn cursor(app: &PhotocraftApp, pick: DialogPick) -> Cursor {
     let pipette = |badge| Cursor::Painted(PaintedCursor::tool(IconId::new("eyedropper"), PIPETTE_HOTSPOT, badge));
     match pick {
-        DialogPick::TonePicker(_) | DialogPick::WhiteBalance | DialogPick::Color | DialogPick::ParamDropper | DialogPick::FillForeground => pipette(None),
+        DialogPick::TonePicker(_)
+        | DialogPick::WhiteBalance
+        | DialogPick::Color
+        | DialogPick::ParamDropper
+        | DialogPick::FillForeground
+        | DialogPick::GradientStop => pipette(None),
         DialogPick::ColorRange => {
             let badge = app.framework.dialogs.get::<HostedColorRange>().and_then(|dialog| dialog.tool().with_mods(held(app)).badge());
             pipette(badge)

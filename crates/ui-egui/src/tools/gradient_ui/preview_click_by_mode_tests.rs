@@ -1,5 +1,5 @@
 //! #28938: in Gradient mode a click on the options bar's gradient preview opens and closes the preset picker, not the
-//! Gradient Editor. With a modifier held, or a gradient fill layer selected, it opens the editor.
+//! Gradient Editor. With a modifier held it opens the editor; with a gradient fill layer selected, the Properties panel.
 
 use egui::{Event, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
@@ -43,8 +43,9 @@ fn presets_shown(h: &H) -> bool {
     h.query_by_label("Black, White").is_some()
 }
 
+/// The Gradient Editor dialog is open (#28934).
 fn editor_shown(h: &H) -> bool {
-    crate::panel_docking::is_shown(h.state(), "gradientEditor")
+    crate::gradient_ui::editor::open_dialog(h.state()).is_some()
 }
 
 #[test]
@@ -108,11 +109,13 @@ fn enter_on_the_arrow_opens_the_presets_after_a_release_opened_the_editor() {
 }
 
 #[test]
-fn a_click_with_a_gradient_fill_layer_selected_opens_the_editor() {
+fn a_click_with_a_gradient_fill_layer_selected_shows_its_properties() {
     let mut h = bar();
     h.state_mut().run("layer.newFillLayer.gradient", json!({})).unwrap();
+    crate::panel_docking::show_panel(h.state_mut(), "properties", Some(false)).unwrap();
     h.run_steps(3);
     click_preview(&mut h, Modifiers::NONE);
-    assert!(editor_shown(&h), "the editor opened");
+    assert!(crate::panel_docking::is_shown(h.state(), "properties"), "the layer's rows are in the Properties panel (#28934)");
+    assert!(!editor_shown(&h), "no Gradient Editor dialog");
     assert!(!presets_shown(&h), "the presets stay closed");
 }

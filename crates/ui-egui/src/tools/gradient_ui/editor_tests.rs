@@ -10,8 +10,9 @@ use egui_kittest::{
 };
 use photocraft_doc::Fill;
 
-/// A harness around `gradient_ui::editor::show`. With `layer` a Gradient Fill layer is selected
-/// (three colour stops, three opacity stops), else the same gradient is the tool's current one.
+/// A harness over the gradient editors. With `layer` a Gradient Fill layer is selected (three colour stops, three
+/// opacity stops) and the harness shows its Properties rows, which the Gradient Editor panel showed before #28934;
+/// else the same gradient is the tool's current one and the harness shows the tool's Gradient Editor dialog, open.
 pub(super) fn editor(layer: bool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
@@ -22,12 +23,16 @@ pub(super) fn editor(layer: bool) -> Harness<'static, Box<PhotocraftApp>> {
         app.run(cmds::CREATE, params).unwrap();
     } else {
         app.run("gradient.presets.select", params).unwrap();
+        crate::gradient_ui::editor::open(&mut app);
     }
     let ctx = app.ctx().clone();
-    let mut h = Harness::builder()
-        .with_size(vec2(1000.0, 900.0))
-        .with_context(ctx)
-        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::gradient_ui::editor::show(app, ui), app);
+    let mut h = Harness::builder().with_size(vec2(1000.0, 900.0)).with_context(ctx).build_ui_state(
+        |ui, app: &mut Box<PhotocraftApp>| match selected_gradient(app) {
+            Some(layer) => crate::gradient_ui::properties(app, ui, &layer),
+            None => crate::dialogs::run(app, ui),
+        },
+        app,
+    );
     h.run_steps(4);
     h
 }
