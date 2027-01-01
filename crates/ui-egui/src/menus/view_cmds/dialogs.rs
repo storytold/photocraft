@@ -39,9 +39,10 @@ pub(crate) use layer_comps_export_options::nest as nest_layer_comps_export_optio
 
 /// The command ids whose dialog is a hosted parameter form built by [`params_for`] (Open EXR Parts included).
 /// The dialogs area's `PARAM_FAMILIES` row owns exactly these.
-const FORM_COMMANDS: [&str; 20] = [
+const FORM_COMMANDS: [&str; 21] = [
     "file.openExrParts",
     "layer.videoLayers.interpretFootage",
+    "timeline.setProps",
     "file.automate.fitImage",
     "file.automate.conditionalModeChange",
     "file.export.layersToFiles",
@@ -108,6 +109,7 @@ fn open_form(app: &mut PhotocraftApp, id: &str, title: &str, params: Vec<Param>,
         "layer.new.artboard" => Label::from(tl!("New Artboard")),
         // The reference application's title (#13971).
         "file.export.layersToFiles" => Label::from(tl!("Export Layers To Files")),
+        TIMELINE_FRAME_RATE => Label::from(tl!("Timeline Frame Rate")),
         _ => crate::dialogs::filter_dialog::title_of(title),
     };
     open_form_label(app, id, title, params, fields, fixed)
@@ -144,7 +146,7 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
     }
     // Data Sets can return an OK command result while the export is still waiting for a missing-image answer.
     // Its own completion path remembers the values, including the folder and free text.
-    open_form_values(app, id, fields, fixed, !lens_batch && id != DATA_SETS, move |fields: &mut DialogFields| {
+    open_form_values(app, id, fields, fixed, !lens_batch && id != DATA_SETS && id != TIMELINE_FRAME_RATE, move |fields: &mut DialogFields| {
         derive(&key, fields);
         let rows = rows_for_fields(&key, &params, fields);
         // Data Sets export needs a chosen or remembered destination.
@@ -168,6 +170,9 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
             dialog.shaped(|dialog| dialog.button_place(ButtonPlace::Side))
         } else if key == "layer.new.artboard" {
             dialog.shaped(|dialog| dialog.button_place(ButtonPlace::Side))
+        } else if key == TIMELINE_FRAME_RATE {
+            // The number field opens with the current rate selected, ready to type over (#32232).
+            dialog.shaped(|dialog| dialog.initial_focus(craft::ui::runtime::focus::Initial::Field))
         } else {
             dialog
         }
@@ -222,6 +227,13 @@ fn derive(id: &str, fields: &mut DialogFields) {
     }
     if id == "file.automate.mergeToHdrPro" && fields.text("method") == Some("exposureGamma") && fields.number("gamma").is_some_and(|gamma| gamma > 9.0) {
         fields.set("gamma", FieldValue::Number(9.0));
+    }
+    if id == TIMELINE_FRAME_RATE
+        && let Some(fps) = fields.number("fps")
+        && fields.number(TIMELINE_FPS_SEEN) != Some(fps)
+    {
+        fields.set(TIMELINE_FPS_SEEN, FieldValue::Number(fps));
+        fields.set(TIMELINE_FPS_PRESET, FieldValue::Text(timeline_fps_preset(fps).to_owned()));
     }
 }
 
@@ -500,6 +512,38 @@ fn remembered_grid(app: &PhotocraftApp, id: &str) -> Option<f64> {
     saved_value::<Option<DialogFields>>(app.ctx(), &key).and_then(|saved| saved.number("size"))
 }
 
+/// The command id the Timeline Frame Rate dialog runs on OK (#32232).
+const TIMELINE_FRAME_RATE: &str = "timeline.setProps";
+/// The dialog's presets in the reference application's order, followed by a separator and Custom (#32232).
+const TIMELINE_FRAME_RATE_PRESETS: [(&str, f64); 12] = [
+    ("10", 10.0),
+    ("12", 12.0),
+    ("12.5", 12.5),
+    ("15", 15.0),
+    ("23.976", 23.976),
+    ("24", 24.0),
+    ("25", 25.0),
+    ("29.97", 29.97),
+    ("30", 30.0),
+    ("50", 50.0),
+    ("59.94", 59.94),
+    ("60", 60.0),
+];
+const TIMELINE_FPS_PRESET: &str = "__preset";
+const TIMELINE_FPS_SEEN: &str = "__fpsSeen";
+const TIMELINE_FPS_CUSTOM: &str = "custom";
+
+/// The preset id that matches `fps` (within half of the field's third decimal), else `"custom"`.
+fn timeline_fps_preset(fps: f64) -> &'static str {
+    TIMELINE_FRAME_RATE_PRESETS.iter().find(|(_, rate)| (fps - *rate).abs() < 0.0005).map_or(TIMELINE_FPS_CUSTOM, |(id, _)| *id)
+}
+
+/// Opens the Timeline Frame Rate modal dialog for the active document's timeline (#32232).
+pub(crate) fn open_timeline_frame_rate(app: &mut PhotocraftApp) -> Option<DialogId> {
+    let (rows, fields) = params_for(app, TIMELINE_FRAME_RATE)?;
+    Some(open_form(app, TIMELINE_FRAME_RATE, "Timeline Frame Rate", rows, fields, Value::Null))
+}
+
 /// The rows, and the opening values that are not row defaults, of command `id`'s form. `None` when `id` has no form or
 /// its precondition (a document, a layer) is missing; the engine command then reports it.
 pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFields)> {
@@ -512,6 +556,42 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             let layer = st.active_layer?;
             let fps = st.doc.layer(layer).and_then(|l| l.video.as_ref()).map_or(30.0, |v| f64::from(v.fps));
             plain(vec![Param::new("fps", tl!("Frame Rate"), ParamKind::number(Some(0.01), Some(1000.0), fps, 1.0, 2)).not_remembered()])
+        }
+        TIMELINE_FRAME_RATE => {
+            let timeline = app.session.active()?.doc.timeline.as_ref()?;
+            // Stored as `f32`, so round to the three decimals the field edits (23.976, 29.97, 59.94 match cleanly).
+            let fps = (f64::from(timeline.fps) * 1000.0).round() / 1000.0;
+            let preset = timeline_fps_preset(fps);
+            let preset_row = Param::custom(TIMELINE_FPS_PRESET, tl!("Frame Rate:"), |ui, fields, _| {
+                let entries: Vec<Entry<String>> = TIMELINE_FRAME_RATE_PRESETS
+                    .iter()
+                    .map(|(id, _)| Entry::new((*id).to_owned(), *id))
+                    .chain([Entry::separator(), Entry::new(TIMELINE_FPS_CUSTOM.to_owned(), tl!("Custom"))])
+                    .collect();
+                let selected = fields.text(TIMELINE_FPS_PRESET).unwrap_or(TIMELINE_FPS_CUSTOM).to_owned();
+                let picked = Select::new(tl!("Frame Rate Preset"), Bind::given(selected), &entries).show(ui);
+                if let Some(choice) = picked.events.committed().cloned() {
+                    fields.set(TIMELINE_FPS_PRESET, FieldValue::Text(choice.clone()));
+                    if let Some((_, rate)) = TIMELINE_FRAME_RATE_PRESETS.iter().find(|(id, _)| *id == choice) {
+                        fields.set("fps", FieldValue::Number(*rate));
+                        fields.set(TIMELINE_FPS_SEEN, FieldValue::Number(*rate));
+                    }
+                }
+                picked.response().clone()
+            })
+            .companions([TIMELINE_FPS_SEEN])
+            .opens_with(FieldValue::Text(preset.to_owned()))
+            .beside_next();
+            let fps_row = Param::new("fps", tl!("Frame Rate"), ParamKind::number(Some(1.0), Some(5000.0), fps, 1.0, 3))
+                .hide_caption()
+                .unit_label(tl!("fps"))
+                .alert_without_unit()
+                .alert_decimals(0)
+                .not_remembered();
+            let mut fields = DialogFields::from_pairs([("fps", FieldValue::Number(fps))]);
+            fields.set(TIMELINE_FPS_PRESET, FieldValue::Text(preset.to_owned()));
+            fields.set(TIMELINE_FPS_SEEN, FieldValue::Number(fps));
+            Some((vec![preset_row, fps_row], fields))
         }
         "file.automate.fitImage" => {
             let (w, h, _) = doc?;

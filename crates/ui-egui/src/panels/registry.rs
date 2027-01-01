@@ -300,7 +300,12 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..floating("glyphs", || tl!("Glyphs").to_string(), "text_cursor", [360.0, 320.0], super::type_panels_ui::glyphs::body)
     },
     // The Timeline docks below the canvas; it lays out its own tracks.
-    panel("timeline", || tl!("Timeline").to_string(), "split_horizontal", LEAST, super::timeline_ui::body),
+    PanelEntry {
+        rows: super::timeline_ui::panel_rows,
+        states: super::timeline_ui::source_states,
+        run: super::timeline_ui::run_fired,
+        ..panel("timeline", || tl!("Timeline").to_string(), "split_horizontal", LEAST, super::timeline_ui::body)
+    },
     floating("modifierKeys", || tl!("Modifier Keys").to_string(), "keyboard", [240.0, 140.0], |app, ui| scrolled(app, ui, crate::modifier_keys::panel)),
     floating("gradientEditor", || tl!("Gradient Editor").to_string(), "blend", [520.0, 440.0], |app, ui| scrolled(app, ui, crate::gradient_ui::editor::show)),
     // Window › Agent docks at the foot of the expanded column (`full_layout`); it lays out and scrolls its own

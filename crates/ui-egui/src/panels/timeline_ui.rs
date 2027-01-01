@@ -1,6 +1,8 @@
 //! Window › Timeline: the panel that creates and drives the document timeline. The registry shows `body` in the
 //! dock. All actions run the engine `timeline.*` commands, so the control channel drives it the same way.
 
+use std::sync::Arc;
+
 use craft::behavior::IconId;
 use craft::theme::variant::Tone;
 use craft::timeline::PlaybackClock;
@@ -13,7 +15,10 @@ use craft::ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as 
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
+use craft::ui::menu::PanelRow;
 use craft::ui::notices::{Notice, NoticeLayout};
+use craft::ui::runtime::commands::{CommandRef, CommandState};
+use craft::ui::runtime::env::Label;
 use craft::ui::runtime::frame::request_repaint_after;
 use craft::ui::style::TypeRole;
 use craft::ui::value_drag::Slider;
@@ -21,6 +26,32 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::app::framework::{SourceStates, derived_states};
+
+/// The command id the Timeline panel menu's "Set Timeline Frame Rate…" row fires (#32232).
+pub(crate) const SET_FRAME_RATE: &str = "timeline.setProps";
+
+/// The Timeline panel menu's own rows, before the dock's rows.
+pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
+    vec![PanelRow::Labelled(Label::from(tl!("Set Timeline Frame Rate…")), CommandRef::new(SET_FRAME_RATE))]
+}
+
+/// Whether each Timeline panel menu row is live now: greyed without a timeline.
+pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let has_timeline = app.session.is_enabled(SET_FRAME_RATE);
+    derived_states(app, name, &has_timeline, || vec![(CommandRef::new(SET_FRAME_RATE), CommandState::new().enabled(has_timeline))])
+}
+
+/// Runs a fired command of the Timeline panel menu; `false` when the command is not the panel's.
+pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
+    if command.id != SET_FRAME_RATE {
+        return false;
+    }
+    if app.session.is_enabled(SET_FRAME_RATE) {
+        let _ = crate::view_cmds::dialogs::open_timeline_frame_rate(app);
+    }
+    true
+}
 
 /// Timeline panel view state: the playback clock. Whether the panel is open is the workspace's.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
