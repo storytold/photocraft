@@ -817,6 +817,22 @@ pub fn legacy_contrast_pivot_at_full_size(s: &Session, p: &Value) -> Option<f32>
     super::adjust_params::legacy_contrast_pivot_at_full_size(s, &p)
 }
 
+/// The layer [`legacy_contrast_pivot_at_full_size`] measures on for `p` (`None` where the command
+/// keeps the fixed pivot because of its target), so a live preview can decide on the UI thread and
+/// measure with [`legacy_contrast_pivot_of`] on a worker.
+pub fn legacy_contrast_pivot_layer(s: &Session, p: &Value) -> Option<photocraft_doc::LayerId> {
+    let p = crate::channel_cmds::inject_target(s, BRIGHTNESS_CONTRAST_ID, p.clone());
+    super::adjust_params::legacy_contrast_pivot_layer(s, &p)
+}
+
+/// The pivot (0..1) legacy Brightness/Contrast with `p` scales contrast about on raster layer `id`
+/// of `doc`, as [`legacy_contrast_pivot_at_full_size`] measures it but on a document a worker holds
+/// and stopping early once `cancelled` is true. A cancelled measurement gives `None` like one with
+/// no pivot, so check the cancellation after it.
+pub fn legacy_contrast_pivot_of(doc: &Document, id: photocraft_doc::LayerId, p: &Value, cancelled: &(impl Fn() -> bool + Sync)) -> Option<f32> {
+    super::adjust_params::legacy_contrast_pivot_of(doc, id, p, cancelled)
+}
+
 /// Brightness/Contrast's precondition with no params: the Channels panel's target, as
 /// [`brightness_contrast_enabled_with`] checks it, else [`has_adjustable`].
 pub(crate) fn brightness_contrast_enabled(s: &Session) -> std::result::Result<(), String> {

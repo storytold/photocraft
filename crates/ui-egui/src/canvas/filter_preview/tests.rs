@@ -156,7 +156,7 @@ fn every_filter_previews_off_the_ui_thread_and_a_newer_value_cancels_the_old() {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             let _ = told.send(job.cancelled());
-            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0, fast: false }
+            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0, fast: false, pivot: None }
         })
         .unwrap();
     // The slider moves on and stops: once the value settles, the stale preview is cancelled
@@ -228,7 +228,7 @@ fn gated_blur_preview(app: &mut PhotocraftApp, ctx: &egui::Context) -> (std::syn
                 let buffer = photocraft_compose::flatten(&d);
                 (std::sync::Arc::new(d), buffer)
             });
-            crate::dialogs::filter_preview_worker::Computed { result, ms: 0.0, fast: false }
+            crate::dialogs::filter_preview_worker::Computed { result, ms: 0.0, fast: false, pivot: None }
         })
         .expect("the worker starts");
     (release, radius)
@@ -375,7 +375,7 @@ fn cross_scale_indexed_matte_preview_rejects_old_tool_colors_from_cached_and_wor
     app.filter_preview_worker
         .start(new.clone(), ctx.clone(), false, move |_| {
             wait_new.recv_timeout(std::time::Duration::from_secs(60)).expect("the test releases the job");
-            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0, fast: false }
+            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0, fast: false, pivot: None }
         })
         .expect("the worker starts");
     assert!(ensure_filter_preview(&mut app, 0, &ctx).is_none(), "the cached old-color frame is not painted while the new worker runs");
@@ -413,7 +413,7 @@ fn cross_scale_indexed_matte_preview_rejects_old_tool_colors_from_cached_and_wor
                 let buffer = photocraft_compose::flatten(&doc);
                 (std::sync::Arc::new(doc), buffer)
             });
-            crate::dialogs::filter_preview_worker::Computed { result, ms: 0.0, fast: false }
+            crate::dialogs::filter_preview_worker::Computed { result, ms: 0.0, fast: false, pivot: None }
         })
         .expect("the worker starts");
     assert!(ensure_filter_preview(&mut app, 0, &ctx).is_none(), "the old cached request is not current");
@@ -469,7 +469,7 @@ fn match_color_preview_rejects_cached_and_late_frames_from_an_old_source_layer_o
                 .start(old.clone(), ctx.clone(), false, move |_| {
                     wait.recv_timeout(std::time::Duration::from_secs(60)).expect("the test releases the job");
                     let buffer = photocraft_compose::flatten(&doc);
-                    Computed { result: Some((doc, buffer)), ms: 0.0, fast: false }
+                    Computed { result: Some((doc, buffer)), ms: 0.0, fast: false, pivot: None }
                 })
                 .unwrap()
         );
@@ -619,7 +619,7 @@ fn a_mid_drag_empty_result_leaves_the_preview_alone() {
     app.filter_preview_worker
         .start(key, ctx.clone(), false, move |_| {
             wait.recv_timeout(std::time::Duration::from_secs(60)).expect("released");
-            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0, fast: false }
+            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0, fast: false, pivot: None }
         })
         .expect("the worker starts");
     set_field(&mut app, &ctx, "radius", json!(moved + 4.0));
@@ -797,7 +797,7 @@ fn switching_to_the_layer_preview_releases_obsolete_worker_output() {
             .start(key, ctx.clone(), false, move |control| {
                 started.send(control.clone()).unwrap();
                 let _ = wait.recv_timeout(Duration::from_secs(5));
-                Computed { result: None, ms: 0.0, fast: false }
+                Computed { result: None, ms: 0.0, fast: false, pivot: None }
             })
             .unwrap()
     );
@@ -978,6 +978,51 @@ fn a_reopened_copy_with_the_same_ids_and_revision_gets_its_own_legacy_pivot() {
     let reopened = app.session.active().unwrap();
     assert_eq!((reopened.doc.id, reopened.active_layer, reopened.revision), (id, Some(layer), revision));
     assert_eq!(level(&mut app), Some(100.0), "the black and gray halves replace the previous pair");
+}
+
+/// The desktop worker takes the full-size pivot itself, so the scan of a large layer stays off the UI
+/// thread: the canvas that starts the preview holds no measurement, and the worker's output fills
+/// the cache the next values reuse. The web build has no worker: it measures inline, with the pivot
+/// in the request.
+#[test]
+fn the_worker_measures_the_legacy_pivot_and_the_canvas_only_caches_it() {
+    let worker = cfg!(not(target_arch = "wasm32"));
+    let command = "image.adjustments.brightnessContrast";
+    let (mut app, _) = legacy_halves(40.0, 200.0);
+    crate::adjust_dialog::open_with_params(&mut app, command, &legacy_bc(0, 40)).unwrap();
+    app.background_jobs = true;
+    let ctx = app.ctx().clone();
+    ensure_filter_preview(&mut app, 0, &ctx);
+    assert_eq!(app.mean_pivot.is_none(), worker, "starting the worker reads no pixel on the UI thread");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !(app.mean_pivot.is_some() && app.filter_preview.as_ref().is_some_and(|p| p.result.is_some())) {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for the preview and pivot");
+        ensure_filter_preview(&mut app, 0, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let pivot = app.mean_pivot.as_ref().and_then(|(_, pivot)| *pivot);
+    assert_eq!(pivot.map(|p| (p * 255.0).round()), Some(120.0), "the mean of the halves");
+    let key = &app.filter_preview.as_ref().unwrap().key;
+    assert_eq!(
+        key.params.get(crate::filter_dialog::LEGACY_PIVOT_PARAM).is_none(),
+        worker,
+        "the worker adds the pivot itself: it is not part of the request the canvas keys previews by"
+    );
+}
+
+/// A cancelled measurement of the full-size pivot caches nothing, and a cached one is not measured again.
+#[test]
+fn a_cancelled_pivot_measurement_has_no_result_to_cache() {
+    use crate::dialogs::adjust_preview::mean_pivot_plan;
+    let (mut app, layer) = legacy_halves(40.0, 200.0);
+    let plan = mean_pivot_plan(&app, 0, layer, &legacy_bc(0, 40)).expect("a plan");
+    assert_eq!(plan.cached(), None, "nothing is cached yet");
+    let doc = app.session.active().unwrap().doc.clone();
+    assert!(plan.measure(&doc, &|| true).is_none(), "a cancelled scan gives nothing to cache");
+    let (key, pivot) = plan.measure(&doc, &|| false).expect("measured");
+    assert_eq!(pivot.map(|p| (p * 255.0).round()), Some(120.0));
+    app.mean_pivot = Some((key, pivot));
+    assert_eq!(mean_pivot_plan(&app, 0, layer, &legacy_bc(30, -50)).expect("a plan").cached(), Some(pivot), "other brightness and contrast reuse it");
 }
 
 /// #14346: legacy Brightness/Contrast previewed on a reduced proxy with the pivot measured at full size

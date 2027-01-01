@@ -647,7 +647,7 @@ fn legacy_pivot_weights_each_pixel_by_its_selection_coverage() {
     sel.fill_rect(Rect::new(0, 0, 10, 10), &[0.25]);
     sel.fill_rect(Rect::new(10, 0, 20, 10), &[1.0]);
     let adj = legacy_bc(-100.0);
-    let weighted = legacy_contrast_pivot(&s, &adj, Some(&sel), ColorMode::Rgb).unwrap() * 255.0;
+    let weighted = legacy_contrast_pivot(&s, &adj, Some(&sel), ColorMode::Rgb, &|| false).unwrap() * 255.0;
     // 255 * 0.25 / 1.25 = 51; counting every covered pixel equally would give 128.
     assert!((weighted - 51.0).abs() < 1.0, "{weighted}");
 }
@@ -661,7 +661,7 @@ fn legacy_pivot_over_budget_uses_the_stored_tiles_it_adjusts() {
     s.write_pixel(1, 0, &[1.0, 1.0, 1.0, 1.0]);
     s.write_pixel(30000, 30000, &[0.0, 0.0, 0.0, 1.0]);
     let adj = legacy_bc(-100.0);
-    let pivot = legacy_contrast_pivot(&s, &adj, None, ColorMode::Rgb).expect("pivot over the stored tiles");
+    let pivot = legacy_contrast_pivot(&s, &adj, None, ColorMode::Rgb, &|| false).expect("pivot over the stored tiles");
     assert!((pivot * 255.0 - 170.0).abs() < 1.0, "{pivot}");
     let mut out = s.clone();
     adjust_surface_pivoted(&mut out, &adj, None, ColorMode::Rgb, None, Some(pivot)).unwrap();
@@ -675,7 +675,7 @@ fn legacy_pivot_weights_each_pixel_by_its_alpha() {
     let mut s = Surface::new(PixelFormat::RGBA8);
     s.fill_rect(Rect::new(0, 0, 10, 10), &[1.0, 1.0, 1.0, 1.0]);
     s.fill_rect(Rect::new(10, 0, 20, 10), &[0.0, 0.0, 0.0, 64.0 / 255.0]);
-    let pivot = legacy_contrast_pivot(&s, &legacy_bc(-100.0), None, ColorMode::Rgb).unwrap() * 255.0;
+    let pivot = legacy_contrast_pivot(&s, &legacy_bc(-100.0), None, ColorMode::Rgb, &|| false).unwrap() * 255.0;
     assert!((pivot - 204.0).abs() < 1.0, "{pivot}");
 }
 
@@ -703,7 +703,7 @@ fn legacy_pivot_is_exact_across_tiles_when_the_mean_is_a_half() {
     let reference = ((2 * sum + n) / (2 * n)) as f32 / 255.0;
     assert_eq!(reference, 101.0 / 255.0);
     for _ in 0..20 {
-        assert_eq!(legacy_contrast_pivot(&s, &adj, None, ColorMode::Rgb), Some(reference));
+        assert_eq!(legacy_contrast_pivot(&s, &adj, None, ColorMode::Rgb, &|| false), Some(reference));
     }
 }
 

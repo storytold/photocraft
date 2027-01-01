@@ -161,15 +161,29 @@ pub(super) fn destructive_adjust(
 /// downscaled proxy with it ([`Session::set_preview_legacy_contrast_pivot`]): a proxy's
 /// box-averaged pixels would move the mean.
 pub(crate) fn legacy_contrast_pivot_at_full_size(s: &Session, p: &Value) -> Option<f32> {
+    let id = legacy_contrast_pivot_layer(s, p)?;
+    legacy_contrast_pivot_of(&s.active()?.doc, id, p, &|| false)
+}
+
+/// The layer whose pixels destructive legacy Brightness/Contrast with `p` measures its pivot on in
+/// the active document: `None` for a colour channel, a layer or filter mask, an alpha channel or
+/// the Quick Mask, or without a layer. The cheap half of [`legacy_contrast_pivot_at_full_size`], so
+/// a caller can check the target here and measure [`legacy_contrast_pivot_of`] elsewhere.
+pub(crate) fn legacy_contrast_pivot_layer(s: &Session, p: &Value) -> Option<LayerId> {
     if crate::color_channels::target(s, p).ok()?.is_some() || is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
         return None;
     }
-    let id = layer_param(s, p).ok()?;
-    let doc = &s.active()?.doc;
+    layer_param(s, p).ok()
+}
+
+/// The pivot of legacy Brightness/Contrast with `p` on raster layer `id` of `doc`, measured as
+/// [`legacy_contrast_pivot_at_full_size`] does but stopping early once `cancelled` is true. A
+/// cancelled measurement gives `None` like one with no pivot: check your own cancellation after it.
+pub(crate) fn legacy_contrast_pivot_of(doc: &Document, id: LayerId, p: &Value, cancelled: &(impl Fn() -> bool + Sync)) -> Option<f32> {
     let LayerContent::Raster(surf) = &doc.layer(id)?.content else { return None };
     let legacy = p.get("legacy").and_then(Value::as_bool) == Some(true);
     let adj = Adjustment::BrightnessContrast { brightness: 0.0, contrast: 0.0, legacy };
-    pixels::legacy_contrast_pivot(surf, &adj, doc.selection.as_ref(), doc.mode)
+    pixels::legacy_contrast_pivot(surf, &adj, doc.selection.as_ref(), doc.mode, cancelled)
 }
 
 impl Session {

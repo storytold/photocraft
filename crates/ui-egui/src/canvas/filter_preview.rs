@@ -179,14 +179,21 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             .ok()
             .filter(|layer| crate::dialogs::adjust_preview::mean_pivot_command(app, idx, *layer, kind, &params))
     });
-    // Every session, the desktop worker's included, keeps the proxy and reuses the full-size pivot,
-    // measured once, until the document, layer or selection changes.
-    let proxy_pivot =
-        mean_pivot_layer.filter(|_| refused.is_none()).map(|layer| crate::dialogs::adjust_preview::mean_pivot_at_full_size(app, idx, layer, &params));
+    // Every session keeps the proxy and takes the full-size pivot, measured once and reused until the
+    // document, layer or selection changes. The desktop worker measures it itself, with its
+    // cancellation, and the canvas keeps the last frame until it has the preview (`pivot_plan`); the
+    // scan of a large layer never runs on the UI thread there. Only a session that computes its
+    // previews inline (the web build, tests) measures it here.
+    let pivot_plan = mean_pivot_layer
+        .filter(|_| refused.is_none() && cfg!(not(target_arch = "wasm32")) && app.background_jobs)
+        .and_then(|layer| crate::dialogs::adjust_preview::mean_pivot_plan(app, idx, layer, &params));
+    let proxy_pivot = mean_pivot_layer
+        .filter(|_| refused.is_none() && pivot_plan.is_none())
+        .map(|layer| crate::dialogs::adjust_preview::mean_pivot_at_full_size(app, idx, layer, &params));
     let st = app.session.documents().get(idx)?;
     let bounds = st.doc.bounds();
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
-    let full_size = cmd == FADE || (mean_pivot_layer.is_some() && proxy_pivot.is_none());
+    let full_size = cmd == FADE || (mean_pivot_layer.is_some() && proxy_pivot.is_none() && pivot_plan.is_none());
     let k = if full_size { 1 } else { direct_filter_preview_factor(app, &st.doc, &cmd, &params) };
     let k = if cmd == crate::dialogs::calculations_ui::COMMAND && k > 1 && !photocraft_engine::channel_cmds::calculations_proxy_faithful(&app.session, &params)
     {
@@ -241,7 +248,11 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         app.filter_preview_worker.supersede(&request, now);
         if let Some((finished, computed)) = app.filter_preview_worker.poll() {
             match computed {
-                Ok(computed) => {
+                Ok(mut computed) => {
+                    // The pivot the job measured serves the next values of the same source, shown or not.
+                    if let Some(measured) = computed.pivot.take() {
+                        app.mean_pivot = Some(measured);
+                    }
                     // Mid-drag, keep showing completed frames from this target, unless the
                     // canvas already shows the requested settings (a drag out and back).
                     let show = finished == request
@@ -277,13 +288,37 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                 let draft = fast.then(|| cancel.for_fast_filter_preview());
                 let cancel = draft.as_ref().unwrap_or(cancel);
                 let t0 = crate::gpu_canvas::now_ms();
+                // Legacy Brightness/Contrast: the pivot of the full-size pixels, cached or measured
+                // here where a newer request can cancel the scan. A cancelled job has no preview.
+                let mut params = task.params.clone();
+                let mut pivot = None;
+                if let Some(plan) = &pivot_plan {
+                    let value = match plan.cached() {
+                        Some(value) => value,
+                        None => match plan.measure(&doc, &|| cancel.cancelled()) {
+                            Some((key, value)) => {
+                                pivot = Some((key, value));
+                                value
+                            }
+                            None => {
+                                return crate::dialogs::filter_preview_worker::Computed {
+                                    fast: false,
+                                    result: None,
+                                    ms: crate::gpu_canvas::now_ms() - t0,
+                                    pivot: None,
+                                };
+                            }
+                        },
+                    };
+                    params = with_legacy_pivot(params, value);
+                }
                 let result = match fade {
                     Some(fade) => fade.and_then(|f| f.render().ok()),
                     None => crate::filter_dialog::preview_document_for_target(
                         &doc,
                         task.active,
                         &task.command,
-                        &task.params,
+                        &params,
                         task.k,
                         Some(cancel),
                         task.target,
@@ -297,7 +332,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                     let buffer = canvas_buffer(&task.command, &doc);
                     (std::sync::Arc::new(doc), buffer)
                 });
-                crate::dialogs::filter_preview_worker::Computed { fast: fast && result.is_some(), result, ms: crate::gpu_canvas::now_ms() - t0 }
+                crate::dialogs::filter_preview_worker::Computed { fast: fast && result.is_some(), result, ms: crate::gpu_canvas::now_ms() - t0, pivot }
             }) {
                 app.filter_preview =
                     Some(crate::filter_dialog::FilterPreview { key: request.clone(), result: None, pane_composite: None, fast: false, committing: false });

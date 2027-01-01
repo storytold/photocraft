@@ -323,7 +323,49 @@ pub(crate) struct MeanPivotKey {
 /// (`adjust_cmds::legacy_contrast_pivot_at_full_size`), `None` for the fixed pivot. Measured once per
 /// [`MeanPivotKey`] and reused while only Brightness and Contrast change, so a preview on the
 /// document's proxy pivots where OK will without a full-size pass for every value.
+///
+/// This scans every pixel of the layer on the calling thread, so only a session that computes its
+/// previews inline (the web build, tests) calls it. The desktop worker measures through
+/// [`mean_pivot_plan`] with its cancellation instead.
 pub(crate) fn mean_pivot_at_full_size(app: &mut PhotocraftApp, idx: usize, layer: LayerId, params: &Value) -> Option<f32> {
+    let plan = mean_pivot_plan(app, idx, layer, params)?;
+    if let Some(pivot) = plan.cached {
+        return pivot;
+    }
+    let pivot = photocraft_engine::adjust_cmds::legacy_contrast_pivot_at_full_size(&app.session, &plan.routed);
+    app.mean_pivot = Some((plan.key, pivot));
+    pivot
+}
+
+/// What a legacy Brightness/Contrast preview needs to take its full-size pivot: the cache key, the
+/// params it was measured with, the layer to measure (`None` where the target keeps the fixed
+/// pivot) and the cached pivot when [`MeanPivotKey`] matches the one cached.
+pub(crate) struct MeanPivotPlan {
+    key: MeanPivotKey,
+    routed: Value,
+    layer: Option<LayerId>,
+    cached: Option<Option<f32>>,
+}
+
+impl MeanPivotPlan {
+    /// The cached pivot: `Some` when the key matches the measurement already held.
+    pub(crate) fn cached(&self) -> Option<Option<f32>> {
+        self.cached
+    }
+
+    /// Measure the pivot of `doc`, the full-size document the plan was made for, stopping early once
+    /// `cancelled` is true: `None` for a cancelled measurement (nothing to cache), else the
+    /// measurement with the key to cache it under. The caller checks `cancelled` itself afterwards.
+    pub(crate) fn measure(&self, doc: &Document, cancelled: &(impl Fn() -> bool + Sync)) -> Option<(MeanPivotKey, Option<f32>)> {
+        let pivot = self.layer.and_then(|layer| photocraft_engine::adjust_cmds::legacy_contrast_pivot_of(doc, layer, &self.routed, cancelled));
+        (!cancelled()).then(|| (self.key.clone(), pivot))
+    }
+}
+
+/// The plan for the pivot of legacy Brightness/Contrast with `params` on `layer` of document `idx`
+/// (the active one): `None` when the document, the view or its instance is gone. Cheap, with no
+/// pixel read.
+pub(crate) fn mean_pivot_plan(app: &PhotocraftApp, idx: usize, layer: LayerId, params: &Value) -> Option<MeanPivotPlan> {
     if app.session.active_index() != Some(idx) {
         return None;
     }
@@ -342,14 +384,11 @@ pub(crate) fn mean_pivot_at_full_size(app: &mut PhotocraftApp, idx: usize, layer
         colors: st.channel_view.selected_colors.clone(),
         params: routed.to_string(),
     };
-    if let Some((cached, pivot)) = &app.mean_pivot
-        && *cached == key
-    {
-        return *pivot;
-    }
-    let pivot = photocraft_engine::adjust_cmds::legacy_contrast_pivot_at_full_size(&app.session, &routed);
-    app.mean_pivot = Some((key, pivot));
-    pivot
+    let cached = app.mean_pivot.as_ref().filter(|(cached, _)| *cached == key).map(|(_, pivot)| *pivot);
+    // The layer the command measures, which `routed`'s target and the session's Channels panel decide:
+    // the session leaves it out where the command keeps the fixed pivot.
+    let layer = photocraft_engine::adjust_cmds::legacy_contrast_pivot_layer(&app.session, &routed);
+    Some(MeanPivotPlan { key, routed, layer, cached })
 }
 
 /// Whether the layer path can draw `doc` cheaply on this app's canvas.
