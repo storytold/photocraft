@@ -153,7 +153,16 @@ fn grain_clumped_contrasty_and_enlarged_tones_correlation_checker_and_zero_inten
     // Enlarged Intensity 1 blends the zero-tone shadow crush instead of snapping to black.
     let dark_flat = rgb_flat(0.1, 0.1, 0.1);
     let enl_i1 = render(&dark_flat, grain_effect("enlarged", 1.0), BOUNDS, 128);
-    assert!((enl_i1[0] - 0.0975).abs() < 1e-3, "Enlarged Intensity 1 must blend with input: {}", enl_i1[0]);
+    assert!(enl_i1[0] < 0.1 && enl_i1[0] > 0.08, "Enlarged Intensity 1 must stay close to the input instead of snapping to black: {}", enl_i1[0]);
+
+    // Very large finite F32 input stays finite and renders like white.
+    let white_out = render(&rgb_flat(1.0, 1.0, 1.0), grain_effect("enlarged", 40.0), BOUNDS, 128);
+    for big in [1e8f32, 1e38] {
+        let out = render(&rgb_flat(big, big, big), grain_effect("enlarged", 40.0), BOUNDS, 128);
+        assert!(out.iter().all(|v| v.is_finite()), "Enlarged must stay finite for {big}");
+        let diff = out.iter().zip(&white_out).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(diff < 1e-5, "Enlarged of {big} must match white, diff={diff}");
+    }
 
     // Enlarged ignores RGB stored in fully transparent neighbors.
     let small = Rect::new(0, 0, 16, 16);

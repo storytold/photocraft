@@ -1698,7 +1698,8 @@ fn grain_enlarged_noise(x: i32, y: i32, c: u32) -> f32 {
     0.72 * (vnoise(x as f32 / 2.2, y as f32 / 2.2, 213 + c) - 0.5) + 0.28 * (hash01(x, y, c, 213) - 0.5)
 }
 
-/// Contrasty's tone stretch (`~2x - 125/255` from Clumped, leveling off below white).
+/// Contrasty's tone stretch (`~2x - 125/255` from Clumped). Above the knee at 220/255 the curve
+/// flattens but still reaches white, from about 0.78 up, so light midtones become pure white.
 fn grain_contrasty_boost(v: f32) -> f32 {
     let x = (2.0 * v - 125.0 / 255.0).max(0.0);
     let knee = 220.0 / 255.0;
@@ -1722,15 +1723,16 @@ fn grain_enlarged_tone(v: f32) -> f32 {
 }
 
 /// Uses the 4 axial neighbors (second-smallest blended with mean) so flat areas stay unchanged,
-/// checkerboard side edges soften slightly (~221), and corners where two dark sides meet turn black.
+/// checkerboard side edges soften slightly (~233/255), and corners where two dark sides meet turn black.
 /// Fully transparent neighbors (`hidden`) are replaced by the center pixel so hidden RGB never leaks.
+/// Values are clamped to 0..=1 first, so large finite F32 samples cannot overflow the mean.
 fn grain_enlarged_sample(src: &[Px], hidden: &[bool], w: usize, h: usize, i: usize) -> Px {
     let (xi, yi) = (i % w, i / w);
     let coords = [(xi.saturating_sub(1), yi), ((xi + 1).min(w - 1), yi), (xi, yi.saturating_sub(1)), (xi, (yi + 1).min(h - 1))];
     std::array::from_fn(|c| {
         let mut vals = coords.map(|(nx, ny)| {
             let ni = ny * w + nx;
-            if hidden.get(ni) == Some(&true) { src[i][c] } else { src[ni][c] }
+            clamp01(if hidden.get(ni) == Some(&true) { src[i][c] } else { src[ni][c] })
         });
         vals.sort_by(f32::total_cmp);
         let mean = vals.iter().sum::<f32>() * 0.25;
@@ -1830,9 +1832,13 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                                 [0.0; 3]
                             } else {
                                 let scale = target / m;
-                                std::array::from_fn(|c| clamp01(nb[c] * scale + grain_enlarged_noise(x, y, c as u32) * (0.41 * s)))
+                                // The grain fades in with the tone, so it starts at zero where the curve does.
+                                let fade = (target / 0.1).min(1.0);
+                                std::array::from_fn(|c| clamp01(nb[c] * scale + grain_enlarged_noise(x, y, c as u32) * (0.41 * s * fade)))
                             };
-                            mix(p, toned, s.min(1.0))
+                            // At full weight `toned` is the result: interpolating from a huge `p` would lose it.
+                            let weight = s.min(1.0);
+                            if weight >= 1.0 { toned } else { mix(map(p, clamp01), toned, weight) }
                         }
                     }
                     "stippled" => {
