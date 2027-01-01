@@ -25,16 +25,47 @@ fn the_ramp_has_coarse_steps_at_zero_and_fine_steps_at_six() {
     for x in 0..256 {
         s.fill_rect(Rect::new(x, 0, x + 1, 32), &[x as f32 / 255.0]);
     }
-    let count = |levels| {
+    let row = |levels| {
         let mut row = poster(&s, levels, 2.0, 1.0, 256);
         row.truncate(256);
         assert!(row.is_sorted());
-        row.dedup();
-        row.len()
+        row
     };
-    assert_eq!(count(0.0), 3);
-    assert_eq!(count(2.0), 9);
-    assert!(count(6.0) > 120);
+    // Each band is a plateau; the one-pixel transitions between them only add in-between values.
+    let plateaus = |levels| {
+        let row = row(levels);
+        let mut runs = 0;
+        let mut len = 1;
+        for pair in row.windows(2) {
+            if (pair[1] - pair[0]).abs() < 1e-6 {
+                len += 1;
+                continue;
+            }
+            runs += usize::from(len >= 8);
+            len = 1;
+        }
+        runs + usize::from(len >= 8)
+    };
+    assert_eq!(plateaus(0.0), 3);
+    assert_eq!(plateaus(2.0), 9);
+    let mut fine = row(6.0);
+    fine.dedup();
+    assert!(fine.len() > 120);
+}
+
+#[test]
+fn a_fine_texture_inside_one_band_stays_flat() {
+    let mut s = gray();
+    for y in 0..32 {
+        for x in 0..256 {
+            let v = if (x + y) % 2 == 0 { 81.0 } else { 111.0 };
+            s.fill_rect(Rect::new(x, y, x + 1, y + 1), &[v / 255.0]);
+        }
+    }
+    // Both tones round to 96 at Posterization 2; only a faint ink from the checker's own average may remain.
+    let p = poster(&s, 2.0, 2.0, 0.0, 256);
+    let band = 96.0 / 255.0;
+    assert!(p[8 * 256 + 20..8 * 256 + 230].iter().all(|&v| v <= band + 1e-6 && v > band - 0.02));
 }
 
 #[test]

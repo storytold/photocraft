@@ -990,18 +990,20 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             let step = 128.0 / g("posterization").exp2();
             let mut local: Vec<_> = win.c.iter().map(brightness).collect();
             let mut wide = local.clone();
-            // The one-pixel transition softens the border. Only pixels darker
-            // than their wider surroundings get ink, so a ramp stays clean.
+            // Quantise the strongest channel in steps of 128, 64, ... 2
+            // levels, keeping the other channels in proportion. The rounded
+            // tone map is softened by one pixel, so band interiors stay on one
+            // level and only the transitions between bands blend.
+            let mut band: Vec<_> = local.iter().map(|&v| clamp01((v * 255.0 / step).round() * step / 255.0)).collect();
+            box_blur_n(&mut band, w, h, 1, 1);
+            // Only pixels darker than their wider surroundings get ink, so a
+            // ramp stays clean.
             box_blur_n(&mut local, w, h, 1, 1);
             blur1(&mut wide, w, h, 0.6 + thickness * 0.6);
             box_blur_n(&mut wide, w, h, 1, 2);
             for (i, p) in win.c.iter_mut().enumerate() {
-                let peak = brightness(p);
-                // Quantise the strongest channel in steps of 128, 64, ... 2
-                // levels, keeping the other channels in proportion.
-                let band = clamp01((peak * 255.0 / step).round() * step / 255.0);
                 let ink = clamp01((wide[i] - local[i] - 0.007) * gain);
-                *p = with_brightness(*p, clamp01(band + (local[i] - peak)) * (1.0 - ink));
+                *p = with_brightness(*p, band[i] * (1.0 - ink));
             }
         }
         F::RoughPastels => {
