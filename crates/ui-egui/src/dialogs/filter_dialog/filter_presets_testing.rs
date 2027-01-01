@@ -297,6 +297,9 @@ pub(crate) fn a_saved_preset_is_listed_and_gives_back_its_values(case: &Case) {
     let held = file["values"].as_object().unwrap();
     assert!(held.keys().all(|key| !key.starts_with("__") && key != "path" && key != "newLayer"), "the settings alone: {file}");
     assert!(held.contains_key("seed"), "the seed is part of a preset: {file}");
+    if case.command == photocraft_engine::render_cmds::PICTURE_FRAME {
+        assert!(held.contains_key("frame"), "the frame design is part of a preset: {file}");
+    }
     // The host keeps saved interface state in its settings file as TOML (craft-settings `Remembered::store`): the list
     // must come back from that form unchanged, or a restart would show it empty and the next save overwrite it.
     let list = saved(&o.h.ctx, case.command);

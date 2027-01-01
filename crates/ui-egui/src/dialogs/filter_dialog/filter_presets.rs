@@ -115,7 +115,8 @@ fn stored_name_ok(name: &str) -> bool {
 
 /// Why `command`'s list can't take a preset called `name`: it is full, and none of that name would be replaced.
 fn list_refusal(ctx: &egui::Context, command: &str, name: &str) -> Option<String> {
-    let list = saved(ctx, command);
+    // Counted on the stored list, so a delete frees a place even while more than the cap are stored.
+    let list: Vec<Saved> = stored(ctx, command).into_iter().filter(|held| stored_name_ok(&held.name)).collect();
     (list.len() >= MAX_PRESETS && !list.iter().any(|held| same_name(&held.name, name)))
         .then(|| tl!("The preset list is full. Delete a preset first.").to_string())
 }
@@ -136,6 +137,16 @@ fn store(ctx: &egui::Context, command: &str, preset: Saved) -> Result<(), String
 
 fn same_name(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// [`name_refusal`] for a name Save or Load gives `command`'s list: a name the list already holds stays usable after
+/// a change of the interface language made it read like Default or Custom there, as long as it has no folder separator.
+fn list_name_refusal(ctx: &egui::Context, command: &str, name: &str) -> Option<String> {
+    let listed = saved(ctx, command).iter().any(|held| same_name(&held.name, name));
+    match name_refusal(name) {
+        Some(_) if listed && !name.contains(['/', '\\']) => None,
+        why => why,
+    }
 }
 
 /// Why `name` can't name a preset: empty, too long, or one of the menu's own entries.
@@ -170,7 +181,11 @@ pub(crate) fn row(command: &str) -> Param {
         // The first entry repeats the current one's label; its description tells the two apart.
         let current = entry(CURRENT, label_of(&shown)).key(CURRENT).description(Label::from(tl!("The current preset").to_string()));
         let mut entries = vec![current, entry(DEFAULT, label_of(DEFAULT))];
-        entries.extend(presets.iter().map(|preset| entry(&format!("{USER}{}", preset.name), Label::from(preset.name.clone()))));
+        // A saved preset's name may read like Default in another language: its description tells them apart.
+        let saved_preset = Label::from(tl!("Saved preset").to_string());
+        entries.extend(
+            presets.iter().map(|preset| entry(&format!("{USER}{}", preset.name), Label::from(preset.name.clone())).description(saved_preset.clone())),
+        );
         entries.push(Entry::separator());
         entries.push(entry(LOAD, Label::from(tl!("Load Preset…").to_string())));
         entries.push(entry(SAVE, Label::from(tl!("Save Preset…").to_string())));
@@ -406,9 +421,10 @@ fn read_file(app: &mut PhotocraftApp, command: &str, name: &str, bytes: &[u8]) -
     }
     // A file saved without a name is called after the file.
     let stem = std::path::Path::new(&file).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-    let name = if parsed.name.trim().is_empty() { stem } else { parsed.name };
+    // A name with a folder separator (from another system's file) is called after the file too.
+    let name = if parsed.name.trim().is_empty() || parsed.name.contains(['/', '\\']) { stem } else { parsed.name };
     let name = name.trim().to_owned();
-    if let Some(why) = name_refusal(&name) {
+    if let Some(why) = list_name_refusal(app.ctx(), command, &name) {
         return Err(format!("{file}: {why}"));
     }
     Ok((Saved { name, values: kept }, values))
@@ -465,6 +481,12 @@ fn load(app: &mut PhotocraftApp, id: DialogId, command: &str) -> Result<Value, S
                 return Ok(Value::Null);
             }
         };
+        // The rows the file doesn't name keep their values: the preset holds them too, so it is complete when listed and
+        // compares with a listed one row for row.
+        let mut preset = preset;
+        let mut full = values_of(app, id, &command).unwrap_or_default();
+        full.extend(std::mem::take(&mut preset.values));
+        preset.values = full;
         let held = saved(app.ctx(), &command).into_iter().find(|held| same_name(&held.name, &preset.name));
         if held.as_ref().is_some_and(|held| held.values != preset.values) {
             let message = replace_question(&preset.name);
@@ -554,8 +576,14 @@ pub(crate) fn owns_name(key: &str) -> bool {
 }
 
 /// Holds the name dialog's OK on a name no preset can have, with the reason under the row.
-pub(crate) fn check_name(_app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
-    name_refusal(result.fields.text(NAME).unwrap_or_default()).map_or(Ok(()), |why| Err(Label::from(why)))
+pub(crate) fn check_name(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let name = result.fields.text(NAME).unwrap_or_default();
+    let captured = crate::dialogs::params::captured(app, NAME_KEY);
+    let why = match captured.get("command").and_then(Value::as_str) {
+        Some(command) => list_name_refusal(app.ctx(), command, name),
+        None => name_refusal(name),
+    };
+    why.map_or(Ok(()), |why| Err(Label::from(why)))
 }
 
 /// The name dialog's OK: writes the preset under the name, as a file dialog's answer would. Nothing happens when its
@@ -580,7 +608,7 @@ pub(crate) fn run_name(app: &mut PhotocraftApp, _ctx: &egui::Context, result: Pa
 fn write_preset(app: &mut PhotocraftApp, id: DialogId, command: &str, path: &str) -> Result<Value, String> {
     let Some(serial) = app.framework.dialogs.open_serial(id) else { return Ok(Value::Null) };
     let name = std::path::Path::new(path).file_stem().map(|stem| stem.to_string_lossy().trim().to_owned()).unwrap_or_default();
-    if let Some(why) = name_refusal(&name) {
+    if let Some(why) = list_name_refusal(app.ctx(), command, &name) {
         return Err(why);
     }
     let Some(values) = values_of(app, id, command) else { return Ok(Value::Null) };
@@ -615,11 +643,8 @@ fn finish_replace(
     }
     let entry = format!("{USER}{}", preset.name);
     let rows = kept_rows(app, command);
-    // Save Preset… stores the values of the moment it was picked: the dialog shows them again, so a field changed while
-    // the Replace question was open does not stand beside a menu that names the preset.
-    let values = values.unwrap_or_else(|| saved_fields(&rows, &preset).0);
     store(app.ctx(), command, preset)?;
-    apply(app, id, &rows, values, &entry);
+    apply(app, id, &rows, values.unwrap_or_default(), &entry);
     Ok(match write {
         Some((path, _)) => json!({"path": path}),
         None => Value::Null,
@@ -644,6 +669,12 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     }
     match kind {
         AskKind::Replace { preset, write, values } => {
+            // Save Preset… stores the values of the moment it was picked: the dialog shows them again, so a field
+            // changed while the question was open does not stand beside a menu that names the preset.
+            let values = values.or_else(|| {
+                let rows = kept_rows(app, &command);
+                Some(saved_fields(&rows, &preset).0)
+            });
             if let Err(error) = finish_replace(app, dialog, &command, preset, write, values) {
                 tell(app, dialog, &command, error);
             }
