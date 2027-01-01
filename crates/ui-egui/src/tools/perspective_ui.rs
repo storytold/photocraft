@@ -14,7 +14,9 @@ use craft::behavior::kurbo::{Point, Rect as DocRect};
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
 use craft::imaging::ui::warp::perspective::{PerspectiveBar, PerspectiveEdit, PerspectiveSession, PerspectiveWarp, Plane, PlaneMode, Straighten};
 use craft::imaging::ui::{PreviewMap, PreviewQuality, TransformPreview};
+use craft::keymap::Key;
 use craft::ui::contract::{Bind, Show as _};
+use craft::ui::runtime::keys;
 use photocraft_algo::perspective::{PerspectiveMap, Plane as AlgoPlane, Straighten as AlgoStraighten};
 use photocraft_doc::{DocId, Document, LayerId};
 use photocraft_geom::Rect;
@@ -68,6 +70,8 @@ pub struct PerspSession {
     /// The planes, the mode and the undo steps.
     pub warp: PerspectiveSession,
     textures: PreviewTextures,
+    /// Enter went on to Warp and is still down: its repeats must not commit (#31076).
+    enter_down: bool,
 }
 
 impl PerspSession {
@@ -113,6 +117,7 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
         bounds,
         warp: PerspectiveSession::new(doc_rect(bounds)),
         textures,
+        enter_down: false,
     });
     app.ui.status = tl!("Perspective Warp: draw planes along the image's perspective, then switch to Warp").into();
     Ok(())
@@ -178,9 +183,18 @@ pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
         for edit in output.edits() {
             s.warp.apply(edit);
         }
+        s.enter_down &= keys::held(ui.ctx()).contains(&Key::Enter);
     }
     if output.apply {
-        commit(app);
+        // Enter goes on from Layout to Warp (#31076). With no plane there is nothing to go on with, and in Warp it commits.
+        match app.distort.perspective.as_mut() {
+            Some(s) if s.warp.mode() == PlaneMode::Layout && !s.warp.planes().is_empty() => {
+                s.warp.apply(PerspectiveEdit::Mode(PlaneMode::Warp));
+                s.enter_down = true;
+            }
+            Some(s) if s.enter_down => {}
+            _ => commit(app),
+        }
     } else if output.discard {
         app.distort.perspective = None;
     }
@@ -206,6 +220,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.distort.perspective = None;
     }
 }
+
+#[cfg(test)]
+#[path = "../perspective_warp_enter_layout_tests.rs"]
+mod perspective_warp_enter_layout_tests;
 
 #[cfg(test)]
 mod tests {
