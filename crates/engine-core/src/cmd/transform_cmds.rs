@@ -2094,6 +2094,18 @@ fn moves_as_pixels(l: &Layer) -> bool {
     true
 }
 
+/// Moves the Layer Comps position of `l` and of every layer inside it by `(dx, dy)`, as
+/// `translate_layer` does for a whole-pixel move. An explicit stack: documents can nest deeply.
+fn shift_comp_positions(l: &mut Layer, dx: i32, dy: i32) {
+    let mut stack = vec![l];
+    while let Some(l) = stack.pop() {
+        if let Some((x, y)) = l.comp_position {
+            l.comp_position = Some((x.saturating_add(dx), y.saturating_add(dy)));
+        }
+        stack.extend(l.children_mut().into_iter().flatten());
+    }
+}
+
 /// [`whole_pixel_move`] of a box over the layers `ids` (none for a lone mask or channel). One offset for all the
 /// box moves, so nothing drifts apart: with any layer that keeps the fraction, all do.
 fn box_move(doc: &Document, ids: &[LayerId], h: &Homography, affine: Option<Affine>) -> Option<(Homography, Affine)> {
@@ -2199,7 +2211,13 @@ fn transform_doc(
         if !h.is_identity() {
             taken.extend(crate::smart_cmds::take_caches(std::slice::from_mut(l)));
         }
+        let moves_layer = doc_sel.is_none() || moves_whole(l);
         apply_transform(doc_sel.map(|sel| Lift { sel, fill }), group, l, h, affine, LayerInterpolation { opaque, ..sampling }, ctl)?;
+        // A plain move of the whole layer (and what is inside it) is a layer move to Layer Comps,
+        // as `layer.translate` is; a selected part lifted off the layer is not.
+        if let Some((_, a)) = moved.as_ref().filter(|_| moves_layer) {
+            shift_comp_positions(l, a.m[4] as i32, a.m[5] as i32);
+        }
     }
     if !h.is_identity() {
         // Type layers re-render from their new transform.

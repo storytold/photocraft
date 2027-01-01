@@ -865,6 +865,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     // The offset between two in-range edges can need 33 bits (#931); layers move by i32 only.
     let (dx, dy) = (i64::from(rect.x0) - i64::from(old.rect.x0), i64::from(rect.y0) - i64::from(old.rect.y0));
+    let (wide_dx, wide_dy) = (dx, dy);
     let (dx, dy) = match (i32::try_from(dx), i32::try_from(dy)) {
         (Ok(dx), Ok(dy)) => (dx, dy),
         _ if !move_contents => (0, 0),
@@ -887,6 +888,12 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if let Some(n) = name {
             l.name = n;
+        }
+        // Moving the board's origin without its contents: the board's tracked Layer Comps position
+        // follows its origin, and the contents, which stay where they are, keep theirs.
+        if !move_contents && let Some((x, y)) = l.comp_position {
+            let clamp = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            l.comp_position = Some((x.saturating_add(clamp(wide_dx)), y.saturating_add(clamp(wide_dy))));
         }
         let a = l.artboard_mut().ok_or(EngineError::NoLayer(id))?;
         a.rect = rect;

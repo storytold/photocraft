@@ -122,7 +122,8 @@ fn same_layer(a: &Layer, b: &Layer) -> bool {
         video,
         xmp,
         generative,
-        comp_position,
+        // Layer Comps' move reference: not drawn, so it never changes the merged image.
+        comp_position: _,
     } = a;
     let content_matches = match (content, &b.content) {
         (LayerContent::Group(x), LayerContent::Group(y)) => {
@@ -156,7 +157,6 @@ fn same_layer(a: &Layer, b: &Layer) -> bool {
         && video == &b.video
         && xmp == &b.xmp
         && generative == &b.generative
-        && comp_position == &b.comp_position
 }
 
 // `Arc`'s own equality only short-circuits on pointer identity for `Eq` data, which these are not:

@@ -784,3 +784,66 @@ fn an_unrecorded_hide_after_an_application_refreshes_the_backup() {
         assert_eq!(pos(&s, a), moved);
     }
 }
+
+fn bounds(s: &Session, id: LayerId) -> Rect {
+    photocraft_doc::comps::position_bounds(doc(s).layer(id).unwrap())
+}
+
+/// A comp made on an opened PSD without comps changes nothing the merged image shows, so a save
+/// still writes the file's own merged image.
+#[test]
+fn a_new_comp_on_an_opened_psd_keeps_its_merged_image() {
+    let (s, _, _) = session(8);
+    let psd = photocraft_io::export(doc(&s), "kept.psd", &photocraft_io::ExportOptions::default()).unwrap().bytes;
+    let opened = photocraft_io::import("kept.psd", &psd).unwrap().document;
+    assert!(opened.layer_comps.is_empty());
+    let mut s = crate::session();
+    s.add_document(opened, None);
+    assert!(photocraft_doc::PsdMergedImage::for_unchanged(doc(&s)).is_some(), "the opened file keeps its merged image");
+
+    s.execute("layerComp.new", json!({"name": "Comp C"})).unwrap();
+    assert!(doc(&s).layers.iter().any(|l| l.comp_position.is_some()), "the comp latched positions");
+    assert!(photocraft_doc::PsdMergedImage::for_unchanged(doc(&s)).is_some(), "a new comp keeps the merged image");
+}
+
+#[test]
+fn wrapped_moves_across_the_edge_are_restored_by_the_comp() {
+    let (mut s, a, _) = session(8);
+    let before = bounds(&s, a);
+    let comp = s.execute("layerComp.new", json!({})).unwrap()["comp"].clone();
+
+    // Two Pattern Preview drags: the pixels fold back into the canvas the second time.
+    s.execute("layer.translate", json!({"layer": a.0, "dx": 40, "dy": 0, "wrap": true})).unwrap();
+    s.execute("layer.translate", json!({"layer": a.0, "dx": 40, "dy": 0, "wrap": true})).unwrap();
+    assert_eq!(bounds(&s, a), Rect::new(20, before.y0, 30, before.y1));
+
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    assert_eq!(bounds(&s, a), before, "the comp put the folded layer back");
+}
+
+#[test]
+fn a_move_only_free_transform_is_restored_by_the_comp() {
+    let (mut s, a, _) = session(8);
+    let before = bounds(&s, a);
+    let comp = s.execute("layerComp.new", json!({})).unwrap()["comp"].clone();
+
+    s.execute("edit.transform", json!({"layer": a.0, "dx": 10, "dy": 6})).unwrap();
+    assert_eq!(bounds(&s, a), Rect::new(before.x0 + 10, before.y0 + 6, before.x1 + 10, before.y1 + 6));
+
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    assert_eq!(bounds(&s, a), before, "the comp moved the layer back");
+}
+
+#[test]
+fn an_artboard_origin_changed_without_its_contents_is_restored_by_the_comp() {
+    let (mut s, _, _) = session(8);
+    let board = s.execute("layer.new.artboard", json!({"rect": [10, 10, 20, 20]})).unwrap()["layer"].as_u64().map(LayerId).unwrap();
+    let before = bounds(&s, board);
+    let comp = s.execute("layerComp.new", json!({})).unwrap()["comp"].clone();
+
+    s.execute("layer.artboard.set", json!({"layer": board.0, "x": 30, "y": 25, "moveContents": false})).unwrap();
+    assert_ne!((bounds(&s, board).x0, bounds(&s, board).y0), (before.x0, before.y0), "the origin moved");
+
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    assert_eq!((bounds(&s, board).x0, bounds(&s, board).y0), (before.x0, before.y0), "the comp put the board's origin back");
+}
