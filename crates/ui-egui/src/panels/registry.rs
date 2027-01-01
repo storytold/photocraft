@@ -677,7 +677,9 @@ fn group_of(layout: &Layout<String>, panel: &String) -> Vec<String> {
 /// before the log, so that opening it joins the log. Hidden records are not updated when the log moves, so a log that
 /// was floated, or dragged into another group, would take the Timeline along. When `actions` made `after` of `before`
 /// and moved the log out of its group while the Timeline is closed and recorded against it, the Timeline takes the place
-/// the log left: the log's location before the actions.
+/// the log left: the log's location before the actions, unless that was beside a panel that moved with the log, when it
+/// is the Timeline's own place below the canvas. A Timeline that closed in a window keeps that window's rectangle and
+/// loses only its tie to the log.
 pub(crate) fn keep_timeline_below_canvas(before: &Workspace<String>, actions: &[Action<String>], after: &mut Workspace<String>) {
     let (log, timeline) = ("measurementLog".to_owned(), "timeline".to_owned());
     let (from, to) = (before.layout(), after.layout());
@@ -700,22 +702,31 @@ pub(crate) fn keep_timeline_below_canvas(before: &Workspace<String>, actions: &[
     if !left {
         return;
     }
-    // Where the log stood; when what it stood beside moved with it, the Timeline's own place in the layout of one panel
-    // below the canvas.
-    let standing = from
-        .location(&log)
-        .ok()
-        .filter(|location| location.floating.is_none() && location.anchor.as_ref().is_some_and(|anchor| to.contains(anchor) && *anchor != log));
-    let Some(standing) =
-        standing.or_else(|| full_layout(false).location(&timeline).ok()).filter(|location| location.anchor.as_ref().is_some_and(|anchor| to.contains(anchor)))
-    else {
-        return;
-    };
     let mut hidden = after.hidden().to_vec();
     let record = &mut hidden[at].1;
-    // Its own group, height and the rest stay; a place in a window is no place below the canvas.
-    (record.floating, record.anchor, record.placement, record.size, record.sibling) =
-        (None, standing.anchor, standing.placement, standing.size, standing.sibling);
+    if record.floating.is_some() {
+        // A Timeline that closed in a window comes back at that window's rectangle: only its tie to the log goes, so that
+        // it follows the log into no other window or group.
+        (record.anchor, record.placement, record.size, record.sibling) = (None, DockPlacement::tab(None), None, Vec::new());
+    } else {
+        // The panels that moved with the log: where the log stood is no place to go back to when it stood beside one.
+        let column = to.place(&log).and_then(|place| to.column(&place));
+        let together = |anchor: &String| group_of(to, &log).contains(anchor) || column.is_some_and(|column| column.panels().any(|member| member == anchor));
+        // Where the log stood; when what it stood beside moved with it, the Timeline's own place in the layout of one panel
+        // below the canvas.
+        let standing = from
+            .location(&log)
+            .ok()
+            .filter(|location| location.floating.is_none() && location.anchor.as_ref().is_some_and(|anchor| to.contains(anchor) && !together(anchor)));
+        let Some(standing) = standing
+            .or_else(|| full_layout(false).location(&timeline).ok())
+            .filter(|location| location.anchor.as_ref().is_some_and(|anchor| to.contains(anchor)))
+        else {
+            return;
+        };
+        // Its own group, height and the rest stay.
+        (record.anchor, record.placement, record.size, record.sibling) = (standing.anchor, standing.placement, standing.size, standing.sibling);
+    }
     // Not `replace`, which would give every floating window a new id and so a new OS window.
     *after = Workspace::from_parts(after.layout().clone(), hidden, after.floated().to_vec());
 }

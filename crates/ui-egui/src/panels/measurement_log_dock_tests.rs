@@ -129,3 +129,37 @@ fn the_timeline_opens_below_the_canvas_after_the_log_joins_another_group() {
     assert!(below_the_canvas(&app, TIMELINE), "{:?}", probe::group_of(&app, TIMELINE));
     assert!(probe::group_of(&app, LOG).contains(&"layers".to_owned()), "the log stays where it was put");
 }
+
+/// The log's tab mate is the place it stood beside, but it moves with the log: the Timeline still opens below the canvas.
+#[test]
+fn the_timeline_opens_below_the_canvas_after_the_log_floats_with_a_tab_mate() {
+    let mut app = app();
+    show(&mut app, LOG, true);
+    apply(&mut app, vec![Action::move_beside("info".to_owned(), LOG.to_owned(), DockPlacement::tab(None))]).unwrap();
+    assert!(probe::group_of(&app, LOG).contains(&"info".to_owned()));
+    let rect = egui::Rect::from_min_size(egui::pos2(300.0, 200.0), egui::vec2(500.0, 300.0));
+    apply(&mut app, vec![Action::move_group(LOG.to_owned(), Target::float(rect))]).unwrap();
+    assert!(floats(&app));
+    show(&mut app, TIMELINE, true);
+    assert!(below_the_canvas(&app, TIMELINE), "{:?}", probe::group_of(&app, TIMELINE));
+    assert!(floats(&app) && probe::group_of(&app, LOG).contains(&"info".to_owned()), "the group stays where it was put");
+}
+
+/// A Timeline that closed in a window with the log comes back at that window's rectangle when the log has gone
+/// elsewhere, not below the canvas and not into the log's new group.
+#[test]
+fn a_floating_timeline_keeps_its_window_when_the_log_moves_away() {
+    let mut app = app();
+    show(&mut app, LOG, true);
+    show(&mut app, TIMELINE, true);
+    let rect = egui::Rect::from_min_size(egui::pos2(300.0, 200.0), egui::vec2(500.0, 300.0));
+    apply(&mut app, vec![Action::move_group(LOG.to_owned(), Target::float(rect))]).unwrap();
+    assert!(floats(&app));
+    show(&mut app, TIMELINE, false);
+    apply(&mut app, vec![Action::move_beside(LOG.to_owned(), "layers".to_owned(), DockPlacement::tab(None))]).unwrap();
+    assert!(!floats(&app));
+    show(&mut app, TIMELINE, true);
+    let window = app.ui.docking.layout().floating.iter().find(|window| window.contains(&TIMELINE.to_owned())).map(|window| window.rect);
+    assert_eq!(window, Some(rect), "at the rectangle it closed at");
+    assert!(probe::group_of(&app, LOG).contains(&"layers".to_owned()), "the log stays where it was put");
+}
