@@ -85,9 +85,10 @@ fn active_pattern_fill(s: &Session) -> Option<photocraft_doc::LayerId> {
     matches!(d.doc.layer(id)?.content, LayerContent::Fill(Fill::Pattern { .. })).then_some(id)
 }
 
-/// What a click on a pattern does to the active layer (#31571, measured), `None` where it only selects the pattern: on the
+/// What a click on a pattern does to the active layer (#31571, measured), `None` where this makes no edit: on the
 /// Background and a fully locked layer, and where the click was not measured (a frame, an artboard, another fill layer,
-/// other colour modes).
+/// other colour modes). Then the click only selects the pattern, except on a Pattern Fill layer, which `select` still
+/// gives the pattern ([`fallback_fill`]).
 fn click_effect(s: &Session) -> Option<(LayerId, Drop)> {
     use photocraft_doc::ColorMode;
     let st = s.active()?;
@@ -110,9 +111,11 @@ fn click_effect(s: &Session) -> Option<(LayerId, Drop)> {
 
 const SELECT: &str = "pattern.presets.select";
 
+/// Whether `p` asks for the pattern to be applied to the active layer: true when `applyToLayer` is left out, else it
+/// must be a boolean. Anything else, a JSON null included, is refused rather than taken for true.
 fn applies(p: &Value) -> Result<bool> {
     match p.get("applyToLayer") {
-        None | Some(Value::Null) => Ok(true),
+        None => Ok(true),
         Some(Value::Bool(apply)) => Ok(*apply),
         Some(_) => Err(bad(SELECT, "\"applyToLayer\" must be true or false")),
     }
@@ -505,7 +508,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Select Pattern",
             menu: &[],
             shortcut: None,
-            params: r##"{"pattern":id|name,"applyToLayer":bool=true (also applies it to the active layer, as a click in the Patterns panel: a pixel layer, smart object, group or adjustment layer gets a clipped Pattern Fill layer above it, a Pattern Fill layer and a shape take the pattern, a type layer gets a Pattern Overlay; in the other cases the pattern is only selected: the Background, a fully locked layer, a shape or type layer with its pixels locked, an artboard, a layer in a frame, a Solid Color or Gradient fill layer, and any layer in Indexed Color, Bitmap, Duotone or Multichannel. A Pattern Fill layer still takes the pattern in all of these, locked or not)} → {pattern,name,layer?} (pattern.presets.apply and Fill default to the selected pattern; layer.newFillLayer.pattern without a pattern starts from the library's first)"##,
+            params: r##"{"pattern":id|name,"applyToLayer":bool=true when left out (anything but true or false is refused; true also applies it to the active layer, as a click in the Patterns panel: a pixel layer, smart object, group or adjustment layer gets a clipped Pattern Fill layer above it, a Pattern Fill layer and a shape take the pattern, a type layer gets a Pattern Overlay; in the other cases the pattern is only selected: the Background, a fully locked layer, a shape or type layer with its pixels locked, an artboard, a layer in a frame, a Solid Color or Gradient fill layer, and any layer in Indexed Color, Bitmap, Duotone or Multichannel. A Pattern Fill layer still takes the pattern in all of these, locked or not)} → {pattern,name,layer?} (pattern.presets.apply and Fill default to the selected pattern; layer.newFillLayer.pattern without a pattern starts from the library's first)"##,
             enabled: always,
             run: select,
             journal: true,

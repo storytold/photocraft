@@ -294,12 +294,38 @@ fn a_failed_change_keeps_the_selected_pattern() {
     assert_eq!(super::current(&s).unwrap().display_name(), "Dots");
 }
 
+/// The pattern the fallback would give a locked or unmeasured Pattern Fill layer passes every check, and only the edit
+/// itself fails (a cancelled context stands for an unreadable scratch tile): the selected pattern stays, as the layer's.
+#[test]
+fn a_fallback_edit_that_fails_keeps_the_selected_pattern() {
+    let mut s = session(json!({}));
+    s.execute("layer.newFillLayer.pattern", json!({"pattern": "Dots"})).unwrap();
+    let fill = active(&s);
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    s.execute("pattern.presets.select", json!({"pattern": "Dots", "applyToLayer": false})).unwrap();
+    let (before, steps) = (s.active().unwrap().doc.clone(), history(&s));
+    let cancelled = crate::jobs::JobCtx::new();
+    cancelled.cancel();
+    s.set_inline_job_ctx(Some(cancelled));
+    let refused = s.execute("pattern.presets.select", json!({"pattern": "Bricks"}));
+    s.set_inline_job_ctx(None);
+    assert!(matches!(refused, Err(crate::EngineError::Cancelled)), "the edit is what fails: {refused:?}");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    assert_eq!(history(&s), steps);
+    assert_eq!(super::current(&s).unwrap().display_name(), "Dots");
+    // Tried again, it takes the pattern and selects it.
+    s.execute("pattern.presets.select", json!({"pattern": "Bricks"})).unwrap();
+    assert_eq!(painted(&s, fill).name, "Bricks");
+    assert_eq!(super::current(&s).unwrap().display_name(), "Bricks");
+}
+
 #[test]
 fn a_wrong_pattern_or_flag_is_refused() {
     let mut s = session(json!({}));
     new_layer(&mut s);
     let steps = history(&s);
-    for params in [json!({}), json!({"pattern": " "}), json!({"pattern": 7}), json!({"pattern": "Bricks", "applyToLayer": "false"})] {
+    let wrong_flags = [json!("false"), json!(null), json!(0), json!(1)].map(|flag| json!({"pattern": "Bricks", "applyToLayer": flag}));
+    for params in [json!({}), json!({"pattern": " "}), json!({"pattern": 7}), json!({"pattern": null})].into_iter().chain(wrong_flags) {
         assert!(s.execute("pattern.presets.select", params.clone()).is_err(), "{params}");
     }
     assert_eq!(history(&s), steps);
@@ -331,6 +357,7 @@ fn a_refused_change_of_a_fill_layer_leaves_a_floating_mask_floating() {
         json!({"pattern": 7}),
         json!({}),
         json!({"pattern": "Dots", "applyToLayer": "false"}),
+        json!({"pattern": "Dots", "applyToLayer": null}),
     ];
     for params in wrong {
         assert!(s.execute("pattern.presets.select", params.clone()).is_err(), "{params}");
