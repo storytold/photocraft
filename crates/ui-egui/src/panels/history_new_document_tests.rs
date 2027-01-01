@@ -94,10 +94,34 @@ fn a_recorded_copy_of_a_renamed_snapshot_uses_its_latest_name_and_records_no_nam
     let action = app.session.recording.target.unwrap().1;
     apply(&mut app, HistoryEvent::NewDocument);
     assert_eq!(app.session.documents().len(), 2);
-    assert_eq!(app.session.active().unwrap().doc.name, "Saved view");
+    let copy = app.session.active().unwrap();
+    assert_eq!(copy.doc.name, "Saved view");
+    let first = &copy.snapshots()[0];
+    assert_eq!((first.name.as_str(), first.doc.name.as_str()), ("Saved view", "Saved view"));
     app.run("actions.stop", json!({})).unwrap();
     let steps = &app.session.actions().list.action(action).unwrap().steps;
     assert_eq!(steps, &[ActionStep::new("history.newDocument", json!({}))]);
+}
+
+#[test]
+fn a_recorded_copy_keeps_a_floating_move_in_the_source_and_records_no_settling() {
+    use photocraft_engine::actions_cmds::{ActionStep, ActionsExt};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 80, "height": 60, "background": "transparent"})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("actions.record", json!({"name": "Copy current history state"})).unwrap();
+    let action = app.session.recording.target.unwrap().1;
+    app.run("select.float", json!({"dx": 30, "dy": 0})).unwrap();
+    let spot = super::history_spot(app.session.active().unwrap());
+    apply(&mut app, HistoryEvent::NewDocument);
+    assert_eq!(app.session.documents().len(), 2);
+    let source = &app.session.documents()[0];
+    assert_eq!(super::history_spot(source), spot);
+    assert!(photocraft_engine::float_cmds::floating(source).is_some());
+    app.run("actions.stop", json!({})).unwrap();
+    let steps = &app.session.actions().list.action(action).unwrap().steps;
+    assert_eq!(steps.last(), Some(&ActionStep::new("history.newDocument", json!({}))));
 }
 
 #[test]

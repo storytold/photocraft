@@ -56,20 +56,10 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<(), Label> {
     if !app.framework.dialogs.is_empty() {
         return Err(tl!("Close the open dialog before opening a history copy.").into());
     }
-    // Keep recording the portable current-state command, with no document-local row or name. The recorded step stays
-    // `{}`; the copy then takes the selected snapshot's latest name, as the unrecorded copy does.
-    if app.session.recording.target.is_some() {
-        let name = selected_name(app);
-        let mut outcome = app.run("history.newDocument", json!({}));
-        if let (Ok(done), Some(name), Some(copy)) = (outcome.as_mut(), name, app.session.active_mut()) {
-            std::sync::Arc::make_mut(copy.doc_mut()).name = name.clone();
-            done["name"] = json!(name);
-        }
-        finish(app, outcome);
-        return Ok(());
-    }
-    // Alt-click keeps access to every retained row, including later undone states.
-    if app.ctx().input(|i| i.modifiers.alt) {
+    let recording = app.session.recording.target.is_some();
+    // Alt-click keeps access to every retained row, including later undone states. Recording keeps the portable
+    // current-state command instead, with no document-local row or name.
+    if !recording && app.ctx().input(|i| i.modifiers.alt) {
         return open_picker(app).map(|_| ());
     }
     let none = || Label::from(tl!("There is no history state to copy."));
@@ -77,10 +67,17 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<(), Label> {
     let floating = photocraft_engine::float_cmds::floating(st).is_some();
     let name = selected_name(app);
     let held = crate::type_tool::typing_mask_rows(app, st);
-    let outcome = if held > 0 || floating {
-        // Keep an unfinished edit in the source. The panel excludes the Type Mask's working rows.
+    // A recorded click that needs no settling and no name goes through dispatch, which records `{}`.
+    let outcome = if held > 0 || floating || (recording && name.is_some()) {
+        // Keep an unfinished edit in the source. The panel excludes the Type Mask's working rows. The name reaches the
+        // copy before its first snapshot is made from it, which dispatch with `{}` could not do while recording.
         let row = st.history.past_len().checked_sub(held).ok_or_else(none)?;
-        copy_without_settling(app, row, name.as_deref())
+        let outcome = copy_without_settling(app, row, name.as_deref());
+        if recording && outcome.is_ok() {
+            // Not dispatched, so not journaled: record the same step dispatch would, with no row or name.
+            app.session.journal.push(("history.newDocument".into(), json!({})));
+        }
+        outcome
     } else {
         app.run("history.newDocument", name.map_or_else(|| json!({}), |name| json!({"name": name})))
     };
