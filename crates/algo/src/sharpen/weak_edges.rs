@@ -2,7 +2,7 @@
 //! whole. Whether an edge is strong is judged from its two sides, for every pixel the edge reaches.
 
 use photocraft_geom::Rect;
-use photocraft_raster::{Interrupt, Surface};
+use photocraft_raster::{Interrupt, Surface, scratch};
 
 use crate::Ctx;
 use crate::image::Image;
@@ -96,6 +96,20 @@ fn blit(to: &mut Image, from: &Image, area: Rect) {
     }
 }
 
+/// [`Image::new`], or [`Stop::Memory`].
+fn blank(rect: Rect, ch: usize) -> Result<Image, Stop> {
+    let len = (rect.width() as usize).checked_mul(rect.height() as usize).and_then(|pixels| pixels.checked_mul(ch)).ok_or(Stop::Memory)?;
+    let data = scratch::try_take(len, 0.0).ok_or(Stop::Memory)?;
+    Ok(Image { rect, ch, data })
+}
+
+/// [`Image::read`], or [`Stop::Memory`].
+fn read_surface(surface: &Surface, rect: Rect) -> Result<Image, Stop> {
+    let mut image = blank(rect, surface.channels())?;
+    surface.read_samples_into(rect, &mut image.data);
+    Ok(image)
+}
+
 impl Pixels<'_> {
     /// The channels of a pixel.
     fn channels(&self) -> usize {
@@ -114,16 +128,16 @@ impl Pixels<'_> {
         Some((rect.width() as i32, rect.height() as i32))
     }
 
-    /// The pixels there are in `rect`.
-    fn read(&self, rect: Rect) -> Image {
-        match self {
+    /// The pixels there are in `rect`, or [`Stop::Memory`].
+    fn read(&self, rect: Rect) -> Result<Image, Stop> {
+        Ok(match self {
             Self::Layer(surface, extent, window) => {
                 let rect = extent.map_or(rect, |extent| rect.intersect(&extent));
                 let Some(window) = window.filter(|window| window.ch == surface.channels() && !rect.intersect(&window.rect).is_empty()) else {
-                    return Image::read(surface, rect);
+                    return read_surface(surface, rect);
                 };
                 let have = rect.intersect(&window.rect);
-                let mut part = Image::new(rect, window.ch);
+                let mut part = blank(rect, window.ch)?;
                 blit(&mut part, window, have);
                 // The bands of `rect` around what the window had.
                 let bands = [
@@ -133,17 +147,17 @@ impl Pixels<'_> {
                     Rect::new(have.x1, have.y0, rect.x1, have.y1),
                 ];
                 for band in bands.into_iter().filter(|band| !band.is_empty()) {
-                    blit(&mut part, &Image::read(surface, band), band);
+                    blit(&mut part, &read_surface(surface, band)?, band);
                 }
                 part
             }
             Self::Window(window) => {
-                let mut part = Image::new(rect.intersect(&window.rect), window.ch);
+                let mut part = blank(rect.intersect(&window.rect), window.ch)?;
                 let area = part.rect;
                 blit(&mut part, window, area);
                 part
             }
-        }
+        })
     }
 }
 
@@ -170,7 +184,9 @@ pub(crate) fn hold_back(sharp: &mut [f32], pixels: &Pixels, out: Rect, ctx: &Ctx
     if held > MAX_SAMPLES {
         return false;
     }
-    let src = pixels.read(out);
+    let Ok(src) = pixels.read(out) else {
+        return false;
+    };
     // A layer has no pixels past its extent, and the sharpening repeated its last ones. A window read for the sharpening has
     // none past itself, and the sharpening took them as zeros.
     let zeros = matches!(pixels, Pixels::Window(_));
@@ -275,13 +291,14 @@ fn strongest_near(pixels: &Pixels, out: Rect, carry: i32, alpha: bool, ctl: &Int
 }
 
 /// How much the two sides of the steepest edge through each pixel of `area` differ, in the channel where they differ most.
-/// Transparent pixels have no colour and count for neither side. Where a part of a side lies past the last pixels, the
-/// difference counts less, so that a single pixel in a corner is no more of an edge than elsewhere.
+/// Transparent pixels have no colour and count for neither side. Where the stretch along an edge lies partly past the last
+/// pixels, the difference counts less, and less again if a side does across it, so that a single pixel in a corner stays a
+/// weak edge. Where the stretch is whole, a side counts fully with the pixels it has.
 fn strength(pixels: &Pixels, area: Rect, alpha: bool) -> Result<Vec<f32>, Stop> {
     let (w, h, side) = (area.width() as usize, area.height() as usize, SIDE as usize);
     let mut strongest = zeros(w.checked_mul(h).ok_or(Stop::Memory)?)?;
     let wide = area.inflate(SIDE);
-    let src = pixels.read(wide);
+    let src = pixels.read(wide)?;
     if src.rect.is_empty() {
         return Ok(strongest);
     }
@@ -337,7 +354,10 @@ fn strength(pixels: &Pixels, area: Rect, alpha: bool) -> Result<Vec<f32>, Stop> 
             let (stands, lies) = (differ([&sums[0], &covers[0]], 1), differ([&sums[1], &covers[1]], ww));
             let (x, y) = (area.x0 + (i % w) as i32, area.y0 + (i / w) as i32);
             let ((across_x, along_x), (across_y, along_y)) = (had(x, (src.rect.x0, src.rect.x1), wide_size), had(y, (src.rect.y0, src.rect.y1), high_size));
-            *strongest = strongest.max((stands * across_x * along_y).hypot(lies * across_y * along_x));
+            // A strong edge one pixel from the border has only that pixel on one side. A single pixel is still averaged with
+            // the others of a whole stretch.
+            let counts = |across: f32, along: f32| if along < 1.0 { across * along } else { 1.0 };
+            *strongest = strongest.max((stands * counts(across_x, along_y)).hypot(lies * counts(across_y, along_x)));
         }
     }
     Ok(strongest)

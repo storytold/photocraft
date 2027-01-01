@@ -173,6 +173,10 @@ fn a_strong_edge_reaching_the_border_is_left_alone() {
         ("near the top", picture(SampleType::U16, |_, y| if y < 2 { low } else { high })),
         ("near the bottom", picture(SampleType::U16, |_, y| if y < SIZE - 2 { low } else { high })),
         ("near the right", picture(SampleType::U16, |x, _| if x < SIZE - 2 { low } else { high })),
+        ("one pixel from the left", picture(SampleType::U16, |x, _| if x < 1 { low } else { high })),
+        ("one pixel from the top", picture(SampleType::U16, |_, y| if y < 1 { low } else { high })),
+        ("one pixel from the bottom", picture(SampleType::U16, |_, y| if y < SIZE - 1 { low } else { high })),
+        ("one pixel from the right", picture(SampleType::U16, |x, _| if x < SIZE - 1 { low } else { high })),
     ];
     for (name, s) in pictures {
         assert_eq!(whole(&s, 100.0), whole(&s, 0.0), "{name}");
@@ -183,13 +187,13 @@ fn a_strong_edge_reaching_the_border_is_left_alone() {
 /// weaker for that.
 #[test]
 fn a_strong_edge_in_a_short_picture_is_left_alone() {
-    for lines in 1..=4 {
+    for (lines, edge) in (1..=4).flat_map(|lines| [1, EDGE, SIZE - 1].map(|edge| (lines, edge))) {
         let area = Rect::new(0, 0, SIZE, lines);
         let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U16, true));
-        let px: Vec<f32> = (0..SIZE * lines).flat_map(|i| [if i % SIZE < EDGE { 64.0 / 255.0 } else { 192.0 / 255.0 }; 3].into_iter().chain([1.0])).collect();
+        let px: Vec<f32> = (0..SIZE * lines).flat_map(|i| [if i % SIZE < edge { 64.0 / 255.0 } else { 192.0 / 255.0 }; 3].into_iter().chain([1.0])).collect();
         s.write_region(area, &px);
         let sharpened = |noise: f32| crate::apply_in(&s, &params(noise), area, area, None, area).read_region(area);
-        assert_eq!(sharpened(100.0), sharpened(0.0), "{lines} lines");
+        assert_eq!(sharpened(100.0), sharpened(0.0), "{lines} lines, edge at {edge}");
     }
 }
 
