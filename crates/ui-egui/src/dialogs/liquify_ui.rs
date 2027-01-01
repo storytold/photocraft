@@ -188,6 +188,22 @@ fn strokes_of(steps: &[LiquifyStep]) -> Vec<LiquifyStroke> {
         .collect()
 }
 
+/// `s` with its points moved by `by`: the workspace's picture starts at the selection's corner,
+/// the engine's field at the document's (#30784).
+fn moved(mut s: LiquifyStroke, by: [f64; 2]) -> LiquifyStroke {
+    for p in &mut s.points {
+        for (v, d) in p.iter_mut().zip(by) {
+            *v += d;
+        }
+    }
+    s
+}
+
+/// A workspace point in document coordinates: moved by the picture's corner `origin`.
+fn doc_point(p: [f64; 3], origin: [f64; 2]) -> [f64; 3] {
+    [p[0] + origin[0], p[1] + origin[1], p[2]]
+}
+
 /// The recorded step for an engine stroke (a smart filter's parameters opened again).
 fn step_of(s: &LiquifyStroke) -> Option<LiquifyStep> {
     if s.tool == LiquifyTool::ReconstructAll {
@@ -282,6 +298,10 @@ struct Running {
 /// render thread while `take` writes it, so it sits behind one mutex.
 struct Engine {
     canvas: Rect,
+    /// The document area the workspace shows, its picture's (0, 0) at the corner: the selected
+    /// pixels' bounding box, or the whole canvas (#30784). Strokes, the mesh, the freeze mask and
+    /// the backdrop move by its corner; the field and the proxy stay over the whole canvas.
+    view: Rect,
     cell: f64,
     field: LiquifyField,
     proxy: ProxyImage,
@@ -320,6 +340,11 @@ fn opening_revision() -> u64 {
 }
 
 impl Engine {
+    /// The document position of the picture's (0, 0).
+    fn origin(&self) -> [f64; 2] {
+        [f64::from(self.view.x0), f64::from(self.view.y0)]
+    }
+
     /// Marks the proxy pixels under `doc_rect` stale and records the change for `damage`.
     fn mark(&mut self, doc_rect: Rect, mask: bool) {
         if doc_rect.is_empty() {
@@ -461,7 +486,9 @@ impl Engine {
     fn stroke(&mut self, event: StrokeEvent) {
         match event {
             StrokeEvent::Begin(s) => {
-                let (Some(stroke), Some(&p)) = (engine_stroke(&s), s.points.first()) else { return };
+                let origin = self.origin();
+                let (Some(stroke), Some(&p)) = (engine_stroke(&s).map(|e| moved(e, origin)), s.points.first()) else { return };
+                let p = doc_point(p, origin);
                 let d = self.field.stroke_begin(&stroke, p);
                 self.settle(d, edits_mask(stroke.tool));
                 self.running = Some(Running { stroke, last: p, applied: 1 });
@@ -476,8 +503,9 @@ impl Engine {
     /// Continues the running stroke by the points of `s` it has not applied. `Update` carries only
     /// new points, `Commit` the whole stroke. A commit with no stroke running is a lasso polygon.
     fn extend(&mut self, s: &StepStroke, commit: bool) {
+        let origin = self.origin();
         let Some(mut run) = self.running.take() else {
-            if commit && let Some(stroke) = engine_stroke(s) {
+            if commit && let Some(stroke) = engine_stroke(s).map(|e| moved(e, origin)) {
                 let d = self.field.apply_stroke(&stroke);
                 self.settle(d, edits_mask(stroke.tool));
             }
@@ -485,7 +513,7 @@ impl Engine {
         };
         let skip = if commit { run.applied } else { 0 };
         let stationary = run.stroke.tool.is_stationary();
-        for &p in s.points.iter().skip(skip) {
+        for p in s.points.iter().skip(skip).map(|&p| doc_point(p, origin)) {
             let d =
                 if stationary { self.field.stroke_segment(&run.stroke, run.last, p) } else { self.field.stroke_segment_live(&run.stroke, run.last, p, 0.0) };
             self.mark(d, edits_mask(run.stroke.tool));
@@ -505,7 +533,7 @@ impl Engine {
 
     /// The picture's size.
     fn size(&self) -> PixelSize {
-        PixelSize::new(self.canvas.width(), self.canvas.height())
+        PixelSize::new(self.view.width(), self.view.height())
     }
 
     /// The part of the picture that changed after revision `since`; `None` when it cannot tell.
@@ -513,7 +541,13 @@ impl Engine {
         if since < self.floor || since > self.revision {
             return None;
         }
-        Some(self.ring.iter().filter(|(r, _)| *r > since).fold(PixelRect::default(), |acc, (_, r)| acc.union(r)))
+        let changed = self.ring.iter().filter(|(r, _)| *r > since).fold(PixelRect::default(), |acc, (_, r)| acc.union(r));
+        if changed.is_empty() {
+            return Some(changed);
+        }
+        // Document pixels to the picture's.
+        let (x, y) = (self.view.x0, self.view.y0);
+        Some(PixelRect::new(changed.x0.saturating_sub(x), changed.y0.saturating_sub(y), changed.x1.saturating_sub(x), changed.y1.saturating_sub(y)))
     }
 
     /// Writes `region` of the picture into `out`, one texel per `factor` pixels. A factor at or
@@ -523,7 +557,10 @@ impl Engine {
         let [ow, oh] = out.size;
         let scale = self.proxy.scale;
         let coarse = factor >= (scale.floor() as i32).max(1);
-        let render = Rect::new(region.x0, region.y0, region.x1, region.y1).intersect(&self.canvas);
+        // The picture's pixels to the document's.
+        let (vx, vy) = (self.view.x0, self.view.y0);
+        let region = PixelRect::new(region.x0.saturating_add(vx), region.y0.saturating_add(vy), region.x1.saturating_add(vx), region.y1.saturating_add(vy));
+        let render = Rect::new(region.x0, region.y0, region.x1, region.y1).intersect(&self.view);
         let mut detail = Vec::new();
         if !coarse && !render.is_empty() {
             let mut buf = vec![[0u8; 4]; render.width() as usize * render.height() as usize];
@@ -566,6 +603,20 @@ impl Engine {
         }
     }
 
+    /// The freeze mask's texel in picture pixels, and the field node size it shows (the cell,
+    /// rounded). The texel is the node size when the picture's corner sits on the node grid, as
+    /// without a selection; otherwise the largest size that divides both, so each texel still
+    /// shows one node and the mask lines up with the picture.
+    fn mask_texel(&self) -> (i32, i32) {
+        fn gcd(a: i32, b: i32) -> i32 {
+            if b == 0 { a } else { gcd(b, a % b) }
+        }
+        let node = self.cell.round().clamp(1.0, f64::from(i32::MAX)) as i32;
+        let dx = self.view.x0.saturating_sub(self.canvas.x0).saturating_abs();
+        let dy = self.view.y0.saturating_sub(self.canvas.y0).saturating_abs();
+        (gcd(gcd(node, dx), dy).max(1), node)
+    }
+
     /// The displaced mesh Show Mesh draws at `size`.
     fn mesh(&self, size: MeshSize) -> LiquifyMesh {
         let cells = match size {
@@ -573,7 +624,8 @@ impl Engine {
             MeshSize::Large => 24.0,
             _ => 40.0,
         };
-        let c = self.canvas;
+        // Over the picture, in its coordinates: the nodes sit at the picture's corner and step.
+        let c = self.view;
         let step = f64::from(c.width().max(c.height())) / cells;
         let columns = (f64::from(c.width()) / step).ceil() as usize + 1;
         let rows = (f64::from(c.height()) / step).ceil() as usize + 1;
@@ -581,8 +633,8 @@ impl Engine {
         let mut points = Vec::with_capacity(columns * rows);
         for j in 0..rows {
             for i in 0..columns {
-                let (x, y) = (f64::from(c.x0) + i as f64 * step, f64::from(c.y0) + j as f64 * step);
-                let v = field.sample(x, y);
+                let (x, y) = (i as f64 * step, j as f64 * step);
+                let v = field.sample(f64::from(c.x0) + x, f64::from(c.y0) + y);
                 points.push(Point::new(x + v[0], y + v[1]));
             }
         }
@@ -595,6 +647,7 @@ struct Backdrop {
     image: Option<BackdropPixels>,
     /// The Use the image shows, so a display change can load it again.
     of: Option<Option<u64>>,
+    /// The document area the image covers: the workspace's picture (`Engine::view`).
     canvas: Rect,
     revision: u64,
 }
@@ -770,9 +823,11 @@ impl RasterSource for PictureView {
 struct MaskView(Arc<Mutex<Engine>>);
 
 impl RasterSource for MaskView {
+    /// Enough texels to cover the picture.
     fn size(&self) -> PixelSize {
         let e = lock(&self.0);
-        PixelSize::new(e.field.w as u32, e.field.h as u32)
+        let texel = e.mask_texel().0.unsigned_abs();
+        PixelSize::new(e.view.width().div_ceil(texel), e.view.height().div_ceil(texel))
     }
 
     fn revision(&self) -> Revision {
@@ -787,10 +842,13 @@ impl RasterSource for MaskView {
         let e = lock(&self.0);
         let factor = factor.max(1) as i32;
         let [ow, oh] = out.size;
+        let (texel, node) = e.mask_texel();
+        // Texel (x, y) starts at document pixel (x, y) × texel past the picture's corner; it shows the node there.
+        let node_at = |t: i32, corner: i32, origin: i32| t.saturating_mul(texel).saturating_add(corner).saturating_sub(origin).div_euclid(node);
         for oy in 0..oh {
-            let y = region.y0 + oy as i32 * factor;
+            let y = node_at(region.y0 + oy as i32 * factor, e.view.y0, e.canvas.y0);
             for ox in 0..ow {
-                let x = region.x0 + ox as i32 * factor;
+                let x = node_at(region.x0 + ox as i32 * factor, e.view.x0, e.canvas.x0);
                 let inside = x >= 0 && y >= 0 && (x as usize) < e.field.w && (y as usize) < e.field.h;
                 let a = if inside { e.field.freeze.get(y as usize * e.field.w + x as usize).copied().unwrap_or(0.0) } else { 0.0 };
                 out.pixels[oy * ow + ox] = Color32::from_white_alpha((a.clamp(0.0, 1.0) * 255.0).round() as u8);
@@ -822,9 +880,8 @@ impl RasterSource for BackdropView {
             out.pixels.fill(Color32::TRANSPARENT);
             return;
         };
-        let (dx, dy) = (b.canvas.x0, b.canvas.y0);
-        let local = PixelRect::new(region.x0.saturating_sub(dx), region.y0.saturating_sub(dy), region.x1.saturating_sub(dx), region.y1.saturating_sub(dy));
-        img.read(local, factor, out);
+        // The image starts at the picture's corner, so the picture's pixels are the image's.
+        img.read(region, factor, out);
     }
 }
 
@@ -889,7 +946,7 @@ impl LiquifyApp {
         PcLiquifySource {
             picture: PictureView(self.engine.clone()),
             mask: MaskView(self.engine.clone()),
-            mask_texel: lock(&self.engine).cell.round().max(1.0) as u32,
+            mask_texel: lock(&self.engine).mask_texel().0.unsigned_abs(),
             backdrop: has_backdrop.then(|| BackdropView(self.backdrop.clone())),
             layers: self.layers.clone(),
         }
@@ -954,17 +1011,18 @@ fn open_on(
     // A smart object's filter mask shows every filter through it, a new Liquify too, whatever is
     // selected (`smart_cmds::add_smart_filter`), over the placed pixels without any filter.
     // Otherwise a new Liquify goes through the selection; a smart filter being edited has none.
+    // The workspace shows the selected pixels' bounding box inside the canvas (#30784); with no
+    // selection, through a filter mask or for a smart filter edited again, the whole canvas.
+    let mut view = canvas;
     let selection = match st.doc.layer(layer).map(|l| &l.content) {
         Some(photocraft_doc::LayerContent::Smart(sm)) if !channel && sm.filter_mask.is_some() => sm.filter_mask.clone().map(|mask| {
             let placed = photocraft_engine::smart_cmds::render_below_filter(&st.doc, sm, 0).ok().flatten();
             PreviewSelection::new(mask, &proxy, placed)
         }),
-        _ => st
-            .doc
-            .selection
-            .clone()
-            .filter(|_| smart_filter.is_none())
-            .map(|sel| PreviewSelection::new(photocraft_doc::LayerMask { surface: sel, ..photocraft_doc::LayerMask::reveal_all() }, &proxy, None)),
+        _ => st.doc.selection.clone().filter(|_| smart_filter.is_none()).map(|sel| {
+            view = selected_box(&sel, canvas);
+            PreviewSelection::new(photocraft_doc::LayerMask { surface: sel, ..photocraft_doc::LayerMask::reveal_all() }, &proxy, None)
+        }),
     };
     // Show Backdrop › Use: All Layers or one layer, bottom to top as Photoshop lists them.
     let layers: Vec<(u64, String)> = st.doc.walk().into_iter().map(|(_, _, l)| (l.id.0, l.name.clone())).collect();
@@ -979,12 +1037,14 @@ fn open_on(
     }
     let document = st.doc.id;
     let (display, _) = crate::canvas::canvas_display(app, &st.doc, None);
+    // A smart filter edited again shows the whole canvas, so its strokes need no move.
     let steps: Vec<LiquifyStep> = strokes.iter().filter_map(step_of).collect();
-    let size = [canvas.width(), canvas.height()];
+    let size = [view.width(), view.height()];
     let field = LiquifyField::from_strokes(canvas, cell, &strokes);
     let initial = opening_revision();
     let mut engine = Engine {
         canvas,
+        view,
         cell,
         field,
         proxy,
@@ -1015,7 +1075,7 @@ fn open_on(
         smart_filter,
         commit_target: target,
         engine: Arc::new(Mutex::new(engine)),
-        backdrop: Arc::new(Mutex::new(Backdrop { image: None, of: None, canvas, revision: initial })),
+        backdrop: Arc::new(Mutex::new(Backdrop { image: None, of: None, canvas: view, revision: initial })),
         layers,
         applying: None,
         _profile_conversion: app.session.hold_profile_conversion(document),
@@ -1027,6 +1087,34 @@ fn open_on(
     state.id = id;
     app.liquify = Some(state);
     Ok(id)
+}
+
+/// The bounding box of `selection`'s selected pixels inside `canvas`; the whole canvas when none
+/// is selected there, or when the selection is too large to look at tile by tile.
+fn selected_box(selection: &Surface, canvas: Rect) -> Rect {
+    photocraft_compose::bounds::nonzero_bounds(selection, canvas).map(|r| r.intersect(&canvas)).filter(|r| !r.is_empty()).unwrap_or(canvas)
+}
+
+/// A `stroke` sent by automation to the open Liquify workspace (`filter.liquify` key `stroke`), with its points moved
+/// from document coordinates to the workspace picture's, which start at the selection's corner (#30784). Any other
+/// field or value comes back as it was.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn stroke_from_document(app: &PhotocraftApp, key: Option<&str>, field: &str, mut value: Value) -> Value {
+    if key != Some("filter.liquify") || field != "stroke" {
+        return value;
+    }
+    let Some(origin) = app.liquify.as_ref().map(|l| lock(&l.engine).origin()) else { return value };
+    if origin == [0.0, 0.0] {
+        return value;
+    }
+    for point in value.get_mut("points").and_then(Value::as_array_mut).into_iter().flatten() {
+        for (v, by) in point.as_array_mut().into_iter().flatten().zip(origin) {
+            if let Some(n) = v.as_f64() {
+                *v = json!(n - by);
+            }
+        }
+    }
+    value
 }
 
 /// Applies what the workspace reported since the last call to the field, loads a backdrop it
@@ -1049,7 +1137,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             match event {
                 LiquifyEvent::Stroke(e) => engine.stroke(e),
                 LiquifyEvent::Global(g) => engine.global(&g),
-                LiquifyEvent::Replay(steps) => engine.rebuild(&strokes_of(&steps)),
+                LiquifyEvent::Replay(steps) => {
+                    let origin = engine.origin();
+                    engine.rebuild(&strokes_of(&steps).into_iter().map(|s| moved(s, origin)).collect::<Vec<_>>());
+                }
                 LiquifyEvent::BackdropWanted(of) => wanted = Some(of),
                 LiquifyEvent::Preview(on) => engine.set_preview(on),
                 _ => {}
@@ -1058,7 +1149,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         ctx.request_repaint();
     }
     if let Some(of) = wanted {
-        let canvas = app.liquify.as_ref().map(|l| lock(&l.engine).canvas);
+        let canvas = app.liquify.as_ref().map(|l| lock(&l.engine).view);
         if let Some(canvas) = canvas {
             let image = load_backdrop(app, of, canvas);
             if let Some(l) = app.liquify.as_ref() {
@@ -1135,8 +1226,12 @@ fn commit(app: &mut PhotocraftApp, done: &LiquifyDone) -> Result<Option<JobId>, 
     }
     let (layer, smart_filter) = (l.layer, l.smart_filter);
     let target = l.commit_target.clone();
-    let cell = lock(&l.engine).cell;
-    let strokes = strokes_of(&done.steps);
+    let (cell, origin) = {
+        let e = lock(&l.engine);
+        (e.cell, e.origin())
+    };
+    // The workspace records its picture's coordinates; the command takes the document's.
+    let strokes: Vec<LiquifyStroke> = strokes_of(&done.steps).into_iter().map(|s| moved(s, origin)).collect();
     if let Some(index) = smart_filter {
         let params = json!({"strokes": strokes, "meshSize": cell});
         return app.run("layer.smartFilter.setParams", json!({"layer": layer.0, "index": index, "params": params})).map(|r| crate::jobs_ui::pending_job(&r));
@@ -1157,6 +1252,12 @@ pub(crate) fn record_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]]) {
     let stroke = StepStroke::new(StepTool::ForwardWarp, &brush, points.to_vec());
     app.framework.dialogs.get_mut::<Hosted>().expect("the Liquify workspace is open").workspace_mut().perform(LiquifyStep::Stroke(stroke));
     take(app, &ctx);
+}
+
+/// What the open workspace is shown (picture, freeze mask, mesh, backdrop), for tests of other modules.
+#[cfg(test)]
+pub(crate) fn shown_source(app: &PhotocraftApp) -> Option<PcLiquifySource> {
+    app.liquify.as_ref().map(LiquifyApp::source)
 }
 
 /// The reply of `filter.liquify` while the workspace is open: the app's facts, with the steps

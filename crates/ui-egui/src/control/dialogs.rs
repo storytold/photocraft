@@ -337,6 +337,8 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
 /// parameter dialog's keys are the engine's).
 pub(crate) fn map_request(app: &PhotocraftApp, id: DialogId, field: &str, value: Value) -> Vec<(String, Value)> {
     let key = key_of(app, id);
+    // Liquify strokes stay in document coordinates when the workspace shows only the selection (#30784).
+    let value = crate::liquify_ui::stroke_from_document(app, key.as_deref(), field, value);
     let current = fields_of(app, id);
     for row in FIELD_KEYS {
         let hit = match row.which {
