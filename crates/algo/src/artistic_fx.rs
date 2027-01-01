@@ -1455,8 +1455,11 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) ->
             let dark_cut = if ca <= 6.0 { 0.04 + (ca / 6.0) * 0.345 } else { 0.385 + ((ca - 6.0) / 14.0) * 0.40 };
             let light_cut = if ch <= 6.0 { 0.96 - (ch / 6.0) * 0.44 } else { 0.52 - ((ch - 6.0) / 14.0) * 0.42 };
             let l: Vec<f32> = win.c.iter().map(channel_mean).collect();
-            let mut dark_sig: Vec<f32> = l.iter().map(|&v| ((dark_cut - v) / dark_cut.max(1e-4)).max(0.0)).collect();
-            let mut light_sig: Vec<f32> = l.iter().map(|&v| ((v - light_cut) / (1.0 - light_cut).max(1e-4)).max(0.0)).collect();
+            // A 32-bit pixel can hold anything, and the running sums of the blur would carry it on, so both
+            // signals stay between 0 and 1; one that is no number counts as 0.
+            let signal = |s: f32| if s > 0.0 { s.min(1.0) } else { 0.0 };
+            let mut dark_sig: Vec<f32> = l.iter().map(|&v| signal((dark_cut - v) / dark_cut.max(1e-4))).collect();
+            let mut light_sig: Vec<f32> = l.iter().map(|&v| signal((v - light_cut) / (1.0 - light_cut).max(1e-4))).collect();
             // Smear along each stroke's diagonal so strokes run across shape borders (#28780),
             // ignoring RGB stored under fully transparent pixels.
             line_blur_visible(&mut dark_sig, hidden, w, h, (1, 1), 4);

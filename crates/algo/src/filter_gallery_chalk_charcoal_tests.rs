@@ -153,3 +153,32 @@ fn chalk_charcoal_directions_border_bleed_grayscale_and_tiling() {
         }
     }
 }
+
+#[test]
+fn chalk_charcoal_holds_out_of_range_32_bit_pixels_to_the_tone_range() {
+    // Black ink on a colored paper: a stroke strength above 1 would run past the paper color.
+    let colors = ([0.0, 0.0, 0.0, 1.0], [0.6, 0.3, 0.2, 1.0]);
+    let b64 = Rect::new(0, 0, 64, 64);
+    // Out-of-range pixels on a gray ramp, each with the in-range tone it must render as.
+    let odd = [(4.0, 1.0), (1.5, 1.0), (-3.0, 0.0), (f32::MAX, 1.0), (f32::INFINITY, 1.0), (f32::NEG_INFINITY, 0.0), (f32::NAN, 0.5)];
+    let surface = |in_range: bool| {
+        rgb_surface(64, 64, |x, y| {
+            let v = match odd.get((x / 9) as usize) {
+                Some(&(raw, held)) if y % 16 < 4 => {
+                    if in_range {
+                        held
+                    } else {
+                        raw
+                    }
+                }
+                _ => x as f32 / 63.0,
+            };
+            [v, v, v, 1.0]
+        })
+    };
+    for pressure in [0.0, 1.0, 5.0] {
+        let out = render_with(&surface(false), b64, 6.0, 6.0, pressure, colors, 256);
+        assert!(out.iter().all(|v| (0.0..=1.0).contains(v)), "pressure {pressure}: every sample stays finite and in range");
+        assert_eq!(out, render_with(&surface(true), b64, 6.0, 6.0, pressure, colors, 256), "pressure {pressure}");
+    }
+}
