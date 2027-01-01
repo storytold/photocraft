@@ -359,6 +359,15 @@ fn odd_values_do_not_panic() {
             }
         }
     }
+    // Where the ornaments are too many to place, fewer of them still go all the way round: the walk ends at the
+    // bottom and left sides.
+    let long = Rect::new(0, 0, 4000, 32);
+    for name in NEW_ORNAMENTS {
+        let spec = FrameSpec { frame: number(name), size: 1.0, arrangement: 100.0, ..Default::default() };
+        let mut s = Surface::new(PixelFormat::RGBA8);
+        composite(&mut s, &picture_frame(&spec, long), long, None);
+        assert!(s.read_region(Rect::new(100, 16, 1000, 32)).as_chunks::<4>().0.iter().any(|p| p[3] > 0.05), "{name} reaches the end of the frame");
+    }
     // A frame as wide as the fields allow stays inside the canvas and keeps its middle free.
     let wide = draw(&FrameSpec { frame: number("bevelNotched"), margin: 30.0, size: 100.0, ..Default::default() });
     assert_eq!(alpha(&wide, 200, 150), 0.0);

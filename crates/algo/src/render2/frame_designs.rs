@@ -220,8 +220,10 @@ fn ornaments(l: &FrameLayout, out: &mut Vec<Prim>, rng: &mut Rng) -> bool {
     true
 }
 
-fn steps(l: &FrameLayout) -> usize {
-    l.count.min(MAX_ORNAMENTS)
+/// How many ornaments go round the frame and how far apart: the layout's own, or fewer and wider apart once the
+/// count passes the limit, so they still go all the way round.
+fn steps(l: &FrameLayout) -> (usize, f32) {
+    if l.count <= MAX_ORNAMENTS { (l.count, l.step) } else { (MAX_ORNAMENTS, l.total / MAX_ORNAMENTS as f32) }
 }
 
 /// A straight line along the four sides.
@@ -235,8 +237,9 @@ fn rule(l: &FrameLayout, out: &mut Vec<Prim>, radius: f32, colour: [f32; 4]) {
 
 /// Two leaves side by side at every step, pointing forwards and backwards along the frame in turn.
 fn leaf_pairs(l: &FrameLayout, out: &mut Vec<Prim>, rng: &mut Rng) {
-    for k in 0..steps(l) {
-        let (p, t, _) = l.b.at(k as f32 * l.step + l.step * 0.5);
+    let (count, step) = steps(l);
+    for k in 0..count {
+        let (p, t, _) = l.b.at(k as f32 * step + step * 0.5);
         let along = angle_of(t) + if k % 2 == 0 { 0.0 } else { PI } + l.turn;
         let len = l.unit * rng.range(1.0, 1.3);
         leaf(out, p, along + 0.55, len, l.lf);
@@ -247,11 +250,14 @@ fn leaf_pairs(l: &FrameLayout, out: &mut Vec<Prim>, rng: &mut Rng) {
 
 /// Dots in three sizes, large to small and again, on a path that sways across the frame line.
 fn dot_trail(l: &FrameLayout, out: &mut Vec<Prim>) {
-    let n = (steps(l) * 3).min(MAX_ORNAMENTS);
+    let (count, step) = steps(l);
+    let n = (count * 3).min(MAX_ORNAMENTS);
+    // Three dots to a step, or as many as the limit leaves, spread over the whole frame.
+    let gap = if n == count * 3 { step / 3.0 } else { l.total / n as f32 };
     for k in 0..n {
-        let s = k as f32 * l.step / 3.0;
+        let s = k as f32 * gap;
         let (p, _, nn) = l.b.at(s);
-        let o = wave_off(s, l.unit * 0.35, l.step * 3.0);
+        let o = wave_off(s, l.unit * 0.35, gap * 9.0);
         let r = l.unit * [0.4, 0.26, 0.15][k % 3];
         let c = (p.0 + nn.0 * o, p.1 + nn.1 * o);
         out.push(Prim::ellipse(c, r, r, 0.0, shade(rgb(l.fl), 1.15), shade(rgb(l.fl), 0.75)));
@@ -260,12 +266,13 @@ fn dot_trail(l: &FrameLayout, out: &mut Vec<Prim>) {
 
 /// Two stems that sway in opposite directions and cross at every step, with a leaf on each crest.
 fn twin_vines(l: &FrameLayout, out: &mut Vec<Prim>) {
+    let (count, step) = steps(l);
     let amp = l.unit * 0.5;
-    let wl = l.step * 2.0;
+    let wl = step * 2.0;
     l.vine_path(out, amp, wl, l.vine, l.thick);
     l.vine_path(out, -amp, wl, shade(rgb(l.vine), 1.3), l.thick);
-    for k in 0..steps(l) {
-        let s = k as f32 * l.step + l.step * 0.5;
+    for k in 0..count {
+        let s = k as f32 * step + step * 0.5;
         let (p, _, nn) = l.b.at(s);
         let o = wave_off(s, amp, wl);
         for side in [1.0f32, -1.0] {
@@ -295,8 +302,9 @@ fn corner_blooms(l: &FrameLayout, out: &mut Vec<Prim>, rng: &mut Rng) {
 
 /// A fan of five leaves at every step, opening to the outside and the inside in turn.
 fn leaf_sprays(l: &FrameLayout, out: &mut Vec<Prim>, rng: &mut Rng) {
-    for k in 0..steps(l) {
-        let (p, _, nn) = l.b.at(k as f32 * l.step + l.step * 0.5);
+    let (count, step) = steps(l);
+    for k in 0..count {
+        let (p, _, nn) = l.b.at(k as f32 * step + step * 0.5);
         let side = if k % 2 == 0 { -1.0 } else { 1.0 };
         let middle = angle_of((nn.0 * side, nn.1 * side)) + l.turn;
         for j in 0..5 {
@@ -311,8 +319,9 @@ fn leaf_sprays(l: &FrameLayout, out: &mut Vec<Prim>, rng: &mut Rng) {
 /// A straight line with a large bead at every third step and two small ones between.
 fn beaded_line(l: &FrameLayout, out: &mut Vec<Prim>) {
     rule(l, out, l.thick, l.vine);
-    for k in 0..steps(l) {
-        let (p, _, _) = l.b.at(k as f32 * l.step);
+    let (count, step) = steps(l);
+    for k in 0..count {
+        let (p, _, _) = l.b.at(k as f32 * step);
         if k % 3 == 0 {
             let r = l.unit * 0.42;
             out.push(Prim::ellipse(p, r, r, 0.0, shade(rgb(l.fl), 1.15), shade(rgb(l.fl), 0.75)));
@@ -325,13 +334,14 @@ fn beaded_line(l: &FrameLayout, out: &mut Vec<Prim>) {
 /// Short strokes with gaps between them, in as many rows as Lines asks for.
 fn dashes(l: &FrameLayout, out: &mut Vec<Prim>) {
     let radius = l.thick * 1.2;
+    let (count, step) = steps(l);
     for li in 0..l.lines {
         let off = (li as f32 - (l.lines - 1) as f32 / 2.0) * l.thick * 4.0;
-        for k in 0..steps(l) {
-            let start = k as f32 * l.step + l.step * 0.2;
+        for k in 0..count {
+            let start = k as f32 * step + step * 0.2;
             // In four pieces, so a dash that meets a corner bends round it.
             let at = |j: usize| {
-                let (p, _, nn) = l.b.at(start + l.step * 0.6 * j as f32 / 4.0);
+                let (p, _, nn) = l.b.at(start + step * 0.6 * j as f32 / 4.0);
                 (p.0 + nn.0 * off, p.1 + nn.1 * off)
             };
             for j in 0..4 {
@@ -343,8 +353,9 @@ fn dashes(l: &FrameLayout, out: &mut Vec<Prim>) {
 
 /// Flowers and pairs of leaves in turn, with no stem.
 fn flowers_and_leaves(l: &FrameLayout, out: &mut Vec<Prim>, rng: &mut Rng) {
-    for k in 0..steps(l) {
-        let (p, t, _) = l.b.at(k as f32 * l.step);
+    let (count, step) = steps(l);
+    for k in 0..count {
+        let (p, t, _) = l.b.at(k as f32 * step);
         if k % 2 == 0 {
             flower(out, p, l.unit * 0.6, 6, l.fl, FRAME_YELLOW, rng.f() * TAU + l.turn);
         } else {
