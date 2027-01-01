@@ -86,6 +86,37 @@ fn a_feather_too_large_to_blur_at_once_is_refused_and_a_smaller_one_is_taken() {
     assert!(crate::extra_cmds::shape_fill_refusal(&st.doc, layer(&small)).is_none());
 }
 
+/// A shape without effects whose Transparency Shapes Layer is off and whose blend mode is `blend`.
+fn shapeless_blended(blend: photocraft_color::BlendMode) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 60, "height": 40})).unwrap();
+    s.execute("shape.create", json!({"kind": "ellipse", "rect": [10, 10, 20, 20], "fill": "#ff0000"})).unwrap();
+    s.edit("Advanced", |doc, active| {
+        let l = doc.layer_mut(active.unwrap()).unwrap();
+        l.advanced.transparency_shapes = false;
+        l.blend = blend;
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+#[test]
+fn a_special_blend_with_transparency_shapes_layer_off_is_refused_even_without_effects() {
+    // The edge's alpha is Fill inside these blends, and a vector mask's coverage is not.
+    let mut special = shapeless_blended(photocraft_color::BlendMode::ColorDodge);
+    let steps = special.active().unwrap().history.past_len();
+    let error = special.execute(COMMAND, json!({})).unwrap_err().to_string();
+    assert!(error.contains("Transparency Shapes Layer"), "{error}");
+    assert_eq!(special.active().unwrap().history.past_len(), steps);
+    assert!(matches!(layer(&special).content, LayerContent::Shape(_)));
+    let st = special.active().unwrap();
+    assert!(crate::extra_cmds::shape_fill_refusal(&st.doc, layer(&special)).is_some());
+    let mut plain = shapeless_blended(photocraft_color::BlendMode::Multiply);
+    plain.execute(COMMAND, json!({})).unwrap();
+    assert!(matches!(layer(&plain).content, LayerContent::Raster(_)));
+}
+
 #[test]
 fn what_would_change_the_picture_is_refused_and_nothing_changes() {
     let mut second = session(json!({"fill": "#ff0000"}));

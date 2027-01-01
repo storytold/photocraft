@@ -1582,7 +1582,9 @@ pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) 
 
 /// Why Rasterize › Fill Content doesn't take the shape layer `l` of `doc` (#30586); `None` when it does. It takes a shape of
 /// one path with a fill and no stroke. Several paths were not measured, and a stroke would be lost. A feather too large for
-/// the shape renderer's blur budget is refused, as the shape is drawn hard-edged and a vector mask would not be. With layer effects the
+/// the shape renderer's blur budget is refused, as the shape is drawn hard-edged and a vector mask would not be. So is a layer with
+/// Transparency Shapes Layer off and one of the special blend modes ([`photocraft_compose::psblend::fill_is_special`]), which
+/// treat the shape's edge alpha as Fill, where a vector mask's coverage is not. With layer effects the
 /// picture must stay too: they follow the pixels, which end at the canvas and can be transparent, and no longer the path
 /// ([`effects_need_the_shape`]).
 pub fn shape_fill_refusal(doc: &Document, l: &Layer) -> Option<&'static str> {
@@ -1597,6 +1599,8 @@ pub fn shape_fill_refusal(doc: &Document, l: &Layer) -> Option<&'static str> {
         Some("Fill Content takes a shape of a single path only")
     } else if !feather_fits(shape, doc.bounds()) {
         Some("the shape's feather is too large to blur at once: it is drawn hard-edged, and its vector mask would be soft")
+    } else if !l.advanced.transparency_shapes && photocraft_compose::psblend::fill_is_special(l.blend) {
+        Some("with Transparency Shapes Layer off, this blend mode treats the shape's edge as Fill, and its vector mask would blend it differently")
     } else if effects_need_the_shape(l) {
         Some("the layer's effects would change: they are laid out over the shape or ignore its outline")
     } else if photocraft_compose::effects::has_effects(l) && (leaves_canvas(&shape.path, doc.bounds()) || !shape.fill.as_ref().is_some_and(is_opaque)) {
