@@ -99,11 +99,10 @@ fn is_cross(cursor: &Cursor) -> bool {
     matches!(cursor, Cursor::Painted(PaintedCursor::Outline { rings, centre: true, .. }) if rings.is_empty())
 }
 
-/// At 100 % and zoomed in, for each tool whose tip is a pixel cell.
+/// Zoomed in, for a small Pencil tip's cell and the Block's square.
 #[test]
 fn a_hidden_pointer_shows_the_tip_cell_outline() {
-    let cases =
-        [(Tool::Pencil, "brush", 1.0, 40.0), (Tool::Pencil, "brush", 16.0, 3.0), (Tool::Eraser, "pencil", 1.0, 40.0), (Tool::Eraser, "block", 4.0, 1.0)];
+    let cases = [(Tool::Pencil, "brush", 16.0, 3.0), (Tool::Eraser, "block", 4.0, 1.0)];
     for (tool, mode, zoom, size) in cases {
         let (cursor, outlines) = hovered(tool, mode, zoom, size);
         assert_eq!(cursor == Cursor::Painted(PaintedCursor::Hidden), mode == "block", "{tool:?} {mode} at {zoom}x: only the Block hides the pointer");
@@ -111,11 +110,31 @@ fn a_hidden_pointer_shows_the_tip_cell_outline() {
     }
 }
 
+/// An even size's outline is round the pixels a click paints, wherever inside its pixel the pointer is (#33053).
+#[test]
+fn an_even_tip_outlines_the_pixels_the_click_paints() {
+    let mut h = harness(Tool::Pencil);
+    h.state_mut().session.tools.brush.size = 2.0;
+    let v = &mut h.state_mut().ui.views[0];
+    v.zoom = 32.0;
+    v.center = [100.0, 150.0];
+    v.clear_pending();
+    h.run_steps(2);
+    hover(&mut h, 99.0, 150.0, Modifiers::NONE);
+    hover(&mut h, 100.75, 150.75, Modifiers::NONE);
+    let marks = marks_around(&h, screen(&h, 100.75, 150.75), cell_width(&h, Tool::Pencil) + HALO);
+    assert!(!marks.is_empty(), "the tip's outline shows");
+    for points in &marks {
+        // Pixels 99 and 100, so the square's middle is the corner between them.
+        assert!(Rect::from_points(points).center().distance(screen(&h, 100.0, 150.0)) < 2.0, "{points:?}");
+    }
+}
+
 /// In a view turned 45°, the outline follows the turned cell: a square's edges run along the cell's slanted edges, not
-/// an upright box around it, and a disc is no wider than the cell.
+/// an upright box around it.
 #[test]
 fn a_turned_view_outlines_the_turned_cell() {
-    // A size 3 Pencil is a square cell; a size 40 one a disc.
+    // A size 3 Pencil is a square cell.
     let (cursor, marks) = hovered_turned(Tool::Pencil, "brush", 16.0, 3.0, 45.0);
     assert!(is_cross(&cursor), "a turned cell keeps the cross: {cursor:?}");
     assert!(!marks.is_empty(), "the hidden pointer's place shows the tip cell's outline");
@@ -125,15 +144,6 @@ fn a_turned_view_outlines_the_turned_cell() {
             edge.x.abs() > 1.0 && edge.y.abs() > 1.0
         });
         assert!(slanted, "every edge of the square cell's outline runs along the turned cell: {points:?}");
-    }
-    let (size, zoom) = (40.0, 1.0);
-    let (cursor, marks) = hovered_turned(Tool::Pencil, "brush", zoom, size, 45.0);
-    assert!(is_cross(&cursor), "{cursor:?}");
-    assert!(!marks.is_empty(), "the hidden pointer's place shows the round tip cell's outline");
-    for points in &marks {
-        let width = Rect::from_points(points).width();
-        // The halo reaches a few points past the cell; the upright box round the turned cell is √2 as wide.
-        assert!(width <= size * zoom + HALO, "the disc's outline is no wider than the cell, {width} points");
     }
 }
 

@@ -43,6 +43,10 @@ fn bounds_of(app: &PhotocraftApp, name: &str) -> photocraft_geom::Rect {
     st.doc.walk().into_iter().find(|(_, _, l)| l.name == name).unwrap().2.surface().unwrap().content_bounds()
 }
 
+fn mover_id(app: &PhotocraftApp) -> LayerId {
+    app.session.active().unwrap().active_layer.unwrap()
+}
+
 /// The press at the mover's centre; the Move to `to`, with the drag left live, giving that move's snap lines.
 fn drag_move(app: &mut PhotocraftApp, to: [f64; 2]) -> Vec<SnapLine> {
     let m = egui::Modifiers::NONE;
@@ -60,9 +64,25 @@ fn drag_more(app: &mut PhotocraftApp, to: [f64; 2]) -> Vec<SnapLine> {
     tool_event_response(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, egui::Modifiers::NONE).snapped
 }
 
+/// The id of the layer named `name`.
+fn layer_id(app: &PhotocraftApp, name: &str) -> LayerId {
+    let st = app.session.active().unwrap();
+    st.doc.walk().into_iter().find(|(_, _, l)| l.name == name).unwrap().2.id
+}
+
 /// The horizontal (across y) line at `at`.
 fn h_line(lines: &[SnapLine], at: f64) -> Option<&SnapLine> {
     lines.iter().find(|l| l.along == Axis::X && (l.position - at).abs() < 1e-9)
+}
+
+/// The vertical (across x) line at `at`.
+fn v_line(lines: &[SnapLine], at: f64) -> Option<&SnapLine> {
+    lines.iter().find(|l| l.along == Axis::Y && (l.position - at).abs() < 1e-9)
+}
+
+/// A target of kind at `at`, with the mover excluded as during a layers drag.
+fn near(app: &PhotocraftApp, exclude: &[LayerId], along: Axis, at: f64) -> Option<(SnapKind, f64)> {
+    targets(app, 0, exclude).nearest(along, at + 0.5, 1.0).map(|t| (t.kind, t.position))
 }
 
 /// Done when 1: a horizontal drag with y unchanged lines the live box up with its start box - the
@@ -107,16 +127,22 @@ fn the_start_position_lines_up_under_a_drag() {
     assert_eq!((b.x0, b.y0, b.x1, b.y1), (M[0] as i32, M[1] as i32, M[2] as i32, M[3] as i32), "a drag back to the press point commits offset 0");
 }
 
-/// Two selected layers dragged together (#16855's "not measured" rows) draw no lines to where they started: the drag is
-/// level, so the box around both would meet its start's top, bottom and centre.
+/// Two selected layers dragged together draw the lines of where each of them started, but are not pulled there (#28346).
 #[test]
-fn two_layers_dragged_together_draw_no_start_position_lines() {
+fn two_layers_dragged_together_mark_their_start_positions_without_a_pull() {
     let mut app = app_with_mover();
+    let (mover, still) = (mover_id(&app), layer_id(&app, "still"));
     app.run("layer.select", json!({"name": "still", "mode": "add"})).unwrap();
-    assert_eq!(app.session.active().unwrap().selected_layers().len(), 2, "both layers move");
-    let to = [(M[0] + M[2]) / 2.0 + 100.0, (M[1] + M[3]) / 2.0];
+    let moving = [mover, still];
+    // 100 px right puts the pair's left edge on the centre the quiet layer started with; 300 px down is clear of everything.
+    let centre = S[0].midpoint(S[2]);
+    assert_eq!(S[0] + 100.0, centre);
+    let to = [(M[0] + M[2]) / 2.0 + 100.0, (M[1] + M[3]) / 2.0 + 300.0];
     let lines = drag_move(&mut app, to);
-    assert!(lines.iter().all(|l| l.kind != SnapKind::LayerEdge && l.kind != SnapKind::LayerCenter), "{lines:?}");
+    assert_eq!(v_line(&lines, centre).expect("the quiet layer's start centre is marked").kind, SnapKind::LayerCenter);
+    for (along, at) in [(Axis::Y, M[0]), (Axis::Y, M[2]), (Axis::Y, centre), (Axis::X, M[1]), (Axis::X, M[3]), (Axis::X, (M[1] + M[3]) / 2.0)] {
+        assert_eq!(near(&app, &moving, along, at), None, "{along:?} {at}: the start boxes of a two-layer drag do not pull");
+    }
     drag_up(&mut app, to);
     assert_eq!(["mover", "still"].map(|name| bounds_of(&app, name).x0), [M[0] as i32 + 100, S[0] as i32 + 100], "both moved");
 }

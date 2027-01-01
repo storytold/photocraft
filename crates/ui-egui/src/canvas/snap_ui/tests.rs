@@ -314,22 +314,26 @@ fn a_group_is_framed_by_the_layers_inside_it() {
     }
 }
 
-/// #13418: the group's edge snaps to another layer's edge as a single layer's does, but the moving group's own layers are
-/// no snap targets, or it would snap to where it started.
+/// #13418: the group's edge snaps to another layer's edge as a single layer's does.
 #[test]
 fn a_dragged_group_snaps_to_other_layers_and_not_to_its_own() {
     let mut app = app_with_group();
     // 72 px down puts the group's bottom edge (130 -> 202) 2 px past the target's top (200); no
-    // other edge or centre is within reach.
-    group_drag(&mut app, [60.0, 60.0], [80.0, 132.0]);
+    // other edge or centre is as near, and 38 px right is out of reach of everything.
+    group_drag(&mut app, [60.0, 60.0], [98.0, 132.0]);
     let (m, s) = (child_bounds(&app, "mover"), child_bounds(&app, "second"));
-    assert_eq!((m.x0, m.y0, s.y0), (60, 110, 170), "snapped 2 px up, the layers kept their spacing");
-    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((m.x0, m.y0, s.y0), (78, 110, 170), "snapped 2 px up, the layers kept their spacing");
+}
+
+/// #28346: a moving group snaps to where its layers started, not to where the group itself did.
+#[test]
+fn a_dragged_group_snaps_to_where_its_own_layers_started() {
+    let mut app = app_with_group();
     // +46, +3: the group's left edge (86) is 4 px from where the mover's right edge was (90) and
-    // its top (43) 3 px from where the mover's top was (40); nothing else is in reach.
+    // its top (43) 3 px from where the mover's top was (40).
     group_drag(&mut app, [60.0, 60.0], [106.0, 63.0]);
     let b = child_bounds(&app, "mover");
-    assert_eq!((b.x0, b.y0), (86, 43), "moved by the raw offset");
+    assert_eq!((b.x0, b.y0), (90, 40), "pulled to the mover's start box");
 }
 
 /// Selected pixels float off the active layer alone: a layer linked to it stays put, and is no snap

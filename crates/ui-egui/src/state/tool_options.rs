@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
+use craft::behavior::geometry::Constraint;
 use craft::color_ui::ui::EyedropperOptions;
 use craft::draw::ui::crop::{CropSettings, CropSizeFields};
+use craft::draw::ui::shape_drag::BoxConstraints;
 use craft::draw::ui::{PathOptionsSettings, TransformSettings, VectorMode};
 use craft::imaging::ui::select::MagneticSettings;
 use craft::ui::runtime::env::UnitKind;
@@ -10,6 +12,8 @@ use craft::ui::contract::PlainData;
 
 use super::tool::Tool;
 use super::{Deserialize, Serialize};
+
+mod stroke_memory;
 
 /// Object Selection › gear › Object Finder Mode (#12857).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
@@ -341,6 +345,70 @@ pub const REMOVE_OVERLAY_COLOR: [f32; 3] = [236.0 / 255.0, 90.0 / 255.0, 170.0 /
 /// The Remove tool's overlay opacity on a fresh start, in percent (measured, #17078).
 pub const REMOVE_OVERLAY_OPACITY: f32 = 50.0;
 
+/// A marquee's Style with its Width and Height. The Rectangular and the Elliptical Marquee each keep their own (#33536).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, PlainData)]
+#[serde(default)]
+pub struct MarqueeOptions {
+    /// "normal" | "fixedRatio" | "fixedSize", with the ratio or size in `width` and `height`.
+    pub style: String,
+    pub width: f32,
+    pub height: f32,
+    /// The Width and Height Fixed Ratio and Fixed Size each keep while the other Style (or Normal)
+    /// is picked: switching back shows them again, with no conversion (#18144).
+    pub ratio: [f32; 2],
+    pub size: [f32; 2],
+    /// The unit Fixed Size's Width shows (a [`photocraft_engine::prefs::Unit`] name, picked by
+    /// right-clicking it); the size itself stays in pixels (#7910).
+    pub unit: String,
+    /// Height's own unit (#18145); `None` (settings saved when both fields shared one) is Width's.
+    /// Read it through [`Self::height_unit`].
+    pub height_unit: Option<String>,
+}
+
+impl Default for MarqueeOptions {
+    /// Normal, with 1 : 1 and 64 x 64 px kept for the other Styles.
+    fn default() -> Self {
+        Self { style: default_marquee_style(), width: 1.0, height: 1.0, ratio: [1.0, 1.0], size: [64.0, 64.0], unit: "pixels".into(), height_unit: None }
+    }
+}
+
+impl MarqueeOptions {
+    /// Picks the Style: the Width and Height of the Style left are kept for it, and a
+    /// Fixed Ratio or Fixed Size picked shows the pair it kept (Normal shows 1 and 1) (#18144).
+    pub(crate) fn set_style(&mut self, style: &str) {
+        if style == self.style {
+            return;
+        }
+        let held = [self.width, self.height];
+        match self.style.as_str() {
+            "fixedRatio" => self.ratio = held,
+            "fixedSize" => self.size = held,
+            _ => {}
+        }
+        [self.width, self.height] = match style {
+            "fixedRatio" => self.ratio,
+            "fixedSize" => self.size,
+            _ => [1.0, 1.0],
+        };
+        self.style = style.into();
+    }
+
+    /// The Style, Width and Height as a drag's constraint.
+    pub(crate) fn constraint(&self) -> Constraint {
+        let (w, h) = (f64::from(self.width), f64::from(self.height));
+        match self.style.as_str() {
+            "fixedRatio" => Constraint::Ratio(w, h),
+            "fixedSize" => Constraint::Size(w, h),
+            _ => Constraint::Free,
+        }
+    }
+
+    /// The unit Fixed Size's Height shows: its own, else (settings from before #18145) Width's.
+    pub fn height_unit(&self) -> &str {
+        self.height_unit.as_deref().unwrap_or(&self.unit)
+    }
+}
+
 /// A colour of new type set by a tool preset (#31825). It holds while the foreground colour is the one it was set
 /// over: a new foreground colour is the colour of new type again.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, PlainData)]
@@ -576,18 +644,24 @@ pub struct ToolOptions {
     /// default (#12185); a saved `false` stays off.
     #[serde(default = "yes")]
     pub cam_transform_on_drop: bool,
-    /// Dodge/Burn: shadows | midtones | highlights, exposure %, protect tones.
-    pub tone_range: String,
-    pub exposure: f32,
-    pub protect_tones: bool,
+    /// Dodge's and Burn's own Range, Exposure and Protect Tones (#33244).
+    pub dodge: ToneOptions,
+    pub burn: ToneOptions,
     /// Sponge: desaturate | saturate, vibrance.
     pub sponge_mode: String,
     /// Sponge: Flow %, whole numbers 1..100 (#12976). Settings saved before it load as 50.
     #[serde(default = "fifty")]
     pub sponge_flow: f32,
     pub vibrance: bool,
-    /// Blur/Sharpen/Smudge strength %, Sharpen protect detail, Smudge finger painting.
+    /// Blur › Strength % (#33405). Sharpen and Smudge have their own. Stored under a new key, so the `strength`
+    /// of an older file is known to be from when the three shared it (`tool_memory::upgrade`).
+    #[serde(rename = "blur_strength")]
     pub strength: f32,
+    /// Sharpen › Strength % (#33405).
+    pub sharpen_strength: f32,
+    /// Smudge › Strength % (#33405).
+    pub smudge_strength: f32,
+    /// Sharpen protect detail, Smudge finger painting.
     pub protect_detail: bool,
     pub finger_painting: bool,
     /// Blur �?� Mode (#12642): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
@@ -642,6 +716,9 @@ pub struct ToolOptions {
     /// tab) instead of the foreground / background colour; `None` = the colour.
     pub shape_fill_gradient: Option<photocraft_doc::Fill>,
     pub shape_stroke_gradient: Option<photocraft_doc::Fill>,
+    /// The stroke of the group (the Pen tools, or all other tools) that is not active.
+    /// `None`: settings from a build with one stroke for all tools, kept until a shape tool is reset.
+    pub(crate) shape_stroke_memory: Option<stroke_memory::StrokeMemory>,
     pub corner_radius: f32,
     /// The unit the Shape bar's stroke width shows, picked from its units menu or named by a typed length (#16812);
     /// the width itself stays in pixels.
@@ -684,6 +761,9 @@ pub struct ToolOptions {
     pub rect_ratio_height: f32,
     /// Rectangle tool › gear › From Center: every drag draws from its centre. Off to start.
     pub rect_from_center: bool,
+    /// Ellipse tool › gear (#13233), its own settings apart from the Rectangle's: how a drag sizes the ellipse and
+    /// From Center, which OK in Create Ellipse with From Center on turns on too.
+    pub ellipse_gear: BoxConstraints,
     /// Freeform Pen › Curve Fit: how far (px) the fitted path may stray from the pointer trace.
     #[serde(default = "default_curve_fit")]
     pub curve_fit: f32,
@@ -692,30 +772,20 @@ pub struct ToolOptions {
     #[serde(default = "yes")]
     pub pen_auto_add_delete: bool,
     /// Pen › gear › Path Options: the rubber band (off by default, as in Photoshop, #12900), the
-    /// path colour and the line thickness.
+    /// path colour and the line thickness. The Ellipse's gear edits the last two as well (#13233).
     #[serde(default)]
     pub path_options: PathOptionsSettings,
-    /// Marquee options bar: "normal" | "fixedRatio" | "fixedSize", with the ratio or size.
-    #[serde(default = "default_marquee_style")]
-    pub marquee_style: String,
-    #[serde(default = "one")]
-    pub marquee_width: f32,
-    #[serde(default = "one")]
-    pub marquee_height: f32,
-    /// The Width and Height Fixed Ratio and Fixed Size each keep while the other Style (or Normal)
-    /// is picked: switching back shows them again, with no conversion (#18144).
-    #[serde(default = "ratio_start")]
-    pub marquee_ratio: [f32; 2],
-    #[serde(default = "size_start")]
-    pub marquee_size: [f32; 2],
-    /// The unit Fixed Size's Width shows (a [`photocraft_engine::prefs::Unit`] name, picked by
-    /// right-clicking it); the size itself stays in pixels (#7910).
-    #[serde(default = "default_marquee_unit")]
-    pub marquee_unit: String,
-    /// Height's own unit (#18145); `None` (settings saved when both fields shared one) is Width's.
-    /// Read it through [`Self::marquee_height_unit`].
+    /// Constrain Path Dragging on the Path Selection and Direct Selection bars, off by default (#13279, #13214).
+    /// Reset Tool clears it. With it on, a curved segment dragged with Direct Selection keeps its two handles on their
+    /// own lines; what it changes while dragging with Path Selection was not measured.
     #[serde(default)]
-    pub marquee_height_unit: Option<String>,
+    pub path_constrain_dragging: bool,
+    /// The Rectangular and the Elliptical Marquee's own Style, Width and Height (#33536); read them through
+    /// [`Self::marquee`].
+    #[serde(default)]
+    pub rect_marquee: MarqueeOptions,
+    #[serde(default)]
+    pub ellipse_marquee: MarqueeOptions,
     /// Slice tool options bar: the same Styles as the marquee's, with the ratio or the size in px
     /// (#8360).
     #[serde(default = "default_marquee_style")]
@@ -733,7 +803,17 @@ pub struct ToolOptions {
     pub move_target: String,
     #[serde(default)]
     pub move_show_transform: bool,
-    /// Path Selection's Select: All Layers (true, today's picking) or Active Layers (#13272). Reset Tool keeps it.
+    /// Move tool and Properties › Align To: Canvas aligns the selected layers to the canvas;
+    /// off (Selection) to their own bounds, or an active selection's (#10337).
+    #[serde(default)]
+    pub move_align_to_canvas: bool,
+    /// Content-Aware Scale: Amount, the Protect channel (by name) and Protect Skin Tones, as the last session left
+    /// them, also after Cancel (#30921). The W/H link is not one of them: it is on at every start.
+    pub content_aware_amount: f32,
+    pub content_aware_protect: Option<String>,
+    pub content_aware_skin_tones: bool,
+    /// Path Selection's and Direct Selection's Select: All Layers (true) or Active Layers (#13272, #33164). Reset Tool
+    /// keeps it.
     #[serde(default = "yes")]
     pub path_select_all_layers: bool,
     /// Move tool options bar, gear menu (#11381), all on by default: outline the layer under the
@@ -890,22 +970,8 @@ fn default_marquee_style() -> String {
     "normal".into()
 }
 
-fn default_marquee_unit() -> String {
-    "pixels".into()
-}
-
 fn one() -> f32 {
     1.0
-}
-
-/// Fixed Ratio's pair after a tool reset: 1 : 1.
-fn ratio_start() -> [f32; 2] {
-    [1.0, 1.0]
-}
-
-/// Fixed Size's pair after a tool reset: 64 x 64 px.
-fn size_start() -> [f32; 2] {
-    [64.0, 64.0]
 }
 
 fn fifty() -> f32 {
@@ -924,6 +990,23 @@ fn thirty_two() -> f32 {
 /// The session brush starts out as the Brush's (the tool the app opens with).
 pub(super) fn default_brush_tool() -> Tool {
     Tool::Brush
+}
+
+/// The toning options of Dodge or of Burn: each tool keeps its own set (#33244).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, PlainData)]
+#[serde(default)]
+pub struct ToneOptions {
+    /// shadows | midtones | highlights
+    pub range: String,
+    /// Exposure %, 1..100.
+    pub exposure: f32,
+    pub protect_tones: bool,
+}
+
+impl Default for ToneOptions {
+    fn default() -> Self {
+        Self { range: "midtones".into(), exposure: 50.0, protect_tones: true }
+    }
 }
 
 /// Each tool's Sample All Layers (the Paint Bucket calls it All Layers). Photoshop keeps one per
@@ -1005,24 +1088,9 @@ impl SampleAllLayers {
 }
 
 impl ToolOptions {
-    /// Picks the marquee's Style: the Width and Height of the Style left are kept for it, and a
-    /// Fixed Ratio or Fixed Size picked shows the pair it kept (Normal shows 1 and 1) (#18144).
-    pub(crate) fn set_marquee_style(&mut self, style: &str) {
-        if style == self.marquee_style {
-            return;
-        }
-        let held = [self.marquee_width, self.marquee_height];
-        match self.marquee_style.as_str() {
-            "fixedRatio" => self.marquee_ratio = held,
-            "fixedSize" => self.marquee_size = held,
-            _ => {}
-        }
-        [self.marquee_width, self.marquee_height] = match style {
-            "fixedRatio" => self.marquee_ratio,
-            "fixedSize" => self.marquee_size,
-            _ => [1.0, 1.0],
-        };
-        self.marquee_style = style.into();
+    /// The toning options of `tool`: Burn's for Burn, else Dodge's.
+    pub(crate) fn tone(&self, tool: Tool) -> &ToneOptions {
+        if tool == Tool::Burn { &self.burn } else { &self.dodge }
     }
 
     /// Tools whose options bars offer New, Add, Subtract and Intersect.
@@ -1094,9 +1162,21 @@ impl ToolOptions {
         }
     }
 
-    /// The unit Fixed Size's Height shows: its own, else (settings from before #18145) Width's.
-    pub fn marquee_height_unit(&self) -> &str {
-        self.marquee_height_unit.as_deref().unwrap_or(&self.marquee_unit)
+    /// `tool`'s Style, Width and Height, or `None` for a tool without them (the single-line marquees too).
+    pub(crate) fn marquee(&self, tool: Tool) -> Option<&MarqueeOptions> {
+        match tool {
+            Tool::RectMarquee => Some(&self.rect_marquee),
+            Tool::EllipseMarquee => Some(&self.ellipse_marquee),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn marquee_mut(&mut self, tool: Tool) -> Option<&mut MarqueeOptions> {
+        match tool {
+            Tool::RectMarquee => Some(&mut self.rect_marquee),
+            Tool::EllipseMarquee => Some(&mut self.ellipse_marquee),
+            _ => None,
+        }
     }
 }
 
@@ -1196,13 +1276,14 @@ impl Default for ToolOptions {
             cam_structure: 4.0,
             cam_color: 0.0,
             cam_transform_on_drop: true,
-            tone_range: "midtones".into(),
-            exposure: 50.0,
-            protect_tones: true,
+            dodge: ToneOptions::default(),
+            burn: ToneOptions::default(),
             sponge_mode: "desaturate".into(),
             sponge_flow: 50.0,
             vibrance: true,
             strength: 50.0,
+            sharpen_strength: 50.0,
+            smudge_strength: 50.0,
             protect_detail: true,
             finger_painting: false,
             blur_mode: photocraft_color::BlendMode::Normal,
@@ -1217,13 +1298,14 @@ impl Default for ToolOptions {
             shape_mode: VectorMode::Shape,
             shape_fill: true,
             shape_fill_color: [0.0, 0.0, 0.0, 1.0],
-            stroke_width: 0.0,
-            shape_stroke_color: [1.0, 1.0, 1.0, 1.0],
+            stroke_width: 1.0,
+            shape_stroke_color: [0.0, 0.0, 0.0, 1.0],
             shape_fill_cmyk: None,
             shape_stroke_cmyk: None,
             shape_stroke: Default::default(),
             shape_fill_gradient: None,
             shape_stroke_gradient: None,
+            shape_stroke_memory: Some(Default::default()),
             corner_radius: 0.0,
             shape_stroke_width_unit: UnitKind::Pixels,
             shape_radius_unit: UnitKind::Pixels,
@@ -1244,22 +1326,23 @@ impl Default for ToolOptions {
             rect_ratio_width: 1.0,
             rect_ratio_height: 1.0,
             rect_from_center: false,
+            ellipse_gear: BoxConstraints::default(),
             curve_fit: default_curve_fit(),
             pen_auto_add_delete: true,
             path_options: PathOptionsSettings::default(),
-            marquee_style: default_marquee_style(),
-            marquee_width: 1.0,
-            marquee_height: 1.0,
-            marquee_ratio: ratio_start(),
-            marquee_size: size_start(),
-            marquee_unit: default_marquee_unit(),
-            marquee_height_unit: None,
+            path_constrain_dragging: false,
+            rect_marquee: MarqueeOptions::default(),
+            ellipse_marquee: MarqueeOptions::default(),
             slice_style: default_marquee_style(),
             slice_width: 1.0,
             slice_height: 1.0,
             move_auto_select: true,
             move_target: default_move_target(),
             move_show_transform: false,
+            move_align_to_canvas: false,
+            content_aware_amount: 100.0,
+            content_aware_protect: None,
+            content_aware_skin_tones: false,
             path_select_all_layers: true,
             move_show_hover_bounds: true,
             move_expand_group_on_click: true,

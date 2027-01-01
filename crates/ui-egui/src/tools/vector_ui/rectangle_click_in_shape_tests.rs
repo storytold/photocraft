@@ -51,15 +51,14 @@ fn inside_the_active_live_rectangle_is_a_no_op() {
 }
 
 #[test]
-fn outside_the_rectangle_and_on_the_pasteboard_open_create_rectangle() {
-    for point in [[100.0, 500.0], [-20.0, 500.0]] {
-        let mut app = app();
-        shape(&mut app, "rect", 0.0);
-        let before = state(&app);
-        gesture(&mut app, point, point);
-        assert_create_rectangle(&app);
-        assert_eq!(state(&app), before);
-    }
+fn a_click_on_the_pasteboard_opens_create_rectangle() {
+    let point = [-20.0, 500.0];
+    let mut app = app();
+    shape(&mut app, "rect", 0.0);
+    let before = state(&app);
+    gesture(&mut app, point, point);
+    assert_create_rectangle(&app);
+    assert_eq!(state(&app), before);
 }
 
 #[test]

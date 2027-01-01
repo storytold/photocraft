@@ -4,6 +4,7 @@ use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use photocraft_doc::Adjustment;
 use serde_json::json;
 
 use super::{app_harness, click, history_len, layer, open_picker, show_in_picker};
@@ -30,7 +31,7 @@ fn preset(h: &mut Harness<'_, Box<PhotocraftApp>>, name: &str) {
 fn black_white_properties_preset_reset_tint_fields_and_auto_share_one_step() {
     let mut h = app_harness("blackWhite", "rgb", 8);
     // Leave room to choose any row of the preset menu, including while Custom is selected.
-    h.set_size(vec2(1440.0, 1350.0));
+    h.set_size(vec2(1200.0, 1350.0));
     h.run_steps(3);
     let original = layer(&h).1;
     let history = history_len(&h);
@@ -73,6 +74,11 @@ fn black_white_properties_preset_reset_tint_fields_and_auto_share_one_step() {
     click(&mut h, auto);
     let adjusted = layer(&h).1;
     assert_ne!(adjusted, stepped, "Auto committed new weights");
+    let id = layer(&h).0;
+    let auto = h.state_mut().run("image.adjustments.blackWhite.auto", json!({"layer": id.0})).unwrap();
+    let Adjustment::BlackWhite { weights, .. } = &adjusted else { panic!("{adjusted:?}") };
+    let want = photocraft_engine::adjust_params::HUE_RANGES.map(|key| auto[key].as_f64().unwrap() as f32);
+    assert_eq!(*weights, want, "Auto sets the weights the engine finds for the image under the layer (#9269)");
     let state = h.state().session.active().unwrap();
     assert_eq!(state.history.past_len(), history + 1);
     assert_eq!(state.history.undo_label(), Some("Modify Black & White Layer"));
