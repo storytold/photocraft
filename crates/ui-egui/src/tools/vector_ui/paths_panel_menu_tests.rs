@@ -9,7 +9,7 @@ use craft::ui::runtime::commands::CommandRef;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 
-use super::paths_panel::{PathsMenuCommand as C, paths_menu_rows, paths_menu_states, paths_run_fired};
+use super::paths_panel::{PathsMenuCommand as C, paths_menu_rows, paths_menu_states, paths_run_fired, paths_shown_menu_rows};
 use super::*;
 use crate::canvas_tool_menu::tests::confirm_hosted;
 
@@ -44,10 +44,13 @@ fn select_layer(app: &mut PhotocraftApp, layer: u64) {
     app.run("layer.select", json!({"layer": layer})).unwrap();
 }
 
-/// The menu's labels top to bottom, a separator as "-".
+/// The open menu's labels top to bottom, a separator as "-".
 fn labels(app: &PhotocraftApp) -> Vec<String> {
-    paths_menu_rows(app)
-        .into_iter()
+    row_labels(paths_shown_menu_rows(app))
+}
+
+fn row_labels(rows: Vec<PanelRow>) -> Vec<String> {
+    rows.into_iter()
         .map(|row| match row {
             PanelRow::Separator => "-".to_owned(),
             PanelRow::Labelled(label, _) => label.as_str().to_owned(),
@@ -162,6 +165,8 @@ fn new_path_reads_save_path_on_the_work_path_and_a_layer_path() {
     select_layer(&mut d.app, d.shape);
     target(&mut d.app, Some("layer"));
     assert_eq!(first(&d.app), "Save Path…", "the shape path");
+    // Keyboard Shortcuts and Edit › Menus list the fixed labels, whatever is targeted.
+    assert_eq!(row_labels(paths_menu_rows(&d.app)).remove(0), "New Path…", "the listed label");
 }
 
 /// The measured table, one column at a time: New/Save, Duplicate, Delete, Make Selection, Fill, Stroke, Make Symmetry
@@ -302,6 +307,8 @@ fn the_new_and_save_entry() {
     let st = d.app.session.active().unwrap();
     assert!(st.doc.work_path.is_none(), "the Work Path was saved");
     assert_eq!(saved_names(&d.app), ["Path 1", "Path 2"]);
+    assert_eq!(d.app.ui.selected_path.as_deref(), Some("Path 2"), "the saved Work Path is the target");
+    assert!(enabled(&d.app, C::DeletePath), "and the path entries act on it");
 
     // A shape path: its outline saved as a new path; the shape layer keeps its path.
     let mut d = doc();
@@ -341,7 +348,71 @@ fn a_greyed_entry_does_nothing() {
     }
     assert_eq!(d.app.session.active().unwrap().history.entries().len(), before);
     assert!(!d.app.framework.dialogs.is_open::<HostedParamDialog>());
+    assert!(d.app.ui.status_error && !d.app.ui.status.is_empty(), "a greyed entry says it did not run");
+    // An entry that would act if the guard were gone: Fill Path on the targeted path of a hidden layer.
+    let mut d = doc();
+    target(&mut d.app, Some("Path 1"));
+    d.app.run("layer.hideLayers", json!({})).unwrap();
+    let before = d.app.session.active().unwrap().history.entries().len();
+    fire(&mut d.app, C::FillPath);
+    assert_eq!(d.app.session.active().unwrap().history.entries().len(), before, "a hidden layer is not filled");
+    assert!(d.app.ui.status_error, "and the status says why");
     // A command of another set is not the Paths menu's.
     let ctx = d.app.ctx().clone();
     assert!(!paths_run_fired(&mut d.app, &ctx, &CommandRef::from(PathsCommands::DuplicatePath)));
+}
+
+/// A pixel layer in a hidden or locked group is hidden or locked too: Fill and Stroke grey, as on a hidden or locked
+/// layer of its own.
+#[test]
+fn fill_and_stroke_grey_in_a_hidden_or_locked_group() {
+    for (case, command, params) in
+        [("hidden group", "layer.hideLayers", json!({})), ("group with Lock All", "layer.lockLayers", json!({"all": true}))]
+    {
+        let mut d = doc();
+        d.app.run("layer.groupLayers", json!({})).unwrap();
+        let group = d.app.session.active().unwrap().active_layer.unwrap().0;
+        assert_ne!(group, d.pixel, "{case}: the group is active");
+        d.app.run(command, params).unwrap();
+        select_layer(&mut d.app, d.pixel);
+        target(&mut d.app, Some("Path 1"));
+        assert!(!enabled(&d.app, C::FillPath), "{case}: Fill Path");
+        assert!(!enabled(&d.app, C::StrokePath), "{case}: Stroke Path");
+    }
+}
+
+/// With several layers selected the engine refuses to fill or stroke: the entries grey.
+#[test]
+fn fill_and_stroke_grey_with_several_layers_selected() {
+    let mut d = doc();
+    target(&mut d.app, Some("Path 1"));
+    let background = d.app.session.active().unwrap().doc.layers.first().map(|l| l.id.0).unwrap();
+    d.app.run("layer.select", json!({"layers": [d.pixel, background]})).unwrap();
+    assert!(!enabled(&d.app, C::FillPath) && !enabled(&d.app, C::StrokePath));
+}
+
+/// A saved path called "layer" can't be made the symmetry from this menu: `paint.symmetryFromPath` takes the name and
+/// would read the active layer's own path.
+#[test]
+fn make_symmetry_greys_on_a_saved_path_called_layer() {
+    let mut d = doc();
+    d.app.run("path.rename", json!({"name": "Path 1", "to": "layer"})).unwrap();
+    select_layer(&mut d.app, d.shape);
+    d.app.ui.selected_path = Some("layer".into());
+    d.app.ui.selected_path_saved = true;
+    assert!(enabled(&d.app, C::DeletePath), "the saved path is targeted");
+    assert!(!enabled(&d.app, C::MakeSymmetryPath));
+}
+
+/// Make Selection… with subpaths selected by Path Selection opens the dialog for those subpaths, as Fill Subpath… does.
+#[test]
+fn make_selection_takes_the_selected_subpaths() {
+    let mut d = doc();
+    target(&mut d.app, Some("Path 1"));
+    d.app.ui.tool = Tool::PathSelection;
+    crate::path_components::press(&mut d.app, [20.0, 70.0], false);
+    fire(&mut d.app, C::MakeSelection);
+    let dialogs = &d.app.framework.dialogs;
+    let dialog = dialogs.stack().ids().find_map(|id| dialogs.get_by_id::<HostedParamDialog>(id)).expect("Make Selection… opens its dialog");
+    assert_eq!(dialog.fields().text("subpaths"), Some("0"), "for the selected subpath only");
 }

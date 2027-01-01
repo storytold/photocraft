@@ -330,8 +330,13 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     open_stroke_dialog(app, &name, is_saved_layer(&doc, &target));
                 }
             } else if let Some((cmd, params)) = command_params(app, command, &target) {
-                // The copy becomes the panel's target, as in the reference application (#31588).
-                let copy = (command == PathsCommands::DuplicatePath).then(|| params["name"].as_str().map(str::to_owned)).flatten();
+                // The copy becomes the panel's target, as in the reference application (#31588), and so does the path the
+                // Work Path was saved as.
+                let copy = match command {
+                    PathsCommands::DuplicatePath => params["name"].as_str().map(str::to_owned),
+                    PathsCommands::SavePath => params["to"].as_str().map(str::to_owned),
+                    _ => None,
+                };
                 if run(app, cmd, params).is_some()
                     && let Some(copy) = copy
                 {
@@ -550,6 +555,10 @@ struct Targeted {
 
 fn targeted(app: &PhotocraftApp) -> Option<Targeted> {
     let st = app.session.active()?;
+    // The selection names a path of the document it was made in, as `path_selected` checks.
+    if !app.path_document.as_ref().is_some_and(|(id, ..)| *id == st.doc.id) {
+        return None;
+    }
     let name = app.ui.selected_path.as_deref()?;
     let key = if app.ui.selected_path_saved {
         st.doc.paths.iter().position(|p| p.name == name).map(PathRef::Saved)?
@@ -567,20 +576,39 @@ fn targeted_subpaths(app: &PhotocraftApp, t: &Targeted) -> Option<Vec<usize>> {
 }
 
 /// Whether Fill Path and Stroke Path can paint into the active layer: a pixel layer (a shape layer greys them, though
-/// its rendering has a surface) that is visible and has neither Lock All nor Lock Image Pixels on.
+/// its rendering has a surface) that is shown (it and the groups around it visible) and has neither Lock All nor Lock
+/// Image Pixels on, its own or a group's. A targeted alpha channel or Quick Mask is painted instead of the layer.
 fn fills_active_layer(app: &PhotocraftApp) -> bool {
-    app.session
-        .active()
-        .and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id)))
-        .is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && l.visible && !l.locks.all && !l.locks.pixels)
+    if photocraft_engine::channel_cmds::edits_channel(&app.session) {
+        return true;
+    }
+    app.session.active().is_some_and(|st| {
+        let Some(id) = st.active_layer else { return false };
+        let locks = st.doc.effective_locks(id);
+        st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
+            && st.doc.path_of(id).is_some_and(|path| st.doc.shown_at(&path))
+            && !locks.all
+            && !locks.pixels
+    })
 }
 
-/// The rows of the Paths panel menu, in the reference application's order; the dock adds Close and Close Tab Group.
-pub(crate) fn paths_menu_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
-    use PathsMenuCommand as C;
+/// The rows of the Paths panel menu, in the reference application's order, under their fixed labels (Keyboard Shortcuts
+/// and Edit › Menus list these); the dock adds Close and Close Tab Group.
+pub(crate) fn paths_menu_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
+    menu_rows(false, false)
+}
+
+/// [`paths_menu_rows`] as the open menu shows them: New Path… reads Save Path… on the Work Path and a layer's own path,
+/// and Fill/Stroke Path… read Fill/Stroke Subpath… while Path Selection has subpaths of the targeted path selected.
+pub(crate) fn paths_shown_menu_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let t = targeted(app);
     let subpaths = t.as_ref().is_some_and(|t| targeted_subpaths(app, t).is_some());
     let save = t.as_ref().is_some_and(|t| matches!(t.kind, PathRow::Work | PathRow::Layer));
+    menu_rows(save, subpaths)
+}
+
+fn menu_rows(save: bool, subpaths: bool) -> Vec<PanelRow> {
+    use PathsMenuCommand as C;
     let row = |label: &str, command: C| PanelRow::Labelled(label.to_string().into(), CommandRef::from(command));
     vec![
         row(if save { tl!("Save Path…") } else { tl!("New Path…") }, C::NewPath),
@@ -611,15 +639,18 @@ pub(crate) fn paths_menu_states(app: &PhotocraftApp) -> Vec<(CommandRef, Command
     let path_of_kind = |kinds: &[PathRow]| kind.is_some_and(|k| kinds.contains(&k));
     let symmetry = st.is_some_and(|st| st.symmetry.is_some());
     let is_symmetry = st.zip(t.as_ref()).is_some_and(|(st, t)| is_active_symmetry(st, &t.key));
+    // A saved path called "layer": `paint.symmetryFromPath` takes only a name and would read the layer's own path.
+    let saved_layer = t.as_ref().is_some_and(|t| t.saved);
     let on = |command: C| match command {
         C::NewPath => st.is_some(),
         C::DuplicatePath => path_of_kind(&[PathRow::Saved]),
         C::DeletePath | C::MakeSelection => t.is_some(),
-        C::FillPath | C::StrokePath => t.is_some() && fills_active_layer(app),
+        C::FillPath => t.is_some() && fills_active_layer(app) && app.session.is_enabled("path.fill"),
+        C::StrokePath => t.is_some() && fills_active_layer(app) && app.session.is_enabled("path.stroke"),
         C::MakeWorkPath => app.session.is_enabled("select.toWorkPath"),
         // The Clipping Path dialog sets the path it opens on, and only a saved path can be one.
         C::ClippingPath => path_of_kind(&[PathRow::Saved]),
-        C::MakeSymmetryPath => path_of_kind(&[PathRow::Saved, PathRow::Work]) && !is_symmetry,
+        C::MakeSymmetryPath => path_of_kind(&[PathRow::Saved, PathRow::Work]) && !is_symmetry && !saved_layer,
         C::DisableSymmetryPath => symmetry,
         C::PanelOptions => false,
     };
@@ -646,8 +677,14 @@ pub(crate) fn paths_source_states(app: &PhotocraftApp, name: &'static str) -> st
 pub(crate) fn paths_run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     use PathsMenuCommand as C;
     let Some(command) = C::from_ref(command) else { return false };
-    // A fired entry the state greys (a stale menu, automation) does nothing.
+    // A fired entry the state greys (a stale menu, automation) does nothing, and says so.
     if !paths_menu_states(app).iter().any(|(c, s)| *c == CommandRef::from(command) && s.is_enabled()) {
+        app.ui.status = if command == C::PanelOptions {
+            tl!("The Paths panel has no options yet").to_string()
+        } else {
+            tl!("This Paths menu entry is not available now").to_string()
+        };
+        app.ui.status_error = true;
         return true;
     }
     let t = targeted(app);
@@ -670,7 +707,11 @@ pub(crate) fn paths_run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, com
         },
         C::DuplicatePath => row_command(app, PathsCommands::DuplicatePath),
         C::DeletePath => row_command(app, PathsCommands::DeletePath),
-        C::MakeSelection => row_command(app, PathsCommands::MakeSelection),
+        // Path Selection's selected subpaths only, as the canvas menu's Make Selection… loads them.
+        C::MakeSelection => match t.as_ref().and_then(|t| targeted_subpaths(app, t).map(|subpaths| (t, subpaths))) {
+            Some((t, subpaths)) => crate::canvas_tool_menu::pen_dialogs::open_subpaths(app, "path.toSelection", &t.name, &subpaths, t.saved),
+            None => row_command(app, PathsCommands::MakeSelection),
+        },
         C::FillPath | C::StrokePath => {
             let (cmd, engine) = if command == C::FillPath { (PathsCommands::FillPath, "path.fill") } else { (PathsCommands::StrokePath, "path.stroke") };
             // Path Selection's Fill Subpath… and Stroke Subpath… while it has subpaths of the path selected.
@@ -703,7 +744,9 @@ pub(crate) fn paths_run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, com
 fn save_layer_path(app: &mut PhotocraftApp, path: &Path) {
     let Some(st) = app.session.active() else { return };
     let name = free_path_name(&st.doc);
-    let params = json!({"name": name, "path": photocraft_engine::vector_cmds::path_json(path)});
+    // An inverted vector mask's outline is saved as it is drawn; the inversion belongs to the mask.
+    let path = Path { inverted: false, ..path.clone() };
+    let params = json!({"name": name, "path": photocraft_engine::vector_cmds::path_json(&path)});
     if run(app, "path.set", params).is_some() {
         app.ui.selected_path_saved = false;
         app.ui.selected_path = Some(name);
