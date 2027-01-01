@@ -4,6 +4,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
+use super::ui_tests::click;
 use crate::{PhotocraftApp, adjust_dialog, dialogs};
 
 fn open() -> Harness<'static, Box<PhotocraftApp>> {
@@ -49,11 +50,12 @@ fn preview_sits_below_the_buttons_and_alt_p_toggles_the_host() {
 fn alt_reset_keeps_vibrance_open_and_escape_cancels() {
     let mut h = open();
     let original = adjust_dialog::open_params(h.state()).unwrap();
-    let id = adjust_dialog::open_value(h.state()).unwrap().id;
-    assert!(adjust_dialog::apply_params(h.state_mut(), id, &json!({"vibrance": 42})));
+    let slider = h.get_by_role_and_label(Role::Slider, "Vibrance").rect();
+    click(&mut h, slider.center() + egui::vec2(slider.width() * 0.25, 0.0));
     h.event(Event::ModifiersChanged(Modifiers::ALT));
     h.run_steps(3);
-    assert_ne!(adjust_dialog::open_params(h.state()).unwrap(), original);
+    let edited = adjust_dialog::open_params(h.state()).unwrap();
+    assert!(edited["vibrance"].as_f64().unwrap() > original["vibrance"].as_f64().unwrap());
     let pos = h.get_by_role_and_label(Role::Button, "Reset").rect().center();
     h.event(Event::PointerMoved(pos));
     for pressed in [true, false] {
@@ -74,9 +76,12 @@ fn enter_applies_the_edited_vibrance() {
     let mut h = open();
     let pixel = |app: &PhotocraftApp| photocraft_compose::render(&app.session.active().unwrap().doc, photocraft_geom::Rect::new(0, 0, 1, 1)).px[0];
     let before = pixel(h.state());
-    let id = adjust_dialog::open_value(h.state()).unwrap().id;
-    assert!(adjust_dialog::apply_params(h.state_mut(), id, &json!({"vibrance": -80})));
-    h.run_steps(3);
+    let original = adjust_dialog::open_params(h.state()).unwrap();
+    let slider = h.get_by_role_and_label(Role::Slider, "Vibrance").rect();
+    click(&mut h, slider.center() - egui::vec2(slider.width() * 0.25, 0.0));
+    let edited = adjust_dialog::open_params(h.state()).unwrap();
+    assert!(edited["vibrance"].as_f64().unwrap() < original["vibrance"].as_f64().unwrap());
+    assert_eq!(pixel(h.state()), before);
     h.key_press(Key::Enter);
     h.run_steps(5);
     assert!(adjust_dialog::open_value(h.state()).is_none());
