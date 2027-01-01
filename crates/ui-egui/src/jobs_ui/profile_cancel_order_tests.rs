@@ -34,9 +34,9 @@ fn two_pages() -> Vec<u8> {
     bytes
 }
 
-/// The PDF dialogs survive cancelling a real profile prompt in their shared set. A member
-/// already opened and a failure from before cancellation must not affect the remaining PDFs.
-fn cancelled_set() -> (Box<PhotocraftApp>, [DialogId; 2], u64) {
+/// The PDF dialogs survive cancelling a real profile prompt in their shared set. An already-open
+/// member anchors placement, but neither its focus nor a failure from before cancellation returns.
+fn cancelled_set(svg_seq: usize) -> (Box<PhotocraftApp>, [DialogId; 2], u64) {
     let mut app = PhotocraftApp::new(
         Session::new(),
         Services {
@@ -49,12 +49,12 @@ fn cancelled_set() -> (Box<PhotocraftApp>, [DialogId; 2], u64) {
     let batch = begin_batch_at(&mut app, Some(0));
     let pdf = two_pages();
     let mut open_pdf = |name, seq| dialogs::pdf_import_ui::open_placed(&mut app, name, None, &pdf, Some(0), Some(OpenOrder::file(batch, seq))).unwrap();
-    let pdfs = [open_pdf("a.pdf", 0), open_pdf("b.pdf", 1)];
+    let pdfs = [open_pdf("A.pdf", 0), open_pdf("B.pdf", 2)];
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>"#;
-    app.open_bytes_placed("original.svg", svg, None, None, Some(OpenOrder::file(batch, 3))).unwrap();
-    app.open_failed_in_batch("cancelled.svg", "old failure", Some(OpenOrder::file(batch, 4)));
+    app.open_bytes_placed("middle.svg", svg, None, None, Some(OpenOrder::file(batch, svg_seq))).unwrap();
+    app.open_failed_in_batch("cancelled.svg", "old failure", Some(OpenOrder::file(batch, 5)));
     app.run("edit.colorSettings", json!({"askOnMismatch": true, "policyRgb": "preserve"})).unwrap();
-    app.open_bytes_placed("profile.png", &crate::profile_open_tests::adobe_png(), None, None, Some(OpenOrder::file(batch, 2))).unwrap();
+    app.open_bytes_placed("profile.png", &crate::profile_open_tests::adobe_png(), None, None, Some(OpenOrder::file(batch, 4))).unwrap();
     assert!(app.framework.dialogs.is_open::<ProfileMismatchDialog>());
     let profile = app.framework.dialogs.open_dialogs().into_iter().find(|d| !pdfs.contains(&d.id)).unwrap().id;
     let active = app.session.active().unwrap().doc.id;
@@ -79,33 +79,51 @@ fn finish_opens(app: &mut PhotocraftApp) {
 fn two_pdfs_confirmed_after_profile_cancellation_keep_file_and_page_order() {
     for background in [false, true] {
         for confirmation_order in [[0, 1], [1, 0]] {
-            let (mut app, pdfs, _) = cancelled_set();
-            app.background_jobs = background;
-            let ctx = app.ctx().clone();
-            for index in confirmation_order {
-                let id = pdfs[index];
-                app.framework.dialogs.set_json_field(&ctx, id, "pages", json!([1, 2])).unwrap();
-                app.framework.dialogs.set_json_field(&ctx, id, "resolution", json!(72.0)).unwrap();
-                dialogs::testing::confirm(&mut app, id).unwrap();
-                finish_opens(&mut app);
-                assert_ne!(app.session.active().unwrap().doc.name, "original.svg", "a member from before cancellation must not take focus back");
+            for svg_seq in [1, 3] {
+                let (mut app, pdfs, batch) = cancelled_set(svg_seq);
+                app.background_jobs = background;
+                let ctx = app.ctx().clone();
+                for (confirmed, index) in confirmation_order.into_iter().enumerate() {
+                    let id = pdfs[index];
+                    app.framework.dialogs.set_json_field(&ctx, id, "pages", json!([1, 2])).unwrap();
+                    app.framework.dialogs.set_json_field(&ctx, id, "resolution", json!(72.0)).unwrap();
+                    dialogs::testing::confirm(&mut app, id).unwrap();
+                    finish_opens(&mut app);
+                    assert_ne!(app.session.active().unwrap().doc.name, "middle.svg", "a member from before cancellation must not take focus back");
+                    if confirmed == 0 {
+                        let pdf_active = app.session.active_index().unwrap();
+                        super::restore_last_pick(&mut app, batch);
+                        assert_eq!(app.session.active_index(), Some(pdf_active), "restoring the last pick ignores old focus targets");
+                        let anchor = app.session.documents().iter().position(|d| d.doc.name == "middle.svg").unwrap();
+                        app.session.set_active(anchor);
+                        super::keep_last_active(&mut app, Some(OpenOrder::file(batch, svg_seq)));
+                        assert_eq!(app.session.active_index(), Some(anchor), "an old member cannot revive the set's focus");
+                        super::restore_last_pick(&mut app, batch);
+                        assert_eq!(app.session.active_index(), Some(anchor), "an anchor is not a focus-restoration source");
+                        app.session.set_active(pdf_active);
+                    }
+                }
+                let docs = app.session.documents();
+                let names: Vec<_> = docs.iter().map(|d| d.doc.name.as_str()).collect();
+                let expected = if svg_seq == 1 {
+                    ["A-2.pdf", "A-1.pdf", "middle.svg", "B-2.pdf", "B-1.pdf"]
+                } else {
+                    ["A-2.pdf", "A-1.pdf", "B-2.pdf", "B-1.pdf", "middle.svg"]
+                };
+                assert_eq!(names, expected);
+                let tab_order: Vec<_> = docs.iter().map(|d| d.doc.id).collect();
+                assert_eq!(app.session.document_opening_order(), tab_order, "tab cycling also keeps the SVG between its neighboring files");
+                assert_eq!(app.session.active().unwrap().doc.name, "B-1.pdf");
+                assert!(app.framework.dialogs.is_empty(), "the cancelled set's old failures must not return");
+                assert!(app.jobs.batches.is_empty());
             }
-            let docs = app.session.documents();
-            let names: Vec<_> = docs.iter().map(|d| d.doc.name.as_str()).collect();
-            assert_eq!(names, ["a-2.pdf", "a-1.pdf", "b-2.pdf", "b-1.pdf", "original.svg"]);
-            let pdf_ids: Vec<_> = docs[..4].iter().map(|d| d.doc.id).collect();
-            let opening_order: Vec<_> = app.session.document_opening_order().iter().copied().filter(|id| pdf_ids.contains(id)).collect();
-            assert_eq!(opening_order, pdf_ids, "tab cycling also keeps file and page order");
-            assert_eq!(app.session.active().unwrap().doc.name, "b-1.pdf");
-            assert!(app.framework.dialogs.is_empty(), "the cancelled set's old failures must not return");
-            assert!(app.jobs.batches.is_empty());
         }
     }
 }
 
 #[test]
 fn cancelling_remaining_pdf_dialogs_reports_only_failures_after_profile_cancellation() {
-    let (mut app, pdfs, batch) = cancelled_set();
+    let (mut app, pdfs, batch) = cancelled_set(1);
     app.open_failed_in_batch("new.pdf", "new failure", Some(OpenOrder::file(batch, 1)));
     let active = app.session.active().unwrap().doc.id;
     for id in pdfs {

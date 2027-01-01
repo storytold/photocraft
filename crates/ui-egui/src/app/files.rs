@@ -140,13 +140,13 @@ impl PhotocraftApp {
         if let Some(r) = preset_files_ui::open(self, name, bytes) {
             return r.map(|()| Vec::new());
         }
-        // A PDF asks how to open first (Import PDF), as Photoshop does.
-        if crate::pdf_import_ui::wants_dialog(name, bytes) {
-            return crate::pdf_import_ui::open_placed(self, name, path, bytes, slot, order).map(|_| Vec::new());
-        }
+        // On threaded hosts the worker decides whether a PDF needs Import PDF, with cancellation.
         if self.background_jobs {
             jobs_ui::start_open(self, name, path.map(str::to_string), jobs_ui::bytes(bytes), slot, order)?;
             return Ok(extra);
+        }
+        if crate::pdf_import_ui::wants_dialog(name, bytes) {
+            return crate::pdf_import_ui::open_placed(self, name, path, bytes, slot, order).map(|_| Vec::new());
         }
         self.open_decoded(name, bytes, path, None, extra, (slot, order))
     }
@@ -1469,7 +1469,7 @@ fn mockup_export_loses_editability(doc: &photocraft_engine::doc::Document, path:
 /// keeps the PDF. (The importer says the same through `source_read_only`, which the import hook
 /// doesn't pass on.)
 fn pdf_untitled(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> bool {
-    photocraft_io::is_pdf_input(name, bytes) && !opts.opens_pdf_as_image(bytes)
+    photocraft_io::is_pdf_input(name, bytes) && !opts.opens_pdf_as_image(bytes, &photocraft_raster::Interrupt::NONE)
 }
 
 /// Refuses a save that won't fit in memory, before any encoding starts (#10024): on the web a

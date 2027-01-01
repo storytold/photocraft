@@ -774,7 +774,7 @@ pub struct ImportOptions {
     /// Explicit Import PDF page or image choices. Without them, open as artboards or,
     /// for a single scan with no page settings, as the original image.
     pub pdf: Option<pdf_import::PdfOpenOptions>,
-    /// A verified desktop path open can pause at Import PDF instead of decoding artboards.
+    /// An interactive open can pause at Import PDF instead of decoding artboards.
     pub ask_pdf: bool,
     /// Import an SVG with one pixel to each unit of the drawing, also when its page is given in inches or another
     /// physical unit, which otherwise opens at 72 pixels to the inch. A smart object measures its SVG source so,
@@ -784,12 +784,12 @@ pub struct ImportOptions {
 
 impl ImportOptions {
     /// Only a plain open can use the embedded picture instead of rendering a page.
-    pub fn opens_pdf_as_image(&self, bytes: &[u8]) -> bool {
+    pub fn opens_pdf_as_image(&self, bytes: &[u8], ctl: &photocraft_raster::Interrupt) -> bool {
         self.pdf.is_none()
             && self.pdf_pages.is_none()
             && !self.pdf_editable
             && self.pdf_dpi == pdf_import::DEFAULT_RESOLUTION
-            && pdf_import::opens_as_image(bytes, None)
+            && pdf_import::opens_as_image(bytes, None, ctl)
     }
 }
 
@@ -1173,22 +1173,22 @@ fn import_verified_file(
             None => {
                 let read = photocraft_format::read::read_all(&mut OpenReader { file, ctl }, craft_psd::ReadAt::len(&source));
                 ctl.check().map_err(|_| IoError::Cancelled)?;
-                let mut bytes = read.map_err(read_failed)?;
-                let result = if opts.ask_pdf
-                    && opts.pdf.is_none()
-                    && imports_as_pdf(name, &bytes)
-                    && let Some(file) = pdf_import::dialog_snapshot(&mut bytes, ctl)?
-                {
-                    Err(IoError::PdfOptionsRequired(Box::new(file)))
+                let bytes = read.map_err(read_failed)?;
+                if opts.ask_pdf && opts.pdf.is_none() && imports_as_pdf(name, &bytes) {
+                    let bytes = std::sync::Arc::new(bytes);
+                    match pdf_import::dialog_snapshot(&bytes, ctl)? {
+                        Some(file) => Err(IoError::PdfOptionsRequired(Box::new(file))),
+                        None => import_for_open_with(name, &bytes, opts, ctl),
+                    }
                 } else {
-                    import_for_open_with(name, &bytes, opts, ctl)
-                };
-                if let Some(raw_source) = raw_source
-                    && result.as_ref().is_ok_and(|(imported, _)| imported.warnings.iter().any(|warning| warning.contains(raw::DEVELOPED_NOTE)))
-                {
-                    *raw_source = Some(bytes);
+                    let result = import_for_open_with(name, &bytes, opts, ctl);
+                    if let Some(raw_source) = raw_source
+                        && result.as_ref().is_ok_and(|(imported, _)| imported.warnings.iter().any(|warning| warning.contains(raw::DEVELOPED_NOTE)))
+                    {
+                        *raw_source = Some(bytes);
+                    }
+                    result
                 }
-                result
             }
         }
     };
@@ -1370,7 +1370,7 @@ fn import_stages(
             // Without Import PDF answers, a one-image PDF opens like a picture, as in Photoshop;
             // any other opens every page (or `pdf_pages`) as an artboard at `pdf_dpi`.
             let Some(chosen) = opts.pdf.as_ref() else {
-                if opts.opens_pdf_as_image(bytes) {
+                if opts.opens_pdf_as_image(bytes, ctl) {
                     return pdf_import::import_pdf(name, bytes, &pdf_import::PdfOpenOptions::default(), ctl);
                 }
                 // Rasterised pages stay untitled, so Save can't replace the PDF with them, and

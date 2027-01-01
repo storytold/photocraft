@@ -80,8 +80,8 @@ fn automation_passwords_follow_nested_step_containers() {
                 {"id": "file.scripts.scriptEventsManager", "params": {"add": {"steps": [
                     ["file.automate.batch", {
                         "steps": [["file.scripts.browse", {
-                            "script": "file.openAs {\"password\":\"test-only-password\"}",
-                            "steps": [["file.placeEmbedded", import_params()]]
+                            "script": format!("file.placeEmbedded {}", import_params()),
+                            "steps": [["file.openAs", import_params()]]
                         }]],
                         "calledActions": [{"name": "Captured", "steps": [["file.placeLinked", import_params()]]}]
                     }]
@@ -89,39 +89,65 @@ fn automation_passwords_follow_nested_step_containers() {
             ]}],
             ["unrelated.command", import_params()]
         ],
-        "script": "file.openAs {\"password\":\"test-only-password\"}",
         "metadata": {"script": "keep", "steps": [["file.openAs", import_params()]]}
     });
     let mut expected = original.clone();
-    expected.as_object_mut().unwrap().remove("script");
     let batch = expected.pointer_mut("/steps/0/1/action/0/params/add/steps/0/1").unwrap();
-    batch.pointer_mut("/steps/0/1").unwrap().as_object_mut().unwrap().remove("script");
+    batch["steps"][0][1] = json!({"steps": [["file.placeEmbedded", import_params()]]});
     batch.pointer_mut("/steps/0/1/steps/0/1").unwrap().as_object_mut().unwrap().remove("password");
     batch.pointer_mut("/calledActions/0/steps/0/1").unwrap().as_object_mut().unwrap().remove("password");
     assert_eq!(without_secrets("file.scripts.browse", original.clone()), expected);
-    assert!(original["script"].as_str().unwrap().contains("test-only-password"));
+    assert!(original.pointer("/steps/0/1/action/0/params/add/steps/0/1/steps/0/1/script").unwrap().as_str().unwrap().contains("test-only-password"));
 }
 
 #[test]
-fn deeply_nested_batch_passwords_are_scrubbed_without_recursion() {
+fn browse_inline_sources_follow_execution_precedence() {
+    let script = format!("file.openAs {}", import_params());
+    let mut retained_import = import_params();
+    retained_import.as_object_mut().unwrap().remove("password");
+    let expected_steps = json!([["file.openAs", retained_import]]);
+    for (params, expected) in [
+        (json!({"script": script}), json!({"steps": expected_steps})),
+        (json!({"script": script, "steps": [["file.new", {"width": 9, "height": 9}]]}), json!({"steps": expected_steps})),
+        (json!({"path": null, "script": script, "steps": null}), json!({"path": null, "steps": expected_steps})),
+        (json!({"script": false, "steps": expected_steps}), json!({"steps": expected_steps})),
+        (json!({"path": "script.pcscript", "script": script}), json!({"path": "script.pcscript"})),
+        (
+            json!({"path": "script.pcscript", "script": script, "steps": [["file.openAs", import_params()]]}),
+            json!({"path": "script.pcscript", "steps": expected_steps}),
+        ),
+        (json!({"script": "file.openAs {\"password\":\"test-only-password\","}), json!({})),
+        (json!({"script": "[invalid test-only-password", "steps": [["file.new", {"width": 9, "height": 9}]]}), json!({})),
+    ] {
+        assert_eq!(without_secrets("file.scripts.browse", params), expected);
+    }
+}
+
+#[test]
+fn deeply_nested_automation_passwords_are_scrubbed_without_recursion() {
     let depth = 4096;
-    let mut params = json!({"steps": [["file.openAs", import_params()]]});
+    let mut command = "file.scripts.browse";
+    let mut params = json!({"script": format!("file.openAs {}", import_params())});
     for level in 0..depth {
-        let steps = Value::Array(vec![Value::Array(vec![Value::String("file.automate.batch".into()), params])]);
-        params = match level % 3 {
-            0 => Value::Object(Map::from_iter([("steps".into(), steps)])),
-            1 => Value::Object(Map::from_iter([("action".into(), steps)])),
-            _ => Value::Object(Map::from_iter([(
-                "calledActions".into(),
-                Value::Array(vec![Value::Object(Map::from_iter([("name".into(), Value::String("Captured".into())), ("steps".into(), steps)]))]),
-            )])),
+        let steps = Value::Array(vec![Value::Array(vec![Value::String(command.into()), params])]);
+        (command, params) = match level % 4 {
+            0 => ("file.automate.batch", Value::Object(Map::from_iter([("steps".into(), steps)]))),
+            1 => ("file.automate.batch", Value::Object(Map::from_iter([("action".into(), steps)]))),
+            2 => ("file.scripts.browse", Value::Object(Map::from_iter([("steps".into(), steps)]))),
+            _ => (
+                "file.automate.batch",
+                Value::Object(Map::from_iter([(
+                    "calledActions".into(),
+                    Value::Array(vec![Value::Object(Map::from_iter([("name".into(), Value::String("Captured".into())), ("steps".into(), steps)]))]),
+                )])),
+            ),
         };
     }
-    let mut retained = without_secrets("file.automate.batch", params);
+    let mut retained = without_secrets(command, params);
     // Unwrap iteratively as well: serde_json::Value's clone, equality and drop recurse.
     for level in (0..depth).rev() {
-        let path = match level % 3 {
-            0 => "/steps/0/1",
+        let path = match level % 4 {
+            0 | 2 => "/steps/0/1",
             1 => "/action/0/1",
             _ => "/calledActions/0/steps/0/1",
         };
@@ -178,12 +204,9 @@ fn browse_passwords_are_absent_from_the_real_journal_and_recording() {
         let result = s.execute("file.scripts.browse", params.clone()).unwrap();
         assert_eq!(result["ok"], true, "{result}");
         assert!(s.active().is_some(), "the import still executes");
-        let mut expected = params.clone();
-        let object = expected.as_object_mut().unwrap();
-        object.remove("script");
-        if let Some(steps) = object.get_mut("steps") {
-            steps[0][1].as_object_mut().unwrap().remove("password");
-        }
+        let mut retained_import = import.clone();
+        retained_import.as_object_mut().unwrap().remove("password");
+        let expected = json!({"steps": [["file.openAs", retained_import]]});
         assert_eq!(s.journal.last().unwrap(), &("file.scripts.browse".into(), expected));
         assert!(!serde_json::to_string(&s.journal).unwrap().contains("test-only-password"));
         s.execute("actions.stop", json!({})).unwrap();
@@ -220,7 +243,7 @@ fn retained_automation_steps() -> (Value, Value) {
     for path in ["/0/1", "/1/1/action/0/params", "/1/1/calledActions/0/steps/0/1"] {
         expected.pointer_mut(path).unwrap().as_object_mut().unwrap().remove("password");
     }
-    expected[2][1].as_object_mut().unwrap().remove("script");
+    expected[2][1] = json!({"steps": [["file.openAs", {}]]});
     (original, expected)
 }
 
@@ -270,6 +293,90 @@ fn script_event_passwords_are_absent_from_the_real_journal_and_recording_but_kep
     assert!(played.get("failed").is_none(), "{played}");
     assert_eq!(s.prefs().script_events.bindings[0].steps.as_ref().unwrap(), &retained_steps, "replaying installs a binding without retained secrets");
     assert_eq!(params["add"]["steps"], steps);
+}
+
+#[test]
+fn replayed_automation_runs_nested_inline_and_file_browse_commands() {
+    use crate::preset_store::PresetStoreExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.png");
+    let image = photocraft_codecs::Image::from_u8(2, 2, photocraft_codecs::ChannelLayout::Rgb, vec![100; 12]).unwrap();
+    std::fs::write(&input, photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap()).unwrap();
+    let script_path = dir.path().join("script.pcscript");
+    let make_document = "file.new {\"width\":3,\"height\":2}";
+    for command in ["file.automate.createDroplet", "file.scripts.scriptEventsManager"] {
+        for browse in [
+            json!({"script": make_document}),
+            json!({"script": json!({"action": {"steps": [
+                {"command": "file.scripts.browse", "params": {"script": make_document}}
+            ]}}).to_string()}),
+            json!({
+                "path": script_path,
+                "script": "file.openAs {\"password\":\"test-only-password\"}",
+                "steps": [["file.new", {"width": 9, "height": 9}]]
+            }),
+        ] {
+            std::fs::write(&script_path, make_document).unwrap();
+            let steps = json!([["file.scripts.browse", browse]]);
+            let droplet_path = dir.path().join("replayed.pcdroplet");
+            let droplet = command == "file.automate.createDroplet";
+            let params = if droplet {
+                json!({"path": droplet_path, "shim": false, "steps": steps, "destination": "none"})
+            } else {
+                json!({"add": {"event": "openDocument", "steps": steps}})
+            };
+            let mut s = crate::session();
+            if droplet {
+                s.attach_preset_store(crate::preset_store::open(Box::new(crate::preset_store::MemBackend::default())));
+            }
+            s.execute("actions.record", json!({"name": "Keep nested Browse"})).unwrap();
+            s.execute(command, params).unwrap();
+            assert!(!serde_json::to_string(&s.journal).unwrap().contains("test-only-password"));
+            s.execute("actions.stop", json!({})).unwrap();
+            if !droplet {
+                s.execute(command, json!({"removeAll": true})).unwrap();
+            }
+            let played = s.execute("actions.play", json!({"action": "Keep nested Browse"})).unwrap();
+            assert!(played.get("failed").is_none(), "{played}");
+            // A path must be reread, not replaced by the unused inline text or steps.
+            std::fs::write(&script_path, "file.new {\"width\":4,\"height\":2}").unwrap();
+            if droplet {
+                let result = s.execute("file.automate.runDroplet", json!({"droplet": droplet_path, "input": [input]})).unwrap();
+                assert_eq!(result["errors"], json!([]), "{result}");
+            } else {
+                assert_eq!(crate::automate_cmds::fire_event(&mut s, "openDocument"), 1);
+                let entry = s.file_menu.event_log.last().unwrap();
+                assert!(entry["results"][0].get("error").is_none(), "{entry}");
+            }
+            let expected_width = if browse.get("path").is_some() { 4 } else { 3 };
+            assert_eq!(s.active().unwrap().doc.size.width, expected_width, "{command}: {browse}");
+        }
+    }
+}
+
+#[test]
+fn malformed_nested_inline_browse_does_not_activate_fallback_steps_on_replay() {
+    for script in ["file.new {\"password\":\"test-only-password\",", "[invalid test-only-password"] {
+        let mut s = crate::session();
+        s.execute("actions.record", json!({"name": "Malformed Browse"})).unwrap();
+        s.execute(
+            "file.scripts.scriptEventsManager",
+            json!({"add": {"event": "openDocument", "steps": [["file.scripts.browse", {
+                "script": script, "steps": [["file.new", {"width": 9, "height": 9}]]
+            }]]}}),
+        )
+        .unwrap();
+        assert!(!serde_json::to_string(&s.journal).unwrap().contains("test-only-password"));
+        s.execute("actions.stop", json!({})).unwrap();
+        s.execute("file.scripts.scriptEventsManager", json!({"removeAll": true})).unwrap();
+        let played = s.execute("actions.play", json!({"action": "Malformed Browse"})).unwrap();
+        assert!(played.get("failed").is_none(), "{played}");
+        assert_eq!(crate::automate_cmds::fire_event(&mut s, "openDocument"), 1);
+        let entry = s.file_menu.event_log.last().unwrap();
+        assert!(entry["results"][0]["error"].as_str().unwrap().contains("give \"path\""), "{entry}");
+        assert!(s.active().is_none(), "the dormant fallback must not run");
+    }
 }
 
 #[test]

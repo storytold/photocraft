@@ -142,8 +142,16 @@ fn main() {
         &pdf_of(Some(("/Type /XObject /Subtype /Image /Width 40000 /Height 40000 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[0, 0, 0, 0])), draw),
         "40000 × 40000",
     );
-    // A tiny image with the same shape opens as that image.
-    opens(&pdf_of(Some(("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8", &[10, 20, 30, 40])), draw), (2, 2));
+    // A tiny image with the same shape opens as that image, unless the page also draws a path.
+    let image = "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let scan = pdf_of(Some((image, &[10, 20, 30, 40])), draw);
+    assert!(pdf_import::opens_as_image(&scan, None, &Interrupt::NONE));
+    opens(&scan, (2, 2));
+    let mixed = pdf_of(Some((image, &[10, 20, 30, 40])), b"/X0 Do 1 1 2 2 re f");
+    assert!(!pdf_import::opens_as_image(&mixed, None, &Interrupt::NONE));
+    // Refuse a long direct draw list before expanding it on the small web heap.
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 10 10]";
+    refused(&pdf_of(Some((form, b"")), &b"/X0 Do\n".repeat(100_001)), "Form XObjects more than");
     // 10 × 10 px declared, a JPX codestream whose SIZ encodes 20000 × 20000: refused from the
     // header, before the decoder runs; as an XObject, an inline image and an inline stencil.
     let jpx = "/Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JPXDecode";

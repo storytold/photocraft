@@ -1514,15 +1514,15 @@ impl Session {
         self.start_open_inner(name, source, true, false, None, None, background, None, None)
     }
 
-    /// Open a desktop path on a worker. A PDF needing choices returns `pdfDialog` instead
-    /// of a document and transfers its verified snapshot outside the job's JSON result.
-    pub fn start_open_path_for_dialog(
+    /// Open a file on a worker. A PDF needing choices returns `pdfDialog` instead
+    /// of a document and transfers its snapshot outside the job's JSON result.
+    pub fn start_open_for_dialog(
         &mut self,
         name: &str,
-        path: String,
+        source: OpenSource,
         snapshot: std::sync::mpsc::Sender<photocraft_io::pdf_import::PdfSnapshot>,
     ) -> Result<Started> {
-        self.start_open_inner(name, OpenSource::Path(path), true, false, None, None, true, None, Some(snapshot))
+        self.start_open_inner(name, source, true, false, None, None, true, None, Some(snapshot))
     }
 
     /// [`Self::start_open_for_user_with_background`] for a PDF page or embedded image chosen in
@@ -1615,9 +1615,19 @@ impl Session {
                     OpenSource::Bytes(bytes) => {
                         ctx.check()?;
                         ctx.progress(0.02, "Decoding");
-                        let res = ctx.stage(0.02, 0.95, "Decoding", |ctl| photocraft_io::import_for_open_with(&name_w, &bytes, &opts, ctl));
+                        let res = ctx.stage(0.02, 0.95, "Decoding", |ctl| {
+                            if opts.ask_pdf
+                                && opts.pdf.is_none()
+                                && photocraft_io::imports_as_pdf(&name_w, &bytes)
+                                && let Some(file) = photocraft_io::pdf_import::dialog_snapshot(&bytes, ctl)?
+                            {
+                                return Err(photocraft_io::IoError::PdfOptionsRequired(Box::new(file)));
+                            }
+                            photocraft_io::import_for_open_with(&name_w, &bytes, &opts, ctl)
+                        });
                         match res {
                             Ok(imported) => WorkResult::Decoded(Box::new(imported), None, Default::default(), None),
+                            Err(photocraft_io::IoError::PdfOptionsRequired(file)) => WorkResult::Pdf(file),
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // The buffer cannot change while it is decoded, so the identity
                                 // captured before reading is still exact.

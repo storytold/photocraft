@@ -190,7 +190,7 @@ fn page_boxes_fall_back_to_the_crop_and_media_boxes() {
 #[test]
 fn bounding_box_is_the_geometry_of_the_marks() {
     let letter = |content: &str, resources: &str| pdf(&[TestPage { w: 612.0, h: 792.0, content, extra: "", resources }]);
-    let bb = |bytes: &[u8]| bounding_box(bytes, 1, None).unwrap();
+    let bb = |bytes: &[u8]| bounding_box(bytes, 1, None, &Interrupt::NONE).unwrap();
     // A fill: its exact bounds; the same under a 2× CTM.
     assert_eq!(bb(&letter(&rect(100.0, 292.0, 300.0, 350.0, (1.0, 0.0, 0.0)), "")), [100.0, 292.0, 400.0, 642.0]);
     assert_eq!(bb(&letter("q 2 0 0 2 0 0 cm 1 0 0 rg 50 146 150 175 re f Q\n", "")), [100.0, 292.0, 400.0, 642.0]);
@@ -375,7 +375,21 @@ fn a_page_that_is_one_image_opens_as_that_image() {
     assert_eq!(d.layers[0].name, "Layer 1");
     let two = image_pdf(400.0, 300.0, &[(100, 50, false, "200 0 0 100 20 150"), (64, 64, true, "64 0 0 64 300 50")], "");
     assert_eq!(open(&two, at72(CropTo::MediaBox)).document.layers[0].name, "Layer 1");
-    assert!(opens_as_image(&bytes, None) && !opens_as_image(&two, None) && !opens_as_image(&with_rect, None));
+    assert!(
+        opens_as_image(&bytes, None, &Interrupt::NONE) && !opens_as_image(&two, None, &Interrupt::NONE) && !opens_as_image(&with_rect, None, &Interrupt::NONE)
+    );
+}
+
+/// A raster with OCR text or a stencil is a page, not a scan, even when the text is invisible.
+#[test]
+fn scan_detection_stops_on_non_raster_marks() {
+    let raster = "q 50 0 0 50 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID x EI Q\n";
+    let probe = |content: &str| opens_as_image(&pdf(&[page(50.0, 50.0, content)]), None, &Interrupt::NONE);
+    assert!(probe(raster));
+    for mark in ["BT 3 Tr /F1 10 Tf 10 10 Td (hidden) Tj ET\n", "BI /W 1 /H 1 /IM true /BPC 1 ID x EI\n", "0 0 20 20 re f\n"] {
+        assert!(!probe(&format!("{raster}{mark}")));
+        assert!(!probe(&format!("{mark}{raster}")));
+    }
 }
 
 #[test]
@@ -438,6 +452,8 @@ fn cancelled_thumbnail_work_stops_before_decoding() {
     assert!(matches!(thumbnail(&bytes, 1, 64, None, &stop), Err(IoError::Cancelled)));
     assert!(matches!(images(&bytes, None, &stop), Err(IoError::Cancelled)));
     assert!(matches!(image_thumbnail(&bytes, 1, 64, None, &stop), Err(IoError::Cancelled)));
+    assert!(matches!(bounding_box(&bytes, 1, None, &stop), Err(IoError::Cancelled)));
+    assert!(matches!(dialog_snapshot(&Arc::new(bytes), &stop), Err(IoError::Cancelled)));
 }
 
 #[test]
@@ -515,7 +531,7 @@ fn an_oversized_image_refuses_the_page_before_decoding() {
     let e = refused(&bytes, "page");
     assert!(e.contains("40000 × 40000"), "{e}");
     assert!(thumbnail(&bytes, 1, 64, None, &Interrupt::NONE).is_err(), "the thumbnail decodes the same image");
-    assert!(opens_as_image(&bytes, None), "it is a one-image page as far as the file says");
+    assert!(opens_as_image(&bytes, None, &Interrupt::NONE), "it is a one-image page as far as the file says");
     assert_eq!(images(&bytes, None, &Interrupt::NONE).unwrap().len(), 1, "listing images decodes nothing");
     assert!(import_image("big.pdf", &bytes, 1, None, None, &Interrupt::NONE).is_err(), "Images mode refuses it too");
     assert!(image_thumbnail(&bytes, 1, 64, None, &Interrupt::NONE).is_err());
@@ -884,6 +900,40 @@ fn a_dense_page_stops_when_import_pdf_is_cancelled() {
     let mut device = Marks { clips: Vec::new(), bounds: None, paths: 0, glyphs: 0, stencils: 0, decode: None, images: Vec::new(), placements: Vec::new() };
     let _ = read_marks(page_of(&pdf, 1).expect("one page"), &mut device, &ctl);
     assert!(device.paths < 1_000_000, "the cancelled read reached all {} strokes", device.paths);
+    polls.store(0, Ordering::SeqCst);
+    assert!(matches!(bounding_box(&bytes, 1, None, &ctl), Err(IoError::Cancelled)), "never cache partial bounds");
+}
+
+/// An oversized direct list must fail during collection, before any child's content is
+/// interpreted. The first child would otherwise report a different error (excessive depth).
+#[test]
+fn repeated_form_draws_are_bounded_while_reading_page_and_nested_content() {
+    let draws = b"/F Do\n".repeat(MAX_FORM_DRAWS as usize + 1);
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 10 10]";
+    for nested in [false, true] {
+        let mut objects = Vec::new();
+        if nested {
+            objects.push(stream(&format!("{form} /Resources << /XObject << /F 6 0 R >> >>"), &draws));
+        }
+        for _ in 0..=MAX_FORM_DEPTH {
+            let next = objects.len() + 6;
+            objects.push(stream(&format!("{form} /Resources << /XObject << /F {next} 0 R >> >>"), b"/F Do"));
+        }
+        objects.push(stream(form, b""));
+        let content = if nested { b"/F Do".as_slice() } else { &draws };
+        let bytes = objects_pdf("/XObject << /F 5 0 R >>", "", "", content, objects);
+        let e = refused(&bytes, if nested { "nested form" } else { "page" });
+        assert!(e.contains("Form XObjects more than"), "{e}");
+    }
+}
+
+#[test]
+fn direct_form_draws_at_the_limit_are_allowed() {
+    let draws = b"/F Do\n".repeat(MAX_FORM_DRAWS as usize);
+    let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", b"");
+    let bytes = objects_pdf("/XObject << /F 5 0 R >>", "", "", &draws, vec![form]);
+    let pdf = load(&bytes, None).unwrap();
+    form_draws(page_of(&pdf, 1).unwrap(), &Interrupt::NONE).expect("exactly the page budget");
 }
 
 /// The interpreter bounds how deep forms nest, not how often they're drawn: a form drawing its
@@ -912,8 +962,8 @@ fn form_xobject_fan_out_is_bounded_before_the_page_is_interpreted() {
     assert_eq!(r.document.layers.len(), 1);
     // Every entry point that interprets the page checks it first, not only the page import.
     let deep = form_chain(30, 2);
-    assert!(!opens_as_image(&deep, None));
-    assert!(bounding_box(&deep, 1, None).is_err());
+    assert!(!opens_as_image(&deep, None, &Interrupt::NONE));
+    assert!(bounding_box(&deep, 1, None, &Interrupt::NONE).is_err());
     assert!(images(&deep, None, &Interrupt::NONE).is_err());
     assert!(import_image("deep.pdf", &deep, 1, None, None, &Interrupt::NONE).is_err());
     assert!(thumbnail(&deep, 1, 32, None, &Interrupt::NONE).is_err());
@@ -1218,9 +1268,9 @@ fn a_stream_that_isnt_an_image_may_not_use_an_image_codec() {
         let e = refused(bytes, what);
         assert!(e.contains(needle) && e.contains("isn't an image"), "{what}: {e}");
         assert!(thumbnail(bytes, 1, 64, None, &Interrupt::NONE).is_err(), "{what}: thumbnail");
-        assert!(bounding_box(bytes, 1, None).is_err(), "{what}: bounding box");
+        assert!(bounding_box(bytes, 1, None, &Interrupt::NONE).is_err(), "{what}: bounding box");
         assert!(images(bytes, None, &Interrupt::NONE).is_err(), "{what}: Images mode list");
-        assert!(!opens_as_image(bytes, None), "{what}: image-only check");
+        assert!(!opens_as_image(bytes, None, &Interrupt::NONE), "{what}: image-only check");
     };
     // The page's content, alone or in an array.
     check(&objects_pdf("", "", "/Filter /JPXDecode", &jpx, vec![]), "contents", "JPXDecode");
@@ -1313,7 +1363,7 @@ fn a_stream_that_isnt_an_image_may_not_use_an_image_codec() {
         vec![stream(JPX_10, &J2K_GRAY_2X2), stream("/N 1 /Filter /FlateDecode", &[0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01])],
     );
     assert!(passes(&ok));
-    assert!(opens_as_image(&ok, None));
+    assert!(opens_as_image(&ok, None, &Interrupt::NONE));
 }
 
 #[test]

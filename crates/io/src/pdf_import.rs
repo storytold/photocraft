@@ -32,9 +32,7 @@
 //! the coded data can request bitmaps whose sizes cannot be bounded from the headers.
 
 use std::collections::{HashMap, HashSet};
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
@@ -314,7 +312,7 @@ pub fn pixel_size(pt: (f32, f32), ppi: f32) -> (u32, u32) {
 
 /// A verified file waiting for the user's Import PDF choices. No page info until unlocked.
 pub struct PdfSnapshot {
-    pub bytes: Vec<u8>,
+    pub bytes: Arc<Vec<u8>>,
     pub info: Option<PdfInfo>,
 }
 
@@ -324,25 +322,28 @@ impl std::fmt::Debug for PdfSnapshot {
     }
 }
 
-/// Transfer the verified buffer to Import PDF unless this is a plain scan, which opens directly.
-#[cfg(any(unix, windows))]
-pub(crate) fn dialog_snapshot(bytes: &mut Vec<u8>, ctl: &Interrupt) -> Result<Option<PdfSnapshot>, IoError> {
-    let info = match load(bytes, None) {
-        Ok(pdf) if is_scan(&pdf, ctl) => return Ok(None),
+/// Share the verified buffer with Import PDF unless this is a plain scan, which opens directly.
+pub fn dialog_snapshot(bytes: &Arc<Vec<u8>>, ctl: &Interrupt) -> Result<Option<PdfSnapshot>, IoError> {
+    ctl.check().map_err(|_| IoError::Cancelled)?;
+    let info = match craft_pdf::open(Arc::clone(bytes), None).map_err(|e| load_error(e, None)) {
         Ok(pdf) => {
+            let scan = is_scan(&pdf, ctl);
             ctl.check().map_err(|_| IoError::Cancelled)?;
+            if scan {
+                return Ok(None);
+            }
             Some(PdfInfo { pages: pdf.pages().iter().map(page_info).collect() })
         }
         Err(IoError::Pdf(message)) if message == PASSWORD_REQUIRED => None,
         Err(e) => return Err(e),
     };
-    Ok(Some(PdfSnapshot { bytes: std::mem::take(bytes), info }))
+    Ok(Some(PdfSnapshot { bytes: Arc::clone(bytes), info }))
 }
 
 /// Would `bytes` open as a plain image (a one-page PDF drawing nothing but one raster image)?
 /// Photoshop opens such a file like an image, without its Import PDF dialog.
-pub fn opens_as_image(bytes: &[u8], password: Option<&str>) -> bool {
-    load(bytes, password).is_ok_and(|pdf| is_scan(&pdf, &Interrupt::NONE))
+pub fn opens_as_image(bytes: &[u8], password: Option<&str>, ctl: &Interrupt) -> bool {
+    !ctl.cancelled() && load(bytes, password).is_ok_and(|pdf| is_scan(&pdf, ctl))
 }
 
 fn is_scan(pdf: &Pdf, ctl: &Interrupt) -> bool {
@@ -351,11 +352,51 @@ fn is_scan(pdf: &Pdf, ctl: &Interrupt) -> bool {
     }
     let Some(page) = pdf.pages().first() else { return false };
     // Interpreting the page decodes its content and fonts: only streams no image codec decodes.
-    if codec_check(page).is_err() {
+    if codec_check(page, ctl).is_err() {
         return false;
     }
-    let Ok(m) = marks(page, None, ctl) else { return false };
-    m.paths == 0 && m.glyphs == 0 && m.stencils == 0 && m.images.len() == 1
+    let cache = InterpreterCache::new();
+    let media = to_pt(norm(page.media_box()));
+    watched(ctl, |settings| {
+        let mut settings = settings.clone();
+        // On the single-threaded web host there is no watcher, but the device can still stop
+        // the interpreter itself as soon as a mark rules out a scan.
+        let stop = Arc::clone(settings.cancelled.get_or_insert_with(Default::default));
+        let mut device = Scan { stop: &stop, image_seen: false };
+        let mut context = Context::new(Affine::IDENTITY, media, &cache, page.xref(), settings);
+        craft_pdf::interpret_page(page, &mut context, &mut device).is_ok() && device.image_seen && !stop.load(Ordering::Relaxed)
+    })
+}
+
+/// A scan probe never needs geometry, image pixels, or a list of placements.
+struct Scan<'a> {
+    stop: &'a AtomicBool,
+    image_seen: bool,
+}
+
+impl<'a> Device<'a> for Scan<'_> {
+    fn draw_path(&mut self, _: &BezPath, _: Affine, _: &Paint<'a>, _: &PathDrawMode) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    fn draw_glyph(&mut self, _: &Glyph<'a>, _: Affine, _: Affine, _: &Paint<'a>, _: &GlyphDrawMode) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    fn draw_image(&mut self, image: Image<'a, '_>, _: Affine) {
+        if self.image_seen || matches!(image, Image::Stencil(_)) {
+            self.stop.store(true, Ordering::Relaxed);
+        } else {
+            self.image_seen = true;
+        }
+    }
+
+    fn set_soft_mask(&mut self, _: Option<SoftMask<'a>>) {}
+    fn set_blend_mode(&mut self, _: BlendMode) {}
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn pop_clip_path(&mut self) {}
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+    fn pop_transparency_group(&mut self) {}
 }
 
 /// Does opening `bytes` need a user password?
@@ -372,12 +413,13 @@ pub fn info(bytes: &[u8], password: Option<&str>) -> Result<PdfInfo, IoError> {
 
 /// The bounding box of page `page` (from 1), in PDF points of the unrotated page: the smallest
 /// box around every mark, cut by the crop box; the crop box itself when the page draws nothing.
-pub fn bounding_box(bytes: &[u8], page: usize, password: Option<&str>) -> Result<[f32; 4], IoError> {
+pub fn bounding_box(bytes: &[u8], page: usize, password: Option<&str>, ctl: &Interrupt) -> Result<[f32; 4], IoError> {
+    ctl.check().map_err(|_| IoError::Cancelled)?;
     let pdf = load(bytes, password)?;
     let p = page_of(&pdf, page)?;
     let info = page_info(p);
-    codec_check(p)?;
-    Ok(marks(p, None, &Interrupt::NONE)?.bounds_within(info.crop))
+    codec_check(p, ctl)?;
+    Ok(marks(p, None, ctl)?.bounds_within(info.crop))
 }
 
 /// Page `page` (from 1) rendered to fit `max_side` pixels on its longer side, on nothing (the
@@ -513,7 +555,7 @@ pub fn images(bytes: &[u8], password: Option<&str>, ctl: &Interrupt) -> Result<V
     let mut out = Vec::new();
     for (p, page) in pdf.pages().iter().enumerate() {
         ctl.check().map_err(|_| IoError::Cancelled)?;
-        codec_check(page)?;
+        codec_check(page, ctl)?;
         let m = marks(page, None, ctl)?;
         for placed in m.images {
             out.push(PdfImage { index: out.len() + 1, page: p + 1, width: placed.size.0, height: placed.size.1 });
@@ -531,7 +573,7 @@ pub fn import_image(name: &str, bytes: &[u8], index: usize, chosen: Option<&str>
     let mut seen = 0usize;
     for page in pdf.pages().iter() {
         // Count this page's images first (no image decoding), then decode the one asked for.
-        codec_check(page)?;
+        codec_check(page, ctl)?;
         let n = marks(page, None, ctl)?.images.len();
         if index > seen && index <= seen + n {
             ctl.progress(0.3);
@@ -579,7 +621,11 @@ pub fn image_thumbnail(bytes: &[u8], index: usize, max_side: u32, password: Opti
 // ------------------------------------------------------------------------------------- reading
 
 fn load(bytes: &[u8], password: Option<&str>) -> Result<Pdf, IoError> {
-    craft_pdf::open_slice(bytes, password).map_err(|e| match e {
+    craft_pdf::open_slice(bytes, password).map_err(|e| load_error(e, password))
+}
+
+fn load_error(e: OpenError, password: Option<&str>) -> IoError {
+    match e {
         OpenError::Load(LoadPdfError::Decryption(d)) => {
             let what = format!("{d:?}");
             if password.is_some() && what.contains("Password") {
@@ -595,7 +641,7 @@ fn load(bytes: &[u8], password: Option<&str>) -> Result<Pdf, IoError> {
         }
         OpenError::InputLimit { limit } => IoError::Pdf(format!("the PDF is larger than the {} MB this build opens", limit >> 20)),
         OpenError::Allocation => IoError::Pdf("there isn't enough memory to read the PDF".to_string()),
-    })
+    }
 }
 
 fn page_of<'a>(pdf: &'a Pdf, page: usize) -> Result<&'a Page<'a>, IoError> {
@@ -1382,7 +1428,7 @@ impl Budget {
 /// can't be bounded), a stream other than an image that an image codec would decode, a stencil
 /// drawn from a stream the walk didn't reach, and a resource tree too deep or too large to walk.
 fn preflight(page: &Page, ctl: &Interrupt) -> Result<(), IoError> {
-    codec_check(page)?;
+    codec_check(page, ctl)?;
     let mut walk = Walk::default();
     // What the content places, once per drawing.
     let mut unsourced = Vec::new();
@@ -1413,14 +1459,15 @@ fn preflight(page: &Page, ctl: &Interrupt) -> Result<(), IoError> {
 
 /// Refuses a page whose content draws Form XObjects more than [`MAX_FORM_DRAWS`] times in all
 /// (counting a form drawn twice by a form drawn twice as four), or a form that draws itself,
-/// before anything interprets the page. Each form's content is read once; the count then
-/// multiplies through the cached lists, so it costs no more than the cap.
-fn form_draws(page: &Page) -> Result<(), IoError> {
-    let mut forms = Forms::default();
+/// before anything interprets the page. Each form's cost is cached per resource scope.
+fn form_draws(page: &Page, ctl: &Interrupt) -> Result<(), IoError> {
+    let mut forms = Forms { ctl: *ctl, ..Default::default() };
     let page_scope = Scope { x: page.resources().x_objects.clone(), id: ScopeId::Page };
     let mut total = Cost::default();
-    for child in forms.children(page.typed_operations(), &page_scope.x) {
-        total = total.then(forms.draw(&child, &page_scope, 1)?)?;
+    if !page_scope.x.is_empty() {
+        for child in forms.children(page.typed_operations(), &page_scope.x)? {
+            total = total.then(forms.draw(&child, &page_scope, 1)?)?;
+        }
     }
     // The other content the renderer interprets on its own, on the same count: the page's tiling
     // patterns, Type 3 glyphs and soft-mask groups, and annotation appearances (each with
@@ -1522,10 +1569,14 @@ impl Cost {
     fn then(self, next: Cost) -> Result<Cost, IoError> {
         let draws = self.draws.saturating_add(next.draws);
         if draws > MAX_FORM_DRAWS {
-            return Err(IoError::Pdf(format!("PDF: the page draws Form XObjects more than {MAX_FORM_DRAWS} times, so it can't be opened")));
+            return Err(too_many_draws());
         }
         Ok(Cost { draws, depth: self.depth.max(next.depth) })
     }
+}
+
+fn too_many_draws() -> IoError {
+    IoError::Pdf(format!("PDF: the page draws Form XObjects more than {MAX_FORM_DRAWS} times, so it can't be opened"))
 }
 
 fn too_deep() -> IoError {
@@ -1536,33 +1587,39 @@ fn too_deep() -> IoError {
 /// costed once per [`Scope`], so a count past the cap costs no more than the streams it reads.
 #[derive(Default)]
 struct Forms<'a> {
-    /// A content stream's children, by the stream's object and the [`Scope`] its names
-    /// resolved in.
-    children: HashMap<(ObjectIdentifier, ScopeId), Vec<Stream<'a>>>,
-    /// What a content stream costs, by the same key.
+    ctl: Interrupt<'a>,
+    /// Direct draws across all lists built so far. Each costs at least one draw, even before
+    /// expanding repetitions through the cached costs.
+    collected: u64,
+    /// What a content stream costs, by its object and the scope its names resolved in.
     costs: HashMap<(ObjectIdentifier, ScopeId), Cost>,
     /// The streams being costed right now (one among them that draws itself loops).
     open: HashSet<ObjectIdentifier>,
 }
 
-impl<'a> Forms<'a> {
+impl Forms<'_> {
     /// The Form XObjects `ops` draws, in order, repeats kept; `Do` names resolve in `xobjects`.
-    fn children(&self, mut ops: TypedIter<'_>, xobjects: &Dict<'a>) -> Vec<Stream<'a>> {
+    fn children<'a>(&mut self, mut ops: TypedIter<'_>, xobjects: &Dict<'a>) -> Result<Vec<Stream<'a>>, IoError> {
         let mut out = Vec::new();
         while let Some(op) = ops.next() {
+            self.ctl.check().map_err(|_| IoError::Cancelled)?;
             if let TypedInstruction::XObject(x) = op
                 && let Some(s) = xobjects.get::<Stream<'a>>(x.0)
                 && matches!(s.dict().get::<Name<'_>>(b"Subtype").as_ref().map(AsRef::<[u8]>::as_ref), Some(b"Form"))
             {
+                if self.collected >= MAX_FORM_DRAWS {
+                    return Err(too_many_draws());
+                }
+                self.collected += 1;
                 out.push(s);
             }
         }
-        out
+        Ok(out)
     }
 
     /// One draw of `form`, at nesting level `depth`, from content whose names resolve in
     /// `inherited`.
-    fn draw(&mut self, form: &Stream<'a>, inherited: &Scope<'a>, depth: usize) -> Result<Cost, IoError> {
+    fn draw<'a>(&mut self, form: &Stream<'a>, inherited: &Scope<'a>, depth: usize) -> Result<Cost, IoError> {
         if depth > MAX_FORM_DEPTH {
             return Err(too_deep());
         }
@@ -1574,7 +1631,7 @@ impl<'a> Forms<'a> {
     /// soft-mask group's or an appearance's) whose children draw at level `depth`: the forms it
     /// draws, and what its own `/Resources` reach (the renderer runs that content too). Without
     /// `/Resources`, its names resolve in `inherited`, whose own extras its owner counts.
-    fn content(&mut self, stream: &Stream<'a>, inherited: &Scope<'a>, depth: usize) -> Result<Cost, IoError> {
+    fn content<'a>(&mut self, stream: &Stream<'a>, inherited: &Scope<'a>, depth: usize) -> Result<Cost, IoError> {
         let scope = Scope::of(stream, inherited);
         let key = (stream.obj_id(), scope.id.clone());
         if let Some(&cost) = self.costs.get(&key) {
@@ -1589,7 +1646,7 @@ impl<'a> Forms<'a> {
             return Err(IoError::Pdf("PDF: a Form XObject draws itself, so the page can't be opened".into()));
         }
         let mut cost = Cost::default();
-        for kid in self.kids(stream, &scope) {
+        for kid in self.kids(stream, &scope)? {
             cost = cost.then(self.draw(&kid, &scope, depth)?)?;
         }
         if let Some(own) = stream.dict().get::<Dict<'a>>(b"Resources") {
@@ -1603,7 +1660,7 @@ impl<'a> Forms<'a> {
     /// The content resources `r` (resolved in `scope`) give the renderer to interpret on its own,
     /// each counted once per interpretation of their owner: tiling pattern cells, Type 3 glyph
     /// procedures (in the font's resources, else `scope`) and `/ExtGState` soft-mask groups.
-    fn extras(&mut self, r: &Sub<'a>, scope: &Scope<'a>, depth: usize) -> Result<Cost, IoError> {
+    fn extras<'a>(&mut self, r: &Sub<'a>, scope: &Scope<'a>, depth: usize) -> Result<Cost, IoError> {
         let mut cost = Cost::default();
         for name in r.patterns.keys() {
             if let Some(p) = r.patterns.get::<Stream<'a>>(&name) {
@@ -1634,20 +1691,15 @@ impl<'a> Forms<'a> {
 
     /// The Form XObjects `stream`'s content draws with its names resolved in `scope`, read once
     /// per stream and scope.
-    fn kids(&mut self, stream: &Stream<'a>, scope: &Scope<'a>) -> Vec<Stream<'a>> {
-        let key = (stream.obj_id(), scope.id.clone());
-        if let Some(k) = self.children.get(&key) {
-            return k.clone();
-        }
+    fn kids<'a>(&mut self, stream: &Stream<'a>, scope: &Scope<'a>) -> Result<Vec<Stream<'a>>, IoError> {
         // An undecodable stream draws nothing (the interpreter skips it too).
-        let k = stream.decoded().map(|data| self.children(TypedIter::new(&data), &scope.x)).unwrap_or_default();
-        self.children.insert(key, k.clone());
-        k
+        let Ok(data) = stream.decoded() else { return Ok(Vec::new()) };
+        self.children(TypedIter::new(&data), &scope.x)
     }
 
     /// One interpretation of a tiling pattern's cell at nesting level `depth` (its `/Resources`,
     /// or `inherited`); a cell drawing more than [`MAX_PATTERN_FORM_DRAWS`] forms is refused.
-    fn pattern(&mut self, pattern: &Stream<'a>, inherited: &Scope<'a>, depth: usize) -> Result<Cost, IoError> {
+    fn pattern<'a>(&mut self, pattern: &Stream<'a>, inherited: &Scope<'a>, depth: usize) -> Result<Cost, IoError> {
         if depth > MAX_FORM_DEPTH {
             return Err(too_deep());
         }
@@ -1822,7 +1874,8 @@ impl Walk {
 /// `/Mask` streams of an image, and such an image's own codec is [`preflight`]'s to size. A walk
 /// past [`MAX_OBJECTS`] or [`MAX_OBJECT_DEPTH`] refuses the page. So does a non-image stream that
 /// inflates past [`MAX_CONTENT_BYTES`], and Form XObject draws past [`MAX_FORM_DRAWS`].
-fn codec_check(page: &Page) -> Result<(), IoError> {
+fn codec_check(page: &Page, ctl: &Interrupt) -> Result<(), IoError> {
+    ctl.check().map_err(|_| IoError::Cancelled)?;
     let mut walk = Codecs::default();
     match page.raw().get::<Object<'_>>(b"Contents") {
         Some(Object::Stream(s)) => walk.stream(&s, b"Contents", 0)?,
@@ -1850,7 +1903,7 @@ fn codec_check(page: &Page) -> Result<(), IoError> {
     }
     // Every entry point that interprets a page runs this first, so the Form XObject draw count
     // is checked here too (after the streams it decodes were measured above).
-    form_draws(page)
+    form_draws(page, ctl)
 }
 
 /// The indirect object `d`'s entry `key` refers to, if it is a reference. (A dictionary's own

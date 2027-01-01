@@ -111,10 +111,26 @@ impl Slot {
     }
 }
 
+/// Scrolling only changes which tiles are wanted, not the selected page's measurement.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PreviewKey {
+    Images,
+    Bounds,
+    Tile(usize),
+}
+
+#[derive(Clone, Copy)]
+enum PageBounds {
+    Unknown,
+    Ready([f32; 4]),
+    Failed,
+}
+
 /// Only the UI thread uploads textures. Image discovery runs before the first image tile.
 enum Preview {
     Images(Result<Vec<PdfImage>, photocraft_io::IoError>),
-    Tile(Result<pdf_import::Thumbnail, photocraft_io::IoError>),
+    Bounds(usize, Result<[f32; 4], photocraft_io::IoError>),
+    Tile(usize, Result<pdf_import::Thumbnail, photocraft_io::IoError>),
 }
 
 /// The file behind a PDF's dialogs: what the values can't hold.
@@ -135,12 +151,14 @@ pub struct Held {
     thumbs: Vec<Slot>,
     image_thumbs: Vec<Slot>,
     /// The queue belongs to this dialog. Dropping it cancels work without waiting for the decoder.
-    previews: JobQueue<usize, Preview>,
+    previews: JobQueue<PreviewKey, Preview>,
     showing_images: bool,
     thumb_side: u32,
     visible: std::ops::Range<usize>,
-    /// Bounding boxes per page, computed when a page's size is first needed.
-    bounds: Vec<Option<[f32; 4]>>,
+    /// The page currently being measured, independent of the visible thumbnail rows.
+    measuring: Option<usize>,
+    /// Cache failures too: a refused page should not be retried every frame.
+    bounds: Vec<PageBounds>,
     /// The item a ⇧-click range starts from, and its list (`true`: Images).
     anchor: Option<(bool, usize)>,
     /// The tab position the PDF was dropped at, where its pages go; `None`: the end.
@@ -154,7 +172,7 @@ impl Held {
         self.info = Some(info);
         self.password = password;
         self.thumbs = (0..n).map(|_| Slot::Pending).collect();
-        self.bounds = (0..n).map(|_| None).collect();
+        self.bounds = vec![PageBounds::Unknown; n];
     }
 }
 
@@ -175,7 +193,7 @@ fn lock(held: &Mutex<Held>) -> MutexGuard<'_, Held> {
 /// Whether `bytes` should open through this dialog: a PDF, unless it is the one-image kind
 /// Photoshop opens like a picture without asking.
 pub fn wants_dialog(name: &str, bytes: &[u8]) -> bool {
-    photocraft_io::imports_as_pdf(name, bytes) && !pdf_import::opens_as_image(bytes, None)
+    photocraft_io::imports_as_pdf(name, bytes) && !pdf_import::opens_as_image(bytes, None, &Interrupt::NONE)
 }
 
 /// Whether the hosted dialog `key` is an Import PDF dialog.
@@ -219,7 +237,7 @@ pub fn open_placed(
         Err(photocraft_io::IoError::Pdf(message)) if message == pdf_import::PASSWORD_REQUIRED => None,
         Err(e) => return Err(e.to_string()),
     };
-    Ok(open_snapshot(app, name, path, pdf_import::PdfSnapshot { bytes: bytes.to_vec(), info }, slot, order))
+    Ok(open_snapshot(app, name, path, pdf_import::PdfSnapshot { bytes: Arc::new(bytes.to_vec()), info }, slot, order))
 }
 
 /// Hand the worker's verified bytes directly to the dialog and its selected page jobs.
@@ -242,7 +260,7 @@ pub(crate) fn open_snapshot(
     let mut held = Held {
         file_name: name.to_string(),
         path: path.map(str::to_string),
-        bytes: Arc::new(bytes),
+        bytes,
         info: None,
         images: None,
         images_error: None,
@@ -253,6 +271,7 @@ pub(crate) fn open_snapshot(
         showing_images: false,
         thumb_side: 0,
         visible: 0..0,
+        measuring: None,
         bounds: Vec::new(),
         anchor: None,
         slot: slot.or_else(|| order.and_then(|o| crate::jobs_ui::batch_base(app, o))),
@@ -441,37 +460,45 @@ fn set_pixel_size(f: &mut DialogFields, w: u32, h: u32) {
     f.set("pixelSize", FieldValue::List(vec![FieldValue::Int(i64::from(w)), FieldValue::Int(i64::from(h))]));
 }
 
-/// The page box the values crop to for page `index` (0-based), in points as displayed.
-fn page_size_pt(st: &mut Held, f: &DialogFields, index: usize) -> Option<(f32, f32)> {
-    let info = st.info.as_ref()?;
-    let page = info.pages.get(index)?;
+/// Only the selected page needs a measurement. Changing page or crop cancels an obsolete
+/// request without cancelling the visible thumbnails.
+fn measure_page(st: &mut Held, index: Option<usize>) {
+    if st.measuring == index {
+        return;
+    }
+    if st.measuring.is_some() {
+        st.previews.reprioritize(|key, priority| (*key != PreviewKey::Bounds).then_some(priority));
+    }
+    st.measuring = index;
+    if let Some(index) = index {
+        let bytes = Arc::clone(&st.bytes);
+        let password = st.password.clone();
+        st.previews.submit(PreviewKey::Bounds, Priority(Priority::VISIBLE.0 + 1), move |cancel| {
+            let stopped = || cancel.is_cancelled();
+            Preview::Bounds(index, pdf_import::bounding_box(&bytes, index + 1, password.as_deref(), &Interrupt::cancel_only(&stopped)))
+        });
+    }
+}
+
+/// A typed size or a fixed page box is known immediately. A bounding box needs the page's marks.
+fn pixel_size(st: &mut Held, f: &DialogFields) -> Option<(u32, u32)> {
+    let typed = pixel_size_field(f);
     let crop = CropTo::from_id(s(f, "crop", "boundingBox")).unwrap_or_default();
+    let first = picks(f, "pages").first().and_then(|n| n.checked_sub(1));
+    let needed = first.filter(|&i| typed.is_none() && crop == CropTo::BoundingBox && matches!(st.bounds.get(i), Some(PageBounds::Unknown)));
+    measure_page(st, needed);
+    if let Some((w, h)) = typed {
+        return Some((w.max(1), h.max(1)));
+    }
+    let index = first?;
+    let page = st.info.as_ref()?.pages.get(index)?;
     let b = if crop == CropTo::BoundingBox {
-        match st.bounds.get(index).copied().flatten() {
-            Some(b) => b,
-            None => {
-                let b = pdf_import::bounding_box(&st.bytes, index + 1, st.password.as_deref()).unwrap_or(page.crop);
-                if let Some(slot) = st.bounds.get_mut(index) {
-                    *slot = Some(b);
-                }
-                b
-            }
-        }
+        let PageBounds::Ready(b) = *st.bounds.get(index)? else { return None };
+        b
     } else {
         page.box_for(crop)
     };
-    Some(page.displayed_size(b))
-}
-
-/// The pixel size the dialog shows: the typed one, else the first selected page's box at the
-/// resolution.
-fn pixel_size(st: &mut Held, f: &DialogFields) -> Option<(u32, u32)> {
-    if let Some((w, h)) = pixel_size_field(f) {
-        return Some((w.max(1), h.max(1)));
-    }
-    let first = picks(f, "pages").first().copied()?;
-    let pt = page_size_pt(st, f, first.checked_sub(1)?)?;
-    Some(pdf_import::pixel_size(pt, resolution(f)))
+    Some(pdf_import::pixel_size(page.displayed_size(b), resolution(f)))
 }
 
 /// "20.8M" for a size in bytes, as Photoshop's Image Size line (1 M = 1024 × 1024).
@@ -538,6 +565,7 @@ fn poll_previews(st: &mut Held, ctx: &egui::Context, images: bool, side: u32) {
         st.previews.reprioritize(|_, _| None);
         while st.previews.try_recv().is_some() {}
         st.visible = 0..0;
+        st.measuring = None;
         st.showing_images = images;
         if st.thumb_side != side {
             st.thumbs.iter_mut().chain(&mut st.image_thumbs).for_each(|slot| *slot = Slot::Pending);
@@ -547,7 +575,7 @@ fn poll_previews(st: &mut Held, ctx: &egui::Context, images: bool, side: u32) {
             let bytes = Arc::clone(&st.bytes);
             let password = st.password.clone();
             // No tile can be queued until the list arrives.
-            st.previews.submit(0, Priority::VISIBLE, move |cancel| {
+            st.previews.submit(PreviewKey::Images, Priority::VISIBLE, move |cancel| {
                 Preview::Images(pdf_import::images(&bytes, password.as_deref(), &Interrupt::cancel_only(&|| cancel.is_cancelled())))
             });
         }
@@ -562,10 +590,16 @@ fn poll_previews(st: &mut Held, ctx: &egui::Context, images: bool, side: u32) {
                 st.image_thumbs = list.iter().map(|_| Slot::Pending).collect();
                 st.images = Some(list);
             }
-            Preview::Tile(result) => {
+            Preview::Bounds(index, result) => {
+                if st.measuring == Some(index) {
+                    st.measuring = None;
+                }
+                st.bounds[index] = result.map_or(PageBounds::Failed, PageBounds::Ready);
+            }
+            Preview::Tile(index, result) => {
                 let list = if images { &mut st.image_thumbs } else { &mut st.thumbs };
-                if let Some(slot) = list.get_mut(done.key) {
-                    *slot = texture(ctx, format!("pdf-thumb-{}", done.key), result);
+                if let Some(slot) = list.get_mut(index) {
+                    *slot = texture(ctx, format!("pdf-thumb-{index}"), result);
                 }
             }
         }
@@ -578,30 +612,29 @@ fn render_thumbs(st: &mut Held, visible: std::ops::Range<usize>) {
         let images = st.showing_images;
         let side = st.thumb_side;
         let list = if images { &st.image_thumbs } else { &st.thumbs };
-        st.previews.reprioritize(|i, priority| visible.contains(i).then_some(priority));
+        st.previews.reprioritize(|key, priority| match key {
+            PreviewKey::Tile(i) if !visible.contains(i) => None,
+            _ => Some(priority),
+        });
         for i in visible.clone() {
             if st.visible.contains(&i) || !list.get(i).is_some_and(Slot::is_pending) {
                 continue;
             }
             let bytes = Arc::clone(&st.bytes);
             let password = st.password.clone();
-            st.previews.submit(i, Priority::VISIBLE, move |cancel| {
+            st.previews.submit(PreviewKey::Tile(i), Priority::VISIBLE, move |cancel| {
                 let stopped = || cancel.is_cancelled();
                 let ctl = Interrupt::cancel_only(&stopped);
-                Preview::Tile(if images {
+                let result = if images {
                     pdf_import::image_thumbnail(&bytes, i + 1, side, password.as_deref(), &ctl)
                 } else {
                     pdf_import::thumbnail(&bytes, i + 1, side, password.as_deref(), &ctl)
-                })
+                };
+                Preview::Tile(i, result)
             });
         }
         st.visible = visible;
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    st.previews.resume();
-    // The single-threaded web host has no native lanes. Yield between visible previews.
-    #[cfg(target_arch = "wasm32")]
-    st.previews.run_inline(1);
 }
 
 /// The dialog's one row: Photoshop's two columns.
@@ -611,7 +644,7 @@ fn body(ui: &mut egui::Ui, f: &mut DialogFields, held: &Mutex<Held>) -> egui::Re
     let images = s(f, "select", "pages") == "images";
     let size = s(f, "thumbnailSize", "small").to_string();
     poll_previews(&mut st, ui.ctx(), images, thumb_side(&size));
-    ui.horizontal_top(|ui| {
+    let row = ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(PANEL.x);
             left_column(ui, f, &mut st, &t, images, &size);
@@ -621,8 +654,13 @@ fn body(ui: &mut egui::Ui, f: &mut DialogFields, held: &Mutex<Held>) -> egui::Re
             ui.set_width(WIDTH - PANEL.x - 24.0);
             right_column(ui, f, &mut st, &t, images);
         });
-    })
-    .response
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    st.previews.resume();
+    // In a single-threaded browser, yield between jobs and measure before queued tiles.
+    #[cfg(target_arch = "wasm32")]
+    st.previews.run_inline(1);
+    row.response
 }
 
 /// A select over `(id, label)` options; the id picked this pass.
@@ -810,7 +848,7 @@ fn right_column(ui: &mut egui::Ui, f: &mut DialogFields, st: &mut Held, t: &Toke
             });
         });
         ui.add_space(6.0);
-        let (w, h) = pixel_size(st, f).unwrap_or((0, 0));
+        let (w, h) = if images { None } else { pixel_size(st, f) }.unwrap_or((0, 0));
         let mode = s(f, "mode", "rgb").to_string();
         let depth = f.int("depth").unwrap_or(8);
         let title =
@@ -823,14 +861,18 @@ fn right_column(ui: &mut egui::Ui, f: &mut DialogFields, st: &mut Held, t: &Toke
             let decimals = if unit == "px" { 0 } else { 2 };
             for (key, label, salt, cur, other) in [("width", "Width:", "pdf-unit-width", w, h), ("height", "Height:", "pdf-unit-height", h, w)] {
                 field(ui, label, &mut |ui| {
-                    let shown = Some(f64::from(to_unit(cur as f32, &unit, ppi)));
+                    if cur == 0 {
+                        ui.disable();
+                    }
+                    let shown = (cur != 0).then(|| f64::from(to_unit(cur as f32, &unit, ppi)));
                     let mut v = shown;
                     NumberField::new(tl!(label), Bind::bound(&mut v)).range(0.0..=MAX_SIDE).commit_decimals(decimals).id_salt(("pdf-size", key)).show(ui);
-                    if v != shown
+                    if cur != 0
+                        && v != shown
                         && let Some(v) = v
                     {
                         let px = f64::from(from_unit(v as f32, &unit, ppi)).round().clamp(1.0, MAX_SIDE) as u32;
-                        let (nw, nh) = if constrain && cur > 0 {
+                        let (nw, nh) = if constrain {
                             let o = (f64::from(px) * f64::from(other) / f64::from(cur)).round().clamp(1.0, MAX_SIDE) as u32;
                             if key == "width" { (px, o) } else { (o, px) }
                         } else if key == "width" {

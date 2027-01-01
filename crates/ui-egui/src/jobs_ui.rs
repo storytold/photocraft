@@ -88,6 +88,8 @@ struct OpenMember {
     document: DocId,
     /// The opening of `document` that is this member: once it is closed, the same id opened again is not.
     opening: Option<Opening>,
+    /// Kept after queue cancellation only to place surviving PDF opens, never to restore focus.
+    placement_only: bool,
 }
 
 /// The open tabs, in order, the position of the active one, and the document closing it would leave active
@@ -123,8 +125,9 @@ pub(crate) struct OpenBatch {
     /// started. Used only while no member is open ([`batch_slot`]); later members go next to the
     /// nearest one still open.
     base: usize,
-    /// Every member whose document is in place. The one with the highest `seq` still open is the one the
-    /// set leaves active ([`keep_last_active`]), whichever order the opens finish in (#28779).
+    /// Every member whose document is in place. The one with the highest `seq` still open, excluding
+    /// placement-only anchors, is the one the set leaves active ([`keep_last_active`]), whichever order
+    /// the opens finish in (#28779).
     opened: Vec<OpenMember>,
     /// A member was a raw the open-time Camera Raw dialog held when the set's opens ended: the dialog makes the raw
     /// active, so the set is kept until it is done with ([`settle_raw_batches`]).
@@ -545,13 +548,12 @@ pub fn start_open(
         _ => None,
     };
     let mut pdf_read = None;
-    let started = match source {
-        OpenSource::Path(path) if app.background_jobs => {
-            let (tx, rx) = std::sync::mpsc::channel();
-            pdf_read = Some(rx);
-            app.session.start_open_path_for_dialog(name, path, tx)
-        }
-        source => app.session.start_open_for_user_with_background(name, source, app.background_jobs),
+    let started = if app.background_jobs {
+        let (tx, rx) = std::sync::mpsc::channel();
+        pdf_read = Some(rx);
+        app.session.start_open_for_dialog(name, source, tx)
+    } else {
+        app.session.start_open_for_user_with_background(name, source, false)
     };
     match started.map_err(|e| e.to_string())? {
         Started::Done(v) if v["pdfDialog"] == true => open_pdf_snapshot(app, pdf_read, name, path.as_deref(), slot, order),
@@ -661,13 +663,15 @@ pub(crate) fn batch_base(app: &PhotocraftApp, order: OpenOrder) -> Option<usize>
 }
 
 /// Cancel the open queue without separating PDF dialogs that still belong to one set.
-/// Only their ordering reservation survives: cancelled members cannot restore failures or focus.
+/// Their ordering reservation and already-open placement anchors survive, but not old failures or focus.
 pub(crate) fn cancel_batches_except_pdf_dialogs(app: &mut PhotocraftApp) {
     app.jobs.batches.retain_mut(|batch| {
         if !app.pdf_import.iter().any(|p| p.order.is_some_and(|o| o.batch == batch.id)) {
             return false;
         }
-        batch.opened.clear();
+        for member in &mut batch.opened {
+            member.placement_only = true;
+        }
         batch.raw_held = false;
         batch.failures.clear();
         true
@@ -689,7 +693,7 @@ pub(crate) fn note_batch_failure(app: &mut PhotocraftApp, order: OpenOrder, msg:
 pub(crate) fn opened_in_order(app: &mut PhotocraftApp, order: OpenOrder, document: DocId) {
     let opening = app.session.tracked(document).map(|st| st.opening);
     if let Some(batch) = app.jobs.batches.iter_mut().find(|b| b.id == order.batch) {
-        batch.opened.push(OpenMember { seq: order.position(), document, opening });
+        batch.opened.push(OpenMember { seq: order.position(), document, opening, placement_only: false });
     }
 }
 
@@ -706,7 +710,7 @@ fn waiting_batches(app: &PhotocraftApp) -> Vec<u64> {
 /// Whether a member of `batch` is a raw the open-time Camera Raw dialog still has: on its filmstrip, shown, or
 /// being developed by its Open.
 fn batch_in_camera_raw(app: &PhotocraftApp, batch: &OpenBatch) -> bool {
-    batch.opened.iter().any(|m| crate::camera_raw_ui::holds_open_raw(app, m.document))
+    batch.opened.iter().any(|m| !m.placement_only && crate::camera_raw_ui::holds_open_raw(app, m.document))
 }
 
 /// Every member of the set has been started: forget it unless some are still opening, waiting on
@@ -755,8 +759,8 @@ fn member_tab(app: &PhotocraftApp, m: &OpenMember) -> Option<usize> {
 fn restore_last_pick(app: &mut PhotocraftApp, batch: u64) {
     let Some(batch) = app.jobs.batches.iter().find(|b| b.id == batch) else { return };
     let Some(active) = app.session.active_index() else { return };
-    let last = batch.opened.iter().filter_map(|m| Some((m.seq, member_tab(app, m)?))).max_by_key(|(seq, _)| *seq);
-    let in_set = batch.opened.iter().any(|m| member_tab(app, m) == Some(active));
+    let last = batch.opened.iter().filter(|m| !m.placement_only).filter_map(|m| Some((m.seq, member_tab(app, m)?))).max_by_key(|(seq, _)| *seq);
+    let in_set = batch.opened.iter().any(|m| !m.placement_only && member_tab(app, m) == Some(active));
     if let Some((_, index)) = last
         && in_set
         && index != active
@@ -777,8 +781,10 @@ pub(crate) fn keep_last_active(app: &mut PhotocraftApp, order: Option<OpenOrder>
     let Some(order) = order else { return };
     let Some(batch) = app.jobs.batches.iter().find(|b| b.id == order.batch) else { return };
     let Some(active) = app.session.active_index() else { return };
-    // A member's tab, while it is still open.
-    let tab = |m: &OpenMember| app.session.documents().iter().position(|st| st.doc.id == m.document && Some(st.opening) == m.opening);
+    // A member's tab, while it is still open and eligible to restore focus.
+    let tab = |m: &OpenMember| {
+        if m.placement_only { None } else { member_tab(app, m) }
+    };
     let from_the_set = match batch.opened.iter().find(|m| m.seq == order.position()).and_then(tab) {
         Some(own) => own == active,
         None => {
@@ -833,7 +839,7 @@ fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Opt
     let open = || batch.opened.iter().filter_map(|m| Some((m.seq, *places.get(&m.opening?)?)));
     let before = open().filter(|(other, _)| *other < seq).max_by_key(|(seq, _)| *seq).map(|(_, at)| at + 1);
     let place = before.or_else(|| open().filter(|(other, _)| *other > seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at));
-    batch.opened.push(OpenMember { seq, document, opening: openings.get(&document).copied() });
+    batch.opened.push(OpenMember { seq, document, opening: openings.get(&document).copied(), placement_only: false });
     if let Some(place) = place {
         app.session.move_in_opening_order(document, place);
     }

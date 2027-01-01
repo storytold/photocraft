@@ -434,6 +434,44 @@ fn import_mode_radios_expose_the_selected_list() {
     assert_eq!(dialog(h.state()).unwrap().2["select"], "pages");
 }
 
+/// A paused preview worker must not block selection or allow edits based on a made-up size.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn bounding_box_waits_for_the_selected_page_without_blocking_import() {
+    let mut app = app();
+    app.open_bytes("boxes.pdf", &three_pages()).unwrap();
+    set(&mut app, "resolution", json!(72));
+    let jobs = Arc::new(craft::host::ManualJobs::new());
+    let file = held(&app);
+    lock(&file).previews = JobQueue::new(jobs.clone(), Wake::new(|| {}), QueueOptions { lanes: 1, ..Default::default() });
+    let mut h = dialog_harness(app);
+    h.run_steps(4);
+    assert!(h.query_by_label("Image Size: --").is_some());
+    for label in ["Width:", "Height:"] {
+        assert!(h.get_by_label(label).accesskit_node().is_disabled(), "{label}");
+    }
+    h.get_by_label("Page 2").click();
+    h.run_steps(3);
+    jobs.run_all();
+    h.run_steps(3);
+    assert!(matches!(lock(&file).bounds[0], PageBounds::Unknown), "page 1's pending measurement was cancelled");
+    for (label, expected) in [("Width:", 535.0), ("Height:", 360.0)] {
+        let field = h.get_by_label(label);
+        assert!(!field.accesskit_node().is_disabled());
+        assert_eq!(field.accesskit_node().numeric_value(), Some(expected));
+    }
+    h.get_by_label("Page 3").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Image Size: --").is_some());
+    assert!(dialog(h.state()).unwrap().2["pixelSize"].is_null());
+    let ok = h.get_by_role_and_label(egui::accesskit::Role::Button, "OK");
+    assert!(!ok.accesskit_node().is_disabled());
+    ok.click();
+    h.run_steps(3);
+    let doc = &h.state().session.active().unwrap().doc;
+    assert_eq!((doc.size.width, doc.size.height), (260, 260), "the import computes its own bounds");
+}
+
 /// With the worker paused, scrolling or resizing must not start decoding on the event thread
 /// or accept stale pixels. Only the cells in the final viewport can complete.
 #[cfg(not(target_arch = "wasm32"))]
@@ -441,6 +479,7 @@ fn import_mode_radios_expose_the_selected_list() {
 fn preview_jobs_follow_the_visible_rows_and_size() {
     let mut app = app();
     app.open_bytes("long.pdf", &pdf(&[(40.0, 40.0, "0 0 40 40 re f"); 40])).unwrap();
+    set(&mut app, "crop", json!("mediaBox"));
     let jobs = Arc::new(craft::host::ManualJobs::new());
     let file = held(&app);
     lock(&file).previews = JobQueue::new(jobs.clone(), Wake::new(|| {}), QueueOptions { lanes: 1, ..Default::default() });
@@ -789,7 +828,8 @@ fn background_pages_keep_their_order_and_the_drop_slot() {
         );
     }
     app.background_jobs = true;
-    app.open_bytes_placed("multi.pdf", &three_pages(), None, Some(1), None).expect("dialog");
+    app.open_bytes_placed("multi.pdf", &three_pages(), None, Some(1), None).expect("start open");
+    finish_opens(&mut app);
     let id = id(&app);
     set(&mut app, "pages", json!([1, 2, 3]));
     confirm(&mut app, id).expect("OK");

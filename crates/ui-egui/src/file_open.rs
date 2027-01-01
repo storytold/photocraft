@@ -362,17 +362,17 @@ impl PhotocraftApp {
         if let Some(r) = crate::preset_files_ui::open(self, path, bytes) {
             return r.map(|()| Vec::new());
         }
-        // A PDF asks how to open first (Import PDF), as Photoshop does.
+        if self.background_jobs {
+            // PDF scan detection and dialog preparation belong to the interruptible worker too.
+            let fonts = photocraft_engine::document_fonts::activate(std::path::Path::new(path));
+            crate::jobs_ui::start_open(self, &display_name(path), Some(path.to_string()), crate::jobs_ui::bytes(bytes), slot, order)?;
+            return Ok(fonts.warnings);
+        }
         if crate::pdf_import_ui::wants_dialog(path, bytes) {
             return crate::pdf_import_ui::open_placed(self, &display_name(path), Some(path), bytes, slot, order).map(|_| Vec::new());
         }
         // Read before the bytes are decoded, so the type in them lays out in its own fonts.
         let fonts = photocraft_engine::document_fonts::activate(std::path::Path::new(path));
-        if self.background_jobs {
-            // The path and Open Recent are recorded when the background open finishes.
-            crate::jobs_ui::start_open(self, &display_name(path), Some(path.to_string()), crate::jobs_ui::bytes(bytes), slot, order)?;
-            return Ok(fonts.warnings);
-        }
         self.open_bytes_placed_with(&display_name(path), bytes, Some(path), slot, order, fonts.warnings)
     }
 
@@ -1253,5 +1253,7 @@ mod tests;
 #[cfg(test)]
 mod web_drop_pane_tests;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pdf_bytes_tests;
 #[cfg(test)]
 mod unreadable_alert_tests;

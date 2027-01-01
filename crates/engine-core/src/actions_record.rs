@@ -513,10 +513,21 @@ pub(crate) fn without_secrets(id: &str, mut params: Value) -> Value {
             }
             Container::Browse => {
                 let Some(object) = value.as_object_mut() else { continue };
-                // Inline text can carry passwords in JSON or command-list form. Keep neither:
-                // inline Browse records its executed commands, not this wrapper. File Browse
-                // keeps its path, so recorded file runs still read the original script.
-                object.remove("script");
+                // Browse reads path, then inline text, then steps. A nested Browse in a
+                // droplet or event binding has not run yet, so retain its parsed commands,
+                // not the text (which can contain passwords). File runs keep their path.
+                if let Some(script) = object.remove("script")
+                    && object.get("path").and_then(Value::as_str).is_none()
+                    && let Some(text) = script.as_str()
+                {
+                    // Even malformed text takes precedence over steps. Do not activate
+                    // an unused fallback when dropping text that could not be parsed.
+                    object.remove("steps");
+                    if let Ok(steps) = crate::automate_cmds::parse_script(text) {
+                        let steps = steps.into_iter().map(|(id, params)| Value::Array(vec![Value::String(id), params])).collect();
+                        object.insert("steps".into(), Value::Array(steps));
+                    }
+                }
                 if let Some(steps) = object.get_mut("steps") {
                     pending.push((Container::Steps { pairs_only: false }, steps));
                 }

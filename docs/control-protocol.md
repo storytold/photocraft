@@ -271,10 +271,11 @@ The Actions list fills the resizable dock group.
 
 The command journal and recorded actions omit PDF passwords, including those inside Batch,
 Browse, Create Droplet and Script Events Manager steps. Inline Browse script text is not
-logged; recording captures the commands it runs. The original droplet or event binding keeps
-the supplied parameters, but replaying its creation from a recorded action does not restore
-passwords. Supply credentials again for protected imports. A script referenced by path is
-read from that path again on replay.
+logged; recording captures the commands it runs. Nested inline Browse commands in droplets
+and event bindings are retained as steps with passwords removed; malformed inline text is
+discarded. The original droplet or event binding keeps the supplied parameters, but replaying
+its creation from a recorded action does not restore passwords. Supply credentials again for
+protected imports. A script referenced by path is read from that path again on replay.
 
 Newly recorded Layers eye gestures resolve their targets by layer name and duplicate-name
 ordinal during playback rather than retaining a document-local layer id. A missing target
