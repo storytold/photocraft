@@ -5,7 +5,7 @@
 //!
 //! Import as New Group (the default) imports beside it as "Kit 2" ("Kit (2)" for gradients);
 //! Replace deletes the group's presets first, which can't be undone; Cancel imports nothing.
-//! Without a clash the file imports at once, as before.
+//! Without a clash the file imports at once, as before. A dropped file never asks: it imports as a new group (#30938).
 //!
 //! The prompt is a `StandardPrompt` on the dialog host and the held import travels in its tag:
 //! `ui.inspect` shows it, `ui.dialog.confirm` imports as a new group, `ui.dialog.set` with

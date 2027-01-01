@@ -664,8 +664,8 @@ fn layer_via_copy_and_cut_deselect_in_one_step() {
 
 /// #2777: with several layers selected and no pixel selection, Layer via Copy (Cmd+J) copies
 /// every selected layer in one step, the copies stacked above the topmost selected original in
-/// the originals' order (#11915), and the copies selected. With a pixel selection it still copies
-/// the active layer's selected pixels only.
+/// the originals' order (#11915), and the copies selected. Free Transform on a copy explicitly
+/// requests just the active layer's selected pixels (#30549).
 #[test]
 fn layer_via_copy_duplicates_every_selected_layer() {
     let mut s = session();
@@ -688,8 +688,12 @@ fn layer_via_copy_duplicates_every_selected_layer() {
     s.execute("layer.select", json!({"layer": b.0})).unwrap();
     s.execute("layer.select", json!({"layer": a.0, "mode": "toggle"})).unwrap();
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
-    s.execute("layer.new.layerViaCopy", json!({})).unwrap();
-    assert_eq!(s.active().unwrap().doc.layers.len(), 4, "a pixel selection copies one layer's pixels");
+    let bounds = s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    s.execute("layer.new.layerViaCopy", json!({"pixels": true})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layers.len(), 4, "an explicit pixel lift copies one layer's pixels");
+    assert!(st.doc.selection.is_none());
+    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds(), bounds);
 }
 
 fn active_content(s: &Session) -> LayerContent {
