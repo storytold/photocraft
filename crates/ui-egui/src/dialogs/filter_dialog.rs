@@ -2097,8 +2097,8 @@ pub(crate) fn open_recorded_color_table(app: &mut PhotocraftApp, params: &Value)
     open_as(app, rows::COLOR_TABLE, previews(rows::COLOR_TABLE), None, Some(params))
 }
 
-/// `recorded` are the params of a recorded step: the targets of a Warp Text step replace the ones a menu entry would
-/// change, and the `web` table of a Color Table step joins the menu.
+/// `recorded` are the params of a recorded step: the targets of a Warp Text step (only that command's) replace the ones
+/// a menu entry would change, and the `web` table of a Color Table step joins the menu.
 fn open_as(
     app: &mut PhotocraftApp,
     command: &str,
@@ -2126,8 +2126,9 @@ fn open_as(
     if let Some(recorded) = recorded {
         // A recorded step, played or recorded again, does not join the history state of an open text edit.
         fields.remove("coalesce");
+        // Only Warp Text takes these targets; another command's step keeps what its own rows accept.
         let own = own_warp_targets(recorded);
-        if !own.is_empty() {
+        if command == "type.warpText" && !own.is_empty() {
             for key in WARP_TARGETS {
                 fields.remove(key);
             }
