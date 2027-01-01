@@ -1,4 +1,5 @@
 use super::build::engine_antialias;
+use super::line_sets::{self, LineSets};
 use super::{
     Affine, AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Kerning, Orientation, ParagraphRun, ParagraphStyle, Point, TextAlign,
     TextLayer, TextRun, TextShape, TextWarp, TySh, dnum, ed, engine_data, enum_value, guess_from_postscript, parse_tysh,
@@ -26,7 +27,8 @@ pub fn parse_txt2(data: &[u8]) -> Option<E> {
 /// Observed layout: `Txt2 /1` is the list of text objects; an object's `/0` is its text model
 /// with `/0` the text (`\r` breaks, trailing `\r`), `/6 /0` its style runs, each
 /// `<< /0 << /0 << … /6 <<style>> >> >> /1 utf16-length >>`, and `/9 /0` its glyph alternates,
-/// each `<< /0 <<alternate>> /1 utf16-length >>`; style key `/11` is the auto-kern mode of the
+/// each `<< /0 <<alternate>> /1 utf16-length >>`; `/5 /0` its paragraph runs, whose kinsoku and
+/// mojikumi win over EngineData's ([`line_sets::apply`]); style key `/11` is the auto-kern mode of the
 /// pair after each character: 0 manual, 1 metrics, 2 optical.
 pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     let Some(index) = parse_tysh(tysh).and_then(|t| match t.text.get("TextIndex") {
@@ -93,6 +95,7 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     layer.runs = runs;
     if is_numbered && let Some(paragraphs) = paragraphs {
         apply_txt2_hyphenation(layer, text, paragraphs);
+        line_sets::apply(txt2, layer, text, paragraphs);
     }
     layer.sync_summary();
 }
@@ -734,11 +737,12 @@ fn apply_engine_data(layer: &mut TextLayer, e: &E, txt: Option<&str>, k: f32) {
             (base, char_default)
         })
         .collect();
+    let sets = LineSets::read(res);
     layer.paragraphs = psheets
         .iter()
         .zip(&para_bases)
         .zip(plens)
-        .map(|((sheet, (base, _)), len)| ParagraphRun { len, style: para_style(base, sheet.get("Properties").unwrap_or(&empty), k) })
+        .map(|((sheet, (base, _)), len)| ParagraphRun { len, style: para_style(base, sheet.get("Properties").unwrap_or(&empty), &sets, k) })
         .collect();
 
     // Character runs.
@@ -886,7 +890,8 @@ fn hyphenation_zone(v: &E) -> Option<f32> {
     v.as_f64().map(|z| z as f32).filter(|z| z.is_finite() && *z >= 0.0)
 }
 
-pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
+pub(crate) fn para_style(base: &[Option<&E>], d: &E, sets: &LineSets, k: f32) -> ParagraphStyle {
+    let (kinsoku, mojikumi) = sets.of(|key| lookup(d, base, key));
     let num = |key: &str| lookup(d, base, key).and_then(E::as_f64);
     let numk = |key: &str, k: f32| num(key).map(|v| v as f32 * k).filter(|v| v.is_finite());
     let count = |key: &str| lookup(d, base, key).and_then(hyphen_count);
@@ -915,6 +920,8 @@ pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
         hyphenate_limit: count("ConsecutiveHyphens").unwrap_or(default.hyphenate_limit),
         // Not scaled with the resolution, unlike the lengths above.
         hyphenation_zone: lookup(d, base, "Zone").and_then(hyphenation_zone).unwrap_or(default.hyphenation_zone),
+        kinsoku,
+        mojikumi,
         ..default
     };
     super::spacing::read_engine(&mut style, |key| lookup(d, base, key));

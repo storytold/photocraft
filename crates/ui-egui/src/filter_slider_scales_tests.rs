@@ -71,6 +71,17 @@ fn other_sliders_stay_as_they_were() {
     }
 }
 
+#[test]
+fn smart_sharpen_radius_matches_the_measured_positions() {
+    let (range, scale) = slider("filter.sharpen.smartSharpen", "radius");
+    for (radius, place) in [(1.0, 0.17), (2.5, 0.28)] {
+        let position = scale.position(&range, radius);
+        assert!((position - place).abs() < 0.03, "{radius} px sits at {position}");
+    }
+    let radii: Vec<_> = (0..=100).map(|i| scale.value_at(&range, f64::from(i) / 100.0)).collect();
+    assert!(radii.is_sorted() && radii.first() == Some(range.start()) && radii.last() == Some(range.end()));
+}
+
 /// Gaussian Blur's slider sets whole pixels above 10 and tenths below; a typed radius keeps its tenths.
 #[test]
 fn gaussian_blur_drags_in_whole_pixels_above_ten() {

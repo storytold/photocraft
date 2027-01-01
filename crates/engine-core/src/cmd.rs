@@ -166,6 +166,8 @@ pub mod migrate_cmds;
 pub mod mode_cmds;
 pub mod multichannel_cmds;
 #[cfg(test)]
+mod new_document_gray_fill_tests;
+#[cfg(test)]
 mod new_document_history_name_tests;
 #[cfg(test)]
 mod new_document_unsaved_tests;
@@ -352,6 +354,9 @@ mod parse_hex_tests {
 
 #[cfg(test)]
 mod color_balance_identity_tests;
+
+#[cfg(test)]
+mod fill_path_locked_transparency_tests;
 
 #[cfg(test)]
 mod fill_path_preserve_tests;
