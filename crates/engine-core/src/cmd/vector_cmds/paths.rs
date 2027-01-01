@@ -1865,13 +1865,100 @@ impl ReducedCoordMap {
     }
 }
 
-/// Verifies against a small full-resolution composite window around `params.point` that a real
-/// source edge lies within `params.edge.tolerance` document pixels, returning the nearest
-/// full-resolution edge point when found.
-fn refine_local_source_edge(doc: &Document, canvas: Rect, params: &EdgeCmdParams) -> Option<Point> {
-    let pad = (params.edge.tolerance.ceil() as i32).saturating_add(16);
-    let px = params.point.x.round().clamp(f64::from(canvas.x0), f64::from(canvas.x1)) as i32;
-    let py = params.point.y.round().clamp(f64::from(canvas.y0), f64::from(canvas.y1)) as i32;
+/// Verified full-resolution source edge inside a small window around the requested query point.
+struct LocalSourceEdge {
+    nearest_point: Point,
+    local_rect: Rect,
+    local_points: Vec<[f64; 2]>,
+    closed: bool,
+    /// True when the full-resolution trace is a complete closed loop strictly inside `local_rect`
+    /// (unaffected by any clipped window border), so it can be fitted directly at full resolution.
+    complete_in_window: bool,
+    /// Full-resolution edge pixels in `local_rect` that do not lie on `local_points`.
+    other_edge_points: Vec<[f64; 2]>,
+}
+
+impl LocalSourceEdge {
+    /// Returns `true` when `trace` (in reduced-buffer coordinates) corresponds to this locally
+    /// verified full-resolution edge rather than a different nearby edge.
+    fn matches_reduced_trace(&self, trace: &photocraft_algo::edge_path::EdgeTrace, coord_map: ReducedCoordMap, buf_w: u32, buf_h: u32) -> bool {
+        let doc_points: Vec<[f64; 2]> = trace.points.iter().map(|&pt| coord_map.buf_to_doc(pt)).collect();
+        let max_quant_err = coord_map.quantization_bound() + 0.5;
+        let max_quant_err_sq = max_quant_err * max_quant_err;
+
+        // 1. The reduced trace must pass within the reduction's quantization bound of the refined
+        // full-resolution edge point (without widening by the snap tolerance).
+        let (nearest_on_reduced, dist_sq) = closest_point_on_polyline(self.nearest_point, &doc_points, trace.closed);
+        if dist_sq > max_quant_err_sq {
+            return false;
+        }
+
+        // 2. Most of the full-resolution local trace lying inside the reduced buffer's interior
+        // (excluding the 1-pixel border where the detector cannot emit edges) must stay within
+        // the quantization bound of the reduced trace. This rejects crossing or perpendicular edges.
+        let [ix0, iy0] = coord_map.buf_to_doc([1.0, 1.0]);
+        let [ix1, iy1] = coord_map.buf_to_doc([f64::from(buf_w.saturating_sub(2)), f64::from(buf_h.saturating_sub(2))]);
+        let mut interior_total = 0usize;
+        let mut interior_matched = 0usize;
+        for &[x, y] in &self.local_points {
+            if x >= ix0 && x <= ix1 && y >= iy0 && y <= iy1 {
+                interior_total += 1;
+                if point_to_polyline_dist_sq(Point::new(x, y), &doc_points, trace.closed) <= max_quant_err_sq {
+                    interior_matched += 1;
+                }
+            }
+        }
+        if interior_total > 0 && interior_matched.saturating_mul(4) < interior_total.saturating_mul(3) {
+            return false;
+        }
+
+        // 3. When other distinct full-resolution edges exist inside `local_rect`, reject a reduced
+        // trace whose samples in `local_rect` align closer to another edge than to `local_points`.
+        if !self.other_edge_points.is_empty() {
+            let mut samples = Vec::new();
+            samples.push(nearest_on_reduced);
+            let (rx0, ry0) = (f64::from(self.local_rect.x0), f64::from(self.local_rect.y0));
+            let (rx1, ry1) = (f64::from(self.local_rect.x1), f64::from(self.local_rect.y1));
+            for &[x, y] in &doc_points {
+                if x >= rx0 && x <= rx1 && y >= ry0 && y <= ry1 {
+                    samples.push(Point::new(x, y));
+                }
+            }
+
+            let mut closer_to_other = 0usize;
+            for &q in &samples {
+                let d_self = point_to_polyline_dist_sq(q, &self.local_points, self.closed).sqrt();
+                let d_other = self
+                    .other_edge_points
+                    .iter()
+                    .map(|&[ox, oy]| {
+                        let dx = q.x - ox;
+                        let dy = q.y - oy;
+                        dx * dx + dy * dy
+                    })
+                    .fold(f64::INFINITY, f64::min)
+                    .sqrt();
+                if d_other + 0.5 < d_self {
+                    closer_to_other += 1;
+                }
+            }
+            if closer_to_other.saturating_mul(2) >= samples.len() {
+                return false;
+            }
+        }
+
+        true
+    }
+}
+
+/// Verifies against a small full-resolution composite window around `query_idx` (in pixel-index
+/// coordinates) that a real source edge lies within `params.edge.tolerance` document pixels,
+/// returning the local edge geometry and surrounding full-resolution edges so reduced-grid
+/// candidates can be verified.
+fn refine_local_source_edge(doc: &Document, canvas: Rect, query_idx: Point, params: &EdgeCmdParams, quant_pad: i32) -> Option<LocalSourceEdge> {
+    let pad = (params.edge.tolerance.ceil() as i32).saturating_add(quant_pad.clamp(0, 96)).saturating_add(16);
+    let px = query_idx.x.round().clamp(f64::from(canvas.x0), f64::from(canvas.x1)) as i32;
+    let py = query_idx.y.round().clamp(f64::from(canvas.y0), f64::from(canvas.y1)) as i32;
     let local_rect = Rect::new(px.saturating_sub(pad), py.saturating_sub(pad), px.saturating_add(pad + 1), py.saturating_add(pad + 1)).intersect(&canvas);
     let (lw, lh) = (local_rect.width(), local_rect.height());
     if lw < 3 || lh < 3 {
@@ -1881,23 +1968,79 @@ fn refine_local_source_edge(doc: &Document, canvas: Rect, params: &EdgeCmdParams
     if local_buf.px.len() != (lw as usize).saturating_mul(lh as usize) {
         return None;
     }
-    let local_query = [params.point.x - f64::from(local_rect.x0), params.point.y - f64::from(local_rect.y0)];
-    let local_trace = photocraft_algo::edge_path::detect_edge(&local_buf.px, lw, lh, local_query, params.edge)?;
+    let local_query = [query_idx.x - f64::from(local_rect.x0), query_idx.y - f64::from(local_rect.y0)];
+    let local_map = photocraft_algo::edge_path::EdgeMap::build(&local_buf.px, lw, lh, params.edge.detail, params.edge.tracing);
+    let local_trace = local_map.trace_at(local_query, params.edge.tolerance)?;
     let (ox, oy) = (f64::from(local_rect.x0), f64::from(local_rect.y0));
-    local_trace.points.iter().map(|&[x, y]| Point::new(x + ox, y + oy)).min_by(|a, b| {
-        let da = (a.x - params.point.x).powi(2) + (a.y - params.point.y).powi(2);
-        let db = (b.x - params.point.x).powi(2) + (b.y - params.point.y).powi(2);
+    let local_points: Vec<[f64; 2]> = local_trace.points.iter().map(|&[x, y]| [x + ox, y + oy]).collect();
+    let nearest_point = local_points.iter().map(|&[x, y]| Point::new(x, y)).min_by(|a, b| {
+        let da = (a.x - query_idx.x).powi(2) + (a.y - query_idx.y).powi(2);
+        let db = (b.x - query_idx.x).powi(2) + (b.y - query_idx.y).powi(2);
         da.total_cmp(&db)
-    })
+    })?;
+
+    // If the local trace is a closed loop that stays strictly away from every clipped border of
+    // `local_rect` (outside the blur kernel halo), it is already a complete full-res edge.
+    const HALO_MARGIN: f64 = 6.0;
+    let complete_in_window = local_trace.closed
+        && local_points.iter().all(|&[x, y]| {
+            (local_rect.x0 == canvas.x0 || x >= f64::from(local_rect.x0) + HALO_MARGIN)
+                && (local_rect.x1 == canvas.x1 || x <= f64::from(local_rect.x1) - HALO_MARGIN)
+                && (local_rect.y0 == canvas.y0 || y >= f64::from(local_rect.y0) + HALO_MARGIN)
+                && (local_rect.y1 == canvas.y1 || y <= f64::from(local_rect.y1) - HALO_MARGIN)
+        });
+
+    // Skip competing-edge classification when the complete-loop fast path will return directly.
+    // Otherwise use a local O(E + L) raster mask around `local_trace.points` instead of scanning
+    // the full polyline for every edge pixel.
+    let other_edge_points = if complete_in_window {
+        Vec::new()
+    } else {
+        let (uw, uh) = (lw as usize, lh as usize);
+        let mut near_local = vec![false; uw.saturating_mul(uh)];
+        for &[lx, ly] in &local_trace.points {
+            let cx = lx.round() as i32;
+            let cy = ly.round() as i32;
+            for dy in -1..=1 {
+                let ny = cy + dy;
+                if ny < 0 || ny >= lh as i32 {
+                    continue;
+                }
+                let row = ny as usize * uw;
+                for dx in -1..=1 {
+                    let nx = cx + dx;
+                    if nx >= 0 && nx < lw as i32 {
+                        near_local[row + nx as usize] = true;
+                    }
+                }
+            }
+        }
+        local_map
+            .edge_points()
+            .filter(|&[lx, ly]| {
+                let ix = lx.round().clamp(0.0, (lw - 1) as f64) as usize;
+                let iy = ly.round().clamp(0.0, (lh - 1) as f64) as usize;
+                !near_local[iy * uw + ix]
+            })
+            .map(|[lx, ly]| [lx + ox, ly + oy])
+            .collect()
+    };
+
+    Some(LocalSourceEdge { nearest_point, local_rect, local_points, closed: local_trace.closed, complete_in_window, other_edge_points })
 }
 
-/// Minimum squared Euclidean distance from `p` to the polyline `pts` (closed if `closed` is true).
-fn point_to_polyline_dist_sq(p: Point, pts: &[[f64; 2]], closed: bool) -> f64 {
-    let mut best = f64::INFINITY;
+/// Closest point on the polyline `pts` (closed if `closed` is true) to `p`, plus its squared distance.
+fn closest_point_on_polyline(p: Point, pts: &[[f64; 2]], closed: bool) -> (Point, f64) {
+    let mut best_pt = p;
+    let mut best_d2 = f64::INFINITY;
     for &[x, y] in pts {
         let dx = p.x - x;
         let dy = p.y - y;
-        best = best.min(dx * dx + dy * dy);
+        let d2 = dx * dx + dy * dy;
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_pt = Point::new(x, y);
+        }
     }
     let seg_count = if closed && pts.len() >= 2 { pts.len() } else { pts.len().saturating_sub(1) };
     for i in 0..seg_count {
@@ -1912,10 +2055,19 @@ fn point_to_polyline_dist_sq(p: Point, pts: &[[f64; 2]], closed: bool) -> f64 {
             let cy = a[1] + t * aby;
             let dx = p.x - cx;
             let dy = p.y - cy;
-            best = best.min(dx * dx + dy * dy);
+            let d2 = dx * dx + dy * dy;
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_pt = Point::new(cx, cy);
+            }
         }
     }
-    best
+    (best_pt, best_d2)
+}
+
+/// Minimum squared Euclidean distance from `p` to the polyline `pts` (closed if `closed` is true).
+fn point_to_polyline_dist_sq(p: Point, pts: &[[f64; 2]], closed: bool) -> f64 {
+    closest_point_on_polyline(p, pts, closed).1
 }
 
 /// Composites the visible layers of `doc` (ignoring selection and active layer) and traces the
@@ -1946,16 +2098,37 @@ fn detect_edge_subpath(doc: &Document, params: &EdgeCmdParams) -> Option<Subpath
         && doc_w <= photocraft_algo::edge_path::MAX_EDGE_DIM
         && doc_h <= photocraft_algo::edge_path::MAX_EDGE_DIM;
 
+    // Convert the document pixel-boundary query once into pixel-index coordinates so input snap
+    // tolerance and output path coordinates share the exact same pixel-boundary origin.
+    let query_idx = Point::new(params.point.x - 0.5, params.point.y - 0.5);
+
     // For downsampled documents, first verify against a small full-resolution local composite window
     // so the requested snap tolerance is enforced strictly in document pixels (even when a proxy
     // introduces sampling quantization) and misses exit early without reducing the whole document.
-    let refined_query_pt = if full_res { params.point } else { refine_local_source_edge(doc, canvas, params)? };
+    let local_edge = if full_res {
+        None
+    } else {
+        let quant_pad = doc_w.max(doc_h).div_ceil(HUGE_EDGE_MAX_SIDE).max(1) as i32;
+        let local = refine_local_source_edge(doc, canvas, query_idx, params, quant_pad)?;
+        if local.complete_in_window {
+            let boundary_points: Vec<[f64; 2]> = local.local_points.into_iter().map(|[x, y]| [x + 0.5, y + 0.5]).collect();
+            return vector::trace::fit_trace(&boundary_points, params.curve_tolerance, local.closed);
+        }
+        Some(local)
+    };
+    let refined_query_pt = local_edge.as_ref().map_or(query_idx, |local| local.nearest_point);
+
+    // Keep at least 10 reduced pixels on any axis the document can fill (8 interior pixels for the
+    // Simplified minimum chain length plus the 1-pixel detector border on each side) so very thin
+    // wide/tall documents still trace cleanly.
+    const MIN_REDUCED_SIDE: u32 = 10;
 
     let (buf, coord_map) = if full_res {
         (photocraft_compose::render(doc, canvas), ReducedCoordMap::FullRes)
     } else if let Some(proxy) = photocraft_compose::thumbnail_proxy(doc, HUGE_EDGE_MAX_SIDE) {
         let (tw, th) = photocraft_compose::thumbnail_size(doc, HUGE_EDGE_MAX_SIDE);
         let proxy_b = proxy.bounds();
+        let (tw, th) = (tw.max(proxy_b.width().min(MIN_REDUCED_SIDE)), th.max(proxy_b.height().min(MIN_REDUCED_SIDE)));
         let proxy_k = doc_w.max(doc_h).max(1) / HUGE_EDGE_MAX_SIDE.saturating_mul(2);
         let buf = photocraft_compose::render_reduced(&proxy, tw, th);
         let map = ReducedCoordMap::ProxyAveraged {
@@ -1968,6 +2141,7 @@ fn detect_edge_subpath(doc: &Document, params: &EdgeCmdParams) -> Option<Subpath
         (buf, map)
     } else if doc_area <= PROXY_EDGE_AREA_LIMIT {
         let (tw, th) = photocraft_compose::thumbnail_size(doc, HUGE_EDGE_MAX_SIDE);
+        let (tw, th) = (tw.max(doc_w.min(MIN_REDUCED_SIDE)), th.max(doc_h.min(MIN_REDUCED_SIDE)));
         let buf = photocraft_compose::render_reduced(doc, tw, th);
         let map = ReducedCoordMap::Averaged { src_w: doc_w, src_h: doc_h, buf_w: buf.rect.width(), buf_h: buf.rect.height() };
         (buf, map)
@@ -1984,26 +2158,25 @@ fn detect_edge_subpath(doc: &Document, params: &EdgeCmdParams) -> Option<Subpath
     let query = coord_map.doc_to_buf(refined_query_pt);
     let scaled_tol = coord_map.coarse_tolerance(params.edge.tolerance);
 
-    let trace = photocraft_algo::edge_path::detect_edge(
-        &buf.px,
-        buf_w,
-        buf_h,
-        query,
-        photocraft_algo::edge_path::EdgePathParams { tolerance: scaled_tol, ..params.edge },
-    )?;
+    let trace = if let Some(local) = local_edge.as_ref() {
+        let map = photocraft_algo::edge_path::EdgeMap::build(&buf.px, buf_w, buf_h, params.edge.detail, params.edge.tracing);
+        map.trace_at_matching(query, scaled_tol, |candidate| local.matches_reduced_trace(candidate, coord_map, buf_w, buf_h))?
+    } else {
+        photocraft_algo::edge_path::detect_edge(
+            &buf.px,
+            buf_w,
+            buf_h,
+            query,
+            photocraft_algo::edge_path::EdgePathParams { tolerance: scaled_tol, ..params.edge },
+        )?
+    };
 
     let doc_points: Vec<[f64; 2]> = if full_res { trace.points } else { trace.points.into_iter().map(|pt| coord_map.buf_to_doc(pt)).collect() };
 
-    // Confirm the reduced-grid trace matches the refined local edge within the reduction's
-    // quantization bound rather than snapping to an unrelated distant edge.
-    if !full_res {
-        let max_err = params.edge.tolerance + coord_map.quantization_bound();
-        if point_to_polyline_dist_sq(refined_query_pt, &doc_points, trace.closed) > max_err * max_err {
-            return None;
-        }
-    }
+    // Detector points are pixel-index coordinates; document paths use pixel-boundary coordinates.
+    let boundary_points: Vec<[f64; 2]> = doc_points.into_iter().map(|[x, y]| [x + 0.5, y + 0.5]).collect();
 
-    vector::trace::fit_trace(&doc_points, params.curve_tolerance, trace.closed)
+    vector::trace::fit_trace(&boundary_points, params.curve_tolerance, trace.closed)
 }
 
 /// Read-only query: detects and fits the connected edge near `point` without changing the document.

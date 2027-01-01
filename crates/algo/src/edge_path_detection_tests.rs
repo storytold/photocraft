@@ -236,3 +236,20 @@ fn empty_transparent_uniform_and_hostile_inputs_return_none() {
     assert!(detect_edge(&img, 64, 64, [f64::NAN, 32.0], params).is_none());
     assert!(detect_edge(&img, 64, 64, [16.0, 32.0], EdgePathParams { tolerance: -1.0, ..params }).is_none());
 }
+
+#[test]
+fn short_speck_closer_than_real_edge_does_not_shadow_trace() {
+    let (w, h) = (96, 96);
+    let mut img = solid_image(w, h, [1.0, 1.0, 1.0, 1.0]);
+    // Long vertical black/white boundary at x = 48 (sub-pixel edge at x = 47.5).
+    fill_rect(&mut img, w, h, [48, 0, w, h], [0.0, 0.0, 0.0, 1.0]);
+    // Tiny 1-pixel speck at (43, 48), closer to query (44, 48) than the real edge at x = 47.5,
+    // yet shorter than the Simplified minimum chain length (8).
+    img[48 * w as usize + 43] = [0.0, 0.0, 0.0, 1.0];
+
+    let map = EdgeMap::build(&img, w, h, 80.0, TracingSetting::Simplified);
+    let trace = map.trace_at([44.0, 48.0], 8.0).expect("must skip short speck and trace nearby real edge");
+    assert!(trace.points.len() >= 20, "expected full vertical edge, got {} points", trace.points.len());
+    let max_x_err = trace.points.iter().map(|p| (p[0] - 47.5).abs()).fold(0.0f64, f64::max);
+    assert!(max_x_err <= 0.5, "traced edge deviated from x=47.5 by {max_x_err:.3}");
+}

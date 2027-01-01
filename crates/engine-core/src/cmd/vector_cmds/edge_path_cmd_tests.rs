@@ -128,7 +128,7 @@ fn detect_edge_is_read_only_and_trace_edge_records_one_history_step() {
     let wp = s.active().unwrap().doc.work_path.as_ref().unwrap();
     assert_eq!(wp.subpaths.len(), 1);
     assert!(wp.subpaths[0].closed);
-    let worst = max_dist_to_rect(wp, 99.5, 99.5, 299.5, 249.5);
+    let worst = max_dist_to_rect(wp, 100.0, 100.0, 300.0, 250.0);
     assert!(worst <= 1.0, "fitted rectangle path deviated by {worst:.3} px (> 1 px)");
 
     // Second trace hit (ellipse) appends a second closed subpath in another "New Traced Path" step.
@@ -170,7 +170,7 @@ fn three_colour_document_traces_two_separate_open_subpaths() {
     assert!(!wp.subpaths[0].closed);
     assert!(!wp.subpaths[1].closed);
 
-    // Horizontal subpath runs straight through x = 400 from left edge to right edge along y = 299.5.
+    // Horizontal subpath runs straight through x = 400 from left edge to right edge along y = 300.0.
     let h_lines = vector::flatten_path(&Path { subpaths: vec![wp.subpaths[0].clone()], ..Path::default() }, 0.2);
     let h_min_x = h_lines.iter().flat_map(|pl| &pl.pts).map(|p| p.0).fold(f64::INFINITY, f64::min);
     let h_max_x = h_lines.iter().flat_map(|pl| &pl.pts).map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
@@ -342,14 +342,15 @@ fn downsampled_document_preserves_pixel_centre_mapping_and_document_tolerance() 
     assert_eq!(miss_t["found"], json!(false), "traceEdge must reject downsampled edge outside document tolerance");
     assert!(s.active().unwrap().doc.work_path.is_none());
 
-    // Querying right on the boundary with tolerance 0.5 must hit and place the edge at x = 8191.5 (not 8188.0).
-    let hit_t = s.execute("path.traceEdge", json!({ "point": [8191.5, 32], "tolerance": 0.5 })).unwrap();
+    // Querying right on the document pixel boundary (x = 8192.0) with tolerance 0.5 must hit and
+    // place the edge at x = 8192.0 (not 8191.5 or 8188.0).
+    let hit_t = s.execute("path.traceEdge", json!({ "point": [8192, 32], "tolerance": 0.5 })).unwrap();
     assert_eq!(hit_t["found"], json!(true));
     let wp = s.active().unwrap().doc.work_path.as_ref().unwrap();
     let lines = vector::flatten_path(wp, 0.2);
     assert!(!lines.is_empty());
-    let max_x_err = lines.iter().flat_map(|pl| &pl.pts).map(|&(x, _)| (x - 8191.5).abs()).fold(0.0f64, f64::max);
-    assert!(max_x_err <= 0.5, "mapped averaged-thumbnail edge deviated from 8191.5 by {max_x_err:.3} px");
+    let max_x_err = lines.iter().flat_map(|pl| &pl.pts).map(|&(x, _)| (x - 8192.0).abs()).fold(0.0f64, f64::max);
+    assert!(max_x_err <= 0.5, "mapped averaged-thumbnail edge deviated from 8192.0 by {max_x_err:.3} px");
 }
 
 #[test]
@@ -386,7 +387,7 @@ fn floating_piece_detect_and_trace_use_displayed_offset() {
     assert_eq!(hit["found"], json!(true));
     assert!(s.active().unwrap().floating.is_none(), "traceEdge hit must drop the floating piece");
     let wp = s.active().unwrap().doc.work_path.as_ref().unwrap();
-    let worst = max_dist_to_rect(wp, 99.5, 79.5, 179.5, 159.5);
+    let worst = max_dist_to_rect(wp, 100.0, 80.0, 180.0, 160.0);
     assert!(worst <= 1.0, "traced path for moved floating piece deviated by {worst:.3} px from moved rect");
 }
 
@@ -416,4 +417,64 @@ fn reduced_coord_map_preserves_averaged_and_sampled_transforms() {
     let sampled = ReducedCoordMap::Sampled { factor: 10.0 };
     assert!((sampled.buf_to_doc([2000.0, 15.0])[0] - 20_000.0).abs() < 1e-9);
     assert!((sampled.doc_to_buf(Point::new(20_000.0, 150.0))[0] - 2000.0).abs() < 1e-9);
+}
+
+#[test]
+fn very_wide_thin_document_still_traces_edges() {
+    // 20,000 x 20 exceeds MAX_EDGE_DIM (8192) and stays well under PROXY_EDGE_AREA_LIMIT,
+    // so `thumbnail_size` alone would produce 2048 x 2 (< 3 rows). Clamping the short axis keeps
+    // enough rows to trace both horizontal and vertical edges cleanly.
+    let mut doc = Document::new("wide-thin", Size::new(20_000, 20), ColorMode::Rgb, SampleType::U8);
+    let mut surf = Surface::new(PixelFormat::RGBA8);
+    fill_rgb_rect(&mut surf, Rect::new(0, 0, 10_000, 20), [0.0, 0.0, 0.0]);
+    fill_rgb_rect(&mut surf, Rect::new(10_000, 0, 20_000, 20), [1.0, 1.0, 1.0]);
+    doc.layers.push(Layer::new("Background", LayerContent::Raster(surf)));
+    let mut s = session_with_doc(doc);
+
+    let hit = s.execute("path.traceEdge", json!({ "point": [10_000, 10], "tolerance": 4 })).unwrap();
+    assert_eq!(hit["found"], json!(true), "wide thin document must still trace its vertical edge");
+    let wp = s.active().unwrap().doc.work_path.as_ref().unwrap();
+    let lines = vector::flatten_path(wp, 0.2);
+    assert!(!lines.is_empty());
+    let max_x_err = lines.iter().flat_map(|pl| &pl.pts).map(|&(x, _)| (x - 10_000.0).abs()).fold(0.0f64, f64::max);
+    assert!(max_x_err <= 2.0, "wide-thin edge deviated from x=10000 by {max_x_err:.3} px");
+}
+
+#[test]
+fn downsampled_two_nearby_edges_does_not_snap_to_wrong_edge() {
+    // 16384 x 64 uses an 8x averaged thumbnail (2048 x 8). Place a thin 1-pixel vertical white
+    // line at x = 8184 (which averages to 1/8 brightness and disappears in the reduced buffer)
+    // beside a strong black/white boundary at x = 8192 (which survives at x = 8192.0).
+    let mut doc = Document::new("two-edges", Size::new(16_384, 64), ColorMode::Rgb, SampleType::U8);
+    let mut surf = Surface::new(PixelFormat::RGBA8);
+    fill_rgb_rect(&mut surf, Rect::new(0, 0, 8_192, 64), [0.0, 0.0, 0.0]);
+    fill_rgb_rect(&mut surf, Rect::new(8_184, 0, 8_185, 64), [1.0, 1.0, 1.0]);
+    fill_rgb_rect(&mut surf, Rect::new(8_192, 0, 16_384, 64), [1.0, 1.0, 1.0]);
+    doc.layers.push(Layer::new("Background", LayerContent::Raster(surf)));
+    let mut s = session_with_doc(doc);
+
+    // Clicking on the thin line at x = 8184 (tolerance 0.5) validates the thin line locally,
+    // but must NOT accept the distinct surviving boundary at x = 8192 (7.5 px away).
+    let miss_q = s.execute("path.detectEdge", json!({ "point": [8184, 32], "tolerance": 0.5 })).unwrap();
+    assert_eq!(miss_q["found"], json!(false), "detectEdge must not substitute a different nearby reduced edge");
+    let miss_t = s.execute("path.traceEdge", json!({ "point": [8184, 32], "tolerance": 0.5 })).unwrap();
+    assert_eq!(miss_t["found"], json!(false), "traceEdge must not append a different nearby reduced edge");
+    assert!(s.active().unwrap().doc.work_path.is_none());
+
+    // Clicking on the surviving boundary at x = 8192 still traces it accurately at x = 8192.0.
+    let hit_t = s.execute("path.traceEdge", json!({ "point": [8192, 32], "tolerance": 0.5 })).unwrap();
+    assert_eq!(hit_t["found"], json!(true));
+    let wp = s.active().unwrap().doc.work_path.as_ref().unwrap();
+    let lines = vector::flatten_path(wp, 0.2);
+    let max_x_err = lines.iter().flat_map(|pl| &pl.pts).map(|&(x, _)| (x - 8192.0).abs()).fold(0.0f64, f64::max);
+    assert!(max_x_err <= 1.5, "surviving boundary deviated from 8192.0 by {max_x_err:.3} px");
+}
+
+#[test]
+fn document_boundary_query_hits_at_minimum_tolerance() {
+    let mut s = session_with_doc(shapes_doc());
+    // Document-space boundary point [100, 175.5] sits directly on the vertical edge of the
+    // [100..300, 100..250] rectangle and must hit even at the minimum tolerance of 0.5 px.
+    let tight_q = s.execute("path.detectEdge", json!({ "point": [100, 175.5], "detail": 50, "tracing": "normal", "tolerance": 0.5 })).unwrap();
+    assert_eq!(tight_q["found"], json!(true));
 }

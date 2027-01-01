@@ -258,6 +258,11 @@ impl EdgeMap {
         self.edge.iter().filter(|&&e| e).count()
     }
 
+    /// Sub-pixel positions (in pixel-index coordinates) of all surviving edge pixels in this map.
+    pub fn edge_points(&self) -> impl Iterator<Item = [f64; 2]> + '_ {
+        self.edge.iter().enumerate().filter_map(|(idx, &is_edge)| is_edge.then_some(self.sub_pos[idx]))
+    }
+
     /// Counts distinct connected edge components that meet the setting's minimum length.
     pub fn count_edges(&self) -> usize {
         if self.edge.is_empty() {
@@ -298,48 +303,79 @@ impl EdgeMap {
 
     /// Traces the connected edge nearest to `point` within `tolerance` pixels.
     pub fn trace_at(&self, point: [f64; 2], tolerance: f64) -> Option<EdgeTrace> {
+        self.trace_at_matching(point, tolerance, |_| true)
+    }
+
+    /// Traces the nearest connected edge within `tolerance` pixels of `point` that satisfies
+    /// `accept`. Candidate seeds are tried in ascending distance order, and each connected piece
+    /// is walked at most once so short noise fragments do not shadow a nearby real edge.
+    pub fn trace_at_matching<F>(&self, point: [f64; 2], tolerance: f64, mut accept: F) -> Option<EdgeTrace>
+    where
+        F: FnMut(&EdgeTrace) -> bool,
+    {
         if self.edge.is_empty() || !point[0].is_finite() || !point[1].is_finite() || !tolerance.is_finite() || tolerance <= 0.0 {
             return None;
         }
-        let seed = self.find_nearest_seed(point, tolerance)?;
-        let t0 = self.tangent[seed];
-        let dir_fwd = [f64::from(t0[0]), f64::from(t0[1])];
-        let dir_bwd = [-dir_fwd[0], -dir_fwd[1]];
-
-        let mut visited = HashSet::new();
-        visited.insert(seed);
-
-        let (fwd, closed) = self.walk(seed, dir_fwd, &mut visited);
-        if closed {
-            let points: Vec<[f64; 2]> = fwd.iter().map(|&idx| self.sub_pos[idx]).collect();
-            return (points.len() >= 3.max(self.tracing.min_chain_points())).then_some(EdgeTrace { points, closed: true });
-        }
-
-        let (bwd, _) = self.walk(seed, dir_bwd, &mut visited);
-        let mut chain = Vec::with_capacity(bwd.len() + fwd.len());
-        for &idx in bwd.iter().skip(1).rev() {
-            chain.push(idx);
-        }
-        chain.extend(fwd);
-
+        // Adjacent 8-connected edge samples are at most sqrt(2) px apart, so a query lying directly
+        // on a segment between two samples can be up to sqrt(2)/2 (~0.71) px from both endpoints.
+        // Gather seeds within `tolerance + 0.75` and enforce the exact `tolerance` against the
+        // traced polyline segments below.
+        let candidates = self.find_candidate_seeds(point, tolerance + 0.75);
+        let max_d2 = tolerance * tolerance;
         let min_pts = self.tracing.min_chain_points();
-        if chain.len() < min_pts {
-            return None;
-        }
+        let mut tried = HashSet::new();
 
-        let points: Vec<[f64; 2]> = chain.iter().map(|&idx| self.sub_pos[idx]).collect();
-        let closed = points.len() >= 8 && points.first().zip(points.last()).is_some_and(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]) <= 2.0);
-        Some(EdgeTrace { points, closed })
+        for seed in candidates {
+            if tried.contains(&seed) {
+                continue;
+            }
+            let t0 = self.tangent[seed];
+            let dir_fwd = [f64::from(t0[0]), f64::from(t0[1])];
+            let dir_bwd = [-dir_fwd[0], -dir_fwd[1]];
+
+            let mut visited = HashSet::new();
+            visited.insert(seed);
+
+            let (fwd, closed_loop) = self.walk(seed, dir_fwd, &mut visited);
+            let trace = if closed_loop {
+                let points: Vec<[f64; 2]> = fwd.iter().map(|&idx| self.sub_pos[idx]).collect();
+                (points.len() >= 3.max(min_pts)).then_some(EdgeTrace { points, closed: true })
+            } else {
+                let (bwd, _) = self.walk(seed, dir_bwd, &mut visited);
+                let mut chain = Vec::with_capacity(bwd.len() + fwd.len());
+                for &idx in bwd.iter().skip(1).rev() {
+                    chain.push(idx);
+                }
+                chain.extend(fwd);
+
+                if chain.len() < min_pts {
+                    None
+                } else {
+                    let points: Vec<[f64; 2]> = chain.iter().map(|&idx| self.sub_pos[idx]).collect();
+                    let closed = points.len() >= 8 && points.first().zip(points.last()).is_some_and(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]) <= 2.0);
+                    Some(EdgeTrace { points, closed })
+                }
+            };
+
+            if let Some(t) = trace
+                && point_to_trace_dist_sq(point, &t) <= max_d2
+                && accept(&t)
+            {
+                return Some(t);
+            }
+            tried.extend(visited);
+        }
+        None
     }
 
-    fn find_nearest_seed(&self, point: [f64; 2], tolerance: f64) -> Option<usize> {
+    fn find_candidate_seeds(&self, point: [f64; 2], tolerance: f64) -> Vec<usize> {
         let max_d2 = tolerance * tolerance;
         let x0 = ((point[0] - tolerance).floor() as i64).clamp(1, (self.width - 2) as i64) as usize;
         let x1 = ((point[0] + tolerance).ceil() as i64).clamp(1, (self.width - 2) as i64) as usize;
         let y0 = ((point[1] - tolerance).floor() as i64).clamp(1, (self.height - 2) as i64) as usize;
         let y1 = ((point[1] + tolerance).ceil() as i64).clamp(1, (self.height - 2) as i64) as usize;
 
-        let mut best: Option<(usize, f64)> = None;
+        let mut candidates: Vec<(usize, f64)> = Vec::new();
         for y in y0..=y1 {
             let row = y * self.width;
             for x in x0..=x1 {
@@ -351,12 +387,13 @@ impl EdgeMap {
                 let dx = p[0] - point[0];
                 let dy = p[1] - point[1];
                 let d2 = dx * dx + dy * dy;
-                if d2 <= max_d2 && best.is_none_or(|(_, bd2)| d2 < bd2) {
-                    best = Some((idx, d2));
+                if d2 <= max_d2 {
+                    candidates.push((idx, d2));
                 }
             }
         }
-        best.map(|(idx, _)| idx)
+        candidates.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        candidates.into_iter().map(|(idx, _)| idx).collect()
     }
 
     fn walk(&self, seed: usize, initial_dir: [f64; 2], visited: &mut HashSet<usize>) -> (Vec<usize>, bool) {
@@ -738,4 +775,32 @@ fn dot2(a: [f64; 2], b: [f64; 2]) -> f64 {
 fn normalize2(v: [f64; 2]) -> [f64; 2] {
     let l = v[0].hypot(v[1]);
     if l > 1e-9 && l.is_finite() { [v[0] / l, v[1] / l] } else { [0.0, 0.0] }
+}
+
+/// Minimum squared Euclidean distance from `point` to the segments of `trace`.
+fn point_to_trace_dist_sq(point: [f64; 2], trace: &EdgeTrace) -> f64 {
+    let pts = &trace.points;
+    let mut best = f64::INFINITY;
+    for &[x, y] in pts {
+        let dx = point[0] - x;
+        let dy = point[1] - y;
+        best = best.min(dx * dx + dy * dy);
+    }
+    let seg_count = if trace.closed && pts.len() >= 2 { pts.len() } else { pts.len().saturating_sub(1) };
+    for i in 0..seg_count {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        let abx = b[0] - a[0];
+        let aby = b[1] - a[1];
+        let len2 = abx * abx + aby * aby;
+        if len2 > 0.0 {
+            let t = (((point[0] - a[0]) * abx + (point[1] - a[1]) * aby) / len2).clamp(0.0, 1.0);
+            let cx = a[0] + t * abx;
+            let cy = a[1] + t * aby;
+            let dx = point[0] - cx;
+            let dy = point[1] - cy;
+            best = best.min(dx * dx + dy * dy);
+        }
+    }
+    best
 }
