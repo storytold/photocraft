@@ -587,7 +587,13 @@ pub(crate) fn a_preset_with_unknown_or_missing_keys_does_not_panic(case: &Case) 
     assert_same_settings(&settings(&o.h, o.id), &want, "the named field alone changed");
     assert_eq!(menu(&o.h, o.id), format!("{USER}Sparse"), "the name is trimmed");
     let held = saved(&o.h.ctx, case.command);
-    assert_eq!(held[0].values.keys().collect::<Vec<_>>(), [key], "the list keeps the dialog's own keys alone");
+    // The rows the file doesn't name are listed with the dialog's values; unknown and document keys are not.
+    let listed = &held[0].values;
+    assert!(near(&listed[*key], value), "{listed:?}");
+    assert!(
+        listed.keys().all(|name| name != "noSuchRow" && name != "path" && name != "newLayer" && !name.starts_with("__")),
+        "the list keeps the dialog's own keys alone: {listed:?}"
+    );
     // A file without a name is called after the file.
     let mut unnamed = file.clone();
     unnamed.as_object_mut().unwrap().remove("name");

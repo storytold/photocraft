@@ -700,7 +700,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         AskKind::Delete { name } => {
             if let Some(key) = list_key(&command) {
                 let mut list = stored(app.ctx(), &command);
-                list.retain(|preset| preset.name != name);
+                list.retain(|preset| !same_name(&preset.name, &name));
                 set_saved_value(app.ctx(), key, list);
             }
             // The values stay; they are no longer a preset's.
