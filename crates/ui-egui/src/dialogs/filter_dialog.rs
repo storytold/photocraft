@@ -1442,15 +1442,16 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
 }
 
-/// A recorded Shape Blur step opens through [`open_smart_edit`], on its own values and with no remember key, so that
-/// Reset gives those values back (#31918). Its OK is a use of the dialog all the same: the menu dialog opens on it
+/// A recorded Shape Blur or Tree step opens through [`open_smart_edit`], on its own values and with no remember key, so
+/// that Reset gives those values back (#31918). Its OK is a use of the dialog all the same: the menu dialog opens on it
 /// next, as it does after any other recorded step. The values are saved as the dialog would, through the rows of the
-/// menu dialog: the library shape's entry has no row there and is not kept.
-fn remember_recorded_shape_blur(app: &mut PhotocraftApp, ctx: &egui::Context, result: &ParamResult) {
+/// menu dialog: the library shape's entry has no row there and is not kept, and a Tree `leavesType` the step left out
+/// (so absent from the result) keeps the row's default.
+fn remember_recorded_step(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, result: &ParamResult) {
     use craft::ui::runtime::memory::set_saved_value;
-    let Some(spec) = photocraft_engine::commands::find(rows::SHAPE_BLUR) else { return };
-    let params = params(app, rows::SHAPE_BLUR, spec.params);
-    let key = SaveKey::named(super::params::memory_scope(rows::SHAPE_BLUR));
+    let Some(spec) = photocraft_engine::commands::find(command) else { return };
+    let params = params(app, command, spec.params);
+    let key = SaveKey::named(super::params::memory_scope(command));
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(ParamDialog::remembered(&params, &result.fields)));
 }
 
@@ -3430,8 +3431,8 @@ pub(super) fn finish(
         }
         remember_successful_dialog_options(ctx, &cmd, result);
         // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
-        if token.is_some() && command == rows::SHAPE_BLUR && captured.is_null() {
-            remember_recorded_shape_blur(app, ctx, result);
+        if token.is_some() && (command == rows::SHAPE_BLUR || command == TREE_FILTER) && captured.is_null() {
+            remember_recorded_step(app, ctx, command, result);
         }
         // Put back while the job runs: `remember_runs` stores the size when it lands.
         if let (Some(before), Ok(reply)) = (held_size, &outcome)

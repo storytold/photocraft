@@ -187,7 +187,9 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &PlayRef, from: usize, id: &
     app.session.precheck(command, &defaults).map_err(|error| error.to_string())?;
     let receiver = app.session.active().and_then(|st| st.active_layer);
     let doc = app.session.active().map(|st| st.doc.id);
-    let dialog = open_step_editor(app, command, &defaults)?;
+    // A menu item has no recorded settings, so Tree opens as from the menu, not as a recorded `{}` step (#32279).
+    let opened_on = if command == crate::filter_dialog::TREE_FILTER { Value::Null } else { defaults };
+    let dialog = open_step_editor(app, command, &opened_on)?;
     hold_editor_ok(app, dialog);
     let token = app.paused_playbacks.pause(action.clone(), from, app.session.authorize);
     if let Some(p) = app.paused_playbacks.paused.get_mut(&token) {
@@ -201,7 +203,7 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &PlayRef, from: usize, id: &
 
 /// Route playback and Record Again to the same settings editor used by the command. A sizing
 /// command, Batch, Layer Comps to Files and Equalize open on `values`, and so does Shape Blur when `values` hold any
-/// (Reset gives them back); the other editors take theirs from [`open_recorded_editor`].
+/// (Reset gives them back) and Tree when `values` is an object, empty or not; the other editors take theirs from [`open_recorded_editor`].
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
     if command == crate::dialogs::conditional_mode_change_dialog::COMMAND {
         crate::dialogs::conditional_mode_change_dialog::open_recorded(app, values)
@@ -223,9 +225,10 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         // the step's library shape (#31907, #31918). The menu item passes no values and opens the ordinary dialog.
         crate::filter_dialog::open_smart_edit(app, command, recorded, Value::Null)
     } else if command == crate::filter_dialog::TREE_FILTER
-        && let Some(recorded) = values.as_object().filter(|recorded| !recorded.is_empty())
+        && let Some(recorded) = values.as_object()
     {
-        // A recorded Tree step opens on its own values so an omitted `leavesType` stays omitted until chosen (#32279).
+        // A recorded Tree step, a `{}` one too, opens on its own values so an omitted `leavesType` stays omitted until
+        // chosen (#32279). The menu item and Insert Menu Item pass no object and open the ordinary dialog.
         crate::filter_dialog::open_recorded_tree(app, recorded)
     } else if crate::filter_dialog::has_dialog(command) || crate::adjust_dialog::has_dialog(command) {
         crate::dialogs::open_command_dialog(app, command, &label_of(command))
@@ -267,11 +270,18 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     {
         object.remove("shape");
     }
+    // A recorded Tree step with no parameters still leaves `leavesType` out, so it opens as a step, not as the menu item.
+    if id == crate::filter_dialog::TREE_FILTER && values.is_null() {
+        values = json!({});
+    }
     // The Leaves Type choice takes option ids ("3"), while the command also accepts whole numbers (3, 3.0).
     if id == crate::filter_dialog::TREE_FILTER
         && let Some(object) = values.as_object_mut()
         && let Some(n) = object.get("leavesType").and_then(|value| {
-            value.as_i64().or_else(|| value.as_f64().filter(|n| n.fract() == 0.0 && (i64::MIN as f64..i64::MAX as f64).contains(n)).map(|n| n as i64))
+            // As the command reads it: a fraction rounds to the shape it draws (3.5 is shape 4).
+            value
+                .as_i64()
+                .or_else(|| value.as_f64().filter(|n| n.is_finite() && (i64::MIN as f64..i64::MAX as f64).contains(&n.round())).map(|n| n.round() as i64))
         })
     {
         object.insert("leavesType".into(), Value::String(n.to_string()));

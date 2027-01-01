@@ -484,10 +484,51 @@ fn record_again_tree_preserves_omitted_and_numeric_leaves_type() {
         assert_eq!(step.params["leavesType"], json!("3"), "recorded {recorded} should confirm as \"3\"");
     }
 
-    // 3. A non-whole float is not coerced into a shape id.
+    // 3. A fraction rounds to the shape the command draws (3.5 draws shape 4), as the command reads it.
     let mut h = harness(crate::filter_dialog::TREE_FILTER, json!({"baseTreeType": 1, "defaultLeaves": false, "leavesType": 3.5}));
     let id = open(&mut h);
     let shown = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id).and_then(|d| d.fields).and_then(|f| f.get("leavesType").cloned());
-    assert_eq!(shown, Some(json!("1")), "non-whole float leavesType must not be coerced to \"3\"");
-    cancel(&mut h, id);
+    assert_eq!(shown, Some(json!("4")), "a fractional leavesType shows the shape it draws");
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert_eq!(step.params["leavesType"], json!("4"), "confirming keeps the shape the step draws");
+}
+
+/// A Tree step recorded with no parameters at all leaves `leavesType` out as well, as one with other parameters does.
+#[test]
+fn record_again_empty_tree_step_keeps_leaves_type_omitted() {
+    let mut h = harness(crate::filter_dialog::TREE_FILTER, json!({}));
+    let id = open(&mut h);
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert!(step.params.get("leavesType").is_none(), "an empty step confirmed unchanged stays without leavesType: {}", step.params);
+
+    // Choosing a shape records it.
+    let id = open(&mut h);
+    assert_eq!(set_field(&mut h, id, "defaultLeaves", json!(false))["ok"], true);
+    assert_eq!(set_field(&mut h, id, "leavesType", json!("1"))["ok"], true);
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert_eq!(step.params["leavesType"], json!("1"));
+}
+
+/// OK on a recorded Tree step of a playing action is a use of the dialog: the menu's dialog opens on its values next.
+#[test]
+fn confirming_a_recorded_tree_step_during_playback_is_the_last_ok() {
+    let tree = crate::filter_dialog::TREE_FILTER;
+    let mut h = harness(tree, json!({}));
+    let app = h.state_mut();
+    let editor = super::open_recorded_editor(app, tree, &json!({"baseTreeType": 2, "defaultLeaves": false})).unwrap();
+    let token = app.paused_playbacks.pause("A".into(), 1, app.session.authorize);
+    app.paused_playbacks.paused.get_mut(&token).expect("the paused playback").dialog = Some(editor);
+    crate::dialogs::testing::show(app);
+    crate::dialogs::testing::confirm(app, editor).unwrap();
+
+    let menu = crate::filter_dialog::open(app, tree).unwrap();
+    crate::dialogs::testing::show(app);
+    let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(menu).expect("the dialog is open");
+    let sent = crate::filter_dialog::command_params(tree, dialog.fields());
+    assert_eq!(sent["baseTreeType"].as_f64(), Some(2.0), "the menu dialog opens on the step's tree");
+    assert_eq!(sent["defaultLeaves"], json!(false));
+    assert_eq!(sent["leavesType"], json!("1"), "a leavesType the step left out keeps the row's default");
 }
