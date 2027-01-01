@@ -262,6 +262,8 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     {
         object.remove("shape");
     }
+    // A dialog-recorded New Artboard step names its board by `rect`: its editor opens on that size (#25788).
+    crate::filter_dialog::seed_recorded_artboard_size(id, &mut values);
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;
     if let Some(seeded) = seeded {

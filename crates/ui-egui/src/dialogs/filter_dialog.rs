@@ -598,7 +598,8 @@ const PATTERN_LAYER_PROPERTIES: [&str; 5] = ["name", "labelColor", "mode", "opac
 /// background still makes that artboard. A Convert to Frame step can name the layer it converts. Equalize's editor asks
 /// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381). An imported Flame
 /// step hides the recorded descriptor it is saved back from. A Pattern Fill step keeps the layer properties it recorded.
-/// A New Artboard step keeps its `nestLayers`, which its form has no row for (#25788).
+/// A New Artboard step keeps its `nestLayers` and the position of its board (`x` and `y`, or the corner of its `rect`),
+/// which its form has no rows for (#25788).
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
     if command == crate::equalize_ui::COMMAND {
         return ["layer", "target"]
@@ -614,7 +615,35 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
         PATTERN_FILL_CREATE => &PATTERN_LAYER_PROPERTIES,
         _ => &[],
     };
-    hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
+    let mut kept: Map<String, Value> = hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect();
+    if command == "layer.new.artboard" {
+        let place =
+            recorded_artboard_rect(recorded).map_or_else(|| ["x", "y"].map(|key| recorded.get(key).cloned()), |[x, y, ..]| [Some(x.clone()), Some(y.clone())]);
+        for (key, value) in ["x", "y"].into_iter().zip(place) {
+            kept.extend(value.filter(|v| !v.is_null()).map(|v| (key.to_owned(), v)));
+        }
+    }
+    kept
+}
+
+/// A New Artboard step recorded through its dialog names its board by `rect`, which the form has no row for: its size
+/// goes to `values` as the Width and Height the editor is filled with, and its corner stays with the answer
+/// ([`hidden_values`]). Any other command, and a step without such a `rect`, is left as it is.
+pub(crate) fn seed_recorded_artboard_size(command: &str, values: &mut Value) {
+    if command != "layer.new.artboard" {
+        return;
+    }
+    let Some([_, _, width, height]) = recorded_artboard_rect(values).cloned() else { return };
+    if let Some(object) = values.as_object_mut() {
+        object.insert("width".into(), width);
+        object.insert("height".into(), height);
+    }
+}
+
+/// The `[x, y, width, height]` of the `rect` a New Artboard step recorded through its dialog holds, when it is four
+/// numbers: the step says where the board went and how large it is (see `artboard_cmds::journal_resolved_rect`).
+pub(crate) fn recorded_artboard_rect(recorded: &Value) -> Option<&[Value; 4]> {
+    <&[Value; 4]>::try_from(recorded.get("rect")?.as_array()?.as_slice()).ok().filter(|rect| rect.iter().all(Value::is_number))
 }
 
 /// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.

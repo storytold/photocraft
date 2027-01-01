@@ -383,7 +383,9 @@ native step that sets one of those, takes the Background into the first board, o
 (New Artboard) has no position of its own refuses export. A New Artboard step
 recorded from the dialog, which sends a size and no position, is journaled with
 the rectangle the board took, so it saves. The dialog's OK also nests the layers
-the board meets (`nestLayers`), which the measured event has no key for: a step
+the board meets (`nestLayers`), unless the active layer is inside an artboard, and
+the editor of a recorded step (a paused action or Record Again) keeps the step's own
+`nestLayers` and the corner of its board instead of setting it. The measured event has no key for nesting: a step
 that nests saves PhotoCraft's own boolean `nestLayers` = true beside
 `artboardRect`, and only that key makes a loaded step nest. An event without it,
 as every one saved before, makes an empty board; `nestLayers` = false is the same

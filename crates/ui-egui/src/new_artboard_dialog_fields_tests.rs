@@ -141,3 +141,51 @@ fn a_recorded_steps_editor_keeps_its_own_nest_layers() {
     crate::filter_dialog::add_hidden_values(&mut answer, &crate::filter_dialog::hidden_values(COMMAND, &json!({"rect": [0, 0, 10, 10]})));
     assert!(answer.get("nestLayers").is_none(), "{answer}");
 }
+
+/// A step recorded through the dialog names its board by `rect` (the form has no row for it): the editor opens on the
+/// recorded size, and an unedited answer makes the same board; an edited size keeps the corner and wins.
+#[test]
+fn a_recorded_steps_editor_opens_on_its_rect_and_confirms_the_same_board() {
+    let mut app = app();
+    let recorded = json!({"nestLayers": true, "rect": [700, 20, 100, 50]});
+    let (rows, fields) = super::params_for(&mut app, COMMAND).unwrap();
+    let id = super::open_form(&mut app, COMMAND, "", rows, fields, serde_json::Value::Null);
+    passes(&mut app);
+    let mut values = recorded.clone();
+    crate::filter_dialog::seed_recorded_artboard_size(COMMAND, &mut values);
+    for key in ["width", "height"] {
+        set(&mut app, id, key, values[key].clone());
+    }
+    let answer = |app: &crate::PhotocraftApp| {
+        let form = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
+        let mut answer = crate::filter_dialog::command_params(COMMAND, form.fields());
+        crate::filter_dialog::add_hidden_values(&mut answer, &crate::filter_dialog::hidden_values(COMMAND, &recorded));
+        answer
+    };
+    let mut other = self::app();
+    other.run(COMMAND, answer(&app)).unwrap();
+    let rect = |app: &crate::PhotocraftApp| {
+        let board = app.session.active().unwrap().doc.artboards()[0].2.rect;
+        [board.x0, board.y0, i32::try_from(board.width()).unwrap(), i32::try_from(board.height()).unwrap()]
+    };
+    assert_eq!(rect(&other), [700, 20, 100, 50], "an unedited answer replays the recorded board");
+
+    set(&mut app, id, "width", json!(60));
+    let mut other = self::app();
+    other.run(COMMAND, answer(&app)).unwrap();
+    assert_eq!(rect(&other), [700, 20, 60, 50], "an edited size wins, the corner stays");
+
+    // A step without a `rect`, another command and a malformed `rect` are left alone.
+    for (command, step) in [
+        (COMMAND, json!({"width": 30})),
+        (COMMAND, json!({"rect": [1, 2, 3]})),
+        (COMMAND, json!({"rect": [1, 2, "a", 4]})),
+        ("layer.new.layer", recorded.clone()),
+    ] {
+        let mut values = step.clone();
+        crate::filter_dialog::seed_recorded_artboard_size(command, &mut values);
+        assert_eq!(values, step);
+    }
+    assert!(crate::filter_dialog::hidden_values(COMMAND, &json!({"rect": [1, 2, "a", 4]})).get("x").is_none());
+    assert_eq!(crate::filter_dialog::hidden_values(COMMAND, &json!({"x": 5, "y": 6, "width": 9}))["y"], json!(6));
+}
