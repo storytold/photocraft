@@ -449,6 +449,16 @@ pub fn with_history(xmp: Option<&str>, text: &str) -> Option<String> {
     (file_history(Some(&x)) == text).then_some(x)
 }
 
+/// Whether `xmp` is the packet [`with_history`] makes for a document that had none: it holds the
+/// History text and nothing else, so it came from the History Log and not from a file's metadata
+/// or an edit.
+pub(super) fn is_history_only(xmp: &str) -> bool {
+    let Some(empty) = with_history(None, "") else { return false };
+    let Some((head, tail)) = empty.find("</photoshop:History>").map(|at| empty.split_at(at)) else { return false };
+    // Character data only between the two: another element would be another property.
+    xmp.strip_prefix(head).and_then(|rest| rest.strip_suffix(tail)).is_some_and(|text| !text.contains('<'))
+}
+
 const PHOTOSHOP_NS: &str = "http://ns.adobe.com/photoshop/1.0/";
 
 /// File Info's read-only Camera Data, as (result key, English label) in display order.

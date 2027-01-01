@@ -356,7 +356,7 @@ pub(crate) fn history_log(app: &mut PhotocraftApp) {
 /// id when it is closed and opened again, and what the closed session logged is not the new one's.
 pub(super) type Opening = (photocraft_doc::DocId, Option<photocraft_engine::DocInstance>);
 
-/// What a save encoded into its document's XMP History besides the text already there: the lines
+/// What a save takes for its document's XMP History besides the text already there: the lines
 /// that were held back for the document then (`held`) and the saved line. The document gets both
 /// when the save finishes; a save that does not finish gives `held` back.
 pub(super) struct SaveLines {
@@ -401,9 +401,10 @@ fn opening_of(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> Opening {
 /// everything logged before it (#25931). A document a job or a suspended action waits on keeps its
 /// lines aside, so a save takes them here: they are the file's, and the open document gets them
 /// with the saved line when the save has finished ([`history_log_saved`]); a failed or cancelled
-/// save leaves no saved line and gives them back. `None`: the log writes no metadata (or the packet
-/// cannot take the lines), so the document is written as it is, and the save is recorded as
-/// prepared without a line: the log settings changed while it runs do not give it one.
+/// save leaves no saved line and gives them back. `None`: the log writes no metadata (the save is
+/// then recorded as prepared without a line: log settings changed while it runs do not give it
+/// one), or the packet cannot take the lines. The document is written as it is; a packet that
+/// cannot take them still has them kept as logged when the save finishes.
 pub(crate) fn history_log_for_save(app: &mut PhotocraftApp, path: &str) -> Option<std::sync::Arc<photocraft_engine::doc::Document>> {
     history_log_documents(app);
     let opening = opening_of(app, app.session.active()?.doc.id);
@@ -420,17 +421,8 @@ pub(crate) fn history_log_for_save(app: &mut PhotocraftApp, path: &str) -> Optio
             Some(std::sync::Arc::new(written))
         })
         .flatten();
-    match written {
-        Some(written) => {
-            app.prefs_rt.log_saving.push((opening, path.to_string(), Some(SaveLines { held, saved })));
-            Some(written)
-        }
-        None => {
-            hold_back(app, opening, held);
-            app.prefs_rt.log_saving.push((opening, path.to_string(), None));
-            None
-        }
-    }
+    app.prefs_rt.log_saving.push((opening, path.to_string(), writes.then_some(SaveLines { held, saved })));
+    written
 }
 
 /// Records that the save of the open document `doc` to `path` encoded no saved line
@@ -593,7 +585,8 @@ fn opened_documents(app: &mut PhotocraftApp) -> Vec<(Opening, String)> {
 /// a played action or a batch ran. Sessions Only keeps only the session lines and the saved line,
 /// which the save writes ([`history_log_for_save`]). The commands behind the session lines, New,
 /// Close, Save a Copy and every Export write no step. No document is edited: no History state, and
-/// none becomes dirty. A packet that cannot take the text is left as it is.
+/// none becomes dirty. A packet that cannot take the text is left as it is, and the lines are kept
+/// as logged for one that can.
 ///
 /// A document a background job or a suspended action waits on keeps its lines aside, and its
 /// steps stay in the journal, until the job's result or rollback and the action are through: the

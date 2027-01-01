@@ -41,6 +41,10 @@ drop. A save to an `.ora` path then writes a copy, as Photoshop does for formats
 everything: the document keeps its file and its unsaved changes. Automation follows the same rule
 (`doc.save` and `app.save` without a path refuse, saying why).
 
+One exception: an XMP packet that holds only the History Log's lines doesn't count, so logging to
+metadata doesn't turn a save into a copy. The `.ora` holds no History, and the save warns that
+metadata is not saved. A History beside other metadata counts with it.
+
 OpenRaster elements other than `stack` and `layer` (MyPaint's text, for example), missing
 layer images and unknown composite operations open with a warning instead of failing the file.
 Krita's W3C Soft Light (`svg:soft-light`, `krita:soft_light_svg`) is Photoshop's Soft Light and

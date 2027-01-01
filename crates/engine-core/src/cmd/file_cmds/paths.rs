@@ -1,4 +1,4 @@
-use super::{EngineError, Result, Session};
+use super::{EngineError, Result, Session, is_history_only};
 
 // ---------- file system (native only) ----------
 
@@ -169,12 +169,12 @@ pub fn loses_content_credentials(doc: &photocraft_doc::Document, ext: Option<&st
 /// Whether a file in format `ext` (lower-case) keeps the layers of `doc`: .pcraft always; PSD and
 /// PSB unless they drop a layer kind only .pcraft keeps (surface mockups, Clarity and dehaze
 /// layers, video layers); OpenRaster only when it drops nothing (no adjustment layers, styles,
-/// masks…, [`photocraft_io::ora_losses`]).
+/// masks…, [`photocraft_io::ora_losses`]; the History Log's own packet doesn't count).
 pub fn holds_layers(doc: &photocraft_doc::Document, ext: &str) -> bool {
     match ext {
         "pcraft" => true,
         "psd" | "psb" => layered_losses(doc).is_empty(),
-        "ora" => photocraft_io::ora_losses(doc).is_empty(),
+        "ora" => ora_losses(doc).is_empty(),
         _ => false,
     }
 }
@@ -185,13 +185,13 @@ pub fn holds_at(doc: &photocraft_doc::Document, path: &str) -> bool {
 }
 
 /// What a save of `doc` to `path` would leave out when its format can't hold it: OpenRaster's
-/// [`photocraft_io::ora_losses`], what PSD, PSB and layered TIFF have no block for, and, in any
-/// format but .pcraft, a Content Credentials setting that is on. Empty otherwise, and for a path
-/// without an extension.
+/// [`photocraft_io::ora_losses`] (without the History Log's own packet), what PSD, PSB and layered
+/// TIFF have no block for, and, in any format but .pcraft, a Content Credentials setting that is
+/// on. Empty otherwise, and for a path without an extension.
 pub fn losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
     let ext = extension(path);
     let mut out = match ext.as_deref() {
-        Some("ora") => photocraft_io::ora_losses(doc),
+        Some("ora") => ora_losses(doc),
         Some("psd" | "psb" | "tif" | "tiff") => layered_losses(doc),
         _ => Vec::new(),
     };
@@ -199,6 +199,19 @@ pub fn losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
         out.push("the Content Credentials setting".into());
     }
     out
+}
+
+/// [`photocraft_io::ora_losses`] without an XMP packet that holds only the History Log's lines
+/// ([`is_history_only`]): logging is no edit, so it doesn't turn a save that keeps the whole
+/// document into a copy (#25931). The save still warns that metadata is not written. A History
+/// beside other metadata counts with it.
+fn ora_losses(doc: &photocraft_doc::Document) -> Vec<String> {
+    if !doc.metadata.xmp.as_deref().is_some_and(is_history_only) {
+        return photocraft_io::ora_losses(doc);
+    }
+    let mut kept = doc.clone();
+    kept.metadata.xmp = None;
+    photocraft_io::ora_losses(&kept)
 }
 
 /// What PSD's layer blocks (also a layered TIFF's) can't keep of `doc`.

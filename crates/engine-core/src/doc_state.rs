@@ -46,7 +46,7 @@ pub struct DocState {
     /// Original filename supplied when this document was admitted from bytes, when it has no path.
     /// Transient session metadata, not part of the document or its history.
     pub source_filename: Option<String>,
-    /// The lines the History Log wrote into the document's XMP History in this session
+    /// The lines the History Log logged for the document's XMP History in this session
     /// ([`Self::logged_history`]). Session state, not part of the document or its history.
     pub(crate) logged_history: String,
     /// Original native RAW file buffer, taken once by interactive open completion before development.

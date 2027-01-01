@@ -405,6 +405,44 @@ fn a_packet_without_an_rdf_end_is_left_as_it_is() {
     assert_eq!(app.session.active().unwrap().doc.metadata.xmp.as_deref(), Some(packet));
 }
 
+/// A packet that cannot take a line does not make the log forget it: once File Info's OK has
+/// replaced the packet, every line logged this session is in the new one, also after an Undo back
+/// to the old packet and another File Info.
+#[test]
+fn lines_logged_for_a_packet_that_cannot_take_them_reach_the_one_that_replaces_it() {
+    let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#;
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).metadata.xmp = Some(packet.into());
+    step(&mut app, "edit.fill", json!({"color": "#ff0000"}));
+    step(&mut app, "file.fileInfo", json!({"title": "New"}));
+    assert!(history(&app).starts_with("Fill\n"), "{:?}", history(&app));
+    step(&mut app, "edit.undo", json!({}));
+    assert_eq!(app.session.active().unwrap().doc.metadata.xmp.as_deref(), Some(packet));
+    step(&mut app, "image.adjustments.invert", json!({}));
+    step(&mut app, "file.fileInfo", json!({"title": "Again"}));
+    let text = history(&app);
+    assert!(text.starts_with("Fill\n") && text.contains("Invert\n"), "{text:?}");
+}
+
+/// OpenRaster has no place for XMP, but the log's own packet is no reason to save a copy: the
+/// saved file is the document's own. Other metadata still makes it a copy.
+#[test]
+fn the_logs_own_packet_does_not_turn_an_openraster_save_into_a_copy() {
+    for (title, own) in [(None, true), (Some("Kept"), false)] {
+        let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+        std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).metadata.xmp = None;
+        if let Some(title) = title {
+            step(&mut app, "file.fileInfo", json!({"title": title}));
+        }
+        step(&mut app, "edit.fill", json!({"color": "#ff0000"}));
+        app.save_as_with(Some("/work/folder/art.ora".into()), Default::default()).unwrap();
+        history_log(&mut app);
+        let st = app.session.active().unwrap();
+        assert_eq!((st.path.is_some(), !st.is_dirty()), (own, own), "{title:?}");
+        assert_eq!(history(&app).contains("art.ora saved"), own, "{:?}", history(&app));
+    }
+}
+
 /// The History property is found by its namespace, whatever the prefix, and not inside a comment.
 #[test]
 fn a_history_under_another_prefix_is_extended_and_a_commented_one_is_not() {
