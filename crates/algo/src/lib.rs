@@ -31,6 +31,8 @@ pub mod channel_noise;
 #[cfg(test)]
 mod clouds_tiling_tests;
 #[cfg(test)]
+mod color_halftone_grid_origin_tests;
+#[cfg(test)]
 mod color_halftone_lab_tests;
 pub mod color_to_alpha;
 pub mod content_aware;
@@ -56,6 +58,8 @@ pub mod features;
 #[cfg(test)]
 mod filter_gallery_diffuse_glow_tests;
 #[cfg(test)]
+mod filter_gallery_displacement_colors_tests;
+#[cfg(test)]
 mod filter_gallery_glass_tests;
 #[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
@@ -63,6 +67,8 @@ mod filter_gallery_ocean_ripple_magnitude_tests;
 mod filter_gallery_sketch_tone_tests;
 #[cfg(test)]
 mod filter_gallery_stained_glass_cells_tests;
+#[cfg(test)]
+mod filter_gallery_torn_edges_tests;
 mod fxutil;
 mod gallery;
 pub mod hdr;
@@ -133,6 +139,8 @@ mod stylize2;
 pub mod tone;
 pub mod transform;
 pub mod trap;
+#[cfg(test)]
+mod tree_tilt_tests;
 pub mod vanishing;
 pub mod vectorscope;
 mod video;
@@ -2256,6 +2264,8 @@ mod extrude_pyramid_tests;
 #[cfg(test)]
 mod extrude_side_shade_tests;
 #[cfg(test)]
+mod extrude_transparency_tests;
+#[cfg(test)]
 mod filter_gallery_glowing_edges_transparency_tests;
 #[cfg(test)]
 mod filter_gallery_grain_contrast_tests;
@@ -2274,6 +2284,8 @@ mod filter_gallery_patchwork_squares_tests;
 #[cfg(test)]
 mod filter_gallery_photocopy_tests;
 #[cfg(test)]
+mod filter_gallery_spatter_colors_tests;
+#[cfg(test)]
 mod filter_gallery_stained_glass_light_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
@@ -2281,6 +2293,8 @@ mod filter_gallery_texturizer_relief_tests;
 mod high_pass_lab16_neutral_tests;
 #[cfg(test)]
 mod high_pass_small_radius_tests;
+#[cfg(test)]
+mod mezzotint_lab_tests;
 #[cfg(test)]
 mod mezzotint_strokes_tests;
 #[cfg(test)]

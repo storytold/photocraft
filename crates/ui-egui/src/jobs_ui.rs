@@ -1547,7 +1547,10 @@ fn finish_open_bytes(
     }
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    // The file the import decoded, read from its own handle: a raw's filmstrip thumbnail reads its stage only from it.
+    let file = v.get("sourceFile").and_then(Value::as_u64).and_then(|id| app.session.take_source_file(id));
     let held = |doc, read_only, question, policy_applied, smart_origins| crate::open_prompt::Held {
+        file: file.clone(),
         doc,
         read_only,
         damage_pending: v.get("damaged").and_then(Value::as_bool).unwrap_or(false),
@@ -1592,14 +1595,15 @@ fn finish_open_bytes(
     if let Some(slot) = tab_slot(app, document, slot, order) {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
-    after_open(app, document, name, path, &warnings, bytes.as_ref())?;
+    after_open(app, document, name, path, &warnings, bytes.as_ref(), file)?;
     keep_last_active(app, order);
     Ok(())
 }
 
 /// What every open does for its admitted document: remember where it came from, say
 /// so, show the import warnings (a raw opens in Camera Raw first, developed from `path` or
-/// `bytes`) and fire the "Open Document" script events.
+/// `bytes`) and fire the "Open Document" script events. `file` is the file at `path` as the import read it, when it
+/// did (`None`: it read bytes, or the file changed while it was read).
 pub(crate) fn after_open(
     app: &mut PhotocraftApp,
     document: DocId,
@@ -1607,6 +1611,7 @@ pub(crate) fn after_open(
     path: Option<&str>,
     warnings: &[String],
     bytes: Option<&Arc<Vec<u8>>>,
+    file: Option<photocraft_io::FileIdentity>,
 ) -> Result<(), String> {
     let index = app.session.documents().iter().position(|st| st.doc.id == document).ok_or("the opened document is missing")?;
     app.session.set_active(index);
@@ -1638,7 +1643,7 @@ pub(crate) fn after_open(
     app.ui.status_error = false;
     // A raw opens in Camera Raw first; the dialog says how it was developed.
     if crate::camera_raw_ui::wants_open_dialog(app, warnings) {
-        crate::camera_raw_ui::queue_open_dialog(app, document, name, path, bytes, warnings)?;
+        crate::camera_raw_ui::queue_open_dialog_with_file(app, document, name, path, bytes, file, warnings)?;
         notices::io_warnings(app, &opened, &crate::camera_raw_ui::without_develop_note(warnings));
     } else {
         notices::io_warnings(app, &opened, warnings);

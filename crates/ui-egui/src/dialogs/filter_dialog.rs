@@ -143,9 +143,12 @@ fn filter_slider_scale(command: &str, p: &mut Param) {
         ("filter.distort.wave", "generators" | "wavelengthMin" | "wavelengthMax" | "amplitudeMin" | "amplitudeMax") => SliderScale::Linear,
         ("filter.noise.median", "radius") => SliderScale::Table(MEDIAN_RADIUS_TRACK),
         ("filter.other.highPass" | "filter.sharpen.unsharpMask", "radius") => SliderScale::Table(RADIUS_TRACK),
+        // The measured 1 and 2.5 px marks sit near 17% and 28% of the track (#32033).
+        ("filter.sharpen.smartSharpen", "radius") => SliderScale::Power(2.5),
         ("filter.sharpen.unsharpMask", "amount") => SliderScale::Table(UNSHARP_AMOUNT_TRACK),
         ("filter.sharpen.unsharpMask", "threshold") | ("filter.stylize.traceContour", "level") => SliderScale::Table(LEVEL_TRACK),
         ("filter.stylize.emboss", "amount") => SliderScale::Table(EMBOSS_AMOUNT_TRACK),
+        ("select.modify.feather", "radius") => SliderScale::Linear,
         _ => return,
     };
 }
@@ -214,15 +217,21 @@ fn range_unit(command: &str, p: Param) -> Param {
     if command == "filter.sharpen.unsharpMask" && p.key == "radius" {
         // A typed value rounds to tenths. Snapped to the step instead, 2.55 went down to 2.5 (#32361).
         p.decimals(1).typed_decimals(1).unit_label(Label::from(tl!("px")))
+    } else if command == "filter.blur.boxBlur" && p.key == "radius" {
+        p.unit(UnitKind::Pixels).refuse_typed_decimal()
     } else if command == SHADOWS_HIGHLIGHTS && matches!(p.key.as_str(), "blackClip" | "whiteClip") {
         // Black Clip and White Clip keep thousandths of a percent; Up and Down step 0.001, Shift ten times that (#26556).
         p.decimals(SHADOWS_HIGHLIGHTS_CLIP_DECIMALS).arrow_step(SHADOWS_HIGHLIGHTS_CLIP_STEP).unit(UnitKind::Percent)
+    } else if command == "filter.blur.surfaceBlur" && p.key == "radius" {
+        p.unit(UnitKind::Pixels).refuse_typed_decimal()
     } else if command == "filter.blur.surfaceBlur" && p.key == "threshold" {
-        p.unit_label(Label::from(tl!("levels")))
+        p.unit_label(Label::from(tl!("levels"))).refuse_typed_decimal()
     } else if command == "filter.distort.displace" && matches!(p.key.as_str(), "horizontal" | "vertical") {
         // Percentages of the map's shift, shown bare and whole. They stay in the pixel list: the shift is a fixed number of
         // document pixels, so a proxy preview still divides them.
         p.decimals(0)
+    } else if command == rows::SHAPE_BLUR && p.key == "radius" {
+        p.unit(UnitKind::Pixels).refuse_typed_decimal()
     } else if is_pixel_param_of(command, &p.key) {
         p.unit(UnitKind::Pixels)
     } else if p.key == "angle" {
@@ -236,13 +245,15 @@ fn range_unit(command: &str, p: Param) -> Param {
     }
 }
 
-/// The range alert `command`'s dialog raised, as the user reads it: Smart Sharpen's Reduce Noise names its limits as
-/// plain numbers (0 and 100) while its field shows the percent sign (#32036). No other row of that dialog runs from 0% to
-/// 100%, so the message tells which field raised it, also when the value already stood at the limit and nothing changed.
+/// Reduce Noise and Smart Sharpen's noise field use plain integer limits. Match the form's localized alert, since several
+/// fields can already be at a limit and typing past it need not change the stored value (#31745, #32036).
 pub(super) fn reworded_range_alert(ctx: &egui::Context, command: &str, alert: Alert<'static>) -> Alert<'static> {
-    if filter_of(command) != "filter.sharpen.smartSharpen" {
-        return alert;
-    }
+    let filter = filter_of(command);
+    let title = match filter.as_ref() {
+        "filter.noise.reduceNoise" => title_of("Reduce Noise…"),
+        "filter.sharpen.smartSharpen" => Label::from(tl!("PhotoCraft")),
+        _ => return alert,
+    };
     let env = Env::of_root(ctx);
     let mut plain = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=100.0);
     plain.whole = true;
@@ -252,9 +263,17 @@ pub(super) fn reworded_range_alert(ctx: &egui::Context, command: &str, alert: Al
         let fields = HostedAlert::new(alert).json_fields();
         fields.as_ref().and_then(|fields| fields.get("message")).and_then(Value::as_str).unwrap_or_default().to_owned()
     };
-    let worded = |range| message(Alert::range(tl!("PhotoCraft"), range, &env));
+    let worded = |range: &craft::ui::text::RangeAlert| message(Alert::range(tl!("PhotoCraft"), range, &env));
     let raised = message(alert);
-    Alert::new(tl!("PhotoCraft"), if raised == worded(&percent) { worded(&plain) } else { raised })
+    if filter == "filter.noise.reduceNoise" {
+        // Strength is the only field with a smaller range. Leave how it accepts typed values alone.
+        let mut strength = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=10.0);
+        if raised == worded(&strength) {
+            strength.whole = true;
+            return Alert::range(title, &strength, &env);
+        }
+    }
+    Alert::new(title, if raised == worded(&percent) { worded(&plain) } else { raised })
 }
 
 /// [`is_pixel_param`] for `key` of `command`. Some commands use those names for relative values:
@@ -932,6 +951,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 (true, "style") => p.access_key('S'),
                 _ => p,
             };
+            if command == "filter.noise.reduceNoise" && REDUCE_NOISE_SLIDERS.contains(&p.key.as_str()) {
+                p = p.decimals(0).whole_only_inline_range();
+            }
             if command == "filter.stylize.tiles" && TILES_SLIDERS.contains(&p.key.as_str()) {
                 p = p.decimals(0);
             }
@@ -967,6 +989,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         // Match Color's Luminance, Color Intensity and Fade take whole numbers and alert past their range (#25778).
         .map(|p| super::match_color_amounts::row(command, &p).unwrap_or(p))
         .map(|p| if command == "filter.distort.pinch" && p.key == "amount" { p.access_key('A') } else { p })
+        .map(|p| if command == "filter.pixelate.pointillize" && p.key == "cellSize" { p.access_key('C') } else { p })
         .collect();
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
@@ -1324,6 +1347,7 @@ const RESETS_TO_OPENING: &[&str] = &[
     "filter.other.offset",
     "filter.pixelate.mezzotint",
     "filter.stylize.traceContour",
+    "layer.matting.colorDecontaminate",
 ];
 
 /// Fade's Opacity and Mode, what its Reset decides on.
@@ -1566,8 +1590,8 @@ mod fibers_reset_tests;
 enum Asks {
     Integer,
     Value,
-    /// A number with one decimal.
-    Number,
+    /// A number with this many decimal places in both limits.
+    Number(usize),
 }
 
 /// The number rows of the filters whose range alerts carry the filter's name and plain limits, as in the reference
@@ -1582,10 +1606,11 @@ fn range_rows(command: &str) -> &'static [(&'static str, [f64; 2], Option<Asks>)
         "filter.distort.ripple" => &[("amount", [-999.0, 999.0], Some(Asks::Value))],
         "filter.distort.spherize" => &[("amount", [-100.0, 100.0], Some(Asks::Value))],
         "filter.distort.twirl" => &[("angle", [-999.0, 999.0], Some(Asks::Value))],
+        "filter.noise.addNoise" => &[("amount", [0.1, 400.0], Some(Asks::Number(2)))],
         "filter.render.fibers" => &[("variance", [1.0, 64.0], Some(Asks::Value)), ("strength", [1.0, 64.0], Some(Asks::Value))],
         "filter.render.lensFlare" => &[("brightness", [10.0, 300.0], Some(Asks::Value)), ("centerX", [0.0, 1.0], None), ("centerY", [0.0, 1.0], None)],
         "filter.sharpen.unsharpMask" => {
-            &[("amount", [1.0, 500.0], Some(Asks::Integer)), ("radius", [0.1, 1000.0], Some(Asks::Number)), ("threshold", [0.0, 255.0], Some(Asks::Integer))]
+            &[("amount", [1.0, 500.0], Some(Asks::Integer)), ("radius", [0.1, 1000.0], Some(Asks::Number(1))), ("threshold", [0.0, 255.0], Some(Asks::Integer))]
         }
         _ => &[],
     }
@@ -1639,7 +1664,7 @@ pub(crate) fn range_alert(env: &Env, command: &str, fields: &DialogFields, edite
     let (sentence, decimals) = match asks? {
         Asks::Integer => (&words.range_integer, 0),
         Asks::Value => (&words.range_value, 0),
-        Asks::Number => (&words.range_number, 1),
+        Asks::Number(places) => (&words.range_number, places),
     };
     let [low, high] = limits.map(|end| env.units().number_ungrouped(end, decimals..=decimals));
     let message = sentence.fill(&[("low", low.as_str()), ("high", high.as_str())]).to_string();
@@ -1671,6 +1696,9 @@ fn name_feather_row(command: &str, p: &mut Param) {
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
 /// gives it one (Arbitrary opens "Rotate Canvas", #14462).
 fn dialog_title(command: &str, label: &str) -> Label {
+    if command == rows::HSB_HSL {
+        return Label::from(tl!("HSB/HSL Parameters"));
+    }
     if command == "edit.defineCustomShape" {
         return Label::from(tl!("Shape Name"));
     }
@@ -1762,6 +1790,10 @@ fn builder(
             } else {
                 Label::from(tl!("PhotoCraft"))
             });
+        if key == "filter.pixelate.mezzotint" {
+            // Type is the first control. The default first-field policy skips it for Seed (#30874).
+            dialog = dialog.shaped(|dialog| dialog.initial_focus(craft::ui::runtime::focus::Initial::Control));
+        }
         if key == "edit.defineCustomShape" {
             dialog = dialog.opens_on_field(true);
         }
@@ -2425,6 +2457,14 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
             opening.set(key, field);
         }
     }
+    // A recorded filter bypasses the slider's rounding when its values are overlaid.
+    if command == "filter.noise.reduceNoise" {
+        for key in REDUCE_NOISE_SLIDERS {
+            if let Some(value) = opening.number(key) {
+                opening.set(key, value.round());
+            }
+        }
+    }
     // The rows show Color and Midtone as whole numbers, so OK sends what they show.
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::whole_signed(&mut opening);
@@ -2488,6 +2528,7 @@ fn warp_text_row(app: &PhotocraftApp, command: &str, p: Param) -> Param {
 }
 
 const WAVE_SLIDERS: [&str; 5] = ["generators", "wavelengthMin", "wavelengthMax", "amplitudeMin", "amplitudeMax"];
+const REDUCE_NOISE_SLIDERS: [&str; 4] = ["strength", "preserveDetails", "reduceColorNoise", "sharpenDetails"];
 const TILES_SLIDERS: [&str; 2] = ["count", "maxOffset"];
 
 fn wave_slider_row(command: &str, p: Param) -> Param {
@@ -2496,7 +2537,7 @@ fn wave_slider_row(command: &str, p: Param) -> Param {
 
 /// Crystallize's cell size is a whole number (#27711).
 fn crystallize_size_row(command: &str, p: Param) -> Param {
-    if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0) } else { p }
+    if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0).access_key('C') } else { p }
 }
 
 /// Radial Blur's Amount is a whole number from the slider too (#30142).
@@ -2521,6 +2562,17 @@ fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &m
         && let Some(size) = fields.number("cellSize")
     {
         params.insert("cellSize".into(), json!(size.round_ties_even()));
+    }
+}
+
+/// Older Reduce Noise dialogs could save fractions. Match the row's precision even before the first edit.
+fn apply_whole_reduce_noise_values(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if command == "filter.noise.reduceNoise" {
+        for key in REDUCE_NOISE_SLIDERS {
+            if let Some(value) = fields.number(key).filter(|v| v.fract() != 0.0) {
+                params.insert(key.into(), json!(value.round()));
+            }
+        }
     }
 }
 
@@ -2643,6 +2695,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     }
     apply_whole_crystallize_size(command, fields, &mut map);
     apply_whole_tiles_values(command, fields, &mut map);
+    apply_whole_reduce_noise_values(command, fields, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
@@ -3055,19 +3108,25 @@ fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     fields.insert("simulatePaper".into(), json!(pv.setup.simulate_paper));
 }
 
-/// Commands whose `angle` is a direction in document angles (counter-clockwise from three
-/// o'clock): a light or a blur direction, edited on a dial as in Photoshop's Motion Blur, Emboss
-/// and Global Light (#3152). Rotation amounts (Twirl, Rotate Arbitrary, Crop, Lens Correction,
-/// the Blur Gallery shapes) and angles with another zero (Flame's points up) keep the slider.
+/// Light and blur directions and the Lens Correction rotation use the shared angle dial.
+/// Other rotations (Twirl, Rotate Arbitrary, Crop, the Blur Gallery shapes) and angles with
+/// another zero (Flame's points up) keep the slider.
 /// Emboss draws its own dial and field ([`emboss_angle`]).
-const ANGLE_DIAL: &[&str] = &[MOTION_BLUR, "filter.stylize.oilPaint", "filter.render.lightingEffects", "filter.render.relight", "layer.layerStyle.globalLight"];
+const ANGLE_DIAL: &[&str] = &[
+    MOTION_BLUR,
+    "filter.stylize.oilPaint",
+    "filter.render.lightingEffects",
+    "filter.render.relight",
+    "layer.layerStyle.globalLight",
+    "filter.lensCorrection",
+];
 
 fn uses_angle_dial(command: &str, key: &str) -> bool {
     key == "angle" && ANGLE_DIAL.contains(&command)
 }
 
-/// `p` with its dial when it is a direction angle.
-fn angle_row(command: &str, p: Param) -> Param {
+/// Give the angle row its dial when the command has one.
+fn angle_row(command: &str, mut p: Param) -> Param {
     let ParamKind::Range { min, max, default, .. } = p.kind else { return p };
     if command == emboss_angle::COMMAND && p.key == "angle" {
         return emboss_angle::param(p.label, min, max, default);
@@ -3075,8 +3134,15 @@ fn angle_row(command: &str, p: Param) -> Param {
     if !uses_angle_dial(command, &p.key) {
         return p;
     }
-    // Global Light's angle runs -360 to 360 in whole degrees; every other dial is one turn.
-    let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
+    let kind = match command {
+        "layer.layerStyle.globalLight" => ParamKind::angle_in(min, max, default, 0),
+        "filter.lensCorrection" => {
+            // The later range-row unit pass does not visit dials.
+            p.kind = ParamKind::angle_in(min, max, default, 2);
+            return p.unit(UnitKind::Degrees);
+        }
+        _ => ParamKind::angle(default),
+    };
     Param::new(p.key, p.label, kind)
 }
 
@@ -3394,9 +3460,8 @@ pub(super) fn finish(
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
     }
-    // OK in New Artboard from Layers makes the Artboard tool current, its bar showing the new board (#14579). A
-    // step dialog of a playing action keeps the tool, as scripts and the control channel do.
-    if outcome.is_ok() && cmd == "layer.new.artboardFromLayers" && token.is_none() {
+    // Both New Artboard dialogs select the tool for the new board (#14579, #25789). Playing actions keep the current tool.
+    if outcome.is_ok() && token.is_none() && matches!(cmd.as_str(), "layer.new.artboard" | "layer.new.artboardFromLayers") {
         crate::tool_memory::select(app, crate::state::Tool::Artboard);
     }
     if outcome.is_ok() {
@@ -3740,10 +3805,19 @@ pub(crate) fn preview_document_for_target(
     s.active_mut()?.channel_view.target = target;
     // The composite of a Multichannel document is every ink, for the filters that run on them all (#27246).
     if target == photocraft_engine::channel_cmds::ChannelTarget::Composite
-        && photocraft_engine::channel_cmds::INK_FILTERS.contains(&command)
+        && photocraft_engine::channel_cmds::is_ink_filter(command)
         && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Multichannel && st.doc.quick_mask.is_none())
     {
         s.execute("channel.target", json!({"channel": "composite"})).ok()?;
+        // A lone ink has no composite row. The channel picker maps Composite to
+        // Alpha(0), but the preview must retain the intent of the original request.
+        if photocraft_engine::channel_cmds::ink_tone_filter(command)
+            && let Some(st) = s.active_mut()
+            && st.doc.channels.len() == 1
+            && st.doc.channels[0].spot.is_some()
+        {
+            st.channel_view.all_inks = true;
+        }
     }
     if let Some(ids) = round_corner_layers {
         // The session above selects the active layer alone: select the layers OK sees, so the one run below
@@ -4063,6 +4137,9 @@ mod defringe_width_tooltip_tests;
 #[cfg(test)]
 #[path = "defringe_width_memory_tests.rs"]
 mod defringe_width_memory_tests;
+#[cfg(test)]
+#[path = "defringe_width_range_tests.rs"]
+mod defringe_width_range_tests;
 
 #[cfg(test)]
 mod shadows_highlights_reopen_tests;

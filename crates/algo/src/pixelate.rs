@@ -1,6 +1,6 @@
 //! Pixelate: Color Halftone, Crystallize, Facet, Fragment, Mezzotint, Pointillize.
 //!
-//! Cell layouts are anchored at the reference bounds' origin and random
+//! Cell layouts are anchored to the reference bounds and random
 //! choices hash document coordinates, so output is independent of tiling.
 
 use photocraft_geom::Rect;
@@ -17,7 +17,7 @@ mod screen;
 #[cfg(test)]
 mod tests;
 
-use crate::fxutil::{MAXC, cell_point, native, ncol, rgba, set_rgba, subtractive, via_rgb, xy};
+use crate::fxutil::{MAXC, cell_point, native, ncol, subtractive, via_rgb, xy};
 use crate::image::Image;
 use crate::noise::hash01;
 use crate::{Ctx, MezzotintType};
@@ -34,8 +34,13 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
     let sub = subtractive(ctx);
     let mut res = src.crop(out);
     let b = ctx.bounds;
-    let (ox, oy) = (b.x0 as f32, b.y0 as f32);
-    let rot: Vec<(f32, f32)> = (0..cc.max(3)).map(|c| angles[c.min(3)].to_radians().sin_cos()).collect();
+    let (ox, oy) = (b.x0 as f32 + 0.5 * b.width() as f32, b.y0 as f32 + 0.5 * b.height() as f32);
+    // Each axis starts half a diagonal before the centre. Discard whole cells
+    // to keep the shift within half a cell of the unshifted grid.
+    let half = 0.5 * f64::from(b.width()).hypot(f64::from(b.height()));
+    let step = f64::from(cell);
+    let shift = (half - (half / step).round() * step) as f32;
+    let rot: Vec<(f32, f32)> = (0..cc.max(3)).map(|c| angles[c.min(3)].rem_euclid(360.0).to_radians().sin_cos()).collect();
     let clip = b.intersect(&src.rect);
     if clip.is_empty() {
         return res;
@@ -68,11 +73,11 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
             let (s, co) = rot[c];
             // Rotate into screen space.
             let (u, w2) = (fx * co + fy * s, -fx * s + fy * co);
-            let (cu, cv) = ((u / cell).floor(), (w2 / cell).floor());
+            let (cu, cv) = (((u + shift) / cell).round(), ((w2 + shift) / cell).round());
             let mut cov: f32 = 0.0;
             for dj in -1..=1 {
                 for di in -1..=1 {
-                    let (mu, mv) = ((cu + di as f32 + 0.5) * cell, (cv + dj as f32 + 0.5) * cell);
+                    let (mu, mv) = ((cu + di as f32) * cell - shift, (cv + dj as f32) * cell - shift);
                     let d = ((u - mu).powi(2) + (w2 - mv).powi(2)).sqrt();
                     if d >= rmax + 0.5 {
                         continue;
@@ -253,16 +258,16 @@ pub(crate) fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed:
 pub(crate) fn mezzotint(src: &Image, out: Rect, ctx: &Ctx, kind: MezzotintType, seed: u32) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
-    let rgb = via_rgb(ctx);
+    let lab = via_rgb(ctx);
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
-        if rgb {
-            let mut c = rgba(ctx, px);
-            for (k, v) in c.iter_mut().enumerate().take(3) {
-                *v = if *v > mezzo_threshold(kind, x, y, k as u32, seed) { 1.0 } else { 0.0 };
+        if lab {
+            // Lab thresholds L, a and b directly to their two stored extremes using one shared value (#30873).
+            let t = mezzo_threshold(kind, x, y, 0, seed);
+            for v in px.iter_mut().take(cc) {
+                *v = if *v > t { 1.0 } else { 0.0 };
             }
-            set_rgba(ctx, px, c);
         } else {
             for (k, v) in px.iter_mut().enumerate().take(cc) {
                 *v = if *v > mezzo_threshold(kind, x, y, k as u32, seed) { 1.0 } else { 0.0 };
