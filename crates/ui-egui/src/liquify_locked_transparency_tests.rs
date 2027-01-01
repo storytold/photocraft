@@ -102,6 +102,13 @@ fn automation_gets_the_warning_without_a_prompt_and_can_still_send_strokes() {
         assert!(app.liquify.is_some() && !crate::dialogs::alerts::prompt_open(&app));
     }
     let mut app = layer();
+    app.automation_input = true;
+    app.ui.status.clear();
+    let ctx = app.ctx().clone();
+    crate::shortcut_dispatch::dispatch(&mut app, &ctx, "filter.liquify");
+    assert!(app.liquify.is_some() && !crate::dialogs::alerts::prompt_open(&app));
+    assert!(app.ui.status.contains("locked") && !app.ui.status_error, "the injected shortcut's warning reaches the status: {:?}", app.ui.status);
+    let mut app = layer();
     app.control_invoked = true;
     let stroke = json!({"tool":"forwardWarp","size":20,"points":[[20,30,1],[32,30,1]]});
     app.run("filter.liquify", json!({"strokes":[stroke]})).unwrap();
