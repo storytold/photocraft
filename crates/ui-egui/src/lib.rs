@@ -1025,6 +1025,10 @@ pub struct PhotocraftApp {
     /// The outcome of the Convert to Profile smart object question that a control `ui.dialog.confirm` reports: a
     /// refused question or an answer's conversion. Cleared at each control confirm.
     pub(crate) convert_smart_reply: Option<Result<serde_json::Value, String>>,
+    /// The engine's own error of a Yes on the Paths delete question that a control `ui.dialog.confirm` replies with,
+    /// so its automation code (`command_disabled`) is kept. Cleared at each control confirm.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) delete_paths_error: Option<photocraft_engine::EngineError>,
     pub(crate) held_insert_menu: Option<actions::menu_item::Held>,
     /// Set once the user has agreed to quit, so the resulting close request goes through.
     pub(crate) allow_close: bool,

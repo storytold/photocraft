@@ -298,6 +298,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::delete_layer_comp_prompt::DeleteComp, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::MenuDelete, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
+    prompt!(crate::vector_ui::paths_panel::DeletePaths, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_text_styles_prompt::DeleteStyles, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_prompt::RetainTransforms, &[("yes", "proceed"), ("no", "alternate"), CANCEL]),
     prompt!(crate::dialogs::type_styles_clash_prompt::StylesClash, &[("replace", "proceed"), ("skip", "alternate"), CANCEL]),
@@ -716,9 +717,9 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     {
         return err(refusal);
     }
-    // ... and the delete command it runs is judged as when sent directly, so a denied deletion is the reply's error too.
+    // Check each style or path deletion before confirming, as for the same commands sent directly.
     if !answers_cancel(app, id)
-        && let Err(error) = crate::dialogs::delete_text_styles_prompt::authorize(app, id)
+        && let Err(error) = crate::dialogs::delete_text_styles_prompt::authorize(app, id).and_then(|_| crate::vector_ui::paths_panel::authorize_delete(app, id))
     {
         return super::control_error(error);
     }
@@ -741,8 +742,9 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     // the load's refusal.
     let asks_styles = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::type_styles_clash_prompt::StylesClash>(app) == Some(id);
     // Justification's OK runs `type.setStyle` after the dialog closed: an error of the engine that the dialog's checks
-    // could not foresee (a value it rejects) is the reply's error, as for the styles question.
-    let reports = asks_styles || key_of(app, id).is_some_and(|key| crate::type_tool::justification_dialog::owns(&key));
+    // could not foresee (a value it rejects) is the reply's error, as for the styles and Paths questions.
+    let deletes_paths = is_prompt::<crate::vector_ui::paths_panel::DeletePaths>(app, id) && !answers_cancel(app, id);
+    let reports = asks_styles || deletes_paths || key_of(app, id).is_some_and(|key| crate::type_tool::justification_dialog::owns(&key));
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && answers_cancel(app, id);
     // Yes on the replace or the delete question was judged above (`command_of`), so its answer is not judged again as
     // synthetic input.
@@ -767,6 +769,7 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         if reports {
             app.ui.status_error = false;
         }
+        app.delete_paths_error = None;
         let from_input = app.automation_input;
         app.automation_input = from_input && !already_judged;
         let confirmed = crate::dialogs::confirm(app, ctx, id);
@@ -774,6 +777,10 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         confirmed.map_err(|message| crate::file_info_ui::take_control_refusal(app, id).unwrap_or(photocraft_engine::EngineError::Other(message)))?;
         if let Some(outcome) = crate::dialogs::convert_profile_smart_alert::reply(app, asking) {
             return outcome.map_err(photocraft_engine::EngineError::Other);
+        }
+        // A deletion the engine refused replies with its own error, so `command_disabled` is not `internal_error`.
+        if let Some(error) = app.delete_paths_error.take() {
+            return Err(error);
         }
         if reports && app.ui.status_error {
             return Err(photocraft_engine::EngineError::Other(app.ui.status.clone()));
