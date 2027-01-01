@@ -175,7 +175,12 @@ impl<'a> LayerEntries<'a> {
             let content = &layer.content;
             let kind = match id {
                 FRAME_FROM_LAYERS => !group && !matches!(content, Content::Adjustment(_) | Content::Text(_) | Content::Shape(_)),
-                MASK_ALL_OBJECTS => matches!(content, Content::Raster(_) | Content::Smart(_) | Content::Adjustment(_)),
+                // The panel flyout omits this entry on the Background (#31439)
+                // even though the main Layer menu can now run it there.
+                MASK_ALL_OBJECTS => {
+                    matches!(content, Content::Raster(_) | Content::Smart(_) | Content::Adjustment(_))
+                        && self.app.session.active().is_some_and(|st| !st.doc.is_background(layer.id))
+                }
                 RASTERIZE_STYLE => !group,
                 // An empty or hidden plain group has nothing to copy, as in its row menu.
                 photocraft_engine::layer_css_cmds::ID | photocraft_engine::layer_svg_cmds::ID => {
@@ -497,12 +502,21 @@ fn lock_params(locks: photocraft_doc::Locks) -> Vec<Param> {
     ]
 }
 
+/// A lone selected Background can show its locks but cannot toggle Lock All with Ctrl+/.
+pub(crate) fn background_selected_alone(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| matches!(st.selected_layers(), [id] if st.doc.is_background(*id)))
+}
+
 /// The locks the Lock Layers dialog opens with: those of the topmost selected layer in the Layers panel, nothing
 /// ticked without a layer (#30761).
 fn opening_locks(app: &PhotocraftApp) -> photocraft_doc::Locks {
     let Some(st) = app.session.active() else { return photocraft_doc::Locks::default() };
     let top = photocraft_engine::layer_multi_cmds::layers_top_down(&st.doc, st.selected_layers()).into_iter().next();
-    top.and_then(|id| st.doc.layer(id)).map(|l| l.locks).unwrap_or_default()
+    let mut locks = top.and_then(|id| st.doc.layer(id)).map(|l| l.locks).unwrap_or_default();
+    if top.is_some_and(|id| st.doc.is_background(id)) {
+        locks.artboard = true;
+    }
+    locks
 }
 
 /// Opens the Lock Layers dialog showing the locks of the topmost selected layer ([`LayersMenuCommand::LockLayersDialog`]).

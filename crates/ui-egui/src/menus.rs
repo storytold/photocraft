@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 mod bar;
+#[cfg(test)]
+mod create_layer_warning_tests;
 pub mod enable_rules;
 pub(crate) mod facts;
 #[cfg(test)]
@@ -582,3 +584,6 @@ mod file_menu_close_save_block_tests;
 
 #[cfg(test)]
 mod new_video_layer_panel_tests;
+
+#[cfg(test)]
+pub(crate) mod restore_all_frames_confirm_tests;

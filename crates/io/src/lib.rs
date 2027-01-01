@@ -762,6 +762,8 @@ pub struct ImportOptions {
     /// Optional estimate limit for high-memory approval. When set, approval only applies if
     /// the fresh preflight estimate does not exceed this amount.
     pub psd_approved_estimate: Option<u64>,
+    /// An SVG opens at this × its drawing's own size (1; File › Open asks, #8910).
+    pub svg_scale: f32,
     /// Open a flat image as its pixels are stored, without turning it by its EXIF orientation
     /// (Preferences › File Handling › Ignore Rotation Metadata). JPEG, PNG (an animated one
     /// included) and still WebP open as stored; an animated WebP opened as a document, flat TIFF, JPEG XL,
@@ -788,6 +790,7 @@ impl Default for ImportOptions {
             pdf_editable: false,
             psd_high_memory_approved: false,
             psd_approved_estimate: None,
+            svg_scale: 1.0,
             ignore_rotation: false,
             svg_unit_pixels: false,
         }

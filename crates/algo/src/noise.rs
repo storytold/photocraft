@@ -20,12 +20,15 @@ pub(crate) fn hash01(x: i32, y: i32, c: u32, seed: u32) -> f32 {
 }
 
 /// Amount is a share of the full range: Uniform spreads evenly over ±Amount, and Gaussian's
-/// standard deviation is Amount (#27279).
+/// standard deviation is Amount (#27279). For RGB8 Uniform, the measured spread fits a whole
+/// number of levels on each side plus one extra level at the top, before storage rounds it
+/// (#27282). Even a width of zero then reaches either of two adjacent levels.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn add(src: &Image, out: Rect, ctx: &Ctx, amount: f32, dist: Distribution, mono: bool, seed: u32) -> Vec<f32> {
+pub(crate) fn add(src: &Image, out: Rect, ctx: &Ctx, amount: f32, dist: Distribution, mono: bool, seed: u32, dither: bool) -> Vec<f32> {
     let n = src.ch;
     let cc = if ctx.alpha { n - 1 } else { n };
     let a = amount.max(0.0) / 100.0;
+    let width = (dither && amount > 0.0 && amount <= 400.0).then(|| (amount * 255.0 / 100.0).round());
     let mut res = src.crop(out);
     let w = out.width() as usize;
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
@@ -34,7 +37,13 @@ pub(crate) fn add(src: &Image, out: Rect, ctx: &Ctx, amount: f32, dist: Distribu
         }
         let (x, y) = (out.x0 + (i % w) as i32, out.y0 + (i / w) as i32);
         let value = |ch| match dist {
-            Distribution::Uniform => (hash01(x, y, ch, seed) - 0.5) * 2.0 * a,
+            Distribution::Uniform => {
+                let u = hash01(x, y, ch, seed);
+                match width {
+                    Some(w) => (u * (2.0 * w + 1.0) - w) / 255.0,
+                    None => (u - 0.5) * 2.0 * a,
+                }
+            }
             Distribution::Gaussian => {
                 let u1 = hash01(x, y, ch * 2 + 101, seed).max(1e-7);
                 let u2 = hash01(x, y, ch * 2 + 102, seed);
