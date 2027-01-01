@@ -984,32 +984,34 @@ fn save_and_close_preserves_plain_save_before_recorded_save_as() {
 }
 
 /// #35956: if another document's recorded `file.saveACopy` overwrites the pending destination of an
-/// earlier source `file.saveACopy`, the source output is no longer skipped.
+/// earlier source `file.saveACopy` or `file.saveAs`, the source output is no longer skipped.
 #[test]
 fn save_and_close_does_not_skip_source_when_later_doc_overwrites_copy_path() {
-    let (_tmp, dir) = tmp("copy-overwritten-by-other-doc");
-    let input = format!("{dir}/a.png");
-    input_picture(&input);
-    let copy = format!("{dir}/copies/shared.tif");
-    let dp = droplet(
-        &dir,
-        json!({
-            "destination": "saveAndClose",
-            "format": "same",
-            "steps": [
-                ["image.imageRotation.90cw", {}],
-                ["file.saveACopy", {"path": &copy}],
-                ["file.new", {"width": 6, "height": 6}],
-                ["file.saveACopy", {"path": &copy}],
-                ["file.close", {"save": "discard"}]
-            ]
-        }),
-    );
-    let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
-    assert_eq!(r["errors"], json!([]), "{r}");
-    let files = r["files"].as_array().unwrap();
-    assert!(files.iter().any(|v| v.as_str() == Some(copy.as_str())), "files missing copy: {files:?}");
-    assert!(files.iter().any(|v| v.as_str() == Some(input.as_str())), "files missing source: {files:?}");
-    assert_eq!(photocraft_codecs::decode(&std::fs::read(&copy).unwrap()).unwrap().dimensions(), (6, 6), "copy holds second document");
-    assert_eq!(photocraft_codecs::decode(&std::fs::read(&input).unwrap()).unwrap().dimensions(), (2, 4), "source output was not dropped");
+    for first_save in ["file.saveACopy", "file.saveAs"] {
+        let (_tmp, dir) = tmp(&format!("overwritten-by-other-doc-{first_save}"));
+        let input = format!("{dir}/a.png");
+        input_picture(&input);
+        let copy = format!("{dir}/copies/shared.tif");
+        let dp = droplet(
+            &dir,
+            json!({
+                "destination": "saveAndClose",
+                "format": "same",
+                "steps": [
+                    ["image.imageRotation.90cw", {}],
+                    [first_save, {"path": &copy}],
+                    ["file.new", {"width": 6, "height": 6}],
+                    ["file.saveACopy", {"path": &copy}],
+                    ["file.close", {"save": "discard"}]
+                ]
+            }),
+        );
+        let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+        assert_eq!(r["errors"], json!([]), "{first_save}: {r}");
+        let files = r["files"].as_array().unwrap();
+        assert!(files.iter().any(|v| v.as_str() == Some(copy.as_str())), "{first_save} files missing copy: {files:?}");
+        assert!(files.iter().any(|v| v.as_str() == Some(input.as_str())), "{first_save} files missing source: {files:?}");
+        assert_eq!(photocraft_codecs::decode(&std::fs::read(&copy).unwrap()).unwrap().dimensions(), (6, 6), "{first_save} copy holds second document");
+        assert_eq!(photocraft_codecs::decode(&std::fs::read(&input).unwrap()).unwrap().dimensions(), (2, 4), "{first_save} source output was not dropped");
+    }
 }

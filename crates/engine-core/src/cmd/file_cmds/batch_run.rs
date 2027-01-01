@@ -910,6 +910,7 @@ struct PendingExplicitWrite {
     dest: String,
     doc: Arc<Document>,
     opts: SaveOpts,
+    from_source: bool,
 }
 
 #[derive(Default)]
@@ -931,7 +932,7 @@ impl ExplicitSaveTracker {
         self.pending.iter().any(|entry| super::paths::same_file(&entry.dest, dest))
     }
 
-    fn upsert(&mut self, dest: String, doc: Arc<Document>, opts: SaveOpts) {
+    fn upsert(&mut self, dest: String, doc: Arc<Document>, opts: SaveOpts, from_source: bool) {
         let key = pending_write_key(&dest);
         if self.source_copy.as_ref().is_some_and(|(_, _, copy_key)| copy_key == &key) {
             self.source_copy = None;
@@ -940,8 +941,9 @@ impl ExplicitSaveTracker {
             entry.dest = dest;
             entry.doc = doc;
             entry.opts = opts;
+            entry.from_source = from_source;
         } else {
-            self.pending.push(PendingExplicitWrite { key, dest, doc, opts });
+            self.pending.push(PendingExplicitWrite { key, dest, doc, opts, from_source });
         }
     }
 
@@ -959,7 +961,7 @@ impl ExplicitSaveTracker {
         let Some(doc_id) = scratch.active().map(|st| st.doc.id) else {
             return Ok(false);
         };
-        let Some((_, dest, opts, _)) = self.save_as.iter().find(|(id, _, _, _)| *id == doc_id).cloned() else {
+        let Some((_, dest, opts, from_source)) = self.save_as.iter().find(|(id, _, _, _)| *id == doc_id).cloned() else {
             return Ok(false);
         };
         if let Some(index) = scratch.active_index() {
@@ -968,7 +970,7 @@ impl ExplicitSaveTracker {
         let st = scratch.active_mut().ok_or(EngineError::NoDocument)?;
         st.saved_revision = st.revision;
         let doc = st.doc.clone();
-        self.upsert(dest, doc, opts);
+        self.upsert(dest, doc, opts, from_source);
         Ok(true)
     }
 
@@ -1008,7 +1010,7 @@ impl ExplicitSaveTracker {
         let Some(doc_id) = scratch.active().map(|st| st.doc.id) else {
             return Ok(());
         };
-        let Some((_, dest, opts, _)) = self.save_as.iter().find(|(id, _, _, _)| *id == doc_id).cloned() else {
+        let Some((_, dest, opts, from_source)) = self.save_as.iter().find(|(id, _, _, _)| *id == doc_id).cloned() else {
             return Ok(());
         };
         if !scratch.active().is_some_and(|st| st.saved_revision != st.revision) {
@@ -1018,12 +1020,14 @@ impl ExplicitSaveTracker {
             scratch.own_mask_overlay(index);
         }
         let doc = scratch.active().ok_or(EngineError::NoDocument)?.doc.clone();
-        self.upsert(dest, doc, opts);
+        self.upsert(dest, doc, opts, from_source);
         Ok(())
     }
 
     fn has_source_save_as(&self) -> bool {
-        self.save_as.iter().any(|(_, _, _, from_source)| *from_source)
+        self.save_as
+            .iter()
+            .any(|(_, dest, _, from_source)| *from_source && self.pending.iter().any(|entry| entry.key == pending_write_key(dest) && entry.from_source))
     }
 
     /// True when a recorded `file.saveACopy` from the source document still holds the final
@@ -1493,7 +1497,7 @@ fn stage_recorded_save(
         dest_ctx.explicit_claims.borrow().check(&dest).map_err(EngineError::Other)?;
     }
     let doc = prepare_recorded_save_doc(scratch, id, &dest, params, &opts)?;
-    tracker.upsert(dest.clone(), doc, opts.clone());
+    tracker.upsert(dest.clone(), doc, opts.clone(), from_source);
     if id == "file.saveAs" {
         let st = scratch.active_mut().ok_or(EngineError::NoDocument)?;
         st.saved_revision = st.revision;
