@@ -537,6 +537,9 @@ pub fn open(app: &mut PhotocraftApp) -> Result<(), String> {
         let (layer, src, target) = crate::distort_ui::dialog_source(app, KEY)?;
         (layer, src.clone(), target)
     };
+    // What OK aims at: a targeted mask or channel for a layer without pixels, else the captured colour set.
+    let aimed = if has_pixels { crate::distort_ui::with_filter_target(json!({}), &target) } else { params };
+    let src = dropped_source(app, layer, &aimed).unwrap_or(src);
     let last = app.session.journal.iter().rev().find(|(id, _)| id == KEY).map(|(_, p)| p.clone());
     let effects = last.as_ref().map(|p| effects_from(p, &PcCatalog)).unwrap_or_default();
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
@@ -561,6 +564,15 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, layer: LayerId, index: usize) 
     let fg = colour_param(&p, "foreground").unwrap_or(app.session.tools.foreground);
     let bg = colour_param(&p, "background").unwrap_or(app.session.tools.background);
     open_on(app, layer, src, json!("pixels"), effects_from(&p, &PcCatalog), [fg, bg], Some(index))
+}
+
+/// The pixels OK filters while a piece still floats on `layer` after a Move-tool drag: OK drops the piece first,
+/// so they are the target (aimed at by `params`) with the piece in place, where the selection
+/// ([`reference_bounds`]) has moved to. `None` when no piece floats on `layer` or the target cannot be read.
+fn dropped_source(app: &PhotocraftApp, layer: LayerId, params: &Value) -> Option<Surface> {
+    let st = app.session.active().filter(|st| photocraft_engine::float_cmds::floating(st).is_some_and(|f| f.layer == layer))?;
+    let doc = photocraft_engine::float_cmds::dropped(st, (0, 0))?;
+    photocraft_engine::channel_cmds::read_target_surface(&doc, Some(layer), params).ok().cloned()
 }
 
 /// The rectangle OK counts the stack's patterns and frames from: the selection's, else the canvas.

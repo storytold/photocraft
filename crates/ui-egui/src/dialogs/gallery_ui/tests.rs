@@ -376,6 +376,32 @@ fn a_floating_piece_moves_the_reference_bounds_with_it() {
     assert_eq!(source_of(&app).bounds, Rect::new(33, 37, 129, 117));
 }
 
+/// The preview filters the pixels of the dropped piece, at the rectangle the patterns count from, so it equals what OK
+/// makes of the moved selection.
+#[test]
+fn a_floating_piece_previews_where_it_drops() {
+    let mut app = photo_app();
+    app.run("select.rect", json!({"x": 13, "y": 27, "width": 96, "height": 80})).unwrap();
+    app.run("select.float", json!({"dx": 4, "dy": 0})).unwrap();
+    open(&mut app).unwrap();
+    let source = source_of(&app);
+    let layer = app.gallery.as_ref().unwrap().layer;
+    let moved = Rect::new(17, 27, 113, 107);
+    assert_eq!(source.bounds, moved);
+    app.session.execute("select.drop", json!({})).unwrap();
+    let dropped = app.session.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().clone();
+    assert_eq!(source.src.read_region(moved), dropped.read_region(moved), "the source holds the piece in place");
+    for f in ["texturizer", "patchwork"] {
+        ui(&mut app, json!({"filter": f})).unwrap();
+        let params = source.command_params(&effects_of(&app));
+        let full = applied(&app, layer, &params).read_region(moved);
+        let part = preview_pixels(&source.src, source.frame(), &params, moved, 1, &Interrupt::NONE).unwrap();
+        let part = part.read_region(Rect::new(0, 0, moved.width() as i32, moved.height() as i32));
+        let worst = full.iter().zip(&part).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(worst < 1.5 / 255.0, "{f}: preview differs from the result by {worst}");
+    }
+}
+
 #[test]
 fn reduce_averages_blocks_weighted_by_alpha() {
     let mut s = Surface::new(photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::F32, true));
