@@ -151,13 +151,7 @@ impl PhotocraftApp {
         // After the handlers above that can make a text layer active, so a canvas release later in this frame starts new
         // text with its method (#28616); after the commit of a left edit above.
         type_tool::follow_anti_alias(self);
-        let arrived: Vec<(String, Vec<u8>)> =
-            self.services.inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
-        for (name, bytes) in arrived {
-            if let Err(e) = self.open_bytes(&name, &bytes) {
-                self.open_failed(&name, &e);
-            }
-        }
+        self.drain_inbox();
         // Web drops onto the canvas, read since the last frame: placed below, one at a time.
         self.queue_web_places();
         // Finder double-click / Open With / Dock drops (macOS open-documents events).
