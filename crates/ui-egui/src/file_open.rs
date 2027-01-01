@@ -106,16 +106,13 @@ pub(crate) fn picks_linked_place(mods: egui::Modifiers) -> bool {
     mods.alt && !(mods.ctrl || mods.shift || mods.mac_cmd || mods.command)
 }
 
-/// The keys held at any point of `a` and `b` together.
-fn keys_union(a: egui::Modifiers, b: egui::Modifiers) -> egui::Modifiers {
-    egui::Modifiers { alt: a.alt || b.alt, ctrl: a.ctrl || b.ctrl, shift: a.shift || b.shift, mac_cmd: a.mac_cmd || b.mac_cmd, command: a.command || b.command }
-}
-
-/// The keys a pass's raw input carries: the ones held after the pass before, and every state its events
-/// report, so a key let go in the same batch as a drop still counts as held at it. Read before the pass runs.
+/// The keys held once a pass's raw input has been applied: the state the last of its modifier events reports, else the
+/// one after the pass before. Read before the pass runs. A key let go anywhere in the batch is not counted, and
+/// neither is one held at an earlier pass: the events do not say whether a key went up before or after a drop in the
+/// same batch, so the ordinary drop is the answer when it is not certain.
 fn pass_keys(ctx: &egui::Context, raw: &egui::RawInput) -> egui::Modifiers {
     raw.events.iter().fold(ctx.input(|i| i.modifiers), |held, event| match event {
-        egui::Event::ModifiersChanged(changed) => keys_union(held, *changed),
+        egui::Event::ModifiersChanged(changed) => *changed,
         _ => held,
     })
 }
@@ -140,35 +137,31 @@ fn native_keys() -> Option<egui::Modifiers> {
 ///
 /// The toolkit hands the drop over with its path only, and the drop is routed and queued passes
 /// later, so the keys of a later pass may no longer be the ones held at release. The app's
-/// `raw_input_hook` notes them for every pass that shows the files hovering or dropped, and the
-/// drop's routing takes them once ([`Self::take_released`]). Where the system tells the keyboard's
-/// state ([`native_keys`]), the pass that shows the drop reads it then: it is what was held as the
-/// files came in, whether the window had the focus or not, and a key let go before the release is
-/// not counted. Elsewhere that pass keeps the keys of the last pass that showed the files hovering
-/// with its own: a key let go in the same batch of events as the release was still held at it.
+/// `raw_input_hook` notes the keys of the pass that carries the files, and the drop's routing takes
+/// them once ([`Self::take_released`]). Where the system tells the keyboard's state
+/// ([`native_keys`]), the pass that shows the drop reads it then: it is what was held as the files
+/// came in, whether the window had the focus or not. Elsewhere they are the keys the pass's events
+/// leave held ([`pass_keys`]). Keys of the passes before the drop never stand in for them: a key let go
+/// before the release is not counted, and one let go in the same batch as the release, whose order
+/// the events do not give, keeps the ordinary drop.
 #[derive(Debug, Default)]
 pub(crate) struct DragKeys {
-    hovering: Option<egui::Modifiers>,
     released: Option<egui::Modifiers>,
 }
 
 impl DragKeys {
-    /// Notes one pass's input (`raw`, read before the pass runs): whether files hover over the window, whether
-    /// they were dropped on it in this pass, and the keys the pass carries ([`pass_keys`]); for a drop, also
-    /// the keys the system reports.
+    /// Notes one pass's input (`raw`, read before the pass runs): when files were dropped on the window in it, the
+    /// keys the pass leaves held ([`pass_keys`]), and the keys the system reports ([`native_keys`]).
     pub(crate) fn note_pass(&mut self, ctx: &egui::Context, raw: &egui::RawInput) {
         let dropped = !raw.dropped_files.is_empty();
-        self.observe(!raw.hovered_files.is_empty(), dropped, pass_keys(ctx, raw), if dropped { native_keys() } else { None });
+        self.observe(dropped, pass_keys(ctx, raw), if dropped { native_keys() } else { None });
     }
 
-    /// Notes one pass's input as [`Self::note_pass`] reads it. `native`: the keys the system reported for this
-    /// pass's drop, which stand for the release when there are any.
-    pub(crate) fn observe(&mut self, hovering: bool, dropped: bool, modifiers: egui::Modifiers, native: Option<egui::Modifiers>) {
+    /// Notes one pass's input as [`Self::note_pass`] reads it. `modifiers`: the keys the pass leaves held;
+    /// `native`: the keys the system reported for this pass's drop, which stand for the release when there are any.
+    pub(crate) fn observe(&mut self, dropped: bool, modifiers: egui::Modifiers, native: Option<egui::Modifiers>) {
         if dropped {
-            let before = self.hovering.take();
-            self.released = Some(native.unwrap_or_else(|| before.map_or(modifiers, |before| keys_union(before, modifiers))));
-        } else {
-            self.hovering = hovering.then_some(modifiers);
+            self.released = Some(native.unwrap_or(modifiers));
         }
     }
 

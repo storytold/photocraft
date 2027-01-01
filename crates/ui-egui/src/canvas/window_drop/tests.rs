@@ -362,13 +362,14 @@ fn drop_with_keys(h: &mut H, file: &std::path::Path, at: egui::Pos2, hover: egui
     h.run_steps(3);
 }
 
-/// Alt held at the release links the file, whether the pass that routes the drop still sees Alt or not, and only then.
+/// Alt held at the release links the file, whether the pass that routes the drop still sees Alt or not, and only then: an
+/// Alt let go before the drop, even in the same batch of events, or held only over the window, keeps the ordinary drop.
 #[test]
 fn a_file_dropped_with_alt_is_linked_by_the_keys_of_its_release() {
     use egui::Modifiers as M;
     let cases = [
         ("Alt in the release pass, up before the next", M::NONE, M::ALT, M::NONE, true),
-        ("Alt over the window, up as the files are dropped", M::ALT, M::NONE, M::NONE, true),
+        ("Alt over the window, up as the files are dropped", M::ALT, M::NONE, M::NONE, false),
         ("Alt throughout", M::ALT, M::ALT, M::ALT, true),
         ("no Alt", M::NONE, M::NONE, M::NONE, false),
         ("Alt pressed only after the release", M::NONE, M::NONE, M::ALT, false),
