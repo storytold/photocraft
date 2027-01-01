@@ -38,3 +38,20 @@ fn the_selection_menu_row_reads_last_filter_before_a_filter_and_the_filter_name_
     assert!(app.ui.canvas_tool_menu.is_some(), "the selection menu opens again");
     assert_eq!(last_filter_row(&mut app, &ctx), "Gaussian Blur");
 }
+
+/// #32280: the selection menu's Last Filter row repeating Tree on a Smart Object follows the saved `newLayer`, as the
+/// Filter menu's row does: enabled when the saved run drew on a new layer, greyed when it drew on the layer itself.
+#[test]
+fn the_selection_menu_row_repeating_tree_on_a_smart_object_follows_the_saved_new_layer() {
+    for new_layer in [true, false] {
+        let (mut app, _ctx) = app_with_selection();
+        app.run("filter.render.tree", json!({"newLayer": new_layer})).unwrap();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.sync_views();
+        right_click(&mut app, 16.0, 16.0);
+        let menu = app.ui.canvas_tool_menu.clone().expect("the selection menu opens");
+        let in_menu_bar = crate::menus::is_enabled(&app, "filter.lastFilter");
+        assert_eq!(in_menu_bar, new_layer, "newLayer {new_layer}: Filter > Last Filter");
+        assert_eq!(entry_enabled(&app, &menu, "filter.lastFilter"), new_layer, "newLayer {new_layer}: the selection menu's row");
+    }
+}

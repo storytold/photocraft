@@ -66,9 +66,9 @@ pub(crate) fn resolve_render_seed(id: &str, p: &mut Value) {
 }
 
 /// The `run_params` hook: the journal (Last Filter, recorded actions) keeps the step without the seed
-/// its dialog drew, so a repeat draws a new pattern (#27685).
+/// its dialog drew, so a repeat draws a new pattern (#27685). So does Tree with Randomize Shapes (#32280).
 pub(crate) fn journal_drawn_seed(_: &Session, id: &str, p: &mut Value) {
-    if draws_new_pattern(id)
+    if (draws_new_pattern(id) || id == "filter.render.tree")
         && let Value::Object(m) = p
     {
         m.remove(DRAWN_SEED);

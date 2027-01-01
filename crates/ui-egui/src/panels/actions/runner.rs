@@ -296,6 +296,9 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if id == "filter.other.custom" {
         add_custom_defaults(&mut values);
     }
+    if id == "filter.render.tree" {
+        start_tree(app, dialog, &mut values);
+    }
     // A step with values for the rows Shadows/Highlights' compact form hides opens expanded, or those rows would refuse
     // them and OK would apply their defaults.
     if id == crate::dialogs::shadows_highlights_dialog::COMMAND && crate::dialogs::shadows_highlights_dialog::carries_hidden_rows(&values) {
@@ -363,6 +366,26 @@ fn add_custom_defaults(values: &mut Value) {
     object.insert("kernel".into(), json!(kernel));
     for (key, value) in [("scale", json!(1)), ("offset", json!(0))] {
         object.entry(key).or_insert(value);
+    }
+}
+
+/// A Tree step's editor uses the command defaults for missing or null Arrangement and Randomize Shapes values.
+/// Randomize Shapes is off while Arrangement is restored so the row accepts the value. The preview and OK keep the
+/// step's hidden seed for Arrangement 1 with Randomize Shapes off.
+fn start_tree(app: &mut PhotocraftApp, dialog: DialogId, values: &mut Value) {
+    if values.is_null() {
+        *values = json!({});
+    }
+    let Some(object) = values.as_object_mut() else { return };
+    for (key, default) in [("arrangement", json!(1)), ("randomizeShapes", json!(false))] {
+        if object.get(key).is_none_or(Value::is_null) {
+            object.insert(key.into(), default);
+        }
+    }
+    let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog) else { return };
+    form.set_field("randomizeShapes", FieldValue::Bool(false));
+    if let Some(seed) = object.get("seed").and_then(Value::as_f64) {
+        form.set_field("seed", FieldValue::Number(seed));
     }
 }
 
