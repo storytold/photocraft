@@ -839,6 +839,7 @@ fn alpha_names_count_the_merged_transparency() {
 fn writer(doc: &Document) -> Ex<'static> {
     Ex {
         ctl: photocraft_raster::Interrupt::NONE,
+        inside_styled_group: false,
         stage: None,
         fmt: doc.pixel_format(),
         dpi: 72.0,

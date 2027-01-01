@@ -193,6 +193,8 @@ struct Ex<'c> {
     /// written into the `TySh` data this export re-serializes.
     text_index: std::collections::HashMap<photocraft_doc::LayerId, i32>,
     canvas: photocraft_geom::Rect,
+    /// A group's effect frame includes the stored pixels of its descendants.
+    inside_styled_group: bool,
     records: Vec<LayerRecord>,
     warnings: Vec<String>,
     /// Guides (artboard blocks list the guides inside each board).
@@ -389,9 +391,15 @@ impl Ex<'_> {
             s.clone()
         };
         // For a new pixel layer, colour under zero alpha doesn't extend the artwork (#27520).
-        // Keep stored samples for imported records, rendered caches and layers whose effects
-        // can cover the transparent margins. Masks have their own default and bounds below.
-        let content = if stored.is_none() && matches!(layer.content, LayerContent::Raster(_)) && layer.advanced.transparency_shapes {
+        // Effects can use the whole frame for an origin or scale, even on a parent group.
+        // Keep that frame for saved styles, including ones the user can turn back on.
+        // Imported records, rendered caches and masks keep their own bounds.
+        let content = if stored.is_none()
+            && matches!(layer.content, LayerContent::Raster(_))
+            && layer.advanced.transparency_shapes
+            && layer.effects.items.is_empty()
+            && !self.inside_styled_group
+        {
             s.covered_bounds()
         } else {
             s.content_bounds()
@@ -1501,7 +1509,10 @@ impl Ex<'_> {
                         ],
                         ..Default::default()
                     });
+                    let outer = self.inside_styled_group;
+                    self.inside_styled_group |= !l.effects.items.is_empty();
                     self.emit(&g.children, tick);
+                    self.inside_styled_group = outer;
                     let kind = if g.expanded { SectionType::OpenFolder } else { SectionType::ClosedFolder };
                     let lsct = TaggedBlock::section_divider(kind, Some(PsdBlend::from_key(l.blend.psd_key())), None);
                     let r = self.record(l, std::iter::once(lsct).chain(extra).collect(), None);

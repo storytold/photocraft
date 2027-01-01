@@ -98,3 +98,46 @@ fn clear_colour_does_not_enlarge_the_artwork_or_crop_its_mask() {
     let file = PsdFile::from_bytes(&bytes).unwrap();
     assert_eq!(file.layers()[0].rect, Rect::from_xywh(0, 0, doc.size.width, doc.size.height));
 }
+
+#[test]
+fn clear_margins_keep_a_linked_pattern_in_place_on_a_layer_or_its_parent_group() {
+    use photocraft_color::BlendMode;
+    use photocraft_doc::{Effect, FxCommon, Pattern, PixelFormat, Surface};
+
+    // A two-colour tile and a one-pixel margin make a change of origin visible.
+    let mut tile = Surface::new(PixelFormat::RGBA8);
+    tile.write_pixel(0, 0, &[1.0, 0.0, 0.0, 1.0]);
+    tile.write_pixel(1, 0, &[0.0, 0.0, 1.0, 1.0]);
+    let pattern = Pattern::new("Stripes", tile, 2, 1);
+    for grouped in [false, true] {
+        let mut doc = Document::new("Pattern", Size::new(5, 3), ColorMode::Rgb, SampleType::U8);
+        let mut layer = Layer::raster("Ink", doc.pixel_format());
+        let pixels = layer.surface_mut().unwrap();
+        pixels.fill_rect(doc.bounds(), &[1.0, 1.0, 1.0, 0.0]);
+        let ink = PixelRect::new(1, 0, 4, 3);
+        pixels.fill_rect(ink, &[0.0, 0.0, 0.0, 1.0]);
+        let mut sibling = Layer::new("Plain", layer.content.clone());
+        sibling.visible = false;
+        if grouped {
+            layer = Layer::group("Outer", vec![Layer::group("Inner", vec![layer])]);
+        }
+        layer.effects.items.push(Effect::PatternOverlay {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            name: pattern.name.clone(),
+            id: pattern.id.clone(),
+            scale: 1.0,
+            angle: 0.0,
+            link: true,
+            phase: (0.0, 0.0),
+        });
+        doc.patterns.push(pattern.clone());
+        doc.layers.push(layer);
+        doc.layers.push(sibling);
+        let before = photocraft_compose::flatten(&doc);
+        assert_ne!(before.get(1, 1), before.get(2, 1), "the stripes must be visible");
+        let bytes = export(&doc, "linked.psd", &ExportOptions::default()).unwrap().bytes;
+        let back = import("linked.psd", &bytes).unwrap().document;
+        assert_eq!(photocraft_compose::flatten(&back).to_rgba8(), before.to_rgba8(), "grouped: {grouped}");
+        assert_eq!(back.layers[1].psd_rect, Some(ink), "the next sibling still trims its clear margins");
+    }
+}

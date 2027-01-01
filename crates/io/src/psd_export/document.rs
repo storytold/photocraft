@@ -202,6 +202,7 @@ fn export_supported_document(
         used_ids: Default::default(),
         layer_ids: Default::default(),
         canvas: doc.bounds(),
+        inside_styled_group: false,
         records: Vec::new(),
         warnings: Vec::new(),
         guides: doc.guides.clone(),
