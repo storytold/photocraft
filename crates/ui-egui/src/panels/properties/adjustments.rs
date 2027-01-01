@@ -1,6 +1,7 @@
 //! The Adjustments panel: a grid of one-click adjustment layers. Also the Properties panel menu's adjustment entries
 //! before the dock's own rows: Auto-Select Parameter, then Reset Vibrance for a Vibrance layer (#19661), Reset Photo
-//! Filters for a Photo Filter layer (#25851) or Reset Posterize for a Posterize layer (#25890).
+//! Filters for a Photo Filter layer (#25851), Reset Posterize for a Posterize layer (#25890), or the preset entries
+//! and Reset Exposure for an Exposure layer (#25646).
 
 use std::sync::Arc;
 
@@ -57,9 +58,21 @@ pub(crate) enum PropertiesCommand {
     /// state).
     #[command(label = "Reset Posterize")]
     ResetPosterize,
+    /// Exposure presets (#9265) are not yet wired; listed greyed in the Properties panel menu (#25646) rather than as
+    /// a silent no-op.
+    #[command(label = "Save Exposure Preset…")]
+    SaveExposurePreset,
+    #[command(label = "Load Exposure Preset…")]
+    LoadExposurePreset,
+    #[command(label = "Delete Current Preset")]
+    DeleteExposurePreset,
+    /// An Exposure layer's Exposure, Offset and Gamma Correction back to 0 / 0 / 1, through `layer.setAdjustment`
+    /// (one "Modify Exposure Layer" state).
+    #[command(label = "Reset Exposure")]
+    ResetExposure,
 }
 
-/// The engine command both Reset entries run.
+/// The engine command Reset Photo Filters, Reset Posterize and Reset Exposure run.
 const SET_ADJUSTMENT: &str = "layer.setAdjustment";
 
 /// The engine command of the menu's Reset Vibrance: the layer's values back to its kind's defaults.
@@ -105,16 +118,38 @@ fn posterize_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
     shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::Posterize { .. }))
 }
 
+/// The Exposure layer whose controls the panel shows.
+fn exposure_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
+    shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::Exposure { .. }))
+}
+
 /// Whether Levels differs from the default for the document's mode, so that Reset Posterize has something to do.
 fn posterize_changed(app: &PhotocraftApp, current: &Adjustment) -> bool {
     let Some(state) = app.session.active() else { return false };
     photocraft_engine::adjust_params::default_for("posterize", state.doc.mode).is_ok_and(|default| default != *current)
 }
 
-/// The menu's rows for a Vibrance, a Photo Filter or a Posterize layer: Auto-Select Parameter, a separator, the kind's
-/// Reset (the dock adds Close and Close Tab Group after them); none for another target, as other kinds are not measured
-/// here.
+/// Whether Exposure, Offset or Gamma Correction differs from the defaults (0 / 0 / 1), so that Reset Exposure has
+/// something to do.
+fn exposure_changed(app: &PhotocraftApp, current: &Adjustment) -> bool {
+    let Some(state) = app.session.active() else { return false };
+    photocraft_engine::adjust_params::default_for("exposure", state.doc.mode).is_ok_and(|default| default != *current)
+}
+
+/// The menu's rows for a Vibrance, Photo Filter, Posterize or Exposure layer (the dock adds Close and Close Tab Group
+/// after them); none for another target, as other kinds are not measured here.
 pub(crate) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    if exposure_layer(app).is_some() {
+        return vec![
+            PanelRow::Command(CommandRef::from(PropertiesCommand::AutoSelectParameter)),
+            PanelRow::Separator,
+            PanelRow::Command(CommandRef::from(PropertiesCommand::SaveExposurePreset)),
+            PanelRow::Command(CommandRef::from(PropertiesCommand::LoadExposurePreset)),
+            PanelRow::Command(CommandRef::from(PropertiesCommand::DeleteExposurePreset)),
+            PanelRow::Separator,
+            PanelRow::Command(CommandRef::from(PropertiesCommand::ResetExposure)),
+        ];
+    }
     let reset = if vibrance_layer(app).is_some() {
         CommandRef::new(RESET)
     } else if photo_filter_layer(app).is_some() {
@@ -134,6 +169,10 @@ pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
         (CommandRef::new(RESET), reset_title("Vibrance")),
         (CommandRef::from(PropertiesCommand::ResetPhotoFilters), tl!("Reset Photo Filters").to_string()),
         (CommandRef::from(PropertiesCommand::ResetPosterize), tl!("Reset Posterize").to_string()),
+        (CommandRef::from(PropertiesCommand::SaveExposurePreset), tl!("Save Exposure Preset…").to_string()),
+        (CommandRef::from(PropertiesCommand::LoadExposurePreset), tl!("Load Exposure Preset…").to_string()),
+        (CommandRef::from(PropertiesCommand::DeleteExposurePreset), tl!("Delete Current Preset").to_string()),
+        (CommandRef::from(PropertiesCommand::ResetExposure), tl!("Reset Exposure").to_string()),
     ]
     .into_iter()
     .map(|(command, label)| PanelRow::Labelled(craft::ui::runtime::env::Label::from(label), command))
@@ -148,12 +187,13 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
     let vibrance_resettable = vibrance.is_some() && app.session.is_enabled(RESET);
     let photo_filter = photo_filter_layer(app).is_some();
     let posterize = posterize_layer(app).map(|(_, current)| posterize_changed(app, current));
+    let exposure = exposure_layer(app).map(|(_, current)| exposure_changed(app, current));
     let auto = auto_select(app.ctx());
     let mask_and_levels = (mask, levels.map(|facts| (facts.at_defaults, facts.auto)));
-    let facts = (mask_and_levels, vibrance.clone(), vibrance_resettable, photo_filter, posterize, auto, crate::i18n::current().code());
+    let facts = (mask_and_levels, vibrance.clone(), vibrance_resettable, photo_filter, posterize, exposure, auto, crate::i18n::current().code());
     derived_states(app, name, &facts, || {
         let mut states = super::masks_flyout::command_states(mask, levels);
-        if vibrance.is_some() || photo_filter || posterize.is_some() {
+        if vibrance.is_some() || photo_filter || posterize.is_some() || exposure.is_some() {
             states.push((CommandRef::from(PropertiesCommand::AutoSelectParameter), CommandState::new().checked(auto).title(tl!("Auto-Select Parameter"))));
         }
         if let Some((_, kind)) = &vibrance {
@@ -164,6 +204,12 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
         }
         if let Some(changed) = posterize {
             states.push((CommandRef::from(PropertiesCommand::ResetPosterize), CommandState::new().enabled(changed).title(tl!("Reset Posterize"))));
+        }
+        if let Some(changed) = exposure {
+            states.push((CommandRef::from(PropertiesCommand::SaveExposurePreset), CommandState::new().enabled(false).title(tl!("Save Exposure Preset…"))));
+            states.push((CommandRef::from(PropertiesCommand::LoadExposurePreset), CommandState::new().enabled(false).title(tl!("Load Exposure Preset…"))));
+            states.push((CommandRef::from(PropertiesCommand::DeleteExposurePreset), CommandState::new().enabled(false).title(tl!("Delete Current Preset"))));
+            states.push((CommandRef::from(PropertiesCommand::ResetExposure), CommandState::new().enabled(changed).title(tl!("Reset Exposure"))));
         }
         states
     })
@@ -247,6 +293,26 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
             }
             true
         }
+        Some(PropertiesCommand::ResetExposure) => {
+            let target = exposure_layer(app).filter(|(_, current)| exposure_changed(app, current)).map(|(id, current)| (id, current.clone()));
+            if let Some((id, current)) = target {
+                // The panel's Reset as a state of its own: no `coalesce` with the layer's pending edit, and no
+                // `historyName`, so the state is "Modify Exposure Layer", as measured.
+                let mut params = crate::adjust_editors::layer_reset(app, id, &current);
+                if let Some(object) = params.as_object_mut() {
+                    object.remove("coalesce");
+                    object.remove("historyName");
+                }
+                if let Err(err) = app.run(SET_ADJUSTMENT, params) {
+                    app.ui.status = err;
+                    app.ui.status_error = true;
+                }
+                app.live_adjust = None;
+            }
+            true
+        }
+        // The greyed preset entries do nothing until Exposure presets (#9265) land.
+        Some(PropertiesCommand::SaveExposurePreset | PropertiesCommand::LoadExposurePreset | PropertiesCommand::DeleteExposurePreset) => true,
         None if command.id == RESET => {
             // With no Vibrance layer shown, the command is not the menu's: it goes on to the engine dispatch.
             let Some((id, _)) = vibrance_layer(app) else { return false };
