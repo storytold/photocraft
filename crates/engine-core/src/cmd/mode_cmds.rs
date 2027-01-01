@@ -682,13 +682,24 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
             && opaque
             && doc.depth == SampleType::U8
             && matches!(kind, PaletteKind::Exact | PaletteKind::Web | PaletteKind::Perceptual | PaletteKind::Selective | PaletteKind::Adaptive);
-        let reserve_transparent = has_clear || opaque_transparent_entry;
-        let opaque_budget = if reserve_transparent { colors.saturating_sub(1).max(1) } else { colors };
+        // The transparent entry counts toward Colors. An image with clear pixels keeps its budget of at least two
+        // opaque entries; only the new opaque-image entry can take the whole count but one.
+        let opaque_budget = if has_clear {
+            colors.saturating_sub(1).max(2)
+        } else if opaque_transparent_entry {
+            colors.saturating_sub(1).max(1)
+        } else {
+            colors
+        };
         let mut pal = quantize::build_palette(&px, kind, opaque_budget, forced).map_err(|e| bad(CMD, e))?;
         // Exact must reserve one palette slot for clear pixels.
         if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
             return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
         }
+        // Forced colours are never cut: when they already fill Colors, a computed palette of an opaque image has no
+        // room left for the entry and keeps today's table, rather than going past Colors.
+        let room_for_entry = !matches!(kind, PaletteKind::Perceptual | PaletteKind::Selective | PaletteKind::Adaptive) || pal.len() < colors;
+        let reserve_transparent = has_clear || (opaque_transparent_entry && room_for_entry);
         let transparent = (reserve_transparent && pal.len() < 256).then_some(pal.len());
         let w = doc.size.width as usize;
         // The transparent entry joins the table after mapping, so no opaque pixel can take it.

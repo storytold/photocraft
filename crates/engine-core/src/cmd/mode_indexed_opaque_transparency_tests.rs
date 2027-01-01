@@ -283,3 +283,54 @@ fn opaque_two_color_computed_palettes_stay_within_two_color_budget() {
         assert_eq!(surf.rgba(1, 0)[3], 1.0, "{palette}");
     }
 }
+
+#[test]
+fn forced_colours_filling_colors_leave_no_room_for_the_entry_on_opaque_images() {
+    for palette in ["adaptive", "perceptual", "selective"] {
+        // The default forced colours are black and white: they fill Colors 2, so the table stays at two entries.
+        let mut s = opaque_n_color_session(32);
+        let reply = s.execute("image.mode.indexedColor", json!({"palette": palette, "colors": 2, "dither": "none", "transparency": true})).unwrap();
+        assert_eq!(reply, json!({"colors": 2, "transparentIndex": null}), "{palette}");
+        let table = s.active().unwrap().doc.color_table.as_ref().unwrap();
+        assert_eq!((table.colors.len(), table.transparent), (2, None), "{palette}");
+
+        // With room for one more colour the entry counts toward Colors again.
+        let mut s = opaque_n_color_session(32);
+        let reply = s.execute("image.mode.indexedColor", json!({"palette": palette, "colors": 3, "dither": "none", "transparency": true})).unwrap();
+        assert_eq!(reply, json!({"colors": 3, "transparentIndex": 2}), "{palette}");
+    }
+}
+
+/// A 4×1 transparent document holding `pixels`.
+fn session_with_pixels(pixels: [[f32; 4]; 4]) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 1, "mode": "rgb", "depth": 8, "background": "transparent"})).unwrap();
+    s.edit("setup", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        for (x, c) in (0..).zip(pixels) {
+            surf.write_region(photocraft_geom::Rect::new(x, 0, x + 1, 1), &photocraft_raster::from_rgba(&fmt, c));
+        }
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+#[test]
+fn image_with_clear_pixels_keeps_two_opaque_entries_at_two_colors() {
+    let px = [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 0.0, 0.0]];
+    for palette in ["adaptive", "perceptual", "selective"] {
+        let mut s = session_with_pixels(px);
+        let reply =
+            s.execute("image.mode.indexedColor", json!({"palette": palette, "colors": 2, "forced": "none", "dither": "none", "transparency": true})).unwrap();
+        assert_eq!(reply, json!({"colors": 3, "transparentIndex": 2}), "{palette}: two opaque entries plus the transparent one");
+    }
+    // Uniform keeps black and blue: the cube's first two entries.
+    let mut s = session_with_pixels([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.0]]);
+    s.execute("image.mode.indexedColor", json!({"palette": "uniform", "colors": 2, "forced": "none", "dither": "none", "transparency": true})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let table = doc.color_table.as_ref().unwrap();
+    assert_eq!(&table.colors[..2], &[[0, 0, 0], [0, 0, 255]]);
+    assert_eq!(doc.layers[0].surface().unwrap().rgba(1, 0), [0.0, 0.0, 1.0, 1.0], "the blue pixel stays blue");
+}
