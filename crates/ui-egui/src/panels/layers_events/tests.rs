@@ -432,26 +432,6 @@ fn footer_and_drop_events_follow_the_targets() {
     send(&mut app, vec![LayersEvent::footer_drop(LayersFooterButton::Delete, vec![LayerRowKey::Filters(LayerId(a), None)])]);
     assert!(filter_commands(&app, a).is_empty());
 
-    // A filter dropped on another smart object moves there; with ⌥ it is copied; on a pixel layer nothing happens.
-    type Transfer = (&'static str, &'static str, bool, bool, &'static [&'static str], &'static [&'static str]);
-    let transfers: [Transfer; 4] = [
-        ("onto another smart object: moves", OFFSET, false, false, &[BLUR], &[OFFSET]),
-        ("⌥ onto another smart object: copies", BLUR, true, false, &[BLUR, OFFSET], &[BLUR]),
-        ("onto a pixel layer: nothing", BLUR, false, true, &[BLUR, OFFSET], &[]),
-        ("onto a pixel layer with ⌥: nothing", BLUR, true, true, &[BLUR, OFFSET], &[]),
-    ];
-    for (case, filter, copy, onto_pixels, on_a, on_b) in transfers {
-        let (mut app, a, b, c) = fresh();
-        let steps = app.session.active().unwrap().history.past_len();
-        let to = if onto_pixels { c } else { b };
-        let row = LayerRowKey::Filters(LayerId(a), Some(filter_row(&app, a, filter)));
-        send(&mut app, vec![dropped(LayerDrop::Transfer(RowTransfer::new(vec![row], LayerId(to), copy)))]);
-        assert_eq!(filter_commands(&app, a), on_a.to_vec(), "{case}: Smart A");
-        assert_eq!(filter_commands(&app, b), on_b.to_vec(), "{case}: Smart B");
-        let changed = !on_b.is_empty();
-        assert_eq!(app.session.active().unwrap().history.past_len(), steps + usize::from(changed), "{case}: one undo step");
-    }
-
     // A drop within the stack: Gaussian Blur (row 1) onto row 0 lands above Offset's row, so the document order
     // is [Offset, Blur] and the moved filter (now index 1) stays picked.
     let (mut app, a, _, _) = fresh();
@@ -479,6 +459,51 @@ fn footer_and_drop_events_follow_the_targets() {
     send(&mut app, vec![LayersEvent::activate(LayerRowKey::Filters(LayerId(b), Some(0)), ActivateOn::Row)]);
     assert!(app.dialog_open(), "Camera Raw opened");
     assert_eq!(active(&app), Some(LayerId(b)), "on the copy's smart object");
+}
+
+/// Smart filters dropped on another layer's row: a smart object takes them, and a pixel layer is converted to one
+/// first (#12991).
+#[test]
+fn smart_filter_drops_move_copy_or_convert() {
+    let fresh = || {
+        let (s, a, b, c) = smart_session();
+        (app_of(s), a, b, c)
+    };
+    // A filter dropped on another smart object moves there; with ⌥ it is copied. A pixel layer with pixels is
+    // converted to a smart object that takes the filter, in the same undo step (#12991); an empty one refuses, as
+    // Convert to Smart Object does, and nothing happens.
+    enum Onto {
+        Smart,
+        Pixels,
+        Empty,
+    }
+    type Transfer = (&'static str, &'static str, bool, Onto, &'static [&'static str], &'static [&'static str]);
+    let transfers: [Transfer; 6] = [
+        ("onto another smart object: moves", OFFSET, false, Onto::Smart, &[BLUR], &[OFFSET]),
+        ("⌥ onto another smart object: copies", BLUR, true, Onto::Smart, &[BLUR, OFFSET], &[BLUR]),
+        ("onto a pixel layer: converts it and moves", OFFSET, false, Onto::Pixels, &[BLUR], &[OFFSET]),
+        ("⌥ onto a pixel layer: converts it and copies", BLUR, true, Onto::Pixels, &[BLUR, OFFSET], &[BLUR]),
+        ("onto an empty pixel layer: nothing", BLUR, false, Onto::Empty, &[BLUR, OFFSET], &[]),
+        ("onto an empty pixel layer with ⌥: nothing", BLUR, true, Onto::Empty, &[BLUR, OFFSET], &[]),
+    ];
+    for (case, filter, copy, onto, on_a, on_b) in transfers {
+        let (mut app, a, b, c) = fresh();
+        if matches!(onto, Onto::Pixels) {
+            app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+        }
+        let steps = app.session.active().unwrap().history.past_len();
+        let to = if matches!(onto, Onto::Smart) { b } else { c };
+        let tree = PhotoLayers::new(&app, app.session.active().unwrap(), &app.ui.layer_filter, false, None);
+        assert!(tree.takes_smart_filters(&LayerId(to)), "{case}: the panel offers the drop");
+        let row = LayerRowKey::Filters(LayerId(a), Some(filter_row(&app, a, filter)));
+        send(&mut app, vec![dropped(LayerDrop::Transfer(RowTransfer::new(vec![row], LayerId(to), copy)))]);
+        // The converted pixel layer is a new smart object, active as the pixel layer was.
+        let target = if matches!(onto, Onto::Pixels) { active(&app).unwrap().0 } else { to };
+        assert_eq!(filter_commands(&app, a), on_a.to_vec(), "{case}: Smart A");
+        assert_eq!(filter_commands(&app, target), on_b.to_vec(), "{case}: the target");
+        let changed = !on_b.is_empty();
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps + usize::from(changed), "{case}: one undo step");
+    }
 }
 
 /// Layer masks moved or copied onto a group (#10485) and refused onto a masked row, and a layer dropped into a frame.
@@ -522,6 +547,39 @@ fn mask_and_frame_drops_follow_the_targets() {
 }
 
 // ------------------------------------------------------------------------------------ menu picks
+
+#[test]
+fn fx_footer_menu_tracks_the_active_layer() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    let mut app = app_of(s);
+    let check = |app: &PhotocraftApp, enabled| {
+        let st = app.session.active().unwrap();
+        let tree = PhotoLayers::new(app, st, &app.ui.layer_filter, false, None);
+        let footer = tree.footer();
+        let entries: Vec<_> = footer.style_menu.iter().filter(|entry| entry.is_item()).collect();
+        assert_eq!(entries.len(), 11);
+        for entry in entries {
+            let kind = entry.value().unwrap();
+            let command = if kind.is_empty() { "layer.layerStyle.blendingOptions".into() } else { format!("layer.layerStyle.{kind}") };
+            assert_eq!(entry.is_enabled(), enabled, "Layers panel: {command}");
+            assert_eq!(crate::menus::is_enabled(app, &command), enabled, "Layer menu: {command}");
+        }
+    };
+    check(&app, false);
+    let ctx = app.ctx().clone();
+    for command in ["layer.layerStyle.blendingOptions", "layer.layerStyle.dropShadow"] {
+        let error = crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap_err();
+        assert!(error.contains("Background"), "{command}: {error}");
+    }
+    send(&mut app, vec![LayersEvent::Footer(LayersFooterAction::Style("dropShadow".into()))]);
+    assert!(!app.dialog_open());
+
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
+    check(&app, true);
+    send(&mut app, vec![LayersEvent::Footer(LayersFooterAction::Style("dropShadow".into()))]);
+    assert!(app.dialog_open());
+}
 
 /// The row menu's `layersPanel:*` values run their rules.
 #[test]
@@ -583,6 +641,9 @@ fn row_lock_layers_opens_the_dialog() {
     assert!(crate::layers_panel_ui::owns(dialog.key.as_deref().unwrap_or_default()), "the Lock Layers dialog");
     assert!(!layer(&app, masked).locks.any(), "nothing is locked before OK");
     assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step yet");
+    // The dialog opens on the layer's own locks (none), so the test ticks All itself (#30761).
+    crate::dialogs::testing::show(&mut app);
+    crate::new_layer_ui::testing::set(&mut app, dialog.id, "all", json!(true)).unwrap();
     crate::dialogs::testing::confirm(&mut app, dialog.id).unwrap();
     assert!(layer(&app, masked).locks.all, "OK locks the clicked layer with All ticked");
 
@@ -637,6 +698,12 @@ fn panel_lock_all_preserves_an_empty_new_type_layer() {
 
     assert!(app.ui.text_edit.is_some(), "the empty Type session stays open");
     assert!(layer(&app, edit.layer).locks.all, "Lock All applies to the still-existing target");
+
+    // #30489: ending the edit drops the layer the tool made and keeps nothing of, whatever lock the panel put on it.
+    crate::type_tool::commit(&mut app);
+    assert!(app.ui.text_edit.is_none(), "the edit ends");
+    assert!(app.session.active().unwrap().doc.layer(LayerId(edit.layer)).is_none(), "the empty layer is gone");
+    assert!(!app.ui.status_error, "and says nothing");
 }
 
 /// Layer › Vector Mask's `id` entry as the menu shows it: its label and whether it is enabled.
@@ -707,7 +774,7 @@ fn vector_mask_entries_follow_the_active_layer_and_the_language() {
     app.run("layer.select", json!({"layer": masked})).unwrap();
     assert_eq!(labels(&app), ["Enable Vector Mask", "Link Vector Mask"], "layer {masked}");
     let layer_mask = crate::menus::menu_rows(&app).into_iter().find(|r| r.command.id == "layer.layerMask.enabled").unwrap();
-    assert_eq!(layer_mask.label, "Disable Layer Mask", "the layer mask of the same layer is on");
+    assert_eq!(layer_mask.label, "Disable", "the layer mask of the same layer is on");
     let catalog = "\tDisable Vector Mask\tVektormaske deaktivieren\n\tEnable Vector Mask\tVektormaske aktivieren\n\tLink Vector Mask\tVektormaske verknüpfen\n\tUnlink Vector Mask\tVerknüpfung der Vektormaske aufheben\n";
     let german = crate::i18n::fixture_lang("de", catalog);
     let titles = |app: &PhotocraftApp| {
@@ -767,6 +834,9 @@ fn activate_and_fx_events_open_the_right_editor() {
     let mut app = app_of(s);
     let ctx = app.ctx().clone();
     assert_eq!(active(&app), Some(LayerId(c)));
+    // Offset sits above Gaussian Blur: the notice about the filters above has its "Don't show again" ticked, so
+    // the dialog opens alone (#26617).
+    crate::dialogs::alerts::remember_skip(&mut app, crate::smart_filter_dialog::FILTERS_ABOVE_PREF);
 
     // Blending Options opens the blending dialog and picks the smart object.
     let blur_row = LayerRowKey::Filters(LayerId(a), Some(filter_row(&app, a, BLUR)));

@@ -607,3 +607,21 @@ fn new_with_the_tools_shape_name_keeps_the_tool_on_its_shape() {
         );
     }
 }
+
+/// #31963: a long new name is stored cut, and the selection and the Custom Shape tool stay on the renamed shape.
+#[test]
+fn renaming_to_a_long_name_keeps_the_selection_and_the_tool() {
+    let ctx = egui::Context::default();
+    for shape in ["B", "Heart"] {
+        let mut app = app_named("A", "B");
+        app.ui.presets_ui.selected.insert(SHAPES.id.into(), shape.into());
+        app.ui.presets_ui.custom_shape = shape.into();
+        apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::rename(PresetKey::Item(shape.into()), "é".repeat(300))]);
+        let stored = "é".repeat(photocraft_engine::edit_menu_cmds::MAX_SHAPE_NAME);
+        assert!(all_groups(&app.session).iter().flat_map(|g| &g.items).any(|s| s.name == stored), "{shape}");
+        // A defined shape's key has its group and position also while its name is unique (#30929).
+        let key = if shape == "B" { super::positioned_key(&stored, CUSTOM_GROUP, 1) } else { stored.clone() };
+        assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id), Some(&key), "{shape}");
+        assert_eq!(app.ui.presets_ui.custom_shape, key, "{shape}");
+    }
+}

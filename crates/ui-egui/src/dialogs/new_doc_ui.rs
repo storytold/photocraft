@@ -10,7 +10,7 @@ use craft::ui::patterns::form_dialogs::{
     BackgroundContents, BitDepth, ColorMode as DialogMode, ColorProfiles, DocumentOptions, HostedNewDocument, NewDocumentDialog, PIXEL_ASPECTS, SQUARE_PIXELS,
 };
 use craft::ui::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary};
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{Env, UnitKind, UnitWords, Word, WordRows, WordsOverride, with_env};
 use photocraft_color::ColorMode;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::document_preset_cmds::DocumentSettings;
@@ -38,9 +38,31 @@ const MODES: [(ColorMode, DialogMode); 5] = [
     (ColorMode::Lab, DialogMode::Lab),
 ];
 
+/// Use the English unit spellings from Print and Info in File › New (#31078), in the hosted dialog and in the legacy
+/// one that the "Use Legacy “New Document” Interface" preference opens instead.
+/// Override each untranslated name separately so a partially translated language keeps its own names.
+pub(super) fn with_unit_names(app: &mut PhotocraftApp, ui: &mut egui::Ui, show: impl FnOnce(&mut PhotocraftApp, &mut egui::Ui)) {
+    let open = app.framework.dialogs.get::<HostedNewDocument>().is_some() || app.framework.dialogs.get::<super::legacy_new_dialog::LegacyNew>().is_some();
+    if !open {
+        return show(app, ui);
+    }
+    let names = Env::of(ui).words::<UnitWords>();
+    let mut rows = WordRows::new();
+    for (name, key, fallback, spelling) in [
+        (&names.centimetres_name, "units.centimetresName", "Centimetres", "Centimeters"),
+        (&names.millimetres_name, "units.millimetresName", "Millimetres", "Millimeters"),
+        (&names.pixels_per_centimetre_name, "units.pixelsPerCentimetreName", "Pixels/Centimetre", "Pixels/Centimeter"),
+    ] {
+        if name.as_str() == fallback {
+            rows = rows.row(Word::keyed(key, fallback), spelling);
+        }
+    }
+    with_env(ui, |set| set.words = Some(WordsOverride::Overlay(rows)), |ui| show(app, ui));
+}
+
 /// Opens File › New on the last created settings and returns the dialog's id.
 pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
-    let options = app.new_document_options();
+    let mut options = app.new_document_options();
     // An image on the clipboard is offered as the Clipboard preset; the dialog opens on it, at its size.
     let clipboard = app.new_document_clipboard();
     let background = app.session.tools.background;
@@ -53,6 +75,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
     let (print_unit, screen_unit) = (shown_unit(units.print_resolution_unit), shown_unit(units.screen_resolution_unit));
     let profiles = profiles(app);
     let custom = custom_pixel_aspects(app);
+    options.pixel_aspect = listed_pixel_aspect(&custom, &options.pixel_aspect);
     let dialog = HostedNewDocument::new(app.ctx(), options, move |options| {
         let mut dialog = NewDocumentDialog::new(Bind::bound(options))
             .background_color(background)
@@ -151,7 +174,8 @@ pub(crate) fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
     }
     // The new document gets the picked ratio, Square Pixels included, whatever View › Pixel Aspect Ratio held before
     // (#14034). The ratio is app-wide, so this sets the view's.
-    app.ui.view.pixel_aspect = listed_pixel_aspect(app, &options.pixel_aspect);
+    let ratio = listed_pixel_aspect(&custom_pixel_aspects(app), &options.pixel_aspect);
+    crate::view_cmds::choose_pixel_aspect(app, ratio);
     let mut kept = options.clone();
     kept.name.clear();
     craft::ui::runtime::memory::set_saved_value(app.ctx(), &LAST_CREATED, Some(kept));
@@ -160,16 +184,28 @@ pub(crate) fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
 }
 
 /// View › Pixel Aspect Ratio's saved custom ratios as the dialog's own entries: `(id, name)` with the view's
-/// `custom:<ratio>:<name>` ids, in the view menu's order. The names are the user's.
+/// `custom:<ratio>:<name>` ids, in the view menu's order. The names are the user's; one that
+/// several have gets the factor too (#27908).
 pub(crate) fn custom_pixel_aspects(app: &PhotocraftApp) -> Vec<(String, String)> {
-    app.ui.shell.custom_pars.iter().map(|c| (format!("custom:{}:{}", c.ratio, c.name), c.name.clone())).collect()
+    let pars = &app.ui.shell.custom_pars;
+    let label = |c: &crate::workspace_ui::CustomPar| {
+        let shared = pars.iter().filter(|other| other.name == c.name).count() > 1;
+        let factor = || crate::workspace_ui::label_factor(&c.name, c.ratio, pars.iter().map(|other| (other.name.as_str(), other.ratio)));
+        if shared { format!("{} ({})", c.name, factor()) } else { c.name.clone() }
+    };
+    pars.iter().map(|c| (format!("custom:{}:{}", c.ratio, c.name), label(c))).collect()
 }
 
-/// `id` while the dialog lists it, else Square Pixels: the dialog shows an id it no longer lists (a custom ratio
-/// deleted since it was remembered) as Square Pixels, and Create gives what it showed.
-fn listed_pixel_aspect(app: &PhotocraftApp, id: &str) -> String {
-    let listed = PIXEL_ASPECTS.iter().any(|(known, _)| *known == id) || custom_pixel_aspects(app).iter().any(|(custom, _)| custom == id);
-    if listed { id.to_owned() } else { SQUARE_PIXELS.to_owned() }
+/// `id` as the dialog lists it now, with `custom` from [`custom_pixel_aspects`]. A custom ratio renamed since it was
+/// remembered is the saved one with its factor, which the list is keyed by (#27908). One that is gone is Square Pixels:
+/// the dialog shows an id it no longer lists that way, and Create gives what it showed.
+pub(crate) fn listed_pixel_aspect(custom: &[(String, String)], id: &str) -> String {
+    if PIXEL_ASPECTS.iter().any(|(known, _)| *known == id) {
+        return id.to_owned();
+    }
+    let factor = |id: &str| id.strip_prefix("custom:").and_then(|rest| rest.split_once(':')).map(|(factor, _)| factor.to_owned());
+    let same_factor = || factor(id).and_then(|wanted| custom.iter().find(|(listed, _)| factor(listed).as_ref() == Some(&wanted)));
+    custom.iter().find(|(listed, _)| listed == id).or_else(same_factor).map_or_else(|| SQUARE_PIXELS.to_owned(), |(listed, _)| listed.clone())
 }
 
 /// The engine's saved document presets as the dialog's library, in the engine's order.

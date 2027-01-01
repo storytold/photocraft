@@ -91,12 +91,12 @@ fn eye_action(row: Row, visible: bool, gray_view: bool, layer_id: Option<u64>) -
 fn row_presentation(row: Row, context: &RowPresentationContext<'_>, mask_visible: bool) -> RowPresentation {
     let (name, visible, selected) = match row {
         Row::Composite => (
-            channel_cmds::composite_name(context.mode).to_string(),
+            channel_cmds::duotone_channel_name(context.doc).unwrap_or(channel_cmds::composite_name(context.mode)).to_string(),
             context.view.visible_colors(context.colors) == context.colors && !context.gray_view,
             context.view.target == ChannelTarget::Composite && !context.quick && !context.mask_targeted,
         ),
         Row::Color(k) => (
-            channel_cmds::color_names(context.mode)[k].to_string(),
+            channel_cmds::duotone_channel_name(context.doc).unwrap_or(channel_cmds::color_names(context.mode)[k]).to_string(),
             context.view.color_visible(k) && !context.gray_view,
             (context.view.target == ChannelTarget::Composite && !context.quick && !context.mask_targeted)
                 || context.view.color_selection(context.colors).is_some_and(|c| c.contains(k)),
@@ -201,6 +201,8 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
             row.targeted = selected;
             // In Quick Mask the footer greys Save Selection and lets Delete leave Quick Mask (#19852).
             row.quick_mask_footer = key == Row::QuickMask;
+            // `channel.delete` refuses the only channel of a Multichannel document, so the trash is greyed for it (#28412).
+            row.refuse_footer_delete = multichannel && doc.channels.len() == 1 && matches!(key, Row::Alpha(_));
             // In an RGB document without alpha channels the Quick Mask row shows the number after the colour rows,
             // Ctrl+6 (#17800). Other modes and alpha channels before it were not measured: no number there.
             if key == Row::QuickMask && doc.mode == photocraft_doc::ColorMode::Rgb && doc.channels.is_empty() {
@@ -420,6 +422,12 @@ fn load_selection(app: &mut PhotocraftApp, key: Row, operation: SelectionOperati
 /// the channel's options first; Shift and Alt on Load Selection add, subtract and intersect, as on a row's thumbnail.
 fn apply_footer(app: &mut PhotocraftApp, ctx: &egui::Context, button: ChannelsFooterButton, rows: &[Row], mods: Mods) {
     match button {
+        ChannelsFooterButton::New if mods == Mods::CMD => {
+            let spot = CommandRef::from(ChannelsCommands::NewSpotChannel);
+            if command_states(app).iter().any(|(key, state)| *key == spot && state.is_enabled()) {
+                let _ = crate::channel_options_ui::open_new_spot(app);
+            }
+        }
         ChannelsFooterButton::New if mods.alt => {
             let asked = crate::menus::invoke(app, ctx, "channel.new", json!({}));
             report(app, asked)
@@ -595,7 +603,8 @@ fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: ChannelsCo
         ChannelsCommands::ChannelOptions => open_options(app, key),
         ChannelsCommands::MergeSpot => {
             if let Row::Alpha(i) = key {
-                let _ = app.run("channel.mergeSpot", json!({ "channel": i }));
+                // Asks "Flatten layers?" first when there are layers to flatten (#27563).
+                crate::dialogs::merge_spot_prompt::merge_or_ask(app, i);
             }
         }
         ChannelsCommands::ConvertToAlpha => {
@@ -650,7 +659,7 @@ pub(super) fn shown_panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
 }
 
 /// The state of each command of the set: the framework's rule over the rows, with engine
-/// preconditions for New Channel… and Merge Channels….
+/// preconditions for New Channel…, New Spot Channel…, Merge Spot Channel and Merge Channels….
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     let merge = crate::menus::is_enabled(app, "channel.merge");
     let rows = rows(app);
@@ -664,6 +673,8 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
         .map(|(command, state)| {
             let state = match command {
                 ChannelsCommands::NewChannel => CommandState::new().enabled(app.session.is_enabled(crate::channel_options_ui::NEW_CHANNEL)),
+                ChannelsCommands::NewSpotChannel => CommandState::new().enabled(app.session.is_enabled(crate::channel_options_ui::NEW_SPOT)),
+                ChannelsCommands::MergeSpot if !app.session.is_enabled("channel.mergeSpot") => CommandState::new().enabled(false),
                 ChannelsCommands::MergeChannels => CommandState::new().enabled(merge),
                 ChannelsCommands::Duplicate if composite_of_several || several_targeted => CommandState::new().enabled(false),
                 _ => state,
@@ -708,6 +719,10 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
 mod tests;
 
 #[cfg(test)]
+#[path = "merge_spot_confirm_tests.rs"]
+mod merge_spot_confirm_tests;
+
+#[cfg(test)]
 #[path = "channels_legacy_keys_tests.rs"]
 mod channels_legacy_keys_tests;
 
@@ -734,6 +749,10 @@ mod new_channel_last_choice_tests;
 #[cfg(test)]
 #[path = "channels_footer_modifiers_tests.rs"]
 mod channels_footer_modifiers_tests;
+
+#[cfg(test)]
+#[path = "new_spot_ctrl_click_tests.rs"]
+mod new_spot_ctrl_click_tests;
 
 #[cfg(test)]
 #[path = "channels_quick_mask_footer_tests.rs"]

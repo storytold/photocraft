@@ -14,7 +14,7 @@
 //!   `layer.smartObjects.replaceContents`),
 //!   `doc.exportLayers {dir, format?, prefix?, visibleOnly?, quality?, index?}`,
 //!   `doc.exportDataSets {dir, format?, extension?, dataSets?, naming?, index?}`,
-//!   `doc.importDataSets {path, delimiter?, index?}` (#3216: the same treatment for the export
+//!   `doc.importDataSets {path, delimiter?, useFirstColumnForNames?, replace?, index?}` (#3216: the same treatment for the export
 //!   and CSV half of #2810), `doc.save {path?, format?, quality?, index?}`, `doc.inspect {index?}`,
 //!   `doc.render {index?, maxSide?, path?}` (writes a PNG to `path`, else
 //!   returns it base64-encoded; adds `warnings` when a renderer fell back), `doc.select {index}`, `doc.close {index?}`
@@ -185,6 +185,9 @@ impl Headless {
                     pcraft_full_composite: photocraft_engine::file_cmds::pcraft_full_composite_param(&p, "doc.save")
                         .map_err(|e| bad(e.to_string()))?
                         .unwrap_or(false),
+                    // A document save, like the desktop's Save and Save As: says when Content Credentials could not be
+                    // attached (#16838).
+                    document_save: true,
                     ..Default::default()
                 };
                 opts.encode.dpx_bits = photocraft_engine::file_cmds::dpx_bits_param(&p, "doc.save").map_err(|e| bad(e.to_string()))?;

@@ -136,6 +136,41 @@ fn bool_param(p: &J, key: &str) -> Value {
     Value::Boolean(p.get(key).and_then(J::as_bool).unwrap_or(false))
 }
 
+/// Match the native amount shorthand, including its f32 arithmetic. Keep doubles on
+/// the grid so positions between whole dialog ticks survive a save and reopen.
+fn shear_grid(p: &J) -> Option<Vec<Value>> {
+    let points = match p.get("points") {
+        None | Some(J::Null) => {
+            let amount = match p.get("amount") {
+                None | Some(J::Null) => 0.0,
+                Some(n) => n.as_f64()? as f32,
+            };
+            vec![[0.0, 0.0], [0.5, f64::from(amount.clamp(-100.0, 100.0) / 100.0)], [1.0, 0.0]]
+        }
+        Some(J::Array(list)) if super::import::SHEAR_POINTS.contains(&list.len()) => {
+            let mut points = Vec::with_capacity(list.len());
+            for pair in list {
+                let [t, x] = pair.as_array()?.as_slice() else { return None };
+                points.push([t.as_f64()?, x.as_f64()?]);
+            }
+            points
+        }
+        _ => return None,
+    };
+    if !super::import::shear_curve(&points) {
+        return None;
+    }
+    let mut grid = Vec::with_capacity(points.len());
+    for [t, x] in points {
+        let y = 1.0 + t * 127.0;
+        if ((y - 1.0) / 127.0) as f32 != t as f32 {
+            return None;
+        }
+        grid.push(Value::Descriptor(Descriptor::new("Pnt ").with("Hrzn", Value::Double(x * 64.0)).with("Vrtc", Value::Double(y))));
+    }
+    Some(grid)
+}
+
 /// The `Fltr` descriptor of a modelled filter (`None` = written without options).
 fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
     let d = Descriptor::new(k.class);
@@ -162,15 +197,21 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
             .with("SmBQ", enum_param(p, "quality", "high", "SmBQ", &SMART_BLUR_QUALITY)?)
             .with("SmBM", enum_param(p, "mode", "normal", "SmBM", &SMART_BLUR_MODE)?),
         "RdlB" => {
-            // Photoshop wrote no centre key for a centred blur; an off-centre one is unmeasured.
-            for k in ["centerX", "centerY"] {
-                if (pf_range(p, k, 0.5, 0.0, 1.0)? - 0.5).abs() > 1e-9 {
-                    return Err("an off-centre Radial Blur centre is not written to PSD".into());
-                }
-            }
-            d.with("Amnt", pi_range(p, "amount", 10.0, 1, 100)?)
+            let d = d
+                .with("Amnt", pi_range(p, "amount", 10.0, 1, 100)?)
                 .with("BlrM", enum_param(p, "method", "spin", "BlrM", &RADIAL_METHOD)?)
-                .with("BlrQ", enum_param(p, "quality", "good", "BlrQ", &RADIAL_QUALITY)?)
+                .with("BlrQ", enum_param(p, "quality", "good", "BlrQ", &RADIAL_QUALITY)?);
+            // An explicit centre is stored even at the midpoint or beyond the edge (#30154).
+            if p["centerX"].is_null() && p["centerY"].is_null() {
+                d
+            } else {
+                let coordinate = |key: &str| match p.get(key) {
+                    None | Some(J::Null) => Ok(Value::Double(0.5)),
+                    Some(v) => v.as_f64().filter(|x| x.is_finite()).map(Value::Double).ok_or_else(|| format!("setting `{key}` is not a number")),
+                };
+                let centre = Descriptor::new("Pnt ").with("Hrzn", coordinate("centerX")?).with("Vrtc", coordinate("centerY")?);
+                d.with("Cntr", Value::Descriptor(centre))
+            }
         }
         "Msc " => d.with("ClSz", unit(b"#Pxl", pf(p, "cellSize", 10.0))),
         // Photoshop's Mezzotint has no seed (it is random on every render), so `seed` is not saved.
@@ -204,7 +245,7 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
         }
         // Photoshop stores no random seed for these: `seed` is ours only and is not written.
         "Dfs " => d.with("Md  ", enum_out(p, "mode", "normal", "DfsM", &DIFFUSE_MODES)?),
-        "TrcC" => d.with("Lvl ", pi_in(p, "level", 128.0, 0, 255)).with("Edg ", enum_out(p, "edge", "lower", "CntE", &TRACE_EDGES)?),
+        "TrcC" => d.with("Lvl ", pi_in(p, "level", 128.0, 0, 255)).with("Edg ", enum_out(p, "edge", "upper", "CntE", &TRACE_EDGES)?),
         "Crst" => d.with("ClSz", pi_in(p, "cellSize", 10.0, CELL_SIZE.0, CELL_SIZE.1)),
         "Pntl" => d.with("ClSz", pi_in(p, "cellSize", 5.0, CELL_SIZE.0, CELL_SIZE.1)),
         // Photoshop stores no random seed for these: our `seed` is not written.
@@ -266,6 +307,14 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
         "Pnch" => d.with("Amnt", pi(p, "amount", 50.0)),
         "Twrl" => d.with("Angl", pi(p, "angle", 50.0)),
         "Rple" => d.with("Amnt", pi(p, "amount", 100.0)).with("RplS", enum_param(p, "size", "medium", "RplS", &RIPPLE_SIZE)?),
+        "Shr " => {
+            let grid = shear_grid(p).ok_or("the Shear curve cannot be represented on the PSD grid")?;
+            let end = i32::try_from(grid.len() - 1).map_err(|_| "too many Shear points")?;
+            d.with("ShrP", Value::List(grid))
+                .with("UndA", enum_param(p, "undefinedAreas", "wrap", "UndA", &UNDEFINED_AREAS)?)
+                .with("ShrS", Value::Integer(0))
+                .with("ShrE", Value::Integer(end))
+        }
         "Sphr" => d.with("Amnt", pi(p, "amount", 100.0)).with("SphM", enum_param(p, "mode", "normal", "SphM", &SPHERIZE_MODE)?),
         "Plr " => d.with("Cnvr", enum_param(p, "mode", "rectangularToPolar", "Cnvr", &POLAR_MODE)?),
         "ZgZg" => {

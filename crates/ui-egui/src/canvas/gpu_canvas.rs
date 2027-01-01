@@ -140,7 +140,7 @@ pub struct ViewParams {
 /// The transparency checkerboard the canvas draws under a picture, for the shader to mix the picture with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CheckerUnder {
-    /// Where a light cell's top-left corner sits, in egui points.
+    /// Where a light cell's top-left corner sits, in egui points. The cells run along the document's axes.
     pub origin: egui::Pos2,
     /// The side of a cell in device pixels.
     pub cell: f32,

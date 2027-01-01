@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use craft::host::target::{Backend, ShellInfo};
 use craft::host::{AppInfo, Files, Host, SectionStore};
 use craft::i18n::Direction;
-use craft::keymap::Overrides;
+use craft::keymap::{Overrides, Platform};
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ModeChoice, Size, SuiteChoice, ThemeId, ThemePair, resolve_sized};
 use craft::theme_store::{Scope, SelectionChange, SuiteClient, SuiteView};
 use craft::ui::canvas::ReadoutCorner;
@@ -111,6 +111,7 @@ pub(crate) fn install(
     // Ahead of the runtime, to read each pass's input before it appends injected steps.
     ctx.add_plugin(crate::canvas::tools::PersonPress);
     ctx.add_plugin(crate::type_tool::WindowKeypadEnter);
+    ctx.add_plugin(crate::shortcut_dispatch::NoteKeyPress);
     ctx.add_plugin(crate::shortcuts::WakeMainWindow);
     ctx.add_plugin(crate::panels::preset_browser::TabAfterClick);
     match embed::install(ctx, spec, fonts) {
@@ -145,9 +146,9 @@ pub struct Framework {
     /// The runtime's keymap overrides. The runtime rebuilds its keymap when the `Arc` changes, so
     /// it is replaced only when the bindings it carries change.
     overrides: Arc<Overrides>,
-    /// What `overrides` was built from: the preferences' catalog revision, the catalog's generation and whether the
-    /// legacy channel keys' layout ([`legacy_channel_layout`](crate::shortcut_dispatch::legacy_channel_layout)).
-    overrides_key: Option<(u64, u64, Option<photocraft_engine::prefs::LegacyChannelLayout>)>,
+    /// What `overrides` was built from: the preferences' catalog revision, the catalog's generation, the legacy
+    /// channel keys' layout ([`legacy_channel_layout`](crate::shortcut_dispatch::legacy_channel_layout)) and the platform.
+    overrides_key: Option<(u64, u64, Option<photocraft_engine::prefs::LegacyChannelLayout>, Platform)>,
     /// Advances each time `overrides` is replaced.
     overrides_generation: u64,
     /// The app's command catalog, built from `catalog_rows`.
@@ -445,6 +446,8 @@ struct CatalogLayout {
     shared: Option<SharedCycleOverrides>,
     toolbar: photocraft_engine::prefs::ToolbarCustomization,
     legacy_undo: bool,
+    /// Whether another command holds the Lock Layers dialog's key, which decides that row's default.
+    lock_layers_key_taken: bool,
 }
 
 impl CatalogLayout {
@@ -462,6 +465,7 @@ impl CatalogLayout {
                 .then(|| SharedCycleOverrides { primary: prefs.shortcuts.clone(), alternate: prefs.alternate_shortcuts.clone() }),
             toolbar: prefs.toolbar.clone(),
             legacy_undo: prefs.legacy_undo_keys,
+            lock_layers_key_taken: crate::shortcut_dispatch::lock_layers_key_taken(app),
         }
     }
 }
@@ -768,7 +772,7 @@ impl Framework {
     /// (Window › Color, Select › Modify › Feather) until those are a framework `CommandSet`. The
     /// held `Arc` is replaced only when the bindings differ, so the runtime rebuilds its keymap
     /// only on a change.
-    fn set_overrides(&mut self, key: (u64, u64, Option<photocraft_engine::prefs::LegacyChannelLayout>), mut overrides: Overrides) {
+    fn set_overrides(&mut self, key: (u64, u64, Option<photocraft_engine::prefs::LegacyChannelLayout>, Platform), mut overrides: Overrides) {
         self.overrides_key = Some(key);
         for command in [NavCommand::NextPane, NavCommand::PreviousPane] {
             overrides.insert(CommandRef::from(command).key(), Vec::new());
@@ -949,7 +953,12 @@ impl PhotocraftApp {
                 }
             }
         }
-        let overrides_key = (self.session.prefs.catalog_rev(), self.framework.catalog_generation, crate::shortcut_dispatch::legacy_channel_layout(self));
+        let overrides_key = (
+            self.session.prefs.catalog_rev(),
+            self.framework.catalog_generation,
+            crate::shortcut_dispatch::legacy_channel_layout(self),
+            craft::ui::runtime::windows::os_of(self.ctx()),
+        );
         if self.framework.overrides_key != Some(overrides_key) {
             let overrides = crate::shortcut_dispatch::overrides(self, &self.framework.catalog_rows);
             self.framework.set_overrides(overrides_key, overrides);

@@ -149,6 +149,7 @@ pub const TEMPORARY_TOOLS: &[(&str, &str, &str)] = &[
 /// measured on Windows, so the Mac gets the usual Cmd mapping of the first). Cmd+Alt+Space beside Alt+Space for the
 /// held Zoom Out, so the two modifiers may go down before Space.
 pub const ALTERNATE_SHORTCUTS: &[(&str, &str)] = &[
+    ("file.new", "Cmd+Alt+N"),
     ("edit.cut", "F2"),
     ("edit.copy", "F3"),
     ("edit.paste", "F4"),
