@@ -3060,8 +3060,8 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 Err(e) => return Some(Err(e.to_string())),
             };
             let layer_name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
-            let suggested = convert_to_linked_name(&layer_name, &name, &bytes);
-            Some(app.pick_save(&suggested, move |app, path| {
+            let (suggested, extension) = convert_to_linked_suggestion(&layer_name, &name, &bytes);
+            Some(app.pick_save_embedded(&suggested, extension, move |app, path| {
                 app.with_document(doc, |app| {
                     let value = app.run("layer.smartObjects.convertToLinked", json!({"layer": layer.0, "path": path}))?;
                     crate::notices::io_result_warnings(app, &value, tl!("Converted to a linked Smart Object"));
@@ -3075,7 +3075,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 Err(e) => return Some(Err(e)),
             };
             let cmd = id.to_string();
-            Some(app.pick_file_filtered_with_path(&[], move |app, file| {
+            Some(app.pick_new_video_layer(move |app, file| {
                 let (PickedFile::Path(path) | PickedFile::Contents(path, _)) = file;
                 // Before the switch to `doc`, which ends a Pen path being drawn in another tab.
                 check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
@@ -3098,7 +3098,14 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 Err(e) => return Some(Err(e)),
             };
             let cmd = id.to_string();
-            Some(app.pick_file_bytes(move |app, path, _bytes| {
+            Some(app.pick_footage(move |app, file| {
+                let path = match file {
+                    crate::file_dialog::PickedFile::Path(path) => {
+                        check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
+                        path
+                    }
+                    crate::file_dialog::PickedFile::Contents(name, _) => name,
+                };
                 app.with_document(doc, |app| {
                     let r = app.run(&cmd, json!({"path": path}));
                     footage_imported(app, &path, r.as_ref().ok(), true);
@@ -3107,7 +3114,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             }))
         }
         "view.newGuideLayout" => Some(crate::guide_layout_ui::open(app).map(opened).ok_or_else(|| "no document".into())),
-        "type.warpText" => Some(crate::dialogs::open_command_dialog(app, id, label).map(opened)),
+        "type.warpText" => Some(crate::dialogs::warp_text_faux_bold_prompt::open(app, label).map(opened)),
         "file.scripts.loadFilesIntoStack" => Some(Ok(json!({"dialog": crate::stack_dialog::open(app).value().to_string()}))),
         // Merge to HDR Pro starts with its source dialog; its OK opens the settings form (#14010). The web build keeps
         // the settings form: its picker answers with file contents, which the source list (paths) cannot hold.
@@ -3326,7 +3333,7 @@ const MAX_SUGGESTED_NAME_BYTES: usize = 200;
 /// vector file, a camera raw or a PDF, a file without an extension, and a layer name that already ends in the extension were not
 /// measured in the reference application: they keep the embedded file's name. A gzipped XCF (`.xcf.gz`) counts as one
 /// extension, and the suggestion stays within `MAX_SUGGESTED_NAME_BYTES`.
-pub(crate) fn convert_to_linked_name(layer_name: &str, embedded_name: &str, bytes: &[u8]) -> String {
+fn convert_to_linked_suggestion(layer_name: &str, embedded_name: &str, bytes: &[u8]) -> (String, Option<String>) {
     // A gzipped XCF is recognised only by `.xcf.gz` (or `.xcfgz`), so `.xcf.gz` is one extension: `.gz` alone would not open.
     let tail = embedded_name.len().checked_sub(".xcf.gz".len());
     let gz_xcf = tail.is_some_and(|at| embedded_name.as_bytes()[at..].eq_ignore_ascii_case(b".xcf.gz"));
@@ -3337,7 +3344,7 @@ pub(crate) fn convert_to_linked_name(layer_name: &str, embedded_name: &str, byte
         std::path::Path::new(embedded_name).extension().and_then(|e| e.to_str()).filter(|e| !e.is_empty())
     };
     let Some(ext) = ext else {
-        return embedded_name.to_string();
+        return (embedded_name.to_string(), None);
     };
     let lower = ext.to_ascii_lowercase();
     let not_measured =
@@ -3345,8 +3352,11 @@ pub(crate) fn convert_to_linked_name(layer_name: &str, embedded_name: &str, byte
             || photocraft_io::svg::is_svg(bytes)
             || photocraft_io::raw::is_raw(bytes)
             || bytes.starts_with(b"%PDF");
-    if not_measured || layer_name.to_lowercase().ends_with(&format!(".{lower}")) {
-        return embedded_name.to_string();
+    if not_measured {
+        return (embedded_name.to_string(), None);
+    }
+    if layer_name.to_lowercase().ends_with(&format!(".{lower}")) {
+        return (embedded_name.to_string(), Some(lower));
     }
     // The default name after placing `art.xcf.gz` is `art.xcf`: keep it from becoming `art.xcf.xcf.gz`.
     let layer_name = match layer_name.len().checked_sub(".xcf".len()) {
@@ -3359,7 +3369,7 @@ pub(crate) fn convert_to_linked_name(layer_name: &str, embedded_name: &str, byte
     let layer_name = &layer_name[..layer_name.floor_char_boundary(limit)];
     let stem: String = layer_name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
     let stem = if stem.chars().all(|c| c.is_whitespace() || c == '.') { "layer".to_string() } else { photocraft_engine::file_cmds::portable_device_name(stem) };
-    format!("{stem}.{ext}")
+    (format!("{stem}.{ext}"), Some(lower))
 }
 
 #[cfg(test)]
