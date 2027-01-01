@@ -55,6 +55,9 @@ pub fn on_saved(s: &Session, index: usize) -> Option<Value> {
         return None;
     }
     let dir = assets_dir(d.path.as_deref()?);
+    if let Err(e) = assets::ensure_not_reserved(s, d.doc.id, &dir) {
+        return Some(json!({"dir": dir, "files": [], "errors": [{"error": e.to_string()}]}));
+    }
     let (files, errors) = generate_assets(&d.doc, &dir);
     Some(json!({"dir": dir, "files": files, "errors": errors}))
 }

@@ -451,7 +451,7 @@ pub fn assets_dir(doc_path: &str) -> String {
 
 /// File › Generate › Image Assets: toggles generation for the active document (or sets it with
 /// `on`) and, when it is on and the output folder is known, writes the assets now.
-/// A generated Desktop directory must have a UTF-8 path and may only be reused by its document.
+/// A generated Desktop directory must have a UTF-8 path and must not be one another open document uses.
 pub(super) fn image_assets(s: &mut Session, p: &Value) -> Result<Value> {
     image_assets_with(s, p, || {
         #[cfg(not(any(test, target_arch = "wasm32")))]
@@ -486,12 +486,14 @@ fn image_assets_with_lookup(s: &mut Session, p: &Value, desktop: impl FnOnce(&st
         return Ok(json!({"enabled": false}));
     }
     let dir = p.get("dir").and_then(Value::as_str).map(str::to_owned).or_else(|| d.path.as_deref().map(assets_dir));
+    if let Some(dir) = &dir {
+        ensure_not_reserved(s, id, dir)?;
+    }
     let desktop = if dir.is_none() { desktop(&d.doc.name)? } else { None };
     #[cfg(any(unix, windows))]
     let desktop = desktop
         .map(|(dir, path)| {
-            let previous = s.file_menu.desktop_asset_dirs.get(&id).map(std::sync::Arc::as_ref);
-            let claim = DesktopAssetDir::claim(&path, previous)?;
+            let claim = DesktopAssetDir::claim(&path, s, id)?;
             Ok::<_, EngineError>((dir, path, claim))
         })
         .transpose()?;
@@ -504,7 +506,7 @@ fn image_assets_with_lookup(s: &mut Session, p: &Value, desktop: impl FnOnce(&st
     #[cfg(any(unix, windows))]
     if let Some((dir, path, claim)) = desktop {
         let (files, errors) = generate_assets_with(&d.doc, |relative| asset_output_path_with(&dir, relative, || claim.resolve(&path)));
-        s.file_menu.desktop_asset_dirs.insert(id, std::sync::Arc::new(claim));
+        s.desktop_asset_dirs.insert(id, claim);
         return Ok(json!({"enabled": true, "dir": dir, "files": files, "errors": errors}));
     }
     match dir {
@@ -559,20 +561,59 @@ impl DesktopAssetDir {
         }
     }
 
-    fn claim(path: &std::path::Path, previous: Option<&Self>) -> Result<Self> {
+    /// The directory at `path` with every link in it resolved.
+    fn open_resolved(path: &std::path::Path) -> std::io::Result<Self> {
+        Self::open(&std::fs::canonicalize(path)?)
+    }
+
+    /// Whether another open document than `id` has this directory: as its reserved Desktop folder
+    /// and, when `saved_too`, as the Image Assets folder beside its saved file.
+    fn is_held_by_other(&self, s: &Session, id: DocId, saved_too: bool) -> std::io::Result<bool> {
+        for d in s.documents() {
+            let other = d.doc.id;
+            if other == id {
+                continue;
+            }
+            if let Some(claim) = s.desktop_asset_dirs.get(&other)
+                && self.is_same(claim)?
+            {
+                return Ok(true);
+            }
+            if saved_too
+                && s.file_menu.image_assets.contains(&other)
+                && let Some(saved) = d.path.as_deref()
+                // A folder that cannot be opened is not this one.
+                && let Ok(folder) = Self::open_resolved(std::path::Path::new(&assets_dir(saved)))
+                && self.is_same(&folder)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Reserves the folder `path` for document `id`. An existing ordinary folder is reused, but not
+    /// one another open document holds, nor one that replaced the folder `id` claimed before.
+    fn claim(path: &std::path::Path, s: &Session, id: DocId) -> Result<Self> {
         let failed = |e| other(format!("asset output directory {path:?}: {e}"));
-        // Creating the directory exclusively detects collisions even across sessions and processes.
         let created = match std::fs::create_dir(path) {
             Ok(()) => true,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
             Err(e) => return Err(failed(e)),
         };
+        // Whatever is at the name now is what is checked, so a folder swapped in after the
+        // creation is judged like any other existing one.
         let claim = Self::open(path).map_err(failed)?;
-        if !created {
-            let owned = previous.map(|previous| previous.is_same(&claim)).transpose().map_err(failed)?.unwrap_or(false);
-            if !owned {
-                return Err(other(format!("asset output directory {path:?} already exists. Choose an explicit output directory or a different document name")));
-            }
+        if claim.is_held_by_other(s, id, true).map_err(failed)? {
+            return Err(reserved_error(&path.to_string_lossy()));
+        }
+        if !created
+            && let Some(previous) = s.desktop_asset_dirs.get(&id)
+            && !previous.is_same(&claim).map_err(failed)?
+        {
+            return Err(other(format!(
+                "asset output directory {path:?} is not the folder this document claimed. Choose an explicit output directory or a different document name"
+            )));
         }
         claim.resolve(path)?;
         Ok(claim)
@@ -588,6 +629,32 @@ impl DesktopAssetDir {
         }
         Ok(root)
     }
+}
+
+fn reserved_error(dir: &str) -> EngineError {
+    other(format!("asset output directory {dir:?} is already used by another open document. Choose an explicit output directory or a different document name"))
+}
+
+/// Refuses an output folder that another open document reserves or writes its assets to, so two
+/// documents never overwrite each other's files.
+pub(super) fn ensure_not_reserved(s: &Session, id: DocId, dir: &str) -> Result<()> {
+    #[cfg(any(unix, windows))]
+    {
+        let path = std::path::Path::new(dir);
+        // A folder that does not exist yet (or is no folder) cannot belong to another document.
+        if !path.is_dir() {
+            return Ok(());
+        }
+        let failed = |e| other(format!("asset output directory {dir:?}: {e}"));
+        let target = DesktopAssetDir::open_resolved(path).map_err(failed)?;
+        // Another document's saved-file folder is not reserved: two copies of one file share it.
+        if target.is_held_by_other(s, id, false).map_err(failed)? {
+            return Err(reserved_error(dir));
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (s, id, dir);
+    Ok(())
 }
 
 fn desktop_asset_target(

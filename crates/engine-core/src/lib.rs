@@ -231,6 +231,9 @@ pub struct Session {
     docs: Vec<craft_tracked::Tracked<DocState>>,
     /// Each open document's native save cache, shared with its save workers; dropped when the document closes.
     pcraft_caches: std::collections::HashMap<photocraft_doc::DocId, photocraft_io::PcraftExportCache>,
+    /// Desktop Image Assets folders reserved for the open unsaved documents; dropped when the document closes.
+    #[cfg(any(unix, windows))]
+    desktop_asset_dirs: std::collections::HashMap<photocraft_doc::DocId, web_cmds::DesktopAssetDir>,
     documents_generation: u64,
     /// Which admission of its ID each open document is: ids are not unique over time (a copy of a
     /// closed document keeps the ID), so a clone preview mapping that names a document by ID alone

@@ -8,14 +8,19 @@ use crate::Session;
 
 fn unsaved(name: &str) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 4, "height": 4, "background": "white", "name": name})).unwrap();
     s.execute("prefs.set", json!({"path": "plugIns.generatorEnabled", "value": true})).unwrap();
+    open_named(&mut s, name);
+    s
+}
+
+/// Opens one more document and makes it the active one.
+fn open_named(s: &mut Session, name: &str) {
+    s.execute("file.new", json!({"width": 4, "height": 4, "background": "white", "name": name})).unwrap();
     s.edit("Name asset", |doc, active| {
         doc.layer_mut(active.unwrap()).unwrap().name = "logo.png".into();
         Ok(())
     })
     .unwrap();
-    s
 }
 
 fn check_export(reply: &Value, expected: &Path) {
@@ -189,30 +194,30 @@ fn long_desktop_folder_names_make_room_for_the_suffix_at_a_character_boundary() 
 fn a_second_document_cannot_overwrite_a_colliding_desktop_export() {
     with_desktop_fixture(
         |desktop| {
-            let mut first = unsaved("Design?");
-            let mut second = unsaved("Design*");
+            let mut s = unsaved("Design?");
             let dir = desktop.join("Design_-assets");
             let logo = dir.join("logo.png");
-            let reply = image_assets_with(&mut first, &json!({}), || Some(desktop.into())).unwrap();
+            let reply = image_assets_with(&mut s, &json!({}), || Some(desktop.into())).unwrap();
             check_export(&reply, &dir);
             std::fs::write(&logo, b"first document's output").unwrap();
 
-            let error = image_assets_with(&mut second, &json!({}), || Some(desktop.into())).unwrap_err();
-            assert!(error.to_string().contains("already exists"), "{error}");
-            assert!(second.file_menu.image_assets.is_empty());
+            open_named(&mut s, "Design*");
+            let error = image_assets_with(&mut s, &json!({}), || Some(desktop.into())).unwrap_err();
+            assert!(error.to_string().contains("another open document"), "{error}");
+            assert_eq!(s.file_menu.image_assets.len(), 1);
             assert_eq!(std::fs::read(&logo).unwrap(), b"first document's output");
 
             let explicit = desktop.join("Second");
-            let reply = image_assets_with(&mut second, &json!({"dir": explicit}), || panic!("explicit folder looked up the Desktop")).unwrap();
+            let reply = image_assets_with(&mut s, &json!({"dir": explicit}), || panic!("explicit folder looked up the Desktop")).unwrap();
             check_export(&reply, &explicit);
-            image_assets_with(&mut first, &json!({"on": false}), || panic!("turning off looked up the Desktop")).unwrap();
+            assert!(s.set_active(0));
+            image_assets_with(&mut s, &json!({"on": false}), || panic!("turning off looked up the Desktop")).unwrap();
             std::fs::remove_file(&logo).unwrap();
-            let reply = image_assets_with(&mut first, &json!({}), || Some(desktop.into())).unwrap();
+            let reply = image_assets_with(&mut s, &json!({}), || Some(desktop.into())).unwrap();
             check_export(&reply, &dir);
         },
         || {
             assert_desktop_is_deferred(&mut unsaved("Design?"));
-            assert_desktop_is_deferred(&mut unsaved("Design*"));
         },
     );
 }
@@ -230,13 +235,66 @@ fn a_directory_recreated_by_another_writer_is_never_reused() {
             std::fs::create_dir(&dir).unwrap();
 
             let error = image_assets_with(&mut s, &json!({"on": true}), || Some(desktop.into())).unwrap_err();
-            assert!(error.to_string().contains("already exists"), "{error}");
+            assert!(error.to_string().contains("not the folder this document claimed"), "{error}");
             assert!(dir.read_dir().unwrap().next().is_none());
             assert!(moved.join("logo.png").is_file());
 
             std::fs::remove_dir(&dir).unwrap();
             let reply = image_assets_with(&mut s, &json!({"on": true}), || Some(desktop.into())).unwrap();
             check_export(&reply, &dir);
+        },
+        || {
+            assert_desktop_is_deferred(&mut unsaved("Design"));
+        },
+    );
+}
+
+#[test]
+fn a_saved_document_cannot_write_into_another_documents_desktop_folder() {
+    with_desktop_fixture(
+        |desktop| {
+            let mut s = unsaved("Design");
+            let dir = desktop.join("Design-assets");
+            check_export(&image_assets_with(&mut s, &json!({}), || Some(desktop.into())).unwrap(), &dir);
+            std::fs::write(dir.join("logo.png"), b"first document's output").unwrap();
+
+            open_named(&mut s, "Other");
+            s.active_mut().unwrap().path = Some(desktop.join("Design.psd").to_str().unwrap().into());
+            let error = image_assets_with(&mut s, &json!({}), || panic!("saved document looked up the Desktop")).unwrap_err();
+            assert!(error.to_string().contains("another open document"), "{error}");
+            let error = image_assets_with(&mut s, &json!({"dir": &dir}), || panic!("explicit folder looked up the Desktop")).unwrap_err();
+            assert!(error.to_string().contains("another open document"), "{error}");
+            assert_eq!(s.file_menu.image_assets.len(), 1);
+
+            // Enabled beside another file, then saved as the name the first document reserved.
+            let id = s.active().unwrap().doc.id;
+            s.active_mut().unwrap().path = Some(desktop.join("elsewhere.psd").to_str().unwrap().into());
+            image_assets_with(&mut s, &json!({}), || panic!("saved document looked up the Desktop")).unwrap();
+            s.active_mut().unwrap().path = Some(desktop.join("Design.psd").to_str().unwrap().into());
+            let reply = crate::automate_cmds::document_saved(&mut s, id).unwrap();
+            assert!(reply["files"].as_array().unwrap().is_empty(), "{reply}");
+            assert!(reply["errors"][0]["error"].as_str().unwrap().contains("another open document"), "{reply}");
+            assert_eq!(std::fs::read(dir.join("logo.png")).unwrap(), b"first document's output");
+        },
+        || {
+            assert_desktop_is_deferred(&mut unsaved("Design"));
+        },
+    );
+}
+
+#[test]
+fn an_existing_desktop_folder_is_reused_once_its_document_is_closed() {
+    with_desktop_fixture(
+        |desktop| {
+            let dir = desktop.join("Design-assets");
+            std::fs::create_dir(&dir).unwrap();
+            let mut s = unsaved("Design");
+            check_export(&image_assets_with(&mut s, &json!({}), || Some(desktop.into())).unwrap(), &dir);
+            s.execute("file.close", json!({"save": "discard"})).unwrap();
+            assert!(dir.join("logo.png").is_file());
+            // The folder outlives its document and belongs to nobody.
+            open_named(&mut s, "Design");
+            check_export(&image_assets_with(&mut s, &json!({}), || Some(desktop.into())).unwrap(), &dir);
         },
         || {
             assert_desktop_is_deferred(&mut unsaved("Design"));
