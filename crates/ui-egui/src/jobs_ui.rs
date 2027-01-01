@@ -1613,7 +1613,10 @@ impl BatchDecision {
                 app.session.decide_batch_interrupt_job(id, continue_next);
             }
             Self::OpenedFiles => {
+                // The answer goes on with the run's steps, which may replace the active document's slices.
+                let slices_before = crate::tools::slice_ui::before_command(app, "file.automate.batch");
                 if let Some(result) = app.session.answer_opened_batch(continue_next) {
+                    crate::tools::slice_ui::after_command(app, "file.automate.batch", result.is_ok(), slices_before);
                     app.sync_views();
                     // Continue can encounter another failure; retain the folder only while this
                     // same Opened Files run still has a question, then consume it once.

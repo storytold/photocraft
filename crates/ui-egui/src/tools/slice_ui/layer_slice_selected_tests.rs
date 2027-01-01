@@ -327,6 +327,19 @@ fn toggle_last_state_and_a_script_drop_the_selection_when_the_slices_change() {
     assert_eq!(app.ui.slices.selected, None, "no guide slice takes the place of the layer-based one");
 }
 
+/// An Opened Files Batch plays its steps on the open documents in place, the active one included.
+#[test]
+fn an_opened_files_batch_that_makes_slices_from_guides_drops_the_selection() {
+    let mut app = app();
+    app.run(COMMAND, json!({})).unwrap();
+    assert_eq!(selected(&app), Some(SliceOrigin::Layer));
+    set_a_guide(&mut app);
+    app.run("file.automate.batch", json!({"source": "open", "steps": [["slice.fromGuides", {}]]})).unwrap();
+    assert_eq!(app.ui.slices.selected, None);
+    follow_selected(&mut app);
+    assert_eq!(app.ui.slices.selected, None, "no guide slice takes the place of the layer-based one");
+}
+
 /// An undo that leaves the slices as they were keeps the selection.
 #[test]
 fn an_undo_that_leaves_the_slices_keeps_the_selection() {

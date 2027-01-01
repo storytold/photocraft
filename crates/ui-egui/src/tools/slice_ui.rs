@@ -627,11 +627,20 @@ pub(crate) struct SlicesBefore {
 }
 
 /// Commands that put another list of slices in place without naming one: a step back or forward (Toggle Last State too), a
-/// history state, a revert, and a played action or a script (whose steps may be Slices From Guides and run on the session,
-/// not through the command path).
+/// history state, a revert, and a played action, a script or a Batch (whose steps may be Slices From Guides and run on the
+/// session, not through the command path; an Opened Files Batch plays them on the active document too).
 fn may_swap_slices(id: &str) -> bool {
-    matches!(id, "edit.undo" | "edit.redo" | "edit.toggleLastState" | "file.revert" | "actions.play" | "actions.conditional" | "file.scripts.browse")
-        || id.starts_with("history.")
+    matches!(
+        id,
+        "edit.undo"
+            | "edit.redo"
+            | "edit.toggleLastState"
+            | "file.revert"
+            | "actions.play"
+            | "actions.conditional"
+            | "file.scripts.browse"
+            | "file.automate.batch"
+    ) || id.starts_with("history.")
 }
 
 /// After a command ran: Slices From Guides and Clear Slices replace every slice, and the ids start again, so no slice of the
