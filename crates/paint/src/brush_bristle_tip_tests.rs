@@ -224,6 +224,30 @@ fn a_pencil_click_with_one_bristle_always_marks() {
     }
 }
 
+/// #28359: a small pointed brush at a low pen pressure is a print under a pixel across, and still marks: a click and a
+/// horizontal stroke, at whole and at fractional coordinates, with and without the Pencil's aliasing.
+#[test]
+fn a_small_point_at_low_pressure_still_marks() {
+    let marked = |m: &CoverageMap| {
+        let r = m.bounds();
+        (r.y0..r.y1).any(|y| (r.x0..r.x1).any(|x| m.get(x, y) > 0.0))
+    };
+    for aliased in [false, true] {
+        for size in [1.0, 2.0, 3.0] {
+            let b = BrushSettings { aliased, pressure_size: false, ..brush(BristleTip::default(), size) };
+            for pressure in [0.0, 0.1, 0.3] {
+                for (x, y) in [(200.0, 200.0), (200.5, 200.5), (200.25, 200.75), (200.0, 200.5), (200.5, 200.0)] {
+                    let click = stroke(&b, &[StrokePoint::new(x, y, pressure)]);
+                    assert!(marked(&click), "click at {x},{y}: aliased {aliased}, size {size}, pressure {pressure}");
+                    let horizontal = stroke(&b, &[StrokePoint::new(100.0, y, pressure), StrokePoint::new(300.0, y, pressure)]);
+                    let row = |m: &CoverageMap| (150..250).filter(|&c| (0..400).any(|r| m.get(c, r) > 0.0)).count();
+                    assert_eq!(row(&horizontal), 100, "stroke at y {y}: aliased {aliased}, size {size}, pressure {pressure}");
+                }
+            }
+        }
+    }
+}
+
 /// A timed dab at the end of a segment that laid no distance dab carries the bristles' contact on, so the next
 /// distance dab starts from there; a timed dab inside a segment does not pull it back.
 #[test]

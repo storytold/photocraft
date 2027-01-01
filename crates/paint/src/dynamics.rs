@@ -1375,7 +1375,8 @@ impl DabBuilder {
             };
             out.push(Dab {
                 center: c,
-                radius: radius * reach,
+                // A bristle print that pressure shrank below a pixel keeps the least extent that still reaches a pixel centre.
+                radius: if b.tip.bristles().is_some() { (radius * reach).max(crate::bristle::MIN_PRINT_RADIUS) } else { radius * reach },
                 alpha: flow.clamp(0.0, 1.0) * strength,
                 angle: angle.to_radians(),
                 roundness,

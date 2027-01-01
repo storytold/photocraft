@@ -114,6 +114,10 @@ const MIN_RADIUS_PX: f32 = 0.6;
 /// Up to this Spacing the bristles draw lines rather than prints.
 const LINE_SPACING: f32 = 0.05;
 const PRINT_SIDES: (f32, f32) = (32.0, 512.0);
+/// The least half side of a print as drawn, in document pixels: a pointed brush's print shrinks with the pressure, and
+/// one smaller than this has no pixel centre within its texture (a pixel centre is half a pixel from a click at a whole
+/// coordinate), so a light click or a horizontal stroke would leave no mark.
+pub(crate) const MIN_PRINT_RADIUS: f32 = 0.75;
 
 /// The bristles of a tip. Its Size, Angle and Spacing are the brush's own.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]

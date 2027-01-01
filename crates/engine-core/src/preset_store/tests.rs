@@ -326,6 +326,55 @@ fn a_group_with_an_overflowing_bristle_angle_is_saved_and_reopened_whole() {
     assert_eq!((angle(&t, "Huge"), angle(&t, "Tiny")), (Some(180.0), Some(-180.0)), "the closest ends of the range");
 }
 
+/// #28359: a preset whose dynamics, Scatter and dual tip Angle overflow a number is imported at the closest value (1 for
+/// a jitter, the Scatter maximum for Scatter, ±180 for an angle), so the saved group stays readable and its other
+/// presets are still there after a restart.
+#[test]
+fn a_group_with_overflowing_dynamics_is_saved_and_reopened_whole() {
+    use craft_psd::abr::write_v6;
+    use craft_psd::descriptor::{Descriptor, UnicodeString, Value};
+    let unit = |unit: &[u8; 4], value: f64| Value::UnitFloat { unit: *unit, value };
+    let on = Value::Boolean(true);
+    let round = Descriptor::new("computedBrush").with("Dmtr", unit(b"#Pxl", 19.0)).with("Hrdn", unit(b"#Prc", 100.0)).with("Spcn", unit(b"#Prc", 25.0));
+    let bristle = Descriptor::new("dBrush").with("Shp ", Value::Integer(0)).with("Dmtr", unit(b"#Pxl", 25.0)).with("Spcn", unit(b"#Prc", 2.0));
+    let jitter = |v: f64| Value::Descriptor(Descriptor::new("null").with("bVTy", Value::Integer(0)).with("jitter", unit(b"#Prc", v)));
+    let dual = Descriptor::new("null")
+        .with("useDualBrush", on.clone())
+        .with("Brsh", Value::Descriptor(Descriptor::new("computedBrush").with("Dmtr", unit(b"#Pxl", 9.0)).with("Angl", unit(b"#Ang", 1e100))))
+        .with("scatterDynamics", jitter(1e100));
+    let named = |name: &str, tip: Descriptor| {
+        Descriptor::new("brushPreset").with("Nm  ", Value::Text(UnicodeString::new_nul(name))).with("Brsh", Value::Descriptor(tip))
+    };
+    let wild = named("Wild", bristle)
+        .with("useTipDynamics", on.clone())
+        .with("szVr", jitter(1e100))
+        .with("angleDynamics", jitter(-1e100))
+        .with("useScatter", on)
+        .with("scatterDynamics", jitter(1e100))
+        .with("dualBrush", Value::Descriptor(dual.clone()));
+    let wild_round = named("Wild round", Descriptor::new("computedBrush").with("Dmtr", unit(b"#Pxl", 19.0))).with("dualBrush", Value::Descriptor(dual));
+    let presets = [named("Round", round), wild, wild_round];
+    let bytes = write_v6(2, &[], &[], &presets, true).unwrap();
+    let dir = TempDir::new("overflowing-dynamics");
+    let (mut s, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let out = s.execute("brush.presets.importAbr", json!({"data": photocraft_paint::tile::b64_encode(&bytes), "group": "Mixed"})).unwrap();
+    assert_eq!(out["count"], 3, "{out}");
+    s.sync_preset_store();
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(user(&t), user(&s), "the group is read back whole");
+    let find = |name: &str| user(&t).into_iter().find(|p| p.name == name).unwrap_or_else(|| panic!("{name} is still there"));
+    let wild = find("Wild").brush;
+    assert_eq!(wild.shape_dynamics.size.jitter, 1.0);
+    assert_eq!(wild.shape_dynamics.angle.jitter, 0.0);
+    assert_eq!(wild.scattering.scatter.jitter, photocraft_paint::MAX_SCATTER);
+    assert_eq!((wild.dual_brush.angle, wild.dual_brush.scatter), (180.0, photocraft_paint::MAX_SCATTER));
+    let wild_round = find("Wild round").brush;
+    assert_eq!((wild_round.dual_brush.angle, wild_round.dual_brush.scatter), (180.0, photocraft_paint::MAX_SCATTER));
+    find("Round");
+}
+
 #[test]
 fn startup_with_many_groups_loads_them_all() {
     let mem = MemBackend::default();
