@@ -132,6 +132,11 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
         {
             l.locks = Locks { all: l.locks.all, ..before };
         }
+        // A Background whose transparency or position lock went off is an ordinary layer: its mark goes too, or ticking
+        // All again would make it the Background again.
+        for id in &sel {
+            doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.release_background_mark();
+        }
         Ok(())
     })?;
     Ok(json!({"layers": sel.len()}))

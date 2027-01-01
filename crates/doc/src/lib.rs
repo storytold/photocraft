@@ -910,6 +910,14 @@ impl Layer {
         self.background && self.locks.transparency && self.locks.position && !self.clipped && matches!(self.content, LayerContent::Raster(_))
     }
 
+    /// Drops the Background mark once a lock command has taken the transparency or position lock off: the layer is then
+    /// an ordinary one, which locking it again must not turn back into the Background.
+    pub fn release_background_mark(&mut self) {
+        if self.background && !(self.locks.transparency && self.locks.position) {
+            self.background = false;
+        }
+    }
+
     pub fn new(name: impl Into<String>, content: LayerContent) -> Self {
         Layer {
             id: LayerId::fresh(),

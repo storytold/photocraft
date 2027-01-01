@@ -669,6 +669,10 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
             if background == Some(id) && before.pixels && !l.locks.pixels && p.pointer("/locks/transparency").is_none() {
                 l.locks.transparency = before.transparency;
             }
+            // A Background whose transparency or position lock went off is an ordinary layer: its mark goes too.
+            if p.get("locks").is_some() {
+                l.release_background_mark();
+            }
         }
         Ok(())
     })?;

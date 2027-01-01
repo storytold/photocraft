@@ -103,6 +103,29 @@ fn a_locked_layer_does_not_become_the_background_when_it_is_the_bottom_one() {
     }
 }
 
+/// A Background that loses its transparency or position lock is an ordinary layer: ticking All again does not make it the
+/// Background again, and Ctrl+/ unlocks it.
+#[test]
+fn a_background_unlocked_in_the_dialog_or_by_props_stays_an_ordinary_layer() {
+    for by_props in [false, true] {
+        let (mut s, _) = session();
+        let background = s.active().unwrap().doc.background().unwrap().id;
+        s.execute("layer.select", json!({"layer": background.0})).unwrap();
+        if by_props {
+            s.execute("layer.setProps", json!({"locks": {"position": false}})).unwrap();
+        } else {
+            ok(&mut s, &[]);
+        }
+        let doc = &s.active().unwrap().doc;
+        assert!(doc.background().is_none() && !doc.layer(background).unwrap().background, "{by_props}");
+        ok(&mut s, &["all"]);
+        let doc = &s.active().unwrap().doc;
+        assert!(doc.background().is_none(), "{by_props}: All again");
+        s.execute("layer.lockLayers", json!({})).unwrap();
+        assert!(!s.active().unwrap().doc.layer(background).unwrap().locks.any(), "{by_props}: Ctrl+/");
+    }
+}
+
 #[test]
 fn the_shortcut_still_stores_only_all() {
     let (mut s, _) = session();
