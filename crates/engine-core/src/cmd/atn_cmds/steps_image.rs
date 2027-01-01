@@ -351,8 +351,9 @@ const CAMERA_RAW_GRADES: &[&str] =
 /// Settings the command has no counterpart for refuse the step rather than replaying a different
 /// look: the Calibration panel, a white balance other than Custom, the controls the PSD mapping
 /// keeps only at their neutral values, and any key outside this table (lens, geometry, profile,
-/// masks…), as the PSD mapping's `known_key` does, and a process version the PSD mapping hasn't
-/// verified (Camera Raw renders each version differently).
+/// masks…), as the PSD mapping's `known_key` does. Camera Raw renders each process version
+/// differently: versions 3 to 6, each with its own `PrVe`, are played; versions 1 and 2 and other
+/// whole-number versions are refused with a reason that names the version.
 pub(super) fn camera_raw_from(d: &Descriptor) -> Mapped {
     const CALIBRATION: &[&str] = &["RHue", "RSat", "GHue", "GSat", "BHue", "BSat", "BlkB"];
     const NEUTRAL_ONLY: &[(&str, f64)] =
