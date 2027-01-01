@@ -1,9 +1,10 @@
 //! The Measurement Log panel body.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Selection};
-use craft::i18n::{CalendarDate, DateFormat, DateLength, DateStyle, DateTime, I18n, TimeZone};
+use craft::i18n::{CalendarDate, DateFormat, DateLength, DateStyle, DateTime, Format, I18n, TimeZone, decimal_digit};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::layout_components::Row as LayoutRow;
@@ -65,81 +66,125 @@ const NUMBERS: [&str; 14] = [
     "angle",
 ];
 
-/// How the log writes a cell (#30795, measured): in local time and with the system's separators. The log itself keeps numbers
-/// and ISO dates.
-fn cell_text(i18n: &I18n, key: &str, value: Option<&Value>) -> String {
-    if key == HISTOGRAM {
-        // The recorded levels stay in the log; the cell only says there are some. Ruler and count rows hold none.
-        return if value.and_then(Value::as_array).is_some_and(|channels| !channels.is_empty()) { CHECK_MARK.to_owned() } else { String::new() };
+/// How the log writes its cells (#30795, measured): in local time and with the system's separators. The log itself keeps
+/// numbers and ISO dates.
+struct Cells {
+    numbers: Arc<Format>,
+    dates: Arc<DateFormat>,
+    /// Which number of the short date is the year, where that has two digits of it.
+    year_place: Option<usize>,
+}
+
+impl Cells {
+    fn new(i18n: &I18n) -> Self {
+        let dates = i18n.dates();
+        // Read from a date that has the last two digits of its year nowhere else.
+        let year_place = CalendarDate::new(2033, 11, 22).and_then(|date| {
+            let probe = DateTime { date, ..DateTime::from_unix(0, TimeZone::Local) };
+            let (short, year) = (write_date(&dates, probe, DateLength::Short), year(&dates, probe)?);
+            number_runs(&short).into_iter().position(|run| short.get(run) == two_digits(&year))
+        });
+        Cells { numbers: i18n.format(), dates, year_place }
     }
-    match value {
-        Some(Value::String(s)) if key == "dateTime" => local_time(i18n, s).unwrap_or_else(|| s.clone()),
-        Some(Value::String(s)) if key == "scale" => scale_text(i18n, s).unwrap_or_else(|| s.clone()),
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Number(n)) if key != "count" => n.as_f64().and_then(|v| number_text(i18n, v)).unwrap_or_else(|| n.to_string()),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    }
-}
 
-/// Six decimals without digit grouping. None for a very small or large value, which was not measured and is shown as it was
-/// recorded: six decimals would cut a small one down to a digit or two.
-fn number_text(i18n: &I18n, v: f64) -> Option<String> {
-    let text = i18n.format().number_ungrouped(v, 6);
-    let cut = v.abs() < 1e-3 && (v * 1e6).round() / 1e6 != v;
-    (!cut && v.abs() < 1e15).then_some(text)
-}
-
-/// `1 pixel(s) = 1.0000 pixels` with the system's decimal separator in both lengths. The unit is the user's own text. None
-/// for a length too large to write with all its digits, as in [`number_text`].
-fn scale_text(i18n: &I18n, text: &str) -> Option<String> {
-    let (pixels, rest) = text.split_once(" pixel(s) = ")?;
-    let (length, unit) = rest.split_once(' ')?;
-    let write = |n: &str| {
-        let length = n.parse::<f64>().ok().filter(|length| length.abs() < 1e15)?;
-        Some(i18n.format().number_ungrouped(length, n.split_once('.').map_or(0, |(_, decimals)| decimals.len())))
-    };
-    Some(format!("{} pixel(s) = {} {unit}", write(pixels)?, write(length)?))
-}
-
-/// The recorded UTC time `iso` in local time: the system's short date with all digits of the year, and a 24-hour time.
-fn local_time(i18n: &I18n, iso: &str) -> Option<String> {
-    let at = DateTime::from_unix(chrono::DateTime::parse_from_rfc3339(iso).ok()?.timestamp(), TimeZone::Local);
-    Some(format!("{} {:02}:{:02}:{:02}", short_date(&i18n.dates(), at), at.hour, at.minute, at.second))
-}
-
-/// The system's short date, with all four digits of the year where it writes two.
-fn short_date(dates: &DateFormat, at: DateTime) -> String {
-    let write = |at: DateTime, length| dates.format(at, DateStyle { date: Some(length), time: None });
-    let numbers = |text: &str| -> Vec<Range<usize>> {
-        let mut runs: Vec<Range<usize>> = Vec::new();
-        for (i, _) in text.char_indices().filter(|(_, c)| c.is_ascii_digit()) {
-            match runs.last_mut().filter(|run| run.end == i) {
-                Some(run) => run.end = i + 1,
-                None => runs.push(i..i + 1),
-            }
+    fn text(&self, key: &str, value: Option<&Value>) -> String {
+        if key == HISTOGRAM {
+            // The recorded levels stay in the log; the cell only says there are some. Ruler and count rows hold none.
+            return if value.and_then(Value::as_array).is_some_and(|channels| !channels.is_empty()) { CHECK_MARK.to_owned() } else { String::new() };
         }
-        runs
-    };
-    // The long date has the whole year, of the calendar the system uses.
-    let year = |at: DateTime| {
-        let long = write(at, DateLength::Long);
-        numbers(&long).into_iter().filter_map(|run| long.get(run)).find(|number| number.len() == 4).map(str::to_owned)
-    };
-    // Where the short date writes two digits of it: in a date that has these two nowhere else.
-    let place = CalendarDate::new(2033, 11, 22).and_then(|date| {
-        let probe = DateTime { date, ..at };
-        let (short, year) = (write(probe, DateLength::Short), year(probe)?);
-        numbers(&short).into_iter().position(|run| short.get(run) == year.get(2..))
-    });
-    let mut text = write(at, DateLength::Short);
-    if let (Some(place), Some(year)) = (place, year(at))
-        && let Some(run) = numbers(&text).into_iter().nth(place)
-        && text.get(run.clone()) == year.get(2..)
-    {
-        text.replace_range(run, &year);
+        match value {
+            Some(Value::String(s)) if key == "dateTime" => self.local_time(s).unwrap_or_else(|| s.clone()),
+            Some(Value::String(s)) if key == "scale" => self.scale_text(s).unwrap_or_else(|| s.clone()),
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) if key != "count" => n.as_f64().and_then(|v| self.number_text(v)).unwrap_or_else(|| self.as_recorded(&n.to_string())),
+            Some(Value::Null) | None => String::new(),
+            Some(other) => other.to_string(),
+        }
     }
-    text
+
+    /// Six decimals without digit grouping. A small value has as many as six digits of it need, as six decimals would cut
+    /// them; that was not measured. None for a very large one.
+    fn number_text(&self, v: f64) -> Option<String> {
+        let written = format!("{v}").split_once('.').map_or(0, |(_, decimals)| decimals.len());
+        let six_digits = (5.0 - v.abs().log10().floor()).max(0.0) as usize;
+        let decimals = if v.abs() < 0.1 { written.min(six_digits) } else { 0 };
+        (v.abs() < 1e15).then(|| self.numbers.number_ungrouped(v, decimals.max(6)))
+    }
+
+    /// A number too large to write with all its digits, as it was recorded but for the decimal separator.
+    fn as_recorded(&self, number: &str) -> String {
+        number.replace('.', self.numbers.separators().0.encode_utf8(&mut [0; 4]))
+    }
+
+    /// `1 pixel(s) = 1.0000 pixels` with the system's decimal separator in both lengths. The unit is the user's own text.
+    fn scale_text(&self, text: &str) -> Option<String> {
+        let (pixels, rest) = text.split_once(" pixel(s) = ")?;
+        let (length, unit) = rest.split_once(' ')?;
+        let write = |n: &str| {
+            let length = n.parse::<f64>().ok()?;
+            let decimals = n.split_once('.').map_or(0, |(_, decimals)| decimals.len());
+            Some(if length.abs() < 1e15 { self.numbers.number_ungrouped(length, decimals) } else { self.as_recorded(n) })
+        };
+        Some(format!("{} pixel(s) = {} {unit}", write(pixels)?, write(length)?))
+    }
+
+    /// The recorded UTC time `iso` in local time: the system's short date with all digits of the year, and a 24-hour time in
+    /// the date's digits.
+    fn local_time(&self, iso: &str) -> Option<String> {
+        let at = DateTime::from_unix(chrono::DateTime::parse_from_rfc3339(iso).ok()?.timestamp(), TimeZone::Local);
+        let date = self.short_date(at);
+        let zero = date.chars().find_map(decimal_digit).map_or('0', |digit| digit.set);
+        let digit = |c: char| c.to_digit(10).and_then(|value| char::from_u32(u32::from(zero) + value)).unwrap_or(c);
+        let time: String = format!("{:02}:{:02}:{:02}", at.hour, at.minute, at.second).chars().map(digit).collect();
+        Some(format!("{date} {time}"))
+    }
+
+    /// The system's short date, with all four digits of the year where it writes two.
+    fn short_date(&self, at: DateTime) -> String {
+        let mut text = write_date(&self.dates, at, DateLength::Short);
+        if let (Some(place), Some(year)) = (self.year_place, year(&self.dates, at))
+            && let Some(run) = number_runs(&text).into_iter().nth(place)
+            && text.get(run.clone()) == two_digits(&year)
+        {
+            text.replace_range(run, &year);
+        }
+        text
+    }
+}
+
+/// The text of the date column's cell for the recorded time `iso`.
+#[cfg(test)]
+pub(super) fn date_cell(i18n: &I18n, iso: &str) -> String {
+    Cells::new(i18n).text("dateTime", Some(&json!(iso)))
+}
+
+fn write_date(dates: &DateFormat, at: DateTime, length: DateLength) -> String {
+    dates.format(at, DateStyle { date: Some(length), time: None })
+}
+
+/// Where the numbers of `text` are, in the digits of any script.
+fn number_runs(text: &str) -> Vec<Range<usize>> {
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for (i, c) in text.char_indices().filter(|(_, c)| decimal_digit(*c).is_some()) {
+        let end = i + c.len_utf8();
+        match runs.last_mut().filter(|run| run.end == i) {
+            Some(run) => run.end = end,
+            None => runs.push(i..end),
+        }
+    }
+    runs
+}
+
+/// The whole year of `at`, from the long date, in the calendar the system uses.
+fn year(dates: &DateFormat, at: DateTime) -> Option<String> {
+    let long = write_date(dates, at, DateLength::Long);
+    number_runs(&long).into_iter().filter_map(|run| long.get(run)).find(|number| number.chars().count() == 4).map(str::to_owned)
+}
+
+/// The last two digits of a year of four.
+fn two_digits(year: &str) -> Option<&str> {
+    let (at, _) = year.char_indices().nth(2)?;
+    year.get(at..)
 }
 
 /// The tooltip of a column header: the column's name, a dash and a sentence on what the column holds. Keys are the
@@ -183,9 +228,10 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .into_iter()
         .filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1)))
         .collect();
+    let texts = Cells::new(i18n);
     let rows: Vec<Row> = log
         .iter()
-        .map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(i18n, key, r.values.get(*key)))).collect() })
+        .map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), texts.text(key, r.values.get(*key)))).collect() })
         .collect();
     let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
 

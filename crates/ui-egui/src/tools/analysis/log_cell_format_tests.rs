@@ -88,11 +88,26 @@ fn the_log_keeps_numbers_and_iso_dates() {
     assert_eq!((values["area"].as_f64(), values["circularity"].as_f64()), (Some(5000.0), Some(0.698132)));
 }
 
-/// Not measured: a very small calibrated area keeps the digits it was recorded with instead of turning into zero.
+/// Not measured: a small calibrated area keeps the digits it was recorded with instead of losing them to six decimals.
 #[test]
-fn a_very_small_area_is_not_shown_as_zero() {
-    let h = panel(app("en-US", json!({"pixelLength": 1_000_000, "logicalLength": 1, "units": "m"})));
-    assert!(shows(&h, "5e-9"), "5000 px are 5e-9 square metres");
+fn a_small_area_keeps_its_digits() {
+    for (region, pixels, text) in [("en-US", 1_000_000, "0.000000005"), ("de-DE", 1_000_000, "0,000000005"), ("en-US", 2012, "0.00123513")] {
+        let h = panel(app(region, json!({"pixelLength": pixels, "logicalLength": 1, "units": "m"})));
+        assert!(shows(&h, text), "{region}: 5000 px at {pixels} px a metre are {text} square metres");
+    }
+}
+
+/// A region that writes its dates in digits of its own: the year is whole and the time has the same digits.
+#[test]
+fn a_date_in_other_digits_has_a_whole_year_and_a_time_in_them() {
+    let texts = |digits| {
+        let (i18n, _) = craft::i18n::I18n::from_owned(Vec::new(), &["en"]);
+        i18n.set_region(&craft::i18n::Region::from_tag("bn-BD"), digits);
+        log_panel::date_cell(&i18n, RECORDED)
+    };
+    let (own, latin) = (texts(craft::i18n::Digits::Locale), texts(craft::i18n::Digits::Latin));
+    assert!(!own.chars().any(|c| c.is_ascii_digit()) && latin.contains("2026"), "{own} {latin}");
+    assert_eq!(craft::i18n::ascii_digits(&own, |_| false).unwrap(), latin);
 }
 
 #[test]
@@ -117,9 +132,9 @@ fn numbers_sit_at_the_right_edge_of_their_column() {
     assert!((long.right() - short.right()).abs() < 1.0 && long.left() < short.left() - 1.0, "{long:?} {short:?}");
 }
 
-/// A scale too large to write with all its digits shows as it was recorded.
+/// A scale too large to write with all its digits shows as it was recorded, with the system's separator.
 #[test]
 fn a_huge_scale_keeps_its_digits() {
     let h = panel(app("de-DE", json!({"pixelLength": 1, "logicalLength": 1e23, "units": "m"})));
-    assert!(shows(&h, "1 pixel(s) = 99999999999999991611392.0000 m"));
+    assert!(shows(&h, "1 pixel(s) = 99999999999999991611392,0000 m"));
 }
