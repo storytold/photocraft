@@ -32,16 +32,17 @@ fn trim_enabled(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// 16 and 32 Bits/Channel: the reference application greys both for an Indexed Color document.
+/// Indexed Color and 8-bit Duotone (#30416) cannot switch to 16 or 32 Bits/Channel.
 fn bit_depth_enabled(s: &Session) -> std::result::Result<(), String> {
-    has_doc(s)?;
-    if s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed) {
-        return Err("not available in Indexed Color mode".into());
+    let doc = &s.active().ok_or("no document open")?.doc;
+    match doc.mode {
+        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        ColorMode::Duotone if doc.depth == SampleType::U8 => Err("not available in Duotone mode".into()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
-/// 32 Bits/Channel: greyed for Indexed Color like 16 Bits/Channel, and also for 8 and 16 bit CMYK and Lab, which exist only in 8 and 16 bit (#25415).
+/// 32 Bits/Channel also excludes 8 and 16 bit CMYK and Lab (#25415).
 /// A CMYK or Lab document already at 32 bit (not measured) keeps the same-depth no-op.
 fn bits32_enabled(s: &Session) -> std::result::Result<(), String> {
     bit_depth_enabled(s)?;
@@ -152,6 +153,20 @@ pub fn for_each_layer(layers: &mut [Layer], f: &mut dyn FnMut(&mut Layer)) {
         if let Some(ch) = l.children_mut() {
             for_each_layer(ch, f);
         }
+    }
+}
+
+/// Scales a layer's feathers by `k` as the pixels scale. Mask feather is drawn in document pixels,
+/// so its soft edge scales with them too, within the 0..1000 px the Properties panel allows.
+pub(crate) fn scale_feathers(l: &mut Layer, k: f32) {
+    let feathers = [l.mask.as_mut().map(|m| &mut m.feather), l.vector_mask.as_mut().map(|m| &mut m.feather)];
+    let content = match &mut l.content {
+        LayerContent::Shape(sh) => Some(&mut sh.feather),
+        LayerContent::Smart(so) => so.filter_mask.as_mut().map(|m| &mut m.feather),
+        _ => None,
+    };
+    for feather in feathers.into_iter().chain([content]).flatten() {
+        *feather = (*feather * k).clamp(0.0, 1000.0);
     }
 }
 
@@ -642,17 +657,7 @@ pub(crate) fn resample_doc_with_noise(
         {
             stroke.width *= k;
         }
-        // Mask feather is drawn in document pixels, so its soft edge scales with them too, within
-        // the 0..1000 px the Properties panel allows.
-        let feathers = [l.mask.as_mut().map(|m| &mut m.feather), l.vector_mask.as_mut().map(|m| &mut m.feather)];
-        let content = match &mut l.content {
-            LayerContent::Shape(sh) => Some(&mut sh.feather),
-            LayerContent::Smart(so) => so.filter_mask.as_mut().map(|m| &mut m.feather),
-            _ => None,
-        };
-        for feather in feathers.into_iter().chain([content]).flatten() {
-            *feather = (*feather * k).clamp(0.0, 1000.0);
-        }
+        scale_feathers(l, k);
     });
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = resize_surface_in_canvas(&ch.surface, sx, sy, Resample::Bilinear, canvas);
@@ -788,7 +793,7 @@ fn image_size_noise_peak(doc: &Document, nw: u32, nh: u32) -> Result<NoisePeak> 
 /// two passes, one axis still at its old size ([`largest_resize_rect`]). The refusal suggests
 /// Delete Cropped Pixels only when the surfaces over the budget are all ones it clips
 /// ([`delete_cropped_pixels`]).
-fn check_hidden_resample_budget(cmd: &str, doc: &mut Document, sx: f64, sy: f64, filter: Resample) -> Result<()> {
+pub(crate) fn check_hidden_resample_budget(cmd: &str, doc: &mut Document, sx: f64, sy: f64, filter: Resample) -> Result<()> {
     let new_canvas = scaled_rect(doc.bounds(), sx, sy);
     // The surfaces Delete Cropped Pixels clips; masks, channels, the selection, type, shapes and
     // smart objects keep their pixels outside the crop.
@@ -922,6 +927,14 @@ pub fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<
     Ok(())
 }
 
+/// A crop or a new canvas size that moves the canvas corner by (`dx`, `dy`) starts the artboards' positions at the new one
+/// (#31362).
+fn artboards_count_from_the_corner(doc: &mut Document, by: (i32, i32)) {
+    if by != (0, 0) {
+        doc.artboard_origin = [0, 0];
+    }
+}
+
 /// Delete Cropped Pixels on a layer tree: crops pixel-layer data only to `r`. Type and smart
 /// objects move by shifting their rendered pixels, so cutting those would clip them at the old
 /// edge. A video layer's stored frames are its pixels too: the displayed content is only the frame
@@ -1010,6 +1023,7 @@ fn crop_doc_with_shape_paint(doc: &mut Document, cmd: &str, r: Rect, delete_pixe
         delete_cropped_pixels(&mut doc.layers, r);
     }
     translate_doc(doc, cmd, dx, dy)?;
+    artboards_count_from_the_corner(doc, (dx, dy));
     doc.size = Size::new(r.width(), r.height());
     // A Background cannot hold transparent pixels: like an opaque Canvas Size extension, the area
     // an extending Crop adds is filled with the extension (background) colour.
@@ -1231,6 +1245,7 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
     s.set_canvas_step(CanvasStep::Canvas { offset: (dx, dy), size: Size::new(nw, nh), cut_background: cuts_background });
     s.edit("Canvas Size", |doc, _| {
         crate::canvas_geom::keeping_count_points(doc, |doc| translate_doc(doc, "image.canvasSize", dx, dy))?;
+        artboards_count_from_the_corner(doc, (dx, dy));
         // The reference application drops the selection when the canvas size changes (#14539);
         // a Canvas Size that keeps the size is not measured and keeps it.
         if (nw, nh) != (ow as u32, oh as u32) {
@@ -1257,9 +1272,10 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
         // A shrink or no-op resize must not silently convert the Background.
         if ext[3] == 0.0
             && (nw > ow as u32 || nh > oh as u32)
-            && let Some(bg) = doc.background_mut()
+            && let Some(id) = doc.background().map(|l| l.id)
         {
-            crate::extra_cmds::unlock_background(bg);
+            // As the other conversions of the Background: a transparent Index layer loses its nesting lock too.
+            crate::extra_cmds::background_to_layer(doc, id);
         }
         // The locked Background layer is extended with the extension colour.
         if ext[3] > 0.0
@@ -1294,9 +1310,9 @@ pub(crate) fn crop_keeping_background(s: &mut Session, p: &Value) -> Result<Valu
 /// and an extension is transparent on every layer (#10867) but the one a synthesising crop fills
 /// (#28487). Returns that layer, if there was a Background.
 fn unlock_background_for_crop(doc: &mut Document) -> Option<LayerId> {
-    let bg = doc.background_mut()?;
-    crate::extra_cmds::unlock_background(bg);
-    Some(bg.id)
+    let id = doc.background().map(|l| l.id)?;
+    crate::extra_cmds::background_to_layer(doc, id);
+    Some(id)
 }
 
 /// Indexed, Bitmap and Multichannel documents always delete what a crop cuts off: the reference application greys
@@ -2430,6 +2446,8 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         merged.locks.position = has_background;
         merged.background = has_background;
         doc.layers = vec![merged].into();
+        // The copy has no artboards, so none of their shift either (#31362).
+        doc.artboard_origin = [0, 0];
         // A merged-only copy has no original layers for saved comps to restore.
         // Don't carry dangling comp state into a single-layer flattened document.
         doc.layer_comps.clear();
@@ -2461,7 +2479,12 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
 /// inside it would conflict when main is merged in.
 fn duplicate_with_source(s: &mut Session, p: &Value) -> Result<Value> {
     let samplers = s.active().map(|d| d.color_samplers.clone()).unwrap_or_default();
+    let slices_locked = s.slices_locked();
     let out = duplicate(s, p)?;
+    // Whether the copy takes over Lock Slices was not measured: it stays locked, as before (#30832).
+    if slices_locked && let Some(copy) = s.active().map(|d| d.doc.id) {
+        s.file_menu.slices_locked.push(copy);
+    }
     if let Some(st) = s.active_mut() {
         st.source_state_id = st.history.row_id(0);
         st.color_samplers = samplers;
@@ -2522,7 +2545,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.grayscale",
             "Grayscale",
             ["Image", "Mode"],
-            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)} (with one alpha or spot channel targeted in RGB, CMYK, Lab or Indexed, or one colour channel in RGB, CMYK or Lab, that channel becomes the flat grey picture, everything else is discarded and the reply names it in `extracted`; other targets, other modes and Quick Mask convert the picture, so target the composite first for that)"##,
+            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting),"ratio":1..16=1 (Bitmap only: averages each ratio x ratio block into one pixel; a ratio that does not divide both the width and the height keeps the size)} (with one alpha or spot channel targeted in RGB, CMYK, Lab or Indexed, or one colour channel in RGB, CMYK or Lab, that channel becomes the flat grey picture, everything else is discarded and the reply names it in `extracted`; other targets, other modes and Quick Mask convert the picture, so target the composite first for that)"##,
             has_doc,
             |s, p| convert_mode(s, ColorMode::Grayscale, p)
         ),

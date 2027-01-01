@@ -104,7 +104,8 @@ fn a_locked_layer_does_not_become_the_background_when_it_is_the_bottom_one() {
 }
 
 /// A Background that loses its transparency or position lock is an ordinary layer: ticking All again does not make it the
-/// Background again, and Ctrl+/ unlocks it.
+/// Background again, and Ctrl+/ unlocks it. The dialog's explicit settings leave the Background alone (#30758), so only
+/// the props path can unlock it.
 #[test]
 fn a_background_unlocked_in_the_dialog_or_by_props_stays_an_ordinary_layer() {
     for by_props in [false, true] {
@@ -117,12 +118,15 @@ fn a_background_unlocked_in_the_dialog_or_by_props_stays_an_ordinary_layer() {
             ok(&mut s, &[]);
         }
         let doc = &s.active().unwrap().doc;
-        assert!(doc.background().is_none() && !doc.layer(background).unwrap().background, "{by_props}");
+        if !by_props {
+            assert!(doc.background().is_some_and(|layer| layer.id == background), "the dialog leaves the Background alone");
+            continue;
+        }
+        assert!(doc.background().is_none() && !doc.layer(background).unwrap().background);
         ok(&mut s, &["all"]);
-        let doc = &s.active().unwrap().doc;
-        assert!(doc.background().is_none(), "{by_props}: All again");
+        assert!(s.active().unwrap().doc.background().is_none(), "All again");
         s.execute("layer.lockLayers", json!({})).unwrap();
-        assert!(!s.active().unwrap().doc.layer(background).unwrap().locks.any(), "{by_props}: Ctrl+/");
+        assert!(!s.active().unwrap().doc.layer(background).unwrap().locks.any(), "Ctrl+/");
     }
 }
 
@@ -180,7 +184,9 @@ fn the_panels_pixel_lock_taken_off_leaves_no_lock_behind() {
         let background = s.active().unwrap().doc.background().unwrap().id;
         s.execute("layer.select", json!({"layer": background.0})).unwrap();
         s.execute(command, off).unwrap();
-        assert!(s.active().unwrap().doc.background().is_some_and(|layer| !layer.locks.pixels), "{command}");
+        // Explicit settings of Lock Layers leave the Background alone (#30758), so only the panel's call takes its pixel lock off.
+        let taken_off = command == "layer.setProps";
+        assert!(s.active().unwrap().doc.background().is_some_and(|layer| layer.locks.pixels != taken_off), "{command}");
     }
 }
 

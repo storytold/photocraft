@@ -90,6 +90,7 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
         },
         _ => "Lock Layers",
     };
+    let playing = s.recording.playing > 0;
     s.edit(label, |doc, _| {
         let mut given: Vec<(&str, bool)> = match toggle {
             // Ctrl+/ with a group and a layer selected: switch only the All lock, unless every layer has it.
@@ -101,19 +102,27 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
             Some(Toggle::Replace { lock, .. }) => ["transparency", "pixels", "position", "artboard", "all"].map(|key| (key, lock && key == "all")).to_vec(),
             None => given.clone(),
         };
-        // Ctrl+/ switches only the Background's All lock, so its other locks are put back after the loop.
-        let background = toggle.and(crate::background_cmds::background_id(doc)).and_then(|id| Some((id, doc.layer(id)?.locks)));
+        // The Background is known by its own mark and its Transparency and Position locks: Ctrl+/ switches only its
+        // All lock, so its other locks are put back after the loop.
+        let background = crate::background_cmds::background_id(doc);
+        let shortcut_locks = toggle.and(background).and_then(|id| Some((id, doc.layer(id)?.locks)));
         // The locks taken off go first: an Image lock still on would refuse Transparency (#30766).
         given.sort_by_key(|(_, on)| *on);
         // With a group and a layer selected, Position goes to the layer only (#30764); taking it
         // off still reaches the group.
         let roots = top_level(doc, &sel);
         let is_group = |id: &LayerId| doc.layer(*id).is_some_and(Layer::is_group);
+        // Explicit settings leave the Background intact, still recording the edit (#30758).
+        // A group can supply the dialog defaults too. Only action playback keeps its previous exception.
+        let skip = background.filter(|_| toggle.is_none() && !playing);
         let position_skipped: HashSet<LayerId> =
             if roots.iter().any(|id| !is_group(id)) { roots.into_iter().filter(is_group).collect() } else { HashSet::new() };
         let pixels_off_only = given.contains(&("pixels", false)) && !given.iter().any(|(k, _)| *k == "transparency");
         let background_layer = crate::background_cmds::background_id(doc);
         for id in &sel {
+            if Some(*id) == skip {
+                continue;
+            }
             let skip_position = position_skipped.contains(id);
             let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
             let transparency = l.locks.transparency;
@@ -127,7 +136,7 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
                 l.locks.transparency = transparency;
             }
         }
-        if let Some((id, before)) = background
+        if let Some((id, before)) = shortcut_locks
             && let Some(l) = doc.layer_mut(id)
         {
             l.locks = Locks { all: l.locks.all, ..before };
@@ -909,3 +918,7 @@ mod link_extend_tests;
 #[cfg(test)]
 #[path = "../lock_layers_replace_order_tests.rs"]
 mod lock_layers_replace_order_tests;
+
+#[cfg(test)]
+#[path = "../lock_layers_background_tests.rs"]
+mod lock_layers_background_tests;

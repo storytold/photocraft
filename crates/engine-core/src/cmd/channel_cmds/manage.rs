@@ -114,6 +114,10 @@ pub(super) fn new_spot(s: &mut Session, p: &Value) -> Result<Value> {
     let before = view_before_step(s);
     let (i, id) = s.edit("New Spot Channel", |doc, _| {
         let surface = if from_sel { channel_from_selection(doc) } else { Surface::new(channel_format(doc)) };
+        if from_sel {
+            // The ink takes the place of the selection (#32125).
+            doc.selection = None;
+        }
         let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Spot Color"));
         // After the spot channels at the top of the list, before every alpha channel (#27562).
         let i = doc.channels.iter().position(|c| c.spot.is_none()).unwrap_or(doc.channels.len());

@@ -89,6 +89,7 @@ fn only_a_new_frame_rate_reframes_the_timeline() {
     s.execute("timeline.setProps", json!({"fps": 96.0})).unwrap();
     assert_eq!(props(&mut s), (96.0, 360, 30, 180), "so does one narrowed at its start");
     s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    assert_eq!(props(&mut s), (96.0, 480, 30, 180), "five seconds of blank footage at 96 fps");
     s.execute("timeline.setProps", json!({"fps": 24.0})).unwrap();
-    assert_eq!(props(&mut s), (24.0, 360, 30, 180), "a video layer's frames all stay in reach");
+    assert_eq!(props(&mut s), (24.0, 480, 30, 180), "a video layer's frames all stay in reach");
 }

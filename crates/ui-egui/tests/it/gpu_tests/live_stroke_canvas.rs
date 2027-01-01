@@ -99,7 +99,7 @@ fn harness() -> Option<Harness> {
 
 thread_local! {
     /// The wgpu device of the harness this thread built last.
-    static DEVICE: std::cell::RefCell<Option<eframe::wgpu::Device>> = const { std::cell::RefCell::new(None) };
+    pub(super) static DEVICE: std::cell::RefCell<Option<eframe::wgpu::Device>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Calls `render` (`Harness::render`) and returns its image. egui_kittest submits the frame and waits
@@ -108,7 +108,7 @@ thread_local! {
 /// this waits up to 120 s for the device to finish all submitted work, then renders the frame once more
 /// with nothing else queued. A render that times out again fails the test. Any other render error fails
 /// the test at once, without a second render.
-fn rendered<H, T>(h: &mut H, render: fn(&mut H) -> Result<T, String>) -> T {
+pub(super) fn rendered<H, T>(h: &mut H, render: fn(&mut H) -> Result<T, String>) -> T {
     match render(h) {
         Ok(image) => image,
         Err(err) if is_gpu_wait_timeout(&err) => {

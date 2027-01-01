@@ -1223,6 +1223,12 @@ pub struct Document {
     /// rulers, the Info panel and other position readouts measure from it; `[0, 0]` (the
     /// image's top-left) is the default.
     pub ruler_origin: [f64; 2],
+    /// Where the artboards' zero point lies on the canvas, in document pixels (#31362): growing the canvas to show a board
+    /// or a layer past its left or top edge pushes the document right or down, and this moves along, so Properties keeps
+    /// showing the position that was typed. Scaling, turning or warping the document, or moving the canvas corner with a
+    /// crop or Canvas Size, sets it back to the corner, as does leaving the document without artboards. Not saved: a reopened
+    /// document counts from the canvas corner.
+    pub artboard_origin: [i32; 2],
     /// Active selection as a grayscale coverage surface (None = no selection).
     pub selection: Option<Surface>,
     pub metadata: Metadata,
@@ -1372,6 +1378,7 @@ impl Document {
             channels: Vec::new(),
             guides: Guides::default(),
             ruler_origin: [0.0, 0.0],
+            artboard_origin: [0, 0],
             selection: None,
             metadata: Metadata::default(),
             global_light: GlobalLight::default(),
