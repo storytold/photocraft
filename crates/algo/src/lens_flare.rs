@@ -9,7 +9,9 @@
 //!   rings and the reflection discs, with their coloured rims);
 //! - streaks: straight lines centred on the axis (Movie Prime's horizontal and diagonal streaks, the
 //!   105 mm Prime's spike). On a small image a Movie Prime streak would fall between pixel rows, so it is drawn at least
-//!   a pixel wide, with its colour scaled to keep its light, and the rays on it are left out;
+//!   0.8 pixel wide, with its colour scaled to keep its light. The rays along the streaks are one pixel wide at any size
+//!   and would double up their light, so on an image of 600 px and less they are left out there, fading in to 700 px,
+//!   from which they are drawn as measured;
 //! - rays: thin one-pixel rays out of the centre, drawn without antialiasing as Photoshop does.
 //!
 //! Sizes are in units of 1/800 of the image width: Photoshop sizes a flare by the width alone, the
