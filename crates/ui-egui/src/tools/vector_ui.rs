@@ -42,8 +42,8 @@ pub use path_ops::{
     with_active_path,
 };
 pub(crate) use path_ops::{
-    active_shape_path, active_type_path, current_path_params, delete_key_deletes_anchors, delete_key_edits_path, deselect_loaded_path, edit_path,
-    free_transform_path, free_transform_point_anchors, free_transform_point_bounds, free_transform_points, outline_bounds, panel_path,
+    active_shape_path, active_type_path, current_path_params, delete_key_deletes_anchors, delete_key_edits_path, deselect_loaded_path, deselect_loaded_target,
+    edit_path, free_transform_path, free_transform_point_anchors, free_transform_point_bounds, free_transform_points, outline_bounds, panel_path,
     path_selection_moving_layer, path_selection_pick, path_selection_shape_at, path_selection_skips_locked, saved_path_components_selected,
     select_picked_layer, selected_work_path, targeted_vector_mask, task_bar_free_transform_path, tool_free_transform_path, transforms_document_path,
     with_current_path, work_path_shown,
@@ -207,6 +207,9 @@ mod tests;
 mod paths_duplicate_tests;
 
 #[cfg(test)]
+mod paths_command_dialogs_tests;
+
+#[cfg(test)]
 mod paths_saved_layer_stroke_dialog_tests;
 
 #[cfg(test)]
@@ -214,6 +217,9 @@ mod paths_new_path_tests;
 
 #[cfg(test)]
 mod paths_stroke_subpath_tests;
+
+#[cfg(test)]
+mod paths_stroke_tool_tests;
 
 #[cfg(test)]
 mod saved_layer_path_keyboard_tests;
@@ -226,6 +232,8 @@ mod paths_make_work_path_tests;
 
 #[cfg(test)]
 mod paths_symmetry_menu_tests;
+#[cfg(test)]
+mod paths_symmetry_transform_tests;
 
 #[cfg(test)]
 mod path_drag_preview_tests;
@@ -287,6 +295,9 @@ mod pen_resume_tests;
 
 #[cfg(test)]
 mod stroke_path_tool_brush_tests;
+
+#[cfg(test)]
+mod paths_stroke_active_tool_tests;
 
 #[cfg(test)]
 mod pen_enter_deselects_tests;

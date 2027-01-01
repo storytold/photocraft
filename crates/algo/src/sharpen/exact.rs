@@ -61,17 +61,47 @@ fn read_row(src: &Image, x0: i32, x1: i32, y: i32, dst: &mut [f32]) -> Option<()
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, threshold: f32, ctl: &Interrupt) -> Option<Vec<f32>> {
+    run_unsharp(src, out, ctx, (amount, radius, threshold), crate::blur::unsharp_kernel, ctl)
+}
+
+pub(crate) fn run_gaussian(src: &Image, out: Rect, ctx: &Ctx, (amount, radius, threshold): (f32, f32, f32), ctl: &Interrupt) -> Option<Vec<f32>> {
+    run_unsharp(src, out, ctx, (amount, radius, threshold), super::gaussian_kernel, ctl)
+}
+
+fn run_unsharp(
+    src: &Image,
+    out: Rect,
+    ctx: &Ctx,
+    (amount, radius, threshold): (f32, f32, f32),
+    kernel: fn(f32) -> Vec<f32>,
+    ctl: &Interrupt,
+) -> Option<Vec<f32>> {
     if !valid_params(amount, radius, threshold) {
         return None;
     }
     let (amount, threshold) = (amount / 100.0, threshold / 255.0);
-    run_with(src, out, ctx, radius, ctl, |original, blurred| {
+    let combine = |original: f32, blurred: f32| {
         let difference = original - blurred;
         if difference.abs() + 1e-6 >= threshold { original + amount * difference } else { original }
-    })
+    };
+    run_with_kernel(src, out, ctx, radius, (kernel, false), ctl, Some(combine))
 }
 
-pub(super) fn run_with(src: &Image, out: Rect, ctx: &Ctx, radius: f32, ctl: &Interrupt, combine: impl Fn(f32, f32) -> f32) -> Option<Vec<f32>> {
+/// Smart Sharpen applies its colour rule to coverage too. Unsharp Mask keeps the source coverage.
+pub(super) fn run_with(src: &Image, out: Rect, ctx: &Ctx, radius: f32, ctl: &Interrupt, combine: Option<impl Fn(f32, f32) -> f32>) -> Option<Vec<f32>> {
+    run_with_kernel(src, out, ctx, radius, (super::gaussian_kernel, true), ctl, combine)
+}
+
+/// `(kernel, sharpen_alpha)`: the kernel of the blur, and whether the coverage is sharpened too.
+fn run_with_kernel(
+    src: &Image,
+    out: Rect,
+    ctx: &Ctx,
+    radius: f32,
+    (kernel, sharpen_alpha): (fn(f32) -> Vec<f32>, bool),
+    ctl: &Interrupt,
+    combine: Option<impl Fn(f32, f32) -> f32>,
+) -> Option<Vec<f32>> {
     if ctl.cancelled() || radius.is_nan() || radius > MAX_RADIUS || !valid_area(out) || !valid_area(src.rect) {
         return None;
     }
@@ -85,13 +115,23 @@ pub(super) fn run_with(src: &Image, out: Rect, ctx: &Ctx, radius: f32, ctl: &Int
     if out.is_empty() {
         return Some(Vec::new());
     }
-    let kernel = super::gaussian_kernel(radius);
-    let r = kernel.len() / 2;
     let (ow, oh) = (out.width() as usize, out.height() as usize);
     let row_len = ow.checked_mul(n)?;
+    let Some(combine) = combine else {
+        let mut result = zeros(row_len.checked_mul(oh)?)?;
+        for (y, row) in (out.y0..out.y1).zip(result.chunks_exact_mut(row_len)) {
+            if ctl.cancelled() {
+                return None;
+            }
+            read_row(src, out.x0, out.x1, y, row)?;
+        }
+        return Some(result);
+    };
+    let kernel = kernel(radius);
+    let r = kernel.len() / 2;
     let th = oh.checked_add(2 * r)?;
     let ww = ow.checked_add(2 * r)?;
-    let pass = Pass { src, out, ctx, kernel: &kernel, ctl, n, row_len };
+    let pass = Pass { src, out, ctx, kernel: &kernel, ctl, n, row_len, sharpen_alpha };
     let mut row = zeros(ww.checked_mul(n)?)?;
     let mut tmp = zeros(row_len.checked_mul(th)?)?;
     let mut result = zeros(row_len.checked_mul(oh)?)?;
@@ -138,6 +178,7 @@ struct Pass<'a> {
     ctl: &'a Interrupt<'a>,
     n: usize,
     row_len: usize,
+    sharpen_alpha: bool,
 }
 
 impl Pass<'_> {
@@ -187,7 +228,9 @@ impl Pass<'_> {
         Some(())
     }
 
-    /// Combine the unpremultiplied blur with the original colour, keeping the original alpha.
+    /// Divides the colours by the blurred coverage, then sharpens them. The coverage is sharpened too only when `sharpen_alpha`
+    /// is set (Smart Sharpen), and is copied from the source otherwise (Unsharp Mask). The blurred coverage is capped at 1,
+    /// as a sum above it is only rounding and would leave a fully opaque pixel just under 1.
     fn sharpen_row(&self, blurred_row: &mut [f32], originals: &[f32], combine: impl Fn(f32, f32) -> f32) -> Option<()> {
         let (n, alpha) = (self.n, self.ctx.alpha);
         let cc = n - usize::from(alpha);
@@ -203,7 +246,8 @@ impl Pass<'_> {
                 *b = combine(*o, blurred);
             }
             if alpha {
-                *blurred.last_mut()? = *original.last()?;
+                let opacity = *original.last()?;
+                *blurred.last_mut()? = if self.sharpen_alpha { combine(opacity, a.min(1.0)).clamp(0.0, 1.0) } else { opacity };
             }
         }
         Some(())

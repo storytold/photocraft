@@ -16,8 +16,8 @@ use super::steps_doc::{
 };
 use super::steps_image::{
     GALLERY_IDS, REFINE_EDGE, RIPPLE_SIZE, SMART_BRUSH, apply_image_from, apply_image_to, camera_raw_from, camera_raw_to, color_range_from, color_range_to,
-    empty_from, empty_to, gallery_from, gallery_to, has_refine_strokes, oil_paint_from, oil_paint_to, radial_blur_from, radial_blur_to, refine_edge_to,
-    select_sky_from, select_sky_to, smart_sharpen_from, smart_sharpen_to, transform_from, transform_to,
+    empty_from, empty_to, focus_area_from, focus_area_to, gallery_from, gallery_to, has_refine_strokes, oil_paint_from, oil_paint_to, radial_blur_from,
+    radial_blur_to, refine_edge_to, select_sky_from, select_sky_to, smart_sharpen_from, smart_sharpen_to, transform_from, transform_to,
 };
 use super::steps_layer::{
     STROKE, apply_comp_from, apply_comp_to, clear_from, clear_to, delete_from, delete_to, duplicate_from, duplicate_to, fill_from, fill_to, flip_from, flip_to,
@@ -171,8 +171,14 @@ fn levels_event_from(d: &Descriptor) -> Mapped {
 
 fn levels_event_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
-        // `Auto` is the per-channel stretch; an action file has no known key for another algorithm (#28043).
-        "image.autoTone" if p.get("algorithm").is_some_and(|a| !a.is_null() && a != "perChannel") => return None,
+        // `Auto` is the per-channel stretch without Snap Neutral Midtones; an action file has no known key for
+        // another algorithm (#28043) or for Snap Neutral Midtones (#28044).
+        "image.autoTone"
+            if p.get("algorithm").is_some_and(|a| !a.is_null() && a != "perChannel")
+                || p.get("snapNeutralMidtones").is_some_and(|s| !s.is_null() && s != false) =>
+        {
+            return None;
+        }
         // The flags have no field for a mask or channel: played back, such a step would edit the layer (#30420).
         "image.autoTone" | "image.autoContrast" if !pixel_target(p) => return None,
         "image.autoTone" => desc("null").with("Auto", D::Boolean(true)),
@@ -684,7 +690,7 @@ pub(super) const EVENTS: &[Event] = &[
     // Newer features (#10610): Photoshop records these by string ID only.
     Event { code: "", name: "oilPaint", label: "Oil Paint", ids: &["filter.stylize.oilPaint"], from: oil_paint_from, to: oil_paint_to },
     Event { code: "", name: "smartSharpen", label: "Smart Sharpen", ids: &["filter.sharpen.smartSharpen"], from: smart_sharpen_from, to: smart_sharpen_to },
-    Event { code: "", name: "focusMask", label: "Focus Area", ids: &["select.focusArea"], from: |d| empty_from(d, "select.focusArea"), to: empty_to },
+    Event { code: "", name: "focusMask", label: "Focus Area", ids: &["select.focusArea"], from: focus_area_from, to: focus_area_to },
     Event { code: "", name: "selectSky", label: "Sky", ids: &["select.sky"], from: select_sky_from, to: select_sky_to },
     Event {
         code: "",
@@ -999,6 +1005,7 @@ pub(super) const EVENTS: &[Event] = &[
             "file.new",
             "file.newFromClipboard",
             "history.newSnapshot",
+            "channel.newSpot",
         ],
         from: make_from,
         to: make_to,
@@ -1029,6 +1036,7 @@ pub(super) const EVENTS: &[Event] = &[
             super::steps_layer_style::REPLACE,
             "layer.smartFilter.blendingOptions",
             "path.set",
+            "channel.options",
         ],
         from: set_from,
         to: set_to,
