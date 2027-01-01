@@ -9,8 +9,12 @@ use serde_json::json;
 use crate::Session;
 
 fn make_session() -> Session {
+    make_session_with_edge(1.0, 8)
+}
+
+fn make_session_with_edge(edge_alpha: f32, depth: u32) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 48, "height": 36, "background": "transparent"})).unwrap();
+    s.execute("file.new", json!({"width": 48, "height": 36, "depth": depth, "background": "transparent"})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Card"})).unwrap();
     s.edit("paint", |doc, active| {
         let fmt = doc.pixel_format();
@@ -19,7 +23,12 @@ fn make_session() -> Session {
         let mut data = Vec::with_capacity(48 * 36 * fmt.channels());
         for y in 0..36 {
             for x in 0..48 {
-                let px = if (10..38).contains(&x) && (8..28).contains(&y) { [0.25, 0.55, 0.85, 1.0] } else { [0.0; 4] };
+                let px = if (10..38).contains(&x) && (8..28).contains(&y) {
+                    let alpha = if (12..36).contains(&x) && (10..26).contains(&y) { 1.0 } else { edge_alpha };
+                    [0.25, 0.55, 0.85, alpha]
+                } else {
+                    [0.0; 4]
+                };
                 data.extend(photocraft_raster::from_rgba(&fmt, px));
             }
         }
@@ -160,6 +169,63 @@ fn inner_bevel_combined_with_other_effects_keeps_paint_order() {
     let after = photocraft_compose::flatten(d);
     let worst = max_channel_diff(&before, &after);
     assert!(worst <= 2.0 / 255.0, "combined effects composite changed by {:.2} levels", worst * 255.0);
+}
+
+fn assert_translucent_bevel_matches(mut s: Session, highlight_blend: &str, shadow_blend: &str, highlight_opacity: u32, shadow_opacity: u32) {
+    let plain = photocraft_compose::flatten(&s.active().unwrap().doc);
+    s.execute(
+        "layer.layerStyle.bevelEmboss",
+        json!({
+            "style": "inner", "size": 6, "depth": 200,
+            "highlightBlend": highlight_blend, "shadowBlend": shadow_blend,
+            "highlightOpacity": highlight_opacity, "shadowOpacity": shadow_opacity,
+        }),
+    )
+    .unwrap();
+    let before = photocraft_compose::flatten(&s.active().unwrap().doc);
+    assert!(plain.px.iter().zip(&before.px).any(|(p, q)| p[3] > 0.0 && p[3] < 1.0 && (p[0] - q[0]).abs() > 0.1));
+
+    let result = s.execute("layer.layerStyle.createLayer", json!({})).unwrap();
+    assert_eq!(result["layers"], json!(2));
+    let doc = &s.active().unwrap().doc;
+    for layer in &doc.layers[doc.layers.len() - 2..] {
+        assert_eq!(layer.surface().unwrap().rgba(0, 0)[3], 0.0, "{} paints outside the source shape", layer.name);
+    }
+    let after = photocraft_compose::flatten(doc);
+    let worst = max_channel_diff(&before, &after);
+    let depth = doc.depth.bits();
+    assert!(
+        worst <= 2.0 / 255.0,
+        "{depth}-bit {highlight_blend} {highlight_opacity}% / {shadow_blend} {shadow_opacity}% changed by {:.2} levels",
+        worst * 255.0
+    );
+}
+
+#[test]
+fn inner_bevel_preserves_translucent_edges() {
+    assert_translucent_bevel_matches(make_session_with_edge(0.5, 8), "Screen", "Multiply", 75, 0);
+    assert_translucent_bevel_matches(make_session_with_edge(0.5, 8), "Screen", "Multiply", 0, 75);
+}
+
+#[test]
+fn inner_bevel_preserves_dissolve_on_translucent_edges() {
+    for depth in [8, 16, 32] {
+        assert_translucent_bevel_matches(make_session_with_edge(0.5, depth), "Dissolve", "Multiply", 75, 0);
+        assert_translucent_bevel_matches(make_session_with_edge(0.5, depth), "Screen", "Dissolve", 0, 75);
+    }
+}
+
+#[test]
+fn inner_bevel_of_clipped_source_keeps_its_own_edge_coverage() {
+    let mut s = make_session_with_edge(0.5, 8);
+    s.edit("paint clipping base", |doc, active| {
+        let bounds = doc.bounds();
+        doc.layers[0].surface_mut().unwrap().fill_rect(bounds, &[0.25, 0.55, 0.85, 0.5]);
+        doc.layer_mut(active.unwrap()).unwrap().clipped = true;
+        Ok(())
+    })
+    .unwrap();
+    assert_translucent_bevel_matches(s, "Screen", "Multiply", 0, 75);
 }
 
 #[test]

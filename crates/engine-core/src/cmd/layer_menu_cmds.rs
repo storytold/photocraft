@@ -1139,6 +1139,7 @@ struct EffectLayerSpec {
     blend: BlendMode,
     opacity: f32,
     below: bool,
+    inner_bevel: bool,
 }
 
 fn effect_layer_specs(e: &Effect) -> Vec<EffectLayerSpec> {
@@ -1166,6 +1167,7 @@ fn effect_layer_specs(e: &Effect) -> Vec<EffectLayerSpec> {
                 blend: b.shadow.blend,
                 opacity: b.shadow.opacity,
                 below: false,
+                inner_bevel: true,
             },
             EffectLayerSpec {
                 suffix: "Inner Bevel Highlights",
@@ -1173,6 +1175,7 @@ fn effect_layer_specs(e: &Effect) -> Vec<EffectLayerSpec> {
                 blend: b.highlight.blend,
                 opacity: b.highlight.opacity,
                 below: false,
+                inner_bevel: true,
             },
         ];
     }
@@ -1186,15 +1189,16 @@ fn effect_layer_specs(e: &Effect) -> Vec<EffectLayerSpec> {
         }
         None => (BlendMode::Normal, 1.0),
     };
-    vec![EffectLayerSpec { suffix: e.label(), effect: e1, blend, opacity, below: is_below(e) }]
+    vec![EffectLayerSpec { suffix: e.label(), effect: e1, blend, opacity, below: is_below(e), inner_bevel: false }]
 }
 
 /// Layer › Layer Style › Create Layer: each enabled effect is rendered on its own (normal blend,
 /// full opacity) into a pixel layer named like Photoshop's ("<layer>'s Drop Shadow"), carrying the
 /// effect's blend mode and opacity. Shadows/glows/outer strokes go below the layer; inner effects
 /// and overlays go above it, clipped to it. An Inner Bevel splits into two clipped layers above
-/// the source: Shadows over Highlights, carrying each pass's blend mode and opacity. The layer
-/// keeps its pixels and loses its effects.
+/// the source: Shadows over Highlights, carrying each pass's blend mode and opacity. When the
+/// source is the clipping base, each pass stores coverage within its shape so clipping supplies
+/// the shape alpha. The source keeps its pixels and loses its effects.
 fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
@@ -1216,12 +1220,16 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
         let mut above = Vec::new();
         for e in effects {
             for spec in effect_layer_specs(&e) {
+                // An already clipped source shares a different base with the new layers.
+                let relative_coverage = spec.inner_bevel && !l.clipped;
                 let mut alone = l.clone();
                 alone.visible = true;
                 alone.opacity = 1.0;
                 alone.blend = BlendMode::Normal;
                 alone.clipped = false;
-                alone.mask = None;
+                if !relative_coverage {
+                    alone.mask = None;
+                }
                 // Fill opacity 0 hides the layer's own pixels; effects still draw.
                 alone.fill_opacity = 0.0;
                 alone.effects.items = vec![spec.effect];
@@ -1231,7 +1239,12 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
                 tmp.patterns = doc.patterns.clone();
                 tmp.layers = vec![alone].into();
                 tmp.mark_from_artboard(doc, [id]);
-                let buf = photocraft_compose::render(&tmp, area);
+                let buf = if relative_coverage {
+                    let dissolve_opacity = (spec.blend == BlendMode::Dissolve).then_some(spec.opacity);
+                    photocraft_compose::render_inner_bevel_layer(&tmp, id, area, dissolve_opacity)
+                } else {
+                    photocraft_compose::render(&tmp, area)
+                };
                 let mut surf = Surface::new(fmt);
                 let data: Vec<f32> = buf.px.iter().flat_map(|q| photocraft_raster::from_rgba(&fmt, *q)).collect();
                 // The buffer's own rect: the renderer gives an empty one past its cap.

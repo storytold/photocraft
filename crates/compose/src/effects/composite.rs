@@ -394,6 +394,20 @@ pub(crate) fn composite_with_effects_prepared(
     }
 }
 
+/// Paint the isolated pass as coverage within the shape, before the final shape-alpha merge.
+pub(crate) fn paint_inner_bevel_layer(
+    layer: &Layer,
+    content: &Buffer,
+    target: &mut Buffer,
+    (maps, vstroke): (&FxMaps, Option<VectorStroke<'_>>),
+    frames: (Rect, Rect),
+    patterns: &PreparedPatterns<'_>,
+) {
+    let pass = EffectPass::new((layer, &layer.effects), maps, content.rect, frames, patterns, vstroke.as_ref(), None);
+    let shape = pass.effect_shape(content);
+    pass.paint_bevel(target, BevelPaint::Inner, Some(&shape));
+}
+
 /// `frames` are the layer's effects frame and its Gradient Overlay box
 /// ([`crate::effects_frames`]).
 pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
