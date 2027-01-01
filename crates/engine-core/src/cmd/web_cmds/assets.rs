@@ -438,9 +438,14 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
 }
 
 /// PhotoCraft leaves an embedded image out of an SVG when it has more than
-/// [`photocraft_io::svg::MAX_RASTER_PIXELS`] pixels, so the file would reopen without its pixels: an SVG asset
-/// that size is refused rather than reported as written. Exactly the limit is still fine.
+/// [`photocraft_io::svg::MAX_RASTER_PIXELS`] pixels, and scales an SVG down on opening when either side is over
+/// [`photocraft_io::svg::MAX_SIDE`], so the file would reopen without its pixels or at another size: an SVG asset
+/// like that is refused rather than reported as written. Exactly either limit is still fine.
 pub(crate) fn check_svg_pixels(rel: &str, width: u32, height: u32) -> Result<()> {
+    let side_limit = photocraft_io::svg::MAX_SIDE;
+    if width > side_limit || height > side_limit {
+        return Err(other(format!("{rel}: {width}x{height} px has a side over the {side_limit} px PhotoCraft opens an SVG at; use a smaller size")));
+    }
     let limit = photocraft_io::svg::MAX_RASTER_PIXELS;
     if u64::from(width) * u64::from(height) > limit {
         return Err(other(format!("{rel}: {width}x{height} px is over the {limit} pixels PhotoCraft opens in an SVG image; use a smaller size")));
