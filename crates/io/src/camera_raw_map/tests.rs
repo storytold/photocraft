@@ -284,8 +284,8 @@ fn all_sliders_fixture() {
     let mut projected = original.clone();
     let mut d = get_desc(&original, "Fltr").unwrap().clone();
     // This is a codec projection, not an editable replacement for the source filter:
-    // active Optics settings have no rendering counterpart, and PCVS is unverified.
-    d.items.retain(|(key, _)| !["MDis", "VigA", "PCVS"].iter().any(|k| key.is(k)));
+    // active Optics settings have no rendering counterpart.
+    d.items.retain(|(key, _)| !["MDis", "VigA"].iter().any(|k| key.is(k)));
     set(&mut projected, "Fltr", Value::Descriptor(d));
     let mut f = filter_from_item(&projected);
     assert_eq!(f.command, COMMAND);

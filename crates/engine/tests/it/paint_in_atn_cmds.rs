@@ -644,8 +644,9 @@ mod tests {
 
     /// #6745: a recorded Camera Raw Filter step (`Adobe Camera Raw Filter`, the layout of 62 real
     /// recordings) imports as `filter.cameraRaw` with its sliders, colour mixer, grading wheels,
-    /// vignette style and point curves, and plays. One that uses the Calibration panel (or noise
-    /// settings the command lacks) stays a Photoshop step rather than replaying a different look.
+    /// vignette style and point curves, and plays. Steps with Calibration settings also import as
+    /// `filter.cameraRaw`. A step with settings the command lacks, such as active noise settings,
+    /// stays an unsupported recorded step.
     #[test]
     fn camera_raw_filter_steps_import_as_filter_camera_raw() {
         let int = |v: i32| D::Integer(v);
