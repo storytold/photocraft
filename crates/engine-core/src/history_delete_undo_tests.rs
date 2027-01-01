@@ -205,14 +205,17 @@ fn an_action_that_undoes_its_deletion_of_a_past_state_keeps_the_rows() {
 
 /// Review of #34317: an action that deletes the current state, its starting point, and takes the
 /// deletion back with Undo: the document is as the action found it, so the action makes no state,
-/// and the row keeps its label.
+/// and the row keeps its label. Also with Allow Non-Linear History, where the deletion steps back
+/// without an earlier step of the action having saved the history it left.
 #[test]
 fn an_action_that_undoes_its_deletion_of_the_current_state_makes_no_state() {
-    let mut s = session(4, false);
-    let before = row_ids(&s);
-    play(&mut s, vec![("history.deleteState", json!({})), ("history.undo", json!({}))]);
-    assert_eq!(row_ids(&s), before, "no Action state, and the deleted row is back as it was");
-    assert_eq!(rows(&s).1, 4);
+    for non_linear in [false, true] {
+        let mut s = session(4, non_linear);
+        let before = row_ids(&s);
+        play(&mut s, vec![("history.deleteState", json!({})), ("history.undo", json!({}))]);
+        assert_eq!(row_ids(&s), before, "non-linear {non_linear}: no Action state, and the deleted row is back as it was");
+        assert_eq!(rows(&s).1, 4, "non-linear {non_linear}");
+    }
 }
 
 /// Review of #34317: a coalesced edit after Delete Snapshot is a step of its own, which Undo takes
@@ -549,4 +552,112 @@ fn an_edit_after_an_action_whose_edits_cancel_out_and_that_deletes_a_snapshot_is
     edit(&mut s, 40);
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(vibrance(&s), 20.0, "Undo takes back only the edit made after the action");
+}
+
+/// Review of #34317: an action whose only step deletes a state in linear history (the current one, or an earlier one and
+/// every row after it) makes no state; Undo right after it brings the deleted rows back, with the deleted state current.
+#[test]
+fn undo_after_a_linear_action_that_only_deletes_a_state_brings_the_rows_back() {
+    for state in [None, Some(2)] {
+        let mut s = session(4, false);
+        let before = row_ids(&s);
+        let params = state.map_or(json!({}), |state| json!({ "state": state }));
+        play(&mut s, vec![("history.deleteState", params)]);
+        assert_ne!(row_ids(&s), before, "{state:?}: the rows are gone");
+        assert_eq!(undo_label(&s).as_deref(), Some("Delete States"), "{state:?}");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(row_ids(&s), before, "{state:?}: the deleted rows are back with their ids and labels, and no Action state");
+        assert_eq!(rows(&s).1, state.unwrap_or(4), "{state:?}: the deleted state is current");
+    }
+}
+
+/// Review of #34317: an action whose edits cancel out and that then deletes a past state (non-linear history) or
+/// the state before the edits (linear) makes no state either, and Undo takes the deletion back without the rows of the
+/// action's own steps.
+#[test]
+fn undo_after_an_action_whose_edits_cancel_out_and_that_deletes_a_state_brings_the_rows_back() {
+    for non_linear in [false, true] {
+        let mut s = session(4, non_linear);
+        let before = row_ids(&s);
+        play(&mut s, vec![("image.adjustments.invert", json!({})), ("image.adjustments.invert", json!({})), ("history.deleteState", json!({"state": 2}))]);
+        assert!(s.active().unwrap().history.is_deleted(), "non-linear {non_linear}: the deletion is held after the action");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(row_ids(&s), before, "non-linear {non_linear}: the deleted rows are back, and none of the action's steps");
+        assert_eq!(rows(&s).1, 2, "non-linear {non_linear}: the deleted state is current");
+    }
+}
+
+/// Review of #34317: an action that sets a painting symmetry as a tool setting (no state, but it saves the history),
+/// brings back a deleted snapshot, renames it and deletes it again: Undo after the action brings it back with the new
+/// name, not the one the history saved at the start of the action held.
+#[test]
+fn undo_after_an_action_that_saved_the_history_first_brings_back_the_newest_deletion_of_a_snapshot() {
+    let mut s = session(2, false);
+    s.execute("actions.setHistory", json!({"singleState": true})).unwrap();
+    let snap = s.execute("history.newSnapshot", json!({"name": "Old"})).unwrap()["snapshot"].as_u64().unwrap();
+    s.execute("history.deleteSnapshot", json!({"snapshot": snap})).unwrap();
+    play_set(
+        &mut s,
+        vec![
+            ("paint.setSymmetry", json!({"mode": "vertical"})),
+            ("history.undo", json!({})),
+            ("history.renameSnapshot", json!({"snapshot": snap, "name": "New"})),
+            ("history.deleteSnapshot", json!({"snapshot": snap})),
+        ],
+    );
+    assert!(s.active().unwrap().snapshots().iter().all(|sn| sn.id != snap), "the snapshot is deleted after the action");
+    s.execute("edit.undo", json!({})).unwrap();
+    let names: Vec<String> = s.active().unwrap().snapshots().iter().filter(|sn| sn.id == snap).map(|sn| sn.name.clone()).collect();
+    assert_eq!(names, ["New"]);
+}
+
+/// Review of #34317: an action that clears the history and then deletes a snapshot: Undo takes the snapshot back first,
+/// and the next Undo brings the cleared states back.
+#[test]
+fn undo_after_an_action_that_clears_the_history_and_deletes_a_snapshot_takes_the_snapshot_back_first() {
+    let mut s = session(3, false);
+    let snap = s.active().unwrap().snapshots()[0].id;
+    let before = row_ids(&s);
+    play(&mut s, vec![("paint.setSymmetry", json!({"mode": "vertical"})), ("history.clear", json!({})), ("history.deleteSnapshot", json!({"snapshot": snap}))]);
+    assert!(s.active().unwrap().snapshots().is_empty(), "the snapshot is deleted");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().snapshots().len(), 1, "the first Undo brings the snapshot back");
+    assert!(s.active().unwrap().history.is_cleared(), "and leaves the history cleared");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(row_ids(&s), before, "the second Undo brings the cleared states back");
+}
+
+/// Review of #34317: Content Credentials apply to every state Undo can bring back, those of a held deletion too
+/// (Revert reloads what the file says, so a deleted Revert state can have the other setting).
+#[test]
+fn content_credentials_switch_the_states_a_held_deletion_would_bring_back() {
+    let mut s = session(1, false);
+    s.edit("Revert", |doc, _| {
+        doc.content_credentials = true;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("history.deleteState", json!({})).unwrap();
+    assert!(s.active().unwrap().history.is_deleted());
+    assert!(!s.active().unwrap().doc.content_credentials, "the document has them off, as the setting to come");
+    s.execute("file.setContentCredentials", json!({"enabled": false})).unwrap();
+    let _ = s.execute("edit.undo", json!({}));
+    let st = s.active().unwrap();
+    assert!(!st.doc.content_credentials, "Undo does not bring the other setting back");
+    assert!(st.history.documents().all(|doc| !doc.content_credentials), "no state that is left has it on");
+}
+
+/// Review of #34317: Toggle Last State takes a held deletion back, also when a later state could be stepped forward to
+/// (a snapshot deleted after stepping back to an earlier state): a step forward would forget the deletion.
+#[test]
+fn toggle_last_state_takes_back_a_deletion_before_stepping_forward() {
+    let mut s = session(3, false);
+    let snapshots = s.active().unwrap().snapshots().len();
+    let snap = s.active().unwrap().snapshots()[0].id;
+    s.execute("history.selectState", json!({"state": 1})).unwrap();
+    s.execute("history.deleteSnapshot", json!({"snapshot": snap})).unwrap();
+    assert!(s.active().unwrap().history.can_redo(), "a later state could be stepped forward to");
+    s.execute("edit.toggleLastState", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().snapshots().len(), snapshots, "the snapshot is back");
+    assert_eq!(rows(&s).1, 1, "and the document is still at the earlier state");
 }

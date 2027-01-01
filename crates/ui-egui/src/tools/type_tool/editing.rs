@@ -917,10 +917,11 @@ fn session_step_key(app: &mut PhotocraftApp, session: &str) -> String {
     format!("{session}-{}", app.ui.alloc_id())
 }
 
-/// Remember a Type edit's history step even if a later command changes the coalescing key.
+/// Remember a Type edit's history step, of a new layer or an existing one, even if a later command changes the
+/// coalescing key (deleting a snapshot ends the run of merged edits, #30343): the session owns these rows whatever
+/// the key says, and Cancel takes them back.
 pub(crate) fn remember_history_step(app: &mut PhotocraftApp) {
     if let Some(ed) = &app.ui.text_edit
-        && !ed.created
         && ed.document.is_none_or(|doc| active_doc_id(app) == Some(doc))
         && latest_step_matches(app, &ed.session)
         && let Some(st) = app.session.active()
@@ -1238,7 +1239,7 @@ pub fn cancel(app: &mut PhotocraftApp) {
     crate::type_box_preview::discard(app);
     crate::type_transform::reset(app);
     let Some(ed) = app.ui.text_edit.take() else { return };
-    let recorded = app.recorded_type_edit.take();
+    let recorded = app.recorded_type_edit.take().filter(|(key, _)| *key == ed.session);
     if let Some(tool) = app.ui.text_edit_return_tool.take()
         && app.ui.tool.is_type()
     {
@@ -1246,13 +1247,29 @@ pub fn cancel(app: &mut PhotocraftApp) {
     }
     app.ui.type_mask_layer_changes = None;
     let start = app.ui.type_mask_start.take();
+    // A snapshot deleted while the session was open is no step of it: Undo would bring it back instead of taking a typing
+    // step back. It is set aside for the walk below and held again after it (#30343).
+    let home = edit_home(app, &ed).and_then(|home| app.session.documents().get(home).map(|st| st.doc.id));
+    let aside = home.and_then(|id| app.session.document_mut(id).and_then(|st| st.history.take_deleted_snapshot()).map(|deleted| (id, deleted)));
     if ed.mask {
+        // The deletion ended the run of merged edits, so the key no longer says the session's state is the current one.
+        if let Some(st) = home.and_then(|id| app.session.document_mut(id))
+            && st.coalesce.is_none()
+            && recorded.as_ref().is_some_and(|(_, rows)| st.history.row_id(st.history.past_len()).is_some_and(|row| rows.contains(&row)))
+        {
+            st.coalesce = Some(ed.session.clone());
+        }
         cancel_mask(app, &ed, start.as_ref());
     } else {
-        if let Some((_, rows)) = recorded.filter(|(key, _)| *key == ed.session) {
+        if let Some((_, rows)) = recorded {
             undo_recorded_steps(app, &ed, &rows);
         }
         undo_session(app, &ed, None);
+    }
+    if let Some((id, deleted)) = aside
+        && let Some(st) = app.session.document_mut(id)
+    {
+        st.history.hold_deleted(deleted);
     }
     if ed.created {
         // A step of its own can keep the new layer (#12047): its method, restored by the undo, is then to be followed.

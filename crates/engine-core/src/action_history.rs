@@ -2,7 +2,7 @@
 use crate::symmetry_cmds::SavedHistory;
 use crate::{DocState, EngineError, Result, Session};
 use photocraft_doc::{DocId, Document};
-use photocraft_ops::{ColorSamplerChange, History, LayerTarget};
+use photocraft_ops::{ColorSamplerChange, Deleted, DeletedRows, History, LayerTarget};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -130,11 +130,12 @@ pub(crate) fn before_edit(s: &mut Session) {
 }
 
 /// Every document the playing action's boundary of document `id` holds: the document before the action and the
-/// states of the history saved with it. Consolidation puts these back, so a change that is no step must be in them.
+/// states of the history saved with it, and those of the boundaries kept for Undo of a History panel deletion.
+/// Consolidation puts these back, so a change that is no step must be in them.
 pub(crate) fn documents(s: &Session, id: DocId) -> impl Iterator<Item = &Arc<Document>> {
     s.action_history
         .iter()
-        .flat_map(|group| &group.before)
+        .flat_map(|group| group.before.iter().chain(&group.deleted))
         .filter(move |before| before.id == id)
         .flat_map(|before| std::iter::once(&before.doc).chain(before.saved.history.documents()))
 }
@@ -144,7 +145,8 @@ pub(crate) fn documents(s: &Session, id: DocId) -> impl Iterator<Item = &Arc<Doc
 /// counts as the saved one.
 pub(crate) fn replace_documents(s: &mut Session, id: DocId, replacement: impl Fn(&Arc<Document>) -> Option<Arc<Document>>) {
     let Some(group) = &mut s.action_history else { return };
-    for before in group.before.iter_mut().filter(|before| before.id == id) {
+    // The boundaries kept for Undo of a deletion hold documents of their own.
+    for before in group.before.iter_mut().chain(&mut group.deleted).filter(|before| before.id == id) {
         if let Some(new) = replacement(&before.doc) {
             before.doc = new;
             // The file on disk still has the document as it was, so the rewritten boundary is not what was saved: the
@@ -244,14 +246,32 @@ pub(crate) fn forget_released_deletions(s: &mut Session) {
     }
 }
 
-/// Both lists hold the same History panel deletion: the same deleted states or the same deleted snapshot.
+/// Both lists hold the same History panel deletion: the same deleted states, or the same deleted snapshot as it was when
+/// deleted (a snapshot deleted, brought back, renamed and deleted again is another deletion, with its new name).
 fn same_deletion(a: Option<&photocraft_ops::Deleted>, b: Option<&photocraft_ops::Deleted>) -> bool {
     use photocraft_ops::DeletedRows::{Snapshot, States};
     match (a.map(|d| &d.rows), b.map(|d| &d.rows)) {
         (Some(States { state: a, .. }), Some(States { state: b, .. })) => a == b,
-        (Some(Snapshot { id: a, .. }), Some(Snapshot { id: b, .. })) => a == b,
+        (
+            Some(Snapshot { index, id, name, doc, layers }),
+            Some(Snapshot { index: other_index, id: other_id, name: other_name, doc: other_doc, layers: other_layers }),
+        ) => index == other_index && id == other_id && name == other_name && layers == other_layers && (Arc::ptr_eq(doc, other_doc) || doc == other_doc),
         _ => false,
     }
+}
+
+/// The history Undo of the deletion of the state `state` puts back, for a boundary `now` that the deletion left: `held`
+/// is the boundary from before it, with the deleted rows in it, which goes back to the state before the deleted one as
+/// the deletion went (in non-linear history only when the current state was deleted). The rows the action made itself
+/// are in none of them. `None` when `now` is not the document and state that history would be left at.
+fn deletion_payload(held: &BeforeDocument, now: &BeforeDocument, state: u64) -> Option<History> {
+    let mut history = held.saved.history.clone();
+    let mut doc = held.doc.clone();
+    let at = history.row_of(state)?;
+    while if history.non_linear { history.past_len() == at } else { history.past_len() >= at } {
+        doc = history.undo(doc)?.0;
+    }
+    (history.current_id() == now.saved.history.current_id() && (Arc::ptr_eq(&doc, &now.doc) || doc == now.doc)).then_some(history)
 }
 
 /// Fold ordinary edits while retaining real Clear History and irreversible purge boundaries.
@@ -265,6 +285,8 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         let mut history = before.saved.history.clone();
         // The view the action's one state brings back and makes again, joined from those of its steps.
         let mut joined_view = None;
+        // The History panel deletion the list holds after the action, put on it once the list is final.
+        let mut deletion = None;
         // Discarded command-local rows may have been visible while a dialog was open. Their
         // identifiers must not be allocated to a different state after consolidation.
         history.reserve_ids_from(&st.history);
@@ -290,19 +312,27 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             // The list goes back to the boundary's. A History panel deletion it held that the live list no longer holds
             // (a later step of the action forgot it, or another deletion replaced it) stays forgotten: Undo must not take
             // it back after the action.
-            // A deletion the action made keeps the next edit from merging into the state before it, as Delete does.
-            let mut made_deletion = false;
-            if !same_deletion(history.deleted(), st.history.deleted()) {
-                let _ = history.take_deleted();
-                // A snapshot deletion the action made stands apart from the list's rows: Undo still takes it back.
-                if let Some(live) = st.history.deleted().filter(|d| matches!(d.rows, photocraft_ops::DeletedRows::Snapshot { .. })) {
-                    history.hold_deleted(live.clone());
-                    made_deletion = true;
-                }
+            // Held again below, after the list's last change: Clear History ends a held deletion.
+            deletion = history.take_deleted();
+            if !same_deletion(deletion.as_ref(), st.history.deleted()) {
+                deletion = match st.history.deleted() {
+                    // A snapshot deletion the action made stands apart from the list's rows: Undo still takes it back.
+                    Some(live) if matches!(live.rows, DeletedRows::Snapshot { .. }) => Some(live.clone()),
+                    // A state deletion: its rows come back with the boundary the action saved from before it, without the
+                    // steps the action made itself.
+                    Some(Deleted { label, rows: DeletedRows::States { state, .. } }) => group
+                        .deleted
+                        .iter()
+                        .find(|held| held.id == before.id)
+                        .and_then(|held| deletion_payload(held, before, *state))
+                        .map(|history| Deleted { label, rows: DeletedRows::States { history: Box::new(history), state: *state } }),
+                    _ => None,
+                };
             }
             // A channel the action made again is the earlier one now, at the same place.
             st.channel_view.channels.iter_mut().zip(before.doc.channel_ids()).for_each(|(channel, earlier)| *channel = earlier);
-            st.coalesce = if made_deletion { None } else { before.coalesce.clone() };
+            // A deletion held after the action keeps the next edit from merging into the state before it, as Delete does.
+            st.coalesce = if deletion.is_some() { None } else { before.coalesce.clone() };
             if before.clean && st.saved_revision == before.saved_revision {
                 st.saved_revision = st.revision;
             }
@@ -346,6 +376,20 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             } else {
                 history.set_action_brush_snapshot(id);
             }
+        }
+        // After the action's Clear History and History Brush source, which forget a held deletion: the deletion was made
+        // after them, so Undo takes it back first.
+        if let Some(deleted) = deletion
+            && !(history.is_cleared() && matches!(deleted.rows, DeletedRows::States { .. }))
+        {
+            if let DeletedRows::States { history: held, .. } = &deleted.rows {
+                // The channel views of the rows the action made itself are not kept for Undo.
+                let rows: HashSet<u64> = held.row_ids().collect();
+                if let Some(views) = &mut st.deleted_channel_views {
+                    views.retain(|(from, to, ..)| rows.contains(from) && rows.contains(to));
+                }
+            }
+            history.hold_deleted(deleted);
         }
         before.saved.restore_rebuilt(st, history);
         st.trim_history();
@@ -395,6 +439,10 @@ pub(crate) fn finish_playback(s: &mut Session) {
     }
 }
 
+/// A held History panel deletion as a paused action binds to it: its label, the deleted state's or snapshot's id and, for
+/// a snapshot, its place and name.
+type HeldDeletion = (&'static str, u64, Option<(usize, String)>);
+
 #[derive(Clone, Debug, PartialEq)]
 struct HistoryBinding {
     past: usize,
@@ -402,8 +450,10 @@ struct HistoryBinding {
     source: Option<usize>,
     source_snapshot: Option<u64>,
     cleared: bool,
-    /// The History panel deletion the next Undo takes back: its label and the deleted state's or snapshot's id.
-    deleted: Option<(&'static str, u64)>,
+    /// The History panel deletion the next Undo takes back: its label, the deleted state's or snapshot's id and, for a
+    /// snapshot, its place and name, which tell a snapshot deleted again after it was brought back and renamed from the
+    /// deletion the paused action made.
+    deleted: Option<HeldDeletion>,
 }
 
 impl HistoryBinding {
@@ -416,12 +466,9 @@ impl HistoryBinding {
             source: history.brush_source(),
             source_snapshot: history.brush_source_snapshot(),
             cleared: history.is_cleared(),
-            deleted: history.deleted().map(|deleted| {
-                let id = match &deleted.rows {
-                    photocraft_ops::DeletedRows::States { state, .. } => *state,
-                    photocraft_ops::DeletedRows::Snapshot { id, .. } => *id,
-                };
-                (deleted.label, id)
+            deleted: history.deleted().map(|deleted| match &deleted.rows {
+                DeletedRows::States { state, .. } => (deleted.label, *state, None),
+                DeletedRows::Snapshot { index, id, name, .. } => (deleted.label, *id, Some((*index, name.clone()))),
             }),
         }
     }
@@ -769,6 +816,42 @@ mod tests {
         let continuation = ActionHistoryContinuation::capture(&mut s);
         assert!(continuation.is_current(&s));
         let snapshot = s.active().unwrap().snapshots()[0].id;
+        s.execute("history.deleteSnapshot", json!({"snapshot": snapshot})).unwrap();
+        assert!(!continuation.is_current(&s), "the held deletion is another one now");
+        assert!(continuation.resume(&mut s).is_err());
+    }
+
+    /// Review of #34317: a paused action that deleted its starting state keeps the deletion when its prefix is published,
+    /// so the action's next step can still take it back, and so can the user who stops at the pause.
+    #[test]
+    fn a_paused_action_that_deleted_its_starting_state_can_still_undo_it() {
+        for resume in [false, true] {
+            let mut s = scope_with_states();
+            let before: Vec<u64> = s.active().unwrap().history.row_ids().collect();
+            s.execute("history.deleteState", json!({})).unwrap();
+            let continuation = ActionHistoryContinuation::capture(&mut s);
+            assert!(s.active().unwrap().history.is_deleted(), "the deletion is held after the prefix is published");
+            if resume {
+                continuation.resume(&mut s).unwrap();
+            }
+            s.execute("history.undo", json!({})).unwrap();
+            finish_document_history(&mut s);
+            let after: Vec<u64> = s.active().unwrap().history.row_ids().collect();
+            assert_eq!(after, before, "resume {resume}: the deleted row is back, and the action made no state");
+        }
+    }
+
+    /// Review of #34317: a paused action does not resume once its snapshot was brought back, renamed and deleted again:
+    /// its Undo would take back that deletion, not the one it made.
+    #[test]
+    fn a_paused_action_does_not_resume_after_the_same_snapshot_is_deleted_again() {
+        let mut s = scope_with_states();
+        let snapshot = s.active().unwrap().snapshots()[0].id;
+        s.execute("history.deleteSnapshot", json!({"snapshot": snapshot})).unwrap();
+        let continuation = ActionHistoryContinuation::capture(&mut s);
+        assert!(continuation.is_current(&s));
+        s.execute("history.undo", json!({})).unwrap();
+        s.execute("history.renameSnapshot", json!({"snapshot": snapshot, "name": "Renamed"})).unwrap();
         s.execute("history.deleteSnapshot", json!({"snapshot": snapshot})).unwrap();
         assert!(!continuation.is_current(&s), "the held deletion is another one now");
         assert!(continuation.resume(&mut s).is_err());

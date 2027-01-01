@@ -1912,7 +1912,9 @@ fn toggle_last_state(s: &mut Session) -> Result<Value> {
     if s.prefs().legacy_undo_keys {
         return Ok(json!(s.legacy_toggle()));
     }
-    let redo = st.history.can_redo();
+    // A held History panel deletion is the last change: toggling takes it back, not a step forward that would forget it
+    // (#30343).
+    let redo = st.history.can_redo() && !st.history.is_deleted();
     Ok(json!(if redo { s.step_forward() } else { s.step_back() }))
 }
 

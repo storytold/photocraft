@@ -148,6 +148,9 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     if s.active_job().is_some() {
         return Err(EngineError::Other("the history can't step back right now".into()));
     }
+    // A playing action keeps the history as it was before the deletion, as the steps back of a linear deletion do: Undo of
+    // the deletion puts that boundary back too, so the action's state is not made from a history it left (#30343).
+    crate::actions_cmds::before_action_edit(s);
     let keep_visibility = !s.visibility_undoable();
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.coalesce = None;

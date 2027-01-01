@@ -109,3 +109,44 @@ fn shift_command_period_still_increases_the_type_size() {
     assert!(app.ui.text_edit.is_some(), "still editing");
     assert!(size_of(&app, id) > before, "Increase Type Size ran");
 }
+
+/// Review of #34317: deleting a snapshot while text is typed ends the run of merged edits, but Cancel still takes the
+/// whole session back (new text and existing text), and the snapshot stays deleted, still to be undone.
+#[test]
+fn cancel_after_deleting_a_snapshot_during_typing_takes_the_session_back() {
+    // New text: typing before the deletion, and typing after it too.
+    for typed_after in [false, true] {
+        let mut app = new_app(Tool::Type);
+        let before = snapshot(&app);
+        let snap = app.session.active().unwrap().snapshots()[0].id;
+        type_new(&mut app, "AB");
+        app.run("history.deleteSnapshot", json!({"snapshot": snap})).unwrap();
+        if typed_after {
+            super::commit_tests::type_keys(&mut app, "C");
+        }
+        let app = command_period(app);
+        assert!(app.ui.text_edit.is_none(), "typed after {typed_after}: the session ends");
+        assert_eq!(snapshot(&app), before, "typed after {typed_after}: as before the session, no layer named after its text left");
+        assert!(app.session.active().unwrap().snapshots().iter().all(|s| s.id != snap), "the snapshot stays deleted");
+        assert_eq!(app.session.active().unwrap().history.is_deleted(), !typed_after, "a deletion no step came after can still be undone");
+    }
+
+    // Existing text.
+    for typed_after in [false, true] {
+        let mut app = new_app(Tool::Type);
+        let made = app.run("type.create", json!({"text": "Hello", "x": 50, "y": 100})).unwrap();
+        let id = LayerId(made["layer"].as_u64().unwrap());
+        let before = snapshot(&app);
+        let snap = app.session.active().unwrap().snapshots()[0].id;
+        edit_active(&mut app);
+        super::commit_tests::type_keys(&mut app, "CD");
+        app.run("history.deleteSnapshot", json!({"snapshot": snap})).unwrap();
+        if typed_after {
+            super::commit_tests::type_keys(&mut app, "E");
+        }
+        let app = command_period(app);
+        assert_eq!(text_of(&app, id), "Hello", "typed after {typed_after}: the text is as before");
+        assert_eq!(snapshot(&app), before, "typed after {typed_after}: as before the session");
+        assert_eq!(app.session.active().unwrap().history.is_deleted(), !typed_after, "a deletion no step came after can still be undone");
+    }
+}

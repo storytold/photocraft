@@ -653,6 +653,9 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
     app.ui.text_edit =
         Some(TextEdit { layer: id, document: active_doc_id(app), caret: n, anchor: 0, session: key, created: true, mask, mask_start_mode: s.mask_start_mode });
     app.ui.text_edit_return_tool = None;
+    // The creating step is the session's first row, which Cancel takes back even if a later command ends its run of merged
+    // edits.
+    super::remember_history_step(app);
     Ok(id)
 }
 

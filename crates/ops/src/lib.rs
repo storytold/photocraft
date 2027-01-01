@@ -1071,6 +1071,12 @@ impl History {
         Some(*deleted)
     }
 
+    /// Take the held deletion when it is a deleted snapshot, which leaves the list as it is. A held deletion of states
+    /// stays held.
+    pub fn take_deleted_snapshot(&mut self) -> Option<Deleted> {
+        if matches!(self.deleted.as_deref().map(|d| &d.rows), Some(DeletedRows::Snapshot { .. })) { self.take_deleted() } else { None }
+    }
+
     /// Put back the history a [`DeletedRows::States`] held, keeping this history's settings (the
     /// state limit, the byte budget and non-linear history), which are not part of the list.
     pub fn restore_deleted(&mut self, held: History) {
@@ -1545,12 +1551,19 @@ impl History {
         undo.iter().chain(redo.iter()).chain(self.held_undone.iter())
     }
 
-    /// Every document history holds, what a rollback or a taken back Clear History needs included.
+    /// Every document history holds, what a rollback, a taken back Clear History or a taken back History panel deletion
+    /// (the deleted snapshot's document, or those of the deleted states) needs included.
     pub fn documents(&self) -> impl Iterator<Item = &Arc<Document>> {
         let listed = self.undo.iter().chain(&self.redo).chain(&self.held_undone);
         let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(&c.redo));
         let last = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|e| &e.state.doc).chain([&r.before]).chain(r.replaced.iter().map(|(_, doc)| doc)));
-        listed.chain(cleared).map(|s| &s.doc).chain(last)
+        let deleted = self.deleted.iter().flat_map(|d| -> Box<dyn Iterator<Item = &Arc<Document>> + '_> {
+            match &d.rows {
+                DeletedRows::States { history, .. } => Box::new(history.documents()),
+                DeletedRows::Snapshot { doc, .. } => Box::new(std::iter::once(doc)),
+            }
+        });
+        listed.chain(cleared).map(|s| &s.doc).chain(last).chain(deleted)
     }
 
     /// Swaps each document `replacement` gives another for, for a change that is no step and so
