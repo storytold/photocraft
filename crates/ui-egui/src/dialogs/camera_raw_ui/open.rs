@@ -120,7 +120,8 @@ fn has_actionable_import_warnings(warnings: &[String]) -> bool {
 /// error reported during `finish_open_raw` / `commit_open_raw` and appending the older-version
 /// note to the import warnings' status (keeping its warning tone) when `has_import_warnings`.
 /// When a background filter step cleared `app.ui.status`, `saved_warning_status` restores the
-/// import-warning text and warning tone before appending the note.
+/// import-warning text and warning tone before appending the note. The caller leaves the status
+/// alone when another command has set it meanwhile.
 fn apply_opened_older_version_status(
     app: &mut PhotocraftApp,
     raw: &RawOpen,
@@ -777,6 +778,9 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         // The Camera Raw Defaults' conversions follow the Camera Raw step, whatever its outcome:
         // the document still opens in the workflow's colour space and depth.
         let notices_before = app.ui.notices.len();
+        // Starting the background step emptied the status bar: anything in it now is another
+        // command's message, which the older-version note must not replace or join.
+        let status_untouched = app.ui.status.is_empty();
         if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
             let active = app.session.active_index();
             let used = app.session.use_order();
@@ -799,7 +803,9 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
             && pending.raw.older_process_version.is_some()
         {
             // A conversion error's notice (after `notices_before`) keeps its error status.
-            apply_opened_older_version_status(app, &pending.raw, pending.has_import_warnings, pending.import_warning_status.as_deref(), notices_before);
+            if status_untouched {
+                apply_opened_older_version_status(app, &pending.raw, pending.has_import_warnings, pending.import_warning_status.as_deref(), notices_before);
+            }
             app.tell_side_results(&e.command, result);
             return true;
         }
