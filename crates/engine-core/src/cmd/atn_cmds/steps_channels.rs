@@ -287,7 +287,8 @@ pub(super) fn channel_new_to(p: &Value) -> Option<Descriptor> {
     }
     let mut ch = desc("Chnl");
     if let Some(v) = p.get("name").filter(|v| !v.is_null()) {
-        let name = v.as_str().filter(|s| !s.is_empty())?;
+        // A trailing NUL would be stripped on import, so keep such names in native form.
+        let name = v.as_str().filter(|s| !s.is_empty() && !s.ends_with('\0'))?;
         ch = ch.with("Nm  ", text(name));
     }
     let indicates = match p.get("indicates").filter(|v| !v.is_null()) {
@@ -347,8 +348,8 @@ pub(super) fn channel_options_to(p: &Value) -> Option<Descriptor> {
     }
     let mut ch = desc("Chnl");
     if let Some(v) = p.get("name").filter(|v| !v.is_null()) {
-        // The command trims the name, so one with surrounding whitespace would save as another name.
-        let name = v.as_str().filter(|s| !s.is_empty() && *s == s.trim())?;
+        // The command trims the name, and a trailing NUL would be stripped on import.
+        let name = v.as_str().filter(|s| !s.is_empty() && *s == s.trim() && !s.ends_with('\0'))?;
         ch = ch.with("Nm  ", text(name));
     }
     if let Some(v) = p.get("indicates").filter(|v| !v.is_null()) {

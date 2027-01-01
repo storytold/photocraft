@@ -144,15 +144,19 @@ fn new_channel_and_options_round_trip_through_standard_atn_form() {
         ActionStep::new("channel.new", json!({"indicates": "masked", "color": "#ff0000", "opacity": 50})),
         ActionStep::new("channel.options", json!({"indicates": "masked"})),
         ActionStep::new("channel.options", json!({"name": "Key 2", "color": "#abcdef", "opacity": 35})),
+        ActionStep::new("channel.new", json!({"name": "K\0ey", "indicates": "masked", "color": "#ff0000", "opacity": 50})),
+        ActionStep::new("channel.options", json!({"name": "K\0ey"})),
     ];
     let (file, skipped) = export_steps(steps.clone(), false);
     assert!(skipped.is_empty());
     let items = &file.actions[0].items;
-    assert_eq!(items.len(), 4);
+    assert_eq!(items.len(), 6);
     assert_eq!(items[0].event, AtnEvent::Code(*b"Mk  "));
     assert_eq!(items[1].event, AtnEvent::Code(*b"Mk  "));
     assert_eq!(items[2].event, AtnEvent::Code(*b"setd"));
     assert_eq!(items[3].event, AtnEvent::Code(*b"setd"));
+    assert_eq!(items[4].event, AtnEvent::Code(*b"Mk  "));
+    assert_eq!(items[5].event, AtnEvent::Code(*b"setd"));
 
     // Verify wire details: Opct is Integer, unnamed channel omits Nm  , setd holds only changed keys.
     let nw0 = get_obj(items[0].descriptor.as_ref().unwrap(), "Nw  ").unwrap();
@@ -184,6 +188,9 @@ fn unrepresentable_params_stay_native_library_events_and_round_trip() {
         ActionStep::new("channel.options", json!({"color": null, "opacity": 30})),
         ActionStep::new("channel.options", json!({"name": " Key "})),
         ActionStep::new("channel.options", json!({"name": "   "})),
+        // Trailing NULs are stripped on ATN import, so both commands keep them in native form.
+        ActionStep::new("channel.new", json!({"name": "Key\0"})),
+        ActionStep::new("channel.options", json!({"name": "Key\0"})),
     ];
 
     let (file, skipped) = export_steps(cases.clone(), false);
