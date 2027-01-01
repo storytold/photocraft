@@ -43,7 +43,8 @@ fn greyed_pages(tool: Tool) -> &'static [&'static str] {
         ],
         Tool::Eraser => &["Color Dynamics", "Wet Edges"],
         Tool::CloneStamp => &["Color Dynamics", "Smoothing"],
-        Tool::Pencil => &["Wet Edges"],
+        Tool::Pencil => &["Wet Edges", "Build-up"],
+        Tool::ArtHistoryBrush | Tool::BackgroundEraser | Tool::Blur | Tool::Sharpen | Tool::Smudge | Tool::Healing => &["Build-up"],
         _ => &[],
     }
 }
@@ -92,8 +93,10 @@ fn each_tool_greys_its_unused_pages_in_the_list_and_keeps_the_others_live() {
             let greyed = greyed_pages(tool).contains(&page);
             assert_eq!(check_box(&h, page).accesskit_node().is_disabled(), greyed, "{tool:?}: {page} greyed");
         }
-        let lock = h.get_by_label("Lock: Dual Brush");
-        assert_eq!(lock.accesskit_node().is_disabled(), greyed_pages(tool).contains(&"Dual Brush"), "{tool:?}: the Dual Brush lock follows its row");
+        for page in ["Dual Brush", "Build-up"] {
+            let disabled = h.get_by_label(&format!("Lock: {page}")).accesskit_node().is_disabled();
+            assert_eq!(disabled, greyed_pages(tool).contains(&page), "{tool:?}: the {page} lock follows its row");
+        }
     }
 }
 
