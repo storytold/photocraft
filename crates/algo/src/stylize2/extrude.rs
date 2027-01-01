@@ -1,6 +1,6 @@
 //! Rasterize each swept block only where it can hit, in the original cell order.
 
-use super::{ExtrudeSpec, extrude_grid_origin, extrude_reach, level_height, read_px};
+use super::{ExtrudeSpec, extrude_cell_span, extrude_grid_origin, extrude_reach, level_height, read_px};
 use crate::fxutil::{MAXC, ncol, subtractive, unpremul_px};
 use crate::image::Image;
 use crate::noise::hash01;
@@ -8,7 +8,6 @@ use crate::{Ctx, ExtrudeType};
 use photocraft_geom::Rect;
 
 const MAX_PIXELS: usize = 4_194_304;
-const MAX_CELLS: i64 = 262_144;
 // Beyond this, f32 pixel centres can lose enough precision to widen the sweep bounds.
 const MAX_COORD: i32 = 1 << 22;
 
@@ -35,30 +34,16 @@ pub(super) fn blocks(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> O
     }
     let cs = spec.size.clamp(2.0, 255.0).round() as i32;
     let reach = extrude_reach(spec.depth);
-    let k = (reach / cs as f32).ceil() as i32 + 1;
     let (x0, y0) = extrude_grid_origin(b, cs);
-    let (gx0, gy0) = ((area.x0 - x0).div_euclid(cs), (area.y0 - y0).div_euclid(cs));
-    let (gx1, gy1) = ((area.x1 - 1 - x0).div_euclid(cs), (area.y1 - 1 - y0).div_euclid(cs));
-    let (cx0, cy0) = ((gx0 - k).max(0), (gy0 - k).max(0));
-    let (cx1, cy1) = ((gx1 + k).min((b.x1 - 1 - x0) / cs), (gy1 + k).min((b.y1 - 1 - y0) / cs));
-    if i64::from(cx1 - cx0 + 1).checked_mul(i64::from(cy1 - cy0 + 1))? > MAX_CELLS {
-        return None;
+    let centre = ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
+    let (cx0, cx1) = extrude_cell_span(area.x0 as f32 + 0.5, (area.x1 - 1) as f32 + 0.5, centre.0, x0, cs, reach);
+    let (cy0, cy1) = extrude_cell_span(area.y0 as f32 + 0.5, (area.y1 - 1) as f32 + 0.5, centre.1, y0, cs, reach);
+    let (cx0, cy0) = (cx0.max(0), cy0.max(0));
+    let (cx1, cy1) = (cx1.min((b.x1 - 1 - x0) / cs), cy1.min((b.y1 - 1 - y0) / cs));
+    if cx0 > cx1 || cy0 > cy1 {
+        return Some(res);
     }
-    let pass = BlockPass {
-        src,
-        out,
-        ctx,
-        spec,
-        b,
-        origin: (x0, y0),
-        area,
-        cs,
-        k,
-        reach,
-        centre: ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0),
-        half_diag: ((b.width() as f32).hypot(b.height() as f32) / 2.0).max(1.0),
-        half: cs as f32 / 2.0,
-    };
+    let pass = BlockPass { src, out, ctx, spec, b, origin: (x0, y0), area, cs, reach, centre, half: cs as f32 / 2.0 };
     // Ascending gy, then gx, is the tie order of every pixel's old candidate search.
     for cy in cy0..=cy1 {
         for cx in cx0..=cx1 {
@@ -79,20 +64,16 @@ struct BlockPass<'a> {
     origin: (i32, i32),
     area: Rect,
     cs: i32,
-    k: i32,
     reach: f32,
     centre: (f32, f32),
-    half_diag: f32,
     half: f32,
 }
 
 /// One cell's flat colour and where its extruded block sweeps to.
 struct Block {
     r: Rect,
-    cx: i32,
     m: (f32, f32),
     o: (f32, f32),
-    off: f32,
     h: f32,
     col: [f32; MAXC],
 }
@@ -121,8 +102,8 @@ impl BlockPass<'_> {
             return None;
         }
         let (mx, my) = (r.x0 as f32 + half, r.y0 as f32 + half);
-        let off = self.reach * h / self.half_diag;
-        let o = ((mx - self.centre.0) * off, (my - self.centre.1) * off);
+        let off = self.reach * h;
+        let o = ((r.x0 as f32 - self.centre.0) * off, (r.y0 as f32 - self.centre.1) * off);
         // Two extra pixels conservatively cover rounding in the unchanged interval test.
         let sweep = Rect::new(
             (mx.min(mx + o.0) - half).floor() as i32 - 2,
@@ -131,13 +112,17 @@ impl BlockPass<'_> {
             (my.max(my + o.1) + half).ceil() as i32 + 2,
         )
         .intersect(&self.area);
-        let block = Block { r, cx, m: (mx, my), o, off, h, col };
+        if sweep.is_empty() {
+            return Some(());
+        }
+        let block = Block { r, m: (mx, my), o, h, col };
+        let (ox, oy) = o;
         for y in sweep.y0..sweep.y1 {
-            let gy = (y - y0).div_euclid(cs);
-            if (cy - gy).abs() > self.k {
-                continue;
-            }
-            for x in sweep.x0..sweep.x1 {
+            let fy = y as f32 + 0.5;
+            let Some((t0, t1)) = interval(fy, my, oy, half) else { continue };
+            let (xa, xb) = (mx + (ox * t0).min(ox * t1) - half, mx + (ox * t0).max(ox * t1) + half);
+            let (xl, xr) = (((xa.floor() as i32) - 2).max(sweep.x0), ((xb.ceil() as i32) + 2).min(sweep.x1));
+            for x in xl..xr {
                 self.paint_pixel(&block, x, y, heights, res)?;
             }
         }
@@ -146,12 +131,9 @@ impl BlockPass<'_> {
 
     /// Paint pixel (`x`, `y`) if `block` covers it and is taller than what is there.
     fn paint_pixel(&self, block: &Block, x: i32, y: i32, heights: &mut [f32], res: &mut [f32]) -> Option<()> {
-        let (cs, half, n) = (self.cs, self.half, self.src.ch);
+        let (half, n) = (self.half, self.src.ch);
         let (mx, my) = block.m;
         let (ox, oy) = block.o;
-        if (block.cx - (x - self.origin.0).div_euclid(cs)).abs() > self.k {
-            return Some(());
-        }
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
         let i = (y - self.out.y0) as usize * self.out.width() as usize + (x - self.out.x0) as usize;
         let height = heights.get_mut(i)?;
@@ -176,7 +158,7 @@ impl BlockPass<'_> {
     fn write_face(&self, block: &Block, face: u8, (fx, fy): (f32, f32), px: &mut [f32]) {
         let n = self.src.ch;
         if face == 0 && !self.spec.solid_front {
-            let (sx, sy) = ((fx - (block.m.0 - self.centre.0) * block.off).floor() as i32, (fy - (block.m.1 - self.centre.1) * block.off).floor() as i32);
+            let (sx, sy) = ((fx - block.o.0).floor() as i32, (fy - block.o.1).floor() as i32);
             let at = (sx.clamp(block.r.x0, block.r.x1 - 1), sy.clamp(block.r.y0, block.r.y1 - 1));
             front(self.src, self.ctx, at, &block.col, px);
         } else {

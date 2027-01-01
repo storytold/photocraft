@@ -136,6 +136,9 @@ pub const BOX_BLUR_EMPTY: &str = "Could not complete the Box Blur command becaus
 /// cleared keep their colour bytes and count as nothing; paint beside the canvas counts.
 pub const MINIMUM_EMPTY: &str = "Could not complete the Minimum command because the selected area is empty.";
 
+/// Offset refuses the same empty targets as Minimum, with its own command name (#31300).
+pub const OFFSET_EMPTY: &str = "Could not complete the Offset command because the selected area is empty.";
+
 /// Why Lens Blur refuses an alpha channel as its depth on a Smart Object: a smart filter re-renders from its params
 /// alone, without the document's channels, so the depth would be lost (#7400). Applying it and editing a recorded
 /// filter's params both refuse it.
@@ -759,22 +762,33 @@ fn step_on_pixels(id: &str) -> Option<&'static str> {
 }
 
 pub(crate) const BOX_BLUR_ID: &str = "filter.blur.boxBlur";
-pub(crate) const MINIMUM_ID: &str = "filter.other.minimum";
 
-/// Refuses empty-layer targets before dispatch drops a floating selection (#27243, #30898).
+/// The empty-layer refusal for a concrete filter, also used to roll back a floating selection drop.
+pub(crate) fn empty_paint_message(id: &str) -> Option<&'static str> {
+    match id {
+        "filter.other.minimum" => Some(MINIMUM_EMPTY),
+        "filter.other.offset" => Some(OFFSET_EMPTY),
+        _ => None,
+    }
+}
+
+/// Refuses empty-layer targets before dispatch drops a floating selection (#27243, #30898, #31300).
+/// Missing layers get the same explanation as when the filter runs without a floating selection.
 pub(crate) fn pre_drop_empty_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
-    if matches!(id, BOX_BLUR_ID | MINIMUM_ID) && crate::float_cmds::drops_for(s, id) {
-        empty_filter_refusal_for(s, id, p)?;
+    if (id == BOX_BLUR_ID || empty_paint_message(id).is_some()) && crate::float_cmds::drops_for(s, id) {
+        empty_filter_refusal_for(s, id, p).map_err(|error| s.explain_missing_layer(error))?;
     }
     Ok(())
 }
 
 pub(crate) fn empty_filter_refusal_for(s: &Session, id: &str, p: &Value) -> Result<()> {
-    match id {
-        BOX_BLUR_ID => empty_raster_refusal(s, p, BOX_BLUR_EMPTY),
+    if id == BOX_BLUR_ID {
+        empty_raster_refusal(s, p, BOX_BLUR_EMPTY)
+    } else if let Some(message) = empty_paint_message(id) {
         // Paint beside the canvas runs as before, also when the layer is opaque by default (#30898).
-        MINIMUM_ID => no_visible_pixels_refusal(s, p, MINIMUM_EMPTY, true),
-        _ => Ok(()),
+        no_visible_pixels_refusal(s, p, message, true)
+    } else {
+        Ok(())
     }
 }
 
