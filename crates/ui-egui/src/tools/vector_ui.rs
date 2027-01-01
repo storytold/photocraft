@@ -52,6 +52,7 @@ pub(crate) use path_ops::{
 pub(crate) use paths_panel::apply as apply_paths_event;
 pub(crate) use paths_panel::has_layer_row;
 pub use paths_panel::{PathEntry, PathRow, path_rows, paths_panel};
+pub(crate) use paths_panel::{paths_menu_rows, paths_run_fired, paths_shown_menu_rows, paths_source_states};
 #[cfg(test)]
 use pen::pen_path_op;
 pub(crate) use pen::{PATH_OPS, freeform_escape, freeform_escapes_work_path, pen_path, pen_path_mode_op, set_path_op};
@@ -595,3 +596,6 @@ pub(crate) fn cancel_stale_pen(app: &mut PhotocraftApp) -> bool {
     app.ui.status_error = true;
     true
 }
+
+#[cfg(test)]
+mod paths_panel_menu_tests;

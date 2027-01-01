@@ -15,8 +15,9 @@ use crate::state::Tool;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// The sources whose states follow the enable rules, which read the document, the session and the tool.
-pub(crate) const RULES: [&str; 5] = ["align", "selection", "history", "layers", "channels"];
+/// The sources whose states follow the enable rules, which read the document, the session and the tool. The Paths
+/// panel menu's states read them too (#31548).
+pub(crate) const RULES: [&str; 6] = ["align", "selection", "history", "layers", "channels", "paths"];
 
 /// The app with one new document holding a pixel layer, settled.
 fn harness() -> H {
