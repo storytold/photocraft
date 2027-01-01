@@ -13,7 +13,7 @@ fn document() -> Document {
 }
 
 fn warns_about_layers(doc: &Document) -> bool {
-    let (psd, warnings) = super::document_to_psd(doc, false, None, None).unwrap();
+    let (psd, warnings) = super::document_to_psd(doc, false, None, None, false).unwrap();
     assert!(psd.layers().is_empty());
     warnings.iter().any(|warning| warning.contains("layers were not written"))
 }

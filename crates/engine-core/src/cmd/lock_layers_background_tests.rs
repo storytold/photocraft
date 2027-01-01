@@ -3,6 +3,23 @@
 use serde_json::json;
 
 #[test]
+fn confirming_the_group_settings_keeps_the_selected_background() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    let bg = s.active().unwrap().doc.background().unwrap();
+    let (id, locks) = (bg.id, bg.locks);
+    s.execute("layer.new.group", json!({})).unwrap();
+    let group = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.select", json!({"layer": id.0, "mode": "add"})).unwrap();
+    for all in [false, true] {
+        s.execute("layer.lockLayers", json!({"transparency": false, "pixels": false, "position": false, "artboard": false, "all": all})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert_eq!(doc.background().map(|layer| (layer.id, layer.locks)), Some((id, locks)));
+        assert_eq!(doc.layer(group).unwrap().locks.all, all);
+    }
+}
+
+#[test]
 fn explicit_locks_leave_the_background_and_record_one_step() {
     for with_pixel_layer in [false, true] {
         let mut s = crate::session();

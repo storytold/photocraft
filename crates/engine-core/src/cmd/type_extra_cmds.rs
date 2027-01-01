@@ -1129,11 +1129,17 @@ fn warp_text(s: &mut Session, p: &Value) -> Result<Value> {
         ..Default::default()
     });
     let out = json!({"warp": warp});
+    let remove_faux_bold = p.get("removeFauxBold").and_then(Value::as_bool) == Some(true);
     if let Some(message) = warp_text_refusal(s, p) {
         return Err(EngineError::Other(message.into()));
     }
     with_text_targets(s, p, "Warp Text", |t, _| {
         t.warp = warp.clone();
+        if remove_faux_bold {
+            for run in &mut t.runs {
+                run.style.faux_bold = false;
+            }
+        }
         Ok(())
     })?;
     Ok(out)
@@ -2590,7 +2596,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.warpText",
             "Warp Text…",
             &["Type"],
-            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (an inline edit's selection; the warp applies to the whole layer),"style":"none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist"="arc","orientation":"horizontal|vertical"="horizontal","bend":-100..100=50,"horizontalDistortion":-100..100=0,"verticalDistortion":-100..100=0} — the style cylinder is taken too, and only keeps the one a layer has (edit.transform.warp makes one), so orientation, bend and the distortions are not used with it; it is refused when no target has one"##,
+            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (an inline edit's selection; the warp applies to the whole layer),"style":"none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist"="arc","orientation":"horizontal|vertical"="horizontal","bend":-100..100=50,"horizontalDistortion":-100..100=0,"verticalDistortion":-100..100=0,"removeFauxBold":bool=false (also turns Faux Bold off for the whole text, in the same step)} — the style cylinder is taken too, and only keeps the one a layer has (edit.transform.warp makes one), so orientation, bend and the distortions are not used with it; it is refused when no target has one"##,
             has_warp_target,
             warp_text
         ),
@@ -2679,6 +2685,10 @@ mod type_work_path_selection_tests;
 #[cfg(test)]
 #[path = "type_convert_paragraph_box_tests.rs"]
 mod type_convert_paragraph_box_tests;
+
+#[cfg(test)]
+#[path = "warp_text_faux_bold_tests.rs"]
+mod warp_text_faux_bold_tests;
 
 #[cfg(test)]
 #[path = "type_convert_locked_layer_tests.rs"]

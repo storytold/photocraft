@@ -3036,6 +3036,32 @@ fn shift_right_menu_choose_rejects_bad_choices_and_sets_the_tool() {
     assert!(inspect(&app, &ctx)["brushModeMenu"].is_null());
 }
 
+/// The Open SVG dialog's file and measured size are fixed when it opens: `ui.dialog.set` can change
+/// its Width and Height, but not the file a person's OK would then open.
+#[test]
+fn automation_cannot_retarget_an_open_svg_dialog() {
+    let dir = std::env::temp_dir().join(format!("pc-svg-retarget-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("icon.svg");
+    std::fs::write(&path, br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"/>"#).unwrap();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    let ctx = egui::Context::default();
+    crate::svg_open_ui::ask(&mut app, &path.to_string_lossy(), None).unwrap();
+    let id = craft::ui::dialog::dialog_id(crate::svg_open_ui::KEY);
+    assert!(app.framework.dialogs.stack().contains(id), "the Open SVG dialog opened");
+    let dialog = id.value().to_string();
+    for (field, value) in [("path", json!("/b/other.svg")), ("naturalWidth", json!(1.0)), ("naturalHeight", json!(1.0)), ("source", json!("other"))] {
+        let r = call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": dialog, "field": field, "value": value}));
+        assert!(r.get("error").is_some(), "{field}: {r}");
+    }
+    let r = call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": dialog, "field": "width", "value": 40.0}));
+    assert!(r.get("error").is_none(), "{r}");
+    let fields = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).unwrap().fields();
+    assert_eq!((fields.number("width"), fields.number("height")), (Some(40.0), Some(20.0)), "Height follows Width");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #13165: `ui.window.open` names a document, which would become the active one under an open modal dialog.
 /// It is refused with an error, and neither the active document nor the windows change.
 #[test]

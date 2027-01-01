@@ -926,7 +926,7 @@ const DARK_GREEN: [f32; 3] = [0.12, 0.36, 0.14];
 
 /// The base tree types (index = `baseTreeType` − 1).
 const TREES: [TreeKind; 34] = [
-    tk("Oak", Habit::Branching, 5, 3, 38.0, 0.72, 0.35, 0.05, 0.35, 0.035, Leaf::Round, GREEN, BROWN, None),
+    tk("Oak", Habit::Branching, 5, 3, 28.0, 0.74, 0.16, 0.05, 0.25, 0.035, Leaf::Round, GREEN, BROWN, None),
     tk("Maple", Habit::Branching, 5, 3, 34.0, 0.74, 0.32, 0.0, 0.25, 0.03, Leaf::Heart, [0.3, 0.55, 0.15], BROWN, None),
     tk("Pine", Habit::Conifer, 3, 2, 70.0, 0.5, 0.15, 0.25, 0.1, 0.025, Leaf::Needle, DARK_GREEN, BROWN, None),
     tk("Palm", Habit::Palm, 1, 9, 0.0, 0.0, 0.85, 0.0, 0.15, 0.022, Leaf::Frond, [0.25, 0.5, 0.18], [0.55, 0.45, 0.32], None),
@@ -1154,11 +1154,14 @@ pub struct TreeSpec {
     pub branches_color: [f32; 4],
     /// Flat shading (no light variation).
     pub flat_shading: bool,
+    /// Camera tilt, 0–24 (0 = straight from the side).
+    pub tilt: f32,
     pub seed: u32,
     /// Where the tree stands, the middle of its lower edge, as a fraction of the area.
     pub x: f32,
     pub y: f32,
-    /// Size as a fraction of the area's shorter side. At 0.8 the whole tree takes 0.89 of it.
+    /// Size as a fraction of the area's shorter side. At 0.8 the whole tree takes 0.89 of it. An Oak is measured with its
+    /// full crown at every `leaves_amount`, so with fewer leaves it takes less.
     pub size: f32,
 }
 
@@ -1177,6 +1180,7 @@ impl Default for TreeSpec {
             custom_branch_color: false,
             branches_color: [0.36, 0.25, 0.16, 1.0],
             flat_shading: false,
+            tilt: 0.0,
             seed: 0,
             x: 0.5,
             y: 0.95,
@@ -1191,11 +1195,15 @@ struct TreeCtx<'a> {
     rng: Rng,
     branches: Vec<Prim>,
     leaves: Vec<(f32, Prim)>,
+    /// Leaves of the Oak's full crown that `leaves_amount` leaves out: not drawn, but the tree is fitted with them.
+    spare: Vec<Prim>,
     bark: [f32; 3],
     leaf: [f32; 3],
     light: (f32, f32),
     centre: (f32, f32),
     leaf_px: f32,
+    /// The y of the foot of the trunk, before the tree is scaled and stood.
+    foot: f32,
 }
 
 fn shade(c: [f32; 3], k: f32) -> [f32; 4] {
@@ -1270,6 +1278,24 @@ impl TreeCtx<'_> {
         self.add_accent(p, s, k);
     }
 
+    /// The Oak has its own dense crown; every other type keeps leaves at the ends of its limbs only.
+    fn is_oak(&self) -> bool {
+        self.kind.name == "Oak"
+    }
+
+    /// One leaf of the Oak's full crown, drawn only if `shown`.
+    fn crown_leaf(&mut self, p: (f32, f32), dir: f32, shown: bool) {
+        // A leaf that would hang below the foot of the trunk is mirrored upwards: no random draw, so it keeps its place at
+        // every amount. The margin is the reach of a round leaf, so the whole leaf stays above the foot.
+        let ceil = self.foot - self.leaf_px * 1.2;
+        let p = if p.1 > ceil { (p.0, 2.0 * ceil - p.1) } else { p };
+        let from = self.leaves.len();
+        self.add_leaf(p, dir);
+        if !shown {
+            self.spare.extend(self.leaves.drain(from..).map(|(_, p)| p));
+        }
+    }
+
     /// A curved branch from `p` heading `ang` (radians, 0 = right, y down).
     /// Returns its end point and end heading.
     fn limb(&mut self, p: (f32, f32), ang: f32, len: f32, r0: f32, r1: f32, depth01: f32) -> ((f32, f32), f32) {
@@ -1277,6 +1303,9 @@ impl TreeCtx<'_> {
         let (mut q, mut a) = (p, ang);
         let droop = self.kind.droop * depth01;
         let col0 = shade(self.bark, 0.9 + 0.2 * depth01);
+        let amount = self.spec.leaves_amount.clamp(0.0, 100.0) / 100.0;
+        // The Oak's segment leaves have their own stream: it never moves a branch.
+        let mut picks = Rng(self.rng.0 ^ ((depth01.to_bits() as u64) << 16) ^ 0x4C45_4146);
         for k in 0..segs {
             let t0 = k as f32 / segs as f32;
             let t1 = (k + 1) as f32 / segs as f32;
@@ -1289,7 +1318,18 @@ impl TreeCtx<'_> {
             let nq = (q.0 + a.cos() * step, q.1 + a.sin() * step);
             let (ra, rb) = (r0 + (r1 - r0) * t0, r0 + (r1 - r0) * t1);
             self.branches.push(Prim::capsule(q, nq, ra, rb, col0, col0));
-            if depth01 > 0.99 && self.kind.leaf != Leaf::None && k > 0 && self.rng.f() < self.spec.leaves_amount.clamp(0.0, 100.0) / 100.0 * 0.9 {
+            if self.is_oak() {
+                if depth01 > 0.0 && k > 0 {
+                    // Both draws happen for every segment, so a leaf keeps its place and look at every amount.
+                    let (roll, look) = (picks.f(), picks.next_u64());
+                    let prob = if depth01 > 0.99 { 0.10 } else { 0.06 };
+                    if roll < prob {
+                        let branch_rng = std::mem::replace(&mut self.rng.0, look);
+                        self.crown_leaf(nq, a, roll < amount * prob);
+                        self.rng.0 = branch_rng;
+                    }
+                }
+            } else if depth01 > 0.99 && self.kind.leaf != Leaf::None && k > 0 && self.rng.f() < amount * 0.9 {
                 self.add_leaf(nq, a);
             }
             q = nq;
@@ -1302,16 +1342,35 @@ impl TreeCtx<'_> {
         let depth01 = level as f32 / levels.max(1) as f32;
         let r_end = r * 0.62;
         let (end, a) = self.limb(p, ang, len, r, r_end, depth01);
-        if level >= levels {
-            let amount = self.spec.leaves_amount.clamp(0.0, 100.0) / 100.0;
-            if self.kind.leaf != Leaf::None {
-                let n = (amount * 9.0).round() as usize;
-                for _ in 0..n {
-                    let d = len * 0.5 * self.rng.f();
-                    let th = self.rng.f() * std::f32::consts::TAU;
-                    self.add_leaf((end.0 + th.cos() * d, end.1 + th.sin() * d), a);
-                }
+        let amount = self.spec.leaves_amount.clamp(0.0, 100.0) / 100.0;
+        if self.is_oak() {
+            // Leaves around the tip of a last branch, or scattered along an inner one.
+            let branch_rng = self.rng.0;
+            self.rng.0 ^= (level as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x4252_414E;
+            let inner = levels.saturating_sub(level) as f32;
+            let full = if level >= levels { 8.0 } else { 6.0 + inner * 16.0 };
+            let shown = (amount * full).round() as usize;
+            for i in 0..full as usize {
+                let (mid, reach) = if level >= levels {
+                    (end, 0.50)
+                } else {
+                    let t = 0.20 + 0.80 * self.rng.f();
+                    ((p.0 + (end.0 - p.0) * t, p.1 + (end.1 - p.1) * t), 0.45 + 0.08 * inner.min(3.0))
+                };
+                let d = len * reach * self.rng.f().sqrt();
+                let th = self.rng.f() * std::f32::consts::TAU;
+                self.crown_leaf((mid.0 + th.cos() * d, mid.1 + th.sin() * d), a, i < shown);
             }
+            self.rng.0 = branch_rng;
+        } else if level >= levels && self.kind.leaf != Leaf::None {
+            let n = (amount * 9.0).round() as usize;
+            for _ in 0..n {
+                let d = len * 0.5 * self.rng.f();
+                let th = self.rng.f() * std::f32::consts::TAU;
+                self.add_leaf((end.0 + th.cos() * d, end.1 + th.sin() * d), a);
+            }
+        }
+        if level >= levels {
             return;
         }
         let spread = self.kind.spread.to_radians();
@@ -1327,12 +1386,64 @@ impl TreeCtx<'_> {
 }
 
 /// Scales `tree` so that its larger side is `side` px and stands it on `foot`: the crowns of some types are wider than the
-/// tree is high, and some hang below the foot of the trunk.
-fn stand(tree: &mut [Prim], foot: (f32, f32), side: f32) {
-    let Some(b) = tree.iter().map(Prim::extent).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))) else { return };
+/// tree is high, and some hang below the foot of the trunk. Uses `spare` for the bounds and returns where `foot` landed.
+fn stand(tree: &mut [Prim], spare: &[Prim], foot: (f32, f32), side: f32) -> (f32, f32) {
+    let Some(b) = tree.iter().chain(spare).map(Prim::extent).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))) else {
+        return foot;
+    };
     let k = side / (b.2 - b.0).max(b.3 - b.1);
     if k.is_finite() {
-        tree.iter_mut().for_each(|p| p.place(k, ((b.0 + b.2) / 2.0, b.3), foot));
+        let from = ((b.0 + b.2) / 2.0, b.3);
+        tree.iter_mut().for_each(|p| p.place(k, from, foot));
+        (foot.0 + (foot.0 - from.0) * k, foot.1 + (foot.1 - from.1) * k)
+    } else {
+        foot
+    }
+}
+
+/// Projects the stood tree from an elevated camera tilted by `tilt` (0–24) around `anchor`,
+/// keeping the foot of the trunk in place while foreshortening height and gently flaring higher
+/// branches closer to the camera.
+fn tilt_view(tree: &mut [Prim], anchor: (f32, f32), ref_height: f32, tilt: f32) {
+    if tilt <= 0.0 || !ref_height.is_finite() || ref_height <= 1e-3 {
+        return;
+    }
+    let (sin_t, cos_t) = (tilt * 2.0).to_radians().sin_cos();
+    let dist = ref_height * 8.0;
+    let proj = |p: (f32, f32)| -> ((f32, f32), f32) {
+        let dx = p.0 - anchor.0;
+        let dy = p.1 - anchor.1;
+        // Above anchor dy < 0, so higher parts sit closer to an elevated camera (scale > 1).
+        let s = 1.0 / (1.0 + (dy / dist) * sin_t).clamp(0.4, 2.5);
+        ((anchor.0 + dx * s, anchor.1 + dy * cos_t * s), s)
+    };
+    for prim in tree.iter_mut() {
+        match &mut prim.shape {
+            Shape::Capsule { a, b, ra, rb } => {
+                let (pa, sa) = proj(*a);
+                let (pb, sb) = proj(*b);
+                *a = pa;
+                *b = pb;
+                *ra *= sa;
+                *rb *= sb;
+            }
+            Shape::Ellipse { c, rx, ry, angle } => {
+                let (pc, sc) = proj(*c);
+                *c = pc;
+                let (sx, sy) = (sc, sc * cos_t);
+                let (sn, cs) = angle.sin_cos();
+                let (a, b) = (sx * *rx * cs, -sx * *ry * sn);
+                let (e, f) = (sy * *rx * sn, sy * *ry * cs);
+                let s00 = a * a + b * b;
+                let s11 = e * e + f * f;
+                let s01 = a * e + b * f;
+                let avg = 0.5 * (s00 + s11);
+                let rad = (0.5 * (s00 - s11)).hypot(s01);
+                *rx = (avg + rad).max(0.0).sqrt();
+                *ry = (avg - rad).max(0.0).sqrt();
+                *angle = 0.5 * (2.0 * s01).atan2(s00 - s11);
+            }
+        }
     }
 }
 
@@ -1359,11 +1470,13 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
         rng: Rng::new(spec.seed, 0x7EE + spec.base_tree_type as u64),
         branches: Vec::new(),
         leaves: Vec::new(),
+        spare: Vec::new(),
         bark,
         leaf,
         light: (la.cos(), la.sin()),
         centre: (base.0, base.1 - h * 0.65),
         leaf_px: (h * 0.012 * spec.leaves_size.clamp(0.0, 200.0) / 100.0).max(0.6),
+        foot: base.1,
     };
     let up = -std::f32::consts::FRAC_PI_2;
     let r0 = (h * kind.thick * thick).max(0.8);
@@ -1484,7 +1597,11 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
     t.leaves.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let mut out = t.branches;
     out.extend(t.leaves.into_iter().map(|(_, p)| p));
-    stand(&mut out, base, h / 0.9);
+    let anchor = stand(&mut out, &t.spare, base, h / 0.9);
+    let tilt = if spec.tilt.is_finite() { spec.tilt.clamp(0.0, 24.0) } else { 0.0 };
+    if tilt > 0.0 {
+        tilt_view(&mut out, anchor, h / 0.9, tilt);
+    }
     out
 }
 
