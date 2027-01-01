@@ -1283,6 +1283,8 @@ fn warn_weak_landed_load(app: &mut PhotocraftApp, command: &str, result: &Value,
 
 /// Handles the job events of one poll. The session has applied all their results already, so a raw replaced by its
 /// re-developed document is renamed in its set first: a member of the set that ended in the same poll finds it.
+/// Finished RAW open-pipeline jobs also finish their conversions and history consolidation before any event in this
+/// poll fires `openDocument` or `saveDocument` scripts that could edit the unlocked RAW.
 pub(crate) fn on_events(app: &mut PhotocraftApp, ctx: &egui::Context, events: Vec<JobEvent>) {
     for e in &events {
         if let JobOutcome::Done(v) = &e.outcome {
@@ -1292,6 +1294,7 @@ pub(crate) fn on_events(app: &mut PhotocraftApp, ctx: &egui::Context, events: Ve
             }
         }
     }
+    crate::camera_raw_ui::prepare_open_events(app, &events);
     for e in events {
         on_event(app, ctx, e);
     }

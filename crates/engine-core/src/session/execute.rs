@@ -852,6 +852,7 @@ impl Session {
         if !record {
             // Nothing to coalesce with: the next recorded step starts a state of its own.
             st.coalesce = None;
+            st.unrecorded_edits += 1;
         } else if key.is_none() || st.coalesce != key || !can_coalesce {
             st.history.set_current_layers(prior);
             st.history.record(label, before.clone(), layers);

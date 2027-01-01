@@ -63,7 +63,7 @@ pub use open::{
     wants_open_dialog, without_develop_note,
 };
 use open::{Target, non_defaults};
-pub(crate) use open::{document_ready, holds_open_raw};
+pub(crate) use open::{document_ready, holds_open_raw, prepare_open_events};
 use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
@@ -920,7 +920,10 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         && let Err(e) = filmstrip::open_held(app, ctx, 0)
     {
         // The document stays open, developed with the defaults.
-        app.raw_shelf.remove(0);
+        let held = app.raw_shelf.remove(0);
+        if held.raw.notify_open {
+            open::document_ready(app, held.raw.document);
+        }
         app.ui.status = e;
         app.ui.status_error = true;
     }
