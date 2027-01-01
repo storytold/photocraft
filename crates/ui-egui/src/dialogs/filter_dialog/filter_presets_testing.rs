@@ -760,6 +760,45 @@ pub(crate) fn a_save_without_a_file_dialog_asks_for_the_name(case: &Case) {
     assert_eq!(saved(&o.h.ctx, case.command), held);
 }
 
+/// A file that names only some rows lists a whole preset (the other rows keep the dialog's values), and loading it
+/// again after a change to a row it doesn't name asks nothing.
+pub(crate) fn a_file_naming_some_rows_is_listed_whole(case: &Case) {
+    let mut o = open(case);
+    save_as(&mut o, "Full");
+    let rows: Vec<String> = saved(&o.h.ctx, case.command)[0].values.keys().cloned().collect();
+    let (key, value) = &case.edits[0];
+    let file = json!({"photocraft": "filterPreset", "version": 1, "command": case.command, "name": "Part", "values": {*key: value}});
+    let path = o.dir.path().join(format!("Part.{EXT}"));
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    load(&mut o, &path);
+    assert!(question(&o.h).is_none() && take_alert(&mut o.h).is_none(), "a new name is listed at once");
+    let part = saved(&o.h.ctx, case.command).into_iter().find(|preset| preset.name == "Part").expect("listed");
+    assert_eq!(part.values.keys().cloned().collect::<Vec<_>>(), rows, "the listed preset holds every row");
+    assert!(near(&part.values[*key], value), "and the file's value: {:?}", part.values);
+    let (other, changed) = &case.edits[1];
+    set(&mut o.h, o.id, other, changed.clone());
+    load(&mut o, &path);
+    assert!(question(&o.h).is_none() && take_alert(&mut o.h).is_none(), "the same file matches its own listing");
+    assert_eq!(menu(&o.h, o.id), format!("{USER}Part"));
+}
+
+/// A full list refuses a new preset, and one delete frees a place for it.
+pub(crate) fn a_delete_frees_a_place_in_a_full_list(case: &Case) {
+    let mut o = open(case);
+    let full: Vec<Saved> = (0..MAX_PRESETS).map(|at| Saved { name: format!("P{at:03}"), values: Map::new() }).collect();
+    craft::ui::runtime::memory::set_saved_value(&o.h.ctx, super::list_key(case.command).unwrap(), full);
+    save_as(&mut o, "New");
+    let message = take_alert(&mut o.h).expect("a full list says so");
+    assert!(message.contains("full"), "{message}");
+    assert!(!names(&o.h, case).contains(&"New".to_owned()));
+    set(&mut o.h, o.id, KEY, json!(format!("{USER}P000")));
+    set(&mut o.h, o.id, KEY, json!("delete"));
+    answer_question(&mut o.h, true);
+    save_as(&mut o, "New");
+    assert_eq!(take_alert(&mut o.h), None, "the delete made room");
+    assert!(names(&o.h, case).contains(&"New".to_owned()));
+}
+
 /// Filter dialogs without the menu keep their rows.
 pub(crate) fn other_filter_dialogs_have_no_preset_row() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
