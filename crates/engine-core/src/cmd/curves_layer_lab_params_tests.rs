@@ -37,6 +37,10 @@ fn lab_curves_refuses_non_identity_composite_points_and_leaves_document_untouche
         json!({"points": [[0, 0], [128, 200], [255, 255]], "pencil": true}),
         json!({"points": inverted_map, "pencil": true}),
         json!({"points": fractional_map, "pencil": true}),
+        json!({"gray": [[0, 0], [128, 200], [255, 255]]}),
+        json!({"points": null, "gray": [[0, 0], [128, 200], [255, 255]]}),
+        json!({"gray": [[0, 0], [128, 200], [255, 255]], "lightness": [[0, 0], [128, 100], [255, 255]]}),
+        json!({"gray": inverted_map, "pencil": true}),
     ];
 
     for cmd in [NEW_CURVES, IMAGE_CURVES] {
@@ -61,24 +65,26 @@ fn lab_curves_refuses_non_identity_composite_points_and_leaves_document_untouche
 #[test]
 fn lab_curves_refusal_preserves_floating_selection_pixels_selection_and_history() {
     for cmd in [NEW_CURVES, IMAGE_CURVES] {
-        let mut s = new_doc("lab", "#828080");
-        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
-        s.execute("select.float", json!({"dx": 2, "dy": 1})).unwrap();
+        for params in [json!({"points": [[0, 255], [255, 0]]}), json!({"gray": [[0, 255], [255, 0]]})] {
+            let mut s = new_doc("lab", "#828080");
+            s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+            s.execute("select.float", json!({"dx": 2, "dy": 1})).unwrap();
 
-        let doc_before = s.active().unwrap().doc.clone();
-        let selection_before = doc_before.selection.clone();
-        let history_before = history_len(&s);
-        let float_before = crate::float_cmds::floating(s.active().unwrap()).map(|f| (f.layer, f.offset, f.moved));
-        assert!(float_before.is_some(), "{cmd}: floating selection must be active before command");
+            let doc_before = s.active().unwrap().doc.clone();
+            let selection_before = doc_before.selection.clone();
+            let history_before = history_len(&s);
+            let float_before = crate::float_cmds::floating(s.active().unwrap()).map(|f| (f.layer, f.offset, f.moved));
+            assert!(float_before.is_some(), "{cmd}: floating selection must be active before command");
 
-        let err = s.execute(cmd, json!({"points": [[0, 255], [255, 0]]})).expect_err(&format!("{cmd} must refuse non-identity Lab composite points"));
-        assert!(matches!(err, crate::EngineError::BadParams { .. }), "{cmd} expected BadParams, got {err:?}");
+            let err = s.execute(cmd, params).expect_err(&format!("{cmd} must refuse non-identity Lab composite curve"));
+            assert!(matches!(err, crate::EngineError::BadParams { .. }), "{cmd} expected BadParams, got {err:?}");
 
-        let st = s.active().unwrap();
-        assert!(std::sync::Arc::ptr_eq(&st.doc, &doc_before), "{cmd}: document pixels and state must remain untouched");
-        assert_eq!(st.doc.selection, selection_before, "{cmd}: selection must remain unchanged");
-        assert_eq!(history_len(&s), history_before, "{cmd}: no Move or adjustment history step added");
-        assert_eq!(crate::float_cmds::floating(st).map(|f| (f.layer, f.offset, f.moved)), float_before, "{cmd}: floating selection must remain floating");
+            let st = s.active().unwrap();
+            assert!(std::sync::Arc::ptr_eq(&st.doc, &doc_before), "{cmd}: document pixels and state must remain untouched");
+            assert_eq!(st.doc.selection, selection_before, "{cmd}: selection must remain unchanged");
+            assert_eq!(history_len(&s), history_before, "{cmd}: no Move or adjustment history step added");
+            assert_eq!(crate::float_cmds::floating(st).map(|f| (f.layer, f.offset, f.moved)), float_before, "{cmd}: floating selection must remain floating");
+        }
     }
 
     // A Curves eyedropper is refused in Lab too, so it must not drop the floating piece first.
@@ -89,7 +95,7 @@ fn lab_curves_refusal_preserves_floating_selection_pixels_selection_and_history(
         let doc_before = s.active().unwrap().doc.clone();
         let history_before = history_len(&s);
 
-        let params = json!({"points": [[0, 255], [255, 0]], "eyedropper": {"point": "black", "color": [0.2, 0.2, 0.2]}});
+        let params = json!({"eyedropper": {"point": "black", "color": [0.2, 0.2, 0.2]}});
         let err = s.execute(cmd, params).expect_err(&format!("{cmd} must refuse a Lab eyedropper"));
         assert!(matches!(err, crate::EngineError::BadParams { .. }), "{cmd} expected BadParams, got {err:?}");
         let st = s.active().unwrap();
@@ -118,6 +124,8 @@ fn lab_curves_accepts_identity_points_mirrored_lightness_and_channel_keys() {
         json!({"points": [[0, 0], [255, 255]], "a": [[0, 0], [255, 200]], "b": [[0, 55], [255, 255]]}),
         json!({"points": identity_map, "pencil": true}),
         json!({"points": curve, "lightness": curve}),
+        json!({"gray": [[0, 0], [255, 255]]}),
+        json!({"gray": curve, "lightness": curve}),
     ];
 
     for cmd in [NEW_CURVES, IMAGE_CURVES] {

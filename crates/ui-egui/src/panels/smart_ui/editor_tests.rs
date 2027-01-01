@@ -415,8 +415,13 @@ fn rabbit_whole_image_curves_alias_survives_reopening() {
     for mode in ["rgb", "lab", "cmyk"] {
         for depth in [8, 16, 32] {
             for recorded in [
-                json!({"gray":[[0,255],[255,0]]}),
-                json!({"gray":(0..256).map(|i|255-i).collect::<Vec<_>>(),"pencil":true,"smooth":2}),
+                if mode == "lab" { json!({"gray":[[0,255],[255,0]],"lightness":[[0,255],[255,0]]}) } else { json!({"gray":[[0,255],[255,0]]}) },
+                if mode == "lab" {
+                    let inv: Vec<_> = (0..256).map(|i| 255 - i).collect();
+                    json!({"gray":inv,"lightness":inv,"pencil":true,"smooth":2})
+                } else {
+                    json!({"gray":(0..256).map(|i|255-i).collect::<Vec<_>>(),"pencil":true,"smooth":2})
+                },
                 if mode == "lab" {
                     json!({"gray":"ignored","points":[[0,255],[255,0]],"lightness":[[0,255],[255,0]]})
                 } else {

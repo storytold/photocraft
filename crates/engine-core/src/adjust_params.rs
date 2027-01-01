@@ -315,14 +315,16 @@ pub fn from_command_params(kind: &str, p: &Value, base: Option<&Adjustment>, mod
     from_params(kind, &Value::Object(obj), base, mode)
 }
 
-/// Lab has no composite channel (#25633): refuse a non-identity `points` curve on whole-image
-/// Lab Curves commands unless `lightness` carries the same curve (the engine's own `to_params`
-/// and Curves editors mirror `lightness` into `points`).
+/// Lab has no composite channel (#25633): refuse a non-identity `points` (or `gray` alias) curve
+/// on whole-image Lab Curves commands unless `lightness` carries the same curve (the engine's own
+/// `to_params` and Curves editors mirror `lightness` into `points`).
 pub(crate) fn check_lab_curves_composite(cmd: &str, p: &Value, mode: ColorMode) -> Result<()> {
     if mode != ColorMode::Lab {
         return Ok(());
     }
-    let Some(points_val) = p.get("points").filter(|v| !v.is_null()) else {
+    let Some((key, composite_val)) =
+        p.get("points").filter(|v| !v.is_null()).map(|v| ("points", v)).or_else(|| p.get("gray").filter(|v| !v.is_null()).map(|v| ("gray", v)))
+    else {
         return Ok(());
     };
     let serialized = p.get(SERIALIZED_CURVES).and_then(Value::as_bool) == Some(true);
@@ -339,7 +341,7 @@ pub(crate) fn check_lab_curves_composite(cmd: &str, p: &Value, mode: ColorMode) 
             parse_curve_in(cmd, key, v, pencil)
         }
     };
-    let composite = parse("points", points_val)?;
+    let composite = parse(key, composite_val)?;
     let identity = if pencil { is_identity_map(&composite) } else { photocraft_doc::adjust::is_identity_curve(&composite) };
     if identity {
         return Ok(());
@@ -349,7 +351,7 @@ pub(crate) fn check_lab_curves_composite(cmd: &str, p: &Value, mode: ColorMode) 
     {
         return Ok(());
     }
-    Err(bad(cmd, "Lab Curves has no composite channel; use `lightness`, `a` or `b` instead of `points`"))
+    Err(bad(cmd, format!("Lab Curves has no composite channel; use `lightness`, `a` or `b` instead of `{key}`")))
 }
 
 /// Pre-drop refusal for Lab composite `points` on `layer.newAdjustmentLayer.curves` and
