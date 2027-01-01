@@ -57,6 +57,13 @@ fn a_group_is_named_but_does_not_make_the_slice_plural() {
 }
 
 #[test]
+fn a_frame_keeps_the_layer_names() {
+    let mut app = app();
+    app.run("layer.new.frame", json!({"x": 4, "y": 4, "width": 16, "height": 12})).unwrap();
+    check(&mut app, &[("layer.renameLayer", "Rename Layer…"), ("layer.hideLayers", "Hide Layers")]);
+}
+
+#[test]
 fn an_artboard_has_its_own_names() {
     let mut app = app();
     app.run("layer.new.layer", json!({})).unwrap();

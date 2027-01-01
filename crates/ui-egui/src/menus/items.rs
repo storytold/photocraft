@@ -538,7 +538,8 @@ fn name_layer_selection_rows(app: &PhotocraftApp, rows: &mut [Row]) {
     let [id] = selected else { return };
     let Some(layer) = st.doc.layer(*id) else { return };
     if let photocraft_doc::LayerContent::Group(group) = &layer.content {
-        if layer.visible {
+        // A frame is stored as a group but is not one, so it keeps the layer names.
+        if layer.visible && layer.frame.is_none() {
             if group.artboard.is_some() {
                 name("layer.renameLayer", "Rename Artboard…");
                 name("layer.ungroupLayers", "Ungroup Artboards");
