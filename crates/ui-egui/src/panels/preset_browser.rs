@@ -950,8 +950,8 @@ fn style_thumb(inputs: &PanelInputs<Arc<Tracked<StyleLibrary>>>, cx: &ContentPai
     }
 }
 
-/// Window › Styles: a click applies the style to the selected layers (Shift adds its effects), a drop on the canvas
-/// applies it to the active layer.
+/// Window › Styles: a click or canvas drop applies the style to the selected layers. Shift adds effects on a click
+/// or when held or latched at both ends of a drag. A canvas drop is refused when only the Background is selected.
 pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let folders = style_folders(app);
     let names = names_of(&folders);
@@ -2473,8 +2473,8 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
         }
         "toolPresets" if at.is_some() => return None,
         "toolPresets" => Act::ToolPreset(key.clone()),
-        // A drop styles the active layer; a click the selected layers, Shift adding the effects. The Background alone takes no
-        // dropped style with Shift either, which the command refuses only without `add` (#32106).
+        // Both paths style the selected layers. Use a plain apply for a drop onto the Background alone so the command
+        // refuses it (#32106).
         _ if at.is_some() && add && !only_background(app) => Act::Run("style.presets.apply".into(), json!({"preset": key, "add": true})),
         _ if at.is_some() => Act::Run("style.presets.apply".into(), json!({"preset": key})),
         _ => Act::Run("style.presets.apply".into(), json!({"preset": key, "add": add})),

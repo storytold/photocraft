@@ -1,7 +1,8 @@
 //! Window › Styles: layer style presets. A style is a list of layer effects plus, optionally,
 //! the blending options it was saved with (blend mode, fill opacity). Applying one replaces the
-//! selected layers' effects (Photoshop; ⇧-click adds instead: `"add": true`). A layer keeps its
-//! Fill unless the style carries one, or is Default Style (None), which puts Fill back to 100%.
+//! selected layers' effects. ⇧-click and ⇧-drag use `"add": true` to add effects, replacing the
+//! layer's Stroke or Bevel & Emboss when the style has that effect. A layer keeps its Fill unless
+//! the style carries one, or is Default Style (None), which puts Fill back to 100%.
 //!
 //! The built-in groups are our own designs, built from the same effect params as
 //! `layer.layerStyle.*`.
@@ -248,8 +249,8 @@ fn resolve_style_effects(s: &Session, fx_list: &[Effect]) -> Result<(Vec<Effect>
     Ok((effects, pats))
 }
 
-/// Writes a preset onto one layer: replaces its effects, or adds to them when `add`, where only its Stroke and its Bevel &
-/// Emboss replace the layer's.
+/// Writes a preset onto one layer. With `add`, the style's Stroke and Bevel & Emboss replace
+/// matching effects on the layer and all other effects are added. Otherwise all effects are replaced.
 fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: bool) {
     if add {
         // A style's Stroke and its Bevel & Emboss replace the layer's (#32114, measured). The other effects are added:
@@ -566,7 +567,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Apply Style",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name,"group":name?,"layers":[ids]? (takes precedence over layer),"layer":id? (default: the selected layers),"add":bool=false (⇧-click and ⇧-drag: add to the existing effects; the style's Stroke and its Bevel & Emboss replace the layer's)} → {layers,style}"##,
+            params: r##"{"preset":name,"group":name?,"layers":[ids]? (takes precedence over layer),"layer":id? (default: the selected layers),"add":bool=false (used by ⇧-click and ⇧-drag. The style's Stroke and Bevel & Emboss replace matching layer effects. Other effects are added.)} → {layers,style}"##,
             enabled: has_layer,
             run: apply,
             journal: true,

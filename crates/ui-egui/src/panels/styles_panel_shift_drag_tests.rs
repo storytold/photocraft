@@ -1,12 +1,12 @@
-//! #32114: a style dragged onto the canvas with Shift held from the press on adds its effects to the layer's; without Shift, or
-//! with Shift pressed only during the drag, it replaces them.
+//! #32114: a style dropped on the canvas adds its effects when Shift is held or latched at both press and release.
+//! Other drops replace the effects. The Background alone refuses every drop (#32106).
 
 use craft::keymap::Mods;
 use egui::Modifiers;
 use photocraft_doc::Effect;
 use serde_json::json;
 
-use super::{PresetEvent, PresetKey, STYLES, apply, canvas_drop_rect, note_press};
+use super::{PresetEvent, PresetKey, STYLES, apply, note_press};
 use crate::PhotocraftApp;
 
 /// The measured case: a layer with a 3 px red Stroke and a Bevel & Emboss, and a style "Mix" with three Drop Shadows and a
@@ -37,9 +37,16 @@ fn drag(app: &mut PhotocraftApp, press: bool, release: bool) {
     input.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: shift(press) });
     // Shift pressed right after the button, in the same frame.
     input.events.push(egui::Event::ModifiersChanged(shift(press || release)));
+    app.framework_before_input(&ctx);
     crate::testing::run_ui(&ctx, input, |ui| note_press(ui.ctx()));
-    let mods = if release { Mods::SHIFT } else { Mods::NONE };
-    let at = canvas_drop_rect(app).center();
+
+    let at = egui::pos2(40.0, 40.0);
+    let mut input = egui::RawInput::default();
+    input.events.push(egui::Event::PointerMoved(at));
+    input.events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: shift(release) });
+    let mut mods = Mods::NONE;
+    app.framework_before_input(&ctx);
+    crate::testing::run_ui(&ctx, input, |ui| mods = craft::ui::runtime::drag::drop_modifiers(ui.ctx()));
     apply(app, &ctx, STYLES, &[], &[], vec![PresetEvent::drop_at(PresetKey::Item("Mix".into()), at, mods)]);
 }
 
@@ -71,6 +78,14 @@ fn a_drag_without_shift_at_the_press_replaces() {
     }
 }
 
+#[test]
+fn a_drag_with_shift_latched_adds_the_effects() {
+    let mut app = app();
+    app.ui.shell.latched = Mods::SHIFT;
+    drag(&mut app, false, false);
+    assert_eq!(effects(&app), (3, 1, vec![1.0]));
+}
+
 /// The Background alone takes no style (#32106), also from a drag with Shift.
 #[test]
 fn a_shift_drag_onto_the_background_alone_changes_nothing() {
@@ -80,8 +95,10 @@ fn a_shift_drag_onto_the_background_alone_changes_nothing() {
     app.run("layer.select", json!({"layer": background.0})).unwrap();
     let before = document(&app);
     for shift in [false, true] {
+        app.ui.status.clear();
+        app.ui.status_error = false;
         drag(&mut app, shift, shift);
         assert!(std::sync::Arc::ptr_eq(&before, &document(&app)), "Shift: {shift}");
-        assert!(app.ui.status_error, "Shift: {shift}: the refusal is told");
+        assert!(app.ui.status_error && app.ui.status.contains("the Background can't have a style; nothing was applied"), "Shift: {shift}: {}", app.ui.status);
     }
 }
