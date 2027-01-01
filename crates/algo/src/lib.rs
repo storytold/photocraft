@@ -290,7 +290,7 @@ pub enum FilterParams {
         radius: f32,
         threshold: f32,
     },
-    /// Amount %, radius px, noise reduction % (basic: Gaussian unsharp).
+    /// Amount %, radius px, noise reduction % (basic: Gaussian unsharp). Zero amount or radius preserves the input.
     SmartSharpen {
         amount: f32,
         radius: f32,
@@ -674,9 +674,13 @@ impl FilterParams {
 
     fn preview_blur_scale(&self) -> Option<i32> {
         match *self {
-            Self::SmartSharpen { radius, .. } => sharpen::preview::scale(radius),
+            Self::SmartSharpen { amount, radius, .. } if !sharpen::smart_is_identity(amount, radius) => sharpen::preview::scale(radius),
             _ => None,
         }
+    }
+
+    fn is_identity_smart_sharpen(&self) -> bool {
+        matches!(*self, Self::SmartSharpen { amount, radius, .. } if sharpen::smart_is_identity(amount, radius))
     }
 
     /// Pixels read outside an output tile.
@@ -688,6 +692,7 @@ impl FilterParams {
             FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } if (0.05..1.0).contains(radius) => Halo::Radius(3),
             FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } => g(*radius),
             FilterParams::UnsharpMask { radius, .. } => Halo::Radius(sharpen::exact::halo(*radius)),
+            FilterParams::SmartSharpen { .. } if self.is_identity_smart_sharpen() => Halo::Radius(0),
             FilterParams::SmartSharpen { radius, .. } => g(*radius),
             FilterParams::BoxBlur { radius }
             | FilterParams::SurfaceBlur { radius, .. }
@@ -1411,7 +1416,7 @@ pub fn working_bytes_in(params: &FilterParams, area: Rect, bounds: Rect, channel
 /// Conservative transient allocation estimate for filter admission. Output tiles remain in
 /// the paged store; whole-image kernels must admit their float input before reading it.
 pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: usize) -> u64 {
-    if area.is_empty() {
+    if area.is_empty() || params.is_identity_smart_sharpen() {
         return 0;
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -1656,6 +1661,10 @@ fn apply_tiled_with_impl(
     let tile = tile.max(1);
     if ctl.cancelled() {
         return None;
+    }
+    if params.is_identity_smart_sharpen() {
+        ctl.progress(1.0);
+        return Some(surface.clone());
     }
     if let FilterParams::UnsharpMask { amount, radius, threshold } = *params
         && (!sharpen::exact::valid_params(amount, radius, threshold)
