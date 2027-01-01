@@ -1127,12 +1127,17 @@ pub(crate) fn greys_layer_menu(app: &PhotocraftApp, id: &str) -> bool {
 }
 
 /// While transforming, Undo and Redo apply to the box: `Some(enabled)` for those commands (and
-/// Toggle Last State, which would change the document under the box), `None` for the rest.
+/// Toggle Last State, which would change the document under the box, and View › Pattern Preview while the
+/// box holds or prepares a layer it made, [`holds_made_layer`]), `None` for the rest.
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if (matches!(id, "edit.freeTransform" | "edit.freeTransformCopy") || id.starts_with("edit.transform."))
         && crate::vector_ui::free_transform_path(app).is_none()
         && crate::canvas::multiple_color_target(app)
     {
+        return Some(false);
+    }
+    // Pattern Preview waits for a box that made its own layer, also while it is still preparing.
+    if id == PATTERN_PREVIEW && holds_made_layer(app) {
         return Some(false);
     }
     let t = app.ui.transform.as_ref()?;
@@ -1177,6 +1182,20 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
 }
 
+/// View › Pattern Preview, which records a "Pattern Preview" history state.
+const PATTERN_PREVIEW: &str = "view.patternPreview";
+
+/// Whether the active document has a box that made its own layer (Free Transform Copy, a placed file), open or still
+/// preparing. Cancel takes that layer back only while its creation is the latest history step, and the commit folds it
+/// into the transform only when the step before the transform made it, so a Pattern Preview state in between would leave
+/// the layer behind (#32398). An ordinary box has no such layer: the toggle runs under it.
+fn holds_made_layer(app: &PhotocraftApp) -> bool {
+    let active = app.active_doc_id().ok();
+    let open = app.ui.transform.as_ref().is_some_and(|t| t.made.is_some()) && transform_document(app) == active;
+    let preparing = app.transform_preparing.as_ref().is_some_and(|p| p.made.is_some() && Some(p.layer.0) == active);
+    open || preparing
+}
+
 /// Does the box move an editable type layer (not its selection outline, a lone mask or a path)?
 pub(super) fn moves_type(app: &PhotocraftApp, t: &FreeTransform) -> bool {
     !t.selection
@@ -1189,7 +1208,8 @@ pub(super) fn moves_type(app: &PhotocraftApp, t: &FreeTransform) -> bool {
 /// channel, MCP): Undo and Redo step through it, and Toggle Last State and History state jumps,
 /// which would change the document under the box, are refused. Edit › Transform's Rotate and
 /// Flip turn the box itself, as in Photoshop, instead of the layer under it; committing stays
-/// with ↩ and the options bar.
+/// with ↩ and the options bar. View › Pattern Preview is refused while a box that made its own layer is open or
+/// preparing ([`holds_made_layer`]) and while a commit runs; under an ordinary box it works.
 /// The commands the open box answers itself ([`is_enabled`], [`intercept`]).
 pub(super) fn box_command(id: &str) -> bool {
     matches!(
@@ -1200,7 +1220,7 @@ pub(super) fn box_command(id: &str) -> bool {
             | "file.setContentCredentials"
             | "edit.contentAwareScale"
             | "edit.puppetWarp"
-            | "view.patternPreview"
+            | PATTERN_PREVIEW
             | SAVE_FOR_WEB
             | COPY_CSS
             | COPY_SVG
@@ -1217,6 +1237,10 @@ fn is_image_rotation(id: &str) -> bool {
 
 /// `None` for other commands or when not transforming.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
+    // Also while a box that made a layer is still preparing: there is no open box yet, and the state would sit on top of the layer.
+    if id == PATTERN_PREVIEW && committing(app).is_none() && holds_made_layer(app) {
+        return Some(Err("Commit or cancel the transform first".into()));
+    }
     let warping = app.ui.transform.as_ref()?.session.warp().is_some();
     if saves_document(id) && transform_document(app) == app.active_doc_id().ok() {
         return Some(Err(tl!("Commit or cancel the transform first").into()));
@@ -1237,9 +1261,6 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) 
         | COPY_SVG
         | SHARE_MENU
         | SHARE => Some(Err("Commit or cancel the transform first".into())),
-        // Pattern Preview records a document history state, which would sit between a provisional
-        // copy/placed layer and the transform box (#32398).
-        "view.patternPreview" if transform_document(app) == app.active_doc_id().ok() => Some(Err("Commit or cancel the transform first".into())),
         // Image Rotation would turn the canvas under the box, which would stay where it was (#30410). The items stay
         // enabled, as in the reference application, and a click changes nothing.
         _ if is_image_rotation(id) && transform_document(app) == app.active_doc_id().ok() => Some(Err("Commit or cancel the transform first".into())),
