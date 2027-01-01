@@ -298,7 +298,7 @@ pub(crate) fn canvas_drop_rect(app: &PhotocraftApp) -> Rect {
 }
 
 /// Where preset drops land: the canvas proper, rulers excluded, on the canvas's layer.
-fn canvas_zone(app: &PhotocraftApp) -> DropZone {
+pub(crate) fn canvas_zone(app: &PhotocraftApp) -> DropZone {
     DropZone::new(app.last_canvas_layer, canvas_drop_rect(app))
 }
 
@@ -2416,7 +2416,7 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
 }
 
 /// The document pixel under the drop at `at`, `None` outside the canvas, where a drop does nothing.
-fn canvas_pixel(app: &PhotocraftApp, at: Pos2) -> Option<[i32; 2]> {
+pub(crate) fn canvas_pixel(app: &PhotocraftApp, at: Pos2) -> Option<[i32; 2]> {
     let point = crate::canvas::document_display::doc_point_at(app, at)?;
     let (x, y) = (point.x.floor() as i32, point.y.floor() as i32);
     app.session.active()?.doc.bounds().contains(x, y).then_some([x, y])

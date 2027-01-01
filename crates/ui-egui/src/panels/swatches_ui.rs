@@ -23,13 +23,14 @@ use craft::theme::Srgba;
 use craft::theme::variant::Tone;
 use craft::ui::bars::StatusMessage;
 use craft::ui::choice::Swatch;
-use craft::ui::contract::{Bind, CommandSet, Show as _};
+use craft::ui::contract::{Bind, CommandSet, ListDrag, Show as _};
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
-use craft::ui::patterns::presets::{PresetFileRequest, PresetWords};
+use craft::ui::patterns::presets::{PresetEvent, PresetFileRequest, PresetWords};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 
+use super::layers::LayerRowDrop;
 use crate::PhotocraftApp;
 use crate::dialogs::params::{self, ParamFamily};
 
@@ -95,10 +96,14 @@ pub(crate) fn panel_key(app: &PhotocraftApp) -> u64 {
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let foreground = Srgba::from_array(app.session.tools.foreground);
     let converter = cmyk_converter(app);
+    let zone = super::preset_browser::canvas_zone(app);
     let out = {
         // New takes the Layers footer's glyph (#24128).
         let mut panel = SwatchesPanel::new(&app.session.presets().swatches, Bind::bound(&mut app.ui.swatches), foreground)
-            .new_icon(craft::behavior::IconId::new(crate::icons::FOOTER_NEW));
+            .new_icon(craft::behavior::IconId::new(crate::icons::FOOTER_NEW))
+            // A swatch dragged onto the canvas or a shape layer's row colours that layer (#32157).
+            .drop_zone(zone)
+            .drag_payload(row_drop);
         if let Some(converter) = &converter {
             panel = panel.cmyk(converter);
         }
@@ -110,6 +115,29 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     for edit in out.edits {
         apply_edit(app, edit);
     }
+    for event in out.events {
+        if let PresetEvent::DropAt { key: SwatchKey::Swatch(name), at, mods, .. } = event {
+            drop_on_canvas(app, &name, at, mods);
+        }
+    }
+}
+
+/// What a dragged swatch carries to the Layers panel's rows: the swatch grabbed.
+fn row_drop(drag: &ListDrag<SwatchKey>) -> Option<LayerRowDrop> {
+    match &drag.grabbed {
+        SwatchKey::Swatch(name) => Some(LayerRowDrop::Swatch(name.clone())),
+        _ => None,
+    }
+}
+
+/// A swatch dropped on the canvas at `at` colours the layer under the pointer, as in the reference application
+/// (#32157). A drop with a modifier held was not measured and does nothing, as before; so does one outside the canvas.
+pub(crate) fn drop_on_canvas(app: &mut PhotocraftApp, name: &str, at: egui::Pos2, mods: craft::keymap::Mods) {
+    if mods.cmd || mods.ctrl || mods.alt || mods.shift {
+        return;
+    }
+    let Some(pixel) = super::preset_browser::canvas_pixel(app, at) else { return };
+    run(app, "swatches.apply", json!({"swatch": name, "at": pixel}));
 }
 
 /// A swatch was clicked: select it and set the foreground, or the background with Alt or Cmd/Ctrl held.
@@ -678,3 +706,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "swatch_drop_tests.rs"]
+mod swatch_drop_tests;

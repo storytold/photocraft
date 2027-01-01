@@ -9,6 +9,7 @@ use craft::layers::ui::panel::{
 };
 use craft::layers::ui::rows::LayerPropertyEdit;
 use craft::layers::ui::tree::{LayerPart, LayerRowKey, LockKind, SubRowGroup};
+use craft::ui::contract::DropPayload;
 use photocraft_doc::{Fill, Layer, LayerContent, LayerId, VideoSource};
 use serde_json::{Value, json};
 
@@ -443,8 +444,15 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             actions.extend(line.commands(&doc, &format!("clip-line:{}", ctx.cumulative_pass_nr())));
         }
         LayersEvent::Menu { target, command, .. } => menu_pick(app, ctx, &target, &command, actions),
+        // A swatch dropped on a shape layer's row colours that layer (#32157).
+        LayersEvent::HostDrop { payload, target, position, copy, .. } => actions.extend(host_drop(&doc, &payload, target, position, copy)),
         _ => {}
     }
+}
+
+/// The command a payload from outside the list runs, dropped `position` of the row of `target`.
+fn host_drop(doc: &photocraft_doc::Document, payload: &DropPayload, target: LayerId, position: LayerPosition, copy: bool) -> Option<Action> {
+    payload.get::<super::layers::LayerRowDrop>()?.command(doc, target, position, copy)
 }
 
 /// Rows dropped on New Layer duplicate at once; with ⌥ they ask with the Duplicate Layer dialog, as Layer ›

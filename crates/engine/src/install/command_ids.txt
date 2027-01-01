@@ -437,6 +437,7 @@ swatches.newGroup
 swatches.renameGroup
 swatches.deleteGroup
 swatches.use
+swatches.apply
 swatches.reset
 swatches.import
 swatches.export

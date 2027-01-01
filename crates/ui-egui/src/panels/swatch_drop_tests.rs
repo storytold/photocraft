@@ -1,0 +1,37 @@
+//! #32157: a swatch dragged onto a shape layer's row in the Layers panel colours that layer; other rows take nothing.
+
+use craft::layers::ui::panel::LayerPosition;
+use photocraft_doc::{Fill, LayerContent, LayerId};
+use serde_json::json;
+
+use super::LayerRowDrop;
+use crate::PhotocraftApp;
+
+fn made(reply: &serde_json::Value) -> LayerId {
+    LayerId(reply["layer"].as_u64().unwrap())
+}
+
+#[test]
+fn only_a_shape_row_takes_a_swatch_and_the_drop_colours_it() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
+    let background = app.session.active().unwrap().active_layer.unwrap();
+    let shape = made(&app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 30, 30], "fill": "#00ff00"})).unwrap());
+    let pixels = made(&app.run("layer.new.layer", json!({})).unwrap());
+    let doc = app.session.active().unwrap().doc.clone();
+    let drop = LayerRowDrop::Swatch("RGB Red".into());
+
+    assert!(drop.taken(&doc, shape, LayerPosition::Into));
+    for (id, position) in [(shape, LayerPosition::Before), (shape, LayerPosition::After), (pixels, LayerPosition::Into), (background, LayerPosition::Into)] {
+        assert!(!drop.taken(&doc, id, position), "{id:?} {position:?}");
+        assert_eq!(drop.command(&doc, id, position, false), None);
+    }
+    assert_eq!(drop.command(&doc, shape, LayerPosition::Into, true), None, "a copy drop was not measured");
+
+    let (id, params) = drop.command(&doc, shape, LayerPosition::Into, false).unwrap();
+    assert_eq!(app.run(&id, params).unwrap()["layer"], shape.0);
+    let st = app.session.active().unwrap();
+    let LayerContent::Shape(filled) = &st.doc.layer(shape).unwrap().content else { panic!("a shape layer") };
+    assert!(matches!(filled.fill, Some(Fill::Solid(c)) if c.to_rgb() == [1.0, 0.0, 0.0]));
+    assert_eq!((st.active_layer, st.history.undo_label()), (Some(shape), Some("Set Shape Layer Fill")));
+}
