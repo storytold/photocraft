@@ -573,16 +573,17 @@ pub(crate) fn select_stored(app: &mut PhotocraftApp, id: Option<u64>) {
 /// Selects display number `number`, and notes which stored slice that is: see [`follow_selected`].
 fn select(app: &mut PhotocraftApp, number: Option<usize>) {
     app.ui.slices.selected = number;
+    // An auto slice has no id, but the document it was selected in is kept all the same.
     let id = number.and_then(|n| resolved(app, n)).and_then(|slice| slice.id);
-    app.selected_slice = app.session.active().map(|st| st.doc.id).zip(id).zip(number).map(|((document, id), number)| SelectedSlice { document, id, number });
+    app.selected_slice = app.session.active().map(|st| st.doc.id).zip(number).map(|(document, number)| SelectedSlice { document, id, number });
 }
 
-/// The stored slice the selection is. The slice tools keep its number alone, which can name another slice after an edit or in
-/// another document (#30829).
+/// The slice the selection is: in which document, and its stored id (an auto slice has none). The slice tools keep its number
+/// alone, which can name another slice after an edit or in another document (#30829).
 #[derive(Clone, Copy)]
 pub(crate) struct SelectedSlice {
     document: photocraft_doc::DocId,
-    id: u32,
+    id: Option<u32>,
     number: usize,
 }
 
@@ -599,8 +600,24 @@ fn follow_selected(app: &mut PhotocraftApp) {
 fn selected_now(app: &PhotocraftApp) -> Option<usize> {
     let Some(kept) = app.selected_slice.filter(|kept| app.ui.slices.selected == Some(kept.number)) else { return app.ui.slices.selected };
     app.session.active().filter(|st| st.doc.id == kept.document)?;
-    let stays = resolved(app, kept.number).is_some_and(|slice| slice.id == Some(kept.id));
-    if stays { Some(kept.number) } else { number_of(app, kept.id) }
+    // An auto slice is known by its number alone, as before.
+    let Some(id) = kept.id else { return Some(kept.number) };
+    let stays = resolved(app, kept.number).is_some_and(|slice| slice.id == Some(id));
+    if stays { Some(kept.number) } else { number_of(app, id) }
+}
+
+/// Before any command runs: drops a selection whose stored slice is gone, so that a slice made later with the same id (ids
+/// count from the highest one left) is not taken for it.
+pub(crate) fn before_command(app: &mut PhotocraftApp) {
+    follow_selected(app);
+}
+
+/// After a command ran: Slices From Guides and Clear Slices replace every slice, and the ids start again, so no slice of the
+/// document is the one that was selected (#30829).
+pub(crate) fn after_command(app: &mut PhotocraftApp, id: &str, ok: bool) {
+    if ok && matches!(id, "slice.fromGuides" | "view.clearSlices") {
+        select(app, None);
+    }
 }
 
 /// Selects the slice New Layer Based Slice made (#30829), from the command's result `made`. Several slices made at once

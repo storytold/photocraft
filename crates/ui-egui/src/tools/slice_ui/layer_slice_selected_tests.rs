@@ -218,3 +218,48 @@ fn another_document_has_no_selected_slice() {
     assert_eq!(app.session.active().unwrap().doc.slices.list.len(), 1, "the slice of the other document stays");
     assert_eq!(app.ui.slices.selected, None);
 }
+
+/// An auto slice has no id, but it is selected in one document only.
+#[test]
+fn a_selected_auto_slice_is_not_selected_in_another_document() {
+    let mut app = app();
+    select(&mut app, Some(1));
+    assert_eq!(selected_now(&app), Some(1));
+    app.run("image.duplicate", json!({})).unwrap();
+    assert_eq!(selected_now(&app), None);
+    follow_selected(&mut app);
+    assert_eq!(app.ui.slices.selected, None);
+}
+
+/// Slices From Guides numbers the new slices from 1 again, so the id of the selected slice names another slice afterwards.
+#[test]
+fn slices_from_guides_and_clear_slices_drop_the_selection() {
+    for command in ["slice.fromGuides", "view.clearSlices"] {
+        let mut app = app();
+        app.run(COMMAND, json!({})).unwrap();
+        assert_eq!(selected(&app), Some(SliceOrigin::Layer));
+        app.session
+            .edit("guides", |doc, _| {
+                doc.guides.vertical = vec![40.0];
+                Ok(())
+            })
+            .unwrap();
+        app.run(command, json!({})).unwrap();
+        assert_eq!(app.ui.slices.selected, None, "{command}");
+        follow_selected(&mut app);
+        assert_eq!(app.ui.slices.selected, None, "{command}: nothing takes the place of the old slice");
+    }
+}
+
+/// A selected slice that another command removed is dropped before the next command, so a new slice with the same id is not it.
+#[test]
+fn a_slice_made_after_the_selected_one_went_is_not_selected() {
+    let mut app = app();
+    app.run(COMMAND, json!({})).unwrap();
+    let id = resolved(&app, app.ui.slices.selected.unwrap()).unwrap().id.unwrap();
+    app.run("slice.delete", json!({"slice": id})).unwrap();
+    app.run("slice.new", json!({"rect": [0, 0, 60, 60]})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.slices.list.iter().map(|slice| slice.id).collect::<Vec<_>>(), vec![id]);
+    follow_selected(&mut app);
+    assert_eq!(app.ui.slices.selected, None);
+}
