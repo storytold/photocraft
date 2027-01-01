@@ -1,11 +1,12 @@
 //! #32297: Twirl shows a square cross of lines twisted by the current angle, drawn from theme tokens with a
-//! translated accessible name, taking no keyboard focus, and leaving the other filter dialogs alone.
+//! translated accessible name and description. Changes are announced politely, and the preview takes no keyboard focus.
 
 use craft::theme::contrast_ratio;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use craft::ui::runtime::frame::take_output;
 use craft::ui::style::StyleCx;
-use egui::accesskit::Role;
+use egui::accesskit::{Live, Role};
 use egui::{Color32, Pos2, Rect, Shape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -70,13 +71,36 @@ fn current_angle(h: &App, id: DialogId) -> f64 {
     crate::filter_dialog::command_params(TWIRL, dialog.fields())["angle"].as_f64().unwrap()
 }
 
+fn preview_description(h: &App) -> Option<String> {
+    h.get_by_role_and_label(Role::Image, PREVIEW_NAME).accesskit_node().description()
+}
+
+fn preview_announcements(h: &mut App, frames: usize) -> Vec<String> {
+    let mut heard = Vec::new();
+    for _ in 0..frames {
+        h.step();
+        for text in take_output(&h.ctx).announcements.into_iter().filter(|text| text.starts_with(PREVIEW_NAME)) {
+            assert!(
+                h.query_all_by_role(Role::Status).any(|node| {
+                    let node = node.accesskit_node();
+                    node.live() == Live::Polite && node.label().is_some_and(|label| label.contains(&text))
+                }),
+                "the polite live region includes {text:?}"
+            );
+            heard.push(text);
+        }
+    }
+    heard
+}
+
 /// Twirl shows the twisted cross on normal open and smart-filter open, redraws on typing, arrows, slider and Reset,
 /// draws straight lines at 0, mirrors opposite angles, takes no keyboard focus, and leaves other dialogs untouched.
 #[test]
 fn twirl_cross_redraws_mirrors_skips_focus_and_works_in_smart_edit() {
     let mut h = harness();
     let id = crate::filter_dialog::open(h.state_mut(), TWIRL).expect("Twirl dialog opens");
-    h.run_steps(4);
+    assert!(preview_announcements(&mut h, 4).is_empty(), "opening does not announce a change");
+    assert_eq!(preview_description(&h).as_deref(), Some("Cross twisted 50° clockwise"));
 
     // Square of ~128 px with two open lines, taking no keyboard focus.
     let node = h.get_by_role_and_label(Role::Image, PREVIEW_NAME);
@@ -100,7 +124,9 @@ fn twirl_cross_redraws_mirrors_skips_focus_and_works_in_smart_edit() {
     h.run_steps(1);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text("0".into()));
-    h.run_steps(3);
+    assert_eq!(preview_announcements(&mut h, 3), ["Twirl preview. Straight cross at 0°"]);
+    assert_eq!(preview_description(&h).as_deref(), Some("Straight cross at 0°"));
+    assert!(preview_announcements(&mut h, 3).is_empty(), "an idle preview does not repeat the announcement");
     assert_eq!(current_angle(&h, id), 0.0);
     let (_, zero_paths) = cross_paths(&h);
     assert_eq!(zero_paths.len(), 2);
@@ -135,14 +161,29 @@ fn twirl_cross_redraws_mirrors_skips_focus_and_works_in_smart_edit() {
     assert_ne!(slider_paths, arrow_paths, "slider redraws the cross");
 
     // Alt + Reset restores the opening angle (50) and its cross.
+    let _ = take_output(&h.ctx);
     h.get_by_label("Cancel").click_modifiers(egui::Modifiers::ALT);
-    h.run_steps(5);
+    assert_eq!(preview_announcements(&mut h, 5), ["Twirl preview. Cross twisted 50° clockwise"]);
+    assert_eq!(preview_description(&h).as_deref(), Some("Cross twisted 50° clockwise"));
     let (_, reset_paths) = cross_paths(&h);
     assert_eq!(reset_paths, initial_paths, "Reset restores the opening cross");
     let ctx = h.ctx.clone();
     h.state_mut().framework.dialogs.cancel_by_id(&ctx, id);
     h.run_steps(2);
 
+    check_smart_edit(&mut h, &ctx);
+
+    // Other filter dialogs stay unchanged.
+    for other in ["filter.distort.pinch", "filter.distort.spherize", "filter.blur.gaussianBlur"] {
+        let oid = crate::filter_dialog::open(h.state_mut(), other).unwrap();
+        h.run_steps(3);
+        assert!(h.query_all_by_role_and_label(Role::Image, PREVIEW_NAME).next().is_none(), "{other} must not show Twirl preview");
+        h.state_mut().framework.dialogs.cancel_by_id(&ctx, oid);
+        h.run_steps(2);
+    }
+}
+
+fn check_smart_edit(h: &mut App, ctx: &egui::Context) {
     // Smart-filter edit at +100 and -100: top arm at +100 bends right, and -100 mirrors +100.
     let split = |rect: Rect, paths: &[(Vec<Pos2>, Color32)]| -> (Vec<Pos2>, Vec<Pos2>) {
         // Horizontal line runs from left edge to right edge; vertical line runs from top edge to bottom edge.
@@ -150,8 +191,9 @@ fn twirl_cross_redraws_mirrors_skips_focus_and_works_in_smart_edit() {
         if is_horiz { (paths[0].0.clone(), paths[1].0.clone()) } else { (paths[1].0.clone(), paths[0].0.clone()) }
     };
     let smart_pos = crate::filter_dialog::open_smart_edit(h.state_mut(), TWIRL, &Map::from_iter([("angle".into(), json!(100))]), Value::Null).unwrap();
-    h.run_steps(4);
-    let (pos_rect, pos_paths) = cross_paths(&h);
+    assert!(preview_announcements(h, 4).is_empty());
+    assert_eq!(preview_description(h).as_deref(), Some("Cross twisted 100° clockwise"));
+    let (pos_rect, pos_paths) = cross_paths(h);
     assert_eq!(pos_paths.len(), 2);
     let (pos_h, pos_v) = split(pos_rect, &pos_paths);
     let half_w = (pos_rect.center().x - pos_h[0].x).abs();
@@ -164,12 +206,13 @@ fn twirl_cross_redraws_mirrors_skips_focus_and_works_in_smart_edit() {
         (upper_mid.x - expected_mid.x).abs() < 1.0 && (upper_mid.y - expected_mid.y).abs() < 1.0,
         "at +100 the vertical top arm bends clockwise toward {expected_mid:?}, got {upper_mid:?}"
     );
-    h.state_mut().framework.dialogs.cancel_by_id(&ctx, smart_pos);
+    h.state_mut().framework.dialogs.cancel_by_id(ctx, smart_pos);
     h.run_steps(2);
 
     let smart_neg = crate::filter_dialog::open_smart_edit(h.state_mut(), TWIRL, &Map::from_iter([("angle".into(), json!(-100))]), Value::Null).unwrap();
-    h.run_steps(4);
-    let (neg_rect, neg_paths) = cross_paths(&h);
+    assert!(preview_announcements(h, 4).is_empty(), "a new smart-filter dialog has its own preview state");
+    assert_eq!(preview_description(h).as_deref(), Some("Cross twisted 100° counterclockwise"));
+    let (neg_rect, neg_paths) = cross_paths(h);
     assert_eq!(neg_paths.len(), 2);
     let (neg_h, neg_v) = split(neg_rect, &neg_paths);
     for (p, n) in pos_h.iter().zip(neg_h.iter()) {
@@ -182,17 +225,8 @@ fn twirl_cross_redraws_mirrors_skips_focus_and_works_in_smart_edit() {
         let mirror_y = neg_rect.center().y + (p.y - pos_rect.center().y);
         assert!((n.x - mirror_x).abs() < 0.5 && (n.y - mirror_y).abs() < 0.5, "vertical line must mirror across x: {p:?} vs {n:?}");
     }
-    h.state_mut().framework.dialogs.cancel_by_id(&ctx, smart_neg);
+    h.state_mut().framework.dialogs.cancel_by_id(ctx, smart_neg);
     h.run_steps(2);
-
-    // Other filter dialogs stay unchanged.
-    for other in ["filter.distort.pinch", "filter.distort.spherize", "filter.blur.gaussianBlur"] {
-        let oid = crate::filter_dialog::open(h.state_mut(), other).unwrap();
-        h.run_steps(3);
-        assert!(h.query_all_by_role_and_label(Role::Image, PREVIEW_NAME).next().is_none(), "{other} must not show Twirl preview");
-        h.state_mut().framework.dialogs.cancel_by_id(&ctx, oid);
-        h.run_steps(2);
-    }
 }
 
 /// The preview's line and well tokens stand apart across every built-in theme, and the painted paths use those tokens.
