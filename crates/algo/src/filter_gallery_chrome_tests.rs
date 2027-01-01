@@ -69,6 +69,21 @@ fn a_shallow_ramp_reflects_evenly_while_a_flat_patch_keeps_its_tone() {
 }
 
 #[test]
+fn wide_eight_bit_steps_of_a_gentle_ramp_keep_their_tone_instead_of_striping() {
+    let mut s = gray();
+    for x in 0..128 {
+        s.fill_rect(Rect::new(x, 0, x + 1, 64), &[(64 + x / 32) as f32 / 255.0]);
+    }
+    let src = s.read_region(B);
+    for detail in [0.0, 4.0, 10.0] {
+        for smooth in [0.0, 7.0, 10.0] {
+            let out = chrome(&s, detail, smooth, 128);
+            assert!(out.iter().zip(&src).all(|(a, b)| (a - b).abs() <= 1.0 / 255.0), "{detail} {smooth}: {out:?}");
+        }
+    }
+}
+
+#[test]
 fn a_step_has_a_broad_highlight_and_shadow_and_more_ripples_at_high_detail() {
     let mut s = gray();
     s.fill_rect(Rect::new(64, 0, 128, 64), &[1.0]);

@@ -13,6 +13,7 @@ use std::f32::consts::PI;
 use crate::photo_util::{par_rows, par_rows2};
 
 use craft::cutout;
+use photocraft_color::SampleType;
 use photocraft_geom::Rect;
 
 use crate::Ctx;
@@ -442,6 +443,23 @@ fn highlights(p: Px, before: f32, area: f32, intensity: f32) -> Px {
     with_brightness(p, own.max(clamp01(own + lift)))
 }
 
+/// How much further Chrome smooths the slope that tells a flat patch from a sloped one.
+const CHROME_GATE_RADIUS: usize = 3;
+
+/// The slopes (per pixel) over which Chrome goes from keeping a tone to reflecting it. A gentle
+/// ramp in an 8- or 16-bit document is a staircase of one-level steps: a step on its own stays
+/// below a quarter of a level, so its flat parts and its edges keep the same tone instead of
+/// making stripes. From one level per pixel a ramp reflects in full. 32-bit pixels are taken to
+/// have no such steps: only the rounding noise of a flat patch keeps its tone.
+fn chrome_gate(sample: SampleType) -> (f32, f32) {
+    let level = match sample {
+        SampleType::U8 => 1.0 / 255.0,
+        SampleType::U16 => 1.0 / 65535.0,
+        SampleType::F32 => return (0.0, 1e-6),
+    };
+    (level / 4.0, level)
+}
+
 /// Pixels an effect reads around an output pixel.
 pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
     // Stored values come from a project file unclamped; keep the arithmetic below inside i32.
@@ -479,7 +497,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         }
         F::BasRelief => gs(basrelief_sigma(e)) + 2,
         F::Charcoal => gs(1.0) + 2,
-        F::Chrome => gs(1.0 + g("smoothness") * 0.4) + 2,
+        F::Chrome => gs(1.0 + g("smoothness") * 0.4) + 2 + CHROME_GATE_RADIUS as i32,
         F::ConteCrayon => 0,
         F::GraphicPen => (g("strokeLength") / 2.0) as i32 + 2,
         F::HalftonePattern => gs(halftone_cell(e) * 0.15),
@@ -763,8 +781,9 @@ pub(crate) fn reach(effects: &[GalleryEffect]) -> i32 {
     effects.iter().map(effect_reach).fold(0, i32::saturating_add)
 }
 
-/// Runs a stack of effects over `out` (the source covers `out` grown by [`reach`]).
-pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+/// Runs a stack of effects over `out` (the source covers `out` grown by [`reach`]). `sample` is the
+/// depth of the pixels the source was read from.
+pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx, sample: SampleType) -> Vec<f32> {
     let n = src.ch;
     let r = src.rect;
     let (w, h) = (r.width() as usize, r.height() as usize);
@@ -777,7 +796,7 @@ pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) 
     // The reach that sized `src` comes from the clamped values, so the pixels must use them too.
     let cover = glow_cover(effects, src, r, ctx);
     for e in effects.iter().map(GalleryEffect::clamped) {
-        apply(&e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+        apply(&e, &mut win, &hidden, ctx, sample, alpha, cover.as_deref());
     }
     finish(&win, src, out, ctx)
 }
@@ -793,11 +812,12 @@ pub(crate) fn is_global(effects: &[GalleryEffect]) -> bool {
 pub(crate) struct Prepared {
     traced: cutout::Traced,
     rest: Vec<GalleryEffect>,
+    sample: SampleType,
 }
 
 impl Prepared {
     /// `None` for a stack that has no Cutout (it runs tile by tile as usual).
-    pub(crate) fn new(effects: &[GalleryEffect], src: &Image, ctx: &Ctx) -> Option<Prepared> {
+    pub(crate) fn new(effects: &[GalleryEffect], src: &Image, ctx: &Ctx, sample: SampleType) -> Option<Prepared> {
         // Held to the declared ranges once here (see `run`), so the traced shapes and the tiles agree.
         let effects = &effects.iter().map(GalleryEffect::clamped).collect::<Vec<_>>();
         let last = effects.iter().rposition(|e| e.filter == F::Cutout)?;
@@ -810,10 +830,10 @@ impl Prepared {
         let hidden = hidden_mask(src, r, ctx);
         let cover = glow_cover(before, src, r, ctx);
         for e in before {
-            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+            apply(e, &mut win, &hidden, ctx, sample, alpha, cover.as_deref());
         }
         let traced = cutout::trace(&win.c, cutout_rect(r), &cutout_settings(effects.get(last)?));
-        Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
+        Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec(), sample })
     }
 
     /// The stack's result over `out` (`src` is the image it was prepared from).
@@ -828,7 +848,7 @@ impl Prepared {
         let hidden = hidden_mask(src, r, ctx);
         let cover = glow_cover(&self.rest, src, r, ctx);
         for e in &self.rest {
-            apply(e, &mut win, &hidden, ctx, alpha, cover.as_deref());
+            apply(e, &mut win, &hidden, ctx, self.sample, alpha, cover.as_deref());
         }
         finish(&win, src, out, ctx)
     }
@@ -865,11 +885,11 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
 
 /// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
 /// handles its own filters and reports whether the effect was one of them.
-fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
+fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, sample: SampleType, alpha: Option<&Image>, cover: Option<&[f32]>) {
     let handled = apply_artistic(e, win)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
-        || apply_sketch(e, win, ctx)
+        || apply_sketch(e, win, ctx, sample)
         || apply_stylize_texture(e, win, hidden, ctx, alpha);
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
@@ -1375,7 +1395,7 @@ fn photocopy_tone(p: &Px) -> f32 {
 }
 
 /// Sketch filters (foreground is ink, background is paper).
-fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
+fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx, sample: SampleType) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -1422,11 +1442,14 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let mut fine: Vec<_> = win.c.iter().map(photocopy_tone).collect();
             let mut local = fine.clone();
             let mut wide = fine.clone();
-            // The broad slope determines where the surface reflects light. Its
-            // extra two pixels and the Sobel tap fit Chrome's existing reach.
+            // The broad slope determines where the surface reflects light. The further
+            // smoothing evens out the steps of a ramp; `effect_reach` covers all of it.
             blur1(&mut wide, w, h, 1.0 + sm * 0.4);
             box_blur_n(&mut wide, w, h, 1, 2);
-            let slope = grad_mag(&wide, w, h);
+            let mut smoothed = wide.clone();
+            box_blur_n(&mut smoothed, w, h, 1, CHROME_GATE_RADIUS);
+            let slope = grad_mag(&smoothed, w, h);
+            let (keeps, reflects) = chrome_gate(sample);
             let local_sigma = 0.7 + 0.03 * sm * sm;
             blur1(&mut local, w, h, local_sigma);
             let gain = 0.8 + 0.6 * detail;
@@ -1439,9 +1462,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                 // Both differences vanish on a ramp. Curvature lights one side
                 // of a border and shades the other, with finer rims at high Detail.
                 let v = 0.75 + gain * (wide[i] - local[i]) + ripple * (fine[i] - local[i]);
-                // Any real slope reflects at full strength, however shallow: only the
-                // rounding noise of a flat patch (far below one 8-bit step) keeps its tone.
-                let reflect = smoothstep(0.0, 1e-6, slope[i]);
+                let reflect = smoothstep(keeps, reflects, slope[i]);
                 win.c[i] = grey(local[i] + reflect * (clamp01(v) - local[i]));
             }
         }

@@ -1141,7 +1141,8 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         }
         FilterParams::DeInterlace { eliminate_even, interpolate } => video::deinterlace(src, out, ctx, *eliminate_even, *interpolate),
         FilterParams::NtscColors => video::ntsc(src, out, ctx),
-        FilterParams::FilterGallery { effects } => artistic_fx::run(effects, src, out, ctx),
+        // `ctx` has no sample depth; the `apply` functions pass the surface's own.
+        FilterParams::FilterGallery { effects } => artistic_fx::run(effects, src, out, ctx, photocraft_color::SampleType::F32),
     }
 }
 
@@ -1713,7 +1714,7 @@ fn apply_tiled_with_impl(
     let shared = (halo == Halo::Bounds).then(|| global_source(surface, params, area, bounds));
     // A Filter Gallery stack with a Cutout traces the whole image once; tiles only fill it in.
     let gallery = match (params, &shared) {
-        (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx),
+        (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx, fmt.sample),
         _ => None,
     };
     if ctl.cancelled() {
@@ -1839,6 +1840,7 @@ fn apply_tiled_with_impl(
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
+                FilterParams::FilterGallery { ref effects } => Some(artistic_fx::run(effects, src, *t, &ctx, fmt.sample)),
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
                 _ => Some(kernel(params, src, *t, &ctx)),

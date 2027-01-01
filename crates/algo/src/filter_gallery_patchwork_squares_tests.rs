@@ -228,7 +228,7 @@ fn windows_at_the_ends_of_the_coordinate_range_have_their_squares() {
         let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: true };
         let mut img = Image::new(rect, 4);
         img.data.iter_mut().for_each(|v| *v = 0.5);
-        let out = crate::artistic_fx::run(&[patchwork(0.0)], &img, rect, &ctx);
+        let out = crate::artistic_fx::run(&[patchwork(0.0)], &img, rect, &ctx, SampleType::F32);
         assert!(out.iter().step_by(4).all(|&v| v > 0.6 && v < 1.0), "window at {x0}");
     }
 }
