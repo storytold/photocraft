@@ -2062,6 +2062,19 @@ pub(crate) fn open_recorded_warp_text(app: &mut PhotocraftApp, params: &Value) -
     open_as(app, "type.warpText", previews("type.warpText"), None, Some(params))
 }
 
+/// The alert of [`flame_path_length_alert`] for a recorded step of `command`, played or recorded
+/// again. Asked before the engine's precheck, which refuses without an alert while a selection
+/// floats (#30275).
+pub(crate) fn refuse_recorded_flame(app: &mut PhotocraftApp, command: &str, params: &Value) -> Result<(), String> {
+    if command != photocraft_engine::render_cmds::FLAME {
+        return Ok(());
+    }
+    if crate::enable_rules::locked_dialog_refusal(app, command).is_some() {
+        return Ok(());
+    }
+    flame_path_length_alert(app, command, params)
+}
+
 /// Opens Flame for a recorded step, checking the path named by `params` (or the default path when
 /// none is recorded) instead of always checking the document's work path (#30275).
 pub(crate) fn open_recorded_flame(app: &mut PhotocraftApp, params: &Value) -> Result<DialogId, String> {
