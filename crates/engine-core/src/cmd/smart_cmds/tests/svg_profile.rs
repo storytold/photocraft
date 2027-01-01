@@ -111,8 +111,8 @@ fn svg_with_an_unreadable_embedded_image_still_places() {
     }
 }
 
-/// Warp setup needs only the source frame, found with the bounded parse and the exact canvas
-/// limit; Stack Mode and Edit Contents build the SVG's layers.
+/// Warp setup measures the source frame with a bounded parse and no canvas-area limit.
+/// Stack Mode and Edit Contents build the SVG's layers.
 #[test]
 fn svg_warp_frame_uses_bounded_bounds() {
     // 256 × 256 × 400 shapes = 26,214,400 pixels of layer caches, over the 24 MP budget.
@@ -134,8 +134,8 @@ fn svg_warp_frame_uses_bounded_bounds() {
     smart.warp = None;
     smart.stack_mode = Some(photocraft_doc::StackMode::Mean);
     assert_eq!(source_box(&doc, &smart), Some(bounds), "Stack Mode gets the layered import's frame");
-    // `bounded_canvas_bounds` keeps the exact 24 MP limit, while `source_box` measures the canvas
-    // without allocating pixels so large-canvas SVGs still get a frame (#29941).
+    // `bounded_canvas_bounds` keeps the exact 24 MP canvas-area limit. `source_box` measures
+    // the frame without rendering the drawing, including canvases over 24 MP (#29941).
     let canvas = |h: u32| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4000\" height=\"{h}\"><rect width=\"8\" height=\"8\"/></svg>");
     let frame = |svg: &str| {
         source_box(

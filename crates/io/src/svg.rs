@@ -1086,9 +1086,8 @@ fn import_svg_bounded_images_strict_with_source_limit(name: &str, bytes: &[u8], 
 
 /// The pixel bounds [`import_svg_bounded`] gives the drawing, found without rendering any layer
 /// cache. It applies the same bounded parse (decoded-image and nested-SVG budgets) and the same
-/// canvas limit, so a canvas of exactly `max_cached_pixels` (at most 24 MP) fits and one more
-/// pixel does not. A smart object's warp frame needs only these bounds, so an SVG whose editable
-/// layer caches exceed the budget (rejected by [`import_svg_bounded_layers`]) still has one.
+/// canvas-area limit of `max_cached_pixels` (capped at 24 MP). A canvas at the limit passes the
+/// area check. Smart objects measure with [`canvas_bounds`], which has no canvas-area limit.
 pub fn bounded_canvas_bounds(bytes: &[u8], max_cached_pixels: u64) -> Result<Rect, IoError> {
     on_svg_stack(|| {
         let parsed = parse_bounded(bytes, max_cached_pixels)?;
@@ -1101,12 +1100,10 @@ pub fn bounded_canvas_bounds(bytes: &[u8], max_cached_pixels: u64) -> Result<Rec
     })
 }
 
-/// The canvas bounds [`rasterize_bounded`] measures the drawing against, found without allocating
-/// any pixels. It applies the same bounded parse (source byte limit, XML depth, decoded-image and
-/// nested-SVG budgets) as [`rasterize_bounded`], without rejecting a canvas whose area exceeds
-/// `max_decoded_pixels`: [`rasterize_bounded`] enforces the pixel budget on the scaled render
-/// result, so a drawing with a canvas over 24 MP can still be placed and rendered at a smaller
-/// scale, and its bounds are needed for Free Transform, Warp and PSD placement restatement.
+/// The canvas bounds used by [`rasterize_bounded`], measured without rendering the drawing.
+/// The bounded parse keeps its source, XML and embedded image limits. Measurement skips the
+/// canvas-area limit and the canvas-size scratch-surface check used by [`bounded_canvas_bounds`].
+/// [`rasterize_bounded`] checks the scratch surfaces for embedded SVGs at the rendered size.
 pub fn canvas_bounds(bytes: &[u8], max_decoded_pixels: u64) -> Result<Rect, IoError> {
     on_svg_stack(|| {
         let (parsed, _) = parse_bounded_inner(bytes, max_decoded_pixels)?;
@@ -1313,7 +1310,7 @@ fn rasterize_bounded_mode(bytes: &[u8], scale: f32, max_decoded_pixels: u64, str
 }
 
 /// Render the whole tree at `scale` (clamped to 1/64–64) times its canvas size into a straight-alpha
-/// buffer at the origin; a result over the 24 MP rasterisation limit is an error.
+/// buffer at the origin. Rendering checks filter cost and peak pixel bytes at that scale.
 fn rasterize_tree(tree: &usvg::Tree, scale: f32) -> Result<photocraft_compose::Buffer, IoError> {
     let cv = canvas(tree, &mut Vec::new());
     let pixmap = render(tree, cv.scale * scale.clamp(1.0 / 64.0, 64.0))?;
