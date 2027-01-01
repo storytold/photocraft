@@ -340,7 +340,7 @@ pub use services::{
     PlaceInbox, PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn,
     TabletPollFn, TrashFn, TypeClipboard, WindowFrameFn, WriteFn,
 };
-pub use services::{AutomationImportFn, AutomationReadResult, AutomationSaveFn};
+pub use services::{AutomationReadResult, AutomationSaveFn, TypedImportFn};
 pub(crate) use services::{opaque_layer, saves_flat_in_place};
 pub use text::cjk_fonts;
 pub use text::direction;

@@ -379,7 +379,7 @@ impl PhotocraftApp {
         if self.background_jobs {
             // PDF scan detection and dialog preparation belong to the interruptible worker too.
             let fonts = photocraft_engine::document_fonts::activate(std::path::Path::new(path));
-            crate::jobs_ui::start_open(self, &display_name(path), Some(path.to_string()), crate::jobs_ui::bytes(bytes), slot, order)?;
+            self.start_byte_open(&display_name(path), bytes, Some(path), slot, order)?;
             return Ok(fonts.warnings);
         }
         if crate::pdf_import_ui::wants_dialog(path, bytes) {
@@ -638,11 +638,60 @@ impl PhotocraftApp {
         self.framework.dialogs.open(OpenFailureAlert { id, alert: HostedAlert::new(Alert::new("PhotoCraft", failures.join("\n"))) });
     }
 
-    /// A queued PDF choice uses the dialog's snapshot, never a re-read of its path.
-    pub(crate) fn start_pending_open(&mut self, next: &crate::jobs_ui::PendingOpen) -> Result<(), String> {
+    /// Keep the supplied bytes, not a path that might already name a different file.
+    pub(crate) fn start_byte_open(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        path: Option<&str>,
+        slot: Option<usize>,
+        order: Option<crate::jobs_ui::OpenOrder>,
+    ) -> Result<(), String> {
+        self.start_or_queue_open(crate::jobs_ui::PendingOpen::Bytes {
+            name: name.to_owned(),
+            path: path.map(str::to_owned),
+            bytes: std::sync::Arc::new(bytes.to_vec()),
+            slot,
+            order,
+        })
+    }
+
+    /// Initial reads and selected pages share one FIFO. Only a full worker pool defers an open.
+    pub(crate) fn start_or_queue_open(&mut self, next: crate::jobs_ui::PendingOpen) -> Result<(), String> {
+        use crate::jobs_ui::{self, PendingOpen};
+
+        if self.jobs.pending_opens.is_empty() {
+            match self.start_pending_open(&next) {
+                Err(e) if jobs_ui::is_job_limit_error(&e) => {}
+                result => return result,
+            }
+        }
+        // Unlike paths and selections sharing a dialog, every waiting byte open holds a whole file.
+        if let PendingOpen::Bytes { bytes, .. } = &next {
+            let mut count = 0;
+            let mut total = 0usize;
+            for pending in &self.jobs.pending_opens {
+                if let PendingOpen::Bytes { bytes, .. } = pending {
+                    count += 1;
+                    total = total.saturating_add(bytes.len());
+                }
+            }
+            if !queue_takes_drop(count, total, bytes.len()) {
+                return Err(tl!("Too many files are waiting to open. Try again when some have finished.").to_string());
+            }
+        }
+        self.jobs.pending_opens.push_back(next);
+        Ok(())
+    }
+
+    /// Queued byte opens and PDF choices use their snapshots, never a re-read of their paths.
+    fn start_pending_open(&mut self, next: &crate::jobs_ui::PendingOpen) -> Result<(), String> {
         use crate::jobs_ui::PendingOpen;
         match next {
             PendingOpen::Path { path, order } => self.open_path_placed(path, None, *order).map(|_| ()),
+            PendingOpen::Bytes { name, path, bytes, slot, order } => {
+                crate::jobs_ui::start_open(self, name, path.clone(), photocraft_engine::jobs::OpenSource::Bytes(bytes.clone()), *slot, *order)
+            }
             PendingOpen::Pdf { name, path, bytes, pdf, order } => {
                 let source = photocraft_engine::jobs::OpenSource::Bytes(bytes.clone());
                 crate::jobs_ui::start_open_pdf(self, name, path.clone(), source, pdf.clone(), Some(*order))
@@ -663,7 +712,7 @@ impl PhotocraftApp {
                 Err(e) => {
                     let source = match &next {
                         PendingOpen::Path { path, .. } => path,
-                        PendingOpen::Pdf { name, path, .. } => path.as_ref().unwrap_or(name),
+                        PendingOpen::Bytes { name, path, .. } | PendingOpen::Pdf { name, path, .. } => path.as_ref().unwrap_or(name),
                     };
                     self.open_failed_in_batch(source, &e, next.order());
                 }

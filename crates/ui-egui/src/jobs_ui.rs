@@ -152,13 +152,14 @@ struct DropAnchor {
 #[derive(Clone, Debug)]
 pub(crate) enum PendingOpen {
     Path { path: String, order: Option<OpenOrder> },
+    Bytes { name: String, path: Option<String>, bytes: Arc<Vec<u8>>, slot: Option<usize>, order: Option<OpenOrder> },
     Pdf { name: String, path: Option<String>, bytes: Arc<Vec<u8>>, pdf: photocraft_io::pdf_import::PdfOpenOptions, order: OpenOrder },
 }
 
 impl PendingOpen {
     pub(crate) fn order(&self) -> Option<OpenOrder> {
         match self {
-            Self::Path { order, .. } => *order,
+            Self::Path { order, .. } | Self::Bytes { order, .. } => *order,
             Self::Pdf { order, .. } => Some(*order),
         }
     }

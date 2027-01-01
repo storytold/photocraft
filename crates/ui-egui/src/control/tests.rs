@@ -1880,7 +1880,7 @@ fn desktop_open_returns_typed_memory_refusal_without_opening_a_document() {
 
     let services = crate::Services {
         automation_read: Some(Box::new(|name| Ok(crate::AutomationReadResult { name: name.into(), bytes: vec![0], save_path: None }))),
-        automation_import: Some(|_, _, opts| {
+        import_typed: Some(|_, _, opts| {
             assert!(!opts.psd_high_memory_approved);
             Err(EngineError::AutomationMemory {
                 message: "the importer needs approval".into(),

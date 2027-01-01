@@ -13,11 +13,17 @@ use crate::{PhotocraftApp, Services, jobs_ui, pdf_import_ui};
 
 /// Authored here: a red vector page or a 4 × 2 RGB scan.
 fn pdf(vector: bool) -> Vec<u8> {
+    pdf_with_filter(vector, "")
+}
+
+fn pdf_with_filter(vector: bool, filter: &str) -> Vec<u8> {
     let content = if vector { "1 0 0 rg 0 0 8 6 re f" } else { "q 8 0 0 4 0 0 cm /Im0 Do Q" };
     let pixels = [24, 80, 160].repeat(8);
-    let mut image =
-        format!("<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n", pixels.len())
-            .into_bytes();
+    let mut image = format!(
+        "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 {filter} /Length {} >>\nstream\n",
+        pixels.len()
+    )
+    .into_bytes();
     image.extend_from_slice(&pixels);
     image.extend_from_slice(b"\nendstream");
     let objects = [
@@ -85,6 +91,77 @@ fn choose_page(app: &mut PhotocraftApp) -> Result<(), String> {
     crate::dialogs::testing::confirm(app, id)?;
     finish_opens(app);
     Ok(())
+}
+
+#[test]
+fn a_full_pool_keeps_a_byte_drop_in_its_batch_until_a_slot_opens() {
+    use craft::ui::runtime::drag::OsFile;
+    use photocraft_engine::jobs::Started;
+
+    let mut app = app(true);
+    let ctx = app.ctx().clone();
+    app.session.add_document(Document::new("original", Size::new(2, 2), ColorMode::Rgb, SampleType::U8), None);
+    // Completed jobs still occupy slots until the session collects their results.
+    let mut jobs = Vec::new();
+    for _ in 0..16 {
+        let Started::Job(job) = app.session.start_job("test.busy", json!({}), "Busy", false, |_| Ok(()), |_, ()| Ok(json!(null))).unwrap() else {
+            panic!("expected a background job");
+        };
+        jobs.push(job);
+    }
+    let dropped = |name: &str, bytes: Vec<u8>| {
+        let mut file = OsFile::default();
+        file.name = name.to_owned();
+        file.bytes = Some(bytes.into());
+        file
+    };
+    let files = vec![dropped("b.pdf", pdf(false)), dropped("a.pdf", pdf(true))];
+    app.open_dropped(&ctx, files, super::DropTo::Slot(0));
+    assert!(app.pdf_import.is_empty() && app.jobs.opens.is_empty());
+    app.session.wait_job(jobs[0]).unwrap();
+    finish_opens(&mut app);
+    assert_eq!(app.session.documents()[0].doc.name, "b.pdf");
+    choose_page(&mut app).unwrap();
+    let docs = app.session.documents();
+    assert_eq!(docs.iter().map(|d| d.doc.name.as_str()).collect::<Vec<_>>(), ["a", "b.pdf", "original"]);
+    assert_eq!(docs[0].doc.layers[0].surface().unwrap().pixel(3, 2), [1.0, 0.0, 0.0, 1.0]);
+    assert!(app.jobs.batches.is_empty());
+}
+
+#[test]
+fn only_an_extracted_scan_keeps_its_save_target_on_inline_and_control_opens() {
+    use crate::control::{ControlRequest, Reply, handle};
+
+    // The page draws one image, but its raw samples are not a JPEG stream.
+    for (bytes, rendered) in [(pdf(false), false), (pdf_with_filter(false, "/Filter /DCTDecode"), true)] {
+        assert!(!pdf_import_ui::wants_dialog("scan.pdf", &bytes));
+        for typed in [false, true] {
+            for control in [false, true] {
+                let mut app = app(false);
+                if typed {
+                    app.services.import_typed = Some(|name, bytes, opts| {
+                        photocraft_io::import_with_options(name, bytes, opts).map_err(|e| photocraft_engine::error::io_open_error(name, e))
+                    });
+                }
+                if control {
+                    let input = bytes.clone();
+                    app.services.automation_read = Some(Box::new(move |path| {
+                        Ok(crate::AutomationReadResult { name: "scan.pdf".into(), bytes: input.clone(), save_path: Some(path.into()) })
+                    }));
+                    let ctx = app.ctx().clone();
+                    let (req, _rx) = ControlRequest::new("app.open", json!({"path": "scan.pdf"}));
+                    let Reply::Done(reply) = handle(&mut app, &ctx, &req) else { panic!("expected an immediate open") };
+                    assert!(reply.get("result").is_some(), "{reply}");
+                } else {
+                    app.open_file("scan.pdf", &bytes).unwrap();
+                }
+                let opened = app.session.active().expect("the scan or its rendered page");
+                assert_eq!(opened.doc.layers[0].name, if rendered { "Layer 1" } else { "Background" });
+                assert_eq!(opened.source_read_only, rendered);
+                assert_eq!(opened.path.as_deref(), (!rendered).then_some("scan.pdf"));
+            }
+        }
+    }
 }
 
 #[test]
