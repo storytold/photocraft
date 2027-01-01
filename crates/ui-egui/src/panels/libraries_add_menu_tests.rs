@@ -71,6 +71,19 @@ fn the_menu_offers_what_the_layer_has() {
     h.run_steps(4);
     run(&mut h, "layer.new.layer", json!({"name": "Blank"}));
     assert_eq!(rows(&mut h), ["Foreground color"], "it has no picture yet");
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    for (first, second) in [("Blank", "Box"), ("Box", "Blank")] {
+        select(&mut h, first);
+        run(&mut h, "layer.select", json!({"layer": second, "mode": "add"}));
+        let rows = rows(&mut h);
+        assert!(rows.ends_with(&["Graphic".into(), "Add all".into()]), "{second} is active, and Box has a picture: {rows:?}");
+        h.key_press(Key::Escape);
+        h.run_steps(4);
+    }
+    // Blank is active and has only the foreground color, the graphic is of both.
+    pick(&mut h, "Add all");
+    assert_eq!(each(&mut h, "type"), ["color", "graphic"]);
 }
 
 /// The library takes assets while the picture is compared with the original, as nothing of that changes the picture.

@@ -5,7 +5,7 @@
 
 use photocraft_color::ColorMode;
 use photocraft_doc::text::CharStyle;
-use photocraft_doc::{Document, Effect, FxPaint, Layer, LayerContent, Pattern, StrokeFx};
+use photocraft_doc::{Document, Effect, FxPaint, Layer, LayerContent, LayerId, Pattern, StrokeFx};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -166,24 +166,25 @@ impl Element {
     }
 }
 
-/// Whether nothing was ever painted on the layer, as on a new one. Quick to tell, for a menu asks in every pass.
-fn is_blank(layer: &Layer) -> bool {
-    matches!(&layer.content, LayerContent::Raster(surface) if surface.tile_count() == 0 && surface.format().alpha && surface.default_pixel().last() == Some(&0.0))
+/// Whether the layer can have a picture of its own: an adjustment has none, nor has a layer nothing was ever painted on, as a new
+/// one. Quick to tell, for a menu asks in every pass.
+fn has_picture(layer: &Layer) -> bool {
+    match &layer.content {
+        LayerContent::Adjustment(_) | LayerContent::Filter(_) => false,
+        LayerContent::Raster(surface) => surface.tile_count() > 0 || !surface.format().alpha || surface.default_pixel().last() != Some(&0.0),
+        _ => true,
+    }
 }
 
-/// The elements of `layer`, with their colours, and the foreground colour. An adjustment and a blank layer have no picture of their
-/// own.
-pub fn elements(s: &Session, layer: Option<&Layer>) -> Vec<(Element, Option<SwatchColor>)> {
-    let has_layers = s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
+/// The elements of `layer`, with their colours, the foreground colour and the graphic of the layers `pictured`.
+pub fn elements(s: &Session, layer: Option<&Layer>, pictured: &[LayerId]) -> Vec<(Element, Option<SwatchColor>)> {
+    let graphic = |doc: &Document| crate::layer_copy_cmds::layered(doc.mode) && pictured.iter().any(|id| doc.layer(*id).is_some_and(has_picture));
     let offered = |element: Element| match element {
         Element::ForegroundColor => Some(Some(foreground(s))),
         Element::StrokeColor | Element::TextColor => layer_color(element, layer?).map(Some),
         Element::LayerStyle => (!layer?.effects.items.is_empty()).then_some(None),
         Element::CharacterStyle => matches!(layer?.content, LayerContent::Text(_)).then_some(None),
-        Element::Graphic => {
-            let layer = layer?;
-            (has_layers && !is_blank(layer) && !matches!(layer.content, LayerContent::Adjustment(_) | LayerContent::Filter(_))).then_some(None)
-        }
+        Element::Graphic => s.active().is_some_and(|d| graphic(&d.doc)).then_some(None),
     };
     Element::ALL.into_iter().filter_map(|element| offered(element).map(|color| (element, color))).collect()
 }
@@ -224,7 +225,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
         if name.is_some() || p.get("color").is_some() {
             return Err(bad(CMD, "`all` takes no `name` and no `color`"));
         }
-        elements(s, Some(target(s, p)?)).into_iter().map(|(element, _)| element).collect()
+        elements(s, Some(target(s, p)?), &graphic_layers(s, p, CMD)?).into_iter().map(|(element, _)| element).collect()
     } else {
         vec![
             Element::ALL
@@ -324,7 +325,18 @@ fn layer_style(s: &Session, p: &Value) -> Result<NewAsset> {
     Ok((usable_name(&layer.name, "Layer Style"), Asset::LayerStyle { style, patterns: patterns.is_some(), preview }, patterns))
 }
 
-/// Layers, cropped to what they show: the ones given, else the selected ones. The graphic is called as the topmost.
+/// The layers a graphic is made of: the ones given, else the selected ones.
+fn graphic_layers(s: &Session, p: &Value, cmd: &str) -> Result<Vec<LayerId>> {
+    match p.get("layers") {
+        None | Some(Value::Null) => Ok(crate::commands::explicit_layer(s, p)?.map_or_else(|| crate::layer_multi_cmds::selected(s), |id| vec![id])),
+        Some(v) => v
+            .as_array()
+            .and_then(|ids| ids.iter().map(|id| id.as_u64().map(LayerId)).collect::<Option<Vec<_>>>())
+            .ok_or_else(|| bad(cmd, "`layers` must be a list of layer ids")),
+    }
+}
+
+/// The [`graphic_layers`], cropped to what they show. The graphic is called as the topmost.
 fn graphic(s: &Session, p: &Value, cmd: &str) -> Result<NewAsset> {
     let state = s.active().ok_or(EngineError::NoDocument)?;
     // A selection that is being moved is taken where it shows, and stays afloat.
@@ -333,13 +345,7 @@ fn graphic(s: &Session, p: &Value, cmd: &str) -> Result<NewAsset> {
     if !crate::layer_copy_cmds::layered(doc.mode) {
         return Err(EngineError::Other(format!("a graphic can't be kept from a {:?} document", doc.mode)));
     }
-    let ids = match p.get("layers") {
-        None | Some(Value::Null) => crate::commands::explicit_layer(s, p)?.map_or_else(|| crate::layer_multi_cmds::selected(s), |id| vec![id]),
-        Some(v) => v
-            .as_array()
-            .and_then(|ids| ids.iter().map(|id| id.as_u64().map(photocraft_doc::LayerId)).collect::<Option<Vec<_>>>())
-            .ok_or_else(|| bad(cmd, "`layers` must be a list of layer ids"))?,
-    };
+    let ids = graphic_layers(s, p, cmd)?;
     if let Some(missing) = ids.iter().find(|id| doc.layer(**id).is_none()) {
         return Err(EngineError::NoLayer(*missing));
     }
