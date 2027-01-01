@@ -95,13 +95,16 @@ fn a_flip_stays_with_its_view_in_a_floating_window_and_with_its_document() {
     assert!(mirrored(&h, second) && checked(&mut h), "the flip moved to the tab with its view");
 }
 
-/// `ui.window.open` records its window through a command of its own. Nothing draws that record yet (#28877), so this
-/// checks the view `ui.inspect` reports.
+/// `ui.window.open` (through `window.newWindowForDocument`) opens a drawn floating window that starts unmirrored
+/// while the view it came from stays mirrored (#8461, #28877).
 #[test]
-fn a_window_recorded_by_automation_is_unmirrored() {
+fn a_window_opened_by_automation_is_drawn_unmirrored() {
     let mut h = app_with_document();
+    let first = active_key(h.state()).unwrap();
     invoke(&mut h, FLIP);
+    assert!(mirrored(&h, first) && checked(&mut h));
     invoke(&mut h, "window.newWindowForDocument");
-    let flipped = h.state().ui.windows.last().expect("the window is recorded").view.flip_horizontal;
-    assert!(!flipped && checked(&mut h), "the new window is unmirrored, the view it came from still is");
+    let new = active_key(h.state()).unwrap();
+    assert!(new != first && !mirrored(&h, new) && !checked(&mut h), "the new window is drawn unmirrored and active");
+    assert!(mirrored(&h, first), "the view it came from stays drawn mirrored");
 }

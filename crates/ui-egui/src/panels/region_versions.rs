@@ -705,7 +705,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     let extra_views = ui.extra_views.iter();
     let view_count = ui.views.len() + extra_views.len();
     let views = ProjectedSequence { len: view_count, items: ui.views.iter().chain(extra_views.map(|(_, view)| view)).map(view_key) };
-    let windows = serialized(&(&ui.view, &ui.panels, &ui.windows, &ui.document_windows, &ui.split_at, &ui.extra_views));
+    let windows = serialized(&(&ui.view, &ui.panels, &ui.document_windows, &ui.split_at, &ui.extra_views));
     let tools = serialized(&(
         &ui.brush_tool,
         &ui.cam_transform,

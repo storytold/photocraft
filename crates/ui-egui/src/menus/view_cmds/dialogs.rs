@@ -2920,7 +2920,6 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         let r = app.run(id, params.clone());
         if r.is_ok() {
             app.ui.views = if id == "file.closeAll" { Vec::new() } else { keep.into_iter().collect() };
-            app.ui.windows.clear();
             app.sync_views();
         }
         return Some(r);

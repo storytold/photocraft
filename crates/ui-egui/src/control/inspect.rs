@@ -138,6 +138,39 @@ fn rects(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     Value::Object(out)
 }
 
+/// The open floating document windows (from `ui.window.open`, Float in Window, Float All in Windows): each entry's
+/// `id` is accepted by `ui.window.close {window}` and `ui.screenshot {window}` (#28877).
+fn floating_windows(app: &PhotocraftApp) -> Value {
+    let list: Vec<Value> = app
+        .ui
+        .document_windows
+        .floating
+        .iter()
+        .map(|(group, rect)| {
+            let shown = group.shown.or_else(|| group.documents.first().copied());
+            let document = shown.and_then(|key| crate::canvas::tabs::document_index(app, key.doc));
+            let view = shown.and_then(|key| crate::canvas::document_windows::view_of(app, key));
+            let tabs: Vec<Value> = group
+                .documents
+                .iter()
+                .filter_map(|key| {
+                    let doc = crate::canvas::tabs::document_index(app, key.doc)?;
+                    Some(json!({"document": doc, "view": key.view}))
+                })
+                .collect();
+            json!({
+                "id": group.id,
+                "document": document,
+                "viewKey": shown.map(|key| key.view),
+                "view": view,
+                "rect": [rect.min.x, rect.min.y, rect.max.x, rect.max.y],
+                "tabs": tabs,
+            })
+        })
+        .collect();
+    Value::Array(list)
+}
+
 /// The key `rects` stores hosted dialog `id` under: the id `dialogs` lists it by, so the unsaved-changes prompt is
 /// [`crate::discard_ui::CONTROL_ID`] there too (#15544), any other dialog its host id.
 pub(super) fn dialog_key(app: &PhotocraftApp, id: egui::Id) -> String {
@@ -336,7 +369,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         }),
         "dialogs": dialogs,
         "rects": rects(app, ctx),
-        "windows": app.ui.windows,
+        "windows": floating_windows(app),
         "theme": app.ui.theme.id().as_str(),
         "themeDark": app.ui.theme.is_dark(),
         "status": app.ui.status,

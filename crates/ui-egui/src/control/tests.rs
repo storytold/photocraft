@@ -3096,12 +3096,12 @@ fn window_open_is_refused_while_a_modal_dialog_is_open() {
     let active = app.session.active_index();
     let other = if active == Some(0) { 1 } else { 0 };
     app.framework.dialogs.open(StandardPrompt::new(PromptKind::TrashMask));
-    let windows = app.ui.windows.len();
+    let windows = app.ui.document_windows.floating.len();
     let reply = call(&mut app, &ctx, "ui.window.open", json!({"document": other}));
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(reply["error"].as_str().is_some_and(|e| e.contains("modal dialog")), "{reply}");
     assert_eq!(app.session.active_index(), active, "the refused open leaves the active document");
-    assert_eq!(app.ui.windows.len(), windows);
+    assert_eq!(app.ui.document_windows.floating.len(), windows);
     assert!(app.dialog_open(), "the dialog stays open");
 }
 
@@ -3276,4 +3276,174 @@ fn the_unsaved_changes_prompt_is_listed_as_discard_and_answered_by_that_id() {
     assert_eq!(answered["ok"], true, "{answered}");
     crate::canvas::testing::frame(&mut app);
     assert!(app.session.documents().is_empty(), "Don't Save closed the document");
+}
+
+/// #28877: `ui.window.open` opens a real drawn floating window for the active document or for `document`,
+/// `ui.inspect` lists it, and `ui.window.close` closes it by the replied id.
+#[test]
+fn ui_window_open_draws_lists_and_closes_for_active_and_named_document() {
+    use crate::canvas::document_windows::{active_key, host_of};
+    use craft::ui::canvas::ToolHost;
+    use egui_kittest::Harness;
+
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 320, "height": 240, "name": "D0"})).unwrap();
+        app.run("file.new", json!({"width": 240, "height": 180, "name": "D1"})).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert_eq!(h.state().session.active_index(), Some(1));
+
+    let ctx = h.ctx.clone();
+    // Open a floating window for the active document (D1).
+    let r1 = call(h.state_mut(), &ctx, "ui.window.open", json!({}));
+    assert_eq!(r1["ok"], true, "{r1}");
+    let w1 = r1["result"]["window"].as_u64().expect("numeric window id");
+    h.run_steps(4);
+    let key1 = active_key(h.state()).expect("active view for D1");
+    let host1 = host_of(h.state(), key1).expect("new window is shown");
+    assert_eq!(host1.window, Some(w1), "the new view is hosted in floating window {w1}");
+    assert!(ToolHost::shown_space(h.state().ctx(), host1.canvas_id()).is_some(), "the floating window actually drew");
+
+    let inspected = call(h.state_mut(), &ctx, "ui.inspect", json!({}));
+    let listed = inspected["result"]["windows"].as_array().expect("windows array");
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["id"], w1);
+    assert_eq!(listed[0]["document"], 1);
+    assert_eq!(listed[0]["view"]["flip_horizontal"], false);
+
+    // Open a floating window for an explicit document (D0).
+    let r0 = call(h.state_mut(), &ctx, "ui.window.open", json!({"document": 0}));
+    assert_eq!(r0["ok"], true, "{r0}");
+    let w0 = r0["result"]["window"].as_u64().expect("numeric window id");
+    assert_ne!(w0, w1);
+    h.run_steps(4);
+    assert_eq!(h.state().session.active_index(), Some(0));
+    let key0 = active_key(h.state()).expect("active view for D0");
+    let host0 = host_of(h.state(), key0).expect("second floating window is shown");
+    assert_eq!(host0.window, Some(w0));
+    assert!(ToolHost::shown_space(h.state().ctx(), host0.canvas_id()).is_some(), "the second floating window actually drew");
+
+    let inspected = call(h.state_mut(), &ctx, "ui.inspect", json!({}));
+    let ids: Vec<u64> = inspected["result"]["windows"].as_array().unwrap().iter().filter_map(|w| w["id"].as_u64()).collect();
+    assert_eq!(ids, vec![w1, w0]);
+
+    // Invalid document selectors fail without opening a window.
+    assert_eq!(call(h.state_mut(), &ctx, "ui.window.open", json!({"document": 99}))["ok"], false);
+    assert_eq!(call(h.state_mut(), &ctx, "ui.window.open", json!({"document": "bad"}))["ok"], false);
+    assert_eq!(h.state().ui.document_windows.floating.len(), 2);
+
+    // `ui.window.close` closes each window by the replied id without closing the underlying documents.
+    let c1 = call(h.state_mut(), &ctx, "ui.window.close", json!({"window": w1}));
+    assert_eq!(c1["ok"], true, "{c1}");
+    h.run_steps(4);
+    assert_eq!(call(h.state_mut(), &ctx, "ui.window.close", json!({"window": w1}))["ok"], false, "closing twice fails");
+    let inspected = call(h.state_mut(), &ctx, "ui.inspect", json!({}));
+    let ids: Vec<u64> = inspected["result"]["windows"].as_array().unwrap().iter().filter_map(|w| w["id"].as_u64()).collect();
+    assert_eq!(ids, vec![w0]);
+
+    let c0 = call(h.state_mut(), &ctx, "ui.window.close", json!({"window": w0}));
+    assert_eq!(c0["ok"], true, "{c0}");
+    h.run_steps(4);
+    let inspected = call(h.state_mut(), &ctx, "ui.inspect", json!({}));
+    assert_eq!(inspected["result"]["windows"], json!([]));
+    assert_eq!(h.state().session.documents().len(), 2, "closing extra windows keeps both documents open");
+}
+
+/// #28877: the window id returned by `ui.window.open` resolves that floating window's OS viewport in `ui.screenshot {window}`.
+#[test]
+fn ui_screenshot_resolves_opened_document_window_viewport() {
+    use egui::{Pos2, Rect, ViewportId, ViewportIdMap, ViewportInfo, vec2};
+    use egui_kittest::Harness;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let main_size = vec2(1000.0, 760.0);
+    let seen_viewports: Rc<RefCell<Vec<(ViewportId, Rect)>>> = Rc::new(RefCell::new(Vec::new()));
+    let shared = seen_viewports.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+        let id = viewport.ids.this;
+        let size = viewport.builder.inner_size.unwrap_or(vec2(420.0, 340.0));
+        let place = Rect::from_min_size(viewport.builder.position.unwrap_or(Pos2::new(40.0, 80.0)), size);
+        {
+            let mut list = shared.borrow_mut();
+            if !list.iter().any(|(seen, _)| *seen == id) {
+                list.push((id, place));
+            }
+        }
+        let info = |rect: Rect| ViewportInfo {
+            inner_rect: Some(rect),
+            outer_rect: Some(rect),
+            focused: Some(true),
+            native_pixels_per_point: Some(1.0),
+            ..Default::default()
+        };
+        let mut viewports: ViewportIdMap<ViewportInfo> = [(ViewportId::ROOT, info(Rect::from_min_size(Pos2::ZERO, main_size)))].into_iter().collect();
+        for (vp, rect) in shared.borrow().iter() {
+            viewports.insert(*vp, info(*rect));
+        }
+        let input =
+            egui::RawInput { viewport_id: id, viewports, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), focused: true, ..Default::default() };
+        let mut full = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+        full.textures_delta.clear();
+    });
+
+    let mut h = Harness::builder().with_size(main_size).with_max_steps(64).build_eframe(|cc| {
+        use craft::window::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
+        let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft::window::Layout::default() });
+        let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+        PhotocraftApp::setup_window(&cc.egui_ctx, crate::theme::AppTheme::pro(), Decision { frame, overridden: None, desktop }, None);
+        cc.egui_ctx.set_embed_viewports(false);
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 300, "height": 200, "name": "Shot"})).unwrap();
+        app
+    });
+    h.run_steps(4);
+
+    let ctx = h.ctx.clone();
+    let opened = call(h.state_mut(), &ctx, "ui.window.open", json!({}));
+    assert_eq!(opened["ok"], true, "{opened}");
+    let wid = opened["result"]["window"].as_u64().expect("window id");
+    h.run_steps(4);
+
+    let expected_viewport = ViewportId::from_hash_of(crate::canvas::document_windows::window_id(wid));
+    assert_ne!(expected_viewport, ViewportId::ROOT);
+    for params in [json!({"window": wid, "focus": false}), json!({"window": wid.to_string(), "focus": false})] {
+        let (req, _rx) = ControlRequest::new("ui.screenshot", params.clone());
+        let Reply::Screenshot { viewport, .. } = handle(h.state_mut(), &ctx, &req) else {
+            panic!("{params}: expected screenshot reply");
+        };
+        assert_eq!(viewport, expected_viewport, "{params}: should target the floating document window's viewport");
+    }
+
+    let closed = call(h.state_mut(), &ctx, "ui.window.close", json!({"window": wid}));
+    assert_eq!(closed["ok"], true, "{closed}");
+    // Refused immediately before the next frame runs (no stale viewport lookup).
+    let immediate = call(h.state_mut(), &ctx, "ui.screenshot", json!({"window": wid, "focus": false}));
+    assert_eq!(immediate["ok"], false, "just-closed window must fail immediately: {immediate}");
+    h.run_steps(4);
+    let after = call(h.state_mut(), &ctx, "ui.screenshot", json!({"window": wid, "focus": false}));
+    assert_eq!(after["ok"], false, "closed window can no longer be screenshotted: {after}");
+}
+
+/// #28877: a `ui.window.open {document}` refused by a `menus::invoke` guard leaves the active document unchanged.
+#[test]
+fn ui_window_open_refused_by_menu_guard_leaves_active_document_unchanged() {
+    use craft::behavior::kurbo::Point;
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    app.run("file.new", json!({"width": 48, "height": 48, "background": "white"})).unwrap();
+    let active = app.session.active_index();
+    let other = if active == Some(0) { 1 } else { 0 };
+    app.ui.tool = crate::state::Tool::PerspectiveCrop;
+    app.canvas_tools.perspective.tool.set(Some([Point::new(4.0, 4.0), Point::new(24.0, 4.0), Point::new(24.0, 24.0), Point::new(4.0, 24.0)]));
+
+    let reply = call(&mut app, &ctx, "ui.window.open", json!({"document": other}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(app.session.active_index(), active, "a refused open must not switch the active document");
+    assert!(app.ui.document_windows.floating.is_empty(), "a refused open must not open a floating window");
 }

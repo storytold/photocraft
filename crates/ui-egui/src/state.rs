@@ -370,25 +370,6 @@ impl ExtraViews {
     }
 }
 
-/// An extra OS window showing a document ("Window → Arrange → New Window for Document").
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DocWindow {
-    pub id: u64,
-    pub document: usize,
-    pub view: View,
-    pub open: bool,
-    /// This window owns the document's view; the document is removed from the main canvas.
-    #[serde(default)]
-    pub floating: bool,
-    /// Transient focus edge used to activate the document once when this viewport gains focus.
-    #[serde(skip)]
-    pub focused: bool,
-    /// Where the window opens on screen (outer top-left, in points); `None` lets the OS place it.
-    /// A tab dragged off the tab strip opens its window where it was dropped (#3733).
-    #[serde(default)]
-    pub position: Option<[f32; 2]>,
-}
-
 /// The Snap master is shared by every window of an open document. The last
 /// actual toggle supplies the initial value when no document is active.
 #[derive(Clone, Debug, PartialEq)]
@@ -741,7 +722,6 @@ pub struct UiState {
     /// Views per open document (index-aligned with the session's documents): each document's front view, the one of
     /// its active tab or window ([`ExtraViews::front`]).
     pub views: Vec<View>,
-    pub windows: Vec<DocWindow>,
     /// The document groups: the docked ones the document area tiles and the floating windows,
     /// each with its tabs and the view of a document it shows. A document's second view (Window › Arrange › New
     /// Window) is a tab or window of its own.
@@ -996,7 +976,6 @@ impl Default for UiState {
             freeform_enter_ready: None,
             panels: Panels::default(),
             views: Vec::new(),
-            windows: Vec::new(),
             document_windows: DocumentWindows::default(),
             split_at: SplitAt::default(),
             extra_views: ExtraViews::default(),

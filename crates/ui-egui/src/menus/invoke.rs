@@ -885,12 +885,20 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
             Some(crate::new_layer_ui::open_adjustment(app, adjustment).map(dialog_reply).map_err(EngineError::Other))
         }
         "window.newWindowForDocument" => Some((|| {
-            let doc = app.session.active_index().ok_or_else(|| no_document("no document"))?;
-            let wid = app.ui.alloc_id();
-            // As in Arrange › New Window, a new window starts unmirrored.
-            let view = crate::state::View { flip_horizontal: false, ..app.ui.views[doc].clone() };
-            app.ui.windows.push(crate::state::DocWindow { id: wid, document: doc, view, open: true, floating: false, focused: false, position: None });
-            Ok(json!({"window": wid}))
+            let doc = match params.get("document") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let d = v.as_u64().ok_or_else(|| EngineError::Other("`document` must be a document index".into()))?;
+                    let idx = usize::try_from(d)
+                        .ok()
+                        .filter(|&idx| idx < app.session.documents().len())
+                        .ok_or_else(|| EngineError::Other(format!("no document {d}")))?;
+                    Some(idx)
+                }
+            };
+            crate::view_cmds::open_floating_window(app, doc)
+                .map(|wid| json!({"window": wid}))
+                .map_err(|e| if e == "no document" { no_document(&e) } else { EngineError::Other(e) })
         })()),
         _ => None,
     }
