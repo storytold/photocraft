@@ -9,8 +9,9 @@
 
 use photocraft_doc::comps::{capture_states, comp_matches, layer_position, next_comp_id, records_what, stands_in_for};
 use photocraft_doc::{ColorMode, CompAppearance, CompLayerState, Document, LayerComp, LayerId};
-use photocraft_engine_core::artboard_cmds;
+use photocraft_engine_core::{DocState, artboard_cmds};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use crate::commands::CommandSpec;
 use crate::file_cmds::{join, native_doc, sanitize, save_doc, stem, str_param};
@@ -330,27 +331,77 @@ fn visibility_as_applied(doc: &Document, now: &[CompLayerState]) -> bool {
         })
 }
 
+/// The Last Document State backup holding `states`: it restores all of them.
+fn last_document_state(states: Vec<CompLayerState>) -> LayerComp {
+    LayerComp {
+        id: 0,
+        name: "Last Document State".into(),
+        comment: String::new(),
+        apply_visibility: true,
+        apply_position: true,
+        apply_appearance: true,
+        states,
+    }
+}
+
+/// Whether the two documents give the comp `marked` the apply marker alike: the same comp has it, for the same
+/// reason, with the same record.
+fn same_marker(a: &Document, b: &Document, marked: u32) -> bool {
+    a.last_applied_comp == b.last_applied_comp && a.layout_comp == b.layout_comp && a.comp(marked) == b.comp(marked)
+}
+
+/// Whether a layer's visibility, position or appearance changed since the comp with the apply marker got it
+/// (applied, created, duplicated or updated), so the marker stands on Last Document State and that row stands
+/// for the edited document (#30473). Selection and view steps change none of these, so they leave the marker
+/// where it is; an undo back to the step that set the marker puts it back. When the history no longer reaches
+/// that step (an opened file, a trimmed history), this says no, so the marked comp keeps the marker.
+///
+/// It reads the pixel bounds of every layer once per history step it walks back over: callers that ask on
+/// every frame keep the answer per document revision.
+pub fn edited_since_marked(d: &DocState) -> bool {
+    let Some(marked) = d.doc.last_applied_comp.filter(|id| d.doc.comp(*id).is_some()) else { return false };
+    let labels = d.history.entries();
+    let now = capture_states(&d.doc);
+    // A visibility change with Make Layer Visibility Changes Undoable off leaves no history step. Only an
+    // applied comp says what the visibility should be: a duplicate holds the marker without being applied.
+    let visibility_changed = || d.doc.layout_comp.is_none() && !visibility_as_applied(&d.doc, &now);
+    // `later` is the document entry `at` of the history produced, `earlier` the one before it.
+    let mut later: Arc<Document> = Arc::clone(&d.doc);
+    let mut later_states = now.clone();
+    for at in (0..labels.len()).rev() {
+        if labels.get(at).is_some_and(|label| label == APPLY_LABEL) {
+            return visibility_changed();
+        }
+        let Some(earlier) = at.checked_sub(1).and_then(|i| d.history.state(i)) else { return false };
+        if !same_marker(&earlier, &later, marked) {
+            return visibility_changed();
+        }
+        let earlier_states = capture_states(&earlier);
+        if earlier_states != later_states {
+            return true;
+        }
+        later = earlier;
+        later_states = earlier_states;
+    }
+    false
+}
+
 fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
     // The layers are as the last application left them: nothing was edited since, so the backup still holds
     // the layout before the comps. The layout alone cannot always tell: a layer the last comp has no state for
     // stays where an earlier comp put it, which the backup does not predict.
     let just_applied = s.active().is_some_and(layers_as_last_applied);
+    // An edit since the marked comp got the marker moved the marker to Last Document State, which stands for
+    // the edited document from then on, whatever the comp records (#30473).
+    let edited = s.active().is_some_and(edited_since_marked);
     s.edit(label, |doc, _| {
         let comp = doc.comp(id).cloned().ok_or_else(|| EngineError::Other(format!("no layer comp with id {id}")))?;
         // Ordinary edits can leave last_applied_comp pointing at an outdated layout (#919).
         // Preserve the edited layout, but keep the original backup while cycling unedited comps.
         let states = capture_states(doc);
         let kept = just_applied && doc.last_document_state.is_some() && visibility_as_applied(doc, &states);
-        if !kept && !matches_last_comp(doc, &states) {
-            doc.last_document_state = Some(LayerComp {
-                id: 0,
-                name: "Last Document State".into(),
-                comment: String::new(),
-                apply_visibility: true,
-                apply_position: true,
-                apply_appearance: true,
-                states,
-            });
+        if edited || (!kept && !matches_last_comp(doc, &states)) {
+            doc.last_document_state = Some(last_document_state(states));
         }
         apply_comp(doc, &comp, false);
         doc.last_applied_comp = Some(id);
@@ -573,7 +624,12 @@ fn set_options(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn restore_last(s: &mut Session) -> Result<Value> {
+    // After an edit the document is at Last Document State already: it keeps the edit, which the row now stands for.
+    let edited = s.active().is_some_and(edited_since_marked);
     s.edit("Restore Last Document State", |doc, _| {
+        if edited && doc.last_document_state.is_some() {
+            doc.last_document_state = Some(last_document_state(capture_states(doc)));
+        }
         let last = doc.last_document_state.clone().ok_or_else(|| EngineError::Other("no Last Document State".into()))?;
         apply_comp(doc, &last, true);
         doc.last_applied_comp = None;
@@ -632,7 +688,13 @@ fn list(s: &mut Session) -> Result<Value> {
             })
         })
         .collect();
-    Ok(json!({"comps": comps, "lastApplied": d.doc.last_applied_comp, "hasLastDocumentState": d.doc.last_document_state.is_some()}))
+    let last_state_marked = d.doc.last_applied_comp.is_none() || edited_since_marked(d);
+    Ok(json!({
+        "comps": comps,
+        "lastApplied": d.doc.last_applied_comp,
+        "hasLastDocumentState": d.doc.last_document_state.is_some(),
+        "lastDocumentStateMarked": last_state_marked,
+    }))
 }
 
 /// File › Export › Layer Comps to Files: one file per comp, named
@@ -897,7 +959,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "layerComp.list",
                 "List Layer Comps",
                 &[],
-                "{} → {comps:[{id,name,comment,visibility,position,appearance,layers,missingLayers}],lastApplied,hasLastDocumentState} (lastApplied: the id of the marked comp, i.e. last applied, created or duplicated, or null; a duplicate is marked without being applied)",
+                "{} → {comps:[{id,name,comment,visibility,position,appearance,layers,missingLayers}],lastApplied,hasLastDocumentState,lastDocumentStateMarked} (lastApplied: the id of the marked comp, i.e. last applied, created or duplicated, or null; a duplicate is marked without being applied. lastDocumentStateMarked: the panel's apply marker is on Last Document State, because no comp is marked or a layer was edited since)",
                 has_doc,
                 |s, _| list(s)
             )
@@ -950,3 +1012,6 @@ mod layer_comps_to_files_options_tests;
 
 #[cfg(test)]
 mod layer_comps_rename_limit_tests;
+
+#[cfg(test)]
+mod layer_comps_last_state_tests;

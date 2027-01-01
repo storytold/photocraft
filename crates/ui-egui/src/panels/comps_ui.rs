@@ -11,6 +11,8 @@ use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::CommandRef;
 use serde_json::{Value, json};
 
+use photocraft_engine::comps_cmds;
+
 use crate::PhotocraftApp;
 
 /// The comp footer and row actions act on, and Layer Comps to Files exports as the selected one: the panel selection if it was made on this document and is still
@@ -97,25 +99,46 @@ fn option_commands(comps: &[u64], option: CompOption, edit: &EditEvent<bool>) ->
         .collect()
 }
 
+/// Whether a layer was edited since the marked comp got the apply marker, so the marker is on Last Document State
+/// ([`comps_cmds::edited_since_marked`]). That reads pixel bounds, so the answer is kept per document revision.
+fn edited_since_marked(ctx: &egui::Context, st: &photocraft_engine::DocState) -> bool {
+    if st.doc.last_applied_comp.is_none() {
+        return false;
+    }
+    let id = egui::Id::unique("layer-comps-edited-since-marked");
+    let key = (st.doc.id.0, st.revision);
+    if let Some((cached, edited)) = ctx.data(|d| d.get_temp::<((u64, u64), bool)>(id))
+        && cached == key
+    {
+        return edited;
+    }
+    let edited = comps_cmds::edited_since_marked(st);
+    ctx.data_mut(|d| d.insert_temp(id, (key, edited)));
+    edited
+}
+
 /// The Layer Comps panel.
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let edited = app.session.active().is_some_and(|st| edited_since_marked(ui.ctx(), st));
     let (rows, document, last_state_applied) = match app.session.active() {
         Some(st) => {
             let doc = &st.doc;
+            // After an edit the marker moves to Last Document State, and the comp's box applies it again (#30473).
+            let marked = doc.last_applied_comp.filter(|_| !edited);
             let rows: Vec<LayerCompRow> = doc
                 .layer_comps
                 .iter()
                 .map(|c| {
                     LayerCompRow::new(u64::from(c.id), c.name.clone())
                         .comment(c.comment.clone())
-                        .applied(doc.last_applied_comp == Some(c.id))
+                        .applied(marked == Some(c.id))
                         .missing(c.missing_layers(doc).len())
                         .visibility(c.apply_visibility)
                         .position(c.apply_position)
                         .appearance(c.apply_appearance)
                 })
                 .collect();
-            (rows, Some(doc.id.0), doc.last_applied_comp.is_none())
+            (rows, Some(doc.id.0), marked.is_none())
         }
         None => (Vec::new(), None, false),
     };
@@ -135,7 +158,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     for event in events {
         match event {
             LayerCompsEvent::RestoreLastDocumentState => {
-                let can = app.session.active().is_some_and(|s| s.doc.last_document_state.is_some() && s.doc.last_applied_comp.is_some());
+                // The document is at Last Document State already when no comp has the marker or after an edit.
+                let can = !edited && app.session.active().is_some_and(|s| s.doc.last_document_state.is_some() && s.doc.last_applied_comp.is_some());
                 if can {
                     run(app, "layerComp.restoreLastDocumentState", json!({}));
                 }
