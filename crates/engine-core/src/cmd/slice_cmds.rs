@@ -1109,7 +1109,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "slice.align",
             "Align Slices",
             &[],
-            r##"{"slices":[id…] (at least 2 user slices),"edge":"left|horizontalCenter|right|top|verticalCenter|bottom"} (each slice's edge or centre goes to that of their union) → {slices:[{slice,rect:[x,y,w,h]}]}"##,
+            r##"{"slices":[id…] (at least 2 user slices),"edge":"left|horizontalCenter|right|top|verticalCenter|bottom"} (each slice's edge or centre goes to that of their union; a positive fractional start position rounds down; a negative fractional start position is refused and no slices move) → {slices:[{slice,rect:[x,y,w,h]}]}"##,
             has_slices,
             align
         ),
@@ -1117,7 +1117,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "slice.distribute",
             "Distribute Slices",
             &[],
-            r##"{"slices":[id…] (at least 3 user slices),"edge":"top|verticalCenter|bottom|left|horizontalCenter|right"} (the outer slices stay, the others' edges or centres are evenly spaced; positive fractional start positions round down; a negative fractional start position is refused and no slices move; "vertical", "horizontal", "spacingVertical" and "spacingHorizontal" are refused as not supported yet) → {slices:[{slice,rect:[x,y,w,h]}]}"##,
+            r##"{"slices":[id…] (at least 3 user slices),"edge":"top|verticalCenter|bottom|left|horizontalCenter|right"} (the outer slices stay, the others' edges or centres are evenly spaced; a positive fractional start position (a half, or a third when four or more slices are distributed) rounds down; a negative fractional start position is refused and no slices move; "vertical", "horizontal", "spacingVertical" and "spacingHorizontal" are refused as not supported yet) → {slices:[{slice,rect:[x,y,w,h]}]}"##,
             has_slices,
             distribute
         ),

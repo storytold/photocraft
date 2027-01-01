@@ -231,6 +231,7 @@ fn locked_or_empty_slices_stay_disabled_and_keep_a_floating_piece() {
         let past = s.active().unwrap().history.past_len();
         for params in [
             json!({}),
+            Value::Null,
             json!({"edge": "left"}),
             json!({"slices": 1, "edge": "left"}),
             json!({"slices": ids, "edge": "left"}),
