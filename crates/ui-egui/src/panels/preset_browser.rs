@@ -781,6 +781,39 @@ fn panel_pattern_swatch(pattern: &Arc<photocraft_doc::Pattern>, library: &Patter
 #[path = "pattern_tooltip_tests.rs"]
 mod pattern_tooltip_tests;
 
+/// The Patterns panel menu's own rows; the dock adds Close and the group rows after them.
+pub(crate) fn patterns_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
+    vec![PanelRow::Command(CommandRef::new("pattern.presets.appendLegacy"))]
+}
+
+fn pattern_folder(group: &photocraft_engine::presets::Group<String>, prefix: &str, library: &[Arc<photocraft_doc::Pattern>]) -> Folder {
+    // Each name is escaped as the Gradients rows' are, so a name that holds the separator keeps its own row.
+    let name = gradient_component(&group.name);
+    let key = if prefix.is_empty() { name } else { format!("{prefix}{SUBGROUP_SEP}{name}") };
+    let items = group
+        .items
+        .iter()
+        .filter_map(|id| library.iter().find(|pattern| &pattern.id == id))
+        .map(|pattern| (pattern.id.clone(), crate::pattern_names::pattern_label(pattern)))
+        .collect();
+    let subgroups = group.subgroups.iter().map(|sg| pattern_folder(sg, &key, library)).collect();
+    let mut folder = Folder::new(group.name.clone(), items).labelled(crate::pattern_names::group_label(&group.name));
+    folder.key = key;
+    folder.subgroups = subgroups;
+    folder
+}
+
+fn collect_pattern_swatches(folder: &Folder, library: &[Arc<photocraft_doc::Pattern>], patterns: &PatternLibrary, out: &mut Vec<Swatch>) {
+    for subgroup in &folder.subgroups {
+        collect_pattern_swatches(subgroup, library, patterns, out);
+    }
+    for (id, _) in &folder.items {
+        if let Some(pattern) = library.iter().find(|pattern| &pattern.id == id) {
+            out.push(panel_pattern_swatch(pattern, patterns));
+        }
+    }
+}
+
 /// Window › Patterns: the library's patterns in the panel's folders. A click selects, a double click or a drop on
 /// the canvas fills with the pattern.
 pub fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -790,28 +823,12 @@ pub fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         photocraft_engine::presets::patterns::sync(&mut app.session);
     }
     let library = held_patterns(app);
-    let folders: Vec<Folder> = app
-        .session
-        .presets()
-        .pattern_groups
-        .iter()
-        .map(|group| {
-            let items = group
-                .items
-                .iter()
-                .filter_map(|id| library.iter().find(|pattern| &pattern.id == id))
-                .map(|pattern| (pattern.id.clone(), crate::pattern_names::pattern_label(pattern)))
-                .collect();
-            Folder::new(group.name.clone(), items).labelled(crate::pattern_names::group_label(&group.name))
-        })
-        .collect();
+    let folders: Vec<Folder> = app.session.presets().pattern_groups.iter().map(|group| pattern_folder(group, "", &library)).collect();
     let names = names_of(&folders);
-    let swatches: Vec<Swatch> = folders
-        .iter()
-        .flat_map(|folder| &folder.items)
-        .filter_map(|(id, _)| library.iter().find(|pattern| &pattern.id == id))
-        .map(|pattern| panel_pattern_swatch(pattern, &app.session.patterns))
-        .collect();
+    let mut swatches = Vec::new();
+    for folder in &folders {
+        collect_pattern_swatches(folder, &library, &app.session.patterns, &mut swatches);
+    }
     let inputs = PanelInputs::new(&app.ui.presets_ui, PATTERNS, folders, swatches);
     let source = PresetSource::new(inputs, PresetFns::new(pattern_panel_rows).thumb(swatch_thumb));
     let zone = canvas_zone(app);
@@ -1263,7 +1280,7 @@ pub(crate) fn shape_name(key: &str) -> String {
 
 fn panel_group_parts(panel: PresetPanel, key: &str) -> (String, Option<String>) {
     let (name, parent) = group_key_parts(key);
-    if panel.id == GRADIENTS.id { (gradient_decode(&name), parent.as_deref().map(gradient_decode)) } else { (name, parent) }
+    if panel.id == GRADIENTS.id || panel.id == PATTERNS.id { (gradient_decode(&name), parent.as_deref().map(gradient_decode)) } else { (name, parent) }
 }
 
 /// `params` with the fields of `more` added (both objects).
@@ -2392,8 +2409,11 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
                         PresetKey::Group(name) if !name.contains(SUBGROUP_SEP) => Some(name.clone()),
                         PresetKey::Group(_) | PresetKey::Item(_) | PresetKey::GradientFolder(_) => None,
                     });
-                    let (from, before) =
-                        if panel.id == GRADIENTS.id { (gradient_decode(from), before.as_deref().map(gradient_decode)) } else { (from.clone(), before) };
+                    let (from, before) = if panel.id == GRADIENTS.id || panel.id == PATTERNS.id {
+                        (gradient_decode(from), before.as_deref().map(gradient_decode))
+                    } else {
+                        (from.clone(), before)
+                    };
                     Some(Act::MoveFolder { from, before })
                 }
                 PresetKey::Item(key) => {
@@ -2520,6 +2540,74 @@ fn gradient_move_params(
     Some(json!({"action": "move", "preset": raw_name, "to": raw_group, "index": index}))
 }
 
+/// The folder a Patterns reorder that reports no folder (`mv.parent` is `None` in the Grid view, whose drops do not name
+/// one) lands in, when the rows alone cannot say: the last folder row above the landing row is a subgroup, or a folder
+/// that draws subgroups, and its own patterns stand after the subgroups' rows. The pattern beside the landing place says
+/// it: the one that follows it (it lands before that one, in its folder), else the one that precedes it (it lands
+/// after that one). `None` leaves the last folder row above the landing row to decide.
+fn pattern_landing_folder(library: &[photocraft_engine::presets::Group<String>], head: &[&PresetKey], next: Option<&&PresetKey>) -> Option<PresetKey> {
+    let PresetKey::Group(header) = head.iter().rev().find(|row| matches!(row, PresetKey::Group(_)))? else { return None };
+    let draws_subgroups = header.contains(SUBGROUP_SEP) || library.iter().any(|top| gradient_component(&top.name) == *header && !top.subgroups.is_empty());
+    if !draws_subgroups {
+        return None;
+    }
+    let beside = match next {
+        Some(PresetKey::Item(id)) => id,
+        _ => match head.last()? {
+            PresetKey::Item(id) => id,
+            _ => return None,
+        },
+    };
+    // A pattern two folders list is placed by the folder row above the landing row when it is one of them.
+    let holders: Vec<String> = library
+        .iter()
+        .flat_map(|top| {
+            let top_key = gradient_component(&top.name);
+            let own = top.items.contains(beside).then(|| top_key.clone());
+            let subs = top
+                .subgroups
+                .iter()
+                .filter(|sub| sub.items.contains(beside))
+                .map(move |sub| format!("{top_key}{SUBGROUP_SEP}{}", gradient_component(&sub.name)));
+            own.into_iter().chain(subs)
+        })
+        .collect();
+    let holder = holders.iter().find(|holder| *holder == header).or(holders.first())?;
+    Some(PresetKey::Group(holder.clone()))
+}
+
+/// The `move` of a Patterns reorder of one pattern: into the folder the drop lands in (`mv.parent`, else the folder
+/// [`pattern_landing_folder`] finds, else the last folder row above the landing row), at the place among that folder's
+/// own patterns. A top folder draws its subgroups, with their patterns, before its own patterns, so the rows below its
+/// row are not all its own: only the rows for ids the folder lists itself count towards the index.
+fn pattern_move_params(library: &[photocraft_engine::presets::Group<String>], mv: &ReorderMove<PresetKey>, rows: &[PresetKey]) -> Option<Value> {
+    let PresetKey::Item(key) = &mv.key else { return None };
+    let remaining: Vec<&PresetKey> = rows.iter().filter(|row| !mv.keys.contains(row)).collect();
+    let at = mv.to.min(remaining.len());
+    let head = &remaining[..at];
+    let landing = match &mv.parent {
+        None => pattern_landing_folder(library, head, remaining.get(at)),
+        Some(parent) => Some(parent.clone()),
+    };
+    let folder = match &landing {
+        Some(PresetKey::Group(_)) => remaining.iter().position(|row| Some(*row) == landing.as_ref()).filter(|&place| place < at)?,
+        Some(_) => return None,
+        None => head.iter().rposition(|row| matches!(row, PresetKey::Group(_)))?,
+    };
+    let PresetKey::Group(group) = head[folder] else { return None };
+    let (to, parent) = panel_group_parts(PATTERNS, group);
+    let destination = match &parent {
+        Some(parent) => library.iter().find(|top| &top.name == parent)?.subgroups.iter().find(|sub| sub.name == to)?,
+        None => library.iter().find(|top| top.name == to)?,
+    };
+    let index = if destination.subgroups.is_empty() {
+        head.len() - folder - 1
+    } else {
+        head[folder + 1..].iter().filter(|row| matches!(row, PresetKey::Item(id) if destination.items.contains(id))).count()
+    };
+    Some(with_qualifier(merged(json!({"action": "move", "to": to, "index": index}), item_ref(PATTERNS, key, false)), None, parent))
+}
+
 /// Whether the gradient reorder `mv` moves a preset of a Legacy Gradients subgroup or lands in one (#17550): such a
 /// move names the subgroup ([`act`]), where [`gradient_move_params`] knows only the top groups.
 fn subgroup_move(mv: &ReorderMove<PresetKey>, rows: &[PresetKey]) -> bool {
@@ -2595,6 +2683,18 @@ fn secondary_click(ctx: &egui::Context) -> bool {
 /// rows the browser showed, which the events' positions count in.
 fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names: &[String], rows: &[PresetKey], events: Vec<PresetEvent<PresetKey>>) {
     for event in events {
+        if panel.id == PATTERNS.id
+            && let PresetEvent::Reorder(edit) = &event
+            && let Some(mv) = edit.value()
+            && matches!(mv.key, PresetKey::Item(_))
+        {
+            if matches!(edit.phase(), Some(craft::behavior::GesturePhase::Commit) | None)
+                && let Some(params) = pattern_move_params(&app.session.presets().pattern_groups, mv, rows)
+            {
+                run(app, "pattern.presets.edit", params);
+            }
+            continue;
+        }
         if panel.id == GRADIENTS.id
             && let PresetEvent::Reorder(edit) = &event
             && let Some(mv) = edit.value()
@@ -3015,11 +3115,13 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
             };
             ui.selected.insert(panel.id.into(), renamed);
         }
-        PresetEvent::MoveTo { key: PresetKey::Item(key), group: PresetKey::Group(group), .. } if ui.selected.get(panel.id) == Some(key) => {
+        PresetEvent::MoveTo { key: PresetKey::Item(key), group: PresetKey::Group(group), .. }
+            if panel.id != PATTERNS.id && ui.selected.get(panel.id) == Some(key) =>
+        {
             let moved = moved_key(key, group);
             ui.selected.insert(panel.id.into(), moved);
         }
-        PresetEvent::Reorder(edit) => {
+        PresetEvent::Reorder(edit) if panel.id != PATTERNS.id => {
             // The moved preset's selection follows it into its landing folder (the last folder above the
             // landing row, as `act` reads it); a moved folder's presets keep their keys.
             if let Some(mv) = edit.value()
@@ -3089,16 +3191,37 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
 /// folder is the one open by default.
 fn open_pattern_folder(app: &mut PhotocraftApp, reply: &Value, rows: &[PresetKey]) {
     let Some(id) = reply["pattern"].as_str() else { return };
-    let Some(group) = app.session.presets().pattern_groups.iter().find(|group| group.items.iter().any(|item| item == id)) else { return };
-    let folder = PresetKey::Group(group.name.clone());
+    let key = app.session.presets().pattern_groups.iter().find_map(|group| {
+        if group.items.iter().any(|item| item == id) {
+            Some(gradient_component(&group.name))
+        } else {
+            group
+                .subgroups
+                .iter()
+                .find(|sg| sg.items.iter().any(|item| item == id))
+                .map(|sg| format!("{}{SUBGROUP_SEP}{}", gradient_component(&group.name), gradient_component(&sg.name)))
+        }
+    });
+    let Some(key) = key else { return };
     let mut folders: Vec<PresetRow<PresetKey>> =
         rows.iter().filter(|key| matches!(key, PresetKey::Group(_))).map(|key| PresetRow::group(key.clone(), String::new(), 0)).collect();
+    let parent_at = key.find(SUBGROUP_SEP).map(|sep| {
+        let parent = PresetKey::Group(key[..sep].to_string());
+        folders.iter().position(|row| row.key == parent).unwrap_or_else(|| {
+            folders.push(PresetRow::group(parent, String::new(), 0));
+            folders.len() - 1
+        })
+    });
+    let folder = PresetKey::Group(key);
     // A folder the New made is not among the rows yet; it comes after them.
     let at = folders.iter().position(|row| row.key == folder).unwrap_or_else(|| {
         folders.push(PresetRow::group(folder, String::new(), 0));
         folders.len() - 1
     });
     if let Some(state) = app.ui.presets_ui.browsers.get_mut(PATTERNS.id) {
+        if let Some(parent_at) = parent_at {
+            state.set_open(&folders, parent_at, DefaultOpen::First, true);
+        }
         state.set_open(&folders, at, DefaultOpen::First, true);
     }
 }

@@ -149,7 +149,10 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::preset_browser::gradient_export::run_fired,
         ..panel("gradients", || tl!("Gradients").to_string(), "blend", LEAST, super::preset_panels::gradients_panel)
     },
-    panel("patterns", || tl!("Patterns").to_string(), "grid", LEAST, super::preset_panels::patterns_panel),
+    PanelEntry {
+        rows: super::preset_browser::patterns_rows,
+        ..panel("patterns", || tl!("Patterns").to_string(), "grid", LEAST, super::preset_panels::patterns_panel)
+    },
     PanelEntry {
         heights: Some(PROPERTIES_HEIGHTS),
         rows: super::properties::flyout_rows,

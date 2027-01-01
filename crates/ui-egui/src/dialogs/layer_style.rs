@@ -1101,17 +1101,27 @@ pub(crate) fn pattern_presets(app: &PhotocraftApp, ctx: &egui::Context) -> Patte
     let patterns = picker_patterns(app);
     let groups = &app.session.presets().pattern_groups;
     let shown = |pattern: &&photocraft_doc::Pattern| (pattern.id.clone(), crate::pattern_names::pattern_label(pattern));
+    // A folder keeps the patterns of its subgroups in subgroups of its own, as the Patterns panel draws them.
+    fn folder_of(
+        group: &photocraft_engine::presets::Group<String>,
+        patterns: &[&photocraft_doc::Pattern],
+        shown: &impl Fn(&&photocraft_doc::Pattern) -> (String, String),
+    ) -> Folder {
+        let items = group.items.iter().filter_map(|id| patterns.iter().find(|pattern| &pattern.id == id)).map(shown).collect();
+        let mut folder = Folder::new(group.name.clone(), items).labelled(crate::pattern_names::group_label(&group.name));
+        // A subgroup with none of the picker's patterns would be an empty header.
+        folder.subgroups =
+            group.subgroups.iter().map(|sub| folder_of(sub, patterns, shown)).filter(|sub| !sub.items.is_empty() || !sub.subgroups.is_empty()).collect();
+        folder
+    }
     let folders: Vec<Folder> = groups
         .iter()
-        .map(|group| {
-            let items = group.items.iter().filter_map(|id| patterns.iter().find(|pattern| &pattern.id == id)).map(shown).collect();
-            Folder::new(group.name.clone(), items).labelled(crate::pattern_names::group_label(&group.name))
-        })
-        // A folder with none of the picker's patterns would be an empty header.
-        .filter(|folder| !folder.items.is_empty())
+        .map(|group| folder_of(group, &patterns, &shown))
+        // A folder with none of the picker's patterns, in it or its subgroups, would be an empty header.
+        .filter(|folder| !folder.items.is_empty() || !folder.subgroups.is_empty())
         .collect();
     let loose: Vec<(String, String)> =
-        patterns.iter().filter(|pattern| !groups.iter().any(|group| group.items.iter().any(|id| id == &pattern.id))).map(shown).collect();
+        patterns.iter().filter(|pattern| !groups.iter().any(|group| group.all_items().into_iter().any(|id| id == &pattern.id))).map(shown).collect();
     let mut swatches = Vec::new();
     let mut textures = Vec::new();
     for pattern in patterns {
@@ -1131,15 +1141,24 @@ pub(crate) fn pattern_presets(app: &PhotocraftApp, ctx: &egui::Context) -> Patte
 /// be spelled like `folder/0/Name` to be mistaken for one. A pattern listed in two folders is a row once, under the
 /// first of them, so no pattern id is ever a row twice.
 fn pattern_rows(inputs: &PatternPresets, _: &Env) -> Vec<PresetRow<String>> {
+    /// `folder`'s header, its subgroups (each with its own header, one level deeper) and then its own patterns, as the
+    /// Patterns panel draws it; nothing at all when every pattern in it stands in an earlier folder.
+    fn folder_rows(folder: &Folder, key: String, depth: usize, placed: &mut HashSet<String>, inputs: &PatternPresets, rows: &mut Vec<PresetRow<String>>) {
+        let header = rows.len();
+        rows.push(PresetRow::group(key.clone(), folder.label.clone(), depth));
+        for (at, sub) in folder.subgroups.iter().enumerate() {
+            folder_rows(sub, format!("{key}/{at}/{}", sub.name), depth + 1, placed, inputs, rows);
+        }
+        let items: Vec<&(String, String)> = folder.items.iter().filter(|(id, _)| placed.insert(id.clone())).collect();
+        rows.extend(items.into_iter().map(|(id, name)| pattern_row(id, name, depth + 1, inputs)));
+        if rows.len() == header + 1 {
+            rows.truncate(header); // no empty header
+        }
+    }
     let mut rows = Vec::new();
     let mut placed = HashSet::new();
     for (at, folder) in inputs.folders.iter().enumerate() {
-        let items: Vec<&(String, String)> = folder.items.iter().filter(|(id, _)| placed.insert(id.clone())).collect();
-        if items.is_empty() {
-            continue; // every pattern of this folder stands in an earlier one: no empty header
-        }
-        rows.push(PresetRow::group(format!("folder/{at}/{}", folder.name), folder.label.clone(), 0));
-        rows.extend(items.into_iter().map(|(id, name)| pattern_row(id, name, 1, inputs)));
+        folder_rows(folder, format!("folder/{at}/{}", folder.name), 0, &mut placed, inputs, &mut rows);
     }
     // The loose ones are in no folder at all, so none of them was placed above.
     rows.extend(inputs.loose.iter().map(|(id, name)| pattern_row(id, name, 0, inputs)));

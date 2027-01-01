@@ -213,7 +213,8 @@ fn field_pattern(app: &PhotocraftApp, dialog: DialogId) -> Option<(EffectId, Str
     }
 }
 
-/// The first pattern of the picker's rows (`pattern_rows`): the first one of the first folder that holds one, else
+/// The first pattern of the picker's rows (`pattern_rows`): the first one of the first folder that holds one (its
+/// subgroups' patterns before its own), else
 /// the first pattern in no folder. What the page shows for an empty Pattern value.
 fn first_shown(app: &PhotocraftApp) -> Option<String> {
     let patterns = super::picker_patterns(app);
@@ -221,10 +222,10 @@ fn first_shown(app: &PhotocraftApp) -> Option<String> {
     let groups = &app.session.presets().pattern_groups;
     groups
         .iter()
-        .flat_map(|group| group.items.iter())
+        .flat_map(|group| group.all_items())
         .find(|id| known(id))
         .cloned()
-        .or_else(|| patterns.iter().find(|pattern| !groups.iter().any(|group| group.items.contains(&pattern.id))).map(|pattern| pattern.id.clone()))
+        .or_else(|| patterns.iter().find(|pattern| !groups.iter().any(|group| group.all_items().contains(&&pattern.id))).map(|pattern| pattern.id.clone()))
 }
 
 /// The question Delete Pattern… asks before it removes `pattern` from the library, kept as the prompt's tag.
