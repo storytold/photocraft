@@ -2,7 +2,8 @@
 //! first (Flatten, Cancel, Don't Flatten). Flatten leaves one Background layer in the one history
 //! state `32 Bits/Channel`; Don't Flatten keeps every layer (including Hue/Saturation); Cancel
 //! changes nothing. 8→16 and 16→8 stay silent, a flat Background document is not asked, Vibrance
-//! keeps its own adjustment-discard warning, `image.mode.bits32` accepts `flatten` for every
+//! keeps its own adjustment-discard warning (a Light layer asks the flatten question, Don't Flatten merging it as
+//! before), the recorded answers save to an Actions file, `image.mode.bits32` accepts `flatten` for every
 //! document without asking when parameters are passed, and unmeasured cases (16→32 with layers,
 //! Grayscale) keep today's behaviour.
 
@@ -333,29 +334,77 @@ fn single_group_with_nested_layers_asks_flatten() {
     assert!(active.background().is_some());
 }
 
+/// A Light layer no longer opens the "will discard an adjustment layer" warning, whose text is wrong for it (the
+/// layer's look is merged below, not discarded): it asks the flatten question like any layered document, and Don't
+/// Flatten merges it as the command without params does.
 #[test]
 fn light_adjustment_layer_routes_to_adjustment_warning_instead_of_dont_flatten() {
     for (visible, grouped) in [(true, false), (false, false), (true, true)] {
-        let mut doc = Document::with_background("LightDoc", Size::new(16, 12), ColorMode::Rgb, SampleType::U8, Color::WHITE);
-        let mut light = Layer::new(
-            "Light",
-            LayerContent::Adjustment(Adjustment::Light { exposure: 1.0, contrast: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0 }),
-        );
-        light.visible = visible;
-        if grouped {
-            doc.layers.push(Layer::group("Group", vec![light]));
-        } else {
-            doc.layers.push(light);
-        }
-        let mut session = Session::new();
-        session.add_document(doc, None);
-        let mut app = PhotocraftApp::new(session, crate::Services::default());
+        let build = || {
+            let mut doc = Document::with_background("LightDoc", Size::new(16, 12), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+            let mut light = Layer::new(
+                "Light",
+                LayerContent::Adjustment(Adjustment::Light { exposure: 1.0, contrast: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0 }),
+            );
+            light.visible = visible;
+            if grouped {
+                doc.layers.push(Layer::group("Group", vec![light]));
+            } else {
+                doc.layers.push(light);
+            }
+            let mut session = Session::new();
+            session.add_document(doc, None);
+            PhotocraftApp::new(session, crate::Services::default())
+        };
 
+        // Not the "will discard an adjustment layer" warning: the flatten question, like any layered document.
+        let mut app = build();
         invoke(&mut app, "image.mode.bits32", json!({})).unwrap();
-        assert!(open_question(&app).is_none(), "Light layer (visible={visible}, grouped={grouped}) must not offer unqualified Don't Flatten");
-        assert!(
-            mode_change_vibrance::open_question(&app).is_some(),
-            "Light layer (visible={visible}, grouped={grouped}) must open the adjustment-loss warning"
-        );
+        let (id, is_flatten) = open_question(&app).expect("Light layer asks the flatten question");
+        assert!(is_flatten, "visible={visible}, grouped={grouped}");
+        answer(&mut app, id, "alternate");
+
+        // Don't Flatten converts exactly as the command without params does.
+        let mut plain = build();
+        plain.run("image.mode.bits32", json!({})).unwrap();
+        assert_eq!(depth(&app), SampleType::F32);
+        assert_eq!(layer_ids(&app).len(), layer_ids(&plain).len(), "visible={visible}, grouped={grouped}");
+        assert_eq!(app.session.active().unwrap().doc.layer_count(), plain.session.active().unwrap().doc.layer_count());
     }
+}
+
+/// The step the menu records for each answer, saved to an Actions file: Don't Flatten is the plain conversion and
+/// Flatten is a Flatten Image event before it; neither makes Save Actions refuse.
+#[test]
+fn the_recorded_menu_conversion_saves_with_each_answer() {
+    for (choice, flattens) in [("alternate", false), ("proceed", true)] {
+        let mut app = app(true);
+        app.run("actions.record", json!({"name": "Hdr"})).unwrap();
+        invoke(&mut app, "image.mode.bits32", json!({})).unwrap();
+        let (id, _) = open_question(&app).expect("flatten prompt");
+        answer(&mut app, id, choice);
+        app.run("actions.stop", json!({})).unwrap();
+        assert_eq!(depth(&app), SampleType::F32);
+
+        let recorded = app.run("actions.get", json!({"action": "Hdr"})).unwrap().to_string();
+        assert_eq!(recorded.contains("\"flatten\":true"), flattens, "{choice}: {recorded}");
+        assert!(!recorded.contains("\"flatten\":false"), "{choice}: {recorded}");
+
+        let saved = app.run("actions.save", json!({"action": "Hdr", "skipUnsupported": true})).unwrap();
+        assert_eq!(saved["skipped"], json!([]), "{choice}: {saved}");
+    }
+}
+
+#[test]
+fn a_lone_group_asks_bits32_to_flatten_but_grayscale_goes_straight_to_the_colour_question() {
+    let mut doc = Document::new("Grouped", Size::new(16, 12), ColorMode::Rgb, SampleType::U8);
+    doc.layers
+        .push(Layer::group("Group", vec![Layer::raster("A", photocraft_doc::PixelFormat::RGBA8), Layer::raster("B", photocraft_doc::PixelFormat::RGBA8)]));
+    let mut session = Session::new();
+    session.add_document(doc, None);
+    let mut app = PhotocraftApp::new(session, crate::Services::default());
+
+    invoke(&mut app, "image.mode.grayscale", json!({})).unwrap();
+    let (_, is_flatten) = open_question(&app).expect("Grayscale asks the colour question");
+    assert!(!is_flatten, "one top-level layer is converted as it is, so no flatten question comes first");
 }

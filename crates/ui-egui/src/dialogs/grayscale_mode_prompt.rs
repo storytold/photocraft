@@ -66,10 +66,10 @@ fn discards_colour(doc: &Document) -> bool {
     matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed)
 }
 
-/// Whether `doc` holds more than one layer (nested layers in a group included), so the flatten question comes first; a
-/// lone layer, Background or not, is converted as it is.
+/// Whether `doc` holds more than one layer, so the flatten question comes first; a lone layer, Background or not, is
+/// converted as it is.
 fn layered(doc: &Document) -> bool {
-    doc.layer_count() > 1
+    doc.layers.len() > 1
 }
 
 /// The shared flatten question (Flatten, Cancel, Don't Flatten) for Grayscale and RGB 8→32 Bits/Channel.
@@ -81,6 +81,13 @@ fn flatten_prompt(document: DocId, revision: u64, step: Step) -> StandardPrompt 
         .button(PromptChoice::Cancel, tl!("Cancel"))
         .button(PromptChoice::Alternate, tl!("Don't Flatten"))
         .tag(GrayscaleAsk { document, revision: Cell::new(revision), step, conditional: None })
+}
+
+/// The params of 32 Bits/Channel after the flatten question: Flatten runs it with `flatten: true`, Don't Flatten with
+/// none, which converts the same way on the documents that reach the question and stays a plain step an Actions file can
+/// hold (`Dpth 32`).
+fn bits32_params(flatten: bool) -> Value {
+    if flatten { json!({"flatten": true}) } else { json!({}) }
 }
 
 /// Opens the first question the menu's Grayscale asks for the active document; `None` when it asks nothing and the
@@ -100,11 +107,12 @@ pub(crate) fn ask(app: &mut PhotocraftApp) -> Option<Result<DialogId, String>> {
     ask_discard(app, document, revision, false)
 }
 
-/// Opens the flatten question for Image › Mode › 32 Bits/Channel on a layered RGB 8-bit document (#30425); `None`
-/// for a flat document or unmeasured sources (16-bit, Grayscale).
+/// Opens the flatten question for Image › Mode › 32 Bits/Channel on a layered RGB 8-bit document (#30425), one with
+/// more than one layer counting those nested in groups, so a lone group holding layers asks; `None` for a flat document
+/// or unmeasured sources (16-bit, Grayscale).
 pub(crate) fn ask_bits32(app: &mut PhotocraftApp) -> Option<Result<DialogId, String>> {
     let state = app.session.active()?;
-    if state.doc.mode != ColorMode::Rgb || state.doc.depth != SampleType::U8 || !layered(&state.doc) {
+    if state.doc.mode != ColorMode::Rgb || state.doc.depth != SampleType::U8 || state.doc.layer_count() <= 1 {
         return None;
     }
     Some(open(app, flatten_prompt(state.doc.id, state.revision, Step::Bits32Flatten)))
@@ -196,7 +204,7 @@ pub(super) fn accepted(app: &PhotocraftApp, id: DialogId, choice: PromptChoice, 
     };
     let (command, params) = match &ask.conditional {
         Some(params) => (super::conditional_mode_change_dialog::COMMAND, params.clone()),
-        None if matches!(ask.step, Step::Bits32Flatten) => (BITS32_COMMAND, json!({"flatten": flatten})),
+        None if matches!(ask.step, Step::Bits32Flatten) => (BITS32_COMMAND, bits32_params(flatten)),
         None => (COMMAND, json!({"flatten": flatten})),
     };
     let (document, revision) = (ask.document, ask.revision.get());
@@ -272,6 +280,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 fn run(app: &mut PhotocraftApp, command: &str, flatten: bool, remember: Option<&'static str>, conditional: Option<Value>) {
     let (command, params) = match conditional {
         Some(params) => (super::conditional_mode_change_dialog::COMMAND, params),
+        None if command == BITS32_COMMAND => (command, bits32_params(flatten)),
         None => (command, json!({"flatten": flatten})),
     };
     let result = mode_change_vibrance::convert(app, command, params.clone());

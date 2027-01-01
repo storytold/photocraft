@@ -322,12 +322,13 @@ fn save_actions_ignores_a_same_named_action_of_another_set() {
     assert_eq!(suggested(&fake), ["Plain.atn"]);
 }
 
-/// A 32 Bits/Channel step with an explicit `flatten` choice has no ATN equivalent: Save Actions… refuses to write an
-/// incomplete file without it, while a plain `image.mode.bits32` step saves.
+/// A 32 Bits/Channel step that discards layers (`flatten: false`) has no ATN equivalent: Save Actions… refuses to write
+/// an incomplete file without it, while a plain `image.mode.bits32` step and one that flattens first (Flatten Image,
+/// then the conversion) save.
 #[test]
 fn save_actions_refuses_an_action_with_a_bits32_flatten_choice() {
     use craft::automation::actions::{Action, ActionStep};
-    for (params, saves) in [(json!({"flatten": true}), false), (json!({"flatten": false}), false), (json!({}), true)] {
+    for (params, saves) in [(json!({"flatten": true}), true), (json!({"flatten": false}), false), (json!({}), true)] {
         let fake = Arc::new(ScriptedFiles::answering([Picked::Cancelled]));
         let mut app = super::runner_tests::disk_app(fake.clone());
         app.run("file.new", json!({"width": 8, "height": 8})).unwrap();

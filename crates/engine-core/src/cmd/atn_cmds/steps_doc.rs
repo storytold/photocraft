@@ -343,11 +343,18 @@ fn bitmap_to(p: &Value) -> Option<Descriptor> {
     Some(desc("null").with("T   ", D::Descriptor(desc("BtmM").with("Mthd", enm("Mthd", method)))))
 }
 
-/// Whether the step `id` with `p` is a 32 Bits/Channel conversion with an explicit `flatten` choice. The event has no
-/// field for either choice (`false` discards unsupported layers, `true` flattens first); `Dpth` alone replays as the
-/// merge, so the step has no Photoshop equivalent.
+/// Whether the step `id` with `p` is a 32 Bits/Channel conversion with a `flatten` choice an Actions file cannot hold.
+/// `Dpth` alone replays as the merge and the event has no layer field: `"flatten": true` is written as a Flatten Image
+/// event followed by `Dpth` (see [`bits32_flatten_first`]), but `false` (discard the layers 32 Bits/Channel cannot
+/// keep) and any other value have no Photoshop equivalent.
 pub fn bits32_flatten_unsupported(id: &str, p: &Value) -> bool {
-    id == "image.mode.bits32" && p.get("flatten").is_some()
+    id == "image.mode.bits32" && p.get("flatten").is_some_and(|flatten| flatten != &Value::Bool(true))
+}
+
+/// Whether the step `id` with `p` is a 32 Bits/Channel conversion that flattens first, which an Actions file holds as a
+/// Flatten Image event followed by the `Dpth` one.
+pub(super) fn bits32_flatten_first(id: &str, p: &Value) -> bool {
+    id == "image.mode.bits32" && p.get("flatten") == Some(&Value::Bool(true))
 }
 
 /// Write mode classes and the native CMS conversion's layer policy: Flatten for a flattening

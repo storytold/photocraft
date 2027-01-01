@@ -1898,7 +1898,6 @@ pub fn mode_change_warns_about_adjustments(doc: &Document, command: &str) -> boo
         _ => return false,
     };
     mode.discards_from(doc)
-        || (mode == DiscardingMode::Bits32 && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && any_merged_for_float(&doc.layers, false, None))
 }
 
 /// Removes the layers `mode` discards, those in groups only with `groups`.
@@ -2570,7 +2569,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.bits32",
             "32 Bits/Channel",
             ["Image", "Mode"],
-            r##"{"flatten":bool=false (flatten the layers before converting; for an RGB 8-bit document with an adjustment layer this depth cannot keep — Vibrance, Clarity and dehaze, Invert, Posterize, Threshold or Gradient Map — false discards such layers and keeps the others, while omitting it merges a visible one with the layers below it, as with a Vibrance layer in a group unless true)}"##,
+            r##"{"flatten":bool (true flattens the layers into one Background before converting; false, for an RGB 8-bit document with an adjustment layer this depth cannot keep — Vibrance, Clarity and dehaze, Invert, Posterize, Threshold or Gradient Map — discards such layers and keeps the others; without it a visible such layer is merged with the layers below it, as is a Vibrance layer in a group unless true)}"##,
             bits32_enabled,
             |s, p| convert_depth(s, SampleType::F32, p)
         ),

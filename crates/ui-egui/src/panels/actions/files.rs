@@ -153,8 +153,8 @@ pub(super) fn save_dialog(app: &mut PhotocraftApp, set: Option<String>) -> Resul
     let n = r["actions"].as_array().map_or(0, Vec::len) as u64;
     let skipped = r["skipped"].as_array().map_or(0, Vec::len);
     // A Duplicate Layer into an artboard has no place in the file, nor has a Bitmap conversion with a chosen
-    // Diffusion Dither grain, a Paste that keeps its position (#29661), or a 32 Bits/Channel conversion with an
-    // explicit flatten choice, and leaving one out changes what the action does: the file is not written, rather
+    // Diffusion Dither grain, a Paste that keeps its position (#29661), or a 32 Bits/Channel conversion that discards
+    // layers (`flatten: false`), and leaving one out changes what the action does: the file is not written, rather
     // than written without the step (#27140).
     // A skipped step names no set, so only the actions being saved are searched: another set may have an action of its
     // name.

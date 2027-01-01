@@ -456,7 +456,7 @@ pub(super) fn export_item(id: &str, params: &Value, set: &str) -> Option<AtnItem
 /// comes back as `None`, to refuse or skip the source step. `"selectedNonBackground"` (the
 /// opacity keys with several layers selected) writes the Set of the target layers, the step
 /// Photoshop records for that keystroke and applies to every selected layer.
-fn export_items(id: &str, params: &Value, set: &str) -> Option<Vec<AtnItem>> {
+pub(super) fn export_items(id: &str, params: &Value, set: &str) -> Option<Vec<AtnItem>> {
     if id == "layer.setProps" {
         match params.get("layers") {
             Some(Value::Array(ids)) => return layer_set_items(ids, params, set),
@@ -470,6 +470,12 @@ fn export_items(id: &str, params: &Value, set: &str) -> Option<Vec<AtnItem>> {
             Some(v) if !v.is_null() => return None,
             _ => {}
         }
+    }
+    if super::steps_doc::bits32_flatten_first(id, params) {
+        // The conversion alone replays as the merge, so the flatten it asked for is its own event before it.
+        let mut depth = params.clone();
+        depth.as_object_mut()?.remove("flatten");
+        return Some(vec![export_item("layer.flattenImage", &json!({}), set)?, export_item(id, &depth, set)?]);
     }
     let item = export_item(id, params, set)?;
     if id != "layer.setProps" {
