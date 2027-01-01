@@ -13,6 +13,10 @@ type App = Harness<'static, Box<PhotocraftApp>>;
 const MEZZOTINT: &str = "filter.pixelate.mezzotint";
 
 fn open(command: &str) -> (App, DialogId) {
+    open_with(|app| crate::filter_dialog::open(app, command).unwrap())
+}
+
+fn open_with(open_dialog: impl FnOnce(&mut PhotocraftApp) -> DialogId) -> (App, DialogId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 60, "height": 40, "background": "#808080"})).unwrap();
@@ -22,7 +26,7 @@ fn open(command: &str) -> (App, DialogId) {
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(2);
-    let id = crate::filter_dialog::open(h.state_mut(), command).unwrap();
+    let id = open_dialog(h.state_mut());
     h.run_steps(4);
     (h, id)
 }
@@ -97,6 +101,24 @@ fn random_seeds_of_add_noise_and_diffuse_save_to_an_action_file() {
         let saved = h.state_mut().run("actions.save", json!({"action": "Noisy"})).unwrap_or_else(|e| panic!("{command}: {e}"));
         assert_eq!(saved["skipped"], json!([]), "{command}");
     }
+}
+
+/// A script can record an Add Noise or Diffuse seed past the signed 32-bit long: reopening that smart filter keeps it.
+#[test]
+fn a_recorded_seed_past_the_signed_long_survives_reopening_and_ok() {
+    let recorded = i64::from(i32::MAX) + 1;
+    for command in crate::filter_dialog::SIGNED_LONG_SEED_FILTERS {
+        let (mut h, id) = open_with(|app| {
+            crate::filter_dialog::open_smart_edit(app, command, json!({"seed": recorded}).as_object().unwrap(), serde_json::Value::Null).unwrap()
+        });
+        assert_eq!(seed(&h, id), recorded, "{command}");
+        apply(&mut h);
+        let (_, params) = h.state().session.journal.last().cloned().unwrap();
+        assert_eq!(params["seed"], json!(recorded), "{command}");
+    }
+    // A new dialog keeps the signed limit.
+    let (h, id) = open("filter.noise.addNoise");
+    assert!(seed(&h, id) <= i64::from(i32::MAX));
 }
 
 #[test]

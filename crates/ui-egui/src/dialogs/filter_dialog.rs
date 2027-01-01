@@ -2345,6 +2345,7 @@ pub(crate) fn color_halftone_raw_angles<'a>(values: impl IntoIterator<Item = (&'
 pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<String, Value>, target: Value) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let mut params = params(app, command, spec.params);
+    seed_as_recorded(&mut params, command, recorded);
     let library_shape = command == rows::SHAPE_BLUR && rows::offer_library_shape(&mut params, recorded);
     let base = fields(app, command, &params);
     let reset = reset_values(&params, &base);
@@ -2388,6 +2389,22 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), true);
     // PLAN: assumed `open_param_unsaved`, as in `open_with_spec`.
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))
+}
+
+/// An Add Noise or Diffuse smart filter recorded with a seed past the signed 32-bit long the dialog draws
+/// from (a script can record any `u32`) keeps it: the Seed row takes that `u32` limit, so the dialog opens on, and
+/// OK sends, the recorded seed. Other recorded seeds, and new dialogs, keep the row's limit.
+fn seed_as_recorded(params: &mut [Param], command: &str, recorded: &Map<String, Value>) {
+    if !SIGNED_LONG_SEED_FILTERS.contains(&command) {
+        return;
+    }
+    let past_signed = recorded.get("seed").and_then(Value::as_i64).is_some_and(|seed| seed > i64::from(i32::MAX) && seed <= i64::from(u32::MAX));
+    if past_signed
+        && let Some(p) = params.iter_mut().find(|p| p.key == "seed")
+        && let ParamKind::Int { max, .. } = &mut p.kind
+    {
+        *max = Some(i64::from(u32::MAX));
+    }
 }
 
 /// A Lens Correction smart filter renders its Scale within a limit, past the Scale row's track after
