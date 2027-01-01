@@ -96,7 +96,19 @@ fn follow_secondary(ctx: &egui::Context, bar: &Response, over_tab: bool, release
             egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, .. } => Some((*pos, *pressed)),
             _ => None,
         });
-        secondary.collect()
+        let mut events: Vec<_> = secondary.collect();
+        let frame = craft::ui::runtime::pointer::frame(ctx);
+        if frame.press.is_some_and(|press| press.button == craft::behavior::PointerButton::Secondary)
+            && let Some(pos) = frame.pos.or(frame.pick_pos)
+        {
+            events.push((pos, true));
+        }
+        if frame.release == Some(craft::behavior::PointerButton::Secondary)
+            && let Some(pos) = frame.pos.or(frame.pick_pos)
+        {
+            events.push((pos, false));
+        }
+        events
     });
     let mut began_here = false;
     for (pos, pressed) in events {

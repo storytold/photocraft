@@ -1626,7 +1626,7 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         *key = tool_presets::moved_row_key(key);
     }
     // The row the right-click menu is open on, as the list was then. A new right-click starts anew.
-    let kept = app.ui.presets_ui.tool_row_menu.take().filter(|_| !ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary)));
+    let kept = app.ui.presets_ui.tool_row_menu.take().filter(|_| !secondary_click(ui.ctx()));
     // While a menu is open the rows are asked for in every pass, which tells when it has closed.
     let menu_open = kept.is_some();
     let menu = std::cell::RefCell::new(kept);
@@ -2588,7 +2588,10 @@ fn activated_by_pointer(ctx: &egui::Context) -> bool {
 
 /// Whether the secondary pointer button went down or up in this pass.
 fn secondary_click(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary) || i.pointer.button_released(egui::PointerButton::Secondary))
+    let raw = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary) || i.pointer.button_released(egui::PointerButton::Secondary));
+    let frame = craft::ui::runtime::pointer::frame(ctx);
+    raw || frame.press.is_some_and(|press| press.button == craft::behavior::PointerButton::Secondary)
+        || frame.release == Some(craft::behavior::PointerButton::Secondary)
 }
 
 /// Runs `events` for `panel`, in order, and keeps the panel's selection and folder order. `rows` are the keys of the
