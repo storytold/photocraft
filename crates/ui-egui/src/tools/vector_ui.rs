@@ -44,8 +44,9 @@ pub use path_ops::{
 pub(crate) use path_ops::{
     active_shape_path, active_type_path, current_path_params, delete_key_deletes_anchors, delete_key_edits_path, deselect_loaded_path, edit_path,
     free_transform_path, free_transform_point_anchors, free_transform_point_bounds, free_transform_points, outline_bounds, panel_path,
-    path_selection_moving_layer, path_selection_pick, path_selection_skips_locked, saved_path_components_selected, select_picked_layer, selected_work_path,
-    targeted_vector_mask, task_bar_free_transform_path, tool_free_transform_path, transforms_document_path, with_current_path, work_path_shown,
+    path_selection_moving_layer, path_selection_pick, path_selection_shape_at, path_selection_skips_locked, saved_path_components_selected,
+    select_picked_layer, selected_work_path, targeted_vector_mask, task_bar_free_transform_path, tool_free_transform_path, transforms_document_path,
+    with_current_path, work_path_shown,
 };
 #[cfg(test)]
 pub(crate) use paths_panel::apply as apply_paths_event;
@@ -144,6 +145,12 @@ pub struct PenPath {
     /// A live draft follows its path only onto a state it minted itself, or one whose successor is waiting to be
     /// redone; anything else the document moved to is a step from elsewhere and makes the draft stale.
     pub(crate) live_steps: Vec<u64>,
+    /// The press now down is the Curvature Pen's on an anchor of the live draft: released without a change it is still
+    /// a "Drag Anchor Point" step (#12752).
+    pub(crate) pressed_anchor: bool,
+    /// The Curvature Pen carries an open subpath of the Work Path on: the knot it was picked up at and the subpath as it
+    /// was, so Undo past the first new anchor puts that endpoint's selection back (#12752).
+    pub(crate) carried: Option<(usize, photocraft_doc::vector::Subpath)>,
 }
 
 /// The subpath a Pen path carries on: where it is and what it was when drawing resumed. The
@@ -219,6 +226,8 @@ mod paths_make_work_path_tests;
 
 #[cfg(test)]
 mod paths_symmetry_menu_tests;
+#[cfg(test)]
+mod paths_symmetry_transform_tests;
 
 #[cfg(test)]
 mod path_drag_preview_tests;
@@ -297,6 +306,9 @@ mod curvature_save_tests;
 mod curvature_ctrl_drag_tests;
 
 #[cfg(test)]
+mod curvature_history_tests;
+
+#[cfg(test)]
 mod shape_properties_tests;
 
 #[cfg(test)]
@@ -320,6 +332,8 @@ mod ellipse_shift_circle_tests;
 #[cfg(test)]
 mod ellipse_press_path_ops_tests;
 
+#[cfg(test)]
+mod freeform_curve_fit_field_tests;
 #[cfg(test)]
 mod pen_path_options_gear_tests;
 #[cfg(test)]

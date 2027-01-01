@@ -841,7 +841,11 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
             let shown = crate::color_picker_preview::shown_for(app, &target, picked);
             let mut p = if params.is_object() { params.clone() } else { json!({}) };
             p["color"] = domain.color_value(picked.color);
-            let r = app.run(command, p)?;
+            // Only the Properties panel opens a picker for an artboard's background: its OK follows the panel's rule.
+            let r = match command.as_str() {
+                "layer.artboard.set" => crate::artboard_ui::set_from_properties(app, p)?,
+                _ => app.run(command, p)?,
+            };
             // The canvas already shows this edit (the live preview): refresh only what it changed.
             if let Some((doc, key)) = shown {
                 crate::canvas::shown_as_document(app, doc, |k| k == key);

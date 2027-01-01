@@ -117,6 +117,14 @@ impl CutParts {
         Ok(Self { layer, rest, piece, piece_bounds, outline, mask, empty })
     }
 
+    /// `Err` while a tile of the cut-out layer, the piece or its outline is unreadable on the scratch disk. A document
+    /// built by placing the piece then holds zeros that its own health check can't see.
+    pub fn scratch_health(&self) -> std::result::Result<(), String> {
+        self.rest.scratch_health()?;
+        self.piece.scratch_health()?;
+        self.outline.as_ref().map_or(Ok(()), Surface::scratch_health)
+    }
+
     /// The selection the moved pixels take, where they were cut (`None`: the selection stays).
     pub fn outline(&self) -> Option<&Surface> {
         self.outline.as_ref()
@@ -544,6 +552,8 @@ fn keeps_floating(id: &str) -> bool {
             // They read their file once, refuse what they must and then drop the piece themselves (#31490).
             | "type.characterStyle.load"
             | "type.paragraphStyle.load"
+            // Opens the frames as a new document and leaves the open one as it was, a floating piece included (#26742).
+            | "file.import.videoFramesToLayers"
     ) || ["view.", "window.", "help.", "prefs.", "library."].iter().any(|p| id.starts_with(p))
 }
 

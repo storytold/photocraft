@@ -296,3 +296,6 @@ mod mask_overlay_colour_tests;
 
 #[cfg(test)]
 mod traditional_points_tests;
+
+#[cfg(test)]
+mod caret_style_after_backspace_tests;
