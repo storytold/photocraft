@@ -1058,6 +1058,11 @@ fn every_mapped_command_exports_and_imports_back() {
         ("select.rect", json!({"x":1,"y":2,"width":3,"height":4,"mode":"add","ellipse":true,"antiAlias":false})),
         ("select.rect", json!({"x":1,"y":2,"width":3,"height":4,"mode":"subtract"})),
         ("select.rect", json!({"x":1,"y":2,"width":3,"height":4,"mode":"intersect"})),
+        ("select.saveSelection", json!({"channel": "new", "operation": "new", "name": "Mask"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "replace"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "add"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "subtract"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "intersect"})),
         ("edit.pasteSpecial.pasteInto", json!({})),
         ("edit.pasteSpecial.pasteOutside", json!({})),
         (
@@ -1216,6 +1221,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("layer.new.layer", json!({"name": "Ink", "opacity": 0.5, "mode": "Multiply"})),
         ("type.convertToShape", json!({})),
         ("type.createWorkPath", json!({})),
+        ("select.toWorkPath", json!({"tolerance": 1.5})),
         (
             "path.set",
             json!({"name":"work","path":{"fillRule":"evenodd","inverted":false,"subpaths":[{"closed":false,"op":"combine","knots":[
