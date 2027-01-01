@@ -108,3 +108,26 @@ fn a_reduced_preview_follows_the_speed_of_paths_without_their_own() {
     };
     assert!(picture(50.0) != picture(300.0));
 }
+
+/// A new call that names no Speed runs with 50 %: its reduced preview is the one of an explicit 50 %, not of 50 px.
+#[test]
+fn a_reduced_preview_of_a_new_call_without_speed_uses_fifty_percent() {
+    let mut app = app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 180, "y": 100, "width": 20, "height": 100})).unwrap();
+    app.run("edit.fill", json!({"color": "#cc2020"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    let id = st.active_layer.unwrap();
+    let picture = |params: Value, k: u32| {
+        let preview = super::preview_document(&st.doc, Some(id), PATH_BLUR, &params, k).expect("a preview");
+        preview.layer(id).unwrap().surface().unwrap().to_interleaved(preview.bounds())
+    };
+    let points = json!([[0.2, 0.5], [0.8, 0.5]]);
+    assert!(picture(json!({}), 2) == picture(json!({"speedPercent": 50}), 2));
+    assert!(picture(json!({}), 2) != picture(json!({"speed": 50}), 2));
+    let listed = |extra: Value| {
+        json!({"paths": [{"points": points}]}).as_object().cloned().unwrap().into_iter().chain(extra.as_object().cloned().unwrap()).collect::<Value>()
+    };
+    assert!(picture(listed(json!({})), 2) == picture(listed(json!({"speedPercent": 50})), 2));
+}

@@ -3687,6 +3687,8 @@ pub(crate) fn preview_document_for_target(
             }
         }
     } else {
+        // A new Path Blur call that names no speed runs with the dialog's 50 %, not the 50 px of a stored record.
+        name_new_path_blur_speed(command, &mut p);
         scale_preview_params(command, &mut p, run_k);
     }
     let mut s = photocraft_engine::Session::new();
@@ -3863,6 +3865,21 @@ fn scale_preview_params(command: &str, params: &mut Value, k: u32) {
     // Blur Gallery pins carry their blur in document pixels too.
     if command.starts_with("filter.blurGallery.") {
         crate::blur_pins::scale_for_proxy(params, k);
+    }
+}
+
+/// The speed a new Path Blur call runs with when it names none: 50 %, as the command journals it. Scaling the call
+/// without it would read the missing speed as a stored record's 50 px.
+fn name_new_path_blur_speed(command: &str, params: &mut Value) {
+    if command != rows::PATH_BLUR {
+        return;
+    }
+    if params.is_null() {
+        *params = json!({});
+    }
+    let Some(map) = params.as_object_mut() else { return };
+    if map.get("speedPercent").and_then(Value::as_f64).is_none() && !map.get("speed").is_some_and(Value::is_number) {
+        map.insert("speedPercent".into(), json!(50));
     }
 }
 
