@@ -39,6 +39,8 @@ use crate::PhotocraftApp;
 #[cfg(test)]
 mod default_name_tests;
 #[cfg(test)]
+mod refused_ok_tests;
+#[cfg(test)]
 mod value_table_tests;
 #[cfg(test)]
 #[path = "variables_description_tests.rs"]
@@ -247,7 +249,7 @@ pub struct VariablesAnswer {
 pub struct VariablesDialog {
     state: VariablesState,
     table: ValueTable,
-    /// Layers available to bind, top to bottom: (id, display name, is-text).
+    /// Layers available to bind, bottom to top: (id, display name, whether it is the Background).
     layers: Vec<(u64, String, bool)>,
     /// The row an Apply click asked for; [`take`] runs it once.
     apply: Option<usize>,
@@ -403,7 +405,9 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
     }
     if Button::new(label(tl!("Add Variable"))).show(ui).clicked() {
         let n = state.defs.len() + 1;
-        let layer = layers.first().map_or(0, |l| l.0);
+        // The Background takes no variable and a layer holds one of a type (#26715): start with a layer that takes this one.
+        let takes_it = |(id, _, background): &&(u64, String, bool)| !background && !state.defs.iter().any(|d| d.layer == *id && d.ty == visibility());
+        let layer = layers.iter().find(takes_it).or_else(|| layers.last()).map_or(0, |l| l.0);
         state.defs.push(VarDef { name: format!("var{n}"), layer, ty: visibility(), method: fit(), align: center(), clip: false });
     }
     description(ui, help, picture);
@@ -761,10 +765,10 @@ impl StackDialog for VariablesDialog {
     }
 }
 
-/// Layers available to bind, top to bottom: (id, display name, is-text).
+/// Layers available to bind, bottom to top: (id, display name, whether it is the Background).
 fn layer_options(app: &PhotocraftApp) -> Vec<(u64, String, bool)> {
     let Some(st) = app.session.active() else { return Vec::new() };
-    st.doc.walk().iter().map(|(_, _, l)| (l.id.0, l.name.clone(), matches!(l.content, photocraft_doc::LayerContent::Text(_)))).collect()
+    st.doc.walk().iter().map(|(_, _, l)| (l.id.0, l.name.clone(), st.doc.is_background(l.id))).collect()
 }
 
 /// Menu entry points. Returns None for ids this module doesn't own.
@@ -801,7 +805,7 @@ fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>) -
 
 /// What OK does: saves the definitions and data sets. It applies nothing; the Data Sets page's
 /// Apply and Image › Apply Data Set… do.
-fn finish(app: &mut PhotocraftApp, answer: VariablesAnswer) -> Result<(), String> {
+fn finish(app: &mut PhotocraftApp, answer: &VariablesAnswer) -> Result<(), String> {
     save(app, &answer.state, None)
 }
 
@@ -820,14 +824,29 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
                     dialog.table.values_filled = false;
                 }
             }
-            Err(error) => app.ui.status = error,
+            Err(error) => app.ui.status = crate::app::refusal_status(&error),
         }
     }
+    let _ = take_ok(app);
+}
+
+/// Take this answer once so the control caller receives the same refusal as the dialog.
+pub(crate) fn take_ok(app: &mut PhotocraftApp) -> Result<(), String> {
     if let Some(DialogResult::Ok(answer)) = app.framework.dialogs.take::<VariablesDialog>()
-        && let Err(error) = finish(app, answer)
+        && let Err(error) = finish(app, &answer)
     {
-        app.ui.status = error;
+        // A refused list opens again with every entry, so one wrong type doesn't cost the rest; Reset goes back to what
+        // the document holds.
+        if let Some(stored) = app.session.active().map(|st| VariablesState::from_doc(&st.doc, answer.state.page)) {
+            let mut again = VariablesDialog::new(stored, layer_options(app));
+            again.state = answer.state;
+            app.framework.dialogs.open(again);
+        }
+        // The status names the refusal in the interface language; the control caller gets the engine's English error.
+        app.ui.status = crate::app::refusal_status(&error);
+        return Err(error);
     }
+    Ok(())
 }
 
 #[cfg(test)]

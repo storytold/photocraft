@@ -1032,6 +1032,7 @@ pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Re
     if app.automation_input && crate::control::dialogs::is_save_answer(app, id) {
         crate::discard_ui::authorize_save(app, false).map_err(|error| error.to_string())?;
     }
+    let variables = app.framework.dialogs.get_by_id::<crate::variables_ui::VariablesDialog>(id).is_some();
     if !app.framework.dialogs.confirm_by_id(ctx, id) {
         if app.framework.dialogs.held_state(id) != Some(HeldOk::Waiting) {
             take_results(app, ctx);
@@ -1047,8 +1048,9 @@ pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Re
             _ => {}
         }
     }
+    let saved = if variables { crate::variables_ui::take_ok(app) } else { Ok(()) };
     take_results(app, ctx);
-    Ok(())
+    saved
 }
 
 /// Cancels dialog `id`, as Cancel or Escape would, and runs what a cancel leaves to do.

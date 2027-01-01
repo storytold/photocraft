@@ -2,19 +2,27 @@
 //! the matching kind, and the data sets, the active set and the history stay as they were.
 
 use super::*;
+use photocraft_doc::TextLayer;
 
 /// A document with `Title` (text), `Badge` (visibility) and `Photo` (pixel replacement), and two
 /// data sets already in it.
 fn session_with_sets() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
-    let layer = s.active().unwrap().doc.layers[0].id;
+    let title = Layer::new("title", LayerContent::Text(TextLayer { text: "Old".into(), ..Default::default() }));
+    let photo = Layer::raster("photo", photocraft_color::PixelFormat::RGBA8);
+    let (title_id, photo_id) = (title.id, photo.id);
+    s.edit("setup", |doc, _| {
+        doc.layers.extend([title, photo]);
+        Ok(())
+    })
+    .unwrap();
     s.execute(
         "image.variables.define",
         json!({"defs": [
-            {"name": "Title", "layer": layer.0, "type": "textReplacement"},
-            {"name": "Badge", "layer": layer.0, "type": "visibility"},
-            {"name": "Photo", "layer": layer.0, "type": "pixelReplacement", "method": "conform"},
+            {"name": "Title", "layer": title_id.0, "type": "textReplacement"},
+            {"name": "Badge", "layer": photo_id.0, "type": "visibility"},
+            {"name": "Photo", "layer": photo_id.0, "type": "pixelReplacement", "method": "conform"},
         ]}),
     )
     .unwrap();
