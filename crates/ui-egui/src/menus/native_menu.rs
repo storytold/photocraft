@@ -45,15 +45,15 @@ fn greyed_but_runnable(app: &PhotocraftApp) -> bool {
 /// The rows laid out without a key equivalent, so their press reaches egui: Pixel Aspect Ratio Correction
 /// ([`greyed_but_runnable`]), the filter whose key is Paste Text Attributes while type is being edited (#28244), and
 /// Layer › Layer Mask while it is greyed as a whole, where the commands may still run (#30512), and the Image rows
-/// greyed while type is being edited, whose shortcuts still run (#30411), and Rotate View Right while its key turns the
-/// Clone Stamp's source (#27610).
+/// greyed while type is being edited, whose shortcuts still run (#30411), and Rotate View Right while its default key turns
+/// the Clone Stamp's source (#27610).
 fn keyless_rows(app: &PhotocraftApp) -> Vec<&'static str> {
     use crate::shortcuts::{TEXT_ATTRIBUTES_KEY_OWNER, text_attributes_key};
     let rows = [
         (PIXEL_ASPECT, greyed_but_runnable(app)),
         (TEXT_ATTRIBUTES_KEY_OWNER, text_attributes_key(app)),
         (LAYER_MASK, crate::enable_rules::layer_mask_menu_blocks(app, LAYER_MASK)),
-        ("view.rotateRight", crate::move_mods::clone_nudges(app)),
+        ("view.rotateRight", crate::move_mods::clone_nudges(app) && crate::move_mods::rotate_view_right_on_default_key(app.ctx())),
     ];
     let mut keyless: Vec<&'static str> = rows.into_iter().filter_map(|(id, keyless)| keyless.then_some(id)).collect();
     if crate::enable_rules::editing_here(app) {

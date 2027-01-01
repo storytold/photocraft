@@ -343,21 +343,103 @@ fn shown(h: &H) -> Vec<Option<String>> {
 }
 
 #[test]
-fn a_nudge_keeps_the_aligned_pairing_of_an_unaligned_stroke() {
+fn a_nudge_after_an_unaligned_stroke_moves_the_listed_offset_by_one() {
     let mut h = paired();
-    // An unaligned stroke elsewhere moves only the reported reference; Aligned back on, the next stroke samples as the
-    // pairing says, one pixel over.
+    // An unaligned stroke elsewhere moves the reported reference; Aligned back on, the panel lists that pairing, and a
+    // nudge edits it as the panel's offset fields do: the list moves one pixel, the source point stays.
     h.state_mut().ui.tool_options.clone_aligned = false;
     h.run_steps(1);
     stamp(&mut h, [70.0, 60.0]);
     h.state_mut().ui.tool_options.clone_aligned = true;
     h.run_steps(1);
-    let before = slot(&h);
+    let (before, listed) = (slot(&h), offset(&h).unwrap());
     key(&mut h, Key::ArrowRight, ALT_SHIFT);
     let after = slot(&h);
     assert_eq!(after.source, before.source, "the source point stays");
-    let (a, b) = (before.anchor.unwrap(), after.anchor.unwrap());
-    assert_eq!((b[0] - a[0], b[1] - a[1]), (1.0, 0.0), "the aligned pairing moves one pixel");
+    assert_eq!(offset(&h), Some([listed[0] - 1.0, listed[1]]), "the listed offset moves one pixel");
+}
+
+#[test]
+fn the_layers_row_route_bumps_the_panels_and_respects_a_brush_picker() {
+    let mut h = paired();
+    let mods = craft::keymap::Mods { alt: true, shift: true, ..Default::default() };
+    let runs = h.state().commands_run;
+    assert!(crate::move_mods::arrow_key(h.state_mut(), egui::vec2(1.0, 0.0), mods, 0.0, false));
+    assert!(h.state().commands_run > runs, "an open Clone Source panel refreshes");
+    assert_eq!(offset(&h), Some([-25.0, -24.0]));
+    // A list open in the window keeps the keys, as for the raw-input route.
+    crate::brush_picker::open(h.state_mut(), [200.0, 200.0]);
+    assert!(!crate::move_mods::arrow_key(h.state_mut(), egui::vec2(1.0, 0.0), mods, 0.0, false), "the picker has the keys");
+    assert_eq!(offset(&h), Some([-25.0, -24.0]));
+}
+
+#[test]
+fn at_360_degrees_a_turn_is_refused_before_it_runs_and_says_so() {
+    let mut h = paired();
+    h.state_mut().run("cloneSource.set", json!({"rotation": 360})).unwrap();
+    let runs = h.state().commands_run;
+    key(&mut h, Key::Period, ALT_SHIFT);
+    assert_eq!(slot(&h).rotation, 360.0);
+    assert!(h.state().ui.status_error, "{}", h.state().ui.status);
+    assert_eq!(h.state().commands_run, runs, "nothing ran");
+    assert_eq!(view_rotation(&h), 0.0, "Rotate View Right does not take the key");
+}
+
+/// The shortcuts dialog's edit: `command` is on `text` and nowhere else, as after recording over it.
+fn rebind_key(h: &mut H, command: &str, text: &str) {
+    use craft::keymap::{Binding, CommandRef, Policy};
+    let ctx = h.ctx.clone();
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    crate::prefs_ui::shortcuts::rebind(h.state_mut(), &CommandRef::new(command), Binding::parse(text).unwrap(), Policy::Steal).unwrap();
+    crate::prefs_ui::shortcuts::press_ok(h.state_mut(), &ctx);
+    h.run_steps(3);
+}
+
+#[test]
+fn a_key_rotate_view_right_was_moved_to_stays_its_own() {
+    let mut h = paired();
+    assert!(crate::move_mods::rotate_view_right_on_default_key(&h.ctx), "by default the nudges take its key");
+    rebind_key(&mut h, "view.rotateRight", "Alt+Shift+Left");
+    assert!(!crate::move_mods::rotate_view_right_on_default_key(&h.ctx), "the macOS menu keeps the key it now shows");
+    // The chord it moved to is its own, and the key it left goes to the nudge.
+    let mods = craft::keymap::Mods { alt: true, shift: true, ..Default::default() };
+    let ctx = h.ctx.clone();
+    let takes = |h: &H, key| crate::move_mods::clone_source_takes(h.state(), &ctx, key, mods);
+    assert!(!takes(&h, Key::ArrowLeft), "Alt+Shift+Left is Rotate View Right's now");
+    assert!(takes(&h, Key::ArrowRight), "the other arrows are still the nudge's");
+    let before = slot(&h);
+    key(&mut h, Key::Period, ALT_SHIFT);
+    assert_eq!(slot(&h).rotation, 0.25, "the key it left is the nudge's");
+    assert_eq!(view_rotation(&h), 0.0, "and no longer turns the view");
+    assert_ne!(slot(&h), before);
+}
+
+#[test]
+fn a_nudge_is_announced_to_a_screen_reader() {
+    let mut h = paired();
+    let said = |h: &H| {
+        h.query_all_by_role(egui::accesskit::Role::Status).filter_map(|n| n.accesskit_node().label()).collect::<Vec<_>>().join(" ")
+    };
+    let mut heard = String::new();
+    h.event(egui::Event::ModifiersChanged(ALT_SHIFT));
+    h.event(egui::Event::Key { key: Key::ArrowRight, physical_key: Some(Key::ArrowRight), pressed: true, repeat: false, modifiers: ALT_SHIFT });
+    for _ in 0..4 {
+        h.run_steps(1);
+        heard.push_str(&said(&h));
+    }
+    assert!(heard.contains("Clone source offset"), "{heard:?}");
+}
+
+#[test]
+fn a_nudge_sent_while_earlier_input_is_queued_is_refused() {
+    let mut h = paired();
+    let before = slot(&h);
+    let ctx = h.ctx.clone();
+    let (req, _rx) = crate::control::ControlRequest::new("ui.key", json!({"key": "B"}));
+    crate::control::handle(h.state_mut(), &ctx, &req);
+    let reply = control_key(&mut h, json!({"key": "Period", "alt": true, "shift": true}));
+    assert!(matches!(&reply, crate::control::Reply::Done(v) if v["ok"] == false), "refused while B waits");
+    assert_eq!(slot(&h), before);
 }
 
 #[test]

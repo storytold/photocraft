@@ -273,3 +273,18 @@ fn bad_frame_params_are_refused_or_ignored_without_a_panic() {
     assert_eq!((reply["sources"][0]["frameOffset"].clone(), reply["sources"][0]["lockFrame"].clone()), (json!(4), json!(true)), "the values stay");
     assert_eq!(slot.rotation, 0.0);
 }
+
+#[test]
+fn switching_lock_frame_keeps_the_fields_focus_and_a_typed_draft() {
+    let mut h = panel(true);
+    frame_field(&h).focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text("7".into()));
+    h.run_steps(2);
+    h.state_mut().run("cloneSource.set", json!({"lockFrame": true})).unwrap();
+    h.run_steps(4);
+    assert!(frame_field(&h).is_focused(), "the field, now named Frame, keeps the keyboard");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(frames(&mut h), (json!(7), json!(true)), "the half-typed value lands");
+}

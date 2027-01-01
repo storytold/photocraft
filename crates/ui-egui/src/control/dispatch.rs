@@ -1625,6 +1625,11 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
         && let Ok(press) = craft::automation::synthetic::KeyPress::from_params(&req.params)
         && !press.hold
         && let Some(result) = {
+            // Input queued before this key has not run yet, so the key would act ahead of it: the client waits for the
+            // reply of its earlier keys.
+            if crate::move_mods::clone_source_takes(app, ctx, press.key.to_egui(), press.mods) && !WindowHost::of(ctx).injected_idle() {
+                return Some(err("Input sent earlier has not run yet: send the Clone Stamp's nudge key after its reply"));
+            }
             // Automation input, so the automation policy judges `cloneSource.set` as it judges `ui.dialog.*`.
             let previous = std::mem::replace(&mut app.automation_input, true);
             let result = crate::move_mods::clone_source_injected_key(app, ctx, press.key.to_egui(), press.mods);

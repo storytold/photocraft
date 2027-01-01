@@ -477,6 +477,8 @@ impl eframe::App for PhotocraftApp {
         // maximizes a window bigger than its display (1440 × 900 on 1366 × 768) once (#315).
         #[cfg(not(target_arch = "wasm32"))]
         craft::ui::shell::embed::before_ui(ui.ctx(), frame);
+        // What the Clone Stamp's keys did in the input hook, said inside this frame's pass (#27610).
+        crate::move_mods::say_clone_keys(ui.ctx());
         #[cfg(test)]
         if let Some(mut body) = self.framework.test_body.take() {
             body(ui, self);
