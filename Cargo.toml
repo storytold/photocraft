@@ -416,6 +416,11 @@ opt-level = "z"
 [profile.wasm-release.package.photocraft-paint]
 opt-level = 3
 
+# craft-libs changes PhotoCraft had to prepare for, each with the test that shows it did
+# (craft-libs, docs/versioning.md, "Repin holds").
+[workspace.metadata.craft-libs.lifted-holds]
+artcraft-theme-id = "a_saved_medium_gray_stays_gray_when_artcraft_turns_navy"
+
 # Keep the complete egui family and native event bridge on reviewed fork commits.
 
 [patch.crates-io]
