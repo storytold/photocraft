@@ -32,7 +32,7 @@ use crate::file_open::{display_name, path_text};
 
 mod filters;
 pub(crate) use filters::format_name;
-use filters::{SaveCopyFormats, open_filters, open_filters_named, save_request};
+use filters::{SaveCopyFormats, open_filters, open_filters_named, save_request, save_request_of_type};
 
 /// What a file or folder dialog asks the user for, on the web build, which keeps its own dialog
 /// path until the framework's web `Files` replaces it (FW-264).
@@ -324,6 +324,17 @@ impl PhotocraftApp {
         self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, None, then)
     }
 
+    /// [`Self::pick_save`] for a file that is written as it is (Export Contents, #26911): the dialog offers the one type
+    /// `type_name` with the extension of `suggested`, since no other format can be chosen.
+    pub(crate) fn pick_save_of_type(
+        &mut self,
+        suggested: &str,
+        type_name: &'static str,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, SaveKind::Document, None, Listed::Only(type_name), None, then)
+    }
+
     /// [`Self::pick_save`] with a picker titled `title` on every platform that shows one (Contact Sheet II's
     /// Save…, #14182), instead of the system's default title.
     pub(crate) fn pick_save_titled(
@@ -456,7 +467,15 @@ impl PhotocraftApp {
             }
         }
         let formats = self.listed_formats(listed);
-        let mut request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy, formats.as_ref());
+        let purpose = if export { "export" } else { "document" };
+        let mut request = match listed {
+            Listed::Only(type_name) => save_request_of_type(purpose, &suggested.to_string_lossy(), type_name),
+            _ => save_request(purpose, &suggested.to_string_lossy(), copy, formats.as_ref()),
+        };
+        // The document folder is a fallback for an Export Contents request with no folder history.
+        if request.purpose != purpose && request.directory.is_none() {
+            request.directory = self.services.files.as_ref().and_then(|files| files.last_folder(&request.purpose).or_else(|| files.last_folder(purpose)));
+        }
         if matches!(kind, SaveKind::Unnamed) && !cfg!(target_arch = "wasm32") {
             request.file_name = None;
         }
@@ -886,15 +905,25 @@ impl PhotocraftApp {
     /// always add the suggested extension to a bare name (the format follows the extension).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pump_files(&mut self, parent: &eframe::Frame) {
+        self.pump_files_in(Some(parent));
+    }
+
+    /// [`Self::pump_files`] with the pickers free-standing when `parent` is `None`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pump_files_in(&mut self, parent: Option<&eframe::Frame>) {
         let policy = craft::dialogs::service::ExtensionPolicy {
             lowercase: self.session.prefs().file_handling.lowercase_extension,
             add_suggested: true,
             picked_type: true,
         };
         // PLAN: `Services::file_panels: Option<craft::dialogs::FilePanels>` is dialogs-w59's field.
-        let Some(panels) = self.services.file_panels.as_mut() else { return };
+        let Some(panels) = self.services.file_panels.take() else { return };
+        // A file written as it is has one type listed and no format to follow, so a typed extension stays (#26911).
+        let as_is = craft::dialogs::service::ExtensionPolicy { picked_type: false, ..policy };
+        let mut panels = panels.extension_policy_for(filters::AS_IS_PURPOSE, as_is);
         panels.set_extension_policy(policy);
-        panels.pump_with(&mut self.framework.dialogs, Some(parent));
+        panels.pump_with(&mut self.framework.dialogs, parent);
+        self.services.file_panels = Some(panels);
     }
 
     /// Called every frame: continues the action that asked once the file service has the answer.
@@ -1083,6 +1112,10 @@ mod open_as_smart_object_order_tests;
 #[path = "file_dialog/place_title_tests.rs"]
 mod place_title_tests;
 
+#[cfg(test)]
+#[path = "file_dialog/export_contents_file_type_tests.rs"]
+mod export_contents_file_type_tests;
+
 /// Which save types a document save dialog offers (#18241).
 #[derive(Clone, Copy)]
 enum Listed {
@@ -1093,13 +1126,15 @@ enum Listed {
     /// [`Listed::Enabled`] without the types that can't keep the whole document
     /// ([`save_as_keeps`]), as measured on #18241 and #26060 (Save As).
     KeepingLayers,
+    /// One type with this name and the suggested name's extension, for a file written as it is (Export Contents, #26911).
+    Only(&'static str),
 }
 
 impl PhotocraftApp {
     /// The format list the save dialog for `listed` follows, if any.
     fn listed_formats(&self, listed: Listed) -> Option<SaveFormats> {
         let mut formats = match listed {
-            Listed::All => return None,
+            Listed::All | Listed::Only(_) => return None,
             Listed::Enabled | Listed::KeepingLayers => self.session.prefs().save_formats.clone(),
         };
         // Save As offers only what keeps the whole document, the default list as well as a

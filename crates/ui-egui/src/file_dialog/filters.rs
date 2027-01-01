@@ -260,7 +260,26 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>, formats: Option
 /// for an answer typed without one. A suggested type that `formats` does not enable becomes PSD,
 /// or the first type it does list when PSD is not listed; the name is kept.
 pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopyFormats>, formats: Option<&SaveFormats>) -> PickRequest {
-    let suggested = netpbm_as_pnm(suggested);
+    save_request_listing(purpose, suggested, copy, formats, None)
+}
+
+/// The purpose of a save dialog for a file that is written as it is, with one type to pick ([`save_request_of_type`]).
+/// The file service settles its answers without the picked type's extension (`pump_files`): the one type would be
+/// appended to a name typed with another extension, `copy.jpg` becoming `copy.jpg.png`, since no listed type has it.
+pub(super) const AS_IS_PURPOSE: &str = "contents";
+
+/// [`save_request`] for a file that is written as it is, whatever name the answer has (Export Contents, #26911): the one
+/// type `type_name` with the extension of `suggested`, which stays as given (a `.pgm` is not renamed to `.pnm`, since nothing
+/// is encoded). A name without an extension has no type to offer and keeps the list of [`save_filters`].
+///
+/// The request with the one type has the purpose [`AS_IS_PURPOSE`] instead of `purpose`, so the file service keeps an
+/// extension typed in the dialog.
+pub(super) fn save_request_of_type(purpose: &str, suggested: &str, type_name: &str) -> PickRequest {
+    save_request_listing(purpose, suggested, None, None, Some(type_name))
+}
+
+fn save_request_listing(purpose: &str, suggested: &str, copy: Option<SaveCopyFormats>, formats: Option<&SaveFormats>, only: Option<&str>) -> PickRequest {
+    let suggested = if only.is_some() { suggested.to_string() } else { netpbm_as_pnm(suggested) };
     let mut path = PathBuf::from(suggested);
     if let Some(formats) = copy
         && !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| formats.lists_extension(ext))
@@ -275,7 +294,8 @@ pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopy
     {
         path.set_extension(id);
     }
-    let mut req = PickRequest::save(purpose);
+    let own = only.zip(path.extension().and_then(|e| e.to_str()).filter(|e| !e.is_empty()));
+    let mut req = PickRequest::save(if own.is_some() { AS_IS_PURPOSE } else { purpose });
     if let Some(name) = path.file_name() {
         req = req.file_name(name.to_string_lossy());
     }
@@ -285,7 +305,11 @@ pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopy
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         req = req.directory(dir);
     }
-    for (name, exts) in save_filters(&path, copy, formats) {
+    let types = match own {
+        Some((name, ext)) => vec![(name.to_string(), vec![ext.to_ascii_lowercase()])],
+        None => save_filters(&path, copy, formats),
+    };
+    for (name, exts) in types {
         let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
         req = req.filter(name, &exts);
     }

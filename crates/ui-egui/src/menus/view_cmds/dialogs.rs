@@ -3263,6 +3263,13 @@ pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Doc
     Ok(json!({"path": path, "warnings": warnings}))
 }
 
+/// The extensions of video files a smart object can embed (a PSD keeps one PhotoCraft does not decode). Export
+/// Contents keeps the full type list for them (#26911).
+const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "m4v", "mov", "qt", "mkv", "webm", "avi", "wmv", "asf", "flv", "f4v", "ogv", "mxf", "mts", "m2ts", "m2t", "ts", "mpg", "mpeg", "mpe", "vob", "mod",
+    "tod", "m2v", "m1v", "mpv", "mp4v", "3gp", "3g2", "dv", "y4m", "apv",
+];
+
 /// Layer › Smart Objects › Export Contents: saves the contents file under its own name by default. It asks the
 /// engine's rule first, as the greyed item does (one embedded smart object, or the one `params` name), so a call that
 /// doesn't come from the menu opens no picker for a linked or a second smart object (#27007).
@@ -3274,14 +3281,23 @@ fn export_contents(app: &mut PhotocraftApp, params: &Value) -> Result<Value, Str
     let layer = photocraft_engine::commands::layer_param(&app.session, params).map_err(|e| e.to_string())?;
     // The contents as they were when asked, like Save a Copy.
     let (name, bytes) = photocraft_engine::smart_cmds::contents_of(&st.doc, layer).map_err(|e| e.to_string())?;
-    app.pick_save(&name.clone(), move |app, path| {
+    // The file is written as it is, so the dialog offers its own type alone, as the reference application does (#26911).
+    // Not measured there: contents that are an SVG, a camera raw or a video file; they keep the full list.
+    let ext = std::path::Path::new(&name).extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let not_measured = photocraft_io::is_svg_input(&name, &bytes)
+        || photocraft_io::raw::is_raw(&bytes)
+        || matches!(ext.as_str(), "dng" | "cr2" | "cr3" | "nef" | "nrw" | "arw" | "srf" | "sr2" | "orf" | "rw2" | "raf" | "pef" | "srw" | "3fr" | "fff")
+        || VIDEO_EXTENSIONS.contains(&ext.as_str());
+    let suggested = name.clone();
+    let then = move |app: &mut PhotocraftApp, path: String| {
         let write = app.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         let template = "Exported contents to {path}";
         app.ui.status = crate::i18n::fmt(tl!(template), &[("path", &path)]);
         app.ui.status_error = false;
         Ok(json!({"path": path, "fileName": name, "bytes": bytes.len()}))
-    })
+    };
+    if not_measured { app.pick_save(&suggested, then) } else { app.pick_save_of_type(&suggested, tl!("Smart Object File"), then) }
 }
 
 #[cfg(test)]
