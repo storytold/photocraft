@@ -76,14 +76,21 @@ fn index_param(m: &mut Map<String, Value>, k: &str, names: &[&str]) {
 
 /// A saved path named by Flame must exist, including on playback (#30270). An omitted or blank
 /// name, `"work"` (case-insensitive), or `"Work Path"` chooses the nonempty work path, then the
-/// first saved path. `run_flame` uses its built-in path when that choice yields no polyline.
+/// first saved path, unless a saved path has exactly that name (PSD import keeps such names),
+/// which then wins. `run_flame` uses its built-in path when that choice yields no polyline.
 pub(crate) fn flame_path<'a>(s: &'a Session, p: &Value) -> Result<Option<&'a photocraft_doc::Path>> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let Some(name) = p.get("path").and_then(Value::as_str).filter(|name| !crate::vector_cmds::is_work(Some(name))) else {
-        return Ok(doc.work_path.as_ref().filter(|path| !path.is_empty()).or_else(|| doc.paths.first().map(|sp| &sp.path)));
-    };
-    let path = doc.paths.iter().find(|sp| sp.name == name).map(|sp| &sp.path);
-    path.map(Some).ok_or_else(|| EngineError::Other(format!("no path named \"{name}\"")))
+    let name = p.get("path").and_then(Value::as_str).filter(|name| !name.is_empty());
+    // A saved path that is really called "work" or "Work Path" is found by its name first; the alias
+    // applies only when no saved path has that exact name.
+    let saved = name.and_then(|name| doc.paths.iter().find(|sp| sp.name == name));
+    if let Some(sp) = saved {
+        return Ok(Some(&sp.path));
+    }
+    match name.filter(|name| !crate::vector_cmds::is_work(Some(name))) {
+        Some(name) => Err(EngineError::Other(format!("no path named \"{name}\""))),
+        None => Ok(doc.work_path.as_ref().filter(|path| !path.is_empty()).or_else(|| doc.paths.first().map(|sp| &sp.path))),
+    }
 }
 
 /// Flatten the selected path into the polylines Flame follows.
@@ -415,6 +422,33 @@ mod tests {
             }
             previous = Some(implicit["bounds"].clone());
         }
+    }
+
+    #[test]
+    fn flame_uses_a_saved_path_that_is_called_work_path() {
+        let command = "filter.render.flame";
+        let mut s = session(8);
+        s.edit("paths", |doc, _| {
+            for (name, x) in [("Left", 20.0), ("Work Path", 130.0)] {
+                let mut sub = photocraft_doc::Subpath::default();
+                for y in [110.0, 20.0] {
+                    sub.knots.push(photocraft_doc::Knot::corner(x, y));
+                }
+                let path = photocraft_doc::Path { subpaths: vec![sub], ..Default::default() };
+                doc.paths.push(photocraft_doc::NamedPath { name: name.into(), path, ..Default::default() });
+            }
+            Ok(())
+        })
+        .unwrap();
+        let render = |s: &mut Session, params| {
+            let result = s.execute(command, params).unwrap();
+            s.execute("edit.undo", json!({})).unwrap();
+            result["bounds"].clone()
+        };
+        let left = render(&mut s, json!({"path": "Left"}));
+        let named = render(&mut s, json!({"path": "Work Path"}));
+        assert_ne!(left, named, "the saved path called Work Path is followed, not the first saved path");
+        assert_ne!(render(&mut s, json!({})), named, "the implicit choice still falls back to the first saved path");
     }
 
     #[test]
