@@ -484,3 +484,37 @@ fn record_again_duotone_keeps_the_recorded_inks() {
     let ran: Vec<&str> = doc.duotone.as_ref().expect("the step ran").inks.iter().map(|ink| ink.name.as_str()).collect();
     assert_eq!(ran, ["Red", "Blue"]);
 }
+
+/// #29009: a recorded step without `inks` for more inks than the dialog opens with (Tritone here, the dialog opening at
+/// Duotone) opens with every live row filled, as the command runs the step: OK unchanged is accepted, the step still
+/// leaves `inks` to the command and runs with the built-in inks.
+#[test]
+fn record_again_duotone_without_inks_fills_the_recorded_types_rows() {
+    let mut h = duotone_step(json!({"type": "tritone"}));
+    let id = open(&mut h);
+    confirm(&mut h, id).unwrap();
+    assert!(!is_open(&h, id));
+    let step = h.state().session.actions().list.action(0).unwrap().steps[0].params.clone();
+    assert_eq!(step["type"], "tritone", "{step}");
+    assert!(step.get("inks").is_none(), "the step leaves the inks to the command: {step}");
+    let doc = &h.state().session.active().unwrap().doc;
+    let ran: Vec<&str> = doc.duotone.as_ref().expect("the step ran").inks.iter().map(|ink| ink.name.as_str()).collect();
+    assert_eq!(ran, ["Black", "Warm Brown", "Gold"]);
+}
+
+/// #29009: on a Duotone document, a recorded step without `inks` for a larger type opens with the document's own inks
+/// and a built-in one for the added row, as the command runs it; OK unchanged keeps the document's inks.
+#[test]
+fn record_again_duotone_without_inks_keeps_the_documents_own_inks() {
+    let mut h = duotone_step(json!({"type": "tritone"}));
+    let own = json!([{"name": "Red", "color": "#cc0000"}, {"name": "Blue", "color": "#0000cc"}]);
+    h.state_mut().run("image.mode.duotone", json!({"type": "duotone", "inks": own})).unwrap();
+    h.run_steps(2);
+    let id = open(&mut h);
+    confirm(&mut h, id).unwrap();
+    let step = h.state().session.actions().list.action(0).unwrap().steps[0].params.clone();
+    assert!(step.get("inks").is_none(), "the step leaves the inks to the command: {step}");
+    let doc = &h.state().session.active().unwrap().doc;
+    let ran: Vec<&str> = doc.duotone.as_ref().expect("the step ran").inks.iter().map(|ink| ink.name.as_str()).collect();
+    assert_eq!(ran, ["Red", "Blue", "Gold"]);
+}

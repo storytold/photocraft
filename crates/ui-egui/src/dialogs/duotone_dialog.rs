@@ -196,9 +196,12 @@ fn own_inks(app: &PhotocraftApp) -> Option<Vec<DuotoneInk>> {
     doc.duotone.as_ref().filter(|_| doc.mode == ColorMode::Duotone).map(|d| d.inks.clone())
 }
 
-/// The inks OK would leave unchanged: a Duotone document's own, else the built-in ones the command fills in.
+/// The inks OK would leave unchanged, one per row: a Duotone document's own, then the built-in ones the command adds
+/// for a larger type; on another document the built-in ones.
 fn opening_inks(app: &PhotocraftApp) -> Vec<DuotoneInk> {
-    own_inks(app).unwrap_or_else(|| photocraft_engine::mode_cmds::default_inks(INKS))
+    let mut inks = own_inks(app).unwrap_or_default();
+    inks.extend(photocraft_engine::mode_cmds::default_inks(INKS).into_iter().skip(inks.len()));
+    inks
 }
 
 /// The values the rows open with: a Duotone document's inks, else the built-in inks for the type the dialog opens
@@ -373,15 +376,23 @@ pub(crate) fn preview_params(app: &PhotocraftApp, command: &str, fields: &Dialog
 }
 
 /// An editor opened on a recorded step (Record Again, a paused step's dialog): the step's `inks` go into the rows, as
-/// the command reads them for the step's type, so OK unchanged keeps the step's inks. The dialog has no field for
-/// `inks` itself.
+/// the command reads them for the step's type, so OK unchanged keeps the step's inks. A step without `inks` gets the
+/// inks the command runs it with for its type ([`opening_inks`]), so OK unchanged leaves `inks` out again. Rows a
+/// later change of Type adds stay empty. The dialog has no field for `inks` itself.
 pub(crate) fn fill_recorded(app: &mut PhotocraftApp, command: &str, dialog: DialogId, values: &Value) {
     if command != COMMAND {
         return;
     }
-    let Some(inks) = values.get("inks") else { return };
+    let opening = opening_inks(app);
     let Some(form) = app.framework.dialogs.get_mut_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(dialog) else { return };
-    let Ok(inks) = photocraft_engine::mode_cmds::inks_of_params(inks, live(form.fields())) else { return };
+    let n = live(form.fields());
+    let (inks, recorded) = match values.get("inks") {
+        Some(inks) => match photocraft_engine::mode_cmds::inks_of_params(inks, n) {
+            Ok(inks) => (inks, true),
+            Err(_) => return,
+        },
+        None => (opening.into_iter().take(n).collect::<Vec<_>>(), false),
+    };
     let mut fields = form.fields().clone();
     for i in 1..=INKS {
         match inks.get(i - 1) {
@@ -397,7 +408,9 @@ pub(crate) fn fill_recorded(app: &mut PhotocraftApp, command: &str, dialog: Dial
             }
         }
     }
-    form.set_field(RECORDED_INKS, FieldValue::Bool(true));
+    if recorded {
+        form.set_field(RECORDED_INKS, FieldValue::Bool(true));
+    }
 }
 
 /// The row of an action id: `ink2Color` → 2.
