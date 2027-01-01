@@ -277,7 +277,8 @@ fn other_opens_the_color_picker_and_ok_sets_the_option() {
 }
 
 /// #25790: a preset picked in the bar's Size for a selected board resizes it from the top left and stores the preset's
-/// name on it, in one step; a size typed afterwards clears the name.
+/// name on it, in one step; a size typed afterwards keeps the stored name (only an explicit preset changes it), and Size
+/// shows Custom for it because the name's size no longer matches.
 #[test]
 fn a_preset_picked_for_a_board_stores_its_name() {
     let mut app = app();
@@ -292,6 +293,27 @@ fn a_preset_picked_for_a_board_stores_its_name() {
     assert_eq!(preset(&app).as_deref(), Some("Watch 38 mm"));
     assert_eq!(steps(&app), s0 + 1);
     bar::route(&mut app, Some(id), size_event(300.0, 340.0), None, None);
-    assert_eq!(preset(&app).as_deref(), Some(""), "a typed size is Custom");
+    assert_eq!(boards(&app)[0].1, Rect::new(100, 100, 400, 440), "the typed size");
+    assert_eq!(preset(&app).as_deref(), Some("Watch 38 mm"), "a typed size keeps the stored name");
     assert!(!bar::pick_preset(&mut app, id, usize::MAX), "an index the list does not have does nothing");
+}
+
+/// #25790: with several boards selected a preset is not stored as a name (the `layers` form takes no preset); its size
+/// events resize every selected board in one step, as a typed size does (#33254).
+#[test]
+fn a_preset_picked_with_several_boards_selected_resizes_all_of_them() {
+    let mut app = app();
+    let (a, _) = two_boards(&mut app);
+    let watch = photocraft_engine::artboard_cmds::PRESETS.iter().position(|p| p.name == "Watch 38 mm").expect("the 38 mm watch is listed");
+    let rects = |app: &PhotocraftApp| boards(app).iter().map(|b| b.1).collect::<Vec<_>>();
+    let (before, steps0) = (rects(&app), steps(&app));
+    assert!(!bar::pick_preset(&mut app, LayerId(a), watch), "the pick is not taken for one board of several");
+    assert_eq!((rects(&app), steps(&app)), (before, steps0), "nothing changed");
+    bar::route(&mut app, Some(LayerId(a)), size_event(272.0, 340.0), None, None);
+    assert_eq!(rects(&app), [Rect::new(0, 0, 272, 340), Rect::new(300, 0, 572, 340)]);
+    assert_eq!(steps(&app), steps0 + 1);
+    assert_eq!(last_label(&app).as_deref(), Some("Edit Artboards"));
+    let names =
+        boards(&app).iter().map(|x| app.session.active().unwrap().doc.layer(x.0).and_then(|l| l.artboard()).map(|a| a.preset.clone())).collect::<Vec<_>>();
+    assert_eq!(names, [Some(String::new()), Some(String::new())], "no name is stored");
 }

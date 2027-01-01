@@ -281,9 +281,14 @@ pub(crate) fn route(app: &mut PhotocraftApp, board: Option<LayerId>, size: EditE
 }
 
 /// Preset `index` of [`PRESETS`] picked in Size for `board`: one `layer.artboard.set` step that resizes the board from
-/// the preset's name and stores the name on it (#25790). `false` for an index the list does not have.
+/// the preset's name and stores the name on it (#25790). `false`, and nothing done, for an index the list does not have
+/// and while the size goes to several boards (see [`sized_boards`]): the `layers` form of `layer.artboard.set` takes no
+/// preset, so [`route`] sends such a pick's size events to every one of them instead.
 pub(crate) fn pick_preset(app: &mut PhotocraftApp, board: LayerId, index: usize) -> bool {
     let Some(preset) = PRESETS.get(index) else { return false };
+    if sized_boards(app, board).len() > 1 {
+        return false;
+    }
     let r = app.run("layer.artboard.set", json!({"layer": board.0, "preset": preset.name}));
     super::report(app, r);
     true
@@ -307,7 +312,8 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The board's stored preset, so Size shows it when two presets share the board's size.
     let stored = id.and_then(|id| app.session.active()?.doc.layer(id)?.artboard().map(|a| a.preset.clone())).filter(|name| !name.is_empty());
     let out = ArtboardBar::new(target, &presets).preset(stored.as_deref()).show(ui);
-    // The size events of a preset a board took are not sent: they would clear the name it stored.
+    // A preset picked for the one board the size goes to stores its name, so its size events are not sent as well. With
+    // several boards selected the pick is not taken and its size events resize all of them, as a typed size does.
     let picked = id.zip(out.preset).is_some_and(|(board, index)| pick_preset(app, board, index));
     route(app, id, if picked { EditEvents::new() } else { out.size }, out.background, out.pick_color);
 }
