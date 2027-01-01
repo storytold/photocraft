@@ -909,6 +909,8 @@ impl Loader<'_> {
             from_artboard,
             first_ids: Default::default(),
             effects_hidden: false,
+            // Not saved: a reopened document is shown without a 32-bit preview adjustment.
+            hdr_preview: Default::default(),
             canvas_state: Default::default(),
         };
         // A type layer saved before paragraphs kept their hyphenation limits, or their word spacing, letter spacing

@@ -16,6 +16,7 @@ pub mod comps;
 pub mod effects;
 pub mod frame;
 pub mod generative;
+mod hdr_preview;
 pub mod import_conversion;
 pub mod layer_tree;
 pub mod mode;
@@ -42,6 +43,7 @@ pub use effects::{
 };
 pub use frame::Frame;
 pub use generative::Generative;
+pub use hdr_preview::HdrPreview;
 pub use mode::{ColorIndices, ColorTable, Duotone, DuotoneInk, StackMode};
 pub use pattern::Pattern;
 pub use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
@@ -1272,6 +1274,9 @@ pub struct Document {
     /// Show All Effects. Part of the document, so undo and redo move it with the effects. Not saved: a reopened
     /// file's entry reads Hide All Effects.
     pub effects_hidden: bool,
+    /// View › 32-bit Preview Options: how the document is shown while it is 32-bit. Part of the document, so its
+    /// history step is undone and redone with it; the pixels do not depend on it. Not saved.
+    pub hdr_preview: HdrPreview,
     /// The canvas changes (rotation, Image Size, Crop…) between the document as opened and this one.
     pub canvas_state: CanvasState,
     /// The id a layer was first made under, for each id that Layer from Background or Background from Layer has since
@@ -1377,6 +1382,7 @@ impl Document {
             content_credentials: false,
             from_artboard: Vec::new(),
             effects_hidden: false,
+            hdr_preview: HdrPreview::default(),
             canvas_state: CanvasState::default(),
             first_ids: Default::default(),
         }

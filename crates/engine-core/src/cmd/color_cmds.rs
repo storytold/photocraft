@@ -463,8 +463,6 @@ pub struct ColorState {
     /// Each with the path it was taken for.
     held: [Mutex<Option<(String, crate::silent_path::Hold)>>; 3],
     pub(crate) display: crate::display_color::DisplayCaches,
-    /// View › 32-bit Preview Options per document.
-    pub hdr: HashMap<DocId, crate::proof_sim::HdrPreview>,
 }
 
 /// When a profile file was last written and how long it is: enough to tell that the file behind a working-space
@@ -988,7 +986,7 @@ impl ColorState {
     /// View › 32-bit Preview Options of `doc` when they change the display (a 32-bit document
     /// with a non-default exposure or gamma).
     pub fn hdr_preview(&self, doc: &Document) -> Option<crate::proof_sim::HdrPreview> {
-        if crate::proof_sim::hdr_active(self, doc) { self.hdr.get(&doc.id).copied() } else { None }
+        crate::proof_sim::hdr_active(self, doc).then_some(doc.hdr_preview)
     }
 
     /// What the canvas should do for `doc`: `None` when the canvas values go to the screen

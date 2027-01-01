@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 use super::HdrPreview;
 use crate::Session;
 use crate::actions_cmds::{ActionStep, ActionsExt};
-use crate::color_cmds::ColorExt;
 
 const CMD: &str = "view.thirtyTwoBitPreviewOptions";
 
@@ -15,7 +14,7 @@ fn new_doc(s: &mut Session, depth: u32) {
 
 /// The active document's preview, where one was set.
 fn preview(s: &Session) -> Option<HdrPreview> {
-    s.color().hdr.get(&s.active().unwrap().doc.id).copied()
+    Some(s.active().unwrap().doc.hdr_preview).filter(|h| *h != HdrPreview::default())
 }
 
 /// The steps `run` leaves in an action recorded around it, as the action "Preview".

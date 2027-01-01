@@ -510,9 +510,10 @@ fn warns_in_linear_light(app: &PhotocraftApp, doc: &photocraft_doc::Document, di
         && app.session.color().canvas_display_for(doc, display).is_ok_and(|d| d.monitor_is_srgb)
 }
 
-/// View › 32-bit Preview Options for the GPU canvas shader: (exposure, gamma) when active.
+/// View › 32-bit Preview Options for the GPU canvas shader: (exposure, gamma) when active. While the dialog is open
+/// with Preview on, these are its values (#27387).
 pub(super) fn hdr_preview(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> Option<[f32; 2]> {
-    app.session.color().hdr_preview(doc).map(|h| [h.exposure, h.gamma])
+    crate::workspace_ui::preview32_shown(app, doc).map(|h| [h.exposure, h.gamma])
 }
 
 /// What the GPU canvas's shader does to a document's texels beyond their plain conversion to the monitor: the 32-bit

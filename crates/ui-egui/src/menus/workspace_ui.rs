@@ -16,12 +16,12 @@ use craft::ui::contract::{Bind, CommandSet as _, EnterConfirms, Entry};
 use craft::ui::dialog::{Alert, ButtonPlace, DialogId, DialogResult, PromptAnswer, PromptChoice, StackDialog as _, StandardPrompt};
 use craft::ui::docking::{WorkspaceAsk, WorkspaceCommands, run_workspace, workspace_states};
 use craft::ui::patterns::dock::{HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace};
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::commands::CommandState;
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::OptionsBarPlace;
 use craft::ui::value_drag::SliderScale;
-use photocraft_engine::color_cmds::ColorExt;
+use photocraft_doc::HdrPreview;
 use photocraft_engine::prefs::{DEFAULT_TOOLBAR, Preferences, ToolbarCustomization};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -1246,6 +1246,13 @@ pub(crate) fn owns_param(key: &str) -> bool {
 
 /// A shell parameter dialog's OK: runs its command with the fields; an error goes to the status line.
 pub(crate) fn run_param(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
+    // 32-bit Preview Options showed its values on the document it opened on: OK gives them to that one only.
+    let opened_on = crate::dialogs::params::captured(app, &result.key).get("document").and_then(Value::as_u64);
+    if result.key == PREVIEW32 && opened_on != app.session.active().map(|st| st.doc.id.0) {
+        app.ui.status = "the document the dialog was opened in is no longer the active one".into();
+        app.ui.status_error = true;
+        return;
+    }
     let params = serde_json::to_value(&result.fields).unwrap_or_default();
     if let Err(message) = crate::menus::invoke(app, ctx, &result.key, params) {
         app.ui.status = message;
@@ -1261,6 +1268,11 @@ fn open_form(app: &mut PhotocraftApp, key: &'static str, title: &'static str, fi
     // another document would load over them, and OK would apply them here.
     let id = if key == EXTRAS_OPTIONS {
         crate::dialogs::params::open_param_unsaved(app, key, fields, Value::Null, build)
+    } else if key == PREVIEW32 {
+        // 32-bit Preview Options opens on the active document's values and previews on that document (#27387):
+        // remembered values would load over the ones the document has, also after Undo.
+        let captured = json!({"document": app.session.active().map(|st| st.doc.id.0)});
+        crate::dialogs::params::open_param_unsaved(app, key, fields, captured, build)
     } else {
         crate::dialogs::params::open_param(app, key, fields, Value::Null, build)
     };
@@ -1280,6 +1292,8 @@ fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> i
                 values.set(EnterConfirms::new(true));
             });
         }
+        // The Preview check box, on at every opening: the canvas shows the form's values while it is on (#27387).
+        form = form.previews(key == PREVIEW32);
         form.shaped(move |dialog| {
             let dialog = dialog.overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(1.0, 0.9))));
             // Save Pixel Aspect Ratio stands OK and Cancel beside its fields; the other forms keep them at the foot.
@@ -1315,8 +1329,7 @@ fn open_extras(app: &mut PhotocraftApp) -> Result<Value, String> {
 }
 
 fn open_preview32(app: &mut PhotocraftApp) -> Option<Result<Value, String>> {
-    let d = app.session.active()?;
-    let h = app.session.color().hdr.get(&d.doc.id).copied().unwrap_or_default();
+    let h = app.session.active()?.doc.hdr_preview;
     let method = if h.highlight_compression { "highlightCompression" } else { "exposureGamma" };
     let fields = DialogFields::from_pairs([
         ("method", FieldValue::Text(method.into())),
@@ -1331,6 +1344,49 @@ fn open_preview32(app: &mut PhotocraftApp) -> Option<Result<Value, String>> {
         Param::new("gamma", tl!("Gamma:"), ParamKind::range(0.1, 9.99, 1.0, SliderScale::Linear)).enabled_when("method", "exposureGamma"),
     ];
     Some(open_form(app, PREVIEW32, "32-bit Preview Options", fields, params))
+}
+
+/// The open 32-bit Preview Options dialog's values, while its Preview box is on and not held down and `doc` is the
+/// document it was opened on. Nothing is written before OK, so Cancel, Escape and Preview off show the document's own.
+fn preview32_live(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> Option<HdrPreview> {
+    let dialogs = &app.framework.dialogs;
+    let dialog = dialogs.stack().ids().filter_map(|id| dialogs.get_by_id::<HostedParamDialog>(id)).find(|dialog| dialog.key() == Some(PREVIEW32))?;
+    if !dialog.is_previewing() || dialog.is_comparing() {
+        return None;
+    }
+    let captured = crate::dialogs::params::captured(app, PREVIEW32);
+    if captured.get("document").and_then(Value::as_u64) != Some(doc.id.0) {
+        return None;
+    }
+    // The limits and the methods are the command's (`view.thirtyTwoBitPreviewOptions`): the canvas shows what OK gives.
+    let fields = dialog.fields();
+    let stored = doc.hdr_preview;
+    let number = |key: &str| fields.number(key).filter(|v| v.is_finite());
+    Some(HdrPreview {
+        highlight_compression: match fields.text("method") {
+            Some("highlightCompression") => true,
+            Some("exposureGamma" | "exposureAndGamma") => false,
+            _ => stored.highlight_compression,
+        },
+        exposure: number("exposure").map_or(stored.exposure, |v| (v as f32).clamp(-20.0, 20.0)),
+        gamma: number("gamma").map_or(stored.gamma, |v| (v as f32).clamp(0.1, 9.99)),
+    })
+}
+
+/// The 32-bit preview the canvas shows for `doc`: the open dialog's values while it previews on this document
+/// (#27387), else the document's own; `None` where nothing is adjusted (not 32-bit, Highlight Compression, 0 and 1).
+pub(crate) fn preview32_shown(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> Option<HdrPreview> {
+    if doc.depth != photocraft_doc::SampleType::F32 {
+        return None;
+    }
+    Some(preview32_live(app, doc).unwrap_or(doc.hdr_preview)).filter(|h| !h.is_identity())
+}
+
+/// Changes with the values the open 32-bit Preview Options dialog shows on the active document's canvas, which no
+/// input to the canvas changes; `None` while it shows none.
+pub(crate) fn preview32_canvas_key(app: &PhotocraftApp) -> Option<(bool, u32, u32)> {
+    let h = preview32_live(app, &app.session.active()?.doc)?;
+    Some((h.highlight_compression, h.exposure.to_bits(), h.gamma.to_bits()))
 }
 
 /// Run a shell command, or open its dialog. `None` when `id` isn't ours.
@@ -1961,6 +2017,10 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 }
 
 #[cfg(test)]
+#[path = "preview32_live_preview_tests.rs"]
+mod preview32_live_preview_tests;
+
+#[cfg(test)]
 #[path = "workspace_reset_captured_toolbar_tests.rs"]
 mod workspace_reset_captured_toolbar_tests;
 
@@ -2135,8 +2195,8 @@ mod tests {
             app.framework.dialogs.set_json_field(&ctx, id, field, value).unwrap();
         }
         crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-        let d = app.session.active().unwrap().doc.id;
-        assert_eq!((app.session.color().hdr[&d].exposure, app.session.color().hdr[&d].gamma), (1.5, 1.5));
+        let h = app.session.active().unwrap().doc.hdr_preview;
+        assert_eq!((h.exposure, h.gamma), (1.5, 1.5));
 
         // Highlight Compression disables the two ranges.
         menu(&mut app, PREVIEW32, &json!({})).expect("handled").unwrap();
