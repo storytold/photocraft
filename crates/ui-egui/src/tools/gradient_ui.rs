@@ -64,8 +64,9 @@ pub struct LiveGradient {
     /// which identify stops across edits, so reconstructing the preview from `panel` alone can look like an external
     /// host change to a gesture still in progress.
     panel_value: Option<(DocId, LayerId, GradientFill, GradientFill)>,
-    /// Pending edit from the Gradient Editor panel's stop bar over the tool gradient.
-    preset: Option<craft::color_ui::ui::gradient::GradientStops>,
+    /// What the Gradient tool's Gradient Editor dialog opened on, while it is open: the stops shown and the
+    /// foreground and background colours its live stops showed.
+    pub(crate) tool_editor: Option<editor::Opening>,
     /// Cached preview document by key.
     preview: Option<(u64, Arc<Document>)>,
     /// Screen point of the Enter-opened gradient preset picker while it is open (#17545).
@@ -82,7 +83,6 @@ impl LiveGradient {
 /// Whether an uncommitted gradient gesture must finish before applying a saved vector.
 pub(crate) fn editing(app: &PhotocraftApp) -> bool {
     app.canvas_tools.gradient.from.is_some()
-        || app.gradient.preset.is_some()
         || app.session.active().is_some_and(|state| app.gradient.panel_in_document(state.doc.id).is_some())
 }
 
