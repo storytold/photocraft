@@ -287,3 +287,15 @@ fn sort_entries_without_a_column_or_rows_do_nothing() {
     fire(&mut h, "measurementLogMenu.deleteColumns");
     assert!(shown(&h).is_empty());
 }
+
+/// A sort by a column that automation deleted does not come back when the column is restored.
+#[test]
+fn a_sort_by_a_column_deleted_through_automation_is_forgotten() {
+    let mut h = panel(app());
+    header_menu(&mut h, "Area", "Sort Ascending");
+    h.state_mut().run("measurementLog.removeColumns", json!({"columns": ["area"]})).unwrap();
+    h.run_steps(4);
+    h.state_mut().run("measurementLog.restoreColumns", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(shown(&h), LABELS, "back in record order, not sorted by Area again");
+}

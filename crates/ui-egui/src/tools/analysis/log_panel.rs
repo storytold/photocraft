@@ -99,8 +99,9 @@ fn menu_bits(app: &PhotocraftApp) -> u32 {
 }
 
 /// The state of each command of the menu. The log's own actions are enabled while the log has rows, whatever is selected
-/// (as measured in the reference); the four that act on the selection also need the panel to be showing (the active tab of
-/// an expanded group, or open in a flyout).
+/// (as measured in the reference); the four that act on the selection and the header menu's rows (but Restore Deleted
+/// Columns, which acts on no selection) also need the panel to be showing (the active tab of an expanded group, or open
+/// in a flyout).
 /// The header menu's rows are named here, in the interface language: Sort Ascending and Sort Descending while a column
 /// is picked (the one right-clicked, else the selected one), Delete… while a column is selected, Restore Deleted
 /// Columns while a column is deleted.
@@ -122,7 +123,8 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
             vec![analysis(DEFAULT_SCALE, 0, Some(4)), analysis(SET_SCALE, 1, Some(5)), analysis(SELECT_DATA_POINTS, 2, Some(6)), analysis(RECORD, 3, None)];
         // They act on a selection that outlives a hidden panel, so they wait for the panel to show.
         states.extend(OWN.map(|id| (CommandRef::new(id), CommandState::new().enabled(bit(7) && bit(11)))));
-        let header = |id: &str, title: &str, at: u32| (CommandRef::new(id), CommandState::new().enabled(bit(at) && bit(11)).title(title));
+        let header =
+            |id: &str, title: &str, at: u32| (CommandRef::new(id), CommandState::new().enabled(bit(at) && (bit(11) || id == RESTORE_COLUMNS)).title(title));
         states.extend([
             header(SORT_ASCENDING, tl!("Sort Ascending"), 8),
             header(SORT_DESCENDING, tl!("Sort Descending"), 8),
@@ -158,7 +160,9 @@ fn actionable_rows(app: &PhotocraftApp) -> Vec<u64> {
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     let id = command.id.as_str();
     let result = match id {
-        SELECT_ALL | DESELECT_ALL | SORT_ASCENDING | SORT_DESCENDING | DELETE_COLUMNS | RESTORE_COLUMNS if !panel_showing(app) => Ok(()),
+        SELECT_ALL | DESELECT_ALL | EXPORT_SELECTED | DELETE_SELECTED | SORT_ASCENDING | SORT_DESCENDING | DELETE_COLUMNS if !panel_showing(app) => {
+            Err(tl!("Show the Measurement Log first.").to_owned())
+        }
         SELECT_ALL => {
             let ids = shown_order(app);
             app.ui.analysis.log_selected = Selection::new(ids.clone(), ids.last().copied(), ids.first().copied());
@@ -220,6 +224,8 @@ struct LogView {
     anchor: Option<&'static str>,
     /// The column whose header was right-clicked last, which the header menu's Sort entries sort by.
     menu_column: Option<&'static str>,
+    /// The column clicked (or a drag ended on) last, which Sort uses when none was right-clicked.
+    clicked: Option<&'static str>,
     /// The column under the press of a drag across the headers.
     drag_from: Option<&'static str>,
     /// The selections before that drag, brought back when it turns out to resize a column.
@@ -262,7 +268,7 @@ fn static_key(key: &ColumnKey) -> Option<&'static str> {
 /// The column the header menu's Sort entries sort by: the one right-clicked, else the one clicked last while it is
 /// still selected, else the last selected one.
 fn sort_target(view: &LogView) -> Option<&'static str> {
-    view.menu_column.or_else(|| view.anchor.filter(|key| view.columns.contains(key))).or_else(|| view.columns.last().copied())
+    view.menu_column.or_else(|| view.clicked.filter(|key| view.columns.contains(key))).or_else(|| view.columns.last().copied())
 }
 
 /// The columns Delete… and the trash button delete: the selected ones, else the one right-clicked.
@@ -320,7 +326,7 @@ fn sorted<'a>(log: &'a [LogRow], sort: Option<&ColumnSort>) -> Vec<&'a LogRow> {
 }
 
 /// The columns the log shows: those of its data points and values, less the deleted ones.
-fn shown_columns(app: &PhotocraftApp) -> Vec<&'static str> {
+pub(super) fn shown_columns(app: &PhotocraftApp) -> Vec<&'static str> {
     let analysis = &app.session.analysis;
     analysis_cmds::shown_log_columns(&analysis.log, &analysis.data_points, &analysis_cmds::removed_columns(app.session.prefs()))
 }
@@ -412,6 +418,7 @@ pub(crate) fn delete_columns_answer(app: &mut PhotocraftApp, _ctx: &egui::Contex
         return true;
     }
     let result = delete_columns(app, &columns);
+    let first_save_failed = matches!(result, Ok(Some(_)));
     let deleted = report_delete(app, result);
     // "Don't show again" is kept once the columns are gone (even when the preference of the deleted columns could not be
     // saved), so a delete that failed asks again.
@@ -419,9 +426,17 @@ pub(crate) fn delete_columns_answer(app: &mut PhotocraftApp, _ctx: &egui::Contex
         app.session.edit_prefs(|prefs| {
             prefs.dialogs.insert(DELETE_COLUMNS_PREF.into(), json!({"skip": true}));
         });
-        if let Err(error) = crate::prefs_ui::save_preferences(app) {
-            app.ui.status = crate::i18n::fmt(tl!("Columns deleted, but the preference could not be saved: {error}"), &[("error", &error)]);
-            app.ui.status_error = true;
+        match crate::prefs_ui::save_preferences(app) {
+            Err(error) => {
+                app.ui.status = crate::i18n::fmt(tl!("Columns deleted, but the preference could not be saved: {error}"), &[("error", &error)]);
+                app.ui.status_error = true;
+            }
+            // This write saved everything, the deleted columns too: the earlier failure is over.
+            Ok(()) if first_save_failed => {
+                app.ui.status.clear();
+                app.ui.status_error = false;
+            }
+            Ok(()) => {}
         }
     }
     true
@@ -654,6 +669,12 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
     view.columns.retain(|key| keys.contains(key));
     view.menu_column = view.menu_column.filter(|key| keys.contains(key));
     view.anchor = view.anchor.filter(|key| keys.contains(key));
+    view.clicked = view.clicked.filter(|key| keys.contains(key));
+    // A sort by a column that was deleted, from anywhere, is forgotten, so it does not return with the column.
+    let removed = analysis_cmds::removed_columns(app.session.prefs());
+    if view.sort.as_ref().and_then(|sort| sort.key.as_str()).is_some_and(|key| removed.contains(&key)) {
+        view.sort = None;
+    }
     view.columns.sort_by_key(|key| order.iter().position(|k| k == key));
     let strip = header_strip(out);
     let (pointer, modifiers) = ui.input(|i| (i.pointer.clone(), i.modifiers));
@@ -682,6 +703,7 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
             }
             // The selection moved on: the header menu acts on it, not on a column right-clicked earlier.
             view.menu_column = None;
+            view.clicked = Some(key);
             picked = true;
         }
     }
@@ -702,6 +724,7 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
     {
         view.columns = column_range(&order, from, to);
         view.anchor = Some(from);
+        view.clicked = Some(to);
         picked = true;
     }
     if !pointer.primary_down() && !pointer.primary_pressed() {
@@ -718,12 +741,16 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
         picked = false;
     }
     if pointer.secondary_pressed()
-        && let Some(key) = on_header(pointer.interact_pos()).and_then(|at| column_at(&spans, at.x, false))
+        && let Some(at) = on_header(pointer.interact_pos())
     {
-        view.menu_column = Some(key);
-        if !view.columns.contains(&key) {
+        // Off the data columns (the row number header, the strip beside the last column) it names none.
+        view.menu_column = column_at(&spans, at.x, false);
+        if let Some(key) = view.menu_column
+            && !view.columns.contains(&key)
+        {
             view.columns = vec![key];
             view.anchor = Some(key);
+            view.clicked = Some(key);
             picked = true;
         }
     }
@@ -744,6 +771,13 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
             }
         }
         painter.set(tint_slot, egui::Shape::Vec(shapes));
+        // A line under each selected header, on top of the table's own fills: the tint alone could be hidden by them, and
+        // a colour is not the only sign.
+        let accent = crate::theme::Tokens::get(&ctx).accent;
+        for (_, span) in spans.iter().filter(|(key, _)| view.columns.contains(key)) {
+            let line = egui::Rect::from_min_max(egui::pos2(span.min, strip.bottom() - 2.0), egui::pos2(span.max, strip.bottom()));
+            painter.rect_filled(line, 0.0, accent);
+        }
     }
     ctx.data_mut(|d| d.insert_temp(view_id(), view));
 }

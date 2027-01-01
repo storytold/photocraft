@@ -158,7 +158,8 @@ fn delete_and_the_trash_button_ask_before_removing_the_selected_columns() {
     open_header_menu(&mut h, "Area");
     h.get_by_role_and_label(Role::MenuItem, "Delete…").click();
     h.run_steps(6);
-    assert!(question(&h).is_some());
+    let prompt = h.state().framework.dialogs.get::<StandardPrompt>().unwrap();
+    assert_eq!(prompt.shown_message(h.state().framework.host()), "Delete the selected columns?");
     h.key_press(egui::Key::Escape);
     h.run_steps(4);
     assert!(question(&h).is_none());
@@ -327,10 +328,11 @@ fn the_list_leaves_out_deleted_values_and_an_export_with_no_column_is_refused() 
     let shown: Vec<String> = list["columns"].as_array().unwrap().iter().filter_map(|c| c.as_str().map(str::to_owned)).collect();
     app.run("measurementLog.removeColumns", json!({"columns": shown})).unwrap();
     let refused = app.run("measurementLog.export", json!({}));
-    assert!(refused.is_err_and(|e| e.contains("every column")), "an export with nothing to write says so");
+    assert!(refused.is_err_and(|e| e.contains("not deleted")), "an export with nothing to write says so");
 }
 
-/// The trash button keeps the keyboard focus when its name changes with what is selected.
+/// The trash button keeps the keyboard focus when its name changes with what is selected (here by the selection changing
+/// from rows to a column; the header click itself moves the focus to the header, as any click does).
 #[test]
 fn the_trash_button_keeps_focus_when_its_name_changes() {
     let mut h = panel(app());

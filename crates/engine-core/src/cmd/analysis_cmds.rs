@@ -1691,17 +1691,13 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         s.analysis.log.push(LogRow { id: s.analysis.next_row, number: s.analysis.last_number, values: m });
     }
     let new = &s.analysis.log[first_new..];
-    Ok(json!({"source": source, "rows": new}))
+    Ok(json!({"source": source, "rows": rows_without(new, &removed_columns(s.prefs()))}))
 }
 
-fn log_list(s: &mut Session, _p: &Value) -> Result<Value> {
-    let removed = removed_columns(s.prefs());
-    let columns = shown_log_columns(&s.analysis.log, &s.analysis.data_points, &removed);
-    // A deleted column's values are left out of the rows too, as they are from the panel and the export.
-    let rows: Vec<Value> = s
-        .analysis
-        .log
-        .iter()
+/// `rows` as the automation commands report them: a deleted column's values are left out, as they are from the panel
+/// and the export.
+fn rows_without(rows: &[LogRow], removed: &[&'static str]) -> Vec<Value> {
+    rows.iter()
         .map(|r| {
             let mut row = json!(r);
             if let Some(values) = row.get_mut("values").and_then(Value::as_object_mut) {
@@ -1709,8 +1705,13 @@ fn log_list(s: &mut Session, _p: &Value) -> Result<Value> {
             }
             row
         })
-        .collect();
-    Ok(json!({"rows": rows, "columns": columns}))
+        .collect()
+}
+
+fn log_list(s: &mut Session, _p: &Value) -> Result<Value> {
+    let removed = removed_columns(s.prefs());
+    let columns = shown_log_columns(&s.analysis.log, &s.analysis.data_points, &removed);
+    Ok(json!({"rows": rows_without(&s.analysis.log, &removed), "columns": columns}))
 }
 
 /// The log's columns in Photoshop's order: one per data point enabled in Select Data Points, so a log with one
@@ -1773,7 +1774,8 @@ fn store_removed(s: &mut Session, removed: &[&'static str]) {
     });
 }
 
-/// Deletes columns from the log: they are hidden now, for new rows and after a restart, and left out of the export.
+/// Deletes columns from the log: they are hidden now, for new rows, in the list and in the export, and after a restart
+/// where the session has a settings store.
 /// The recorded values and Select Data Points stay as they are.
 fn log_remove_columns(s: &mut Session, p: &Value) -> Result<Value> {
     let keys = columns_param("measurementLog.removeColumns", p, true)?.unwrap_or_default();
@@ -1870,7 +1872,7 @@ fn log_export(s: &mut Session, p: &Value) -> Result<Value> {
     let columns = shown_log_columns(&rows, &s.analysis.data_points, &removed_columns(s.prefs()));
     // A file of empty lines is no export: say so instead of reporting rows written.
     if columns.is_empty() && !rows.is_empty() {
-        return Err(bad("measurementLog.export", "every column of the log is deleted: restore one with measurementLog.restoreColumns first"));
+        return Err(bad("measurementLog.export", "none of the rows has a column that is not deleted: restore one with measurementLog.restoreColumns first"));
     }
     let csv = log_csv_columns(&rows, &columns);
     match p.get("path").and_then(Value::as_str) {
@@ -2140,7 +2142,15 @@ pub fn specs() -> Vec<CommandSpec> {
             count_set_group,
             true
         ),
-        spec!("measurementLog.list", "Measurement Log", [], r##"{} → rows and columns"##, always, log_list, false),
+        spec!(
+            "measurementLog.list",
+            "Measurement Log",
+            [],
+            r##"{} → rows and columns (deleted columns' values are left out of the rows)"##,
+            always,
+            log_list,
+            false
+        ),
         spec!(
             "measurementLog.delete",
             "Delete Measurements",
@@ -2172,7 +2182,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "measurementLog.export",
             "Export Measurements…",
             [],
-            r##"{"path":str? (CSV file; omitted → returns the CSV text),"rows":[ids]? (exported in the order given, so an agent that sorts passes its order; unknown or repeated ids are skipped; omitted → every row in record order)} (deleted columns are left out; refused while every column is deleted)"##,
+            r##"{"path":str? (CSV file; omitted → returns the CSV text),"rows":[ids]? (exported in the order given, so an agent that sorts passes its order; unknown or repeated ids are skipped; omitted → every row in record order)} (deleted columns are left out; refused while none of the rows has a column that is not deleted)"##,
             always,
             log_export,
             true
