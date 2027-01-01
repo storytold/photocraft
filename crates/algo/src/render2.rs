@@ -1430,6 +1430,8 @@ struct FrameLayout {
     count: usize,
     step: f32,
     lines: usize,
+    /// Distance between parallel lines; shrunk so the whole stack stays inside the frame area.
+    pitch: f32,
     vine: [f32; 4],
     fl: [f32; 4],
     lf: [f32; 4],
@@ -1449,8 +1451,9 @@ impl FrameLayout {
         let margin = short * (0.04 + 0.0022 * spec.margin.clamp(1.0, 100.0));
         let unit = short * (0.008 + spec.size.clamp(1.0, 100.0) / 100.0 * 0.05);
         let thick = (unit * 0.04 + short * 0.00012 * spec.thickness.clamp(1.0, 200.0)).max(0.6);
-        let arr = (spec.arrangement.clamp(1.0, 200.0) - 1.0) / 199.0;
-        let spacing = unit * (4.0 - 3.2 * arr);
+        // 1–100 keeps its original spacing; 101–200 continues towards denser ornaments.
+        let arrangement = spec.arrangement.clamp(1.0, 200.0);
+        let spacing = if arrangement <= 100.0 { unit * (4.0 - 3.2 * arrangement / 100.0) } else { unit * (0.8 - 0.4 * (arrangement - 100.0) / 100.0) };
         let inset = margin + unit;
         let b = Border {
             x0: canvas.x0 as f32 + inset,
@@ -1458,6 +1461,14 @@ impl FrameLayout {
             w: (canvas.width() as f32 - 2.0 * inset).max(1.0),
             h: (canvas.height() as f32 - 2.0 * inset).max(1.0),
         };
+        let style = FRAME_STYLES[(spec.frame.clamp(1, FRAME_STYLES.len() as u32) - 1) as usize];
+        let lines = spec.lines.clamp(1, 30) as usize;
+        // Half the room for the line stack around the border: outward up to the canvas edge
+        // (less the line and wave width), inward up to the centre (less the inner rule of a double line).
+        let half = b.w.min(b.h) / 2.0;
+        let inward = if style == "doubleLine" { half - unit * 0.6 } else { half - unit * 0.4 };
+        let reach = (inset - thick - unit * 0.4).min(inward).max(0.0);
+        let pitch = if lines > 1 { (thick * 4.0).min(reach / ((lines - 1) as f32 / 2.0)) } else { thick * 4.0 };
         let total = b.len();
         let count = (total / spacing).round().max(4.0) as usize;
         Self {
@@ -1468,11 +1479,12 @@ impl FrameLayout {
             total,
             count,
             step: total / count as f32,
-            lines: spec.lines.clamp(1, 30) as usize,
+            lines,
+            pitch,
             vine: spec.vine_color,
             fl: spec.flower_color,
             lf: spec.leaf_color,
-            style: FRAME_STYLES[(spec.frame.clamp(1, FRAME_STYLES.len() as u32) - 1) as usize],
+            style,
         }
     }
 
@@ -1586,7 +1598,7 @@ impl FrameLayout {
     fn rule_styles(&self, out: &mut Vec<Prim>) {
         let (b, unit, thick, step, vine) = (&self.b, self.unit, self.thick, self.step, self.vine);
         for li in 0..self.lines {
-            let off = (li as f32 - (self.lines - 1) as f32 / 2.0) * thick * 4.0;
+            let off = (li as f32 - (self.lines - 1) as f32 / 2.0) * self.pitch;
             let n = (self.total / 2.0).ceil().max(8.0) as usize;
             let mut prev: Option<(f32, f32)> = None;
             for k in 0..=n {
@@ -1635,6 +1647,10 @@ impl FrameLayout {
     fn inner_rule(&self, out: &mut Vec<Prim>, off: f32) {
         let (b, unit) = (&self.b, self.unit);
         let inner = Border { x0: b.x0 + unit * 0.6 + off, y0: b.y0 + unit * 0.6 + off, w: b.w - 2.0 * (unit * 0.6 + off), h: b.h - 2.0 * (unit * 0.6 + off) };
+        // A line whose inner rectangle has collapsed has no inner rule.
+        if inner.w <= 0.0 || inner.h <= 0.0 {
+            return;
+        }
         for e in 0..4 {
             let (p, _, _) = inner.at([0.0, inner.w, inner.w + inner.h, 2.0 * inner.w + inner.h][e]);
             let (q, _, _) = inner.at([inner.w, inner.w + inner.h, 2.0 * inner.w + inner.h, inner.len() - 0.001][e]);

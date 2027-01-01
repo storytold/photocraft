@@ -47,6 +47,7 @@ fn run_err(params: Value) -> String {
 
 #[test]
 fn schema_and_command_defaults_match_reference() {
+    crate::install().unwrap();
     let spec = crate::commands::find(PICTURE_FRAME).expect("command registered");
     let schema = crate::param_schema::of(spec).expect("parameter schema");
     for (key, min, max, default) in
@@ -177,4 +178,26 @@ fn recorded_margin_zero_plays_using_closest_allowed_value() {
     let (_, m0) = run_frame(200, 150, json!({"margin": 0}));
     let (_, m1) = run_frame(200, 150, json!({"margin": 1}));
     assert_eq!(m0, m1, "margin 0 plays with the closest allowed value (1)");
+}
+
+#[test]
+fn double_line_with_many_wide_lines_stays_inside_the_frame_band() {
+    let double_line = FRAME_STYLES.iter().position(|n| *n == "doubleLine").expect("doubleLine design") + 1;
+    // The last value is the smallest distance the lines may come to the canvas edge.
+    for (w, h, params, min_edge) in [
+        (400u32, 300u32, json!({"frame": double_line, "lines": 30, "thickness": 200}), 1),
+        (400, 300, json!({"frame": double_line, "lines": 15, "thickness": 200}), 1),
+        (200, 150, json!({"frame": double_line}), 1),
+        (32, 32, json!({"frame": double_line}), 0),
+        (32, 32, json!({"frame": double_line, "lines": 30, "thickness": 200}), 0),
+    ] {
+        let (_, px) = run_frame(w, h, params.clone());
+        let (l, t, r, b) = edge_distance(w, h, &px);
+        assert!(l.min(t).min(r).min(b) >= min_edge, "{w}x{h} {params}: lines reach the canvas edge ({l}, {t}, {r}, {b})");
+        let (cx0, cx1, cy0, cy1) = (w as usize / 4, 3 * w as usize / 4, h as usize / 4, 3 * h as usize / 4);
+        for (i, chunk) in px.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i % w as usize, i / w as usize);
+            assert!(!(chunk[3] > 0.05 && x >= cx0 && x < cx1 && y >= cy0 && y < cy1), "{w}x{h} {params}: stray stroke at ({x}, {y})");
+        }
+    }
 }
