@@ -764,6 +764,7 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         if reports {
             app.ui.status_error = false;
         }
+        app.delete_paths_error = None;
         let from_input = app.automation_input;
         app.automation_input = from_input && !already_judged;
         let confirmed = crate::dialogs::confirm(app, ctx, id);
@@ -771,6 +772,10 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         confirmed.map_err(|message| crate::file_info_ui::take_control_refusal(app, id).unwrap_or(photocraft_engine::EngineError::Other(message)))?;
         if let Some(outcome) = crate::dialogs::convert_profile_smart_alert::reply(app, asking) {
             return outcome.map_err(photocraft_engine::EngineError::Other);
+        }
+        // A deletion the engine refused replies with its own error, so `command_disabled` is not `internal_error`.
+        if let Some(error) = app.delete_paths_error.take() {
+            return Err(error);
         }
         if reports && app.ui.status_error {
             return Err(photocraft_engine::EngineError::Other(app.ui.status.clone()));

@@ -485,20 +485,25 @@ fn trash_paths(app: &mut PhotocraftApp, rows: &[PathRef], skip: bool) {
     }
 }
 
-fn report_delete(app: &mut PhotocraftApp, result: Result<(), String>) {
+fn report_delete(app: &mut PhotocraftApp, result: Result<(), photocraft_engine::EngineError>) {
     if let Err(error) = result {
-        alerts::report_error(app, error);
+        alerts::report_error(app, error.to_string());
+        // A control Yes replies with the typed error, not the status text.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            app.delete_paths_error = Some(error);
+        }
     }
 }
 
 impl DeletePaths {
-    fn delete(self, app: &mut PhotocraftApp) -> Result<(), String> {
+    fn delete(self, app: &mut PhotocraftApp) -> Result<(), photocraft_engine::EngineError> {
         if let Some(reason) = self.refusal(app) {
-            return Err(reason);
+            return Err(photocraft_engine::EngineError::Other(reason));
         }
         let mut deleted = false;
         let result = self.commands.into_iter().try_for_each(|(cmd, params)| {
-            app.run(cmd, params)?;
+            app.run_typed(cmd, params)?;
             deleted = true;
             Ok(())
         });

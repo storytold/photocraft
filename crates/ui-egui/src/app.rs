@@ -306,6 +306,8 @@ impl PhotocraftApp {
             prompt_order: Default::default(),
             held_record_again: None,
             convert_smart_reply: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            delete_paths_error: None,
             held_insert_menu: None,
             allow_close: false,
             framework,
