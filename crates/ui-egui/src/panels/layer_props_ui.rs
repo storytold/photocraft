@@ -440,6 +440,8 @@ fn follow_transform_hold(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// The section is a memoized view keyed by everything it shows: the layer, its box, the unit, the document's size
 /// and resolution, the link and the language. A command that changes none of them (a layer's opacity, its blend
 /// mode) replays it while the rest of the panel runs. It applies its edits in its run, so a replay applies none.
+/// The key also holds whether the type fields are disabled by a position lock, a full lock, hiding the layer,
+/// or editing that layer in the active document.
 ///
 /// While a transform box is open (Free Transform, Edit › Transform, the Move tool's handles) the section only reads:
 /// the fields take no caret and no edit; a click in them keeps Enter in the panel while Escape stays the transform's
@@ -459,14 +461,16 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
     let boxed = app.ui.transform.is_some();
     key.feed_hash(&(boxed, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
-    if matches!(layer.content, LayerContent::Text(_)) {
-        let editing = app.ui.text_edit.as_ref().is_some_and(|edit| edit.layer == layer.id.0);
-        key.feed_hash(&(layer.locks.position, layer.locks.all, layer.visible, editing));
-    }
+    let type_disabled = matches!(layer.content, LayerContent::Text(_))
+        && (layer.locks.position
+            || layer.locks.all
+            || !layer.visible
+            || (app.ui.text_edit.as_ref().is_some_and(|edit| edit.layer == layer.id.0) && !crate::type_tool::edit_is_elsewhere(app)));
+    key.feed_hash(&type_disabled);
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
-    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box };
+    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, type_disabled };
     // The fields' rect is what the view returns: a replay returns it shifted to the section's new place, which a rect
     // saved from inside the run would not be (#18645). `show_panel` keeps it from the panel's own return, in the same way.
     // Only the part the scrolled panel shows takes a click; scrolled out of view the section still exists, so it keeps
@@ -503,12 +507,14 @@ struct TransformBody<'a> {
     tol: (f64, f64),
     #[memo_props(covered_by = "key", reason = "the key holds whether the box is a type layer's changed one")]
     type_box: bool,
+    #[memo_props(covered_by = "key", reason = "the key holds whether the type layer's fields are disabled")]
+    type_disabled: bool,
 }
 
 /// The Transform section's run: the fields, then the edits they report. It returns where the section's body stands
 /// (`None` for a closed section), which a replay returns moved with the section.
 fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egui::Rect> {
-    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, .. } = body;
+    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, type_disabled, .. } = body;
     let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
     let [w_text, h_text, x_text, y_text] = field_texts(*units, dpi, ppi, dw, dh);
     let line = line_row(layer, [bb[0], bb[1]]);
@@ -528,8 +534,6 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     let boxed = app.ui.transform.is_some();
     let entries = field_unit_entries(boxed);
     let greyed = boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)));
-    let type_disabled = matches!(layer.content, LayerContent::Text(_))
-        && (layer.locks.position || layer.locks.all || !layer.visible || app.ui.text_edit.as_ref().is_some_and(|edit| edit.layer == layer.id.0));
     // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
     // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
     let mut body = None;
@@ -538,7 +542,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
         let (fields, flip) = craft::ui::runtime::env::with_env(
             ui,
             |set| {
-                if greyed || type_disabled {
+                if greyed || *type_disabled {
                     set.enabled = Some(false);
                 } else if boxed {
                     set.read_only = Some(true);

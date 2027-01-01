@@ -1,4 +1,4 @@
-//! Properties on a type layer: the Transform controls follow locks, visibility and an active edit (#31506).
+//! Properties on a type layer: the Transform controls follow locks, visibility and an edit of that layer in the active document (#31506).
 
 use crate::PhotocraftApp;
 use egui::accesskit::Role;
@@ -85,4 +85,26 @@ fn the_same_fields_return_after_cancelling_or_committing_a_text_edit() {
         }
         check(&mut h, false);
     }
+}
+
+#[test]
+fn a_type_edit_only_disables_the_fields_in_its_own_document() {
+    let mut h = properties();
+    let ctx = h.ctx.clone();
+    crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
+    check(&mut h, true);
+
+    let session = &mut h.state_mut().session;
+    let original = session.active_index().unwrap();
+    let st = session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let doc_id = st.doc.id;
+    let twin = st.doc.as_ref().clone();
+    session.add_document(twin, None);
+    assert_ne!(session.active().unwrap().doc.id, doc_id);
+    session.select_layer(layer).unwrap();
+    check(&mut h, false);
+
+    assert!(h.state_mut().session.set_active(original));
+    check(&mut h, true);
 }
