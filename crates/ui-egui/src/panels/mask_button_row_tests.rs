@@ -301,3 +301,64 @@ fn buttons_grey_when_underlying_commands_are_unavailable() {
     assert!(!disabled(&h, TOGGLE), "Toggle stays live on a group mask");
     assert!(!disabled(&h, DELETE), "Delete stays live on a group mask");
 }
+
+/// Properties panel on a tabbed adjustment layer (Posterize or Invert) with its layer icon targeted,
+/// so the Adjustment and Mask tabs are shown.
+fn tabbed_adjustment_harness(cmd: &str) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 96, "height": 64})).unwrap();
+    session.execute(cmd, json!({})).unwrap();
+    session.execute("channel.target.composite", json!({})).unwrap();
+    let mut app = PhotocraftApp::new(session, crate::Services::default());
+    app.ui.mask_target = false;
+    app.ui.vector_mask_target = false;
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(360.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::properties::panel(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    frames(&mut h, 4);
+    h
+}
+
+/// Deleting the pixel mask from a Posterize layer's Mask tab returns to its Adjustment page instead
+/// of leaving an empty Mask page.
+#[test]
+fn delete_on_posterize_mask_tab_returns_to_adjustment_page() {
+    let mut h = tabbed_adjustment_harness("layer.newAdjustmentLayer.posterize");
+    h.get_by_role_and_label(Role::Tab, "Mask").click();
+    frames(&mut h, 3);
+    assert!(h.query_by_role_and_label(Role::Button, DELETE).is_some(), "Mask tab shows the mask action row");
+
+    h.get_by_role_and_label(Role::Button, DELETE).click();
+    frames(&mut h, 4);
+
+    let st = h.state().session.active().unwrap();
+    assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().mask.is_none(), "mask should be removed");
+    assert_eq!(h.get_by_role_and_label(Role::Tab, "Adjustment").accesskit_node().is_selected(), Some(true), "Adjustment tab should be selected");
+    assert!(h.query_by_role_and_label(Role::Button, DELETE).is_none(), "mask action row should be gone");
+    assert!(
+        h.query_all_by_role(Role::SpinButton).any(|n| n.accesskit_node().label().as_deref().is_some_and(|l| l.starts_with("Levels:"))),
+        "Posterize Adjustment page should be shown",
+    );
+}
+
+/// Deleting the pixel mask from an Invert layer's Mask tab returns to its Adjustment page instead
+/// of leaving an empty Mask page.
+#[test]
+fn delete_on_invert_mask_tab_returns_to_adjustment_page() {
+    let mut h = tabbed_adjustment_harness("layer.newAdjustmentLayer.invert");
+    h.get_by_role_and_label(Role::Tab, "Mask").click();
+    frames(&mut h, 3);
+    assert!(h.query_by_role_and_label(Role::Button, DELETE).is_some(), "Mask tab shows the mask action row");
+
+    h.get_by_role_and_label(Role::Button, DELETE).click();
+    frames(&mut h, 4);
+
+    let st = h.state().session.active().unwrap();
+    assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().mask.is_none(), "mask should be removed");
+    assert_eq!(h.get_by_role_and_label(Role::Tab, "Adjustment").accesskit_node().is_selected(), Some(true), "Adjustment tab should be selected");
+    assert!(h.query_by_role_and_label(Role::Button, DELETE).is_none(), "mask action row should be gone");
+    assert!(h.query_all_by_label("No options for Invert").next().is_some(), "Invert Adjustment page should be shown");
+}

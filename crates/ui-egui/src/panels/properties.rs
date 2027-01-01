@@ -313,8 +313,12 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     // An Invert layer's two pages: their tabs stand in the header row, beside the title (#25754). The page is kept
     // by the inspector's target, as the body's own state is: another target of the same layer opens on Adjustment.
     let page_id = egui::Id::unique(("invert-properties-tabs", target));
-    if shown == Body::Layer && layer.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))) {
-        inspector = inspector.title_room(invert_tabs_room(ui)).title_control(move |ui, _, room| invert_tabs(ui, room, page_id));
+    if shown == Body::Layer
+        && let Some(l) = layer
+        && matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))
+    {
+        let has_mask = l.mask.is_some() || l.vector_mask.is_some();
+        inspector = inspector.title_room(invert_tabs_room(ui)).title_control(move |ui, _, room| invert_tabs(ui, room, page_id, has_mask));
     }
     inspector.show(ui, |ui, _| {
         if combine && matches!(shown, Body::Document | Body::Layer) {
@@ -477,8 +481,10 @@ fn invert_tab_face(page: usize) -> (&'static str, IconId) {
 
 /// An Invert layer's Adjustment and Mask tabs, as icon tabs in `room`, the room the header's title row keeps beside
 /// the title (#25754), centred in the row's height. The tabs keep their names for assistive technology and as tooltips.
-fn invert_tabs(ui: &mut egui::Ui, room: egui::Rect, page_id: egui::Id) {
-    let mut page = invert_page(ui.ctx(), page_id);
+/// When the layer has no mask, the active page falls back to Adjustment (page 0) so removing the mask never leaves an
+/// empty Mask page.
+fn invert_tabs(ui: &mut egui::Ui, room: egui::Rect, page_id: egui::Id, has_mask: bool) {
+    let mut page = if has_mask { invert_page(ui.ctx(), page_id) } else { 0 };
     // A strip starts at the top of its room and is one control high: a rect of that height, centred in the row.
     let height = StyleCx::with_scoped(ui, &ThemeScope::new(), |cx| cx.control().height);
     let rect = egui::Rect::from_center_size(room.center(), egui::vec2(room.width(), height));
@@ -491,6 +497,7 @@ fn invert_tabs(ui: &mut egui::Ui, room: egui::Rect, page_id: egui::Id) {
     for event in strip.response.events {
         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
             && let Some(key) = keys.into_iter().last()
+            && has_mask
         {
             page = key.min(1);
         }
@@ -501,7 +508,8 @@ fn invert_tabs(ui: &mut egui::Ui, room: egui::Rect, page_id: egui::Id) {
 /// Invert's adjustment page has no controls, while its mask page reuses the regular mask editor. The header's tabs
 /// ([`invert_tabs`]) pick the page, kept at `page_id`.
 fn invert_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, adj: &photocraft_doc::Adjustment, page_id: egui::Id) {
-    let page = invert_page(ui.ctx(), page_id);
+    let has_mask = layer.mask.is_some() || layer.vector_mask.is_some();
+    let page = if has_mask { invert_page(ui.ctx(), page_id) } else { 0 };
     // These layers' editors are no Vibrance editor: a selection made while one shows is not Auto-Select Parameter's.
     adjustments::answer_selection(app, ui.ctx());
     if page == 0 {
@@ -516,10 +524,11 @@ fn invert_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
 }
 
 /// The Adjustment and Mask tabs of a Posterize layer: the Adjustment page is the kind's editor, the Mask page the regular
-/// mask editor.
+/// mask editor. When the layer has no mask, the active page falls back to Adjustment (page 0).
 fn tabbed_adjustment_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, adj: &photocraft_doc::Adjustment) {
     let tab_id = ui.scope_id().with(("posterize-properties-tabs", layer.id.0));
-    let mut page = ui.ctx().data(|data| data.get_temp::<usize>(tab_id)).unwrap_or(0).min(1);
+    let has_mask = layer.mask.is_some() || layer.vector_mask.is_some();
+    let mut page = if has_mask { ui.ctx().data(|data| data.get_temp::<usize>(tab_id)).unwrap_or(0).min(1) } else { 0 };
     let strip = TabStrip::new(Label::from(tl!("Posterize properties")))
         .kind(TabKind::Text)
         .shown(page)
@@ -527,6 +536,7 @@ fn tabbed_adjustment_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, laye
     for event in strip.response.events {
         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
             && let Some(key) = keys.into_iter().last()
+            && has_mask
         {
             page = key.min(1);
         }
