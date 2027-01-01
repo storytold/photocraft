@@ -1452,6 +1452,7 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     if command == MATCH_COLOR && result.fields.contains(MATCH_COLOR_SELECTIONS) {
         remember_match_color_selections(ctx, &result.fields);
     }
+    remember_master_as_previous(ctx, command, &result.fields);
     if command == DUOTONE {
         // Opened on a Duotone document it has no remember key, but a Grayscale one still opens at the last confirmed type.
         let key = SaveKey::named(super::params::memory_scope(command));
@@ -1490,6 +1491,18 @@ fn remember_recorded_shape_blur(app: &mut PhotocraftApp, ctx: &egui::Context, re
 }
 
 pub(crate) const DIFFUSE: &str = "filter.stylize.diffuse";
+
+/// After OK with a Master palette, Indexed Color opens on Previous for the next image (#29050). While the session has
+/// no table yet (the conversion failed), the greyed Previous is not taken and the dialog opens on its default.
+fn remember_master_as_previous(ctx: &egui::Context, command: &str, fields: &DialogFields) {
+    if command != "image.mode.indexedColor" || !fields.text("palette").is_some_and(|palette| palette.starts_with("master")) {
+        return;
+    }
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let mut remembered = craft::ui::runtime::memory::saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_else(|| fields.clone());
+    remembered.set("palette", FieldValue::Text("previous".into()));
+    craft::ui::runtime::memory::set_saved_value::<Option<DialogFields>>(ctx, &key, Some(remembered));
+}
 
 /// Where Diffuse's Preview box is remembered.
 const DIFFUSE_PREVIEW: &str = "photocraft.diffuse_preview";
@@ -4035,6 +4048,12 @@ fn add_source_documents(s: &mut photocraft_engine::Session, doc_id: photocraft_d
     {
         remap(v);
     }
+    // A Master palette of Indexed Color takes the colours of every open document (#29050).
+    if command == "image.mode.indexedColor" && o.get("palette").and_then(Value::as_str).is_some_and(|palette| palette.starts_with("master")) {
+        for src in documents.iter().filter(|src| src.id != doc_id) {
+            s.add_document(crate::proxy::proxy_document(src, k), None);
+        }
+    }
     // Adding a document makes it active: the command still runs on the edited one.
     s.set_active(0);
 }
@@ -4046,6 +4065,10 @@ pub(crate) fn preview_source_revisions(session: &photocraft_engine::Session, com
     let mut indices: Vec<_> = document_keys(spec.params).into_iter().filter_map(|key| params.get(&key)?.as_u64()).collect();
     if command == crate::dialogs::calculations_ui::COMMAND {
         indices.extend(["source1", "source2"].into_iter().filter_map(|key| params.get(key)?.get("document")?.as_u64()));
+    }
+    // A Master palette reads every open document, as in add_source_documents.
+    if command == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str).is_some_and(|palette| palette.starts_with("master")) {
+        indices.extend(0..session.documents().len() as u64);
     }
     // Smart-filter Displace has its map document one level down, as in add_source_documents.
     if command == SMART_FILTER_SET_PARAMS

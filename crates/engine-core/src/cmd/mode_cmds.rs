@@ -602,10 +602,124 @@ fn white_first(colors: &mut [[u8; 3]], indices: &mut [u8]) {
     }
 }
 
+/// Where Indexed Color's table comes from: built from the active document, built from every open document (a Master
+/// palette of a Local kind, #29050), or given (Previous, #29049).
+enum PaletteSource {
+    Built(PaletteKind),
+    Master(PaletteKind),
+    Given(Vec<[u8; 3]>),
+}
+
+/// The private key a dialog preview passes the remembered table under: the preview runs in a session of its own,
+/// which has no remembered table. OK never sends it.
+const PREVIOUS_COLORS: &str = "__previousColors";
+
+fn palette_source(s: &Session, p: &Value) -> Result<PaletteSource> {
+    const CMD: &str = "image.mode.indexedColor";
+    let id = match p.get("palette") {
+        None | Some(Value::Null) => "selective",
+        Some(Value::String(id)) => id.as_str(),
+        Some(_) => return Err(bad(CMD, "palette must be a string")),
+    };
+    let master = |kind| Ok(PaletteSource::Master(kind));
+    match id {
+        "masterPerceptual" => master(PaletteKind::Perceptual),
+        "masterSelective" => master(PaletteKind::Selective),
+        "masterAdaptive" => master(PaletteKind::Adaptive),
+        "previous" => match p.get(PREVIOUS_COLORS) {
+            None | Some(Value::Null) => s
+                .edit_state
+                .previous_palette
+                .clone()
+                .filter(|table| !table.is_empty())
+                .map(PaletteSource::Given)
+                .ok_or_else(|| bad(CMD, "palette previous needs an earlier conversion with a Local or Master palette in this session")),
+            Some(Value::Array(colors)) if (1..=256).contains(&colors.len()) => colors
+                .iter()
+                .map(|c| c.as_str().filter(|c| c.len() == 7 && c.starts_with('#')).and_then(|_| parse_color(c)))
+                .collect::<Option<Vec<_>>>()
+                .map(PaletteSource::Given)
+                .ok_or_else(|| bad(CMD, "__previousColors must be \"#rrggbb\" strings")),
+            Some(_) => Err(bad(CMD, "__previousColors must be a list of 1 to 256 \"#rrggbb\" strings")),
+        },
+        id => PaletteKind::from_id(id).map(PaletteSource::Built).ok_or_else(|| {
+            bad(
+                CMD,
+                "palette: exact|systemMac|systemWindows|web|uniform|perceptual|selective|adaptive|masterPerceptual|masterSelective|masterAdaptive|previous",
+            )
+        }),
+    }
+}
+
+/// For a Grayscale document in the default gray, whose flatten `px` repeats the stored gray sample: converts `px` (and
+/// `color`, a tool swatch resolved in the document's gray) to the working RGB Indexed Color builds its palette in, and
+/// gives that RGB profile's bytes. Any other document is left as it is (`None`).
+fn gray_samples_to_rgb(
+    doc: &Document,
+    px: &mut [[f32; 4]],
+    color: Option<&mut [f32; 3]>,
+    default_gray: bool,
+    options: TransformOptions,
+) -> Result<Option<std::sync::Arc<Vec<u8>>>> {
+    const CMD: &str = "image.mode.indexedColor";
+    if doc.mode != ColorMode::Grayscale || !default_gray {
+        return Ok(None);
+    }
+    let source = crate::color_cmds::document_profile(doc);
+    if !source.same_colors(craft_cms::Builtin::DotGain20Compat.profile()) {
+        return Ok(None);
+    }
+    let destination = crate::color_cmds::working_profile(ColorMode::Rgb);
+    let transform = craft_cms::cached(&source, &destination, options).map_err(|e| bad(CMD, e.to_string()))?;
+    let mut rgb = [0.0; 16];
+    if let Some(color) = color {
+        transform.eval(&color[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
+        color.copy_from_slice(&rgb[..3]);
+    }
+    for pixel in px {
+        transform.eval(&pixel[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
+        pixel[..3].copy_from_slice(&rgb[..3]);
+    }
+    Ok(Some(destination.to_bytes()))
+}
+
+/// Blends every pixel under full alpha over `matte`: a clear one too when `transparency` is off.
+fn blend_matte(px: &mut [[f32; 4]], matte: [f32; 3], transparency: bool) {
+    for pixel in px {
+        let alpha = pixel[3].clamp(0.0, 1.0);
+        if alpha == 1.0 {
+            continue;
+        }
+        if !transparency || alpha > 0.0 {
+            for (channel, background) in pixel[..3].iter_mut().zip(matte) {
+                *channel = *channel * alpha + background * (1.0 - alpha);
+            }
+            pixel[3] = 1.0;
+        }
+    }
+}
+
+/// The palette index of each pixel of `px` (row width `w`) in the given table `pal`, which is used as it is: no entry
+/// added, removed or moved. Previous (#29049) converts this way.
+fn given_table_indices(px: &mut [[f32; 4]], w: usize, pal: &[[u8; 3]], dither: Dither, amount: f32) -> Vec<u8> {
+    quantize::quantize(px, w, pal, dither, amount, None)
+}
+
 fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.mode.indexedColor";
-    let kind = PaletteKind::from_id(str_or(p, "palette", "selective"))
-        .ok_or_else(|| bad(CMD, "palette: exact|systemMac|systemWindows|web|uniform|perceptual|selective|adaptive"))?;
+    let source = palette_source(s, p)?;
+    // Master palettes take the colours of the other open documents too: each is flattened in the edit, one at a time.
+    let others: Vec<std::sync::Arc<Document>> = match source {
+        PaletteSource::Master(_) => {
+            let active = s.active().ok_or(EngineError::NoDocument)?.doc.id;
+            let others: Vec<_> = s.documents().iter().filter(|d| d.doc.id != active).map(|d| d.doc.clone()).collect();
+            if others.is_empty() {
+                return Err(bad(CMD, "Master palettes need two or more open documents"));
+            }
+            others
+        }
+        _ => Vec::new(),
+    };
     let forced = parse_forced(str_or(p, "forced", "blackWhite")).ok_or_else(|| bad(CMD, "forced: none|blackWhite|primaries|web"))?;
     let dither = parse_dither(str_or(p, "dither", "diffusion")).ok_or_else(|| bad(CMD, "dither: none|diffusion|pattern|noise"))?;
     let colors = match p.get("colors") {
@@ -619,7 +733,8 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let amount = num(p, "amount", 75.0).clamp(0.0, 100.0) / 100.0;
-    let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
+    // Previous adds no entry to its table, so no transparent one either (#29049).
+    let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true) && !matches!(source, PaletteSource::Given(_));
     let matte = indexed_matte(s, p)?;
     let tool_matte = matches!(p.get("matte").and_then(Value::as_str), Some("foreground" | "background"));
     let settings = &s.color().settings;
@@ -632,39 +747,15 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
         // The composite repeats the stored gray sample. Convert it to the RGB space
         // used by Indexed Color before building the palette or blending a matte.
-        if doc.mode == ColorMode::Grayscale && default_gray {
-            let source = crate::color_cmds::document_profile(doc);
-            if source.same_colors(craft_cms::Builtin::DotGain20Compat.profile()) {
-                let destination = crate::color_cmds::working_profile(ColorMode::Rgb);
-                let transform = craft_cms::cached(&source, &destination, options).map_err(|e| bad(CMD, e.to_string()))?;
-                let mut rgb = [0.0; 16];
-                // Tool swatches were resolved in the document's gray profile.
-                if tool_matte && let Some(color) = matte.as_mut() {
-                    transform.eval(&color[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
-                    color.copy_from_slice(&rgb[..3]);
-                }
-                for pixel in &mut px {
-                    transform.eval(&pixel[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
-                    pixel[..3].copy_from_slice(&rgb[..3]);
-                }
-                if doc.icc_profile.is_some() {
-                    doc.icc_profile = Some(destination.to_bytes());
-                }
-            }
+        // Tool swatches were resolved in the document's gray profile.
+        let tool_color = if tool_matte { matte.as_mut() } else { None };
+        if let Some(destination) = gray_samples_to_rgb(doc, &mut px, tool_color, default_gray, options)?
+            && doc.icc_profile.is_some()
+        {
+            doc.icc_profile = Some(destination);
         }
         if let Some(matte) = matte {
-            for pixel in &mut px {
-                let alpha = pixel[3].clamp(0.0, 1.0);
-                if alpha == 1.0 {
-                    continue;
-                }
-                if !transparency || alpha > 0.0 {
-                    for (channel, background) in pixel[..3].iter_mut().zip(matte) {
-                        *channel = *channel * alpha + background * (1.0 - alpha);
-                    }
-                    pixel[3] = 1.0;
-                }
-            }
+            blend_matte(&mut px, matte, transparency);
         }
         let has_clear = transparency && px.iter().any(|q| q[3] < 0.5);
         // With no clear pixel there is no transparent entry, and every pixel is on the solid side
@@ -675,22 +766,56 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
                 pixel[3] = 1.0;
             }
         }
-        let mut pal = quantize::build_palette(&px, kind, if has_clear { colors.saturating_sub(1).max(2) } else { colors }, forced).map_err(|e| bad(CMD, e))?;
-        // Exact must reserve one palette slot for clear pixels.
-        if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
-            return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
-        }
-        let transparent = (has_clear && pal.len() < 256).then_some(pal.len());
+        let room = if has_clear { colors.saturating_sub(1).max(2) } else { colors };
         let w = doc.size.width as usize;
-        // The transparent entry joins the table after mapping, so no opaque pixel can take it.
-        let mut indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
-        quantize::order_forced(&mut pal, &mut indices, kind, forced);
-        // Uniform keeps its order where it was not measured: with clear pixels, and with too few colours for a cube.
-        if kind == PaletteKind::Web || (kind == PaletteKind::Uniform && colors >= 8 && !has_clear) {
-            // Only now: a pixel halfway between two entries takes the one listed first, so sorting the palette
-            // before the match would change pixels (#27172).
-            white_first(&mut pal, &mut indices);
-        }
+        let (mut pal, transparent, mut indices, remembered) = match source {
+            PaletteSource::Given(table) => {
+                let indices = given_table_indices(&mut px, w, &table, dither, amount);
+                (table, None, indices, None)
+            }
+            PaletteSource::Built(kind) | PaletteSource::Master(kind) => {
+                // Forced colours that fill the table leave no room for any image's colours: no document is read.
+                let mut pal = if others.is_empty() || !quantize::palette_reads_histogram(kind, room, forced) {
+                    quantize::build_palette(&px, kind, room, forced)
+                } else {
+                    // Every pixel of every open document counts once. Each other document is flattened, counted and
+                    // dropped before the next, so no more than one other flatten is held beside this one.
+                    let mut hist = quantize::histogram(&px);
+                    for other in &others {
+                        // Its flatten and sorted colour keys, beside this document's flatten and the colours so far.
+                        let held = (px.len() as u64).saturating_mul(16).saturating_add((hist.len() as u64).saturating_mul(8));
+                        crate::allocation::check_dense_with(other.bounds(), 16 + 4, held, "Indexed Color")?;
+                        let mut theirs = composite(other, !transparency && matte.is_none(), CMD)?;
+                        // A default-gray document's samples are converted as this one's are (the matte was already).
+                        gray_samples_to_rgb(other, &mut theirs, None, default_gray, options)?;
+                        if let Some(matte) = matte {
+                            blend_matte(&mut theirs, matte, transparency);
+                        }
+                        hist = quantize::merge_histograms(&hist, &quantize::histogram(&theirs));
+                    }
+                    quantize::build_palette_from(&hist, has_clear, kind, room, forced)
+                }
+                .map_err(|e| bad(CMD, e))?;
+                // Exact must reserve one palette slot for clear pixels.
+                if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
+                    return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
+                }
+                let transparent = (has_clear && pal.len() < 256).then_some(pal.len());
+                // The transparent entry joins the table after mapping, so no opaque pixel can take it.
+                let mut indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
+                quantize::order_forced(&mut pal, &mut indices, kind, forced);
+                // Uniform keeps its order where it was not measured: with clear pixels, and with too few colours for a cube.
+                if kind == PaletteKind::Web || (kind == PaletteKind::Uniform && colors >= 8 && !has_clear) {
+                    // Only now: a pixel halfway between two entries takes the one listed first, so sorting the palette
+                    // before the match would change pixels (#27172).
+                    white_first(&mut pal, &mut indices);
+                }
+                // Previous gets the table of a Local or Master conversion, without its transparent entry (#29049).
+                let local = matches!(kind, PaletteKind::Perceptual | PaletteKind::Selective | PaletteKind::Adaptive);
+                let remembered = local.then(|| pal.clone());
+                (pal, transparent, indices, remembered)
+            }
+        };
         if transparent.is_some() {
             // A clear pixel is stored as [0, 0, 0, 0], which can equal a black matte entry's colour.
             // Record index 0 for it, never the transparent entry, so Color Table can tell it from a
@@ -715,10 +840,14 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         // Each pixel's index is known here: keep it for Color Table (#14342).
         let bounds = doc.bounds();
         doc.color_indices = doc.layers.first().and_then(|l| ColorIndices::new(l.id, l.surface()?, bounds, &indices));
-        Ok(json!({"colors": pal.len(), "transparentIndex": transparent}))
+        Ok((json!({"colors": pal.len(), "transparentIndex": transparent}), remembered))
     };
-    crate::jobs::edit_job_then(s, "Indexed Color", edit, move |s, reply| {
+    crate::jobs::edit_job_then(s, "Indexed Color", edit, move |s, (reply, remembered)| {
         crate::channel_cmds::keep_inactive_row_for_undo(s, view_before);
+        // Only a finished conversion sets it: a failed one never gets here.
+        if let Some(table) = remembered {
+            s.edit_state.previous_palette = Some(table);
+        }
         Ok(reply)
     })
 }
@@ -1235,7 +1364,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.indexedColor",
             "Indexed Color…",
             ["Image", "Mode"],
-            r##"{"palette":"selective|perceptual|adaptive|exact|systemMac|systemWindows|web|uniform"="selective","colors":2..256=256,"forced":"blackWhite|none|primaries|web"="blackWhite","transparency":bool=true,"matte":color,"dither":"diffusion|none|pattern|noise"="diffusion","amount":0..100=75} (flattens; matte: none|foreground|background|white|black|gray|netscapeGray|#rrggbb; gray=50% Gray (#808080), netscapeGray=Netscape Gray (#c0c0c0))"##,
+            r##"{"palette":"selective|perceptual|adaptive|exact|systemMac|systemWindows|web|uniform|masterPerceptual|masterSelective|masterAdaptive|previous"="selective","colors":2..256=256,"forced":"blackWhite|none|primaries|web"="blackWhite","transparency":bool=true,"matte":color,"dither":"diffusion|none|pattern|noise"="diffusion","amount":0..100=75} (flattens; matte: none|foreground|background|white|black|gray|netscapeGray|#rrggbb; gray=50% Gray (#808080), netscapeGray=Netscape Gray (#c0c0c0); master*: the table is built from the colours of every open document, each pixel counting once, and only the active document converts; previous: the table of the last Local or Master conversion in this session, colors and forced ignored, transparency off)"##,
             |s| mode_is_not_gray16(
                 s,
                 &[ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Indexed, ColorMode::Duotone, ColorMode::Cmyk, ColorMode::Lab],
@@ -1359,3 +1488,11 @@ mod gray_to_indexed_brightness_tests;
 #[cfg(test)]
 #[path = "mode_indexed_index_layer_palettes_tests.rs"]
 mod mode_indexed_index_layer_palettes_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_previous_palette_tests.rs"]
+mod mode_indexed_previous_palette_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_master_palette_tests.rs"]
+mod mode_indexed_master_palette_tests;
