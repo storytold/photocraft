@@ -268,6 +268,43 @@ fn svg_open_without_params_matches_default_and_rejects_svg_params_on_png() {
 }
 
 #[test]
+fn svg_open_values_invalid_for_svg_are_ignored_for_other_files() {
+    let dir = std::env::temp_dir().join(format!("photocraft-png-bad-svg-opts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png_path = dir.join("tiny.png");
+    let png_doc = photocraft_doc::Document::new("tiny", Size::new(2, 2), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let png_bytes = photocraft_io::export_flat(&png_doc, photocraft_codecs::Format::Png, &photocraft_io::ExportOptions::default()).unwrap().bytes;
+    std::fs::write(&png_path, png_bytes).unwrap();
+    let png = png_path.to_string_lossy().into_owned();
+    for extra in [json!({"mode": "grayscale"}), json!({"antiAlias": false}), json!({"width": 0}), json!({"resolution": 50000})] {
+        let mut params = json!({"path": png});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let mut s = crate::session();
+        let opened = s.execute("file.openAs", params.clone()).unwrap();
+        assert_eq!(s.active().unwrap().doc.size, Size::new(2, 2), "{params}");
+        let warnings = opened["warnings"].as_array().unwrap();
+        assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("SVG open settings were ignored"))), "{params}: {warnings:?}");
+    }
+}
+
+#[test]
+fn svg_open_unconstrained_side_not_given_is_limited_not_refused() {
+    let ultra_wide = temp_svg(
+        "ultra-wide-unconstrained",
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="40000" height="1"><rect width="40000" height="1" fill="#ff0000"/></svg>"##,
+    );
+    let mut s = crate::session();
+    let opened = s.execute("file.openAs", json!({"path": ultra_wide.to_string_lossy(), "height": 5, "constrainProportions": false})).unwrap();
+    assert_eq!(s.active().unwrap().doc.size, Size::new(16384, 5));
+    let warnings = opened["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("limited to"))), "{warnings:?}");
+    // A width asked for above the limit is still refused.
+    let mut s = crate::session();
+    assert!(s.execute("file.openAs", json!({"path": ultra_wide.to_string_lossy(), "width": 20000, "height": 5, "constrainProportions": false})).is_err());
+    assert!(s.documents().is_empty());
+}
+
+#[test]
 fn atn_svg_open_partial_mode_or_antialias_without_size_or_res_stays_photoshop_step() {
     let mode_only = desc("null").with("null", path_value("/in/icon.svg")).with("As  ", D::Descriptor(desc("svgFormat").with("Md  ", enm("ClrS", "RGBC"))));
     let antialias_only = desc("null").with("null", path_value("/in/icon.svg")).with("As  ", D::Descriptor(desc("svgFormat").with("AntA", D::Boolean(true))));

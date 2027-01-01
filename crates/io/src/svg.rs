@@ -1013,7 +1013,8 @@ fn scaled_down_warning(w: f64, h: f64) -> String {
 
 /// Target canvas and per-axis scale for explicit SVG open options. Without a `width` or `height` the drawing keeps
 /// its size at the target resolution and, as [`page`] does, is scaled down to fit [`MAX_SIDE`] with a warning; a side
-/// the aspect ratio derives is at least 1 px. A size the settings ask for is refused when it is not 1 to [`MAX_SIDE`] px.
+/// the aspect ratio derives is at least 1 px, and an unconstrained side not given keeps its natural size within 1 px
+/// and [`MAX_SIDE`] (with a warning when that limits it). A size the settings ask for is refused when it is not 1 to [`MAX_SIDE`] px.
 fn canvas_for_open(tree: &usvg::Tree, unit: f32, open: &SvgOpenOptions, warnings: &mut Vec<String>) -> Result<Canvas, IoError> {
     open.validate()?;
     let resolution = open.resolution.unwrap_or(72.0);
@@ -1044,7 +1045,19 @@ fn canvas_for_open(tree: &usvg::Tree, unit: f32, open: &SvgOpenOptions, warnings
             let th = resolve(h, nat_h);
             ((th * (nat_w / nat_h)).max(1.0), th)
         }
-        (w, h, Some(false)) => (w.map_or(nat_w.max(1.0), |w| resolve(w, nat_w)), h.map_or(nat_h.max(1.0), |h| resolve(h, nat_h))),
+        // Unconstrained: a side not given keeps the natural size, at least 1 px and at most MAX_SIDE (with a warning), as `page` does.
+        (w, h, Some(false)) => {
+            let mut natural_side = |nat: f64| {
+                let side = nat.max(1.0);
+                if side > f64::from(MAX_SIDE) {
+                    warnings.push(format!("SVG: the {side:.0} px side was limited to {MAX_SIDE} px"));
+                }
+                side.min(f64::from(MAX_SIDE))
+            };
+            let tw = w.map_or_else(|| natural_side(nat_w), |w| resolve(w, nat_w));
+            let th = h.map_or_else(|| natural_side(nat_h), |h| resolve(h, nat_h));
+            (tw, th)
+        }
         (Some(w), Some(h), None) => (resolve(w, nat_w), resolve(h, nat_h)),
     };
     if !tw.is_finite() || !th.is_finite() {

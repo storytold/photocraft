@@ -494,7 +494,7 @@ fn svg_open_param(p: &Value) -> Result<Option<photocraft_io::svg::SvgOpenOptions
     if given("units").is_some() && opts.width.is_none() && opts.height.is_none() {
         return Err(bad("\"units\" needs \"width\" or \"height\"".into()));
     }
-    opts.validate().map_err(|e| bad(e.to_string()))?;
+    // The values are checked when an SVG is imported (`SvgOpenOptions::validate`): for any other file the settings are ignored.
     Ok(Some(opts))
 }
 
