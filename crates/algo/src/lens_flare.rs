@@ -64,13 +64,17 @@ pub(crate) struct Ray {
 /// narrowest streak (1.0663 flare units) reaches the floor at 600 px (0.8 px).
 const MIN_STREAK_PX: f32 = 0.8;
 
-/// The rays beside a Movie Prime streak narrower than `RAYS_OUT_PX` (measured, in pixels) are left out: they do not get
-/// thinner with the image and would double up the light of the streak. From there to `RAYS_IN_PX` they fade in, so
-/// the light does not jump as the image grows. A streak at least `RAYS_IN_PX` wide keeps them as measured: that
-/// is the 200 % main diagonal at 1024 × 768 (0.97 px) and every streak at 100 % from 713 px (1.0663 flare units
-/// is 0.95 px) on, while at 600 px the main diagonal at 100 % is 0.88 px and the image is treated like 300 px.
-const RAYS_OUT_PX: f32 = 0.9;
-const RAYS_IN_PX: f32 = 0.95;
+/// The rays are one pixel wide whatever the image size, but the streaks they lie along get thinner with it, so on a small
+/// image the rays double up the light of the streak. Movie Prime rays on a streak are left out on an image no wider than
+/// `RAYS_OUT_UNIT` × 800 px (600 px) and drawn as measured from `RAYS_IN_UNIT` × 800 px (700 px) on; between the two
+/// they fade in, so the light does not jump as the image grows. An image that size and more, such as 800 px, keeps
+/// every ray at every brightness, whether or not its streak is widened.
+const RAYS_OUT_UNIT: f32 = 0.75;
+const RAYS_IN_UNIT: f32 = 0.875;
+
+/// How far, in pixels, the edge of the area of a streak within which rays are left out is feathered, across the
+/// streak and at its ends, so that a ray coming out from it lights its pixels gradually and not one pixel at full strength.
+const RAY_FEATHER_PX: f32 = 2.0;
 
 /// A lens's flare at one measured brightness (percent).
 pub(crate) struct Level {
@@ -166,27 +170,29 @@ fn streak_width(s: &Streak, g: &Geometry) -> (f32, f32) {
     if width < floor { (floor, width / floor) } else { (width, 1.0) }
 }
 
-/// How much of the rays at the pixel centre `(x, y)` of `level` is drawn, 0 to 1: the rays beside a thin streak are
-/// faded out by its measured width in pixels (`RAYS_OUT_PX`, `RAYS_IN_PX`), and not at all off the streaks.
+/// How much of the rays at the pixel centre `(x, y)` of `level` is drawn, 0 to 1. On an image narrower than
+/// `RAYS_IN_UNIT` × 800 px the rays on a streak are faded out (see `RAYS_OUT_UNIT`), less and less towards the edge of
+/// the streak's area (twice its drawn width across, its length along, feathered by `RAY_FEATHER_PX`). Off the streaks
+/// and on a large enough image they are drawn as measured.
 fn ray_weight(level: &Level, g: &Geometry, x: f32, y: f32) -> f32 {
-    if g.min_streak <= 0.0 {
+    let scale = smoothstep(RAYS_OUT_UNIT, RAYS_IN_UNIT, g.unit);
+    if g.min_streak <= 0.0 || scale >= 1.0 {
         return 1.0;
     }
     level
         .streaks
         .iter()
-        .filter_map(|s| {
-            let measured = s.width.max(1e-3) * g.unit;
-            if measured >= RAYS_IN_PX {
-                return None;
-            }
+        .map(|s| {
             let (width, _) = streak_width(s, g);
             let p = g.point(s.t, s.perp);
             let (sin, cos) = s.angle.to_radians().sin_cos();
             let (fx, fy) = (x - p.0, y - p.1);
             let across = (-fx * sin + fy * cos).abs();
             let along = ((fx * cos + fy * sin) / g.unit).abs();
-            (across <= 2.0 * width * g.unit && along < s.half.max(1e-3)).then(|| smoothstep(RAYS_OUT_PX, RAYS_IN_PX, measured))
+            let half = s.half.max(1e-3);
+            let edge = 2.0 * width * g.unit;
+            let covered = (1.0 - smoothstep(edge, edge + RAY_FEATHER_PX, across)) * (1.0 - smoothstep(half - RAY_FEATHER_PX / g.unit, half, along));
+            1.0 - covered * (1.0 - scale)
         })
         .fold(1.0, f32::min)
 }
@@ -405,9 +411,12 @@ mod tests {
 
     #[test]
     fn the_rays_on_the_main_diagonal_are_kept_at_the_measured_size_and_dropped_on_a_small_image() {
-        // 1024 × 768 is the size the table was measured at: the thin diagonals of 75 % to 200 % keep their rays.
-        for brightness in [75.0, 100.0, 125.0, 200.0] {
-            assert_eq!(diagonal_ray_weight(brightness, 1024.0), 1.0, "{brightness} %");
+        // 1024 × 768 is the size the table was measured at, and 800 px is what a flare unit is: every brightness keeps its rays
+        // there, streak widened or not (the 75 % and 125 % diagonals are 0.79 and 0.80 px at 800 px).
+        for width in [800.0, 1000.0, 1024.0] {
+            for brightness in [75.0, 100.0, 125.0, 200.0] {
+                assert_eq!(diagonal_ray_weight(brightness, width), 1.0, "{brightness} % at {width} px");
+            }
         }
         assert_eq!(diagonal_ray_weight(100.0, 300.0), 0.0);
         assert_eq!(diagonal_ray_weight(100.0, 600.0), 0.0);
@@ -415,9 +424,81 @@ mod tests {
 
     #[test]
     fn the_rays_on_the_main_diagonal_fade_in_with_the_image_width() {
-        // The main diagonal at 100 % is 1.1752 flare units wide: 0.9 px at 612 px and 0.95 px at 647 px.
-        let weights: Vec<f32> = (600..=660).map(|w| diagonal_ray_weight(100.0, w as f32)).collect();
-        assert!(weights.windows(2).all(|p| p[0] <= p[1] && p[1] - p[0] < 0.2), "{weights:?}");
+        let weights: Vec<f32> = (600..=700).map(|w| diagonal_ray_weight(100.0, w as f32)).collect();
+        assert!(weights.windows(2).all(|p| p[0] <= p[1] && p[1] - p[0] < 0.1), "{weights:?}");
         assert!(weights[0] == 0.0 && weights[weights.len() - 1] == 1.0);
+    }
+
+    #[test]
+    fn the_rays_fade_in_across_the_edge_of_a_streak_and_not_in_one_step() {
+        let level = data::MOVIE_PRIME.iter().find(|l| l.brightness == 100.0).unwrap();
+        let (w, h) = (600.0f32, 400.0f32);
+        let c = (0.3 * w, 0.3 * h);
+        let axis = (w / 2.0 - c.0, h / 2.0 - c.1);
+        let len = axis.0.hypot(axis.1);
+        let g = Geometry {
+            centre: c,
+            axis,
+            normal: (-axis.1 / len, axis.0 / len),
+            unit: w / 800.0,
+            min_streak: MIN_STREAK_PX,
+            origin: (0.0, 0.0),
+            size: (600, 400),
+        };
+        let s = &level.streaks[1];
+        let (sin, cos) = s.angle.to_radians().sin_cos();
+        let p = g.point(s.t, s.perp);
+        let along = 0.3 * s.half * g.unit;
+        let weights: Vec<f32> = (0..=80)
+            .map(|i| {
+                let across = i as f32 * 0.1;
+                ray_weight(level, &g, p.0 + along * cos - across * sin, p.1 + along * sin + across * cos)
+            })
+            .collect();
+        assert!(weights.windows(2).all(|p| p[0] <= p[1] && p[1] - p[0] < 0.15), "{weights:?}");
+        assert!(weights[0] == 0.0 && weights[weights.len() - 1] == 1.0, "{weights:?}");
+    }
+
+    /// The light across the main diagonal of the Movie Prime level at `brightness` alone (no radial light, no rays), before it
+    /// is clipped, summed over the rows of the column at 150 flare units along it, at `width` px.
+    fn diagonal_light(brightness: f32, width: f32) -> f32 {
+        let level = data::MOVIE_PRIME.iter().find(|l| l.brightness == brightness).unwrap();
+        let (w, h) = (width, width * 0.75);
+        let c = (0.3 * w, 0.3 * h);
+        let axis = (w / 2.0 - c.0, h / 2.0 - c.1);
+        let len = axis.0.hypot(axis.1);
+        let g = Geometry {
+            centre: c,
+            axis,
+            normal: (-axis.1 / len, axis.0 / len),
+            unit: w / 800.0,
+            min_streak: MIN_STREAK_PX,
+            origin: (0.0, 0.0),
+            size: (w as usize, h as usize),
+        };
+        let only = Level { brightness, radial: &[], streaks: &level.streaks[1..2], rays: &[] };
+        let mut light = vec![[0.0f32; 3]; g.size.0 * g.size.1];
+        add_level(&only, 1.0, &g, &mut light);
+        let s = &level.streaks[1];
+        let (sin, cos) = s.angle.to_radians().sin_cos();
+        let r = 150.0 * g.unit;
+        let (x, y) = ((c.0 + r * cos) as usize, (c.1 + r * sin) as usize);
+        (y - 8..=y + 8).map(|j| light[j * g.size.0 + x][2]).sum()
+    }
+
+    #[test]
+    fn the_main_diagonal_carries_the_light_the_table_measured() {
+        // The 200 % and 300 % diagonals are under one pixel wide at 1024 × 768, so they are drawn as measured there; a narrower one is
+        // widened and dimmed by the same ratio. The light across one row of the line is its peak × width × √π, and the sum over
+        // the rows of a 45° line is that × √2 (the line crosses each column diagonally).
+        for brightness in [200.0, 300.0] {
+            let level = data::MOVIE_PRIME.iter().find(|l| l.brightness == brightness).unwrap();
+            let s = &level.streaks[1];
+            for width in [300.0f32, 600.0, 1024.0] {
+                let expected = s.rgb[2] * s.width * (width / 800.0) * std::f32::consts::PI.sqrt() * std::f32::consts::SQRT_2;
+                let got = diagonal_light(brightness, width);
+                assert!(expected > 0.0 && (got - expected).abs() < 0.08 * expected, "{brightness} % at {width} px: {got} of {expected}");
+            }
+        }
     }
 }

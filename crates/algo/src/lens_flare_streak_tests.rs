@@ -107,21 +107,6 @@ fn a_large_image_keeps_the_measured_streaks_and_rays() {
     let table_light = table_peak * s.width * unit * std::f32::consts::PI.sqrt();
     let got_light = (y - 8..=y + 8).map(|j| blue(&out, w, x, j)).sum::<f32>();
     assert!((got_light - table_light).abs() < 0.04 * table_light, "light {got_light} of {table_light}");
-    // The main diagonal at 200 % and 300 % is narrower than a pixel at this size, yet is drawn as measured: it carries
-    // the light the table measured.
-    for brightness in [200.0f32, 300.0] {
-        let out = movie_at(1024, 768, 1024, brightness);
-        let level = MOVIE_PRIME.iter().find(|l| l.brightness == brightness).unwrap();
-        let s = &level.streaks[1];
-        assert!(s.width * unit < 1.0);
-        let light = (s.width * unit * std::f32::consts::PI.sqrt() * s.rgb[2] * 255.0).min(255.0);
-        let (sin, cos) = s.angle.to_radians().sin_cos();
-        // Light across the diagonal, summed over the rows it crosses.
-        let r = 150.0 * unit;
-        let (rx, ry) = ((0.3 * w as f32 + r * cos) as usize, (0.3 * h as f32 + r * sin) as usize);
-        let got = (ry - 8..=ry + 8).map(|j| blue(&out, w, rx, j)).sum::<f32>();
-        assert!(got > 0.5 * light, "{brightness} %: {got} of {light}");
-    }
     // The bright ray beside the main diagonal is still drawn (it is a measured part of the flare here).
     let ray = level.rays.iter().find(|r| r.angle == 43.81).unwrap();
     let (sin, cos) = ray.angle.to_radians().sin_cos();
@@ -129,4 +114,27 @@ fn a_large_image_keeps_the_measured_streaks_and_rays() {
     let (rx, ry) = ((0.3 * w as f32 + r * cos) as usize, (0.3 * h as f32 + r * sin) as usize);
     let best = (ry - 2..=ry + 2).flat_map(|j| (rx - 2..=rx + 2).map(move |i| (i, j))).map(|(i, j)| blue(&out, w, i, j)).fold(0.0, f32::max);
     assert!(best > 0.8 * ray.rgb[2] * 255.0, "ray {best}");
+}
+
+#[test]
+fn no_ray_pixel_stands_out_beside_the_main_diagonal_at_600_by_400() {
+    // Where the rays leave the area of the streak they are left out in, each lights its pixels gradually: no pixel beside
+    // the diagonal is far brighter than the one next to it (a ray pixel at full strength next to a left-out one stepped by
+    // more than 140 levels).
+    let (w, h) = (600usize, 400usize);
+    let out = movie(600, 400, 600);
+    let mut worst = (0.0f32, 0, 0);
+    for y in 4..h / 2 {
+        for x in w / 6..w / 2 {
+            if (x as i32 - y as i32 - w as i32 / 10).abs() > 26 {
+                continue;
+            }
+            let a = blue(&out, w, x, y);
+            let step = (a - blue(&out, w, x + 1, y)).abs().max((a - blue(&out, w, x, y + 1)).abs());
+            if step > worst.0 {
+                worst = (step, x, y);
+            }
+        }
+    }
+    assert!(worst.0 < 100.0, "step of {} at {},{}", worst.0, worst.1, worst.2);
 }
