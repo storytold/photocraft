@@ -408,6 +408,9 @@ fn every_adjustment_command_runs() {
         // re-select the background for destructive ones
         let bg = s.active().unwrap().doc.layers[0].id;
         s.select_layer(bg).unwrap();
+        // Two brightness values, which Equalize needs.
+        fill_active(&mut s, None, "#ffffff");
+        fill_active(&mut s, Some(photocraft_geom::Rect::new(0, 0, 8, 8)), "#606060");
         s.execute(id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
     }
 }

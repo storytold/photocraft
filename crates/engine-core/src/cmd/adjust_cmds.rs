@@ -1301,6 +1301,102 @@ fn has_visible_pixels_in(s: &Surface, canvas: Rect, extends_to_canvas: bool) -> 
     Ok(false)
 }
 
+/// Why the adjustment command `id` with `p` (its target filled in) must stop before it edits anything:
+/// [`threshold_refusal`] or [`nothing_to_adjust_refusal`]. `Ok` for every other command.
+pub(crate) fn pixel_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == THRESHOLD_ID { threshold_refusal(s, p) } else { nothing_to_adjust_refusal(s, id, p) }
+}
+
+/// Calls `f` with the samples of each visible pixel of `s` that `selection` (all of it for `None`) covers within
+/// `canvas`, until it returns true. Returns whether it did. Pixels with alpha 0 are left out.
+fn any_covered_pixel(s: &Surface, selection: Option<&Surface>, canvas: Rect, mut f: impl FnMut(&[f32]) -> bool) -> Result<bool> {
+    let fmt = s.format();
+    let n = fmt.channels();
+    // A selection that is selected by default stores only its holes, so its tiles don't bound it.
+    let bounded = selection.filter(|m| m.default_pixel().first().is_none_or(|k| *k <= 0.0));
+    let area = bounded.map_or(canvas, |m| m.content_bounds().intersect(&canvas));
+    // A selection tile that can't be read from scratch storage counts as unselected above: report it instead.
+    if let Some(m) = bounded {
+        m.scratch_health().map_err(photocraft_raster::AllocationError::ScratchRead)?;
+    }
+    let clear = s.default_is_clear();
+    let (mut pixels, mut coverage) = (Vec::new(), Vec::new());
+    for tc in area.tiles() {
+        match s.tile(tc) {
+            // A tile that can't be read from scratch storage is an error, not an empty one.
+            Some(tile) => tile.try_bytes().map(|_| ()).map_err(photocraft_raster::AllocationError::ScratchRead)?,
+            None if clear => continue,
+            None => {}
+        }
+        let part = tc.rect().intersect(&area);
+        s.read_region_into(part, &mut pixels);
+        let mut step = 1;
+        if let Some(m) = selection {
+            m.read_region_into(part, &mut coverage);
+            m.region_health(part).map_err(photocraft_raster::AllocationError::ScratchRead)?;
+            step = m.format().channels();
+        }
+        for (i, px) in pixels.chunks_exact(n).enumerate() {
+            let covered = selection.is_none() || coverage.get(i * step).is_some_and(|k| *k > 0.0);
+            if covered && (!fmt.alpha || px.last().is_some_and(|a| *a > 0.0)) && f(px) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether Equalize finds a single brightness value, so that there is nothing to spread: every channel value it counts
+/// falls into one of its 256 steps. False when it finds no pixel at all.
+fn has_one_brightness(s: &Surface, selection: Option<&Surface>, canvas: Rect) -> Result<bool> {
+    let fmt = s.format();
+    let mut found = None;
+    let differs = any_covered_pixel(s, selection, canvas, |px| {
+        let rgba = photocraft_raster::to_rgba(&fmt, px);
+        rgba.iter().take(3).any(|v| {
+            let step = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            *found.get_or_insert(step) != step
+        })
+    })?;
+    Ok(!differs && found.is_some())
+}
+
+/// Invert, Desaturate and Equalize with `p` (its target filled in) stop before they edit anything when a pixel layer has
+/// nothing for them to change (#30385): an empty layer (Desaturate there is not measured and still runs), a selection
+/// that covers no pixel of the layer, and for Equalize a single brightness value. Masks, channels and smart objects are
+/// not checked. Also run before a floating selection is dropped (`Session::admit`), on the layer and the selection as the
+/// drop leaves them, so a refusal leaves it floating.
+pub(crate) fn nothing_to_adjust_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let name = match id {
+        "image.adjustments.invert" => "Invert",
+        "image.adjustments.desaturate" => "Desaturate",
+        "image.adjustments.equalize" => "Equalize",
+        _ => return Ok(()),
+    };
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let layer_id = crate::commands::layer_param(s, p)?;
+    let state = s.active().ok_or(EngineError::NoDocument)?;
+    let dropped = crate::float_cmds::dropped(state, (0, 0));
+    let doc = dropped.as_ref().unwrap_or(&state.doc);
+    let layer = doc.layer(layer_id).ok_or(EngineError::NoLayer(layer_id))?;
+    let LayerContent::Raster(surface) = &layer.content else { return Ok(()) };
+    let (canvas, selection) = (doc.bounds(), doc.selection.as_ref());
+    let why = if name != "Desaturate" && surface.format().alpha && !has_visible_pixels(surface, canvas)? {
+        "the active layer is empty"
+    } else if selection.is_some() && !any_covered_pixel(surface, selection, canvas, |_| true)? {
+        "the selected area is empty"
+    } else if name == "Equalize" && has_one_brightness(surface, selection, canvas)? {
+        "there is only one brightness value"
+    } else {
+        return Ok(());
+    };
+    // A locked layer keeps its lock message.
+    crate::commands::check_pixels_unlocked(doc, layer_id)?;
+    Err(EngineError::Other(format!("{name} has nothing to change: {why}.")))
+}
+
 /// The smart object an adjustment's pixels would go to: the layer the params resolve to (the
 /// active one by default), when the command edits its pixels and that layer is a smart object.
 /// `None` for a mask or channel target, or a layer that is not a smart object.

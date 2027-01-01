@@ -118,6 +118,8 @@ mod hue_saturation_enabled_tests;
 #[cfg(test)]
 mod hue_saturation_layer_enabled_tests;
 pub mod image_cmds;
+#[cfg(test)]
+mod invert_desaturate_equalize_empty_tests;
 pub mod layer_copy_cmds;
 #[cfg(test)]
 mod layer_duplicate_artboard_canvas_tests;

@@ -376,9 +376,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 if kind == "selectiveColor" {
                     crate::adjust_cmds::selective_color_refusal(s, p)?;
                 }
-                if kind == "threshold" {
-                    crate::adjust_cmds::threshold_refusal(s, p)?;
-                }
+                // Threshold and Invert.
+                crate::adjust_cmds::pixel_refusal(s, &format!("image.adjustments.{kind}"), p)?;
                 let filled;
                 let p = if kind == "colorLookup" {
                     filled = lookup_defaults(p);
