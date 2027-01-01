@@ -294,6 +294,7 @@ pub(crate) mod params {
         crate::actions::playback::FAMILY,
         crate::actions::menu_item::FAMILY,
         crate::smart_svg_ui::family(),
+        crate::svg_open_ui::family(),
         ParamFamily { check: Some(crate::workspace_ui::check_param), ..ParamFamily::new(crate::workspace_ui::owns_param, crate::workspace_ui::run_param) },
         ParamFamily {
             check: Some(filter_dialog::check),
@@ -422,8 +423,9 @@ pub(crate) mod params {
         app.framework.captured.get(key).cloned().unwrap_or(Value::Null)
     }
 
-    /// Frame forms and the Paste dialog keep their opening document. Other families retain their own targeting
-    /// policies: File Info, for example, can edit an inactive document.
+    /// Frame forms, Paste, New Channel from a selection, Levels Auto Options, and Warp Text that removes Faux Bold
+    /// keep their opening document, captured as `frameDocument`. Other families retain their own targeting policies:
+    /// File Info, for example, can edit an inactive document.
     fn check_frame_document(app: &PhotocraftApp, key: &str) -> Result<(), Label> {
         let captured = captured(app, key);
         if let Some(document) = captured.get("frameDocument")
@@ -434,7 +436,7 @@ pub(crate) mod params {
         Ok(())
     }
 
-    pub(super) fn check_frame_dialog(app: &PhotocraftApp, id: DialogId) -> Result<(), Label> {
+    pub(crate) fn check_frame_dialog(app: &PhotocraftApp, id: DialogId) -> Result<(), Label> {
         key_of(app, id).map_or(Ok(()), |key| check_frame_document(app, &key))
     }
 
@@ -539,6 +541,30 @@ pub(crate) mod params {
     /// service, the eyedropper through the canvas, listings and footer buttons through the family. Each request is filed
     /// by the pass that took the input, so a second pass of the frame answers nothing twice.
     pub(crate) fn answer_requests(app: &mut PhotocraftApp, ctx: &egui::Context) {
+        use craft::ui::dialog::Alert;
+
+        // Only Cell Size gets a prompt. Seed can raise its own alert while the size is at a limit (#31657, #27715).
+        fn cell_size_alert(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, key: Option<&str>, alert: Alert<'static>) -> Option<Alert<'static>> {
+            use craft::behavior::IconId;
+            use craft::ui::dialog::{HostedAlert, PromptChoice, StandardPrompt};
+            let title = match key {
+                Some("filter.pixelate.pointillize" | "layer.newFilterLayer.pixelate.pointillize") => tl!("Pointillize"),
+                Some("filter.pixelate.crystallize" | "layer.newFilterLayer.pixelate.crystallize") => tl!("Crystallize"),
+                _ => return Some(alert),
+            };
+            let env = craft::ui::runtime::env::Env::of_root(ctx);
+            let mut size = craft::ui::text::RangeAlert::new(2.0, 3.0, 3.0..=300.0);
+            size.whole = true;
+            size.unit_kind = Some(craft::ui::runtime::env::UnitKind::Pixels);
+            let original = HostedAlert::new(alert).json_fields()?;
+            if Some(&original) != HostedAlert::new(Alert::range(tl!("PhotoCraft"), &size, &env)).json_fields().as_ref() {
+                return Some(Alert::new(tl!("PhotoCraft"), original["message"].as_str()?.to_owned()));
+            }
+            let text = contact_sheet_ui::value_message(&env, &size.range);
+            let prompt = StandardPrompt::custom(text.clone()).title(title).icon(IconId::new("error")).button(PromptChoice::Proceed, tl!("OK"));
+            alerts::open_prompt_under(app, prompt, Some(id)).err().map(|_| Alert::new(title, text))
+        }
+
         settle_picks(app, ctx);
         for id in hosted(app) {
             let key = key_of(app, id);
@@ -569,6 +595,25 @@ pub(crate) mod params {
                 && let Some(alert) = paragraph_text_size::take_alert(ctx)
             {
                 range = Some(alert);
+            }
+            // Both fields may already be at a limit, with no change to identify which one raised the alert.
+            // Match the form's localized bounds and write the same sentence without digit grouping (#27901).
+            if matches!(key.as_deref(), Some("filter.other.custom" | "layer.newFilterLayer.other.custom"))
+                && let Some(alert) = range.take()
+            {
+                use craft::ui::dialog::{Alert, HostedAlert};
+                let env = craft::ui::runtime::env::Env::of_root(ctx);
+                let raised = HostedAlert::new(alert).json_fields();
+                if let Some(text) = raised.as_ref().and_then(|v| v["message"].as_str()) {
+                    let words = env.words::<craft::ui::text::TextWords>();
+                    let units = env.units();
+                    let sentence = |low: &str, high: &str| words.range_integer.fill(&[("low", low), ("high", high)]);
+                    let ungrouped = [1.0, -9999.0]
+                        .into_iter()
+                        .find(|&low| sentence(&units.number(low, 0..=0), &units.number(9999.0, 0..=0)) == text)
+                        .map(|low| sentence(&units.number_ungrouped(low, 0..=0), &units.number_ungrouped(9999.0, 0..=0)));
+                    range = Some(Alert::new(tl!("Custom"), ungrouped.unwrap_or_else(|| text.to_owned())));
+                }
             }
             // Displace's scales have no unit: their range alert goes under the filter's name, with plain ends.
             if key.as_deref() == Some("filter.distort.displace") && range.is_some() {
@@ -607,8 +652,11 @@ pub(crate) mod params {
                         Alert::new(tl!("PhotoCraft"), text)
                     });
                 }
+            } else if let Some(alert) = range.take() {
+                range = cell_size_alert(app, ctx, id, key.as_deref(), alert);
             }
-            if let Some(alert) = range {
+            // Defringe has only Width. The form has already clamped it, so no alert needs dismissing (#30574).
+            if let Some(alert) = range.filter(|_| key.as_deref() != Some("layer.matting.defringe")) {
                 let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
                 let _ = alerts::show(app, alert);
             }
@@ -774,6 +822,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     video_transform_prompt::answer,
     warp_grid_prompt::answer,
     liquify_ui::answer_transparency_warning,
+    warp_text_faux_bold_prompt::answer,
     crate::tools::type_tool::missing_font_alert::answer,
     crate::menus::invoke::answer_point_overflow,
     move_background_prompt::answer,
@@ -865,6 +914,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     shape_dialog::take,
     guide_layout_ui::take,
     new_guide_ui::take,
+    svg_open_ui::pump,
     export_dialog::take,
     file_ui::take,
     format_prompts::take,
@@ -1241,6 +1291,8 @@ mod fibers_scripted_run_tests;
 #[cfg(test)]
 mod filter_range_alert_tests;
 #[cfg(test)]
+mod hsb_hsl_dialog_tests;
+#[cfg(test)]
 mod lens_flare_remembered_tests;
 #[cfg(test)]
 mod new_brush_include_color_row_tests;
@@ -1262,6 +1314,8 @@ pub(super) mod camera_raw_scope_ui;
 pub mod camera_raw_ui;
 pub(crate) mod canvas_input;
 pub mod channel_options_ui;
+#[cfg(test)]
+mod color_decontaminate_reset_tests;
 #[cfg(test)]
 mod color_lookup_dialog_tests;
 #[cfg(test)]
@@ -1289,6 +1343,9 @@ pub(crate) mod convert_tool_presets_dialog;
 mod convert_tool_presets_dialog_tests;
 pub mod count_group_name_ui;
 pub mod credits;
+#[cfg(test)]
+mod custom_filter_range_alert_tests;
+
 #[cfg(test)]
 mod custom_smart_filter_edit_tests;
 pub mod dds_options_ui;
@@ -1346,6 +1403,8 @@ mod filter_reset_tests;
 pub(crate) mod find_replace_ui;
 #[cfg(test)]
 mod flame_color_default_tests;
+#[cfg(test)]
+mod flame_quality_default_tests;
 #[cfg(test)]
 mod flame_type_order_tests;
 pub(crate) mod format_prompts;
@@ -1451,6 +1510,8 @@ mod scale_effects_layout_tests;
 mod auto_align_no_match_tests;
 pub mod filter_layer_dialog;
 #[cfg(test)]
+mod mezzotint_focus_tests;
+#[cfg(test)]
 mod mezzotint_type_list_tests;
 pub mod pdf_options_ui;
 pub mod screen_picker;
@@ -1467,6 +1528,7 @@ pub mod snapshot_dialog;
 pub(crate) mod solid_fill_ui;
 pub mod stack_dialog;
 pub mod stroke_ui;
+pub mod svg_open_ui;
 pub(crate) mod system_color_picker;
 pub mod targa_options_ui;
 #[cfg(test)]
@@ -1480,6 +1542,7 @@ mod vector_mask_trash_skip_tests;
 pub(crate) mod video_transform_prompt;
 pub mod vp_ui;
 pub(crate) mod warp_grid_prompt;
+pub(crate) mod warp_text_faux_bold_prompt;
 pub mod wide_angle_ui;
 #[cfg(test)]
 mod workspace_undo_keys_tests;

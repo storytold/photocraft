@@ -1594,6 +1594,83 @@ fn the_channel_load_keys_give_way_to_a_chord_the_user_assigned_elsewhere() {
     assert_eq!(fired[0], ["channel.load.slot3"], "a workspace's key takes nothing away");
 }
 
+/// #31075: File New's further key, ⌥⌘N, gives way to a chord the user saved for File Open, as a main or a further key,
+/// although New comes first in the catalog. New keeps ⌘N, and a list the user saved for New is its own.
+#[test]
+fn the_file_new_alternate_gives_way_to_a_chord_the_user_assigned_to_file_open() {
+    let fired = |main: &[(&str, &str)], further: &[(&str, &str)], keys: &[&str]| {
+        let mut session = photocraft_engine::Session::new();
+        session.prefs.edit(|prefs| {
+            for (id, key) in main {
+                prefs.shortcuts.insert((*id).into(), (*key).into());
+            }
+            for (id, key) in further {
+                prefs.alternate_shortcuts.insert((*id).into(), vec![(*key).into()]);
+            }
+        });
+        let mut h = app_harness(PhotocraftApp::new(session, services()));
+        put_focus(&mut h, Place::Canvas);
+        set_dry_run(&h.ctx, true);
+        keys.iter()
+            .map(|key| {
+                press(&mut h, key);
+                logged(&h)
+            })
+            .collect::<Vec<_>>()
+    };
+    let main = fired(&[("file.open", "Cmd+Alt+N")], &[], &["Cmd+Alt+N", "Cmd+N"]);
+    assert_eq!(main[0], ["file.open"], "the user's main key runs File Open");
+    assert_eq!(main[1], ["file.new"], "New keeps its own key");
+    let further = fired(&[], &[("file.open", "Cmd+Alt+N")], &["Cmd+Alt+N"]);
+    assert_eq!(further[0], ["file.open"], "the user's further key runs File Open");
+    let own = fired(&[("file.open", "Cmd+Alt+N")], &[("file.new", "Cmd+Alt+N")], &["Cmd+Alt+N"]);
+    assert_eq!(own[0], ["file.new"], "a list the user saved for New is kept");
+    let default = fired(&[], &[], &["Cmd+Alt+N"]);
+    assert_eq!(default[0], ["file.new"], "with nothing assigned the alternate stays");
+    let own_main = fired(&[("file.new", "Alt+Cmd+N"), ("file.open", "Cmd+Alt+N")], &[], &["Cmd+Alt+N"]);
+    assert_eq!(own_main[0], ["file.new"], "New keeps a saved main key with a different spelling");
+    let cleared_main = fired(&[("file.new", ""), ("file.open", "Cmd+Alt+N")], &[], &["Cmd+Alt+N", "Cmd+N"]);
+    assert_eq!(cleared_main[0], ["file.open"], "the remaining default alternate gives way");
+    assert!(cleared_main[1].is_empty(), "the cleared primary key stays cleared");
+    // A spaced spelling binds nothing to File Open, so New has nothing to give way to.
+    let unbound_main = fired(&[("file.open", "Ctrl + Alt + N")], &[], &["Cmd+Alt+N"]);
+    assert_eq!(unbound_main[0], ["file.new"], "an unbound main key takes nothing from New");
+    let unbound_further = fired(&[], &[("file.open", "Cmd + Alt + N")], &["Cmd+Alt+N"]);
+    assert_eq!(unbound_further[0], ["file.new"], "an unbound further key takes nothing from New");
+    // The runtime's own commands get their main key as saved, so the same spelling binds there.
+    let mut session = realistic();
+    session.prefs.edit(|prefs| {
+        prefs.shortcuts.insert("view.zoomIn".into(), "Cmd + Alt + N".into());
+    });
+    let mut h = app_harness(PhotocraftApp::new(session, services()));
+    put_focus(&mut h, Place::Canvas);
+    set_dry_run(&h.ctx, true);
+    press(&mut h, "Cmd+Alt+N");
+    assert_eq!(logged(&h), ["view.zoomIn"], "a runtime command's key is bound as saved");
+}
+
+#[test]
+fn file_new_uses_the_runtime_platform_to_compare_its_alternate_with_saved_keys() {
+    use craft::keymap::Platform;
+
+    let mut session = photocraft_engine::Session::new();
+    session.prefs.edit(|prefs| {
+        prefs.shortcuts.insert("file.open".into(), "Ctrl+Alt+N".into());
+    });
+    let mut h = app_harness(PhotocraftApp::new(session, services()));
+    set_dry_run(&h.ctx, true);
+
+    let alternate = Chord::parse("Cmd+Alt+N").unwrap();
+    // Use the same window so each platform change must invalidate its overrides.
+    for (platform, expected) in [(Platform::Linux, "file.open"), (Platform::Mac, "file.new"), (Platform::Windows, "file.open")] {
+        craft::ui::testing::windows::set_os(&h.ctx, platform);
+        put_focus(&mut h, Place::Canvas);
+        h.key_press_modifiers(alternate.mods.to_egui(platform), Key::N);
+        h.run_steps(3);
+        assert_eq!(logged(&h), [expected], "{platform:?}");
+    }
+}
+
 /// #27554: a command with parameters is saved under its whole key. Its chord is the user's as well.
 #[test]
 fn the_channel_load_keys_give_way_to_a_command_with_parameters() {
@@ -1681,4 +1758,36 @@ fn a_greyed_shortcut_says_why_it_did_nothing() {
     assert!(app.ui.status_error);
     assert_eq!(app.session.active().unwrap().revision, revision);
     assert!(matches!(take_log(app.ctx()).as_slice(), [(id, Outcome::Disabled(_))] if id == "layer.new.layer"));
+}
+
+/// #32777: picking a tool in Edit › Search or a menu (FireSource::Palette / Menu) selects exactly
+/// that tool, whichever tool of its group was used last. A shared letter key still picks within
+/// its group as before.
+#[test]
+fn a_search_or_menu_pick_selects_exactly_the_named_tool() {
+    use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let pick = |h: &mut Harness<'_, Box<PhotocraftApp>>, id: &str, source: FireSource| {
+        super::run_fired(h.state_mut(), &ctx, &[Fired::new(CommandRef::new(id), source, FirePhase::Press, 0.0)]);
+        h.state().ui.tool
+    };
+    // Start from the Move tool, with the Crop group's last-used tool set to Crop.
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().ui.group_tools.retain(|t| *t != Tool::PerspectiveCrop && *t != Tool::Crop);
+    h.state_mut().ui.group_tools.insert(0, Tool::Crop);
+    for source in [FireSource::Palette, FireSource::Menu] {
+        assert_eq!(pick(&mut h, &crate::tool_shortcuts::id(Tool::PerspectiveCrop), source), Tool::PerspectiveCrop, "{source:?}");
+        h.state_mut().ui.tool = Tool::Move;
+        assert_eq!(pick(&mut h, &crate::tool_shortcuts::id(Tool::EllipseMarquee), source), Tool::EllipseMarquee, "{source:?}");
+        h.state_mut().ui.tool = Tool::Move;
+        assert_eq!(pick(&mut h, &crate::tool_shortcuts::id(Tool::PolygonLasso), source), Tool::PolygonLasso, "{source:?}");
+        h.state_mut().ui.tool = Tool::Move;
+    }
+    // A shared letter key still picks within its group: C goes to the group's last-used tool.
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().ui.group_tools.retain(|t| *t != Tool::Crop && *t != Tool::PerspectiveCrop);
+    h.state_mut().ui.group_tools.insert(0, Tool::PerspectiveCrop);
+    let picked = pick(&mut h, &crate::tool_shortcuts::id(Tool::Crop), FireSource::Key);
+    assert!(matches!(picked, Tool::Crop | Tool::PerspectiveCrop), "a key picks in the Crop group: {picked:?}");
 }
