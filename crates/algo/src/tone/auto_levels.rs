@@ -312,8 +312,9 @@ pub fn analyze(surface: &Surface, area: Rect, kind: Kind, ctl: &Interrupt<'_>) -
 }
 
 /// Maximum HSV saturation of the highlight colour that [`auto_color`] still neutralises to white.
-/// Above this, the highlight is a genuinely coloured light rather than a cast on white, so all three
-/// channels share its brightest level as their white point to preserve its hue without clipping.
+/// Above this, the highlight is a genuinely coloured light rather than a cast on white, so the channels
+/// with a measured span share its brightest level as their white point to preserve its hue without
+/// clipping. Channels without a measured span (flat channels) keep their own endpoints.
 const AUTO_COLOR_MAX_HIGHLIGHT_SAT: f32 = 1.0 / 3.0;
 
 /// Half-width, in stretched 8-bit luma bins around middle grey (128), of the midtone band that
