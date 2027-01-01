@@ -896,12 +896,37 @@ fn series_first_number(siblings: &[std::path::PathBuf]) -> Option<String> {
 }
 
 /// Put the file the user picked in front of a failure to read one of its series' files, so the
-/// footage alert names the picked file. A typed memory refusal keeps its form.
+/// footage alert names the picked file. A message that already starts with the picked path (quoted,
+/// bare before a colon, or after "read") is left as it is, so the alert does not name it twice; a
+/// typed memory refusal keeps its form.
 fn name_picked(picked: &std::path::Path, error: EngineError) -> EngineError {
     match error {
-        EngineError::Other(msg) => EngineError::Other(format!("`{}`: {msg}", picked.display())),
+        EngineError::Other(msg) => {
+            let shown = picked.display().to_string();
+            let names_picked = msg.starts_with(&format!("`{shown}`"))
+                || msg.starts_with(&format!("read `{shown}`"))
+                || msg.strip_prefix(&shown).is_some_and(|rest| rest.starts_with(':'));
+            if names_picked { EngineError::Other(msg) } else { EngineError::Other(format!("`{shown}`: {msg}")) }
+        }
         error => error,
     }
+}
+
+/// Load the files of a numbered still series that `picked` (whose `bytes` are already read) belongs
+/// to, as one footage that remembers the series' first frame number for Reload Frame.
+fn load_series(
+    picked: &std::path::Path,
+    siblings: &[std::path::PathBuf],
+    bytes: Vec<u8>,
+    fmt: photocraft_color::PixelFormat,
+    opts: &photocraft_io::ImportOptions,
+    max_frames: usize,
+    max_footage_bytes: u64,
+) -> Result<Footage> {
+    let prefetched = Some((picked.to_path_buf(), bytes));
+    let mut footage = load_file_list(siblings, false, prefetched, fmt, opts, max_frames, max_footage_bytes).map_err(|e| name_picked(picked, e))?;
+    footage.series_first = series_first_number(siblings);
+    Ok(footage)
 }
 
 /// The frames `0..=at` of the numbered series that `picked` belongs to, for Reload Frame: the file
@@ -1014,7 +1039,19 @@ fn load_frames_with(path: &str, fmt: photocraft_color::PixelFormat, opts: &photo
             Some(photocraft_formats::Format::Tiff) => tiff_pages(&bytes).0.len() > 1,
             Some(photocraft_formats::Format::Gif) => {
                 // An animated (or truncated animated) GIF keeps its own frames rather than
-                // scanning numbered siblings. Decode once so an animated or lone GIF is not read twice.
+                // scanning numbered siblings. The block structure says whether the GIF is a still
+                // without decoding pixels, so a still's series is checked against the frame limit
+                // (and for gaps and duplicates) before any of it is decoded. A GIF whose blocks
+                // cannot all be read is decoded first, as before.
+                let mut scanned = None;
+                if matches!(photocraft_codecs::has_unretained_source_data(&bytes), Ok(false)) {
+                    let (siblings, warning) = series_files(p, max_frames)?;
+                    if siblings.len() > 1 {
+                        return load_series(p, &siblings, bytes, fmt, opts, max_frames, max_footage_bytes);
+                    }
+                    scanned = Some(warning);
+                }
+                // Decode once so an animated or lone GIF is not read twice.
                 let mut frames = Vec::new();
                 let mut delays = Vec::new();
                 let mut kept_bytes = 0u64;
@@ -1043,7 +1080,10 @@ fn load_frames_with(path: &str, fmt: photocraft_color::PixelFormat, opts: &photo
                 if frames.len() > 1 || !warnings.is_empty() {
                     return Ok(Footage { frames, standalone_still: false, fps, fps_stated, warnings, series_first: None });
                 }
-                let (siblings, discovery_warning) = series_files(p, max_frames)?;
+                let (siblings, discovery_warning) = match scanned {
+                    Some(warning) => (Vec::new(), warning),
+                    None => series_files(p, max_frames)?,
+                };
                 if let Some(w) = discovery_warning
                     && !warnings.contains(&w)
                 {
@@ -1052,10 +1092,7 @@ fn load_frames_with(path: &str, fmt: photocraft_color::PixelFormat, opts: &photo
                 if siblings.len() <= 1 {
                     return Ok(Footage { frames, standalone_still: false, fps, fps_stated, warnings, series_first: None });
                 }
-                prefetched = Some((p.to_path_buf(), bytes));
-                let mut footage = load_file_list(&siblings, false, prefetched, fmt, opts, max_frames, max_footage_bytes).map_err(|e| name_picked(p, e))?;
-                footage.series_first = series_first_number(&siblings);
-                return Ok(footage);
+                return load_series(p, &siblings, bytes, fmt, opts, max_frames, max_footage_bytes);
             }
             _ => false,
         };

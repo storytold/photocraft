@@ -450,6 +450,51 @@ fn series_past_the_frame_limit_returns_an_error_without_changing_the_document() 
     assert!(after.doc.timeline.is_none());
 }
 
+#[test]
+fn still_gif_series_past_the_frame_limit_is_refused_before_the_picked_gif_is_decoded() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 1..=4 {
+        write_gif(&dir.path().join(format!("seq_{i:03}.gif")), 8, 8, &[([255, 0, 0], 10)]);
+    }
+    // Keep the picked GIF's block structure (one frame, then the trailer) but make its pixel data
+    // undecodable: only a decode of it could fail with anything but the frame-limit refusal.
+    let picked = dir.path().join("seq_001.gif");
+    let mut bytes = std::fs::read(&picked).unwrap();
+    let gce = bytes.windows(3).position(|w| w == [0x21, 0xF9, 0x04]).expect("the encoder writes a graphic control block");
+    let descriptor = gce + 8;
+    assert_eq!(bytes[descriptor], 0x2C);
+    let packed = bytes[descriptor + 9];
+    let local_table = if packed & 0x80 != 0 { 3usize << ((packed & 7) + 1) } else { 0 };
+    bytes[descriptor + 10 + local_table] = 0xFF;
+    std::fs::write(&picked, &bytes).unwrap();
+    assert!(photocraft_io::import_gif_frames("seq_001.gif", &bytes, &mut |_, _| Ok(())).is_err(), "the picked GIF must not decode");
+
+    let _cap = limits::Scoped::max_footage_frames(3);
+    let mut s = session(8, 8);
+    let err = s.execute(NEW, json!({"path": picked})).unwrap_err().to_string();
+    assert!(err.contains("more than 3 frames"), "{err}");
+    assert!(err.starts_with(&format!("`{}`", picked.display())), "the footage alert needs the picked file first: {err}");
+}
+
+#[test]
+fn a_damaged_picked_file_of_a_series_names_the_picked_path_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let picked = dir.path().join("seq_001.png");
+    std::fs::write(&picked, b"not an image").unwrap();
+    write_png(&dir.path().join("seq_002.png"), 8, 8, "#00ff00");
+    let mut s = session(8, 8);
+    let err = s.execute(NEW, json!({"path": picked})).unwrap_err().to_string();
+    let shown = picked.display().to_string();
+    assert_eq!(err.matches(&shown).count(), 1, "the picked path appears once: {err}");
+
+    // A failure in another file of the series still names the picked file first.
+    write_png(&picked, 8, 8, "#ff0000");
+    std::fs::write(dir.path().join("seq_002.png"), b"not an image").unwrap();
+    let err = s.execute(NEW, json!({"path": picked})).unwrap_err().to_string();
+    assert!(err.starts_with(&format!("`{shown}`: ")), "{err}");
+    assert!(err.contains("seq_002.png"), "{err}");
+}
+
 /// A listing entry whose file-type check can be made to fail.
 struct FakeEntry {
     path: std::path::PathBuf,
