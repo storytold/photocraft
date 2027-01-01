@@ -391,7 +391,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                     || pointer.press.is_some_and(|press| press.button == craft::behavior::PointerButton::Secondary)
                     || pointer.release == Some(craft::behavior::PointerButton::Secondary);
                 let mut applied = None;
-                let mut deselect = empty_click;
+                let mut deselect = empty_click && !secondary;
                 let mut row_menu = None;
                 for event in picked_events {
                     match event {
