@@ -351,3 +351,25 @@ fn a_typed_position_keeps_linked_pixels_whole() {
     assert_eq!(same, inside, "the pixels' values changed");
     assert_ne!(moved, bounds, "the linked layer stayed");
 }
+
+/// A board's Lock position pins only the board, not the layers on it, so a typed position that is a part of a pixel off
+/// still moves type on a locked board, by whole pixels like `layer.translate`, though `edit.transform` would refuse it.
+#[test]
+fn a_typed_position_moves_type_on_a_position_locked_board() {
+    let mut h = harness(json!({"x": 100.5}));
+    let text = h.state().session.active().unwrap().active_layer.unwrap();
+    let state = h.state_mut();
+    let board =
+        photocraft_doc::LayerId(state.run("layer.new.artboard", json!({"name": "Board", "rect": [0, 0, 700, 500]})).unwrap()["layer"].as_u64().unwrap());
+    state.run("layer.moveTo", json!({"layer": text.0, "target": board.0, "position": "into"})).unwrap();
+    state.run("layer.select", json!({"layer": board.0})).unwrap();
+    state.run("layer.lockLayers", json!({"position": true})).unwrap();
+    state.run("layer.select", json!({"layer": text.0})).unwrap();
+    assert!(photocraft_engine::transform_cmds::locked_for_transform(&state.session.active().unwrap().doc, text), "edit.transform refuses it");
+    h.run_steps(4);
+    let [x, ..] = settle(&mut h);
+    assert!((x - x.round()).abs() > 0.01, "the box's left edge {x} is a whole pixel");
+    type_into(&mut h, "X position", "111");
+    let moved = settle(&mut h)[0];
+    assert!((moved - (x + (111.0 - x).round())).abs() < 0.01, "X {x} became {moved}");
+}

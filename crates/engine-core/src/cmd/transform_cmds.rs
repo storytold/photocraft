@@ -263,11 +263,13 @@ fn point_layout_for_policy(
 /// command warps what it moves by the fraction: linked layers' pixels and linked masks, and the saved pixels of
 /// imported type whose font is missing. It leaves the effects reference point of a linked pattern behind, and with a
 /// pixel selection it takes the selection outline along with a linked pixel layer. A type layer with any of these keeps
-/// `layer.translate`, which moves them whole.
+/// `layer.translate`, which moves them whole. So does one that `edit.transform` refuses for a lock but `layer.translate`
+/// doesn't: a board's Lock position pins only the board, and `edit.transform` reads it as a lock of the layers on it.
 pub fn moves_by_fraction_alone(doc: &Document, id: LayerId) -> bool {
     let Some(layer) = doc.layer(id) else { return false };
     let LayerContent::Text(t) = &layer.content else { return false };
     box_targets(doc, &[id]) == [id]
+        && !locked_for_transform(doc, id)
         && layer.effects.reference.is_none()
         && !layer.mask.as_ref().is_some_and(|m| m.linked)
         && !crate::canvas_geom::keeps_own_pixels(t)
