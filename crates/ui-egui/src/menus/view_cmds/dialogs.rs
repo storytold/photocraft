@@ -1109,6 +1109,7 @@ fn settle_folder_pick(ui: &egui::Ui, host: &Host, fields: &mut DialogFields) {
         Some(picked) => {
             if let Some(path) = picked.first_path() {
                 fields.set("input", FieldValue::Text(path.to_string_lossy().into_owned()));
+                fields.remove(&batch_kept_key("input"));
             }
         }
     }
@@ -1174,6 +1175,8 @@ fn batch_folder_row(app: &PhotocraftApp) -> Param {
             }
             if let Some(path) = batch_folder(fields) {
                 Text::new(shown_folder(&path)).show(ui);
+            } else if let Some(kept) = batch_kept_value(fields, "input") {
+                Text::new(batch_kept_input_label(kept)).show(ui);
             }
         })
     })
@@ -1189,6 +1192,7 @@ fn batch_folder_row(app: &PhotocraftApp) -> Param {
     .on_set(|fields, key, value| {
         let Value::String(path) = value else { return Err(format!("{key} must be text")) };
         fields.set(key, FieldValue::Text(path));
+        fields.remove(&batch_kept_key(key));
         Ok(())
     })
 }
@@ -1213,6 +1217,7 @@ fn batch_check_row(key: &'static str, caption: &'static str) -> Param {
     .on_set(|fields, key, value| {
         let Value::Bool(on) = value else { return Err(format!("{key} must be true or false")) };
         fields.set(key, FieldValue::Bool(on));
+        fields.remove(&batch_kept_key(key));
         Ok(())
     })
 }
@@ -1361,14 +1366,24 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
     if recorded.is_some() {
         fields.set(BATCH_RECORDED_FORMAT, FieldValue::Bool(true));
     }
+    let disabled = source_disabled(app);
+    let mut source_options = opts(&[("folder", tl!("Folder")), ("import", tl!("Import")), ("open", tl!("Opened Files"))]);
+    let mut source_open = "folder";
+    let mut source_disabled_opts: Vec<&str> = disabled.clone();
+    if let Some(kept_source) = recorded.and_then(|values| values.get("source")).filter(|value| !value.is_null()) {
+        let accepted = kept_source.as_str().is_some_and(|s| matches!(s, "folder" | "import" | "open") && !disabled.contains(&s));
+        if !accepted {
+            source_options.insert(0, (BATCH_KEPT_CHOICE.to_owned(), batch_kept_source_label(kept_source)));
+            source_disabled_opts.push(BATCH_KEPT_CHOICE);
+            source_open = BATCH_KEPT_CHOICE;
+        }
+    }
     rows.extend([
         // The reference application's three sources, in its order: Import greyed while the app has no
         // import plug-in, Opened Files only while a document is open (#13668). Changing the source
         // takes the Source options with it where it is written, before OK can read them; the folder
         // row's own sweep catches the same keys on the way to the screen.
-        choice("source", tl!("Source"), opts(&[("folder", tl!("Folder")), ("import", tl!("Import")), ("open", tl!("Opened Files"))]), "folder")
-            .disabled_options(source_disabled(app))
-            .resets(BATCH_SOURCE_KEYS),
+        choice("source", tl!("Source"), source_options, source_open).disabled_options(source_disabled_opts).resets(BATCH_SOURCE_KEYS),
     ]);
     // Choose… and the folder it answered, then the four Source check boxes: one row each, so the form
     // gives every control its own room and a Source of Opened Files leaves the whole group out.
@@ -1514,17 +1529,34 @@ fn batch_pdf_action_options(app: &PhotocraftApp, include: bool) -> HashMap<(Stri
 
 /// The selected Action supplies a new default only while the user has not chosen a File Type.
 fn batch_format_row(pdf_actions: HashMap<(String, String), Option<Value>>) -> Param {
-    let entries = [
-        Entry::new("same".to_owned(), tl!("Same as Source")),
-        Entry::new("png".to_owned(), tl!("PNG")),
-        Entry::new("jpg".to_owned(), tl!("JPEG")),
-        Entry::new("psd".to_owned(), tl!("PSD")),
-        Entry::new("tiff".to_owned(), tl!("TIFF")),
-        Entry::new("webp".to_owned(), tl!("WebP")),
-        Entry::new("pdf".to_owned(), tl!("PDF")),
-    ];
+    let base_entries = || {
+        vec![
+            Entry::new("same".to_owned(), tl!("Same as Source")),
+            Entry::new("png".to_owned(), tl!("PNG")),
+            Entry::new("jpg".to_owned(), tl!("JPEG")),
+            Entry::new("psd".to_owned(), tl!("PSD")),
+            Entry::new("tiff".to_owned(), tl!("TIFF")),
+            Entry::new("webp".to_owned(), tl!("WebP")),
+            Entry::new("pdf".to_owned(), tl!("PDF")),
+        ]
+    };
     let label = tl!("File Type");
     Param::custom("format", label, move |ui, fields, _cx| {
+        if let Some(kept) = batch_kept_value(fields, "format").cloned() {
+            let mut entries = Vec::with_capacity(8);
+            entries.push(Entry::new(BATCH_KEPT_CHOICE.to_owned(), batch_kept_format_label(&kept)));
+            entries.extend(base_entries());
+            let picked = Select::new(label, Bind::given(BATCH_KEPT_CHOICE.to_owned()), &entries).show(ui);
+            if let Some(value) = picked.events.committed().cloned()
+                && value != BATCH_KEPT_CHOICE
+            {
+                fields.set("format", FieldValue::Text(value));
+                fields.set(BATCH_FORMAT_EXPLICIT, FieldValue::Bool(true));
+                fields.remove(&batch_kept_key("format"));
+            }
+            return picked.response().clone();
+        }
+        let entries = base_entries();
         let key = (fields.text("set").unwrap_or_default().to_owned(), fields.text("action").unwrap_or_default().to_owned());
         let folder_source = fields.text("source").unwrap_or("folder") == "folder";
         let eligible = folder_source && pdf_actions.contains_key(&key);
@@ -1562,6 +1594,7 @@ fn batch_format_row(pdf_actions: HashMap<(String, String), Option<Value>>) -> Pa
         }
         fields.set(key, FieldValue::Text(format));
         fields.set(BATCH_FORMAT_EXPLICIT, FieldValue::Bool(true));
+        fields.remove(&batch_kept_key(key));
         Ok(())
     })
 }
@@ -1574,8 +1607,84 @@ fn valid_batch_format(format: &str) -> bool {
 /// the File Type row does not offer), each under `__batchKept/<row key>` until that row changes.
 const BATCH_KEPT: &str = "__batchKept/";
 
+/// Sentinel choice id shown by a dropdown row while its recorded value is kept under `__batchKept/<key>`.
+pub(crate) const BATCH_KEPT_CHOICE: &str = "__batchKeptChoice";
+
 fn batch_kept_key(key: &str) -> String {
     format!("{BATCH_KEPT}{key}")
+}
+
+fn batch_kept_value<'a>(fields: &'a DialogFields, key: &str) -> Option<&'a Value> {
+    match fields.get(&batch_kept_key(key)) {
+        Some(FieldValue::Json(value)) if !value.is_null() => Some(value),
+        _ => None,
+    }
+}
+
+pub(crate) fn batch_kept_label(value: &Value) -> Label {
+    let shown = match value {
+        Value::String(text) if !text.is_empty() => text.clone(),
+        other => other.to_string(),
+    };
+    Label::from(crate::i18n::fmt(tl!("{value} (Recorded)"), &[("value", &shown)]))
+}
+
+fn batch_kept_format_label(value: &Value) -> Label {
+    let shown = match value {
+        Value::String(text) if !text.is_empty() && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) => text.to_ascii_uppercase(),
+        Value::String(text) if !text.is_empty() => text.clone(),
+        other => other.to_string(),
+    };
+    Label::from(crate::i18n::fmt(tl!("{value} (Recorded)"), &[("value", &shown)]))
+}
+
+fn batch_kept_source_label(value: &Value) -> Label {
+    let shown = match value.as_str() {
+        Some("folder") => tl!("Folder").to_owned(),
+        Some("import") => tl!("Import").to_owned(),
+        Some("open") => tl!("Opened Files").to_owned(),
+        Some(text) if !text.is_empty() => text.to_owned(),
+        _ => value.to_string(),
+    };
+    Label::from(crate::i18n::fmt(tl!("{value} (Recorded)"), &[("value", &shown)]))
+}
+
+fn batch_kept_input_label(value: &Value) -> Label {
+    match value {
+        Value::Array(items) => match items.as_slice() {
+            [Value::String(single)] if !single.is_empty() => Label::from(crate::i18n::fmt(tl!("{value} (Recorded)"), &[("value", single.as_str())])),
+            _ => {
+                let count = items.len().to_string();
+                Label::from(crate::i18n::fmt(tl!("{count} files (Recorded)"), &[("count", &count)]))
+            }
+        },
+        other => batch_kept_label(other),
+    }
+}
+
+fn batch_other_kept_summary(fields: &DialogFields) -> Option<String> {
+    const OTHER_KEYS: [(&str, &str); 8] = [
+        ("overrideOpen", "Override Action \"Open\" Commands"),
+        ("includeSubfolders", "Include All Subfolders"),
+        ("suppressOpenOptions", "Suppress File Open Options Dialogs"),
+        ("suppressWarnings", "Suppress Color Profile Warnings"),
+        ("output", "Output Folder"),
+        ("naming", "File Naming"),
+        ("startingSerial", "Starting Serial Number"),
+        ("quality", "Quality"),
+    ];
+    let parts: Vec<String> = OTHER_KEYS
+        .into_iter()
+        .filter_map(|(key, name)| {
+            let value = batch_kept_value(fields, key)?;
+            let shown = match value {
+                Value::String(text) if !text.is_empty() => text.clone(),
+                other => other.to_string(),
+            };
+            Some(format!("{}: {shown}", tl!(name)))
+        })
+        .collect();
+    if parts.is_empty() { None } else { Some(parts.join(", ")) }
 }
 
 /// `carried` are recorded keys with no row of their own: this row holds them, untouched, beside its own.
@@ -1601,6 +1710,10 @@ fn batch_errors_row(carried: &[String]) -> Param {
             });
             if let Some(path) = fields.text("errorLog").filter(|path| !path.is_empty()) {
                 Text::new(Label::from(path.to_owned())).elide(Elide::Middle).show(ui);
+            }
+            if let Some(summary) = batch_other_kept_summary(fields) {
+                let note = crate::i18n::fmt(tl!("Recorded values kept until changed: {values}"), &[("values", &summary)]);
+                Text::new(Label::from(note)).show(ui);
             }
             response.response
         })

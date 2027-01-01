@@ -746,3 +746,99 @@ fn successful_interactive_batch_output_folder_survives_a_settings_store_restart(
     let id = open(&mut next);
     assert_eq!(params(&next, id)["output"], json!(output), "a fresh app reads the last successful folder from settings");
 }
+
+#[test]
+fn recorded_editor_shows_kept_format_and_picking_same_as_source_drops_it() {
+    let (_temp, input, output) = source(false);
+    let stored = json!({"input": input, "output": output, "action": "Invert", "format": "exr", "stopOnError": true});
+    let mut h = harness(None);
+    h.state_mut().background_jobs = false;
+    let id = recorded_editor(&mut h, &stored);
+    assert!(
+        h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("EXR (Recorded)")),
+        "File Type must visibly show the kept recorded format instead of Same as Source"
+    );
+    assert!(
+        !h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("Same as Source")),
+        "File Type must not show Same as Source while EXR is kept"
+    );
+    assert_eq!(params(&h, id)["format"], "exr");
+
+    // Picking Same as Source directly in the UI must drop the kept EXR value.
+    h.query_all_by_role(Role::ComboBox).find(|n| n.value().as_deref() == Some("EXR (Recorded)")).unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Same as Source").click();
+    h.run_steps(3);
+    assert!(h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("Same as Source")), "File Type now shows Same as Source");
+    assert_eq!(params(&h, id)["format"], "same", "picking Same as Source directly drops the kept EXR value");
+
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    let out = std::path::Path::new(&output);
+    assert!(out.join("a.png").exists(), "Same as Source wrote PNG");
+    assert!(!out.join("a.exr").exists(), "EXR must not run after switching to Same as Source");
+
+    // Automation setting `same` directly without picking a third option first also drops the kept value.
+    let id = recorded_editor(&mut h, &stored);
+    assert_eq!(params(&h, id)["format"], "exr");
+    set(&mut h, id, "format", json!("same"));
+    assert_eq!(params(&h, id)["format"], "same");
+}
+
+#[test]
+fn recorded_editor_shows_kept_action_index_and_switching_to_loaded_action_replaces_it() {
+    let (_temp, input, output) = source(false);
+    let stored = json!({"input": input, "output": output, "action": 99, "format": "png", "stopOnError": true});
+
+    // Confirming unchanged keeps the out-of-range action index rather than silently running Invert.
+    let confirmed = record_again_unedited(&stored);
+    assert!(confirmed.state().ui.status_error, "out-of-range action 99 must fail instead of running Invert");
+    assert_eq!(confirmed.state().session.actions().list.action(1).unwrap().steps[0].params["action"], json!(99));
+    assert!(!std::path::Path::new(&output).join("a.png").exists(), "Invert must not run in place of action 99");
+
+    // In the editor UI, Action visibly shows the kept index and switching to Invert replaces it.
+    let mut h = harness(None);
+    let id = recorded_editor(&mut h, &stored);
+    assert!(h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("99 (Recorded)")), "Action must visibly show the kept out-of-range index");
+    assert_eq!(params(&h, id)["action"], json!(99));
+    h.query_all_by_role(Role::ComboBox).find(|n| n.value().as_deref() == Some("99 (Recorded)")).unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Invert").click();
+    h.run_steps(3);
+    assert!(h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("Invert")), "Action now shows Invert");
+    assert_eq!(params(&h, id)["action"], json!("Invert"));
+}
+
+#[test]
+fn recorded_editor_shows_kept_disabled_source_and_input_list_and_picking_folder_drops_source() {
+    let (_temp, _input, output) = source(false);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.actions_mut().list.push(Action::new("Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))])).unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    let mut h = harness_for_app(app);
+
+    // With no document open, Opened Files is disabled; the recorded source is still shown as kept.
+    let id = recorded_editor(&mut h, &json!({"source": "open", "output": output, "action": "Invert", "format": "png"}));
+    assert!(
+        h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("Opened Files (Recorded)")),
+        "Source must visibly show the kept disabled source instead of Folder"
+    );
+    assert_eq!(params(&h, id)["source"], json!("open"));
+
+    // Explicitly picking Folder drops the kept source.
+    h.query_all_by_role(Role::ComboBox).find(|n| n.value().as_deref() == Some("Opened Files (Recorded)")).unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Folder").click();
+    h.run_steps(3);
+    assert!(h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("Folder")), "Source now shows Folder");
+    assert_eq!(params(&h, id)["source"], json!("folder"));
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+
+    // A recorded file list under `input` is shown under Choose… until replaced.
+    let id = recorded_editor(&mut h, &json!({"input": ["a.png", "b.png"], "output": output, "action": "Invert", "format": "png"}));
+    assert!(h.query_by_label("2 files (Recorded)").is_some(), "recorded input list must be visible under Choose…");
+    assert_eq!(params(&h, id)["input"], json!(["a.png", "b.png"]));
+}

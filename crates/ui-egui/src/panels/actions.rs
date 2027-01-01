@@ -207,10 +207,17 @@ fn action_name(names: &[String], value: &Value) -> Option<String> {
 /// that set's first action, so changing the set selects it. An empty set offers no action and sends
 /// none, which the command refuses as its own.
 pub(crate) fn set_and_action_rows(app: &PhotocraftApp, recorded: Option<&Value>) -> Option<Vec<Param>> {
+    use crate::menus::view_cmds::dialogs::{BATCH_KEPT_CHOICE, batch_kept_label};
     let list = &app.session.actions().list;
     let names: Vec<String> = list.actions().iter().map(|action| action.name.clone()).collect();
-    let recorded_set = recorded.and_then(|values| values.get("set")).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let kept_set = recorded.and_then(|values| values.get("set")).filter(|set| !set.is_null() && !set.is_string());
+    let recorded_set = if kept_set.is_some() {
+        BATCH_KEPT_CHOICE.to_owned()
+    } else {
+        recorded.and_then(|values| values.get("set")).and_then(Value::as_str).unwrap_or_default().to_owned()
+    };
     let recorded_action = recorded.and_then(|values| values.get("action")).and_then(|action| action_name(&names, action)).filter(|name| !name.is_empty());
+    let kept_action = recorded.and_then(|values| values.get("action")).filter(|action| action.is_number() && recorded_action.is_none()).cloned();
     let (open_set, open_action) = match recorded {
         Some(_) => (recorded_set.clone(), recorded_action.clone().unwrap_or_default()),
         None => {
@@ -234,17 +241,42 @@ pub(crate) fn set_and_action_rows(app: &PhotocraftApp, recorded: Option<&Value>)
     let set_options: Vec<(String, Label)> = listing
         .iter()
         .map(|(id, _)| {
-            let shown = if id.is_empty() { Label::from(tl!("Ungrouped Actions")) } else { Label::from(id.clone()) };
+            let shown = if id == BATCH_KEPT_CHOICE
+                && let Some(kept) = kept_set
+            {
+                batch_kept_label(kept)
+            } else if id.is_empty() {
+                Label::from(tl!("Ungrouped Actions"))
+            } else {
+                Label::from(id.clone())
+            };
             (id.clone(), shown)
         })
         .collect();
+    let set_row = Param::new("set", tl!("Set"), ParamKind::choice(set_options, Some(open_set)));
+    let set_row = if kept_set.is_some() { set_row.disabled_options([BATCH_KEPT_CHOICE]) } else { set_row };
     let listing = Arc::new(listing);
     let label = Label::from(tl!("Action"));
     Some(vec![
-        Param::new("set", tl!("Set"), ParamKind::choice(set_options, Some(open_set))),
+        set_row,
         Param::custom("action", label.clone(), move |ui, fields, _cx| {
             let set = fields.text("set").unwrap_or_default().to_owned();
             let offered: &[String] = listing.iter().find(|(id, _)| *id == set).map(|(_, offered)| offered.as_slice()).unwrap_or_default();
+            if let Some(kept) = kept_action.as_ref()
+                && set == recorded_set
+                && fields.get("action").is_some_and(|field| serde_json::to_value(field).ok().as_ref() == Some(kept))
+            {
+                let mut entries = Vec::with_capacity(offered.len() + 1);
+                entries.push(Entry::new(BATCH_KEPT_CHOICE.to_owned(), batch_kept_label(kept)));
+                entries.extend(offered.iter().map(|name| Entry::new(name.clone(), Label::from(name.clone()))));
+                let out = Select::new(label.clone(), Bind::given(BATCH_KEPT_CHOICE.to_owned()), &entries).enabled(true).show(ui);
+                if let Some(name) = out.value().cloned()
+                    && name != BATCH_KEPT_CHOICE
+                {
+                    fields.set("action", FieldValue::Text(name));
+                }
+                return out.response().clone();
+            }
             let held = fields.text("action").map(str::to_owned).or_else(|| fields.int("action").and_then(|index| action_name(&names, &json!(index))));
             let shown = held.filter(|name| offered.contains(name)).or_else(|| offered.first().cloned());
             if fields.text("action") != shown.as_deref() {
