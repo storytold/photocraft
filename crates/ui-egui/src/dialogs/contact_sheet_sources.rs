@@ -67,14 +67,15 @@ impl Source {
         }
     }
 
-    /// A list entry as JSON: a path, or `{"documentId": id}` with the id as a string or a number and an optional
-    /// `"name"`.
+    /// A list entry as JSON: a path, or `{"documentId": id}` with the id (a whole number) as a string or a number and
+    /// an optional `"name"`.
     fn of_json(entry: &Value) -> Option<Source> {
         if let Some(path) = entry.as_str() {
             return Some(Source::File(path.to_owned()));
         }
         let id = entry.get("documentId")?;
-        let id = id.as_str().map(str::to_owned).or_else(|| id.as_u64().map(|id| id.to_string()))?;
+        // One spelling per document ("007" is 7), so a document is listed once however its id was written.
+        let id = id.as_u64().or_else(|| id.as_str().and_then(|id| id.parse().ok()))?.to_string();
         let name = entry.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
         Some(Source::Document { id, name })
     }

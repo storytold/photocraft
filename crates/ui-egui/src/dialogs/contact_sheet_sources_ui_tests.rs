@@ -355,11 +355,11 @@ fn the_list_is_not_kept_between_opens() {
 #[test]
 fn the_list_and_selection_refuse_values_they_cannot_hold() {
     let (mut h, id, _) = files_dialog(0, []);
-    set(&mut h, id, FILES, json!(["/a/one.png", {"documentId": 7}, "/a/one.png", {"documentId": "7", "name": "again"}]));
+    set(&mut h, id, FILES, json!(["/a/one.png", {"documentId": 7}, "/a/one.png", {"documentId": "7", "name": "again"}, {"documentId": "007"}]));
     assert_eq!(listed(&h, id), [json!("/a/one.png"), json!({"documentId": "7"})]);
     let ctx = h.ctx.clone();
     let mut refused = |key: &str, value: Value| h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value.clone()).is_err();
-    for value in [json!("/a/one.png"), json!([5]), json!([{"document": 0}]), json!([null]), json!({})] {
+    for value in [json!("/a/one.png"), json!([5]), json!([{"document": 0}]), json!([{"documentId": "x"}]), json!([null]), json!({})] {
         assert!(refused(FILES, value.clone()), "{value}");
     }
     for value in [json!(2), json!(-2), json!("0"), json!(1.5), json!(null)] {
