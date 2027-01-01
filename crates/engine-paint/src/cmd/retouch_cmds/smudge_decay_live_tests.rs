@@ -94,13 +94,32 @@ fn smudge_decay_live_preview_matches_replay_and_commits_one_undo_step() {
     }
 }
 
+/// Smudge has no finishing preview, so with Direction on, a first dab held for the stroke's direction would
+/// leave the Finger Painting colour out of the preview while the pointer rests after one move.
+#[test]
+fn smudge_finger_painting_shows_its_first_dab_while_the_pointer_rests() {
+    let mut s = fixture(8, "rgb", false);
+    s.execute(
+        "tools.setBrush",
+        json!({"brush":{"spacingEnabled":false,"smoothing":{"enabled":true,"amount":0.1},
+            "shapeDynamics":{"enabled":true,"angle":{"control":"direction"}}}}),
+    )
+    .unwrap();
+    let p = json!({"points":[[350, 300]],"size":20,"hardness":100,"spacing":25,"strength":50,"fingerPainting":true});
+    let id = s.active().unwrap().active_layer.unwrap();
+    let mut live = LiveDab::begin(&s, "paint.smudge", &p).unwrap();
+    live.push(&[StrokePoint { time: 30.0, ..StrokePoint::new(355.0, 300.0, 1.0) }]).unwrap();
+    let shown = live.doc.layer(id).unwrap().surface().unwrap().read_region(Rect::new(340, 290, 360, 310));
+    assert!(shown.chunks(4).any(|px| px[1] > px[0] + 0.1), "the press dab's Finger Painting colour is in the preview");
+}
+
 fn assert_legacy(mut s: Session, p: Value) {
     let (stroke, id) = parse_brush(&s, &p, "paint.smudge").unwrap();
     let mut doc = (*s.active().unwrap().doc).clone();
     let (source, lock) = crate::channel_cmds::target_surface(&mut doc, id, &p).unwrap();
     let mut expected = source.clone();
     let mut smudge = Smudge::new(0.5, None, stroke.brush.size).with_alpha(alpha_index(&expected.format()));
-    apply_dab_stroke(&mut expected, &stroke, None, lock, Smudge::sampling_radius(stroke.brush.size), |w, fp| smudge.dab(w, fp)).unwrap();
+    apply_dab_stroke_at_press(&mut expected, &stroke, None, lock, Smudge::sampling_radius(stroke.brush.size), |w, fp| smudge.dab(w, fp)).unwrap();
     s.execute("paint.smudge", p.clone()).unwrap();
     let mut actual = (*s.active().unwrap().doc).clone();
     let (surface, _) = crate::channel_cmds::target_surface(&mut actual, id, &p).unwrap();

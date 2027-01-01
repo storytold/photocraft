@@ -68,6 +68,15 @@ fn mask_from_selection(sel: &Surface) -> LayerMask {
     LayerMask { surface: sel.clone(), enabled: true, linked: true, density: 1.0, feather: 0.0 }
 }
 
+/// The first filter added without a selection brings a white (reveal-all) filter mask at the document's depth; a later
+/// filter never brings back a mask the user deleted.
+fn add_first_white_mask(sm: &mut SmartObject, selection: Option<&Surface>, depth: super::SampleType) -> Result<()> {
+    if selection.is_none() && sm.filter_mask.is_none() && sm.smart_filters.is_empty() {
+        sm.filter_mask = Some(crate::commands::mask_at_depth(LayerMask::reveal_all(), depth)?);
+    }
+    Ok(())
+}
+
 /// Appends a smart filter (from a `filter.*` command) and re-renders. A selection becomes the
 /// filter mask, as in Photoshop. Without a renderable source the filter is applied to the cached
 /// pixels (and still recorded).
@@ -87,6 +96,7 @@ pub(crate) fn add_smart_filter_in(
     let canvas = doc.bounds();
     let icc = crate::adjust_cmds::tone_profile(doc).cloned();
     let doc_mode = doc.mode;
+    let doc_depth = doc.depth;
     let renderable = source_bytes(&doc.metadata, &smart(doc, id)?.source).is_some();
     let sm = smart_mut(doc, id)?;
     if renderable {
@@ -95,10 +105,15 @@ pub(crate) fn add_smart_filter_in(
             && sm.filter_mask.is_none()
         {
             sm.filter_mask = Some(mask_from_selection(sel));
+        } else {
+            add_first_white_mask(sm, selection, doc_depth)?;
         }
         sm.smart_filters.push(sf);
         return refresh_filter_edit(doc, id, ctx);
     }
+    // The first filter's white mask is made here too, so Delete and Disable Filter Mask are available whether or not the
+    // source can be rendered.
+    add_first_white_mask(sm, selection, doc_depth)?;
     // Applied to the cache, not rendered from the source: a Blur Gallery filter's pins are fractions of the canvas, not
     // of the object, and it is recorded as such.
     let mut sf = sf;
@@ -114,7 +129,7 @@ pub(crate) fn add_smart_filter_in(
     let cache = sm.cache.as_ref().ok_or_else(|| other("smart object has no pixels"))?;
     // Desaturate rounds as the next render from the source will: by the filter mask the object has. A selection does not
     // become one here.
-    let masked = super::rendering::mask_limits(sm.filter_mask.as_ref());
+    let masked = sm.filter_mask.as_ref().is_some_and(super::rendering::mask_limits);
     let out = super::rendering::adjusted(&sf, &sf.params, cache, masked, icc.as_ref())
         .unwrap_or_else(|| {
             // Custom divides and rounds by the document's colour mode, which the cache's RGB format does not tell.
@@ -182,8 +197,12 @@ fn edit_filters_excluding_then(
         s,
         label,
         move |doc, _, ctx| {
+            let keeps_cache = mask_edit_keeps_cache(doc, id, &edited)?;
             *smart_mut(doc, id)? = edited;
             crate::layer_multi_cmds::validate_mockup_dependencies(doc, id)?;
+            if keeps_cache {
+                return Ok(());
+            }
             refresh_filter_edit(doc, id, ctx)
         },
         move |s, ()| {
@@ -209,6 +228,21 @@ pub(super) fn add_filter_mask(s: &mut Session, p: &Value) -> Result<Value> {
         },
         move |()| json!({"layer": id.0}),
     )
+}
+
+/// Whether `edited` replaces smart object `id` without changing what a render would show, so the cached pixels stay as
+/// they are: only its filter mask differs, before and after neither mask hides anything of the filtered result
+/// ([`super::rendering::mask_limits`]), and the source cannot be rendered (a missing linked file), where the ordinary
+/// re-render would refuse. With a renderable source the edit re-renders as usual.
+fn mask_edit_keeps_cache(doc: &Document, id: LayerId, edited: &SmartObject) -> Result<bool> {
+    let old = smart(doc, id)?;
+    let limits = |m: &Option<LayerMask>| m.as_ref().is_some_and(super::rendering::mask_limits);
+    Ok(source_bytes(&doc.metadata, &old.source).is_none()
+        && old.source == edited.source
+        && old.smart_filters == edited.smart_filters
+        && old.filters_enabled == edited.filters_enabled
+        && !limits(&old.filter_mask)
+        && !limits(&edited.filter_mask))
 }
 
 fn refresh_filter_edit(doc: &mut Document, id: LayerId, ctx: &crate::jobs::JobCtx) -> Result<()> {
@@ -595,9 +629,16 @@ fn moved_filters(src: &SmartObject, index: Option<usize>) -> (Vec<photocraft_doc
     }
 }
 
+/// A filter mask that still is the white one a smart object's first filter brings: enabled, no painted
+/// tiles, exactly white default, full density, no feather.
+fn is_untouched_white_mask(m: &LayerMask) -> bool {
+    m.enabled && m.density == 1.0 && m.feather == 0.0 && m.surface.tile_count() == 0 && m.surface.default_pixel().first().is_some_and(|v| *v == 1.0)
+}
+
 /// The edit of a transfer on `doc`, up to the mockup dependency check: converts the target when it is not a smart
-/// object yet (`active` follows it), adds the filters (and the mask, when the target has none), takes them off the
-/// source unless copied, and refuses a mockup cycle. Returns the smart object that holds the filters.
+/// object yet (`active` follows it), adds the filters (and the source mask when the target has none or only the
+/// untouched white one), takes them off the source unless copied, and refuses a mockup cycle. Returns the smart
+/// object that holds the filters.
 fn place_filters(
     doc: &mut Document,
     active: &mut Option<LayerId>,
@@ -619,7 +660,7 @@ fn place_filters(
     };
     let dst = smart_mut(doc, to)?;
     dst.smart_filters.extend(filters);
-    if dst.filter_mask.is_none() {
+    if mask.is_some() && dst.filter_mask.as_ref().is_none_or(is_untouched_white_mask) {
         dst.filter_mask = mask;
     }
     if !t.copy {
@@ -676,8 +717,9 @@ pub(crate) fn admit_transfer(s: &Session, id: &str, p: &Value) -> Result<()> {
 /// Dragging smart filters onto another smart object in the Layers panel (#4271): they move there,
 /// or are copied with `copy` (⌥-drag in Photoshop). One filter (`filter`) lands on top of the
 /// target's filters; all of them (the Smart Filters row) are added on top too, with the filter
-/// mask when the target has none. Both smart objects are re-rendered in one undo step. A pixel,
-/// type, shape or fill target is converted to a smart object first, in the same undo step, as
+/// mask when the target has none or only the untouched white one (a painted, selection-made,
+/// disabled or adjusted target mask is kept). Both smart objects are re-rendered in one undo step.
+/// A pixel, type, shape or fill target is converted to a smart object first, in the same undo step, as
 /// the reference application does (#12991); a type layer with a Text Replacement variable and a pixel, shape or fill
 /// layer with a Pixel Replacement variable are refused, so the variable keeps working.
 pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {

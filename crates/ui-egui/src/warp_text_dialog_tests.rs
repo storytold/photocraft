@@ -3,9 +3,10 @@
 
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog};
+use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::text::TextWarp;
 use photocraft_doc::{Document, LayerContent};
 use serde_json::{Value, json};
@@ -147,6 +148,53 @@ fn remembered_warp_values_never_override_the_layers_warp() {
     assert_eq!(shown(&fields), ("flag", -30.0, 20.0, -10.0, "vertical"));
 }
 
+/// #28577: a layer with a Cylinder opens showing it, and OK without a change keeps it.
+#[test]
+fn a_cylinder_survives_the_dialog_unchanged() {
+    let mut app = app_with_type();
+    app.run("edit.transform.warp", json!({"style": "cylinder", "values": [20, 135, 200, 60, 0.5, 0.5, 0.9]})).unwrap();
+    let before = warp(&app);
+    let (id, fields) = open(&mut app);
+    assert_eq!(fields.text("style"), Some("cylinder"));
+    let mut h = harness(app);
+    h.run_steps(2);
+    confirm(h.state_mut(), id);
+    assert!(before.is_some());
+    assert_eq!(warp(h.state()), before);
+}
+
+/// The labels of the dialog's value controls that take input, and of those greyed.
+fn live_and_greyed(h: &Harness<'_, Box<PhotocraftApp>>) -> (Vec<String>, Vec<String>) {
+    let (mut live, mut greyed) = (Vec::new(), Vec::new());
+    for role in [Role::ComboBox, Role::RadioButton, Role::Slider, Role::SpinButton] {
+        for node in h.query_all_by_role(role) {
+            let node = node.accesskit_node();
+            let list = if node.is_disabled() { &mut greyed } else { &mut live };
+            list.push(node.label().unwrap_or_default());
+        }
+    }
+    (live, greyed)
+}
+
+/// Warp Text keeps a Cylinder as it is, so only the style takes input until another one is picked.
+#[test]
+fn a_cylinder_greys_the_values_it_does_not_use() {
+    let mut app = app_with_type();
+    app.run("edit.transform.warp", json!({"style": "cylinder", "values": [20, 135, 200, 60, 0.5, 0.5, 0.9]})).unwrap();
+    let (id, _) = open(&mut app);
+    let mut h = harness(app);
+    let (live, greyed) = live_and_greyed(&h);
+    assert_eq!(live.len(), 1, "only the style: {live:?}");
+    assert!(greyed.len() >= 4, "orientation, bend and both distortions: {greyed:?}");
+    set(h.state_mut(), id, "style", json!("arc"));
+    h.run_steps(2);
+    let (live, greyed) = live_and_greyed(&h);
+    assert!(greyed.is_empty() && live.len() > 4, "live {live:?}, greyed {greyed:?}");
+    set(h.state_mut(), id, "style", json!("cylinder"));
+    h.run_steps(2);
+    assert_eq!(live_and_greyed(&h).0.len(), 1);
+}
+
 /// A PSD can carry a style without a short id: the dialog shows None and keeps the layer's values.
 #[test]
 fn an_unknown_warp_style_opens_at_none_with_the_layers_values() {
@@ -155,7 +203,14 @@ fn an_unknown_warp_style_opens_at_none_with_the_layers_values() {
     let id = st.active_layer.unwrap();
     let mut doc = (*st.doc).clone();
     if let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) {
-        t.warp = Some(TextWarp { style: "warpCustom".into(), value: 12.0, horizontal_distortion: -5.0, vertical_distortion: 7.0, horizontal: false });
+        t.warp = Some(TextWarp {
+            style: "warpCustom".into(),
+            value: 12.0,
+            horizontal_distortion: -5.0,
+            vertical_distortion: 7.0,
+            horizontal: false,
+            ..Default::default()
+        });
     }
     *st.doc_mut() = std::sync::Arc::new(doc);
     let (_, fields) = open(&mut app);
@@ -221,6 +276,102 @@ fn confirming_warp_text_is_one_undoable_step() {
     assert_eq!(app.session.active().unwrap().history.entries().last().map(|e| e.to_string()), Some("Warp Text".to_string()));
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(warp(app), before);
+}
+
+/// #32432: Warp Text on text that is all Faux Bold asks first; its dialog then removes Faux Bold with the warp.
+#[test]
+fn faux_bold_text_is_asked_about_and_loses_it_with_the_warp_in_one_step() {
+    use crate::dialogs::{alerts, warp_text_faux_bold_prompt::WarpFauxBold};
+
+    let mut app = app_with_type();
+    app.run("type.setStyle", json!({"fauxBold": true})).unwrap();
+    let faux_bold = |app: &PhotocraftApp| crate::type_tool::target_text(app).unwrap().char_runs().iter().all(|run| run.style.faux_bold);
+    let ask = |app: &mut PhotocraftApp| {
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(app, &ctx, "type.warpText", json!({})).unwrap();
+        alerts::prompt_tagged::<WarpFauxBold>(app).expect("the question opens")
+    };
+
+    let question = ask(&mut app);
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.cancel_by_id(&ctx, question);
+    crate::dialogs::take_results(&mut app, &ctx);
+    assert!(no_dialog_open(&app), "Cancel opens no dialog");
+
+    // OK with Style None keeps Faux Bold; with a style it goes, in the warp's step.
+    for (style, bold) in [("none", true), ("arc", false)] {
+        let question = ask(&mut app);
+        confirm(&mut app, question);
+        let id = app.framework.dialogs.get::<HostedParamDialog>().map(craft::ui::dialog::StackDialog::id).expect("the dialog opens");
+        assert!(faux_bold(&app) && warp(&app).is_none(), "nothing changes before the dialog's OK");
+        let before = steps(&app);
+        set(&mut app, id, "style", json!(style));
+        confirm(&mut app, id);
+        assert_eq!((faux_bold(&app), warp(&app).is_some()), (bold, !bold), "{style}");
+        if !bold {
+            assert_eq!(steps(&app), before + 1, "one step");
+        }
+    }
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(faux_bold(&app) && warp(&app).is_none(), "one undo brings back both");
+}
+
+/// #32432: the question's OK covers its own document. Another one with the same layer (the same file open twice) can
+/// become active under the dialog, and its Faux Bold stays.
+#[test]
+fn removing_faux_bold_is_refused_while_another_document_is_active() {
+    let mut app = app_with_type();
+    app.run("type.setStyle", json!({"fauxBold": true})).unwrap();
+    let faux_bold = |app: &PhotocraftApp| crate::type_tool::target_text(app).unwrap().char_runs().iter().all(|run| run.style.faux_bold);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "type.warpText", json!({})).unwrap();
+    let question = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::warp_text_faux_bold_prompt::WarpFauxBold>(&app).expect("the question opens");
+    confirm(&mut app, question);
+    let id = app.framework.dialogs.get::<HostedParamDialog>().map(craft::ui::dialog::StackDialog::id).expect("the dialog opens");
+
+    // A layer without a warp opens at None, whose OK keeps Faux Bold.
+    set(&mut app, id, "style", json!("arc"));
+
+    let copy = (*app.session.active().unwrap().doc).clone();
+    app.session.add_document(copy, None);
+    let other = app.session.active_index().unwrap();
+    assert_ne!(other, 0);
+    crate::canvas::ensure_filter_preview(&mut app, other, &ctx);
+    assert!(app.filter_preview.is_none(), "the other document shows no preview of the removal");
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err(), "OK is refused");
+    assert!(faux_bold(&app) && warp(&app).is_none(), "the other document is untouched");
+
+    assert!(app.session.set_active(0));
+    crate::canvas::ensure_filter_preview(&mut app, 0, &ctx);
+    assert!(app.filter_preview.as_ref().is_some_and(|p| p.result.is_some()), "the question's document previews the warp");
+    confirm(&mut app, id);
+    assert!(!faux_bold(&app) && warp(&app).is_some(), "OK is taken back on the question's document");
+}
+
+/// #32432: only the locks that refuse the warp skip the question. A position lock held by the enclosing group lets the
+/// warp pass, so Faux Bold text in it is asked about; the layer's own position lock gives the alert, Lock All nothing.
+#[test]
+fn only_a_lock_that_refuses_the_warp_skips_the_faux_bold_question() {
+    use crate::dialogs::{alerts, warp_text_faux_bold_prompt::WarpFauxBold};
+
+    let mut app = app_with_type();
+    app.run("type.setStyle", json!({"fauxBold": true})).unwrap();
+    let text = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.groupLayers", json!({})).unwrap();
+    let group = app.session.active().unwrap().active_layer.unwrap();
+    assert_ne!(group, text);
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    app.run("layer.select", json!({"layer": text.0})).unwrap();
+    assert!(app.session.active().unwrap().doc.effective_locks(text).position);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "type.warpText", json!({})).unwrap();
+    let question = alerts::prompt_tagged::<WarpFauxBold>(&app).expect("a group's position lock still asks");
+    app.framework.dialogs.cancel_by_id(&ctx, question);
+    crate::dialogs::take_results(&mut app, &ctx);
+
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    assert!(crate::menus::invoke(&mut app, &ctx, "type.warpText", json!({})).is_err());
+    assert!(alerts::prompt_tagged::<WarpFauxBold>(&app).is_none(), "the layer's own position lock gives the alert only");
 }
 
 /// #32434: with Lock Position on a selected type layer the entry stays enabled and answers with an alert, not the
