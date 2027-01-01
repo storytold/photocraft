@@ -305,6 +305,62 @@ fn a_wrong_pattern_or_flag_is_refused() {
     assert_eq!(history(&s), steps);
 }
 
+/// A click a pixel-locked Pattern Fill layer refuses, or a request that is wrong, stops before a moved floating mask is
+/// placed: the piece floats on and no History step is added.
+#[test]
+fn a_refused_change_of_a_fill_layer_leaves_a_floating_mask_floating() {
+    let mut s = session(json!({}));
+    s.execute("layer.newFillLayer.pattern", json!({"pattern": "Dots"})).unwrap();
+    s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+    s.execute("pattern.presets.select", json!({"pattern": "Dots", "applyToLayer": false})).unwrap();
+    let (bricks, dots) = (library(&s, "Bricks"), library(&s, "Dots"));
+    let copy = Pattern::new(format!("{}\u{0}copy", bricks.name), bricks.surface.clone(), bricks.width, bricks.height).id;
+    s.edit("Patterns", |doc, _| {
+        doc.patterns.extend([bricks.id.clone(), copy].map(|id| Pattern { id, ..dots.clone() }));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 10, "target": "mask"})).unwrap();
+    assert!(s.active().unwrap().floating.is_some());
+    let steps = history(&s);
+    let wrong = [
+        json!({"pattern": bricks.id}),
+        json!({"pattern": "No Such Pattern"}),
+        json!({"pattern": " "}),
+        json!({"pattern": 7}),
+        json!({}),
+        json!({"pattern": "Dots", "applyToLayer": "false"}),
+    ];
+    for params in wrong {
+        assert!(s.execute("pattern.presets.select", params.clone()).is_err(), "{params}");
+        assert!(s.active().unwrap().floating.is_some(), "the piece still floats: {params}");
+        assert_eq!(history(&s), steps, "{params}");
+        assert_eq!(super::current(&s).unwrap().display_name(), "Dots", "{params}");
+    }
+}
+
+/// A pattern dropped on a type layer that has no effects yet follows Expand New Effects as a click does.
+#[test]
+fn a_dropped_first_effect_opens_or_closes_its_list_as_the_option_says() {
+    for expand in [true, false] {
+        let mut s = session(json!({}));
+        s.prefs.edit(|prefs| {
+            prefs.dialogs.insert("ui.layersPanelOptions".into(), json!({"expandNewEffects": expand}));
+        });
+        s.execute("type.create", json!({"x": 5, "y": 30, "text": "Hi", "size": 20})).unwrap();
+        let text = active(&s);
+        let (x, y) = (0..64)
+            .flat_map(|x| (0..48).map(move |y| (x, y)))
+            .find(|(x, y)| crate::presets::gradients::drop_target(doc(&s), *x, *y) == Some(text))
+            .expect("a point of the type layer");
+        let reply = s.execute("pattern.presets.apply", json!({"pattern": "Bricks", "at": [x, y]})).unwrap();
+        assert_eq!(reply["layer"], json!(text.0));
+        assert!(!doc(&s).layer(text).unwrap().effects.items.is_empty());
+        assert_eq!(s.active().unwrap().fx_collapsed.contains(&text), !expand);
+    }
+}
+
 /// The effects list of a layer that gets its first effect follows Expand New Effects.
 #[test]
 fn a_first_effect_opens_or_closes_its_list_as_the_option_says() {
