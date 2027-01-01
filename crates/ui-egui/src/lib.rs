@@ -1134,6 +1134,8 @@ mod dodge_bar_angle_pressure_tests;
 #[cfg(test)]
 mod dust_and_scratches_slider_scale_tests;
 #[cfg(test)]
+mod emboss_dialog_reset_tests;
+#[cfg(test)]
 mod export_data_sets_progress_tests;
 #[cfg(test)]
 mod exposure_refusal_translation_tests;
@@ -2145,6 +2147,9 @@ mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
 mod lens_blur_shape_menu_tests;
+
+#[cfg(test)]
+mod lens_blur_depth_fields_tests;
 
 #[cfg(test)]
 mod save_copy_extension_case_tests;

@@ -454,6 +454,16 @@ fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
         }
         *depth_map = depth_map.clone().not_remembered();
     }
+    if let Some(depth_map) = row(params, "depthMap")
+        && let ParamKind::Choice { options, .. } = &depth_map.kind
+    {
+        let sources: Vec<_> = options.iter().filter(|(id, _)| id != "none").map(|(id, _)| id.clone()).collect();
+        for key in ["focalDistance", "invert"] {
+            if let Some(field) = row(params, key) {
+                *field = field.clone().enabled_when_in("depthMap", sources.iter().cloned());
+            }
+        }
+    }
 }
 
 /// Lens Blur's Shape menu entries, from Triangle (3) to Octagon (8).

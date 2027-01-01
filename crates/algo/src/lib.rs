@@ -19,6 +19,8 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 #[cfg(test)]
+mod add_noise_dither_tests;
+#[cfg(test)]
 mod add_noise_strength_tests;
 pub mod art_history;
 mod artistic;
@@ -1001,8 +1003,8 @@ fn lens_blur_kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx, le
     )
 }
 
-/// Runs `f`, a filter applied to one of the document's colour channels alone, so that High Pass
-/// in a 16-bit Lab document keeps adding 0.5 to a and b (#30324).
+/// Runs `f` on a single colour channel. High Pass in 16-bit Lab keeps adding 0.5 to a and b
+/// (#30324) and Add Noise in 8-bit RGB keeps its single-channel rounding (#27282).
 pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
     sharpen::with_one_channel(f)
 }
@@ -1024,7 +1026,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::unsharp(src, out, ctx, *amount, *radius, *threshold),
         FilterParams::SmartSharpen { amount, radius, reduce_noise } => sharpen::smart(src, out, ctx, *amount, *radius, *reduce_noise),
         FilterParams::HighPass { radius } => sharpen::high_pass(src, out, ctx, *radius),
-        FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed),
+        FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed, false),
         FilterParams::Median { radius } => noise::median(src, out, *radius, None),
         FilterParams::MedianLocked { radius } => noise::median_locked(src, out, *radius, ctx.alpha),
         FilterParams::DustAndScratches { radius, threshold } => noise::median(src, out, *radius, Some((*threshold, ctx))),
@@ -1711,6 +1713,7 @@ fn apply_tiled_with_impl(
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
+    let dither_noise = rgb_document && fmt.mode == ColorMode::Rgb && fmt.sample == photocraft_color::SampleType::U8 && !sharpen::one_channel();
     // Prepare the immutable sample transforms once for all output tiles. If the
     // optional table allocation fails, use the existing sampler; only a real
     // cancellation returns None. Source reads keep their upstream semantics.
@@ -1863,6 +1866,9 @@ fn apply_tiled_with_impl(
                     Some(other2::blur_kernel_u8(src, *t, &ctx, transparency_locked))
                 }
                 FilterParams::HighPass { radius } if ab_mid.is_some() => Some(sharpen::high_pass_with(src, *t, &ctx, radius, ab_mid)),
+                FilterParams::AddNoise { amount, distribution, monochromatic, seed } => {
+                    Some(noise::add(src, *t, &ctx, amount, distribution, monochromatic, seed, dither_noise))
+                }
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
                 // Only 8-bit Custom in an RGB document rounds in whole numbers, and a kernel is told
                 // neither the depth nor the document's mode (Indexed and Multichannel layers are RGB too).
@@ -2158,6 +2164,9 @@ mod wind_step_edge_tests;
 
 #[cfg(test)]
 mod wind_stagger_tests;
+
+#[cfg(test)]
+mod filter_gallery_crosshatch_lines_tests;
 
 #[cfg(test)]
 mod fragment_result_tests;
