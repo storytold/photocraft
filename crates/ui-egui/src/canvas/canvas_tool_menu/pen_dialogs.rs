@@ -2,8 +2,10 @@
 //! Selection, Stroke Path, Fill Path, Clipping Path, Transform Path, Define Custom Shape and Make
 //! Work Path. Each is a `ParamDialog` opened through `dialogs::params::open_param`, which gives it
 //! the remembered-values key `photocraft.<command>`. Fill Path remembers every row (#29250) and Stroke
-//! Path its Simulate Pressure (#10527). Clipping Path's Flatness opens at the document's (#29185); every
-//! other row opens at its default.
+//! Path its Simulate Pressure (#10527). Make Work Path keeps Tolerance (#29307).
+//! Make Selection's Feather Radius and Anti-aliased open with the
+//! values the engine keeps for `path.toSelection` (#29272) and Clipping Path's Flatness at the document's
+//! (#29185); every other row opens at its default.
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::Alert;
@@ -77,10 +79,11 @@ fn make_selection_params(app: &PhotocraftApp) -> Vec<Param> {
     if !has_selection {
         mode = mode.disabled_options(["add", "subtract", "intersect"]);
     }
+    let (feather, anti_alias) = photocraft_engine::vector_cmds::make_selection_values(&app.session);
     vec![
         Param::section(tl!("Rendering").to_string()),
-        number("feather", "Feather Radius:", (0.0, 250.0), 0.0, 1).unit_label(tl!("pixels")).alert_without_unit(),
-        plain("antiAlias", "Anti-aliased", ParamKind::bool(true)),
+        number("feather", "Feather Radius:", (0.0, 250.0), feather, 1).unit_label(tl!("pixels")).alert_without_unit(),
+        plain("antiAlias", "Anti-aliased", ParamKind::bool(anti_alias)),
         Param::section(tl!("Operation").to_string()),
         mode,
     ]
@@ -211,7 +214,27 @@ fn transform_params(_: &PhotocraftApp) -> Vec<Param> {
 
 /// Photoshop's Make Work Path… asks for the tolerance first.
 fn work_path_params(_: &PhotocraftApp) -> Vec<Param> {
-    vec![number("tolerance", "Tolerance:", (0.5, 10.0), 2.0, 1)]
+    vec![Param::new("tolerance", tl!("Tolerance:"), ParamKind::number(Some(0.5), Some(10.0), 2.0, 1.0, 1))]
+}
+
+fn work_path_memory() -> SaveKey {
+    SaveKey::named(crate::dialogs::params::memory_scope("select.toWorkPath"))
+}
+
+/// Plain clicks in Paths follow the last successful choice, including a played action (#29307).
+pub(crate) fn work_path_tolerance(ctx: &egui::Context) -> f64 {
+    saved_value::<Option<DialogFields>>(ctx, &work_path_memory())
+        .and_then(|fields| fields.number("tolerance"))
+        .filter(|value| (0.5..=10.0).contains(value))
+        .unwrap_or(2.0)
+}
+
+/// Stores the tolerance of the last successful Make Work Path run that passed an in-range one; the session leaves out
+/// a run that used the default or had a value the command clamps, which keep the dialog's choice.
+pub(crate) fn remember_work_path(ctx: &egui::Context, tolerance: f64) {
+    let mut fields = DialogFields::new();
+    fields.set("tolerance", tolerance);
+    set_saved_value(ctx, &work_path_memory(), Some(fields));
 }
 
 /// Opens the dialog of `command` for the path `name` (the Paths panel menu, Alt-click on its Stroke

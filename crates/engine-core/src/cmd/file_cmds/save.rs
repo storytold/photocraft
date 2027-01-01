@@ -64,6 +64,9 @@ pub struct SaveOpts {
     /// PSD/PSB: write the real merged image (Preferences › File Handling › Maximize PSD and PSB
     /// File Compatibility).
     pub psd_maximize_compatibility: bool,
+    /// PSD/PSB: write the channels uncompressed (Preferences › File Handling › Disable
+    /// Compression of PSD and PSB Files).
+    pub psd_disable_compression: bool,
     /// PSD: a plain Save, which keeps the merged image the document's file has or lacks
     /// ([`photocraft_doc::FileEncoding::psd_merged_image`]) over the field above.
     pub keep_merged_image: bool,
@@ -98,6 +101,7 @@ impl Default for SaveOpts {
             pdf_spot_plates: true,
             image_previews: true,
             psd_maximize_compatibility: true,
+            psd_disable_compression: false,
             keep_merged_image: false,
             pcraft_full_composite: false,
             pdf: None,
@@ -134,6 +138,7 @@ impl SaveOpts {
             pdf_spot_plates: pdf_spot_plates_param(p, cmd)?,
             image_previews: file_handling.image_previews != crate::prefs::Ask::Never,
             psd_maximize_compatibility: maximize_compatibility_param(p, cmd)?.unwrap_or(file_handling.maximize_psd_compatibility != crate::prefs::Ask::Never),
+            psd_disable_compression: file_handling.disable_psd_compression,
             keep_merged_image: false,
             pcraft_full_composite: pcraft_full_composite_param(p, cmd)?.unwrap_or(file_handling.pcraft_full_composite),
             pdf: match pdf_params(p, cmd)? {
@@ -639,6 +644,7 @@ pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<
         pdf_spot_plates: save.pdf_spot_plates,
         image_previews: save.image_previews,
         psd_maximize_compatibility: doc.file_encoding.psd_merged_image.filter(|_| save.keep_merged_image).unwrap_or(save.psd_maximize_compatibility),
+        psd_disable_compression: save.psd_disable_compression,
         pcraft_full_composite: save.pcraft_full_composite,
         // Linked files a PSD embeds are resolved against the document being worked on.
         document_path: crate::doc_path::current(),
