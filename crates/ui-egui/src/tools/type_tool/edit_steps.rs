@@ -76,8 +76,8 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, Stri
 }
 
 /// Undo and Redo are live while the open session has a change to step through; at the start of a
-/// new text whose typing was all undone Undo is greyed and Redo stays live (#31118). `None`
-/// leaves the answer to the history.
+/// new text whose typing was all undone Undo is greyed and Redo stays live (#31118). Redo with no
+/// session step returns `None` so the document history decides.
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let direction = direction(id)?;
     let steps = open_steps(app)?;
@@ -88,7 +88,6 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "back" if steps.back > 0 => Some(true),
         "forward" if steps.forward > 0 => Some(true),
         "back" if steps.created && steps.forward > 0 => Some(false),
-        "forward" if steps.created => Some(false),
         _ => None,
     }
 }

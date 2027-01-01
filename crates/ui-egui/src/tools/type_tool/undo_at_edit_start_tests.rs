@@ -75,6 +75,7 @@ fn undo_at_the_start_of_a_new_text_changes_nothing_and_redo_brings_the_typing_ba
     let before_doc = h.state().session.active().unwrap().doc.clone();
     let before_states = states(&h);
     press(&mut h, Modifiers::COMMAND, Key::Z);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
     let st = h.state().session.active().unwrap();
     assert!(std::sync::Arc::ptr_eq(&st.doc, &before_doc), "the document is unchanged");
     assert_eq!(states(&h), before_states, "the document history is unchanged");
@@ -94,4 +95,23 @@ fn undo_at_the_start_of_a_new_text_changes_nothing_and_redo_brings_the_typing_ba
     let app = h.state_mut();
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(text(&h, id), None, "one Undo takes the new layer back");
+}
+
+#[test]
+fn redo_uses_document_history_when_the_new_text_has_no_session_step() {
+    let mut h = harness();
+    let id = new_text(&mut h);
+    let opacity = |h: &H| h.state().session.active().unwrap().doc.layer(LayerId(id)).unwrap().opacity;
+    let initial_opacity = opacity(&h);
+    h.state_mut().run("layer.setProps", json!({"layer": id, "opacity": 0.5})).unwrap();
+    let changed_opacity = opacity(&h);
+    assert_ne!(changed_opacity, initial_opacity);
+
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(opacity(&h), initial_opacity);
+    assert!(h.state().ui.text_edit.as_ref().is_some_and(|ed| ed.created && ed.layer == id), "the new text is still open");
+    assert!(crate::menus::is_enabled(h.state(), "edit.redo"), "Redo is available from the document history");
+
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    assert_eq!(opacity(&h), changed_opacity, "Redo restores the layer opacity change");
 }
