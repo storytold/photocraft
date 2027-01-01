@@ -634,6 +634,9 @@ fn plastic_sigma(e: &GalleryEffect) -> f32 {
     0.4 + (15.0 - e.get("detail")) * 0.3 + e.get("smoothness") * 0.12
 }
 
+/// The sheen's blur at Smoothness 1, the narrowest.
+const PLASTIC_SPREAD_MIN: f32 = 13.6;
+
 fn plastic_spread(e: &GalleryEffect) -> f32 {
     12.0 + e.get("smoothness") * 1.6
 }
@@ -987,6 +990,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
                 *v = (*v - 0.006).max(0.0);
             }
             blur1(&mut edges, w, h, plastic_spread(e));
+            let broaden = plastic_spread(e) / PLASTIC_SPREAD_MIN;
 
             // The smaller relief supplies the sharp, directional rim.
             let sigma = plastic_sigma(e);
@@ -1005,7 +1009,9 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
 
                 // Let the rim take over from the broad sheen on a slope.
                 let slope = (gx[i] * gx[i] + gy[i] * gy[i]).sqrt();
-                let spread = smoothstep(0.0006, 0.005, edges[i]) * (1.0 - 0.75 * smoothstep(0.002, 0.004, slope));
+                // A wider blur lowers the same edge's peak in proportion, so compare the
+                // blurred strength scaled back to the narrowest blur's width.
+                let spread = smoothstep(0.0006, 0.005, edges[i] * broaden) * (1.0 - 0.75 * smoothstep(0.002, 0.004, slope));
                 let dense = smoothstep(0.025, 0.12, edges[i]);
                 let weight = spread * (1.0 - dense) + reflection * dense;
                 let [r, g, b] = *p;

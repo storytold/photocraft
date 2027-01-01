@@ -57,6 +57,21 @@ fn smoothness_broadens_the_reflection_across_tiles_in_grayscale() {
 }
 
 #[test]
+fn smoothness_keeps_a_faint_edge_lit_in_grayscale() {
+    let area = Rect::new(0, 0, 512, 16);
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    s.fill_rect(area, &[80.0 / 255.0]);
+    s.fill_rect(Rect::new(256, 0, 512, 16), &[100.0 / 255.0]);
+    let input = s.read_region(area);
+    let row = |p: &[f32]| p[..512].iter().zip(&input).filter(|(o, i)| **o > **i + 0.004).count();
+    let narrow = row(&wrap(&s, area, 15.0, 9.0, 1.0, 512));
+    assert!(narrow > 0);
+    for smooth in [7.0, 15.0] {
+        assert!(row(&wrap(&s, area, 15.0, 9.0, smooth, 512)) >= narrow, "{smooth}");
+    }
+}
+
+#[test]
 fn separate_reflections_soften_fine_checks_most_at_intermediate_detail() {
     let area = Rect::new(0, 0, 96, 96);
     let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
