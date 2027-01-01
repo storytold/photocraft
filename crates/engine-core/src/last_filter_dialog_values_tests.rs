@@ -226,20 +226,15 @@ fn a_poll_that_applies_two_jobs_already_holds_the_confirmed_values() {
     let mut s = crate::session();
     let first = confirm_job(&mut s, 3);
     s.wait_job(first).unwrap();
+    // The event of that job is still queued.
+    s.poll_jobs();
     picture(&mut s);
     let crate::jobs::Started::Job(other) = s.start(MEDIAN, json!({"radius": 5})).unwrap() else { panic!("a job") };
     let confirmed = confirm_job(&mut s, 7);
-    // Both jobs have ended by the time the first poll looks.
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    let mut events = Vec::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while events.len() < 2 {
-        assert!(std::time::Instant::now() < deadline, "the jobs end");
-        events.extend(s.poll_jobs());
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    let position = |id| events.iter().position(|e| e.id == id).unwrap();
-    assert!(position(other) < position(confirmed), "the other document's job is reported first");
+    // Both jobs have ended by the time the one poll looks.
+    s.wait_for_job_workers();
+    let ended: Vec<_> = s.poll_jobs().into_iter().map(|e| e.id).collect();
+    assert_eq!(ended, [other, confirmed], "the other document's job is reported first");
     assert_eq!(repeats(&s), Some(7));
     // What a script run after the poll does.
     s.execute(LAST, json!({})).unwrap();

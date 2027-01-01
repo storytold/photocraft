@@ -1878,6 +1878,21 @@ impl Session {
         }
     }
 
+    /// Tests: block until the worker of every running job has ended, its result sent, so the next
+    /// [`Session::poll_jobs`] applies them all.
+    #[cfg(test)]
+    pub(crate) fn wait_for_job_workers(&self) {
+        // The web build has no worker threads.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while self.jobs.running.iter().any(|job| job.handle.as_ref().is_some_and(|worker| !worker.is_finished())) {
+                assert!(std::time::Instant::now() < deadline, "the workers end");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    }
+
     /// Cancel job `id`: ordinary jobs stop at their next check, discard their result and leave
     /// the document unchanged; the document is unlocked at once. A batch finishes the current
     /// input and reports outputs already written; a Data Sets as Files export finishes the set it
