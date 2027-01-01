@@ -57,6 +57,10 @@ pub(super) struct VGlyph {
     pub(super) upright: bool,
     /// Advance along the column (px).
     pub(super) advance: f32,
+    /// What tsume took off the advance (px).
+    pub(super) cut: f32,
+    /// How far tsume moved the glyph back along the column (px).
+    pub(super) trim: f32,
     /// Upright: distance from the top of the glyph's cell down to its baseline (px).
     pub(super) origin: f32,
     /// Rotated: distance from the column centre line to the glyph's baseline (px).
