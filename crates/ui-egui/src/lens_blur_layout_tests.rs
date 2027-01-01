@@ -18,6 +18,9 @@ fn lens_blur_groups_and_distribution_follow_the_form_order() {
     crate::PhotocraftApp::setup_context(&h.ctx, Default::default());
     let command = "filter.blur.lensBlur";
     let id = crate::filter_dialog::open(h.state_mut(), command).unwrap();
+    // With a depth source, the focal distance and Invert rows take part in the tab order.
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "depthMap", json!("transparency")).unwrap();
     h.run_steps(4);
     for (heading, role, field) in [
         ("Depth Map", Role::ComboBox, "Source"),

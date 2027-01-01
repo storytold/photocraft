@@ -207,7 +207,7 @@ fn open_with_params(app: &mut PhotocraftApp, name: &str, cmd: &'static str, what
     }
     // A group of the same name with the user's presets: ask before importing (#10640).
     if matches!(what, "brushes" | "gradients") {
-        let held = crate::preset_group_prompt::Held { cmd, what, stem, params: p };
+        let held = crate::preset_group_prompt::Held { cmd, what, stem, params: p, dropped: crate::file_open::in_preset_drop() };
         return match crate::preset_group_prompt::intercept(app, held) {
             Ok(Some(held)) => run_import(app, held.cmd, held.what, &held.stem, held.params),
             Ok(None) => Ok(()),
@@ -225,6 +225,13 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
             app.ui.status_error = false;
             let template = "Importing {what} from {file}…";
             app.ui.status = crate::i18n::fmt(tl!(template), &[("what", tl!(what)), ("file", stem)]);
+            // A dropped file's brushes are reported without showing the panel when the job ends.
+            if what == "brushes"
+                && crate::file_open::in_preset_drop()
+                && let Some(job) = crate::jobs_ui::pending_job(&r)
+            {
+                app.jobs.dropped_brush_imports.push(job);
+            }
             return;
         }
         let n = r.get("count").and_then(Value::as_u64).unwrap_or(0);
@@ -246,7 +253,9 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
             app.ui.status = imported.clone();
             crate::notices::io_warnings(app, &imported, &warnings);
             // Show them: Brush Settings › Brushes tab.
-            let _ = show_panel(app, "brushes", Some(true));
+            if !crate::file_open::in_preset_drop() {
+                let _ = show_panel(app, "brushes", Some(true));
+            }
         } else {
             app.ui.status = match warnings.first() {
                 Some(warning) => {
@@ -256,7 +265,7 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
                 None => imported,
             };
         }
-        if what == "styles" {
+        if what == "styles" && !crate::file_open::in_preset_drop() {
             let _ = show_panel(app, "styles", Some(true));
         }
     })
