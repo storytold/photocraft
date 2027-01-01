@@ -182,6 +182,11 @@ fn background_blocks(doc: &Document, background: &Layer, id: &str) -> bool {
     if id == "edit.puppetWarp" {
         return !has_selection || matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel);
     }
+    // Perspective Warp on the Background was measured only in RGB, with or without a selection.
+    // Every other mode (Indexed, Bitmap, Multichannel, Grayscale, CMYK, Lab) keeps its greyed state.
+    if id == "edit.perspectiveWarp" {
+        return doc.mode != ColorMode::Rgb;
+    }
     matches!(
         id,
         "layer.createClippingMask"
@@ -190,7 +195,6 @@ fn background_blocks(doc: &Document, background: &Layer, id: &str) -> bool {
             // The Background can't go into a group (#12866, measured on the canvas menu).
             | "layer.new.groupFromLayers"
             | "layer.maskAllObjects"
-            | "edit.perspectiveWarp"
     )
 }
 
@@ -1411,6 +1415,10 @@ mod transform_items_locked_hidden_tests;
 #[cfg(test)]
 #[path = "puppet_background_selection_tests.rs"]
 mod puppet_background_selection_tests;
+
+#[cfg(test)]
+#[path = "perspective_warp_background_tests.rs"]
+mod perspective_warp_background_tests;
 
 #[cfg(test)]
 #[path = "transform_position_locked_pixel_layer_tests.rs"]
