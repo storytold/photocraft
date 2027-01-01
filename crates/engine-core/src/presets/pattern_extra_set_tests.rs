@@ -201,3 +201,37 @@ fn appended_patterns_and_subgroups_survive_persistence_round_trip() {
     let old: Group<String> = serde_json::from_value(json!({"name": "Geometric", "items": ["abc"]})).unwrap();
     assert!(old.subgroups.is_empty());
 }
+
+#[test]
+fn append_refuses_a_copy_the_names_could_not_recognise_and_changes_nothing() {
+    let mut s = crate::session();
+    let template = legacy_templates()[0].1[0].clone();
+    // Every id append could derive for this template is taken already, so the next copy would be past the limit.
+    let taken: Vec<String> = (2..=super::LEGACY_COPIES_RECOGNISED).map(|copy| super::derived_id(&template.id, copy)).collect();
+    s.presets_mut().pattern_groups.push(Group::new("Held", taken));
+    s.patterns.upsert(template);
+    let (groups, library) = (s.presets().pattern_groups.len(), s.patterns.items.len());
+    assert!(s.execute("pattern.presets.appendLegacy", json!({})).is_err());
+    assert_eq!((s.presets().pattern_groups.len(), s.patterns.items.len()), (groups, library), "a refusal adds nothing");
+}
+
+#[test]
+fn append_leaves_folders_naming_patterns_the_library_does_not_hold_yet() {
+    // While the preset store loads, a saved folder names patterns that are not in the library yet.
+    let mut s = crate::session();
+    s.presets_mut().pattern_groups.push(Group::new("Mine", vec!["saved-later".to_string()]));
+    s.execute("pattern.presets.appendLegacy", json!({})).unwrap();
+    let mine = s.presets().pattern_groups.iter().find(|g| g.name == "Mine").expect("the folder stays");
+    assert_eq!(mine.items, ["saved-later"]);
+}
+
+#[test]
+fn a_reused_id_does_not_keep_a_stored_preview_entry() {
+    let mut s = crate::session();
+    let template = legacy_templates()[0].1[0].clone();
+    s.patterns.stored.insert(template.id.clone(), (512, 512));
+    s.execute("pattern.presets.appendLegacy", json!({})).unwrap();
+    assert!(!s.patterns.stored.contains_key(&template.id), "the generated pixels are the pattern");
+    let added = s.patterns.items.iter().find(|p| p.id == template.id).expect("the pattern is in the library");
+    assert!(crate::pattern_cmds::full(&s, added).is_ok(), "full reads the pattern itself, not the store");
+}

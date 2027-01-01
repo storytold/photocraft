@@ -787,7 +787,9 @@ pub(crate) fn patterns_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
 }
 
 fn pattern_folder(group: &photocraft_engine::presets::Group<String>, prefix: &str, library: &[Arc<photocraft_doc::Pattern>]) -> Folder {
-    let key = if prefix.is_empty() { group.name.clone() } else { format!("{prefix}{SUBGROUP_SEP}{}", group.name) };
+    // Each name is escaped as the Gradients rows' are, so a name that holds the separator keeps its own row.
+    let name = gradient_component(&group.name);
+    let key = if prefix.is_empty() { name } else { format!("{prefix}{SUBGROUP_SEP}{name}") };
     let items = group
         .items
         .iter()
@@ -1278,7 +1280,7 @@ pub(crate) fn shape_name(key: &str) -> String {
 
 fn panel_group_parts(panel: PresetPanel, key: &str) -> (String, Option<String>) {
     let (name, parent) = group_key_parts(key);
-    if panel.id == GRADIENTS.id { (gradient_decode(&name), parent.as_deref().map(gradient_decode)) } else { (name, parent) }
+    if panel.id == GRADIENTS.id || panel.id == PATTERNS.id { (gradient_decode(&name), parent.as_deref().map(gradient_decode)) } else { (name, parent) }
 }
 
 /// `params` with the fields of `more` added (both objects).
@@ -2407,8 +2409,11 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
                         PresetKey::Group(name) if !name.contains(SUBGROUP_SEP) => Some(name.clone()),
                         PresetKey::Group(_) | PresetKey::Item(_) | PresetKey::GradientFolder(_) => None,
                     });
-                    let (from, before) =
-                        if panel.id == GRADIENTS.id { (gradient_decode(from), before.as_deref().map(gradient_decode)) } else { (from.clone(), before) };
+                    let (from, before) = if panel.id == GRADIENTS.id || panel.id == PATTERNS.id {
+                        (gradient_decode(from), before.as_deref().map(gradient_decode))
+                    } else {
+                        (from.clone(), before)
+                    };
                     Some(Act::MoveFolder { from, before })
                 }
                 PresetKey::Item(key) => {
@@ -2542,7 +2547,7 @@ fn gradient_move_params(
 /// after that one). `None` leaves the last folder row above the landing row to decide.
 fn pattern_landing_folder(library: &[photocraft_engine::presets::Group<String>], head: &[&PresetKey], next: Option<&&PresetKey>) -> Option<PresetKey> {
     let PresetKey::Group(header) = head.iter().rev().find(|row| matches!(row, PresetKey::Group(_)))? else { return None };
-    let draws_subgroups = header.contains(SUBGROUP_SEP) || library.iter().any(|top| &top.name == header && !top.subgroups.is_empty());
+    let draws_subgroups = header.contains(SUBGROUP_SEP) || library.iter().any(|top| gradient_component(&top.name) == *header && !top.subgroups.is_empty());
     if !draws_subgroups {
         return None;
     }
@@ -2557,8 +2562,13 @@ fn pattern_landing_folder(library: &[photocraft_engine::presets::Group<String>],
     let holders: Vec<String> = library
         .iter()
         .flat_map(|top| {
-            let own = top.items.contains(beside).then(|| top.name.clone());
-            let subs = top.subgroups.iter().filter(|sub| sub.items.contains(beside)).map(|sub| format!("{}{SUBGROUP_SEP}{}", top.name, sub.name));
+            let top_key = gradient_component(&top.name);
+            let own = top.items.contains(beside).then(|| top_key.clone());
+            let subs = top
+                .subgroups
+                .iter()
+                .filter(|sub| sub.items.contains(beside))
+                .map(move |sub| format!("{top_key}{SUBGROUP_SEP}{}", gradient_component(&sub.name)));
             own.into_iter().chain(subs)
         })
         .collect();
@@ -3142,9 +3152,13 @@ fn open_pattern_folder(app: &mut PhotocraftApp, reply: &Value, rows: &[PresetKey
     let Some(id) = reply["pattern"].as_str() else { return };
     let key = app.session.presets().pattern_groups.iter().find_map(|group| {
         if group.items.iter().any(|item| item == id) {
-            Some(group.name.clone())
+            Some(gradient_component(&group.name))
         } else {
-            group.subgroups.iter().find(|sg| sg.items.iter().any(|item| item == id)).map(|sg| format!("{}{SUBGROUP_SEP}{}", group.name, sg.name))
+            group
+                .subgroups
+                .iter()
+                .find(|sg| sg.items.iter().any(|item| item == id))
+                .map(|sg| format!("{}{SUBGROUP_SEP}{}", gradient_component(&group.name), gradient_component(&sg.name)))
         }
     });
     let Some(key) = key else { return };

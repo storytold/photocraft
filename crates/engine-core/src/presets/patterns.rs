@@ -742,7 +742,7 @@ fn build_legacy_set() -> Vec<(&'static str, Vec<Pattern>)> {
     vec![("Geometric", geometric), ("Weaves", weaves), ("Surfaces", surfaces), ("Halftones", halftones)]
 }
 
-/// Copies of the set `append_legacy` derives ids for that [`is_legacy_pattern`] still recognises.
+/// The most copies of the set `append_legacy` derives ids for, which [`is_legacy_pattern`] recognises: a further append is refused.
 const LEGACY_COPIES_RECOGNISED: u32 = 256;
 
 /// Whether `pattern` is one of the patterns `pattern.presets.appendLegacy` adds: a template's name and its id, or the id
@@ -765,7 +765,8 @@ fn legacy_templates() -> &'static Vec<(&'static str, Vec<Pattern>)> {
 }
 
 fn append_legacy(s: &mut Session, _: &Value) -> Result<Value> {
-    sync(s);
+    // No `sync` here: while the preset store loads, the saved folders name patterns the library does not hold yet, and a
+    // sync would drop them. The store attach and the panel sync when the library is whole.
     let mut taken: HashSet<String> = s.patterns.items.iter().map(|p| p.id.clone()).collect();
     for g in &s.presets().pattern_groups {
         for id in g.all_items() {
@@ -773,6 +774,8 @@ fn append_legacy(s: &mut Session, _: &Value) -> Result<Value> {
         }
     }
     let mut subgroups = Vec::new();
+    // The patterns are added once every id is found, so a refusal part-way leaves the library as it was.
+    let mut added = Vec::new();
     for (sub_name, patterns) in legacy_templates() {
         let mut ids = Vec::with_capacity(patterns.len());
         for template in patterns {
@@ -780,19 +783,31 @@ fn append_legacy(s: &mut Session, _: &Value) -> Result<Value> {
             if taken.contains(&pat.id) {
                 let mut copy = 2u32;
                 let fresh = loop {
+                    // `is_legacy_pattern` recognises the copies up to this many; a later one would show untranslated.
+                    if copy > LEGACY_COPIES_RECOGNISED {
+                        return Err(bad(
+                            "pattern.presets.appendLegacy",
+                            format!("the library already holds {LEGACY_COPIES_RECOGNISED} copies of the legacy set"),
+                        ));
+                    }
                     let candidate = derived_id(&template.id, copy);
                     if !taken.contains(&candidate) {
                         break candidate;
                     }
-                    copy = copy.saturating_add(1);
+                    copy += 1;
                 };
                 pat.id = fresh;
             }
             taken.insert(pat.id.clone());
             ids.push(pat.id.clone());
-            s.patterns.items.push(pat);
+            added.push(pat);
         }
         subgroups.push(Group::new(sub_name, ids));
+    }
+    for pat in added {
+        // A saved pattern that once held this id may still be listed as a stored preview, which `full` would read instead.
+        s.patterns.stored.remove(&pat.id);
+        s.patterns.items.push(pat);
     }
     // A repeat append takes a name of its own ("Legacy Patterns 2", ...), so the panel and the group commands, which
     // address a folder by its name, reach each copy and never the first one of the same name.

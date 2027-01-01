@@ -548,3 +548,13 @@ fn a_reorder_that_reports_no_folder_keeps_a_direct_pattern_out_of_the_last_subgr
     let params = pattern_move_params(&subgroup_library(), &mv, &rows).expect("a move");
     assert_eq!((params["to"].as_str(), params["parent"].as_str(), params["index"].as_u64()), (Some("Halftones"), Some("Legacy"), Some(1)));
 }
+
+#[test]
+fn a_pattern_subgroup_named_with_the_separator_keeps_its_own_row_and_command_names() {
+    let mut legacy = photocraft_engine::presets::Group::new("Legacy", Vec::new());
+    legacy.subgroups = vec![photocraft_engine::presets::Group::new(&format!("X{SUBGROUP_SEP}Halftones"), Vec::new())];
+    let folder = pattern_folder(&legacy, "", &[]);
+    let sub = &folder.subgroups[0];
+    assert_ne!(sub.key, format!("Legacy{SUBGROUP_SEP}Halftones"), "not the key of the real Halftones subgroup");
+    assert_eq!(panel_group_parts(PATTERNS, &sub.key), (format!("X{SUBGROUP_SEP}Halftones"), Some("Legacy".to_string())));
+}
