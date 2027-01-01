@@ -220,8 +220,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         && params.as_object().is_some_and(|fields| fields.len() == 1 && fields.get("ui").is_some_and(Value::is_object))
         && app.framework.dialogs.open_dialogs().last().is_some_and(|dialog| dialog.key.as_deref() == Some(id))
         && !crate::crop_ui::blocks(app, id);
-    if !continuation && !crate::menus::allows(app, &CommandRef::new(id)) {
-        if crate::retouch_ui::wait::blocks(app, id) {
+    // Deleting the selected snapshot moves the document as a click on the snapshot above does, so it is gated as one
+    // (#30344); the command itself still runs as `id`.
+    let gate_id = crate::panels::history::waits_as(app, id, &params);
+    if !continuation && !crate::menus::allows(app, &CommandRef::new(gate_id)) {
+        if crate::retouch_ui::wait::blocks(app, gate_id) {
             return control_error(EngineError::Automation {
                 code: AutomationErrorCode::CommandDisabled,
                 message: crate::retouch_ui::wait::ANSWER_FIRST.into(),
@@ -2032,12 +2035,12 @@ fn open_automation_svg_bytes(
     bytes: &[u8],
     approved: bool,
     svg_open: photocraft_io::svg::SvgOpenOptions,
-) -> photocraft_engine::Result<Vec<String>> {
+) -> photocraft_engine::Result<(Vec<String>, Option<Value>)> {
     // A preset file is no SVG: it opens as it does without the settings, which the result says it ignored.
     if crate::preset_files_ui::is_preset_file(name) {
-        let mut warnings = app.open_automation_bytes_typed(name, bytes, approved)?;
+        let (mut warnings, profile) = app.open_automation_bytes_typed(name, bytes, approved)?;
         warnings.push(photocraft_io::svg_open_ignored_warning(name));
-        return Ok(warnings);
+        return Ok((warnings, profile));
     }
     let events_enabled = app.session.prefs().script_events.enabled;
     if events_enabled {
@@ -2057,6 +2060,7 @@ fn open_automation_svg_bytes(
         };
         photocraft_engine::file_cmds::raw_defaults(&app.session, &warnings, &mut doc);
         photocraft_engine::file_cmds::apply_raw_opening_preset(&app.session, name, bytes, &mut doc, &mut warnings)?;
+        let profile = app.automation_open_policy(&mut doc, &mut warnings);
         app.session.add_document(doc, None);
         if let Some(st) = app.session.active_mut() {
             st.source_read_only = photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes);
@@ -2065,7 +2069,7 @@ fn open_automation_svg_bytes(
         app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
         app.ui.status_error = false;
         crate::notices::io_warnings(app, &crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]), &warnings);
-        Ok(warnings)
+        Ok((warnings, Some(profile)))
     })();
     if events_enabled {
         app.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
@@ -2121,7 +2125,7 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool, params: &Value)
     };
     match opened.and_then(|crate::AutomationReadResult { name, bytes, save_path }| {
         let name = app.open_name(&name);
-        let warnings = match svg_open {
+        let (warnings, profile) = match svg_open {
             Some(svg_opts) => open_automation_svg_bytes(app, &name, &bytes, approved, svg_opts)?,
             None => app.open_automation_bytes_typed(&name, &bytes, approved)?,
         };
@@ -2165,7 +2169,7 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool, params: &Value)
                 app.doc_watch.opened_by_automation(doc, path, recent.as_deref(), &own, &bytes, version);
             }
         }
-        Ok(json!({"path": path, "name": name, "warnings": warnings}))
+        Ok(json!({"path": path, "name": name, "warnings": warnings, "profile": profile}))
     }) {
         Ok(result) => ok(result),
         Err(error) => control_error(error),
@@ -2189,7 +2193,9 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str, svg_settings_given
     }
     let open = app.services.automation_open_pcraft.as_mut()?;
     match open(path) {
-        Ok(Some((name, doc))) => {
+        Ok(Some((name, mut doc))) => {
+            let mut warnings = Vec::new();
+            let profile = app.automation_open_policy(&mut doc, &mut warnings);
             app.session.add_document(doc, None);
             // Recent files, but no save-back target: the capability writer
             // replaces files, never directories.
@@ -2199,8 +2205,11 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str, svg_settings_given
             app.sync_views();
             app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &name)]);
             app.ui.status_error = false;
-            let warnings: Vec<String> = if svg_settings_given { vec![photocraft_io::svg_open_ignored_warning(path)] } else { Vec::new() };
-            Some(ok(json!({"path": path, "name": name, "warnings": warnings})))
+            if svg_settings_given {
+                warnings.push(photocraft_io::svg_open_ignored_warning(path));
+            }
+            crate::notices::io_warnings(app, &crate::i18n::fmt(tl!("Opened {name}"), &[("name", &name)]), &warnings);
+            Some(ok(json!({"path": path, "name": name, "warnings": warnings, "profile": profile})))
         }
         Ok(None) => None, // a regular file: the bytes path reads the zip form
         Err(error) => Some(control_error(error)),

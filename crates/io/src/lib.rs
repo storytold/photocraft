@@ -511,6 +511,9 @@ pub struct ExportOptions {
     /// File Compatibility (see [`PsdExportOptions::maximize_compatibility`]). On by default, as
     /// Photoshop's Always.
     pub psd_maximize_compatibility: bool,
+    /// PSD/PSB: write layer, mask and merged-image channels raw, Preferences › File Handling ›
+    /// Disable Compression of PSD and PSB Files. Off by default.
+    pub psd_disable_compression: bool,
     /// The path of the document's own file, which linked smart objects that PSD/PSB and layered
     /// TIFF embed are resolved against ([`doc_path::resolve`]).
     pub document_path: Option<std::path::PathBuf>,
@@ -559,6 +562,7 @@ impl Default for ExportOptions {
             bmp_bits: None,
             image_previews: true,
             psd_maximize_compatibility: true,
+            psd_disable_compression: false,
             document_path: None,
             pcraft_cache: None,
             read_linked_files: true,
@@ -758,6 +762,8 @@ pub struct ImportOptions {
     /// Optional estimate limit for high-memory approval. When set, approval only applies if
     /// the fresh preflight estimate does not exceed this amount.
     pub psd_approved_estimate: Option<u64>,
+    /// An SVG opens at this × its drawing's own size (1; File › Open asks, #8910).
+    pub svg_scale: f32,
     /// Open a flat image as its pixels are stored, without turning it by its EXIF orientation
     /// (Preferences › File Handling › Ignore Rotation Metadata). JPEG, PNG (an animated one
     /// included) and still WebP open as stored; an animated WebP opened as a document, flat TIFF, JPEG XL,
@@ -786,6 +792,7 @@ impl Default for ImportOptions {
             pdf_editable: false,
             psd_high_memory_approved: false,
             psd_approved_estimate: None,
+            svg_scale: 1.0,
             ignore_rotation: false,
             svg_unit_pixels: false,
             svg_open: None,
@@ -1675,6 +1682,8 @@ fn export_stages_with_renderer(
         let o = PsdExportOptions {
             force_psb: opts.force_psb || ext == "psb",
             maximize_compatibility: opts.psd_maximize_compatibility,
+            uncompressed_channels: opts.psd_disable_compression,
+            merged_compression: if opts.psd_disable_compression { craft_psd::Compression::Raw } else { PsdExportOptions::default().merged_compression },
             document_path: opts.document_path.clone(),
             read_linked_files: opts.read_linked_files,
             stage_on_scratch_from: Some(psd_export::STAGE_DOCUMENTS_FROM),
