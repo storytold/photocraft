@@ -250,6 +250,8 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
     };
     // Given, not bound: the paths come from the document each pass and only an edit's end (`Commit`, `Set`) changes
     // the document, so a drag's own updates are no outside change that cancels it.
+    let base_paths = mods.shift.then(|| paths.clone());
+    let slot = mods.shift.then(|| craft::ui::primitives::PaintSlot::reserve(ui.painter()));
     let overlay = BezierOverlay::new("Paths", Bind::given(paths), &selection)
         .tool(tool)
         .anchors(anchors)
@@ -268,6 +270,33 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
         None => overlay,
     };
     let output = overlay.show_at(ui, at);
+    // The Convert Point ⇧ handle lock (#12739, #15881, #16597) constrains the drag differently from the
+    // overlay's own preview: when it changes the edit in progress, replace the unconstrained paint with
+    // the locked preview so the drawn handles sit where the release commits.
+    if let (Some(slot), Some(mut preview_paths), Some(change)) = (slot, base_paths, &output.change) {
+        let events = &output.edit.events;
+        let began = events.iter().any(|e| matches!(e, craft::behavior::EditEvent::Begin { .. }));
+        let dragged = !events.iter().any(|e| matches!(e, craft::behavior::EditEvent::Set { .. })) && (app.ui.direct_selection.editing.is_some() || began);
+        let began_mods = if began { mods } else { app.ui.direct_selection.editing_mods };
+        let frame = craft::ui::runtime::pointer::frame(ui.ctx());
+        let press_at = frame
+            .press
+            .filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin))
+            .map(|p| view.to_doc(p.origin))
+            .or(app.ui.direct_selection.press_at);
+        let pointer_move = press_at.zip(frame.pick_pos.map(|p| view.to_doc(p))).map(|(press, now)| now - press);
+        let lock = crate::direct_select::edits::ShiftLock { tool: app.ui.tool, began_mods, shift: mods.shift, dragged, pointer_move };
+        if let Some(locked) = crate::direct_select::edits::locked_edit(app, change, &refs, lock)
+            && locked.apply_all(&mut preview_paths)
+        {
+            let _ = slot.take_after(ui.ctx());
+            let preview_selection = output.select.as_ref().unwrap_or(&selection);
+            let _ = BezierOverlay::display("Paths preview", &preview_paths, preview_selection)
+                .anchors(anchors)
+                .path_options(&app.ui.tool_options.path_options)
+                .show_at(ui, at);
+        }
+    }
     Some(BezierShown { output, refs })
 }
 

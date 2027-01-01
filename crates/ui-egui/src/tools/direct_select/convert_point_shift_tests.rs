@@ -224,3 +224,135 @@ fn space_during_the_drag_moves_the_anchor_with_its_handles() {
     assert!(app.session.undo());
     assert_eq!(work(&app), before);
 }
+
+/// Captures the painted shapes of one frame while a drag is still in progress.
+fn painted_shapes(app: &mut PhotocraftApp) -> Vec<egui::epaint::ClippedShape> {
+    app.canvas_tools.frames.as_mut().expect("frames ran").record_paint();
+    testing::frame(app);
+    let mut paint = app.canvas_tools.frames.as_mut().and_then(|f| f.take_paint()).expect("paint recorded");
+    paint.textures_delta.clear();
+    paint.shapes
+}
+
+/// Whether `shapes` paints an untextured mark vertex (a handle end dot or handle line end) within
+/// 1.5 screen points of `screen`.
+fn paints_mark_at(shapes: &[egui::epaint::ClippedShape], screen: egui::Pos2) -> bool {
+    fn has_vertex(shape: &egui::Shape, screen: egui::Pos2) -> bool {
+        match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default() => mesh.vertices.iter().any(|v| v.pos.distance(screen) <= 1.5),
+            egui::Shape::Vec(list) => list.iter().any(|s| has_vertex(s, screen)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().any(|s| has_vertex(&s.shape, screen)),
+            _ => false,
+        }
+    }
+    shapes.iter().any(|s| has_vertex(&s.shape, screen))
+}
+
+/// #15881: during a ⇧-drag from corner (300,300) by (+60,+25), the drawn out-handle and its mirror
+/// already sit at (360,300) and (240,300) while the button is still down, not under the pointer.
+/// The vertical band keeps its unconstrained preview.
+#[test]
+fn corner_shift_drag_draws_locked_handles_while_dragging() {
+    let mut app = app(Tool::ConvertPoint);
+    let n = steps(&app);
+    testing::press(&mut app, [300.0, 300.0], Modifiers::SHIFT);
+    testing::move_to(&mut app, [330.0, 312.5], Modifiers::SHIFT);
+    testing::move_to(&mut app, [360.0, 325.0], Modifiers::SHIFT);
+    let shapes = painted_shapes(&mut app);
+    assert!(paints_mark_at(&shapes, testing::to_screen(&app, [360.0, 300.0])), "out-handle preview sits at locked (360,300)");
+    assert!(paints_mark_at(&shapes, testing::to_screen(&app, [240.0, 300.0])), "mirrored in-handle preview sits at locked (240,300)");
+    assert!(!paints_mark_at(&shapes, testing::to_screen(&app, [360.0, 325.0])), "unconstrained pointer position (360,325) is not drawn");
+    assert!(!paints_mark_at(&shapes, testing::to_screen(&app, [240.0, 275.0])), "unconstrained mirror (240,275) is not drawn");
+    testing::release(&mut app, [360.0, 325.0], Modifiers::SHIFT);
+    let made = knot(&app, 0, 1);
+    assert!(close(made.out_ctrl, p(360.0, 300.0)), "committed out-handle matches preview: {made:?}");
+    assert!(close(made.in_ctrl, p(240.0, 300.0)), "committed in-handle matches preview: {made:?}");
+    assert_eq!(steps(&app), n + 1, "one history step");
+
+    // Vertical band (|dx| <= |dy|/2): preview stays unconstrained.
+    testing::press(&mut app, [100.0, 500.0], Modifiers::SHIFT);
+    testing::move_to(&mut app, [105.0, 540.0], Modifiers::SHIFT);
+    testing::move_to(&mut app, [110.0, 580.0], Modifiers::SHIFT);
+    let shapes = painted_shapes(&mut app);
+    assert!(paints_mark_at(&shapes, testing::to_screen(&app, [110.0, 580.0])), "vertical band out-handle stays unconstrained");
+    assert!(paints_mark_at(&shapes, testing::to_screen(&app, [90.0, 420.0])), "vertical band in-handle stays unconstrained");
+    testing::release(&mut app, [110.0, 580.0], Modifiers::SHIFT);
+}
+
+/// #15881: during a ⇧ handle-end drag with Convert Point (both measured rows, including the one
+/// where the overlay's shorter-offset turn differs from the x-keeping step) and with Direct
+/// Selection's ⌥⇧ (#16597), the drawn handle already sits on the locked step before release.
+#[test]
+fn handle_end_shift_drag_draws_locked_handle_while_dragging() {
+    let mut app = app(Tool::ConvertPoint);
+    for (s, from, to, locked, not_drawn) in [
+        (1, [600.0, 550.0], [622.0, 590.0], [622.0, 528.0], vec![[622.0, 590.0]]),
+        (2, [502.0, 201.0], [662.0, 126.0], [660.0, 160.0], vec![[660.0, 125.0], [625.0, 125.0]]),
+    ] {
+        let anchor = knot(&app, s, 1).anchor;
+        testing::click(&mut app, [anchor.x, anchor.y], Modifiers::COMMAND);
+        let n = steps(&app);
+        testing::press(&mut app, from, Modifiers::SHIFT);
+        let mid = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
+        testing::move_to(&mut app, mid, Modifiers::SHIFT);
+        testing::move_to(&mut app, to, Modifiers::SHIFT);
+        let shapes = painted_shapes(&mut app);
+        assert!(paints_mark_at(&shapes, testing::to_screen(&app, locked)), "subpath {s}: drawn handle sits at locked {locked:?}");
+        for wrong in not_drawn {
+            assert!(!paints_mark_at(&shapes, testing::to_screen(&app, wrong)), "subpath {s}: handle is not drawn at {wrong:?}");
+        }
+        testing::release(&mut app, to, Modifiers::SHIFT);
+        assert!(close(knot(&app, s, 1).in_ctrl, p(locked[0], locked[1])), "subpath {s}: committed handle matches preview");
+        assert_eq!(steps(&app), n + 1, "subpath {s}: one history step");
+    }
+
+    // Direct Selection ⌥⇧ handle drag (#16597): live preview matches the x-keeping step, not the overlay's shorter-offset turn.
+    let mut app = self::app(Tool::DirectSelection);
+    let both = Modifiers { shift: true, ..Modifiers::ALT };
+    testing::click(&mut app, [600.0, 100.0], Modifiers::COMMAND);
+    testing::press(&mut app, [500.0, 200.0], both);
+    testing::move_to(&mut app, [580.0, 160.0], both);
+    testing::move_to(&mut app, [660.0, 125.0], both);
+    let shapes = painted_shapes(&mut app);
+    assert!(paints_mark_at(&shapes, testing::to_screen(&app, [660.0, 160.0])), "Direct Selection ⌥⇧ draws locked (660,160)");
+    assert!(!paints_mark_at(&shapes, testing::to_screen(&app, [625.0, 125.0])), "Direct Selection ⌥⇧ does not draw shorter-offset (625,125)");
+    testing::release(&mut app, [660.0, 125.0], both);
+    assert!(close(knot(&app, 2, 1).in_ctrl, p(660.0, 160.0)), "Direct Selection ⌥⇧ commits locked (660,160)");
+}
+
+/// #15881: pressing or releasing ⇧ mid-drag updates the drawn handle on the next pointer move.
+#[test]
+fn toggling_shift_mid_drag_updates_the_drawn_handle() {
+    let mut app = app(Tool::ConvertPoint);
+    let n = steps(&app);
+    testing::press(&mut app, [300.0, 300.0], Modifiers::NONE);
+    testing::move_to(&mut app, [330.0, 312.5], Modifiers::NONE);
+    testing::move_to(&mut app, [360.0, 325.0], Modifiers::NONE);
+    let shapes = painted_shapes(&mut app);
+    assert!(paints_mark_at(&shapes, testing::to_screen(&app, [360.0, 325.0])), "without Shift, out-handle follows pointer");
+    assert!(!paints_mark_at(&shapes, testing::to_screen(&app, [360.0, 300.0])), "without Shift, locked step is not drawn");
+
+    // Press Shift mid-drag: next pointer move locks both drawn handles.
+    testing::move_to(&mut app, [360.0, 326.0], Modifiers::SHIFT);
+    let shapes = painted_shapes(&mut app);
+    assert!(paints_mark_at(&shapes, testing::to_screen(&app, [360.0, 300.0])), "pressing Shift mid-drag locks out-handle to (360,300)");
+    assert!(paints_mark_at(&shapes, testing::to_screen(&app, [240.0, 300.0])), "pressing Shift mid-drag locks in-handle to (240,300)");
+    assert!(!paints_mark_at(&shapes, testing::to_screen(&app, [360.0, 326.0])), "unconstrained position is no longer drawn");
+
+    // Release Shift mid-drag: next pointer move returns to unconstrained.
+    testing::move_to(&mut app, [360.0, 325.0], Modifiers::NONE);
+    let shapes = painted_shapes(&mut app);
+    assert!(paints_mark_at(&shapes, testing::to_screen(&app, [360.0, 325.0])), "releasing Shift mid-drag unlocks out-handle");
+    assert!(paints_mark_at(&shapes, testing::to_screen(&app, [240.0, 275.0])), "releasing Shift mid-drag unlocks in-handle");
+    assert!(!paints_mark_at(&shapes, testing::to_screen(&app, [360.0, 300.0])), "locked step is no longer drawn");
+
+    // Press Shift again and release: commits the locked step in one history step.
+    testing::move_to(&mut app, [360.0, 324.0], Modifiers::SHIFT);
+    let shapes = painted_shapes(&mut app);
+    assert!(paints_mark_at(&shapes, testing::to_screen(&app, [360.0, 300.0])), "re-pressing Shift locks out-handle again");
+    testing::release(&mut app, [360.0, 324.0], Modifiers::SHIFT);
+    let made = knot(&app, 0, 1);
+    assert!(close(made.out_ctrl, p(360.0, 300.0)), "committed out-handle is (360,300): {made:?}");
+    assert!(close(made.in_ctrl, p(240.0, 300.0)), "committed in-handle is (240,300): {made:?}");
+    assert_eq!(steps(&app), n + 1, "one history step for the whole drag");
+}
