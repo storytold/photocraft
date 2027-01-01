@@ -39,12 +39,10 @@ fn is_locked_drawing(id: &str) -> bool {
     matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree")
 }
 
-/// Filter › Render › Tree… is greyed while a smart object is active (#32299) and anything but its
-/// layer mask is targeted (its pixels, a filter mask, an alpha channel or Quick Mask), the targets
-/// the engine refuses; a targeted layer mask was not measured and keeps today's state. Kept outside
-/// [`locked_layer_blocks`] so `shortcut_dispatch` does not report "the layer is locked".
-fn smart_object_blocks_tree(app: &crate::PhotocraftApp, id: &str) -> bool {
-    if id != "filter.render.tree" || crate::canvas::paint_target(app) == "mask" {
+/// Tree and Picture Frame are greyed on a smart object (#32299, #31617). A targeted layer mask keeps its
+/// previous state. Keep this separate from [`locked_layer_blocks`] so a shortcut does not report a lock.
+fn smart_object_blocks_drawing(app: &crate::PhotocraftApp, id: &str) -> bool {
+    if !matches!(id, "filter.render.tree" | photocraft_engine::render_cmds::PICTURE_FRAME) || crate::canvas::paint_target(app) == "mask" {
         return false;
     }
     let Some(st) = app.session.active() else { return false };
@@ -191,7 +189,6 @@ fn background_blocks(doc: &Document, background: &Layer, id: &str) -> bool {
             | "layer.mergeDown"
             // The Background can't go into a group (#12866, measured on the canvas menu).
             | "layer.new.groupFromLayers"
-            | "layer.lockLayers"
             | "layer.maskAllObjects"
             | "edit.perspectiveWarp"
     )
@@ -590,15 +587,29 @@ fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
 /// control call (`{"ui": …}`) for a Puppet Warp or Perspective Warp already open is not refused: it
 /// commits, cancels or edits that session, opened on one layer, whatever is selected since.
 pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<String> {
+    // A direct menu invocation must respect the same target as the Flame row before opening its dialog.
+    if id == "filter.render.flame"
+        && let Some(why) = app.session.disabled_reason_with(id, &app.with_mask_target(id, params.clone()))
+    {
+        // Spelled out as a literal, like Tree's below, so the i18n coverage tool lists it for translators.
+        if why == "Flame isn't available on a Smart Object." {
+            return Some(tl!("Flame isn't available on a Smart Object.").into());
+        }
+        return Some(tl!(&why).to_owned());
+    }
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
         return Some(tl!("Free Transform is unavailable for an artboard. Select a layer inside it to transform its contents.").into());
     }
-    if smart_object_blocks_tree(app, id)
+    if smart_object_blocks_drawing(app, id)
         && params.get("newLayer").and_then(serde_json::Value::as_bool) != Some(true)
         && params.get("layer").is_none_or(serde_json::Value::is_null)
         && params.get("target").and_then(serde_json::Value::as_str) != Some("mask")
     {
-        return Some(tl!("Tree isn't available on a Smart Object.").into());
+        let reason = match id {
+            photocraft_engine::render_cmds::PICTURE_FRAME => tl!("Picture Frame isn't available on a Smart Object."),
+            _ => tl!("Tree isn't available on a Smart Object."),
+        };
+        return Some(reason.into());
     }
     let open = match id {
         "edit.puppetWarp" => app.distort.puppet.is_some(),
@@ -761,7 +772,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
             return true;
         }
     }
-    if smart_object_blocks_tree(app, id) {
+    if smart_object_blocks_drawing(app, id) {
         return true;
     }
     // Both convert commands remake the layer's text shape, which an open editing session holds the
@@ -1418,6 +1429,10 @@ mod combine_shapes_enabled_states_tests;
 mod layer_mask_existing_tests;
 
 #[cfg(test)]
+#[path = "picture_frame_enable_tests.rs"]
+mod picture_frame_enable_tests;
+
+#[cfg(test)]
 #[path = "tree_smart_object_tests.rs"]
 mod tree_smart_object_tests;
 
@@ -1440,3 +1455,7 @@ mod rename_background_tests;
 #[cfg(test)]
 #[path = "layer_delete_enabled_tests.rs"]
 mod layer_delete_enabled_tests;
+
+#[cfg(test)]
+#[path = "flame_enable_tests.rs"]
+mod flame_enable_tests;

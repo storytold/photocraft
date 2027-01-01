@@ -344,7 +344,7 @@ fn inks_given_to_a_non_cmyk_fill_in_a_cmyk_document_are_an_edit() {
     assert!(!is_edit(&picked, original, ColorMode::Rgb, PickerDomain::Legacy));
     let app = cmyk_app();
     let doc = &app.session.active().unwrap().doc;
-    assert!(picked_color(&picked, original, doc, PickerDomain::Legacy).is_some_and(|c| c.mode == ColorMode::Cmyk && close(c.c, [0.3, 0.2, 0.1, 0.4])));
+    assert!(picked_color(&picked, original, doc, PickerDomain::Legacy, None).is_some_and(|c| c.mode == ColorMode::Cmyk && close(c.c, [0.3, 0.2, 0.1, 0.4])));
 }
 
 /// #8568: a new fill's picker opens with the inks the foreground was picked as, so OK keeps them.

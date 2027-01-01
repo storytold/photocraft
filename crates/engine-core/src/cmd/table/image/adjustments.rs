@@ -346,6 +346,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
                 "exposure" => crate::adjust_cmds::exposure_enabled,
+                "photoFilter" => crate::adjust_cmds::photo_filter_enabled,
                 "posterize" => crate::adjust_cmds::posterize_enabled,
                 "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
                 "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
@@ -357,11 +358,11 @@ pub fn specs() -> Vec<CommandSpec> {
             },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
-                if kind == "blackWhite" {
-                    crate::adjust_cmds::black_white_refusal(s, p)?;
-                }
-                if kind == "brightnessContrast" {
-                    crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
+                match kind.as_str() {
+                    "blackWhite" => crate::adjust_cmds::black_white_refusal(s, p)?,
+                    "brightnessContrast" => crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?,
+                    "photoFilter" => crate::adjust_cmds::photo_filter_empty_refusal(s, p)?,
+                    _ => {}
                 }
                 if kind == "posterize" {
                     crate::adjust_cmds::posterize_empty_refusal(s, p)?;
