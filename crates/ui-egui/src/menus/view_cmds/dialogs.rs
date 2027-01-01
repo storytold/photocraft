@@ -1674,6 +1674,13 @@ pub(crate) fn batch_recorded_editor(app: &mut PhotocraftApp, title: &str, values
     Ok(open_form(app, "file.automate.batch", title, rows, fields, Value::Null))
 }
 
+/// New Artboard's form for a recorded step (a paused playback or Record Again): the form Layer > New > Artboard opens,
+/// filled by the caller with the step's values (#25788).
+pub(crate) fn new_artboard_recorded_editor(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    let (rows, fields) = params_for(app, "layer.new.artboard").ok_or_else(|| tl!("No document.").to_string())?;
+    Ok(open_form(app, "layer.new.artboard", "", rows, fields, Value::Null))
+}
+
 /// Recorded editors keep the original policy, including omitted/default fields, until the
 /// user changes Errors. This seed is never used for a fresh interactive Batch form.
 pub(crate) fn batch_recorded_values(values: &mut Value) {

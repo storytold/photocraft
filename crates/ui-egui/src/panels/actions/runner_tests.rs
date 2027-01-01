@@ -1322,6 +1322,75 @@ fn a_dialog_toggled_step_pauses_playback_and_resumes_on_ok() {
     assert!(v.get("paused").is_none());
 }
 
+/// A document with one board, and an action "Board" recorded as New Artboard's dialog records it: a size, and the
+/// `rect` the board took right of the first one. Both boards are undone afterwards, so a board made with the default
+/// place would sit at the origin. Returns the action's index and the step's params.
+fn recorded_new_artboard() -> (Box<PhotocraftApp>, usize, Value) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.run("layer.new.artboard", json!({"x": 200, "y": 0, "width": 10, "height": 10})).unwrap();
+    app.run("actions.record", json!({"name": "Board"})).unwrap();
+    app.run("layer.new.artboard", json!({"nestLayers": true, "width": 100, "height": 50})).unwrap();
+    app.run("actions.stop", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    let at = app.session.actions().list.actions().iter().position(|a| a.name == "Board").unwrap();
+    let step = pairs(&app, at)[0].1.clone();
+    let rect = step["rect"].as_array().unwrap_or_else(|| panic!("the step names its board by rect: {step}"));
+    assert!(rect[0].as_i64() > Some(200) && rect[2..] == [json!(100), json!(50)], "right of the first board: {step}");
+    (app, at, step)
+}
+
+/// The Width and Height the open New Artboard editor `value` shows.
+fn new_artboard_editor_size(app: &PhotocraftApp, value: u64) -> (Option<i64>, Option<i64>) {
+    let id = open_id(app, value).expect("the editor is open");
+    let form = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).expect("the New Artboard form");
+    (form.fields().int("width"), form.fields().int("height"))
+}
+
+/// The rect of the 100 wide artboard of the active document, the one the recorded step makes.
+fn recorded_board_rect(app: &PhotocraftApp) -> Value {
+    let doc = &app.session.active().unwrap().doc;
+    let boards: Vec<_> = doc.artboards().into_iter().filter(|b| b.2.rect.width() == 100).collect();
+    assert_eq!(boards.len(), 1, "one board of the recorded size");
+    let r = boards[0].2.rect;
+    json!([r.x0, r.y0, r.width(), r.height()])
+}
+
+/// A step recorded through the New Artboard dialog holds a `rect`; with its dialog toggled on, the editor opens on the
+/// recorded size and OK makes the same board, not the default size at the default place (#25788).
+#[test]
+fn a_dialog_recorded_new_artboard_step_with_its_dialog_shown_makes_the_same_board() {
+    let (mut app, _, step) = recorded_new_artboard();
+    let mut shown = new_action("Shown", vec![("layer.new.artboard".into(), step.clone())]);
+    shown.dialogs.insert(0);
+    add_action(&mut app, shown);
+    let v = play(&mut app, &json!({"action": "Shown"})).unwrap();
+    let id = v["paused"]["dialog"].as_u64().unwrap_or_else(|| panic!("the step stops at its dialog: {v}"));
+    crate::canvas::testing::frame(&mut app);
+    assert_eq!(new_artboard_editor_size(&app, id), (Some(100), Some(50)), "the editor opens on the recorded size");
+    answer_ok(&mut app, id).unwrap();
+    assert_eq!(recorded_board_rect(&app), step["rect"]);
+}
+
+/// Record Again on the same step opens the same editor, and the step it records plays the same board.
+#[test]
+fn record_again_on_a_dialog_recorded_new_artboard_step_keeps_its_board() {
+    let (mut app, at, step) = recorded_new_artboard();
+    let id = crate::actions::record_again::open(&mut app, at, 0).unwrap()["dialog"].as_u64().unwrap();
+    crate::canvas::testing::frame(&mut app);
+    assert_eq!(new_artboard_editor_size(&app, id), (Some(100), Some(50)), "the editor opens on the recorded size");
+    answer_ok(&mut app, id).unwrap();
+    assert_eq!(recorded_board_rect(&app), step["rect"], "OK made the recorded board");
+    let again = pairs(&app, at)[0].1.clone();
+    let numbers = ["width", "height", "x", "y"].map(|key| again[key].as_f64());
+    let corner = [&step["rect"][0], &step["rect"][1]].map(Value::as_f64);
+    assert_eq!(numbers, [Some(100.0), Some(50.0), corner[0], corner[1]], "the step holds the size and the corner: {again}");
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("actions.play", json!({"action": "Board"})).unwrap();
+    assert_eq!(recorded_board_rect(&app), step["rect"], "the step, recorded again, plays the same board");
+}
+
 /// Image Size and Canvas Size steps with the dialog toggle on stop at their dialog, filled with the recorded size (#24997).
 #[test]
 fn a_dialog_toggled_sizing_step_shows_its_dialog() {
