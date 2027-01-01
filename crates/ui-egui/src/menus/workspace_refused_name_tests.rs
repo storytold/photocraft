@@ -34,6 +34,10 @@ fn new_workspace() -> H {
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::studio());
     h.run_steps(4);
+    // The dialog opens on a free "Untitled-N" name, selected: Backspace leaves it empty.
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    assert_eq!(shown_name(&h), Some(json!("")), "the name is cleared");
     h
 }
 
