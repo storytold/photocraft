@@ -16,9 +16,9 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
 
-/// The Adjustments panel body: every adjustment kind, in the framework's order. A pick adds that
-/// adjustment layer; the command brings Properties forward to edit it. The pick is the pass's own
-/// click, so a rerun pass of the frame adds no second layer.
+/// The Adjustments panel body: a tile with its name for every adjustment kind, in the order and the four groups of
+/// Layer > New Adjustment Layer (#27414). A pick adds that adjustment layer; the command brings Properties forward to
+/// edit it. The pick is the pass's own click, so a rerun pass of the frame adds no second layer.
 ///
 /// A kind whose command can't run now is greyed, as in the Layer menu and the Layers panel's new-adjustment
 /// menu, and says why (#26481, #27419).
@@ -30,7 +30,7 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             (!crate::menus::is_enabled(app, &id)).then(|| (kind, Some(tl!(&crate::shortcut_dispatch::disabled_reason(app, &id)).to_string().into())))
         })
         .collect();
-    let shown = AdjustmentsPanel::new(tl!("Adjustments")).glyphs(GlyphRole::ToolRail).disabled(&disabled).show(ui);
+    let shown = AdjustmentsPanel::new(tl!("Adjustments")).tiles().glyphs(GlyphRole::ToolRail).disabled(&disabled).show(ui);
     let Some(kind) = shown.picked else { return };
     let _ = app.run(&command(kind), json!({}));
 }
