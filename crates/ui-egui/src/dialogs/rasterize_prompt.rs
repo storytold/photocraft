@@ -17,7 +17,9 @@
 //! the default. After conversion or rasterization, the filter continues as if chosen from the menu.
 //! To choose conversion explicitly, set `choice` to `alternate` or to the control alias `smartObject`.
 //! Converting is refused, with nothing changed, when the filter's parameters are ones a smart object refuses
-//! (a Color Halftone `maxRadius` outside 4..127); Rasterize still takes them.
+//! (a Color Halftone `maxRadius` outside 4..127); Rasterize still takes them. A call that names the layer's
+//! mask as its target (`"target":"mask"`) asks nothing: the filter edits the mask and the layer is left as it is.
+//! A call that names the converted layer by id filters the Smart Object that replaces it.
 //! On a painting tool's prompt, Alternate is Learn More (the adapter's `learnMore`).
 //!
 //! The pin warp (`edit.puppetWarp`) chosen on a type layer asks too, with OK and Cancel (#29675): the layer is
@@ -405,6 +407,12 @@ pub fn open(app: &mut PhotocraftApp, kind: Kind, layer: photocraft_doc::LayerId,
 /// for not being a pixel layer, and the layer is not locked. The flag says whether the filter also
 /// runs on a Smart Object, as a smart filter (Vanishing Point doesn't).
 pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::LayerId, bool)> {
+    filter_needs_with(app, id, &Value::Null)
+}
+
+/// [`filter_needs`] for a call with `params`: a call that names its target (`"target":"mask"`) is judged by it, so a
+/// filter that edits the layer's mask asks nothing and the layer is neither rasterized nor converted for it.
+fn filter_needs_with(app: &PhotocraftApp, id: &str, params: &Value) -> Option<(photocraft_doc::LayerId, bool)> {
     if !id.starts_with("filter.") {
         return None;
     }
@@ -432,7 +440,7 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
     // layer"). Any other reason (a job running) keeps the item grey. The target the menu sends
     // counts: with the layer's mask targeted in the Layers panel the filter edits the mask, and
     // rasterizing the text would be for nothing (#10469).
-    let reason = app.session.disabled_reason_with(id, &app.with_mask_target(id, Value::Null))?;
+    let reason = app.session.disabled_reason_with(id, &app.with_mask_target(id, params.clone()))?;
     is_type_layer_reason(&reason).then(|| (layer, reason.starts_with("filters need a pixel layer")))
 }
 
@@ -445,7 +453,7 @@ fn is_type_layer_reason(reason: &str) -> bool {
 /// nothing: it rasterizes the layer and filters it, as one history step, or does nothing when the last filter was
 /// Picture Frame (#30213). After another filter it can't repeat, it still asks.
 pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    let (layer, smart) = filter_needs(app, id)?;
+    let (layer, smart) = filter_needs_with(app, id, params)?;
     if id == "filter.lastFilter" {
         // A call with params says itself what it filters and whether it may rasterize.
         if !(params.is_null() || params.as_object().is_some_and(|fields| fields.is_empty())) {
@@ -729,10 +737,15 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
     }
     // The document can change while the question is open (a control client switching its bit depth or mode): the filter
     // must still be refused for nothing but the type layer, or the layer would be changed for a filter that then fails.
-    if let Some(reason) = app.session.disabled_reason_with(filter, &app.with_mask_target(filter, Value::Null))
-        && !is_type_layer_reason(&reason)
-    {
-        return Err(reason);
+    // A filter aimed at the layer's mask needs no pixel layer: it is not run through the answer, or the conversion would
+    // move the mask into the contents and the filter would then find none on the layer.
+    let aimed = app.with_mask_target(filter, params.clone());
+    match app.session.disabled_reason_with(filter, &aimed) {
+        Some(reason) if !is_type_layer_reason(&reason) => return Err(reason),
+        None if aimed.get("target").and_then(Value::as_str) == Some("mask") => {
+            return Err("the filter now applies to the layer's mask, so the layer was left as it is".into());
+        }
+        _ => {}
     }
     // A smart object refuses a Color Halftone radius the pixel layer takes: refuse it before converting, or the
     // layer would stay a smart object without the filter.
@@ -741,6 +754,14 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
     }
     let command = if smart { "layer.smartObjects.convertToSmartObject" } else { Kind::Type.command() };
     let converted = app.run(command, json!({ "layer": layer }))?;
+    // The Smart Object is a new layer: a call that named the converted layer now names its Smart Object.
+    let mut params = params;
+    if smart
+        && params.get("layer").and_then(Value::as_u64) == Some(layer)
+        && let (Some(new_id), Some(fields)) = (converted.get("layer").cloned(), params.as_object_mut())
+    {
+        fields.insert("layer".into(), new_id);
+    }
     crate::menus::invoke(app, ctx, filter, params)?;
     Ok(json!({ "converted": converted, "filter": filter }))
 }
