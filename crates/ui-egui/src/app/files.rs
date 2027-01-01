@@ -742,15 +742,15 @@ impl PhotocraftApp {
     }
 
     /// Whether exporting `doc` to `path` with `settings` uses CCITT Group 4 TIFF compression in a
-    /// way that discards layers or extra channels.
+    /// way that discards layers, extra channels, or transparency.
     pub(crate) fn written_g4_drops_data(settings: &ExportSettings, doc: &photocraft_engine::doc::Document, path: &str) -> bool {
         is_tiff_path(path) && settings.tiff_ccitt_g4 && doc_has_g4_dropped_data(doc)
     }
 
     /// After a lossy CCITT Group 4 copy succeeds, if it replaced `doc`'s own backing file on disk,
     /// invalidate `saved_revision` so the document is marked unsaved: the file on disk no longer
-    /// holds the layers or extra channels that remain in memory. Saving a G4 copy to a different
-    /// path leaves the document's bound file and clean/dirty state untouched.
+    /// holds the layers, extra channels, or transparency that remain in memory. Saving a G4 copy to
+    /// a different path leaves the document's bound file and clean/dirty state untouched.
     pub(crate) fn note_lossy_g4_overwrite(&mut self, doc: DocId, path: &str, location: Option<&str>, g4_drops_data: bool, automation: bool) {
         if !g4_drops_data {
             return;
@@ -1397,12 +1397,34 @@ fn is_tiff_path(path: &str) -> bool {
     matches!(photocraft_engine::file_cmds::extension(path).as_deref(), Some("tif" | "tiff"))
 }
 
-fn doc_has_g4_dropped_data(doc: &photocraft_doc::Document) -> bool {
-    photocraft_engine::file_cmds::tiff_would_write_layers(doc) || !doc.channels.is_empty() || doc.quick_mask.is_some()
+fn single_layer_has_transparency(doc: &photocraft_doc::Document) -> bool {
+    let [layer] = doc.layers.as_slice() else { return false };
+    let photocraft_doc::LayerContent::Raster(surface) = &layer.content else { return false };
+    if !surface.format().alpha {
+        return false;
+    }
+    let bounds = doc.bounds();
+    if bounds.is_empty() {
+        return false;
+    }
+    let channels = surface.channels();
+    let mut buf = Vec::new();
+    for tc in bounds.tiles() {
+        surface.read_region_into(tc.rect().intersect(&bounds), &mut buf);
+        if buf.chunks_exact(channels).any(|px| px.last().is_some_and(|a| *a < 1.0)) {
+            return true;
+        }
+    }
+    false
 }
 
-/// Whether saving `doc` to `path` with CCITT Group 4 TIFF compression discards layers or extra
-/// channels (1-bit bilevel TIFF cannot store layers, named alpha/spot channels, or a Quick Mask).
+fn doc_has_g4_dropped_data(doc: &photocraft_doc::Document) -> bool {
+    photocraft_engine::file_cmds::tiff_would_write_layers(doc) || !doc.channels.is_empty() || doc.quick_mask.is_some() || single_layer_has_transparency(doc)
+}
+
+/// Whether saving `doc` to `path` with CCITT Group 4 TIFF compression discards layers, extra
+/// channels, or transparency (1-bit bilevel TIFF cannot store layers, named alpha/spot channels,
+/// a Quick Mask, or pixel transparency).
 fn g4_loses_document_data(doc: &photocraft_doc::Document, path: &str, choices: &FormatChoices) -> bool {
     is_tiff_path(path) && choices.tiff.is_some_and(|t| t.ccitt_g4) && doc_has_g4_dropped_data(doc)
 }
@@ -2520,5 +2542,60 @@ mod tests {
         assert!(!app.session.active().unwrap().is_dirty(), "Save a Copy G4 to different path keeps clean document clean");
         crate::view_cmds::write_copy(&mut app, &snapshot, "x.tif", g4_choices).unwrap();
         assert!(app.session.active().unwrap().is_dirty(), "Save a Copy G4 replacing own file must mark clean document dirty");
+    }
+
+    #[test]
+    fn g4_save_treats_locked_single_layer_with_transparency_as_lossy() {
+        let make_app = || {
+            let services = crate::Services {
+                export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+                write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+                automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            app.background_jobs = false;
+            app
+        };
+
+        // Single transparency-locked raster layer in a Bitmap document with transparent pixels
+        // (e.g., after expanding canvas with transparent extension and locking transparency).
+        let make_bitmap_with_transparency = || {
+            let mut doc =
+                photocraft_doc::Document::new("bm", photocraft_geom::Size::new(4, 4), photocraft_color::ColorMode::Bitmap, photocraft_color::SampleType::U8);
+            let mut surface = photocraft_raster::Surface::new(doc.pixel_format());
+            surface.fill_rect(photocraft_geom::Rect::new(0, 0, 2, 2), &[1.0, 1.0]);
+            let mut layer = photocraft_doc::Layer::new("Layer 0", photocraft_doc::LayerContent::Raster(surface));
+            layer.locks.transparency = true;
+            doc.layers.push(layer);
+            doc
+        };
+
+        let g4_choices =
+            FormatChoices { tiff: Some(crate::dialogs::tiff_options_ui::TiffChoice { ccitt_g4: true, ..Default::default() }), ..Default::default() };
+
+        // Unsaved document: G4 save must be treated as a copy so transparency loss is not marked saved.
+        let mut app = make_app();
+        app.session.open_document(make_bitmap_with_transparency(), None);
+        app.session.active_mut().unwrap().revision += 1;
+        app.write_save("trans.tif".into(), Some(true), &g4_choices).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.path, None, "G4 save discarding transparency must be a copy");
+        assert_ne!(st.saved_revision, st.revision, "G4 save discarding transparency must leave revision unsaved");
+
+        // Clean document bound to `x.tif`: G4 overwrite of `x.tif` must mark it dirty, while `y.tif` leaves it clean.
+        let mut app = make_app();
+        app.session.open_document(make_bitmap_with_transparency(), Some("x.tif".into()));
+        assert!(!app.session.active().unwrap().is_dirty());
+        app.write_save("y.tif".into(), Some(true), &g4_choices).unwrap();
+        assert!(!app.session.active().unwrap().is_dirty(), "G4 copy to different path keeps clean document clean");
+        app.write_save("x.tif".into(), Some(true), &g4_choices).unwrap();
+        assert!(app.session.active().unwrap().is_dirty(), "G4 overwrite discarding transparency must mark clean document dirty");
+
+        // Automation save of clean document over its own file must also mark it dirty.
+        let mut app = make_app();
+        app.session.open_document(make_bitmap_with_transparency(), Some("x.tif".into()));
+        app.save_automation_typed(Some("x.tif".into()), g4_choices, None, true).unwrap();
+        assert!(app.session.active().unwrap().is_dirty(), "automation G4 overwrite discarding transparency must mark clean document dirty");
     }
 }
