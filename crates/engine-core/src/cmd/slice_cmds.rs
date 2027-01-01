@@ -372,14 +372,14 @@ fn from_guides(s: &mut Session) -> Result<Value> {
     Ok(json!({"slices": n}))
 }
 
-/// `slice.set` with `"slices"` and `"offset"`: every named user slice moves by the same whole pixels in one history
-/// step, "Drag Slices" (#26902; one slice: "Drag Slice"). Nothing moves unless every slice can: each one exists, is a
-/// user slice, keeps representable corners and stays on the canvas.
+/// `slice.set` with `"slices"` and `"offset"` (and `"coalesce"`, no other key): every named user slice moves by the
+/// same whole pixels in one history step, "Drag Slices" (#26902; one slice: "Drag Slice"). Nothing moves unless every
+/// slice can: each one exists, is a user slice, keeps representable corners and stays on the canvas.
 fn move_slices(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "slice.set";
-    let usage = "give \"slices\":[id…] with \"offset\":[dx,dy] and nothing else";
-    // The keys every command takes (the history-coalescing key) are not slice options.
-    let own = |k: &str| matches!(k, "slices" | "offset") || crate::param_schema::UNIVERSAL.contains(&k);
+    let usage = "give \"slices\":[id…] with \"offset\":[dx,dy] and nothing else but \"coalesce\"";
+    // The history-coalescing key is no slice option. "target" is one (the link target) and the move has none.
+    let own = |k: &str| matches!(k, "slices" | "offset" | "coalesce");
     if p.as_object().is_some_and(|fields| fields.keys().any(|k| !own(k))) {
         return Err(bad(cmd, usage));
     }

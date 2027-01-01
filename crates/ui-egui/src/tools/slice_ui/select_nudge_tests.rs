@@ -200,13 +200,14 @@ fn slice_set_moves_several_slices_in_one_step_or_none_of_them() {
     s.execute("edit.redo", json!({})).unwrap();
 
     // A request one slice cannot follow moves none: B would leave the canvas, an id names no slice or an edge would
-    // pass the last representable pixel. A rectangle beside the offset is two requests in one.
+    // pass the last representable pixel. A rectangle or a link target beside the offset is two requests in one.
     let before = (rects(&s), past(&s));
     for params in [
         json!({"slices": [a, b], "offset": [0, -400]}),
         json!({"slices": [a, 9999], "offset": [1, 0]}),
         json!({"slices": [a, b], "offset": [i32::MAX, 0]}),
         json!({"slices": [a, b], "offset": [1, 0], "rect": [0, 0, 10, 10]}),
+        json!({"slices": [a, b], "offset": [1, 0], "target": "_blank"}),
         json!({"slices": [a, b]}),
         json!({"slices": [], "offset": [1, 0]}),
     ] {
