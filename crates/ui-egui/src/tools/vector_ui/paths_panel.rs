@@ -386,7 +386,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     run(app, "path.toSelection", with_params(base, json!({"feather": feather, "antiAlias": anti_alias})));
                 }
                 PathsFooterButton::WorkPath => {
-                    run(app, "select.toWorkPath", json!({"tolerance": 2.0}));
+                    let tolerance = crate::canvas_tool_menu::pen_dialogs::work_path_tolerance(app.ctx());
+                    run(app, "select.toWorkPath", json!({"tolerance": tolerance}));
                 }
                 PathsFooterButton::VectorMask => {
                     run(app, "layer.vectorMask.fromPath", base);
