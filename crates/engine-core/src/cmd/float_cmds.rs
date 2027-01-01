@@ -551,6 +551,9 @@ fn keeps_floating(id: &str) -> bool {
             // They read their file once, refuse what they must and then drop the piece themselves (#31490).
             | "type.characterStyle.load"
             | "type.paragraphStyle.load"
+            // Read-only edge query never modifies the document; traceEdge drops a floating piece itself only on a hit (#32222).
+            | "path.detectEdge"
+            | "path.traceEdge"
             // Opens the frames as a new document and leaves the open one as it was, a floating piece included (#26742).
             | "file.import.videoFramesToLayers"
     ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))

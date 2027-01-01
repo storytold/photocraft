@@ -1722,6 +1722,10 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
             | "path.stroke"
             | "path.toSelection"
             | "path.toShape"
+            // `path.detectEdge` and `path.traceEdge` take a point and numbers; their params text
+            // refers to document vector paths and the `"New Traced Path"` History step, not host files.
+            | "path.detectEdge"
+            | "path.traceEdge"
             | "type.attachToPath"
             | "type.setPathPlacement"
             | "type.fillPath"
