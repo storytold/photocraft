@@ -636,8 +636,8 @@ pub(super) fn par_rows<T: Send>(out: &mut [T], len: usize, row: impl Fn(usize, &
 /// Reads `bounds` (`[x0, y0, x1, y1]` in document space) of `surf` covering `render_rect`, sampling
 /// at each output texel centre so fractional bounds align with mesh coordinates without a
 /// half-pixel offset: bilinearly, or at the source pixel holding the point when `nearest`, as the
-/// mesh draws the texels under nearest-neighbour interpolation. Each texel averages `k * k` taps,
-/// one per source pixel it covers, as [`read_surface`] averages them. The surface is read in bands
+/// mesh draws the texels under nearest-neighbour interpolation. Each texel averages one tap per
+/// source pixel it covers along each axis (at most `k`), as [`read_surface`] averages them. The surface is read in bands
 /// of output rows, so the staging stays bounded for any preview size.
 fn read_surface_bounds(
     surf: &photocraft_raster::Surface,
@@ -651,22 +651,25 @@ fn read_surface_bounds(
     let rw_i = render_rect.width().max(1) as usize;
     let rh_i = render_rect.height().max(1) as usize;
     let (step_x, step_y) = ((bounds[2] - bounds[0]) / tw as f64, (bounds[3] - bounds[1]) / th as f64);
-    let sub = k.max(1);
-    let inv_sub = 1.0 / (sub * sub) as f32;
+    // One tap per source pixel a texel covers along each axis, at most `k`: a box one pixel high
+    // needs one row of taps however wide it is.
+    let taps = |step: f64| (step.ceil() as usize).clamp(1, k.max(1));
+    let (sub_x, sub_y) = (taps(step_x), taps(step_y));
+    let inv_sub = 1.0 / (sub_x * sub_y) as f32;
     // Document y of the tap `sy` of texel row `ty`, and its row in the render window.
-    let tap_y = |ty: usize, sy: usize| bounds[1] + (ty as f64 + (sy as f64 + 0.5) / sub as f64) * step_y;
+    let tap_y = |ty: usize, sy: usize| bounds[1] + (ty as f64 + (sy as f64 + 0.5) / sub_y as f64) * step_y;
     let window_y = |dy: f64| dy - 0.5 - render_rect.y0 as f64;
     let row_of = |fy: f64| (fy.floor() as isize).clamp(0, rh_i as isize - 1) as usize;
     // Bound the staging to 1 MiB of source pixels per band, unless one output row already needs more.
     let source_rows_per_batch = 16.min((1024 * 1024 / size_of::<[u8; 4]>()) / rw_i);
-    let output_rows_per_batch = (source_rows_per_batch / k.max(1)).clamp(1, th);
+    let output_rows_per_batch = (source_rows_per_batch / sub_y).clamp(1, th);
     let mut px = vec![Color32::TRANSPARENT; tw * th];
     par_rows(&mut px, tw * output_rows_per_batch, |batch, out| {
         let first = batch * output_rows_per_batch;
         let last = first + out.len() / tw - 1;
         // The window rows every tap of these output rows reads: the row below a tap's too, for bilinear.
         let lo = row_of(window_y(tap_y(first, 0)));
-        let hi = (row_of(window_y(tap_y(last, sub - 1))) + 1).min(rh_i - 1);
+        let hi = (row_of(window_y(tap_y(last, sub_y - 1))) + 1).min(rh_i - 1);
         let rows = hi - lo + 1;
         let band = photocraft_geom::Rect::new(render_rect.x0, render_rect.y0 + lo as i32, render_rect.x1, render_rect.y0 + hi as i32 + 1);
         let mut raw = vec![[0u8; 4]; rw_i * rows];
@@ -708,10 +711,10 @@ fn read_surface_bounds(
             let ty = first + row;
             for (tx, o) in out_row.iter_mut().enumerate() {
                 let mut acc = [0.0f32; 4];
-                for sy in 0..sub {
+                for sy in 0..sub_y {
                     let dy = tap_y(ty, sy);
-                    for sx in 0..sub {
-                        let dx = bounds[0] + (tx as f64 + (sx as f64 + 0.5) / sub as f64) * step_x;
+                    for sx in 0..sub_x {
+                        let dx = bounds[0] + (tx as f64 + (sx as f64 + 0.5) / sub_x as f64) * step_x;
                         let s = sample(dx, dy);
                         for (a, v) in acc.iter_mut().zip(s) {
                             *a += v;

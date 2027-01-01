@@ -43,6 +43,12 @@ fn stored_warp_fractional_bounds_sample_symmetrically_without_half_pixel_shift()
     let [tw, th] = image.size;
     let (aspect, rect_aspect) = (tw as f64 / th as f64, session_rect.width() / session_rect.height());
     assert!((aspect - rect_aspect).abs() < 0.1 * rect_aspect, "texture {tw}x{th} should match the session rect's aspect {rect_aspect}");
+    // One texel per source pixel while the box fits the texture limit, so the edges stay apart from the interior.
+    let max_side = ctx.input(|i| i.max_texture_side).max(1);
+    let (w, h) = (session_rect.width().ceil() as usize, session_rect.height().ceil() as usize);
+    let k = w.max(h).div_ceil(max_side).max(1);
+    assert_eq!([tw, th], [w.div_ceil(k), h.div_ceil(k)], "texture {tw}x{th} should keep one texel per {k} source pixels of the {w}x{h} box");
+    assert!(tw >= 3 && th >= 3, "texture {tw}x{th} has no texels between its edges");
 
     // The box is uniformly filled and every texel centre lies inside it: each texel reads the fill
     // colour, and the edge texels, though blended with the rim of the render, stay mostly covered
