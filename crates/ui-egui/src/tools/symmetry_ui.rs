@@ -157,7 +157,9 @@ pub(crate) fn make_from_panel(app: &mut PhotocraftApp, name: &str) {
     if in_box(app) {
         crate::transform_tool::cancel(app);
     }
-    let asked = app.ui.tool == Tool::Move && crate::dialogs::alerts::alert_once(app, tl!(UNSUPPORTED_TOOL_ALERT), UNSUPPORTED_PATH_PREF).is_some();
+    // Where no box can open there is nothing to announce.
+    let asked =
+        app.ui.tool == Tool::Move && can_open_box(app) && crate::dialogs::alerts::alert_once(app, tl!(UNSUPPORTED_TOOL_ALERT), UNSUPPORTED_PATH_PREF).is_some();
     if !asked {
         open_panel_box(app);
     }
@@ -165,11 +167,39 @@ pub(crate) fn make_from_panel(app: &mut PhotocraftApp, name: &str) {
 
 /// Opens the box of [`make_from_panel`], also under the Move tool, which cannot paint with symmetry.
 pub(crate) fn open_panel_box(app: &mut PhotocraftApp) {
-    if (app.ui.tool == Tool::Move || paints_with_symmetry(app.ui.tool))
-        && can_open_box(app)
-        && let Err(e) = crate::transform_tool::begin_symmetry(app)
-    {
-        app.ui.status = e;
+    if !(app.ui.tool == Tool::Move || paints_with_symmetry(app.ui.tool)) || !can_open_box(app) {
+        return;
+    }
+    match crate::transform_tool::begin_symmetry(app) {
+        Ok(()) => {
+            app.ctx().data_mut(|data| data.insert_temp(panel_box_id(), true));
+        }
+        Err(e) => app.ui.status = e,
+    }
+}
+
+/// Set while the keys belong to the box the Paths panel opened ([`keys_to_box`]).
+fn panel_box_id() -> egui::Id {
+    egui::Id::unique("photocraft.symmetry.panel_box")
+}
+
+/// Enter and Escape go to the box that Make Symmetry Path opened: the panel's list, or whatever its menu and the message
+/// gave the key focus back to, lets go of it. A click or Tab after the box opened moves the focus by the user's own will, and
+/// then it keeps the keys. Runs on the frame's raw input, before a focused control takes them.
+pub(crate) fn keys_to_box(app: &PhotocraftApp, ctx: &egui::Context, raw: &egui::RawInput) {
+    if !ctx.data(|data| data.get_temp::<bool>(panel_box_id()).unwrap_or(false)) {
+        return;
+    }
+    let pressed = |keys: &[egui::Key]| raw.events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, .. } if keys.contains(key)));
+    let clicked = raw.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: true, .. }));
+    if !in_box(app) || clicked || pressed(&[egui::Key::Tab]) {
+        ctx.data_mut(|data| data.remove::<bool>(panel_box_id()));
+    } else if pressed(&[egui::Key::Enter, egui::Key::Escape]) && !app.dialog_open() {
+        ctx.memory_mut(|memory| {
+            if let Some(focused) = memory.focused() {
+                memory.surrender_focus(focused);
+            }
+        });
     }
 }
 

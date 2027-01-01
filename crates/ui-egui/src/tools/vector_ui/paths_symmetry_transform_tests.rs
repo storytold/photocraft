@@ -111,6 +111,57 @@ fn enter_and_escape_leave_an_unmoved_path_as_the_symmetry_in_one_state() {
     }
 }
 
+/// The row clicked in the Paths panel has the key focus. One Enter or Escape ends the box all the same.
+#[test]
+fn one_key_ends_the_box_while_the_list_has_the_focus() {
+    use crate::shortcut_dispatch::tests::{app_harness, tap};
+    use egui_kittest::kittest::Queryable;
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        let mut h = app_harness(app(Tool::Brush));
+        crate::panels::panel_docking::show_panel(h.state_mut(), "paths", Some(true)).unwrap();
+        h.run_steps(5);
+        let row = h.query_all_by_label("Path 1").map(|node| node.rect()).find(|rect| rect.is_positive()).expect("the row").center();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerMoved(row));
+            h.event(egui::Event::PointerButton { pos: row, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(2);
+        }
+        make(h.state_mut(), 0);
+        h.run_steps(3);
+        assert!(in_box(h.state()) && h.ctx.memory(|memory| memory.focused()).is_some(), "the list has the focus");
+        tap(&mut h, key, egui::Modifiers::NONE);
+        h.run_steps(3);
+        assert!(h.state().ui.transform.is_none(), "{key:?}");
+        assert_eq!(source(h.state()), Some("Path 1"));
+    }
+}
+
+/// Escape answers OK: it keeps a ticked box and opens the transform box.
+#[test]
+fn escape_answers_the_message_like_ok() {
+    let mut app = app(Tool::Move);
+    let ctx = app.ctx().clone();
+    make(&mut app, 0);
+    let id = alerts(&app)[0];
+    app.framework.dialogs.set_json_field(&ctx, id, "skip", json!(true)).unwrap();
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+    assert!(in_box(&app));
+    assert!(crate::dialogs::alerts::dismissed(&app, crate::symmetry_ui::UNSUPPORTED_PATH_PREF));
+}
+
+/// A layer in the transform box leaves no room for the path's, so the message that announces it stays away.
+#[test]
+fn no_message_where_no_box_can_open() {
+    let mut app = app(Tool::Move);
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#cc6644"})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::transform_tool::begin(&mut app, &ctx).unwrap();
+    make(&mut app, 0);
+    assert!(alerts(&app).is_empty() && !in_box(&app) && app.ui.transform.is_some());
+    assert_eq!(source(&app), Some("Path 1"));
+}
+
 /// The path of the box still open is replaced: its box closes and one over the new path opens.
 #[test]
 fn another_path_takes_over_the_open_box() {

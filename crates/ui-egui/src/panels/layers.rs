@@ -314,6 +314,7 @@ fn escape_to_canvas(app: &PhotocraftApp, ctx: &egui::Context, raw: &egui::RawInp
 /// Escape waits with them, and so does every key after a held one, so a later key (F2 opens a name field) cannot
 /// overtake the Escape and meet it as a cancel.
 pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    crate::symmetry_ui::keys_to_box(app, ctx, raw);
     // Rows reached with Tab keep their keys, also from a field of the panel that a click focused. Ctrl+Tab (Next
     // Document) and F6 (Window > Color) are no focus moves here.
     let leaves = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.ctrl && !modifiers.alt);

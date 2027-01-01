@@ -79,6 +79,7 @@ fn alert_once_under(app: &mut PhotocraftApp, title: &str, message: impl Into<Str
     let prompt = StandardPrompt::custom(message.into())
         .title(title.to_owned())
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .escape(PromptChoice::Proceed)
         .dont_show_again()
         .tag(AlertOnce { pref });
     open_prompt_under(app, prompt, parent).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
