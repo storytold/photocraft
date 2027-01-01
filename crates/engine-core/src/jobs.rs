@@ -661,6 +661,12 @@ struct Running {
     /// by `dispatch`). Applied, its step marks the recording that owns it as automation's,
     /// whoever polls the job then (`actions_cmds::note_step_origin`).
     automation: bool,
+    /// Script events were off or held back when the job started (an automation request runs with them off): applied
+    /// later, under the session's own setting, the job still runs no script (`automate_cmds::events_off`).
+    events_off: bool,
+    /// The commands the job was run on behalf of (Last Filter runs as the filter it repeats): the events of these
+    /// fire with the command's when it is applied.
+    requested: Vec<String>,
     pre_selected: Option<Vec<LayerId>>,
     before: crate::actions_record::Before,
     doc: Option<DocId>,
@@ -1052,6 +1058,8 @@ fn new_job<T: Send + 'static>(
         started_in_take: None,
         recorded_by: None,
         automation: false,
+        events_off: false,
+        requested: Vec::new(),
         pre_selected: None,
         before: crate::actions_record::Before::capture(s),
         doc,
@@ -1775,6 +1783,8 @@ impl Session {
                 job.command = command.to_string();
                 job.params = params;
                 job.journal = false;
+                job.events_off = crate::automate_cmds::events_off(self);
+                job.requested = crate::automate_cmds::asked_for(self, command);
                 let id = job.id;
                 self.jobs.running.push(job);
                 Ok(Started::Job(id))
@@ -2180,6 +2190,18 @@ impl Session {
         result
     }
 
+    /// [`Self::dispatch`] of `id`, run in place of command `asked` (Last Filter runs as the filter it repeats): the end
+    /// of `id`, or of the job it starts, fires the script events of `asked` with its own, once.
+    pub(crate) fn dispatch_as(&mut self, asked: &str, id: &str, params: Value, background: bool) -> Result<Started> {
+        if asked == id {
+            return self.dispatch(id, params, background);
+        }
+        self.file_menu.requested.push((asked.to_owned(), id.to_owned()));
+        let started = self.dispatch(id, params, background);
+        self.file_menu.requested.pop();
+        started
+    }
+
     fn dispatch_with_commit(&mut self, id: &str, params: Value, background: bool, live_commit: Option<crate::state::LiveCommit>) -> Result<Started> {
         let spec = crate::registry::spec(id)?;
         let hooks = crate::registry::hooks();
@@ -2218,7 +2240,7 @@ impl Session {
             return started;
         }
         if let Some((other, p)) = hooks.redirect.iter().find_map(|f| f(self, id, &params)) {
-            return self.dispatch(&other, p, background);
+            return self.dispatch_as(id, &other, p, background);
         }
         self.validate_params(id, spec, &params)?;
         // Refuse conversion before it can drop a floating selection or invalidate Liquify's source.
@@ -2251,6 +2273,10 @@ impl Session {
         }
         for before in &hooks.before_command {
             if let Some(v) = before(self, id, spec, &params)? {
+                // The hook completed the command (Undo of a floating piece): a command that ran fires its script
+                // events, with no step of history or recording, which the hook keeps from making. A refused or
+                // failed one returned above.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::automate_cmds::fire_command_events(self, id)));
                 return Ok(Started::Done(v));
             }
         }
@@ -2393,6 +2419,8 @@ impl Session {
                 job.started_in_take = self.recording.target.map(|_| self.recording.take);
                 job.recorded_by = job.started_in_take.filter(|_| self.recording.record_tools || !crate::actions_record::tool_stroke(id));
                 job.automation = automation;
+                job.events_off = crate::automate_cmds::events_off(self);
+                job.requested = crate::automate_cmds::asked_for(self, id);
                 job.pre_selected = pre_selected.clone();
                 job.before = std::mem::take(&mut record_before);
                 let jid = job.id;
@@ -2459,7 +2487,8 @@ impl Session {
         if let Some(st) = self.active_mut() {
             st.channel_view.all_inks = false;
         }
-        let result = self.run_on_inks(id, &params, inks, &key, &mut last);
+        // The plates fire no script event: the command is one, and fires its events once, when every plate is done.
+        let result = crate::automate_cmds::hold_events(self, |s| s.run_on_inks(id, &params, inks, &key, &mut last));
         match result {
             Ok(()) => {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
@@ -2471,6 +2500,9 @@ impl Session {
                     // Fade holds the last ink alone: fading it would shift the colours (#27246).
                     self.edit_state.fade = None;
                 }
+                // Every plate ran and the channel state is back: the command's events fire, once (a rolled back
+                // command fires none).
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::automate_cmds::fire_command_events(self, id)));
                 Ok(Started::Done(last))
             }
             Err(e) => {
@@ -2726,6 +2758,8 @@ impl Session {
             journal,
             recorded_by,
             automation,
+            events_off,
+            requested,
             pre_selected,
             before,
             ..
@@ -2739,6 +2773,10 @@ impl Session {
             }
         }
         let prev_active = self.active;
+        // Who was viewed and who the job's document is, as openings: a script event of the command can close or
+        // reorder tabs, and an index or an id taken before says nothing after it.
+        let opening = |s: &Self, index: Option<usize>| index.and_then(|i| s.docs.get(i)).map(|st| (st.doc.id, s.instance_of(st.doc.id)));
+        let viewed = opening(self, prev_active);
         let used = self.use_order();
         let target = match doc {
             // A job past its commit has done its work outside the session (a save wrote its
@@ -2772,9 +2810,20 @@ impl Session {
             }),
             _ => None,
         };
+        let job_opening = opening(self, target);
         self.coalesce_request = coalesce.clone();
         self.color_restrict = *color_restrict;
         self.filter_mask_layer = *filter_mask_layer;
+        // A job started with Script Events off (an automation request runs with them off) runs no script when it is
+        // applied, whoever polls it then and whichever recording is active: its apply step and the end of the
+        // command fire none. The commands the job was run for (Last Filter) fire their events with its own.
+        let held = self.file_menu.events_held;
+        self.file_menu.events_held = held || *events_off;
+        let requested_from = self.file_menu.requested.len();
+        let open_before: Vec<DocId> = self.docs.iter().map(|st| st.doc.id).collect();
+        for asked in requested {
+            self.file_menu.requested.push((asked.clone(), command.clone()));
+        }
         // Apply-time hooks can dispatch commands too. Keep the same single-step recording
         // contract as synchronous dispatch without truncating work done while the worker ran.
         let nested_from = self.journal.len();
@@ -2812,6 +2861,14 @@ impl Session {
                 *start = self.journal.len();
             }
         }
+        self.file_menu.events_held = held;
+        self.file_menu.requested.truncate(requested_from);
+        // The script events may have closed or moved the documents: find the job's and the viewed one again.
+        let at = |s: &Self, opening: Option<(DocId, Option<crate::DocInstance>)>| {
+            opening.and_then(|(id, instance)| s.docs.iter().position(|st| st.doc.id == id).filter(|_| s.instance_of(id) == instance))
+        };
+        let closed = job_opening.is_some() && at(self, job_opening).is_none();
+        let target = at(self, job_opening);
         // Give the user back the layers they selected while the job ran, unless the job chose a
         // selection itself (a new layer, say) or one of their layers is gone.
         if let (Some(started), Some(user), Some(st)) = (layers, user_layers, target.and_then(|i| self.docs.get_mut(i))) {
@@ -2823,12 +2880,14 @@ impl Session {
         }
         // Keep the user's active document unless the job opened a new one.
         // This also restores the selection when the apply step returned an error.
-        if target.is_some() && self.active == target {
-            self.active = prev_active.filter(|i| *i < self.docs.len()).or(self.active);
+        // A job whose document a script event closed leaves the viewed document viewed, unless a script opened another.
+        let opened = self.docs.iter().any(|st| !open_before.contains(&st.doc.id));
+        if (target.is_some() && self.active == target) || (closed && !opened) {
+            self.active = at(self, viewed).or(self.active);
             self.note_active_change();
         }
         // The visit to the job's document is not the user's own use of it.
-        if target.is_some() {
+        if job_opening.is_some() {
             self.restore_use_order(used);
         }
         r

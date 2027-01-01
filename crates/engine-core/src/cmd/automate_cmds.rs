@@ -12,7 +12,10 @@
 //!
 //! Script events (Start Application, New / Open / Save / Close Document, Print, Export) are
 //! bound in Preferences (`scriptEvents`) and fired by [`fire_event`]: the engine fires New,
-//! Close, Print and Export itself; the app shell fires Start, Open and Save.
+//! Close, Print and Export itself; the app shell fires Start, Open and Save. A custom event (#26531) fires with the
+//! command whose id it stores ([`fire_command_events`]), once for a command that runs on every ink and also when it is
+//! repeated as Last Filter. A job started with Script Events off, as an automation request runs them, fires none when
+//! it is applied.
 
 use crate::actions_cmds::{Action, ActionList, ActionsExt, ActionsFile};
 use crate::color_cmds::ColorExt;
@@ -315,13 +318,28 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"enabled": ev.enabled, "bindings": ev.bindings, "events": events, "custom": ev.custom}))
 }
 
-/// The bindings [`fire_events`] runs for `events`: none while Script Events are off.
+/// The bindings [`fire_events`] runs for `events`: none while Script Events are off or held back
+/// ([`hold_events`]).
 fn bindings_for(s: &Session, events: &[&str]) -> Vec<ScriptBinding> {
     let ev = &s.prefs().script_events;
-    if !ev.enabled {
+    if !ev.enabled || s.file_menu.events_held {
         return Vec::new();
     }
     ev.bindings.iter().filter(|b| events.contains(&b.event.as_str()) || b.event == "everything").cloned().collect()
+}
+
+/// Whether Script Events are off or held back now: a job started then runs no script when it is applied.
+pub(crate) fn events_off(s: &Session) -> bool {
+    s.file_menu.events_held || !s.prefs().script_events.enabled
+}
+
+/// Runs `f` with Script Events held back: the commands it runs fire none. The commands of `f` that fire their events
+/// at their end do so after it, once.
+pub(crate) fn hold_events<R>(s: &mut Session, f: impl FnOnce(&mut Session) -> R) -> R {
+    let held = std::mem::replace(&mut s.file_menu.events_held, true);
+    let result = f(s);
+    s.file_menu.events_held = held;
+    result
 }
 
 /// Whether [`fire_event`] would run a script for `event` now. A shell that holds the document still while it shows it
@@ -402,6 +420,16 @@ fn fire_events(s: &mut Session, events: &[&str]) -> usize {
 /// their layers and fires the engine-side script events.
 pub(crate) fn after_command(s: &mut Session, id: &str) {
     crate::slice_cmds::refresh(s);
+    fire_command_events(s, id);
+}
+
+/// The script events command `id` fires when it is done: its built-in event (#26531: a command of the registry
+/// only) and its custom event, and those of the commands it ran on behalf of (Last Filter runs as the filter it
+/// repeats). The bindings of all of them run once, an Everything binding included.
+///
+/// Also called for a command a before-command hook completed ([`crate::jobs`], Undo of a floating piece): it
+/// is a command that ran. A command that was refused or failed fires nothing.
+pub(crate) fn fire_command_events(s: &mut Session, id: &str) {
     // A command a binding runs fires nothing and leaves the note of the command that fired the binding alone.
     if s.file_menu.firing {
         return;
@@ -411,23 +439,75 @@ pub(crate) fn after_command(s: &mut Session, id: &str) {
     if std::mem::take(&mut s.file_menu.events_fired) {
         return;
     }
-    let builtin = match id {
-        // A document a script makes is not the user's New Document.
-        "file.new" if s.recording.script_depth > 0 => None,
-        "file.new" => Some("newDocument"),
-        "file.close" | "file.closeAll" | "file.closeOthers" => Some("closeDocument"),
-        _ => None,
-    };
-    // A custom event (#26531) fires when the command its stored event names runs, also when that command is a
-    // built-in event too. Only a command of the registry is one: the app shell's open and save jobs carry the
-    // ids `file.open` and `file.save` for every open and save it does (Save As, Save a Copy and an automation
-    // save too), so they are not the command the user ran, and the shell reports them itself
-    // ([`document_opened`], [`document_saved`]).
-    let custom = (crate::commands::find(id).is_some() && s.prefs().script_events.custom.iter().any(|c| c.label == id)).then_some(id);
-    let events: Vec<&str> = builtin.into_iter().chain(custom).collect();
+    let events = command_events(s, id);
     if !events.is_empty() {
+        let events: Vec<&str> = events.iter().map(String::as_str).collect();
         fire_events(s, &events);
     }
+}
+
+/// The commands that `id` now runs on behalf of (`FileMenuState::requested`): the one that was asked for, and the
+/// one that one was run for in turn.
+pub(crate) fn asked_for(s: &Session, id: &str) -> Vec<String> {
+    let mut commands = vec![id.to_owned()];
+    let mut at = 0;
+    while let Some(command) = commands.get(at).cloned() {
+        for (asked, runs) in &s.file_menu.requested {
+            if *runs == command && !commands.contains(asked) {
+                commands.push(asked.clone());
+            }
+        }
+        at += 1;
+    }
+    commands.remove(0);
+    commands
+}
+
+/// The events command `id` stands for, as [`fire_command_events`] fires them.
+fn command_events(s: &Session, id: &str) -> Vec<String> {
+    let mut events: Vec<String> = Vec::new();
+    for command in std::iter::once(id.to_owned()).chain(asked_for(s, id)) {
+        let command = command.as_str();
+        let builtin = match command {
+            // A document a script makes is not the user's New Document.
+            "file.new" if s.recording.script_depth > 0 => None,
+            "file.new" => Some("newDocument"),
+            "file.close" | "file.closeAll" | "file.closeOthers" => Some("closeDocument"),
+            _ => None,
+        };
+        // A custom event (#26531) fires when the command its stored event names runs, also when that command is a
+        // built-in event too. Only a command of the registry is one: the app shell's open and save jobs carry the
+        // ids `file.open` and `file.save` for every open and save it does (Save As, Save a Copy and an automation
+        // save too), so they are not the command the user ran, and the shell reports them itself
+        // ([`document_opened`], [`document_saved`]).
+        let custom = (crate::commands::find(command).is_some() && s.prefs().script_events.custom.iter().any(|c| c.label == command)).then_some(command);
+        for event in builtin.into_iter().chain(custom) {
+            if !events.iter().any(|known| known == event) {
+                events.push(event.to_owned());
+            }
+        }
+    }
+    events
+}
+
+/// Whether running command `id` would fire a script now, with the events [`fire_command_events`] fires for it (its
+/// built-in and custom events, and those of the command it repeats). A shell that holds the document still while it
+/// shows it (the comparison with the opened image) asks before it runs a command whose scripts can edit.
+pub fn command_has_scripts(s: &Session, id: &str) -> bool {
+    if s.file_menu.firing {
+        return false;
+    }
+    let mut events = command_events(s, id);
+    // Last Filter runs as the filter it repeats.
+    if let Some((repeated, _)) = crate::registry::hooks().redirect.iter().find_map(|redirect| redirect(s, id, &Value::Null)) {
+        for event in command_events(s, &repeated) {
+            if !events.contains(&event) {
+                events.push(event);
+            }
+        }
+    }
+    let events: Vec<&str> = events.iter().map(String::as_str).collect();
+    !events.is_empty() && !bindings_for(s, &events).is_empty()
 }
 
 /// App shell hooks for the events only it sees.

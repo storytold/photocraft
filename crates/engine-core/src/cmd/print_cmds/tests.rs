@@ -1375,6 +1375,38 @@ fn a_custom_print_event_does_not_run_on_another_document_when_the_printed_one_cl
     assert_eq!((left.width, left.height), (10, 40), "the next command fires its event: {:?}", s.file_menu.event_log);
 }
 
+/// A print does not lock its document: one closed and opened again under its id while the print runs is another
+/// opening, and gets no event of the print.
+#[test]
+fn a_custom_print_event_does_not_run_on_a_reopened_document_with_the_printed_ones_id() {
+    if !in_child("cmd::print_cmds::tests::a_custom_print_event_does_not_run_on_a_reopened_document_with_the_printed_ones_id", &[]) {
+        return;
+    }
+    const EVENTS: &str = "file.scripts.scriptEventsManager";
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = session("rgb", 8);
+    let printed = s.active().unwrap().doc.id;
+    let before = s.active().unwrap().doc.size;
+    *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+    s.execute(EVENTS, json!({"addEvent": {"name": "Print Name", "label": "file.print"}})).unwrap();
+    s.execute(EVENTS, json!({"add": {"event": "file.print", "steps": [["image.imageRotation.90cw", {}]]}})).unwrap();
+    s.execute(EVENTS, json!({"add": {"event": "print", "steps": [["image.imageRotation.90cw", {}]]}})).unwrap();
+    let crate::jobs::Started::Job(job) = s.start("file.print", json!({})).unwrap() else {
+        panic!("a print that is sent runs as a job");
+    };
+    // The printed document is closed and a copy opens under its id while the print runs.
+    let index = s.documents().iter().position(|st| st.doc.id == printed).unwrap();
+    let serial = s.document_serial(printed);
+    let copy = (*s.close(index).unwrap().doc).clone();
+    let opened = s.add_document(copy, None);
+    assert_eq!(s.documents()[opened].doc.id, printed, "the fixture: the copy has the closed document's ID");
+    assert_ne!(s.document_serial(printed), serial, "the fixture: it is another opening");
+    s.wait_job(job).unwrap();
+    let left = s.documents()[opened].doc.size;
+    assert_eq!((left.width, left.height), (before.width, before.height), "the reopened document is not rotated: {:?}", s.file_menu.event_log);
+    assert!(s.file_menu.event_log.is_empty(), "{:?}", s.file_menu.event_log);
+}
+
 #[test]
 fn a_preferred_app_spooler_takes_the_job() {
     if !in_child("cmd::print_cmds::tests::a_preferred_app_spooler_takes_the_job", &[]) {

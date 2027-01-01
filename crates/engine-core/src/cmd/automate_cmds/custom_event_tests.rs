@@ -4,6 +4,9 @@ use serde_json::{Value, json};
 
 use super::{ADD_EVENT_ENTRY, EVENT_LABEL_TAKEN, EVENTS, MAX_SCRIPT_STEPS, NO_EVENT_LABEL, NO_EVENT_NAME, ScriptEvents};
 
+#[path = "custom_event_tests/dispatch.rs"]
+mod dispatch;
+
 const CMD: &str = "file.scripts.scriptEventsManager";
 /// A command that leaves the canvas size alone, so a binding that rotates shows it ran.
 const FLIP: &str = "image.imageRotation.flipCanvasHorizontal";

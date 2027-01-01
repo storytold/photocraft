@@ -1249,6 +1249,9 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let doc = d.doc.clone();
     let doc_id = doc.id;
+    // The opening of the printed document: its id can be given to another document once it is closed, which a
+    // print still running does not lock against.
+    let serial = s.document_serial(doc_id);
     let label_text = label_text(d, p);
     let mut worker_params = p.clone();
     let mut remembered = remembered.clone();
@@ -1284,12 +1287,14 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
                 remember_print(s, &remembered);
                 // A user can switch tabs while printing. Hooks belong to the source document;
                 // a closed source has no document left to modify, as for background saves.
-                let viewed = s.active().map(|st| st.doc.id);
-                if let Some(index) = s.documents().iter().position(|st| st.doc.id == doc_id) {
+                let viewed = s.active().map(|st| (st.doc.id, s.document_serial(st.doc.id)));
+                let opening = |s: &Session, (id, serial)| s.documents().iter().position(|st| st.doc.id == id && s.document_serial(id) == serial);
+                // The printed document itself, not a copy that was opened under its id after it closed.
+                if let Some(index) = opening(s, (doc_id, serial)) {
                     let used = s.use_order();
                     s.set_active(index);
                     crate::automate_cmds::fire_command_event(s, "print", &fired);
-                    if let Some(index) = viewed.and_then(|id| s.documents().iter().position(|st| st.doc.id == id)) {
+                    if let Some(index) = viewed.and_then(|viewed| opening(s, viewed)) {
                         s.set_active(index);
                     }
                     s.restore_use_order(used);

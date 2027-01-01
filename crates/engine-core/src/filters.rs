@@ -471,6 +471,8 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
         m.remove("rasterize");
     }
     let repeats = id == "filter.lastFilter";
+    // The script events of the command that was asked for (Last Filter), whatever filter it runs as.
+    let asked = id;
     // Last Filter decides on the filter it repeats, with the same target: one that runs on the
     // layer's mask needs no rasterized layer.
     let (id, params) = repeat_last_filter(s, id, &params).unwrap_or((id.to_string(), params));
@@ -498,7 +500,7 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     // Whether the filter can run on the target layer as it is: the precondition is checked on the
     // layer the call names, not the active one, as the filter itself resolves it.
     let command = command.filter(|&(_, layer)| !runs_on_layer(s, id, &params, layer));
-    let Some((command, layer)) = command else { return Some(s.dispatch(id, params, background)) };
+    let Some((command, layer)) = command else { return Some(s.dispatch_as(asked, id, params, background)) };
     // The filter would refuse a locked layer after the rasterize step, which a background job can't
     // take back (Last Filter's on a type layer can): refuse it before anything changes.
     if let Some(d) = s.active() {
@@ -529,7 +531,7 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
         state.coalesce = joined;
     }
     let rasterized = s.active().map(|state| state.doc.clone());
-    let result = s.dispatch(id, params, background);
+    let result = s.dispatch_as(asked, id, params, background);
     s.shared_step = shared;
     if let (true, Ok(crate::jobs::Started::Job(job)), Some((_, state)), Some(rasterized)) = (one_step, &result, &checkpoint, rasterized) {
         let list_revision = crate::actions_cmds::ActionsExt::actions(s).list.revision();
