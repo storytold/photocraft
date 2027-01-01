@@ -267,6 +267,7 @@ fn append_from_the_editor_asks_over_it_and_appends_the_default_gradients() {
     h.run_steps(4);
     assert!(crate::dialogs::alerts::prompt_open(h.state()), "Append asks first");
     let top = prompt(&h);
+    assert_eq!(h.state().framework.dialogs.stack().parent(top), Some(dialog()), "the question opens over the editor");
     crate::dialogs::confirm(h.state_mut(), &ctx, top).unwrap();
     h.run_steps(4);
     assert_eq!(h.state().session.presets().gradients.len(), groups * 2, "OK appended the default folders");
@@ -301,9 +302,11 @@ fn deleting_from_the_editor_asks_first_names_the_preset_and_cancel_keeps_it() {
         h.run_steps(4);
         assert!(crate::dialogs::alerts::prompt_open(h.state()), "Delete Gradient… asks first");
         assert!(h.query_by_label("Delete the gradient “Black, White”?").is_some(), "the question names the preset");
-        assert!(h.get_all_by_label("Gradient Editor").count() >= 2, "the question is titled Gradient Editor, over the editor");
+        let titled = h.query_all_by(|n| matches!(n.role(), Role::Dialog | Role::AlertDialog) && n.label().as_deref() == Some("Gradient Editor")).count();
+        assert_eq!(titled, 2, "the question is a window titled Gradient Editor, as the editor is");
         assert!(has_preset(&h, "Black, White"), "nothing is deleted before the answer");
         let top = prompt(&h);
+        assert_eq!(h.state().framework.dialogs.stack().parent(top), Some(dialog()), "the question opens over the editor");
         if ok {
             crate::dialogs::confirm(h.state_mut(), &ctx, top).unwrap();
         } else {
@@ -313,4 +316,39 @@ fn deleting_from_the_editor_asks_first_names_the_preset_and_cancel_keeps_it() {
         assert_eq!(has_preset(&h, "Black, White"), !ok, "OK deletes the preset, Cancel keeps it");
         assert!(h.state().framework.dialogs.get_dyn(dialog()).is_some(), "the editor stays open");
     }
+}
+
+#[test]
+fn renaming_the_selected_preset_keeps_it_selected() {
+    let mut h = app();
+    open_editor(&mut h);
+    open_folder(&mut h, "Basics");
+    let at = row_at(&h, "Black, White");
+    click_with(&mut h, at, PointerButton::Secondary);
+    menu_row(&h, "Rename Gradient…").click();
+    h.run_steps(4);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    h.event(Event::Text("Ink Wash".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(6);
+    assert!(has_preset(&h, "Ink Wash"), "the rename reached the library");
+    assert_eq!(selected(&h), vec![crate::panels::preset_browser::PresetKey::Item("Ink Wash".into())], "the renamed preset stays selected");
+}
+
+#[test]
+fn ok_on_a_loaded_preset_selects_it_with_its_own_midpoints() {
+    let mut h = app();
+    let ctx = h.ctx.clone();
+    // The tool's gradient has off-centre midpoints and the same stop locations as the preset.
+    h.state_mut().session.presets_mut().gradient.color_midpoints = vec![0.2];
+    open_editor(&mut h);
+    open_folder(&mut h, "Basics");
+    let at = row_at(&h, "Black, White");
+    click_at(&mut h, at);
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog()).unwrap();
+    h.run_steps(3);
+    let library = h.state().session.presets().gradients.iter().flat_map(|g| g.all_items()).find(|p| p.name == "Black, White").unwrap().clone();
+    assert_eq!(h.state().session.presets().gradient.color_midpoints, library.color_midpoints, "the preset's midpoints, not the old gradient's");
+    assert_eq!(h.state().session.presets().gradient.name, "Black, White");
 }

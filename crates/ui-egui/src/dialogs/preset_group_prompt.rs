@@ -74,7 +74,10 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, held: Held) -> Result<Option<He
         .button(PromptChoice::Alternate, tl!("Replace").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
         .tag(PresetClash(held));
-    alerts::open_prompt(app, prompt).map_err(|_| tl!("Answer the open import question first, then import this file again.").to_owned())?;
+    // An import started in the Gradient tool's Gradient Editor (which is modal, so it is the only place one can start
+    // from while it is open) asks over the editor, as its Append and Delete questions do.
+    let parent = crate::gradient_ui::editor::open_dialog(app).map(|_| crate::gradient_ui::editor::dialog());
+    alerts::open_prompt_under(app, prompt, parent).map_err(|_| tl!("Answer the open import question first, then import this file again.").to_owned())?;
     Ok(None)
 }
 

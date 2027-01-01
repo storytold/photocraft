@@ -705,8 +705,9 @@ fn gradient_source(
                 Some(PresetKey::GradientFolder(path)) => {
                     path.split_first().is_some_and(|(other_group, other_folder)| group == other_group && folder == other_folder)
                 }
+                Some(PresetKey::Group(_)) => folder.is_empty(),
                 // Past the last row stand the gradients outside every folder (#28940), where a move cannot land.
-                _ => folder.is_empty() && inputs.top.is_empty(),
+                None => folder.is_empty() && inputs.top.is_empty(),
             }
         }),
     )
@@ -2904,6 +2905,26 @@ fn renamed_row_key(old: &str, text: &str, key: &str, itself: bool, under: bool) 
     Some(format!("{}{rest}", renamed()))
 }
 
+/// The key the gradient row `selected` has once the row `key` (a preset or a folder) is renamed `text`: the renamed
+/// row itself, or a subgroup preset or deeper folder under a renamed folder. `None` for any other row.
+pub(crate) fn renamed_gradient_key(key: &PresetKey, text: &str, selected: &PresetKey) -> Option<PresetKey> {
+    let (PresetKey::Item(old) | PresetKey::Group(old)) = key else { return None };
+    let (text, under) = (gradient_component(text), matches!(key, PresetKey::Group(_)));
+    match (key, selected) {
+        (PresetKey::Item(_), PresetKey::Item(name)) => renamed_row_key(old, &text, name, true, under).map(PresetKey::Item),
+        (PresetKey::Group(_), PresetKey::Group(name)) => renamed_row_key(old, &text, name, true, under).map(PresetKey::Group),
+        // A preset named like the renamed folder is a preset, not the folder: only a subgroup preset follows.
+        (PresetKey::Group(_), PresetKey::Item(name)) => renamed_row_key(old, &text, name, false, under).map(PresetKey::Item),
+        (PresetKey::Group(_), PresetKey::GradientFolder(path)) => {
+            let first = renamed_row_key(old, &text, path.first()?, true, under)?;
+            let mut path = path.clone();
+            path[0] = first;
+            Some(PresetKey::GradientFolder(path))
+        }
+        _ => None,
+    }
+}
+
 /// The selected key of the preset named by `item_key` once it stands in folder `dest` (a top group's bare name, or
 /// a subgroup's qualified path).
 fn moved_key(item_key: &str, dest: &str) -> String {
@@ -2936,19 +2957,8 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
         && let PresetEvent::Rename { key, text, .. } = event
     {
         for selected in selection.items.iter_mut().chain(selection.lead.iter_mut()).chain(selection.anchor.iter_mut()) {
-            let (name, itself) = match (key, selected) {
-                (PresetKey::Item(_), PresetKey::Item(name)) => (Some(name), true),
-                (PresetKey::Group(_), PresetKey::Group(name)) => (Some(name), true),
-                // A preset named like the renamed folder is a preset, not the folder: only a subgroup preset follows.
-                (PresetKey::Group(_), PresetKey::Item(name)) => (Some(name), false),
-                (PresetKey::Group(_), PresetKey::GradientFolder(path)) => (path.first_mut(), true),
-                _ => (None, false),
-            };
-            let (PresetKey::Item(old) | PresetKey::Group(old)) = key else { continue };
-            if let Some(name) = name
-                && let Some(renamed) = renamed_row_key(old, &gradient_component(text), name.as_str(), itself, matches!(key, PresetKey::Group(_)))
-            {
-                *name = renamed;
+            if let Some(renamed) = renamed_gradient_key(key, text, selected) {
+                *selected = renamed;
             }
         }
     }

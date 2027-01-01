@@ -46,7 +46,17 @@ fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
     // Work out what is new against the library as it is, and write the presets only when something
     // is added: a write through `&mut` moves their revision, and every view that shows them runs again.
     let ps: &PresetState = s.presets();
-    let gradients = new_groups(&ps.gradients, groups(&v, "gradients"));
+    // The gradients outside every folder (the group named "") merge by gradient name: the library's holder keeps what it
+    // has and takes the file's others, where a by-group-name merge would skip them all (#28940).
+    let mut file_gradients: Vec<Group<crate::presets::gradients::GradientPreset>> = groups(&v, "gradients");
+    let mut outside = Vec::new();
+    if ps.gradients.iter().any(|g| g.name == crate::presets::OUTSIDE_GROUPS)
+        && let Some(at) = file_gradients.iter().position(|g| g.name == crate::presets::OUTSIDE_GROUPS)
+    {
+        let known: std::collections::HashSet<&str> = ps.gradients.iter().flat_map(|g| g.all_items()).map(|p| p.name.as_str()).collect();
+        outside = file_gradients.remove(at).items.into_iter().filter(|p| !known.contains(p.name.as_str())).collect::<Vec<_>>();
+    }
+    let gradients = new_groups(&ps.gradients, file_gradients);
     let styles = new_groups(&ps.styles, crate::presets::styles::upgrade_saved(groups(&v, "styles"), v.get("styles_version").and_then(Value::as_u64)));
     let shapes = new_groups(&ps.shapes, groups(&v, "shapes"));
     let pattern_groups = new_groups(&ps.pattern_groups, groups(&v, "pattern_groups"));
@@ -62,10 +72,13 @@ fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
             tool_presets.push(t);
         }
     }
-    let (g, st, sh, pt, tp) = (gradients.len(), styles.len(), shapes.len(), pattern_groups.len(), tool_presets.len());
+    let (g, st, sh, pt, tp) = (gradients.len() + outside.len(), styles.len(), shapes.len(), pattern_groups.len(), tool_presets.len());
     let total = g + st + sh + pt + tp;
     if total > 0 {
         let ps: &mut PresetState = s.presets_mut();
+        if let Some(holder) = ps.gradients.iter_mut().find(|g| g.name == crate::presets::OUTSIDE_GROUPS) {
+            holder.items.extend(outside);
+        }
         ps.gradients.extend(gradients);
         ps.styles.extend(styles);
         ps.shapes.extend(shapes);
@@ -157,6 +170,25 @@ mod tests {
         assert_eq!(s.prefs.rev(), prefs_rev, "duplicate groups do not dirty preferences");
         assert_eq!(s.presets().revision(), presets_rev);
         assert_eq!(s.prefs_to_json(), saved);
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn gradients_outside_every_folder_merge_by_name_into_the_holder() {
+        let mut s = crate::session();
+        s.execute("gradient.presets.new", json!({"name": "Mine", "outside": true})).unwrap();
+        let mut incoming = s.presets().gradient.clone();
+        incoming.name = "From the file".into();
+        let mut known = incoming.clone();
+        known.name = "Mine".into();
+        let file = std::env::temp_dir().join(format!("pc-migrate-outside-{}.json", std::process::id()));
+        let data = json!({"presets": {"gradients": [{"name": "", "items": [incoming, known]}]}});
+        std::fs::write(&file, serde_json::to_string(&data).unwrap()).unwrap();
+        let r = s.execute("edit.presets.migratePresets", json!({"path": file.to_string_lossy()})).unwrap();
+        assert_eq!(r["added"]["gradients"], 1, "the gradient the library lacks is added, the one it has is not");
+        let holder = s.presets().gradients.iter().find(|g| g.name.is_empty()).unwrap();
+        let names: Vec<_> = holder.items.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Mine", "From the file"], "the holder took it and stayed one group");
         let _ = std::fs::remove_file(file);
     }
 

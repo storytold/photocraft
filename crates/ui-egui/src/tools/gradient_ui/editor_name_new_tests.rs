@@ -101,6 +101,43 @@ fn the_name_field_shows_the_gradient_and_reads_custom_after_an_edit() {
 }
 
 #[test]
+fn an_edit_in_the_stop_bar_or_by_the_eyedropper_reads_custom_and_undo_brings_the_name_back() {
+    let mut h = app();
+    open_editor(&mut h);
+    let ramp = h.get_by_label("Gradient stops").rect().center();
+    click_at(&mut h, ramp);
+    assert_eq!(name(&h), "Custom", "a stop added in the stop bar is an edit");
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(4);
+    assert_eq!(name(&h), "Foreground to Background", "the dialog's Undo brings the stops and the name back");
+    let at = h.get_by_role_and_label(Role::GraphicsObject, "Color stop 1 of 2").rect().center();
+    click_at(&mut h, at);
+    assert_eq!(name(&h), "Foreground to Background", "selecting a stop is no edit");
+    let pos = crate::canvas::testing::to_screen(h.state(), [10.5, 150.5]);
+    click_at(&mut h, pos);
+    assert_eq!(name(&h), "Custom", "the Eyedropper's sample is an edit");
+}
+
+#[test]
+fn ok_with_an_empty_name_stores_custom() {
+    let mut h = app();
+    let ctx = h.ctx.clone();
+    open_editor(&mut h);
+    set_field(&mut h, "stops", json!([[0, "#112233"], [1, "#336699"]])).unwrap();
+    set_field(&mut h, "name", json!("")).unwrap();
+    crate::dialogs::confirm(h.state_mut(), &ctx, dialog()).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.presets().gradient.name, "Custom", "an edited gradient with no name is called Custom");
+}
+
+#[test]
+fn a_stop_edit_by_command_names_the_tool_gradient_custom() {
+    let mut s = session();
+    s.execute("gradient.presets.stop", json!({"action": "move", "index": 0, "location": 0.2})).unwrap();
+    assert_eq!(s.presets().gradient.name, "Custom", "the moved stop makes the gradient Custom");
+}
+
+#[test]
 fn ok_stores_the_name_with_the_gradient() {
     let mut h = app();
     let ctx = h.ctx.clone();
@@ -122,10 +159,19 @@ fn new_saves_the_typed_name_after_the_last_folder_and_selects_it() {
     assert_eq!(ungrouped(&mut h.state_mut().session), vec!["Spec Test".to_owned()], "New added the preset outside every folder");
     assert_eq!(folder_names(&mut h.state_mut().session).len(), folders, "no folder was added or changed");
     let saved = h.state().session.presets().gradients.iter().flat_map(|g| &g.items).find(|p| p.name == "Spec Test").cloned().unwrap();
-    assert_eq!(saved.stops.len(), 2, "the preset holds the edited gradient");
+    let colours: Vec<[u8; 3]> = saved
+        .stops
+        .iter()
+        .map(|(_, colour)| match colour {
+            photocraft_engine::presets::gradients::StopColor::Rgb(rgb) => rgb.map(|v| (v * 255.0).round() as u8),
+            other => panic!("the edited stops are fixed colours: {other:?}"),
+        })
+        .collect();
+    assert_eq!(colours, vec![[0x11, 0x22, 0x33], [0x33, 0x66, 0x99]], "the preset holds the edited gradient");
     let selected = crate::gradient_ui::editor::open_dialog(h.state()).unwrap().selected_presets();
     assert_eq!(selected, vec![PresetKey::Item("Spec Test".into())], "the new preset is selected in the Presets box");
     assert!(h.state().framework.dialogs.get_dyn(dialog()).is_some(), "the editor stays open");
+    assert_eq!(h.state().session.presets().gradient.name, "Foreground to Background", "the tool's gradient waits for OK");
     // The box lists it after the last folder, at the top level.
     let (_, source, _) = crate::panels::preset_browser::gradient_editor_source(h.state());
     let ctx = h.ctx.clone();
@@ -141,6 +187,7 @@ fn a_new_preset_stays_after_cancel_and_a_taken_name_is_numbered() {
     open_editor(&mut h);
     set_field(&mut h, "name", json!("Black, White")).unwrap();
     press_new(&mut h);
+    assert_eq!(name(&h), "Black, White 2", "the Name shows the name New saved under");
     crate::dialogs::cancel(h.state_mut(), &ctx, dialog()).unwrap();
     h.run_steps(3);
     assert_eq!(ungrouped(&mut h.state_mut().session), vec!["Black, White 2".to_owned()], "the preset stays after Cancel, numbered as today");
@@ -180,15 +227,31 @@ fn the_command_adds_outside_every_folder_and_keeps_calls_with_and_without_a_grou
 }
 
 #[test]
+fn without_a_group_a_new_preset_goes_into_the_first_folder_even_after_every_folder_was_deleted() {
+    let mut s = session();
+    s.execute("gradient.presets.new", json!({"name": "Top", "outside": true})).unwrap();
+    for folder in folder_names(&mut s) {
+        s.execute("gradient.presets.edit", json!({"action": "deleteGroup", "group": folder})).unwrap();
+    }
+    let reply = s.execute("gradient.presets.new", json!({"name": "First"})).unwrap();
+    assert_eq!(reply["group"], "Presets", "with no folder left, a new one takes it");
+    s.execute("gradient.presets.edit", json!({"action": "deleteGroup", "group": "Presets"})).unwrap();
+    s.execute("gradient.presets.edit", json!({"action": "newGroup", "name": "Later"})).unwrap();
+    let reply = s.execute("gradient.presets.new", json!({"name": "Plain"})).unwrap();
+    assert_eq!(reply["group"], "Later", "the first folder, not the gradients outside every folder");
+    assert_eq!(ungrouped(&mut s), vec!["Top".to_owned()], "nothing joined the gradients outside every folder");
+}
+
+#[test]
 fn bad_new_and_set_params_are_refused() {
     let mut s = session();
     let library = s.presets().gradients.clone();
-    for params in [json!({"outside": "x"}), json!({"outside": 3}), json!({"outside": true, "group": "Blues"}), json!({"outside": [true]})] {
+    for params in [json!({"outside": "x"}), json!({"outside": 3}), json!({"outside": true, "group": "Blues"}), json!({"outside": true, "group": 3}), json!({"outside": [true]})] {
         assert!(s.execute("gradient.presets.new", params.clone()).is_err(), "{params} is refused");
     }
     assert_eq!(s.presets().gradients, library, "a refused call changes nothing");
     let stops = json!([[0, "#000000"], [1, "#ffffff"]]);
-    for name in [json!(""), json!("   "), json!(3), json!(["a"])] {
+    for name in [json!(""), json!("   "), json!(3), json!(["a"]), json!("x".repeat(256))] {
         let params = json!({"action": "set", "stops": stops, "name": name});
         assert!(s.execute("gradient.presets.stop", params).is_err(), "name {name} is refused");
     }

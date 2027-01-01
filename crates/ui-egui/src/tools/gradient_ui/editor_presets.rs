@@ -100,7 +100,13 @@ pub(crate) struct PresetsBox {
     view: PickerView,
     state: PresetState<PresetKey>,
     selection: Selection<PresetKey>,
+    /// The row to scroll into view at the next pass: the one New or New Gradient Preset… added.
+    reveal: Option<PresetKey>,
     pending: Vec<BoxAction>,
+    /// The renames typed in the box and queued with [`pending`](Self::pending), and those handed to the app since the
+    /// last refresh: the selection follows a renamed row to its new key once the library shows it.
+    renames: Vec<(PresetKey, String)>,
+    ran_renames: Vec<(PresetKey, String)>,
 }
 
 /// A preset of the box: its row key, its name and its stops, resolved against the current colours.
@@ -132,7 +138,10 @@ impl PresetsBox {
             view: app.ui.presets_ui.picker_views.get(VIEW_KEY).copied().unwrap_or_default(),
             state,
             selection: Selection::default(),
+            reveal: None,
             pending: Vec::new(),
+            renames: Vec::new(),
+            ran_renames: Vec::new(),
         }
     }
 
@@ -140,6 +149,7 @@ impl PresetsBox {
     /// selection can be exported. Once a pass, from `editor::take`.
     pub(crate) fn refresh(&mut self, app: &PhotocraftApp) {
         let now = stamp(app);
+        let renames = std::mem::take(&mut self.ran_renames);
         if now != self.stamp {
             let (names, source, presets) = snapshot(app);
             self.names = names;
@@ -149,6 +159,15 @@ impl PresetsBox {
             // A preset or folder that is gone leaves the selection.
             let ctx = app.ctx();
             let rows = self.source.rows(ctx, &Env::of_root(ctx));
+            // A renamed row stays selected under its new key, when the rename went through.
+            let selection = &mut self.selection;
+            for (key, text) in &renames {
+                for selected in selection.items.iter_mut().chain(selection.lead.iter_mut()).chain(selection.anchor.iter_mut()) {
+                    if let Some(renamed) = preset_browser::renamed_gradient_key(key, text, selected).filter(|renamed| rows.iter().any(|row| row.key == *renamed)) {
+                        *selected = renamed;
+                    }
+                }
+            }
             self.selection.items.retain(|key| rows.iter().any(|row| row.key == *key));
         }
         self.exportable = preset_browser::gradient_keys_exportable(app, &self.selection.items);
@@ -157,6 +176,7 @@ impl PresetsBox {
 
     /// The actions queued since the last call.
     pub(crate) fn take_actions(&mut self) -> Vec<BoxAction> {
+        self.ran_renames = std::mem::take(&mut self.renames);
         std::mem::take(&mut self.pending)
     }
 
@@ -165,9 +185,15 @@ impl PresetsBox {
         self.pending.push(BoxAction::New { name, stops });
     }
 
-    /// Selects the preset of row `key` alone, as New does with the preset it adds.
+    /// Selects the preset of row `key` alone and scrolls it into view, as New does with the preset it adds.
     pub(crate) fn select(&mut self, key: PresetKey) {
+        self.reveal = Some(key.clone());
         self.selection = Selection::single(key);
+    }
+
+    /// Opens the folder of row `key` (every folder starts closed), so a preset added into it shows.
+    pub(crate) fn open_folder(&mut self, key: PresetKey) {
+        self.state.toggled.insert(key);
     }
 
     /// The rows selected in the box.
@@ -185,10 +211,12 @@ impl PresetsBox {
         self.state.zoom = zoom;
         let selected = !self.selection.items.is_empty();
         let exportable = self.exportable && selected;
+        // Like the Gradients panel, Delete takes one row: with several selected it is greyed.
+        let several = self.selection.items.len() > 1;
         let current_view = self.view;
         let mut gear = None;
         let heading = tl!("Presets").to_string();
-        let out = PresetBrowser::new(heading, Bind::bound(&mut self.state), &self.source)
+        let mut browser = PresetBrowser::new(heading, Bind::bound(&mut self.state), &self.source)
             .selection(Bind::bound(&mut self.selection))
             .select(SelectMode::Multi)
             .select_groups(true)
@@ -204,11 +232,14 @@ impl PresetsBox {
             .label_double_click_rename(true)
             .row_menu(PresetRowMenu::Host)
             .row_menu_needs_row(true)
-            .row_items(move |key: &PresetKey| row_items(key, exportable))
+            .row_items(move |key: &PresetKey| row_items(key, exportable, several))
             .host_version(u64::from(exportable))
             .room_height((room - LEAST_ROOM / 2.0).max(LEAST_ROOM))
-            .browser_id(browser_id())
-            .show(ui);
+            .browser_id(browser_id());
+        if let Some(key) = self.reveal.take() {
+            browser = browser.reveal(key);
+        }
+        let out = browser.show(ui);
         let mut loaded = None;
         let mut passed = Vec::new();
         for event in out.events {
@@ -235,7 +266,10 @@ impl PresetsBox {
                     };
                     self.pending.extend(action);
                 }
-                PresetEvent::Rename { .. } => passed.push(event),
+                PresetEvent::Rename { ref key, ref text, .. } => {
+                    self.renames.push((key.clone(), text.clone()));
+                    passed.push(event);
+                }
                 // The browser keeps the selection and the open folders itself; the box has no other command.
                 _ => {}
             }
@@ -289,7 +323,7 @@ fn gear_menu(ui: &mut egui::Ui, view: PickerView, exportable: bool) -> Option<Ge
 /// A row's right-click menu (#28939): a preset's holds Rename Gradient… and Delete Gradient…, a folder's Rename
 /// Group… and Delete Group…; both Append, Import and Export first and New Gradient Preset… and New Gradient Group…
 /// last. A folder of an imported file's deeper levels has no name of its own to change.
-fn row_items(key: &PresetKey, exportable: bool) -> Vec<Entry<String>> {
+fn row_items(key: &PresetKey, exportable: bool, several: bool) -> Vec<Entry<String>> {
     let item = |command: &str, label: &str| Entry::new(command.to_owned(), label.to_owned());
     let (rename, delete, editable) = match key {
         PresetKey::Item(_) => (tl!("Rename Gradient…"), tl!("Delete Gradient…"), true),
@@ -301,7 +335,7 @@ fn row_items(key: &PresetKey, exportable: bool) -> Vec<Entry<String>> {
         item(menu::IMPORT, tl!("Import Gradients…")),
         item(menu::EXPORT, tl!("Export Selected Gradients…")).enabled(exportable),
         item(menu::RENAME, rename).enabled(editable),
-        item(menu::DELETE, delete).enabled(editable),
+        item(menu::DELETE, delete).enabled(editable && !several),
         Entry::separator(),
         item(menu::NEW_PRESET, tl!("New Gradient Preset…")),
         item(menu::NEW_GROUP, tl!("New Gradient Group…")),
@@ -314,10 +348,18 @@ struct PendingEditorDelete {
     name: String,
 }
 
-/// Runs `actions` of the editor's box `dialog` with the app. Returns the row the box should select alone: the preset
-/// New added (#28940) or the one New Gradient Preset… added.
-pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, dialog: craft::ui::dialog::DialogId, actions: Vec<BoxAction>) -> Option<PresetKey> {
-    let mut select = None;
+/// What the box's actions leave for the editor ([`run`]): the row to select alone (the preset New or New Gradient
+/// Preset… added), the folder to open for it, and the name New saved the gradient under.
+#[derive(Debug, Default)]
+pub(crate) struct Ran {
+    pub(crate) select: Option<PresetKey>,
+    pub(crate) open: Option<PresetKey>,
+    pub(crate) saved: Option<String>,
+}
+
+/// Runs `actions` of the editor's box `dialog` with the app.
+pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, dialog: craft::ui::dialog::DialogId, actions: Vec<BoxAction>) -> Ran {
+    let mut ran = Ran::default();
     for action in actions {
         match action {
             BoxAction::AppendDefaults => preset_browser::ask_append_default_gradients(app, Some(dialog)),
@@ -332,10 +374,11 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, dialog: craft::u
             BoxAction::NewPreset(edited) => {
                 let mut params = stops::new_preset_params(&edited);
                 params["name"] = json!("Custom");
-                if let Some(name) = new_preset(app, params) {
+                if let Some((name, group)) = new_preset(app, params) {
                     let key = PresetKey::Item(preset_browser::gradient_component(&name));
                     PresetBrowser::request_rename(ctx, browser_id(), &key);
-                    select = Some(key);
+                    ran.open = group.map(|group| PresetKey::Group(preset_browser::gradient_component(&group)));
+                    ran.select = Some(key);
                 }
             }
             BoxAction::NewGroup => match app.run("gradient.presets.edit", json!({"action": "newGroup", "name": "Group"})) {
@@ -363,13 +406,17 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, dialog: craft::u
                 if !name.trim().is_empty() {
                     params["name"] = json!(name);
                 }
-                if let Some(name) = new_preset(app, params) {
-                    select = Some(PresetKey::Item(preset_browser::gradient_component(&name)));
+                if let Some((name, _)) = new_preset(app, params) {
+                    // The box's selection changes away from the focus, which stays on New: a live region says so.
+                    let note = crate::i18n::fmt(tl!("Gradient {name} added"), &[("name", &name)]);
+                    craft::ui::runtime::access::announce(ctx, note, craft::ui::runtime::access::Politeness::Polite);
+                    ran.select = Some(PresetKey::Item(preset_browser::gradient_component(&name)));
+                    ran.saved = Some(name);
                 }
             }
         }
     }
-    select
+    ran
 }
 
 /// The Gradients panel's folder names, which its commands take.
@@ -377,13 +424,17 @@ fn group_names(app: &PhotocraftApp) -> Vec<String> {
     preset_browser::gradient_editor_source(app).0
 }
 
-/// Runs `gradient.presets.new` with `params` (no `action`) and answers the new preset's name.
-fn new_preset(app: &mut PhotocraftApp, mut params: Value) -> Option<String> {
+/// Runs `gradient.presets.new` with `params` (no `action`) and answers the new preset's name and its folder (`None`
+/// outside every folder).
+fn new_preset(app: &mut PhotocraftApp, mut params: Value) -> Option<(String, Option<String>)> {
     if let Value::Object(fields) = &mut params {
         fields.remove("action");
     }
     match app.run("gradient.presets.new", params) {
-        Ok(reply) => reply.get("name").and_then(Value::as_str).map(str::to_owned),
+        Ok(reply) => {
+            let name = reply.get("name").and_then(Value::as_str)?.to_owned();
+            Some((name, reply.get("group").and_then(Value::as_str).map(str::to_owned)))
+        }
         Err(error) => {
             report(app, error);
             None
@@ -393,7 +444,10 @@ fn new_preset(app: &mut PhotocraftApp, mut params: Value) -> Option<String> {
 
 /// Delete Gradient… in the editor (#28939): asks "Delete the gradient “<name>”?" over the editor, with OK and Cancel.
 fn ask_to_delete(app: &mut PhotocraftApp, dialog: craft::ui::dialog::DialogId, key: String) {
-    let Some(name) = preset_browser::gradient_of_key(&app.session.presets().gradients, &key).map(|preset| preset.name.clone()) else { return };
+    let Some(name) = preset_browser::gradient_of_key(&app.session.presets().gradients, &key).map(|preset| preset.name.clone()) else {
+        crate::dialogs::alerts::report_error(app, tl!("The gradient changed. Choose it again to delete it."));
+        return;
+    };
     let prompt = StandardPrompt::custom(crate::i18n::fmt(tl!("Delete the gradient “{name}”?"), &[("name", &name)]))
         .title(tl!("Gradient Editor").to_owned())
         .icon(IconId::new("warning"))

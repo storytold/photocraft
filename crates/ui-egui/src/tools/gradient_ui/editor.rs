@@ -39,7 +39,7 @@ pub(crate) mod editor_presets;
 use editor_presets::PresetsBox;
 
 /// What the Gradient tool's Gradient Editor opened on: the stops shown and the tool's gradient they show, whose hidden
-/// opaque transparency stops OK and Save As Preset keep.
+/// opaque transparency stops OK keeps.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Opening {
     stops: GradientStops,
@@ -121,10 +121,19 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         if actions.is_empty() {
             return;
         }
-        if let Some(key) = editor_presets::run(app, ctx, dialog(), actions)
-            && let Some(presets) = app.framework.dialogs.get_mut_by_id::<GradientEditorDialog>(dialog()).and_then(GradientEditorDialog::presets_mut)
-        {
-            presets.select(key);
+        let ran = editor_presets::run(app, ctx, dialog(), actions);
+        if let Some(open) = app.framework.dialogs.get_mut_by_id::<GradientEditorDialog>(dialog()) {
+            if let Some(name) = ran.saved {
+                open.saved_as(name);
+            }
+            if let Some(presets) = open.presets_mut() {
+                if let Some(folder) = ran.open {
+                    presets.open_folder(folder);
+                }
+                if let Some(key) = ran.select {
+                    presets.select(key);
+                }
+            }
         }
         return;
     }
@@ -144,15 +153,29 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Stores `edited` as the Gradient tool's gradient, named `name` when given (#28940). A gradient the dialog did not
-/// change from `opening`, under the same name, runs nothing.
+/// Stores `edited` as the Gradient tool's gradient, named `name` when given (#28940); an empty Name stores "Custom",
+/// as New does. A gradient the dialog did not change from `opening`, under the same name, runs nothing.
 fn store(app: &mut PhotocraftApp, edited: &GradientStops, name: Option<String>, opening: &Opening) {
-    let name = name.filter(|name| !name.trim().is_empty() && name.trim() != opening.preset.name);
+    let custom = crate::dialogs::layer_style::gradient_field::CUSTOM;
+    let name = name.map(|name| if name.trim().is_empty() { custom.to_owned() } else { name }).filter(|name| name.trim() != opening.preset.name);
     if opening.unchanged(edited) && name.is_none() {
         return;
     }
     if app.session.presets().gradient != opening.preset {
         report(app, tl!("The Gradient tool's gradient changed while the Gradient Editor was open; the edit was not stored").to_string());
+        return;
+    }
+    // A preset loaded into the editor and not edited is selected as the tool's gradient as it is (its own midpoints
+    // too), so the Gradients panel and the picker mark it (#28939).
+    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
+    let loaded = name.as_deref().and_then(|name| {
+        let library = &app.session.presets().gradients;
+        library.iter().flat_map(|group| group.all_items()).find(|preset| preset.name == name && stops::of_preset(preset, fg, bg) == *edited)
+    });
+    if let Some(preset) = loaded.map(|preset| preset.name.clone()) {
+        if let Err(error) = app.run("gradient.presets.select", json!({"preset": preset, "applyToLayer": false})) {
+            report(app, error);
+        }
         return;
     }
     let mut params = stops::preset_params(edited, &opening.preset);

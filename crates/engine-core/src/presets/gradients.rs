@@ -1033,8 +1033,8 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
         }
         let name = match p.get("name") {
             None | Some(Value::Null) => g.name.clone(),
-            Some(Value::String(name)) if !name.trim().is_empty() => name.trim().to_owned(),
-            Some(other) => return Err(bad(cmd, format!("`name` takes a non-empty string, got {other}"))),
+            Some(Value::String(name)) if !name.trim().is_empty() && name.trim().chars().count() <= MAX_NAME => name.trim().to_owned(),
+            Some(other) => return Err(bad(cmd, format!("`name` takes a non-empty string of at most {MAX_NAME} characters, got {other}"))),
         };
         let mut replacement = GradientPreset::from_params(&name, p, cmd)?;
         if same_stop_locations(&g.stops, &replacement.stops) {
@@ -1172,7 +1172,11 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
 }
 
 fn stop(s: &mut Session, p: &Value) -> Result<Value> {
-    let g = apply_preset_stop(&s.presets().gradient, p, s.tools.foreground, s.tools.background, STOP)?;
+    let mut g = apply_preset_stop(&s.presets().gradient, p, s.tools.foreground, s.tools.background, STOP)?;
+    // A stop edit names the gradient "Custom" (#28940); `set`, the editor's commit, carries the editor's Name.
+    if p.get("action").and_then(Value::as_str) != Some("set") && g != s.presets().gradient {
+        "Custom".clone_into(&mut g.name);
+    }
     s.presets_mut().gradient = g;
     presets_changed(s);
     Ok(json!({"current": s.presets().gradient.to_json()}))
@@ -1374,6 +1378,9 @@ fn apply_text_overlay(s: &mut Session, id: LayerId, preset: &GradientPreset) -> 
     })
 }
 
+/// The longest name `gradient.presets.stop {action: "set"}` takes, as the Gradient Editor's Name field (#28940).
+const MAX_NAME: usize = 255;
+
 fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "gradient.presets.new";
     let mut g = if p.get("stops").is_some() { GradientPreset::from_params("", p, CMD)? } else { s.presets().gradient.clone() };
@@ -1383,7 +1390,7 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Bool(outside)) => *outside,
         Some(other) => return Err(bad(CMD, format!("`outside` takes true or false, got {other}"))),
     };
-    if outside && str_param(p, "group").is_some() {
+    if outside && p.get("group").is_some_and(|group| !group.is_null()) {
         return Err(bad(CMD, "`outside` and `group` exclude each other"));
     }
     g.name = unique_name(&s.presets().gradients, str_param(p, "name").unwrap_or("Custom"));

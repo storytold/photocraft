@@ -348,20 +348,6 @@ fn an_edit_is_not_stored_over_a_gradient_automation_chose_meanwhile() {
 }
 
 #[test]
-fn save_as_preset_names_the_saved_preset_in_the_status_bar() {
-    let mut h = app();
-    let names = |h: &H| h.state().session.presets().gradients.iter().flat_map(|g| g.items.iter().map(|p| p.name.clone())).collect::<Vec<_>>();
-    let before = names(&h);
-    click_preview(&mut h);
-    let at = h.get_by_role_and_label(Role::Button, "Save As Preset").rect().center();
-    click_at(&mut h, at);
-    let added: Vec<String> = names(&h).into_iter().filter(|n| !before.contains(n)).collect();
-    assert_eq!(added.len(), 1, "one preset was added");
-    let status = h.state().ui.status.clone();
-    assert!(status.contains(&format!("Gradient {} saved", added[0])) && !h.state().ui.status_error, "{status:?} names {added:?}");
-}
-
-#[test]
 fn automation_keeps_a_stop_live_by_its_word_and_fixes_one_given_a_colour() {
     let mut h = app();
     live_tool_gradient(&mut h);

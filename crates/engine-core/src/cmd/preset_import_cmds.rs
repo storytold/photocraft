@@ -529,7 +529,9 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
     // with the path of the group (and subgroup) holding it.
     let library = &s.presets().gradients;
     let mut entries: Vec<(Vec<&str>, &crate::presets::gradients::GradientPreset)> = Vec::new();
-    for group in library {
+    // The gradients outside every folder stand after the last folder (#28940), wherever the library stores them.
+    let outside = |group: &&crate::presets::Group<crate::presets::gradients::GradientPreset>| group.name == crate::presets::OUTSIDE_GROUPS;
+    for group in library.iter().filter(|group| !outside(group)).chain(library.iter().filter(outside)) {
         missing_groups.remove(&[group.name.as_str()][..]);
         for sub in &group.subgroups {
             missing_groups.remove(&[group.name.as_str(), sub.name.as_str()][..]);
