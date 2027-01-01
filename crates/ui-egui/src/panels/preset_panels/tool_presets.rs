@@ -461,9 +461,13 @@ fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer
 /// not in [`crate::state::ToolOptions`].
 const CUSTOM_SHAPE: &str = "customShape";
 
-/// What a Custom Shape preset stores of the tool's shape; `None` when the tool has no shape.
+/// What a Custom Shape preset stores of the tool's shape; `None` when the library does not have it, as
+/// [`apply_custom_shape`] finds it there.
 fn stored_custom_shape(app: &PhotocraftApp) -> Option<Value> {
     use photocraft_engine::presets::shapes;
+    if app.ui.presets_ui.deleted_shape().is_some() {
+        return None;
+    }
     let groups = shapes::all_groups(&app.session);
     let (gi, ii) = preset_browser::shape_at(&groups, shapes::has_custom_shapes(&app.session), app.ui.presets_ui.shape())?;
     let group = groups.get(gi)?;

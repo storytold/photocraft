@@ -1247,13 +1247,33 @@ pub(crate) fn shape_at(groups: &[photocraft_engine::presets::Group<ShapePreset>]
     exact().or_else(|| groups.iter().enumerate().find_map(|(gi, g)| g.items.iter().position(|s| s.name == name).map(|ii| (gi, ii))))
 }
 
-/// The shape the Custom Shape tool draws: the one the Shapes panel or the picker chose last ([`shape_at`]).
+/// The shape the Custom Shape tool draws: the one the Shapes panel or the picker chose last ([`shape_at`]), also after
+/// it was deleted from the library.
 pub(crate) fn chosen_shape(app: &PhotocraftApp) -> Option<ShapePreset> {
+    if let Some(shape) = app.ui.presets_ui.deleted_shape() {
+        return Some(shape.clone());
+    }
     let mut groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
     let (gi, ii) = shape_at(&groups, has_custom, app.ui.presets_ui.shape())?;
     let group = groups.get_mut(gi)?;
     (ii < group.items.len()).then(|| group.items.swap_remove(ii))
+}
+
+/// The Custom Shape tool's shape before a command that deletes shapes; `None` for any other command.
+pub(crate) fn shape_before_delete(app: &PhotocraftApp, id: &str, params: &Value) -> Option<ShapePreset> {
+    let deletes = matches!(id, "shape.presets.edit" | "edit.presets.presetManager")
+        && matches!(params.get("action").and_then(Value::as_str), Some("delete" | "deleteGroup"));
+    if deletes { chosen_shape(app) } else { None }
+}
+
+/// After a delete, the Custom Shape tool keeps the shape it had `before` ([`shape_before_delete`]) when its key no
+/// longer leads to that shape (#30934).
+pub(crate) fn keep_deleted_shape(app: &mut PhotocraftApp, before: ShapePreset) {
+    if chosen_shape(app).as_ref() != Some(&before) {
+        app.ui.presets_ui.custom_shape.clear();
+        app.ui.presets_ui.deleted_custom_shape = Some(before);
+    }
 }
 
 /// The shape name in the panel `key`.
@@ -1399,7 +1419,9 @@ const SHAPE_PICKER: &str = "shapePicker";
 /// field (#13463). A pick sets the Custom Shape tool's shape. Returns whether the popover is still open.
 fn show_shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Option<Pos2>) -> bool {
     let source = PresetSource::new(shape_picker_data(&app.session), PresetFns::new(shape_rows));
-    let mut value = Some(app.ui.presets_ui.shape().to_string());
+    // A deleted shape is no row: its key is none of `shape_keys`, and the field shows its swatch.
+    let deleted = app.ui.presets_ui.deleted_shape().map(|shape| shape_swatch(SHAPE_KEY_SEP.to_string(), shape.clone()));
+    let mut value = Some(deleted.as_ref().map_or_else(|| app.ui.presets_ui.shape().to_string(), |swatch| swatch.key.clone()));
     let before = value.clone();
     let mut state = picker_state(&app.ui.presets_ui, SHAPE_PICKER);
     let mut open = true;
@@ -1408,6 +1430,10 @@ fn show_shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Option<Pos2
         .default_open(DefaultOpen::None)
         .keep_open()
         .resizable(craft::ui::runtime::memory::SaveKey::new("photocraft.shapePicker.size"));
+    let picker = match &deleted {
+        Some(swatch) => picker.placeholder(swatch.name.clone()).value_face(swatch.face(2.0)),
+        None => picker,
+    };
     // The picked value comes back through `value`.
     let shown = match at {
         Some(at) => picker.at(at).opened(Bind::bound(&mut open)).show(ui).open,
@@ -1499,7 +1525,8 @@ pub fn finish_custom_shape(
     stroke: Value,
     add_to: Option<(photocraft_doc::LayerId, &'static str)>,
 ) {
-    let key = app.ui.presets_ui.shape().to_string();
+    let deleted = app.ui.presets_ui.deleted_shape().cloned();
+    let key = deleted.as_ref().map_or_else(|| app.ui.presets_ui.shape().to_string(), |shape| shape.name.clone());
     let name = shape_name(&key);
     let mut params = json!({"rect": rect, "keepAspect": keep, "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": "Custom Shape Tool"});
     if let Some((target, op)) = add_to {
@@ -1509,8 +1536,13 @@ pub fn finish_custom_shape(
         params["fill"] = fill;
         params["stroke"] = stroke;
     }
+    let shape = match &deleted {
+        // The library no longer has the outline, so the command takes it.
+        Some(shape) => json!({"preset": name, "path": photocraft_engine::vector_cmds::path_json(&shape.path)}),
+        None => shape_ref(&key, true),
+    };
     // A shape picked by position whose library changed since falls back to the first shape of its name.
-    let r = match app.run("shape.presets.place", merged(shape_ref(&key, true), params.clone())) {
+    let r = match app.run("shape.presets.place", merged(shape, params.clone())) {
         Ok(v) => Some(v),
         Err(_) if key != name => run(app, "shape.presets.place", merged(json!({"preset": name}), params)),
         Err(e) => {
@@ -1533,7 +1565,8 @@ pub fn finish_custom_shape(
             }
         }
     }
-    if r.is_none() && !photocraft_engine::presets::shapes::all_groups(&app.session).iter().any(|g| g.items.iter().any(|s| s.name == name)) {
+    if r.is_none() && deleted.is_none() && !photocraft_engine::presets::shapes::all_groups(&app.session).iter().any(|g| g.items.iter().any(|s| s.name == name))
+    {
         let template = "No custom shape \"{name}\": pick one in the options bar or Window › Shapes";
         app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
     }
@@ -2718,6 +2751,8 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
 pub(crate) struct ChosenShapes {
     selected: Option<(usize, usize)>,
     tool: Option<(usize, usize)>,
+    /// The Custom Shape tool's shape, kept when the edit deletes it.
+    tool_shape: Option<ShapePreset>,
     deleted: Option<(usize, Option<usize>)>,
     moved: Option<ShapeMove>,
     /// The index of the defined custom shapes' group before a New, which can add a library group before it.
@@ -2745,32 +2780,34 @@ fn shapes_before_edit(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEve
     }
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let (selected, tool) = chosen_now(app, &groups);
+    let tool_shape = chosen_shape(app);
     if params["action"] == "move" {
         let moved = shape_move(app, &groups, params)?;
-        return Some(ChosenShapes { selected, tool, deleted: None, moved: Some(moved), added: None });
+        return Some(ChosenShapes { selected, tool, tool_shape, deleted: None, moved: Some(moved), added: None });
     }
     match event {
         // New can give a defined custom shape's name to a library shape, which comes first, so the tool's shape is
         // keyed by group and position after it. The new row is selected ([`after`]).
         PresetEvent::Footer(PresetFooterEvent::New) => {
             let custom = (groups.len() > app.session.presets().shapes.len()).then(|| groups.len() - 1);
-            Some(ChosenShapes { selected: None, tool, deleted: None, moved: None, added: custom })
+            Some(ChosenShapes { selected: None, tool, tool_shape, deleted: None, moved: None, added: custom })
         }
-        PresetEvent::Rename { .. } => Some(ChosenShapes { selected, tool, deleted: None, moved: None, added: None }),
+        PresetEvent::Rename { .. } => Some(ChosenShapes { selected, tool, tool_shape, deleted: None, moved: None, added: None }),
         // A delete clears the selection ([`after`]).
         PresetEvent::Delete(PresetKey::Item(key)) => Some(ChosenShapes {
             selected: None,
             tool,
+            tool_shape,
             deleted: shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), key).map(|(gi, ii)| (gi, Some(ii))),
             moved: None,
             added: None,
         }),
         PresetEvent::Footer(PresetFooterEvent::Delete) => {
-            Some(ChosenShapes { selected: None, tool, deleted: selected.map(|(gi, ii)| (gi, Some(ii))), moved: None, added: None })
+            Some(ChosenShapes { selected: None, tool, tool_shape, deleted: selected.map(|(gi, ii)| (gi, Some(ii))), moved: None, added: None })
         }
         PresetEvent::Delete(PresetKey::Group(group)) => {
             let deleted = groups.iter().position(|g| &g.name == group).map(|gi| (gi, None));
-            Some(ChosenShapes { selected, tool, deleted, moved: None, added: None })
+            Some(ChosenShapes { selected, tool, tool_shape, deleted, moved: None, added: None })
         }
         _ => None,
     }
@@ -2814,14 +2851,14 @@ pub(crate) fn shapes_before_manager_edit(app: &PhotocraftApp, deleted: Option<us
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let (selected, tool) = chosen_now(app, &groups);
     let custom = app.session.presets().shapes.len();
-    ChosenShapes { selected, tool, deleted: deleted.map(|i| (custom, Some(i))), moved: None, added: None }
+    ChosenShapes { selected, tool, tool_shape: chosen_shape(app), deleted: deleted.map(|i| (custom, Some(i))), moved: None, added: None }
 }
 
 /// After a Shapes panel rename or delete, the selection and the Custom Shape tool's shape, at `chosen` before it
 /// ([`shapes_before_edit`]), get their shapes' keys now: a name that became shared is keyed by group and position, one
 /// no longer shared by the name alone, and a shape a delete or a move put in another place by its new position, so each
-/// stays on its shape and the panel still shows it (#14291). A selection whose group was deleted is cleared, and a tool
-/// whose shape (or its group) was deleted goes back to its default shape.
+/// stays on its shape and the panel still shows it (#14291). A selection whose group was deleted is cleared. A tool
+/// whose shape (or its group) was deleted has no key left: it keeps the deleted shape itself (#30934).
 pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) {
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session));
@@ -2873,7 +2910,10 @@ pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) 
         None => {}
     }
     match chosen.tool.map(moved) {
-        Some(None) => ui.custom_shape.clear(),
+        Some(None) => {
+            ui.custom_shape.clear();
+            ui.deleted_custom_shape = chosen.tool_shape;
+        }
         Some(Some(at)) => {
             if let Some(new) = key(at) {
                 ui.custom_shape = new;
@@ -3450,6 +3490,9 @@ mod styles_panel_right_click_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+#[path = "preset_browser/custom_shape_deleted_tests.rs"]
+mod custom_shape_deleted_tests;
 #[cfg(test)]
 #[path = "preset_browser/custom_shape_duplicate_tests.rs"]
 mod custom_shape_duplicate_tests;
