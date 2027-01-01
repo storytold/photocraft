@@ -672,7 +672,7 @@ pub(crate) fn run_rulers(app: &mut PhotocraftApp, rulers: &craft::ui::canvas::Ru
 /// guides were given: only its keys decode to a document guide, and a committed guide with another key is the one a
 /// ruler drag created. The guides report an edit, a click or a selection only in the pass that took the input, so a
 /// second pass of a frame runs nothing again. A click with no drag commits nothing: it only selects (or, with ⌥, turns;
-/// with ⌥⇧, adds to the selection, #30846).
+/// with ⌥⇧ and the Move tool, adds to the selection, #30846).
 fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], output: &GuidesOutput) {
     let passed = |key: GuideKey| shown.iter().find(|guide| guide.key == key);
     // Where the selection lands after the commands ran: (vertical, position). A guide the commands placed is at its
@@ -732,11 +732,17 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
         }
     }
     match output.select {
-        Some(Some(_)) if committed.is_some() && several && !refused => guide_select::clear(app),
+        // A drag of one of several selected guides leaves none selected; a refused one changed nothing and keeps them.
+        Some(Some(_)) if committed.is_some() && several => {
+            if !refused {
+                guide_select::clear(app);
+            }
+        }
         Some(Some(key)) if committed.is_none() && passed(key).is_some() => {
             let (vertical, index) = guide_select::unkey(key);
             match output.clicked {
-                // A click: the modifiers held then decide. ⌥⇧ (⌘ may be held too) adds the guide to the selection.
+                // A click: the modifiers held then decide. With the Move tool, ⌥⇧ (⌘ may be held too) adds the guide to
+                // the selection.
                 Some((_, mods, _)) if adds(mods) => guide_select::add(app, vertical, index),
                 Some(_) => guide_select::select(app, vertical, index),
                 // The press: ⌥⇧ adds at once; a press on one of several keeps them (it may start a drag of it, and a
