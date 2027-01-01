@@ -849,6 +849,8 @@ fn independent_of_document(id: &str) -> bool {
         "file.close",
         "file.closeAll",
         "file.setContentCredentials",
+        // Opens its frames as a new document and never reads or edits the open one (#26742).
+        "file.import.videoFramesToLayers",
         "edit.preferences",
         "edit.colorSettings",
         "edit.keyboardShortcuts",
@@ -2162,8 +2164,9 @@ impl Session {
         // the canvas, which Trim then refuses (#26687).
         // Merge Channels too: it refuses its sources in the command, and closes nothing when it does (#32099).
         let requires_pixels = crate::filters::requires_pixels(id);
-        // Minimum too: a piece cut away can leave its layer empty only once placed, which it then refuses (#30898).
-        let minimum = id == crate::filters::MINIMUM_ID;
+        // A cut piece can leave its layer empty only once placed (#30898, #31300).
+        // Last Filter redirects to the concrete filter, whose dispatch takes this checkpoint.
+        let empty_message = crate::filters::empty_paint_message(id);
         // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
         // Photo Filter refuses the same empty layer (#25861).
         let adjustment = matches!(
@@ -2185,13 +2188,13 @@ impl Session {
             || crate::cmd::vector_cmds::MAKE_SELECTION_IDS.contains(&id)
             // Checked Contract can also refuse an enlarged mask after the piece drops.
             || (id == "select.modify.contract" && params.get("applyAtCanvasBounds").and_then(Value::as_bool) == Some(true))
-            || id == crate::adjust_cmds::REPLACE_COLOR_ID
+            || matches!(id, crate::adjust_cmds::REPLACE_COLOR_ID | crate::adjust_cmds::VIBRANCE_ID)
             // A new Background can need a working profile that automation may not read (#28328).
             || id == "file.new"
             || id == "image.trim"
             || id == "channel.merge"
             || requires_pixels
-            || minimum
+            || empty_message.is_some()
             || adjustment
             || id == "filter.distort.displace"
             || (id == "history.deleteSnapshot" && params.get("selected").and_then(Value::as_bool) == Some(true))
@@ -2235,9 +2238,9 @@ impl Session {
                 Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
             });
         if let Err(error) = &result
-            && (!(requires_pixels || minimum)
+            && (!(requires_pixels || empty_message.is_some())
                 || matches!(error, EngineError::Other(why) if (requires_pixels && why == crate::filters::SELECTED_AREA_EMPTY)
-                    || (minimum && why == crate::filters::MINIMUM_EMPTY)))
+                    || empty_message == Some(why.as_str())))
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
         {
@@ -2522,11 +2525,27 @@ impl Session {
         out
     }
 
+    /// Pointillize fills the gaps as when one ink is targeted. Capture that swatch before
+    /// dispatching the plates or handing the preview to a session with its own swatches.
+    /// Returns whether the background came from the swatch and must be read again on replay.
+    pub fn supply_ink_filter_colours(&self, id: &str, params: &mut Value) -> bool {
+        if id == "filter.pixelate.pointillize" && params.get("background").is_none() {
+            let pair = if self.tools.mask_swatches_active() { self.tools.outer_pair().0 } else { self.tools.other_colors };
+            if !params.is_object() {
+                *params = json!({});
+            }
+            params["background"] = json!(pair[1]);
+            return true;
+        }
+        false
+    }
+
     /// Every ink of a Multichannel document is the target (#19850): run `id` on each ink plate in
     /// turn, as one history step, and give back the last plate's result. A failure on any plate
     /// leaves the document, the history, Fade, the journal and the filter's remembered values (`last_runs`) as they were. Runs inline: a plate's filter or stroke finishes before the
     /// next starts, so a job-capable command is not started in the background here.
     fn dispatch_on_each_ink(&mut self, id: &str, mut params: Value, inks: &[usize]) -> Result<Started> {
+        let captured_background = self.supply_ink_filter_colours(id, &mut params);
         let index = self.active.ok_or(EngineError::NoDocument)?;
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
         let action_history = self.action_history.clone();
@@ -2566,9 +2585,9 @@ impl Session {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
                     st.channel_view.all_inks = true;
                 }
-                if ink_filter {
+                if ink_filter || crate::channel_cmds::ink_adjustment(id) {
                     let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
-                    self.journal_inks_as_one_step(journal_mark, own_key);
+                    self.journal_inks_as_one_step(journal_mark, own_key, captured_background);
                     // Fade holds the last ink alone: fading it would shift the colours (#27246).
                     self.edit_state.fade = None;
                 }
@@ -2600,13 +2619,16 @@ impl Session {
 
     /// A filter that ran on every ink is one step without a channel: played in another document it
     /// finds the inks there, which may be fewer (#27246). `own_key`: the caller gave no history key.
-    fn journal_inks_as_one_step(&mut self, mark: usize, own_key: bool) {
+    fn journal_inks_as_one_step(&mut self, mark: usize, own_key: bool, captured_background: bool) {
         if self.journal.len() <= mark {
             return;
         }
         let Some((id, mut params)) = self.journal.pop() else { return };
         if let Some(object) = params.as_object_mut() {
             object.remove("target");
+            if captured_background {
+                object.remove("background");
+            }
             if own_key {
                 object.remove("coalesce");
             }
@@ -2688,7 +2710,7 @@ impl Session {
     /// A command that failed on a layer id the document doesn't have says which ids it does have
     /// (#5058): ids are not positions (an opened PNG's Background is not layer 1), and an agent
     /// should not need `document.inspect` to recover.
-    fn explain_missing_layer(&self, e: EngineError) -> EngineError {
+    pub(crate) fn explain_missing_layer(&self, e: EngineError) -> EngineError {
         match (e, self.active()) {
             (EngineError::NoLayer(id), Some(st)) if st.doc.layer(id).is_none() => {
                 EngineError::UnknownLayer { id, known: crate::commands::layer_listing(&st.doc) }
@@ -3112,6 +3134,10 @@ mod mosaic_multichannel_tests;
 mod pixelate_multichannel_tests;
 
 #[cfg(test)]
+#[path = "pointillize_multichannel_tests.rs"]
+mod pointillize_multichannel_tests;
+
+#[cfg(test)]
 #[path = "tiles_multichannel_tests.rs"]
 mod tiles_multichannel_tests;
 
@@ -3134,6 +3160,10 @@ mod dust_and_scratches_multichannel_tests;
 #[cfg(test)]
 #[path = "wind_multichannel_tests.rs"]
 mod wind_multichannel_tests;
+
+#[cfg(test)]
+#[path = "cmd/invert_equalize_multichannel_tests.rs"]
+mod invert_equalize_multichannel_tests;
 
 #[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]

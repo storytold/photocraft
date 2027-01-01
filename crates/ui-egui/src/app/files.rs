@@ -12,6 +12,14 @@ use crate::{dds_options_ui, jpeg_options_ui, pdf_options_ui, targa_options_ui, t
 pub(crate) const FILE_IN_QUESTION: &str =
     "another document may just have been saved over this document's file; try again once both files can be read, or save it under a new name";
 
+/// Why automation got no working space from its profile file.
+enum ProfileRead {
+    /// The automation read capability is absent or denied access.
+    Denied,
+    /// The path could not be resolved or its file could not be read.
+    Failed,
+}
+
 impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
     /// first, capped at Preferences › File Handling › Recent File List Contains. The list lives in
@@ -283,17 +291,18 @@ impl PhotocraftApp {
 
     /// [`Self::open_automation_bytes`] with the caller's high-memory approval for the imported bytes.
     pub fn open_automation_bytes_with_approval(&mut self, name: &str, bytes: &[u8], approved: bool) -> Result<Vec<String>, String> {
-        self.open_automation_bytes_typed(name, bytes, approved).map_err(|error| error.to_string())
+        self.open_automation_bytes_typed(name, bytes, approved).map(|(warnings, _)| warnings).map_err(|error| error.to_string())
     }
 
-    pub(crate) fn open_automation_bytes_typed(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<Vec<String>> {
+    /// The import's warnings, and what was done with a document's color profile ([`Self::automation_open_policy`]).
+    pub(crate) fn open_automation_bytes_typed(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<(Vec<String>, Option<Value>)> {
         let events_enabled = self.session.prefs().script_events.enabled;
         if events_enabled {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
         }
         let result = match preset_files_ui::open(self, name, bytes) {
-            Some(r) => r.map(|()| Vec::new()).map_err(photocraft_engine::EngineError::Other),
-            None => self.import_automation_document(name, bytes, approved),
+            Some(r) => r.map(|()| (Vec::new(), None)).map_err(photocraft_engine::EngineError::Other),
+            None => self.import_automation_document(name, bytes, approved).map(|(warnings, profile)| (warnings, Some(profile))),
         };
         if events_enabled {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
@@ -301,9 +310,9 @@ impl PhotocraftApp {
         result
     }
 
-    /// The document half of [`open_automation_bytes`](Self::open_automation_bytes): no script
-    /// events and no Color Settings policy (which may read user-configured profile paths).
-    fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<Vec<String>> {
+    /// The document half of [`open_automation_bytes`](Self::open_automation_bytes): no script events, and the Color
+    /// Settings policy without a question ([`Self::automation_open_policy`]).
+    fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<(Vec<String>, Value)> {
         self.sync_document_snap();
         self.sync_document_show();
         let mut opts = photocraft_engine::jobs::import_options(self.session.prefs());
@@ -311,6 +320,7 @@ impl PhotocraftApp {
         let (mut doc, mut warnings, read_only) = self.decode_document(name, bytes, &opts)?;
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
         photocraft_engine::file_cmds::apply_raw_opening_preset(&self.session, name, bytes, &mut doc, &mut warnings)?;
+        let profile = self.automation_open_policy(&mut doc, &mut warnings);
         // The caller records the path it read from.
         self.session.add_document(doc, None);
         if let Some(st) = self.session.active_mut() {
@@ -320,7 +330,74 @@ impl PhotocraftApp {
         self.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
         self.ui.status_error = false;
         notices::io_warnings(self, &crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]), &warnings);
-        Ok(warnings)
+        Ok((warnings, profile))
+    }
+
+    /// Applies the Color Settings policy without a question and reports what was done (#30909). Automation keeps
+    /// untagged documents untagged, skips conversions that would change the document's mode, and only reads working-space
+    /// files through its read capability when the policy needs them.
+    pub(crate) fn automation_open_policy(&mut self, doc: &mut photocraft_doc::Document, warnings: &mut Vec<String>) -> Value {
+        use photocraft_engine::color_cmds::{Policy, embedded_profile, opens_linear};
+
+        let Some(embedded) = embedded_profile(doc) else {
+            return json!({"action": if doc.icc_profile.is_none() { "untagged" } else { "kept" }});
+        };
+        let color = self.session.color();
+        let policy = color.settings.policy(doc.mode);
+        let working = if let Some(path) = color.working_space_spec(doc.mode).filter(|_| color.working_reads_file(None, doc.mode)) {
+            let kept = json!({"action": "kept", "embedded": embedded.description, "policy": policy.id()});
+            // Preserve only converts input-only profiles, and the known 32-bit linear spaces always stay linear.
+            if (policy == Policy::Preserve && embedded.can_be_destination()) || opens_linear(doc, &embedded) {
+                return kept;
+            }
+            let path = path.to_owned();
+            match self.automation_read_profile(&path) {
+                // The bytes just read: opening the path again could reach another file by now.
+                Ok(bytes) => {
+                    let working = self.session.color().working_from_file(doc.mode, &bytes);
+                    if working.is_none() {
+                        let unusable = tl!("The profile file of the working space in Color Settings can't be used: the default working space was used instead");
+                        warnings.push(unusable.to_string());
+                    }
+                    working
+                }
+                Err(ProfileRead::Denied) => {
+                    warnings.push(tl!("The color policy was not applied: access to the working-space profile file in Color Settings was denied").to_string());
+                    return kept;
+                }
+                Err(ProfileRead::Failed) => {
+                    warnings.push(tl!("The color policy was not applied: the profile file of the working space in Color Settings can't be read").to_string());
+                    return kept;
+                }
+            }
+        } else {
+            Some(color.working(doc.mode))
+        };
+        let mut report = self.session.color().open_policy_with(doc, working);
+        if let Some(report) = report.as_object_mut() {
+            report.remove("ask");
+            if report.remove("conversionSkipped").is_some() {
+                let skipped = tl!("The color policy was not applied: converting to the working space would change the document's color mode");
+                warnings.push(skipped.to_string());
+            }
+            if report.remove("failed").is_some() {
+                warnings.push(tl!("The document could not be converted to the working space: it keeps its profile").to_string());
+            }
+        }
+        report
+    }
+
+    /// The profile file at `path`, which counts from the app's working folder as Color Settings takes it, when the
+    /// automation read folders hold it.
+    fn automation_read_profile(&mut self, path: &str) -> Result<Vec<u8>, ProfileRead> {
+        use photocraft_engine::{EngineError, error::AutomationErrorCode};
+        let read = self.services.automation_read.as_mut().ok_or(ProfileRead::Denied)?;
+        let absolute = std::path::absolute(path).map_err(|_| ProfileRead::Failed)?;
+        let absolute = absolute.to_str().ok_or(ProfileRead::Failed)?;
+        read(absolute).map(|file| file.bytes).map_err(|error| match error {
+            EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, .. } => ProfileRead::Denied,
+            _ => ProfileRead::Failed,
+        })
     }
 
     /// Save the active document to `path`, or to a path chosen in the save dialog (which

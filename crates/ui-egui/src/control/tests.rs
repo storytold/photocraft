@@ -1390,6 +1390,28 @@ fn confirming_delete_styles_that_the_automation_policy_denies_is_refused_and_kee
     assert!(app.dialog_open(), "the question stays open");
 }
 
+/// The reply has the policy's own code, as for the command itself (#30677).
+#[test]
+fn discard_on_restore_all_frames_that_the_policy_denies_answers_with_its_code() {
+    let mut app = crate::menus::restore_all_frames_confirm_tests::app();
+    let ctx = app.ctx().clone();
+    let command = "layer.videoLayers.restoreAllFrames";
+    crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
+    app.services.automation_command = Some(Box::new(move |id, _| {
+        let denied = || photocraft_engine::EngineError::Automation {
+            code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+            message: "restore denied".into(),
+        };
+        if id == command { Err(denied()) } else { Ok(()) }
+    }));
+    let dialog = top_dialog(&mut app, &ctx)["id"].clone();
+    let reply = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": dialog, "choice": "discard"}));
+    assert_eq!((&reply["ok"], &reply["error"]), (&json!(false), &json!("restore denied")), "{reply}");
+    assert_eq!(reply["errorCode"], json!(photocraft_engine::error::AutomationErrorCode::PathNotAuthorized), "{reply}");
+    assert!(app.dialog_open(), "the question stays open");
+    assert!(app.session.is_enabled(command), "the paint is kept");
+}
+
 #[test]
 fn synthetic_shortcuts_use_the_automation_command_policy() {
     let services = crate::Services {
@@ -2128,7 +2150,7 @@ fn app_open_opens_a_directory_pcraft_and_falls_back_for_the_zip_form() {
     let ctx = app.ctx().clone();
 
     let r = call(&mut app, &ctx, "app.open", json!({"path": "native.pcraft"}));
-    assert_eq!(r["result"], json!({"path": "native.pcraft", "name": "native.pcraft", "warnings": []}), "{r}");
+    assert_eq!(r["result"], json!({"path": "native.pcraft", "name": "native.pcraft", "warnings": [], "profile": {"action": "untagged"}}), "{r}");
     assert_eq!(app.session.active().unwrap().doc.name, "Native");
     let r = call(&mut app, &ctx, "app.open", json!({"path": "missing.png"}));
     assert_eq!(r["errorCode"], "file_not_found");
