@@ -214,10 +214,11 @@ pub(crate) fn fibers(src: &Image, out: Rect, ctx: &Ctx, variance: f32, strength:
     let center = 0.5 + 0.15 * (1.0 - v).max(0.0);
     // Where an octave steps a whole number of lattice cells per pixel (for
     // instance Variance 16, Strength 44), samples at the bounds' edge would
-    // sit on lattice points, where smoothstep gives them no blend and they
-    // are as rough as white noise. A quarter-cell phase blends them about
-    // 0.84 / 0.16, close to the average over all phases, so those Strengths
-    // match their neighbours.
+    // sit on lattice points, where smoothstep gives them no blend. A
+    // quarter-cell phase keeps them off those points, but it does not remove
+    // the effect: an octave that steps about one cell per pixel is still
+    // nearly uncorrelated from pixel to pixel, so a small roughness bump
+    // remains at such Strengths on small layers.
     const PHASE: f32 = 0.25;
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
