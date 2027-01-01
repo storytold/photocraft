@@ -258,12 +258,15 @@ pub fn unavailable_preset(s: &Session, preset: &LibPreset) -> Option<String> {
 }
 
 fn unavailable_recipe(s: &Session, recipe: &Recipe) -> Option<String> {
+    if let Err(reason) = takes_presets(s) {
+        return Some(reason);
+    }
     let Some(state) = s.active() else { return Some("no document open".into()) };
     let (mode, depth) = (state.doc.mode, state.doc.depth);
-    match mode {
-        ColorMode::Bitmap => return Some("not available in Bitmap mode".into()),
-        ColorMode::Indexed => return Some("not available in Indexed Color mode".into()),
-        _ => {}
+    // The group goes beside the active layer and its layers one level deeper than that.
+    let active_depth = state.active_layer.and_then(|id| state.doc.path_of(id)).map_or(0, |path| path.len());
+    if active_depth > photocraft_doc::MAX_GROUP_DEPTH {
+        return Some(format!("layers are already nested {} groups deep", photocraft_doc::MAX_GROUP_DEPTH));
     }
     for step in &recipe.steps {
         if let Some(reason) = s.disabled_reason(&layer_command(&step.kind)) {
@@ -277,6 +280,54 @@ fn unavailable_recipe(s: &Session, recipe: &Recipe) -> Option<String> {
         }
     }
     None
+}
+
+/// Whether the document takes presets at all: not Bitmap or Indexed Color, which take none.
+fn takes_presets(s: &Session) -> std::result::Result<(), String> {
+    let state = s.active().ok_or_else(|| "no document open".to_string())?;
+    match state.doc.mode {
+        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Whether one of the presets in `groups` (and the groups in them) is available; the reasons of those before it are added to `reasons`.
+fn refusals(s: &Session, groups: &[LibGroup], reasons: &mut Vec<String>) -> bool {
+    for group in groups {
+        for preset in &group.presets {
+            match unavailable_preset(s, preset) {
+                None => return true,
+                Some(reason) => reasons.push(reason),
+            }
+        }
+        if refusals(s, &group.groups, reasons) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether Apply can run at all: the document takes presets and at least one preset, built in or own, is available, so
+/// the command is never reported enabled while every call is refused (the depth limit, Multichannel).
+fn apply_enabled(s: &Session) -> std::result::Result<(), String> {
+    takes_presets(s)?;
+    let mut reasons = Vec::new();
+    if refusals(s, &library(s).groups, &mut reasons) {
+        return Ok(());
+    }
+    // A reason every preset shares is the command's; otherwise none of them speaks for the preset a call names.
+    match reasons.split_first() {
+        Some((first, rest)) if rest.iter().all(|r| r == first) => Err(first.clone()),
+        _ => Err("no preset is available in this document".into()),
+    }
+}
+
+/// The commands a preset's layers are added by, each with its kind's name as the layer is named in a document of
+/// `mode`; the app greys a preset when it greys one of them.
+pub fn layer_commands(preset: &LibPreset, mode: ColorMode) -> Vec<(String, String)> {
+    let recipe = Recipe::of(&preset.body);
+    recipe.steps.iter().map(|step| (layer_command(&step.kind), recipe.kind_label(step, mode))).collect()
 }
 
 fn blend_name(blend: BlendMode) -> Value {
@@ -375,9 +426,11 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         *active = Some(id);
         Ok((id, layers))
     })?;
-    // The group's mask is what the next stroke paints; undoing the step brings the view before it back.
+    // The group's mask is what the next stroke paints; undoing the step brings the view before it back, redoing it
+    // targets the mask again.
     crate::channel_cmds::keep_view_for_undo(s, view_before);
     crate::channel_cmds::target_layer_mask(s);
+    crate::channel_cmds::target_layer_mask_on_redo(s);
     Ok(json!({ "group": group.0, "layers": layers.iter().map(|id| id.0).collect::<Vec<_>>() }))
 }
 
@@ -458,7 +511,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: r##"{"preset":text} (an id from adjustment.presets.list, built-in or own; adds a Pass Through group "<Group> - <Preset>" with the preset's adjustment layers above the active layer, in one history state "Applied Preset <Group> - <Preset>"; a selection becomes the group's mask and is dropped; refused when the document does not take the preset) → {group, layers}"##,
-            enabled: super::has_doc,
+            enabled: apply_enabled,
             run: apply,
             journal: true,
         },

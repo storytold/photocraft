@@ -18,12 +18,14 @@ use craft::ui::contract::overlay::{Anchor, Trigger};
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, TooltipSpec};
 use craft::ui::list::{ThumbAspect, ThumbPoints, ThumbSize};
 use craft::ui::menu::Menu;
+use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::tile_grid::{CaptionPlace, GridEvent, Tile, TileGrid, TileGroup};
+use photocraft_color::ColorMode;
 use photocraft_engine::cmd::adjustment_presets_cmds::{
-    APPLY, GROUPS, LibGroup, LibPreset, NEW_GROUP, Preset, SAVE, decode_picture, library, savable, thumbnail, unavailable_preset,
+    APPLY, GROUPS, LibGroup, LibPreset, NEW_GROUP, Preset, SAVE, decode_picture, layer_commands, library, savable, thumbnail, unavailable_preset,
 };
 use serde_json::json;
 
@@ -74,7 +76,7 @@ fn tab_name(at: usize) -> &'static str {
 /// Shows the panel's tab strip and returns the page to draw under it.
 pub(super) fn tabs(ui: &mut egui::Ui) -> Page {
     let mut presets = saved_value::<bool>(ui.ctx(), &PRESETS_SHOWN);
-    let strip = TabStrip::new(Label::from(tl!("Adjustments")))
+    let strip = TabStrip::new(Label::from(tl!("Adjustments pages")))
         .kind(TabKind::Text)
         .shown(usize::from(!presets))
         .show_items(ui, &Pages, &mut |key, _| Tab::new(Label::from(tab_name(*key))));
@@ -177,7 +179,7 @@ impl Shown {
             runs.push((self.items.len(), group.presets.len(), open, depth));
             self.headers.push(Header { id: group.id.clone(), name: group_name(group) });
             for preset in &group.presets {
-                let reason = unavailable_preset(&app.session, preset);
+                let reason = greyed_reason(app, preset);
                 self.items.push(Item { id: preset.id.clone(), name: preset_name(preset), builtin: preset.builtin(), reason });
             }
             // The library caps how deep groups nest.
@@ -333,6 +335,18 @@ fn take_made(ctx: &egui::Context) {
         _ => return,
     };
     set_picked(ctx, Some(picked));
+}
+
+/// Why the tile of `preset` is greyed: the document does not take it, or the app greys one of its adjustments, as the
+/// single adjustments page does (an open transform box greys the Layer menu, for one).
+fn greyed_reason(app: &PhotocraftApp, preset: &LibPreset) -> Option<String> {
+    let mode = app.session.active().map_or(ColorMode::Rgb, |state| state.doc.mode);
+    unavailable_preset(&app.session, preset).or_else(|| {
+        layer_commands(preset, mode)
+            .into_iter()
+            .find(|(id, _)| !crate::menus::is_enabled(app, id))
+            .map(|(id, kind)| format!("{kind}: {}", tl!(&crate::shortcut_dispatch::disabled_reason(app, &id))))
+    })
 }
 
 /// The three buttons above the grid: New Preset, New Group and Delete.
@@ -534,9 +548,13 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 if item.reason.is_some() {
                     continue;
                 }
-                if let Err(err) = app.run(APPLY, json!({"preset": item.id})) {
-                    app.ui.status = err;
-                    app.ui.status_error = true;
+                match app.run(APPLY, json!({"preset": item.id})) {
+                    // The group lands in the Layers panel, away from the focus: a screen reader hears it.
+                    Ok(_) => announce(&ctx, crate::i18n::fmt(tl!("Preset {name} applied."), &[("name", &item.name)]), Politeness::Polite),
+                    Err(err) => {
+                        app.ui.status = err;
+                        app.ui.status_error = true;
+                    }
                 }
             }
             _ => {}

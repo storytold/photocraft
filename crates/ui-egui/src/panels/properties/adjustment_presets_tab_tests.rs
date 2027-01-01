@@ -16,14 +16,19 @@ type Panel = Harness<'static, Box<PhotocraftApp>>;
 
 /// The Adjustments panel over a new document of `mode`, in English.
 fn panel(mode: &str) -> Panel {
+    panel_in(mode, crate::i18n::Lang::EN)
+}
+
+/// The Adjustments panel over a new document of `mode`, drawn in `lang`.
+fn panel_in(mode: &str, lang: crate::i18n::Lang) -> Panel {
     let app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(320.0, 900.0)).build_ui_state(
-        |ui, app: &mut Box<PhotocraftApp>| {
+        move |ui, app: &mut Box<PhotocraftApp>| {
             if !ui.ctx().fonts(|fonts| fonts.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
             app.frame += 1;
-            crate::i18n::with_language(crate::i18n::Lang::EN, || super::super::panel(app, ui));
+            crate::i18n::with_language(lang, || super::super::panel(app, ui));
         },
         app,
     );
@@ -239,7 +244,25 @@ fn no_document_disables_every_tile() {
 fn the_tiles_follow_the_document() {
     let mut h = panel("rgb");
     open_presets(&mut h);
-    assert!(!h.get_by_role_and_label(Role::ListItem, "Plain Gray").accesskit_node().is_disabled());
-    run(&mut h, "file.new", json!({"width": 16, "height": 16, "mode": "grayscale"}));
-    assert!(h.get_by_role_and_label(Role::ListItem, "Plain Gray").accesskit_node().is_disabled());
+    let greyed = |h: &Panel| h.get_by_role_and_label(Role::ListItem, "Plain Gray").accesskit_node().is_disabled();
+    assert!(!greyed(&h));
+    run(&mut h, "image.mode.grayscale", json!({}));
+    assert!(greyed(&h), "the same document in Grayscale greys it");
+    run(&mut h, "image.mode.rgb", json!({}));
+    assert!(!greyed(&h), "back in RGB it is free again");
+}
+
+/// The tiles and the group headers are named in the interface language, with the English name as the key; a name
+/// the catalog lacks shows in English.
+#[test]
+fn the_tiles_are_named_in_the_interface_language() {
+    const FRENCH: &str = "\tPresets\tPréréglages\n\tTone\tTonalité\n\tPunch\tÉclat\n";
+    let mut h = panel_in("rgb", crate::i18n::fixture_lang("fr", FRENCH));
+    h.get_by_role_and_label(Role::Tab, "Préréglages").click();
+    h.run_steps(4);
+    let names = tiles(&h);
+    assert!(names.iter().any(|name| name == "Éclat"), "a translated preset is named in French: {names:?}");
+    assert!(!names.iter().any(|name| name == "Punch"), "its English name is not what a screen reader hears");
+    assert!(names.iter().any(|name| name == "Open Shadows"), "a name the catalog lacks shows in English");
+    assert!(open(&h, "Tonalité"), "the group header is translated too");
 }
