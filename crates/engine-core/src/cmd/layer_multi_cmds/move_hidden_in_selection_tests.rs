@@ -128,3 +128,28 @@ fn an_explicit_hidden_layer_param_is_still_refused() {
         }
     }
 }
+
+#[test]
+fn other_selected_layers_do_not_allow_colour_edits_to_a_hidden_active_layer() {
+    let (mut s, a, _, hidden) = three_layer_doc();
+    select(&mut s, &[a, hidden]);
+    s.execute("select.rect", json!({"x":110,"y":460,"width":20,"height":20})).unwrap();
+    s.execute("channel.target", json!({"channel":"red"})).unwrap();
+    assert_eq!(s.active().unwrap().selected_layers().len(), 2);
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    // Only layer.translate accepts an explicit layer. select.float always
+    // addresses the active layer for a colour target.
+    let named = json!({"dx":2,"layer":hidden.0,"target":{"color":0}});
+    assert!(s.execute("layer.translate", named).unwrap_err().to_string().contains(HIDDEN));
+    for p in [json!({"dx":2}), json!({"dx":2,"target":{"color":0}}), json!({"dx":2,"target":{"colors":[0,1]}})] {
+        for cmd in ["layer.translate", "select.float"] {
+            let error = s.execute(cmd, p.clone()).unwrap_err();
+            assert!(error.to_string().contains(HIDDEN), "{cmd} {p}: {error}");
+            let st = s.active().unwrap();
+            assert!(crate::float_cmds::floating(st).is_none());
+            assert_eq!(st.doc, before);
+            assert_eq!(st.history.past_len(), steps);
+        }
+    }
+}

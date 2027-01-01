@@ -126,7 +126,11 @@ fn layer_drag(app: &PhotocraftApp) -> Option<MoveLayerDrag> {
 
 /// A Move-tool drag that can become a transfer under way, of whole layers (also one pressed outside the
 /// selection, #27053), of the selected pixels, or of a lone Background: the document point it grabbed.
+/// A native channel cannot be pasted as a layer, even when it started as a headless float.
 fn move_drag(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f64; 2]> {
+    if app.channel_drag.is_some() || crate::move_ui::floating_channel(app).is_some() || crate::move_ui::color_target(app).is_some_and(|c| c.len() > 1) {
+        return None;
+    }
     let d = layer_drag(app)?;
     let st = app.session.active()?;
     let canvas = CanvasHost::primary(app, app.session.active_index()?).canvas_id();

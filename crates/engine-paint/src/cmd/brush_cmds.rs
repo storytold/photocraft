@@ -1769,6 +1769,8 @@ impl LiveStroke {
             points: self.points,
             surface: surf.clone(),
             bounds,
+            layer: self.layer,
+            colors: self.colors,
         })
     }
 
@@ -1819,7 +1821,7 @@ impl LiveStroke {
         self.tone_failed = self.tone.is_some();
         let generation = photocraft_raster::spill::read_error_generation();
         let cmyk = self.cmyk.clone();
-        let mut dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || -> Result<Rect> {
+        let mut damage = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || -> Result<Rect> {
             self.renderer.push(pts);
             if let Some(symmetry) = &self.symmetry {
                 for ((mirror, distinct), reflected) in self.mirrors.iter_mut().zip(&mut self.mirror_distinct).zip(symmetry.reflected_passes(pts)) {
@@ -1862,39 +1864,37 @@ impl LiveStroke {
                 dmg = dmg.union(&StrokeRenderer::composite_union_live(&mut renderers, &mut live, full, pre, surf, self.sel.as_ref(), self.lock));
                 self.tail = old.union(&live.bounds());
                 self.union_live = Some((live, passes));
-                if let Some(colors) = self.colors {
-                    crate::color_channels::restrict_region(pre, surf, colors, dmg)?;
-                }
                 return Ok(dmg);
             }
             let old = std::mem::replace(&mut self.tail, Rect::EMPTY);
             let (dmg, tail) = self.renderer.composite_live(old, pre, surf, self.sel.as_ref(), self.lock);
             self.tail = tail;
-            if let Some(colors) = self.colors {
-                crate::color_channels::restrict_region(pre, surf, colors, dmg)?;
-            }
             Ok(dmg)
         })?;
         if let Some(tone) = &self.tone {
-            tone.check_read(dmg, generation)?;
+            tone.check_read(damage, generation)?;
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.layer, &self.params)?;
-            tone.store(surf, dmg)?;
+            tone.store(surf, damage)?;
         }
         // The preview shows the pixels the commit keeps (see `stroke_with`).
         let table = paint_color_table(&self.doc, &self.params).or_else(|| self.bitmap_bw.then(bitmap_bw_table));
         if let Some(table) = table {
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.layer, &self.params)?;
-            keep_in_color_table(&table, &self.pre, surf, dmg);
+            keep_in_color_table(&table, &self.pre, surf, damage);
+        }
+        if let Some(colors) = self.colors {
+            let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.layer, &self.params)?;
+            crate::color_channels::restrict_region(&self.pre, surf, colors, damage)?;
         }
         if let Some(tracker) = &mut self.gradient_damage {
-            dmg = dmg.union(&tracker.damage(&self.doc, dmg));
+            damage = damage.union(&tracker.damage(&self.doc, damage));
         }
         for (_, plate) in &mut self.plates {
-            dmg = dmg.union(&plate.push(pts)?);
+            damage = damage.union(&plate.push(pts)?);
         }
         self.show_plates();
         self.tone_failed = false;
-        Ok(dmg)
+        Ok(damage)
     }
 }
 

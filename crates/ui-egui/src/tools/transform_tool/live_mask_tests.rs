@@ -190,6 +190,61 @@ fn a_lone_mask_previews_live_through_its_layer() {
     }
 }
 
+#[test]
+fn undoing_the_mask_transform_keeps_layer_eye_edits_made_in_the_open_box() {
+    let mut app = masked_app(false);
+    let host = app.session.active().unwrap().active_layer.unwrap();
+    let other = app.session.active().unwrap().doc.layers.iter().find(|l| l.id != host).unwrap().id;
+    app.run("channel.target", json!({"channel":"mask"})).unwrap();
+    app.run("view.layerMask", json!({"mode":"off"})).unwrap();
+    app.run("layer.layerMask.enabled", json!({"enabled":false})).unwrap();
+    let ctx = gpu_ctx();
+    let eyes = app.session.active().unwrap().channel_view.clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().channel_view, eyes);
+    move_box(&mut app, 6.0, 0.0);
+    let geometry = open(&app).quad_array();
+    app.run("layer.layerMask.enabled", json!({"enabled":true})).unwrap();
+    let (shown, _) = crate::canvas::display_doc(&mut app, 0);
+    assert!(live_mask_drawn(&app));
+    app.run("layer.setProps", json!({"layer":other.0,"visible":false})).unwrap();
+    let (hidden, _) = crate::canvas::display_doc(&mut app, 0);
+    assert!(live_mask_drawn(&app));
+    assert!(shown.layer(other).unwrap().visible && !hidden.layer(other).unwrap().visible);
+    assert_eq!(open(&app).target, Some(json!("mask")));
+    assert_eq!(open(&app).quad_array(), geometry);
+    let before = app.session.active().unwrap().doc.clone();
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(app.session.active().unwrap().doc.layers, hidden.layers);
+    assert!(app.session.undo());
+    assert_eq!(app.session.active().unwrap().doc.layers, before.layers);
+}
+
+#[test]
+fn a_lone_mask_switches_previews_when_a_colour_eye_changes() {
+    let mut app = masked_app(false);
+    app.ui.mask_target = true;
+    begin(&mut app, &gpu_ctx()).unwrap();
+    move_box(&mut app, 6.0, 0.0);
+    let target = open(&app).target.clone();
+    let geometry = open(&app).quad_array();
+    let (shown, _) = crate::canvas::display_doc(&mut app, 0);
+    assert!(uses_live_mask(&app));
+
+    app.run("channel.setVisible", json!({"channel":"red","visible":false})).unwrap();
+    assert!(!uses_live_mask(&app));
+    assert_eq!(open(&app).target, target);
+    assert_eq!(open(&app).quad_array(), geometry);
+    assert!(app.transform_preview.as_ref().unwrap().channel.is_some());
+
+    app.run("channel.setVisible", json!({"channel":"red","visible":true})).unwrap();
+    let (again, _) = crate::canvas::display_doc(&mut app, 0);
+    assert!(uses_live_mask(&app));
+    let render = |d: &Document| photocraft_compose::render(d, d.bounds()).px.clone();
+    assert_eq!(render(&shown), render(&again));
+}
+
 /// The canvas document once no live mask frame is on its way.
 fn settled_live_mask(app: &mut PhotocraftApp) -> (Arc<Document>, u64) {
     let ctx = app.ctx().clone();
@@ -395,10 +450,9 @@ fn a_lone_alpha_channel_keeps_the_grey_preview() {
     assert!(live_mask_doc(&mut app).is_none());
 }
 
-/// #27065: what a selected part of a pixel layer's linked mask does in the reference is not measured,
-/// so the box keeps the grey preview there; unlinked, the mask previews live.
+/// #27065: a selected part of a pixel layer's linked mask uses the isolated channel compositor.
 #[test]
-fn a_selected_part_of_a_pixel_layers_linked_mask_keeps_the_grey_preview() {
+fn a_selected_part_of_a_pixel_layers_linked_mask_uses_the_isolated_preview() {
     for linked in [true, false] {
         let mut app = masked_app(linked);
         app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 24, "height": 24})).unwrap();
@@ -409,7 +463,25 @@ fn a_selected_part_of_a_pixel_layers_linked_mask_keeps_the_grey_preview() {
         crate::canvas::display_doc(&mut app, 0);
         assert_eq!(live_mask_drawn(&app), !linked, "linked={linked}");
         assert_eq!(live_mask_doc(&mut app).is_some(), !linked, "linked={linked}");
+        assert!(app.transform_preview.as_ref().unwrap().channel.is_some(), "linked={linked}");
     }
+}
+
+/// #28955: a plain move lands on whole pixels in both the preview and the commit.
+#[test]
+fn a_lone_mask_move_rounds_to_the_same_pixel_as_the_commit() {
+    let mut app = masked_app(false);
+    app.ui.mask_target = true;
+    begin(&mut app, &gpu_ctx()).unwrap();
+    move_box(&mut app, 2.5, 0.0);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let (moved, _) = crate::canvas::display_doc(&mut app, 0);
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let mask = |d: &Document| d.layer(layer).unwrap().mask.as_ref().unwrap().surface.clone();
+    assert_eq!(mask(&moved), mask(&app.session.active().unwrap().doc));
+    assert_eq!(mask(&moved).sample_channel(18, 4, 0), 0.0);
+    assert_eq!(mask(&moved).sample_channel(19, 4, 0), 1.0);
 }
 
 /// #9691 review: switching Nearest Neighbor on with the box still builds the lone mask's frame
@@ -420,6 +492,8 @@ fn a_lone_mask_frame_follows_the_interpolation() {
     app.ui.mask_target = true;
     begin(&mut app, &gpu_ctx()).unwrap();
     move_box(&mut app, 2.5, 0.0);
+    // A plain move lands on whole pixels. Tilt the edge so interpolation has a fractional sample.
+    turn_box(&mut app, 0.005);
     let (smooth, k0) = crate::canvas::display_doc(&mut app, 0);
     app.ui.transform.as_mut().unwrap().session.apply(TransformEdit::Interpolation(Interpolation::NearestNeighbor), 0.0);
     let (sharp, k1) = crate::canvas::display_doc(&mut app, 0);

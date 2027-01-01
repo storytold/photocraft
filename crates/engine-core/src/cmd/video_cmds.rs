@@ -189,7 +189,7 @@ fn one_stack(s: &Session) -> std::result::Result<Stack<'_>, String> {
     // Selected pixels moved over that frame float until they drop, so the content does not hold them yet: the frame is
     // judged as the drop leaves it (see `Stack::dropped`). A piece back where it was cut or a mask's leaves the frame as
     // it is, as does a drop while the original is shown.
-    let floating = shown.and_then(|_| crate::float_cmds::floating(st)).filter(|f| f.layer == layer.id && f.offset != (0, 0) && !f.parts.is_mask());
+    let floating = shown.and_then(|_| crate::float_cmds::floating(st)).filter(|f| f.layer == Some(layer.id) && f.offset != (0, 0)).map(|f| (&*st.doc, f));
     Ok(Stack { video, shown, floating, started: at.is_some(), at: at.unwrap_or(0).min(video.frames.len().saturating_sub(1)) })
 }
 
@@ -198,7 +198,7 @@ struct Stack<'a> {
     /// The frame at the playhead as the layer shows it; `None` while it shows the original footage.
     shown: Option<&'a Surface>,
     /// The piece floating over the frame shown that would change it as it drops.
-    floating: Option<&'a crate::float_cmds::Floating>,
+    floating: Option<(&'a Document, &'a crate::float_cmds::Floating)>,
     /// The index of the frame at the playhead.
     at: usize,
     /// Whether the clip has started at the playhead; if not, `at` is the first frame.
@@ -210,11 +210,18 @@ impl Stack<'_> {
         matches!(self.video.source, photocraft_doc::VideoSource::File { .. })
     }
 
-    /// The frame shown as it is once the piece floating over it drops: only the piece's surface is placed, not the
-    /// document, and only when a painted-state check asks. `None` for no piece, a blank one or one that can't be placed.
+    /// Only a painted-state check needs the dropped frame. A colour lift reads the original
+    /// document at its captured target and offset, just as it will on drop. Masks do not edit the frame.
     fn dropped(&self) -> Option<Surface> {
-        let f = self.floating.filter(|f| !is_blank(f.parts.selected_pixels()))?;
-        f.parts.placed(f.offset.0, f.offset.1).ok()
+        use crate::channel_transform::channel_move::MoveTarget;
+        use crate::float_cmds::FloatingParts;
+        let (doc, f) = self.floating?;
+        let (dx, dy) = f.offset;
+        match f.parts.as_ref() {
+            FloatingParts::Layer(parts) if !parts.is_mask() && !is_blank(parts.selected_pixels()) => parts.placed(dx, dy).ok(),
+            FloatingParts::Channel { target: MoveTarget::Color(id, _), .. } => f.parts.moved(doc, dx, dy).ok()?.layer(*id)?.surface().cloned(),
+            _ => None,
+        }
     }
 
     /// Whether Restore Frame would change frame `i`: it differs from its footage (for the frame shown, once the piece

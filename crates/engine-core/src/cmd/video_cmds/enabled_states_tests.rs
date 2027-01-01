@@ -191,6 +191,21 @@ fn float(s: &mut Session, x: i32, dx: i32, copy: bool) {
     s.execute("select.float", json!({"dx": dx, "dy": 0, "copy": copy})).unwrap();
 }
 
+#[test]
+fn floating_channel_edits_count_only_when_they_change_the_video_frame() {
+    let mut s = footage("floating-channel");
+    s.tools.background = [1.0; 4];
+    // The footage is solid red. A copy changes nothing, but the white background fills a cut with green.
+    for copy in [true, false] {
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 12})).unwrap();
+        s.execute("select.float", json!({"target":{"color":1}, "dx":6, "copy":copy})).unwrap();
+        assert_eq!(s.disabled_reason("layer.videoLayers.restoreFrame").is_none(), !copy);
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+        s.execute("select.drop", json!({})).unwrap();
+        assert_eq!(s.disabled_reason("layer.videoLayers.restoreFrame").is_none(), !copy);
+    }
+}
+
 /// Moved pixels float over the frame until they drop: the screen shows it altered.
 #[test]
 fn floating_pixels_count_as_paint_on_the_current_frame() {

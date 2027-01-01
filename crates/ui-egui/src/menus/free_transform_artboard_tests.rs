@@ -60,6 +60,23 @@ fn the_single_targeted_artboard_refuses_free_transform_in_the_menu_shortcut_and_
 }
 
 #[test]
+fn a_linked_mask_follows_the_artboard_refusal_until_isolated() {
+    let (mut app, _) = app("layer.new.artboardFromLayers");
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.target", json!({"channel":"mask"})).unwrap();
+    assert!(!crate::menus::is_enabled(&app, COMMAND));
+    let denied = request(&mut app, "ui.menu.invoke", json!({"command": COMMAND}));
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert!(denied["error"].as_str().unwrap().contains("artboard"));
+    assert!(app.ui.transform.is_none());
+    app.run("layer.layerMask.linked", json!({"linked":false})).unwrap();
+    assert!(crate::menus::is_enabled(&app, COMMAND));
+    let mut harness = app_harness(app);
+    tap(&mut harness, Key::T, Modifiers::COMMAND);
+    assert_eq!(harness.state().ui.transform.as_ref().unwrap().target, Some(json!("mask")));
+}
+
+#[test]
 fn free_transform_still_opens_for_a_child_of_an_artboard_and_an_ordinary_group() {
     let (mut child, id) = app("layer.new.artboardFromLayers");
     child.run("layer.select", json!({"layer": id})).unwrap();

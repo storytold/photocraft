@@ -439,6 +439,28 @@ fn a_floating_selection_previews_as_dropped() {
     assert_same_layers(&shown, &app.session.active().unwrap().doc);
 }
 
+#[test]
+fn a_floating_channel_previews_the_same_samples_and_fill_mask_as_ok() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("file.new", json!({"width":64, "height":48, "background":"white"})).unwrap();
+    app.run("select.rect", json!({"x":0, "y":0, "width":16, "height":16})).unwrap();
+    app.run("edit.fill", json!({"color":"#ff0000"})).unwrap();
+    app.run("channel.target", json!({"channel":"green"})).unwrap();
+    app.run("select.float", json!({"dx":30, "dy":20, "copy":true})).unwrap();
+    let doc = app.session.active().unwrap().doc.clone();
+    let dialog = open_new(app).unwrap();
+    testing::set_color(app, dialog, "#00ff00");
+    let (shown, _) = display_doc(app, app.session.active_index().unwrap()).unwrap();
+    let under = under_the_fill(&shown, &doc);
+    assert_eq!(rgb_at(&under, 4, 4), [255, 0, 0], "the source stays red");
+    assert_eq!(rgb_at(&under, 34, 24), [255, 0, 255], "only green was copied");
+    assert_eq!(rgb_at(&shown, 34, 24), [0, 255, 0], "the fill follows the moved selection");
+    assert!(float_cmds::floating(app.session.active().unwrap()).is_some());
+    crate::dialogs::testing::confirm(app, dialog).unwrap();
+    assert_same_layers(&shown, &app.session.active().unwrap().doc);
+}
+
 /// With Only Web Colors remembered on, the picker snaps its opening colour on its first pass. A copy built before that
 /// pass is built again, so the listed row shows the colour OK adds, and the Layers panel draws again.
 #[test]
@@ -533,8 +555,10 @@ fn a_floating_piece_that_cannot_be_placed_previews_nothing() {
     // Placing it fails: its layer is not in the document.
     let set_layer = |app: &mut PhotocraftApp, layer: LayerId| {
         let piece = app.session.active_mut().unwrap().floating.as_mut().unwrap();
-        Arc::make_mut(&mut piece.parts).layer = layer;
-        piece.layer
+        let float_cmds::FloatingParts::Layer(parts) = Arc::make_mut(&mut piece.parts) else {
+            panic!("expected a piece cut from a layer");
+        };
+        std::mem::replace(&mut Arc::make_mut(parts).layer, layer)
     };
     let layer = set_layer(app, LayerId::fresh());
     open_new(app).unwrap();

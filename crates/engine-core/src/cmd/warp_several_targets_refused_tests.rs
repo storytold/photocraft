@@ -5,6 +5,7 @@
 use super::*;
 
 const WARP: &str = "edit.transform.warp";
+const SMART: &str = "layer.smartObjects.warp";
 
 fn arc() -> Value {
     json!({"style": "arc", "bend": 50})
@@ -166,4 +167,209 @@ fn a_call_naming_a_layer_outside_the_selection_warps_it() {
     let mut params = arc();
     params["layer"] = json!(c.0);
     assert_warps(&mut s, params, c, "a named layer outside the selection");
+}
+
+/// The receiver is a single mask, even when its host is linked to other layers.
+#[test]
+fn isolated_mask_warp_does_not_inherit_the_hosts_linked_partners() {
+    for linked in [false, true] {
+        for named in [false, true] {
+            let (mut s, [a, b, _]) = three_layers();
+            link(&mut s, &[a, b]);
+            select(&mut s, &[b]);
+            s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+            s.execute("layer.layerMask.linked", json!({"linked":linked})).unwrap();
+            s.edit("pattern", |doc, _| {
+                doc.layer_mut(b).unwrap().mask.as_mut().unwrap().surface.fill_rect(Rect::new(92, 30, 116, 54), &[0.0]);
+                Ok(())
+            })
+            .unwrap();
+            let mut params = arc();
+            if named {
+                params["layer"] = json!(b.0);
+                params["target"] = json!("mask");
+            } else {
+                s.execute("channel.target", json!({"channel":"mask"})).unwrap();
+            }
+            if linked {
+                assert_refused(&mut s, params.clone(), "the whole link group would warp");
+                s.execute("select.rect", json!({"x":90,"y":28,"width":44,"height":40})).unwrap();
+            }
+            assert!(s.is_enabled_with(WARP, &params));
+            let original = doc(&s).clone();
+            assert_warps(&mut s, params, b, "isolated mask");
+            assert_eq!(doc(&s).layer(b).unwrap().content, original.layer(b).unwrap().content);
+            assert_ne!(doc(&s).layer(b).unwrap().mask, original.layer(b).unwrap().mask);
+        }
+    }
+}
+
+#[test]
+fn linked_mask_flip_uses_the_centre_of_all_layers_that_move() {
+    let (mut s, [a, b, c]) = three_layers();
+    link(&mut s, &[a, b]);
+    select(&mut s, &[a]);
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let before = doc(&s).clone();
+    s.execute("edit.transform.flipHorizontal", json!({"target":"mask"})).unwrap();
+    // Combined extent x=10..150. Reflect both squares around x=80.
+    let bounds = |id| doc(&s).layer(id).unwrap().surface().unwrap().content_bounds();
+    assert_eq!(bounds(a), Rect::new(90, 10, 150, 60));
+    assert_eq!(bounds(b), Rect::new(10, 20, 80, 70));
+    assert_eq!(doc(&s).layer(c), before.layer(c));
+
+    // Naming a layer uses its own centre (x=40), as in the Properties panel.
+    assert!(s.undo());
+    s.execute("edit.transform.flipHorizontal", json!({"layer":a.0, "target":"mask"})).unwrap();
+    let bounds = |id| doc(&s).layer(id).unwrap().surface().unwrap().content_bounds();
+    assert_eq!(bounds(a), Rect::new(10, 10, 70, 60));
+    assert_eq!(bounds(b), Rect::new(-70, 20, 0, 70));
+    assert_eq!(doc(&s).layer(c), before.layer(c));
+}
+
+#[test]
+fn smart_object_warp_edits_only_the_object_or_its_isolated_mask_with_other_layers() {
+    for linked in [false, true] {
+        let (mut s, [a, b, _]) = three_layers();
+        select(&mut s, &[b]);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let smart = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.edit("pattern", |doc, _| {
+            doc.layer_mut(smart).unwrap().mask.as_mut().unwrap().surface.fill_rect(Rect::new(92, 30, 116, 54), &[0.0]);
+            Ok(())
+        })
+        .unwrap();
+        if linked {
+            link(&mut s, &[a, smart]);
+            select(&mut s, &[smart]);
+        } else {
+            select(&mut s, &[a, smart]);
+        }
+        let params = json!({"target":"mask","style":"arc","bend":50});
+        let before = doc(&s).clone();
+        let steps = states(&s);
+        assert!(!s.is_enabled_with(WARP, &params));
+        assert_refused(&mut s, params.clone(), "Edit Warp would carry the other layer");
+        assert!(s.is_enabled(SMART));
+        let raster = json!({"layer":a.0,"style":"arc","bend":30});
+        assert!(!s.is_enabled_with(SMART, &raster));
+        assert!(s.execute(SMART, raster).is_err());
+        assert_eq!(doc(&s), &before);
+        assert_eq!(states(&s), steps);
+        let selected = s.active().unwrap().selected_layers().to_vec();
+        for whole in [
+            arc(),
+            params.clone(),
+            json!({"layer":smart.0,"style":"arc","bend":30}),
+            json!({"style":"arc","bend":50,"target":null}),
+            json!({"style":"arc","bend":50,"target":"pixels"}),
+            json!({"style":"arc","bend":50,"target":"filterMask"}),
+        ] {
+            assert!(s.is_enabled_with(SMART, &whole), "{whole}");
+            s.execute(SMART, whole).unwrap();
+            assert!(matches!(&doc(&s).layer(smart).unwrap().content, LayerContent::Smart(sm) if sm.warp.is_some()));
+            assert_ne!(doc(&s).layer(smart).unwrap().mask, before.layer(smart).unwrap().mask);
+            assert_eq!(doc(&s).layer(a), before.layer(a));
+            assert_eq!(s.active().unwrap().selected_layers(), selected);
+            assert_eq!(states(&s), steps + 1);
+            assert!(s.undo());
+            assert_eq!(doc(&s), &before);
+            assert_eq!(states(&s), steps);
+        }
+        select(&mut s, &[smart]);
+        s.execute("select.rect", json!({"x":90,"y":28,"width":44,"height":40})).unwrap();
+        let before = doc(&s).clone();
+        assert!(s.is_enabled_with(SMART, &params));
+        s.execute(SMART, params).unwrap();
+        assert_eq!(doc(&s).layer(a), before.layer(a));
+        assert_eq!(doc(&s).layer(smart).unwrap().content, before.layer(smart).unwrap().content);
+        assert_ne!(doc(&s).layer(smart).unwrap().mask, before.layer(smart).unwrap().mask);
+    }
+}
+
+#[test]
+fn warp_preflight_checks_the_named_masks_link_group_in_both_directions() {
+    for command in [WARP, SMART] {
+        let (mut s, [a, b, partner]) = three_layers();
+        let as_smart = |s: &mut Session, id| {
+            select(s, &[id]);
+            s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+            let smart = s.active().unwrap().active_layer.unwrap();
+            s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+            smart
+        };
+        let single = as_smart(&mut s, a);
+        let linked = as_smart(&mut s, b);
+        link(&mut s, &[linked, partner]);
+        for (active, named) in [(single, linked), (linked, single)] {
+            let allowed = command == SMART || named == single;
+            select(&mut s, &[active]);
+            let params = json!({"layer":named.0,"target":"mask","style":"arc","bend":50});
+            let before = doc(&s).clone();
+            let steps = states(&s);
+            assert_eq!(s.is_enabled_with(command, &params), allowed);
+            assert_eq!(s.disabled_reason_with(command, &params).is_none(), allowed);
+            assert_eq!(s.execute(command, params).is_ok(), allowed);
+            assert_eq!(s.active().unwrap().active_layer, Some(active));
+            assert_eq!(doc(&s).layer(active), before.layer(active));
+            assert_eq!(doc(&s).layer(partner), before.layer(partner));
+            assert_eq!(doc(&s).layer(named) != before.layer(named), allowed);
+            assert!(matches!(&doc(&s).layer(named).unwrap().content, LayerContent::Smart(sm) if sm.warp.is_some() == allowed));
+            assert_eq!(states(&s), steps + usize::from(allowed));
+        }
+    }
+}
+
+#[test]
+fn a_refused_isolated_warp_leaves_the_pending_saved_channel_in_place() {
+    for command in [WARP, "layer.smartObjects.warp"] {
+        let (mut s, [partner, host, _]) = three_layers();
+        select(&mut s, &[host]);
+        if command != WARP {
+            s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        }
+        let host = s.active().unwrap().active_layer.unwrap();
+        link(&mut s, &[partner, host]);
+        select(&mut s, &[host]);
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.edit("Lock Position", |doc, _| {
+            doc.layer_mut(host).unwrap().locks.position = true;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x":90,"y":28,"width":44,"height":40})).unwrap();
+        s.execute("channel.new", json!({"fill":"selection"})).unwrap();
+        let original = doc(&s).clone();
+        let steps = states(&s);
+        s.execute("select.float", json!({"target":{"channel":0},"dx":1})).unwrap();
+        let preview = crate::float_cmds::displayed(s.active().unwrap(), (0, 0)).unwrap();
+        assert_ne!(preview.channels, original.channels);
+        for target in [json!("mask"), json!({"channel":999}), json!("quickMask")] {
+            let p = json!({"target":target,"style":"arc","bend":40});
+            assert!(!s.is_enabled_with(command, &p));
+            assert!(s.execute(command, p).is_err());
+            assert_eq!(doc(&s), &original);
+            assert_eq!(states(&s), steps);
+            assert_eq!(crate::float_cmds::floating(s.active().unwrap()).unwrap().offset, (1, 0));
+        }
+        // Bad geometry is diagnosed by the command body, after admission.
+        assert!(s.execute(command, json!({"target":{"channel":0},"style":"invalid"})).is_err());
+        assert_eq!(doc(&s), &original);
+        assert_eq!(states(&s), steps);
+        assert_eq!(crate::float_cmds::displayed(s.active().unwrap(), (0, 0)).unwrap(), preview);
+        assert_eq!(s.execute("select.drop", json!({})).unwrap()["dropped"], true);
+        assert_eq!(doc(&s), &preview);
+        assert_eq!(states(&s), steps + 1);
+    }
+}
+
+#[test]
+fn warp_menu_checks_single_colour_indices_like_sets() {
+    let (mut s, _) = three_layers();
+    for target in [json!({"color":99}), json!({"colors":[99]})] {
+        let p = json!({"target":target,"style":"arc","bend":50});
+        assert!(s.disabled_reason_with(WARP, &p).is_some());
+        assert!(s.execute(WARP, p).is_err());
+    }
 }

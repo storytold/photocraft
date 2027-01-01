@@ -110,7 +110,7 @@ fn refusal_after_placing_a_piece_restores_the_float() {
     let bounds = erased.bounds();
     erased.layer_mut(paint).unwrap().surface_mut().unwrap().fill_rect(bounds, &[0.0; 4]);
     let parts = crate::float_cmds::CutParts::new(&erased, paint, false, [1.0; 4], false).unwrap();
-    s.active_mut().unwrap().floating.as_mut().unwrap().parts = Arc::new(parts);
+    s.active_mut().unwrap().floating.as_mut().unwrap().parts = Arc::new(crate::float_cmds::FloatingParts::Layer(Arc::new(parts)));
     for (id, params) in [(OFFSET, json!({"vertical": 1})), ("filter.lastFilter", json!({})), ("filter.lastFilter", json!({"rasterize": true}))] {
         refused(&mut s, id, params);
         assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());

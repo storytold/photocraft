@@ -133,11 +133,24 @@ fn the_opening_snapshot_and_state_bring_back_layer_1() {
 
 #[test]
 fn a_floating_piece_in_the_open_document_stays_floating() {
+    check_floating_import(json!({"dx": 1}), json!("pixels"));
+    check_floating_import(json!({"dx": 1, "target": {"color": 0}}), json!({"color": 0}));
+}
+
+fn check_floating_import(params: serde_json::Value, target: serde_json::Value) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 30})).unwrap();
     s.execute("layer.duplicate", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
-    s.execute("select.float", json!({"dx": 1})).unwrap();
+    s.execute("select.float", params).unwrap();
+    let piece = crate::float_cmds::floating(s.active().unwrap()).unwrap();
+    assert_eq!(piece.parts.target_param(), target);
+    let source = piece.parts.clone();
+    let check_piece = |open: &crate::DocState| {
+        let pending = crate::float_cmds::floating(open).expect("the piece still floats");
+        assert_eq!(pending.offset, (1, 0));
+        assert!(std::sync::Arc::ptr_eq(&pending.parts, &source));
+    };
     let history = s.active().unwrap().history.entries().to_vec();
     // A failed import and a successful one: neither drops the piece or adds a step to the open document.
     let dir = std::env::temp_dir().join(format!("pc-frames-new-doc-{}-float-bad", std::process::id()));
@@ -146,11 +159,11 @@ fn a_floating_piece_in_the_open_document_stays_floating() {
     std::fs::write(&bad, b"not a movie").unwrap();
     assert!(s.execute("file.import.videoFramesToLayers", json!({"path": bad.to_string_lossy()})).is_err());
     let open = &s.documents()[0];
-    assert!(crate::float_cmds::floating(open).is_some(), "still floating after a failed import");
+    check_piece(open);
     assert_eq!(open.history.entries(), history.as_slice());
     s.execute("file.import.videoFramesToLayers", json!({"path": sequence("float-ok", 8, 6, &[70])})).unwrap();
     let open = &s.documents()[0];
-    assert!(crate::float_cmds::floating(open).is_some(), "still floating after the import");
+    check_piece(open);
     assert_eq!(open.history.entries(), history.as_slice(), "no step in the open document");
 }
 
@@ -192,6 +205,36 @@ fn a_job_running_on_the_open_document_does_not_block_the_import() {
     s.wait_job(id).expect("the job ends and applies");
     assert!(s.documents()[0].history.past_len() > steps, "the job's step landed in the document it started on");
     assert_eq!(s.documents()[1].history.entries(), ["Open"], "and not in the frames' document");
+}
+
+#[test]
+fn import_during_a_channel_transform_job_keeps_the_two_documents_separate() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":30,"height":20})).unwrap();
+    s.execute("channel.new", json!({"fill":"black"})).unwrap();
+    s.edit("Mark channel", |doc, _| {
+        doc.channels[0].surface.write_pixel(3, 4, &[1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let import = "file.import.videoFramesToLayers";
+    let target = json!({"channel":0});
+    let st = s.active_mut().unwrap();
+    st.channel_transform = Some(crate::channel_transform::Guard { layer: st.active_layer, target: target.clone(), live_mask: false });
+    assert!(!s.is_enabled(import), "an interactive transform still owns the canvas");
+    s.active_mut().unwrap().channel_transform = None;
+
+    let params = json!({"target":target,"matrix":[1,0,0,1,2,0],"interpolation":"nearest"});
+    let crate::jobs::Started::Job(job) = s.start("edit.transform", params).unwrap() else { panic!("expected a channel worker") };
+    assert!(s.channel_transform_running());
+    assert!(s.is_enabled(import));
+    s.execute(import, json!({"path": sequence("channel-job", 8, 6, &[70, 90])})).unwrap();
+    s.wait_job(job).unwrap();
+    assert_eq!(s.active_index(), Some(1));
+    assert_eq!(s.documents()[1].history.entries(), ["Open"]);
+    let channel = &s.documents()[0].doc.channels[0].surface;
+    assert_eq!(channel.sample_channel(3, 4, 0), 0.0);
+    assert_eq!(channel.sample_channel(5, 4, 0), 1.0);
 }
 
 #[test]

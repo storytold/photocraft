@@ -128,6 +128,21 @@ fn a_hidden_pixel_layer_greys_and_refuses_the_transforms_and_warps() {
     }
 }
 
+#[test]
+fn free_transform_opens_on_a_hidden_layers_unlinked_mask_only() {
+    let mut app = app_with_pixel_layer();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("layer.hideLayers", json!({})).unwrap();
+    app.run("channel.target", json!({"channel":"mask"})).unwrap();
+    assert!(!in_menu(&app, "edit.freeTransform"), "the linked mask would move the hidden layer");
+    app.run("layer.layerMask.linked", json!({"linked":false})).unwrap();
+    assert!(in_menu(&app, "edit.freeTransform"));
+    assert!(!in_menu(&app, "edit.transform.flipHorizontal"));
+    control(&mut app, "ui.menu.invoke", json!({"id":"edit.freeTransform"})).unwrap();
+    assert_eq!(app.ui.transform.as_ref().unwrap().target, Some(json!("mask")));
+    assert!(!app.session.active().unwrap().doc.layers.last().unwrap().visible);
+}
+
 /// #28115: a call that names its layer is judged on that layer, not on the active one.
 #[test]
 fn a_call_that_names_a_layer_is_judged_on_that_layer() {
@@ -176,6 +191,11 @@ fn a_flip_that_names_an_alpha_channel_runs_over_a_hidden_layer() {
     let err = control(&mut app, "ui.menu.invoke", flip(json!("pixels"))).expect_err("the hidden layer's pixels");
     assert!(err.contains("hidden"), "{err}");
     assert_eq!(history_len(&app), steps + 1, "the hidden layer did not");
+    let warp = |target: Value| json!({"id":"edit.transform.warp","params":{"target":target,"style":"arc","bend":30}});
+    control(&mut app, "ui.menu.invoke", warp(json!({"channel":0}))).unwrap();
+    let err = control(&mut app, "ui.menu.invoke", warp(json!({"color":0}))).unwrap_err();
+    assert!(err.contains("hidden"), "{err}");
+    assert_eq!(history_len(&app), steps + 2, "only the saved channel warped");
 }
 
 #[test]

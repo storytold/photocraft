@@ -269,7 +269,7 @@ fn with_no_ai_service_set_up_a_floating_selection_stays_floating() {
 
     let state = app.session.active().unwrap();
     let remaining = photocraft_engine::float_cmds::floating(state).expect("the piece still floats");
-    assert_eq!((remaining.layer, remaining.offset), (layer, piece.offset), "the same piece at the same place");
+    assert_eq!((remaining.layer, remaining.offset), (Some(layer), piece.offset), "the same piece at the same place");
     assert!(std::sync::Arc::ptr_eq(&state.doc, &document), "the document is untouched");
     assert_eq!(state.history.past_len(), history, "no History step");
 }

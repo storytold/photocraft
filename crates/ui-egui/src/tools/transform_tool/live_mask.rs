@@ -4,22 +4,26 @@
 
 use std::collections::VecDeque;
 
+use craft::draw::ui::transform::TransformPhase;
+use photocraft_algo::transform::Interp;
+use photocraft_engine::transform_cmds::free_transform_raster_interpolation;
+
 use super::preview::{PendingPreview, builds_off_thread, mask_shows};
-use super::{Arc, DocId, Document, Homography, Interpolation, LayerContent, LayerId, PhotocraftApp, json, preview_key};
+use super::{Arc, DocId, Document, Homography, LayerContent, LayerId, PhotocraftApp, json, preview_key};
 
 /// Preview keys of the live frames: `LIVE_MASK_BASE | id`.
 const LIVE_MASK_BASE: u64 = 1 << 43;
 
 /// A mask moving at most this many pixels builds its live frames on the UI thread, in a few
-/// milliseconds; a larger one in a background job (about 250 ms a frame at 24 MP). Without workers
+/// milliseconds; a larger one builds frames in a background job. Without workers
 /// (the web build) a larger one keeps the grey preview, whose drag builds nothing.
 const LIVE_MASK_SYNC_PIXELS: u64 = 1 << 20;
 
 /// How many frames' areas are kept for [`live_mask_damage`]: a canvas further behind redraws whole.
 const KEPT_AREAS: usize = 128;
 
-/// A live frame's box and Nearest Neighbor choice.
-type LiveBox = ([[f64; 2]; 4], bool);
+/// A live frame's box and native sampling method.
+type LiveBox = ([[f64; 2]; 4], Interp);
 
 pub(super) struct LiveMask {
     /// The moving values, grey + alpha (`split_gray_selected`).
@@ -49,13 +53,40 @@ impl LiveMask {
     }
 }
 
+/// The layer compositor previews lone masks in the composite view. The isolated channel
+/// preview handles channel eyes, mask views and the Warp modes.
+pub(crate) fn uses_live_mask(app: &PhotocraftApp) -> bool {
+    let (Some(t), Some(pv), Some(st)) = (&app.ui.transform, &app.transform_preview, app.session.active()) else {
+        return false;
+    };
+    pv.live_mask.is_some() && st.doc.id == pv.doc.id && t.session.phase() == TransformPhase::Box && pv.held.is_none() && composite_view(st)
+}
+
+/// A disabled mask, or one under a hidden layer or group, can still be moved
+/// by its grey values in the ordinary composite (#29102).
+pub(crate) fn grey_mask_preview(st: &photocraft_engine::DocState, target: &serde_json::Value) -> bool {
+    target == "mask" && st.active_layer.is_some_and(|id| super::preview::previews_live(&st.doc, id)) && composite_view(st)
+}
+
+fn composite_view(st: &photocraft_engine::DocState) -> bool {
+    let view = &st.channel_view;
+    let colors = photocraft_engine::channel_cmds::color_count(&st.doc);
+    view.layer_mask.is_none()
+        && st.doc.quick_mask.is_none()
+        && view.visible_colors(colors) == colors
+        && (0..st.doc.channels.len()).all(|i| !view.alpha_shown(i))
+}
+
 /// The document to show while a lone layer mask's box is open, built again only when the box or the
-/// Nearest Neighbor choice changes. `None` for other sessions, or when the frame can't be built (past
+/// interpolation changes. `None` for other sessions, or when the frame can't be built (past
 /// the transform budget, a degenerate box, a large mask without workers): the canvas then shows the mask vacated under its grey values.
 /// A mask disabled, or its layer hidden, at open or while the box is open changes nothing in the
 /// picture: the document as it is now shows under the grey values. Edits made while the box is open (another
 /// layer hidden, the mask shown again) rebuild the frame from the document as it is then ([`follow`]).
 pub(crate) fn live_mask_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u64)> {
+    if !uses_live_mask(app) {
+        return None;
+    }
     let frame = app.frame;
     app.transform_preview.as_mut()?.live_mask.as_mut()?.drawn = frame;
     let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
@@ -71,7 +102,8 @@ pub(crate) fn live_mask_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u
     }
     let pv = app.transform_preview.as_ref()?;
     let live = pv.live_mask.as_ref()?;
-    let want = (t.quad_array(), t.session.interpolation() == Interpolation::NearestNeighbor);
+    let interpolation = free_transform_raster_interpolation(&st.doc, Interp::parse_all(t.session.interpolation().id()));
+    let want = (t.quad_array(), interpolation);
     // The frame for this box is shown, or one is on its way: the latest box follows when it lands.
     if live.built == Some(want) || live.running.is_some() {
         return live.shown.clone();
@@ -79,16 +111,16 @@ pub(crate) fn live_mask_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u
     let params = json!({ "target": t.target.clone()? });
     // An untouched box commits nothing. Laying the values back over the vacated mask would not give
     // the mask itself where the selection is partial, so its own values show.
-    if t.untouched() {
+    let h = Homography::rect_to_quad(t.rect_array(), want.0).map(|h| photocraft_engine::transform_cmds::channel_landing(h, 1));
+    if t.untouched() || h.is_some_and(|h| h.is_identity()) {
         let whole = photocraft_engine::transform_cmds::lone_target(&st.doc, Some(LayerId(t.layer)), &params).ok()??.clone();
         show(app, want, Some(whole));
         return app.transform_preview.as_ref()?.live_mask.as_ref()?.shown.clone();
     }
     let rest = photocraft_engine::transform_cmds::lone_target(&pv.doc, Some(LayerId(t.layer)), &params).ok()??.clone();
     let lifted = live.lifted.clone();
-    // Bilinear keeps a frame cheap while the box moves; the commit uses the chosen interpolation.
-    let interp = if want.1 { photocraft_algo::transform::Interp::Nearest } else { photocraft_algo::transform::Interp::Bilinear };
-    let h = Homography::rect_to_quad(t.rect_array(), want.0);
+    // Use the commit's sampler so scaling does not soften mask edges while the box is open.
+    let interp = want.1;
     let build = move |canceled: &(dyn Fn() -> bool + Sync)| {
         let h = h.ok_or("this box can't be previewed")?;
         photocraft_engine::transform_cmds::moved_gray(&rest, &lifted, &h, interp, canceled).map_err(|e| e.to_string())
@@ -123,9 +155,8 @@ fn follow(doc: &Document, revision: u64, layer: LayerId, target: &serde_json::Va
     live.areas.clear();
     let mut next = doc.clone();
     if let Some(rest) = rest
-        && let Ok(Some(surf)) = photocraft_engine::transform_cmds::lone_target_mut(&mut next, Some(layer), &params)
+        && photocraft_engine::channel_transform::write_plane(&mut next, Some(layer), &params, rest).is_ok()
     {
-        *surf = rest;
         pv.doc = Arc::new(next);
     }
 }
@@ -169,8 +200,9 @@ fn show(app: &mut PhotocraftApp, quad: LiveBox, moved: Option<photocraft_raster:
     let mut doc = (*pv.doc).clone();
     // A feathered mask blurs the moved values past the box: the canvas redraws that far too.
     let feather = doc.layer(layer).and_then(|l| l.mask.as_ref()).map_or(0.0, |m| photocraft_vector::feather::feather_sigma(m.feather));
-    let Ok(Some(surf)) = photocraft_engine::transform_cmds::lone_target_mut(&mut doc, Some(layer), &json!({ "target": target })) else { return };
-    *surf = moved;
+    if photocraft_engine::channel_transform::write_plane(&mut doc, Some(layer), &json!({ "target": target }), moved).is_err() {
+        return;
+    }
     let (min, max) = quad_bounds(&quad.0);
     let edge = |v: f64| v.clamp(-1e9, 1e9) as i32;
     let area = photocraft_geom::Rect::new(edge(min[0].floor()), edge(min[1].floor()), edge(max[0].ceil()), edge(max[1].ceil())).inflate(2);

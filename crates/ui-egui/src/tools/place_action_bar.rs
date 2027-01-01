@@ -96,12 +96,10 @@ fn can_remove_background(app: &PhotocraftApp) -> bool {
 /// Whether the bar greys Free Transform on `layer`: hidden, or locked in place (Lock All or Lock position) by itself or by
 /// a group around it, the reference greys that control (#19743, #29037). A targeted path, unlinked mask or Quick Mask
 /// transforms instead of the layer, so it keeps the control live.
-fn transform_held(app: &PhotocraftApp, doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> bool {
-    // Edit › Free Transform is greyed on a hidden smart object whichever of its masks is targeted; the icon runs it.
-    if matches!(layer.content, photocraft_doc::LayerContent::Smart(_))
-        && crate::vector_ui::free_transform_path(app).is_none()
-        && !crate::menus::is_enabled(app, "edit.freeTransform")
-    {
+fn transform_held(app: &PhotocraftApp, st: &photocraft_engine::DocState, layer: &photocraft_doc::Layer) -> bool {
+    let doc = &st.doc;
+    // The icon invokes the menu command, including its grey preview exception for isolated masks.
+    if crate::menus::enable_rules::hidden_layer_blocks(app, "edit.freeTransform") {
         return true;
     }
     // A group that hides the layer was measured on a video layer only; other layers keep the control then.
@@ -109,11 +107,17 @@ fn transform_held(app: &PhotocraftApp, doc: &photocraft_doc::Document, layer: &p
     if !hidden && !photocraft_engine::transform_cmds::locked_for_transform(doc, layer.id) {
         return false;
     }
-    let target = crate::canvas::paint_target(app);
-    // A linked mask that a selection sets apart is still held with its layer.
-    let linked_mask = target == "mask" && layer.mask.as_ref().is_some_and(|m| m.linked);
-    crate::vector_ui::free_transform_path(app).is_none()
-        && (linked_mask || matches!(photocraft_engine::transform_cmds::lone_target(doc, Some(layer.id), &json!({ "target": target })), Ok(None)))
+    if crate::vector_ui::free_transform_path(app).is_some() {
+        return false;
+    }
+    let Ok(params) = crate::transform_tool::resolved_params(app, &serde_json::Value::Null) else { return true };
+    let id = Some(layer.id);
+    let isolated =
+        photocraft_engine::channel_transform::is_color(&params) || matches!(photocraft_engine::transform_cmds::lone_target(doc, id, &params), Ok(Some(_)));
+    !isolated
+        || photocraft_engine::channel_transform::check_locks(doc, id, &params).is_err()
+        || (!crate::transform_tool::grey_mask_preview(st, &params["target"])
+            && !matches!(photocraft_engine::channel_transform::visible(&app.session, &params), Ok(true)))
 }
 
 // ── show ─────────────────────────────────────────────────────────────────────
@@ -209,8 +213,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         // locked or hidden layer where it would move the layer: the reference greys only that
         // control there.
         let bar_path = crate::vector_ui::task_bar_free_transform_path(app);
-        let can_transform =
-            not_indexed && (!st.doc.is_background(active_id) || bar_path.is_some()) && (bar_path.is_some() || !transform_held(app, &st.doc, layer));
+        let can_transform = not_indexed && (bar_path.is_some() || (!st.doc.is_background(active_id) && !transform_held(app, st, layer)));
 
         // 1. Remove background (text button)
         if Button::new(tl!("Remove background")).icon(IconSpec::svg(IconId::new("scissors"))).enabled(can_remove).show(ui).clicked() {

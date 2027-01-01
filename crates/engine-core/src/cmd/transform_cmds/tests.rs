@@ -1,4 +1,6 @@
 use super::*;
+use photocraft_algo::transform::warp_surface;
+use std::sync::Arc;
 
 fn session() -> Session {
     session_depth(8)
@@ -984,6 +986,8 @@ fn transforms_follow_the_targeted_alpha_channel() {
 fn transform_targets_fail_gracefully() {
     let mut s = session();
     let m = json!([1, 0, 0, 1, 5, 5]);
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
     assert!(s.execute("edit.transform", json!({"matrix": m, "target": "mask"})).is_err(), "no mask");
     assert!(s.execute("edit.transform", json!({"matrix": m, "target": {"channel": 9}})).is_err());
     assert!(s.execute("edit.transform", json!({"matrix": m, "target": "quickMask"})).is_err());
@@ -992,6 +996,8 @@ fn transform_targets_fail_gracefully() {
         let err = s.execute("edit.transform", json!({"matrix": m, "target": target})).unwrap_err();
         assert_eq!(err.automation_code(), crate::error::AutomationErrorCode::InvalidParameters, "{err}");
     }
+    assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
     // Selections that miss the mask entirely transform nothing, without panicking.
     let mut s = masked(&[Rect::new(10, 10, 20, 20)], false);
     s.execute("select.rect", json!({"x": 80, "y": 80, "width": 5, "height": 5})).unwrap();
@@ -1478,6 +1484,58 @@ fn an_adjustment_mask_moves_with_its_linked_vector_mask() {
 }
 
 #[test]
+fn a_linked_path_frames_an_adjustments_uniform_raster_mask() {
+    let mut s = session_depth(8);
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let path = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[(10.5, 10.5), (39.5, 10.5), (39.5, 39.5), (10.5, 39.5)])]);
+    s.edit("path", |doc, _| {
+        doc.layer_mut(id).unwrap().vector_mask.as_mut().unwrap().path = path.clone();
+        Ok(())
+    })
+    .unwrap();
+    let original = s.active().unwrap().doc.clone();
+    let mut layer = original.layer(id).unwrap().clone();
+    assert!(layer.mask.as_ref().unwrap().surface.content_bounds().is_empty());
+    assert_eq!(transform_frame(&original, &layer), Rect::new(10, 10, 40, 40));
+    layer.vector_mask.as_mut().unwrap().linked = false;
+    assert!(transform_frame(&original, &layer).is_empty());
+    for (command, p) in [("edit.transform", json!({"dx":7,"target":"mask"})), ("edit.transform.warp", json!({"style":"arc","bend":40,"target":"mask"}))] {
+        s.execute(command, p).unwrap();
+        let changed = s.active().unwrap().doc.layer(id).unwrap();
+        let moved = &changed.vector_mask.as_ref().unwrap().path;
+        assert_ne!(*moved, path);
+        if command == "edit.transform" {
+            assert_eq!(moved.control_bounds().unwrap().0, 17.5);
+        }
+        assert_eq!(changed.mask, original.layer(id).unwrap().mask);
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().doc, original);
+    }
+}
+
+#[test]
+fn lock_all_refuses_an_unlinked_mask_before_writing_samples() {
+    for selected in [false, true] {
+        let mut s = masked(&[Rect::new(10, 10, 20, 20)], false);
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.lockLayers", json!({"all":true})).unwrap();
+        if selected {
+            s.execute("select.rect", json!({"x":10, "y":10, "width":10, "height":10})).unwrap();
+        }
+        let before = s.active().unwrap().doc.clone();
+        let history = s.active().unwrap().history.past_len();
+        let err = s.execute("edit.transform", json!({"target":"mask","dy":40})).unwrap_err();
+        assert!(err.to_string().contains("locked"), "{err}");
+        let st = s.active().unwrap();
+        assert!(st.doc.layer(id).unwrap().locks.all);
+        assert_eq!(st.doc, before);
+        assert_eq!(st.history.past_len(), history);
+    }
+}
+
+#[test]
 fn position_lock_refuses_a_lone_linked_mask_but_not_an_unlinked_one() {
     let lock = |s: &mut Session, id: LayerId| {
         s.edit("lock", |doc, _| {
@@ -1493,6 +1551,9 @@ fn position_lock_refuses_a_lone_linked_mask_but_not_an_unlinked_one() {
     let before = mask_at(&s, 15, 15);
     assert!(s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 0, 40], "target": "mask"})).is_err(), "selected linked mask of a locked layer");
     assert_eq!(mask_at(&s, 15, 15), before, "a refused transform changes nothing");
+    s.execute("layer.layerMask.linked", json!({"linked": false})).unwrap();
+    s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 0, 40], "target": "mask"})).unwrap();
+    assert_eq!(mask_at(&s, 15, 55), before, "the unlinked mask moves while the layer stays locked");
 
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();

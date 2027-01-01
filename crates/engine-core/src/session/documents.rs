@@ -95,6 +95,12 @@ impl Session {
             self.documents_generation = self.documents_generation.wrapping_add(1);
         }
     }
+    /// Release an interactive channel target, including after its document was switched/closed.
+    pub fn clear_channel_transforms(&mut self) {
+        for st in self.docs.iter_mut().filter(|st| st.channel_transform.is_some()) {
+            st.channel_transform = None;
+        }
+    }
 
     /// The open document with this id, active or not.
     pub fn document_mut(&mut self, id: photocraft_doc::DocId) -> Option<&mut DocState> {
@@ -277,6 +283,14 @@ impl Session {
     /// [`Self::active_layer_stamp`]). Every path that can change either calls this after it.
     pub(crate) fn note_layer_change(&mut self, before: Option<(photocraft_doc::DocId, Option<LayerId>)>) {
         if self.active_layer_stamp() != before {
+            // Switching layers (including deleting the old one) can remove
+            // the only visible mask. Named-layer probes do not count as switches.
+            if let Some((id, _)) = before
+                && let Some(st) = self.active_mut().filter(|st| st.doc.id == id)
+                && st.channel_view.target == channel_cmds::ChannelTarget::Composite
+            {
+                channel_cmds::recover_empty_view(st);
+            }
             self.active_layer_changes = self.active_layer_changes.wrapping_add(1);
         }
     }

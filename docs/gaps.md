@@ -1,6 +1,6 @@
 # Where PhotoCraft falls short of Photoshop
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-12 · **Change:** minor (G6: 0 of 68 tools missing, the Art History Brush partial, #15348; estimate 60–100 h → 2–9 h; breadth ~76% → ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-12 · **Change:** minor (G6: 0 of 68 tools missing, the Art History Brush partial, #15348; estimate 60–100 h → 2–9 h; breadth ~76% → ~79%; isolated channel transforms and targeted Move; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
 
 Every known shortfall against Photoshop 2026 (27.11.0), one entry each, ranked by user impact
 on the way to beta. This is the work list agents pick from: take the highest-ranked entry that
@@ -262,6 +262,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 ## UI / UX gaps
 
 ### G3. User-reported bug backlog
+- **Progress (2026-10-19, #6068):** with one colour component targeted and no pixel selection, the Move tool's drag and `layer.translate` nudge move only that native component. Supported RGB drags reuse a reduced native GPU source, with an exact CPU preview for other stacks/modes; full-resolution commit, other samples, transparency and one-step undo are unchanged. Moving selected pixels through `select.float` is still separate work; aggregate estimates are unchanged.
 - **2026-10-23 (#8864):** Frame Tool placeholders and handles persist after release; existing frames can be selected, moved/resized/rotated, filled/replaced and edited independently of their image. Shape/type conversion, solid strokes and two Layers thumbnails are available. [Behavior, evidence and remaining native Photoshop frame-file limits](frame-tool.md); no estimate or percentage changed.
 - **Missing:** fixes for 579 open issues (2026-10-10), filed mostly by 0.5/0.6 users. By title:
   ~150 UI/panels/menus/shortcuts, 94 file/format, 87 layers, 54 painting, 54 selection,
@@ -334,6 +335,10 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 - **Estimate:** 100–180 h. **Human:** checking feel on real tablets.
 
 ### G5. Transform, handles and modifiers
+> **Channel transform update · 2026-10-15 · minor:** isolated native channel transforms retain their edit target through background commits and permit live eye toggles. Cached RGB GPU previews have scoped CPU fallbacks; remaining estimates are unchanged. Stretched thin Warp previews share the CPU destination-aware grid (#5793), with native-depth, feathered-selection and reduced-coordinate regressions. Pixel-centre edge ties and curved outlines affected by raster-grid rounding retain CPU coverage to match commit.
+
+- **Done 2026-10-12:** isolated RGB/CMYK/Lab colour components, alpha/spot channels, Quick Mask and raster masks (linked masks follow the layer unless isolated by a selection or alone on an adjustment layer) across native depths and selection states, including Warp. The captured edit target stays locked while every eye remains usable; visibility persists after commit/cancel and undo. Warp of selected raster pixels moves the same selected region of a linked mask, accounting for #4175 / #4176; whole Smart Objects and shapes carry their linked masks without selection clipping. Evidence: engine `channel_transform` and UI `channel_transform_preview` / canvas drag regressions. Remaining estimates and aggregate parity numbers unchanged.
+- **Partial 2026-10-13:** cached GPU dragging for isolated RGB transforms of one visible raster layer with an identity monitor transform. Other stacks/modes, Bicubic reductions, Warp footprints needing multisampling, off-canvas selections and fractional Nearest retain the CPU oracle; curved maps share CPU tessellation and sparse/fractional source coverage; no general transform-preview performance claim. Evidence: `channel_transform_gpu_bench` (24 MP release, CPU submission plus completed offscreen frames) and native-depth GPU/CPU readback comparisons; aggregate numbers unchanged.
 - **Progress (2026-10-24, stale entries corrected):** a toolbar button held or dragged off opens
   its tool flyout (#2324; issue #2301 is still open), and Direct Selection's arrow keys nudge
   the selected anchor points (#4486; a selected segment is not nudged yet). The other transform
@@ -534,6 +539,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 | 2026-11-01 | minor | Action recording stores portable layer targets and whole-text Type steps where unambiguous (AUTO-219-1, #4514); duplicate names remain ambiguous; parity percentages unchanged |
 | 2026-11-02 | minor | G11: measured Batch output is flat and later results replace earlier ones; naming spells the whole filename; UTF-16 LE logs; current progress and cancellation UI tracked as remaining parity work (#4579); AUTO-219-5 partial; readiness and estimate unchanged |
 | 2026-11-01 | minor | G11: Batch recursion, open-document source, extended naming, stop/error log and folder-job progress/cancel (#4579); AUTO-219-5 done; readiness and estimate unchanged |
+| 2026-11-01 | minor | Selected native colour sets share Move, Free Transform, rotate/flip and Warp; captured set, independent eyes, one selection outline/Undo step; CPU/native-depth and RGB GPU regressions; percentages unchanged |
 | 2026-10-31 | minor | G11: four Render ATN events mapped; current counts 120 supported/97 unmapped. Other Actions gaps, readiness percentages and estimates unchanged. |
 | 2026-10-31 | minor | G11: Group F action steps map to existing commands; 127 supported event IDs; action-file support remains partial; estimates unchanged |
 | 2026-10-31 | minor | G11: twelve Stylize/Pixelate ATN events mapped; current counts 128 supported/89 unmapped. Other Actions gaps, readiness percentages and estimates unchanged. |
@@ -614,6 +620,8 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 | 2026-10-13 | minor | G1: Levels round every step to whole levels and use Photoshop's shadow toe (slope 2^gamma); levels_rgb and stack-levels-curves-hue-posterize pass; Photoshop-oracle floor 145 → 146 of 258, psd-tools 236 → 238 of 309 |
 | 2026-10-13 | minor | G1: 32-bit legacy Brightness/Contrast (pivot 127), Channel Mixer (1/1024 steps, constant ×255/512), Photo Filter and Black & White tint unclipped as Photoshop computes them, CPU and GPU; Photoshop-oracle floor 145 → 149 of 258 |
 | 2026-10-13 | minor | G1: mask feathers blur with exactly the feather's variance; psd-tools mask-parameters-no-real-channel passes, layer_mask_data 27 % → 4 % off; psd-tools floor → 240 of 309 |
+| 2026-10-19 | minor | G3: #6068 Move-tool drag and nudge isolate the targeted colour component without a selection; selected-pixel floating remains open; estimates unchanged |
+| 2026-10-19 | minor | G3: supported RGB targeted Move drags reuse the transform GPU's cached source; other stacks retain the CPU preview, all commits remain native, and selected-pixel floating remains open. Estimates unchanged. |
 | 2026-10-13 | minor | G1: Threshold splits on Photoshop's luminosity of whole samples (8- and 16-bit rules exact on four oracles); psd-tools threshold_rgb and threshold_16bits_rgb pass; psd-tools floor → 241 of 309 |
 | 2026-10-13 | minor | G1: a pass-through group that is a clipping base and holds an adjustment layer renders isolated; psd-tools passthrough_clipping_mask_adjustment passes; psd-tools floor → 240 of 309 |
 | 2026-10-13 | minor | G1: 16-bit Posterize bins the 16-bit sample, as Photoshop does (exact on two oracles); psd-tools floor → 241 of 309 |
@@ -629,6 +637,10 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 | 2026-10-13 | minor | G4: Scattering and Dual Brush Both Axes header placement (#3825, partial); label scrubbing and value retention preserved; no readiness percentage or estimate changed |
 | 2026-10-13 | minor | G4: Angle/Roundness column and label alignment (#3825, partial); existing values and interactions retained; no readiness percentage or estimate changed |
 | 2026-10-13 | minor | G4: minimum inputs in Shape Dynamics and Transfer follow their Control (#3825, partial); no readiness percentage or estimate changed |
+| 2026-10-12 | minor | G5: isolated channel transforms, live eye toggles and target lock; native depth, selection, Warp and undo regressions |
+| 2026-10-15 | minor | Shared destination-aware Warp tessellation for isolated GPU previews; stretched thin channels tested at native depths with feathered selections and reduced coordinates; affine patches retain their fast path, with CPU coverage for pixel-centre edge ties and ambiguous curved outlines. Aggregate percentages unchanged. |
+| 2026-10-13 | minor | Cached GPU previews for isolated RGB transforms; scoped CPU fallback and reproducible 24 MP hardware benchmark; reviewed scalar coverage, curved Warp/footprint filtering and linked-mask frame regressions; aggregate percentages unchanged |
+| 2026-10-13 | minor | Integrated upstream Bicubic weights/reduction prefilter, background Free Transform commit/cancel and channel caches; isolated target remains locked while the job runs, with eyes usable; regression coverage expanded. Aggregate percentages unchanged. |
 | 2026-10-12 | minor | G5: Free Transform options bar H/V skew fields done |
 | 2026-10-12 | minor | G11: `.atn` import maps 112 events (Select and Mask, Spatter, Ripple, Crystallize, Pattern Fill, mask targeting, Step Backward, points, Bitmap) |
 | 2026-10-12 | minor | G9: toolbar tool shortcut editing (#4086); the remaining workspace gaps stay open |

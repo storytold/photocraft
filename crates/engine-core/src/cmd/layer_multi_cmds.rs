@@ -28,10 +28,11 @@ pub use moves::shift_surface;
 pub(crate) use moves::with_links;
 pub use moves::{
     MoveAim, affected_mockups, background_moves, move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_inks, moves_mask_alone,
-    preview_move, set_position, split_move, translate, wrapped_delta,
+    preview_move, set_position, split_move, translate, viewed_mask_is_target, wrapped_delta, wrapped_selection,
 };
 pub(crate) use moves::{
-    mockup_dependency_order, move_layer_fitting, translate_step_name, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks,
+    bounded_move_selection, mockup_dependency_order, move_layer_fitting, translate_step_name, validate_mockup_dependencies, wrap_path, wrap_surface,
+    wraps_linked_masks,
 };
 pub use selection::targets;
 pub use selection::top_level;

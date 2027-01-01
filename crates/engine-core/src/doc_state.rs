@@ -1,5 +1,6 @@
 use super::before_image_cmds::BeforeImage;
 use super::{Arc, Document, History, LayerId, LayerTarget, channel_cmds, float_cmds, history_cmds, symmetry_cmds};
+use crate::channel_transform;
 
 /// The ⌥-click solo state: the layer shown alone and every layer's visibility before.
 pub type ShowOnly = (LayerId, Vec<(LayerId, bool)>);
@@ -80,6 +81,8 @@ pub struct DocState {
     pub type_steps: crate::type_edit_steps::TypeSteps,
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
+    /// Interactive single-channel transform; never saved or included in pixel history.
+    pub channel_transform: Option<channel_transform::Guard>,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
     /// states New Channel or Calculations started from and made (#14683), and the changes to the view redo makes again, in order. View state, not history.
     /// Without a view (Add Layer Mask, #31478), undo leaves the view alone.
@@ -392,6 +395,7 @@ impl DocState {
             coalesce: None,
             type_steps: Default::default(),
             channel_view,
+            channel_transform: None,
             undo_channel_views: Vec::new(),
             state_symmetry: Vec::new(),
             edit_from: None,
@@ -595,7 +599,13 @@ impl DocState {
     /// readers keyed on the revision follow it, a clean document stays clean, and no pixels need
     /// drawing again.
     pub(crate) fn bump_selection_revision(&mut self) {
+        // Selecting layers changes no source samples. A pending channel
+        // move still owns its original receiver, including during a job.
+        let channel = float_cmds::floating(self).is_some_and(|f| matches!(f.parts.as_ref(), float_cmds::FloatingParts::Channel { .. }));
         self.bump_revision(self.at_saved_revision());
+        if channel && let Some(f) = &mut self.floating {
+            f.revision = self.revision;
+        }
         self.last_damage = Some(photocraft_geom::Rect::EMPTY);
         self.record_damage();
     }

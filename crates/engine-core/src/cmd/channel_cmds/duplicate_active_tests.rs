@@ -47,6 +47,20 @@ fn the_copy_is_the_only_active_channel_and_no_eye_changes() {
 }
 
 #[test]
+fn duplicating_a_channel_preserves_all_eyes_hidden_during_a_transform() {
+    let mut s = session();
+    s.execute("channel.target", json!({"channel":"Saved"})).unwrap();
+    let st = s.active_mut().unwrap();
+    st.channel_transform = Some(crate::channel_transform::Guard { layer: st.active_layer, target: json!({"channel":1}), live_mask: false });
+    s.execute("channel.setVisible", json!({"channel":"Saved","visible":false})).unwrap();
+    s.active_mut().unwrap().channel_transform = None;
+    assert!(eyes(&s).iter().all(|on| !on));
+    s.execute("channel.duplicate", json!({"channel":"Saved"})).unwrap();
+    assert_eq!(view(&s).target, ChannelTarget::Alpha(2));
+    assert!(eyes(&s).iter().all(|on| !on));
+}
+
+#[test]
 fn delete_channel_straight_after_removes_the_copy() {
     let mut s = session();
     s.execute("channel.target", json!({"channel": "Saved"})).unwrap();

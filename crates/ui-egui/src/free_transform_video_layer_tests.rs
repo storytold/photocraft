@@ -94,7 +94,7 @@ fn canceling_the_video_transform_warning_leaves_the_moved_selection_floating() {
     let video = state.active_layer.unwrap();
     let piece = photocraft_engine::float_cmds::floating(state).unwrap().clone();
     let before = history(&app);
-    assert_eq!((piece.layer, piece.offset), (video, (4, 2)));
+    assert_eq!((piece.layer, piece.offset), (Some(video), (4, 2)));
 
     let reply = invoke(&mut app, "edit.freeTransform");
     assert_eq!(reply["dialog"], json!(question(&app).unwrap().value().to_string()));
@@ -105,7 +105,7 @@ fn canceling_the_video_transform_warning_leaves_the_moved_selection_floating() {
     let remaining = photocraft_engine::float_cmds::floating(state).unwrap();
     assert!(Arc::ptr_eq(&state.doc, &document));
     assert!(Arc::ptr_eq(&remaining.parts, &piece.parts));
-    assert_eq!((remaining.layer, remaining.offset), (video, (4, 2)));
+    assert_eq!((remaining.layer, remaining.offset), (Some(video), (4, 2)));
     assert_eq!(history(&app), before);
     assert_eq!(active_layer(&app).id, video);
     assert!(active_layer(&app).video.is_some() && app.ui.transform.is_none());

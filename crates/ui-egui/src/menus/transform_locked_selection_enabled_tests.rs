@@ -75,11 +75,10 @@ fn again_is_greyed_by_the_lock_that_refuses_it() {
     assert!(!enabled(&app, "edit.transform.again"), "a smart object locked in place greys it");
 }
 
-/// A targeted linked mask transforms with its layer, an unlinked one by itself: the items are greyed exactly when the
-/// transform of that target is refused.
+/// The menu and the command agree about the locks that refuse a targeted raster mask.
 #[test]
 fn a_targeted_mask_greys_the_items_only_when_its_transform_is_refused() {
-    for (linked, lock) in [(true, "position"), (true, "pixels"), (true, "all"), (false, "position"), (false, "pixels")] {
+    for (linked, lock) in [(true, "position"), (true, "pixels"), (true, "all"), (false, "position"), (false, "pixels"), (false, "all")] {
         let mut app = app_with(true, json!({"pixels": false}));
         app.run("layer.layerMask.revealAll", json!({})).unwrap();
         app.run("layer.layerMask.linked", json!({"linked": linked})).unwrap();
@@ -89,7 +88,7 @@ fn a_targeted_mask_greys_the_items_only_when_its_transform_is_refused() {
         let states: Vec<bool> = IDS.iter().map(|id| enabled(&app, id)).collect();
         let runs = app.run("edit.transform", json!({"target": "mask", "matrix": [1, 0, 0, 1, 10, 0]})).is_ok();
         assert_eq!(states, [runs; IDS.len()], "linked: {linked}, {lock}");
-        assert_eq!(runs, !linked || lock == "pixels", "a lock in place keeps a linked mask only: linked {linked}, {lock}");
+        assert_eq!(runs, lock != "all" && (!linked || lock == "pixels"), "linked: {linked}, {lock}");
     }
 }
 

@@ -301,6 +301,7 @@ pub(crate) use targeting::{
     channel_surface_for_filter, clear_channel, clear_color_channel, cut_color_channel, filter_mask_layer, filters_every_ink, filters_target_a_channel,
     mask_target_enabled, routed, targeted_channel,
 };
+pub use targeting::{color_move_destination, move_color_channel, move_color_channels, move_color_channels_wrapping};
 pub(crate) use targeting::{ink_adjustment, ink_fan_out};
 pub use targeting::{ink_tone_filter, is_ink_filter};
 pub use tone_target::{ToneTarget, resolve_tone_target};
@@ -309,8 +310,8 @@ pub use view::{
 };
 pub(crate) use view::{
     RedoView, activate_colors_after_delete, drop_missing_mask_target, fix_view, is_lone_ink, join_views, keep_inactive_row_for_undo, keep_step_view,
-    keep_view_for_undo, keep_view_for_undo_and_redo, pass_quick_mask_row, restore_view_after_redo, restore_view_after_undo, target_new_mask_over_alpha,
-    view_before_step,
+    keep_view_for_undo, keep_view_for_undo_and_redo, pass_quick_mask_row, recover_empty_view, restore_view_after_redo, restore_view_after_undo,
+    target_new_mask_over_alpha, view_before_step,
 };
 
 pub fn specs() -> Vec<CommandSpec> {

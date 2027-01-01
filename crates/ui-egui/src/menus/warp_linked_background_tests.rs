@@ -57,6 +57,24 @@ fn the_menu_greys_warp_while_the_layer_is_linked_to_the_background() {
 }
 
 #[test]
+fn the_background_link_does_not_block_an_isolated_colour_warp() {
+    let (mut app, background, a) = app();
+    link(&mut app, background, a, true);
+    app.run("channel.target", json!({"channel":"red"})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    let ctx = app.ctx().clone();
+    assert!(enabled(&app, WARP));
+    crate::transform_tool::begin(&mut app, &ctx).unwrap();
+    assert!(enabled(&app, WARP));
+    crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
+    let t = app.ui.transform.as_ref().unwrap();
+    assert_eq!(t.target, Some(json!({"color":0})));
+    assert!(t.session.warp().is_some());
+    crate::transform_tool::cancel(&mut app);
+    assert_eq!(app.session.active().unwrap().doc.layers, before.layers);
+}
+
+#[test]
 fn the_command_is_refused_and_changes_nothing() {
     let (mut app, background, a) = app();
     link(&mut app, background, a, true);
