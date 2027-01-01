@@ -78,6 +78,8 @@ pub struct LiveGradient {
     /// The Gradient Editor opened from the focused picker: the picker takes the focus back when it is drawn again (the
     /// bar shows the Eyedropper's while the editor samples, so the picker's focus is gone by then).
     refocus_picker: bool,
+    /// The last pass in which the picker takes the focus back after the editor closed.
+    refocus_until: u64,
 }
 
 impl LiveGradient {

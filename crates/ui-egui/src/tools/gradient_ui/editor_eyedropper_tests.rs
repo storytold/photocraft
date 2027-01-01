@@ -303,3 +303,46 @@ fn escape_gives_the_focus_back_to_the_picker_with_an_opacity_stop_selected() {
     assert!(!is_open(&h), "Escape closed the editor");
     assert!(h.get_by_label("Gradient picker").is_focused(), "the focus is back on the preview");
 }
+
+fn armed(h: &H) -> Option<crate::dialogs::canvas_input::DialogPick> {
+    crate::dialogs::canvas_input::armed(h.state())
+}
+
+#[test]
+fn the_pick_follows_the_document_it_opened_on_when_an_earlier_one_closes() {
+    let mut h = app();
+    h.state_mut().run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    h.run_steps(4);
+    open(&mut h);
+    assert_eq!(armed(&h), Some(crate::dialogs::canvas_input::DialogPick::GradientStop), "armed on the second document");
+    h.state_mut().run("file.close", json!({"document": 0})).unwrap();
+    h.run_steps(6);
+    assert!(is_open(&h), "the editor is still open");
+    assert_eq!(armed(&h), Some(crate::dialogs::canvas_input::DialogPick::GradientStop), "the document moved to index 0 and is still sampled");
+}
+
+#[test]
+fn the_pick_is_armed_only_while_the_document_it_opened_on_is_active() {
+    let mut h = app();
+    open(&mut h);
+    assert!(armed(&h).is_some());
+    h.state_mut().run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    h.run_steps(6);
+    assert_eq!(armed(&h), None, "another document is active");
+    h.state_mut().run("document.activate", json!({"document": 0})).unwrap();
+    h.run_steps(6);
+    assert!(armed(&h).is_some(), "armed again on its own document");
+}
+
+#[test]
+fn a_sample_of_the_colour_a_live_stop_shows_keeps_its_link_and_another_colour_drops_it() {
+    let mut h = app();
+    h.state_mut().run("tools.setColors", json!({"foreground": "#ff0000"})).unwrap();
+    open(&mut h);
+    let tag = |h: &H| editor(h).unwrap().current().stops.color[0].tag;
+    assert_eq!(tag(&h), crate::gradient_ui::stops::FOREGROUND, "the first stop follows the foreground");
+    click_image(&mut h, [10.5, 150.5]);
+    assert_eq!(tag(&h), crate::gradient_ui::stops::FOREGROUND, "red sampled over a red foreground keeps the link");
+    click_image(&mut h, [40.5, 150.5]);
+    assert_eq!(tag(&h), 0, "white sampled over it drops the link");
+}

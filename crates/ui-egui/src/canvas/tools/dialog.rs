@@ -46,7 +46,11 @@ pub(super) fn doc_point(pointer: &ToolPointer, cx: &ToolContext<'_>) -> [f64; 2]
 /// The dialog tool for the canvas `host`, when a hosted dialog arms a pick and `host` shows the active document
 /// (the dialog edits the active document). `None` leaves the selected tool in charge.
 pub(crate) fn dialog_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut DialogTools, host: CanvasHost) -> Option<FamilyTool<'a>> {
-    let pick = scope.with_app(|app| (app.session.active_index() == Some(host.idx)).then(|| canvas_input::armed(app)).flatten())?;
+    // The Gradient Editor samples on the document's own canvas only, not on a New Window for Document view (#28959).
+    let pick = scope.with_app(|app| {
+        let pick = (app.session.active_index() == Some(host.idx)).then(|| canvas_input::armed(app)).flatten();
+        pick.filter(|pick| *pick != DialogPick::GradientStop || host.is_primary(app))
+    })?;
     // Neither Fill nor Stroke has a control that takes the press, so the host lets it through the dialog's modal layer, which
     // keeps this canvas's view open (`params::open_with` gives every parameter dialog the canvas). The Gradient tool's
     // Gradient Editor keeps its document's view open too (#28959); only a press the pick takes passes.

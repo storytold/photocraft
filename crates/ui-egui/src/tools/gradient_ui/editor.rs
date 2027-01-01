@@ -89,7 +89,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) {
 /// Once per pass, among the dialog results: the open editor takes the current foreground and background colours, and
 /// Save As Preset picked in it adds its gradient as a preset; an editor closed with OK stores its gradient in the
 /// tool. A cancelled editor changes nothing.
-pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     // The canvas of the document the editor opened on, while that one is active: its id follows the document's index.
     let active = app.session.active().map(|st| st.doc.id);
@@ -108,6 +108,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         return;
     }
     let opening = app.gradient.tool_editor.take();
+    if opening.is_some() {
+        // The picker takes the focus back in the few passes after the close: a hidden bar must not take it later.
+        app.gradient.refocus_until = ctx.cumulative_pass_nr() + 20;
+    }
     app.gradient.editor_doc = None;
     // The picker takes the focus back only while the Gradient tool's bar is the one to show it.
     app.gradient.refocus_picker &= app.ui.tool == crate::Tool::Gradient;

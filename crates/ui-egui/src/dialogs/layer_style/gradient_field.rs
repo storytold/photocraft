@@ -281,14 +281,17 @@ impl GradientEditorDialog {
     }
 
     /// Gives the selected colour stop of the Gradient tool's editor the colour `rgb` (an Eyedropper sample, #28959).
-    /// The stop no longer follows the foreground or background colour. Like every edit in the dialog it reaches the
-    /// tool only with OK. `false` when no colour stop is selected.
+    /// A live stop no longer follows the foreground or background colour, unless the sample is the colour it shows (as
+    /// the popover does). Like every edit in the dialog it reaches the tool only with OK. `false` when no colour stop is selected.
     pub(crate) fn set_selected_color(&mut self, rgb: [f32; 3]) -> bool {
         let Some(i) = self.selected_color_stop() else { return false };
         let Some(stop) = self.draft.stops.color.get_mut(i) else { return false };
         let [r, g, b] = rgb.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
         stop.color = Srgba::rgb(r, g, b);
-        stop.tag = 0;
+        match self.colors {
+            Some((fg, bg)) => self.draft.stops = crate::gradient_ui::stops::unlink_recoloured(&self.draft.stops, fg, bg),
+            None => stop.tag = 0,
+        }
         true
     }
 

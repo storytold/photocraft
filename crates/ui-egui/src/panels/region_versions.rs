@@ -309,8 +309,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 crate::perspective_crop_ui::info_values(app).map(|values| (values.angle.to_bits(), values.size.map(|size| size.map(f64::to_bits)))),
                 // The colour cells empty at an Eyedropper press and fill at its release, without a move (#27175).
                 super::info::eyedropper_samples(app),
-                // The Gradient Editor's pick arms and disarms with its stop selection and its document, with no command.
-                matches!(crate::dialogs::canvas_input::armed(app), Some(crate::dialogs::canvas_input::DialogPick::GradientStop)),
+                // The pick of Edit › Fill and of the Gradient Editor (which arms and disarms with its stop selection and
+                // its document) comes and goes with no command.
+                matches!(
+                    crate::dialogs::canvas_input::armed(app),
+                    Some(crate::dialogs::canvas_input::DialogPick::FillForeground | crate::dialogs::canvas_input::DialogPick::GradientStop)
+                ),
             );
             // A drag that carries a colour sampler moves its row without a document edit.
             let samplers: Vec<_> = crate::analysis::canvas::live_samplers(app).iter().flatten().map(|v| v.to_bits()).collect();
