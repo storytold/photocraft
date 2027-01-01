@@ -727,3 +727,38 @@ fn native_save_keeps_the_frame_of_a_source_that_decodes_at_another_size() {
         assert_eq!(shown, Rect::new(4, 6, 22, 15), "preview {preview}, stored at {stored:?}, linked {linked}");
     }
 }
+
+/// The box of a tiled object is measured from its contents, so it follows the ones saved back, as it does any others.
+#[test]
+fn a_tiled_object_takes_the_size_of_the_contents_saved_back() {
+    let drawing =
+        |w: f32, h: f32| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="100%" height="100%" fill="blue"/></svg>"#);
+    for native in [false, true] {
+        let (mut s, id) = session(8);
+        s.execute("layer.smartObjects.setTiling", json!({})).unwrap();
+        // A native source has to keep its size in whole pixels.
+        let (w, h) = if native { (8.3, 5.7) } else { (12.5, 3.0) };
+        if native {
+            let doc = Arc::make_mut(s.active_mut().unwrap().doc_mut());
+            let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("smart") };
+            let bytes = b"%PDF-1.6\nowned synthetic payload".to_vec();
+            sm.vector_preview = Some(photocraft_doc::VectorPreview { source_hash: *blake3::hash(&bytes).as_bytes(), svg: Arc::new(RED.as_bytes().to_vec()) });
+            sm.source = SmartSource::Embedded { file_name: "Logo.ai".into(), bytes: Arc::new(bytes) };
+            let exported = s.execute(EXPORT, json!({"layer": id.0})).unwrap();
+            let edited = base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.6\nowned synthetic payload, edited");
+            let params = json!({"document": exported["document"], "layer": id.0, "fingerprint": exported["fingerprint"], "contentsId": exported["contentsId"],
+                "sourceBase64": edited, "extension": "ai", "previewSvg": drawing(w, h)});
+            s.execute(UPDATE_VECTOR, params).unwrap();
+        } else {
+            let params = request(&mut s, id, &drawing(w, h));
+            s.execute(UPDATE, params).unwrap();
+        }
+        let saved = s.active().unwrap().doc.clone();
+        let sm = smart(&saved, id).unwrap();
+        assert_eq!(sm.tiling.unwrap().contents, Some([w, h]), "native: {native}");
+        let mut again = saved.layer(id).unwrap().clone();
+        assert!(crate::smart_cmds::refresh_layer(&saved, &mut again).unwrap());
+        let LayerContent::Smart(again) = &again.content else { panic!("smart") };
+        assert_eq!((sm.tiled_box(), &sm.cache), (again.tiled_box(), &again.cache), "native: {native}");
+    }
+}

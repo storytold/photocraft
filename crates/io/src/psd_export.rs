@@ -1295,16 +1295,30 @@ impl Ex<'_> {
 
     /// [`Self::unfiltered_pixels`] of a tiled vector drawing (or the preview of a native one), which repeats at its own size
     /// as on the canvas: that can be a fraction of a pixel, where [`Self::source_composite`] has whole ones.
-    fn tiled_drawing(&self, sm: &photocraft_doc::SmartObject, uuid: &str) -> Option<Result<Surface, photocraft_raster::AllocationError>> {
+    fn tiled_drawing(&mut self, sm: &photocraft_doc::SmartObject, uuid: &str) -> Option<Result<Surface, photocraft_raster::AllocationError>> {
         let tiling = sm.tiled()?;
+        let preview = sm.vector_preview.as_ref().filter(|_| self.smart.vector_preview(sm).is_some()).map(|preview| preview.svg.clone());
+        // Instances of one object mostly follow each other at one scale.
+        let key = (uuid.to_string(), preview.as_ref().map_or(0, |svg| std::sync::Arc::as_ptr(svg).addr()), sm.vector_scale().to_bits());
+        if self.smart.tile.as_ref().is_none_or(|(of, ..)| *of != key) {
+            let (img, rect, size) = self.rasterized_tile(sm, uuid, preview.as_ref().map(|svg| svg.as_slice()))?;
+            self.smart.tile = Some((key, img, rect, size));
+        }
+        let (_, img, rect, [w, h]) = self.smart.tile.as_ref()?;
+        let (x, y) = (w / f64::from(rect.width()), h / f64::from(rect.height()));
+        let [a, b, c, d, e, f] = sm.transform.m;
+        let placed = photocraft_geom::Affine { m: [a * x, b * x, c * y, d * y, e, f] };
+        Some(photocraft_algo::smart_tile::tile(img, *rect, &placed, [tiling.across, tiling.down], sm.sampling(), self.canvas))
+    }
+
+    /// The vector source `uuid` of `sm` (or its `preview`) drawn for its placement, filling whole pixels, and its own size.
+    fn rasterized_tile(&self, sm: &photocraft_doc::SmartObject, uuid: &str, preview: Option<&[u8]>) -> Option<(Surface, photocraft_geom::Rect, [f64; 2])> {
         let file = self.source_file(uuid)?;
-        let preview = sm.vector_preview.as_ref().filter(|preview| crate::vector_preview::validate(preview, &file.bytes).is_some());
-        let drawing = preview.map_or(file.bytes.as_slice(), |preview| preview.svg.as_slice());
+        let drawing = preview.unwrap_or(&file.bytes);
         if !crate::svg::is_svg(drawing) && !(sm.svgz_as_vector && crate::is_svg_input(&file.file_name, drawing)) {
             return None;
         }
         let tile = crate::svg::rasterize_tile(drawing, sm.vector_scale() as f32, 24_000_000, true).ok()?;
-        let (rect, [w, h]) = (tile.pixels.rect, tile.size);
         let mut img = Surface::new(self.fmt);
         let mut vals = Vec::with_capacity(tile.pixels.px.len() * self.fmt.channels());
         let mut v = [0.0f32; 5];
@@ -1312,11 +1326,8 @@ impl Ex<'_> {
             let n = photocraft_raster::from_rgba_into(&self.fmt, *p, &mut v);
             vals.extend_from_slice(&v[..n]);
         }
-        img.write_region(rect, &vals);
-        let (x, y) = (w / f64::from(rect.width()), h / f64::from(rect.height()));
-        let [a, b, c, d, e, f] = sm.transform.m;
-        let placed = photocraft_geom::Affine { m: [a * x, b * x, c * y, d * y, e, f] };
-        Some(photocraft_algo::smart_tile::tile(&img, rect, &placed, [tiling.across, tiling.down], sm.sampling(), self.canvas))
+        img.write_region(tile.pixels.rect, &vals);
+        Some((img, tile.pixels.rect, tile.size))
     }
 
     /// The file of the source `uuid`: embedded by this export or in the imported document.

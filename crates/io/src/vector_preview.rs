@@ -423,8 +423,18 @@ mod tests {
             Some(Surface::new(doc.pixel_format())),
         );
         smart.vector_preview = Some(preview.clone());
-        for _ in 0..100 {
-            doc.layers.push(Layer::new("native", LayerContent::Smart(smart.clone())));
+        // Half of them need the drawing for their copies under a Smart Filter as well.
+        let mut tiled = smart.clone();
+        tiled.tiling = Some(photocraft_doc::SmartTiling { contents: Some([8.0, 6.0]), ..Default::default() });
+        tiled.smart_filters.push(photocraft_doc::SmartFilter {
+            command: "filter.blur.gaussianBlur".into(),
+            params: serde_json::json!({"radius": 1.0}),
+            blend: photocraft_color::BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        for i in 0..100 {
+            doc.layers.push(Layer::new("native", LayerContent::Smart(if i % 2 == 0 { smart.clone() } else { tiled.clone() })));
         }
         let check = |bytes: &[u8]| {
             let back = crate::import("shared.psd", bytes).unwrap().document;

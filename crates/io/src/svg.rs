@@ -1289,6 +1289,16 @@ pub fn rasterize_tile(bytes: &[u8], scale: f32, max_decoded_pixels: u64, strict:
     rasterize_bounded_mode(bytes, scale, max_decoded_pixels, strict, true).map(|(pixels, warnings, size)| SvgTile { pixels, size, warnings })
 }
 
+/// [`SvgTile::size`] of a drawing, without rendering it.
+pub fn drawing_size(bytes: &[u8], max_decoded_pixels: u64) -> Result<[f64; 2], IoError> {
+    on_svg_stack(|| parse_bounded_inner(bytes, max_decoded_pixels).map(|(parsed, _)| unrounded_size(&parsed.tree)))
+}
+
+fn unrounded_size(tree: &usvg::Tree) -> [f64; 2] {
+    let unit = f64::from(canvas(tree, &mut Vec::new()).scale);
+    [tree.size().width(), tree.size().height()].map(|v| f64::from(v) * unit)
+}
+
 /// Bounded rendering for commands that report omissions to the user. Unlike the warningless
 /// APIs, this preserves the readable drawing and returns a bounded, count-only warning.
 /// Callers must surface the warnings and must not cache these pixels in strict render caches.
@@ -1311,9 +1321,7 @@ fn rasterize_bounded_mode(bytes: &[u8], scale: f32, max_decoded_pixels: u64, str
             check_scratch_surfaces(u64::from(width) * u64::from(height), chain, max_decoded_pixels)
                 .map_err(|_| IoError::Svg("embedded SVG intermediate images exceed the rendered pixel budget".into()))?;
         }
-        let unit = f64::from(canvas(&tree, &mut Vec::new()).scale);
-        let size = [tree.size().width(), tree.size().height()].map(|v| f64::from(v) * unit);
-        Ok((rasterize_filling(&tree, scale, fill)?, warnings, size))
+        Ok((rasterize_filling(&tree, scale, fill)?, warnings, unrounded_size(&tree)))
     })
 }
 
