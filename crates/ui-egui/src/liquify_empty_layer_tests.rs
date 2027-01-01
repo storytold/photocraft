@@ -38,6 +38,22 @@ fn the_menu_and_command_explain_the_empty_layer_without_editing() {
 }
 
 #[test]
+fn a_named_filter_mask_target_on_an_empty_layer_is_refused_as_the_layers_pixels() {
+    let mut app = empty_layer();
+    let state = app.session.active().unwrap();
+    let doc = Arc::clone(&state.doc);
+    let steps = state.history.past_len();
+    let refused = app.run(LIQUIFY, json!({})).unwrap_err();
+    assert!(refused.contains("empty"), "{refused}");
+    let stroke = json!({"tool": "forwardWarp", "size": 20, "points": [[15, 20], [24, 20]]});
+    assert_eq!(app.run(LIQUIFY, json!({"target": "filterMask"})).unwrap_err(), refused);
+    assert_eq!(app.run(LIQUIFY, json!({"target": "filterMask", "strokes": [stroke]})).unwrap_err(), refused);
+    let state = app.session.active().unwrap();
+    assert!(Arc::ptr_eq(&state.doc, &doc));
+    assert_eq!(state.history.past_len(), steps);
+}
+
+#[test]
 fn liquify_checks_the_requested_layer_and_leaves_other_targets_alone() {
     let mut app = empty_layer();
     let empty = app.session.active().unwrap().active_layer.unwrap();
@@ -49,6 +65,7 @@ fn liquify_checks_the_requested_layer_and_leaves_other_targets_alone() {
     assert!(app.run(LIQUIFY, json!({"layer": empty.0})).unwrap_err().contains("empty"));
     app.run("layer.select", json!({"layer": empty.0})).unwrap();
     app.run(LIQUIFY, json!({"layer": painted.0})).unwrap();
+    app.run(LIQUIFY, json!({"layer": painted.0, "target": "filterMask"})).unwrap();
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
     app.run(LIQUIFY, json!({"target": "mask"})).unwrap();
     let ctx = app.ctx().clone();

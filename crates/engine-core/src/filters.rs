@@ -611,14 +611,19 @@ pub const DIFFUSE_EMPTY: &str = "Could not complete the Diffuse command because 
 /// empty, while a layer whose default pixel is opaque, or that has no alpha, shows and runs. A mask, an alpha channel, the Quick Mask or colour channels as the target (named
 /// in the call or selected in the Channels panel), and a smart object, run as before.
 pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
-    no_visible_pixels_refusal(s, p, DIFFUSE_EMPTY, false)
+    no_visible_pixels_refusal(s, p, DIFFUSE_EMPTY, false, false)
 }
 
 /// Refuses with `message` when the pixel layer `p` targets shows nothing (see [`diffuse_empty_refusal`] for what that
 /// counts). With `count_beside_canvas`, paint beside the canvas also counts in a layer that is opaque by default (see
-/// [`paint_beside_canvas`]). A tile that cannot be read from scratch storage is that error, not an empty layer.
-fn no_visible_pixels_refusal(s: &Session, p: &Value, message: &str, count_beside_canvas: bool) -> Result<()> {
-    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
+/// [`paint_beside_canvas`]). With `filter_mask_is_pixels`, an explicit `"target":"filterMask"` is checked as the layer's
+/// pixels, for a command that ignores the filter mask and edits the layer (Liquify, see `follows_filter_mask`); a smart
+/// object is not a raster layer, so it passes either way. A tile that cannot be read from scratch storage is that error,
+/// not an empty layer.
+fn no_visible_pixels_refusal(s: &Session, p: &Value, message: &str, count_beside_canvas: bool, filter_mask_is_pixels: bool) -> Result<()> {
+    use crate::channel_cmds::Target;
+    let target = crate::channel_cmds::target_of(p);
+    if !(target == Target::Pixels || filter_mask_is_pixels && target == Target::FilterMask) || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
     let id = crate::commands::layer_param(s, p)?;
@@ -638,9 +643,10 @@ fn no_visible_pixels_refusal(s: &Session, p: &Value, message: &str, count_beside
 /// The workspace and the command explain the same refusal (#30786).
 pub const LIQUIFY_EMPTY: &str = "Liquify needs pixels to warp. The layer is empty.";
 
-/// Check the whole layer, including paint outside the canvas. A mask or channel is its own target.
+/// Check the whole layer, including paint outside the canvas. A mask or channel is its own target. Liquify never edits a
+/// filter mask, so an explicit `"target":"filterMask"` is checked as the layer's pixels.
 pub fn check_liquify_target(s: &Session, p: &Value) -> Result<()> {
-    no_visible_pixels_refusal(s, p, LIQUIFY_EMPTY, true)
+    no_visible_pixels_refusal(s, p, LIQUIFY_EMPTY, true, true)
 }
 
 /// The alert for a filter that cannot run on an empty pixel layer.
@@ -782,7 +788,7 @@ pub(crate) fn empty_filter_refusal_for(s: &Session, id: &str, p: &Value) -> Resu
         crate::distort_cmds::LIQUIFY => check_liquify_target(s, p),
         BOX_BLUR_ID => empty_raster_refusal(s, p, BOX_BLUR_EMPTY),
         // Paint beside the canvas runs as before, also when the layer is opaque by default (#30898).
-        MINIMUM_ID => no_visible_pixels_refusal(s, p, MINIMUM_EMPTY, true),
+        MINIMUM_ID => no_visible_pixels_refusal(s, p, MINIMUM_EMPTY, true, false),
         _ => Ok(()),
     }
 }
