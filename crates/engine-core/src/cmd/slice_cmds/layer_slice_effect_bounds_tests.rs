@@ -70,6 +70,21 @@ fn a_contour_that_paints_zero_coverage_keeps_the_whole_map_window() {
     }
     layer.effects.items.push(fx);
     assert_eq!(layer_bounds(&layer), pixels.inflate(photocraft_compose::effects::margin(&layer)));
+    let (child, _) = shadow_layer(10.0, 5.0);
+    let source = photocraft_compose::effects::output_bounds(&child, pixels);
+    let mut parent = Layer::group("Group", vec![child]);
+    parent.effects = layer.effects;
+    assert!(layer_bounds(&parent).contains_rect(&source.inflate(photocraft_compose::effects::local_margin(&parent))));
+}
+
+#[test]
+fn a_shadow_includes_the_last_tap_from_a_fractional_outline() {
+    use photocraft_doc::vector::{Path, Subpath};
+    use photocraft_doc::{Color, Fill, ShapeLayer};
+    let (mut layer, _) = shadow_layer(10.0, 2.0);
+    let path = Path::new(vec![Subpath::polygon(&[(5.0, 5.0), (20.75, 5.0), (20.75, 20.75), (5.0, 20.75)])]);
+    layer.content = LayerContent::Shape(ShapeLayer { path, fill: Some(Fill::Solid(Color::rgb(1.0, 0.0, 0.0))), ..Default::default() });
+    assert!(layer_bounds(&layer).contains(12, 32));
 }
 
 #[test]

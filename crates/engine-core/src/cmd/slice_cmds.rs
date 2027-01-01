@@ -67,10 +67,17 @@ pub fn layer_bounds(l: &Layer) -> Rect {
 }
 
 fn layer_bounds_with_light(l: &Layer, light: &photocraft_doc::GlobalLight) -> Rect {
-    let own = match &l.content {
+    slice_bounds(l, light, false)
+}
+
+fn slice_bounds(l: &Layer, light: &photocraft_doc::GlobalLight, for_parent_effect: bool) -> Rect {
+    let styled = photocraft_compose::effects::has_effects(l);
+    // Group effects sample the conservative output of every descendant. A contour
+    // that paints even at zero coverage can reveal that entire source window.
+    let mut own = match &l.content {
         LayerContent::Group(g) => match &g.artboard {
             Some(a) => a.rect,
-            None => g.children.iter().filter(|c| c.visible).map(|c| layer_bounds_with_light(c, light)).fold(Rect::EMPTY, |a, b| {
+            None => g.children.iter().filter(|c| c.visible).map(|c| slice_bounds(c, light, for_parent_effect || styled)).fold(Rect::EMPTY, |a, b| {
                 if a.is_empty() {
                     b
                 } else if b.is_empty() {
@@ -82,7 +89,17 @@ fn layer_bounds_with_light(l: &Layer, light: &photocraft_doc::GlobalLight) -> Re
         },
         _ => photocraft_doc::comps::position_bounds(l),
     };
-    if own.is_empty() || !photocraft_compose::effects::has_effects(l) {
+    // Unlike the effect layout frame, coverage includes partially filled edge pixels.
+    if styled && let Some((x0, y0, x1, y1)) = photocraft_compose::effect_outline(l).and_then(|p| p.control_bounds()) {
+        let outline = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32);
+        if !outline.is_empty() {
+            own = if own.is_empty() { outline } else { own.union(&outline) };
+        }
+    }
+    if for_parent_effect {
+        return photocraft_compose::effects::output_bounds(l, own);
+    }
+    if own.is_empty() || !styled {
         return own;
     }
     // A slice includes the translated shadow, without the compositor's safety
@@ -100,8 +117,6 @@ fn layer_bounds_with_light(l: &Layer, light: &photocraft_doc::GlobalLight) -> Re
         && let Some(offset) = photocraft_compose::effects::DropShadowOffset::new(shadow, light)
     {
         use photocraft_compose::effects::{aa_shift, bounded_distant_shadow, spread_split};
-        // Effects on a filled shape follow its path even where the fill is transparent.
-        let own = photocraft_compose::effect_outline(l).and_then(|_| photocraft_compose::paint_bounds(l)).map_or(own, |p| own.union(&p));
         let s = bounded_distant_shadow(shadow);
         let radius = s.size.ceil() as i32;
         let mut bounds = own.inflate(radius);
