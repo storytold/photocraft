@@ -39,6 +39,9 @@ use serde_json::{Map, Value as J, json};
 use crate::blocks::{enum_of, get_desc, num};
 
 #[cfg(test)]
+#[path = "smart_map/deinterlace_tests.rs"]
+mod deinterlace_tests;
+#[cfg(test)]
 #[path = "smart_map/halftone_tests.rs"]
 mod halftone_tests;
 #[cfg(test)]
