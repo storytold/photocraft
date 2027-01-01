@@ -240,7 +240,14 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::channels_panel::run_fired,
         ..panel("channels", || tl!("Channels").to_string(), "squares_subtract", 110.0, super::channels_panel::show)
     },
-    panel("paths", || tl!("Paths").to_string(), "pen_tool", 110.0, crate::vector_ui::paths_panel),
+    // The reference's Paths menu ends with Close and Close Tab Group (#31548).
+    PanelEntry {
+        rows: crate::vector_ui::paths_menu_rows,
+        states: crate::vector_ui::paths_source_states,
+        run: crate::vector_ui::paths_run_fired,
+        closing_rows_only: true,
+        ..panel("paths", || tl!("Paths").to_string(), "pen_tool", 110.0, crate::vector_ui::paths_panel)
+    },
     PanelEntry {
         heights: Some(BRUSHES_HEIGHTS),
         states: super::brush_panel::export::source_states,
