@@ -540,7 +540,7 @@ pub(crate) mod params {
     /// by the pass that took the input, so a second pass of the frame answers nothing twice.
     pub(crate) fn answer_requests(app: &mut PhotocraftApp, ctx: &egui::Context) {
         settle_picks(app, ctx);
-        let mut has_pinch = false;
+        let mut pinch_dialogs = Vec::new();
         for id in hosted(app) {
             let key = key_of(app, id);
             let Some(dialog) = dialog_mut(app, id) else { continue };
@@ -610,8 +610,8 @@ pub(crate) mod params {
                 }
             }
             if key.as_deref().is_some_and(filter_dialog::is_pinch) {
-                has_pinch = true;
-                if let Some(alert) = filter_dialog::take_pinch_alert(ctx) {
+                pinch_dialogs.push(id);
+                if let Some(alert) = filter_dialog::take_pinch_alert(ctx, id) {
                     range = Some(alert);
                 }
             }
@@ -656,9 +656,7 @@ pub(crate) mod params {
                 image_processor_ui::take_settings_action(app, ctx, id);
             }
         }
-        if !has_pinch {
-            filter_dialog::clear_pinch_alert(ctx);
-        }
+        filter_dialog::retain_pinch_alerts(ctx, &pinch_dialogs);
     }
 
     /// Starts the picker a path row asked for, in the folder the row's current path names.

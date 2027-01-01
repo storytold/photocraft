@@ -155,3 +155,21 @@ fn not_measured_cases_keep_existing_behaviour() {
     h.run_steps(3);
     assert_eq!(alerts(&h), [], "Enter in an emptied field keeps today's silent behaviour");
 }
+
+#[test]
+fn double_click_in_amount_does_not_reset_it() {
+    let (mut h, id) = open(PINCH);
+    set(&mut h, id, "amount", 25.0);
+    h.get_by_role_and_label(Role::SpinButton, "Amount").click();
+    h.get_by_role_and_label(Role::SpinButton, "Amount").click();
+    h.run_steps(3);
+    assert_eq!(value(&h, id, "amount"), Some(25.0));
+}
+
+#[test]
+fn scripted_fraction_is_kept_as_set() {
+    let (mut h, id) = open(PINCH);
+    set(&mut h, id, "amount", 12.5);
+    h.run_steps(2);
+    assert_eq!(value(&h, id, "amount"), Some(12.5));
+}

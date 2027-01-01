@@ -1416,7 +1416,7 @@ fn remember_pinch_amount(ctx: &egui::Context, command: &str, fields: &DialogFiel
     let Some(amount) = fields.number(PINCH_AMOUNT).filter(|v| v.is_finite()) else { return };
     let key = SaveKey::named(super::params::memory_scope(command));
     let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
-    saved.set(PINCH_AMOUNT, amount.round().clamp(*PINCH_RANGE.start(), *PINCH_RANGE.end()));
+    saved.set(PINCH_AMOUNT, amount.clamp(*PINCH_RANGE.start(), *PINCH_RANGE.end()));
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
@@ -1427,7 +1427,7 @@ fn restore_pinch_amount(ctx: &egui::Context, command: &str, fields: &mut DialogF
     }
     let key = SaveKey::named(super::params::memory_scope(command));
     if let Some(amount) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key).and_then(|saved| saved.number(PINCH_AMOUNT)).filter(|v| v.is_finite()) {
-        fields.set(PINCH_AMOUNT, amount.round().clamp(*PINCH_RANGE.start(), *PINCH_RANGE.end()));
+        fields.set(PINCH_AMOUNT, amount.clamp(*PINCH_RANGE.start(), *PINCH_RANGE.end()));
     }
 }
 
@@ -1441,25 +1441,33 @@ struct PinchAlert {
     ready: bool,
 }
 
-fn pinch_alert_id() -> egui::Id {
+/// The pending Pinch alerts by the dialog that raised them: two Pinch dialogs never share one.
+type PinchAlerts = std::collections::HashMap<DialogId, PinchAlert>;
+
+fn pinch_alerts_id() -> egui::Id {
     egui::Id::unique("pc-pinch-amount-alert")
 }
 
-/// Discards any pending Pinch alert once no Pinch dialog is open.
-pub(crate) fn clear_pinch_alert(ctx: &egui::Context) {
+/// Discards the pending Pinch alerts of every dialog that is not one of the `hosted` Pinch dialogs.
+pub(crate) fn retain_pinch_alerts(ctx: &egui::Context, hosted: &[DialogId]) {
     ctx.data_mut(|d| {
-        d.remove_temp::<Option<PinchAlert>>(pinch_alert_id());
+        if let Some(alerts) = d.get_temp::<PinchAlerts>(pinch_alerts_id()) {
+            let kept: PinchAlerts = alerts.into_iter().filter(|(dialog, _)| hosted.contains(dialog)).collect();
+            d.insert_temp(pinch_alerts_id(), kept);
+        }
     });
 }
 
-/// Takes a ready Pinch Amount alert, worded with plain limits `-100` and `100` under `"Pinch"`.
-pub(crate) fn take_pinch_alert(ctx: &egui::Context) -> Option<Alert<'static>> {
+/// Takes the ready Pinch Amount alert of `dialog`, worded with plain limits `-100` and `100` under `"Pinch"`.
+pub(crate) fn take_pinch_alert(ctx: &egui::Context, dialog: DialogId) -> Option<Alert<'static>> {
     let alert = ctx.data_mut(|d| {
-        let pending = d.get_temp::<Option<PinchAlert>>(pinch_alert_id()).flatten()?;
-        if !pending.ready {
+        let mut alerts = d.get_temp::<PinchAlerts>(pinch_alerts_id())?;
+        if !alerts.get(&dialog)?.ready {
             return None;
         }
-        d.remove_temp::<Option<PinchAlert>>(pinch_alert_id()).flatten()
+        let alert = alerts.remove(&dialog);
+        d.insert_temp(pinch_alerts_id(), alerts);
+        alert
     })?;
     let words = alert.env.words::<craft::ui::text::TextWords>();
     let sentence = if alert.emptied { &words.invalid_value } else { &words.range_value };
@@ -1469,27 +1477,38 @@ pub(crate) fn take_pinch_alert(ctx: &egui::Context) -> Option<Alert<'static>> {
     Some(Alert::new(tl!("Pinch"), message))
 }
 
-/// Records or advances a pending Pinch Amount alert; returns true while an alert is active or
-/// deferred across pointer-down so OK does not apply before the alert opens.
-fn record_pinch_alert(ui: &egui::Ui, emptied: bool, out_of_range: bool) -> bool {
+/// Records or advances the pending Pinch Amount alert of the dialog this row is in; returns true while an alert is
+/// active or deferred across pointer-down so OK does not apply before the alert opens. A pending alert ends when the
+/// row got a new value (`produced`) before the pointer came up: the emptied entry no longer stands.
+fn record_pinch_alert(ui: &egui::Ui, emptied: bool, out_of_range: bool, produced: bool) -> bool {
     if craft::ui::runtime::measure::active(ui.ctx()) {
         return false;
     }
+    let Some(dialog) = craft::ui::runtime::overlay::running_dialog(ui.ctx()) else {
+        return false;
+    };
     let pointer_down = ui.input(|i| i.pointer.any_down());
-    let id = pinch_alert_id();
-    if emptied || out_of_range {
-        ui.ctx().data_mut(|d| d.insert_temp(id, Some(PinchAlert { emptied, env: Env::of(ui), ready: !pointer_down })));
-        return true;
-    }
+    let id = pinch_alerts_id();
     ui.ctx().data_mut(|d| {
-        let Some(mut pending) = d.get_temp::<Option<PinchAlert>>(id).flatten() else {
-            return false;
+        let mut alerts = d.get_temp::<PinchAlerts>(id).unwrap_or_default();
+        let active = if emptied || out_of_range {
+            alerts.insert(dialog, PinchAlert { emptied, env: Env::of(ui), ready: !pointer_down });
+            true
+        } else if let Some(pending) = alerts.get_mut(&dialog) {
+            if produced {
+                alerts.remove(&dialog);
+                false
+            } else {
+                if !pointer_down {
+                    pending.ready = true;
+                }
+                true
+            }
+        } else {
+            false
         };
-        if !pointer_down {
-            pending.ready = true;
-            d.insert_temp(id, Some(pending));
-        }
-        true
+        d.insert_temp(id, alerts);
+        active
     })
 }
 
@@ -1512,7 +1531,7 @@ fn pinch_amount_row(p: &Param) -> Param {
     Param::custom(PINCH_AMOUNT, label, move |ui, fields, cx| {
         let value = fields.number(PINCH_AMOUNT).filter(|v| v.is_finite()).unwrap_or(PINCH_DEFAULT).clamp(*PINCH_RANGE.start(), *PINCH_RANGE.end());
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let mut slider = craft::ui::form::SliderField::new(caption.clone(), Bind::given(value).reset(PINCH_DEFAULT), PINCH_RANGE)
+        let mut slider = craft::ui::form::SliderField::new(caption.clone(), Bind::given(value), PINCH_RANGE)
             .layout(craft::ui::form::SliderFieldLayout::Stacked)
             .after_slider(craft::ui::form::AfterSlider::FocusNumber)
             .step(1.0)
@@ -1526,9 +1545,11 @@ fn pinch_amount_row(p: &Param) -> Param {
         let shown = slider.show(ui);
         let emptied_alert = !enter && shown.emptied.is_some();
         let out_of_range = shown.out_of_range.is_some();
-        let alert_active = record_pinch_alert(ui, emptied_alert, out_of_range);
-        if let Some(v) = shown.edit.value().copied().filter(|v| v.is_finite()) {
-            fields.set(PINCH_AMOUNT, v.round().clamp(*PINCH_RANGE.start(), *PINCH_RANGE.end()));
+        let produced = shown.edit.value().is_some();
+        let alert_active = record_pinch_alert(ui, emptied_alert, out_of_range, produced);
+        // The landed value: a cancelled drag or typed edit gives the old value back.
+        if let Some(v) = shown.edit.events.landed().copied().filter(|v| v.is_finite()) {
+            fields.set(PINCH_AMOUNT, v.clamp(*PINCH_RANGE.start(), *PINCH_RANGE.end()));
         }
         cx.gesture(&shown.edit.events);
         cx.unparsed(shown.edit.unparsed || alert_active);
