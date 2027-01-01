@@ -1,5 +1,7 @@
 //! Window › Timeline: the panel that creates and drives the document timeline. The registry shows `body` in the
-//! dock. All actions run the engine `timeline.*` commands, so the control channel drives it the same way.
+//! dock. Track rows run `layer.select` and the other actions run the engine `timeline.*` commands: all registered
+//! commands, so automation can do the same. Play runs on the panel's clock, which moves the playhead with
+//! `timeline.setFrame`.
 
 use craft::behavior::IconId;
 use craft::theme::variant::Tone;
@@ -251,8 +253,18 @@ fn track_rows(app: &mut PhotocraftApp, ui: &mut egui::Ui, duration: usize, curre
         } else {
             "replace"
         };
+        let revealed = crate::layer_reveal::mark(app);
         let _ = app.run("layer.select", json!({"layer": layer.0, "mode": mode}));
+        crate::layer_reveal::file(app, revealed);
     }
+}
+
+/// The colour of a selected track's name: the theme's text or accent text, whichever reads better on the selection
+/// fill over the panel. Classic's fill is navy under black text, and Light's accent text is faint on its grey.
+fn selected_name_color(t: &crate::theme::Tokens) -> egui::Color32 {
+    let fill = craft::theme::Rgba::from(t.card.blend(t.accent_soft));
+    let ratio = |ink: egui::Color32| craft::theme::contrast_ratio(craft::theme::Rgba::from(ink), fill);
+    if ratio(t.accent_text) > ratio(t.text) { t.accent_text } else { t.text }
 }
 
 /// The name and lane share one focus target. A video clip carries its start, length and layer selection.
@@ -281,17 +293,17 @@ fn track_row(
     let name_rect = egui::Rect::from_min_max(rect.min, egui::pos2(split, rect.bottom()));
     let lane = egui::Rect::from_min_max(egui::pos2(split, rect.top() + 1.0), egui::pos2(rect.right(), rect.bottom() - 1.0));
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let font = if selected {
+    let (font, ink) = if selected {
         painter.rect_filled(name_rect, t.radius_sm, t.accent_soft);
-        crate::theme::semibold(font.size)
+        (crate::theme::semibold(font.size), selected_name_color(t))
     } else {
-        font
+        (font, t.text)
     };
-    let galley = painter.layout_no_wrap(name.to_owned(), font, t.text);
+    let galley = painter.layout_no_wrap(name.to_owned(), font, ink);
     painter.with_clip_rect(name_rect.shrink2(egui::vec2(4.0, 0.0))).galley(
         egui::pos2(name_rect.left() + 4.0, rect.center().y - galley.size().y / 2.0),
         galley,
-        t.text,
+        ink,
     );
     painter.rect_filled(lane, t.radius_sm, t.field);
     let frames = duration.max(1) as f32;

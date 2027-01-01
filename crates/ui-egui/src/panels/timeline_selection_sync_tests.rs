@@ -62,3 +62,16 @@ fn tracks_select_layers_and_report_the_layers_selection() {
     assert_eq!(selected(&h, "Blue:"), Some(true), "AccessKit selects a clipped track");
     assert_eq!(h.state().session.active().unwrap().history.past_len(), before);
 }
+
+#[test]
+fn the_selected_tracks_name_reads_on_its_fill_in_every_theme() {
+    use craft::theme::{Rgba, contrast_ratio};
+    for theme in crate::theme::AppTheme::all() {
+        let t = theme.tokens();
+        let ink = Rgba::from(selected_name_color(&t));
+        for surface in [t.chrome, t.dock, t.card] {
+            let ratio = contrast_ratio(ink, Rgba::from(surface.blend(t.accent_soft)));
+            assert!(ratio >= 4.5, "{theme:?}: the selected name has {ratio:.2}:1 over {surface:?}");
+        }
+    }
+}
