@@ -209,8 +209,9 @@ fn level_count(w: usize, h: usize, hole: &[bool], r: usize) -> usize {
     levels
 }
 
-/// Weight of the perpendicular-to-stroke displacement penalty in patch distance.
-const PERP_WEIGHT: f32 = 0.005;
+/// Upper bound on the perpendicular-to-stroke displacement penalty (in patch-MSE units) so
+/// directional bias breaks ties on edges/lines without overpowering strong appearance matches.
+const MAX_PERP_PENALTY: f32 = 0.0025;
 
 /// Nearest valid along-stroke source patch centres in the `-u` and `+u` directions.
 type RayCands = (Option<(i32, i32)>, Option<(i32, i32)>);
@@ -320,13 +321,14 @@ impl Solver<'_> {
             return 0.0;
         }
         let u = self.dir[t.1 as usize * self.w + t.0 as usize];
-        if u.0 == 0.0 && u.1 == 0.0 {
+        if (u.0 == 0.0 && u.1 == 0.0) || !u.0.is_finite() || !u.1.is_finite() {
             return 0.0;
         }
         let dx = (s.0 - t.0) as f32;
         let dy = (s.1 - t.1) as f32;
-        let d_perp = (dx * (-u.1) + dy * u.0).abs() / self.perp_scale;
-        PERP_WEIGHT * d_perp * d_perp
+        let d = (dx * (-u.1) + dy * u.0).abs() / self.perp_scale;
+        let d2 = d * d;
+        MAX_PERP_PENALTY * (d2 / (1.0 + d2))
     }
 
     /// Nearest valid source patch centres along `-u` and `+u` from `t`.
@@ -1080,7 +1082,21 @@ pub(crate) fn complete_with_direction(
         return Ok(Some(img.to_vec()));
     }
     let dir_vec = match dir {
-        Some(d) if d.len() == n && d.iter().any(|v| v.0 != 0.0 || v.1 != 0.0) => d.to_vec(),
+        Some(d) if d.len() == n => {
+            let mut any = false;
+            let sanitized: Vec<(f32, f32)> = d
+                .iter()
+                .map(|&(ux, uy)| {
+                    if ux.is_finite() && uy.is_finite() && (ux != 0.0 || uy != 0.0) {
+                        any = true;
+                        (ux, uy)
+                    } else {
+                        (0.0, 0.0)
+                    }
+                })
+                .collect();
+            if any { sanitized } else { Vec::new() }
+        }
         _ => Vec::new(),
     };
     let r = p.patch_radius.max(1);
@@ -1117,7 +1133,7 @@ pub(crate) fn complete_with_direction(
         }
         let ri = r as i32;
         let targets = crate::square_dilate::dilate_square(lw, lh, &level.hole, r);
-        let perp_scale = ((2 * r + 1) as f32 / (1usize << li.min(10)) as f32).max(1.5);
+        let perp_scale = (2.0 / (1usize << li.min(10)) as f32).max(0.75);
         let mut s = Solver {
             w: lw,
             h: lh,
