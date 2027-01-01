@@ -102,6 +102,24 @@ fn a_detail_of_a_large_picture_counts() {
     }
 }
 
+/// An opaque white pixel of the layer past the canvas is stretched too, so it bounds the ends: it stays paper.
+#[test]
+fn opaque_paper_past_the_canvas_stays() {
+    for id in [TONE, CONTRAST] {
+        let mut s = bands(8, &[[20.0, 20.0, 20.0, 20.0], [60.0, 60.0, 60.0, 60.0]], 1.0);
+        s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+        s.edit("paper", |doc, _| {
+            doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(90, 0, 100, 10), &[0.0, 0.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute(id, json!({})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        let paper = doc.layers[0].surface().unwrap().read_region(Rect::new(95, 5, 96, 6));
+        assert!(paper[..3].iter().all(|ink| *ink == 0.0), "{id}: {paper:?}");
+    }
+}
+
 /// Not measured, so the stretch of the RGB values stays: 16 bits, a selection and a layer with transparency, also with soft
 /// pixels past the canvas only. It makes the black ink anew.
 #[test]

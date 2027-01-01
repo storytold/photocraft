@@ -1687,11 +1687,15 @@ fn auto_adjust_colors(s: &mut Session, label: &str, kind: &str, id: LayerId, col
 const INK_TONE_ENDS: (f32, f32) = (0.01, 0.99);
 const INK_CONTRAST_ENDS: (f32, f32) = (0.008, 1.0);
 
+/// The histograms of the four inks on the canvas, and of the opaque content past it.
+type InkHistograms = ([[u64; 256]; 4], [[u64; 256]; 4]);
+
 /// The histogram, as tone, of each stored ink of layer `id` on the canvas, where Auto Tone and Auto Contrast stretch the inks
 /// themselves (#30434): on a pixel layer in an 8-bit CMYK document without a selection, opaque all over the canvas and with
 /// no half transparent pixel past it. `None` for the other cases: they were not measured and keep the stretch of the RGB values.
-/// Every pixel counts, as in [`ink_statistics`].
-fn measured_inks(doc: &Document, id: LayerId) -> Result<Option<[[u64; 256]; 4]>> {
+/// Every pixel counts, as in [`ink_statistics`]. The second histograms count the opaque pixels of the layer's content past
+/// the canvas, which the stretch reaches too: they only bound where the ends may go, they don't set them.
+fn measured_inks(doc: &Document, id: LayerId) -> Result<Option<InkHistograms>> {
     let Some(LayerContent::Raster(surf)) = doc.layer(id).map(|l| &l.content) else { return Ok(None) };
     let format = surf.format();
     if format.mode != ColorMode::Cmyk || format.sample != photocraft_color::SampleType::U8 || doc.selection.is_some() {
@@ -1713,12 +1717,32 @@ fn measured_inks(doc: &Document, id: LayerId) -> Result<Option<[[u64; 256]; 4]>>
             }
         }
     }
-    for area in surf.tiles().map(|(tile, _)| tile.rect()).filter(|area| !canvas.contains_rect(area)) {
-        if read(area)?.chunks_exact(format.channels()).any(|px| opacity(px) > 0.0 && opacity(px) < 1.0) {
+    // The adjustment covers the canvas and the layer's content, so an opaque pixel of the content past the canvas gets
+    // the same stretch and shows when it is revealed: its tones bound the ends the stretch may take.
+    let extent = canvas.union(&surf.content_bounds());
+    let mut beyond = [[0u64; 256]; 4];
+    for tile in surf.tiles().map(|(tile, _)| tile.rect()).filter(|area| !canvas.contains_rect(area)) {
+        if read(tile)?.chunks_exact(format.channels()).any(|px| opacity(px) > 0.0 && opacity(px) < 1.0) {
             return Ok(None);
         }
+        let area = tile.intersect(&extent);
+        if area.is_empty() {
+            continue;
+        }
+        let width = area.width() as usize;
+        for (i, px) in read(area)?.chunks_exact(format.channels()).enumerate() {
+            let (x, y) = (area.x0 + (i % width) as i32, area.y0 + (i / width) as i32);
+            if canvas.contains(x, y) || opacity(px) < 1.0 {
+                continue;
+            }
+            for (tones, ink) in beyond.iter_mut().zip(px) {
+                if let Some(count) = tones.get_mut(((1.0 - ink.clamp(0.0, 1.0)) * 255.0).round() as usize) {
+                    *count += 1;
+                }
+            }
+        }
     }
-    Ok(Some(inks))
+    Ok(Some((inks, beyond)))
 }
 
 /// The darkest and the lightest tone a histogram has samples of; `None` without two different ones.
@@ -1731,22 +1755,30 @@ fn outermost_tones(h: &[u64; 256]) -> Option<(f32, f32)> {
 /// Auto Tone and Auto Contrast on the stored inks of layer `id`, counted in `inks` ([`measured_inks`]): Auto Tone stretches
 /// cyan, magenta and yellow each from its own ends and leaves black alone, Auto Contrast all four from their common ends. As
 /// in Multichannel, Auto Tone leaves a flat ink alone and Auto Contrast moves it with the others, unless every ink is flat. An
-/// ink that goes further than where its ends would be put keeps that: paper stays white.
-fn auto_adjust_inks(s: &mut Session, label: &str, kind: &str, id: LayerId, inks: [[u64; 256]; 4]) -> Result<Value> {
-    let [cyan, magenta, yellow, _] = &inks;
-    let mut all = [0u64; 256];
-    inks.iter().for_each(|ink| all.iter_mut().zip(ink).for_each(|(a, v)| *a += v));
+/// ink that goes further than where its ends would be put keeps that, on the canvas and in the opaque content past it: paper
+/// stays white.
+fn auto_adjust_inks(s: &mut Session, label: &str, kind: &str, id: LayerId, (inks, beyond): InkHistograms) -> Result<Value> {
+    let sum = |hists: &[[u64; 256]]| {
+        let mut all = [0u64; 256];
+        hists.iter().for_each(|ink| all.iter_mut().zip(ink).for_each(|(a, v)| *a += v));
+        all
+    };
+    let (all, all_beyond) = (sum(&inks), sum(&beyond));
+    let with = |canvas: &[u64; 256], past: &[u64; 256]| sum(&[*canvas, *past]);
     let (goal, stretched) = match kind {
-        "contrast" if inks.iter().any(several_bins) => (INK_CONTRAST_ENDS, vec![&all; 4]),
+        "contrast" if inks.iter().any(several_bins) => (INK_CONTRAST_ENDS, vec![(&all, with(&all, &all_beyond)); 4]),
         "contrast" => (INK_CONTRAST_ENDS, Vec::new()),
-        _ => (INK_TONE_ENDS, vec![cyan, magenta, yellow]),
+        _ => (INK_TONE_ENDS, (0..3).map(|k| (&inks[k], with(&inks[k], &beyond[k]))).collect()),
     };
     s.edit(label, |doc, _| {
         let bounds = doc.bounds();
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         let extent = bounds.union(&surf.content_bounds());
-        for (k, ink) in stretched.into_iter().enumerate() {
-            let Some((darkest, lightest)) = outermost_tones(ink) else { continue };
+        for (k, (ink, reach)) in stretched.into_iter().enumerate() {
+            if outermost_tones(ink).is_none() {
+                continue;
+            }
+            let Some((darkest, lightest)) = outermost_tones(&reach) else { continue };
             let one = crate::color_channels::ColorChannels::from_indices([k], k + 1)?;
             let levels = stretch(clip_points(ink, AUTO_CLIP), (goal.0.min(darkest), goal.1.max(lightest)));
             crate::color_channels::adjust(surf, one, &levels, None, extent, None)?;
