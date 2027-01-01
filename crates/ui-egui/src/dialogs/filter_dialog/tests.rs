@@ -290,9 +290,13 @@ fn indexed_matte_tool_seeds_use_document_encoded_rgb() {
 }
 
 #[test]
-fn only_direction_angles_get_the_dial() {
-    // Every listed command still has a degree `angle` row, so the list cannot go stale.
+fn directions_and_lens_correction_get_the_dial() {
     let mut app = new_app();
+    let cmd = "filter.lensCorrection";
+    let rows = params(&mut app, cmd, photocraft_engine::commands::find(cmd).unwrap().params);
+    let angle = rows.iter().find(|p| p.key == "angle").unwrap();
+    assert!(matches!(angle.kind, ParamKind::Angle { min, max, decimals, .. } if min <= -360.0 && max >= 360.0 && decimals >= 2));
+    // Every listed command still has a degree `angle` row, so the list cannot go stale.
     let mut has_dial = |cmd: &str| {
         let spec = photocraft_engine::commands::find(cmd).unwrap_or_else(|| panic!("{cmd} is not a command")).params;
         params(&mut app, cmd, spec).iter().any(|p| p.key == "angle" && matches!(p.kind, ParamKind::Angle { .. }))
@@ -300,10 +304,8 @@ fn only_direction_angles_get_the_dial() {
     for cmd in ANGLE_DIAL {
         assert!(has_dial(cmd), "{cmd} has no angle dial");
     }
-    // Rotation amounts and angles with another zero keep their slider.
-    for cmd in
-        ["filter.distort.twirl", "image.rotation.arbitrary", "image.crop", "filter.blurGallery.tiltShift", "filter.lensCorrection", "filter.render.flame"]
-    {
+    // Other rotation amounts and angles with another zero keep their slider.
+    for cmd in ["filter.distort.twirl", "image.rotation.arbitrary", "image.crop", "filter.blurGallery.tiltShift", "filter.render.flame"] {
         assert!(!has_dial(cmd), "{cmd}");
     }
 }
@@ -2828,6 +2830,8 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
 mod lens_correction_defaults_tests;
 #[path = "lens_labels_tests.rs"]
 mod lens_labels_tests;
+#[path = "lens_reopen_tests.rs"]
+mod lens_reopen_tests;
 
 #[test]
 fn trim_checkbox_drag_clears_then_checks_without_touching_the_fourth_side() {

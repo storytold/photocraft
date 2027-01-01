@@ -449,15 +449,17 @@ fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
     let id = s.edit("Add Blank Video Layer", |doc, active| {
         store(doc);
         let fmt = doc.pixel_format();
-        if doc.timeline.is_none() {
-            doc.timeline = Some(Timeline::new(1, new_timeline_fps(doc.size.width, doc.size.height)));
-        }
-        let fps = doc.timeline.as_ref().map_or(30.0, |t| t.fps);
-        let n = doc.timeline.as_ref().map_or(1, |t| t.duration).max(1);
+        let t = doc.timeline.get_or_insert_with(|| Timeline::new(1, new_timeline_fps(doc.size.width, doc.size.height)));
+        // Use the timeline's own rate for five seconds of blank footage. A longer timeline stays intact.
+        t.clamp();
+        let fps = t.fps;
+        let five_seconds = (5.0 * f64::from(fps)).round() as usize;
+        let n = t.duration.max(five_seconds);
         // A loaded timeline's duration bypasses the validation of timeline.create / setProps.
         if n > crate::timeline_cmds::MAX_DURATION {
-            return Err(EngineError::Other(format!("the timeline is {n} frames; a video layer is limited to {} frames", crate::timeline_cmds::MAX_DURATION)));
+            return Err(EngineError::Other(format!("the new video layer would exceed the limit of {} frames", crate::timeline_cmds::MAX_DURATION)));
         }
+        grow_duration(t, n);
         let frames: Vec<Surface> = (0..n).map(|_| Surface::new(fmt)).collect();
         let name = doc.next_layer_name("Video Layer");
         let mut l = Layer::raster(name, fmt);
@@ -1338,6 +1340,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod blank_group_tests;
+#[cfg(test)]
+mod blank_length_tests;
 #[cfg(test)]
 mod blank_modes_tests;
 #[cfg(test)]

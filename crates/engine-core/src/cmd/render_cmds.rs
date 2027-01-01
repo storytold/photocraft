@@ -1,7 +1,7 @@
 //! Filter › Render › Flame…, Picture Frame… and Tree…: procedural renderers
 //! (`photocraft_algo::render2`). They draw onto the active pixel layer (or a
-//! new layer with `newLayer: true`, or when the active layer has no pixels),
-//! inside the selection, in any colour mode and depth, as one undo step.
+//! new layer with `newLayer: true`, or for eligible non-pixel targets),
+//! inside the selection, as one undo step.
 //! Results report what was drawn (`layer`, `bounds`, `primitives`) so agents
 //! can verify them without screenshots.
 
@@ -145,6 +145,7 @@ fn canvas(s: &Session) -> Result<Rect> {
 const FLAME_ORANGE: [f32; 4] = [1.0, 110.0 / 255.0, 28.0 / 255.0, 1.0];
 
 fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
+    smart_object_refusal(s, "filter.render.flame", p)?;
     let mut m = normalized(p, &["color"]);
     let custom = m.get("useCustomColor").and_then(Value::as_bool).unwrap_or(m.contains_key("color"));
     if !custom {
@@ -181,11 +182,16 @@ fn selected_area(s: &Session) -> Result<Rect> {
     Ok(picture_frame_area(&s.active().ok_or(EngineError::NoDocument)?.doc))
 }
 
-/// Why Tree can't run on a smart object (#32299), `None` when it can: it needs `newLayer: true`.
+/// Flame and Tree need `newLayer: true` on a smart object (#30316, #32299).
 /// A targeted layer mask was not measured and keeps today's behaviour: the call's own `"target"`
 /// decides when it has one (`p` is the call with the Channels panel's target filled in), else the
 /// selected channel. `"layer": null` names no layer.
-pub(crate) fn smart_object_refusal_reason(s: &Session, p: &Value) -> Result<Option<&'static str>> {
+pub(crate) fn smart_object_refusal_reason(s: &Session, id: &str, p: &Value) -> Result<Option<&'static str>> {
+    let reason = match id {
+        "filter.render.flame" => "Flame isn't available on a Smart Object.",
+        "filter.render.tree" => "Tree isn't available on a Smart Object.",
+        _ => return Ok(None),
+    };
     if p.get("newLayer").and_then(Value::as_bool).unwrap_or(false) {
         return Ok(None);
     }
@@ -199,12 +205,12 @@ pub(crate) fn smart_object_refusal_reason(s: &Session, p: &Value) -> Result<Opti
         return Ok(None);
     }
     let layer = crate::commands::explicit_layer(s, p)?.or(st.active_layer);
-    Ok(layer.and_then(|i| st.doc.layer(i)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))).then_some("Tree isn't available on a Smart Object."))
+    Ok(layer.and_then(|i| st.doc.layer(i)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))).then_some(reason))
 }
 
-/// [`smart_object_refusal_reason`] as the refusal `run_tree` and `Session::admit` answer with.
-pub(crate) fn smart_object_refusal(s: &Session, p: &Value) -> Result<()> {
-    match smart_object_refusal_reason(s, p)? {
+/// Report the same refusal during admission and direct execution.
+pub(crate) fn smart_object_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    match smart_object_refusal_reason(s, id, p)? {
         Some(message) => Err(EngineError::Automation { code: crate::error::AutomationErrorCode::CommandDisabled, message: message.into() }),
         None => Ok(()),
     }
@@ -231,7 +237,7 @@ fn tree_seed(m: &mut Map<String, Value>) -> Result<u32> {
 pub(crate) const TREE: &str = "filter.render.tree";
 
 fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
-    smart_object_refusal(s, p)?;
+    smart_object_refusal(s, "filter.render.tree", p)?;
     let mut m = normalized(p, &["leavesColor", "branchesColor"]);
     let seed = tree_seed(&mut m)?;
     index_param(&mut m, "baseTreeType", &render2::tree_type_names());
@@ -297,7 +303,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Flame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesOneDirection|multipleFlamesPathDirections|multipleFlamesVariousLength|candleLight","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color=#ff6e1c,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
+            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesOneDirection|multipleFlamesPathDirections|multipleFlamesVariousLength|candleLight","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color=#ff6e1c,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine"="medium","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
             enabled: has_doc,
             run: run_flame,
             journal: true,
@@ -317,7 +323,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Tree…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"baseTreeType":1..34=1,"lightDirection":1..5=3,"leavesAmount":0..100=50,"leavesSize":0..200=100,"branchesHeight":50..300=100,"branchesThickness":50..200=100,"defaultLeaves":bool=true,"leavesColor":color,"customBranchColor":bool,"branchesColor":color,"flatShading":bool,"randomizeShapes":bool,"arrangement":1..100=1,"seed":u32? (while arrangement is 1; a random run returns the one it drew),"x":0..1=0.5,"y":0..1=0.95,"size":0.05..2=0.8,"newLayer":bool} → {layer,newLayer,bounds,primitives,treeType,seed}"##,
+            params: r##"{"baseTreeType":1..34=1,"lightDirection":1..5=3,"leavesAmount":0..100=50,"leavesSize":0..200=100,"branchesHeight":50..300=100,"branchesThickness":50..200=100,"defaultLeaves":bool=true,"leavesColor":color,"customBranchColor":bool,"branchesColor":color,"flatShading":bool,"tilt":0..24=0,"randomizeShapes":bool,"arrangement":1..100=1,"seed":u32? (while arrangement is 1; a random run returns the one it drew),"x":0..1=0.5,"y":0..1=0.95,"size":0.05..2=0.8,"newLayer":bool} → {layer,newLayer,bounds,primitives,treeType,seed}"##,
             enabled: has_doc,
             run: run_tree,
             journal: true,

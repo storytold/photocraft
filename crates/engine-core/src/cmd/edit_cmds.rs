@@ -1374,26 +1374,28 @@ fn new_from_clipboard(s: &mut Session) -> Result<Value> {
     Ok(json!({"document": i, "width": w, "height": h}))
 }
 
-/// `pixels` asks a copy with a selection to lift the selected pixels from a shape layer too.
+/// `pixels` asks for the active layer's selected pixels, as used by Free Transform on a copy.
 fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id = active_id(s)?;
     let has_sel = d.doc.selection.is_some();
-    let several = !cut && crate::layer_multi_cmds::multi(s, &Value::Null);
+    let several = !cut && d.selected_layers().len() > 1;
+    let group = d.doc.layer(id).is_some_and(|l| l.is_group() && l.artboard().is_none() && l.frame.is_none());
     let label = if cut {
         "Layer Via Cut"
-    } else if several || d.doc.layer(id).is_some_and(|l| l.is_group() && l.artboard().is_none() && l.frame.is_none()) {
+    } else if several || group {
         "Duplicate Layer"
     } else {
         "Layer Via Copy"
     };
-    if !has_sel && several {
-        // No selection, several layers selected: copy every one of them (Photoshop, #2777).
+    // Keep the previous pixel path for mixed group selections, frames and artboards (#30549).
+    let same_kind = |&key| d.doc.layer(key).is_some_and(|l| l.is_group() == group && l.artboard().is_none() && l.frame.is_none());
+    if several && (!has_sel || (!pixels && d.selected_layers().iter().all(same_kind))) {
         return crate::layer_multi_cmds::duplicate_selected(s, true, label);
     }
     // One shape layer with a selection: the whole shape is copied, still editable, and the selection stays.
     let whole_shape = has_sel && !cut && !several && !pixels && d.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
-    if !cut && (!has_sel || whole_shape) {
+    if !cut && (!has_sel || whole_shape || (group && !several && !pixels)) {
         let label = if whole_shape { "Shape Layer Via Copy" } else { label };
         let nid = s.edit(label, |doc, active| {
             let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
@@ -2685,3 +2687,7 @@ mod layer_via_appearance_tests;
 #[cfg(test)]
 #[path = "layer_via_cut_multi_tests.rs"]
 mod layer_via_cut_multi_tests;
+
+#[cfg(test)]
+#[path = "layer_via_copy_multi_selection_tests.rs"]
+mod layer_via_copy_multi_selection_tests;
