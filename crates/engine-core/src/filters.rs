@@ -132,6 +132,10 @@ fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
 /// does (#27243).
 pub const BOX_BLUR_EMPTY: &str = "Could not complete the Box Blur command because the selected area is empty.";
 
+/// What Minimum says on a pixel layer that shows nothing, with or without a selection (#30898). Pixels the Eraser
+/// cleared keep their colour bytes and count as nothing; paint beside the canvas counts.
+pub const MINIMUM_EMPTY: &str = "Could not complete the Minimum command because the selected area is empty.";
+
 /// Why Lens Blur refuses an alpha channel as its depth on a Smart Object: a smart filter re-renders from its params
 /// alone, without the document's channels, so the depth would be lost (#7400). Applying it and editing a recorded
 /// filter's params both refuse it.
@@ -607,6 +611,13 @@ pub const DIFFUSE_EMPTY: &str = "Could not complete the Diffuse command because 
 /// empty, while a layer whose default pixel is opaque, or that has no alpha, shows and runs. A mask, an alpha channel, the Quick Mask or colour channels as the target (named
 /// in the call or selected in the Channels panel), and a smart object, run as before.
 pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    no_visible_pixels_refusal(s, p, DIFFUSE_EMPTY, false)
+}
+
+/// Refuses with `message` when the pixel layer `p` targets shows nothing (see [`diffuse_empty_refusal`] for what that
+/// counts). With `count_beside_canvas`, paint beside the canvas also counts in a layer that is opaque by default (see
+/// [`paint_beside_canvas`]). A tile that cannot be read from scratch storage is that error, not an empty layer.
+fn no_visible_pixels_refusal(s: &Session, p: &Value, message: &str, count_beside_canvas: bool) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
@@ -617,8 +628,9 @@ pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
         // Without alpha every pixel is covered, also where nothing is stored.
         && surface.format().alpha
         && !crate::adjust_cmds::has_visible_pixels(surface, d.doc.bounds())?
+        && !(count_beside_canvas && paint_beside_canvas(surface, d.doc.bounds())?)
     {
-        return Err(EngineError::Other(DIFFUSE_EMPTY.into()));
+        return Err(EngineError::Other(message.into()));
     }
     Ok(())
 }
@@ -653,6 +665,8 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.sharpen.sharpenEdges"
             | "filter.sharpen.sharpenMore"
             | "filter.sharpen.unsharpMask"
+            | "filter.stylize.findEdges"
+            | "filter.stylize.solarize"
             | "filter.stylize.tiles"
             | "filter.stylize.wind"
             | "filter.stylize.extrude"
@@ -683,8 +697,8 @@ pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
 
 /// Whether `s` has a visible pixel beside the canvas that differs from the default pixel (#27719). In a layer that is
 /// opaque by default, as some imported backgrounds are, `has_visible_pixels` looks at the canvas alone, because the fill
-/// beside it can't be told from paint. Only the filters in [`requires_pixels`] ask this: the other commands that share
-/// that function stay as they are.
+/// beside it can't be told from paint. Only Minimum and the filters in [`requires_pixels`] ask this: the other commands
+/// that share that function stay as they are.
 fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
     let (fmt, default) = (s.format(), s.default_bytes());
     let (alpha, bpp, side) = (fmt.channels() - 1, fmt.bytes_per_pixel(), photocraft_geom::TILE_SIZE as usize);
@@ -745,10 +759,26 @@ fn step_on_pixels(id: &str) -> Option<&'static str> {
 }
 
 pub(crate) const BOX_BLUR_ID: &str = "filter.blur.boxBlur";
+pub(crate) const MINIMUM_ID: &str = "filter.other.minimum";
 
-/// Refuses Box Blur with `p` (its target filled in) on a pixel layer with nothing on it (#27243). Also run before a
-/// floating selection is dropped (`Session::admit`), so a refusal leaves the float in place.
-pub(crate) fn box_blur_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+/// Refuses empty-layer targets before dispatch drops a floating selection (#27243, #30898).
+pub(crate) fn pre_drop_empty_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if matches!(id, BOX_BLUR_ID | MINIMUM_ID) && crate::float_cmds::drops_for(s, id) {
+        empty_filter_refusal_for(s, id, p)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn empty_filter_refusal_for(s: &Session, id: &str, p: &Value) -> Result<()> {
+    match id {
+        BOX_BLUR_ID => empty_raster_refusal(s, p, BOX_BLUR_EMPTY),
+        // Paint beside the canvas runs as before, also when the layer is opaque by default (#30898).
+        MINIMUM_ID => no_visible_pixels_refusal(s, p, MINIMUM_EMPTY, true),
+        _ => Ok(()),
+    }
+}
+
+fn empty_raster_refusal(s: &Session, p: &Value, message: &str) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
@@ -758,9 +788,20 @@ pub(crate) fn box_blur_empty_refusal(s: &Session, p: &Value) -> Result<()> {
         && surface.default_is_clear()
         && surface.content_bounds().is_empty()
     {
-        return Err(EngineError::Other(BOX_BLUR_EMPTY.into()));
+        return Err(EngineError::Other(message.into()));
     }
     Ok(())
+}
+
+/// The layer a filter with `p` runs on: an alpha channel or the Quick Mask is filtered without one, as every ink is after the
+/// layers were deselected (#32178), so there it may be `None`; a layer the call names is still looked up, and every other
+/// target needs one.
+fn filter_layer(s: &Session, p: &Value) -> Result<Option<photocraft_doc::LayerId>> {
+    if matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Alpha(_) | crate::channel_cmds::Target::QuickMask) {
+        Ok(crate::commands::explicit_layer(s, p)?.or_else(|| s.active().and_then(|d| d.active_layer)))
+    } else {
+        crate::commands::layer_param(s, p).map(Some)
+    }
 }
 
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
@@ -789,7 +830,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let mut fp = params_for(id, p).ok_or_else(|| EngineError::Other(format!("unknown filter {id}")))?;
     crate::filters_ext::resolve(s, &mut fp, p)?;
     crate::filters_ext::displace_map_refusal(&fp, p)?;
-    let layer = crate::commands::layer_param(s, p)?;
+    let layer = filter_layer(s, p)?;
     if id == "filter.blur.surfaceBlur"
         && let FilterParams::SurfaceBlur { radius, .. } = &mut fp
     {
@@ -802,7 +843,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     // the filter would change only the variation showing, which picking another one would lose.
     // Its mask, an alpha channel or the Quick Mask are filtered as on any layer.
     if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-        && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| l.generative.is_some() && matches!(l.content, LayerContent::Raster(_)))
+        && s.active().zip(layer).and_then(|(d, id)| d.doc.layer(id)).is_some_and(|l| l.generative.is_some() && matches!(l.content, LayerContent::Raster(_)))
     {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
     }
@@ -811,9 +852,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     if id == DIFFUSE_ID {
         diffuse_empty_refusal(s, p)?;
     }
-    if id == BOX_BLUR_ID {
-        box_blur_empty_refusal(s, p)?;
-    }
+    empty_filter_refusal_for(s, id, p)?;
     let mut label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();
     let mut params = p.clone();
@@ -835,13 +874,15 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     if let Some(name) = step_on_pixels(id)
         && colors.is_none()
         && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-        && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
+        && s.active().zip(layer).and_then(|(d, id)| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
     {
         label = name.to_string();
     }
     let id = id.to_string();
     let p = p.clone();
-    let layer_id = layer.0;
+    let layer_id = layer.map(|id| id.0);
+    // The composite reads full ink as black. A single channel still filters the stored samples (#30266).
+    let filter_tone = s.filtering_all_inks && matches!(fp, FilterParams::FindEdges | FilterParams::Solarize);
     // The colour of the moment, also when an action or Last Filter runs the filter again.
     let background = s.tools.background;
     // A background job when started with `Session::start` (#210): the filter runs on a worker,
@@ -874,17 +915,34 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             // Stagger turns the rows of a whole layer mask, as wide as its layer (measured, #32458).
             let whole_mask =
                 turns_rows(&fp) && sel_bounds.is_none_or(|b| b.is_empty()) && crate::channel_cmds::target_of(&p) == crate::channel_cmds::Target::Mask;
-            let masked = doc.layer(layer).and_then(|l| l.surface()).filter(|_| whole_mask).map(photocraft_raster::Surface::content_bounds);
+            let masked = layer.and_then(|id| doc.layer(id)).and_then(|l| l.surface()).filter(|_| whole_mask).map(photocraft_raster::Surface::content_bounds);
             // Neighbourhood filters repeat edge pixels at the canvas edge (or past it, where the
             // layer has off-canvas pixels) instead of fading in transparency, as Photoshop does.
-            if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, Some(layer), &p)? {
+            let channel = if filter_tone {
+                // InkTone inverts the implicit default too. Keep unvisited tiles sparse.
+                Some(crate::channel_cmds::target_surface(doc, layer, &p)?.0)
+            } else {
+                crate::channel_cmds::channel_surface_for_filter(doc, layer, &p)?
+            };
+            if let Some(surf) = channel {
                 prepare_kernel(&mut fp)?;
                 let content = doc_bounds.union(&surf.content_bounds()).union(&masked.unwrap_or(doc_bounds));
                 let frame = if whole_mask { content } else { bounds };
                 let area = algo::output_area(&fp, content, frame, sel_bounds);
-                *surf = filter(surf, &fp, area, frame, selection.as_ref(), algo::separable::edge_extent(doc_bounds, content))?;
+                let extent = algo::separable::edge_extent(doc_bounds, content);
+                if filter_tone {
+                    let mut tone = crate::channel_cmds::InkTone::lazy(surf)?;
+                    let read = if matches!(fp, FilterParams::FindEdges) { area.inflate(1) } else { area };
+                    tone.reach_with([read.intersect(&content)], || ctx.check())?;
+                    tone.painted = filter(&tone.painted, &fp, area, frame, selection.as_ref(), extent)?;
+                    tone.store_with(surf, area, || ctx.check())?;
+                } else {
+                    *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
+                }
                 return Ok(fp.clone());
             }
+            // Every other target is a layer's: `layer` is there for it.
+            let layer = layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
             // Filters that make pixels transparent (Color to Alpha) turn the Background into a
             // normal layer first, as the erasers do: it can't hold transparency.
             let changes_alpha = doc.layer(layer).is_some_and(|layer| edits_transparency(&fp, layer));
@@ -1201,12 +1259,13 @@ pub(crate) fn admit_surface_blur_target(s: &Session, id: &str, p: &Value) -> Res
         return Ok(());
     }
     let p = crate::channel_cmds::inject_target(s, id, p.clone());
-    let layer = crate::commands::layer_param(s, &p)?;
+    let layer = filter_layer(s, &p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     if crate::channel_cmds::target_of(&p) != crate::channel_cmds::Target::Pixels {
         // The runner's own lookup of the mask or channel, on a copy.
-        return crate::channel_cmds::target_surface(&mut photocraft_doc::Document::clone(doc), Some(layer), &p).map(|_| ());
+        return crate::channel_cmds::target_surface(&mut photocraft_doc::Document::clone(doc), layer, &p).map(|_| ());
     }
+    let layer = layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
     let l = doc.layer(layer).ok_or(EngineError::NoLayer(layer))?;
     if l.generative.is_some() && matches!(l.content, LayerContent::Raster(_)) {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
@@ -1385,6 +1444,44 @@ pub(crate) fn remember_halftone_values(s: &mut Session, params: &Value) {
         used.insert(key.to_owned(), value);
     }
     s.slot_or_default_mut::<LastHalftoneValues>().0 = Some(used);
+}
+
+/// Make Work Path's tolerance (#29307): the last explicit in-range value a run of it committed, not yet taken by the
+/// app ([`Session::take_work_path_tolerance`]). Kept apart from the journal, as [`LastRun`] is: a Conditional replaces
+/// the journal entries of the steps it played by its own, so a step inside one is seen only here.
+#[derive(Default)]
+pub(crate) struct WorkPathTolerance(Option<f64>);
+
+/// Keeps the tolerance a successful Make Work Path run passed, in the order the runs finish. A run that left it out
+/// or passed one outside the command's range (the command clamps it) leaves the value as it was.
+pub(crate) fn note_work_path_run(s: &mut Session, id: &str, p: &Value) {
+    if id != WORK_PATH_ID {
+        return;
+    }
+    if let Some(tolerance) = p.get("tolerance").and_then(Value::as_f64).filter(|t| (0.5..=10.0).contains(t)) {
+        s.slot_or_default_mut::<WorkPathTolerance>().0 = Some(tolerance);
+    }
+}
+
+/// The value [`restore_work_path_tolerance`] puts back.
+pub(crate) fn peek_work_path_tolerance(s: &Session) -> Option<f64> {
+    s.slot_or_default::<WorkPathTolerance>().0
+}
+
+/// Puts the value back that a command which failed found, dropping what its steps noted.
+pub(crate) fn restore_work_path_tolerance(s: &mut Session, before: Option<f64>) {
+    s.slot_or_default_mut::<WorkPathTolerance>().0 = before;
+}
+
+/// The command [`note_work_path_run`] follows.
+pub(crate) const WORK_PATH_ID: &str = "select.toWorkPath";
+
+impl Session {
+    /// The tolerance Make Work Path last ran with, once: the app's dialog and Paths button follow it (#29307). It
+    /// includes a run inside an action or a Conditional, which leaves no journal entry of its own.
+    pub fn take_work_path_tolerance(&mut self) -> Option<f64> {
+        self.slot_or_default_mut::<WorkPathTolerance>().0.take()
+    }
 }
 
 /// The most recent filter command in the session journal, retargeted at the active layer: dialogs

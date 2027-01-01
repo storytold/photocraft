@@ -465,9 +465,19 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
 }
 
 /// Visibility gestures name a layer for replay, since document-local ids change on another image.
+/// A Make Selection step keeps the feather it ran with.
 /// 32-bit Preview Options keeps a document's value for each one left out, so its step takes all
 /// three as the document has them now, after the command (#27409).
 pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
+    // Playback reads a step without a feather as 0, so one that used the remembered feather names it (#29272).
+    if s.recording.target.is_some() && id == "path.toSelection" && p.get("remember") != Some(&Value::Bool(false)) {
+        // `null` params mean none, as `{}` does.
+        if p.is_null() {
+            p = json!({});
+        }
+        let Some(object) = p.as_object_mut() else { return p };
+        object.entry("feather").or_insert_with(|| json!(crate::vector_cmds::make_selection_values(s).0));
+    }
     if s.recording.target.is_some()
         && id == "view.thirtyTwoBitPreviewOptions"
         && let Some(h) = s.active().and_then(|st| s.color().hdr.get(&st.doc.id))
@@ -477,6 +487,15 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
             "exposure": h.exposure,
             "gamma": h.gamma,
         });
+    }
+    // A vector paste's view centre belongs to the canvas where it was confirmed. Replay uses the
+    // destination's selection or canvas centre, as when the action is saved and loaded again.
+    if s.recording.target.is_some()
+        && id == "edit.paste"
+        && p.get("as").is_some()
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove("viewportCenter");
     }
     if s.recording.target.is_none() || id != "layer.setProps" || p.get("visible").is_none() {
         return p;

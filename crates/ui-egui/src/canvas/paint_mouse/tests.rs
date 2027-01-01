@@ -649,7 +649,8 @@ fn chosen_clear_stays_on_a_locked_background() {
     h.state_mut().ui.tool_options.brush_clear = true;
     let bg = h.state().session.active().unwrap().doc.background().unwrap().id;
     h.state_mut().run("layer.select", json!({"layer": bg.0})).unwrap();
-    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
+    h.state_mut().run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
+    assert!(h.state().session.active().unwrap().doc.layer(bg).unwrap().locks.all, "the Background has Lock All");
     h.run_steps(2);
     drag(&mut h, PointerButton::Primary);
     assert!(h.state().ui.tool_options.brush_clear, "the Mode still reads Clear");

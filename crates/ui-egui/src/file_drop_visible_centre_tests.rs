@@ -84,10 +84,13 @@ fn every_page_of_a_pdf_lands_there_while_a_frame_is_selected() {
 }
 
 #[test]
-fn other_drops_keep_the_centre_of_the_document() {
+fn other_drops_keep_their_centre() {
     assert_near(drop_image(&mut app_showing(0.5, [400.0, 300.0], 0.0)), DOCUMENT_CENTRE, "the whole document in view");
     assert_near(drop_image(&mut app_showing(4.0, [185.0, 115.0], 30.0)), DOCUMENT_CENTRE, "a rotated view");
     let mut selected = app_showing(4.0, [185.0, 115.0], 0.0);
     selected.run("select.rect", json!({"x": 700, "y": 500, "width": 50, "height": 50})).unwrap();
-    assert_near(drop_image(&mut selected), DOCUMENT_CENTRE, "with a selection");
+    assert_near(drop_image(&mut selected), [725.0, 525.0], "a selection out of view: its own centre (#30958)");
+    let mut round = app_showing(4.0, [185.0, 115.0], 0.0);
+    round.run("select.rect", json!({"x": 700, "y": 500, "width": 50, "height": 50, "ellipse": true})).unwrap();
+    assert_near(drop_image(&mut round), DOCUMENT_CENTRE, "a selection that takes no file");
 }

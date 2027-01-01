@@ -20,6 +20,17 @@ use crate::{EngineError, Result, Session};
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
+
+/// The workspace can make its own selection, but it always needs a supported document mode.
+pub fn select_mask_document(s: &Session) -> std::result::Result<(), String> {
+    use photocraft_color::ColorMode;
+    let d = s.active().ok_or_else(|| "no document open".to_string())?;
+    if matches!(d.doc.mode, ColorMode::Bitmap | ColorMode::Indexed) {
+        return Err("Select and Mask is unavailable in Bitmap and Indexed Color documents".into());
+    }
+    Ok(())
+}
+
 /// The enabled check of `select.focusArea`: a document that is not in Bitmap or Indexed Color mode (#27013). The
 /// reference application greys the command in both; Duotone and Multichannel are not measured and stay enabled.
 fn has_focus_area_mode(s: &Session) -> std::result::Result<(), String> {
@@ -32,6 +43,7 @@ fn has_focus_area_mode(s: &Session) -> std::result::Result<(), String> {
     }
 }
 fn has_selection_or_mask(s: &Session) -> std::result::Result<(), String> {
+    select_mask_document(s)?;
     let d = s.active().ok_or_else(|| "no document open".to_string())?;
     if d.doc.selection.is_some() {
         return Ok(());
@@ -1534,6 +1546,9 @@ mod quick_add_full_tests;
 mod quick_edge_ring_depth_tests;
 #[cfg(test)]
 mod quick_pasteboard_tests;
+#[cfg(test)]
+#[path = "select_mask_modes_tests.rs"]
+mod select_mask_modes_tests;
 #[cfg(test)]
 #[path = "select_subject_background_bounds_tests.rs"]
 mod select_subject_background_bounds_tests;
