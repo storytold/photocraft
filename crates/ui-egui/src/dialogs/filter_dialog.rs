@@ -129,8 +129,7 @@ const GAUSSIAN_BLUR_RADIUS: SliderScale = SliderScale::custom(
 );
 
 /// Gives the slider of a filter's row its own scale, where the reference application has one.
-/// Add Noise filter layers use the parsed Amount scale in both creation and editing dialogs.
-fn filter_slider_scale(command: &str, p: &mut Param, filter_layer: bool) {
+fn filter_slider_scale(command: &str, p: &mut Param) {
     let ParamKind::Range { scale, .. } = &mut p.kind else { return };
     *scale = match (command, p.key.as_str()) {
         ("filter.blur.boxBlur", "radius") | ("filter.blur.motionBlur", "distance") => SliderScale::Table(LONG_BLUR_TRACK),
@@ -143,7 +142,7 @@ fn filter_slider_scale(command: &str, p: &mut Param, filter_layer: bool) {
         }
         ("filter.distort.wave", "generators" | "wavelengthMin" | "wavelengthMax" | "amplitudeMin" | "amplitudeMax") => SliderScale::Linear,
         ("filter.noise.median", "radius") => SliderScale::Table(MEDIAN_RADIUS_TRACK),
-        ("filter.noise.addNoise", "amount") if !filter_layer => SliderScale::Linear,
+        ("filter.noise.addNoise", "amount") => SliderScale::Linear,
         ("filter.other.highPass" | "filter.sharpen.unsharpMask", "radius") => SliderScale::Table(RADIUS_TRACK),
         ("filter.sharpen.unsharpMask", "amount") => SliderScale::Table(UNSHARP_AMOUNT_TRACK),
         ("filter.sharpen.unsharpMask", "threshold") | ("filter.stylize.traceContour", "level") => SliderScale::Table(LEVEL_TRACK),
@@ -749,10 +748,6 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
-    params_for_target(app, command, spec, &Value::Null)
-}
-
-fn params_for_target(app: &mut PhotocraftApp, command: &str, spec: &str, target: &Value) -> Vec<Param> {
     fn reduce_noise_tooltip(command: &str, p: Param) -> Param {
         match (command, p.key.as_str()) {
             ("filter.noise.reduceNoise", "strength") => p.tooltip(tl!("Increase Strength to smooth grain. Higher values can soften fine details.")),
@@ -796,7 +791,6 @@ fn params_for_target(app: &mut PhotocraftApp, command: &str, spec: &str, target:
         }
     }
     let zigzag = command == "filter.distort.zigZag";
-    let filter_layer = command.starts_with(photocraft_engine::filter_layer::NEW_PREFIX) || super::filter_layer_dialog::is_target(target);
     let filter = filter_of(command);
     let command = filter.as_ref();
     let documents = document_keys(spec);
@@ -888,7 +882,7 @@ fn params_for_target(app: &mut PhotocraftApp, command: &str, spec: &str, target:
             p = range_unit(command, p);
             p = wave_limit_row(command, p);
             round_corners_default(command, &mut p);
-            filter_slider_scale(command, &mut p, filter_layer);
+            filter_slider_scale(command, &mut p);
             color_halftone_angle_range(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
@@ -2403,7 +2397,7 @@ pub(crate) fn color_halftone_raw_angles<'a>(values: impl IntoIterator<Item = (&'
 /// nothing itself; [`finish`] remembers a recorded step's OK.
 pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<String, Value>, target: Value) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
-    let mut params = params_for_target(app, command, spec.params, &target);
+    let mut params = params(app, command, spec.params);
     let library_shape = command == rows::SHAPE_BLUR && rows::offer_library_shape(&mut params, recorded);
     let base = fields(app, command, &params);
     let reset = reset_values(command, &params, &base);
@@ -2468,7 +2462,7 @@ fn lens_scale_as_rendered(params: &mut [Param], recorded: &Map<String, Value>) -
 /// parameters): the `recorded` parameters overlay the spec's defaults. Alt+Cancel restores the defaults and keeps
 /// the recorded keys the dialog does not show (a plug-in's `id`).
 pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: &str, spec: &str, recorded: &Map<String, Value>, target: Value) -> DialogId {
-    let params = params_for_target(app, command, spec, &target);
+    let params = params(app, command, spec);
     let hidden: Map<String, Value> = recorded.iter().filter(|(k, _)| !params.iter().any(|p| p.key == **k)).map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut fixed = DialogFields::new();
     overlay(&params, &hidden, &mut fixed);

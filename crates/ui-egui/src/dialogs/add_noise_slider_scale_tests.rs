@@ -19,6 +19,8 @@ fn add_noise_amount_uses_the_whole_track_evenly() {
     }
 }
 
+/// The filter-layer dialogs (new and re-edited) give the Amount row the same linear track as the command dialog: the
+/// midpoint is about 200 %. The test keeps the name it had when filter layers still used the logarithmic track.
 #[test]
 fn add_noise_filter_layer_amount_stays_logarithmic() {
     use craft::ui::patterns::form_dialogs::HostedParamDialog;
@@ -52,6 +54,6 @@ fn add_noise_filter_layer_amount_stays_logarithmic() {
         h.run_steps(4);
         let dialog = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
         let amount = dialog.fields().number("amount").unwrap();
-        assert!((5.0..8.0).contains(&amount), "the midpoint gives {amount} when editing = {editing}");
+        assert!((195.0..205.0).contains(&amount), "the midpoint gives {amount} when editing = {editing}");
     }
 }
