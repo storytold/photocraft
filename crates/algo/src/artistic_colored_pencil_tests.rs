@@ -34,6 +34,19 @@ fn no_pressure_shows_only_the_paper_at_each_brightness() {
 }
 
 #[test]
+fn a_tinted_background_keeps_its_earlier_paper_range() {
+    let s = patches();
+    let mut e = GalleryEffect::new(GalleryFilter::ColoredPencil);
+    e.set("strokePressure", 0.0);
+    e.background = [0.0, 0.0, 1.0, 1.0];
+    for (value, blue) in [(0.0, 0.7), (25.0, 0.85), (50.0, 1.0)] {
+        e.set("paperBrightness", value);
+        let out = draw(&s, &e, 192);
+        assert!(out.as_chunks::<4>().0.iter().all(|p| (p[2] - blue).abs() < 0.003 && p[0] == 0.0 && p[1] == 0.0));
+    }
+}
+
+#[test]
 fn opposite_sides_of_the_edge_keep_their_own_pigment_and_alpha() {
     let s = patches();
     let input = s.read_region(B);

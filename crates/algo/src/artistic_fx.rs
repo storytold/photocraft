@@ -889,7 +889,9 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
         F::ColoredPencil => {
             let width = g("pencilWidth");
             let pressure = 1.0 - (1.0 - g("strokePressure") / 15.0).powi(4);
-            let paper = map(bg, |v| v * g("paperBrightness") / 50.0);
+            // White paper spans black to white. A tinted Background keeps the earlier 70% to 100% range.
+            let brightness = g("paperBrightness") / 50.0;
+            let paper = if bg == [1.0; 3] { map(bg, |v| v * brightness) } else { map(bg, |v| v * (0.7 + 0.3 * brightness)) };
             if pressure == 0.0 {
                 win.c.fill(paper);
                 return true;
