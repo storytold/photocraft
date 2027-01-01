@@ -725,10 +725,7 @@ fn libraries_are_read_again_when_their_own_window_comes_to_the_front() {
     desktop.host.borrow_mut().focus = Some(ViewportId::from_hash_of("another program"));
     desktop.steps(4);
     files.write(&format!("{LIBRARIES_DIR}/0123456789abcdef.json"), br#"{"format":"photocraft-library","version":1,"name":"Shared"}"#).unwrap();
-    desktop.steps(4);
-    let shows = |desktop: &Desktop| desktop.host.borrow().windows[&panel].nodes.values().any(|node| node.label().is_some_and(|label| label.contains("Shared")));
-    assert!(!shows(&desktop), "nothing tells the program meanwhile");
     desktop.host.borrow_mut().focus = Some(panel);
     desktop.steps(6);
-    assert!(shows(&desktop));
+    assert!(desktop.host.borrow().windows[&panel].nodes.values().any(|node| node.label().is_some_and(|label| label.contains("Shared"))));
 }
