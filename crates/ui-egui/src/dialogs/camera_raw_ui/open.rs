@@ -38,7 +38,7 @@ pub struct RawOpen {
     pub decoded: Option<std::sync::Arc<photocraft_io::raw::RawDecode>>,
     /// The camera tone curve the dialog's preview develops with. The filmstrip keeps it, so a raw
     /// shown again is not read again.
-    pub(super) curve: Option<std::sync::Arc<Vec<[f32; 2]>>>,
+    pub(super) curve: Option<std::sync::Arc<photocraft_io::raw::RawStage>>,
     /// The crop of the file's sidecar (in the raw's stored orientation): Open re-develops and
     /// crops to it. The settings have no crop, so the dialog previews the whole frame.
     pub crop: Option<photocraft_io::camera_raw_xmp::Crop>,
@@ -80,13 +80,16 @@ pub fn without_develop_note(warnings: &[String]) -> Vec<String> {
 /// Queues the open-time dialog for the document whose import completed, independent of the
 /// active tab: the dialog shows on the next frame, or adds it to its filmstrip when it is already
 /// open. A delayed completion for a closed document must not review another photograph.
-/// `warnings` are the import's: its note says which demosaic method the open developed with.
-pub fn queue_open_dialog(
+/// `file` is the file at `path` as the import read it, from the handle it decoded (`None`: the import read bytes, or the
+/// file changed while it was read): the filmstrip reads this raw's thumbnail stage only from that file, never from one
+/// at `path` since. `warnings` are the import's: its note says which demosaic method the open developed with.
+pub fn queue_open_dialog_with_file(
     app: &mut PhotocraftApp,
     document: photocraft_doc::DocId,
     name: &str,
     path: Option<&str>,
     bytes: Option<&std::sync::Arc<Vec<u8>>>,
+    file: Option<photocraft_io::FileIdentity>,
     warnings: &[String],
 ) -> Result<(), String> {
     if document_index(app, document).is_none() {
@@ -118,9 +121,23 @@ pub fn queue_open_dialog(
         initial_auto: None,
         original_from_sidecar: false,
     };
-    let held = super::filmstrip::HeldRaw::new(app, raw);
+    let mut held = super::filmstrip::HeldRaw::new(app, raw);
+    held.file = file.filter(|_| path.is_some());
     app.raw_shelf.push(held);
     Ok(())
+}
+
+/// [`queue_open_dialog_with_file`] for an open that has no file handle to name: the filmstrip's thumbnail stage is not
+/// read for this raw.
+pub fn queue_open_dialog(
+    app: &mut PhotocraftApp,
+    document: photocraft_doc::DocId,
+    name: &str,
+    path: Option<&str>,
+    bytes: Option<&std::sync::Arc<Vec<u8>>>,
+    warnings: &[String],
+) -> Result<(), String> {
+    queue_open_dialog_with_file(app, document, name, path, bytes, None, warnings)
 }
 
 /// Opens the open-time dialog on a queued raw's (only) layer.
@@ -196,16 +213,16 @@ fn attach_decode(raw: &mut RawOpen) {
         match found.decoded {
             Some(decode) if decode.camera_matching() == raw.camera_matching => {
                 raw.decoded = Some(decode);
-                raw.curve = Some(std::sync::Arc::new(found.tone_curve));
+                raw.curve = Some(std::sync::Arc::new(found.stage));
             }
             // A decode made for another camera matching request has another look and curve.
             Some(_) => {
                 if let Ok(decode) = photocraft_io::raw::RawDecode::with_camera_matching(&b, raw.camera_matching) {
-                    raw.curve = Some(std::sync::Arc::new(decode.tone_curve().to_vec()));
+                    raw.curve = Some(std::sync::Arc::new(decode.raw_stage()));
                     raw.decoded = Some(std::sync::Arc::new(decode));
                 }
             }
-            None => raw.curve = Some(std::sync::Arc::new(found.tone_curve)),
+            None => raw.curve = Some(std::sync::Arc::new(found.stage)),
         }
     }
 }
@@ -265,11 +282,6 @@ pub struct Redevelop {
     remember: bool,
     /// Fire Open Document only after the last worker has released its edit lock.
     notify_open: bool,
-}
-
-/// The sliders a raw open applies while developing, before the tone curve (as Camera Raw does).
-pub(super) fn raw_stage(p: &CameraRaw) -> photocraft_io::raw::Tone {
-    photocraft_io::raw::Tone { shadows: p.shadows, highlights: p.highlights, clarity: p.clarity, texture: p.texture, dehaze: p.dehaze }
 }
 
 /// Open: re-develop for raw-stage settings, apply the rest, keep the document unmodified.
@@ -779,6 +791,18 @@ fn read_raw_file(path: &str) -> std::io::Result<Vec<u8>> {
         return Err(Error::new(ErrorKind::InvalidData, "file is too large"));
     }
     Ok(bytes)
+}
+
+/// [`read_raw_file`], only while the file at `path` is still `file`. It is checked before the path is opened, so a pipe
+/// put there since is never opened, and again after the read.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn read_unchanged_raw_file(path: &str, file: &photocraft_io::FileIdentity) -> Option<Vec<u8>> {
+    let unchanged = || photocraft_io::FileIdentity::of_path(std::path::Path::new(path)).is_ok_and(|now| now == *file);
+    if !unchanged() {
+        return None;
+    }
+    let bytes = read_raw_file(path).ok()?;
+    unchanged().then_some(bytes)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
