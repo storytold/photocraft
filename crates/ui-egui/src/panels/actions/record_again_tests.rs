@@ -518,3 +518,51 @@ fn record_again_duotone_without_inks_keeps_the_documents_own_inks() {
     let ran: Vec<&str> = doc.duotone.as_ref().expect("the step ran").inks.iter().map(|ink| ink.name.as_str()).collect();
     assert_eq!(ran, ["Red", "Blue", "Gold"]);
 }
+
+/// #29009: Reset in the editor of a recorded Duotone step gives back the step's inks, not the document's or the
+/// built-in ones the rows would open with for a step without `inks`.
+#[test]
+fn record_again_duotone_reset_restores_the_recorded_inks() {
+    use egui_kittest::kittest::Queryable;
+    let inks = json!([{"name": "Red", "color": "#cc0000"}, {"name": "Blue", "color": "#0000cc"}]);
+    let mut h = duotone_step(json!({"type": "duotone", "inks": inks}));
+    let id = open(&mut h);
+    set_field(&mut h, id, "ink1Name", json!("Changed"));
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    let at = h.get_by_role_and_label(egui::accesskit::Role::Button, "Reset").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::ALT });
+        h.run_steps(1);
+    }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(4);
+    let dialog = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("Reset keeps the editor open");
+    assert_eq!((dialog.fields().text("ink1Name"), dialog.fields().text("ink2Name")), (Some("Red"), Some("Blue")));
+}
+
+/// #29009: OK unchanged sends a recorded step's `inks` as they are, a curve finer than the rows' tenth included.
+#[test]
+fn record_again_duotone_keeps_a_recorded_curve_finer_than_the_rows() {
+    let inks = json!([{"name": "Red", "color": "#cc0000", "curve": [[0, 0], [50, 12.34], [100, 100]]}, {"name": "Blue", "color": "#0000cc"}]);
+    let mut h = duotone_step(json!({"type": "duotone", "inks": inks.clone()}));
+    let id = open(&mut h);
+    confirm(&mut h, id).unwrap();
+    let step = h.state().session.actions().list.action(0).unwrap().steps[0].params.clone();
+    assert_eq!(step["inks"], inks, "the step is as it was");
+}
+
+/// #29009: a recorded step whose `inks` the command would refuse does not open an editor that drops them.
+#[test]
+fn record_again_duotone_with_inks_the_command_refuses_does_not_open() {
+    let mut h = duotone_step(json!({"type": "duotone", "inks": "not a list"}));
+    let ctx = h.ctx.clone();
+    super::menu::run_fired(h.state_mut(), &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain));
+    h.run_steps(3);
+    assert!(
+        !h.state().framework.dialogs.open_dialogs().iter().any(|dialog| dialog.key.as_deref() == Some("image.mode.duotone")),
+        "no Duotone Options editor anywhere in the stack"
+    );
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("inks"), "and the refusal is shown: {}", h.state().ui.status);
+}

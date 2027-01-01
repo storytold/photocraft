@@ -333,7 +333,7 @@ fn sixteen_bit_grayscale_still_has_no_duotone() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 8, "height": 8, "mode": "gray", "depth": 16})).unwrap();
     assert!(app.run(CMD, json!({"type": "duotone"})).is_err(), "Duotone needs 8 bits per channel, as before");
-    assert!(crate::filter_dialog::open(&mut app, CMD).is_err() || app.session.active().unwrap().doc.mode == ColorMode::Grayscale);
+    assert!(!crate::menus::is_enabled(&app, CMD), "and the menu item stays greyed");
 }
 
 #[test]
@@ -377,4 +377,95 @@ fn the_preview_keeps_the_documents_own_inks_as_ok_does() {
     crate::canvas::ensure_filter_preview(h.state_mut(), 0, &ctx);
     let preview = h.state().filter_preview.as_ref().and_then(|p| p.result.clone()).expect("the preview ran");
     assert_eq!(preview.duotone.as_ref().map(|d| d.inks.clone()), Some(own.inks), "the preview shows the document's own inks");
+}
+
+#[test]
+fn a_type_set_and_changed_again_before_a_frame_does_not_bring_back_a_dropped_ink() {
+    let (mut h, id) = harness();
+    set(&mut h, id, "ink2Name", json!("Orange"));
+    // No frame between the two sets, as a script sends them.
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "type", json!("monotone")).unwrap();
+    crate::dialogs::take_results(h.state_mut(), &ctx);
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "type", json!("duotone")).unwrap();
+    crate::dialogs::take_results(h.state_mut(), &ctx);
+    assert_eq!(super::row(&fields(&h, id), 2), super::InkRow::empty(), "the row comes back empty");
+}
+
+#[test]
+fn automation_cannot_set_a_row_past_the_type_or_a_value_the_row_cannot_hold() {
+    let (mut h, id) = harness();
+    let ctx = h.ctx.clone();
+    let mut try_set = |key: &str, value: Value| h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value);
+    assert!(try_set("ink3Color", json!("#ff0000")).is_err(), "Duotone has two inks");
+    assert!(try_set("ink1Curve", json!("abc")).is_err());
+    assert!(try_set("ink1Curve", json!([[0, 0], [50, 130], [100, 100]])).is_err(), "past 100");
+    assert!(try_set("ink1Color", json!("red")).is_err());
+    assert!(try_set("ink1Curve", json!([[0, 0], [40, 55], [100, 100]])).is_ok());
+}
+
+#[test]
+fn ok_unchanged_confirms_an_ink_the_document_holds_with_an_empty_name() {
+    let (mut h, id) = harness();
+    h.state_mut().run(CMD, json!({"type": "monotone", "inks": [{"name": "", "color": "#336699"}]})).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.cancel_by_id(&ctx, id);
+    h.run_steps(2);
+    let id = crate::filter_dialog::open(h.state_mut(), CMD).unwrap();
+    h.run_steps(4);
+    ok(&mut h, id);
+    assert!(!is_open(&h, id), "the document's own ink is confirmed as it is");
+}
+
+#[test]
+fn the_dialog_closes_with_its_document() {
+    let (mut h, id) = harness();
+    let ctx = h.ctx.clone();
+    let doc = h.state().session.active().unwrap().doc.id;
+    crate::dialogs::cancel_for_closed(h.state_mut(), &ctx, &[doc]);
+    h.run_steps(2);
+    assert!(!is_open(&h, id));
+}
+
+#[test]
+fn the_preview_shows_nothing_ok_would_refuse() {
+    let (mut h, id) = harness();
+    set(&mut h, id, "type", json!("tritone"));
+    let f = fields(&h, id);
+    let mut params = serde_json::Map::new();
+    assert!(!super::preview_params(h.state(), CMD, &f, &mut params), "ink 3 has no colour yet");
+    set(&mut h, id, "ink3Color", json!("#336699"));
+    set(&mut h, id, "ink3Name", json!("Blue"));
+    assert!(super::preview_params(h.state(), CMD, &fields(&h, id), &mut params));
+}
+
+/// A colour as a read of the fields gives it, `[r, g, b]`, and a curve with one point (what the Duotone Curve dialog can
+/// leave) can be written back.
+#[test]
+fn a_value_read_from_the_fields_can_be_written_back() {
+    let (mut h, id) = harness();
+    let ctx = h.ctx.clone();
+    let mut try_set = |key: &str, value: Value| h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value);
+    assert!(try_set("ink1Color", json!([0.1, 2.0, 0.3])).is_err(), "past 1");
+    assert!(try_set("ink1Curve", json!([[0, 0]])).is_ok(), "one point is a straight curve");
+    // A colour the picker wrote, read as the fields give it and written back, is the same colour.
+    set(&mut h, id, "ink1Color", json!("#336699"));
+    let held = fields(&h, id);
+    let read = serde_json::to_value(held.get("ink1Color")).unwrap();
+    set(&mut h, id, "ink1Color", json!("#ff0000"));
+    set(&mut h, id, "ink1Color", read);
+    assert_eq!(super::row(&fields(&h, id), 1).color, super::row(&held, 1).color);
+    assert!(super::row(&held, 1).color.is_some());
+}
+
+/// A refused OK gives a client that confirms the dialog the reason, as the alert shows it.
+#[test]
+fn a_refused_ok_tells_a_client_why() {
+    let (mut h, id) = harness();
+    set(&mut h, id, "type", json!("tritone"));
+    let ctx = h.ctx.clone();
+    let reason = crate::dialogs::confirm(h.state_mut(), &ctx, id);
+    h.run_steps(3);
+    let reason = reason.expect_err("ink 3 has no colour");
+    assert!(reason.contains("Ink 3") && reason.contains("color"), "{reason}");
 }

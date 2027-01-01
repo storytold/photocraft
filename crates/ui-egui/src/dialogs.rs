@@ -226,6 +226,7 @@ pub(crate) mod params {
             check: Some(super::duotone_dialog::check),
             footer: Some(super::duotone_dialog::footer),
             cancel: Some(filter_dialog::cancel),
+            document: Some(super::duotone_dialog::document),
             ..ParamFamily::new(|key| key == super::duotone_dialog::COMMAND, super::duotone_dialog::run)
         },
         ParamFamily {
@@ -357,7 +358,10 @@ pub(crate) mod params {
         save: Option<SaveKey>,
         build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
     ) -> DialogId {
-        let captured = if matches!(key, "layer.new.frameFromLayers" | "layer.frame.convert") {
+        let captured = if key == super::duotone_dialog::COMMAND {
+            // Duotone Options closes with the document it opened on.
+            super::duotone_dialog::captured_document(app, captured)
+        } else if matches!(key, "layer.new.frameFromLayers" | "layer.frame.convert") {
             // These forms describe the opening document; switching tabs must not redirect OK.
             let mut captured = captured.as_object().cloned().unwrap_or_default();
             captured.insert("frameDocument".into(), serde_json::json!(app.session.active().map(|st| st.doc.id.0)));
@@ -509,7 +513,13 @@ pub(crate) mod params {
                 if crate::actions::is_editor(app, id) {
                     // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
                     // values OK runs.
-                    let params = crate::filter_dialog::command_params(&result.key, &result.fields);
+                    // Duotone Options runs with its kept inks marked, so the step is checked as it will run.
+                    let fields = if result.key == super::duotone_dialog::COMMAND {
+                        super::duotone_dialog::fields_as_run(app, &result.fields)
+                    } else {
+                        result.fields.clone()
+                    };
+                    let params = crate::filter_dialog::command_params(&result.key, &fields);
                     let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, &result.key, params);
                     // Refuse blank Define Pattern and Brush Preset names before checking the step.
                     let named = params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields));
@@ -965,6 +975,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_artboard_preset(app);
     // Duotone Options' Preset list fills the rows and follows their edits (#29015).
     duotone_presets::reconcile(app);
+    // Duotone Options empties the rows past its type, a script's `ui.dialog.set` of the type included (#29009).
+    duotone_dialog::reconcile(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
     // Emboss's Angle typed past its range (#29756).

@@ -110,7 +110,9 @@ fn preview_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, 
         // The values OK runs: a document choice is its index, a colour its hex.
         let serde_json::Value::Object(mut fields) = crate::filter_dialog::command_params(&key, d.fields()) else { return None };
         // Duotone Options previews the inks OK keeps (#29009).
-        crate::dialogs::duotone_dialog::preview_params(app, &key, d.fields(), &mut fields);
+        if !crate::dialogs::duotone_dialog::preview_params(app, &key, d.fields(), &mut fields) {
+            return None;
+        }
         (d.id(), key, d.fields().clone(), fields)
     };
     // Previews edit what the command will: a targeted layer mask included (#780).
