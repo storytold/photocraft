@@ -169,8 +169,8 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     }
     // A playing action keeps the history as it was before the deletion, as the steps back of a linear deletion do: Undo of
     // the deletion puts that boundary back too, so the action's state is not made from a history it left (#30343). Only
-    // this path needs it: a deletion of another state leaves the document and the channel views it joined as they are,
-    // and a boundary kept from before would put the views back unjoined when the action finishes.
+    // this path needs it: a deletion of another state leaves the document as it is, so it starts no boundary of its own.
+    // One the action holds already gets the same removal and channel view join (`reconcile_history_removal`).
     crate::actions_cmds::before_action_edit(s);
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     // The document steps back to the state before: Undo puts the list back as if Undo had made
