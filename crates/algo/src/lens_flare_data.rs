@@ -13537,15 +13537,11 @@ const MOVIE_PRIME_100_RADIAL: &[Radial] = &[
         ],
     },
 ];
-// At 100%, fit the four continuous lines to the peaks in #30721 after subtracting
-// our rendered background. Use the narrowest common width that keeps at least 80% of
-// the peak at 300 px and varies by less than 6% at 600 px halved. The ray fragments
-// used to double-count parts of the same line and are omitted at this level.
 const MOVIE_PRIME_100_STREAKS: &[Streak] = &[
-    Streak { t: 0.0000864, perp: 0.0, angle: 0.0, half: 4760.3, taper: 0.01495, width: 3.3, rgb: [0.1681, 0.3269, 0.5231] },
-    Streak { t: 0.12391, perp: 0.0, angle: 45.0, half: 329.95, taper: 0.42439, width: 3.3, rgb: [0.2742, 0.5294, 0.8152] },
-    Streak { t: 1.7989, perp: 0.0, angle: 45.0, half: 288.76, taper: 0.039305, width: 3.3, rgb: [0.136, 0.276, 0.4441] },
-    Streak { t: 2.0001, perp: 0.0, angle: 0.0, half: 184.38, taper: 0.99976, width: 3.3, rgb: [0.1669, 0.3238, 0.5149] },
+    Streak { t: 0.0000864, perp: 0.0, angle: 0.02032, half: 4760.3, taper: 0.01495, width: 1.1183, rgb: [0.0977, 0.1807, 0.2877] },
+    Streak { t: 0.12391, perp: 0.0, angle: 45.163, half: 329.95, taper: 0.42439, width: 1.1752, rgb: [0.1469, 0.2728, 0.4212] },
+    Streak { t: 1.7989, perp: 0.0, angle: 45.143, half: 288.76, taper: 0.039305, width: 2.0621, rgb: [0.0337, 0.0602, 0.0905] },
+    Streak { t: 2.0001, perp: 0.0, angle: -0.0000721, half: 184.38, taper: 0.99976, width: 1.0663, rgb: [0.1469, 0.2947, 0.483] },
 ];
 const MOVIE_PRIME_100_RAYS: &[Ray] = &[
     Ray { angle: 0.47, r0: 17.969, r1: 189.06, fade: 0.05, rgb: [0.0137, 0.0275, 0.049] },
@@ -13566,7 +13562,12 @@ const MOVIE_PRIME_100_RAYS: &[Ray] = &[
     Ray { angle: 37.26, r0: 60.938, r1: 110.94, fade: 0.05, rgb: [0.0137, 0.0137, 0.0137] },
     Ray { angle: 38.27, r0: 73.438, r1: 111.72, fade: 0.05, rgb: [0.0098, 0.0108, 0.0118] },
     Ray { angle: 39.41, r0: 85.938, r1: 111.72, fade: 0.05, rgb: [0.0137, 0.0127, 0.0137] },
+    Ray { angle: 40.49, r0: 56.25, r1: 78.125, fade: 0.05, rgb: [0.1196, 0.2765, 0.4431] },
     Ray { angle: 41.61, r0: 6.25, r1: 40.625, fade: 0.05, rgb: [0.0059, 0.0118, 0.0118] },
+    Ray { angle: 43.02, r0: 122.66, r1: 171.09, fade: 0.05, rgb: [0.1725, 0.3373, 0.5255] },
+    Ray { angle: 43.29, r0: 137.5, r1: 196.09, fade: 0.05, rgb: [0.1608, 0.3118, 0.4922] },
+    Ray { angle: 43.55, r0: 160.16, r1: 227.34, fade: 0.05, rgb: [0.1608, 0.3235, 0.5412] },
+    Ray { angle: 43.81, r0: 195.31, r1: 272.66, fade: 0.05, rgb: [0.1912, 0.3627, 0.5706] },
     Ray { angle: 67.69, r0: 6.25, r1: 111.72, fade: 0.05, rgb: [0.0098, 0.0137, 0.0137] },
     Ray { angle: 68.57, r0: 6.25, r1: 111.72, fade: 0.05, rgb: [0.0078, 0.0127, 0.0137] },
     Ray { angle: 69.89, r0: 76.562, r1: 113.28, fade: 0.05, rgb: [0.0127, 0.0137, 0.0137] },
@@ -13624,6 +13625,12 @@ const MOVIE_PRIME_100_RAYS: &[Ray] = &[
     Ray { angle: 223.24, r0: 6.25, r1: 75.0, fade: 0.05, rgb: [0.0078, 0.0137, 0.0137] },
     Ray { angle: 224.27, r0: 6.25, r1: 84.375, fade: 0.05, rgb: [0.0059, 0.0118, 0.0118] },
     Ray { angle: 225.57, r0: 6.25, r1: 14.844, fade: 0.05, rgb: [0.0039, 0.0049, 0.0108] },
+    Ray { angle: 226.7, r0: 173.44, r1: 247.66, fade: 0.05, rgb: [0.1206, 0.2324, 0.3745] },
+    Ray { angle: 226.95, r0: 150.0, r1: 214.06, fade: 0.05, rgb: [0.1353, 0.2706, 0.4314] },
+    Ray { angle: 227.2, r0: 128.91, r1: 182.81, fade: 0.05, rgb: [0.1706, 0.3353, 0.5412] },
+    Ray { angle: 227.54, r0: 110.16, r1: 155.47, fade: 0.05, rgb: [0.1863, 0.3608, 0.5569] },
+    Ray { angle: 227.84, r0: 97.656, r1: 138.28, fade: 0.05, rgb: [0.1961, 0.3745, 0.549] },
+    Ray { angle: 228.1, r0: 88.281, r1: 126.56, fade: 0.05, rgb: [0.1824, 0.3392, 0.4873] },
     Ray { angle: 247.23, r0: 22.656, r1: 113.28, fade: 0.05, rgb: [0.0118, 0.0137, 0.0137] },
     Ray { angle: 248.21, r0: 6.25, r1: 113.28, fade: 0.05, rgb: [0.0088, 0.0137, 0.0137] },
     Ray { angle: 249.45, r0: 83.594, r1: 114.06, fade: 0.05, rgb: [0.0157, 0.0157, 0.0147] },

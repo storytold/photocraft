@@ -8,7 +8,8 @@
 //! - radial elements: a colour profile by distance around a point on the axis (the core, glows,
 //!   rings and the reflection discs, with their coloured rims);
 //! - streaks: straight lines centred on the axis (Movie Prime's horizontal and diagonal streaks, the
-//!   105 mm Prime's spike);
+//!   105 mm Prime's spike). On a small image a Movie Prime streak would fall between pixel rows, so it is drawn at least
+//!   a pixel wide, with its colour scaled to keep its light, and the rays on it are left out;
 //! - rays: thin one-pixel rays out of the centre, drawn without antialiasing as Photoshop does.
 //!
 //! Sizes are in units of 1/800 of the image width: Photoshop sizes a flare by the width alone, the
@@ -56,6 +57,11 @@ pub(crate) struct Ray {
     pub fade: f32,
     pub rgb: [f32; 3],
 }
+
+/// The narrowest a Movie Prime streak is drawn, in pixels. Its streaks are measured at least 1.3 pixels wide at
+/// 1024 × 768 at 100 % and get thinner with the image, until they fall between pixel rows and break up. Streaks at
+/// 100 % are wide enough at 750 px and more, so images of that size and more are drawn as measured.
+const MIN_STREAK_PX: f32 = 1.0;
 
 /// A lens's flare at one measured brightness (percent).
 pub(crate) struct Level {
@@ -129,6 +135,8 @@ struct Geometry {
     normal: (f32, f32),
     /// Pixels per flare unit.
     unit: f32,
+    /// The narrowest a streak is drawn, in pixels (0 for no floor).
+    min_streak: f32,
     /// Output tile: origin and size.
     origin: (f32, f32),
     size: (usize, usize),
@@ -138,6 +146,32 @@ impl Geometry {
     fn point(&self, t: f32, perp: f32) -> (f32, f32) {
         (self.centre.0 + t * self.axis.0 + perp * self.unit * self.normal.0, self.centre.1 + t * self.axis.1 + perp * self.unit * self.normal.1)
     }
+}
+
+/// A streak's Gaussian width across (in flare units) and the gain on its colour. A streak narrower than `g.min_streak`
+/// pixels falls between pixel rows and breaks up, so it is drawn that wide, with its colour scaled down by the same ratio:
+/// the light across the line stays what the table measured. A wide enough streak is drawn as it is (gain 1).
+fn streak_width(s: &Streak, g: &Geometry) -> (f32, f32) {
+    let width = s.width.max(1e-3);
+    let floor = g.min_streak / g.unit;
+    if width < floor { (floor, width / floor) } else { (width, 1.0) }
+}
+
+/// Whether the pixel centre `(x, y)` lies on a streak of `level` that is drawn wider than measured. The rays
+/// beside such a streak already count towards the light of the line the table measured, so on it they would be counted twice.
+fn on_widened_streak(level: &Level, g: &Geometry, x: f32, y: f32) -> bool {
+    level.streaks.iter().any(|s| {
+        let (width, gain) = streak_width(s, g);
+        if gain >= 1.0 {
+            return false;
+        }
+        let p = g.point(s.t, s.perp);
+        let (sin, cos) = s.angle.to_radians().sin_cos();
+        let (fx, fy) = (x - p.0, y - p.1);
+        let across = (-fx * sin + fy * cos).abs();
+        let along = ((fx * cos + fy * sin) / g.unit).abs();
+        across <= 2.0 * width * g.unit && along < s.half.max(1e-3)
+    })
 }
 
 /// Adds `weight` times the light of one level into `light` (the output tile, row-major).
@@ -175,7 +209,7 @@ fn add_level(level: &Level, weight: f32, g: &Geometry, light: &mut [[f32; 3]]) {
         let (sin, cos) = s.angle.to_radians().sin_cos();
         let half = s.half.max(1e-3);
         let taper = s.taper.clamp(0.01, 1.0);
-        let width = s.width.max(1e-3);
+        let (width, gain) = streak_width(s, g);
         for (i, px) in light.iter_mut().enumerate() {
             let fx = ox + (i % w) as f32 + 0.5 - p.0;
             let fy = oy + (i / w) as f32 + 0.5 - p.1;
@@ -187,7 +221,7 @@ fn add_level(level: &Level, weight: f32, g: &Geometry, light: &mut [[f32; 3]]) {
             let along = ((fx * cos + fy * sin) / g.unit).abs();
             let k = weight * (1.0 - smoothstep(half * (1.0 - taper), half, along)) * (-across * across).exp();
             for (p, c) in px.iter_mut().zip(s.rgb) {
-                *p += k * c;
+                *p += k * gain * c;
             }
         }
     }
@@ -217,6 +251,9 @@ fn add_level(level: &Level, weight: f32, g: &Geometry, light: &mut [[f32; 3]]) {
             if lx < 0.0 || ly < 0.0 || lx >= w as f32 || ly >= h as f32 {
                 continue;
             }
+            if on_widened_streak(level, g, px + 0.5, py + 0.5) {
+                continue;
+            }
             let pos = (rad - r0) / length;
             let env = weight * ((pos.min(1.0 - pos)) / fade).clamp(0.0, 1.0);
             if let Some(v) = light.get_mut(ly as usize * w + lx as usize) {
@@ -244,7 +281,15 @@ pub(crate) fn lens_flare(src: &Image, out: Rect, ctx: &Ctx, brightness: f32, cen
     // At the image centre the axis has no direction; the offsets across it are tiny anyway.
     let normal = if len > 1e-6 { (-axis.1 / len, axis.0 / len) } else { (0.0, 1.0) };
     let (w, h) = (out.width() as usize, out.height() as usize);
-    let g = Geometry { centre: c, axis, normal, unit: (bw / 800.0).max(1e-6), origin: (out.x0 as f32, out.y0 as f32), size: (w, h) };
+    let g = Geometry {
+        centre: c,
+        axis,
+        normal,
+        unit: (bw / 800.0).max(1e-6),
+        min_streak: if matches!(lens, LensType::MoviePrime) { MIN_STREAK_PX } else { 0.0 },
+        origin: (out.x0 as f32, out.y0 as f32),
+        size: (w, h),
+    };
 
     let mut light = vec![[0.0f32; 3]; w * h];
     let levels = levels(lens);
