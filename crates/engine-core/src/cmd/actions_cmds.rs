@@ -781,6 +781,7 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
     s.recording.target = Some((s.journal.len(), idx));
     s.recording.began = s.journal.len();
     s.recording.script_files.clear();
+    s.recording.unnamed_artboards.clear();
     crate::type_edit_steps::forget(s);
     note_automation_edit(s, idx);
     s.recording.take = s.recording.take.wrapping_add(1);
@@ -903,6 +904,7 @@ fn stop(s: &mut Session, _p: &Value) -> Result<Value> {
     flush_recording(s)?;
     s.recording.target = None;
     s.recording.script_files.clear();
+    s.recording.unnamed_artboards.clear();
     let action = &s.actions().list.actions()[idx];
     Ok(json!({"action": action.name, "steps": action.steps.len()}))
 }

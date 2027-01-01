@@ -1216,8 +1216,16 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::open_values(app.ctx(), &mut fields);
     }
+    if command == "layer.new.artboardFromLayers"
+        && let Some((name, _)) = photocraft_engine::artboard_cmds::from_layers_defaults(&app.session)
+    {
+        fields.set(SUGGESTED_ARTBOARD_NAME, FieldValue::Text(name));
+    }
     fields
 }
+
+/// Hidden field holding the next numbered artboard name pre-filled by the dialog (#36117).
+pub(crate) const SUGGESTED_ARTBOARD_NAME: &str = "_suggestedArtboardName";
 
 const DUOTONE: &str = "image.mode.duotone";
 
@@ -2731,6 +2739,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if matches!(command, "layer.frame.convert" | "image.duplicate") && map.get("name").and_then(Value::as_str) == Some("") {
         map.remove("name");
     }
+    omit_suggested_artboard_name(command, &mut map);
     // The Batch and Create Droplet forms' "Ungrouped Actions" entry (#13672) is no set: its actions run by their
     // name alone.
     if matches!(command, "file.automate.batch" | "file.automate.createDroplet") && map.get("set").and_then(Value::as_str) == Some("") {
@@ -2829,6 +2838,18 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.retain(|key, _| key.starts_with('_') || KEEP.contains(&key.as_str()) || schema.has_key(key));
     }
     params_of(&map)
+}
+
+/// An untouched auto-suggested name in New Artboard / Artboard from Layers belongs only to the
+/// dialog opening: omit it so recorded actions compute the next free number on each playback (#36117).
+fn omit_suggested_artboard_name(command: &str, map: &mut Map<String, Value>) {
+    let suggested_artboard_name = map.remove(SUGGESTED_ARTBOARD_NAME);
+    if matches!(command, "layer.new.artboard" | "layer.new.artboardFromLayers")
+        && let Some(suggested) = suggested_artboard_name.as_ref().and_then(Value::as_str)
+        && map.get("name").and_then(Value::as_str) == Some(suggested)
+    {
+        map.remove("name");
+    }
 }
 
 /// Send Save Selection's destination as the channel selector its choice id stands for.

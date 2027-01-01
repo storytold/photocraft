@@ -78,3 +78,40 @@ fn preset_derivation_updates_the_values_seen_by_automation_confirmation() {
     super::derive(COMMAND, &mut fields);
     assert_eq!((fields.int("width"), fields.int("height")), (Some(1280), Some(800)));
 }
+
+#[test]
+fn confirming_new_artboard_dialog_with_untouched_name_omits_it_for_action_playback() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    app.run("actions.record", json!({"name": "Dialog boards"})).unwrap();
+    let id = open(&mut app);
+    passes(&mut app);
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    passes(&mut app);
+    app.run("actions.stop", json!({})).unwrap();
+
+    let action = app.run("actions.get", json!({"action": "Dialog boards"})).unwrap();
+    assert!(action["steps"][0][1].get("name").is_none(), "untouched dialog suggestion must not be recorded: {action}");
+
+    app.run("history.undo", json!({})).unwrap();
+    app.run("actions.play", json!({"action": "Dialog boards"})).unwrap();
+    app.run("actions.play", json!({"action": "Dialog boards"})).unwrap();
+    let names: Vec<_> = app.session.active().unwrap().doc.artboards().into_iter().map(|board| board.1.to_owned()).collect();
+    assert_eq!(names, ["Artboard 1", "Artboard 2"]);
+}
+
+#[test]
+fn confirming_new_artboard_dialog_with_custom_name_keeps_it_in_the_action() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    app.run("actions.record", json!({"name": "Named dialog board"})).unwrap();
+    let id = open(&mut app);
+    passes(&mut app);
+    set(&mut app, id, "name", json!("Cover"));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    passes(&mut app);
+    app.run("actions.stop", json!({})).unwrap();
+
+    let action = app.run("actions.get", json!({"action": "Named dialog board"})).unwrap();
+    assert_eq!(action["steps"][0][1]["name"], "Cover");
+}

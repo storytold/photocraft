@@ -109,6 +109,10 @@ pub struct ActionRecording {
     /// run as one Browse… step naming the file. A flush the file's commands cause (an `actions.play`, or `actions.move`
     /// of a recorded step) so commits only what was recorded before it. Emptied when a recording starts or stops.
     pub script_files: Vec<(usize, Option<usize>)>,
+    /// Layers created by unnamed `layer.new.artboard` / `layer.new.artboardFromLayers` steps in
+    /// this recording: their names are generated again at playback time, so a later visibility
+    /// toggle targeting one follows the active layer instead of freezing the recorded name (#36117).
+    pub unnamed_artboards: Vec<LayerId>,
 }
 
 /// The active document as it was before a command ran, captured by the dispatcher.
@@ -166,18 +170,6 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         object.remove("center");
     }
     let Some(doc) = before.doc.as_deref() else { return params };
-    // 对话框预填的下一编号只属于本次运行，录制动作时让回放重新计算名称。
-    if s.recording.target.is_some()
-        && matches!(id, "layer.new.artboard" | "layer.new.artboardFromLayers")
-        && let Some(name) = params.get("name").and_then(Value::as_str)
-    {
-        let suggested = crate::artboard_cmds::new_artboard_dialog_defaults(doc).0;
-        if name == suggested
-            && let Some(object) = params.as_object_mut()
-        {
-            object.remove("name");
-        }
-    }
     // The tab menu always names the document by its position; on the active document the step follows whichever is
     // active at replay (#27779).
     if id == crate::file_cmds::SET_CONTENT_CREDENTIALS
@@ -508,6 +500,14 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
     }
     let Some(st) = s.active() else { return p };
     let Some(layer) = p.get("layer").and_then(Value::as_u64).map(LayerId).or(st.active_layer).and_then(|id| st.doc.layer(id)) else { return p };
+    if s.recording.unnamed_artboards.contains(&layer.id) && st.active_layer == Some(layer.id) {
+        if let Some(object) = p.as_object_mut() {
+            object.remove("layer");
+            object.remove("coalesce");
+            object.remove("_actionLayer");
+        }
+        return p;
+    }
     let ordinal = st.doc.walk().into_iter().filter(|(_, _, l)| l.name == layer.name).position(|(_, _, l)| l.id == layer.id).unwrap_or(0);
     if let Some(object) = p.as_object_mut() {
         object.remove("layer");
@@ -515,6 +515,21 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
         object.insert("_actionLayer".into(), json!({"name": layer.name, "ordinal": ordinal}));
     }
     p
+}
+
+/// Records the layer id of an artboard created without an explicit name during action recording,
+/// so a subsequent visibility toggle targeting it follows the newly generated board on playback.
+pub(crate) fn note_unnamed_artboard(s: &mut Session, id: &str, params: &Value) {
+    if s.recording.target.is_none() {
+        return;
+    }
+    if matches!(id, "layer.new.artboard" | "layer.new.artboardFromLayers")
+        && params.get("name").and_then(Value::as_str).is_none_or(str::is_empty)
+        && let Some(board) = s.active().and_then(|st| st.active_layer)
+        && !s.recording.unnamed_artboards.contains(&board)
+    {
+        s.recording.unnamed_artboards.push(board);
+    }
 }
 
 #[cfg(test)]

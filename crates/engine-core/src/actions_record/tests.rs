@@ -118,7 +118,7 @@ fn another_layer_is_named() {
 fn a_recorded_default_artboard_name_is_generated_again_on_each_playback() {
     let mut s = session();
     s.execute("actions.record", json!({"name": "Boards"})).unwrap();
-    s.execute("layer.new.artboard", json!({"name": "Artboard 1", "rect": [0, 0, 16, 16]})).unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap();
     s.execute("actions.stop", json!({})).unwrap();
 
     let action = s.execute("actions.get", json!({"action": "Boards"})).unwrap();
@@ -142,6 +142,31 @@ fn a_recorded_explicit_artboard_name_is_kept() {
 
     let action = s.execute("actions.get", json!({"action": "Named board"})).unwrap();
     assert_eq!(action["steps"][0][1]["name"], "Cover", "an explicitly entered name remains recorded");
+}
+
+#[test]
+fn an_explicit_artboard_name_equal_to_the_suggestion_is_kept() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Explicit board"})).unwrap();
+    s.execute("layer.new.artboard", json!({"name": "Artboard 1", "rect": [0, 0, 16, 16]})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let action = s.execute("actions.get", json!({"action": "Explicit board"})).unwrap();
+    assert_eq!(action["steps"][0][1]["name"], "Artboard 1");
+}
+
+#[test]
+fn a_recorded_visibility_change_follows_the_new_artboard_on_playback() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Hidden board"})).unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap();
+    s.execute("layer.setProps", json!({"visible": false})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute("history.undo", json!({})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Hidden board"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let doc = &s.active().unwrap().doc;
+    let new_board = doc.artboards().into_iter().find(|(_, name, _)| *name == "Artboard 2").unwrap().0;
+    assert!(!doc.layer(new_board).unwrap().visible, "the new board must be hidden");
 }
 
 #[test]
