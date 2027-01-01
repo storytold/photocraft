@@ -305,7 +305,8 @@ impl Default for History {
 impl History {
     /// Gives every held state the document number `id`, for a document that takes another number with its history.
     pub fn renumber_document(&mut self, id: DocId) {
-        for state in self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone) {
+        let cleared = self.cleared.iter_mut().flat_map(|cleared| cleared.undo.iter_mut().chain(&mut cleared.redo));
+        for state in self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone).chain(cleared) {
             Arc::make_mut(&mut state.doc).id = id;
         }
     }
