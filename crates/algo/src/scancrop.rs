@@ -405,9 +405,11 @@ pub fn find_photos_with_min_short_side(w: usize, h: usize, rgba: &[[f32; 4]], mi
             .flatten()
             .any(|deepest| *deepest < strip)
     };
-    // For any oriented rectangle, both axis-aligned bounding-box sides are at least its short side
-    // (`|cos θ| + |sin θ| >= 1`). `edge_pixels` may expand by at most 1 working cell on each side,
-    // so a component whose padded bounding box is narrower than `min_short_side` cannot pass.
+    // For a hull with axis-aligned extents W and H, the fitted rectangle has area at most W * H,
+    // so its short side is at most sqrt(W * H). Adding 1 px to that side is covered by adding
+    // 1 px to both extents, since (W + 1) * (H + 1) >= (sqrt(W * H) + 1)^2.
+    // Use the component's cell counts padded by one working cell on each side for `edge_pixels`.
+    // These counts cover the hull extents including that extra pixel.
     let could_fit = |c: &[usize]| {
         let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0usize, usize::MAX, 0usize);
         for &i in c {
@@ -417,7 +419,7 @@ pub fn find_photos_with_min_short_side(w: usize, h: usize, rgba: &[[f32; 4]], mi
             y0 = y0.min(y);
             y1 = y1.max(y);
         }
-        x0 <= x1 && ((x1 - x0 + 3) as f64) * (k as f64) >= min_short_side && ((y1 - y0 + 3) as f64) * (k as f64) >= min_short_side
+        x0 <= x1 && (((x1 - x0 + 3) * (y1 - y0 + 3)) as f64).sqrt() * (k as f64) >= min_short_side
     };
     let mut out: Vec<FoundPhoto> = comps
         .iter()

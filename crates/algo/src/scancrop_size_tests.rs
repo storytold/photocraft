@@ -346,6 +346,27 @@ fn a_small_photo_at_the_edge_is_found_as_elsewhere() {
     }
 }
 
+#[test]
+fn an_irregular_photo_is_filtered_by_its_fitted_short_side() {
+    let (w, h) = (800, 600);
+    let corners = [(220, 134), (262, 79), (471, 214), (368, 523), (260, 373)];
+    let mut px = vec![[0.94, 0.94, 0.94, 1.0]; w * h];
+    for (i, p) in px.iter_mut().enumerate() {
+        // Double the coordinates to test pixel centres with integer arithmetic.
+        let (x, y) = (2 * (i % w) as i32 + 1, 2 * (i / w) as i32 + 1);
+        let mut edges = corners.iter().zip(corners.iter().cycle().skip(1));
+        if edges.all(|(&(ax, ay), &(bx, by))| (bx - ax) * (y - 2 * ay) >= (by - ay) * (x - 2 * ax)) {
+            *p = [0.12, 0.12, 0.12, 1.0];
+        }
+    }
+
+    let found = find_photos_with_min_short_side(w, h, &px, MIN_PHOTO_SHORT_SIDE_INCHES * 600.0);
+    let [photo] = &found[..] else { panic!("expected one irregular photo, got {found:?}") };
+    let short_side = photo.width.min(photo.height);
+    assert_eq!(find_photos_with_min_short_side(w, h, &px, short_side), found);
+    assert!(find_photos_with_min_short_side(w, h, &px, short_side.next_up()).is_empty());
+}
+
 /// A band a cell or more in from the edge, over a photo that touches it, adds nothing above or below the photo.
 #[test]
 fn a_band_in_from_the_edge_adds_nothing_to_a_photo_that_touches_the_edge() {
