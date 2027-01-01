@@ -74,6 +74,20 @@ fn a_preset_file_dropped_again_adds_a_group_without_a_question() {
     drop_twice(on_disk, DropTo::Window);
 }
 
+/// The browser reads a dropped file first and hands over its contents later.
+#[test]
+fn a_preset_file_dropped_again_in_the_browser_adds_a_group_too() {
+    let inbox: crate::services::Inbox = Default::default();
+    let services = crate::Services { inbox: Some(inbox.clone()), ..Default::default() };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    for _ in 0..2 {
+        inbox.lock().unwrap().extend([("Kit.abr".into(), brushes()), ("Fire.grd".into(), gradients())]);
+        app.drain_inbox();
+        assert!(!asks(&app) && !app.ui.status_error, "{}", app.ui.status);
+    }
+    assert_eq!(groups(&app), (vec!["Kit".into(), "Kit 2".into()], vec!["Fire".into(), "Fire (2)".into()]));
+}
+
 #[test]
 fn file_open_still_asks_about_the_group() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
