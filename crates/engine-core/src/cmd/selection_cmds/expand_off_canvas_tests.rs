@@ -1,6 +1,6 @@
 //! #26980: Expand with "Apply effect at canvas bounds" on keeps the part it grows past the canvas
 //! (the measured reference bounds), while on-canvas pixels stay the same as with the option off and
-//! as before. The work area is checked against `MAX_MODIFY_PIXELS` before the mask is read.
+//! as before. A work area over `MAX_MODIFY_PIXELS` falls back to the canvas-clipped Expand.
 
 use serde_json::{Value, json};
 
@@ -174,6 +174,8 @@ fn a_selection_with_bounds_over_the_canvas_but_no_selected_pixel_on_it_keeps_the
 
 #[test]
 fn an_oversized_expanded_area_is_refused_before_the_mask_is_read() {
+    // An oversized expanded window is not refused: it keeps the canvas-clipped Expand, and the
+    // mask is read only over that clipped window.
     let mut selection = Surface::new(photocraft_color::PixelFormat::GRAY8);
     let area = Rect::new(100, 100, 140, 140);
     selection.write_region(area, &vec![1.0f32; area.size().area() as usize]);
@@ -181,16 +183,14 @@ fn an_oversized_expanded_area_is_refused_before_the_mask_is_read() {
     let mut s = crate::session();
     let mut doc =
         photocraft_doc::Document::new("wide", photocraft_geom::Size::new(WIDTH, HEIGHT), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let expected = today_expand(Some(&selection), &doc, 10.0, true);
     doc.selection = Some(selection);
     s.add_document(doc, None);
-    let before_bounds = bounds(&s);
-    let before_canvas = canvas_mask(&s);
     let steps = s.active().unwrap().history.past_len();
-    let err = s.execute("select.modify.expand", json!({"radius": 10, "applyAtCanvasBounds": true})).unwrap_err().to_string();
-    assert!(err.contains("the selection is too large to modify"), "refused with the existing error: {err}");
-    assert_eq!(bounds(&s), before_bounds, "the document selection is unchanged");
-    assert_eq!(canvas_mask(&s), before_canvas, "no pixel changes");
-    assert_eq!(s.active().unwrap().history.past_len(), steps, "no History step is added");
+    run(&mut s, "select.modify.expand", json!({"radius": 10, "applyAtCanvasBounds": true}));
+    assert_eq!(canvas_mask(&s), expected, "keeps today's canvas-clipped result instead of refusing");
+    assert_eq!(bounds(&s), Rect::new(90, 90, 150, 150), "the window stays within the canvas");
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "one History step is added");
 }
 
 #[test]

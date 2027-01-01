@@ -760,9 +760,14 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     // Expand with "Apply effect at canvas bounds" on keeps the part it grows past the canvas
     // (#26980): its window follows the selection's own extent instead of clipping at the canvas.
     let clipped = modify_window::area(doc, reach as f32);
-    let area = if op == "expand" && at_bounds { modify_window::expand_area(doc, r).unwrap_or(clipped) } else { clipped };
-    // The size limit is checked against the larger area before the mask is read, so a
-    // selection that reaches far past the canvas is refused before any dense allocation.
+    // A window over the size limit (a piece of the selection far off the canvas) keeps the
+    // canvas-clipped Expand, which is never larger than the canvas, instead of refusing.
+    let area = if op == "expand" && at_bounds {
+        modify_window::expand_area(doc, r).filter(|a| a.size().area() <= MAX_MODIFY_PIXELS as u64).unwrap_or(clipped)
+    } else {
+        clipped
+    };
+    // The size limit is checked before the mask is read, as a guard before any dense allocation.
     if area.size().area() > MAX_MODIFY_PIXELS as u64 {
         return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
     }
