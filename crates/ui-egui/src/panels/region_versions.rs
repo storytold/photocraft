@@ -325,15 +325,17 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 text_target(app),
                 crate::type_tool::families_key(),
                 app.session.active_job().is_some(),
-                // Its Transform fields only read while a transform box is open (#17887).
-                app.ui.transform.is_some(),
+                // Its Transform fields only read while a transform box is open (#17887). The flip buttons also
+                // grey while several colour channels are targeted.
+                (app.ui.transform.is_some(), crate::canvas::multiple_color_target(app)),
                 // A changed box greys the menu's closing rows (#25389).
                 super::properties::masks_flyout::close_held(app),
                 // Over several layers they follow the box, also while it is dragged (#19064).
                 app.ui.transform.as_ref().filter(|t| !t.layers.is_empty()).and_then(|_| crate::transform_tool::bar_key(app)),
                 // The Transform fields show a changed Free Transform box's bounds: a type layer's, greyed (#20037), and
-                // a pixel layer's or smart object's as it is dragged (#17888).
-                crate::layer_props_ui::changed_box_key(app),
+                // a pixel layer's or smart object's as it is dragged (#17888). The flip buttons read pixel and mask
+                // bounds, which can change on a scratch read failure or recovery without a document revision.
+                (crate::layer_props_ui::changed_box_key(app), crate::scratch_reads::generation()),
                 // A unit picked from a Transform field's menu runs no command (#25388).
                 app.ui.properties_field_units,
                 // The Character size of several type layers follows their changed box (#25390, #26497), and the header

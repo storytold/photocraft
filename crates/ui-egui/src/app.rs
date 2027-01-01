@@ -569,4 +569,7 @@ mod apply_data_set_alert_tests;
 mod apply_data_set_missing_file_tests;
 
 #[cfg(test)]
+mod automation_open_policy_tests;
+
+#[cfg(test)]
 mod exit_hook_tests;
