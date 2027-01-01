@@ -78,6 +78,7 @@ fn a_reduced_preview_shortens_every_streak() {
     for params in [
         json!({"speedPercent": 200}),
         json!({"speed": 80}),
+        json!({"taper": 0}),
         json!({"speedPercent": 200, "paths": [{"points": points, "speed": 60}, {"points": points}]}),
         json!({"paths": [{"points": points, "speed": 60}, {"points": points}]}),
     ] {
@@ -86,4 +87,24 @@ fn a_reduced_preview_shortens_every_streak() {
         assert!(full.iter().all(|length| *length > 1.0));
         assert_eq!(reduced, full, "{params}");
     }
+}
+
+/// Speed moved in the dialog of a smart filter whose paths name no speed: the reduced preview follows it.
+#[test]
+fn a_reduced_preview_follows_the_speed_of_paths_without_their_own() {
+    let mut app = app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 180, "y": 100, "width": 20, "height": 100})).unwrap();
+    app.run("edit.fill", json!({"color": "#cc2020"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run(PATH_BLUR, json!({"speedPercent": 50, "paths": [{"points": [[0.2, 0.5], [0.8, 0.5]]}]})).unwrap();
+    let st = app.session.active().unwrap();
+    let id = st.active_layer.unwrap();
+    let picture = |percent: f64| {
+        let params = json!({"layer": id.0, "index": 0, "params": {"speedPercent": percent}});
+        let preview = super::preview_document(&st.doc, Some(id), "layer.smartFilter.setParams", &params, 4).expect("a preview");
+        preview.layer(id).unwrap().surface().unwrap().to_interleaved(preview.bounds())
+    };
+    assert!(picture(50.0) != picture(300.0));
 }

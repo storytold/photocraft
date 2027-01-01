@@ -706,6 +706,7 @@ use contents::{
     convert_to_embedded, convert_to_embedded_layers, edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, update_all,
 };
 pub use filters::filter_mask_paintable;
+pub use filters::merge_filter_params;
 #[cfg(test)]
 pub(crate) use filters::refresh_after_filter_mask_edit;
 use filters::smart_mut;

@@ -349,6 +349,23 @@ fn edited_shape_params(s: &Session, previous: &Value, patch: &Value) -> Result<V
     Ok(params)
 }
 
+/// Merges an edit into the stored parameters of the smart filter `command`, as `layer.smartFilter.setParams` does without
+/// `replace`.
+pub fn merge_filter_params(command: &str, stored: &mut Value, edit: Value) {
+    match (stored, edit) {
+        (Value::Object(old), Value::Object(new)) => {
+            // Path Blur takes a stored percentage before a speed in pixels: one named alone takes its place. Listed
+            // paths have speeds of their own, and the percentage stays for one without.
+            let listed = new.get("paths").or(old.get("paths")).is_some_and(Value::is_array);
+            if command == "filter.blurGallery.pathBlur" && !listed && new.contains_key("speed") && !new.contains_key("speedPercent") {
+                old.remove("speedPercent");
+            }
+            old.extend(new);
+        }
+        (slot, new) => *slot = new,
+    }
+}
+
 pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.smartFilter.setParams";
     let mut new = p.get("params").cloned().ok_or_else(|| bad(CMD, "pass `params` (merged into the filter's parameters, or replacing them with `replace`)"))?;
@@ -433,18 +450,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
                     map.entry(super::PIN_SPACE).or_insert(space);
                 }
             } else {
-                match (&mut f.params, new) {
-                    (Value::Object(old), Value::Object(n)) => {
-                        // Path Blur takes a stored percentage before a speed in pixels: one named alone takes its place. Listed
-                        // paths have speeds of their own, and the percentage stays for one without.
-                        let listed = n.get("paths").or(old.get("paths")).is_some_and(Value::is_array);
-                        if f.command == "filter.blurGallery.pathBlur" && !listed && n.contains_key("speed") && !n.contains_key("speedPercent") {
-                            old.remove("speedPercent");
-                        }
-                        old.extend(n);
-                    }
-                    (slot, n) => *slot = n,
-                }
+                merge_filter_params(&f.command, &mut f.params, new);
             }
             if f.command == DISPLACE {
                 if let Some(map) = &new_map {

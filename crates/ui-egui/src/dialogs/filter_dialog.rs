@@ -3668,6 +3668,16 @@ pub(crate) fn preview_document_for_target(
             if let Some(mask) = &mut sm.filter_mask {
                 mask.feather /= run_k as f32;
             }
+            // A percentage becomes a length for each path when it is scaled, so Path Blur's edit joins the stored settings before.
+            if command == "layer.smartFilter.setParams"
+                && p.get("replace").and_then(Value::as_bool) != Some(true)
+                && let Some(f) = sm.smart_filters.get(index).filter(|f| f.command == rows::PATH_BLUR)
+            {
+                let mut merged = f.params.clone();
+                photocraft_engine::smart_cmds::merge_filter_params(&f.command, &mut merged, p.get("params")?.clone());
+                p["params"] = merged;
+                p["replace"] = json!(true);
+            }
             for f in &mut sm.smart_filters {
                 scale_preview_params(&f.command, &mut f.params, run_k);
             }
@@ -3857,12 +3867,14 @@ fn scale_preview_params(command: &str, params: &mut Value, k: u32) {
 }
 
 /// Path Blur's streaks on a proxy smaller by `k`. A percentage stands for a length in document pixels, so it becomes that
-/// length (#31516); each path's own speed is one too.
+/// length (#31516); each path's own speed is one too, and so are the 50 px of a record that names none.
 fn scale_path_blur(params: &mut Value, k: u32) {
     let Some(map) = params.as_object_mut() else { return };
     let percent = map.remove("speedPercent").as_ref().and_then(Value::as_f64);
     let pixels = percent.map(photocraft_engine::filters_ext::path_blur_pixels);
-    if let Some(pixels) = pixels {
+    let listed = map.get("paths").is_some_and(Value::is_array);
+    let older = (!listed && map.get("speed").and_then(Value::as_f64).is_none()).then_some(f64::from(photocraft_engine::filters_ext::OLDER_PATH_BLUR_SPEED));
+    if let Some(pixels) = pixels.or(older) {
         map.insert("speed".into(), json!(pixels / f64::from(k)));
     }
     for path in map.get_mut("paths").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
