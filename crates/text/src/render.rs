@@ -466,6 +466,12 @@ fn draw_glyphs<'a>(
 /// One glyph of [`draw`] into `sink`. A colour glyph adds only its extent, and only when
 /// `bounds_only`: its paint is [`paint_color_glyphs`]'s.
 fn draw_one(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, bounds_only: bool, warp: Option<&Warp>, g: &PlacedGlyph) {
+    draw_one_with(layout, transform, sink, bounds_only, warp, g, true);
+}
+
+/// [`draw_one`], or without `svg` the glyph as if its SVG document were not there: what
+/// [`paint_color_glyphs`] draws for a glyph whose document the renderer refuses.
+fn draw_one_with(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, bounds_only: bool, warp: Option<&Warp>, g: &PlacedGlyph, svg: bool) {
     let st = &layout.styles[g.style as usize];
     let face = &layout.faces[g.face as usize];
     let Ok(font) = skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index) else {
@@ -475,7 +481,8 @@ fn draw_one(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, bo
     // Colour glyphs paint in their own colours ([`paint_color_glyphs`]); only their extent
     // counts here.
     // Smoothed or crisp, a glyph's edges stay in its bounds.
-    if let Some(svg) = svg_shape(&font, &face.font, GlyphId::new(g.id), &coords)
+    if svg
+        && let Some(svg) = svg_shape(&font, &face.font, GlyphId::new(g.id), &coords)
         && let Some((glyph, None)) = place(layout, g, &font, face.size_px, &coords, warp)
     {
         if bounds_only && let Some([x0, y0, x1, y1]) = svg.bounds() {
@@ -702,6 +709,31 @@ impl Canvas<'_> {
     }
 }
 
+impl Canvas<'_> {
+    /// Composites `cov`, the coverage of the `[x0, y0, x1, y1]` window, in `color` as a plain colour
+    /// pass does ([`composite`]), with the rows it inks marked.
+    fn put_outline(
+        &mut self,
+        (x0, y0, x1, y1): (usize, usize, usize, usize),
+        cov: &[f32],
+        color: &Color,
+        antialias: AntiAlias,
+        edges: Option<(f32, f32)>,
+    ) -> Option<()> {
+        let sub = Rect { x0: i32::try_from(x0).ok()?, y0: i32::try_from(y0).ok()?, x1: i32::try_from(x1).ok()?, y1: i32::try_from(y1).ok()? };
+        for (y, row) in cov.chunks((x1 - x0).max(1)).enumerate() {
+            if row.iter().any(|&coverage| coverage != 0.0)
+                && let Some(dirty) = self.dirty_rows.get_mut(y0 + y)
+            {
+                *dirty = true;
+            }
+        }
+        let comps = color_in(self.format, color);
+        composite(self.acc, self.w, sub, cov, self.format.mode.color_channels() + 1, &comps, color.alpha.clamp(0.0, 1.0), antialias, edges);
+        Some(())
+    }
+}
+
 /// The pixel window `[x0, y0, x1, y1]` (a pixel of margin around a glyph's bounds) clamped to a
 /// `w × h` raster, `None` when nothing of it is inside.
 fn window([x0, y0, x1, y1]: [f64; 4], w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
@@ -712,8 +744,10 @@ fn window([x0, y0, x1, y1]: [f64; 4], w: usize, h: usize) -> Option<(usize, usiz
 
 /// Paints the colour glyphs of `layout` in their own colours over the premultiplied accumulator
 /// (`w × h`, `format`'s colour channels then alpha): their palette's or SVG document's sRGB
-/// converted to the document's colour model, times the text colour's opacity. `None` when a
-/// glyph's buffers could not be reserved or `limits` ran out (see [`Limits`]).
+/// converted to the document's colour model, times the text colour's opacity. The filter work an
+/// SVG glyph is allowed comes off `limits.work` like the other passes, and a glyph whose document
+/// the renderer refuses paints its COLR artwork, or else its plain outline. `None` when a glyph's
+/// buffers could not be reserved or `limits` ran out (see [`Limits`]).
 #[allow(clippy::too_many_arguments)]
 fn paint_color_glyphs(
     layout: &TextLayout,
@@ -725,6 +759,7 @@ fn paint_color_glyphs(
     (w, h): (usize, usize),
     mut limits: Limits,
     dirty_rows: &mut [bool],
+    edges: Option<(f32, f32)>,
 ) -> Option<()> {
     let mut canvas = Canvas { acc, w, format, dirty_rows };
     for g in &layout.glyphs {
@@ -761,13 +796,31 @@ fn paint_color_glyphs(
             let to_window = Xform([1.0, 0.0, 0.0, 1.0, -(wx0 as f64), -(wy0 as f64)]).mul(&m);
             // Drawing the window and compositing it into the text are two passes over it.
             limits.work = limits.work.checked_sub((ww as u64).checked_mul(wh as u64)?.checked_mul(2)?)?;
-            // A document the renderer refuses (too costly filters, too many layers) draws nothing.
-            let Some(pixmap) = svg.render(&to_window, u32::try_from(ww).ok()?, u32::try_from(wh).ok()?, limits.bytes, limits.work) else { continue };
-            // The pixmap's alpha is the artwork's opacity times its edge coverage, which cannot be
-            // told apart, so the anti-aliasing curves that reshape outline coverage leave it as is.
-            let px = pixmap.pixels().iter().map(|p| [p.red(), p.green(), p.blue(), p.alpha()].map(|v| f32::from(v) / 255.0));
-            canvas.put((wx0, wy0, ww), px, &st.color, 1.0 / 255.0);
-            continue;
+            if let Some((pixmap, filters)) = svg.render(&to_window, u32::try_from(ww).ok()?, u32::try_from(wh).ok()?, limits.bytes, limits.work) {
+                // The filters it was allowed are spent for the glyphs after it (the renderer
+                // returns at most what it was given).
+                limits.work = limits.work.checked_sub(filters)?;
+                // The pixmap's alpha is the artwork's opacity times its edge coverage, which cannot be
+                // told apart, so the anti-aliasing curves that reshape outline coverage leave it as is.
+                let px = pixmap.pixels().iter().map(|p| [p.red(), p.green(), p.blue(), p.alpha()].map(|v| f32::from(v) / 255.0));
+                canvas.put((wx0, wy0, ww), px, &st.color, 1.0 / 255.0);
+                continue;
+            }
+            // A document the renderer refuses (too costly filters, too many layers) keeps the
+            // glyph's COLR artwork below, or else its plain outline, in the window its ink
+            // reserved; the outline is cropped to it.
+            if color.is_none() {
+                let needed = (ww as u64).checked_mul(wh as u64)?.checked_add(2)?.checked_mul(size_of::<f32>() as u64)?;
+                if needed > limits.bytes {
+                    continue;
+                }
+                let Some(mut cov) = Coverage::try_new(ww, wh) else { continue };
+                let local = Xform([1.0, 0.0, 0.0, 1.0, -(wx0 as f64), -(wy0 as f64)]).mul(xf);
+                draw_one_with(layout, &local, &mut cov, false, warp, g, false);
+                let Some(cov) = cov.finish() else { continue };
+                canvas.put_outline((wx0, wy0, wx1, wy1), &cov, &st.color, antialias, edges)?;
+                continue;
+            }
         }
         let Some(color) = color else { continue };
         let unit = font_units(&font, face.size_px, &coords, glyph);
@@ -1033,7 +1086,8 @@ fn paints_color_glyphs(layout: &TextLayout, warp: Option<&Warp>) -> bool {
         let Ok(font) = skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index) else { return false };
         let coords: Vec<NormalizedCoord> = face.coords.iter().map(|&c| NormalizedCoord::from_bits(c)).collect();
         let id = GlyphId::new(g.id);
-        (color_glyph(&font, id, &coords).is_some() || svg_shape(&font, &face.font, id, &coords).is_some()) && place(layout, g, &font, face.size_px, &coords, warp).is_some()
+        (color_glyph(&font, id, &coords).is_some() || svg_shape(&font, &face.font, id, &coords).is_some())
+            && place(layout, g, &font, face.size_px, &coords, warp).is_some()
     })
 }
 
@@ -1100,7 +1154,7 @@ pub(crate) fn rasterize_passes(
     }
     // A bitmap can also use work that COLR painting otherwise would have had. Keep completed
     // ink rather than blanking the entire layer in that case.
-    if paint_color_glyphs(layout, &xf, warp, &format, antialias, &mut acc, (w, h), limits, &mut dirty_rows).is_none() && limits.work == before_bitmaps {
+    if paint_color_glyphs(layout, &xf, warp, &format, antialias, &mut acc, (w, h), limits, &mut dirty_rows, edges).is_none() && limits.work == before_bitmaps {
         return Err(rect);
     }
     // Unpremultiply.

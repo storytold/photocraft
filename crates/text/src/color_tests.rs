@@ -1011,3 +1011,96 @@ fn a_colour_glyph_render_is_not_known_without_painting_it() {
     assert!(renders(&layout_with("H", inter.to_vec(), Color::BLACK)), "plain text is known to draw");
     assert!(!renders(&layout_with("H", font, Color::BLACK)));
 }
+
+/// [`pixels`] of a render given `pass_pixels` of cumulative work, which the colour glyphs' filters
+/// and windows spend from what the plain passes leave.
+fn pixels_within(l: &TextLayout, pass_pixels: u64) -> Vec<[f32; 4]> {
+    let format = PixelFormat::RGBA8;
+    let r = crate::render::rasterize_passes(l, &Affine::IDENTITY, format, AntiAlias::Sharp, None, true, pass_pixels).expect("within the budget");
+    let data = r.surface.read_region(r.rect);
+    data.as_chunks::<4>().0.to_vec()
+}
+
+/// A rectangle filtered by a morphology whose window is as wide as its filter region: about
+/// 7.8 million pixel reads at the text sizes of these tests (64 px, 2048 units to the em).
+fn costly(fill: &str) -> String {
+    let u = upem(fonts::INTER_REGULAR.as_slice());
+    format!(
+        r##"<defs><filter id="f"><feMorphology operator="dilate" radius="{u}"/></filter></defs><rect y="{}" width="{}" height="{}" fill="{fill}" filter="url(#f)"/>"##,
+        -u * 0.7,
+        u * 0.7,
+        u * 0.7
+    )
+}
+
+/// What a budget of [`pixels_within`] leaves for one [`costly`] glyph's filters, but not for two.
+const ONE_COSTLY_GLYPH: u64 = 12_000_000;
+
+fn is_red(p: &&[f32; 4]) -> bool {
+    p[3] > 0.99 && p[0] > 0.98 && p[1] < 0.02
+}
+
+fn is_green(p: &&[f32; 4]) -> bool {
+    p[3] > 0.99 && p[1] > 0.98 && p[0] < 0.02 && p[2] < 0.02
+}
+
+#[test]
+fn an_svg_glyph_is_not_refused_for_the_filters_of_other_glyphs_in_its_document() {
+    // One document holds a plain red H and an I with a costly filter. Text set in H alone pays for
+    // the H, so it draws red even when the budget is far below the I's filters.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let (h, i) = (gid(inter, 'H'), gid(inter, 'I'));
+    let u = upem(inter);
+    let doc = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><g id="glyph{h}"><rect y="{}" width="{}" height="{}" fill="red"/></g><g id="glyph{i}">{}</g></svg>"#,
+        -u * 0.7,
+        u * 0.7,
+        u * 0.7,
+        costly("blue")
+    );
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h.min(i), h.max(i), doc.as_bytes()))]);
+    let l = layout_with("H", font, Color::rgb(0.0, 1.0, 0.0));
+    let px = pixels_within(&l, 3_000_000);
+    assert!(px.iter().filter(is_red).count() > 1000, "the H was refused for the I's filters");
+    assert!(px.iter().all(|p| p[3] < 0.01 || p[1] < 0.02), "the outline showed");
+}
+
+#[test]
+fn svg_filter_work_is_spent_across_the_glyphs_of_a_layer() {
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let doc = svg_doc(h, &costly("red"));
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, doc.as_bytes()))]);
+    let green = Color::rgb(0.0, 1.0, 0.0);
+    // With the whole budget both glyphs draw in their own colours.
+    let all = pixels_within(&layout_with("HH", font.clone(), green), crate::render::MAX_PASS_PIXELS);
+    assert!(all.iter().filter(is_red).count() > 2000 && !all.iter().any(|p| is_green(&p)), "both glyphs draw red");
+    // With room for the filters of one, the first draws and the second, which would have been
+    // allowed the same again if the first's work were not charged, keeps its outline.
+    let px = pixels_within(&layout_with("HH", font.clone(), green), ONE_COSTLY_GLYPH);
+    let (red, outline) = (px.iter().filter(is_red).count(), px.iter().filter(is_green).count());
+    assert!(red > 1000 && red * 3 < all.iter().filter(is_red).count() * 2, "{red} red pixels");
+    assert!(outline > 500, "{outline} pixels of the second glyph's outline");
+}
+
+#[test]
+fn a_refused_svg_glyph_keeps_its_colr_artwork_or_its_outline() {
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let svg = svg_table(h, h, svg_doc(h, &costly("red")).as_bytes());
+    let green = Color::rgb(0.0, 1.0, 0.0);
+    // The budget is below the glyph's filters.
+    let refused = 3_000_000;
+    let outline = with_tables(inter, &[(*b"SVG ", svg.clone())]);
+    let px = pixels_within(&layout_with("H", outline, green), refused);
+    assert!(
+        px.iter().filter(is_green).count() > 300,
+        "the glyph disappeared: {} green, {} drawn",
+        px.iter().filter(is_green).count(),
+        px.iter().filter(|p| p[3] > 0.0).count()
+    );
+    assert!(px.iter().all(|p| p[3] < 0.01 || is_green(&p) || p[1] > 0.5), "{:?}", px.iter().find(|p| p[3] > 0.01 && !is_green(p)));
+    let colr = with_tables(inter, &[(*b"SVG ", svg), (*b"COLR", colr_v0(h, &[(h, 0)])), (*b"CPAL", cpal(&[BLUE]))]);
+    let px = pixels_within(&layout_with("H", colr, green), refused);
+    assert!(px.iter().filter(|p| p[3] > 0.99 && p[2] > 0.98 && p[0] < 0.02 && p[1] < 0.02).count() > 300, "the COLR glyph disappeared");
+}

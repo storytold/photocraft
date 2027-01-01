@@ -56,7 +56,9 @@ pub(crate) struct Doc {
     /// walk the document.
     elements: Elements,
     /// For a document without filters, whether it is within the filter check's visit and depth
-    /// limits, which is then the same for every glyph and size. `None` when it has filters.
+    /// limits, which is then the same for every glyph and size. `None` when it has filters. A glyph
+    /// element is checked on its own ([`SvgGlyph::render`]), so only a document drawn whole is
+    /// refused for exceeding them.
     unfiltered: Option<bool>,
     /// What the parsed tree is charged against [`CACHE_COST`]: its estimated size in memory.
     pub(crate) cost: usize,
@@ -506,8 +508,10 @@ impl SvgGlyph {
 
     /// The glyph drawn through `to_window` (glyph units to pixels) on a transparent `w × h`
     /// pixmap, premultiplied sRGB, its buffers within `budget` bytes and its filters within
-    /// `work` pixel reads. `None` when it does not fit.
-    pub fn render(&self, to_window: &Xform, w: u32, h: u32, budget: u64, work: u64) -> Option<tiny_skia::Pixmap> {
+    /// `work` pixel reads, with the filter work it estimated (which the caller takes off its
+    /// allowance). Only this glyph's element and what it references are charged, not the other
+    /// glyphs of its document. `None` when it does not fit.
+    pub fn render(&self, to_window: &Xform, w: u32, h: u32, budget: u64, work: u64) -> Option<(tiny_skia::Pixmap, u64)> {
         let part = self.part()?;
         let [a, b, c, d, e, f] = to_window.0.map(|v| v as f32);
         let ts = tiny_skia::Transform::from_row(a, b, c, d, e, f);
@@ -515,23 +519,29 @@ impl SvgGlyph {
         if u64::from(w).checked_mul(u64::from(h))?.checked_mul(4)? > budget {
             return None;
         }
-        // The cost walk adds each group's own transform from the document's root. Without filters
-        // its answer was found once, when the document was parsed.
-        match self.doc.unfiltered {
-            Some(true) => {}
-            Some(false) => return None,
-            None => draw::check_filter_cost(&self.doc.tree, ts, work, MAX_FILTER_VISITS, MAX_FILTER_DEPTH).ok()?,
-        }
         let Part::Node(node, parent) = part else {
-            return draw::render(&self.doc.tree, ts, w, h, 0, budget).ok();
+            // The whole document is drawn, so the whole document is charged. Without filters its
+            // answer was found once, when the document was parsed.
+            let filters = match self.doc.unfiltered {
+                Some(true) => 0,
+                Some(false) => return None,
+                None => draw::filter_work(&self.doc.tree, ts, work, MAX_FILTER_VISITS, MAX_FILTER_DEPTH).ok()?,
+            };
+            return Some((draw::render(&self.doc.tree, ts, w, h, 0, budget).ok()?, filters));
         };
         let ts = ts.pre_concat(parent);
         // The renderer moves a node's bounds to the pixmap's origin (it draws nodes for export);
         // moving them back first draws the glyph where `ts` puts it.
         let bbox = node.abs_layer_bounding_box()?;
         let ts = ts.pre_translate(bbox.x(), bbox.y());
+        // The check takes the transform the node is drawn with. A document without filters that is
+        // within the visit limits needs no walk.
+        let filters = match self.doc.unfiltered {
+            Some(true) => 0,
+            _ => draw::check_node_filter_cost(node, ts, work, MAX_FILTER_VISITS, MAX_FILTER_DEPTH).ok()?,
+        };
         let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
         draw::render_node(node, ts, &mut pixmap, 0, budget).ok()?;
-        Some(pixmap)
+        Some((pixmap, filters))
     }
 }
