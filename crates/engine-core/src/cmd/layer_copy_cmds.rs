@@ -1004,8 +1004,9 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
                 l.name = ddoc.next_layer_name("Layer");
             }
             l.locks = Default::default();
-            l.background = false;
         }
+        // A former Background (its locks taken off in Lock Layers) still carries the mark.
+        l.background = false;
         copies.layers.push(l);
     }
     // The copies' shapes render for the destination with the patterns they bring ([`landing_canvas`]): only the ones the

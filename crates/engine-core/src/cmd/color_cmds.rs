@@ -1789,6 +1789,7 @@ fn clear_indexed_only_locks(doc: &mut Document, mode: ColorMode) {
         layer.locks.transparency = false;
         layer.locks.position = false;
         layer.locks.artboard = false;
+        layer.background = false;
     }
 }
 

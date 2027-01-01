@@ -30,6 +30,7 @@ fn transparent_exact_index_keeps_background_traits_and_refuses_hiding() {
     let l = doc.layer(id).unwrap();
     assert!(!doc.is_background(id), "returning to RGB keeps the ordinary transparent layer behavior");
     assert!(!l.locks.any());
+    assert!(!l.background, "the ordinary layer no longer carries the Background mark");
     assert_eq!(l.surface().unwrap().rgba(1, 0)[3], 0.0);
     s.execute("layer.setProps", json!({"layer": id.0, "visible": false})).unwrap();
     assert!(!s.active().unwrap().doc.layer(id).unwrap().visible);
@@ -79,6 +80,7 @@ fn converting_to_a_profile_frees_the_index_layer_locks() {
     let doc = &s.active().unwrap().doc;
     assert_eq!(doc.mode, photocraft_color::ColorMode::Rgb);
     assert!(!doc.layer(id).unwrap().locks.any(), "the Indexed-only locks are gone");
+    assert!(!doc.layer(id).unwrap().background, "and so is the Background mark");
 }
 
 #[test]

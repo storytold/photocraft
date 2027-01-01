@@ -716,6 +716,7 @@ fn run_filter(
             if float_bg && background && !colors {
                 l.locks.position = false;
                 l.locks.transparency = false;
+                l.background = false;
                 l.name = "Layer 0".into();
             }
             let LayerContent::Raster(surf) = &mut l.content else {

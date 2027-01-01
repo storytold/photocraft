@@ -39,11 +39,13 @@ fn the_background_becomes_a_layer_with_every_edge() {
             s.execute(LENS, params.clone()).unwrap();
             normal.execute(LENS, params.clone()).unwrap();
             assert_eq!(layer(&s), ("Layer 0".into(), false, false, false), "{params}");
+            assert!(!s.active().unwrap().doc.layers[0].background, "{params}: the Background mark goes with the Background");
             assert_eq!(layer(&normal), ("Photo".into(), false, false, true), "{params}: another layer stays as it is");
             assert!(pixels(&s) == pixels(&normal), "{params}: the pixels are those of a normal layer");
             assert_eq!(s.active().unwrap().history.past_len(), states + 1, "{params}");
             assert_eq!(s.execute("edit.undo", Value::Null).map(|_| layer(&s)).unwrap(), before, "{params}: undo");
             assert!(pixels(&s) == picture, "{params}: undo");
+            assert!(s.active().unwrap().doc.layers[0].background, "{params}: undo brings the mark back");
         }
     }
 }

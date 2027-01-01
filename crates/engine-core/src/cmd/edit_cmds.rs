@@ -107,8 +107,9 @@ fn whole_layer(d: &crate::DocState, id: LayerId) -> Option<Box<Document>> {
     let mut l = copied_layer(&d.doc, id, &[id]).filter(|_| takes_whole(d, id))?;
     if d.doc.is_background(id) {
         l.locks = Default::default();
-        l.background = false;
     }
+    // A former Background (its locks taken off in Lock Layers) still carries the mark.
+    l.background = false;
     let mut copies = scratch_doc(&d.doc);
     copies.layers.push(l);
     // A group taken out of an artboard keeps the frame its effects have there (#26256).
@@ -148,8 +149,9 @@ fn whole_layers(d: &crate::DocState, ids: &[LayerId]) -> Option<Box<Document>> {
         if d.doc.is_background(*id) {
             l.name = "Layer 0".into();
             l.locks = Default::default();
-            l.background = false;
         }
+        // A former Background (its locks taken off in Lock Layers) still carries the mark.
+        l.background = false;
         copies.layers.push(l);
     }
     // Groups taken out of an artboard keep the frame their effects have there (#26256).
