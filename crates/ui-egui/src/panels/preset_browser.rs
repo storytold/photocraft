@@ -365,7 +365,11 @@ fn show(
     if let Some(leading) = look.leading {
         footer = footer.leading(leading);
     }
-    note_press(ui.ctx());
+    // Only a style's drag asks about Shift. Reading the press makes a panel run again at every click in the window, and the
+    // other panels replay what they drew (#32114).
+    if panel.id == STYLES.id {
+        note_press(ui.ctx());
+    }
     let mut browser = PresetBrowser::new(tl!(panel.label), Bind::bound(&mut state), source);
     if panel.id == GRADIENTS.id {
         let exportable: Vec<_> = source.rows(ui.ctx(), &Env::of(ui)).iter().filter(|row| row.count != Some(0)).map(|row| row.key.clone()).collect();
