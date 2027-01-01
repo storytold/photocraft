@@ -322,8 +322,8 @@ const INDEXED_FORCED: [(&str, photocraft_algo::quantize::Forced); 4] = [
     ("web", photocraft_algo::quantize::Forced::Web),
 ];
 
-/// What the Indexed Color dialog's rows read from the open image: the colours Exact finds (`None` past 256) and which
-/// pixels make the clear entry. Without a matte every pixel below half alpha is
+/// What the Indexed Color dialog's rows read from the open image: the colours Exact finds (`None` past 256, or where
+/// they are not counted) and which pixels make the clear entry. Without a matte every pixel below half alpha is
 /// clear; a matte fills every pixel that is not wholly clear (`mode_cmds::indexed_color`).
 struct IndexedImage {
     /// Empty where no pixel is from half alpha up.
@@ -352,18 +352,24 @@ impl IndexedImage {
     }
 }
 
-/// The flattened image of the active document as the conversion reads it, or `None` without one, past
-/// [`INDEXED_COUNT_BUDGET`], or for a Grayscale document, whose grays the conversion can turn into other RGB values.
+/// The active document as the conversion reads it. The colours of a Grayscale one are not counted: the conversion can turn
+/// its grays into other RGB values. Past [`INDEXED_COUNT_BUDGET`] the image is not read: it is known to be opaque only
+/// through a visible Background, and `None` otherwise. An Indexed document's Background can hold clear pixels.
 fn indexed_image(app: &PhotocraftApp) -> Option<IndexedImage> {
     use photocraft_algo::quantize::{Forced, PaletteKind, build_palette};
     let doc = app.session.active()?.doc.as_ref();
-    if u64::from(doc.size.width) * u64::from(doc.size.height) > INDEXED_COUNT_BUDGET || doc.mode == photocraft_color::ColorMode::Grayscale {
-        return None;
+    if u64::from(doc.size.width) * u64::from(doc.size.height) > INDEXED_COUNT_BUDGET {
+        let opaque = doc.mode != photocraft_color::ColorMode::Indexed && doc.background().is_some_and(|layer| layer.visible);
+        return opaque.then_some(IndexedImage { colors: None, clear: false, clear_matted: false, transparent: false });
     }
     let px = photocraft_compose::flatten(doc).into_px();
     // The count reads the pixels from half alpha up, as the conversion's does.
     let solid = px.iter().any(|p| p[3] >= 0.5);
-    let palette = if solid { build_palette(&px, PaletteKind::Exact, 256, Forced::None).ok() } else { Some(Vec::new()) };
+    let palette = match (doc.mode, solid) {
+        (photocraft_color::ColorMode::Grayscale, _) => None,
+        (_, true) => build_palette(&px, PaletteKind::Exact, 256, Forced::None).ok(),
+        (_, false) => Some(Vec::new()),
+    };
     Some(IndexedImage {
         colors: palette.map(|palette| palette.into_iter().collect()),
         clear: px.iter().any(|p| p[3] < 0.5),
@@ -437,16 +443,8 @@ fn indexed_enabled_controls(app: &PhotocraftApp, params: &mut Vec<Param>) {
                 }
             }
         }
-        // With no count of the image, Exact keeps the field. So does Web, unless a Background rules the clear entry out.
-        None => {
-            let opaque = app.session.active().is_some_and(|st| st.doc.background().is_some_and(|layer| layer.visible));
-            if opaque {
-                shown.push(text("__indexedColorsWeb", 216).visible_when("palette", "web"));
-            } else {
-                typed.push("web");
-            }
-            typed.push("exact");
-        }
+        // An image that was not read can have a clear entry or not.
+        None => typed.extend(["web", "exact"]),
     }
     let row = params.remove(at);
     params.insert(at, row.visible_when_in("palette", typed));

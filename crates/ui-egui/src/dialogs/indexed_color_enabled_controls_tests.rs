@@ -194,6 +194,26 @@ fn a_grayscale_document_keeps_the_field_for_exact() {
     let id = open_indexed(&mut h);
     set(&mut h, id, "palette", json!("exact"));
     assert_eq!(colors_text(&h), None);
+    // It is opaque all the same.
+    assert!(greyed(&h, "Matte"));
+    set(&mut h, id, "palette", json!("web"));
+    assert_eq!(colors_text(&h).as_deref(), Some("216"));
+}
+
+/// An image too large to read is opaque where it has a Background; without one it may have clear pixels.
+#[test]
+fn a_large_image_is_opaque_with_a_background() {
+    let side = (crate::proxy::PREVIEW_PIXELS as f64).sqrt() as u32 + 1;
+    for (background, opaque) in [("white", true), ("transparent", false)] {
+        let mut h = harness(&FOUR);
+        h.state_mut().run("file.new", json!({"width": side, "height": side, "background": background})).unwrap();
+        let id = open_indexed(&mut h);
+        assert_eq!(greyed(&h, "Matte"), opaque, "{background}");
+        set(&mut h, id, "palette", json!("web"));
+        assert_eq!(colors_text(&h).is_some(), opaque, "{background}");
+        set(&mut h, id, "palette", json!("exact"));
+        assert_eq!(colors_text(&h), None, "{background}");
+    }
 }
 
 #[test]
