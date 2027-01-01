@@ -502,3 +502,34 @@ fn a_range_extended_over_a_folders_header_step_by_step_leaves_the_header_unselec
         }
     }
 }
+
+/// A Shift range from Ink over the header of Dry to the header of Other holds both headers and the presets of Dry. A
+/// later range to a preset (Chalk by the mouse, Rake by Shift+Down) takes both headers out again, and Dry stays clear
+/// of the selection, so a drag of the range is a drag of presets.
+#[test]
+fn a_range_over_two_headers_leaves_no_header_selected_once_it_reaches_a_preset() {
+    for by_keys in [false, true] {
+        let mut h = app_with_a_folder();
+        click(&mut h, "Ink", Modifiers::NONE);
+        if by_keys {
+            for _ in 0..5 {
+                tap(&mut h, Key::ArrowDown, Modifiers::SHIFT);
+            }
+        } else {
+            let at = row(&h, "Other, 1 preset");
+            click_at(&mut h, at, PointerButton::Primary, Modifiers::SHIFT);
+        }
+        let rows = selected_rows(&h);
+        assert!(rows.iter().any(|label| label.starts_with("Other")), "by keys {by_keys}: the range ends on the header: {rows:?}");
+        if by_keys {
+            tap(&mut h, Key::ArrowDown, Modifiers::SHIFT);
+        } else {
+            click(&mut h, "Chalk", Modifiers::SHIFT);
+        }
+        let rows = selected_rows(&h);
+        assert!(!rows.iter().any(|label| label.starts_with("Dry") || label.starts_with("Other")), "by keys {by_keys}: no header: {rows:?}");
+        let names = selected(&h);
+        assert!(names.iter().all(|name| ["Ink", "Chalk", "Pencil", "Wash", "Rake"].contains(&name.as_str())), "by keys {by_keys}: {names:?}");
+        assert_eq!(h.state().session.tools.presets.len(), 5);
+    }
+}
