@@ -72,13 +72,14 @@ fn backspace_after_a_caret_toggle_shows_the_new_inherited_metrics_with_the_chose
     assert!(last.faux_bold, "X gets the chosen faux bold");
 }
 
-/// A reset key at the caret (⇧⌘X horizontal scale back to 100 %) then Backspace: the controls show
-/// the caret's inherited size, not the deleted run's, while the reset stays chosen for typing.
+/// A and B have different sizes and both have non-default horizontal scales. After ⇧⌘X resets
+/// the typing scale and Backspace deletes B, the controls show A's size and 100 % scale for typing.
 #[test]
 fn a_reset_key_survives_backspace_and_the_shown_size_follows_the_new_neighbour() {
     let (mut h, id) = harness("AB");
-    h.state_mut().run("type.setStyle", json!({"layer": id.0, "range": [0, 1], "size": 24, "horizontalScale": 100})).unwrap();
+    h.state_mut().run("type.setStyle", json!({"layer": id.0, "range": [0, 1], "size": 24, "horizontalScale": 125})).unwrap();
     h.state_mut().run("type.setStyle", json!({"layer": id.0, "range": [1, 2], "size": 48, "horizontalScale": 150})).unwrap();
+    let a_size = layer(&h, id).char_runs().first().unwrap().style.size_pt;
     edit_at_caret(&mut h, 2);
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::X);
     h.run_steps(3);
@@ -86,13 +87,18 @@ fn a_reset_key_survives_backspace_and_the_shown_size_follows_the_new_neighbour()
     assert!((shown(h.state()).horizontal_scale - 1.0).abs() < 1e-4, "the reset shows 100 %");
     crate::canvas::testing::key(h.state_mut(), Key::Backspace, Modifiers::NONE);
     h.run_steps(3);
+    let t = layer(&h, id);
+    assert_eq!(t.text, "A", "B was deleted");
+    let a_scale = t.char_runs().first().unwrap().style.horizontal_scale;
+    assert!((a_scale - 1.0).abs() >= 1e-4, "A's stored scale differs from the reset");
     let s = shown(h.state());
-    assert!((s.size_pt - 24.0).abs() < 1e-4, "the controls show A's 24 pt, not B's 48 pt: {}", s.size_pt);
+    assert!((s.size_pt - a_size).abs() < 1e-4, "the controls show A's size: {}", s.size_pt);
     assert!((s.horizontal_scale - 1.0).abs() < 1e-4, "the reset still shows 100 %");
     crate::tools::type_tool::host::type_text(h.state_mut(), "X");
     super::commit(h.state_mut());
     let t = layer(&h, id);
+    assert_eq!(t.text, "AX");
     let last = t.char_runs().last().unwrap().style.clone();
-    assert!((last.size_pt - 24.0).abs() < 1e-4, "X takes A's 24 pt: {}", last.size_pt);
+    assert!((last.size_pt - a_size).abs() < 1e-4, "X takes A's size: {}", last.size_pt);
     assert!((last.horizontal_scale - 1.0).abs() < 1e-4, "X takes the reset 100 %: {}", last.horizontal_scale);
 }

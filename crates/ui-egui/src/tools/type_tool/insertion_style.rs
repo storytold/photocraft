@@ -28,14 +28,11 @@ fn pending_across_deletion(app: &PhotocraftApp, start: usize, end: usize, kind: 
 
 pub(super) fn shown(app: &PhotocraftApp, c: &mut photocraft_doc::text::CharStyle) {
     if let Some(p) = pending(app) {
-        // The caret may now inherit from a different run, for example after Backspace. A pending
-        // style only carries the settings chosen explicitly at the caret (a font, an explicit
-        // size or baseline shift, toggles or reset values): the catalog shows the caret's
-        // inherited metrics with only those applied (#33788).
-        let inherited = c.clone();
+        // The pending style is a snapshot. Apply its font fields when show_run_font is false,
+        // its explicit size and baseline shift, and its toggles (including resets). All other
+        // fields come from the caret's current inherited style, which can change after Backspace (#33788).
         let (size, shift) = (c.size_pt, c.baseline_shift_pt);
         if !p.show_run_font {
-            // Keep the inherited metrics; the chosen font alone replaces the font fields.
             c.font_family.clone_from(&p.style.font_family);
             c.font_style.clone_from(&p.style.font_style);
             c.weight = p.style.weight;
@@ -45,14 +42,6 @@ pub(super) fn shown(app: &PhotocraftApp, c: &mut photocraft_doc::text::CharStyle
         }
         c.size_pt = if p.size_explicit { p.style.size_pt } else { size };
         c.baseline_shift_pt = if p.baseline_shift_explicit { p.style.baseline_shift_pt } else { shift };
-        // Other inherited metrics (scales, tracking, leading, ...) stay the caret's unless a
-        // toggle or reset set them; pending toggles hold those explicit keys and values.
-        c.horizontal_scale = inherited.horizontal_scale;
-        c.vertical_scale = inherited.vertical_scale;
-        c.tracking = inherited.tracking;
-        c.leading_pt = inherited.leading_pt;
-        c.kerning = inherited.kerning;
-        c.kern = inherited.kern;
         apply_toggles(c, &p.toggles);
     }
 }
