@@ -3,7 +3,7 @@
 //! commands, so automation can do the same. Play runs on the panel's clock, which moves the playhead with
 //! `timeline.setFrame`.
 
-use craft::behavior::IconId;
+use craft::behavior::{IconId, SelectionChange};
 use craft::theme::variant::Tone;
 use craft::timeline::PlaybackClock;
 use craft::timeline::time::{FrameRate, Tick, TimeRange};
@@ -253,9 +253,22 @@ fn track_rows(app: &mut PhotocraftApp, ui: &mut egui::Ui, duration: usize, curre
         } else {
             "replace"
         };
+        // As a Layers row click does: an open text edit commits first (#19595), and a click that leaves a colour or
+        // alpha channel targets the whole layer again (#29031).
+        if app.ui.text_edit.is_some() {
+            crate::type_tool::commit_before_selecting(app, &[layer.0], mode == "toggle");
+        }
+        let before = app.session.active().map(|st| st.selected_layers().to_vec()).unwrap_or_default();
         let revealed = crate::layer_reveal::mark(app);
         let _ = app.run("layer.select", json!({"layer": layer.0, "mode": mode}));
         crate::layer_reveal::file(app, revealed);
+        let change = match mode {
+            "toggle" => SelectionChange::Toggle(layer),
+            _ => SelectionChange::Set(app.session.active().map(|st| st.selected_layers().to_vec()).unwrap_or_default()),
+        };
+        if app.session.active().is_some_and(|st| super::layers_events::click_targets_composite_from(st, &before, &change)) {
+            let _ = app.run("channel.target", json!({"channel": "composite"}));
+        }
     }
 }
 

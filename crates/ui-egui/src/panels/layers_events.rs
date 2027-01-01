@@ -523,6 +523,12 @@ fn target_composite(st: &photocraft_engine::DocState, change: &SelectionChange<L
 /// reaches the whole layer (#29031). The same selection again leaves an alpha channel, but keeps a colour channel.
 /// Quick Mask and Multichannel documents, and clearing the selection, keep the channel (not measured).
 fn click_targets_composite(st: &photocraft_engine::DocState, change: &SelectionChange<LayerId>) -> bool {
+    click_targets_composite_from(st, st.selected_layers(), change)
+}
+
+/// [`click_targets_composite`] for a selection (`selected`) read before the click, when the state has already moved on:
+/// the Timeline asks after its `layer.select`, as a range's members are only known then.
+pub(crate) fn click_targets_composite_from(st: &photocraft_engine::DocState, selected: &[LayerId], change: &SelectionChange<LayerId>) -> bool {
     use photocraft_engine::channel_cmds::ChannelTarget;
     if st.doc.quick_mask.is_some() || st.doc.mode == photocraft_color::ColorMode::Multichannel {
         return false;
@@ -532,7 +538,6 @@ fn click_targets_composite(st: &photocraft_engine::DocState, change: &SelectionC
         ChannelTarget::Color(_) => false,
         _ => return false,
     };
-    let selected = st.selected_layers();
     match change {
         // The panel lists a range from its anchor to its lead, not in document order: compare the members.
         SelectionChange::Set(ids) if !ids.is_empty() => alpha || ids.len() != selected.len() || !ids.iter().all(|id| selected.contains(id)),

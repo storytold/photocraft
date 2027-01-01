@@ -64,6 +64,28 @@ fn tracks_select_layers_and_report_the_layers_selection() {
 }
 
 #[test]
+fn a_track_click_on_another_layer_targets_the_whole_layer_again() {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 32, "background": "white"})).unwrap();
+    for name in ["Red", "Green"] {
+        app.run("layer.new.layer", json!({"name": name})).unwrap();
+    }
+    app.run("timeline.create", json!({"duration": 150})).unwrap();
+    app.run("channel.target", json!({"colors": [0]})).unwrap();
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1000.0, 500.0)).build_ui_state(|ui, app| body(app, ui), app);
+    h.run_steps(3);
+    let target = |h: &Panel| h.state().session.active().unwrap().channel_view.target;
+    assert_eq!(target(&h), ChannelTarget::Color(0));
+    h.get_by_label("Green: clip from frame 1 to 150").click();
+    h.run_steps(3);
+    assert_eq!(target(&h), ChannelTarget::Color(0), "the active layer again keeps its colour channel");
+    h.get_by_label("Red: clip from frame 1 to 150").click();
+    h.run_steps(3);
+    assert_eq!(target(&h), ChannelTarget::Composite, "another layer takes the whole layer");
+}
+
+#[test]
 fn the_selected_tracks_name_reads_on_its_fill_in_every_theme() {
     use craft::theme::{Rgba, contrast_ratio};
     for theme in crate::theme::AppTheme::all() {
