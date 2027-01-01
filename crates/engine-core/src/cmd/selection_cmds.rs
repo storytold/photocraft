@@ -910,21 +910,23 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
     let distance = wand_distance(s);
     let any_opacity = !all_layers && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).is_some());
     let native = if anti_alias { wand_native_surface(s, all_layers) } else { None };
-    // An anti-aliased RGB selection on a layer measures colour and opacity as the wand does, on
-    // 8-bit levels, whatever the number of seed colours, so another seed colour never removes
-    // pixels a single one selected (also on 16- and 32-bit layers, where the stored values are
-    // finer than a level or reach past the wand's 0..1 range).
-    let wand_levels = anti_alias && any_opacity && native.is_none();
+    // An anti-aliased RGB selection measures colour and opacity as the wand does, on 8-bit
+    // levels, whatever the number of seed colours, so another seed colour never removes pixels a
+    // single one selected. That holds on 16- and 32-bit pictures (stored values finer than a
+    // level or past the wand's 0..1 range) and on the composite of all layers or a group.
+    // Opacity plays no part only where the wand ignores it (a layer's own pixels).
+    let wand_levels = anti_alias && native.is_none();
     let selected = px.iter().zip(&m).filter_map(|(q, v)| (*v >= 0.5).then_some(*q));
     let matcher = if wand_levels {
         let max_diff = (tolerance + 1e-3).floor().max(0.0);
-        sel::ColorMatcher::new(selected.map(level_colour), max_diff / 255.0).map(sel::ColorMatcher::ignoring_opacity)
+        sel::ColorMatcher::new(selected.map(level_colour), max_diff / 255.0).map(|m| if any_opacity { m.ignoring_opacity() } else { m })
     } else {
         sel::ColorMatcher::new(selected, tol)
     }
     .map_err(|message| EngineError::Other(message.into()))?;
-    // Similar at the highest tolerance was not measured.
-    let matcher = if contiguous { matcher.apart_from_transparent() } else { matcher };
+    // Similar at the highest tolerance was not measured. The wand has no such rule, so the
+    // wand's levels keep none: a single colour's region must stay within the several-colour one.
+    let matcher = if contiguous && !wand_levels { matcher.apart_from_transparent() } else { matcher };
     if matcher.is_empty() {
         return Err(EngineError::Other("selection is empty".into()));
     }
