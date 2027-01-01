@@ -301,3 +301,21 @@ fn an_existing_desktop_folder_is_reused_once_its_document_is_closed() {
         },
     );
 }
+
+#[test]
+fn a_desktop_where_no_folder_can_be_made_waits_until_save() {
+    let desktop = tempfile::tempdir().unwrap();
+    let mut permissions = std::fs::metadata(desktop.path()).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(desktop.path(), permissions).unwrap();
+    // Where a folder can be made anyway (root, or a system that ignores the flag), the refusal cannot be shown.
+    if std::fs::create_dir(desktop.path().join("probe")).is_ok() {
+        return;
+    }
+    let mut s = unsaved("Design");
+    let reply = image_assets_with(&mut s, &json!({}), || Some(desktop.path().into())).unwrap();
+    assert_eq!(reply["enabled"], true);
+    assert!(reply["dir"].is_null() && reply["note"].as_str().unwrap().contains("saved"), "{reply}");
+    assert_eq!(s.file_menu.image_assets.len(), 1);
+    assert!(desktop.path().read_dir().unwrap().next().is_none());
+}

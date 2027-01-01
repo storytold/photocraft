@@ -452,6 +452,7 @@ pub fn assets_dir(doc_path: &str) -> String {
 /// File › Generate › Image Assets: toggles generation for the active document (or sets it with
 /// `on`) and, when it is on and the output folder is known, writes the assets now.
 /// A generated Desktop directory must have a UTF-8 path and must not be one another open document uses.
+/// A Desktop where no folder can be made counts as no Desktop: the assets are written at the save.
 pub(super) fn image_assets(s: &mut Session, p: &Value) -> Result<Value> {
     image_assets_with(s, p, || {
         #[cfg(not(any(test, target_arch = "wasm32")))]
@@ -492,11 +493,10 @@ fn image_assets_with_lookup(s: &mut Session, p: &Value, desktop: impl FnOnce(&st
     let desktop = if dir.is_none() { desktop(&d.doc.name)? } else { None };
     #[cfg(any(unix, windows))]
     let desktop = desktop
-        .map(|(dir, path)| {
-            let claim = DesktopAssetDir::claim(&path, s, id)?;
-            Ok::<_, EngineError>((dir, path, claim))
-        })
-        .transpose()?;
+        .map(|(dir, path)| Ok::<_, EngineError>(DesktopAssetDir::claim(&path, s, id)?.map(|claim| (dir, path, claim))))
+        .transpose()?
+        // A Desktop where no folder can be made is no usable Desktop: the export waits for the save.
+        .flatten();
     #[cfg(not(any(unix, windows)))]
     let _ = desktop;
     if !was {
@@ -594,11 +594,15 @@ impl DesktopAssetDir {
 
     /// Reserves the folder `path` for document `id`. An existing ordinary folder is reused, but not
     /// one another open document holds, nor one that replaced the folder `id` claimed before.
-    fn claim(path: &std::path::Path, s: &Session, id: DocId) -> Result<Self> {
+    /// `None` when the Desktop refuses a new folder (no permission, or a read-only file system):
+    /// there is no usable Desktop then.
+    fn claim(path: &std::path::Path, s: &Session, id: DocId) -> Result<Option<Self>> {
+        use std::io::ErrorKind;
         let failed = |e| other(format!("asset output directory {path:?}: {e}"));
         let created = match std::fs::create_dir(path) {
             Ok(()) => true,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
+            Err(e) if matches!(e.kind(), ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem) => return Ok(None),
             Err(e) => return Err(failed(e)),
         };
         // Whatever is at the name now is what is checked, so a folder swapped in after the
@@ -616,7 +620,7 @@ impl DesktopAssetDir {
             )));
         }
         claim.resolve(path)?;
-        Ok(claim)
+        Ok(Some(claim))
     }
 
     fn resolve(&self, path: &std::path::Path) -> Result<std::path::PathBuf> {

@@ -124,7 +124,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Image Assets",
             &["File", "Automate", "Generator Plug-Ins"],
             None,
-            r##"{"on":bool? (default: toggle),"dir":folder? (default <document>-assets next to the file or on the Desktop before the first save, if available)} → {enabled, dir, files, errors}; Desktop names are shortened to fit the suffix and the generated directory must have a UTF-8 path and be new or still reserved by this open document. Layers named like "foo.png", "200% foo@2x.png", "48x48 icons/a.png8", "photo.jpg80%" are exported, now and after each save"##,
+            r##"{"on":bool? (default: toggle),"dir":folder? (default <document>-assets next to the file or on the Desktop before the first save, if available)} → {enabled, dir, files, errors}; Desktop names are shortened to fit the suffix and the generated directory must have a UTF-8 path; an existing folder is reused unless another open document holds it or it replaced the folder this document claimed before. A Desktop where no folder can be made counts as no Desktop. Layers named like "foo.png", "200% foo@2x.png", "48x48 icons/a.png8", "photo.jpg80%" are exported, now and after each save"##,
             generator_enabled,
             image_assets
         ),
