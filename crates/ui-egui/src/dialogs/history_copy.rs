@@ -68,10 +68,15 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<(), Label> {
     }
     let none = || Label::from(tl!("There is no history state to copy."));
     let st = app.session.active().ok_or_else(none)?;
-    // Selecting a snapshot already restored its contents. It may have been renamed since.
-    let name = crate::panels::history::selected_snapshot(app).and_then(|id| st.snapshots().iter().find(|snap| snap.id == id)).map(|snap| snap.name.clone());
+    let floating = photocraft_engine::float_cmds::floating(st).is_some();
+    // Selecting a snapshot already restored its contents. It may have been renamed since. A floating move adds no history
+    // state and so keeps the snapshot selected, but its pixels are no longer the snapshot's: the copy takes the row's name.
+    let name = crate::panels::history::selected_snapshot(app)
+        .filter(|_| !floating)
+        .and_then(|id| st.snapshots().iter().find(|snap| snap.id == id))
+        .map(|snap| snap.name.clone());
     let held = crate::type_tool::typing_mask_rows(app, st);
-    let outcome = if held > 0 || photocraft_engine::float_cmds::floating(st).is_some() {
+    let outcome = if held > 0 || floating {
         // Keep an unfinished edit in the source. The panel excludes the Type Mask's working rows.
         let row = st.history.past_len().checked_sub(held).ok_or_else(none)?;
         copy_without_settling(app, row, name.as_deref())
@@ -173,6 +178,11 @@ fn finish(app: &mut PhotocraftApp, outcome: Result<Value, String>) {
     if outcome.is_ok() {
         if let Some(copy) = app.session.active_mut() {
             copy.saved_revision = 0;
+        }
+        // The copy without settling skips the dispatch that clears an earlier error, as `report_command_result` does.
+        if app.ui.status_error {
+            app.ui.status.clear();
+            app.ui.status_error = false;
         }
         app.sync_views();
     }
