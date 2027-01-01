@@ -621,10 +621,16 @@ impl PhotocraftApp {
         if let Some(r) = transform_tool::intercept(self, id, &params) {
             return r.map_err(EngineError::Other);
         }
+        // Deleting the selected snapshot is a History jump to the snapshot above it (#30344).
+        let waits_as = crate::panels::history::waits_as(self, id, &params);
+        // That jump moves the document under an open Free Transform box, as the panel's own hold avoids.
+        if waits_as != id && self.ui.transform.is_some() {
+            return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
+        }
         if let Some(r) = crate::distort_ui::intercept(self, id) {
             return r.map_err(EngineError::Other);
         }
-        if let Some(r) = crate::crop_ui::intercept(self, id) {
+        if let Some(r) = crate::crop_ui::intercept(self, waits_as) {
             return r.map_err(EngineError::Other);
         }
         if let Some(r) = crate::cam_transform::intercept(self, id) {
@@ -1359,6 +1365,7 @@ const COLOR_BALANCE_BITMAP_ALERT: &str = "The command \"Color Balance\" is not c
 /// Cut's reasons are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast and Warp Text alerts are the engine's
 /// constants and are looked up as they are.
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
+    use crate::enable_rules::PIN_WARP_FIRST;
     use crate::shortcut_dispatch::LAYER_LOCKED;
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, exposure_mode_refusal_parts};
     use photocraft_engine::commands::GROUP_LOCKED;
@@ -1404,6 +1411,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         EMPTY_AREA_COPY,
         EMPTY_AREA_CUT,
         PICTURE_FRAME_TOO_SMALL,
+        PIN_WARP_FIRST,
     ]
     .into_iter()
     .find_map(|reason| {
@@ -1424,6 +1432,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             SMART_CONTENTS_OPEN => {
                 tl!("a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it")
             }
+            PIN_WARP_FIRST => tl!("Apply or cancel the pin warp first."),
             _ => tl!(reason),
         };
         Some(format!("{}{text}", without_wrapper(before)))

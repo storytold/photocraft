@@ -3075,7 +3075,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 Err(e) => return Some(Err(e)),
             };
             let cmd = id.to_string();
-            Some(app.pick_file_filtered_with_path(&[], move |app, file| {
+            Some(app.pick_new_video_layer(move |app, file| {
                 let (PickedFile::Path(path) | PickedFile::Contents(path, _)) = file;
                 // Before the switch to `doc`, which ends a Pen path being drawn in another tab.
                 check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
@@ -3098,7 +3098,14 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 Err(e) => return Some(Err(e)),
             };
             let cmd = id.to_string();
-            Some(app.pick_file_bytes(move |app, path, _bytes| {
+            Some(app.pick_footage(move |app, file| {
+                let path = match file {
+                    crate::file_dialog::PickedFile::Path(path) => {
+                        check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
+                        path
+                    }
+                    crate::file_dialog::PickedFile::Contents(name, _) => name,
+                };
                 app.with_document(doc, |app| {
                     let r = app.run(&cmd, json!({"path": path}));
                     footage_imported(app, &path, r.as_ref().ok(), true);
@@ -3107,7 +3114,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             }))
         }
         "view.newGuideLayout" => Some(crate::guide_layout_ui::open(app).map(opened).ok_or_else(|| "no document".into())),
-        "type.warpText" => Some(crate::dialogs::open_command_dialog(app, id, label).map(opened)),
+        "type.warpText" => Some(crate::dialogs::warp_text_faux_bold_prompt::open(app, label).map(opened)),
         "file.scripts.loadFilesIntoStack" => Some(Ok(json!({"dialog": crate::stack_dialog::open(app).value().to_string()}))),
         // Merge to HDR Pro starts with its source dialog; its OK opens the settings form (#14010). The web build keeps
         // the settings form: its picker answers with file contents, which the source list (paths) cannot hold.

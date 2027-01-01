@@ -260,28 +260,41 @@ fn is_32(s: &Session) -> std::result::Result<(), String> {
 /// proof setup new documents start with (#32410). Plates use the working CMYK.
 pub fn set_kind(s: &mut Session, kind: ProofKind) -> Result<Value> {
     let plates = matches!(kind, ProofKind::Plate(_) | ProofKind::CmyPlate);
-    // As `view.proofSetup` does: an automation gate only holds directory capabilities, which do not
-    // cover a working CMYK stored as a profile file.
-    if plates && s.authorize.is_some() && s.color().working_reads_file(Some("working-cmyk"), photocraft_color::ColorMode::Cmyk) {
-        return Err(EngineError::Other(format!(
-            "the working space in Color Settings is a profile file, which automation can't read; plate proofs need a built-in CMYK working space (for example `{}`)",
-            Builtin::CoatedCmyk.id()
-        )));
-    }
-    if let Some(st) = s.active() {
-        let (id, doc) = (st.doc.id, st.doc.clone());
-        let working = if plates { Some(s.color().resolve("working-cmyk", Some(&doc), Some(photocraft_color::ColorMode::Cmyk))?) } else { None };
-        let pv = s.color_mut().proof_mut(id);
-        if let Some(w) = working {
-            pv.setup.profile = w;
-            pv.setup.name = "working-cmyk".into();
-        }
+    let cmyk = photocraft_color::ColorMode::Cmyk;
+    let active = s.active().map(|st| (st.doc.id, st.doc.clone()));
+    let working = if !plates {
+        None
+    } else if s.authorize.is_some() && s.color().working_reads_file(None, cmyk) {
+        // Automation can't read a working space stored as a profile file (as in `session_proof`): the built-in profile
+        // stands in, and the result names it.
+        Some(crate::color_cmds::ProofSetup::default().profile)
+    } else {
+        Some(s.color().resolve("working-cmyk", active.as_ref().map(|(_, doc)| doc.as_ref()), Some(cmyk))?)
+    };
+    if let Some((id, _)) = active {
+        let pv = match working {
+            Some(w) => {
+                let pv = s.color_mut().proof_mut_replacing(id);
+                pv.setup.profile = w;
+                pv.setup.name = "working-cmyk".into();
+                pv
+            }
+            None => {
+                crate::color_cmds::settle_proof(s, id);
+                s.color_mut().proof_mut(id)
+            }
+        };
         pv.setup.kind = kind;
         pv.enabled = true;
         return Ok(json!({"proof": kind.id(), "profile": pv.setup.profile.description, "proofColors": true}));
     }
-    let working = if plates { Some(s.color().resolve("working-cmyk", None, Some(photocraft_color::ColorMode::Cmyk))?) } else { None };
-    let mut setup = s.color().default_proof().clone();
+    // No document: the setup new documents start with. Automation can't read a working CMYK profile file, so the built-in
+    // setup stands in for the one Color Settings names, unless a setup was chosen already.
+    let mut setup = if s.authorize.is_some() && !s.color().has_chosen_default_proof() && s.color().working_reads_file(None, cmyk) {
+        crate::color_cmds::ProofSetup::default()
+    } else {
+        s.color().default_proof()
+    };
     if let Some(w) = working {
         setup.profile = w;
         setup.name = "working-cmyk".into();

@@ -51,6 +51,8 @@ mod sampler_shift_tests;
 
 #[cfg(test)]
 mod log_row_menu_tests;
+#[cfg(test)]
+mod log_row_number_tests;
 
 #[cfg(test)]
 mod data_points_submenu_tests;
@@ -297,7 +299,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
             // A check item with no document too: an item's kind never changes (native menus).
             let kind = id.strip_prefix("view.proofSetup.").and_then(photocraft_engine::proof_sim::ProofKind::from_id)?;
             let Some(d) = app.session.active() else {
-                return Some(app.session.color().default_proof().kind == kind);
+                return Some(app.session.color().default_proof_kind() == kind);
             };
             let pv = app.session.color().proof(d.doc.id);
             Some(pv.enabled && pv.setup.kind == kind)
