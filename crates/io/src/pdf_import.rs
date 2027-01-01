@@ -1,5 +1,6 @@
 //! PDF import: craft-pdf (a Rust PDF reader and renderer built on Hayro) rasterizes the
-//! selected pages, and each page becomes one artboard.
+//! selected pages into artboards. Eligible flat plain PDFs saved by PhotoCraft reopen as a
+//! locked `Background` layer using the stored image.
 //!
 //! Raster pages only: editable text and vector import would need craft-pdf's `interpret`
 //! device and is not part of this importer. The renderer's hard output bounds (8192 px per
@@ -57,7 +58,7 @@ pub fn page_count(_bytes: &[u8]) -> Option<usize> {
     None
 }
 
-/// Renders the selected PDF pages and opens each as one artboard.
+/// Reopens eligible PhotoCraft flat PDFs directly or renders the selected pages as artboards.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
     import_pages(name, bytes, opts, ctl, true)
@@ -103,9 +104,8 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
     let page_count = last - first + 1;
     let count = page_count.min(MAX_PAGES);
 
-    // A one-page flat PDF saved by PhotoCraft itself carries its original pixels at its saved
-    // resolution and colour mode: read that image back as a Background layer instead of drawing
-    // the page at the import DPI (#30991).
+    // A one-page flat plain PDF saved by PhotoCraft carries its original pixels and colour mode.
+    // Recover its resolution from the image geometry and open it as a Background layer (#30991).
     if total == 1
         && !opts.pdf_editable
         && let Some(result) = try_import_own_flat(name, &pdf, opts, DEFAULT_MAX_PIXEL_BYTES, ctl)?
@@ -273,12 +273,13 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
     Ok(ImportResult { warnings, document: doc, source_read_only: false, preview_only: false })
 }
 
-/// Reads a one-page flat PDF written by PhotoCraft back from its stored `/Im0` image XObject at
-/// its original pixel dimensions, resolution and colour mode, as a locked `Background` layer
-/// (#30991). Returns `Ok(None)` so the caller falls back to normal page rendering whenever the
-/// file is not marked as PhotoCraft's own, has artboard labels, spot plates, vector/text content,
-/// annotations requiring rendering, exceeds the pixel-memory budget, or has an unexpected/damaged
-/// image stream.
+/// Reads a one-page flat plain PDF written by PhotoCraft back from its stored `/Im0` image XObject
+/// at its original pixel dimensions and colour mode, as a locked `Background` layer (#30991).
+/// Resolution is recovered from the image geometry, accounting for the writer's rounding.
+/// Returns `Ok(None)` to fall back to page rendering for other PDFs, including those with output
+/// intents, artboard labels, spot plates, vector/text content, page colour-space resources,
+/// annotations requiring rendering, unexpected/damaged streams, or images over the pixel-memory
+/// budget.
 #[cfg(not(target_arch = "wasm32"))]
 fn try_import_own_flat(
     name: &str,
@@ -296,7 +297,7 @@ fn try_import_own_flat(
     let Some(catalog) = pdf.xref().get::<Dict>(pdf.xref().root_id()) else {
         return Ok(None);
     };
-    if catalog.contains_key(b"PageLabels") {
+    if catalog.contains_key(b"PageLabels") || catalog.contains_key(b"OutputIntents") {
         return Ok(None);
     }
     let Some(page) = pdf.pages().first() else {
@@ -320,6 +321,10 @@ fn try_import_own_flat(
     let Some(resources) = page.raw().get::<Dict>(b"Resources") else {
         return Ok(None);
     };
+    // The renderer applies page defaults such as /DefaultRGB to device colours.
+    if resources.contains_key(b"ColorSpace") {
+        return Ok(None);
+    }
     let Some(xobjects) = resources.get::<Dict>(b"XObject") else {
         return Ok(None);
     };
@@ -356,10 +361,18 @@ fn try_import_own_flat(
     if !dpi_x.is_finite() || !dpi_y.is_finite() || dpi_x <= 0.0 || dpi_y <= 0.0 {
         return Ok(None);
     }
-    if (dpi_x - dpi_y).abs() > dpi_x.max(dpi_y) * 0.01 + 0.5 {
-        return Ok(None);
-    }
+    // The plain PDF writer rounds each image scale to 0.001 pt. Prefer the nearest whole DPI
+    // when it could have produced both scales, using the longer axis for the initial estimate.
     let dpi = if width >= height { dpi_x } else { dpi_y };
+    let whole_dpi = dpi.round();
+    let matches_scale = |pixels, points| (points - 0.0005..=points + 0.0005).contains(&(f64::from(pixels) * 72.0 / whole_dpi));
+    let dpi = if whole_dpi > 0.0 && matches_scale(width, img_w_pt) && matches_scale(height, img_h_pt) {
+        whole_dpi
+    } else if (dpi_x - dpi_y).abs() <= dpi_x.max(dpi_y) * 0.01 + 0.5 {
+        dpi
+    } else {
+        return Ok(None);
+    };
 
     const BAND_ROWS: usize = 256;
     let out_channels = channels + 1;

@@ -380,9 +380,9 @@ fn export_with_artboard_budget(
         warnings.push("free-form text metadata is not supported by PDF; it will be dropped".into());
     }
     let mut bytes = print_pdf_pages(&pages, &vectors, &selection_font, xmp.as_deref(), ctl)?;
-    // Mark a flat single-page raster PDF as PhotoCraft's own so reopening it recovers its exact
-    // pixel size, resolution and colour mode as a Background layer (#30991). Artboards, spot
-    // plates and live vectors/text are left unmarked so they keep today's import path.
+    // Mark a flat single-page raster PDF as PhotoCraft's own so reopening it recovers its pixel
+    // size, colour mode and resolution from the stored image and its geometry (#30991). Artboards,
+    // spot plates and live vectors/text keep the page-rendering path.
     if artboards.is_empty() && device.is_some() && plates.is_empty() && vectors.iter().all(|v| v.operations.is_empty()) {
         bytes = with_creator(bytes);
     }

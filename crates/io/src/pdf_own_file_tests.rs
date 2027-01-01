@@ -1,7 +1,7 @@
-//! #30991: a flat RGB, Grayscale or CMYK PDF saved by PhotoCraft reopens at its saved pixel
-//! size, resolution and colour mode with a locked `Background` layer, while PDFs from other
-//! programs and unmeasured cases (artboards, spot plates, live vectors/text, multi-page or
-//! damaged files) keep the normal page-rendering import path.
+//! #30991: eligible flat plain PDFs saved by PhotoCraft reopen with their stored pixels and
+//! colour mode, using a resolution derived from the image geometry and a locked `Background`
+//! layer. PDF/X, page colour-space overrides, and other PDFs outside the flat template keep the
+//! page-rendering import path.
 
 use lopdf::{Document as PdfDocument, Object, Stream, dictionary};
 use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
@@ -9,7 +9,7 @@ use photocraft_doc::{AlphaChannel, Artboard, Document, Fill, Group, Layer, Layer
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 
-use crate::{ExportOptions, ImportOptions, export, import_with_options_and_interrupt};
+use crate::{ExportOptions, ImportOptions, PdfOptions, PdfX, PdfXStandard, export, import_with_options_and_interrupt};
 
 /// Builds a flat single-layer raster document of `width` x `height` at `dpi` in `mode`, filled
 /// with `pixel` (device channels + alpha 1.0) and a distinct top-left corner pixel `corner`.
@@ -52,6 +52,9 @@ fn assert_background_pixels(doc: &Document, want_corner: &[f32], want_rest: &[f3
 fn flat_rgb_grayscale_and_cmyk_pdfs_reopen_at_saved_size_resolution_and_mode() -> Result<(), String> {
     let cases = [
         (120, 80, 72.0_f32, ColorMode::Rgb, vec![0.2, 0.6, 0.8, 1.0], vec![0.9, 0.1, 0.3, 1.0], craft_cms::Builtin::DisplayP3),
+        (10, 2, 350.0_f32, ColorMode::Rgb, vec![0.2, 0.6, 0.8, 1.0], vec![0.9, 0.1, 0.3, 1.0], craft_cms::Builtin::DisplayP3),
+        (2, 10, 350.0_f32, ColorMode::Grayscale, vec![0.4, 1.0], vec![0.8, 1.0], craft_cms::Builtin::SGray),
+        (10, 5, 112.5_f32, ColorMode::Grayscale, vec![0.4, 1.0], vec![0.8, 1.0], craft_cms::Builtin::SGray),
         (90, 60, 150.0_f32, ColorMode::Grayscale, vec![0.4, 1.0], vec![0.8, 1.0], craft_cms::Builtin::SGray),
         (64, 48, 200.0_f32, ColorMode::Cmyk, vec![0.1, 0.3, 0.5, 0.2, 1.0], vec![0.8, 0.0, 0.4, 0.1, 1.0], craft_cms::Builtin::CoatedCmyk),
     ];
@@ -70,7 +73,7 @@ fn flat_rgb_grayscale_and_cmyk_pdfs_reopen_at_saved_size_resolution_and_mode() -
                 .map_err(|e| format!("reopen saved PDF: {e}"))?;
             let doc = &opened.document;
             assert_eq!(doc.size, Size::new(w, h), "{mode:?} embed_icc={embed_icc}");
-            assert!((doc.resolution_dpi - dpi).abs() < 0.01, "{mode:?}: got {} dpi, want {dpi}", doc.resolution_dpi);
+            assert_eq!(doc.resolution_dpi, dpi, "{w}x{h} {mode:?} embed_icc={embed_icc}");
             assert_eq!(doc.mode, mode, "{mode:?} embed_icc={embed_icc}");
             assert_eq!(doc.depth, SampleType::U8);
             assert_background_pixels(doc, &corner, &body)?;
@@ -120,6 +123,62 @@ fn pdf_from_another_program_opens_through_normal_rasterizer() -> Result<(), Stri
     assert_eq!(doc.layers.len(), 1);
     assert_eq!(doc.layers[0].name, "Page 1");
     assert!(matches!(&doc.layers[0].content, LayerContent::Group(g) if g.artboard.is_some()));
+    Ok(())
+}
+
+#[test]
+fn pdfx_with_output_intent_keeps_page_rendering() -> Result<(), String> {
+    let src = flat_doc(120, 80, 72.0, ColorMode::Rgb, &[0.2, 0.6, 0.8, 1.0], &[0.9, 0.1, 0.3, 1.0]);
+    let opts = ExportOptions {
+        pdf: PdfOptions {
+            x: Some(PdfX {
+                standard: PdfXStandard::X4,
+                profile: craft_cms::Builtin::CoatedCmyk.profile().to_bytes(),
+                source: None,
+                convert: true,
+                intent: craft_cms::Intent::RelativeColorimetric,
+                bpc: true,
+                bleed_pt: 4.0,
+            }),
+        },
+        ..Default::default()
+    };
+    let saved = export(&src, "print.pdf", &opts).map_err(|e| format!("save PDF/X: {e}"))?;
+    let opened =
+        import_with_options_and_interrupt("print.pdf", &saved.bytes, &ImportOptions::default(), &Interrupt::NONE).map_err(|e| format!("open PDF/X: {e}"))?;
+    let doc = &opened.document;
+    assert_eq!(doc.size, Size::new(500, 333));
+    assert_eq!(doc.mode, ColorMode::Rgb);
+    assert_eq!(doc.layers[0].name, "Page 1");
+    assert!(matches!(&doc.layers[0].content, LayerContent::Group(g) if g.artboard.is_some()));
+    Ok(())
+}
+
+#[test]
+fn own_flat_pdf_with_page_colour_space_keeps_page_rendering() -> Result<(), String> {
+    let src = flat_doc(120, 80, 72.0, ColorMode::Rgb, &[0.8, 0.2, 0.3, 1.0], &[0.8, 0.2, 0.3, 1.0]);
+    let saved = export(&src, "default_rgb.pdf", &ExportOptions::default()).map_err(|e| format!("save PDF: {e}"))?;
+    let mut pdf = PdfDocument::load_mem(&saved.bytes).map_err(|e| format!("load saved PDF: {e}"))?;
+    let page_id = *pdf.get_pages().values().next().ok_or("saved PDF has no page")?;
+    let profile = craft_cms::Builtin::DisplayP3.profile().to_bytes();
+    let icc = pdf.add_object(Stream::new(dictionary! { "N" => 3 }, profile.to_vec()));
+    let colour_spaces = pdf.add_object(dictionary! { "DefaultRGB" => vec![Object::Name(b"ICCBased".to_vec()), Object::Reference(icc)] });
+    let page = pdf.get_object_mut(page_id).and_then(Object::as_dict_mut).map_err(|e| format!("page dict: {e}"))?;
+    let resources = page.get_mut(b"Resources").and_then(Object::as_dict_mut).map_err(|e| format!("page resources: {e}"))?;
+    resources.set("ColorSpace", colour_spaces);
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes).map_err(|e| format!("save PDF with DefaultRGB: {e}"))?;
+
+    let opened = import_with_options_and_interrupt("default_rgb.pdf", &bytes, &ImportOptions::default(), &Interrupt::NONE)
+        .map_err(|e| format!("open PDF with DefaultRGB: {e}"))?;
+    let doc = &opened.document;
+    let LayerContent::Group(group) = &doc.layers[0].content else {
+        return Err("expected page rendering with a page colour-space override".into());
+    };
+    assert!(group.artboard.is_some());
+    let surface = group.children[0].surface().ok_or("rendered page layer must be raster")?;
+    let pixel = surface.read_region(Rect::from_xywh(10, 10, 1, 1));
+    assert!(pixel[0] > 0.85, "expected DefaultRGB to affect the rendered colour, got {pixel:?}");
     Ok(())
 }
 
