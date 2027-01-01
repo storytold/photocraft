@@ -140,5 +140,22 @@ fn a_file_too_large_to_read_keeps_its_reason() {
         app.relink_read_failed("/pictures/art.svgz", error.to_owned());
         let shown = alerts(&app);
         assert!(shown.len() == 1 && shown[0].contains(reason) && !shown[0].contains("damaged"), "{shown:?}");
+        assert_eq!(shown[0].matches("art.svgz").count(), 1, "the file is named once: {}", shown[0]);
     }
+}
+
+/// A damaged drawing whose file is named like the SVG reader is still called damaged.
+#[test]
+fn a_damaged_drawing_named_svg_is_called_damaged() {
+    let shown = relinked("SVG", b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\"");
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].contains("format PhotoCraft cannot open"), "{}", shown[0]);
+}
+
+/// An entity name that holds a refusal word does not hide a damaged drawing.
+#[test]
+fn a_damaged_drawing_naming_memory_is_called_damaged() {
+    let shown = relinked("memory.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><text>&memory;</text></svg>");
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].contains("format PhotoCraft cannot open"), "{}", shown[0]);
 }

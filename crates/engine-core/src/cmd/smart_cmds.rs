@@ -105,7 +105,12 @@ fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<
     }
     crate::file_cmds::import_placed(file_name, bytes).map_err(|e| match vector_refusal(file_name, bytes) {
         Some(refusal) => refusal,
-        None => unreadable_contents(file_name, &e.to_string()),
+        None => {
+            // The importer's errors lead with the file's name (`io_open_error`): name it once.
+            let reason = e.to_string();
+            let reason = reason.strip_prefix(file_name).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(&reason);
+            unreadable_contents(file_name, reason)
+        }
     })
 }
 
@@ -122,9 +127,8 @@ pub fn is_vector_artwork_reason(reason: &str) -> bool {
 /// How the refusal of AI, PDF and EPS artwork begins ([`vector_refusal`]).
 const VECTOR_ARTWORK: &str = "PhotoCraft doesn't open AI, PDF or EPS artwork";
 
-/// The error for contents that can't be read, naming the file once: `reason` often starts with its name.
+/// The error for contents that can't be read. `reason` must not start with the file's name: callers that know it does strip it first.
 fn unreadable_contents(file_name: &str, reason: &str) -> EngineError {
-    let reason = reason.strip_prefix(file_name).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(reason);
     other(format!("{UNREADABLE_CONTENTS} \"{file_name}\": {reason}"))
 }
 
