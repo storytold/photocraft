@@ -8,11 +8,15 @@ use crate::{FilterParams, GalleryEffect, GalleryFilter, apply_tiled};
 const B: Rect = Rect::new(0, 0, 128, 128);
 
 fn hatch(src: &Surface, length: f32, sharp: f32, strength: f32, tile: i32) -> Vec<f32> {
+    hatch_after(None, src, length, sharp, strength, tile)
+}
+
+fn hatch_after(first: Option<GalleryEffect>, src: &Surface, length: f32, sharp: f32, strength: f32, tile: i32) -> Vec<f32> {
     let mut e = GalleryEffect::new(GalleryFilter::Crosshatch);
     e.set("strokeLength", length);
     e.set("sharpness", sharp);
     e.set("strength", strength);
-    let params = FilterParams::FilterGallery { effects: vec![e] };
+    let params = FilterParams::FilterGallery { effects: first.into_iter().chain([e]).collect() };
     apply_tiled(src, &params, B, B, None, tile, Some(B)).read_region(B)
 }
 
@@ -85,4 +89,33 @@ fn longer_lines_keep_contrast_sharpness_raises_it_and_strength_darkens_the_check
     assert!(measure(9.0, 0.0, 1.0).1 < contrast * 0.8);
     assert!(measure(9.0, 20.0, 1.0).1 > contrast);
     assert!(measure(9.0, 6.0, 3.0).0 < mean - 0.04);
+}
+
+#[test]
+fn a_shape_at_the_image_border_is_not_drawn_stronger_than_one_inside() {
+    let drawn = |top: i32| {
+        let gray = || Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+        let (mut flat, mut s) = (gray(), gray());
+        flat.fill_rect(B, &[0.35]);
+        s.fill_rect(B, &[0.35]);
+        s.fill_rect(Rect::new(58, top, 70, top + 12), &[0.85]);
+        // A Cutout before it makes Crosshatch run on the image itself, so its lines end at the border.
+        let mut cutout = GalleryEffect::new(GalleryFilter::Cutout);
+        cutout.set("numberOfLevels", 8.0);
+        cutout.set("edgeSimplicity", 0.0);
+        cutout.set("edgeFidelity", 3.0);
+        let run = |src: &Surface| hatch_after(Some(cutout.clone()), src, 50.0, 6.0, 3.0, 128);
+        let (base, out) = (run(&flat), run(&s));
+        let mut total = 0.0f32;
+        for i in 0..128 * 128i32 {
+            // Leave out the shape itself: only the lines it sends along the diagonals count.
+            if (i % 128 - 64).abs() > 14 || (i / 128 - top - 6).abs() > 14 {
+                total += (out[i as usize] - base[i as usize]).abs();
+            }
+        }
+        total
+    };
+    let (border, inside) = (drawn(1), drawn(60));
+    assert!(inside > 1.0, "{inside}");
+    assert!(border < inside * 0.75, "{border} vs {inside}");
 }

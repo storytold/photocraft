@@ -143,6 +143,19 @@ fn grad_mag(p: &[f32], w: usize, h: usize) -> Vec<f32> {
 /// Running-mean blur of radius `r` steps along direction `d` ((1,0), (0,1), (1,1) or (1,-1))
 /// of an interleaved `n`-channel buffer.
 fn line_blur(buf: &mut [f32], n: usize, w: usize, h: usize, d: (i32, i32), r: usize) {
+    line_blur_padded(buf, n, w, h, d, r, false);
+}
+
+/// `line_blur` for a signal that is zero outside the image (such as a corner signal): the
+/// window reads zero past the end of a line instead of repeating its end pixel, so a pixel at
+/// the border averages like an interior one.
+fn line_blur_zero3(c: &mut [Px], w: usize, h: usize, d: (i32, i32), r: usize) {
+    line_blur_padded(c.as_flattened_mut(), 3, w, h, d, r, true);
+}
+
+/// Shared body of `line_blur`: past the end of a line the window repeats the end pixel, or
+/// reads zero when `zero_pad` is set.
+fn line_blur_padded(buf: &mut [f32], n: usize, w: usize, h: usize, d: (i32, i32), r: usize, zero_pad: bool) {
     if r == 0 || w == 0 || h == 0 {
         return;
     }
@@ -167,7 +180,9 @@ fn line_blur(buf: &mut [f32], n: usize, w: usize, h: usize, d: (i32, i32), r: us
             for c in 0..n {
                 vals.clear();
                 vals.extend(idx.iter().map(|&o| buf[o + c] as f64));
-                let at = |k: isize| vals[k.clamp(0, m - 1) as usize];
+                let at = |k: isize| {
+                    if zero_pad { if (0..m).contains(&k) { vals[k as usize] } else { 0.0 } } else { vals[k.clamp(0, m - 1) as usize] }
+                };
                 let mut acc: f64 = (-(r as isize)..=r as isize).map(at).sum();
                 for (k, &o) in idx.iter().enumerate() {
                     buf[o + c] = (acc * norm) as f32;
@@ -1124,8 +1139,10 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
             });
             drop(src);
             let mut up = down.clone();
-            line_blur3(&mut down, w, h, (1, 1), r);
-            line_blur3(&mut up, w, h, (1, -1), r);
+            // The corner signal is zero outside the image, so pad with zero: repeating
+            // the edge pixel would let the gain amplify a band along the borders.
+            line_blur_zero3(&mut down, w, h, (1, 1), r);
+            line_blur_zero3(&mut up, w, h, (1, -1), r);
             // Extend opposite sides of the corner in opposite diagonals. Offset
             // the loss of contrast from averaging over a longer line.
             let gain = (0.55 + 0.1 * extra) * ((2 * r + 1) as f32).sqrt();
