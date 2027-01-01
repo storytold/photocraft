@@ -539,7 +539,7 @@ fn app_on_a_near_default_duotone() -> Box<PhotocraftApp> {
 /// Picking Default makes OK send Default's inks even where the rows already read the same as the document's own ink (the
 /// rows are rounded, so "unchanged" would keep the document's own inks and nothing of the pick).
 #[test]
-fn picking_default_applies_it_though_the_rows_read_the_same() {
+fn picking_default_sends_its_inks_though_the_rows_read_the_same() {
     let (mut h, id) = open_in(app_on_a_near_default_duotone());
     assert_eq!(inks(&h, id), inks_of_default(), "the rows read like Default");
     set(&mut h, id, PRESET, json!(DEFAULT));
@@ -699,6 +699,7 @@ fn a_file_picked_for_an_earlier_opening_is_dropped_by_the_new_dialog() {
     crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
     h.run_steps(3);
     let again = open(&mut h);
+    assert_eq!(again, id, "the reopened dialog has the same id: only the opening tells the two apart");
     answer(&mut h, &files, Picked::Paths(vec![path]));
     assert!(user_presets(&h).is_empty(), "no preset was added");
     assert_ne!(fields(&h, again).text("type"), Some("tritone"), "the preset's type did not reach the new dialog");

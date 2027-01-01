@@ -149,7 +149,7 @@ pub fn to_bytes(preset: &DuotonePreset) -> Result<Vec<u8>> {
     let file = File { version: VERSION, name: Some(preset.name.clone()), kind: json!(preset.kind), inks: preset.inks.clone() };
     let write_error = |e: serde_json::Error| EngineError::Other(format!("cannot write the duotone preset: {e}"));
     let mut bytes = serde_json::to_vec_pretty(&file).map_err(write_error)?;
-    // A preset that loaded in its compact form is written compact when the indented form is over the limit.
+    // A preset whose indented form is over the limit is written compact (one that loaded from a compact file near the limit).
     if bytes.len() as u64 > MAX_FILE_BYTES {
         bytes = serde_json::to_vec(&file).map_err(write_error)?;
     }

@@ -38,7 +38,7 @@ const LIST: &str = "__duotonePresetList";
 /// Set once a preset was put into the rows: OK then sends the rows' inks, though they read the same as the document's
 /// own (which the rows round to 8-bit colours and tenths). Absent until then; reset when the dialog opens.
 pub(crate) const PICKED: &str = "__duotonePresetPicked";
-/// Which opening of the dialog this is (the pass it opened in): a file dialog answered after the dialog was closed and
+/// Which opening of the dialog this is (a count of openings): a file dialog answered after the dialog was closed and
 /// opened again belongs to the old opening and is dropped, though the new dialog has the same id.
 const OPENING: &str = "__duotonePresetOpening";
 
@@ -147,7 +147,9 @@ pub(crate) fn open_values(app: &PhotocraftApp, fields: &mut DialogFields) {
     fields.remove(APPLIED);
     fields.remove(BASE);
     fields.remove(PICKED);
-    fields.set(OPENING, FieldValue::Int(i64::try_from(app.ctx().cumulative_pass_nr()).unwrap_or(i64::MAX)));
+    // A count of openings, not the pass number: two openings handled in one pass still differ.
+    static OPENINGS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    fields.set(OPENING, FieldValue::Int(OPENINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     fields.set(LIST, FieldValue::Json(list_of(app)));
 }
 
@@ -236,7 +238,8 @@ fn apply(app: &mut PhotocraftApp, id: DialogId, preset: &DuotonePreset, entry: &
     true
 }
 
-/// Shows `entry` as picked without changing the rows: after a load, the rows are the preset.
+/// Shows `entry` as picked, and takes the rows as they are now for the entry's values: a load calls it before it puts the
+/// preset into the rows, and [`apply`] then takes the snapshot again.
 fn select(app: &mut PhotocraftApp, id: DialogId, entry: &str) {
     let base = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| snapshot(d.fields()));
     select_with(app, id, entry, base);
@@ -358,7 +361,7 @@ fn save(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
     let opening = opening_of(app, id);
     let suggested = format!("{}.{}", tl!("Untitled"), duotone::EXT);
     app.pick_save(&suggested, move |app, path| {
-        let shown = opening.is_some() && opening_of(app, id) == opening;
+        let shown = opening_of(app, id) == opening && open_id(app) == Some(id);
         let r = write_preset(app, id, params, saved, &path, shown);
         report(app, r.clone());
         r
@@ -403,7 +406,7 @@ fn write_preset(app: &mut PhotocraftApp, id: DialogId, params: Value, base: Opti
 fn load(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
     let opening = opening_of(app, id);
     app.pick_file_bytes_limited(&[duotone::EXT], duotone::MAX_FILE_BYTES, move |app, picked| {
-        if opening.is_none() || opening_of(app, id) != opening {
+        if opening_of(app, id) != opening {
             return Ok(Value::Null);
         }
         let r = picked.and_then(|(name, bytes)| read_preset(app, id, &name, &bytes));
