@@ -660,48 +660,31 @@ const SEED_NOT_REMEMBERED: &[&str] =
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
 /// one. A failed run journals nothing, and a dialog's Cancel runs nothing, so neither stores anything. The session tells
 /// of a new run of Crystallize or of a filter in [`STICKY_RUNS`] itself, as the journal lacks one inside a Conditional
-/// (#27720, #28012); each is taken once, after the journal's runs. Indexed Color is told of the same way: a Conditional
-/// replaces the journal entries of its steps, and a conversion inside it still updates the dialog.
+/// (#27720, #28012); each is taken once, after the journal's runs. Indexed Color is told of the same way, run by run and
+/// in order, and never read from the journal: a Conditional replaces the journal entries of its steps, and a conversion
+/// inside it still updates the dialog. A conversion a dialog confirmed as a background job stores its own fields and
+/// Preview through [`on_indexed_job_event`], in the order of the confirmations, so what its job ran with is left out here,
+/// where a job that finishes late would replace the choices of a later OK.
 pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
-    remember_runs_skipping_indexed(app, from, 0);
-}
-
-/// [`remember_runs`] after background jobs ended: a conversion confirmed in its dialog stores its own fields and Preview
-/// through [`on_indexed_job_event`], in the order of the confirmations, so the values its job journaled are not merged
-/// here, where a job that finishes late would replace the choices of a later OK.
-pub(crate) fn remember_runs_after_jobs(app: &mut PhotocraftApp, from: usize, ended: &[photocraft_engine::jobs::JobEvent]) {
-    let dialog_conversions = ended
-        .iter()
-        .filter(|e| matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)))
-        .filter(|e| app.jobs.indexed_choices.iter().any(|(job, ..)| *job == e.id))
-        .count();
-    remember_runs_skipping_indexed(app, from, dialog_conversions);
-}
-
-/// Remembers the runs of [`remember_runs`], leaving out the first `skip_indexed` Indexed Color runs.
-fn remember_runs_skipping_indexed(app: &mut PhotocraftApp, from: usize, skip_indexed: usize) {
-    let mut skip = skip_indexed;
     let runs: Vec<(String, Value)> = app
         .session
         .journal
         .get(from..)
         .unwrap_or_default()
         .iter()
-        .filter(|(id, _)| STICKY_RUNS.contains(&id.as_str()))
-        .filter(|(id, _)| {
-            let skipped = id == rows::INDEXED_COLOR && skip > 0;
-            skip -= usize::from(skipped);
-            !skipped
-        })
+        .filter(|(id, _)| STICKY_RUNS.contains(&id.as_str()) && id != rows::INDEXED_COLOR)
         .cloned()
         .collect();
-    let filters =
-        std::iter::once("filter.pixelate.crystallize").chain(STICKY_RUNS.iter().copied().filter(|id| id.starts_with("filter.") || *id == rows::INDEXED_COLOR));
-    let taken: Vec<(String, Value)> = filters
-        .filter_map(|id| app.session.take_filter_run(id).map(|p| (id.to_owned(), p)))
-        .filter(|(id, _)| id != rows::INDEXED_COLOR || skip_indexed == 0)
+    let filters = std::iter::once("filter.pixelate.crystallize").chain(STICKY_RUNS.iter().copied().filter(|id| id.starts_with("filter.")));
+    let taken: Vec<(String, Value)> = filters.filter_map(|id| app.session.take_filter_run(id).map(|p| (id.to_owned(), p))).collect();
+    let conversions: Vec<(String, Value)> = app
+        .session
+        .take_indexed_color_runs()
+        .into_iter()
+        .filter(|(job, _)| !job.is_some_and(|job| app.jobs.indexed_choices.iter().any(|(id, ..)| *id == job)))
+        .map(|(_, passed)| (rows::INDEXED_COLOR.to_owned(), passed))
         .collect();
-    for (command, passed) in runs.into_iter().chain(taken) {
+    for (command, passed) in runs.into_iter().chain(taken).chain(conversions) {
         remember_run(app, &command, &passed);
     }
 }

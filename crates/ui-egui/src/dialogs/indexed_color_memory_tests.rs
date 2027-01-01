@@ -144,3 +144,48 @@ fn a_background_conversion_stores_its_box_and_fields_only_when_applied() {
     let id = opened(&mut app, false);
     assert_eq!(fields(&app, id).text("palette"), Some("web"));
 }
+
+/// One script that converts with Web, leaves Indexed Color and converts with Exact: Exact changes nothing, so Web stays.
+#[test]
+fn a_scripted_exact_after_web_in_one_action_keeps_web() {
+    let mut app = app();
+    app.run(INDEXED_COLOR, json!({"palette": "uniform"})).unwrap();
+    let steps = [
+        ActionStep::new(INDEXED_COLOR, json!({"palette": "web"})),
+        ActionStep::new("image.mode.rgb", json!({})),
+        ActionStep::new(INDEXED_COLOR, json!({"palette": "exact"})),
+    ];
+    app.session.actions_mut().list.push(Action::new("Convert", steps.to_vec())).unwrap();
+    app.run("actions.conditional", json!({"if": "always", "then": "Convert"})).unwrap();
+    document(&mut app);
+    let id = opened(&mut app, true);
+    assert_eq!(fields(&app, id).text("palette"), Some("web"));
+}
+
+/// A stale conversion ends after a newer one: a later script that names only the matte must not bring its palette back,
+/// and a scripted conversion that ends in the same poll is not taken for a dialog's.
+#[test]
+fn a_stale_job_and_a_scripted_conversion_ending_together_leave_the_last_ok_in_place() {
+    let mut app = app();
+    app.background_jobs = true;
+    let id = opened(&mut app, true);
+    set(&mut app, id, "palette", json!("web")).unwrap();
+    confirm(&mut app, id).unwrap();
+    document(&mut app);
+    let id = opened(&mut app, true);
+    set(&mut app, id, "palette", json!("uniform")).unwrap();
+    confirm(&mut app, id).unwrap();
+    document(&mut app);
+    app.session.start(INDEXED_COLOR, json!({"matte": "white"})).unwrap();
+    let ctx = app.ctx().clone();
+    while app.session.has_jobs() {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    app.background_jobs = false;
+    app.run(INDEXED_COLOR, json!({"matte": "black"})).unwrap();
+    document(&mut app);
+    let id = opened(&mut app, true);
+    assert_eq!(fields(&app, id).text("palette"), Some("uniform"));
+    assert_eq!(fields(&app, id).text("matte"), Some("black"));
+}

@@ -1437,7 +1437,7 @@ pub fn last_filter(s: &Session) -> Option<(String, Value)> {
     Some((id, params))
 }
 
-/// What a filter, or Indexed Color, last ran with (#27720). Kept apart from the journal: a Conditional replaces the runs of its steps there
+/// What a filter last ran with (#27720). Kept apart from the journal: a Conditional replaces the runs of its steps there
 /// by its own entry, and a Batch that goes on after a pause leaves none.
 #[derive(Clone, Default)]
 pub(crate) struct LastRun {
@@ -1446,12 +1446,26 @@ pub(crate) struct LastRun {
     new: bool,
 }
 
-/// Indexed Color's dialog also reopens with the values of its last run, even one inside a Conditional (#29043).
+/// Indexed Color's dialog also reopens with the values of its last runs, even one inside a Conditional (#29043).
 const INDEXED_COLOR: &str = "image.mode.indexedColor";
 
+/// The most Indexed Color runs kept for the app to take; a session nobody takes them from keeps the latest ones.
+const INDEXED_RUNS_KEPT: usize = 64;
+
 /// Keeps the values command `id` ran with if it is a filter or Indexed Color. A value the run did not have stays as it was.
+/// Each Indexed Color run is kept on its own, in order, with the job that ran it: its values are merged one run after
+/// another when they are taken, as palette names only mean something to the run that passed them.
 pub(crate) fn note_run(s: &mut Session, id: &str, p: &Value) {
-    if !id.starts_with("filter.") && id != INDEXED_COLOR {
+    if id == INDEXED_COLOR {
+        let values: serde_json::Map<String, Value> =
+            p.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect();
+        if s.indexed_runs.len() >= INDEXED_RUNS_KEPT {
+            s.indexed_runs.remove(0);
+        }
+        s.indexed_runs.push((s.applying_job, Value::Object(values)));
+        return;
+    }
+    if !id.starts_with("filter.") {
         return;
     }
     let run = s.last_runs.entry(id.to_owned()).or_default();
@@ -1467,6 +1481,12 @@ pub(crate) fn last_param(s: &Session, id: &str, key: &str) -> Option<Value> {
 }
 
 impl Session {
+    /// The Indexed Color runs since the last call, oldest first, each with the values it passed and the background job that
+    /// ran it, if any (#29043).
+    pub fn take_indexed_color_runs(&mut self) -> Vec<(Option<crate::jobs::JobId>, Value)> {
+        std::mem::take(&mut self.indexed_runs)
+    }
+
     /// The values filter `id` last ran with, once for each run: a dialog that follows the runs asks after it (#27720).
     pub fn take_filter_run(&mut self, id: &str) -> Option<Value> {
         let run = self.last_runs.get_mut(id)?;

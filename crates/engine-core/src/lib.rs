@@ -286,6 +286,10 @@ pub struct Session {
     pub journal: Vec<(String, Value)>,
     /// What each filter last ran with, by command id (#27720).
     pub(crate) last_runs: std::collections::HashMap<String, filters::LastRun>,
+    /// The Indexed Color runs the app has not taken yet, oldest first, each with the job that ran it (#29043).
+    pub(crate) indexed_runs: Vec<(Option<jobs::JobId>, serde_json::Value)>,
+    /// The background job whose result is being applied: the runs it makes belong to it.
+    pub(crate) applying_job: Option<jobs::JobId>,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.

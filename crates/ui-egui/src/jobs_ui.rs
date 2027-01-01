@@ -1019,7 +1019,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // A finishing step's script event (Print) may have picked a preset: it applies to the tool active now, before
     // handling the events changes anything.
     app.apply_picked_preset_captures();
-    crate::filter_dialog::remember_runs_after_jobs(app, journal_from, &ended);
+    crate::filter_dialog::remember_runs(app, journal_from);
     let any_ended = !ended.is_empty();
     on_events(app, ctx, ended);
     // Only then: filing a layer reveal also uses up a pending Move tool pick.
