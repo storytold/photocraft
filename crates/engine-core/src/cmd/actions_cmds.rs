@@ -149,9 +149,9 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         }
     }
     forget_attached_indices(id, &mut p);
-    if id == "image.adjustments.gradientMap" {
+    if id == "image.adjustments.gradientMap" || id == "layer.newAdjustmentLayer.gradientMap" {
         // Older saved steps could omit the gradient. They meant the plain black-to-white ramp;
-        // new steps already store the source used at dispatch.
+        // new steps already store the source used at dispatch (the layer's since #25707, #26872).
         crate::adjust_params::supply_gradient_map_source(&mut p, || Value::Null);
     }
     if id == "path.toSelection" {

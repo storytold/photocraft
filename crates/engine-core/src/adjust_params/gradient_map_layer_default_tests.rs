@@ -81,3 +81,24 @@ fn explicit_layer_source_is_preserved_in_recording() {
     assert_eq!(steps[0][1]["source"]["stops"][0][1], "#ffff00");
     assert_eq!(steps[0][1]["source"]["stops"][1][1], "#ff00ff");
 }
+
+/// #26872: a layer step saved before the layer captured the swatches has no gradient; it meant the plain
+/// black-to-white ramp, so it replays as that whatever the swatches are now.
+#[test]
+fn legacy_layer_step_without_a_gradient_replays_the_plain_ramp() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 1, "depth": 8, "mode": "rgb"})).unwrap();
+    s.execute("tools.setColors", json!({"foreground": "#ff0000", "background": "#0000ff"})).unwrap();
+    let step = ActionStep::new("layer.newAdjustmentLayer.gradientMap", json!({}));
+    s.actions_mut().list.push(Action::new("Legacy gradient layer", vec![step])).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Legacy gradient layer"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let st = s.active().unwrap();
+    let LayerContent::Adjustment(Adjustment::GradientMap { stops, source, .. }) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else {
+        panic!("expected replayed gradient map")
+    };
+    assert!(source.is_none(), "no swatch source captured on replay");
+    assert_eq!(stops.first().unwrap().1, [0.0, 0.0, 0.0]);
+    assert_eq!(stops.last().unwrap().1, [1.0, 1.0, 1.0]);
+}
