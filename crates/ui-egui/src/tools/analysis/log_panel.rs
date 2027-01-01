@@ -193,7 +193,10 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
             ask_delete_columns(app, keys);
             Ok(())
         }
-        RESTORE_COLUMNS => app.run("measurementLog.restoreColumns", json!({})).and_then(|_| crate::prefs_ui::save_preferences(app)),
+        RESTORE_COLUMNS => app.run("measurementLog.restoreColumns", json!({})).and_then(|_| {
+            crate::prefs_ui::save_preferences(app)
+                .map_err(|error| crate::i18n::fmt(tl!("Columns restored, but the preference could not be saved: {error}"), &[("error", &error)]))
+        }),
         _ => return false,
     };
     if let Err(e) = result
@@ -343,7 +346,9 @@ fn delete_columns(app: &mut PhotocraftApp, columns: &[&'static str]) -> Result<(
         view.anchor = None;
         view.menu_column = None;
     });
+    // The columns are gone from the log now; a failed write is its own message.
     crate::prefs_ui::save_preferences(app)
+        .map_err(|error| crate::i18n::fmt(tl!("Columns deleted, but the preference could not be saved: {error}"), &[("error", &error)]))
 }
 
 /// Delete… in the header menu and the trash button with columns selected: asks first, as the reference does, since the
@@ -378,14 +383,20 @@ pub(crate) fn delete_columns_answer(app: &mut PhotocraftApp, _ctx: &egui::Contex
     if answer.choice != PromptChoice::Proceed {
         return true;
     }
-    if answer.skip {
+    let deleted = delete_columns(app, &columns);
+    if let Err(e) = &deleted {
+        app.ui.status = e.clone();
+        app.ui.status_error = true;
+    }
+    // "Don't show again" is kept once the columns are gone, so a delete that failed asks again.
+    if answer.skip && deleted.is_ok() {
         app.session.edit_prefs(|prefs| {
             prefs.dialogs.insert(DELETE_COLUMNS_PREF.into(), json!({"skip": true}));
         });
-    }
-    if let Err(e) = delete_columns(app, &columns) {
-        app.ui.status = e;
-        app.ui.status_error = true;
+        if let Err(error) = crate::prefs_ui::save_preferences(app) {
+            app.ui.status = crate::i18n::fmt(tl!("Columns deleted, but the preference could not be saved: {error}"), &[("error", &error)]);
+            app.ui.status_error = true;
+        }
     }
     true
 }
@@ -513,8 +524,9 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         if IconButton::new(IconId::new("file")).label(Label::from(tl!("Export selected measurements (CSV)"))).show(ui).clicked() {
             // PLAN: assumed `export_log(app, rows: Option<Vec<u64>>) -> Result<Value, String>`.
-            // In the order the rows show, sorted or not.
+            // In the order the rows show, sorted or not; with none selected, every row, in that order too.
             let chosen: Vec<u64> = ids.iter().copied().filter(|id| app.ui.analysis.log_selected.items.contains(id)).collect();
+            let chosen = if chosen.is_empty() { ids.clone() } else { chosen };
             if let Err(e) = export_log(app, (!chosen.is_empty()).then_some(chosen))
                 && e != "cancelled"
             {

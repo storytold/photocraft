@@ -26,6 +26,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "notes.delete.confirmation",
     "layerComp.delete.confirmation",
     "measurementLog.delete.confirmation",
+    "measurementLog.deleteColumns.confirmation",
     "type.characterStyle.delete.confirmation",
     "type.paragraphStyle.delete.confirmation",
     "contentAwareMove.noPixelsSelected",

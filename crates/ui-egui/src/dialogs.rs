@@ -1149,6 +1149,8 @@ pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) 
 /// Data Sets as Files keeps only completed exports here (#13765).
 /// Make Selection keeps its last Feather Radius and Anti-aliased here for its dialog, the Paths panel's load button and
 /// scripts (#29272).
+/// The Measurement Log's deleted columns are read by the engine (`analysis_cmds::removed_columns`), for the log, its
+/// list and its export (#30801).
 const ENGINE_READ: &[&str] = &[
     "ui.layersPanelOptions",
     "file.print",
@@ -1159,6 +1161,7 @@ const ENGINE_READ: &[&str] = &[
     crate::view_cmds::dialogs::LAYER_COMPS_TO_FILES,
     crate::view_cmds::dialogs::DATA_SETS,
     photocraft_engine::vector_cmds::MAKE_SELECTION,
+    photocraft_engine::analysis_cmds::REMOVED_COLUMNS_PREF,
 ];
 
 /// Preference entries a panel saves and restores itself, by key: the Brushes panel's view (#23603).

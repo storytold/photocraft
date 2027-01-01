@@ -191,6 +191,8 @@ fn a_removed_column_stays_hidden_for_new_rows_after_a_restart_and_in_the_export(
     let mut next = app();
     let loaded: photocraft_engine::prefs::Preferences = serde_json::from_str(&saved).unwrap();
     next.session.edit_prefs(|prefs| *prefs = loaded);
+    // As at startup, before the first frame: the move of the dialogs' remembered values must leave the deleted columns.
+    next.framework.move_memories(&mut next.session);
     let h = panel(next);
     assert!(!headers(&h).contains(&"Area".to_string()), "still deleted after a restart: {:?}", headers(&h));
     assert_eq!(removed(h.state()), json!({"columns": ["area"]}));
@@ -250,6 +252,34 @@ fn remove_and_restore_columns_refuse_bad_params() {
     assert_eq!(app.run("measurementLog.removeColumns", json!({"columns": ["height", "area", "area"]})).unwrap(), json!({"removed": ["area", "height"]}));
     assert_eq!(app.run("measurementLog.restoreColumns", json!({"columns": ["area"]})).unwrap(), json!({"removed": ["height"]}));
     assert_eq!(app.run("measurementLog.restoreColumns", json!({})).unwrap(), json!({"removed": []}));
+}
+
+/// Deleting or restoring columns changes a preference only: a floating selection stays floating and History gets no
+/// Move step.
+#[test]
+fn the_column_commands_leave_a_floating_selection_floating() {
+    let mut app = app();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.run("select.float", json!({"dx": 5, "dy": 0})).unwrap();
+    assert!(app.session.active().unwrap().floating.is_some(), "a floating piece");
+    let past = app.session.active().unwrap().history.past_len();
+    for (command, params) in [("measurementLog.removeColumns", json!({"columns": ["area"]})), ("measurementLog.restoreColumns", json!({}))] {
+        app.run(command, params).unwrap();
+        assert!(app.session.active().unwrap().floating.is_some(), "{command}: the piece still floats");
+        assert_eq!(app.session.active().unwrap().history.past_len(), past, "{command}: no Move state");
+    }
+}
+
+/// Reset All Warning Dialogs brings the column question back, as it does the rows' question.
+#[test]
+fn reset_all_warning_dialogs_brings_the_column_question_back() {
+    let mut app = app();
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(DELETE_COLUMNS_PREF.into(), json!({"skip": true}));
+    });
+    assert!(crate::dialogs::alerts::dismissed(&app, DELETE_COLUMNS_PREF));
+    app.run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    assert!(!crate::dialogs::alerts::dismissed(&app, DELETE_COLUMNS_PREF), "no longer silenced");
 }
 
 /// Not measured: a drag on a column's resize grip resizes it; it selects no column and keeps the selected rows.

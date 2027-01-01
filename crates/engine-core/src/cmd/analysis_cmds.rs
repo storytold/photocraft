@@ -1823,7 +1823,8 @@ fn csv_field(v: &Value) -> String {
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
 }
 
-/// The log (or the given rows) as CSV with Photoshop's column headers, the columns [`log_columns`] gives.
+/// The log (or the given rows) as CSV with Photoshop's column headers, the columns [`log_columns`] gives, so the ones the
+/// user deleted from the panel included; `measurementLog.export` leaves those out ([`shown_log_columns`]).
 pub fn log_csv(rows: &[LogRow], points: &DataPoints) -> String {
     log_csv_columns(rows, &log_columns(rows, points))
 }

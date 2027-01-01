@@ -197,6 +197,32 @@ fn export_writes_the_selected_rows_in_the_sorted_order() {
     assert_eq!(labels, ["Measurement 3", "Measurement 1"], "{text}");
 }
 
+/// With no row selected the panel's button still exports every row, and in the order the panel shows them.
+#[test]
+fn export_with_nothing_selected_writes_every_row_in_the_sorted_order() {
+    use std::sync::{Arc, Mutex};
+    let files = Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec!["Measurements.csv".into()])]));
+    let written: Arc<Mutex<Vec<Written>>> = Arc::default();
+    let sink = Arc::clone(&written);
+    let write: crate::services::WriteFn = Box::new(move |path, bytes| {
+        sink.lock().unwrap().push((path.to_owned(), bytes.to_vec()));
+        Ok(())
+    });
+    let mut h = panel(app_over(Services { files: Some(files), write: Some(write), ..Default::default() }));
+    header_menu(&mut h, "Area", "Sort Ascending");
+    h.state_mut().ui.analysis.log_selected = craft::behavior::Selection::default();
+    h.run_steps(2);
+    h.get_by_label("Export selected measurements (CSV)").click();
+    h.run_steps(4);
+    h.state_mut().poll_file_dialog();
+    h.run_steps(2);
+    let written = written.lock().unwrap();
+    assert_eq!(written.len(), 1, "one file written");
+    let text = String::from_utf8(written[0].1.clone()).unwrap();
+    let labels: Vec<&str> = text.lines().skip(1).filter_map(|line| line.split(',').next()).collect();
+    assert_eq!(labels, ["Measurement 3", "Measurement 2", "Measurement 1", "Ruler 1", "Count 1"], "{text}");
+}
+
 #[test]
 fn measurement_log_export_keeps_the_order_of_its_rows_param() {
     let mut app = app();
