@@ -9,11 +9,14 @@
 //! click paints. Cancel does nothing. The Patch tool's prompt is the exception (#12121): its drag is
 //! over when that prompt opens, so OK also applies the `paint.patch` the drag worked out.
 //!
-//! A filter on a type layer, except Last Filter (#30213), asks the same question (#4303), with Photoshop's Convert to Smart
-//! Object / Rasterize / Cancel: the layer is converted or rasterized, then the filter is chosen
-//! again from the menu (its dialog, window or mode opens, or it runs), a smart filter on the Smart
-//! Object. `ui.dialog.set` with `"choice": "alternate"` picks the conversion (the control adapter's `smartObject`);
-//! on a painting tool's question the same Alternate is Learn More (the adapter's `learnMore`).
+//! When applying a filter to a type layer opens a prompt, a filter that can run as a smart filter
+//! uses its own message and offers Convert to Smart Object, Rasterize and Cancel in that order.
+//! Convert to Smart Object is the default for Enter and for `ui.dialog.confirm` over the control
+//! channel or MCP when no choice is supplied or set. A filter that needs pixels, such as Vanishing
+//! Point, uses the type rasterization message and offers Rasterize and Cancel, with Rasterize as
+//! the default. After conversion or rasterization, the filter continues as if chosen from the menu.
+//! To choose conversion explicitly, set `choice` to `alternate` or to the control alias `smartObject`.
+//! On a painting tool's prompt, Alternate is Learn More (the adapter's `learnMore`).
 //!
 //! The pin warp (`edit.puppetWarp`) chosen on a type layer asks too, with OK and Cancel (#29675): the layer is
 //! rasterized, then the warp's session opens on it.
@@ -520,9 +523,10 @@ pub fn intercept_pin_warp(app: &mut PhotocraftApp, id: &str, params: &Value) -> 
     Some(opened.map(|dialog| json!({"dialog": dialog.value()})).map_err(|_| "answer the open question first".to_owned()))
 }
 
-/// The `PROMPTS` entry: Proceed rasterizes, Alternate converts to a Smart Object (the filter prompt)
-/// or opens the help page (a painting tool's Learn More, #28508), Cancel does nothing. The filter of
-/// a filter prompt runs at once, as the menu would, now that the layer can take it. A patch prompt's
+/// The `PROMPTS` entry: Proceed rasterizes, Alternate converts to a Smart Object on a filter prompt
+/// or opens the help page (a painting tool's Learn More, #28508), and Cancel does nothing. A filter
+/// prompt defaults to Alternate when it offers conversion and to Proceed when the filter needs pixels.
+/// The filter then runs as the menu would, now that the layer can take it. A patch prompt's
 /// Proceed runs `paint.patch` on the layer it just rasterized (#12121). Every answer that writes first refuses when the active document is not the
 /// one the question was opened for ([`stale_document`]). The Classic gradient's Smart Object alert
 /// changes nothing on OK, and its Learn More only opens the help page (#12584). `false` for another
