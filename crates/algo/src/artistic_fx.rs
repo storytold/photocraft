@@ -668,7 +668,11 @@ fn dry_brush(win: &mut Win, hidden: &[bool], extent: Rect, size: f32, detail: f3
             let samples = footprint.intersect(&extent);
             // Repeated endpoint samples and hidden samples bias the box mean and can also move a
             // ramp's median. Check the visible samples against their plane before drawing a rim.
-            let lopsided = samples != footprint || !hidden.is_empty();
+            // Only hidden samples inside this footprint count, so the result does not depend on
+            // whether a distant transparent pixel falls in the same tile window.
+            let lopsided = samples != footprint
+                || (samples.y0..samples.y1)
+                    .any(|sy| (samples.x0..samples.x1).any(|sx| hidden.get((sy - win.r.y0) as usize * w + (sx - win.r.x0) as usize) == Some(&true)));
             if lopsided && !samples.is_empty() && dry_brush_linear_ramp(win, hidden, samples) {
                 *dst = win.c[i];
                 continue;

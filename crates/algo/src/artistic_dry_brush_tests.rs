@@ -268,6 +268,28 @@ fn dry_brush_keeps_canvas_ramps_smooth_around_a_transparent_sample() {
 }
 
 #[test]
+fn dry_brush_ignores_a_distant_transparent_pixel_across_tile_sizes() {
+    let bounds = Rect::new(0, 0, 64, 32);
+    let render = |hole: bool, tile| {
+        let source = rgb_surface(64, 32, |x, y| {
+            let v = if (x, y) == (8, 16) { 0.5 + 1.0 / 255.0 } else { 0.5 };
+            [v, v, v, if hole && (x, y) == (60, 16) { 0.0 } else { 1.0 }]
+        });
+        render_with(&source, bounds, GalleryFilter::DryBrush, 2.0, 8.0, 1.0, tile)
+    };
+    let opaque = render(false, 64);
+    for tile in [64, 16] {
+        let out = render(true, tile);
+        // The hole is outside the reach of every pixel left of x = 40.
+        for (i, (a, b)) in out.as_chunks::<4>().0.iter().zip(opaque.as_chunks::<4>().0).enumerate() {
+            if i % 64 < 40 {
+                assert_same_pixels(a, b);
+            }
+        }
+    }
+}
+
+#[test]
 fn dry_brush_keeps_a_ramp_constant_along_the_edge_of_a_transparent_area() {
     let bounds = Rect::new(0, 0, 24, 24);
     let source = rgb_surface(24, 24, |x, _| {
