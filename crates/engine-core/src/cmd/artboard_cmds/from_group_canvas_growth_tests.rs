@@ -1,6 +1,6 @@
-//! #14565: when a new artboard reaches past the canvas, the canvas grows by the whole old canvas
-//! width or height on that side, as in the reference application; a board past the left or top
-//! edge shifts the document by that growth. Moving or resizing a board keeps the exact growth.
+//! #14565, #30863: when an artboard reaches past the canvas, the canvas grows by whole steps on
+//! that side, as in the reference application; a board past the left or top edge shifts the
+//! document by that growth.
 
 use super::*;
 use photocraft_geom::Rect;
@@ -84,8 +84,8 @@ fn new_artboard_grows_the_canvas_the_same_way() {
 }
 
 #[test]
-fn a_board_the_artboard_tool_makes_keeps_the_exact_growth() {
-    // Not measured for the Artboard tool, which sends `exactFit`: the canvas grows only to the board.
+fn an_explicit_exact_fit_request_keeps_the_exact_growth() {
+    // Not measured for a request that sets `exactFit: true`: the canvas grows only to the board.
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     s.execute("layer.new.artboard", json!({"rect": [100, 100, 800, 350], "exactFit": true})).unwrap();
@@ -107,14 +107,14 @@ fn a_board_inside_the_canvas_keeps_it() {
 
 #[test]
 fn a_board_more_than_one_canvas_past_an_edge_still_fits() {
-    // Not measured: the canvas grows as far as the board reaches, so it stays fully visible.
+    // #30863: grows by S * (floor(over / S) + 1) = 800 * (floor(over / 800) + 1).
     let (mut s, group) = session(Rect::new(100, 100, 2000, 450));
     from_group(&mut s, group);
-    assert_eq!(size(&s), (2000, 600));
+    assert_eq!(size(&s), (2400, 600));
     let (mut s, group) = session(Rect::new(-1000, 100, 500, 450));
     from_group(&mut s, group);
-    assert_eq!(size(&s), (1800, 600));
-    assert_eq!(board(&s), [0, 100, 1500, 450]);
+    assert_eq!(size(&s), (2400, 600));
+    assert_eq!(board(&s), [600, 100, 2100, 450]);
 }
 
 #[test]
@@ -131,10 +131,10 @@ fn one_undo_restores_the_canvas_and_every_position() {
 }
 
 #[test]
-fn moving_a_board_past_the_edge_keeps_the_exact_growth() {
-    // Not measured (the Artboard tool's Auto-size Canvas): today's growth to the board's edge.
+fn moving_a_board_past_the_edge_grows_by_whole_steps() {
+    // #30863: editing/moving a board past the canvas edge grows by the same whole step as New Artboard.
     let (mut s, group) = session(Rect::new(100, 100, 700, 500));
     from_group(&mut s, group);
     s.execute("layer.artboard.set", json!({"layer": group.0, "x": 250})).unwrap();
-    assert_eq!(size(&s), (850, 600));
+    assert_eq!(size(&s), (1600, 600));
 }

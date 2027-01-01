@@ -425,8 +425,6 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 let Some(rect) = finished(&edit).map(pixel_edges).filter(|r| r[2] > r[0] && r[3] > r[1]) else { continue };
                 let mut params = bar::with_background(app, json!({"rect": xywh(rect)}));
                 params["takeBackground"] = json!(true);
-                // The tool's boards keep the canvas's exact growth (#14565: not measured for the tool).
-                params["exactFit"] = json!(true);
                 app.run("layer.new.artboard", params)
             }
             ArtboardEvent::Place { rect, .. } => {
@@ -436,7 +434,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 }
                 let Some(st) = app.session.active() else { continue };
                 let r = xywh(pixel_edges(rect));
-                let mut params = json!({"rect": r, "exactFit": true});
+                let mut params = json!({"rect": r});
                 // The first board takes the Background in, as a drawn one does (#33188). Only then: a recorded step with
                 // the param does not export as an action, and would convert the Background of the document it plays in.
                 if st.doc.artboards().is_empty() && st.doc.background().is_some() {
@@ -470,6 +468,23 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                     // An arrow key arrives as one `Set`, a drag as a gesture.
                     let message = if matches!(event, EditEvent::Set { .. }) { tl!(NUDGE_LOCKED) } else { tl!(MOVE_LOCKED) };
                     crate::dialogs::alerts::alert(app, message);
+                    continue;
+                }
+                // Several boards move as one engine change, so the canvas grows once, by whole steps of the canvas the
+                // drag started on (#30863): a separate edit per board would take the next step from the canvas the
+                // one before had grown. `layer.artboard.set` with `layers` moves them all with their contents and fits the
+                // canvas in a single pass, and checks no Lock Position, as a single board's move does.
+                let moved: Vec<LayerId> = indices.iter().filter(|&&i| boards.items.get(i).is_some()).filter_map(|&i| id_of(i)).collect();
+                if moved.len() > 1 {
+                    if (dx, dy) == (0, 0) {
+                        continue;
+                    }
+                    let clamp = |d: i64| i32::try_from(d).unwrap_or(if d < 0 { i32::MIN } else { i32::MAX });
+                    let result = app.run(
+                        "layer.artboard.set",
+                        json!({"layers": moved.iter().map(|id| id.0).collect::<Vec<_>>(), "dx": clamp(dx), "dy": clamp(dy), "historyName": "Move"}),
+                    );
+                    report(app, result);
                     continue;
                 }
                 let mut last = Ok(json!({}));

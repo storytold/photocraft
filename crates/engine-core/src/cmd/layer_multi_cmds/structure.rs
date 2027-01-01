@@ -749,6 +749,7 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Op
         let mut above = ids.last().copied();
         let mut copies = Vec::new();
         let mut new_active = None;
+        let mut placed_board = false;
         for id in ids {
             // Match the single-layer duplicate path: Background copies become
             // ordinary layers, while normal copies retain their original locks.
@@ -757,15 +758,16 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Op
             if block {
                 above = Some(nid);
             }
-            if !in_place {
-                // Each copy's shift moved the whole document, so they add up.
-                let (dx, dy) = crate::artboard_cmds::place_copy(doc, nid)?;
-                shift = (shift.0.saturating_add(dx), shift.1.saturating_add(dy));
+            if !in_place && crate::artboard_cmds::place_copy_without_fit(doc, nid)? {
+                placed_board = true;
             }
             if Some(id) == old_active {
                 new_active = Some(nid);
             }
             copies.push(nid);
+        }
+        if placed_board {
+            shift = crate::artboard_cmds::fit_canvas_by_steps(doc);
         }
         // The Move tool's ⌥-drag copy (`as_set`) was not measured and keeps the clipping above it (#32898).
         if !as_set {

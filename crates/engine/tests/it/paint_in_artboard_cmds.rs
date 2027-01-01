@@ -252,9 +252,6 @@ mod pdf_include_background_tests {
 }
 
 mod tests {
-    /// Mirrors `artboard_cmds::GAP`.
-    const GAP: i32 = 100;
-
     use photocraft_doc::{Document, Layer, LayerId};
     use photocraft_engine::Session;
     use serde_json::json;
@@ -316,23 +313,24 @@ mod tests {
             s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [70.0, 20.0]})).unwrap();
             s.execute("layer.select", json!({"layer": gid.0})).unwrap();
             s.execute(cmd, p).unwrap();
-            // The board lands at (0, 0) after the document shifted right 50 and down 20; the sampler
+            // The board lands at (50, 60) after the document shifted right 100 and down 80; the sampler
             // is pinned to the canvas, not the board, so it shifts with the document only. Sampler
             // points sit on pixel centres (#11725): one placed at 15, 15 is stored as 15.5, 15.5.
-            assert_eq!(board_rect(&s, gid.0), Rect::new(0, 0, 40, 40), "{cmd}");
-            assert_eq!(samplers(&s), vec![[65.5, 35.5]], "{cmd}");
-            assert_eq!(center(&s), Some([120.0, 40.0]), "{cmd}: the symmetry stays on its pixels");
+            assert_eq!(board_rect(&s, gid.0), Rect::new(50, 60, 90, 100), "{cmd}");
+            assert_eq!(samplers(&s), vec![[115.5, 95.5]], "{cmd}");
+            assert_eq!(center(&s), Some([170.0, 100.0]), "{cmd}: the symmetry stays on its pixels");
         }
-        // A new board left of the canvas shifts the photo right by its overhang.
+        // A new board left of the canvas shifts the photo right by whole canvas-width steps (#30863):
+        // 200 px past the origin on a 100 px wide canvas shifts by 300.
         let mut s = session(8);
         add_square(&mut s, Rect::new(10, 10, 30, 30), [1.0, 0.0, 0.0, 1.0]);
         s.execute("view.colorSamplers.add", json!({"x": 15, "y": 15})).unwrap();
         s.execute("layer.new.artboard", json!({"rect": [-200, 0, 100, 80]})).unwrap();
-        assert_eq!(samplers(&s), vec![[215.5, 15.5]]);
-        assert!(red_at(&s, 215, 15));
-        // A board made from layers left of the canvas shifts by its overhang; one made from a group
-        // shifts by the whole canvas width, 100 (#14565).
-        for (cmd, by) in [("layer.new.artboardFromLayers", 30), ("layer.new.artboardFromGroup", 100)] {
+        assert_eq!(samplers(&s), vec![[315.5, 15.5]]);
+        assert!(red_at(&s, 315, 15));
+        // A board made from layers or a group left of the canvas shifts by one canvas width, 100
+        // (#14565, #30863).
+        for (cmd, by) in [("layer.new.artboardFromLayers", 100), ("layer.new.artboardFromGroup", 100)] {
             let mut s = session(8);
             add_square(&mut s, Rect::new(10, 10, 30, 30), [1.0, 0.0, 0.0, 1.0]);
             s.execute("view.colorSamplers.add", json!({"x": 15, "y": 15})).unwrap();
@@ -350,7 +348,9 @@ mod tests {
         s.execute("layer.artboard.set", json!({"x": 0, "y": 0})).unwrap();
         s.execute("view.colorSamplers.add", json!({"x": 5, "y": 5})).unwrap();
         s.execute("layer.artboard.addBeside", json!({"layer": gid.0, "side": "left"})).unwrap();
-        let by = 40 + GAP;
+        // The board is 40 wide and GAP is 100, so it lands 140 left of the origin. The growth step is
+        // the canvas width, 100, so the document shifts by 200 (#30863).
+        let by = 200;
         assert_eq!(board_rect(&s, gid.0), Rect::new(by, 0, by + 40, 40));
         assert_eq!(samplers(&s), vec![[f64::from(by) + 5.5, 5.5]]);
         assert!(red_at(&s, by + 5, 5));
@@ -382,9 +382,9 @@ mod tests {
             } else {
                 s.execute("layer.duplicate", json!({"layer": gid.0})).unwrap();
             }
-            assert_eq!(board_rect(&s, gid.0), Rect::new(0, 10, 40, 50), "multi {multi}: the document shifted right 40");
-            assert_eq!(s.active().unwrap().color_samplers, vec![[105.5, 15.5]], "multi {multi}");
-            assert!(red_at(&s, 105, 15), "multi {multi}: the sampler is still on the square");
+            assert_eq!(board_rect(&s, gid.0), Rect::new(60, 10, 100, 50), "multi {multi}: the document shifted right 100");
+            assert_eq!(s.active().unwrap().color_samplers, vec![[165.5, 15.5]], "multi {multi}");
+            assert!(red_at(&s, 165, 15), "multi {multi}: the sampler is still on the square");
         }
     }
 }
