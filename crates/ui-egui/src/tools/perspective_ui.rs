@@ -144,6 +144,12 @@ struct ApplyWarp {
     tool: Option<Tool>,
 }
 
+/// Whether an open Perspective Warp keeps the tool letter `letter` for itself: L, W and H switch no tool and ask
+/// nothing while it is open, whichever tool holds them.
+pub(crate) fn keeps_letter(app: &PhotocraftApp, letter: char) -> bool {
+    app.distort.perspective.is_some() && matches!(letter.to_ascii_uppercase(), 'L' | 'W' | 'H')
+}
+
 /// A tool key waits for the answer. An unclaimed arrow asks without picking a tool.
 pub(crate) fn ask(app: &mut PhotocraftApp, tool: Option<Tool>) -> bool {
     let Some(s) = app.distort.perspective.as_ref() else { return false };

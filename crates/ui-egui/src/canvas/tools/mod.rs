@@ -696,9 +696,9 @@ impl CanvasTool for Preflight<'_, '_> {
         {
             return false;
         }
-        // Perspective Warp uses plain arrows for a focused corner or the Apply prompt.
-        // The same key must not also move the layer or selection underneath (#31085).
-        if matches!(key, ToolKey::Nudge { mods: Mods::NONE, .. }) && self.scope.with_app(|app| app.distort.perspective.is_some()) {
+        // Perspective Warp takes every arrow, whatever the modifiers: a focused corner (Shift for the far step) or the
+        // Apply prompt. The same key must not also move the layer or selection underneath (#31085).
+        if matches!(key, ToolKey::Nudge { .. }) && self.scope.with_app(|app| app.distort.perspective.is_some()) {
             return true;
         }
         if self.inner.key(key, cx) {

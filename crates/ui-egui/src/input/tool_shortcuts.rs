@@ -71,7 +71,7 @@ pub(crate) fn tools_for_letter(app: &PhotocraftApp, letter: char) -> Vec<Tool> {
 
 /// The letter that is `tool`'s main key, if it is one. For a tool with no main key it is its first further letter, so
 /// that one stays on the tool's own command, whose key the tooltip shows.
-fn main_letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
+pub(crate) fn main_letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
     match shortcut(app, tool) {
         Some(key) => single_letter(&key),
         None => held_letters(app, tool).first().copied(),
