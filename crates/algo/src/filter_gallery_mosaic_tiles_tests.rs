@@ -137,13 +137,15 @@ fn mosaic_tiles_relief_edge_emboss_grayscale_and_tiling() {
     let flat_white = rgb_surface(SIDE, SIDE, |_, _| [1.0, 1.0, 1.0, 1.0]);
     let ref_gray = render_with(&flat_gray, BOUNDS, 24.0, 1.0, 10.0, 256);
     let ref_white = render_with(&flat_white, BOUNDS, 24.0, 1.0, 10.0, 256);
-    for x in 126..128usize {
-        let i = (200 * SIDE as usize + x) * 4;
-        assert!((s_out[i] - ref_gray[i]).abs() < 1e-4, "vertical edge changed gray side at x={x}: {} vs {}", s_out[i], ref_gray[i]);
-    }
-    for x in 128..130usize {
-        let i = (200 * SIDE as usize + x) * 4;
-        assert!((s_out[i] - ref_white[i]).abs() < 1e-4, "vertical edge changed white side at x={x}: {} vs {}", s_out[i], ref_white[i]);
+    for y in 180..240usize {
+        for x in 126..128usize {
+            let i = (y * SIDE as usize + x) * 4;
+            assert!((s_out[i] - ref_gray[i]).abs() < 1e-4, "vertical edge changed gray side at x={x}, y={y}: {} vs {}", s_out[i], ref_gray[i]);
+        }
+        for x in 128..130usize {
+            let i = (y * SIDE as usize + x) * 4;
+            assert!((s_out[i] - ref_white[i]).abs() < 1e-4, "vertical edge changed white side at x={x}, y={y}: {} vs {}", s_out[i], ref_white[i]);
+        }
     }
 
     // Hidden RGB under zero alpha must not emboss visible pixels.

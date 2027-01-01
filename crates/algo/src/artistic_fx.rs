@@ -1808,10 +1808,10 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                 let lum_at = |idx: usize| if hidden.get(idx) == Some(&true) { src_l[i] } else { src_l[idx] };
                 let dy_img = lum_at(yp * w + xi) - lum_at(ym * w + xi);
                 if dy_img < -0.02 {
-                    let k = clamp01(-dy_img * 2.0);
+                    let k = clamp01((-dy_img - 0.02) * 2.0);
                     out = map(out, |c| c * (1.0 - k));
                 } else if dy_img > 0.02 {
-                    let k = clamp01(dy_img * 2.0);
+                    let k = clamp01((dy_img - 0.02) * 2.0);
                     out = map(out, |c| c + (1.0 - c) * k);
                 }
                 win.c[i] = out;
