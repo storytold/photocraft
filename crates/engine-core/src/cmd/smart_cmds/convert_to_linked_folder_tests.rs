@@ -377,27 +377,14 @@ fn bad_parameters_and_missing_embedded_layers_are_refused() {
     assert_eq!(history_count(&s), steps_after_link);
 }
 
-/// The path to `target` from the working directory, as a request names a relative folder.
-fn relative_from_cwd(target: &Path) -> String {
-    let cwd = std::env::current_dir().unwrap();
-    let cwd: Vec<_> = cwd.components().collect();
-    let target: Vec<_> = target.components().collect();
-    let common = cwd.iter().zip(&target).take_while(|(a, b)| a == b).count();
-    let mut rel = std::path::PathBuf::new();
-    for _ in common..cwd.len() {
-        rel.push("..");
-    }
-    for part in &target[common..] {
-        rel.push(part.as_os_str());
-    }
-    rel.to_string_lossy().into_owned()
-}
-
 #[test]
 fn a_relative_folder_is_linked_by_the_absolute_path_of_the_files_written() {
     for saved_elsewhere in [false, true] {
         let mut s = new_session();
-        let base = tempfile::tempdir().unwrap();
+        // Under the working directory, so the request can name the folder relatively whatever
+        // drive the system temporary directory is on; removed when `base` drops.
+        let cwd = std::env::current_dir().unwrap();
+        let base = tempfile::tempdir_in(&cwd).unwrap();
         let out_dir = base.path().join("out");
         std::fs::create_dir(&out_dir).unwrap();
         if saved_elsewhere {
@@ -409,7 +396,7 @@ fn a_relative_folder_is_linked_by_the_absolute_path_of_the_files_written() {
         let b = add_embedded_smart(&mut s, "RelB", [0.1, 0.2, 0.9, 1.0]);
         select_layers(&mut s, &[a, b]);
 
-        let relative = relative_from_cwd(&out_dir);
+        let relative = out_dir.strip_prefix(&cwd).unwrap().to_str().unwrap().to_owned();
         assert!(Path::new(&relative).is_relative(), "{relative}");
         let reply = s.execute(TO_LINKED, json!({"folder": relative})).unwrap();
 
@@ -425,6 +412,17 @@ fn a_relative_folder_is_linked_by_the_absolute_path_of_the_files_written() {
         }
         assert!(reply["paths"].as_array().unwrap().iter().all(|p| Path::new(p.as_str().unwrap()).is_absolute()), "{reply}");
     }
+}
+
+#[test]
+fn a_folder_check_accepts_a_unicode_folder_and_refuses_a_file() {
+    let base = tempfile::tempdir().unwrap();
+    let fine = base.path().join("fine");
+    std::fs::create_dir(&fine).unwrap();
+    assert_eq!(super::contents::require_unicode_folder(fine.clone(), "fine").unwrap(), fine);
+    let file = base.path().join("file.txt");
+    std::fs::write(&file, b"x").unwrap();
+    assert!(super::contents::require_unicode_folder(file, "file.txt").is_err());
 }
 
 #[test]

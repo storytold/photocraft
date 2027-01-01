@@ -388,10 +388,21 @@ fn folder_targets<'a>(doc: &'a Document, ids: &[LayerId], folder_path: &std::pat
 
 /// The chosen folder as an absolute path, checked to be a folder. A relative request is taken
 /// from the working directory once, so the files written, the links stored and the paths returned
-/// all name the same files, whatever folder the document is in (or whether it has one).
+/// all name the same files, whatever folder the document is in (or whether it has one). A folder
+/// whose absolute path is not valid Unicode (a relative request from such a working directory) is
+/// refused: the stored link is text, and would name a different path.
 #[cfg(not(target_arch = "wasm32"))]
 fn resolve_output_folder(folder: &str) -> Result<std::path::PathBuf> {
     let path = std::path::absolute(folder).map_err(|e| other(format!("cannot use folder \"{folder}\": {e}")))?;
+    require_unicode_folder(path, folder)
+}
+
+/// `path` itself when it is valid Unicode and a folder, else the error for `folder`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn require_unicode_folder(path: std::path::PathBuf, folder: &str) -> Result<std::path::PathBuf> {
+    if path.to_str().is_none() {
+        return Err(other(format!("cannot use folder \"{folder}\": its absolute path is not valid Unicode, so it cannot be stored in a link")));
+    }
     let meta = std::fs::metadata(&path).map_err(|e| other(format!("cannot use folder \"{folder}\": {e}")))?;
     if !meta.is_dir() {
         return Err(other(format!("cannot use \"{folder}\": not a folder")));
