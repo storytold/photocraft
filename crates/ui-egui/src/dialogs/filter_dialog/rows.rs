@@ -421,8 +421,10 @@ pub(crate) fn channel_index(v: &Value, names: &[String]) -> Option<usize> {
     }
 }
 
-/// Lens Blur's Depth Map Source lists the document's alpha channels after None, Transparency
-/// and Layer Mask, as in Photoshop (#7400).
+/// Groups Lens Blur rows into Depth Map, Iris, Specular Highlights and Noise, then appends Seed and any other rows.
+/// Sets the Source, Blur Focal Distance and Amount labels and reuses Add Noise's Uniform and Gaussian radio buttons
+/// for Distribution. Lists Iris shapes by side count and appends the document's alpha channels to the Source menu
+/// after None, Transparency and Layer Mask (#7400).
 fn lens_blur(app: &PhotocraftApp, params: &mut Vec<Param>) {
     // The Iris Shape menu as the reference lists it: by side count, each name with its count; Hexagon stays the default.
     relist(params, "shape", lens_blur_shapes(), &[]);
