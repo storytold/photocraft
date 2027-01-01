@@ -76,5 +76,6 @@ fn equal_brightness_colours_keep_a_sharp_boundary_and_their_alpha() {
     for (p, q) in out.as_chunks::<4>().0.iter().zip(src.as_chunks::<4>().0) {
         assert_eq!(p[3], q[3]);
         assert!((p[0] / p[1] - q[0] / q[1]).abs() < 0.1);
+        assert!((p[2] / p[1] - q[2] / q[1]).abs() < 0.1);
     }
 }

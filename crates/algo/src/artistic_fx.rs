@@ -1023,7 +1023,9 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             par_rows(&mut win.c, w, 1, |y, row| {
                 for (x, p) in row.iter_mut().enumerate() {
                     let (px, py) = (origin.x0 + x as i32, origin.y0 + y as i32);
-                    let streak = if length == 0.0 { hash01(px, py, 0, 59) } else { strokes(px, py, (1, 1), 1.5 * length, 0.7, 59) };
+                    // Far from the origin the noise lattice saturates and leaves its 0–1 range,
+                    // so keep the streak inside it: the tip length stays within the tile margin.
+                    let streak = clamp01(if length == 0.0 { hash01(px, py, 0, 59) } else { strokes(px, py, (1, 1), 1.5 * length, 0.7, 59) });
                     // Spread the darkest tone under the tip, retaining the hue
                     // at this pixel so neighbouring colours keep a crisp border.
                     let at = |x: usize, y: usize| tones[y * w + x];
