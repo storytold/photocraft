@@ -2286,7 +2286,7 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Most guides one `view.deleteGuide` call may name: a document holds no more than this many anyway.
+/// Most guides one `view.deleteGuide` call may name.
 const MAX_DELETED_GUIDES: usize = 100_000;
 
 /// `view.deleteGuide` with a `guides` list: Clear Selected Guides with several guides selected (#30846) deletes them
@@ -2294,7 +2294,8 @@ const MAX_DELETED_GUIDES: usize = 100_000;
 /// the same guide twice or an empty list is an error and leaves the guides as they were.
 fn delete_guides(s: &mut Session, p: &Value) -> Result<Value> {
     let bad = |msg: &str| EngineError::Other(format!("`guides`: {msg}"));
-    if p.get("orientation").is_some() || p.get("index").is_some() {
+    let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
+    if given("orientation") || given("index") {
         return Err(bad("give either `guides` or `orientation` and `index`"));
     }
     let list = p.get("guides").and_then(Value::as_array).ok_or_else(|| bad("must be a list of {orientation, index}"))?;
@@ -2302,7 +2303,7 @@ fn delete_guides(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("must name at least one guide"));
     }
     if list.len() > MAX_DELETED_GUIDES {
-        return Err(bad("names more guides than a document holds"));
+        return Err(bad("names more guides than one call may delete"));
     }
     let guides = &s.active().ok_or(EngineError::NoDocument)?.doc.guides;
     let mut picked: Vec<(bool, usize)> = Vec::with_capacity(list.len());
@@ -2614,7 +2615,7 @@ pub fn specs() -> Vec<CommandSpec> {
             None,
             r##"{"orientation":"horizontal|vertical","index":n,"guides":[{"orientation":"horizontal|vertical","index":n}]?,"selected":bool?=false} (guides: delete several in one step, in place of orientation and index; selected: name the step Clear Selected Guides)"##,
             has_doc,
-            |s, p| if p.get("guides").is_some() { delete_guides(s, p) } else { guide_cmd(s, p, "delete") }
+            |s, p| if p.get("guides").is_some_and(|v| !v.is_null()) { delete_guides(s, p) } else { guide_cmd(s, p, "delete") }
         ),
         spec!("view.clearGuides", "Clear Guides", &["View"], None, "{}", crate::guide_layout::has_guide, |s, p| guide_cmd(s, p, "clear")),
         spec!(
