@@ -52,6 +52,21 @@ fn test_image_256() -> Surface {
     s
 }
 
+/// The test image with a flat 64-row band of each grey in `bands` appended below it, and the
+/// bounds of the result. The shares of black and white are counted after the outlines are drawn
+/// (which blur the edges of the checker), so the bands keep them where a test needs them.
+fn test_image_with_bands(bands: &[f32]) -> (Surface, Rect) {
+    let base = Rect::new(0, 0, 256, 256);
+    let b = Rect::new(0, 0, 256, 256 + 64 * bands.len() as i32);
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    s.write_region(base, &test_image_256().read_region(base));
+    for (i, v) in bands.iter().enumerate() {
+        let y = 256 + 64 * i as i32;
+        s.fill_rect(Rect::new(0, y, 256, y + 64), &[*v, *v, *v, 1.0]);
+    }
+    (s, b)
+}
+
 fn ink_outlines(stroke: f32, dark: f32, light: f32) -> GalleryEffect {
     let mut e = GalleryEffect::new(GalleryFilter::InkOutlines);
     e.set("strokeLength", stroke);
@@ -96,8 +111,8 @@ const GRAY_INNER: Rect = Rect::new(120, 152, 136, 168);
 
 #[test]
 fn defaults_keep_flat_patches_unchanged_with_enough_black_and_white() {
-    let b = Rect::new(0, 0, 256, 256);
-    let src = test_image_256();
+    // Black and white bands keep more than 20% black and 10% white after the outlines are drawn.
+    let (src, b) = test_image_with_bands(&[0.0, 1.0]);
     let out = run_ink(&src, b, b, GalleryEffect::new(GalleryFilter::InkOutlines), 256);
 
     for (name, rect, expected) in [
@@ -115,8 +130,8 @@ fn defaults_keep_flat_patches_unchanged_with_enough_black_and_white() {
 
 #[test]
 fn dark_intensity_50_blacks_out_midtones_and_keeps_orange() {
-    let b = Rect::new(0, 0, 256, 256);
-    let src = test_image_256();
+    // A white band puts the darkest 50% of the drawn layer at the 200 of the patches.
+    let (src, b) = test_image_with_bands(&[1.0]);
     let out = run_ink(&src, b, b, ink_outlines(4.0, 50.0, 10.0), 256);
 
     for (name, rect) in [("red", RED_INNER), ("green", GREEN_INNER), ("blue", BLUE_INNER), ("gray", GRAY_INNER)] {
@@ -226,6 +241,9 @@ fn single_tone_and_meeting_or_crossing_shares_produce_valid_pixels() {
                 px.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
                 "single-tone {tone:?} with dark={dark}, light={light} produced invalid sample"
             );
+            // No edges and no tones to spread: a flat layer comes through as it went in.
+            let got = mean_rgb(&out, b);
+            assert!(patch_diff(got, tone) < 1e-3, "single-tone {tone:?} with dark={dark}, light={light} changed to {got:?}");
         }
     }
 
@@ -312,7 +330,7 @@ fn tiny_finite_f32_single_tone_preserves_proportions_without_nan() {
         let px = out.read_region(b);
         assert!(px.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)), "tiny single-tone {tone:?} produced invalid sample");
         let got = mean_rgb(&out, b);
-        assert!(patch_diff(got, [1.0, 0.5, 0.0]) < 1e-3, "tiny single-tone {tone:?} expected [1.0, 0.5, 0.0], got {got:?}");
+        assert!(patch_diff(got, tone) < 1e-3, "tiny single-tone {tone:?} should stay unchanged, got {got:?}");
     }
 }
 

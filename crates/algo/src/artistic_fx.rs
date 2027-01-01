@@ -1177,7 +1177,6 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
         }
         F::InkOutlines => {
             let di = g("darkIntensity") / 50.0;
-            let (black, white) = ink_tone_points(&win.c, g("darkIntensity"), g("lightIntensity"));
             let l = win.lum();
             let edge = grad_mag(&l, w, h);
             line_blur3(&mut win.c, w, h, (1, 1), (g("strokeLength") / 2.0) as usize);
@@ -1185,6 +1184,8 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
                 let ink = clamp01(edge[i] * 5.0) * di * 1.5;
                 win.c[i] = map(win.c[i], |v| v * (1.0 - clamp01(ink)));
             }
+            // The points are counted on the drawn outlines, the picture that is then stretched.
+            let (black, white) = ink_tone_points(&win.c, g("darkIntensity"), g("lightIntensity"));
             apply_ink_tone_stretch(&mut win.c, black, white);
         }
         F::Spatter => {
@@ -1291,9 +1292,10 @@ fn ink_tone_points(pixels: &[Px], dark_pct: f32, light_pct: f32) -> (f32, f32) {
 }
 
 /// Linear levels stretch of each pixel's largest channel from `[black, white]` to `[0, 1]`,
-/// scaling all three channels by the same ratio so hue proportions stay unchanged.
+/// scaling all three channels by the same ratio so hue proportions stay unchanged. Points that
+/// meet or cross (a single tone, or shares that overlap) leave the tones as they are.
 fn apply_ink_tone_stretch(pixels: &mut [Px], black: f32, white: f32) {
-    if black == 0.0 && white == 1.0 {
+    if (black == 0.0 && white == 1.0) || black >= white {
         return;
     }
     let span = white - black;
@@ -1303,13 +1305,7 @@ fn apply_ink_tone_stretch(pixels: &mut [Px], black: f32, white: f32) {
             *p = [0.0, 0.0, 0.0];
             continue;
         }
-        let new_v = if span > 0.0 {
-            ((v - black) / span).clamp(0.0, 1.0)
-        } else if v < 0.5 * (black + white) {
-            0.0
-        } else {
-            1.0
-        };
+        let new_v = ((v - black) / span).clamp(0.0, 1.0);
         if new_v <= 0.0 {
             *p = [0.0, 0.0, 0.0];
             continue;
