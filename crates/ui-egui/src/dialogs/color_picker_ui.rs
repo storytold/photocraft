@@ -19,6 +19,7 @@ use craft::ui::runtime::requests::ColorRequest;
 use photocraft_doc::{DocId, Document, LayerId, SampleType};
 use photocraft_engine::RoleModel;
 use photocraft_engine::color_cmds::ColorExt;
+use photocraft_engine::preset_store::{Asset, PresetStoreExt as _};
 use photocraft_engine::presets::swatches::{SwatchColor, SwatchConv};
 use serde_json::{Value, json};
 use std::hash::Hash;
@@ -510,8 +511,10 @@ pub(crate) fn open_foreground_at(app: &mut PhotocraftApp, rgb: [f32; 3]) -> Dial
 pub(crate) fn open_library_color(app: &mut PhotocraftApp, library: String, item: String, color: &SwatchColor) -> DialogId {
     let rgb = SwatchConv::new(&app.session).rgb(color);
     let mut dialog = ColorPickerDialog::foreground(Srgba::from_rgb_array(rgb)).remember_placement(TOOL_COLOR_PLACEMENT);
-    if let SwatchColor::Cmyk(inks) = color {
-        dialog = dialog.kept(inks_model(*inks));
+    match color {
+        SwatchColor::Cmyk(inks) => dialog = dialog.kept(inks_model(*inks)),
+        SwatchColor::Lab(lab) => dialog = dialog.kept(ModelValues::new("lab", lab)),
+        _ => {}
     }
     launch(app, dialog, None, PickTarget::LibraryColor { library, item })
 }
@@ -846,12 +849,16 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
             Ok(r)
         }
         PickTarget::LibraryColor { library, item } => {
-            let color = match inks_of(picked) {
-                Some(inks) => json!({ "model": "cmyk", "values": inks.map(|v| v * 100.0) }),
-                None => json!({ "model": "rgb", "values": picked.color.to_rgb_array().map(|v| v * 255.0) }),
-            };
-            // First, as this can fail: the foreground is not another colour than the library's then.
-            app.run("library.setColor", json!({ "library": library, "item": item, "color": color }))?;
+            let rgb = picked.color.to_rgb_array();
+            let typed = crate::swatches_ui::typed_model(picked);
+            // A colour that was not changed stays in the model it has, which can be one the picker keeps no values of.
+            let stored = app.session.libraries().ok().and_then(|libraries| libraries.asset(library, item).ok());
+            let unchanged = |asset: Asset| matches!(asset, Asset::Color { color } if hex(SwatchConv::new(&app.session).rgb(&color)) == rgb_hex(picked.color));
+            if typed.is_some() || !stored.is_some_and(unchanged) {
+                let color = typed.unwrap_or_else(|| json!({ "model": "rgb", "values": rgb.map(|v| v * 255.0) }));
+                // First, as this can fail: the foreground is not another colour than the library's then.
+                app.run("library.setColor", json!({ "library": library, "item": item, "color": color }))?;
+            }
             let r = store_tool_color(app, "foreground", picked, profile)?;
             crate::type_tool::forget_new_type_color(app);
             Ok(r)

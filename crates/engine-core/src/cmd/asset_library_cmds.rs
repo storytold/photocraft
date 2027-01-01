@@ -1,6 +1,6 @@
 //! Window › Libraries: the commands that keep colours, character styles, layer styles and graphics in named libraries for use in
-//! every document (#31322). The files are [`crate::preset_store::Libraries`]'s. No command here changes a document or its
-//! history. A session without a preset store (headless, and tests) has libraries of its own until it ends, and says so with
+//! every document (#31322). The files are [`crate::preset_store::Libraries`]'s. Only `library.applyItem` changes the document and
+//! its history (#31325), the other commands change the libraries alone. A session without a preset store (headless, and tests) has libraries of its own until it ends, and says so with
 //! `stored: false`.
 
 use photocraft_color::ColorMode;
@@ -468,11 +468,16 @@ fn land_selection(s: &mut Session) -> Result<()> {
     Ok(())
 }
 
+/// Those of `ids`, type layers, that are not locked.
+fn unlocked_type(s: &Session, mut ids: Vec<LayerId>) -> Vec<LayerId> {
+    ids.retain(|id| s.active().is_some_and(|d| crate::type_cmds::check_text_unlocked(&d.doc, *id).is_ok()));
+    ids
+}
+
 /// The foreground colour, and the colour of the type among the layers. Locked type keeps its own.
 fn use_color(s: &mut Session, p: &Value, cmd: &str, color: SwatchColor) -> Result<Vec<LayerId>> {
-    let mut ids = type_layers(s, wanted_layers(s, p, cmd)?);
+    let ids = unlocked_type(s, type_layers(s, wanted_layers(s, p, cmd)?));
     if let Some(d) = s.active() {
-        ids.retain(|id| crate::type_cmds::check_text_unlocked(&d.doc, *id).is_ok());
         let ink = color_in(s, d.doc.mode, &color);
         restyle(s, &ids, p.get("range"), "Set color", &|style| style.color = ink)?;
     }
@@ -480,16 +485,19 @@ fn use_color(s: &mut Session, p: &Value, cmd: &str, color: SwatchColor) -> Resul
     Ok(ids)
 }
 
-/// The type among the layers gets the whole style: also what the style leaves at its default.
+/// The type among the layers gets the whole style: also what the style leaves at its default. Locked type is passed over, unless
+/// there is no other.
 fn restyle_text(s: &mut Session, p: &Value, cmd: &str, attrs: &StyleAttrs) -> Result<Vec<LayerId>> {
     let unusable = |e: String| EngineError::Other(format!("can't use the character style: {e}"));
     let style = apply_attrs(&CharStyle::default(), attrs).map_err(unusable)?;
     if !crate::type_cmds::type_size_in_range(f64::from(style.size_pt)) {
         return Err(unusable(format!("no type can have a size of {} pt", style.size_pt)));
     }
-    let ids = type_layers(s, wanted_layers(s, p, cmd)?);
+    let wanted = type_layers(s, wanted_layers(s, p, cmd)?);
+    let Some(first) = wanted.first().copied() else { return Err(EngineError::Other("select a type layer".into())) };
+    let ids = unlocked_type(s, wanted);
     if ids.is_empty() {
-        return Err(EngineError::Other("select a type layer".into()));
+        crate::type_cmds::check_text_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, first)?;
     }
     // The document's named style the text had is not this one.
     restyle(s, &ids, None, "Apply character style", &|style| {
@@ -498,7 +506,7 @@ fn restyle_text(s: &mut Session, p: &Value, cmd: &str, attrs: &StyleAttrs) -> Re
     Ok(ids)
 }
 
-/// Changes all the text of the type layers `ids`, or the characters `range` of the only one, as one history state; none when it is
+/// Changes all the text of the unlocked type layers `ids`, or the characters `range` of the only one, as one history state; none when it is
 /// so already.
 fn restyle(s: &mut Session, ids: &[LayerId], range: Option<&Value>, label: &str, change: &dyn Fn(&mut CharStyle)) -> Result<()> {
     let target = match (range, ids) {
@@ -520,9 +528,6 @@ fn restyle(s: &mut Session, ids: &[LayerId], range: Option<&Value>, label: &str,
     };
     if ids.iter().all(has_it) {
         return Ok(());
-    }
-    for id in ids {
-        crate::type_cmds::check_text_unlocked(doc, *id)?;
     }
     land_selection(s)?;
     crate::type_cmds::with_text_targets(s, &target, label, |text, (a, b)| {
@@ -571,15 +576,15 @@ fn change_effects(s: &mut Session, ids: &[LayerId], label: &str, patterns: Vec<P
     })
 }
 
-/// A Color Overlay in the colour. One the layer has already takes it, its other effects stay.
+/// A Color Overlay in the colour, Normal at 100 %. One the layer has already takes the colour and shows, and keeps its blending.
 fn overlay_color(s: &mut Session, p: &Value, cmd: &str, color: &SwatchColor) -> Result<Vec<LayerId>> {
     let ids = style_layers(s, p, cmd)?;
     let mode = s.active().ok_or(EngineError::NoDocument)?.doc.mode;
-    let overlay = Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: color_in(s, mode, color) }.in_mode(mode);
+    let new = color_in(s, mode, color).in_mode(mode);
     change_effects(s, &ids, "Apply color overlay", Vec::new(), &|layer| {
         match layer.effects.items.iter_mut().find(|effect| matches!(effect, Effect::ColorOverlay { .. })) {
-            Some(own) => *own = overlay.clone(),
-            None => layer.effects.items.push(overlay.clone()),
+            Some(Effect::ColorOverlay { common, color }) => (common.enabled, *color) = (true, new),
+            _ => layer.effects.items.push(Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: new }),
         }
         photocraft_doc::sort_effects_canonical(&mut layer.effects.items);
         layer.effects.enabled = true;

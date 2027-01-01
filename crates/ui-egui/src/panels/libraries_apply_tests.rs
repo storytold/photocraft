@@ -4,7 +4,7 @@ use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use photocraft_doc::{Effect, Layer, LayerContent};
-use photocraft_engine::preset_store::MemBackend;
+use photocraft_engine::preset_store::{MemBackend, PresetStoreExt as _};
 use serde_json::json;
 
 use super::libraries_panel_tests::{H, click, harness_at, run, tile};
@@ -182,6 +182,28 @@ fn a_double_click_edits_the_color_here_and_in_the_library() {
     }
     assert_eq!(colors(&h), [[0x10, 0x20, 0x30], YELLOW]);
     assert!(filled == shape(&h));
+}
+
+/// The picker shows colors in RGB, but a color keeps its own values, also those no screen can show.
+#[test]
+fn ok_without_a_change_leaves_a_color_as_it_is() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = library(true);
+    let colors = [("Ink", json!({"model": "cmyk", "values": [100, 0, 50, 0]})), ("Deep", json!({"model": "lab", "values": [40, 90, -100]}))];
+    for (name, color) in colors.into_iter().chain([("Mist", json!({"model": "gray", "values": [30]}))]) {
+        run(&mut h, "library.add", json!({"library": "Mine", "type": "color", "color": color, "name": name}));
+        let asset = |h: &H| {
+            let libraries = h.state().session.libraries().unwrap();
+            let library = libraries.list().unwrap().found.remove(0).id;
+            libraries.items(&library).unwrap().found.into_iter().find(|item| item.name == name).unwrap().asset
+        };
+        let before = asset(&h);
+        choose(&mut h, name, "Edit");
+        h.run_steps(20);
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(20);
+        assert!(h.state().color_targets.is_empty() && asset(&h) == before, "{name}");
+    }
 }
 
 #[test]

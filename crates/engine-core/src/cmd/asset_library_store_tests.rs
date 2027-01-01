@@ -661,3 +661,49 @@ fn hidden_layers_are_in_a_graphic() {
     }
     assert_eq!([size(&mut s, &both), size(&mut s, &both[..1])], sizes);
 }
+
+/// A Color Overlay the layer has already takes the color, and is blended as before.
+#[test]
+fn a_color_overlay_keeps_its_blending() {
+    use photocraft_doc::effects::FxCommon;
+    use photocraft_doc::{BlendMode, Color, Effect};
+    let (mut s, _) = start(&MemBackend::default());
+    picture(&mut s);
+    let id = photocraft_doc::LayerId(layer(&s, "Box"));
+    let blending = FxCommon::new(BlendMode::Multiply, 0.4);
+    s.edit("overlay", |doc, _| {
+        let hidden = FxCommon { enabled: false, ..blending.clone() };
+        doc.layer_mut(id).unwrap().effects.items = vec![Effect::ColorOverlay { common: hidden, color: Color::rgb(0.0, 0.0, 1.0) }];
+        Ok(())
+    })
+    .unwrap();
+    let library = create(&mut s, "Mine");
+    let item = add(&mut s, &library, json!({"type": "color", "color": "#ff0000"}));
+    let before = s.active().unwrap().history.past_len();
+    for _ in 0..2 {
+        run(&mut s, "library.applyItem", json!({"library": library, "item": item, "layers": [id.0], "colorOverlay": true}));
+    }
+    let state = s.active().unwrap();
+    assert_eq!(state.doc.layer(id).unwrap().effects.items, [Effect::ColorOverlay { common: blending, color: Color::rgb(1.0, 0.0, 0.0) }]);
+    assert_eq!(state.history.past_len(), before + 1, "the second time nothing is left to change");
+}
+
+/// Locked type is passed over by a color and by a character style, and a style needs some that is not.
+#[test]
+fn locked_type_does_not_keep_the_other_type_from_changing() {
+    let (mut s, _) = start(&MemBackend::default());
+    picture(&mut s);
+    run(&mut s, "type.create", json!({"text": "Small", "x": 5, "y": 55, "size": 8}));
+    let [locked, free] = [layer(&s, "Hello"), layer(&s, "Small")];
+    let library = create(&mut s, "Mine");
+    let item = add(&mut s, &library, json!({"type": "characterStyle", "layer": locked}));
+    run(&mut s, "layer.setProps", json!({"layer": locked, "locks": {"all": true}}));
+    let size = |s: &Session| {
+        let LayerContent::Text(text) = &s.active().unwrap().doc.layer(photocraft_doc::LayerId(free)).unwrap().content else { panic!("type") };
+        text.char_runs()[0].style.size_pt
+    };
+    let small = size(&s);
+    assert!(s.execute("library.applyItem", json!({"library": library, "item": item, "layers": [locked]})).is_err());
+    run(&mut s, "library.applyItem", json!({"library": library, "item": item, "layers": [locked, free]}));
+    assert!(size(&s) > small);
+}
