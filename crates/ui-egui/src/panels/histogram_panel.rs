@@ -613,17 +613,36 @@ fn scope_channels(h: &Histograms, mode: ColorMode) -> Vec<ScopeChannel<'_>> {
         .collect()
 }
 
-/// The Color Samplers' ticks on the plot: each sampler's level in `channel` (the composite while Colors shows).
+/// The Color Samplers' ticks on the plot: each sampler's level in `channel` (the composite while Colors shows). Where
+/// the plot pools the red, green and blue samples ([`pools_rgb`]) the composite shows a sampler at the levels of its
+/// three channels, one tick for each distinct level, so the ticks sit on the bars the sampled pixel adds.
 fn sampler_markers(app: &mut PhotocraftApp, mode: ColorMode, channel: HistChannel) -> Vec<(f32, Label)> {
-    let mark_channel = if channel == HistChannel::Colors { HistChannel::Composite } else { channel };
-    crate::panels::sampler_readouts(app)
-        .iter()
-        .filter_map(|v| {
-            let rgb = v["rgb"].as_array()?.iter().filter_map(Value::as_f64).map(|c| (c / 255.0) as f32).collect::<Vec<_>>();
-            let (&red, &green, &blue) = (rgb.first()?, rgb.get(1)?, rgb.get(2)?);
-            Some((f32::from(channel_level(mode, mark_channel, [red, green, blue, 1.0])), Label::from(v["number"].to_string())))
-        })
-        .collect()
+    let mut marks = Vec::new();
+    for v in crate::panels::sampler_readouts(app).iter() {
+        let Some(rgb) = v["rgb"].as_array().map(|a| a.iter().filter_map(Value::as_f64).map(|c| (c / 255.0) as f32).collect::<Vec<_>>()) else {
+            continue;
+        };
+        let (Some(&red), Some(&green), Some(&blue)) = (rgb.first(), rgb.get(1), rgb.get(2)) else {
+            continue;
+        };
+        let number = v["number"].to_string();
+        marks.extend(marker_levels(mode, channel, [red, green, blue]).into_iter().map(|level| (f32::from(level), Label::from(number.clone()))));
+    }
+    marks
+}
+
+/// The levels a sampler of colour `rgb` (straight 0..1) is ticked at while `channel` shows.
+fn marker_levels(mode: ColorMode, channel: HistChannel, rgb: [f32; 3]) -> Vec<u8> {
+    let channel = if channel == HistChannel::Colors { HistChannel::Composite } else { channel };
+    let pixel = [rgb[0], rgb[1], rgb[2], 1.0];
+    if pools_rgb(mode) && channel == HistChannel::Composite {
+        let mut levels = [HistChannel::Red, HistChannel::Green, HistChannel::Blue].map(|c| channel_level(mode, c, pixel)).to_vec();
+        levels.sort_unstable();
+        levels.dedup();
+        levels
+    } else {
+        vec![channel_level(mode, channel, pixel)]
+    }
 }
 
 /// Histogram panel (Window › Histogram). A second pass in the same frame draws the same counts and reports only its

@@ -74,6 +74,19 @@ fn channels_follow_the_colour_mode() {
 }
 
 #[test]
+fn sampler_ticks_sit_on_the_pooled_bars() {
+    use HistChannel::*;
+    let cyan = [0.0, 1.0, 1.0];
+    assert_eq!(marker_levels(ColorMode::Rgb, Composite, cyan), [0, 255], "cyan adds a 0 and two 255 samples, not a 170");
+    assert_eq!(marker_levels(ColorMode::Rgb, Colors, cyan), [0, 255], "Colors plots the same pooled bars");
+    assert_eq!(marker_levels(ColorMode::Rgb, Composite, [0.5; 3]), [128], "a grey adds one level");
+    assert_eq!(marker_levels(ColorMode::Rgb, Green, cyan), [255], "a single channel keeps its own level");
+    assert_eq!(marker_levels(ColorMode::Rgb, Luminosity, cyan), [channel_level(ColorMode::Rgb, Luminosity, [0.0, 1.0, 1.0, 1.0])]);
+    assert_eq!(marker_levels(ColorMode::Grayscale, Composite, [0.5; 3]), [128], "gray modes do not pool");
+    assert_eq!(marker_levels(ColorMode::Cmyk, Composite, cyan), [channel_level(ColorMode::Cmyk, Composite, [0.0, 1.0, 1.0, 1.0])]);
+}
+
+#[test]
 fn luminosity_and_rgb_channels_are_counted() {
     let mut app = app_with(json!({"width": 40, "height": 20}));
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 20})).unwrap();
