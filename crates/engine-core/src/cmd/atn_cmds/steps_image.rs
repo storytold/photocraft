@@ -102,6 +102,11 @@ pub(super) fn transform_to(id: &str, p: &Value) -> Option<Descriptor> {
     if ["quad", "corners", "matrix", "rect"].iter().any(|k| given(k)) {
         return None;
     }
+    // Taking the Background along (`withBackground`, Transform Again) has no field in `Trnf`: the import would
+    // rebuild the step without it and a replay would refuse the Background or leave a linked one out.
+    if p.get("withBackground").is_some_and(|v| !v.is_null() && *v != json!(false)) {
+        return None;
+    }
     // Skew and warp still have no descriptor mapping (#7517, #7518, #7519).
     let nonzero = |k: &str| p.get(k).is_some_and(|v| !v.is_null() && v.as_f64() != Some(0.0));
     if nonzero("skewX") || nonzero("skewY") || ["warp", "style", "mesh", "grid"].iter().any(|k| given(k)) {
@@ -503,8 +508,10 @@ const REFINE_OUTPUT: &[(&str, &str)] = &[
     ("refineEdgeOutputNewLayerWithMask", "newLayerWithMask"),
     ("refineEdgeOutputNewDocument", "newDocument"),
     ("refineEdgeOutputNewDocumentWithMask", "newDocumentWithMask"),
-    // Newer Photoshop's name for Output To: Selection.
+    // Keep newer import aliases last so export still picks the original IDs (#31892).
     ("selectionOutputToSelection", "selection"),
+    ("selectionOutputToUserMask", "layerMask"),
+    ("selectionOutputToNewDocument", "newDocument"),
 ];
 
 pub(super) use super::steps_gallery::{GALLERY_IDS, gallery_from, gallery_to};
@@ -629,29 +636,49 @@ pub(super) fn color_range_to(_: &str, p: &Value) -> Option<Descriptor> {
 }
 
 const RADIAL_BLUR_FIELDS: &[F] =
-    &[F("Amnt", "amount", Kind::Long), F("BlrM", "method", Kind::Enum("BlrM", RADIAL_METHOD)), F("BlrQ", "quality", Kind::Enum("BlrQ", RADIAL_QUALITY))];
+    &[F("Amnt", "amount", Kind::ExactLong), F("BlrM", "method", Kind::Enum("BlrM", RADIAL_METHOD)), F("BlrQ", "quality", Kind::Enum("BlrQ", RADIAL_QUALITY))];
 
+/// The optional centre is a point in fractions of the image dimensions (#30156).
+/// Keep an unrecognised point as a raw step so replay never silently moves it to the middle.
 pub(super) fn radial_blur_from(d: &Descriptor) -> Mapped {
-    match fields_from(d, RADIAL_BLUR_FIELDS) {
-        Some(m) => step("filter.blur.radialBlur", Value::Object(m)),
-        None => Mapped::Unsupported { harmless: false },
-    }
+    let mapped = || {
+        let mut m = fields_from(d, RADIAL_BLUR_FIELDS)?;
+        if let Some(center) = d.get("Cntr") {
+            let D::Descriptor(point) = center else { return None };
+            if !point.class_id.is("Pnt ") || point.items.len() != 2 || d.items.iter().filter(|(k, _)| k.is("Cntr")).count() != 1 {
+                return None;
+            }
+            for (key, param) in [("Hrzn", "centerX"), ("Vrtc", "centerY")] {
+                let D::Double(n) = point.get(key)? else { return None };
+                if !n.is_finite() {
+                    return None;
+                }
+                m.insert(param.into(), Value::from(n.clamp(0.0, 1.0)));
+            }
+        }
+        Some(Value::Object(m))
+    };
+    mapped().map_or(Mapped::Unsupported { harmless: false }, |params| step("filter.blur.radialBlur", params))
 }
 
 pub(super) fn radial_blur_to(_: &str, p: &Value) -> Option<Descriptor> {
     if !pixel_target(p) {
         return None;
     }
-    // Photoshop's Radial Blur has no center parameter and always blurs from the center (0.5, 0.5).
-    // An explicit center must match 0.5 exactly; any non-default center cannot be faithfully exported.
-    let is_default_center = |k: &str| match p.get(k) {
-        None | Some(Value::Null) => true,
-        Some(v) => v.as_f64() == Some(0.5),
-    };
-    if !is_default_center("centerX") || !is_default_center("centerY") {
-        return None;
+    let mut d = fields_to(p, RADIAL_BLUR_FIELDS, desc("null"))?;
+    let supplied = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
+    if supplied("centerX") || supplied("centerY") {
+        // The event has no field for a layer selector or for a rasterize request: played back, the step would
+        // edit the active layer, or be refused on a shape or type layer. `rasterize: false` plays as no request.
+        if supplied("layer") || p.get("rasterize").is_some_and(|v| *v != Value::Bool(false)) {
+            return None;
+        }
+        // The command takes 0..=1 only; an import clamps, so a value outside it would save as a different edit.
+        let axis = |key: &str| if supplied(key) { jnum(p, key).filter(|n| (0.0..=1.0).contains(n)) } else { Some(0.5) };
+        let point = desc("Pnt ").with("Hrzn", D::Double(axis("centerX")?)).with("Vrtc", D::Double(axis("centerY")?));
+        d = d.with("Cntr", D::Descriptor(point));
     }
-    fields_to(p, RADIAL_BLUR_FIELDS, desc("null"))
+    Some(d)
 }
 
 // ------------------------------------------------------------------ newer features (#10610)

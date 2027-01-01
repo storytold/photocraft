@@ -65,11 +65,11 @@ fn digits_and_shift_digits_set_magic_eraser_opacity() {
 #[test]
 fn magic_eraser_digits_leave_tolerance_layer_and_brush_alone() {
     let mut a = app(Tool::MagicEraser);
-    let tolerance = a.ui.tool_options.tolerance;
+    let tolerance = a.ui.tool_options.magic_eraser_tolerance;
     let layer_before = layer(&a);
     let brush = a.session.tools.brush.clone();
     press(&mut a, 5, false, 0.0);
-    assert_eq!(a.ui.tool_options.tolerance, tolerance);
+    assert_eq!(a.ui.tool_options.magic_eraser_tolerance, tolerance);
     assert_eq!(layer(&a), layer_before);
     assert_eq!(a.session.tools.brush, brush);
     press(&mut a, 0, false, 5000.0);
@@ -146,6 +146,9 @@ fn other_tools_keep_their_current_digit_targets() {
         let mut expected = before.clone();
         if tool == Tool::ColorReplacement {
             expected.2.cr_tolerance = 30.0;
+        } else if tool == Tool::Dodge {
+            // #33525
+            expected.2.dodge.exposure = 30.0;
         }
         press(&mut a, 3, false, 0.0);
         assert_eq!((a.session.tools.brush.clone(), layer(&a), a.ui.tool_options.clone()), expected);
