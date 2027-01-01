@@ -268,6 +268,25 @@ fn dry_brush_keeps_canvas_ramps_smooth_around_a_transparent_sample() {
 }
 
 #[test]
+fn dry_brush_keeps_a_ramp_constant_along_the_edge_of_a_transparent_area() {
+    let bounds = Rect::new(0, 0, 24, 24);
+    let source = rgb_surface(24, 24, |x, _| {
+        let v = (24 + 9 * x) as f32 / 255.0;
+        [v, v, v, if x < 12 { 0.0 } else { 1.0 }]
+    });
+    for tile in [24, 16] {
+        let out = render_with(&source, bounds, GalleryFilter::DryBrush, 10.0, 8.0, 1.0, tile);
+        for (i, p) in out.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = ((i % 24) as i32, (i / 24) as i32);
+            if x >= 12 {
+                let v = (24 + 9 * x) as f32 / 255.0;
+                assert!((p[0] - v).abs() <= 1e-4, "ramp moved at ({x},{y}) with tile {tile}: {} vs {v}", p[0]);
+            }
+        }
+    }
+}
+
+#[test]
 fn dry_brush_preserves_high_depth_ramp_levels() {
     let bounds = Rect::new(0, 0, 2048, 8);
     let source = rgb_surface(2048, 8, |x, _| [x as f32 / 2047.0, 1.0 - x as f32 / 2047.0, x as f32 / 4094.0, 1.0]);

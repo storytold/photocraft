@@ -579,9 +579,10 @@ fn dry_brush(win: &mut Win, hidden: &[bool], extent: Rect, size: f32, detail: f3
             let (x, y) = win.xy(i);
             let footprint = Rect::new(x, y, x + 1, y + 1).inflate(radius);
             let samples = footprint.intersect(&extent);
-            // Repeated endpoint samples bias the box mean and can also move an oblique ramp's
-            // median. Check the real samples against their one-sided slopes before drawing a rim.
-            if samples != footprint && !samples.is_empty() && dry_brush_linear_ramp(win, hidden, samples) {
+            // Repeated endpoint samples and hidden samples bias the box mean and can also move a
+            // ramp's median. Check the visible samples against their plane before drawing a rim.
+            let lopsided = samples != footprint || !hidden.is_empty();
+            if lopsided && !samples.is_empty() && dry_brush_linear_ramp(win, hidden, samples) {
                 *dst = win.c[i];
                 continue;
             }
