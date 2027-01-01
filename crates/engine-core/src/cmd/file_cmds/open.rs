@@ -435,13 +435,21 @@ fn open_photoshop_raw(s: &mut Session, path: &str, bytes: &[u8], layout: &photoc
 
 const SVG_OPEN_KEYS: &[&str] = &["width", "height", "units", "resolution", "mode", "antiAlias", "constrainProportions"];
 
-/// Optional SVG open settings from `file.openAs` params (`None` when none are given).
-fn svg_open_param(p: &Value) -> Result<Option<photocraft_io::svg::SvgOpenOptions>> {
+/// Optional SVG open settings from `file.openAs` params (`None` when none are given). A setting of the wrong type is
+/// not refused here, where the file type is not known: the options carry the reason and only an SVG import fails on it
+/// (`SvgOpenOptions::validate`), so any other file opens without the settings and with a warning.
+fn svg_open_param(p: &Value) -> Option<photocraft_io::svg::SvgOpenOptions> {
+    match parse_svg_open_param(p) {
+        Ok(opts) => opts,
+        Err(why) => Some(photocraft_io::svg::SvgOpenOptions { invalid: Some(why), ..Default::default() }),
+    }
+}
+
+fn parse_svg_open_param(p: &Value) -> std::result::Result<Option<photocraft_io::svg::SvgOpenOptions>, String> {
     use photocraft_io::svg::{SvgDimension, SvgOpenOptions, SvgSizeUnit};
     if !SVG_OPEN_KEYS.iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null())) {
         return Ok(None);
     }
-    let bad = |msg: String| EngineError::BadParams { cmd: "file.openAs".into(), msg };
     let given = |key: &str| p.get(key).filter(|v| !v.is_null());
     let unit = match given("units") {
         None => SvgSizeUnit::Pixels,
@@ -449,26 +457,26 @@ fn svg_open_param(p: &Value) -> Result<Option<photocraft_io::svg::SvgOpenOptions
             Some("px") => SvgSizeUnit::Pixels,
             Some("pt") => SvgSizeUnit::Points,
             Some("percent") => SvgSizeUnit::Percent,
-            _ => return Err(bad(format!("expected \"px\", \"pt\", or \"percent\" for \"units\", not {v}"))),
+            _ => return Err(format!("expected \"px\", \"pt\", or \"percent\" for \"units\", not {v}")),
         },
     };
-    let dim = |key: &str| -> Result<Option<SvgDimension>> {
+    let dim = |key: &str| -> std::result::Result<Option<SvgDimension>, String> {
         match given(key) {
             None => Ok(None),
             Some(v) => {
-                let n = v.as_f64().ok_or_else(|| bad(format!("expected a number for \"{key}\"")))?;
+                let n = v.as_f64().ok_or_else(|| format!("expected a number for \"{key}\""))?;
                 Ok(Some(SvgDimension { value: n, unit }))
             }
         }
     };
     let resolution = match given("resolution") {
         None => None,
-        Some(v) => Some(v.as_f64().ok_or_else(|| bad("expected a number for \"resolution\"".into()))?),
+        Some(v) => Some(v.as_f64().ok_or("expected a number for \"resolution\"")?),
     };
     let mode = match given("mode") {
         None => None,
         Some(v) => {
-            let s = v.as_str().ok_or_else(|| bad("expected a string for \"mode\"".into()))?;
+            let s = v.as_str().ok_or("expected a string for \"mode\"")?;
             let m = match s.to_ascii_lowercase().as_str() {
                 "rgb" => ColorMode::Rgb,
                 "grayscale" | "gray" => ColorMode::Grayscale,
@@ -477,24 +485,23 @@ fn svg_open_param(p: &Value) -> Result<Option<photocraft_io::svg::SvgOpenOptions
                 "bitmap" => ColorMode::Bitmap,
                 "indexed" => ColorMode::Indexed,
                 "multichannel" => ColorMode::Multichannel,
-                _ => return Err(bad(format!("unknown colour mode {s:?} for \"mode\""))),
+                _ => return Err(format!("unknown colour mode {s:?} for \"mode\"")),
             };
             Some(m)
         }
     };
     let anti_alias = match given("antiAlias") {
         None => None,
-        Some(v) => Some(v.as_bool().ok_or_else(|| bad("expected boolean for \"antiAlias\"".into()))?),
+        Some(v) => Some(v.as_bool().ok_or("expected boolean for \"antiAlias\"")?),
     };
     let constrain_proportions = match given("constrainProportions") {
         None => None,
-        Some(v) => Some(v.as_bool().ok_or_else(|| bad("expected boolean for \"constrainProportions\"".into()))?),
+        Some(v) => Some(v.as_bool().ok_or("expected boolean for \"constrainProportions\"")?),
     };
-    let opts = SvgOpenOptions { width: dim("width")?, height: dim("height")?, resolution, mode, anti_alias, constrain_proportions };
+    let opts = SvgOpenOptions { width: dim("width")?, height: dim("height")?, resolution, mode, anti_alias, constrain_proportions, invalid: None };
     if given("units").is_some() && opts.width.is_none() && opts.height.is_none() {
-        return Err(bad("\"units\" needs \"width\" or \"height\"".into()));
+        return Err("\"units\" needs \"width\" or \"height\"".into());
     }
-    // The values are checked when an SVG is imported (`SvgOpenOptions::validate`): for any other file the settings are ignored.
     Ok(Some(opts))
 }
 
@@ -515,7 +522,7 @@ pub(super) fn open_as(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::BadParams { cmd: "file.openAs".into(), msg: format!("\"as\" names no format PhotoCraft reads: {ext:?}") });
     }
     let raw_layout = raw_layout_param(p)?;
-    let svg_open = if raw_layout.is_some() { None } else { svg_open_param(p)? };
+    let svg_open = if raw_layout.is_some() { None } else { svg_open_param(p) };
     let bytes = read_file(&path)?;
     let document_fonts = crate::document_fonts::activate(std::path::Path::new(&path));
     let mut result = match raw_layout {

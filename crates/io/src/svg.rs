@@ -937,11 +937,17 @@ pub struct SvgOpenOptions {
     pub anti_alias: Option<bool>,
     /// Whether to preserve the drawing's aspect ratio when sizing.
     pub constrain_proportions: Option<bool>,
+    /// Why the caller's settings could not be read (a value of the wrong type). The caller does not know the file type
+    /// yet, so this fails an SVG import in [`Self::validate`]; any other file ignores the settings.
+    pub invalid: Option<String>,
 }
 
 impl SvgOpenOptions {
     /// Validate values and reject settings that are not yet supported rather than ignoring them.
     pub fn validate(&self) -> Result<(), IoError> {
+        if let Some(why) = &self.invalid {
+            return Err(IoError::Svg(format!("invalid SVG open setting: {why}")));
+        }
         if let Some(mode) = self.mode
             && mode != ColorMode::Rgb
         {

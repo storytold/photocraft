@@ -1954,14 +1954,23 @@ fn invalid_params(message: impl Into<String>) -> Reply {
     control_error(EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message: message.into() })
 }
 
-fn app_open_svg_param(params: &Value) -> photocraft_engine::Result<Option<photocraft_io::svg::SvgOpenOptions>> {
+/// Optional SVG open settings from `app.open` params (`None` when none are given). A setting of the wrong type is not
+/// refused here, where the file type is not known: the options carry the reason and only an SVG import fails on it
+/// (`SvgOpenOptions::validate`), so any other file opens without the settings and with a warning.
+fn app_open_svg_param(params: &Value) -> Option<photocraft_io::svg::SvgOpenOptions> {
+    match parse_app_open_svg_param(params) {
+        Ok(opts) => opts,
+        Err(why) => Some(photocraft_io::svg::SvgOpenOptions { invalid: Some(why), ..Default::default() }),
+    }
+}
+
+fn parse_app_open_svg_param(params: &Value) -> Result<Option<photocraft_io::svg::SvgOpenOptions>, String> {
     use photocraft_color::ColorMode;
     use photocraft_io::svg::{SvgDimension, SvgOpenOptions, SvgSizeUnit};
     const KEYS: &[&str] = &["width", "height", "units", "resolution", "mode", "antiAlias", "constrainProportions"];
     if !KEYS.iter().any(|key| params.get(*key).is_some_and(|v| !v.is_null())) {
         return Ok(None);
     }
-    let bad = |message: String| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message };
     let given = |key: &str| params.get(key).filter(|v| !v.is_null());
     let unit = match given("units") {
         None => SvgSizeUnit::Pixels,
@@ -1969,26 +1978,26 @@ fn app_open_svg_param(params: &Value) -> photocraft_engine::Result<Option<photoc
             Some("px") => SvgSizeUnit::Pixels,
             Some("pt") => SvgSizeUnit::Points,
             Some("percent") => SvgSizeUnit::Percent,
-            _ => return Err(bad(format!("expected `px`, `pt`, or `percent` for `units`, not {v}"))),
+            _ => return Err(format!("expected `px`, `pt`, or `percent` for `units`, not {v}")),
         },
     };
-    let dim = |key: &str| -> photocraft_engine::Result<Option<SvgDimension>> {
+    let dim = |key: &str| -> Result<Option<SvgDimension>, String> {
         match given(key) {
             None => Ok(None),
             Some(v) => {
-                let value = v.as_f64().ok_or_else(|| bad(format!("expected a number for `{key}`")))?;
+                let value = v.as_f64().ok_or_else(|| format!("expected a number for `{key}`"))?;
                 Ok(Some(SvgDimension { value, unit }))
             }
         }
     };
     let resolution = match given("resolution") {
         None => None,
-        Some(v) => Some(v.as_f64().ok_or_else(|| bad("expected a number for `resolution`".into()))?),
+        Some(v) => Some(v.as_f64().ok_or("expected a number for `resolution`")?),
     };
     let mode = match given("mode") {
         None => None,
         Some(v) => {
-            let s = v.as_str().ok_or_else(|| bad("expected a string for `mode`".into()))?;
+            let s = v.as_str().ok_or("expected a string for `mode`")?;
             let m = match s.to_ascii_lowercase().as_str() {
                 "rgb" => ColorMode::Rgb,
                 "grayscale" | "gray" => ColorMode::Grayscale,
@@ -1997,24 +2006,23 @@ fn app_open_svg_param(params: &Value) -> photocraft_engine::Result<Option<photoc
                 "bitmap" => ColorMode::Bitmap,
                 "indexed" => ColorMode::Indexed,
                 "multichannel" => ColorMode::Multichannel,
-                _ => return Err(bad(format!("unknown colour mode {s:?} for `mode`"))),
+                _ => return Err(format!("unknown colour mode {s:?} for `mode`")),
             };
             Some(m)
         }
     };
     let anti_alias = match given("antiAlias") {
         None => None,
-        Some(v) => Some(v.as_bool().ok_or_else(|| bad("expected boolean for `antiAlias`".into()))?),
+        Some(v) => Some(v.as_bool().ok_or("expected boolean for `antiAlias`")?),
     };
     let constrain_proportions = match given("constrainProportions") {
         None => None,
-        Some(v) => Some(v.as_bool().ok_or_else(|| bad("expected boolean for `constrainProportions`".into()))?),
+        Some(v) => Some(v.as_bool().ok_or("expected boolean for `constrainProportions`")?),
     };
-    let opts = SvgOpenOptions { width: dim("width")?, height: dim("height")?, resolution, mode, anti_alias, constrain_proportions };
+    let opts = SvgOpenOptions { width: dim("width")?, height: dim("height")?, resolution, mode, anti_alias, constrain_proportions, invalid: None };
     if given("units").is_some() && opts.width.is_none() && opts.height.is_none() {
-        return Err(bad("`units` needs `width` or `height`".into()));
+        return Err("`units` needs `width` or `height`".into());
     }
-    // The values are checked when an SVG is imported (`SvgOpenOptions::validate`): for any other file the settings are ignored.
     Ok(Some(opts))
 }
 
@@ -2097,10 +2105,7 @@ fn app_save(app: &mut PhotocraftApp, params: &Value) -> Reply {
 /// The `app.open` control method: opens a path through the configured automation read
 /// capability, with optional high-memory approval and SVG open settings.
 fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool, params: &Value) -> Reply {
-    let svg_open = match app_open_svg_param(params) {
-        Ok(opts) => opts,
-        Err(error) => return control_error(error),
-    };
+    let svg_open = app_open_svg_param(params);
     if let Some(outcome) = open_pcraft_directory(app, path, svg_open.is_some()) {
         return outcome;
     }

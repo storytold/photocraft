@@ -179,6 +179,11 @@ fn svg_open_rejects_invalid_and_unsupported_settings_without_opening() {
         json!({"path": path_str, "mode": "lab"}),
         json!({"path": path_str, "mode": "grayscale"}),
         json!({"path": path_str, "antiAlias": false}),
+        json!({"path": path_str, "width": "800"}),
+        json!({"path": path_str, "resolution": "144"}),
+        json!({"path": path_str, "mode": 3}),
+        json!({"path": path_str, "antiAlias": "yes"}),
+        json!({"path": path_str, "units": "cm", "width": 10}),
     ];
     for params in bad_cases {
         let mut s = crate::session();
@@ -276,7 +281,21 @@ fn svg_open_values_invalid_for_svg_are_ignored_for_other_files() {
     let png_bytes = photocraft_io::export_flat(&png_doc, photocraft_codecs::Format::Png, &photocraft_io::ExportOptions::default()).unwrap().bytes;
     std::fs::write(&png_path, png_bytes).unwrap();
     let png = png_path.to_string_lossy().into_owned();
-    for extra in [json!({"mode": "grayscale"}), json!({"antiAlias": false}), json!({"width": 0}), json!({"resolution": 50000})] {
+    for extra in [
+        json!({"mode": "grayscale"}),
+        json!({"antiAlias": false}),
+        json!({"width": 0}),
+        json!({"resolution": 50000}),
+        json!({"width": "800"}),
+        json!({"height": true}),
+        json!({"resolution": "144"}),
+        json!({"mode": 3}),
+        json!({"mode": "sepia"}),
+        json!({"antiAlias": "yes"}),
+        json!({"constrainProportions": 1}),
+        json!({"units": "cm", "width": 10}),
+        json!({"units": "pt"}),
+    ] {
         let mut params = json!({"path": png});
         params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         let mut s = crate::session();
