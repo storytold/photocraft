@@ -227,7 +227,7 @@ fn finish_opening(app: &mut PhotocraftApp, documents: usize, asks_for_a_profile:
         crate::jobs_ui::tick(app, &ctx);
         if crate::open_prompt::waiting(app) {
             asked = true;
-            crate::open_prompt::answer(app, Some("leaveAsIs")).unwrap();
+            crate::open_prompt::answer(app, Some("assignWorking")).unwrap();
         }
         if app.session.documents().len() >= documents {
             break;
