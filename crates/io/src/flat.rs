@@ -3404,7 +3404,10 @@ fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_ra
     }
 
     if opts.encode.embed_metadata {
-        let ppi = Some((doc.resolution_dpi, doc.resolution_dpi)).filter(|d| d.0.is_finite() && d.0 > 0.0);
+        // `codecs::export_xmp` rounds sub-0.001 DPI to `0/1`; pass `None` below that
+        // threshold so orientation is still normalized without clobbering tiny positive
+        // XMP rationals (e.g. `1/10000`) to `0/1`.
+        let ppi = Some((doc.resolution_dpi, doc.resolution_dpi)).filter(|d| d.0.is_finite() && f64::from(d.0) >= 1e-3);
         let xmp_to_write = match opts.xmp {
             XmpEmbed::All => doc.metadata.xmp.as_deref().map(std::borrow::Cow::Borrowed),
             XmpEmbed::Contact => doc.metadata.xmp.as_deref().and_then(contact_xmp).map(std::borrow::Cow::Owned),
@@ -4471,6 +4474,35 @@ mod bilevel_tiff_tests {
         assert_eq!(parsed_no_meta.ifds[0].value(craft_tiff::tags::Y_RESOLUTION), Some(&craft_tiff::Value::Rational(vec![(599, 2)])));
         assert_eq!(parsed_no_meta.ifds[0].u16(craft_tiff::tags::RESOLUTION_UNIT), Some(2));
         assert!(parsed_no_meta.ifds[0].value(craft_tiff::tags::XMP).is_none());
+
+        // Small positive DPI below 0.001 must not rewrite XMP resolution to 0/1 while still normalizing orientation.
+        let mut small_dpi_doc = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        small_dpi_doc.resolution_dpi = 0.0001;
+        small_dpi_doc.metadata.xmp = Some(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" tiff:Orientation=\"6\" tiff:XResolution=\"1/10000\"/></rdf:RDF></x:xmpmeta>"
+                .into(),
+        );
+        let small_res = export_flat(&small_dpi_doc, Format::Tiff, &ExportOptions::default()).unwrap();
+        let small_parsed = craft_tiff::Tiff::parse(&small_res.bytes).unwrap();
+        assert_eq!(small_parsed.ifds[0].value(craft_tiff::tags::X_RESOLUTION), Some(&craft_tiff::Value::Rational(vec![(1, 10_000)])));
+        let Some(craft_tiff::Value::Byte(xmp_bytes)) = small_parsed.ifds[0].value(craft_tiff::tags::XMP) else {
+            panic!("expected XMP bytes");
+        };
+        let xmp_str = std::str::from_utf8(xmp_bytes).unwrap();
+        assert!(xmp_str.contains("tiff:XResolution=\"1/10000\""), "unexpected XMP: {xmp_str}");
+        assert!(!xmp_str.contains("tiff:XResolution=\"0/1\""), "unexpected XMP: {xmp_str}");
+        assert!(xmp_str.contains("tiff:Orientation=\"1\""), "orientation should be normalized: {xmp_str}");
+
+        // At 0.001 DPI, XMP resolution is still updated to 1/1000.
+        small_dpi_doc.resolution_dpi = 0.001;
+        let res_001 = export_flat(&small_dpi_doc, Format::Tiff, &ExportOptions::default()).unwrap();
+        let parsed_001 = craft_tiff::Tiff::parse(&res_001.bytes).unwrap();
+        let Some(craft_tiff::Value::Byte(xmp_001_bytes)) = parsed_001.ifds[0].value(craft_tiff::tags::XMP) else {
+            panic!("expected XMP bytes");
+        };
+        let xmp_001 = std::str::from_utf8(xmp_001_bytes).unwrap();
+        assert!(xmp_001.contains("tiff:XResolution=\"1/1000\""), "unexpected XMP: {xmp_001}");
+        assert!(xmp_001.contains("tiff:Orientation=\"1\""), "orientation should be normalized: {xmp_001}");
     }
 
     #[test]
