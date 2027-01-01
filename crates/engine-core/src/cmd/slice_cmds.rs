@@ -96,7 +96,10 @@ pub fn layer_bounds(l: &Layer) -> Rect {
             }),
         },
         LayerContent::Adjustment(_) | LayerContent::Fill(_) => Rect::EMPTY,
-        _ => l.surface().map_or(Rect::EMPTY, photocraft_compose::bounds::painted_bounds),
+        _ => {
+            let painted = l.surface().map_or(Rect::EMPTY, photocraft_compose::bounds::painted_bounds);
+            photocraft_compose::with_effect_outline(l, painted)
+        }
     };
     if own.is_empty() || !photocraft_compose::effects::has_effects(l) {
         return own;

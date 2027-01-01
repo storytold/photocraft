@@ -66,12 +66,19 @@ fn layer_bounds_with(layer: &Layer, canvas: Rect, surface_bounds: fn(&photocraft
                 _ => b,
             };
             // Effects follow a filled shape's outline, also where its fill is transparent.
-            match effect_outline(layer).and_then(|_| paint_bounds(layer)).filter(|_| effects::has_effects(layer)) {
-                Some(p) if !b.is_empty() => b.union(&p),
-                Some(p) => p,
-                None => b,
-            }
+            with_effect_outline(layer, b)
         }
+    }
+}
+
+/// `painted` (a layer's own pixel bounds) joined with the bounds of the outline its effects follow,
+/// when it has one ([`effect_outline`]) and an effect is on: the effects draw along a filled
+/// shape's path also where its fill is transparent or rounds to zero opacity.
+pub fn with_effect_outline(layer: &Layer, painted: Rect) -> Rect {
+    match effect_outline(layer).and_then(|_| paint_bounds(layer)).filter(|_| effects::has_effects(layer)) {
+        Some(p) if !painted.is_empty() => painted.union(&p),
+        Some(p) => p,
+        None => painted,
     }
 }
 

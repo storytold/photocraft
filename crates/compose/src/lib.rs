@@ -84,7 +84,7 @@ pub use extents::{
     Ancestors, Placement, adjustment_reach, bounded_fill_mask_area, change_bounds, change_bounds_in, composite_bounds, composite_bounds_uncropped,
     effect_outline, effect_source_bounds, effects_frame, effects_frames, effects_reach, gradient_overlay_box, gradient_overlay_frame_in, hard_shape_bounds,
     layer_bounds, layer_change_bounds, paint_bounds, painted_layer_bounds, relayout_damage, shape_bounds, shape_path_frame, shape_render_reach,
-    shape_transform_frame, siblings_of, soft_shape_frame, transparent_outside,
+    shape_transform_frame, siblings_of, soft_shape_frame, transparent_outside, with_effect_outline,
 };
 #[cfg(test)]
 use extents::{mask_k, shapeless_stroke_bounds, trim_to_painted};

@@ -27,7 +27,7 @@ pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
         }
         let Some(layer) = st.doc.layer(id) else { continue };
         let bounds = match layer.surface() {
-            Some(surface) => photocraft_compose::bounds::painted_bounds(surface),
+            Some(surface) => photocraft_compose::with_effect_outline(layer, photocraft_compose::bounds::painted_bounds(surface)),
             None if layer.visible => photocraft_compose::painted_layer_bounds(layer, st.doc.bounds()),
             None => continue,
         };

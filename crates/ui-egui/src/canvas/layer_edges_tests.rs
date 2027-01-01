@@ -131,6 +131,49 @@ fn layer_edges_frame_only_the_visible_half_after_erasing() {
 }
 
 #[test]
+fn layer_edges_follow_the_effect_outline_of_a_directly_selected_clear_shape() {
+    use photocraft_color::blend::BlendMode;
+    use photocraft_color::{Color, PixelFormat};
+    use photocraft_doc::vector::{Path, ShapeLayer, Subpath};
+    use photocraft_doc::{Effect, Fill, FxCommon, FxPaint, Layer, StrokeFx, StrokePosition};
+    use photocraft_raster::Surface;
+
+    let mut app = app(8);
+    let ctx = context(1.0);
+    let mut shape = Layer::new(
+        "Clear Shape",
+        LayerContent::Shape(ShapeLayer {
+            path: Path::new(vec![Subpath::polygon(&[(50.0, 60.0), (150.0, 60.0), (150.0, 140.0), (50.0, 140.0)])]),
+            fill: Some(Fill::Solid(Color::rgba(1.0, 0.0, 0.0, 0.001))),
+            cache: Some(Surface::new(PixelFormat::RGBA8)),
+            ..Default::default()
+        }),
+    );
+    let fx = |enabled: bool| {
+        let mut common = FxCommon::new(BlendMode::Normal, 1.0);
+        common.enabled = enabled;
+        Effect::Stroke(StrokeFx {
+            common,
+            size: 4.0,
+            position: StrokePosition::Outside,
+            paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
+            overprint: false,
+            fill: Default::default(),
+        })
+    };
+    shape.effects.items = vec![fx(true)];
+    let id = shape.id;
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).layers.push(shape);
+
+    app.run("layer.select", json!({"layer": id.0})).unwrap();
+    assert_edges(&mut app, &ctx, 0, true, DRect::new(50, 60, 150, 140));
+
+    // Without an active effect nothing follows the outline, and the clear layer has no edges.
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).layer_mut(id).unwrap().effects.items = vec![fx(false)];
+    assert!(super::transform_controls::layer_edges(&app, 0).is_none());
+}
+
+#[test]
 fn layer_edges_preserve_group_frame_stroke_shape_effects_and_shapeless_children() {
     use photocraft_color::blend::BlendMode;
     use photocraft_color::{Color, PixelFormat};
