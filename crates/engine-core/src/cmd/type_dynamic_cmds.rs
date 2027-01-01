@@ -194,11 +194,17 @@ struct WordSpace {
 /// error when ordinary type cannot look the same (such as a list, whose lines hang from their markers).
 fn released(t: &TextLayer, dpi: f32) -> Result<TextLayer> {
     let plain = TextLayer { dynamic: None, ..t.clone() };
-    if !TextEngine::fits_block(t) {
-        return Ok(plain); // Drawn as ordinary type already.
-    }
     let mut engine = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let fitted = engine.layout(t, dpi);
+    if !TextEngine::fits_block(t) {
+        // Drawn as ordinary type already, but without the limits of justification, which apply once Dynamic Text is off.
+        let laid = engine.layout(&plain, dpi);
+        return if looks_the_same(&fitted, &laid, &t.text) {
+            Ok(plain)
+        } else {
+            Err(EngineError::Other("ordinary type cannot keep the look of this Dynamic Text".into()))
+        };
+    }
     // The same characters at the layer's own sizes; without a box none of them is hidden.
     let own = engine.layout(&TextLayer { shape: TextShape::Point, ..plain.clone() }, dpi);
     let lines = fitted_lines(t, &fitted);

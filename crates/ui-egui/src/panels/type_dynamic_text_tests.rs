@@ -341,3 +341,20 @@ fn release_is_refused_when_justification_would_stretch_a_letter() {
     assert!(h.state().ui.status_error, "the status bar says why");
     assert_eq!((text(&h).dynamic, &text(&h).runs, steps(&h)), (before.dynamic, &before.runs, was));
 }
+
+/// Text with too many lines for the Block layout is drawn as ordinary type without the limits of justification; Release
+/// compares it with the text once the limits apply, and refuses when justification would stretch a letter.
+#[test]
+fn release_is_refused_when_long_type_drawn_as_ordinary_would_be_justified() {
+    let words = format!("a W{}", "\n".repeat(1100));
+    let mut h = harness(&words, [600.0, 400.0]);
+    let spacing = |max: i32| json!({"minimum": 100, "desired": 100, "maximum": max});
+    run(&mut h, "type.setStyle", json!({"align": "justifyAll", "wordSpacing": spacing(100), "glyphScaling": spacing(200)}));
+    click(&mut h, "Block");
+    assert!(text(&h).dynamic.is_some());
+    assert!(!photocraft_text::TextEngine::fits_block(text(&h)), "more lines than the Block layout lays out");
+    let (before, was) = (text(&h).clone(), steps(&h));
+    click(&mut h, "Release");
+    assert!(h.state().ui.status_error, "the status bar says why");
+    assert_eq!((text(&h).dynamic, &text(&h).runs, steps(&h)), (before.dynamic, &before.runs, was));
+}
