@@ -169,3 +169,44 @@ fn bitmap_scan_with_a_tilted_photo_gives_one_copy() {
     let err = s.execute("image.crop", json!({"x": 10, "y": 10, "width": 100, "height": 80, "angle": 5})).unwrap_err();
     assert!(err.to_string().contains("Bitmap"), "{err}");
 }
+
+/// The share of the copy's pixel at `x`, `y` that is photo (0 on the scan's background, 1 in the red photo), by its green.
+fn photo_share(copy: &crate::DocState, x: i32, y: i32) -> f64 {
+    let g = f64::from(copy.doc.layers.last().unwrap().surface().unwrap().rgba(x, y)[1]);
+    ((0.94 - g) / (0.94 - 0.16)).clamp(0.0, 1.0)
+}
+
+#[test]
+fn a_turned_copy_is_centred_on_the_photo_between_pixels() {
+    // A 200 x 160 photo turned 36.87° (3-4-5) about (399.8, 300.6): its centre is not on a pixel and nor is the
+    // frame's origin, so a crop that rounded the origin twice would shift the photo by most of a pixel.
+    let (cx, cy, w, h) = (399.8, 300.6, 200.0, 160.0);
+    let (sin, cos) = (0.6, 0.8);
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name": "scan", "width": 800, "height": 600, "resolution": 72, "background": "#f0f0f0"})).unwrap();
+    s.edit("photo", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let ink = photocraft_raster::from_rgba(&surface.format(), crate::cmd::parse_hex("#c82828").unwrap());
+        for (px, py) in (0..600).flat_map(|py| (0..800).map(move |px| (px, py))) {
+            let (dx, dy) = (f64::from(px) + 0.5 - cx, f64::from(py) + 0.5 - cy);
+            if (cos * dx + sin * dy).abs() < w / 2.0 && (cos * dy - sin * dx).abs() < h / 2.0 {
+                surface.write_pixel(px, py, &ink);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    let reply = s.execute(ID, json!({})).unwrap();
+    assert_eq!(reply["photos"].as_array().unwrap().len(), 1, "{reply}");
+
+    // The photo's weight is centred in the copy, to within a fraction of a pixel.
+    let copy = &s.documents()[1];
+    let (size_w, size_h) = (copy.doc.size.width as i32, copy.doc.size.height as i32);
+    let (mut total, mut sx, mut sy) = (0.0, 0.0, 0.0);
+    for (x, y) in (0..size_h).flat_map(|y| (0..size_w).map(move |x| (x, y))) {
+        let share = photo_share(copy, x, y);
+        (total, sx, sy) = (total + share, sx + share * (f64::from(x) + 0.5), sy + share * (f64::from(y) + 0.5));
+    }
+    let (mx, my) = (sx / total - f64::from(size_w) / 2.0, sy / total - f64::from(size_h) / 2.0);
+    assert!(mx.abs() < 0.3 && my.abs() < 0.3, "the photo is off centre by ({mx:.2}, {my:.2}) px");
+}

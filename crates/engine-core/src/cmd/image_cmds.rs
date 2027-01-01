@@ -1292,13 +1292,13 @@ const MAX_CROP_SIDE: i32 = 300_000;
 
 /// Image → Crop (to the selection bounds).
 fn crop(s: &mut Session, p: &Value) -> Result<Value> {
-    crop_with(s, p, false, false)
+    crop_with(s, p, false, false, None)
 }
 
 /// Image › Reveal All's crop: as `image.crop` with Delete Cropped Pixels off, but the Background
 /// stays a Background and an RGB extension takes white (#30428).
 pub(crate) fn crop_keeping_background(s: &mut Session, p: &Value) -> Result<Value> {
-    crop_with(s, p, true, false)
+    crop_with(s, p, true, false, None)
 }
 
 /// A Delete Cropped Pixels off crop turns the Background into a normal layer ("Layer 0", as Layer ›
@@ -1319,8 +1319,9 @@ pub fn crop_deletes_always(mode: ColorMode) -> bool {
 
 /// The crop behind `image.crop` and Reveal All. `turn_bitmap` lets a turned frame (`angle`) through in a Bitmap
 /// document: Crop and Straighten Photos sets it, as it turned Bitmap scans before it went through this crop, while
-/// the Crop tool's turned frame stays refused there (#17678).
-pub(crate) fn crop_with(s: &mut Session, p: &Value, keep_background: bool, turn_bitmap: bool) -> Result<Value> {
+/// the Crop tool's turned frame stays refused there (#17678). `exact_center` is the turned frame's centre when it sits
+/// between pixels (the photo Crop and Straighten found): the turn then lands the photo there, not on the rounded origin.
+pub(crate) fn crop_with(s: &mut Session, p: &Value, keep_background: bool, turn_bitmap: bool, exact_center: Option<[f64; 2]>) -> Result<Value> {
     let delete = match p.get("deleteCroppedPixels") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(value)) => *value,
@@ -1379,7 +1380,7 @@ pub(crate) fn crop_with(s: &mut Session, p: &Value, keep_background: bool, turn_
         if !turn_bitmap {
             crate::mode_cmds::rotate_arbitrary_enabled(s).map_err(|why| EngineError::Disabled("image.crop".into(), why))?;
         }
-        return rotated_crop(s, rect, a, delete, content_aware, unlock, &target);
+        return rotated_crop(s, TurnedFrame { rect, angle: a, center: exact_center }, delete, content_aware, unlock, &target);
     }
     // An explicit rectangle (the Crop tool) may extend past the canvas; a selection crop is clamped.
     let r = explicit
@@ -1560,6 +1561,15 @@ fn crop_angle(p: &Value) -> Result<Option<f64>> {
     Ok((a.abs() >= 1e-9).then_some(a))
 }
 
+/// A turned crop's frame: `rect` (document px) turned by `angle` degrees about its centre, which is the middle of `rect`
+/// unless `center` gives a frame that sits between pixels (a photo the scan found). Then the turned image moves by the
+/// fraction the rounded origin leaves, so the photo is resampled once, at its exact place (#29935).
+struct TurnedFrame {
+    rect: Rect,
+    angle: f64,
+    center: Option<[f64; 2]>,
+}
+
 /// The Crop tool's rotated frame: `r` (document px) turned clockwise on screen by `angle` degrees
 /// about its centre. The document is rotated counter-clockwise by `angle` (Image Rotation ›
 /// Arbitrary: the canvas grows to fit, the Background fills what the rotation uncovers with the
@@ -1569,11 +1579,12 @@ fn crop_angle(p: &Value) -> Result<Option<f64>> {
 /// rotated image) are then filled from their surroundings, in the same step (#3823). With `unlock`
 /// the Background becomes a normal layer before the turn, so it turns like the others, keeping its
 /// overhang and leaving the uncovered corners transparent (#10867), unless the fill goes to it.
-fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_aware: bool, unlock: bool, crop_target: &CropTarget) -> Result<Value> {
+fn rotated_crop(s: &mut Session, frame: TurnedFrame, delete: bool, content_aware: bool, unlock: bool, crop_target: &CropTarget) -> Result<Value> {
     const CMD: &str = "image.crop";
+    let TurnedFrame { rect: r, angle, center } = frame;
     let size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
     let (w, h) = (f64::from(r.width()), f64::from(r.height()));
-    let (cx, cy) = (f64::from(r.x0) + w / 2.0, f64::from(r.y0) + h / 2.0);
+    let [cx, cy] = center.unwrap_or([f64::from(r.x0) + w / 2.0, f64::from(r.y0) + h / 2.0]);
     // Where the frame's centre lands: the rotation `image.rotation.arbitrary` applies, clockwise
     // by `-angle` (x' = c·x − s·y, y' = s·x + c·y) about the old and new canvas centres.
     let new = crate::mode_cmds::rotated_size(size, -angle);
@@ -1581,6 +1592,8 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
     let (dx, dy) = (cx - f64::from(size.width) / 2.0, cy - f64::from(size.height) / 2.0);
     let (ncx, ncy) = (f64::from(new.width) / 2.0 + cs * dx - sn * dy, f64::from(new.height) / 2.0 + sn * dx + cs * dy);
     let (x, y) = ((ncx - w / 2.0).round(), (ncy - h / 2.0).round());
+    // An exact centre keeps what the rounded origin took off it, as a move of the turned image.
+    let shift = if center.is_some() && x.is_finite() && y.is_finite() { [x + w / 2.0 - ncx, y + h / 2.0 - ncy] } else { [0.0; 2] };
     let far = || bad(CMD, "the rotated frame is outside the 32-bit coordinate range");
     let limit = f64::from(i32::MAX / 2);
     if !(x.is_finite() && y.is_finite()) || x.abs() > limit || y.abs() > limit {
@@ -1592,7 +1605,7 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
     let target = Rect::new(x, y, x1, y1);
     // The cropped canvas back to the original document: undo the crop's offset, then the rotation
     // (x = c·(x' − nx) + s·(y' − ny) + cx, y = −s·(x' − nx) + c·(y' − ny) + cy).
-    let (ox, oy) = (f64::from(target.x0) - f64::from(new.width) / 2.0, f64::from(target.y0) - f64::from(new.height) / 2.0);
+    let (ox, oy) = (f64::from(target.x0) - f64::from(new.width) / 2.0 - shift[0], f64::from(target.y0) - f64::from(new.height) / 2.0 - shift[1]);
     let (ocx, ocy) = (f64::from(size.width) / 2.0, f64::from(size.height) / 2.0);
     let coverage = crate::crop_fill::Coverage {
         map: [cs, sn, -sn, cs, cs * ox + sn * oy + ocx, -sn * ox + cs * oy + ocy],
@@ -1617,7 +1630,7 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
         // makes the rotation cost the frame's size, not the canvas's (a small turned crop of a
         // 10 MP photo took over half a second).
         if delete {
-            let keep = turned_crop_source(size, new, angle, target);
+            let keep = turned_crop_source(size, new, angle, target, shift);
             s.set_canvas_step(CanvasStep::Keep(keep));
             s.edit("Crop", |doc, _| {
                 keep_area(doc, keep);
@@ -1633,7 +1646,8 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
         let indexed = s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed);
         let interpolation = if indexed { "nearest" } else { "bicubic" };
         let background = std::mem::replace(&mut s.tools.background, extension);
-        let turned = crate::mode_cmds::rotate_arbitrary_with(s, &json!({"angle": angle, "direction": "ccw", "interpolation": interpolation}), false, false);
+        let turned =
+            crate::mode_cmds::rotate_arbitrary_shifted(s, &json!({"angle": angle, "direction": "ccw", "interpolation": interpolation}), false, false, shift);
         s.tools.background = background;
         turned?;
         // Color Sampler points follow the crop's origin shift too (the rotation moved them above).
@@ -1672,8 +1686,8 @@ fn crop_extension(s: &Session) -> [f32; 4] {
 
 /// The pixels a turned crop reads, in document coordinates before the turn: the source of the
 /// `target` frame (on the `new` canvas the rotation by `-angle` makes of `old`), grown by the widest
-/// interpolation kernel's reach so every sample the frame's pixels take is kept.
-fn turned_crop_source(old: Size, new: Size, angle: f64, target: Rect) -> Rect {
+/// interpolation kernel's reach so every sample the frame's pixels take is kept. `shift`: the turned image's move.
+fn turned_crop_source(old: Size, new: Size, angle: f64, target: Rect, shift: [f64; 2]) -> Rect {
     const KERNEL_REACH: f64 = 4.0;
     // The inverse of `rotate_arbitrary`'s map: x = c·u + s·v + cx, y = −s·u + c·v + cy, where
     // (u, v) is the point relative to the new canvas's centre.
@@ -1682,7 +1696,7 @@ fn turned_crop_source(old: Size, new: Size, angle: f64, target: Rect) -> Rect {
     let (nx, ny) = (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0);
     let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
     for (px, py) in [(target.x0, target.y0), (target.x1, target.y0), (target.x0, target.y1), (target.x1, target.y1)] {
-        let (u, v) = (f64::from(px) - nx, f64::from(py) - ny);
+        let (u, v) = (f64::from(px) - nx - shift[0], f64::from(py) - ny - shift[1]);
         let (x, y) = (cs * u + sn * v + cx, -sn * u + cs * v + cy);
         (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
     }

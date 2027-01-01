@@ -1902,6 +1902,7 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
             let (pw, ph) = (f.width.round().max(1.0) as u32, f.height.round().max(1.0) as u32);
             let x = (f.center[0] - f64::from(pw) / 2.0).round() as i32;
             let y = (f.center[1] - f64::from(ph) / 2.0).round() as i32;
+            // The frame's origin is whole pixels, and the turned copy gets the exact centre, so the rounding is not twice.
             s.set_active(source);
             let dup = crate::image_cmds::duplicate_with_source(s, &json!({"name": copy_name(&doc.name, k + 1)}))?;
             let idx = dup["document"].as_u64().map_or(first + k, |i| i as usize);
@@ -1917,6 +1918,7 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
                 }),
                 false,
                 true,
+                Some(f.center),
             )?;
             out.push(json!({"document": idx, "width": pw, "height": ph, "angle": f.angle, "center": f.center}));
         }
