@@ -398,6 +398,28 @@ fn a_file_opened_by_automation_gets_its_lines_also_when_closed_before_the_next_p
 }
 
 #[test]
+fn a_directory_pcraft_opened_by_automation_gets_its_opened_and_closed_lines() {
+    use crate::control::{ControlRequest, Reply, handle};
+    let services = Services {
+        automation_open_pcraft: Some(Box::new(|_| {
+            let doc =
+                photocraft_doc::Document::new("Native", photocraft_doc::Size::new(16, 12), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+            Ok(Some(("native.pcraft".to_string(), doc)))
+        })),
+        ..Services::default()
+    };
+    let (mut app, file) = app_with_services(prefs::LogDetail::SessionsOnly, true, services);
+    let ctx = app.ctx().clone();
+    let (request, _rx) = ControlRequest::new("app.open", json!({"path": "native.pcraft"}));
+    assert!(matches!(handle(&mut app, &ctx, &request), Reply::Done(reply) if reply["ok"] == true));
+    assert!(app.session.active().unwrap().path.is_none(), "the directory open records no file");
+    app.run("file.close", json!({})).unwrap();
+    assert!(app.session.documents().is_empty());
+    history_log(&mut app);
+    assert_eq!(session_texts(&file.borrow()), ["File native.pcraft opened", "File native.pcraft closed"]);
+}
+
+#[test]
 fn a_save_as_that_writes_a_copy_keeps_its_step_line_and_gets_no_saved_line() {
     let (mut app, file) = app(prefs::LogDetail::Concise, true);
     app.run("file.new", json!({"width": 4, "height": 3})).unwrap();

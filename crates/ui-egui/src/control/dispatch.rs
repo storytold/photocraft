@@ -2066,7 +2066,11 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
     let open = app.services.automation_open_pcraft.as_mut()?;
     match open(path) {
         Ok(Some((name, doc))) => {
-            app.session.add_document(doc, None);
+            let index = app.session.add_document(doc, None);
+            // The History Log's "File <name> opened" line (#25932): the document keeps no path.
+            if let Some(document) = app.session.documents().get(index).map(|st| st.doc.id) {
+                crate::prefs_ui::history_log_opened(app, document, &name);
+            }
             // Recent files, but no save-back target: the capability writer
             // replaces files, never directories.
             if let Some(recent) = automation_location(app, path) {
