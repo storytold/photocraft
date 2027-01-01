@@ -50,8 +50,8 @@ impl Session {
         if id == "slice.combine" {
             crate::slice_cmds::precheck_combine(params)?;
         }
-        // Refuse a missing Flame path before a floating selection drops (#30270).
-        if id == "filter.render.flame" {
+        // Refuse a missing saved path before a floating selection drops (#30270).
+        if id == "filter.render.flame" && self.active().is_some() {
             crate::render_cmds::flame_path(self, params)?;
         }
         // The one place New Group and Group from Layers refuse a Mode the document greys (#18278): `execute` and

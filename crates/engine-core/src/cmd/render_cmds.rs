@@ -74,14 +74,15 @@ fn index_param(m: &mut Map<String, Value>, k: &str, names: &[&str]) {
     }
 }
 
-/// A named Flame path must exist, including on playback (#30270). Only an omitted or blank
-/// choice falls back to the work path, then the first saved path, then the built-in curve.
+/// A saved path named by Flame must exist, including on playback (#30270). An omitted or blank
+/// name, `"work"` (case-insensitive), or `"Work Path"` chooses the nonempty work path, then the
+/// first saved path. `run_flame` uses its built-in path when that choice yields no polyline.
 pub(crate) fn flame_path<'a>(s: &'a Session, p: &Value) -> Result<Option<&'a photocraft_doc::Path>> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let Some(name) = p.get("path").and_then(Value::as_str).filter(|name| !name.is_empty()) else {
+    let Some(name) = p.get("path").and_then(Value::as_str).filter(|name| !crate::vector_cmds::is_work(Some(name))) else {
         return Ok(doc.work_path.as_ref().filter(|path| !path.is_empty()).or_else(|| doc.paths.first().map(|sp| &sp.path)));
     };
-    let path = if name.eq_ignore_ascii_case("work") { doc.work_path.as_ref() } else { doc.paths.iter().find(|sp| sp.name == name).map(|sp| &sp.path) };
+    let path = doc.paths.iter().find(|sp| sp.name == name).map(|sp| &sp.path);
     path.map(Some).ok_or_else(|| EngineError::Other(format!("no path named \"{name}\"")))
 }
 
@@ -377,6 +378,49 @@ mod tests {
         assert_eq!(r["usedPath"], json!(true));
         let b: Vec<i64> = r["bounds"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
         assert!(b[0] < 20 && b[2] < 60, "flame bounds {b:?} hug the path at x=20");
+    }
+
+    #[test]
+    fn flame_work_path_names_keep_the_implicit_fallback() {
+        let command = "filter.render.flame";
+        let mut s = session(8);
+        let line = |x| json!({"subpaths": [{"closed": false, "knots": [[x, 110], [x, 20]]}]});
+        let render = |s: &mut Session, params| {
+            s.precheck(command, &params).unwrap();
+            let result = s.execute(command, params).unwrap();
+            s.execute("edit.undo", json!({})).unwrap();
+            result
+        };
+        let mut previous = None;
+        for (name, path) in [("", None), ("Saved", Some(line(20))), ("work", Some(json!({"subpaths": []}))), ("work", Some(line(130)))] {
+            if let Some(path) = path {
+                s.execute("path.set", json!({"name": name, "path": path})).unwrap();
+            }
+            let implicit = render(&mut s, json!({}));
+            assert_eq!(implicit["usedPath"], json!(!name.is_empty()));
+            if name == "work" {
+                let unchanged = s.active().unwrap().doc.work_path.as_ref().unwrap().is_empty();
+                assert_eq!(previous.as_ref() == Some(&implicit["bounds"]), unchanged);
+            }
+            for alias in ["", "work", "WoRk", "Work Path"] {
+                let explicit = render(&mut s, json!({"path": alias}));
+                assert_eq!(explicit["usedPath"], implicit["usedPath"], "{alias:?}");
+                assert_eq!(explicit["bounds"], implicit["bounds"], "{alias:?}");
+            }
+            previous = Some(implicit["bounds"].clone());
+        }
+    }
+
+    #[test]
+    fn flame_without_a_document_uses_the_disabled_refusal() {
+        let command = "filter.render.flame";
+        let mut s = crate::session();
+        let expected = EngineError::Disabled(command.into(), s.disabled_reason(command).unwrap());
+        for params in [json!({}), json!({"path": "Missing"})] {
+            assert_eq!(s.precheck(command, &params), Err(expected.clone()));
+            assert_eq!(s.execute(command, params.clone()), Err(expected.clone()));
+            assert_eq!(s.start(command, params), Err(expected.clone()));
+        }
     }
 
     #[test]

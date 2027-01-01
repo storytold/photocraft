@@ -1193,14 +1193,6 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
         map.insert("width".into(), json!(if fits { w } else { 0 }));
         map.insert("height".into(), json!(if fits { h } else { 0 }));
     }
-    // Capture the Paths selection for preview, OK and action recording (#30270). A layer's own
-    // path is distinct from a saved path called "layer".
-    if command == "filter.render.flame"
-        && let Some(path) = crate::vector_ui::selected_document_path(app)
-        && (path != "layer" || app.ui.selected_path_saved)
-    {
-        map.insert("path".into(), json!(path));
-    }
     // Define Custom Shape defines the path targeted in the Paths panel; the dialog has no row for it.
     if command == "edit.defineCustomShape"
         && let Some(path) = crate::menus::targeted_custom_shape_path(app)
@@ -2018,6 +2010,11 @@ fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param>
 /// Opens `command`'s schema dialog using the current settings and editing target. The dialog's key
 /// is the command; Match Color captures its destination document and layer.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
+    open_with_recorded(app, command, None)
+}
+
+/// The ordinary filter dialog, with a recorded step's target settings when supplied.
+pub(crate) fn open_with_recorded(app: &mut PhotocraftApp, command: &str, recorded: Option<&Value>) -> Result<DialogId, String> {
     // Render's drawings on a locked layer: an alert explains the lock instead of opening the dialog. The error
     // stays English for automation; the status bar translates it (`translated_refusal`).
     if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
@@ -2030,7 +2027,7 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
     {
         refuse_locked_warp_text(app, &targets)?;
     }
-    open_as(app, command, previews(command), None, None)
+    open_as(app, command, previews(command), None, recorded)
 }
 
 /// Warp Text on a type layer with a locked position: the alert says so instead of the dialog (#32434).
@@ -2115,7 +2112,22 @@ pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogI
     open_as(app, command, true, None, None)
 }
 
-/// `recorded` are the params of a recorded Warp Text step, whose targets replace the ones a menu entry would change.
+/// Fresh Flame dialogs capture the Paths selection (#30270). Recorded steps keep their own choice,
+/// including a blank field for the engine fallback. The layer's own path is distinct from a saved `"layer"`.
+fn seed_flame_path(app: &PhotocraftApp, command: &str, recorded: Option<&Value>, fields: &mut DialogFields) {
+    if command != "filter.render.flame" {
+        return;
+    }
+    let path = match recorded {
+        Some(step) => step.get("path").and_then(Value::as_str).map(str::to_owned),
+        None => crate::vector_ui::selected_document_path(app).filter(|path| path != "layer" || app.ui.selected_path_saved),
+    };
+    if let Some(path) = path {
+        fields.set("path", path);
+    }
+}
+
+/// `recorded` supplies Warp Text's targets or Flame's path when opening a recorded step.
 fn open_as(
     app: &mut PhotocraftApp,
     command: &str,
@@ -2139,8 +2151,9 @@ fn open_as(
     if command == "filter.pixelate.crystallize" {
         fields.set(photocraft_engine::filters_ext::DRAWN_SEED, FieldValue::Json(json!(photocraft_engine::filters_ext::fresh_seed())));
     }
-    if let Some(recorded) = recorded {
-        // A recorded step, played or recorded again, does not join the history state of an open text edit.
+    seed_flame_path(app, command, recorded, &mut fields);
+    if let Some(recorded) = recorded.filter(|_| command == "type.warpText") {
+        // A recorded Warp Text step does not join the history state of an open text edit.
         fields.remove("coalesce");
         let own = own_warp_targets(recorded);
         if !own.is_empty() {
@@ -2569,6 +2582,13 @@ fn export_to_files_params(command: &str, map: &mut Map<String, Value>) {
     }
 }
 
+/// A blank Flame path uses the same fallback as an omitted path in a recorded step.
+fn omit_blank_flame_path(command: &str, map: &mut Map<String, Value>) {
+    if command == "filter.render.flame" && map.get("path").and_then(Value::as_str) == Some("") {
+        map.remove("path");
+    }
+}
+
 /// The command parameters of the dialog values `fields`: the plain map, colours as `#rrggbb`,
 /// document choices as indices, and Radial Blur's centre as `centerX` / `centerY` and its Amount as
 /// the whole number shown. The preview and OK both build their parameters here, so they cannot differ.
@@ -2600,6 +2620,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         }
     }
     apply_shown_feather_radius(command, fields, &mut map);
+    omit_blank_flame_path(command, &mut map);
     // An empty name in these settings editors keeps the command's generated name.
     if matches!(command, "layer.frame.convert" | "image.duplicate") && map.get("name").and_then(Value::as_str) == Some("") {
         map.remove("name");

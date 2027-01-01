@@ -1,6 +1,7 @@
 //! Flame captures the selected saved path for the preview and the recorded step (#30270).
 
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -47,6 +48,39 @@ fn preview_ok_and_playback_follow_the_second_path() {
     assert!(pixels(&app.session.active().unwrap().doc) == right, "the recording names the path");
     let id = filter_dialog::open(&mut app, FLAME).unwrap();
     assert_eq!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().text("path"), Some("Left"));
+}
+
+#[test]
+fn recorded_editor_keeps_an_omitted_path_through_preview_and_ok() {
+    let mut app = app();
+    let fresh = filter_dialog::open(&mut app, FLAME).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(fresh).unwrap().fields();
+    let mut recorded = filter_dialog::command_params(FLAME, fields);
+    recorded.as_object_mut().unwrap().remove("path");
+    crate::dialogs::testing::cancel(&mut app, fresh).unwrap();
+    let mut action = Action::new("Fallback Flame", vec![ActionStep::new(FLAME, recorded)]);
+    action.dialogs.insert(0);
+    app.session.actions_mut().list.push(action).unwrap();
+
+    let play = json!({"action": "Fallback Flame"});
+    assert_eq!(app.session.execute("actions.play", play.clone()).unwrap()["ran"], 1);
+    let direct = pixels(&app.session.active().unwrap().doc);
+    app.run("edit.undo", json!({})).unwrap();
+
+    app.ui.selected_path = Some("Right".into());
+    let paused = crate::actions::play(&mut app, &play).unwrap();
+    let dialog = paused["paused"]["dialog"].as_u64().unwrap();
+    let id = app.framework.dialogs.open_dialogs().into_iter().find(|dialog_info| dialog_info.id.value() == dialog).unwrap().id;
+    crate::dialogs::testing::show(&mut app);
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields();
+    let params = filter_dialog::command_params(FLAME, fields);
+    assert!(params.get("path").is_none());
+    let st = app.session.active().unwrap();
+    let preview = filter_dialog::preview_document(&st.doc, st.active_layer, FLAME, &params, 1).unwrap();
+    assert!(pixels(&preview) == direct, "preview follows the same fallback as direct playback");
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert!(pixels(&app.session.active().unwrap().doc) == direct, "OK follows the same fallback as direct playback");
 }
 
 #[test]
