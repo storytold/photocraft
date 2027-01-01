@@ -441,10 +441,16 @@ fn brightness(p: &Px) -> f32 {
     p[0].max(p[1]).max(p[2])
 }
 
-/// `p` with `to` as its strongest channel and the proportions between the channels kept. Black has none and turns gray.
+/// `p` with `to` as its strongest channel, keeping channel proportions within the sample range.
+/// Colours with no positive channel turn gray.
 fn with_brightness(p: Px, to: f32) -> Px {
     let from = brightness(&p);
-    if from > 0.0 { map(p, |v| v / from * to) } else { grey(to) }
+    if from > 0.0 {
+        let limit = f64::from(f32::MAX);
+        map(p, |v| (f64::from(v) / f64::from(from) * f64::from(to)).clamp(-limit, limit) as f32)
+    } else {
+        grey(to)
+    }
 }
 
 /// Lifts the light tones of `p`. `before` is its brightness without Film Grain's grain or the darker tones of Smudge Stick.
@@ -478,7 +484,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::PlasticWrap => gs(plastic_sigma(e)) + 2,
         F::PosterEdges => gs(0.6 + g("edgeThickness") * 0.6) + 2,
         F::SmudgeStick => (g("strokeLength") * 1.5) as i32 + 2,
-        F::Sponge => kuwahara_reach(1 + g("brushSize") as usize),
+        // A blur tap can take its colour from up to another radius plus one away.
+        F::Sponge => 2 * sponge_radius(g("brushSize"), g("smoothness")) as i32 + 1,
         F::Underpainting => gs(0.5 + g("brushSize") * 0.4),
         F::Watercolor => kuwahara_reach(watercolor_radius(e)) + 2,
         F::AccentedEdges => gs(0.4 + g("smoothness") * 0.3) + gs(g("edgeWidth") * 0.5) + 2,
@@ -514,6 +521,11 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         // The nearest cell point is at most 0.9 * sqrt(2) of the spacing away.
         F::StainedGlass => (glass_cell(e) * 1.3).ceil() as i32 + 2,
     }
+}
+
+/// Sponge's smoothing radius, capped at the brush size plus two.
+fn sponge_radius(brush: f32, smooth: f32) -> usize {
+    ((1.0 + brush) * (smooth / 5.0).sqrt()).round().clamp(1.0, brush + 2.0) as usize
 }
 
 /// How far Glowing Edges carries one pixel into another: the blur and the edge window.
@@ -567,12 +579,14 @@ fn bleed_into_hidden(c: &mut [Px], hidden: &[bool], w: usize, h: usize, rings: i
         let ring: Vec<(usize, Px)> = frontier
             .iter()
             .map(|&i| {
-                let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+                let (mut sum, mut n) = ([0.0f64; 3], 0.0);
                 for j in neighbours(i).filter(|&j| known[j]) {
-                    sum = [sum[0] + c[j][0], sum[1] + c[j][1], sum[2] + c[j][2]];
+                    for (total, sample) in sum.iter_mut().zip(c[j]) {
+                        *total += f64::from(sample);
+                    }
                     n += 1.0;
                 }
-                (i, map(sum, |v| v / n))
+                (i, sum.map(|v| (v / n) as f32))
             })
             .collect();
         for &(i, v) in &ring {
@@ -890,7 +904,7 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
 /// Applies one gallery effect to the working window in place, whose alpha is `cover` (see [`glow_cover`]). Each category
 /// handles its own filters and reports whether the effect was one of them.
 fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>, cover: Option<&[f32]>) {
-    let handled = apply_artistic(e, win)
+    let handled = apply_artistic(e, win, hidden)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
         || apply_sketch(e, win, ctx)
@@ -899,7 +913,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
 }
 
 /// Artistic filters: the painterly looks of the gallery.
-fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
+fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -1047,14 +1061,53 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             }
         }
         F::Sponge => {
-            kuwahara(win, 1 + g("brushSize") as usize);
+            let brush = g("brushSize");
+            let smooth = g("smoothness");
             let def = g("definition") / 25.0;
-            let sc = 1.5 + g("smoothness") * 0.5;
+            let scale = (1.0 + smooth * 0.8) * (0.7 + 0.15 * brush);
+            let strength = f64::from(0.06 + 0.08 * def + 0.18 * def * def);
+            let inset = f64::from(0.1 - 0.19 * def.powi(4));
+            let extra = f64::from(0.3 * def.powi(6));
+            let stroke_inset = 0.07 * (1.0 - g("definition") / 12.0).max(0.0);
+            let r = sponge_radius(brush, smooth);
+            // Keep non-finite samples out of the running sums.
+            for v in win.c.as_flattened_mut() {
+                if !v.is_finite() {
+                    *v = 0.0;
+                }
+            }
+            bleed_into_hidden(&mut win.c, hidden, w, h, r as i32 + 1);
+            // Average the colour and both luminance moments in the same footprint. Keep both
+            // moments in f64 so a finite F32 sample's square fits and its mean stays precise.
+            let mut moments: Vec<_> = win
+                .c
+                .iter()
+                .map(|p| {
+                    let l = 0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2]);
+                    [l, l * l]
+                })
+                .collect();
+            box_blur_n(moments.as_flattened_mut(), w, h, 2, r);
+            box_blur_n(win.c.as_flattened_mut(), w, h, 3, r);
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let s = fbm(x as f32 / sc, y as f32 / sc, 61);
-                let hole = smoothstep(0.58, 0.75, s);
-                win.c[i] = map(win.c[i], |v| clamp01((v - 0.5) * (1.0 + def * 0.6) + 0.5) * (1.0 - hole * def * 0.4));
+                let grain = vnoise(x as f32 / scale, y as f32 / scale, 61) - 0.5;
+                let paint = win.c[i];
+                let level = brightness(&paint);
+                // Vary brightness alone on solid patches, including pure black and white.
+                // At high Definition, compensate for clipping near black and white.
+                let wide_level = f64::from(level);
+                let amplitude = strength + extra * (2.0 * wide_level - 1.0).abs();
+                let flat = inset + wide_level * (1.0 - 2.0 * inset) + f64::from(grain) * amplitude;
+                // At high-contrast boundaries, let the blotches shape the two sides
+                // of a stroke. This keeps small alternating cells from turning grey.
+                let [mean, power] = moments[i];
+                let variance = power - mean * mean;
+                let contrast = if variance.is_finite() { f64::from(smoothstep(0.02, 0.15, variance.clamp(0.0, 0.15) as f32)) } else { 0.0 };
+                let edge = smoothstep(0.26, 0.74, level + grain * 0.36);
+                let stroke = f64::from(stroke_inset + edge * (1.0 - 2.0 * stroke_inset));
+                let tone = flat * (1.0 - contrast) + stroke * contrast;
+                win.c[i] = with_brightness(paint, tone.clamp(0.0, 1.0) as f32);
             }
         }
         F::Underpainting => {
