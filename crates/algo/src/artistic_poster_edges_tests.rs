@@ -62,10 +62,13 @@ fn a_fine_texture_inside_one_band_stays_flat() {
             s.fill_rect(Rect::new(x, y, x + 1, y + 1), &[v / 255.0]);
         }
     }
-    // Both tones round to 96 at Posterization 2; only a faint ink from the checker's own average may remain.
-    let p = poster(&s, 2.0, 2.0, 0.0, 256);
+    // Both tones round to 96 at Posterization 2, and the checker's own 3x3 average
+    // stays below the ink threshold, so the band must come out as one flat tone.
     let band = 96.0 / 255.0;
-    assert!(p[8 * 256 + 20..8 * 256 + 230].iter().all(|&v| v <= band + 1e-6 && v > band - 0.02));
+    for intensity in [0.0, 1.0] {
+        let p = poster(&s, 2.0, 2.0, intensity, 256);
+        assert!(p[8 * 256 + 20..8 * 256 + 230].iter().all(|&v| (v - band).abs() < 1e-5));
+    }
 }
 
 #[test]
