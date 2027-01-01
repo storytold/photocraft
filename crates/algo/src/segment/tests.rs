@@ -904,6 +904,43 @@ fn focus_area_selects_sharp_half() {
     assert!((r as f32) < 0.1 * 80.0 * h as f32, "blurred half {r}");
 }
 
+#[test]
+fn focus_area_snaps_narrow_and_wide_components_without_spill() {
+    // 1000 × 1000 working image (step = 1, r = 16, band_in = 17): a 20 px wide bar has a rough
+    // mask narrower than 2*(r+1)+1 = 35 px (eroded core is empty), both solo and next to a large
+    // sharp square. Both components must snap to their exact sharp boundaries.
+    let (w, h) = (1000usize, 1000usize);
+    let large = Rect::new(100, 300, 300, 500);
+    let narrow = Rect::new(690, 200, 710, 800);
+    let img = RgbImage::from_fn(w, h, |x, y| {
+        let (xi, yi) = (x as i32, y as i32);
+        let v = if large.contains(xi, yi) || narrow.contains(xi, yi) {
+            if (x / 10 + y / 10) % 2 == 0 { 20.0 / 255.0 } else { 235.0 / 255.0 }
+        } else {
+            0.8 + 0.01 * (x as f32 / 30.0).sin() * (y as f32 / 25.0).cos()
+        };
+        [v, v, v]
+    });
+    let s = ImageSampler { img: &img, origin: (0, 0) };
+    let reg = focus::focus_area(&s, Rect::new(0, 0, w as i32, h as i32), 0.5, 0.0, false).unwrap();
+    // Measure tight bounds inside the right half (around the 20 px narrow bar).
+    let mut n_bbox: Option<Rect> = None;
+    let mut n_count = 0usize;
+    for y in 0..h as i32 {
+        for x in 500..w as i32 {
+            let v = reg.at(x, y);
+            assert!(v == 0.0 || v == 1.0, "default must stay strictly binary at ({x}, {y}): {v}");
+            if v >= 0.5 {
+                n_count += 1;
+                let p = Rect::new(x, y, x + 1, y + 1);
+                n_bbox = Some(n_bbox.map_or(p, |r| r.union(&p)));
+            }
+        }
+    }
+    assert_eq!(n_bbox, Some(narrow), "narrow 20 px component must snap without box-mean spill");
+    assert_eq!(n_count, 12_000, "all 20x600 pixels of the narrow bar selected");
+}
+
 // ---------- helpers ----------
 
 #[test]

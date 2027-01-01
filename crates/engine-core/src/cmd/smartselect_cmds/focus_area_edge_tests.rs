@@ -139,6 +139,21 @@ fn non_boolean_soften_edge_uses_default_hard_edge() {
 }
 
 #[test]
+fn narrow_sharp_subject_snaps_without_box_mean_spill() {
+    // 1000 × 1000 working image has energy radius r = 16, so eroding by r + 1 = 17 would erase
+    // any component narrower than 35 px. A 20 px wide sharp bar must still snap to its exact
+    // boundary instead of keeping the box-mean spill into the blurred background.
+    let (w, h) = (1000, 1000);
+    let bar = Rect::new(490, 200, 510, 800);
+    let mut s = checkerboard_document(w, h, bar);
+    s.execute("select.focusArea", json!({})).unwrap();
+    let (bbox, full, partial) = measure(&s, w, h);
+    assert_eq!(bbox, Some(bar), "narrow 20 px bar must snap to exact sharp bounds");
+    assert_eq!(full, 12_000, "whole 20x600 bar selected");
+    assert_eq!(partial, 0, "default stays strictly binary");
+}
+
+#[test]
 fn params_spec_documents_soften_edge() {
     let specs = specs();
     let spec = specs.iter().find(|c| c.id == "select.focusArea").unwrap();

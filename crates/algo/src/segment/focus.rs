@@ -99,25 +99,108 @@ fn dilate_bool(src: &[bool], w: usize, h: usize, r: usize) -> Vec<bool> {
     dst
 }
 
-/// Separable square erosion of a boolean mask by Chebyshev radius `r` (out-of-bounds pixels count
-/// as `true` so regions touching the image border are not eroded away from the border).
-fn erode_bool(src: &[bool], w: usize, h: usize, r: usize) -> Vec<bool> {
-    let inv: Vec<bool> = src.iter().map(|v| !v).collect();
-    dilate_bool(&inv, w, h, r).into_iter().map(|v| !v).collect()
+/// Chebyshev (L∞) distance of every `true` pixel in `mask` to the nearest `false` pixel
+/// (out-of-bounds pixels count as `true`, so regions touching the image border do not pull away
+/// from the border). Returns `u32::MAX` for `true` pixels when `mask` contains no `false` pixel.
+fn chebyshev_distance_inside(mask: &[bool], w: usize, h: usize) -> Vec<u32> {
+    let n = w * h;
+    let mut dist = vec![0u32; n];
+    for (d, &m) in dist.iter_mut().zip(mask) {
+        if m {
+            *d = u32::MAX;
+        }
+    }
+    if w == 0 || h == 0 {
+        return dist;
+    }
+    // Two-pass chessboard distance transform (Rosenfeld & Pfaltz 1966).
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let mut best = dist[i];
+            if best == 0 {
+                continue;
+            }
+            if x > 0 {
+                best = best.min(dist[i - 1].saturating_add(1));
+            }
+            if y > 0 {
+                let up = i - w;
+                best = best.min(dist[up].saturating_add(1));
+                if x > 0 {
+                    best = best.min(dist[up - 1].saturating_add(1));
+                }
+                if x + 1 < w {
+                    best = best.min(dist[up + 1].saturating_add(1));
+                }
+            }
+            dist[i] = best;
+        }
+    }
+    for y in (0..h).rev() {
+        for x in (0..w).rev() {
+            let i = y * w + x;
+            let mut best = dist[i];
+            if best == 0 {
+                continue;
+            }
+            if x + 1 < w {
+                best = best.min(dist[i + 1].saturating_add(1));
+            }
+            if y + 1 < h {
+                let dn = i + w;
+                best = best.min(dist[dn].saturating_add(1));
+                if x > 0 {
+                    best = best.min(dist[dn - 1].saturating_add(1));
+                }
+                if x + 1 < w {
+                    best = best.min(dist[dn + 1].saturating_add(1));
+                }
+            }
+            dist[i] = best;
+        }
+    }
+    dist
 }
 
 /// Snaps the dilated sharpness mask `rough` to the sharp image boundary using a contrast-sensitive
 /// min-cut in a band around `rough`'s edge.
 fn snap_boundary(img: &RgbImage, rough: &[bool], r: usize) -> Vec<bool> {
     let (w, h) = (img.w, img.h);
-    let band_in = r + 1;
+    let n = w * h;
+    let band_in = (r + 1) as u32;
     let band_out = r + 1;
-    let sure_fg = erode_bool(rough, w, h, band_in);
-    if !sure_fg.iter().any(|v| *v) {
+    let dist = chebyshev_distance_inside(rough, w, h);
+    let (labels, sizes) = super::components(rough, w, h);
+    let mut comp_max = vec![0u32; sizes.len()];
+    for (&l, &d) in labels.iter().zip(&dist) {
+        if l != 0 {
+            let slot = &mut comp_max[l as usize];
+            if d > *slot {
+                *slot = d;
+            }
+        }
+    }
+    // Seed HARD_FG per connected component: wide components keep their eroded core
+    // (`dist > r + 1`), while narrow components whose eroded core would be empty seed their
+    // deepest medial pixels (`dist == comp_max`) so the min-cut still trims their box-mean spill.
+    let mut sure_fg = vec![false; n];
+    let mut any_fg = false;
+    for i in 0..n {
+        let l = labels[i] as usize;
+        if l == 0 {
+            continue;
+        }
+        let max_d = comp_max[l];
+        if if max_d > band_in { dist[i] > band_in } else { dist[i] == max_d } {
+            sure_fg[i] = true;
+            any_fg = true;
+        }
+    }
+    if !any_fg {
         return rough.to_vec();
     }
     let near_fg = dilate_bool(rough, w, h, band_out);
-    let n = w * h;
     let mut fixed = vec![FREE; n];
     // Weak data preference towards `rough` scaled by `1 / r` so trimming an `r`-pixel box-mean
     // spill along a contrast edge stays much cheaper than cutting through smooth background,
