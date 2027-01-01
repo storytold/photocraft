@@ -1381,17 +1381,24 @@ fn spherize_alert_id() -> egui::Id {
 }
 
 /// Records or promotes Spherize's pending alert; returns whether an alert is active and should hold OK.
-fn update_spherize_alert(ui: &egui::Ui, emptied_alert: bool, range_alert: bool, pointer_down: bool) -> bool {
+/// An emptied-field alert is dropped when the row takes a new value (`value_taken`): the slider moved the value, so no
+/// previous value was put back.
+fn update_spherize_alert(ui: &egui::Ui, emptied_alert: bool, range_alert: bool, pointer_down: bool, value_taken: bool) -> bool {
     if craft::ui::runtime::measure::active(ui.ctx()) {
         return false;
     }
     let id = spherize_alert_id();
     let env = Env::of(ui);
+    let emptied_alert = emptied_alert && !value_taken;
     ui.ctx().data_mut(|data| {
         if emptied_alert || range_alert {
             data.insert_temp(id, Some(SpherizeAlert { env, emptied: emptied_alert, ready: !pointer_down }));
             true
         } else if let Some(Some(mut pending)) = data.get_temp::<Option<SpherizeAlert>>(id) {
+            if value_taken && pending.emptied {
+                data.remove_temp::<Option<SpherizeAlert>>(id);
+                return false;
+            }
             if !pending.ready && !pointer_down {
                 pending.ready = true;
                 data.insert_temp(id, Some(pending));
@@ -1428,6 +1435,30 @@ pub(crate) fn discard_spherize_alert(ctx: &egui::Context) {
     });
 }
 
+/// The dialog's values as Spherize's Amount row last left them, and how often they changed outside it.
+#[derive(Clone, Default)]
+struct SpherizeTextSession {
+    left: Option<DialogFields>,
+    outside: u64,
+}
+
+fn spherize_session_id() -> egui::Id {
+    egui::Id::unique("pc-spherize-amount-session")
+}
+
+/// The Amount field's edit target: another one once the values changed outside the row, by the dialog's Undo or Redo
+/// too, so the field's own Undo can't step through text typed before that.
+fn spherize_text_session(ui: &egui::Ui, fields: &DialogFields) -> u64 {
+    ui.ctx().data_mut(|d| {
+        let session = d.get_temp_mut_or_default::<SpherizeTextSession>(spherize_session_id());
+        if session.left.as_ref() != Some(fields) {
+            session.left = Some(fields.clone());
+            session.outside += 1;
+        }
+        session.outside
+    })
+}
+
 /// Spherize's Amount row (#32051): a custom stacked `SliderField` over `-100..=100%` so leaving the field empty on Tab
 /// (or clicking OK over an emptied field) alerts with plain limits before restoring the previous value, while Enter in
 /// an empty field and `"-"` keep the shared form's behaviour.
@@ -1441,8 +1472,10 @@ fn spherize_amount_row(p: Param) -> Param {
         let stored = fields.number(SPHERIZE_AMOUNT).filter(|v| v.is_finite()).unwrap_or(default).round().clamp(min, max);
         let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
         let pointer_down = ui.input(|input| input.pointer.any_down());
-        let mut slider = SliderField::new(caption.clone(), Bind::given(stored).reset(default), min..=max)
+        let session = spherize_text_session(ui, fields);
+        let mut slider = SliderField::new(caption.clone(), Bind::given(stored), min..=max)
             .id_salt(SPHERIZE_AMOUNT)
+            .edit_target(session)
             .layout(SliderFieldLayout::Stacked)
             .step(1.0)
             .unit_kind(UnitKind::Percent)
@@ -1455,10 +1488,13 @@ fn spherize_amount_row(p: Param) -> Param {
         cx.gesture(&shown.edit.events);
         let emptied_alert = !enter && shown.emptied.is_some();
         let range_alert = shown.out_of_range.is_some();
-        let held_alert = update_spherize_alert(ui, emptied_alert, range_alert, pointer_down);
+        // The slider moved the value this pass; the field's own commit of an emptied entry also reports a value.
+        let value_taken = shown.slid_events > 0 && shown.edit.value().is_some();
+        let held_alert = update_spherize_alert(ui, emptied_alert, range_alert, pointer_down, value_taken);
         cx.unparsed(shown.edit.unparsed || held_alert);
         if let Some(v) = shown.edit.value().copied().filter(|v| v.is_finite()) {
             fields.set(SPHERIZE_AMOUNT, v.round().clamp(min, max));
+            ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<SpherizeTextSession>(spherize_session_id()).left = Some(fields.clone()));
         }
         shown.edit.response
     })
@@ -1492,7 +1528,7 @@ fn remember_spherize_amount(ctx: &egui::Context, command: &str, fields: &DialogF
     let Some(amount) = fields.number(SPHERIZE_AMOUNT) else { return };
     let key = SaveKey::named(super::params::memory_scope(command));
     let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
-    saved.set(SPHERIZE_AMOUNT, amount);
+    saved.set(SPHERIZE_AMOUNT, amount.round());
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
@@ -1502,11 +1538,10 @@ fn restore_spherize_amount(ctx: &egui::Context, command: &str, fields: &mut Dial
         return;
     }
     let key = SaveKey::named(super::params::memory_scope(command));
-    if let Some(amount) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key)
-        .and_then(|saved| saved.number(SPHERIZE_AMOUNT))
-        .filter(|v| (-100.0..=100.0).contains(v))
+    if let Some(amount) =
+        MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key).and_then(|saved| saved.number(SPHERIZE_AMOUNT)).filter(|v| (-100.0..=100.0).contains(v))
     {
-        fields.set(SPHERIZE_AMOUNT, amount);
+        fields.set(SPHERIZE_AMOUNT, amount.round());
     }
 }
 
