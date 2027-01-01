@@ -104,15 +104,18 @@ fn a_second_drop_gets_its_own_box() {
     assert_eq!(steps(&app), before + 2, "the first box, then the second drop");
 }
 
-/// With an alpha channel targeted, the box is the new layer's and leaves the channel alone.
+/// With an alpha channel targeted, the box is the new layer's and leaves the channel alone. The colour channels show again.
 #[test]
 fn a_targeted_channel_is_left_alone() {
     let mut app = app(Tool::Move);
     app.run("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
     app.run("select.saveSelection", json!({"name": "Saved"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
-    app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Alpha(0);
+    app.run("channel.target", json!({"channel": "Saved"})).unwrap();
+    let hidden = |app: &PhotocraftApp| app.session.active().unwrap().channel_view.color_hidden.contains(&true);
+    assert!(hidden(&app), "the channel is shown alone");
     drop_shape(&mut app, 0.0);
+    assert!(!hidden(&app));
     let open = app.ui.transform.as_mut().expect("the box is open");
     assert!(open.target.is_none());
     open.edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(5.0, 0.0)));

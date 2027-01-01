@@ -2736,17 +2736,20 @@ fn transform_dropped_shape(app: &mut PhotocraftApp, ctx: &egui::Context, reply: 
     if active.is_none() || reply["layer"].as_u64() != active {
         return;
     }
-    // Nor is it a targeted channel's: the new layer takes the target, as a click on its row does. In Quick Mask the box
-    // would be the mask's, so none opens, unless the colour channels are active there.
-    let Some(st) = app.session.active_mut().filter(|st| !st.channel_view.quick_mask_takes_composite(&st.doc)) else { return };
-    st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
+    // Nor is it a targeted channel's: the new layer takes the target and the colour channels show, as with a click on its
+    // row. In Quick Mask the box would be the mask's, so none opens, unless the colour channels are active there.
+    use photocraft_engine::channel_cmds::{ChannelTarget, target_composite};
+    let Some(st) = app.session.active().filter(|st| !st.channel_view.quick_mask_takes_composite(&st.doc)) else { return };
+    if st.channel_view.target != ChannelTarget::Composite {
+        target_composite(&mut app.session);
+    }
     app.sync_mask_targets();
     // The box is the new layer's, not the one of the path or the anchors selected before the drop.
     app.ui.selected_path = Some("layer".into());
     app.ui.selected_path_saved = false;
     app.ui.direct_selection.anchors.clear();
     if let Err(e) = crate::menus::invoke(app, ctx, "edit.freeTransform", json!({})) {
-        app.ui.status = e;
+        crate::notices::error(app, e);
     }
 }
 
