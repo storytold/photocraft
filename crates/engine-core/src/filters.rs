@@ -200,6 +200,8 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
 /// `None` for ids that aren't pixel filters. `Err` when the requesting session's authority denies
 /// the filter's params (an ambient path the session may not read): the caller must surface the
 /// error rather than render unfiltered pixels.
+///
+/// With a selection, Mosaic takes its grid from `canvas`.
 pub fn apply_filter_to_surface(
     id: &str,
     params: &Value,
@@ -255,6 +257,7 @@ pub(crate) fn apply_filter_to_surface_in(
         Ok(()) => {}
     }
     let sel_bounds = selection.map(photocraft_raster::Surface::content_bounds);
+    let bounds = if selection.is_some() && matches!(fp, FilterParams::Mosaic { .. }) { canvas } else { bounds };
     let content = surf.content_bounds();
     let area = pixel_filter_area(surf, &fp, content, bounds, sel_bounds);
     let frame = if id == "filter.distort.displace" && params["__mockupSurface"] == true {
