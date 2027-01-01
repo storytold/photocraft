@@ -790,13 +790,9 @@ pub(crate) fn prepare_open_events(app: &mut PhotocraftApp, events: &[photocraft_
                 slot.prepared = Some(Ok(()));
             }
         } else if let photocraft_engine::jobs::JobOutcome::Done(v) = &e.outcome {
-            let active = app.session.active_index();
-            let used = app.session.use_order();
+            // The re-developed replacement stays the active, most recently used document, as when
+            // the completion ran from `on_redevelop_event`.
             let res = finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults).map(|_| ());
-            if let Some(i) = active {
-                app.session.set_active(i);
-                app.session.restore_use_order(used);
-            }
             if let Some(slot) = app.raw_redevelop.iter_mut().find(|r| r.job == e.id) {
                 slot.prepared = Some(res);
             }
