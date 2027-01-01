@@ -1000,7 +1000,8 @@ fn lens_blur_kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx, le
 }
 
 /// Runs `f`, a filter applied to one of the document's colour channels alone, so that High Pass
-/// in a 16-bit Lab document keeps adding 0.5 to a and b (#30324).
+/// in a 16-bit Lab document keeps adding 0.5 to a and b (#30324). Find Edges on some channels of a Lab
+/// document runs in it too, so that each keeps its own edges (#30261).
 pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
     sharpen::with_one_channel(f)
 }
@@ -1031,7 +1032,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::Offset { horizontal, vertical, undefined } => other::offset(src, out, ctx, *horizontal, *vertical, *undefined),
         FilterParams::Mosaic { cell_size } => stylize::mosaic(src, out, ctx, *cell_size),
         FilterParams::Emboss { angle, height, amount } => stylize::emboss(src, out, ctx, *angle, *height, *amount),
-        FilterParams::FindEdges => stylize::find_edges(src, out, ctx),
+        FilterParams::FindEdges => stylize::find_edges(src, out, ctx, sharpen::on_one_channel()),
         FilterParams::Solarize => stylize::solarize(src, out, ctx),
         FilterParams::Invert => stylize::per_pixel(src, out, ctx, |v| 1.0 - v),
         FilterParams::Desaturate => stylize::desaturate(src, out, ctx),
@@ -1709,6 +1710,7 @@ fn apply_tiled_with_impl(
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
+    let one_channel = sharpen::on_one_channel();
     // Prepare the immutable sample transforms once for all output tiles. If the
     // optional table allocation fails, use the existing sampler; only a real
     // cancellation returns None. Source reads keep their upstream semantics.
@@ -1881,6 +1883,7 @@ fn apply_tiled_with_impl(
                     &ctx,
                     !rgb_document || fmt.mode != photocraft_color::ColorMode::Rgb || fmt.sample != photocraft_color::SampleType::U8,
                 )),
+                FilterParams::FindEdges => Some(stylize::find_edges(src, *t, &ctx, one_channel)),
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
@@ -2289,6 +2292,8 @@ mod filter_gallery_spatter_colors_tests;
 mod filter_gallery_stained_glass_light_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
+#[cfg(test)]
+mod find_edges_lab_tests;
 #[cfg(test)]
 mod high_pass_lab16_neutral_tests;
 #[cfg(test)]

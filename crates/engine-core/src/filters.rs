@@ -1048,7 +1048,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 } else {
                     let run = || filter(surf, kernel, area, frame, within, extent);
                     // High Pass on a or b alone in 16-bit Lab was not measured: it keeps its 0.5 middle (#30324).
-                    *surf = if one_channel { algo::with_one_channel(run) } else { run() }?;
+                    // Find Edges makes a and b neutral for all channels together only (#30261).
+                    let on_their_own = one_channel || (lab && matches!(fp, FilterParams::FindEdges) && colors.len() < format.mode.color_channels());
+                    *surf = if on_their_own { algo::with_one_channel(run) } else { run() }?;
                 }
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 if apart.is_some() {
