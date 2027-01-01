@@ -63,6 +63,31 @@ pub(crate) fn reset_done(app: &mut PhotocraftApp, doc: DocId, id: LayerId) {
     }
 }
 
+/// Whether layer `id`, now with the settings `adj`, changed while the panel showed it: what [`row`]'s Reset button goes by
+/// for most kinds, for the Properties menu (#25657). `false` while the panel has not shown the layer.
+pub(crate) fn changed(app: &PhotocraftApp, id: LayerId, adj: &Adjustment) -> bool {
+    let doc = app.session.active().map(|s| s.doc.id);
+    app.adjust_previous
+        .as_ref()
+        .filter(|p| Some(p.doc) == doc && p.layer == id && p.hidden == app.properties_hidden && same_kind(&p.found, adj))
+        .is_some_and(|p| p.changed || p.reset_to.as_ref().unwrap_or(&p.found) != adj)
+}
+
+/// The Reset button's command on layer `id` with the settings `adj`, also run by the Properties menu's Reset Gradient Map.
+pub(crate) fn reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Result<serde_json::Value, String> {
+    let params = crate::adjust_editors::layer_reset(app, id, adj);
+    let result = app.run("layer.setAdjustment", params);
+    app.live_adjust = None;
+    if result.is_ok()
+        && matches!(adj, Adjustment::GradientMap { .. })
+        && app.session.active().is_some_and(|s| s.doc.mode == photocraft_color::ColorMode::Rgb && s.doc.depth == photocraft_doc::SampleType::U8)
+        && !app.session.tools.mask_targeted
+    {
+        app.adjust_previous = None;
+    }
+    result
+}
+
 /// Whether `a` and `b` are one kind of adjustment: `layer.replaceAdjustment` changes a layer's kind and keeps its id.
 fn same_kind(a: &Adjustment, b: &Adjustment) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
@@ -129,7 +154,7 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         _ => enabled,
     };
     let Some((clipped, visible)) = app.session.active().and_then(|s| s.doc.layer(id).map(|l| (l.clipped, l.visible))) else { return };
-    let reset = ui.horizontal(|ui| {
+    let clicked = ui.horizontal(|ui| {
         let clip_tip = if clipped {
             tl!("Changes only the layer below. Click to change all layers below.")
         } else {
@@ -174,18 +199,8 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         reset.clicked()
     });
     // Outside the row: Black & White keeps its Custom mark under the panel's id.
-    if reset.inner {
-        // Reset through the layer's adjustment command.
-        let params = crate::adjust_editors::layer_reset(app, id, adj);
-        let reset_result = app.run("layer.setAdjustment", params);
-        app.live_adjust = None;
-        if reset_result.is_ok()
-            && matches!(adj, Adjustment::GradientMap { .. })
-            && app.session.active().is_some_and(|s| s.doc.mode == photocraft_color::ColorMode::Rgb && s.doc.depth == photocraft_doc::SampleType::U8)
-            && !app.session.tools.mask_targeted
-        {
-            app.adjust_previous = None;
-        }
+    if clicked.inner {
+        let reset_result = reset(app, id, adj);
         if matches!(adj, Adjustment::BlackWhite { .. }) {
             crate::adjust_editors::black_white_presets::clear_custom(ui);
         }
