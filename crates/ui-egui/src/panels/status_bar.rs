@@ -149,11 +149,13 @@ fn status_region(region: &mut StatusRegion<'_>, ui: &mut egui::Ui) -> Option<egu
     let mut scroll = None;
     let pane = ShellPane::new("document_status").edge(PaneEdge::Bottom).at(region.rect);
     ShellRegion::chrome(pane).label(region.label.clone()).show(ui, |ui, _| {
-        scroll = region.shared.then_some(region.rect);
+        let step = crate::canvas::scroll_bar_thickness(region.app, ui);
+        scroll = (region.shared && region.rect.height() >= step).then_some(region.rect);
         main_status(region.app, ui, scroll.as_mut());
     });
     ui.expand_to_include_rect(region.rect);
-    scroll
+    // When Cancel needs the whole row, keep the scroll bars inside the canvas.
+    scroll.filter(|room| room.width() > 0.0)
 }
 
 /// The document a status bar reads: its values, size, file size and zoom.
@@ -247,9 +249,10 @@ fn readout_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, readout: &Readout, sc
         };
         let group = Bar::new("", BarKind::Status).trailing(&mut widest).measure_in(ui, Proposal::Ideal, |_, _| {}).x;
         let ideal = Bar::new("", BarKind::Status).trailing(&mut widest).measure_in(ui, Proposal::Ideal, &mut body).x;
-        let most = (room.width() - 8.0 * step).max(group).min(room.width() - step).max(0.0);
+        let most = (room.width() - 8.0 * step).max(group);
+        let width = if group + step > room.width() { room.width() } else { ideal.max(22.0 * step).min(most) };
         let mut controls = *room;
-        controls.set_width(ideal.max(22.0 * step).min(most));
+        controls.set_width(width);
         room.min.x = controls.right();
         bar.trailing(trailing).show_at(ui, controls, body);
     } else {

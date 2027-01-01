@@ -37,7 +37,8 @@ impl PassPointer {
     /// canvas's layer, so the layer check cannot tell them from the canvas).
     pub(crate) fn of(frame: &craft::ui::runtime::pointer::PointerFrame, space: &CanvasSpace, chrome: &[egui::Rect], ui: &egui::Ui) -> Self {
         let view = &space.view;
-        let press = frame.press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin));
+        let press =
+            frame.press.filter(|p| p.button == PointerButton::Primary && crate::canvas::document_display::above_status(ui, view.rect).contains(p.origin));
         let off_chrome = press.is_some_and(|p| !chrome.iter().any(|rect| rect.contains(p.origin)));
         let on_canvas = off_chrome && press.is_some_and(|p| ui.ctx().layer_id_at(p.origin).is_none_or(|top| top == ui.layer_id()));
         Self {

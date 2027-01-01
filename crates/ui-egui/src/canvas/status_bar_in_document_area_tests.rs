@@ -245,6 +245,33 @@ fn only_the_single_docked_canvas_uses_the_status_row() {
     }
 }
 
+#[test]
+fn an_open_lasso_scrolls_over_the_track_but_not_the_document_info() {
+    let mut h = with_rulers();
+    let view = &mut h.state_mut().ui.views[0];
+    view.clear_pending();
+    view.zoom = 4.0;
+    h.state_mut().ui.tool = Tool::PolygonLasso;
+    h.run_steps(4);
+    let rect = crate::canvas::active_view(h.state()).unwrap().rect;
+    let start = rect.center();
+    h.hover_at(start);
+    h.event(button(start, true));
+    h.event(button(start, false));
+    h.run_steps(2);
+    assert!(h.state().canvas_tools.selection.outline_open());
+    let center = h.state().ui.views[0].center;
+    let info = h.get_by_label("400 px x 300 px (72 ppi)").rect();
+    let y = rect.bottom() - 4.0;
+    h.hover_at(pos2(info.center().x, y));
+    h.run_steps(3);
+    assert_eq!(h.state().ui.views[0].center, center);
+    let track = h.get_by_role_and_label(Role::ScrollBar, "Horizontal scroll bar").rect();
+    h.hover_at(track.center());
+    h.run_steps(3);
+    assert_ne!(h.state().ui.views[0].center, center);
+}
+
 /// The view goes on under the shared row, and at 400 % the picture does too. What the pointer does there is the status
 /// bar's: it is over no point and no layer of the document, a preset is not dropped on the picture, and the double-click
 /// that selects the zoom's digits commits no crop. Neither the picture nor the outline of a brush covers the bar.
