@@ -82,6 +82,25 @@ fn a_click_copies_the_current_row_and_keeps_the_sources_redo() {
 }
 
 #[test]
+fn a_recorded_copy_of_a_renamed_snapshot_uses_its_latest_name_and_records_no_name() {
+    use photocraft_engine::actions_cmds::{ActionStep, ActionsExt};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let id = app.run("history.newSnapshot", json!({"name":"Before"})).unwrap()["snapshot"].as_u64().unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    apply(&mut app, HistoryEvent::Select(HistoryKey::Snapshot(id)));
+    app.run("history.renameSnapshot", json!({"snapshot":id,"name":"Saved view"})).unwrap();
+    app.run("actions.record", json!({"name": "Copy current history state"})).unwrap();
+    let action = app.session.recording.target.unwrap().1;
+    apply(&mut app, HistoryEvent::NewDocument);
+    assert_eq!(app.session.documents().len(), 2);
+    assert_eq!(app.session.active().unwrap().doc.name, "Saved view");
+    app.run("actions.stop", json!({})).unwrap();
+    let steps = &app.session.actions().list.action(action).unwrap().steps;
+    assert_eq!(steps, &[ActionStep::new("history.newDocument", json!({}))]);
+}
+
+#[test]
 fn a_selected_snapshot_uses_its_latest_name_and_layers_only_after_local_input() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();

@@ -56,9 +56,15 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<(), Label> {
     if !app.framework.dialogs.is_empty() {
         return Err(tl!("Close the open dialog before opening a history copy.").into());
     }
-    // Keep recording the portable current-state command, with no document-local row or name.
+    // Keep recording the portable current-state command, with no document-local row or name. The recorded step stays
+    // `{}`; the copy then takes the selected snapshot's latest name, as the unrecorded copy does.
     if app.session.recording.target.is_some() {
-        let outcome = app.run("history.newDocument", json!({}));
+        let name = selected_name(app);
+        let mut outcome = app.run("history.newDocument", json!({}));
+        if let (Ok(done), Some(name), Some(copy)) = (outcome.as_mut(), name, app.session.active_mut()) {
+            std::sync::Arc::make_mut(copy.doc_mut()).name = name.clone();
+            done["name"] = json!(name);
+        }
         finish(app, outcome);
         return Ok(());
     }
@@ -69,12 +75,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<(), Label> {
     let none = || Label::from(tl!("There is no history state to copy."));
     let st = app.session.active().ok_or_else(none)?;
     let floating = photocraft_engine::float_cmds::floating(st).is_some();
-    // Selecting a snapshot already restored its contents. It may have been renamed since. A floating move adds no history
-    // state and so keeps the snapshot selected, but its pixels are no longer the snapshot's: the copy takes the row's name.
-    let name = crate::panels::history::selected_snapshot(app)
-        .filter(|_| !floating)
-        .and_then(|id| st.snapshots().iter().find(|snap| snap.id == id))
-        .map(|snap| snap.name.clone());
+    let name = selected_name(app);
     let held = crate::type_tool::typing_mask_rows(app, st);
     let outcome = if held > 0 || floating {
         // Keep an unfinished edit in the source. The panel excludes the Type Mask's working rows.
@@ -85,6 +86,18 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<(), Label> {
     };
     finish(app, outcome);
     Ok(())
+}
+
+/// The latest name of the snapshot the History panel has selected. Selecting a snapshot already restored its contents,
+/// and it may have been renamed since. A floating move adds no history state and so keeps the snapshot selected, but its
+/// pixels are no longer the snapshot's: then the copy takes the row's name and there is none here.
+fn selected_name(app: &PhotocraftApp) -> Option<String> {
+    let st = app.session.active()?;
+    if photocraft_engine::float_cmds::floating(st).is_some() {
+        return None;
+    }
+    let id = crate::panels::history::selected_snapshot(app)?;
+    st.snapshots().iter().find(|snap| snap.id == id).map(|snap| snap.name.clone())
 }
 
 fn copy_without_settling(app: &mut PhotocraftApp, row: usize, name: Option<&str>) -> Result<Value, String> {
