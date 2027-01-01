@@ -82,11 +82,14 @@ fn make_selection_params(app: &PhotocraftApp) -> Vec<Param> {
 
 /// The number reader of the Fill Path dialog's Feather Radius: a number followed by an optional
 /// `mm` unit (#29246). The unit the field shows stays px; `2 mm` gives 2. Any other text keeps the
-/// row's own reader.
+/// row's own reader. This reader only sees the text, not the value the edit started from, so relative
+/// input with the unit (`+2 mm`, `*2 mm`) gives no value and the field keeps its current one instead
+/// of applying to 0.
 fn feather_units_typed(text: &str, reader: craft::behavior::Reader) -> Option<f64> {
     let t = text.trim();
     let num = t.strip_suffix("mm").or_else(|| t.strip_suffix("MM")).map(str::trim_end);
     match num {
+        Some(n) if n.trim_start().starts_with(['+', '*', '/', '×', '÷']) => None,
         Some(n) => reader.read(n, Some(0.0)).ok().filter(|v| v.is_finite()),
         None => reader.read(t, Some(0.0)).ok().filter(|v| v.is_finite()),
     }

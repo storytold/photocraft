@@ -198,6 +198,18 @@ fn feather_radius_keeps_relative_input() {
 }
 
 #[test]
+fn feather_radius_keeps_its_value_for_relative_input_with_mm() {
+    let mut h = dialog();
+    type_over(&mut h, "Feather Radius (pixels)", "10");
+    assert_eq!(value(&h, "Feather Radius (pixels)"), Some(10.0));
+    for typed in ["+2 mm", "*2 mm", "/2 MM"] {
+        type_over(&mut h, "Feather Radius (pixels)", typed);
+        assert!(alert(&h).is_none(), "{typed}: no alert");
+        assert_eq!(value(&h, "Feather Radius (pixels)"), Some(10.0), "{typed}: the field keeps its value");
+    }
+}
+
+#[test]
 fn letters_alone_keep_the_previous_value_without_an_alert() {
     let mut h = dialog();
     type_over(&mut h, "Opacity", "60");
