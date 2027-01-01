@@ -386,6 +386,8 @@ fn mixer_brush_clean_brush_and_the_automatic_load_keep_the_foreground_out() {
 /// `section` selected.
 fn harness(panel: &'static str, section: usize) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = app();
+    // The Move tool, the default, greys every page.
+    app.ui.tool = crate::state::Tool::Brush;
     app.ui.brush_section = section;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1200.0, 900.0)).build_app(
         move |ui, app: &mut PhotocraftApp| {
@@ -410,9 +412,10 @@ fn checkbox_only_rows_cannot_restore_an_empty_properties_pane() {
     }
 }
 
+/// The Pencil's: the Brush's field is greyed while smoothing is off (#27463).
 #[test]
 fn editing_the_options_bar_amount_reenables_smoothing() {
-    let mut h = options_bar_harness(crate::state::Tool::Brush);
+    let mut h = options_bar_harness(crate::state::Tool::Pencil);
     h.state_mut().run("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false, "amount": 0.4}}})).unwrap();
     h.run_steps(3);
     let n = h.state().session.journal.len();
@@ -832,8 +835,8 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     app.sync_views();
     app.ui.tool = crate::state::Tool::RectMarquee;
     let o = &mut app.ui.tool_options;
-    (o.marquee_style, o.marquee_width, o.marquee_height) = ("fixedSize".into(), 100.0, 50.0);
-    assert_eq!(o.marquee_unit, "pixels");
+    (o.rect_marquee.style, o.rect_marquee.width, o.rect_marquee.height) = ("fixedSize".into(), 100.0, 50.0);
+    assert_eq!(o.rect_marquee.unit, "pixels");
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1400.0, 360.0)).build_app(
         |ui, app: &mut PhotocraftApp| {
             if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
@@ -853,8 +856,8 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     h.get_by_label("Millimeters").click();
     h.run_steps(4);
     let o = &h.state().ui.tool_options;
-    assert_eq!(o.marquee_unit, "mm");
-    assert_eq!((o.marquee_width, o.marquee_height), (100.0, 50.0), "the size itself stays in pixels");
+    assert_eq!(o.rect_marquee.unit, "mm");
+    assert_eq!((o.rect_marquee.width, o.rect_marquee.height), (100.0, 50.0), "the size itself stays in pixels");
     assert!(has(&h, 10.0) && has(&h, 50.0), "100 px at 254 ppi is 10 mm; Height stays 50 px");
 
     // A number typed now is in mm.
@@ -867,7 +870,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     h.run_steps(1);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
-    assert_eq!(h.state().ui.tool_options.marquee_width, 200.0);
+    assert_eq!(h.state().ui.tool_options.rect_marquee.width, 200.0);
 
     // Entering and leaving a field without an edit keeps the pixels, even where the unit rounds
     // them (50 px at 254 ppi is 0.197 in, which reads back as 50.038 px).
@@ -880,8 +883,8 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
-    assert_eq!(h.state().ui.tool_options.marquee_height_unit(), "inches");
-    assert_eq!(h.state().ui.tool_options.marquee_height, 50.0);
+    assert_eq!(h.state().ui.tool_options.rect_marquee.height_unit(), "inches");
+    assert_eq!(h.state().ui.tool_options.rect_marquee.height, 50.0);
 }
 
 #[test]
@@ -952,6 +955,7 @@ fn the_drawn_brush_settings_menu_rows_are_live() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut app = app();
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.ui.tool = crate::state::Tool::Brush;
     crate::panels::panel_docking::show_panel(&mut app, "brushSettings", Some(true)).unwrap();
     app.run("window.panel.move", json!({"panel": "brushSettings", "anchor": "layers", "zone": "tab"})).unwrap();
     app.run("window.panel.activate", json!({"panel": "brushSettings"})).unwrap();
