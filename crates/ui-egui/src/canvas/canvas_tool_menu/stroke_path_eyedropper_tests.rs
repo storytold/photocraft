@@ -1,5 +1,5 @@
 //! #29355: while Stroke Path (or Stroke Subpath) is open, the Eyedropper shows as current and a
-//! click on the picture picks the Foreground colour without closing the dialog.
+//! click on the picture without modifiers picks the Foreground colour without closing the dialog.
 
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{FieldValue, HostedParamDialog};
@@ -73,9 +73,14 @@ fn stroke_path_click_picks_foreground_keeps_dialog_values_and_ok_strokes_with_it
     assert_eq!(fields.text("tool"), Some("brush"));
     assert_eq!(fields.bool("simulatePressure"), Some(true));
 
-    // Alt-click keeps today's behaviour (no pick).
-    click(&mut app, [90.5, 10.5], Modifiers::ALT);
-    assert!(near(foreground(&app), [1.0, 0.0, 0.0]), "Alt-click must leave Foreground untouched: {:?}", foreground(&app));
+    let blue = [90.5, 10.5];
+    testing::clear_of_dialogs(&mut app, blue);
+    for mods in [Modifiers::ALT, Modifiers::SHIFT, Modifiers::CTRL, Modifiers::MAC_CMD] {
+        testing::press(&mut app, blue, mods);
+        assert_eq!(shown_tool(&app), Tool::Eyedropper, "the Eyedropper still shows while {mods:?} is held");
+        testing::release(&mut app, blue, mods);
+        assert!(near(foreground(&app), [1.0, 0.0, 0.0]), "click with {mods:?} must leave Foreground untouched: {:?}", foreground(&app));
+    }
 
     // OK strokes the path with the picked red color and restores Brush in the toolbar/options bar.
     confirm(&mut app, id).unwrap();
