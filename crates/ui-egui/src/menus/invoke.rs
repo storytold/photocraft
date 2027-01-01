@@ -602,7 +602,16 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         "file.new" if params.as_object().is_none_or(|o| o.is_empty()) => Ok(dialog_reply(crate::dialogs::legacy_new_dialog::open_new(app))),
         "file.open" => {
             if let Some(path) = params.get("path").and_then(Value::as_str) {
-                open_path(app, path)
+                match params.get("svgScale") {
+                    // An SVG at a size of the caller's own, as the Open SVG dialog opens it (#8910).
+                    // The scale is judged as the f32 the import uses: 1e-50 or 1e300 would otherwise
+                    // become 0 or infinity there and open at the drawing's own size.
+                    Some(k) => match k.as_f64().map(|k| k as f32).filter(|k| k.is_finite() && *k > 0.0) {
+                        Some(k) => app.open_svg_scaled(path, k, None).map(|w| json!({"warnings": w})),
+                        None => Err("`svgScale` must be a positive number the import can scale by (about 1e-38 to 3e38)".into()),
+                    },
+                    None => open_path(app, path),
+                }
             } else {
                 app.open_dialog_file()
             }
