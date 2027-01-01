@@ -206,8 +206,9 @@ pub(crate) fn surface_image(surf: &Surface, r: Rect, max_side: usize) -> ColorIm
 /// mask hides (its density and feather included, as the compositor applies them), and the soft
 /// edges stay soft (#31111). Gradients written in the mask surface show as they do in the result.
 /// The feather is blurred with the mask values around `r`: its reach past `r`, kept inside
-/// `canvas` (the document's bounds, where the compositor continues the edge values), so the rim
-/// of `r` matches the result.
+/// `canvas` (the document's bounds, where the compositor builds the mask and continues the edge
+/// values), so the rim of `r` matches the result. Texels outside `canvas` have no compositor
+/// value to match; they take the mask's own value, unblurred.
 pub(crate) fn surface_image_masked(surf: &Surface, r: Rect, max_side: usize, layer: &Layer, canvas: Rect) -> ColorImage {
     let mask = layer.mask.as_ref().filter(|m| m.enabled && m.linked);
     let combined = mask.and_then(|_| {
@@ -218,14 +219,61 @@ pub(crate) fn surface_image_masked(surf: &Surface, r: Rect, max_side: usize, lay
         only_pixel_mask.mask = mask.cloned();
         let reach = photocraft_compose::masks::pixel_feather_reach(&only_pixel_mask);
         let grown = Rect::new(r.x0.saturating_sub(reach), r.y0.saturating_sub(reach), r.x1.saturating_add(reach), r.y1.saturating_add(reach));
-        photocraft_compose::masks::combined_mask(&only_pixel_mask, grown.intersect(&canvas).union(&r))
+        photocraft_compose::masks::combined_mask(&only_pixel_mask, grown.intersect(&canvas))
     });
-    surface_image_mask_source(surf, r, max_side, mask, combined.as_ref())
+    surface_image_mask_source(surf, r, max_side, mask, combined.as_ref().map(|c| (c, canvas)))
 }
 
-fn surface_image_mask_source(surf: &Surface, r: Rect, max_side: usize, mask: Option<&photocraft_doc::LayerMask>, combined: Option<&Surface>) -> ColorImage {
+/// How many document pixels one texel of [`surface_image`] covers along each axis.
+pub(crate) fn preview_step(r: Rect, max_side: usize) -> usize {
     let (w, h) = (r.width().max(1) as usize, r.height().max(1) as usize);
-    let k = w.max(h).div_ceil(max_side).max(1);
+    w.max(h).div_ceil(max_side).max(1)
+}
+
+/// The enabled masks of a smart object: its commit records a smart filter and leaves them where
+/// they are, so the compositor applies them at the pixels' destination, not the source.
+pub(crate) struct StationaryMask {
+    /// The compositor's combined mask over the document (a vector mask or a feather), as
+    /// `combined_mask` builds it.
+    combined: Option<Surface>,
+    pixel: Option<photocraft_doc::LayerMask>,
+}
+
+impl StationaryMask {
+    /// `None` when `layer` has no enabled mask.
+    pub(crate) fn of(layer: &Layer, canvas: Rect) -> Option<Self> {
+        let pixel = layer.mask.as_ref().filter(|m| m.enabled).cloned();
+        if pixel.is_none() && !layer.vector_mask.as_ref().is_some_and(|v| v.enabled) {
+            return None;
+        }
+        Some(Self { combined: photocraft_compose::masks::combined_mask(layer, canvas), pixel })
+    }
+
+    /// How much of the layer the masks show at the document point `(x, y)`, 0 to 1.
+    pub(crate) fn keep(&self, x: f64, y: f64) -> f32 {
+        if !x.is_finite() || !y.is_finite() {
+            return 0.0;
+        }
+        let (x, y) = (x.floor() as i32, y.floor() as i32);
+        match (&self.combined, &self.pixel) {
+            (Some(c), _) => c.sample_channel(x, y, 0).clamp(0.0, 1.0),
+            (None, Some(m)) => m.value(x, y).clamp(0.0, 1.0),
+            (None, None) => 1.0,
+        }
+    }
+}
+
+/// `combined`: the compositor's mask over the canvas and that canvas; a texel outside it takes the
+/// mask's own value.
+fn surface_image_mask_source(
+    surf: &Surface,
+    r: Rect,
+    max_side: usize,
+    mask: Option<&photocraft_doc::LayerMask>,
+    combined: Option<(&Surface, Rect)>,
+) -> ColorImage {
+    let (w, h) = (r.width().max(1) as usize, r.height().max(1) as usize);
+    let k = preview_step(r, max_side);
     let (tw, th) = (w.div_ceil(k), h.div_ceil(k));
     let mut px = vec![Color32::TRANSPARENT; tw * th];
     let mut row = vec![[0u8; 4]; w];
@@ -237,9 +285,9 @@ fn surface_image_mask_source(surf: &Surface, r: Rect, max_side: usize, mask: Opt
             let p = row[(tx * k).min(w - 1)];
             let a = if surf.format().alpha { p[3] } else { 255 };
             let keep = match (combined, mask) {
-                (Some(c), _) => c.sample_channel(sx, y, 0).clamp(0.0, 1.0),
-                (None, Some(m)) => m.value(sx, y).clamp(0.0, 1.0),
-                (None, None) => 1.0,
+                (Some((c, canvas)), _) if canvas.contains(sx, y) => c.sample_channel(sx, y, 0).clamp(0.0, 1.0),
+                (_, Some(m)) => m.value(sx, y).clamp(0.0, 1.0),
+                (_, None) => 1.0,
             };
             let alpha = (f32::from(a) * keep).round().clamp(0.0, 255.0) as u8;
             px[ty * tw + tx] = Color32::from_rgba_unmultiplied(p[0], p[1], p[2], alpha);

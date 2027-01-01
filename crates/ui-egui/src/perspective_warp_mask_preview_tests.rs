@@ -148,10 +148,81 @@ fn a_smart_objects_preview_keeps_its_mask_out_as_the_commit_leaves_the_mask_in_p
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     add_mask(&mut app, 200, 400, false);
     let (_, bounds) = layer_info(&app);
+    let origin = (bounds.x0, bounds.y0);
+    let ctx = app.ctx().clone();
+    crate::distort_ui::menu(&mut app, &ctx, "layer.smartObjects.perspectiveWarp", &json!({})).unwrap().unwrap();
+    // Layout leaves the picture where it is: the mask hides x 400..600 at its own place.
+    let (image, _) = session_preview(&app);
+    assert_eq!(alpha(&image, 250, 200, origin), 255, "shown where the mask shows");
+    assert_eq!(alpha(&image, 450, 200, origin), 0, "hidden where the mask hides, in Layout");
+
+    // Warp moves the picture 100 px left under the stationary mask (x 200..400).
+    let src = json!([[200.0, 150.0], [600.0, 150.0], [600.0, 450.0], [200.0, 450.0]]);
+    let dst = json!([[100.0, 150.0], [500.0, 150.0], [500.0, 450.0], [100.0, 450.0]]);
+    crate::tools::perspective_ui::control(&mut app, &json!({"planes": [{"src": src, "dst": dst}]})).unwrap();
+    crate::tools::perspective_ui::control(&mut app, &json!({"mode": "warp"})).unwrap();
+    crate::tools::perspective_ui::refresh_stationary(&mut app);
+    let (image, _) = session_preview(&app);
+    assert_eq!(alpha(&image, 450, 200, origin), 255, "source 450 lands at 350, where the mask shows");
+    assert_eq!(alpha(&image, 350, 200, origin), 255, "source 350 lands at 250, where the mask shows");
+    assert_eq!(alpha(&image, 520, 200, origin), 0, "source 520 lands at 420, where the mask hides");
+    assert_eq!(alpha(&image, 250, 200, origin), 0, "source 250 lands at 150, outside the mask");
+
+    // Back in Layout the picture is where it was, hidden as before.
+    crate::tools::perspective_ui::control(&mut app, &json!({"mode": "layout"})).unwrap();
+    crate::tools::perspective_ui::refresh_stationary(&mut app);
+    let (image, _) = session_preview(&app);
+    assert_eq!(alpha(&image, 450, 200, origin), 0, "hidden again in Layout");
+    assert_eq!(alpha(&image, 250, 200, origin), 255);
+}
+
+#[test]
+fn a_smart_object_without_a_mask_keeps_the_plain_preview() {
+    let mut app = app();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let (_, bounds) = layer_info(&app);
     let ctx = app.ctx().clone();
     crate::distort_ui::menu(&mut app, &ctx, "layer.smartObjects.perspectiveWarp", &json!({})).unwrap().unwrap();
     let (image, _) = session_preview(&app);
-    assert_eq!(alpha(&image, 450, 200, (bounds.x0, bounds.y0)), 255, "the mask does not travel with a smart object's pixels");
+    assert_eq!(alpha(&image, 450, 200, (bounds.x0, bounds.y0)), 255);
+}
+
+#[test]
+fn a_feather_blurs_only_the_mask_inside_the_document_where_the_layer_crosses_its_edge() {
+    let mut app = app();
+    // The layer reaches 64 px left of the document; the mask hides the document and shows what is left of it.
+    app.session
+        .edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(-64, 150, 64, 450), &[0.8, 0.2, 0.1, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mask = doc.layer_mut(id).unwrap().mask.as_mut().unwrap();
+            mask.linked = true;
+            mask.feather = 20.0;
+            for y in 100..500 {
+                for x in 0..W {
+                    mask.surface.write_pixel(x, y, &[0.0]);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    let bounds = app.session.active().unwrap().doc.layer(id).unwrap().surface().unwrap().content_bounds();
+    assert!(bounds.x0 < 0, "the layer reaches past the document's left edge");
+    begin(&mut app);
+    let (image, _) = session_preview(&app);
+    let origin = (bounds.x0, bounds.y0);
+    for x in [0, 5, 30] {
+        let want = result_alpha(&app, id, x, 300) * 255.0;
+        let got = alpha(&image, x, 300, origin);
+        assert!((f32::from(got) - want).abs() <= 2.0, "the visible edge at x={x}: the preview {got} matches the result {want}");
+    }
+    assert_eq!(alpha(&image, 5, 300, origin), 0, "the mask hides the document's edge; the white beyond it is not blurred in");
 }
 
 #[test]

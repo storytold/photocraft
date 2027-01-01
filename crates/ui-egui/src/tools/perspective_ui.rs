@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use craft::behavior::kurbo::{Point, Rect as DocRect};
-use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
+use craft::imaging::ui::transform_preview::{PreviewMask, PreviewPixels, PreviewTextures};
 use craft::imaging::ui::warp::perspective::{PerspectiveBar, PerspectiveEdit, PerspectiveSession, PerspectiveWarp, Plane, PlaneMode, Straighten};
 use craft::imaging::ui::{PreviewMap, PreviewQuality, TransformPreview};
 use craft::ui::contract::{Bind, Show as _};
@@ -68,6 +68,52 @@ pub struct PerspSession {
     /// The planes, the mode and the undo steps.
     pub warp: PerspectiveSession,
     pub(crate) textures: PreviewTextures,
+    /// A smart object with an enabled mask: the masks stay where they are in the commit, so the
+    /// texture is rebuilt with them applied at the pixels' destination.
+    stationary: Option<Stationary>,
+}
+
+/// The pieces to rebuild a smart object's preview texture behind its stationary masks.
+struct Stationary {
+    /// The layer's pixels, unmasked.
+    base: egui::ColorImage,
+    /// Document pixels per texel of `base`.
+    step: usize,
+    mask: crate::distort_ui::StationaryMask,
+    /// The planes the texture was built for: `None` for the picture where it is (Layout).
+    shown: Option<Vec<AlgoPlane>>,
+}
+
+impl Stationary {
+    /// `base` with each texel hidden as much as the masks hide the point the map sends it to.
+    fn image(&self, bounds: Rect, map: Option<&PerspectiveMap>) -> egui::ColorImage {
+        let [w, h] = self.base.size;
+        let half = self.step as f64 / 2.0;
+        let mut values = Vec::with_capacity(w * h);
+        for ty in 0..h {
+            for tx in 0..w {
+                let (x, y) = (f64::from(bounds.x0) + (tx * self.step) as f64 + half, f64::from(bounds.y0) + (ty * self.step) as f64 + half);
+                let (x, y) = map.map_or((x, y), |m| m.map(x, y));
+                values.push((self.mask.keep(x, y) * 255.0).round() as u8);
+            }
+        }
+        PreviewPixels::new(self.base.clone(), [1.0, 1.0]).masked(&PreviewMask::new(values, 1.0)).image
+    }
+}
+
+/// Rebuilds a masked smart object's texture when the planes it shows changed (in Warp; Layout
+/// leaves the picture where it is).
+pub(crate) fn refresh_stationary(app: &mut PhotocraftApp) {
+    let Some(s) = app.distort.perspective.as_mut() else { return };
+    let Some(st) = s.stationary.as_mut() else { return };
+    let planes = (s.warp.mode() == PlaneMode::Warp).then(|| to_algo(s.warp.planes()));
+    if st.shown == planes {
+        return;
+    }
+    let map = planes.as_deref().and_then(PerspectiveMap::new);
+    let image = st.image(s.bounds, map.as_ref());
+    s.textures = PreviewTextures::new(&mut app.texture_serials, format!("persp-{}", s.key), PreviewPixels::new(image, [1.0, 1.0]));
+    st.shown = planes;
 }
 
 impl PerspSession {
@@ -99,12 +145,23 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
     }
     let opacity = l.opacity * l.fill_opacity;
     let preview_doc = crate::distort_ui::without_layer(&st.doc, layer);
-    // A smart object's commit records a smart filter and leaves its mask where it is, so the mask
-    // does not move with the pixels: only a pixel layer's preview carries its linked mask.
-    let image = if smart {
-        crate::distort_ui::surface_image(&surface, bounds, 2048)
+    // A smart object's commit records a smart filter and leaves its masks where they are, so they
+    // do not move with the pixels: only a pixel layer's preview carries its linked mask through
+    // the texture. A smart object's texture is masked at the pixels' destination instead.
+    let stationary = if smart {
+        crate::distort_ui::StationaryMask::of(l, st.doc.bounds()).map(|mask| Stationary {
+            base: crate::distort_ui::surface_image(&surface, bounds, 2048),
+            step: crate::distort_ui::preview_step(bounds, 2048),
+            mask,
+            shown: None,
+        })
     } else {
-        crate::distort_ui::surface_image_masked(&surface, bounds, 2048, l, st.doc.bounds())
+        None
+    };
+    let image = match &stationary {
+        Some(st) => st.image(bounds, None),
+        None if smart => crate::distort_ui::surface_image(&surface, bounds, 2048),
+        None => crate::distort_ui::surface_image_masked(&surface, bounds, 2048, l, st.doc.bounds()),
     };
     let document = st.doc.id;
     let key = app.ui.alloc_id();
@@ -119,6 +176,7 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
         bounds,
         warp: PerspectiveSession::new(doc_rect(bounds)),
         textures,
+        stationary,
     });
     app.ui.status = tl!("Perspective Warp: draw planes along the image's perspective, then switch to Warp").into();
     Ok(())
@@ -163,6 +221,7 @@ pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
 /// drag cancels.
 pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
     let Some(size) = app.session.active().map(|st| [st.doc.size.width, st.doc.size.height]) else { return };
+    refresh_stationary(app);
     let Some(s) = app.distort.perspective.as_ref() else { return };
     // Layout leaves the picture where it is; Warp pushes it through the engine's map of the planes.
     let algo = to_algo(s.warp.planes());
