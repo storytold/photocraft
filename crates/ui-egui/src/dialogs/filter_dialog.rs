@@ -2767,10 +2767,13 @@ pub(super) fn note_lens_blur_range_scope(ui: &egui::Ui) {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct LensBlurRangeFocus {
     opening: u64,
     field: Option<egui::Id>,
+    /// The text field that had the keyboard when a row was first edited: a row always belongs to the same field, so a
+    /// commit that comes after a click into another field still names the right one.
+    rows: Vec<(String, egui::Id)>,
     /// A click may move focus after the old row drew. Its commit can arrive on the following pass.
     left: Option<(egui::Id, u64)>,
     prompt: Option<(u64, Option<egui::Id>)>,
@@ -2778,7 +2781,9 @@ struct LensBlurRangeFocus {
 
 /// Several Lens Blur fields can already be at a limit, including the field that raised the alert.
 /// Match the form's localized bounds so a clamp that changed no value still names the right range.
-pub(super) fn lens_blur_range_alert(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, alert: Option<Alert<'static>>) {
+/// `edited` are the rows the pass changed: the prompt gives focus back to the field that edited the row, else to the one
+/// that had the keyboard or had just lost it.
+pub(super) fn lens_blur_range_alert(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, alert: Option<Alert<'static>>, edited: &[String]) {
     use craft::ui::dialog::{PromptChoice, StandardPrompt};
     use craft::ui::runtime::focus;
 
@@ -2810,7 +2815,16 @@ pub(super) fn lens_blur_range_alert(app: &mut PhotocraftApp, ctx: &egui::Context
     let scope = ctx.data(|d| d.get_temp::<(u64, egui::Id)>(scope_key)).filter(|(shown, _)| *shown == pass);
     let field = scope.and_then(|(_, scope)| {
         let focused = focus::focused_rec(ctx).filter(|rec| rec.stop.text && focus::focus_in_scope(ctx, scope) == Some(true)).map(|rec| rec.stop.root);
-        let field = state.left.filter(|(_, left)| pass.saturating_sub(*left) <= 1).map(|(field, _)| field).or(state.field).or(focused);
+        // The first edit of a row comes from the field that has the keyboard, so the row's commit later names that field.
+        if let Some(owner) = state.field {
+            for row in edited {
+                if state.rows.iter().all(|(known, _)| known != row) {
+                    state.rows.push((row.clone(), owner));
+                }
+            }
+        }
+        let editor = edited.iter().find_map(|row| state.rows.iter().find(|(known, _)| known == row).map(|(_, field)| *field));
+        let field = editor.or(state.left.filter(|(_, left)| pass.saturating_sub(*left) <= 1).map(|(field, _)| field)).or(state.field).or(focused);
         if state.field != focused {
             state.left = state.field.map(|field| (field, pass));
             state.field = focused;

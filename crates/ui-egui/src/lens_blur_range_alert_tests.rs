@@ -79,6 +79,26 @@ fn lens_blur_clicking_another_field_returns_focus_to_the_corrected_field() {
 }
 
 #[test]
+fn lens_blur_a_field_left_unchanged_does_not_take_the_focus_back_from_the_edited_one() {
+    let (mut h, id) = open_lens_blur();
+    // Radius only has the keyboard; Blade Curvature is then clicked and edited in the passes that follow.
+    h.get_by_role_and_label(Role::SpinButton, "Radius").click();
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::SpinButton, "Blade Curvature").click();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text("9999".into()));
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().framework.dialogs.open_dialogs().len(), 2);
+    h.get_by_role_and_label(Role::Label, "A value between 0 and 100 is required. Closest value inserted.");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::SpinButton, "Blade Curvature").is_focused());
+    assert_eq!(fields(h.state(), id).number("bladeCurvature"), Some(100.0));
+}
+
+#[test]
 fn lens_blur_reopening_does_not_restore_focus_from_a_cancelled_range_prompt() {
     let (mut h, id) = open_lens_blur();
     let edited = "Blade Curvature";

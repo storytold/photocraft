@@ -593,7 +593,8 @@ pub(crate) mod params {
                 range = Some(craft::ui::dialog::Alert::new(tl!("Smart Blur"), message));
             }
             if key.as_deref() == Some(filter_dialog::rows::LENS_BLUR) {
-                filter_dialog::lens_blur_range_alert(app, ctx, id, range.take());
+                let edited = dialog.take_edited();
+                filter_dialog::lens_blur_range_alert(app, ctx, id, range.take(), &edited);
             } else if let Some(command) = key.as_deref().filter(|command| filter_dialog::words_range_alerts(command)) {
                 // These filters' alerts carry their name and plain limits, from the rows that were edited last.
                 let edited = filter_dialog::rows_in_hand(ctx, id, dialog.take_edited());

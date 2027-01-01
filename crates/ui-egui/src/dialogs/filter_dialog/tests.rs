@@ -23,17 +23,17 @@ fn lens_blur_shows_an_alert_during_its_range_prompt_and_deduplicates_it() {
     let ctx = app.ctx().clone();
     let mut bounds = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=100.0);
     bounds.whole = true;
-    lens_blur_range_alert(&mut app, &ctx, id, Some(Alert::range(tl!("PhotoCraft"), &bounds, &Env::of_root(&ctx))));
+    lens_blur_range_alert(&mut app, &ctx, id, Some(Alert::range(tl!("PhotoCraft"), &bounds, &Env::of_root(&ctx))), &[]);
     let prompt = app.framework.dialogs.get::<StandardPrompt>().expect("a Lens Blur range prompt").id();
 
     let alert = || Alert::new("PhotoCraft", "Additional range alert");
-    lens_blur_range_alert(&mut app, &ctx, id, Some(alert()));
+    lens_blur_range_alert(&mut app, &ctx, id, Some(alert()), &[]);
     let dialogs = &app.framework.dialogs;
     let fallback = dialogs.get::<HostedAlert>().expect("the additional alert");
     assert_eq!(fallback.json_fields(), Some(json!({"message": "Additional range alert"})));
     assert!(dialogs.stack().contains(prompt));
     let first = dialogs.open_serial(fallback.id()).unwrap();
-    lens_blur_range_alert(&mut app, &ctx, id, Some(alert()));
+    lens_blur_range_alert(&mut app, &ctx, id, Some(alert()), &[]);
     assert!(app.framework.dialogs.get_by_open_serial::<HostedAlert>(first).is_some());
 }
 
@@ -52,7 +52,7 @@ fn lens_blur_keeps_an_existing_alert_when_a_prompt_blocks_the_named_range_prompt
     crate::dialogs::alerts::open_prompt(&mut app, StandardPrompt::custom("Another prompt")).unwrap();
     let fallback = crate::dialogs::alerts::show(&mut app, alert());
     let first = app.framework.dialogs.open_serial(fallback).unwrap();
-    lens_blur_range_alert(&mut app, &ctx, id, Some(alert()));
+    lens_blur_range_alert(&mut app, &ctx, id, Some(alert()), &[]);
     assert!(app.framework.dialogs.get_by_open_serial::<HostedAlert>(first).is_some());
 }
 
