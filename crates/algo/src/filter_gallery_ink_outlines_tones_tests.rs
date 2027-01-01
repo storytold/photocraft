@@ -234,7 +234,7 @@ fn single_tone_and_meeting_or_crossing_shares_produce_valid_pixels() {
     for tone in [[0.0, 0.0, 0.0], [0.5, 0.5, 0.5], [1.0, 1.0, 1.0], [0.8, 0.2, 0.4]] {
         let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
         s.fill_rect(b, &[tone[0], tone[1], tone[2], 1.0]);
-        for (dark, light) in [(20.0, 10.0), (50.0, 50.0), (0.0, 0.0), (80.0, 80.0)] {
+        for (dark, light) in [(20.0, 10.0), (50.0, 50.0), (0.0, 0.0), (80.0, 80.0), (20.0, 0.0), (0.0, 10.0), (100.0, 0.0), (0.0, 100.0)] {
             let out = run_ink(&s, b, b, ink_outlines(4.0, dark, light), 32);
             let px = out.read_region(b);
             assert!(

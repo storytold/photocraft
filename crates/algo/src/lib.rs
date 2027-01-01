@@ -1608,7 +1608,9 @@ fn gallery_global_domain(effects: &[GalleryEffect], area: Rect, bounds: Rect, ex
 }
 
 /// Rejects hostile or overflowing padded global source windows for Filter Gallery stacks before
-/// `global_source` allocates them.
+/// `global_source` allocates them. The window is the whole layer, not one tile, so the cap is 2 Gi
+/// samples (8 GiB of `f32`, about 130 MP RGBA with the working copies), well above the 512M-sample
+/// cap of a single radius-path tile.
 fn gallery_global_source_fits(params: &FilterParams, area: Rect, bounds: Rect, extent: Option<Rect>, has_selection: bool, channels: usize) -> bool {
     let FilterParams::FilterGallery { effects } = params else { return true };
     let pad = artistic_fx::prepared_halo(effects);
@@ -1623,7 +1625,7 @@ fn gallery_global_source_fits(params: &FilterParams, area: Rect, bounds: Rect, e
     let Some(h) = (domain.height() as usize).checked_add(pad2) else { return false };
     let Some(read_samples) = w.checked_mul(h).and_then(|px| px.checked_mul(per_pixel)) else { return false };
     let Some(bytes) = read_samples.checked_mul(std::mem::size_of::<f32>()) else { return false };
-    read_samples <= 512 * 1024 * 1024 && bytes <= isize::MAX as usize
+    read_samples <= 2 * 1024 * 1024 * 1024 && bytes <= isize::MAX as usize
 }
 
 /// The pixels a global filter reads for `area`: the bounds and the area, or for Displace the

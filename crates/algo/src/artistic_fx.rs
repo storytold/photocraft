@@ -1264,7 +1264,9 @@ fn max_channel(p: &Px) -> f32 {
 
 /// Whole-image black and white percentile points on each visible pixel's largest channel inside
 /// `measure_rect` (excluding halo padding and fully transparent pixels): `dark_pct` from the dark
-/// end sets the black point and `light_pct` from the light end sets the white point.
+/// end sets the black point and `light_pct` from the light end sets the white point. A layer of
+/// one tone (every counted pixel in one 8-bit bin) or with nothing to count keeps the full range
+/// `(0, 1)`, so it is not stretched.
 fn ink_tone_points(win: &Win, hidden: &[bool], measure_rect: Rect, dark_pct: f32, light_pct: f32) -> (f32, f32) {
     let sample_rect = win.r.intersect(&measure_rect);
     if sample_rect.is_empty() || win.c.is_empty() {
@@ -1295,7 +1297,9 @@ fn ink_tone_points(win: &Win, hidden: &[bool], measure_rect: Rect, dark_pct: f32
             }
         }
     }
-    if count_total == 0 {
+    // A single occupied bin is one tone: no stretch, whatever the two intensities are. Fixed
+    // points of 0 or 1 (an intensity of 0) would otherwise still black it out or brighten it.
+    if count_total == 0 || hist.iter().filter(|&&count| count > 0).count() == 1 {
         return (0.0, 1.0);
     }
     let total = count_total as f64;
