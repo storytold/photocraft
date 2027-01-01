@@ -123,7 +123,7 @@ pub(crate) fn close_held(app: &PhotocraftApp) -> bool {
     app.ui.transform.as_ref().is_some_and(|transform| here() && (transform.change_applied() || crate::transform_tool::holds_bend(app)))
 }
 
-/// A layer inside an artboard still has its own Properties page.
+/// Whether the active layer is an artboard with neither its pixel nor its vector mask targeted.
 fn artboard_page(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return false };
