@@ -441,5 +441,174 @@ fn record_again_pattern_fill_replaces_the_step_and_keeps_its_layer_properties() 
     assert_eq!(step.params["opacity"].as_f64(), Some(0.5));
 }
 
+#[test]
+fn record_again_tree_preserves_omitted_and_numeric_leaves_type() {
+    // 1. An existing Tree step that omits `leavesType` keeps it omitted when confirmed unchanged
+    //    (even after another Tree dialog remembered a different choice) or when editing another field.
+    let mut h = harness(crate::filter_dialog::TREE_FILTER, json!({"baseTreeType": 2, "defaultLeaves": false, "leavesColor": "#cc4411"}));
+    let fresh = crate::filter_dialog::open(h.state_mut(), crate::filter_dialog::TREE_FILTER).unwrap();
+    h.run_steps(3);
+    assert_eq!(set_field(&mut h, fresh, "defaultLeaves", json!(false))["ok"], true);
+    assert_eq!(set_field(&mut h, fresh, "leavesType", json!("7"))["ok"], true);
+    confirm(&mut h, fresh).unwrap();
+
+    let id = open(&mut h);
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert!(step.params.get("leavesType").is_none(), "confirming unchanged must preserve omitted leavesType: {}", step.params);
+    assert_eq!(step.params["defaultLeaves"], json!(false));
+
+    let id = open(&mut h);
+    assert_eq!(set_field(&mut h, id, "lightDirection", json!(4))["ok"], true);
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert!(step.params.get("leavesType").is_none(), "editing an unrelated field must preserve omitted leavesType: {}", step.params);
+    assert_eq!(step.params["lightDirection"].as_f64(), Some(4.0));
+
+    // Explicitly selecting a leaf shape (including shape "1") records it on confirmation.
+    let id = open(&mut h);
+    assert_eq!(set_field(&mut h, id, "leavesType", json!("1"))["ok"], true);
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert_eq!(step.params["leavesType"], json!("1"));
+
+    // 2. Recorded integer (3) and whole-number float (3.0) values both reopen and confirm as "3".
+    for recorded in [json!(3), json!(3.0)] {
+        let mut h = harness(crate::filter_dialog::TREE_FILTER, json!({"baseTreeType": 1, "defaultLeaves": false, "leavesType": recorded}));
+        let id = open(&mut h);
+        let shown =
+            h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id).and_then(|d| d.fields).and_then(|f| f.get("leavesType").cloned());
+        assert_eq!(shown, Some(json!("3")), "recorded {recorded} should reopen as \"3\"");
+        confirm(&mut h, id).unwrap();
+        let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+        assert_eq!(step.params["leavesType"], json!("3"), "recorded {recorded} should confirm as \"3\"");
+    }
+
+    // 3. A fraction rounds to the shape the command draws (3.5 draws shape 4), as the command reads it.
+    let mut h = harness(crate::filter_dialog::TREE_FILTER, json!({"baseTreeType": 1, "defaultLeaves": false, "leavesType": 3.5}));
+    let id = open(&mut h);
+    let shown = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id).and_then(|d| d.fields).and_then(|f| f.get("leavesType").cloned());
+    assert_eq!(shown, Some(json!("4")), "a fractional leavesType shows the shape it draws");
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert_eq!(step.params["leavesType"], json!("4"), "confirming keeps the shape the step draws");
+}
+
+/// Paused playback opens a step the schema would refuse (Record Again refuses it) on the shape the command draws: the
+/// renderer clamps `leavesType` to 1..=16 and the command reads a whole-number string as a number.
+#[test]
+fn a_recorded_tree_step_beyond_the_last_shape_opens_on_the_shape_it_draws() {
+    let tree = crate::filter_dialog::TREE_FILTER;
+    for (recorded, shape) in [(json!(20), "16"), (json!("20"), "16"), (json!(" 7 "), "7"), (json!(0), "1"), (json!("0"), "1"), (json!(4_000_000_000u64), "16")]
+    {
+        let mut h = harness(tree, json!({}));
+        let app = h.state_mut();
+        let editor = super::open_recorded_editor(app, tree, &json!({"defaultLeaves": false, "leavesType": recorded})).unwrap();
+        crate::dialogs::testing::show(app);
+        let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(editor).expect("the dialog is open");
+        let sent = crate::filter_dialog::command_params(tree, dialog.fields());
+        assert_eq!(sent["leavesType"], json!(shape), "recorded {recorded} opens as shape {shape}");
+    }
+
+    // A negative value or one past u32::MAX is refused by the command, so it is left as it is.
+    for recorded in [json!(-3), json!(5_000_000_000u64), json!("-3")] {
+        let mut h = harness(tree, json!({}));
+        let app = h.state_mut();
+        let editor = super::open_recorded_editor(app, tree, &json!({"defaultLeaves": false, "leavesType": recorded})).unwrap();
+        crate::dialogs::testing::show(app);
+        let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(editor).expect("the dialog is open");
+        let sent = crate::filter_dialog::command_params(tree, dialog.fields());
+        assert_eq!(sent["leavesType"], json!("1"), "recorded {recorded} is not read as a shape");
+    }
+}
+
+/// Alt+Reset on a recorded Tree step that left `leavesType` out keeps it out; OK records none until a shape is chosen.
+#[test]
+fn record_again_tree_reset_keeps_omitted_leaves_type_omitted() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(crate::filter_dialog::TREE_FILTER, json!({"baseTreeType": 2, "defaultLeaves": false}));
+    let id = open(&mut h);
+    h.get_by_label("Cancel").click_modifiers(egui::Modifiers::ALT);
+    h.run_steps(5);
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert!(step.params.get("leavesType").is_none(), "Reset must not write a leavesType: {}", step.params);
+
+    // A shape the user chose before Reset goes with the other values: Reset leaves it out again.
+    let id = open(&mut h);
+    assert_eq!(set_field(&mut h, id, "leavesType", json!("5"))["ok"], true);
+    h.get_by_label("Cancel").click_modifiers(egui::Modifiers::ALT);
+    h.run_steps(5);
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert!(step.params.get("leavesType").is_none(), "Reset after choosing a shape goes back to none: {}", step.params);
+}
+
+/// A recorded Tree step with a colour but no flag opens on the flags the command draws it with, and the flags it names stay.
+#[test]
+fn a_recorded_tree_colour_without_its_flag_opens_with_the_flag_the_command_infers() {
+    let tree = crate::filter_dialog::TREE_FILTER;
+    let opened = |step: Value| {
+        let mut h = harness(tree, json!({}));
+        let app = h.state_mut();
+        let editor = super::open_recorded_editor(app, tree, &step).unwrap();
+        crate::dialogs::testing::show(app);
+        let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(editor).expect("the dialog is open");
+        crate::filter_dialog::command_params(tree, dialog.fields())
+    };
+    let sent = opened(json!({"leavesColor": "#cc4411", "leavesType": "3", "branchesColor": "#112233"}));
+    assert_eq!(sent["defaultLeaves"], json!(false));
+    assert_eq!(sent["customBranchColor"], json!(true));
+    assert_eq!(sent["leavesColor"], json!("#cc4411"));
+    assert_eq!(sent["leavesType"], json!("3"));
+
+    // Flags the step names are not changed; a step with no colour keeps the dialog's defaults.
+    let sent = opened(json!({"defaultLeaves": true, "leavesColor": "#cc4411", "customBranchColor": false, "branchesColor": "#112233"}));
+    assert_eq!(sent["defaultLeaves"], json!(true));
+    assert_eq!(sent["customBranchColor"], json!(false));
+    let sent = opened(json!({"baseTreeType": 2}));
+    assert_eq!(sent["defaultLeaves"], json!(true));
+    assert_eq!(sent["customBranchColor"], json!(false));
+}
+
+/// A Tree step recorded with no parameters at all leaves `leavesType` out as well, as one with other parameters does.
+#[test]
+fn record_again_empty_tree_step_keeps_leaves_type_omitted() {
+    let mut h = harness(crate::filter_dialog::TREE_FILTER, json!({}));
+    let id = open(&mut h);
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert!(step.params.get("leavesType").is_none(), "an empty step confirmed unchanged stays without leavesType: {}", step.params);
+
+    // Choosing a shape records it.
+    let id = open(&mut h);
+    assert_eq!(set_field(&mut h, id, "defaultLeaves", json!(false))["ok"], true);
+    assert_eq!(set_field(&mut h, id, "leavesType", json!("1"))["ok"], true);
+    confirm(&mut h, id).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert_eq!(step.params["leavesType"], json!("1"));
+}
+
+/// OK on a recorded Tree step of a playing action is a use of the dialog: the menu's dialog opens on its values next.
+#[test]
+fn confirming_a_recorded_tree_step_during_playback_is_the_last_ok() {
+    let tree = crate::filter_dialog::TREE_FILTER;
+    let mut h = harness(tree, json!({}));
+    let app = h.state_mut();
+    let editor = super::open_recorded_editor(app, tree, &json!({"baseTreeType": 2, "defaultLeaves": false})).unwrap();
+    let token = app.paused_playbacks.pause("A".into(), 1, app.session.authorize);
+    app.paused_playbacks.paused.get_mut(&token).expect("the paused playback").dialog = Some(editor);
+    crate::dialogs::testing::show(app);
+    crate::dialogs::testing::confirm(app, editor).unwrap();
+
+    let menu = crate::filter_dialog::open(app, tree).unwrap();
+    crate::dialogs::testing::show(app);
+    let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(menu).expect("the dialog is open");
+    let sent = crate::filter_dialog::command_params(tree, dialog.fields());
+    assert_eq!(sent["baseTreeType"].as_f64(), Some(2.0), "the menu dialog opens on the step's tree");
+    assert_eq!(sent["defaultLeaves"], json!(false));
+    assert_eq!(sent["leavesType"], json!("1"), "a leavesType the step left out keeps the row's default");
+}
+
 #[path = "unchanged_scripted_values_tests.rs"]
 mod unchanged_scripted_values_tests;

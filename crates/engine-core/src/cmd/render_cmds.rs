@@ -237,17 +237,32 @@ pub(crate) fn smart_object_refusal(s: &Session, id: &str, p: &Value) -> Result<(
     }
 }
 
+/// The flags a Tree step leaves out that its colours imply: a `leavesColor` without `defaultLeaves` means custom leaves
+/// (`defaultLeaves: false`), a `branchesColor` without `customBranchColor` means `customBranchColor: true`. A colour the
+/// command cannot read is dropped, so it implies nothing, and a flag the step names is never changed. The Tree dialog opens
+/// a recorded step on the same flags the command draws it with.
+pub fn tree_colour_flags(step: &Map<String, Value>) -> Map<String, Value> {
+    let mut flags = Map::new();
+    for (colour, flag, implied) in [("leavesColor", "defaultLeaves", false), ("branchesColor", "customBranchColor", true)] {
+        if step.get(colour).is_some_and(|v| parse_colour(v).is_some()) && !step.contains_key(flag) {
+            flags.insert(flag.into(), json!(implied));
+        }
+    }
+    flags
+}
+
 fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
     smart_object_refusal(s, "filter.render.tree", p)?;
     let mut m = normalized(p, &["leavesColor", "branchesColor"]);
     index_param(&mut m, "baseTreeType", &render2::tree_type_names());
-    if m.contains_key("leavesColor") && !m.contains_key("defaultLeaves") {
-        m.insert("defaultLeaves".into(), json!(false));
+    if let Some(val) = m.get("leavesType").and_then(Value::as_str)
+        && let Ok(n) = val.trim().parse::<u32>()
+    {
+        m.insert("leavesType".into(), json!(n));
     }
-    if m.contains_key("branchesColor") && !m.contains_key("customBranchColor") {
-        m.insert("customBranchColor".into(), json!(true));
-    }
-    whole_numbers(&mut m, &["baseTreeType", "lightDirection", "seed"]);
+    let flags = tree_colour_flags(&m);
+    m.extend(flags);
+    whole_numbers(&mut m, &["baseTreeType", "lightDirection", "leavesType", "seed"]);
     let spec: TreeSpec = spec_from(m)?;
     let prims = render2::tree(&spec, selected_area(s)?);
     let name = render2::tree_type_names()[(spec.base_tree_type.clamp(1, 34) - 1) as usize];
@@ -323,7 +338,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Tree…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"baseTreeType":1..34=1,"lightDirection":1..5=3,"leavesAmount":0..100=50,"leavesSize":0..200=100,"branchesHeight":50..300=100,"branchesThickness":50..200=100,"defaultLeaves":bool=true,"leavesColor":color,"customBranchColor":bool,"branchesColor":color,"flatShading":bool,"tilt":0..24=0,"seed":u32=0,"x":0..1=0.5,"y":0..1=0.95,"size":0.05..2=0.8,"newLayer":bool} → {layer,newLayer,bounds,primitives,treeType}"##,
+            params: r##"{"baseTreeType":1..34=1,"lightDirection":1..5=3,"leavesAmount":0..100=50,"leavesSize":0..200=100,"branchesHeight":50..300=100,"branchesThickness":50..200=100,"defaultLeaves":bool=true,"leavesType":"1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16"|1..16=1,"leavesColor":color,"customBranchColor":bool,"branchesColor":color,"flatShading":bool,"tilt":0..24=0,"seed":u32=0,"x":0..1=0.5,"y":0..1=0.95,"size":0.05..2=0.8,"newLayer":bool} → {layer,newLayer,bounds,primitives,treeType}"##,
             enabled: has_doc,
             run: run_tree,
             journal: true,
@@ -458,6 +473,8 @@ mod tests {
         for (id, p) in [
             ("filter.render.tree", json!({"baseTreeType": -1.0})),
             ("filter.render.tree", json!({"lightDirection": 1e300})),
+            ("filter.render.tree", json!({"leavesType": -1.0})),
+            ("filter.render.tree", json!({"leavesType": "banana"})),
             ("filter.render.tree", json!({"seed": -0.6})),
             ("filter.render.pictureFrame", json!({"lines": -3.5})),
             ("filter.render.pictureFrame", json!({"seed": 5e9})),
@@ -467,6 +484,30 @@ mod tests {
             let e = s.execute(id, p.clone()).expect_err(&format!("{id} {p}"));
             assert!(e.to_string().contains("invalid parameters"), "{id} {p}: {e}");
         }
+    }
+
+    #[test]
+    fn tree_leaves_type_accepts_string_and_number_and_preserves_recorded_steps() {
+        let mut s = session(8);
+        // String "3" (dialog payload), integer 3, and whole float 3.0 render identically.
+        s.execute("filter.render.tree", json!({"baseTreeType": 1, "defaultLeaves": false, "leavesType": "3"})).unwrap();
+        let from_str = pixels(&s);
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("filter.render.tree", json!({"baseTreeType": 1, "defaultLeaves": false, "leavesType": 3})).unwrap();
+        let from_int = pixels(&s);
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("filter.render.tree", json!({"baseTreeType": 1, "defaultLeaves": false, "leavesType": 3.0})).unwrap();
+        let from_float = pixels(&s);
+        assert_eq!(from_str, from_int);
+        assert_eq!(from_int, from_float);
+
+        // Omitting leavesType on a recorded step with leavesColor keeps the tree's own leaf shape (differs from leavesType 1).
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("filter.render.tree", json!({"baseTreeType": 2, "leavesColor": "#cc4411"})).unwrap();
+        let recorded = pixels(&s);
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("filter.render.tree", json!({"baseTreeType": 2, "defaultLeaves": false, "leavesColor": "#cc4411", "leavesType": 1})).unwrap();
+        assert_ne!(recorded, pixels(&s), "recorded step without leavesType keeps Maple's own leaf shape");
     }
 
     #[test]

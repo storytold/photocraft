@@ -54,6 +54,7 @@ const MOTION_BLUR: &str = "filter.blur.motionBlur";
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
 pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
 const COLOR_HALFTONE_CHANNELS: [&str; 4] = ["channel1", "channel2", "channel3", "channel4"];
+pub(crate) const TREE_FILTER: &str = "filter.render.tree";
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -831,6 +832,14 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         if command == "filter.stylize.oilPaint" && matches!(p.key.as_str(), "angle" | "shine") { p.enabled_when("lighting", true) } else { p }
     }
 
+    fn tree_leaves_type_row(command: &str, p: Param) -> Param {
+        if command == TREE_FILTER && p.key == "leavesType" {
+            p.enabled_when("defaultLeaves", false).lists_every_option().option_pictures(craft::ui::list::ThumbAspect::SQUARE, paint_tree_leaf_option)
+        } else {
+            p
+        }
+    }
+
     fn wave_limit_row(command: &str, p: Param) -> Param {
         if command != "filter.distort.wave" {
             return p;
@@ -914,6 +923,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p = angle_row(command, p);
             p = oil_paint_lighting_row(command, p);
+            p = tree_leaves_type_row(command, p);
             // Convert to Frame's rows in Record Again: the menu dialog's Name text (#29647) and its
             // 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
             if command == "layer.frame.convert"
@@ -1336,7 +1346,7 @@ pub(crate) fn field_for(param: &Param, value: &Value) -> Option<FieldValue> {
         ParamKind::Int { .. } => FieldValue::Int(value.as_i64()?),
         ParamKind::Range { .. } | ParamKind::Number { .. } | ParamKind::Angle { .. } | ParamKind::OptionalNumber { .. } => FieldValue::Number(value.as_f64()?),
         ParamKind::Choice { .. } | ParamKind::Radio { .. } | ParamKind::Text { .. } | ParamKind::Pattern { .. } => {
-            FieldValue::Text(value.as_str().map(str::to_owned).or_else(|| value.as_i64().map(|i| i.to_string()))?)
+            FieldValue::Text(value.as_str().map(str::to_owned).or_else(|| grid_cell(value).map(|i| i.to_string()))?)
         }
         ParamKind::Grid { .. } => FieldValue::Grid(value.as_array()?.iter().map(grid_cell).collect::<Option<Vec<_>>>()?),
         ParamKind::Point { .. } => {
@@ -1508,15 +1518,17 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
 }
 
-/// A recorded Shape Blur step opens through [`open_smart_edit`], on its own values and with no remember key, so that
-/// Reset gives those values back (#31918). Its OK is a use of the dialog all the same: the menu dialog opens on it
+/// A recorded Shape Blur or Tree step opens through [`open_smart_edit`], on its own values and with no remember key. Shape
+/// Blur's Reset gives those values back (#31918); Tree's goes to the defaults, except that a `leavesType` the step left
+/// out stays out. Its OK is a use of the dialog all the same: the menu dialog opens on it
 /// next, as it does after any other recorded step. The values are saved as the dialog would, through the rows of the
-/// menu dialog: the library shape's entry has no row there and is not kept.
-fn remember_recorded_shape_blur(app: &mut PhotocraftApp, ctx: &egui::Context, result: &ParamResult) {
+/// menu dialog: the library shape's entry has no row there and is not kept, and a Tree `leavesType` the step left out
+/// (so absent from the result) keeps the row's default.
+fn remember_recorded_step(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, result: &ParamResult) {
     use craft::ui::runtime::memory::set_saved_value;
-    let Some(spec) = photocraft_engine::commands::find(rows::SHAPE_BLUR) else { return };
-    let params = params(app, rows::SHAPE_BLUR, spec.params);
-    let key = SaveKey::named(super::params::memory_scope(rows::SHAPE_BLUR));
+    let Some(spec) = photocraft_engine::commands::find(command) else { return };
+    let params = params(app, command, spec.params);
+    let key = SaveKey::named(super::params::memory_scope(command));
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(ParamDialog::remembered(&params, &result.fields)));
 }
 
@@ -2174,6 +2186,16 @@ pub(crate) fn open_recorded_warp_text(app: &mut PhotocraftApp, params: &Value) -
     open_as(app, "type.warpText", previews("type.warpText"), None, Some(params), &fixed)
 }
 
+/// Opens Tree for a recorded step, keeping the locked-layer alert and leaving an omitted `leavesType`
+/// unset so preview and confirmation preserve the tree's own leaf shape until a shape is chosen (#32279).
+pub(crate) fn open_recorded_tree(app: &mut PhotocraftApp, recorded: &Map<String, Value>) -> Result<DialogId, String> {
+    if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, TREE_FILTER) {
+        crate::dialogs::alerts::alert(app, message);
+        return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
+    }
+    open_smart_edit(app, TREE_FILTER, recorded, Value::Null)
+}
+
 /// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
 /// `%` of that layer, which the step converts, rather than of the active one (#20578).
 pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
@@ -2528,7 +2550,11 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     let mut params = params(app, layer_rows.as_deref().unwrap_or(command), spec.params);
     let library_shape = command == rows::SHAPE_BLUR && rows::offer_library_shape(&mut params, recorded);
     let base = fields(app, command, &params);
-    let reset = reset_values(command, &params, &base);
+    let mut reset = reset_values(command, &params, &base);
+    // A Tree step that left `leavesType` out keeps it out on Reset as well: no shape is chosen until the user picks one (#32279).
+    if filter_of(command) == TREE_FILTER && recorded.get("leavesType").is_none_or(Value::is_null) {
+        reset.remove("leavesType");
+    }
     let mut opening = base;
     // A Color Lookup filter recorded without interpolation or dither renders with the engine's defaults, not the
     // dialog's (#14419); OK replaces the params, so it opens on what it renders with.
@@ -2538,6 +2564,15 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         &as_rendered
     } else if command == photocraft_engine::lens_cmds::LENS {
         as_rendered = lens_scale_as_rendered(&mut params, recorded);
+        &as_rendered
+    } else if filter_of(command) == TREE_FILTER {
+        // A Tree step that leaves out a colour flag is drawn as the command reads it, so the dialog opens on those flags
+        // and its preview and OK keep the step's colours.
+        as_rendered = {
+            let mut step = recorded.clone();
+            step.extend(photocraft_engine::render_cmds::tree_colour_flags(recorded));
+            step
+        };
         &as_rendered
     } else if command == photocraft_engine::render_cmds::FLAME {
         // A Flame filter recorded before #30294 names its fifth type `multipleFlamesVariousLength`.
@@ -2584,6 +2619,9 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     }
     if library_shape {
         opening.set("shape", rows::LIBRARY_SHAPE);
+    }
+    if filter_of(command) == TREE_FILTER && recorded.get("leavesType").is_none_or(Value::is_null) {
+        opening.set_mixed("leavesType");
     }
     crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), true);
@@ -3584,8 +3622,8 @@ pub(super) fn finish(
         }
         remember_successful_dialog_options(ctx, &cmd, result);
         // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
-        if token.is_some() && command == rows::SHAPE_BLUR && captured.is_null() {
-            remember_recorded_shape_blur(app, ctx, result);
+        if token.is_some() && (command == rows::SHAPE_BLUR || command == TREE_FILTER) && captured.is_null() {
+            remember_recorded_step(app, ctx, command, result);
         }
         // Put back while the job runs: `remember_runs` stores the size when it lands.
         if let (Some(before), Ok(reply)) = (held_size, &outcome)
@@ -4430,6 +4468,99 @@ mod match_color_use_selection_state_tests;
 #[cfg(test)]
 #[path = "trace_contour_edge_tests.rs"]
 mod trace_contour_edge_tests;
+
+/// Bounding box of one [`photocraft_algo::render2::Shape`] in its local coordinate space.
+fn shape_extent(shape: photocraft_algo::render2::Shape) -> (f32, f32, f32, f32) {
+    match shape {
+        photocraft_algo::render2::Shape::Capsule { a, b, ra, rb } => {
+            let r = ra.max(rb);
+            (a.0.min(b.0) - r, a.1.min(b.1) - r, a.0.max(b.0) + r, a.1.max(b.1) + r)
+        }
+        photocraft_algo::render2::Shape::Ellipse { c, rx, ry, angle } => {
+            let (sn, cs) = angle.sin_cos();
+            let ex = (rx * cs).hypot(ry * sn);
+            let ey = (rx * sn).hypot(ry * cs);
+            (c.0 - ex, c.1 - ey, c.0 + ex, c.1 + ey)
+        }
+    }
+}
+
+/// Paints one leaf silhouette thumbnail (1–16) for Filter › Render › Tree's `Leaves Type` dropdown (#32279).
+fn paint_tree_leaf_option(id: &str, cx: &craft::ui::primitives::ContentPainterCx, rect: egui::Rect) {
+    let Ok(kind) = id.parse::<u32>() else { return };
+    if !(1..=photocraft_algo::render2::LEAF_TYPES).contains(&kind) {
+        return;
+    }
+    let prims = photocraft_algo::render2::leaf_type_prims(kind, (0.0, 0.0), 10.0, -std::f32::consts::FRAC_PI_2, [1.0; 4], [1.0; 4]);
+    let Some((x0, y0, x1, y1)) = prims.iter().map(|prim| shape_extent(prim.shape)).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+    else {
+        return;
+    };
+    let span = (x1 - x0).max(y1 - y0).max(1e-3);
+    let inner = rect.shrink(rect.width().min(rect.height()) * 0.14);
+    let scale = inner.width().min(inner.height()) / span;
+    let mid = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+    let to_pos = |pt: (f32, f32)| egui::pos2(inner.center().x + (pt.0 - mid.0) * scale, inner.center().y + (pt.1 - mid.1) * scale);
+    let ink = cx.ink();
+    let mut shapes = Vec::with_capacity(prims.len() * 3);
+    for prim in prims {
+        match prim.shape {
+            photocraft_algo::render2::Shape::Ellipse { c, rx, ry, angle } => {
+                let (sn, cs) = angle.sin_cos();
+                let axes = [egui::vec2(rx * scale * cs, rx * scale * sn), egui::vec2(-ry * scale * sn, ry * scale * cs)];
+                shapes.push(egui::Shape::convex_polygon(craft::ui::primitives::ellipse(to_pos(c), axes), ink, egui::Stroke::NONE));
+            }
+            photocraft_algo::render2::Shape::Capsule { a, b, ra, rb } => {
+                let (pa, pb) = (to_pos(a), to_pos(b));
+                shapes.push(egui::Shape::line_segment([pa, pb], egui::Stroke::new(((ra + rb) * scale).max(1.0), ink)));
+                shapes.push(egui::Shape::circle_filled(pa, (ra * scale).max(0.5), ink));
+                shapes.push(egui::Shape::circle_filled(pb, (rb * scale).max(0.5), ink));
+            }
+        }
+    }
+    cx.data_shapes(shapes);
+}
+
+#[cfg(test)]
+#[test]
+fn tree_leaves_type_row_has_sixteen_choices_and_greys_with_default_leaves() {
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::NodeT as _, kittest::Queryable as _};
+
+    let _lang = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 120, "height": 120})).unwrap();
+    let spec = photocraft_engine::commands::find("filter.render.tree").unwrap();
+    let rows = params(&mut app, "filter.render.tree", spec.params);
+    let leaves_type = rows.iter().find(|p| p.key == "leavesType").expect("Leaves Type row");
+    assert_eq!(leaves_type.label.as_str(), "Leaves Type");
+    let ParamKind::Choice { options, default, .. } = &leaves_type.kind else { panic!("expected choice param") };
+    let expected: Vec<String> = (1..=photocraft_algo::render2::LEAF_TYPES).map(|i| i.to_string()).collect();
+    let ids: Vec<String> = options.iter().map(|(id, _)| id.clone()).collect();
+    assert_eq!(ids, expected);
+    assert_eq!(default.as_deref(), Some("1"));
+
+    // In the real Tree dialog, Leaves Type starts disabled while Default Leaves is checked, enables when unchecked,
+    // and exposes all 16 choices ("1".."16") in the popup without scrolling.
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(900.0, 1400.0))
+        .with_max_steps(32)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    open(h.state_mut(), "filter.render.tree").unwrap();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Leaves Type").accesskit_node().is_disabled(), "greyed while Default Leaves is on");
+    h.get_by_role_and_label(Role::CheckBox, "Default Leaves").click();
+    h.run_steps(3);
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Leaves Type");
+    assert!(!combo.accesskit_node().is_disabled(), "enabled when Default Leaves is off");
+    combo.click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "1");
+    h.get_by_role_and_label(Role::ListBoxOption, "16");
+}
 
 #[cfg(test)]
 #[test]
