@@ -1486,6 +1486,7 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
         // PhotoCraft already placed and scaled the image on its physical sheet. Scaling again
         // in the driver would change the preview, print resolution and crop-mark positions.
         scaling: craft_print::Scaling::Exact,
+        options: cups_page_options((pw, ph)),
         ..Default::default()
     };
     let command = if send { json!(craft_print::command_preview(&job).map_err(other)?) } else { Value::Null };
@@ -1518,6 +1519,32 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
     Ok(
         json!({"pdf": pdf_path, "bytes": pdf_len, "paper": [pw, ph], "imageRect": [x, y, w, h], "emulsionDown": emulsion_down, "bleed": marks.bleed / 72.0, "scale": scale * 100.0, "copies": copies, "command": command, "sent": sent, "spooler": spool, "backend": backend, "color": color}),
     )
+}
+
+/// The CUPS job options that turn a wide page (custom paper too) onto its sheet. A wide PDF page
+/// alone does not turn the job: CUPS leaves it unturned on the queue's portrait paper, cut off at
+/// the side. On Linux, neither option turns it without the other. A tall page needs neither, and
+/// naming its paper would replace the queue's own choice, such as borderless, with the plain one.
+fn cups_page_options((pw, ph): (f64, f64)) -> Vec<(String, String)> {
+    if pw <= ph {
+        return Vec::new();
+    }
+    let (w, h) = (ph, pw);
+    let size = PAPERS.iter().find(|(_, sw, sh)| (w - sw).abs() < 0.01 && (h - sh).abs() < 0.01);
+    let media = match size.map(|(name, _, _)| *name) {
+        // Full names carry the size: a queue that doesn't list `a5` prints on its default instead.
+        Some("letter") => "na_letter_8.5x11in".to_string(),
+        Some("legal") => "na_legal_8.5x14in".to_string(),
+        Some("tabloid") => "na_ledger_11x17in".to_string(),
+        Some("a3") => "iso_a3_297x420mm".to_string(),
+        Some("a4") => "iso_a4_210x297mm".to_string(),
+        Some("a5") => "iso_a5_148x210mm".to_string(),
+        Some("4x6") => "na_index-4x6_4x6in".to_string(),
+        Some("5x7") => "na_5x7_5x7in".to_string(),
+        // Our other names are not CUPS's: its `b5` may be the ISO size, not JIS. The size says it all.
+        _ => format!("Custom.{w:.2}x{h:.2}pt"),
+    };
+    vec![("media".into(), media), ("orientation-requested".into(), "4".into())]
 }
 
 /// Windows prints a PDF through Windows.Data.Pdf.dll and sets its options through the Print

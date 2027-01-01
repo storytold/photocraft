@@ -93,6 +93,15 @@ with a `note` when no server answers. `"printServer"` on `file.print` sends one 
 server; `"dryRun": true` renders the page and reports the equivalent `lp` command without
 spooling.
 
+## Orientation (macOS and Linux with `lp`)
+
+For a wide page the `lp` job carries `media` and `orientation-requested=4` from the resolved
+page. The PDF's wide page alone does not override a queue's portrait default, and on Linux
+(cups-filters 2) neither option turns the page without the other. Common paper uses its full CUPS
+name, which carries the size; other and custom paper uses its dimensions in points. A tall page carries neither option, so
+the queue's own paper choice, such as borderless, stays. A wide page prints on the plain paper.
+These are per-job options. `fit-to-page=false` keeps the image at the size PhotoCraft laid out.
+
 ## Orientation (Windows)
 
 On Windows the paper and its orientation are the driver's: the Print dialog takes them from the

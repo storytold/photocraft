@@ -138,6 +138,40 @@ fn pdf_image(pdf: &[u8]) -> (u32, u32, String, Vec<u8>) {
 }
 
 #[test]
+fn cups_command_turns_wide_pages_and_leaves_tall_ones_to_the_queue() {
+    // A landscape PDF with no job paper and orientation printed portrait and cut off. A tall page
+    // must name no paper: that would undo a queue's borderless default. No real queue is contacted.
+    let mut s = session("rgb", 8);
+    for (paper, orientation, page, media) in [
+        (json!("a4"), "landscape", json!([841.89, 595.28]), Some("iso_a4_210x297mm")),
+        (json!("a4"), "portrait", json!([595.28, 841.89]), None),
+        (json!("letter"), "landscape", json!([792.0, 612.0]), Some("na_letter_8.5x11in")),
+        (json!([900.0, 600.0]), "portrait", json!([900.0, 600.0]), Some("Custom.600.00x900.00pt")),
+        (json!([600.0, 900.0]), "landscape", json!([900.0, 600.0]), Some("Custom.600.00x900.00pt")),
+        (json!([600.0, 900.0]), "portrait", json!([600.0, 900.0]), None),
+        (json!("4x6"), "landscape", json!([432.0, 288.0]), Some("na_index-4x6_4x6in")),
+        (json!("4x6"), "portrait", json!([288.0, 432.0]), None),
+        // The bare `a5` falls back to the queue's default where the printer doesn't list A5.
+        (json!("a5"), "landscape", json!([595.28, 419.53]), Some("iso_a5_148x210mm")),
+        // JIS B5: CUPS could take the bare name for the ISO size.
+        (json!("b5"), "landscape", json!([728.5, 515.91]), Some("Custom.515.91x728.50pt")),
+    ] {
+        let r = s.execute("file.print", json!({"dryRun": true, "paper": paper, "orientation": orientation, "scaleToFit": true})).unwrap();
+        assert_eq!(r["paper"], page);
+        assert_eq!(r["sent"], false);
+        #[cfg(unix)]
+        {
+            let cmd: Vec<String> = serde_json::from_value(r["command"].clone()).unwrap();
+            let sheet: Vec<&str> = cmd.iter().map(String::as_str).filter(|a| a.starts_with("media=") || a.starts_with("orientation-requested=")).collect();
+            let wanted: Vec<String> = media.map(|m| vec![format!("media={m}"), "orientation-requested=4".into()]).unwrap_or_default();
+            assert_eq!(sheet, wanted, "{paper} {orientation}: {cmd:?}");
+        }
+        #[cfg(not(unix))]
+        let _ = media;
+    }
+}
+
+#[test]
 fn print_dry_run_renders_a_pdf_and_reports_the_platform_backend() {
     let dir = tmp("print");
     for depth in [8, 16, 32] {
