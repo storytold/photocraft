@@ -204,31 +204,52 @@ fn consecutive_clicks_keep_normal_step_back_undo_behaviour() {
 
 #[test]
 fn failed_compound_command_rollback_preserves_pending_state_change_undo() {
-    // Non-linear history: row 5 -> click row 2 -> compound command records a step and rolls back.
-    // Rollback must restore the pending "State Change" Undo so the next Undo returns to row 5.
-    let mut s = session_with_states(5);
-    s.active_mut().unwrap().history.non_linear = true;
-    let rows_before = listed(&s);
-    s.execute("history.selectState", json!({"state": 2})).unwrap();
-    assert_eq!(past(&s), 2);
-    assert_eq!(s.active().unwrap().history.undo_label(), Some("State Change"));
+    // A backward click leaves the pre-click state on the redo side. Undo must still reach it
+    // after a failed edit in either mode, even at the state limit or with a later brush source.
+    for (non_linear, brush_source) in [(false, None), (false, Some(4)), (false, Some(5)), (true, None)] {
+        let mut s = session_with_states(5);
+        let history = &mut s.active_mut().unwrap().history;
+        history.non_linear = non_linear;
+        history.max_states = 6;
+        s.execute("paint.setSymmetry", json!({"mode": "vertical"})).unwrap();
+        let symmetry = s.active().unwrap().symmetry.clone();
+        let rows_before = listed(&s);
+        s.execute("history.selectState", json!({"state": 2})).unwrap();
+        if let Some(state) = brush_source {
+            s.execute("history.setSource", json!({"state": state})).unwrap();
+        }
+        assert_eq!(past(&s), 2);
+        assert_eq!(s.active().unwrap().history.undo_label(), Some("State Change"));
+        assert_ne!(s.active().unwrap().symmetry, symmetry);
 
-    s.edit("failed step", |doc, _| {
-        doc.name.push('x');
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(s.active().unwrap().history.undo_label(), Some("failed step"));
+        for _ in 0..2 {
+            s.edit("failed step", |doc, _| {
+                doc.name.push('x');
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(s.active().unwrap().history.undo_label(), Some("failed step"));
+            if !non_linear {
+                assert!(!s.is_enabled("edit.redo"));
+            }
 
-    assert!(s.rollback());
-    assert_eq!(past(&s), 2);
-    assert_eq!(listed(&s), rows_before);
-    assert_eq!(s.active().unwrap().history.undo_label(), Some("State Change"));
+            assert!(s.rollback());
+            assert_eq!(past(&s), 2);
+            assert_eq!(listed(&s), rows_before);
+            let history = &s.active().unwrap().history;
+            assert_eq!(history.undo_label(), Some("State Change"));
+            assert_eq!(history.brush_source(), Some(brush_source.unwrap_or(0)));
+        }
 
-    assert_eq!(s.execute("edit.undo", json!({})).unwrap(), json!(true));
-    assert_eq!(past(&s), 5);
-    assert_eq!(layers(&s), 6);
+        assert_eq!(s.execute("edit.undo", json!({})).unwrap(), json!(true));
+        assert_eq!(past(&s), 5);
+        assert_eq!(layers(&s), 6);
+        assert_eq!(s.active().unwrap().symmetry, symmetry);
+    }
+}
 
+#[test]
+fn failed_compound_command_rollback_preserves_forward_state_change_undo() {
     // Linear history after a forward click (row 1 -> click row 4): row 1 stays on the undo side,
     // so rolling back a failed step on row 4 also restores the pending "State Change" Undo.
     let mut s = session_with_states(5);

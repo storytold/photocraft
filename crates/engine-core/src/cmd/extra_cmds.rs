@@ -905,7 +905,8 @@ pub(crate) fn retarget_show_only_in_step(s: &mut Session, before: Option<(u64, O
     let Some((start, saved)) = before else { return };
     let Some(end) = st.history.row_id(st.history.past_len()) else { return };
     let history = &st.history;
-    st.undo_show_only.retain(|kept| kept.end != end && history.row_of(kept.start).is_some() && history.row_of(kept.end).is_some());
+    let held: std::collections::HashSet<_> = history.kept_ids().collect();
+    st.undo_show_only.retain(|kept| kept.end != end && held.contains(&kept.start) && held.contains(&kept.end));
     let shown_before = history.row_of(start).and_then(|row| history.row_doc(row, &st.doc)).and_then(|doc| doc.layer(from).map(|l| l.visible));
     let shown = (shown_before, st.doc.layer(to).map(|l| l.visible));
     let after = st.show_only.clone();

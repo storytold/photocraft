@@ -568,6 +568,33 @@ fn rollback_takes_the_last_record_back_exactly_in_both_modes() {
     assert_counter(&h, &cur);
 }
 
+#[test]
+fn rollback_of_a_linear_record_preserves_a_later_rewrite_of_its_kept_source() {
+    let (mut h, mut cur) = stepped_back(false);
+    let source = h.row_id(3).unwrap();
+    assert!(h.set_brush_source(3));
+    h.note_state_click(source, false);
+    h.max_bytes = usize::MAX;
+    edit(&mut h, &mut cur, "D", |doc| doc.name = "d".into());
+    h.trim(&cur);
+
+    assert!(h.rework_undone(&cur, |_, source| {
+        let mut rewritten = source.clone();
+        rewritten.layers[0].surface_mut().unwrap().write_pixel(1, 1, &[1.0, 0.0, 0.0, 1.0]);
+        UndoneState::Replace(Arc::new(rewritten))
+    }));
+    let rewritten = h.row_doc(h.past_len() + 1, &cur).unwrap();
+
+    cur = h.rollback().unwrap().0;
+    assert_eq!(h.selected_from(), Some(source));
+    assert_counter(&h, &cur);
+    cur = h.redo(cur).unwrap().0;
+    assert_eq!(cur.name, "b");
+    cur = h.redo(cur).unwrap().0;
+    assert!(Arc::ptr_eq(&cur, &rewritten));
+    assert_counter(&h, &cur);
+}
+
 /// A failed compound command whose first step moved more later states than the state limit
 /// leaves room for (or whose step the byte budget trimmed for) is still taken back exactly:
 /// the states the limit dropped for it come back, as in the list before the command.

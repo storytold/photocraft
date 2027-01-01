@@ -10,11 +10,11 @@
 //! 5. the ⋯ menu: Reset layer mask, Invert Mask, Load as selection, Disable Mask, More Properties, then the bar's
 //!    Hide bar, Reset bar position and Pin bar position.
 //!
-//! The cut-out state starts when the current history state is Remove Background (right after it, or after undoing back
-//! to it) with its masked pixel layer alone selected and active. It lasts while the bar's own edits change the mask
-//! (Density, Feather, Disable Mask, strokes with its brushes) and ends with another layer or document, another bar's
-//! context, or the mask gone; switching back does not bring it back (not measured in the reference, so it keeps the
-//! earlier behaviour). The bar shows in that state while nothing is selected, Window › Contextual Task Bar is ticked,
+//! The cut-out state starts when the current history state is Remove Background (right after it or after returning to
+//! that History row) with its masked pixel layer alone selected and active. It lasts while the bar's own edits change
+//! the mask (Density, Feather, Disable Mask, strokes with its brushes) and ends with another layer or document, another
+//! bar's context, or the mask gone. Switching back to a layer or document alone does not resume the old context. The
+//! bar shows in that state while nothing is selected, Window › Contextual Task Bar is ticked,
 //! and no Crop tool, transform, canvas gesture, type edit, dialog or other tool bar is running. The reference's
 //! generative and cloud controls before these are left out: AI features come only through the shared layer (#1199).
 
@@ -96,8 +96,10 @@ fn cutout_layer(app: &PhotocraftApp) -> Option<LayerId> {
         return None;
     }
     let ours = app.ui.task_bar_track.context == TaskBarContext::Cutout { doc: st.doc.id.0, layer: id.0 };
-    // `undo_label` is `None` when History States = 1 leaves no past state; the current state's label then names it.
-    (ours || st.history.undo_label().unwrap_or(st.history.current_label()) == REMOVE_BACKGROUND).then_some(*id)
+    let history = &st.history;
+    // Undo names the click while it is pending and has no label when History States = 1 leaves no past state.
+    let label = if history.selected_from().is_some() { history.current_label() } else { history.undo_label().unwrap_or(history.current_label()) };
+    (ours || label == REMOVE_BACKGROUND).then_some(*id)
 }
 
 /// Whether the bar can show now.

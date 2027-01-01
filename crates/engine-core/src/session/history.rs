@@ -8,9 +8,8 @@ use super::{Arc, DocState, Document, LayerId, LayerTarget, Session, channel_cmds
 type HistoryMove = fn(&mut History, Arc<Document>) -> Option<(Arc<Document>, LayerTarget)>;
 
 impl Session {
-    /// Undo a document step or restore Clear History's rows and source without editing pixels.
-    /// In a run started with Use Legacy Undo Shortcuts it is Step Backward, part of a run of
-    /// steps the legacy ⌘Z takes back as one state change ([`Self::legacy_toggle`]).
+    /// Return to the state that was current before a single History panel click, or use
+    /// [`Self::step_back`] when no such click is pending.
     pub fn undo(&mut self) -> bool {
         let taken = if let Some(target) = self.active().and_then(|st| st.history.selected_from()) {
             self.history_move(|s| s.step_to_id(target))
@@ -21,8 +20,11 @@ impl Session {
         taken
     }
 
-    /// The move [`Self::undo`] makes, for Step Backward, Toggle Last State and an app's own recovery that takes back a
-    /// step it just made: Toggle Last State stays available after it (#29663).
+    /// Step back one row, or restore Clear History's rows and source. [`Self::undo`] uses this
+    /// path when no History panel click is pending. With Use Legacy Undo Shortcuts, the step
+    /// can be part of a run that legacy ⌘Z takes back as one state change ([`Self::legacy_toggle`]).
+    /// Step Backward, Toggle Last State and app recovery use this path so Toggle Last State
+    /// stays available after the step (#29663).
     pub fn step_back(&mut self) -> bool {
         let anchor = self.step_run_anchor();
         let taken = self.history_move(|s| s.undo_step(History::undo));
@@ -297,11 +299,11 @@ impl Session {
         Ok(())
     }
 
-    /// Take back the step a compound command just recorded, after its later part failed: the
-    /// document before the command is current again, nothing is left to redo, and in non-linear
-    /// history the later states that step moved stay where they were (an undo would land on the
-    /// last of them). Falls back to Undo plus forgetting the redo states when the history
-    /// changed since that step. Returns whether a step was taken back.
+    /// Take back the step a compound command just recorded, after its later part failed.
+    /// The document before the command is current again and the failed step is discarded.
+    /// Later states are restored in non-linear history or when Undo needs them to return to
+    /// the pre-click state. If history changed since that step, fall back to [`Self::step_back`]
+    /// and discard all redo states if that step succeeds. Returns whether a step was taken back.
     pub fn rollback(&mut self) -> bool {
         let before = self.active_layer_stamp();
         let taken = self.rollback_step();
