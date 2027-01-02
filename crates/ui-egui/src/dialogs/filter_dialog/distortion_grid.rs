@@ -291,8 +291,7 @@ pub(crate) const ZIGZAG_GRID: &str = "__zigZagGrid";
 pub(crate) fn add_zigzag(app: &mut crate::PhotocraftApp, params: &mut Vec<Param>) {
     let bounds = zigzag_bounds(app);
     let grid = Param::custom(ZIGZAG_GRID, Label::Empty, move |ui, fields, _| {
-        let number = |key: &str, default: f64| fields.number(key).filter(|v| v.is_finite()).unwrap_or(default) as f32;
-        let (amount, ridges) = (number("amount", 10.0), number("ridges", 5.0));
+        let (amount, ridges) = zigzag_values(fields.number("amount"), fields.number("ridges"));
         let style = zigzag_style(fields.text("style"));
         show_moved(ui, tl!("ZigZag preview"), zigzag_lines(style), zigzag_moved(bounds, amount, ridges, style))
     })
@@ -301,14 +300,30 @@ pub(crate) fn add_zigzag(app: &mut crate::PhotocraftApp, params: &mut Vec<Param>
     insert_after(params, after, grid);
 }
 
-/// The area a new ZigZag filter ripples: the selection's bounds, else the canvas (also on a Smart Object, where the engine
-/// renders ZigZag over the canvas, not the object's own bounds), or the square's own size without a document.
+/// The Amount and Ridges the filter runs with, from the dialog's values: a missing or non-finite value is the default
+/// (10 and 5), and a fraction runs as the whole number the fields show (`command_params` rounds both the same way), so
+/// a saved Ridges of 0.4 draws straight lines, as the filter leaves the picture unchanged.
+pub(crate) fn zigzag_values(amount: Option<f64>, ridges: Option<f64>) -> (f32, f32) {
+    let whole = |value: Option<f64>, default: f64| value.filter(|v| v.is_finite()).unwrap_or(default).round_ties_even() as f32;
+    (whole(amount, 10.0), whole(ridges, 5.0))
+}
+
+/// The area a new ZigZag filter ripples: the selection's bounds, else the canvas, or the square's own size without a
+/// document. On a Smart Object the engine renders ZigZag over the canvas, not the object's own bounds and not the
+/// selection; but with the object's mask, an alpha channel or the Quick Mask targeted the filter edits that channel
+/// directly, over the selection's bounds (else the canvas), as on any other layer.
 pub(crate) fn zigzag_bounds(app: &mut crate::PhotocraftApp) -> photocraft_geom::Rect {
     let side = SIDE as i32;
-    crate::blur_pins::document_bounds(app, false)
-        .map(|[x0, y0, x1, y1]| photocraft_geom::Rect::new(x0 as i32, y0 as i32, x1 as i32, y1 as i32))
-        .filter(|b| !b.is_empty())
-        .unwrap_or(photocraft_geom::Rect::new(0, 0, side, side))
+    let on_channel = crate::blur_pins::smart_layer_active(app) && crate::canvas::paint_target(app) != "pixels";
+    let found = if on_channel {
+        app.session
+            .active()
+            .map(|st| (st.doc.id, st.doc.selection.clone(), st.doc.bounds()))
+            .map(|(doc, selection, canvas)| selection.map(|s| app.cached_bounds(u64::MAX - doc.0, &s)).filter(|b| !b.is_empty()).unwrap_or(canvas))
+    } else {
+        crate::blur_pins::document_bounds(app, false).map(|[x0, y0, x1, y1]| photocraft_geom::Rect::new(x0 as i32, y0 as i32, x1 as i32, y1 as i32))
+    };
+    found.filter(|b| !b.is_empty()).unwrap_or(photocraft_geom::Rect::new(0, 0, side, side))
 }
 
 /// The style the command reads from the dialog's `style` value: Pond Ripples for anything it doesn't know, as the

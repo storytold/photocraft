@@ -10,7 +10,7 @@ use photocraft_geom::Rect;
 use serde_json::{Map, Value, json};
 
 use crate::dialogs::filter_dialog::rows::distortion_grid::{
-    GridLines, SIDE, inside_square, polylines_moved, zigzag_bounds, zigzag_lines, zigzag_moved, zigzag_style,
+    GridLines, SIDE, inside_square, polylines_moved, zigzag_bounds, zigzag_lines, zigzag_moved, zigzag_style, zigzag_values,
 };
 use crate::{PhotocraftApp, Services, filter_dialog};
 
@@ -163,4 +163,36 @@ fn on_a_smart_object_the_drawing_uses_the_canvas() {
     app.run("select.deselect", json!({})).unwrap();
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     assert_eq!(zigzag_bounds(&mut app), Rect::new(0, 0, 64, 48));
+    // A selection does not change it: the engine ignores the selection for a smart filter.
+    app.run("select.rect", json!({"x": 4, "y": 6, "width": 20, "height": 10})).unwrap();
+    assert_eq!(zigzag_bounds(&mut app), Rect::new(0, 0, 64, 48));
+}
+
+/// With an alpha channel targeted on a Smart Object the filter edits the channel over the selection's bounds, else the
+/// canvas, as on any other layer.
+#[test]
+fn on_a_smart_object_with_a_channel_targeted_the_drawing_uses_the_selection() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48, "background": "transparent"})).unwrap();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    app.run("edit.fill", json!({"color": "#336699"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("channel.new", json!({"name": "Depth Map", "fill": "black"})).unwrap();
+    assert_eq!(zigzag_bounds(&mut app), Rect::new(0, 0, 64, 48));
+    app.run("select.rect", json!({"x": 4, "y": 6, "width": 20, "height": 10})).unwrap();
+    assert_eq!(zigzag_bounds(&mut app), Rect::new(4, 6, 24, 16));
+}
+
+/// The drawing reads Amount and Ridges as the command does: a fraction is the whole number the fields show.
+#[test]
+fn the_values_are_read_as_the_command_reads_them() {
+    assert_eq!(zigzag_values(None, None), (10.0, 5.0));
+    assert_eq!(zigzag_values(Some(f64::NAN), Some(f64::INFINITY)), (10.0, 5.0));
+    assert_eq!(zigzag_values(Some(12.4), Some(0.4)), (12.0, 0.0));
+    assert_eq!(zigzag_values(Some(-12.6), Some(2.5)), (-13.0, 2.0));
+    // Ridges 0 (here from 0.4) draws straight lines, as the filter leaves the picture unchanged.
+    let bounds = Rect::new(0, 0, 600, 400);
+    let (amount, ridges) = zigzag_values(Some(30.0), Some(0.4));
+    assert_eq!(most_moved(bounds, amount, ridges, ZigZagStyle::PondRipples), 0.0);
 }
