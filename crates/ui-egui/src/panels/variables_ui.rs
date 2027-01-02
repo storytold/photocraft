@@ -238,6 +238,63 @@ impl VariablesState {
         json!({"defs": self.defs, "dataSets": self.data_sets})
     }
 
+    /// The alert, in the UI language, for the first variable name `image.variables.define` would
+    /// refuse, `None` when every name is valid (#26717): the same rules the command applies, so OK
+    /// can stop the dialog before the engine refuses its definitions.
+    pub fn name_problem(&self) -> Option<String> {
+        use photocraft_engine::variables_cmds::{EMPTY_NAME, checked_name};
+        let mut seen: Vec<(String, &str)> = Vec::with_capacity(self.defs.len());
+        for def in &self.defs {
+            let name = match checked_name(&def.name) {
+                Ok(name) => name,
+                Err(EMPTY_NAME) => return Some(tl!("Enter a name for the variable.").to_string()),
+                Err(_) => {
+                    return Some(
+                        tl!("A variable name must start with a letter, an underscore or a colon, and may contain only letters, digits, periods, hyphens, underscores and colons.")
+                            .to_string(),
+                    );
+                }
+            };
+            if seen.iter().any(|(other, ty)| *other == name && *ty != def.ty) {
+                return Some(crate::i18n::fmt(tl!("Another variable of a different type is already called “{name}”."), &[("name", &name)]));
+            }
+            // The engine refuses a second definition of one stored name, so two names that are equal once cut to
+            // 255 characters, or the same name twice, are refused here before the dialog closes.
+            if seen.iter().any(|(other, _)| *other == name) {
+                return Some(crate::i18n::fmt(tl!("Another variable is already called “{name}”."), &[("name", &name)]));
+            }
+            seen.push((name, &def.ty));
+        }
+        None
+    }
+
+    /// The state with every variable name in the definitions, and the name in each current variable's data-set
+    /// values, cut to the characters the engine stores (#26717). A value for a name no variable has is kept as it
+    /// is, unless its cut name is a variable's cut name: then it would stand in for that variable's own value, so
+    /// it is dropped.
+    fn with_stored_names(&self) -> VariablesState {
+        let cut = |name: &str| name.chars().take(photocraft_engine::variables_cmds::MAX_NAME_CHARS).collect::<String>();
+        let mut state = self.clone();
+        let current: Vec<(&str, String)> = self.defs.iter().map(|def| (def.name.as_str(), cut(&def.name))).collect();
+        for set in &mut state.data_sets {
+            set.values.retain(|value| {
+                let defined = current.iter().any(|(name, _)| *name == value.variable);
+                defined || !current.iter().any(|(_, stored)| *stored == cut(&value.variable))
+            });
+        }
+        for def in &mut state.defs {
+            def.name = cut(&def.name);
+        }
+        // Only a current variable's values are renamed: values for undefined names keep their own keys, so two of
+        // them never merge into one key, and none takes the place of a variable defined later.
+        for value in state.data_sets.iter_mut().flat_map(|set| set.values.iter_mut()) {
+            if current.iter().any(|(name, _)| *name == value.variable) {
+                value.variable = cut(&value.variable);
+            }
+        }
+        state
+    }
+
     /// Keeps `cur` within the rows.
     fn clamp(&mut self) {
         self.cur = self.cur.min(self.data_sets.len().saturating_sub(1));
@@ -372,11 +429,14 @@ pub struct VariablesDialog {
     preview: bool,
     /// The current set's preview that could not be built.
     preview_failure: Option<PreviewFailure>,
+    /// A name alert the dialog raised (on OK, or on leaving the Define page or changing a variable's
+    /// layer with a refused name); [`take`] shows it over the dialog (#26717).
+    alert: Option<String>,
 }
 
 impl VariablesDialog {
     fn new(state: VariablesState, layers: Vec<(u64, String, bool)>, preview: bool) -> Self {
-        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, preview, preview_failure: None, table: ValueTable::default() }
+        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, preview, preview_failure: None, alert: None, table: ValueTable::default() }
     }
 
     /// What Preview should show now: the current set, while the box is ticked and the Data Sets page is up with
@@ -474,13 +534,16 @@ fn description(ui: &mut egui::Ui, text: &'static str, picture: Option<Vec2>) {
     }
 }
 
-fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut VariablesState, table: &mut ValueTable) {
+/// Edits the definitions; returns the name alert a layer change raised (#26717): a variable keeps
+/// its layer while its name is refused.
+fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut VariablesState, table: &mut ValueTable) -> Option<String> {
     let mut help = tl!("Variables let each data set control a layer's visibility, text or replacement pixels.");
     let mut picture = None;
     let layer_entries: Vec<Entry<u64>> = layers.iter().map(|(id, name, _)| Entry::new(*id, label(name))).collect();
     let type_entries = entries(TYPES);
     let method_entries = entries(METHODS);
     let mut remove = None;
+    let mut relayer = None;
     for (i, def) in state.defs.iter_mut().enumerate() {
         with_env(
             ui,
@@ -493,7 +556,7 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
                     }
                     let layer = Select::new(label(tl!("Layer")), Bind::given(def.layer), &layer_entries).show(ui);
                     if let Some(id) = layer.value() {
-                        def.layer = *id;
+                        relayer = Some((i, *id));
                     }
                     if layer.response.container_hovered() {
                         help = tl!("Choose the layer you're defining this variable for.");
@@ -527,6 +590,15 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
             },
         );
     }
+    // A layer change waits for the names to be valid, another type's name included, as they stand after this
+    // pass's edits (#26717).
+    let mut alert = None;
+    if let Some((i, layer)) = relayer {
+        match state.name_problem() {
+            None => state.defs[i].layer = layer,
+            Some(why) => alert = Some(why),
+        }
+    }
     if let Some(i) = remove {
         table.remove_definition(&mut state.defs, i);
     }
@@ -536,6 +608,7 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
         state.defs.push(VarDef { name: format!("var{n}"), layer, ty: visibility(), method: fit(), align: center(), clip: false });
     }
     description(ui, help, picture);
+    alert
 }
 
 /// Keep count-based numbering, skipping names still in use after deletions or renames.
@@ -826,15 +899,17 @@ impl StackDialog for VariablesDialog {
     /// An Apply click files its row in `apply` for [`take`]. A click is the pass's own input, so a second pass
     /// of the frame does not file it again.
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
-        let VariablesDialog { state, layers, apply, opening, preview, preview_failure, table } = self;
+        let VariablesDialog { state, layers, apply, opening, preview, preview_failure, alert, table } = self;
         let problem = preview_failure.as_ref().map(|failure| failure.message.as_str());
         let previous = state.page;
         let mut reset = false;
-        let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(state)).on_reset(|_| reset = true);
+        // OK keeps the dialog open until its answer is known: a refused name stays on screen under its alert (#26717).
+        let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(state)).accept_stays_open(true).on_reset(|_| reset = true);
         if let Some(opening) = opening.take() {
             form = form.opening(opening);
         }
         let mut asked = None;
+        let mut raised = None;
         let shown = form.show(ui, |ui, _form, state| {
             let mut page = if state.page == Page::Define { 0 } else { 1 };
             let strip = TabStrip::new(label(tl!("Variables")))
@@ -848,12 +923,21 @@ impl StackDialog for VariablesDialog {
                     page = key.min(1);
                 }
             }
-            state.page = if page == 0 { Page::Define } else { Page::DataSets };
+            let wanted = if page == 0 { Page::Define } else { Page::DataSets };
+            // Leaving the Define page checks the names first; a refused one keeps the page (#26717).
+            if state.page == Page::Define
+                && wanted != Page::Define
+                && let Some(problem) = state.name_problem()
+            {
+                raised = Some(problem);
+            } else {
+                state.page = wanted;
+            }
             table.page_changed(previous, state.page);
             if layers.is_empty() {
                 Notice::new(Tone::Info, label(tl!("Open a document to define variables."))).layout(NoticeLayout::Centred).show(ui);
             } else if state.page == Page::Define {
-                define_page(ui, layers, state, table);
+                raised = raised.take().or(define_page(ui, layers, state, table));
             } else {
                 asked = data_sets_page(ui, state, layers, table, preview, problem);
             }
@@ -869,7 +953,17 @@ impl StackDialog for VariablesDialog {
         if asked.is_some() {
             *apply = asked;
         }
-        match (shown.accepted, shown.closed) {
+        if raised.is_some() {
+            *alert = raised;
+        }
+        // OK keeps the form open (`accept_stays_open`), so it comes as OK's pick; the dialog answers it here.
+        let ok = shown.accepted.or_else(|| (shown.picked == Some(0)).then(|| state.clone()));
+        match (ok, shown.closed) {
+            // OK with a refused name stays open on its alert (#26717).
+            (Some(accepted), _) if accepted.name_problem().is_some() => {
+                *alert = accepted.name_problem();
+                None
+            }
             (Some(state), _) => Some(DialogResult::Ok(VariablesAnswer { state, preview: *preview })),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
@@ -877,6 +971,10 @@ impl StackDialog for VariablesDialog {
     }
 
     fn confirm(&mut self, _ctx: &egui::Context) -> Option<VariablesAnswer> {
+        if let Some(problem) = self.state.name_problem() {
+            self.alert = Some(problem);
+            return None;
+        }
         Some(VariablesAnswer { state: self.state.clone(), preview: self.preview })
     }
 
@@ -948,35 +1046,226 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
     Some(Ok(json!({"dialog": opened.value().to_string()})))
 }
 
-/// Saves the edited definitions and data sets as one "Edit Variables" history state, then applies
-/// `index` when given. OK adds its state even when nothing changed; an Apply that follows no edit
-/// adds only its own.
-fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>) -> Result<(), String> {
-    // The document itself is compared and changed, never the preview.
-    shown_set::end_edited(app);
-    let saved = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
-    let edited = saved.is_none_or(|saved| saved.defs != state.defs || saved.data_sets != state.data_sets);
-    if index.is_none() || edited {
-        app.run("image.variables.define", state.params())?;
-    }
-    if let Some(index) = index {
-        app.run("image.applyDataSet", json!({"index": index}))?;
-    }
-    Ok(())
+/// Where [`take`] keeps the open dialog's [`Step`] (in the framework's captured values), so the Cancel that follows
+/// can find the state its Apply clicks made.
+const STEP: &str = "photocraft.variables.step";
+
+/// Where [`cancel`] notes why it took nothing back, for the reply of `ui.dialog.cancel` ([`take_control_refusal`]).
+const REFUSAL: &str = "photocraft.variables.refusal";
+
+/// The name of the dialog's one history state, as `image.variables.define` names its step.
+const STATE_LABEL: &str = "Edit Variables";
+
+/// What an open dialog's Apply clicks left for its OK and its Cancel.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Step {
+    /// The `coalesce` key every Apply of the dialog and its OK pass, so they share one history state.
+    key: String,
+    /// The document the first Apply changed.
+    doc: u64,
+    /// That document's revision as the dialog's latest command left it, without the changes that leave the document as
+    /// it is (`DocState::document_revision`: a layer selection, a type layer redrawn for its font). Another revision
+    /// is a change that was not the dialog's, also one that made no history state (a new timeline, Content Credentials).
+    revision: u64,
+    /// That document's saved revision while the dialog has made no unsaved change in a document that had none: Cancel
+    /// leaves it saved again, unless a save moved the revision since.
+    saved: Option<u64>,
+    /// How often the document's own file had been written at the first Apply.
+    writes: u64,
+    /// That file and how it looked then, which also shows a write no save or copy counted (an export over it).
+    path: Option<String>,
+    stamp: Option<String>,
+    /// Another change (an edit, an undo, a redo, another document) came between two Apply clicks: the dialog's changes
+    /// are no longer one state, so Cancel takes none of them back.
+    split: bool,
 }
 
-/// What OK does: saves the definitions and data sets. It applies nothing; the Data Sets page's
-/// Apply and Image › Apply Data Set… do.
+/// The open dialog's step, when it has applied a data set.
+fn session_step(app: &PhotocraftApp) -> Option<Step> {
+    app.framework.captured.get(STEP).and_then(|step| serde_json::from_value(step.clone()).ok())
+}
+
+/// The document of `step`, when it is the active one.
+fn step_doc<'a>(app: &'a PhotocraftApp, step: &Step) -> Option<&'a photocraft_engine::DocState> {
+    app.session.active().filter(|st| st.doc.id.0 == step.doc)
+}
+
+/// Whether the dialog's one state is still the active document's last one, and nothing else changed the document.
+fn is_last(app: &PhotocraftApp, step: &Step) -> bool {
+    step_doc(app, step).is_some_and(|st| st.document_revision() == step.revision && st.coalesce.as_deref() == Some(step.key.as_str()))
+}
+
+/// The saved revision of `step`'s document, when it is the active one.
+fn saved_at(app: &PhotocraftApp, step: &Step) -> Option<u64> {
+    step_doc(app, step).map(|st| st.saved_revision)
+}
+
+/// What the file at `path` looks like now; `None` without one, or when it can't be read.
+fn file_stamp(app: &PhotocraftApp, path: Option<&str>) -> Option<String> {
+    let stamp = app.services.file_stamp.as_ref()?(path?)?;
+    Some(format!("{stamp:?}"))
+}
+
+/// A `coalesce` key no earlier state has: the document's revision only grows.
+fn new_key(st: &photocraft_engine::DocState) -> String {
+    format!("{}{}:{}", photocraft_engine::variables_cmds::DIALOG_KEY, st.doc.id.0, st.revision)
+}
+
+/// The open dialog's step, ready for another command: after another change, the dialog's next one starts a state of
+/// its own, so that undoing it leaves that change in place.
+fn resumed_step(app: &PhotocraftApp) -> Option<Step> {
+    let mut step = session_step(app)?;
+    if !is_last(app, &step)
+        && let Some(st) = app.session.active()
+    {
+        step.split = true;
+        step.key = new_key(st);
+        if st.doc.id.0 == step.doc {
+            step.revision = st.document_revision();
+        }
+    }
+    Some(step)
+}
+
+/// Runs one of the dialog's commands. Neither of them saves the file, so a move of the saved revision while one runs
+/// is the engine keeping a document with no unsaved change saved over a state that changes nothing: the definitions
+/// saved unchanged, a set that already matches the document, an Apply that fails. `step` follows that move and the
+/// revision the command reached, error or not, so Cancel takes neither for another's change.
+fn run_keyed(app: &mut PhotocraftApp, id: &str, mut params: Value, step: Option<&mut Step>) -> Result<(), String> {
+    let Some(step) = step else { return app.run(id, params).map(drop) };
+    params["coalesce"] = json!(step.key);
+    let unsaved_since = step.saved.is_some() && saved_at(app, step) == step.saved;
+    let ran = app.run(id, params).map(drop);
+    if let Some(revision) = step_doc(app, step).map(|st| st.document_revision()) {
+        step.revision = revision;
+    }
+    if unsaved_since && let Some(saved) = saved_at(app, step) {
+        step.saved = Some(saved);
+    }
+    ran
+}
+
+/// The step of the Apply about to run: the dialog's, or a new one for its first Apply.
+fn next_step(app: &PhotocraftApp) -> Option<Step> {
+    if let Some(step) = resumed_step(app) {
+        return Some(step);
+    }
+    let st = app.session.active()?;
+    Some(Step {
+        key: new_key(st),
+        doc: st.doc.id.0,
+        revision: st.document_revision(),
+        saved: st.at_saved_revision().then_some(st.saved_revision),
+        writes: st.own_file_writes,
+        path: st.path.clone(),
+        stamp: file_stamp(app, st.path.as_deref()),
+        split: false,
+    })
+}
+
+/// Saves the edited definitions and data sets, then applies `index` when given. OK saves, and adds its "Edit
+/// Variables" state, even when nothing changed; an Apply saves only pending edits, so a recorded action holds no
+/// definitions the user did not change. Every Apply of one dialog and the OK that follows share one "Edit Variables"
+/// state through `step`, whose key is their `coalesce` key (#26701); `None` is an OK with no Apply before it.
+/// The names are checked only when the save defines variables, so an Apply with no edit still applies the data
+/// set of a document that holds an older name. A name longer than the engine keeps is cut in the data sets'
+/// values as in the definitions, so the values still find their variable (#26717).
+fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>, mut step: Option<&mut Step>) -> Result<(), String> {
+    // The document itself is compared and changed, never the preview.
+    shown_set::end_edited(app);
+    let typed = state;
+    let state = state.with_stored_names();
+    let edited = index.is_none()
+        || app.session.active().is_none_or(|st| {
+            let saved = VariablesState::from_doc(&st.doc, state.page);
+            saved.defs != state.defs || saved.data_sets != state.data_sets
+        });
+    if edited {
+        // The names are checked as typed, before the cut: a space past the 255th character is still refused.
+        // Only a save that defines variables is checked: an Apply with no edit sends no definition, so a
+        // document that still holds an older name applies its data set.
+        if let Some(problem) = typed.name_problem() {
+            return Err(problem);
+        }
+        run_keyed(app, "image.variables.define", state.params(), step.as_deref_mut())?;
+    }
+    let Some(index) = index else { return Ok(()) };
+    let applied = run_keyed(app, "image.applyDataSet", json!({"index": index}), step.as_deref_mut());
+    if let Some(step) = step.as_deref() {
+        let made = app.session.active().is_some_and(|st| st.coalesce.as_deref() == Some(step.key.as_str()));
+        // The apply started the state when the dialog had nothing to save first: it is the dialog's "Edit Variables",
+        // not "Apply Data Set". An Apply that failed there is one too, which Cancel also takes back.
+        if made && let Some(st) = app.session.active_mut() {
+            st.history.set_current_label(STATE_LABEL);
+        }
+        // A first Apply that made no state leaves nothing for Cancel.
+        if made || app.framework.captured.contains_key(STEP) {
+            app.framework.captured.insert(STEP.to_owned(), json!(step));
+        }
+    }
+    applied
+}
+
+/// What OK does: saves the definitions and data sets, in the state the dialog's Apply clicks made when
+/// there were any. It applies nothing; the Data Sets page's Apply and Image › Apply Data Set… do.
 fn finish(app: &mut PhotocraftApp, answer: VariablesAnswer) -> Result<(), String> {
-    save(app, &answer.state, None)
+    let mut step = resumed_step(app);
+    app.framework.captured.remove(STEP);
+    save(app, &answer.state, None, step.as_mut())
+}
+
+/// What Cancel and Escape do: take back the state the dialog's Apply clicks made, so the document, its variables and
+/// its data sets are as they were when the dialog opened, and a document with no unsaved change has none again, unless
+/// its file was written since. That state is the dialog's only one, and the last one, only while nothing else changed
+/// the document after or between the Apply clicks; otherwise all of it stays (taking back only the last part would
+/// leave the rest). The status bar shows that as an error, as it does when the state could not be taken back (a job is
+/// running on the document), and so does the reply of `ui.dialog.cancel`.
+fn cancel(app: &mut PhotocraftApp) {
+    let Some(step) = session_step(app) else { return };
+    app.framework.captured.remove(STEP);
+    if step.split || !is_last(app, &step) {
+        refuse(app, tl!("Cancel could not take back the applied data set: other changes came after it."));
+        return;
+    }
+    let stamp = file_stamp(app, step.path.as_deref());
+    if !app.session.rollback() {
+        refuse(app, tl!("Cancel could not take back the applied data set."));
+        return;
+    }
+    // A save, or a copy or other write over the file, since the first Apply put the applied set there: the document
+    // then differs from its file and stays modified.
+    if let Some(st) = app.session.active_mut()
+        && step.saved == Some(st.saved_revision)
+        && st.own_file_writes == step.writes
+        && stamp == step.stamp
+    {
+        st.saved_revision = st.revision;
+    }
+}
+
+/// Reports a Cancel that left the applied data set in the document.
+fn refuse(app: &mut PhotocraftApp, why: &str) {
+    app.ui.status = why.into();
+    app.ui.status_error = true;
+    app.framework.captured.insert(REFUSAL.to_owned(), json!(why));
+}
+
+/// The refusal of the latest [`cancel`] that had one, taken once: `ui.dialog.cancel` replies with it.
+pub(crate) fn take_control_refusal(app: &mut PhotocraftApp) -> Option<String> {
+    app.framework.captured.remove(REFUSAL)?.as_str().map(str::to_owned)
 }
 
 /// The dialog's result pump (a `TAKERS` row): runs a pending Apply, then the result of a closed dialog. Each call
 /// runs only the request the dialog filed since the last call, and an answer is taken once.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    // A name alert the dialog raised, titled "Variables" with OK, over the still-open dialog (#26717).
+    if let Some(message) = app.framework.dialogs.get_mut::<VariablesDialog>().and_then(|d| d.alert.take()) {
+        crate::dialogs::alerts::show(app, craft::ui::dialog::Alert::new(tl!("Variables"), message));
+    }
     let pending = app.framework.dialogs.get_mut::<VariablesDialog>().and_then(|d| d.apply.take().map(|index| (index, d.state.clone())));
     if let Some((index, state)) = pending {
-        match save(app, &state, Some(index)) {
+        let mut step = next_step(app);
+        match save(app, &state, Some(index), step.as_mut()) {
             Ok(()) => {
                 let applied = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
                 if let (Some(mut fresh), Some(dialog)) = (applied, app.framework.dialogs.get_mut::<VariablesDialog>()) {
@@ -985,6 +1274,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
                     dialog.state = fresh;
                     dialog.table.values_filled = false;
                 }
+            }
+            // A refused name is shown as the name alert, as on OK (#26717).
+            Err(error) if state.name_problem().as_ref() == Some(&error) => {
+                crate::dialogs::alerts::show(app, craft::ui::dialog::Alert::new(tl!("Variables"), error));
             }
             Err(error) => app.ui.status = error,
         }
@@ -998,6 +1291,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
             }
         }
         // Cancel, Escape, the close box: the document goes back and the box is off on the next open.
+        Some(DialogResult::Cancel) => {
+            shown_set::end_edited(app);
+            app.data_set_preview.data_sets_page = false;
+            cancel(app);
+        }
         Some(_) => {
             shown_set::end_edited(app);
             app.data_set_preview.data_sets_page = false;
@@ -1111,6 +1409,10 @@ pub(crate) fn preview_problem(error: &str) -> String {
         None => error.to_string(),
     }
 }
+
+#[cfg(test)]
+#[path = "variables_name_alert_tests.rs"]
+mod name_alert_tests;
 
 #[cfg(test)]
 #[path = "variables_ui/stale_variable_tests.rs"]
