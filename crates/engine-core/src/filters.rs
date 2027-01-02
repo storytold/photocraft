@@ -959,10 +959,12 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                     tone.store_with(surf, area, || ctx.check())?;
                 } else if screens_ink {
                     // The filter draws its dots in the dark of a grey image: it screens the ink's tone, which goes back as ink.
-                    let mut tone = crate::channel_cmds::InkTone::of(surf)?;
+                    // Tiles are turned over and stored with the job's check, as for Find Edges and Solarize above.
+                    let mut tone = crate::channel_cmds::InkTone::lazy(surf)?;
+                    tone.reach_with([content], || ctx.check())?;
                     let screened = filter(tone.split().0, &fp, area, frame, selection.as_ref(), extent)?;
                     *tone.split().1 = screened;
-                    tone.store(surf, area)?;
+                    tone.store_with(surf, area, || ctx.check())?;
                 } else {
                     *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
                 }
