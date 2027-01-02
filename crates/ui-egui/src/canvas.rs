@@ -230,6 +230,7 @@ pub fn canvas_view(
     let output = crate::monitor_status::view_display(app, &ctx);
     if !primary {
         crate::monitor_status::check_window(app, &ctx);
+        crate::panels::libraries_panel::check_window(app, &ctx);
     }
     let doc = app.session.documents()[idx].doc.clone();
     let aspect = sync_view_to_document(app, &mut view, &doc);
@@ -307,6 +308,9 @@ mod document_window_input_tests;
 
 #[cfg(test)]
 mod document_window_title_tests;
+
+#[cfg(test)]
+mod document_window_title_menu_tests;
 
 #[cfg(test)]
 mod document_window_level_tests;

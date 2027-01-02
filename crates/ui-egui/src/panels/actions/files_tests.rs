@@ -321,3 +321,26 @@ fn save_actions_ignores_a_same_named_action_of_another_set() {
     settle(&mut app);
     assert_eq!(suggested(&fake), ["Plain.atn"]);
 }
+
+/// A 32 Bits/Channel step that discards layers (`flatten: false`) has no ATN equivalent: Save Actions… refuses to write
+/// an incomplete file without it, while a plain `image.mode.bits32` step and one that flattens first (Flatten Image,
+/// then the conversion) save.
+#[test]
+fn save_actions_refuses_an_action_with_a_bits32_flatten_choice() {
+    use craft::automation::actions::{Action, ActionStep};
+    for (params, saves) in [(json!({"flatten": true}), true), (json!({"flatten": false}), false), (json!({}), true)] {
+        let fake = Arc::new(ScriptedFiles::answering([Picked::Cancelled]));
+        let mut app = super::runner_tests::disk_app(fake.clone());
+        app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let steps = vec![ActionStep::new("image.adjustments.invert", json!({})), ActionStep::new("image.mode.bits32", params.clone())];
+        app.session.actions_mut().list.push(Action::new("Hdr", steps)).unwrap();
+        let saved = files::save_dialog(&mut app, None);
+        settle(&mut app);
+        assert_eq!(saved.is_ok(), saves, "{params}: {saved:?}");
+        assert_eq!(suggested(&fake).len(), usize::from(saves), "{params}: {:?}", fake.requests());
+        if !saves {
+            let error = saved.unwrap_err();
+            assert!(error.contains("Hdr") && error.contains("step 2") && error.contains("32 Bits/Channel"), "{params}: {error}");
+        }
+    }
+}

@@ -128,6 +128,58 @@ pub fn working_step(w: usize, h: usize) -> usize {
     if w.saturating_mul(h) <= 512 * 512 { 1 } else { 2 }
 }
 
+/// The box around the footprint of a stroke of brush radius `r`, clipped to `canvas`.
+fn stroke_box(canvas: Rect, points: &[(f32, f32)], r: f32) -> Rect {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for &(x, y) in points {
+        x0 = x0.min(x - r);
+        y0 = y0.min(y - r);
+        x1 = x1.max(x + r);
+        y1 = y1.max(y + r);
+    }
+    let clamp = |v: f32| v.clamp(i32::MIN as f32 / 2.0, i32::MAX as f32 / 2.0) as i32;
+    Rect::new(clamp(x0.floor()), clamp(y0.floor()), clamp(x1.ceil()).saturating_add(1), clamp(y1.ceil()).saturating_add(1)).intersect(&canvas)
+}
+
+/// The working window around `area`: its origin on the working grid of the canvas' corner.
+fn window_of(canvas: Rect, area: Rect, step: i32) -> Rect {
+    let snap0 = |v: i32, o: i32| o + (v - o).div_euclid(step) * step;
+    Rect::new(snap0(area.x0, canvas.x0), snap0(area.y0, canvas.y0), area.x1, area.y1)
+}
+
+/// The brush footprint of a stroke of radius `r` document pixels on the `lw` x `lh` working image of `window`.
+/// The pixels are measured from the canvas' corner, not the window's, so the same pixel gets the same
+/// answer in every window and the footprint does not depend on which window size is cut.
+fn seeds_in(canvas: Rect, window: Rect, points: &[(f32, f32)], r: f32, step: i32, lw: usize, lh: usize) -> Vec<bool> {
+    let s = step as f32;
+    let pts: Vec<(f32, f32)> = points.iter().map(|&(x, y)| ((x - canvas.x0 as f32) / s, (y - canvas.y0 as f32) / s)).collect();
+    // `window` lies on the working grid of the canvas' corner, so its origin is a whole number of working pixels.
+    let (ox, oy) = ((window.x0 - canvas.x0) / step, (window.y0 - canvas.y0) / step);
+    stroke_mask_at(&pts, (r / s).max(0.5), lw, lh, ox, oy)
+}
+
+/// The margin of the first (smallest) window [`quick_select`] cuts, in document pixels.
+fn first_margin(r: f32, step: i32) -> i32 {
+    (48.0f32).max(2.0 * (r / step as f32)) as i32 * step
+}
+
+/// Whether the brush footprint of a stroke (arguments as for [`quick_select`]) covers any of
+/// `canvas`: when it does not, [`quick_select`] finds nothing because the stroke misses it.
+/// The box around the points is not enough: a slanted segment can pass outside a corner. It is
+/// measured in the first window [`quick_select`] cuts, where that one looks for its seeds, and the
+/// footprint is the same in every window, so the two agree down to the brush-radius boundary.
+pub fn stroke_reaches(canvas: Rect, points: &[(f32, f32)], size: f32) -> bool {
+    let r = size.max(1.0) / 2.0;
+    let bbox = stroke_box(canvas, points, r);
+    if points.is_empty() || bbox.is_empty() {
+        return false;
+    }
+    let step = working_step(canvas.width() as usize, canvas.height() as usize) as i32;
+    let window = window_of(canvas, bbox.inflate(first_margin(r, step)).intersect(&canvas), step);
+    let (lw, lh) = ((window.width() as usize).div_ceil(step as usize), (window.height() as usize).div_ceil(step as usize));
+    seeds_in(canvas, window, points, r, step, lw, lh).contains(&true)
+}
+
 /// Grows a selection from a brush stroke (`points` in document pixels, brush diameter `size`)
 /// on the document `canvas`. Returns the new region (to be added to or subtracted from the
 /// current selection), or `None` when the stroke misses the canvas.
@@ -158,15 +210,7 @@ pub(super) fn quick_select_batched<const OPTIMIZED: bool>(
         return None;
     }
     let r = size.max(1.0) / 2.0;
-    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-    for &(x, y) in points {
-        x0 = x0.min(x - r);
-        y0 = y0.min(y - r);
-        x1 = x1.max(x + r);
-        y1 = y1.max(y + r);
-    }
-    let clamp = |v: f32| v.clamp(i32::MIN as f32 / 2.0, i32::MAX as f32 / 2.0) as i32;
-    let bbox = Rect::new(clamp(x0.floor()), clamp(y0.floor()), clamp(x1.ceil()).saturating_add(1), clamp(y1.ceil()).saturating_add(1)).intersect(&canvas);
+    let bbox = stroke_box(canvas, points, r);
     if bbox.is_empty() {
         return None;
     }
@@ -182,14 +226,10 @@ pub(super) fn quick_select_batched<const OPTIMIZED: bool>(
         if cancel() {
             return Attempt::Cancelled;
         }
-        let snap0 = |v: i32, o: i32| o + (v - o).div_euclid(step) * step;
-        let grown = bbox.inflate(margin).intersect(&canvas);
-        let window = Rect::new(snap0(grown.x0, canvas.x0), snap0(grown.y0, canvas.y0), grown.x1, grown.y1);
+        let window = window_of(canvas, bbox.inflate(margin).intersect(&canvas), step);
         let img = sampler.rgb_scaled(window, step as usize);
         let (lw, lh) = (img.w, img.h);
-        let s = step as f32;
-        let pts: Vec<(f32, f32)> = points.iter().map(|&(x, y)| ((x - window.x0 as f32) / s, (y - window.y0 as f32) / s)).collect();
-        let seeds = stroke_mask(&pts, rw.max(0.5), lw, lh);
+        let seeds = seeds_in(canvas, window, points, r, step, lw, lh);
         if !seeds.iter().any(|v| *v) {
             return Attempt::NoSeeds;
         }
@@ -210,7 +250,7 @@ pub(super) fn quick_select_batched<const OPTIMIZED: bool>(
         kept.fetch_min(index, std::sync::atomic::Ordering::Relaxed);
         Attempt::Done { window, low, lw, lh, trimmed: trimmed.then_some(points[0]) }
     };
-    let mut margin = (48.0f32).max(2.0 * rw) as i32 * step;
+    let mut margin = first_margin(r, step);
     let mut sizes = 0;
     loop {
         // The attempts don't depend on each other, so a few window sizes are cut at once and the
@@ -483,18 +523,24 @@ fn cut_levels<const OPTIMIZED: bool>(
 
 /// Pixels within `radius` (working pixels) of the polyline `pts`, plus each point's own pixel.
 pub fn stroke_mask(pts: &[(f32, f32)], radius: f32, w: usize, h: usize) -> Vec<bool> {
+    stroke_mask_at(pts, radius, w, h, 0, 0)
+}
+
+/// [`stroke_mask`] of the `w` x `h` pixels whose top left is pixel (`ox`, `oy`) of the plane `pts` are in.
+fn stroke_mask_at(pts: &[(f32, f32)], radius: f32, w: usize, h: usize, ox: i32, oy: i32) -> Vec<bool> {
     let mut m = vec![false; w * h];
+    let (fx, fy) = (ox as f32, oy as f32);
     let segs: Vec<((f32, f32), (f32, f32))> = if pts.len() == 1 { vec![(pts[0], pts[0])] } else { pts.windows(2).map(|p| (p[0], p[1])).collect() };
     for (a, b) in segs {
-        let x0 = ((a.0.min(b.0) - radius).floor().max(0.0)) as usize;
-        let y0 = ((a.1.min(b.1) - radius).floor().max(0.0)) as usize;
-        let x1 = ((a.0.max(b.0) + radius).ceil().max(0.0) as usize).min(w);
-        let y1 = ((a.1.max(b.1) + radius).ceil().max(0.0) as usize).min(h);
+        let x0 = ((a.0.min(b.0) - radius).floor().max(fx) - fx) as usize;
+        let y0 = ((a.1.min(b.1) - radius).floor().max(fy) - fy) as usize;
+        let x1 = (((a.0.max(b.0) + radius).ceil().max(fx) - fx) as usize).min(w);
+        let y1 = (((a.1.max(b.1) + radius).ceil().max(fy) - fy) as usize).min(h);
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let len2 = dx * dx + dy * dy;
         for y in y0..y1 {
             for x in x0..x1 {
-                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let (px, py) = ((ox + x as i32) as f32 + 0.5, (oy + y as i32) as f32 + 0.5);
                 let t = if len2 > 0.0 { (((px - a.0) * dx + (py - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
                 let (qx, qy) = (a.0 + t * dx - px, a.1 + t * dy - py);
                 if qx * qx + qy * qy <= radius * radius {
@@ -504,8 +550,9 @@ pub fn stroke_mask(pts: &[(f32, f32)], radius: f32, w: usize, h: usize) -> Vec<b
         }
     }
     for &(x, y) in pts {
-        if x >= 0.0 && y >= 0.0 && (x as usize) < w && (y as usize) < h {
-            m[y as usize * w + x as usize] = true;
+        let (cx, cy) = (x - fx, y - fy);
+        if cx >= 0.0 && cy >= 0.0 && (cx as usize) < w && (cy as usize) < h {
+            m[cy as usize * w + cx as usize] = true;
         }
     }
     m

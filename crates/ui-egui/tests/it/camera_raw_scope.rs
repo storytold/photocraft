@@ -288,7 +288,10 @@ fn real_shortcuts_triangles_menu_and_scope_preferences_roundtrip() {
 #[test]
 fn selected_region_scope_and_preview_share_the_engine_selection_boundary() {
     let mut h = plain_app(16, 8, "#808080");
-    h.state_mut().run("select.rect", json!({"x":0,"y":0,"width":8,"height":8})).unwrap();
+    // Under #28758 a pixel layer's RAW Develop picture is the selection's bounding rectangle;
+    // two opposite-corner 8×4 rectangles give a 16×8 (128 px) picture with 64 selected pixels.
+    h.state_mut().run("select.rect", json!({"x":0,"y":0,"width":8,"height":4})).unwrap();
+    h.state_mut().run("select.rect", json!({"x":8,"y":4,"width":8,"height":4,"mode":"add"})).unwrap();
     let original = h.state().session.active().unwrap().doc.clone();
     request(&mut h, json!({})).unwrap();
     let full = request(&mut h, json!({"ui":{"set":{"exposure":1.0},"scope":{"vectorscope":true}}})).unwrap();

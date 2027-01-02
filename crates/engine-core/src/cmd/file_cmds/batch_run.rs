@@ -1354,6 +1354,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     if save_and_close {
         save.tiff_layers = save_close_tiff_layers;
         save.preserve_alpha = true;
+        save.keep_merged_image = super::save::maximize_compatibility_param(p, cmd)?.is_none();
         save.document_save = true;
     }
     // Scratch sessions answer to the caller's gate, or to the kept gate of an action automation
@@ -1599,7 +1600,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                             continue;
                         }
                         let params = crate::actions_cmds::playback_params(scratch, id, params)?;
-                        let r = scratch.execute(id, params)?;
+                        let r = scratch.with_stored_values(true, |s| s.execute(id, params))?;
                         // A nested batch, droplet or played action that hit the nesting or shared playback
                         // limit fails this input too, instead of saving it unprocessed.
                         if let Some(limit) = crate::actions_cmds::limit_stop(&r) {
@@ -2013,7 +2014,7 @@ impl OpenedBatch {
                     continue;
                 }
                 let params = crate::actions_cmds::playback_params(s, command, params)?;
-                let response = s.execute(command, params)?;
+                let response = s.with_stored_values(true, |s| s.execute(command, params))?;
                 if let Some(error) = crate::actions_cmds::nested_failure(command, &response) {
                     return Err(FileFailure { error: EngineError::Other(error), result: Some(response) });
                 }

@@ -503,7 +503,8 @@ fn runs_while_on(id: &str) -> bool {
             let (group, name) = (id.split('.').next().unwrap_or(id), id.rsplit('.').next().unwrap_or(id));
             if photocraft_engine::commands::find(id).is_some() {
                 // The engine does not say which commands only read, so one it adds waits until it is listed here.
-                (matches!(group, "tools" | "swatches" | "prefs" | "document" | "session" | "command" | "jobs") && id != "document.openBefore")
+                (matches!(group, "tools" | "swatches" | "library" | "prefs" | "document" | "session" | "command" | "jobs")
+                    && !matches!(id, "document.openBefore" | "library.applyItem"))
                     || matches!(name, "list" | "info" | "get" | "inspect" | "fonts" | "hitTest" | "profileInfo" | "installedProfiles" | "revealInFinder")
                     || matches!(id, "view.moveGuide" | "view.editGuide" | "view.deleteGuide")
             } else {

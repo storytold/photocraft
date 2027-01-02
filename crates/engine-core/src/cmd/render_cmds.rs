@@ -1,7 +1,7 @@
 //! Filter › Render › Flame…, Picture Frame… and Tree…: procedural renderers
 //! (`photocraft_algo::render2`). They draw onto the active pixel layer (or a
-//! new layer with `newLayer: true`, or when the active layer has no pixels),
-//! inside the selection, in any colour mode and depth, as one undo step.
+//! new layer with `newLayer: true`, or for eligible non-pixel targets),
+//! inside the selection, as one undo step.
 //! Results report what was drawn (`layer`, `bounds`, `primitives`) so agents
 //! can verify them without screenshots.
 
@@ -74,15 +74,27 @@ fn index_param(m: &mut Map<String, Value>, k: &str, names: &[&str]) {
     }
 }
 
-/// Flattened polylines of the path Flame follows: `path` (a saved path name, `"work"`), else the
-/// work path, else the first saved path. `None` when the document has no path.
-fn flame_paths(s: &Session, p: &Value) -> Option<Vec<Vec<(f32, f32)>>> {
-    let d = s.active()?;
-    let doc = &d.doc;
-    let path = match p.get("path").and_then(Value::as_str) {
-        Some(n) if !n.is_empty() && !n.eq_ignore_ascii_case("work") => doc.paths.iter().find(|sp| sp.name == n).map(|sp| &sp.path),
-        _ => doc.work_path.as_ref().filter(|path| !path.is_empty()).or_else(|| doc.paths.first().map(|sp| &sp.path)),
-    }?;
+/// A saved path named by Flame must exist, including on playback (#30270). An omitted or blank
+/// name, `"work"` (case-insensitive), or `"Work Path"` chooses the nonempty work path, then the
+/// first saved path, unless a saved path has exactly that name (PSD import keeps such names),
+/// which then wins. `run_flame` uses its built-in path when that choice yields no polyline.
+pub(crate) fn flame_path<'a>(s: &'a Session, p: &Value) -> Result<Option<&'a photocraft_doc::Path>> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let name = p.get("path").and_then(Value::as_str).filter(|name| !name.is_empty());
+    // A saved path that is really called "work" or "Work Path" is found by its name first; the alias
+    // applies only when no saved path has that exact name.
+    let saved = name.and_then(|name| doc.paths.iter().find(|sp| sp.name == name));
+    if let Some(sp) = saved {
+        return Ok(Some(&sp.path));
+    }
+    match name.filter(|name| !crate::vector_cmds::is_work(Some(name))) {
+        Some(name) => Err(EngineError::Other(format!("no path named \"{name}\""))),
+        None => Ok(doc.work_path.as_ref().filter(|path| !path.is_empty()).or_else(|| doc.paths.first().map(|sp| &sp.path))),
+    }
+}
+
+/// Flatten the selected path into the polylines Flame follows.
+fn flame_paths(path: &photocraft_doc::Path) -> Option<Vec<Vec<(f32, f32)>>> {
     let polys: Vec<Vec<(f32, f32)>> = photocraft_vector::flatten_path(path, 0.5)
         .into_iter()
         .map(|pl| {
@@ -144,8 +156,30 @@ fn canvas(s: &Session) -> Result<Rect> {
 /// The swatch Flame's custom colour starts from: RGB 255, 110, 28 (`#ff6e1c`).
 const FLAME_ORANGE: [f32; 4] = [1.0, 110.0 / 255.0, 28.0 / 255.0, 1.0];
 
+/// The Flame command's id.
+pub const FLAME: &str = "filter.render.flame";
+
+/// Steps recorded before #30294 name Flame's fifth type `multipleFlamesVariousLength`; the Flame Type
+/// row only lists `multipleFlamesVariousAngle`, so a dialog must be given the current name.
+pub fn current_flame_type(name: &str) -> &str {
+    if name == "multipleFlamesVariousLength" { "multipleFlamesVariousAngle" } else { name }
+}
+
+/// `values` of a Flame step with the fifth flame type under its current name; other commands' values and
+/// a Flame step without a `flameType` text stay as they are.
+pub fn current_flame_values(command: &str, values: &mut Map<String, Value>) {
+    if command != FLAME {
+        return;
+    }
+    if let Some(name) = values.get("flameType").and_then(Value::as_str).map(current_flame_type).map(str::to_owned) {
+        values.insert("flameType".into(), json!(name));
+    }
+}
+
 fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
+    smart_object_refusal(s, "filter.render.flame", p)?;
     let mut m = normalized(p, &["color"]);
+    current_flame_values(FLAME, &mut m);
     let custom = m.get("useCustomColor").and_then(Value::as_bool).unwrap_or(m.contains_key("color"));
     if !custom {
         m.remove("color");
@@ -160,9 +194,15 @@ fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
         let i = ["draft", "low", "medium", "high", "fine"].iter().position(|n| *n == q).unwrap_or(2);
         m.insert("quality".into(), json!(i));
     }
-    whole_numbers(&mut m, &["seed"]);
+    whole_numbers(&mut m, &["seed", "arrangement"]);
+    if let Some(v) = m.remove("arrangement") {
+        let arrangement: u32 = serde_json::from_value(v).map_err(|e| EngineError::Other(format!("invalid parameters: arrangement: {e}")))?;
+        if !m.contains_key("seed") {
+            m.insert("seed".into(), json!(arrangement.clamp(1, 100) - 1));
+        }
+    }
     let spec: FlameSpec = spec_from(m)?;
-    let found = flame_paths(s, p);
+    let found = flame_path(s, p)?.and_then(flame_paths);
     let used_path = found.is_some();
     let paths = found.unwrap_or_else(|| {
         let c = canvas(s).unwrap_or(Rect::new(0, 0, 1, 1));
@@ -181,11 +221,16 @@ fn selected_area(s: &Session) -> Result<Rect> {
     Ok(picture_frame_area(&s.active().ok_or(EngineError::NoDocument)?.doc))
 }
 
-/// Why Tree can't run on a smart object (#32299), `None` when it can: it needs `newLayer: true`.
+/// Flame and Tree need `newLayer: true` on a smart object (#30316, #32299).
 /// A targeted layer mask was not measured and keeps today's behaviour: the call's own `"target"`
 /// decides when it has one (`p` is the call with the Channels panel's target filled in), else the
 /// selected channel. `"layer": null` names no layer.
-pub(crate) fn smart_object_refusal_reason(s: &Session, p: &Value) -> Result<Option<&'static str>> {
+pub(crate) fn smart_object_refusal_reason(s: &Session, id: &str, p: &Value) -> Result<Option<&'static str>> {
+    let reason = match id {
+        "filter.render.flame" => "Flame isn't available on a Smart Object.",
+        "filter.render.tree" => "Tree isn't available on a Smart Object.",
+        _ => return Ok(None),
+    };
     if p.get("newLayer").and_then(Value::as_bool).unwrap_or(false) {
         return Ok(None);
     }
@@ -199,19 +244,19 @@ pub(crate) fn smart_object_refusal_reason(s: &Session, p: &Value) -> Result<Opti
         return Ok(None);
     }
     let layer = crate::commands::explicit_layer(s, p)?.or(st.active_layer);
-    Ok(layer.and_then(|i| st.doc.layer(i)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))).then_some("Tree isn't available on a Smart Object."))
+    Ok(layer.and_then(|i| st.doc.layer(i)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))).then_some(reason))
 }
 
-/// [`smart_object_refusal_reason`] as the refusal `run_tree` and `Session::admit` answer with.
-pub(crate) fn smart_object_refusal(s: &Session, p: &Value) -> Result<()> {
-    match smart_object_refusal_reason(s, p)? {
+/// Report the same refusal during admission and direct execution.
+pub(crate) fn smart_object_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    match smart_object_refusal_reason(s, id, p)? {
         Some(message) => Err(EngineError::Automation { code: crate::error::AutomationErrorCode::CommandDisabled, message: message.into() }),
         None => Ok(()),
     }
 }
 
 fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
-    smart_object_refusal(s, p)?;
+    smart_object_refusal(s, "filter.render.tree", p)?;
     let mut m = normalized(p, &["leavesColor", "branchesColor"]);
     index_param(&mut m, "baseTreeType", &render2::tree_type_names());
     if m.contains_key("leavesColor") && !m.contains_key("defaultLeaves") {
@@ -276,7 +321,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Flame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesOneDirection|multipleFlamesPathDirections|multipleFlamesVariousLength|candleLight","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color=#ff6e1c,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
+            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesOneDirection|multipleFlamesPathDirections|multipleFlamesVariousAngle|candleLight","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color=#ff6e1c,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"arrangement":1..100=1,"seed":u32=0,"quality":"draft|low|medium|high|fine"="medium","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
             enabled: has_doc,
             run: run_flame,
             journal: true,
@@ -286,7 +331,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Picture Frame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"frame":"vineWithFlowers|vineWithLeaves|ivy|roses|daisies|berries|bamboo|waves|zigzag|dots|rope|scallops|doubleLine|snowflakes|stars|hearts"|1..16,"margin":0..30=4,"size":1..100=50,"arrangement":1..100=50,"lines":1..5=1,"thickness":1..100=30,"fade":0..100=0,"vineColor":color=#405423,"flowerColor":color=#0058dc,"leafColor":color=#80d748,"seed":u32=0,"newLayer":bool} → {layer,newLayer,bounds,primitives,frame}"##,
+            params: r##"{"frame":"vineWithFlowers|vineWithLeaves|ivy|roses|daisies|berries|bamboo|waves|zigzag|dots|rope|scallops|doubleLine|snowflakes|stars|hearts"|1..16,"margin":1..100=14,"size":1..100=20,"arrangement":1..200=1,"lines":1..30=15,"thickness":1..200=5,"fade":0..100=0,"vineColor":color=#405423,"flowerColor":color=#0058dc,"leafColor":color=#80d748,"seed":u32=0,"newLayer":bool} → {layer,newLayer,bounds,primitives,frame}"##,
             enabled: has_doc,
             run: run_frame,
             journal: true,
@@ -296,7 +341,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Tree…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"baseTreeType":1..34=1,"lightDirection":1..5=3,"leavesAmount":0..100=50,"leavesSize":0..200=100,"branchesHeight":50..300=100,"branchesThickness":50..200=100,"defaultLeaves":bool=true,"leavesColor":color,"customBranchColor":bool,"branchesColor":color,"flatShading":bool,"seed":u32=0,"x":0..1=0.5,"y":0..1=0.95,"size":0.05..2=0.8,"newLayer":bool} → {layer,newLayer,bounds,primitives,treeType}"##,
+            params: r##"{"baseTreeType":1..34=1,"lightDirection":1..5=3,"leavesAmount":0..100=50,"leavesSize":0..200=100,"branchesHeight":50..300=100,"branchesThickness":50..200=100,"defaultLeaves":bool=true,"leavesColor":color,"customBranchColor":bool,"branchesColor":color,"flatShading":bool,"tilt":0..24=0,"seed":u32=0,"x":0..1=0.5,"y":0..1=0.95,"size":0.05..2=0.8,"newLayer":bool} → {layer,newLayer,bounds,primitives,treeType}"##,
             enabled: has_doc,
             run: run_tree,
             journal: true,
@@ -376,6 +421,76 @@ mod tests {
     }
 
     #[test]
+    fn flame_work_path_names_keep_the_implicit_fallback() {
+        let command = "filter.render.flame";
+        let mut s = session(8);
+        let line = |x| json!({"subpaths": [{"closed": false, "knots": [[x, 110], [x, 20]]}]});
+        let render = |s: &mut Session, params| {
+            s.precheck(command, &params).unwrap();
+            let result = s.execute(command, params).unwrap();
+            s.execute("edit.undo", json!({})).unwrap();
+            result
+        };
+        let mut previous = None;
+        for (name, path) in [("", None), ("Saved", Some(line(20))), ("work", Some(json!({"subpaths": []}))), ("work", Some(line(130)))] {
+            if let Some(path) = path {
+                s.execute("path.set", json!({"name": name, "path": path})).unwrap();
+            }
+            let implicit = render(&mut s, json!({}));
+            assert_eq!(implicit["usedPath"], json!(!name.is_empty()));
+            if name == "work" {
+                let unchanged = s.active().unwrap().doc.work_path.as_ref().unwrap().is_empty();
+                assert_eq!(previous.as_ref() == Some(&implicit["bounds"]), unchanged);
+            }
+            for alias in ["", "work", "WoRk", "Work Path"] {
+                let explicit = render(&mut s, json!({"path": alias}));
+                assert_eq!(explicit["usedPath"], implicit["usedPath"], "{alias:?}");
+                assert_eq!(explicit["bounds"], implicit["bounds"], "{alias:?}");
+            }
+            previous = Some(implicit["bounds"].clone());
+        }
+    }
+
+    #[test]
+    fn flame_uses_a_saved_path_that_is_called_work_path() {
+        let command = "filter.render.flame";
+        let mut s = session(8);
+        s.edit("paths", |doc, _| {
+            for (name, x) in [("Left", 20.0), ("Work Path", 130.0)] {
+                let mut sub = photocraft_doc::Subpath::default();
+                for y in [110.0, 20.0] {
+                    sub.knots.push(photocraft_doc::Knot::corner(x, y));
+                }
+                let path = photocraft_doc::Path { subpaths: vec![sub], ..Default::default() };
+                doc.paths.push(photocraft_doc::NamedPath { name: name.into(), path, ..Default::default() });
+            }
+            Ok(())
+        })
+        .unwrap();
+        let render = |s: &mut Session, params| {
+            let result = s.execute(command, params).unwrap();
+            s.execute("edit.undo", json!({})).unwrap();
+            result["bounds"].clone()
+        };
+        let left = render(&mut s, json!({"path": "Left"}));
+        let named = render(&mut s, json!({"path": "Work Path"}));
+        assert_ne!(left, named, "the saved path called Work Path is followed, not the first saved path");
+        assert_ne!(render(&mut s, json!({})), named, "the implicit choice still falls back to the first saved path");
+    }
+
+    #[test]
+    fn flame_without_a_document_uses_the_disabled_refusal() {
+        let command = "filter.render.flame";
+        let mut s = crate::session();
+        let expected = EngineError::Disabled(command.into(), s.disabled_reason(command).unwrap());
+        for params in [json!({}), json!({"path": "Missing"})] {
+            assert_eq!(s.precheck(command, &params), Err(expected.clone()));
+            assert_eq!(s.execute(command, params.clone()), Err(expected.clone()));
+            assert_eq!(s.start(command, params), Err(expected.clone()));
+        }
+    }
+
+    #[test]
     fn selection_limits_and_new_layer() {
         let mut s = session(8);
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 80, "height": 120})).unwrap();
@@ -406,7 +521,7 @@ mod tests {
         let tree = json!({"baseTreeType": 1.0, "lightDirection": 3.0, "leavesAmount": 50.0, "leavesSize": 100.0, "branchesHeight": 100.0,
             "branchesThickness": 100.0, "defaultLeaves": true, "customBranchColor": false, "flatShading": false, "seed": 0, "x": 0.5, "y": 0.95, "size": 0.8});
         let frame =
-            json!({"frame": "vineWithFlowers", "margin": 4.0, "size": 50.0, "arrangement": 50.0, "lines": 1.0, "thickness": 30.0, "fade": 0.0, "seed": 0});
+            json!({"frame": "vineWithFlowers", "margin": 14.0, "size": 20.0, "arrangement": 1.0, "lines": 15.0, "thickness": 5.0, "fade": 0.0, "seed": 0});
         for (id, floats, ints) in [
             ("filter.render.tree", tree.clone(), json!({"baseTreeType": 1, "lightDirection": 3})),
             (
@@ -414,7 +529,7 @@ mod tests {
                 json!({"baseTreeType": 7.4, "lightDirection": 2.6, "seed": 3.0}),
                 json!({"baseTreeType": 7, "lightDirection": 3, "seed": 3}),
             ),
-            ("filter.render.pictureFrame", frame.clone(), json!({"frame": 1, "lines": 1})),
+            ("filter.render.pictureFrame", frame.clone(), json!({"frame": 1, "lines": 15})),
             ("filter.render.pictureFrame", json!({"frame": 13.0, "lines": 3.0, "seed": 2.0}), json!({"frame": 13, "lines": 3, "seed": 2})),
             ("filter.render.flame", json!({"seed": 4.0}), json!({"seed": 4})),
         ] {
@@ -524,6 +639,25 @@ mod tests {
         let st = s.active().unwrap();
         assert!(st.floating.is_some(), "the piece still floats");
         assert_eq!(st.history.past_len(), history_before, "no History step");
+    }
+
+    #[test]
+    fn flame_various_angle_accepts_legacy_name_and_angle() {
+        let mut s = session(8);
+        s.execute("filter.render.flame", json!({"flameType": "multipleFlamesVariousAngle", "angle": 0})).unwrap();
+        let modern = pixels(&s);
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("filter.render.flame", json!({"flameType": "multipleFlamesVariousLength", "angle": 0})).unwrap();
+        assert_eq!(pixels(&s), modern, "legacy multipleFlamesVariousLength renders the same as multipleFlamesVariousAngle");
+
+        for kind in ["multipleFlamesVariousAngle", "multipleFlamesPathDirections"] {
+            s.execute("edit.undo", json!({})).unwrap();
+            s.execute("filter.render.flame", json!({"flameType": kind, "angle": 0})).unwrap();
+            let zero = pixels(&s);
+            s.execute("edit.undo", json!({})).unwrap();
+            s.execute("filter.render.flame", json!({"flameType": kind, "angle": 90})).unwrap();
+            assert_ne!(pixels(&s), zero, "{kind}: angle changes the result");
+        }
     }
 
     /// `cargo test --release -p photocraft-engine render_cmds::tests::bench_24mp -- --ignored --nocapture`

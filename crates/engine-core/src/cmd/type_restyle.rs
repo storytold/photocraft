@@ -6,7 +6,7 @@ use photocraft_doc::text::{CharStyle, ParagraphRun, ParagraphStyle, TextRun};
 use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 use photocraft_geom::Rect;
 
-use crate::type_cmds::{refresh_at, refresh_checked_at};
+use crate::type_cmds::{refresh_at, refresh_checked_at, refresh_undrawn};
 
 const FAMILY: &str = photocraft_text::fonts::DEFAULT_FAMILY;
 
@@ -47,9 +47,10 @@ pub fn reached_paragraphs(t: &TextLayer, range: Option<(usize, usize)>) -> Vec<(
 }
 
 /// Re-resolves every run and paragraph of `t` against `new` (keeping overrides made against
-/// `old`), applying `op` to bytes `a..b`. Returns whether any style changed; if not, `t` stays exactly as it was: the
-/// runs a file stored can be cut differently and cover the closing paragraph mark, which is no change of its look.
-fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<(usize, usize)>, op: Op) -> bool {
+/// `old`), applying `op` to bytes `a..b`. `None` when no style changed, and then `t` stays exactly as it was: the
+/// runs a file stored can be cut differently and cover the closing paragraph mark, which is no change of its look. Else
+/// whether the layer has to be drawn anew (not for the kinsoku and mojikumi sets alone).
+fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<(usize, usize)>, op: Op) -> Option<bool> {
     let stored = (t.runs.clone(), t.paragraphs.clone());
     let before = styled_runs(t);
     let text = t.text.clone();
@@ -113,12 +114,27 @@ fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<
     }
     t.runs = runs.into_iter().map(|(len, style)| TextRun { len, style }).collect();
     t.paragraphs = pruns.into_iter().map(|(len, style)| ParagraphRun { len, style }).collect();
-    if styled_runs(t) == before {
+    let after = styled_runs(t);
+    if after == before {
         (t.runs, t.paragraphs) = stored;
-        return false;
+        return None;
     }
     t.sync_summary();
-    true
+    Some(after.0 != before.0 || without_line_sets(&after.1) != without_line_sets(&before.1))
+}
+
+/// `paragraphs` without what the layout does not follow: the link to their style and their kinsoku and mojikumi sets. Runs
+/// that are alike then are one.
+fn without_line_sets(paragraphs: &[ParagraphRun]) -> Vec<ParagraphRun> {
+    let mut out: Vec<ParagraphRun> = Vec::new();
+    for p in paragraphs {
+        let style = ParagraphStyle { style_sheet: None, kinsoku: Default::default(), mojikumi: Default::default(), ..p.style.clone() };
+        match out.last_mut().filter(|last| last.style == style) {
+            Some(last) => last.len += p.len,
+            None => out.push(ParagraphRun { len: p.len, style }),
+        }
+    }
+    out
 }
 
 /// The runs of `t` over exactly its text, neighbours of one style joined.
@@ -137,8 +153,12 @@ fn add_len(len: &mut usize, more: usize) -> bool {
 /// Replaces the styles of `doc` with `new` and re-renders every type layer that looks different then, applying `op` to
 /// `target`. Returns how many layers changed. Shared by history-backed commands and isolated preview documents.
 pub fn apply_styles(doc: &mut Document, new: &TextStyles, target: &[Target], op: Op) -> usize {
-    let redraw = |_locked, dpi, format, t: &mut TextLayer| {
-        refresh_at(dpi, format, t);
+    let redraw = |_locked, anew, dpi, format, t: &mut TextLayer| {
+        if anew {
+            refresh_at(dpi, format, t);
+        } else {
+            refresh_undrawn(dpi, format, t);
+        }
         Ok::<(), std::convert::Infallible>(())
     };
     match apply_with(doc, new, target, op, redraw) {
@@ -159,9 +179,13 @@ pub(crate) enum Refused {
 /// Lock All and would change: the error is that layer and why. A locked layer the styles leave as it is does not
 /// stop it. `doc` is then half changed; the caller drops it.
 pub(crate) fn apply_styles_checked(doc: &mut Document, new: &TextStyles) -> Result<usize, (LayerId, Refused)> {
-    let redraw = |locked, dpi, format, t: &mut TextLayer| {
+    let redraw = |locked, anew: bool, dpi, format, t: &mut TextLayer| {
         if locked {
             return Err(Refused::Locked);
+        }
+        if !anew {
+            refresh_undrawn(dpi, format, t);
+            return Ok(());
         }
         refresh_checked_at(dpi, format, t).map_err(Refused::TooLarge)
     };
@@ -173,7 +197,7 @@ fn apply_with<E>(
     new: &TextStyles,
     target: &[Target],
     op: Op,
-    redraw: impl Fn(bool, f32, PixelFormat, &mut TextLayer) -> Result<(), E>,
+    redraw: impl Fn(bool, bool, f32, PixelFormat, &mut TextLayer) -> Result<(), E>,
 ) -> Result<usize, (LayerId, E)> {
     let old = doc.text_styles.clone();
     doc.text_styles = new.clone();
@@ -188,10 +212,9 @@ fn apply_with<E>(
             Some((_, r)) => restyle(t, &old, new, *r, op),
             None => restyle(t, &old, new, Some((0, 0)), Op::default()),
         };
-        if did {
-            redraw(locked, dpi, format, t).map_err(|e| (id, e))?;
-            changed += 1;
-        }
+        let Some(anew) = did else { continue };
+        redraw(locked, anew, dpi, format, t).map_err(|e| (id, e))?;
+        changed += 1;
     }
     Ok(changed)
 }

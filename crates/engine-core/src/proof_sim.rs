@@ -22,7 +22,7 @@
 use crate::color_cmds::ColorExt;
 use craft_cms::{Builtin, Curve, Intent, Lut3d, Profile, Transform, math};
 use photocraft_color::SampleType;
-use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
+use photocraft_color::convert::{linear_to_srgb, srgb_to_lab, srgb_to_linear};
 use photocraft_doc::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -72,6 +72,31 @@ impl ProofKind {
             "legacyMacintoshRgb" => ProofKind::LegacyMacintoshRgb,
             "colorBlindnessProtanopia" => ProofKind::Protanopia,
             "colorBlindnessDeuteranopia" => ProofKind::Deuteranopia,
+            _ => return None,
+        })
+    }
+}
+
+/// Fixed `View › Proof Setup` RGB entry chosen from the menu, distinguishing
+/// Internet Standard RGB and Monitor RGB from each other and from `srgb` picked in `Custom…`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum ProofPreset {
+    InternetStandardRgb,
+    MonitorRgb,
+}
+
+impl ProofPreset {
+    pub fn id(self) -> &'static str {
+        match self {
+            ProofPreset::InternetStandardRgb => "internetStandardRgb",
+            ProofPreset::MonitorRgb => "monitorRgb",
+        }
+    }
+    pub fn from_id(s: &str) -> Option<Self> {
+        Some(match s {
+            "internetStandardRgb" => ProofPreset::InternetStandardRgb,
+            "monitorRgb" => ProofPreset::MonitorRgb,
             _ => return None,
         })
     }
@@ -145,6 +170,91 @@ pub fn dichromat(rgb_lin: [f32; 3], protan: bool) -> [f32; 3] {
     let [l, m, s] = mul(&RGB_LMS, v);
     let lms = if protan { [2.02344 * m - 2.52581 * s, m, s] } else { [l, 0.494_207 * l + 1.24827 * s, s] };
     mul(&LMS_RGB, lms).map(|c| c.clamp(0.0, 1.0))
+}
+
+/// Brettel, Viénot & Mollon (1997) linear-sRGB projection matrices for protanopia: two half-planes
+/// hinged at the white point (yellow ~575 nm and sky blue ~475 nm), so neutrals and yellows stay
+/// on-plane while saturated sRGB blues shift onto the dichromat's blue axis.
+const BRETTEL_PROTAN: ([[f32; 3]; 3], [[f32; 3]; 3], [f32; 3]) = (
+    [[0.14510, 1.20165, -0.34675], [0.10447, 0.85316, 0.04237], [0.00429, -0.00603, 1.00174]],
+    [[0.14115, 1.16782, -0.30897], [0.10495, 0.85730, 0.03776], [0.00431, -0.00586, 1.00155]],
+    [0.00048, 0.00416, -0.00464],
+);
+
+/// ΔE76 limit at [`craft_cms::gamut::DEFAULT_THRESHOLD`] above which a colour counts as outside
+/// a dichromat's gamut (#30840).
+const DICHROMAT_GAMUT_DELTA_E: f32 = 12.0;
+
+fn brettel_protan(rgb_lin: [f32; 3]) -> [f32; 3] {
+    let (a, b, sep) = &BRETTEL_PROTAN;
+    let dot = rgb_lin[0] * sep[0] + rgb_lin[1] * sep[1] + rgb_lin[2] * sep[2];
+    let m = if dot >= 0.0 { a } else { b };
+    mul(m, rgb_lin).map(|c| c.clamp(0.0, 1.0))
+}
+
+/// Out-of-gamut test for [`ProofKind::Protanopia`]: flags colours whose protanopia simulation
+/// (Brettel et al. 1997) moves away from the original colour in CIE L*a*b* (ΔE76) by more than the
+/// gamut limit, independent of any CMYK proof profile (#30840).
+///
+/// [`ProofKind::Deuteranopia`] is not measured in #30840 and keeps the existing profile-based
+/// gamut check until measured.
+pub struct DichromatGamut {
+    to_srgb: Option<Transform>,
+    limit: f32,
+}
+
+impl DichromatGamut {
+    /// Builds a dichromat gamut check for [`ProofKind::Protanopia`], else `Ok(None)`.
+    pub fn for_kind(source: &Profile, kind: ProofKind, threshold: f32) -> Result<Option<Self>> {
+        if kind != ProofKind::Protanopia {
+            return Ok(None);
+        }
+        let srgb = Builtin::Srgb.profile();
+        let to_srgb = if source.content_hash() == srgb.content_hash() {
+            None
+        } else {
+            Some(Transform::new(source, srgb, Intent::RelativeColorimetric, true).map_err(|e| EngineError::Other(format!("colour management: {e}")))?)
+        };
+        let limit = threshold.max(0.0) * (DICHROMAT_GAMUT_DELTA_E / craft_cms::gamut::DEFAULT_THRESHOLD);
+        Ok(Some(Self { to_srgb, limit }))
+    }
+
+    /// `true` when `rgb` (in the source profile) is outside the dichromat's gamut.
+    pub fn out_of_gamut(&self, rgb: &[f32; 3]) -> bool {
+        let clamped = rgb.map(|c| c.clamp(0.0, 1.0));
+        let srgb = match &self.to_srgb {
+            Some(t) => eval3(t, &clamped).map(|c| c.clamp(0.0, 1.0)),
+            None => clamped,
+        };
+        let sim = brettel_protan(srgb.map(srgb_to_linear)).map(srgb_encode);
+        let a = srgb_to_lab(srgb);
+        let b = srgb_to_lab(sim);
+        let de = (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2]);
+        de > self.limit
+    }
+
+    /// Out-of-gamut mask for RGBA pixels: `255` where alpha > 0 and RGB is out of gamut, `0`
+    /// elsewhere. Returns the number of flagged pixels among the first `min(px.len(), mask.len())`
+    /// pixels. On native targets, processing at least 16,384 pixels uses the Rayon pool.
+    pub fn mask_rgba(&self, px: &[[f32; 4]], mask: &mut [u8]) -> usize {
+        let run = |px: &[[f32; 4]], mask: &mut [u8]| {
+            let mut count = 0;
+            for (p, m) in px.iter().zip(mask.iter_mut()) {
+                let hit = p[3] > 0.0 && self.out_of_gamut(&[p[0], p[1], p[2]]);
+                *m = if hit { 255 } else { 0 };
+                count += usize::from(hit);
+            }
+            count
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if px.len().min(mask.len()) >= 16 * 1024 {
+            use rayon::prelude::*;
+
+            const CHUNK_PIXELS: usize = 4 * 1024;
+            return px.par_chunks(CHUNK_PIXELS).zip(mask.par_chunks_mut(CHUNK_PIXELS)).map(|(px, mask)| run(px, mask)).sum();
+        }
+        run(px, mask)
+    }
 }
 
 /// The display Legacy Macintosh RGB simulates: the published primaries of Apple RGB (those of the Trinitron tube of
@@ -261,13 +371,30 @@ pub fn set_kind(s: &mut Session, kind: ProofKind) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, doc) = (st.doc.id, st.doc.clone());
     let plates = matches!(kind, ProofKind::Plate(_) | ProofKind::CmyPlate);
-    let working = if plates { Some(s.color().resolve("working-cmyk", Some(&doc), Some(photocraft_color::ColorMode::Cmyk))?) } else { None };
-    let pv = s.color_mut().proof_mut(id);
-    if let Some(w) = working {
-        pv.setup.profile = w;
-        pv.setup.name = "working-cmyk".into();
-    }
+    let cmyk = photocraft_color::ColorMode::Cmyk;
+    let working = if !plates {
+        None
+    } else if s.authorize.is_some() && s.color().working_reads_file(None, cmyk) {
+        // Automation can't read a working space stored as a profile file (as in `session_proof`): the built-in profile
+        // stands in, and the result names it.
+        Some(crate::color_cmds::ProofSetup::default().profile)
+    } else {
+        Some(s.color().resolve("working-cmyk", Some(&doc), Some(cmyk))?)
+    };
+    let pv = match working {
+        Some(w) => {
+            let pv = s.color_mut().proof_mut_replacing(id);
+            pv.setup.profile = w;
+            pv.setup.name = "working-cmyk".into();
+            pv
+        }
+        None => {
+            crate::color_cmds::settle_proof(s, id);
+            s.color_mut().proof_mut(id)
+        }
+    };
     pv.setup.kind = kind;
+    pv.setup.preset = None;
     pv.enabled = true;
     Ok(json!({"proof": kind.id(), "profile": pv.setup.profile.description, "proofColors": true}))
 }
@@ -338,6 +465,9 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+#[path = "proof_color_blindness_gamut_tests.rs"]
+mod color_blindness_gamut_tests;
 #[cfg(test)]
 #[path = "proof_sim_recording_tests.rs"]
 mod recording_tests;
